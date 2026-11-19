@@ -1,0 +1,85 @@
+import type { Minor } from './money.js';
+
+export type AccountType = 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
+
+export interface Account {
+  code: string;
+  name: string;
+  type: AccountType;
+  /** The financial statement line this account rolls up to. */
+  statementLine: string;
+  contra?: boolean;
+  active?: boolean;
+  /** Only meaningful under some reporting frameworks (e.g. IFRS 16 lease accounts). */
+  frameworks?: ReportingFramework[];
+}
+
+export type ReportingFramework = 'ifrs_sme' | 'ifrs_full' | 'ipsas_accrual' | 'non_profit';
+
+/** Tags on every journal line. These replace per-division accounts and power profitability reports. */
+export interface Dimensions {
+  division?: string;
+  client?: string;
+  project?: string;
+  service?: string;
+  person?: string;
+  costCentre?: string;
+}
+
+export type DimensionKey = keyof Dimensions;
+
+export interface LineInput {
+  account: string;
+  debit?: Minor;
+  credit?: Minor;
+  dimensions?: Dimensions;
+  memo?: string;
+}
+
+export type SourceType =
+  | 'invoice'
+  | 'receipt'
+  | 'settlement'
+  | 'bill'
+  | 'bill_payment'
+  | 'payroll'
+  | 'journal'
+  | 'reversal';
+
+export interface Source {
+  type: SourceType;
+  id: string;
+  /** For receipts and payments: the invoice or bill they settle. Drives cash-basis reporting. */
+  documentId?: string;
+}
+
+export interface EntryInput {
+  /** ISO date, YYYY-MM-DD. */
+  date: string;
+  memo: string;
+  lines: LineInput[];
+  source?: Source;
+  preparedBy: string;
+  approvedBy?: string;
+}
+
+export interface PostedLine {
+  account: string;
+  debit: Minor;
+  credit: Minor;
+  dimensions: Dimensions;
+  memo?: string;
+}
+
+export interface PostedEntry {
+  readonly id: string;
+  readonly seq: number;
+  readonly date: string;
+  readonly memo: string;
+  readonly lines: readonly PostedLine[];
+  readonly source: Source;
+  readonly preparedBy: string;
+  readonly approvedBy?: string;
+  readonly reversalOf?: string;
+  readonly postedAt: string;
+}

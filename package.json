@@ -1,0 +1,22 @@
+{
+  "name": "axyon",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Axyon: one platform, complete operational control.",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p packages/ledger --noEmit && tsc -p packages/db --noEmit"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.3.7",
+    "@types/node": "^22.15.3",
+    "typescript": "5.9.2",
+    "vitest": "3.2.4"
+  }
+}
