@@ -110,25 +110,31 @@ export class Ledger {
     this.lockedThrough = date;
   }
 
-  post(input: EntryInput): PostedEntry {
+  /**
+   * Validate an entry against every ledger rule without recording it. A database-backed ledger
+   * calls this, then writes the returned lines in the same transaction.
+   */
+  check(input: EntryInput): { lines: PostedLine[]; source: PostedEntry['source'] } {
     const lines = this.validate(input);
     const source = input.source ?? { type: 'journal' as const, id: this.newId() };
 
     if (source.type === 'journal') {
       const total = sum(lines.map((l) => l.debit));
-      if (total >= this.approvalThreshold) {
-        if (!input.approvedBy) {
-          throw new LedgerError(
-            'APPROVAL_REQUIRED',
-            `Manual journals of ${total} minor units or more need a second person to approve them`,
-          );
-        }
+      if (total >= this.approvalThreshold && !input.approvedBy) {
+        throw new LedgerError(
+          'APPROVAL_REQUIRED',
+          `Manual journals of ${total} minor units or more need a second person to approve them`,
+        );
       }
     }
     if (input.approvedBy && input.approvedBy === input.preparedBy) {
       throw new LedgerError('SELF_APPROVAL', 'Nobody can approve their own journal');
     }
+    return { lines, source };
+  }
 
+  post(input: EntryInput): PostedEntry {
+    const { lines, source } = this.check(input);
     return this.append({
       date: input.date,
       memo: input.memo,

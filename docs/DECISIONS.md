@@ -1,5 +1,18 @@
 # Architecture and product decisions
 
+## 2026-11-19 · Sign-in security
+- Two-step verification is mandatory for every person. Authenticator apps (TOTP) first; passkeys next.
+- Passwords: scrypt (N=2^17, r=8, p=1), at least 12 characters; hashes are upgraded on sign-in when settings rise.
+- Sessions: 256-bit random tokens, stored only as SHA-256 hashes, sent only in an HttpOnly, Secure, SameSite=Strict cookie. Replaced after the second step. 1-hour idle and 12-hour absolute limits.
+- Five failed passwords or codes lock the account for 15 minutes. Unknown emails get the same answer in the same time.
+- Authenticator seeds are sealed with AES-256-GCM using `AXYON_SECRET_KEY`, which lives with the API, not the database.
+
+## 2026-11-19 · Separate database roles for sign-in, sign-up and tenant work
+`axyon_auth` alone reads credentials and sessions. `axyon_provisioner` alone creates workspaces and companies. `axyon_app` does everything else, always inside one company under row-level security. A bug in tenant code cannot read password hashes or another company's data.
+
+## 2026-11-19 · Documents post through the ledger engine, then the database checks again
+The API validates every posting with the same `Ledger.check()` used in the engine tests, then writes it; the database's own triggers re-check balance and locked periods at commit. Postings for a company are serialised with an advisory lock so entry and invoice numbers never collide.
+
 A running record. Newest first. Each entry: the decision, why, and what it rules out.
 
 ## 2026-11-19 · Ledger engine first, in Core

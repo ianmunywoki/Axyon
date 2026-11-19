@@ -318,3 +318,14 @@ describe('rule packs and frameworks', () => {
     expect(full).toContain('1700');
   });
 });
+
+describe('check without posting', () => {
+  it('validates an entry and records nothing', () => {
+    const ledger = newLedger();
+    const { lines, source } = ledger.check(invoiceEntry(consultingInvoice));
+    expect(source.type).toBe('invoice');
+    expect(lines.reduce((t, l) => t + l.debit - l.credit, 0)).toBe(0);
+    expect(ledger.balance('1100')).toBe(0);
+    expectCode(() => ledger.check({ date: '2026-11-19', memo: 'x', preparedBy: 'a', lines: [{ account: '1010', debit: 1 }, { account: '3000', credit: 2 }] }), 'UNBALANCED');
+  });
+});
