@@ -12,6 +12,7 @@ import { api, ApiError, signInRedirect, type InvoiceDetail } from '@/lib/api';
 import { CHANNELS, MATCH, REVENUE_ACCOUNTS, VAT_OPTIONS } from '@/lib/labels';
 import { formatDate, formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
+import { issuedAs } from '@/lib/issued';
 import { useDocAssets } from '@/lib/useDocAssets';
 
 const vatLabel = (v: string) => VAT_OPTIONS.find((o) => o.value === v)?.label ?? v;
@@ -165,8 +166,7 @@ function Invoice() {
         {company ? (
           <InvoiceDocument
             companyId={companyId}
-            company={company}
-            look={look}
+            {...issuedAs(inv, company, look)}
             logoUrl={logoUrl}
             letterhead={inv.letterhead}
             scale="fit"

@@ -9,6 +9,7 @@ import { InvoiceDocument } from '@/components/InvoiceDocument';
 import { useCompany } from '@/components/Shell';
 import type { InvoiceDetail } from '@/lib/api';
 import { useApi } from '@/lib/useApi';
+import { issuedAs } from '@/lib/issued';
 import { useDocAssets } from '@/lib/useDocAssets';
 
 /** The invoice alone, at real A4 size. Print it, or choose "Save as PDF" in the print window. */
@@ -33,8 +34,7 @@ export default function PrintInvoice() {
       </div>
       <InvoiceDocument
         companyId={companyId}
-        company={company}
-        look={look}
+        {...issuedAs(inv, company, look)}
         logoUrl={logoUrl}
         letterhead={inv.letterhead}
         scale={1}

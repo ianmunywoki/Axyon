@@ -48,7 +48,7 @@ export function ThemeSwitch() {
     <div ref={ref} style={{ position: 'relative' }}>
       <button className="rail-item rail-button" aria-label={`Appearance: ${current.label}`} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <Icon size={20} strokeWidth={1.7} aria-hidden />
-        <span className="tip">Appearance</span>
+        {!open && <span className="tip">Appearance</span>}
       </button>
       {open && (
         <div className="menu theme-menu" role="menu" aria-label="Appearance">

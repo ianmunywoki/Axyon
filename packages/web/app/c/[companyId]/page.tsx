@@ -1,6 +1,6 @@
 'use client';
 
-import { Check, ChevronDown, ChevronUp, Plus } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useCompany } from '@/components/Shell';
@@ -35,7 +35,7 @@ interface Todo {
   ai?: boolean;
 }
 
-function buildTodos(h: HomeData, base: string, canEdit: boolean): Todo[] {
+function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boolean): Todo[] {
   const out: Todo[] = [];
   const monthName = (ym: string) => new Date(`${ym}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' });
   for (const a of h.attention as Attention[]) {
@@ -82,7 +82,7 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean): Todo[] {
       });
     }
   }
-  if (canEdit && !h.setup.logo) out.push({ id: 'setup-look', tone: 'action', title: 'Add your logo and brand colours', detail: 'Axyon, your invoices and your sign-in page will carry them', verb: 'Set up', href: `${base}/settings/look` });
+  if (canBrand && !h.setup.logo) out.push({ id: 'setup-look', tone: 'action', title: 'Add your logo and brand colours', detail: 'Axyon, your invoices and your sign-in page will carry them', verb: 'Set up', href: `${base}/settings/look` });
   if (canEdit && !h.setup.kraPin) out.push({ id: 'setup-pin', tone: 'action', title: 'Add your KRA PIN and VAT status', detail: 'Printed on every invoice, and needed for eTIMS later', verb: 'Add', href: `${base}/settings/company` });
   if (!h.setup.firstInvoice) out.push({ id: 'setup-invoice', tone: 'action', title: 'Issue your first invoice', detail: 'Axyon works out the VAT and posts it to your books', verb: 'New invoice', href: `${base}/invoices/new` });
   return out;
@@ -115,7 +115,7 @@ export default function HomePage() {
     if (h) setSnoozed(loadSnoozed(h.today));
   }, [h]);
 
-  const todos = useMemo(() => (h ? buildTodos(h, base, can('settings:edit')) : []), [h, base, can]);
+  const todos = useMemo(() => (h ? buildTodos(h, base, can('settings:edit'), can('brand:edit')) : []), [h, base, can]);
   if (error) return <main className="page"><p className="muted">{error}</p></main>;
   if (!h) return <main className="page muted" aria-busy>Loading your day…</main>;
 

@@ -12,7 +12,8 @@
     "test": "vitest run",
     "dev:api": "tsc -b packages/api && node packages/api/dist/dev.js",
     "dev:web": "npm run dev -w @axyon/web",
-    "start": "node packages/api/dist/server.js"
+    "start": "node packages/api/dist/server.js",
+    "dev:seed": "tsc -b packages/api && node packages/api/dist/seed.js"
   },
   "engines": {
     "node": ">=22"

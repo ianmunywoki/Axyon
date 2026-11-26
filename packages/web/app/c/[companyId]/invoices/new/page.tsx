@@ -102,7 +102,7 @@ function Editor() {
             key: nextKey++,
             description: l.description,
             quantity: String(l.quantity ?? 1),
-            rate: ((l.rate ?? l.net) / 100).toFixed(2),
+            rate: ((l.rate ?? l.net) / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
             vat: l.vat,
             account: l.revenueAccount,
             division: l.dimensions?.division ?? '',
@@ -178,7 +178,7 @@ function Editor() {
   function applyItem(key: number, item: CatalogueItem) {
     update(key, {
       description: item.description ? `${item.name}\n${item.description}` : item.name,
-      rate: (item.unitPrice / 100).toFixed(2),
+      rate: (item.unitPrice / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
       vat: item.vat,
       account: item.revenueAccount,
       ...(item.division ? { division: item.division } : {}),

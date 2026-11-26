@@ -133,7 +133,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     const vatEstimate = Math.max(0, outputVat - inputVat - vatWithheld);
 
     if (whtPending > 0) {
-      const { rows } = await sql.query<{ n: number }>(`select count(*)::int as n from receipts where withheld_income_tax_minor > 0`);
+      const { rows } = await sql.query<{ n: number }>(`select count(distinct coalesce(i.client_id::text, i.client))::int as n from receipts r join invoices i on i.id = r.invoice_id where r.withheld_income_tax_minor > 0`);
       attention.push({ kind: 'wht_certificates', tone: 'warning', count: rows[0]!.n, amount: whtPending });
     }
     if (company.vat_registered || vatEstimate > 0) {

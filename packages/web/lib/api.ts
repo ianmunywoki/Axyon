@@ -115,6 +115,8 @@ export interface InvoiceDetail {
   number: string;
   client: string;
   clientDetails: ClientOnInvoice | null;
+  /** The company's details as printed when issued. */
+  issuer: (Partial<CompanyDetails> & { documentFooter?: string | null }) | null;
   issueDate: string;
   dueDate: string;
   termsDays: number | null;
@@ -191,7 +193,7 @@ export interface TrialBalanceRow {
   adjustments: number;
   unadjusted: number;
   compare: number | null;
-  review: { by: string; at: string; note: string | null } | null;
+  review: { by: string; at: string; note: string | null; stale: boolean } | null;
 }
 
 export interface ReportNote {
@@ -229,6 +231,23 @@ export interface AccountTransactions {
     invoice: { id: string; number: string } | null; client: { code: string; name: string } | null; division: string | null;
     debit: number; credit: number; balance: number;
   }[];
+  truncated: boolean;
+}
+
+export interface JournalRequest {
+  id: string;
+  date: string;
+  memo: string;
+  lines: { account: string; name: string; debit?: number; credit?: number; dimensions?: { division?: string } }[];
+  total: number;
+  reason: 'control_account' | 'over_limit';
+  status: 'pending' | 'approved' | 'rejected';
+  preparedBy: string;
+  preparedAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  note: string | null;
+  canDecide: boolean;
 }
 
 export interface ProfitAndLoss {
@@ -262,8 +281,8 @@ export interface LetterheadInfo {
 }
 
 export interface BrandControl {
-  owner: { id: string; name: string } | null;
-  brandManager: { id: string; name: string } | null;
+  owner: { id?: string; name: string } | null;
+  brandManager: { id?: string; name: string } | null;
   canBrand: boolean;
   isOwner: boolean;
 }

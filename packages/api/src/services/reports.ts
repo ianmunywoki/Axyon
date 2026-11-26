@@ -59,10 +59,21 @@ export interface TrialBalanceRow {
   review: { by: string; at: string; note: string | null; stale: boolean } | null;
 }
 
-export async function trialBalance(sql: Sql, deps: Deps, actor: Actor, opts: { from?: string; to?: string; compare?: string } = {}) {
+/** The comparison period: given explicitly (the app knows "last quarter"), or worked out from the period. */
+function compareFor(from: string, to: string, opts: { compare?: string; compareFrom?: string; compareTo?: string }) {
+  if (!opts.compare || opts.compare === 'none') return null;
+  if (opts.compareFrom && opts.compareTo) {
+    const c = { from: assertDate(opts.compareFrom, 'Compare start'), to: assertDate(opts.compareTo, 'Compare end') };
+    if (c.from > c.to) throw badRequest('INVALID_PERIOD', 'The comparison starts after it ends');
+    return c;
+  }
+  return comparePeriod(from, to, opts.compare);
+}
+
+export async function trialBalance(sql: Sql, deps: Deps, actor: Actor, opts: { from?: string; to?: string; compare?: string; compareFrom?: string; compareTo?: string } = {}) {
   assertCan(actor, 'reports', 'view');
   const { from, to } = period(deps, opts.from, opts.to);
-  const compare = opts.compare && opts.compare !== 'none' ? comparePeriod(from, to, opts.compare) : null;
+  const compare = compareFor(from, to, opts);
   if (opts.compare && !['none', 'previous', 'last_year'].includes(opts.compare)) throw badRequest('INVALID_COMPARE', 'Compare with none, previous or last_year');
 
   const { rows } = await sql.query<{ code: string; name: string; type: Account['type']; is_contra: boolean; opening: string; dr: string; cr: string; adj: string; cmp: string }>(
@@ -312,13 +323,14 @@ const PL_SECTIONS = [
   { key: 'tax', label: 'Tax', sign: -1 },
 ] as const;
 
-export async function profitAndLossReport(sql: Sql, deps: Deps, actor: Actor, opts: { from?: string; to?: string; basis?: string; division?: string; compare?: string } = {}) {
+export async function profitAndLossReport(sql: Sql, deps: Deps, actor: Actor, opts: { from?: string; to?: string; basis?: string; division?: string; compare?: string; compareFrom?: string; compareTo?: string } = {}) {
   assertCan(actor, 'reports', 'view');
   const { from, to } = period(deps, opts.from, opts.to);
   const basis = (opts.basis ?? 'accrual') as Basis;
   if (!['accrual', 'cash'].includes(basis)) throw badRequest('INVALID_BASIS', 'Basis is accrual or cash');
   const division = optionalText(opts.division, 100, 'Division');
-  const compare = opts.compare && opts.compare !== 'none' ? comparePeriod(from, to, opts.compare) : null;
+  if (opts.compare && !['none', 'previous', 'last_year'].includes(opts.compare)) throw badRequest('INVALID_COMPARE', 'Compare with none, previous or last_year');
+  const compare = compareFor(from, to, opts);
 
   const ledger = await loadLedger(sql, actor.companyId, to);
   const filter = division ? { division } : undefined;
@@ -480,8 +492,12 @@ export async function listJournalRequests(sql: Sql, actor: Actor) {
        from journal_requests r join users p on p.id = r.prepared_by left join users d on d.id = r.decided_by
       order by (r.status = 'pending') desc, r.prepared_at desc limit 100`,
   );
+  const { rows: acc } = await sql.query<{ code: string; name: string }>(`select code, name from accounts`);
+  const names = new Map(acc.map((a) => [a.code, a.name]));
   return rows.map((r) => ({
-    id: r.id, date: r.entry_date, memo: r.memo, lines: r.lines, total: Number(r.total_minor), reason: r.reason, status: r.status,
+    id: r.id, date: r.entry_date, memo: r.memo,
+    lines: (r.lines as { account: string }[]).map((l) => ({ ...l, name: names.get(l.account) ?? l.account })),
+    total: Number(r.total_minor), reason: r.reason, status: r.status,
     preparedBy: r.preparer, preparedAt: r.prepared_at, decidedBy: r.decider, decidedAt: r.decided_at, note: r.decision_note,
     canDecide: r.status === 'pending' && actor.can('journals', 'approve') && r.prepared_by !== actor.userId,
   }));

@@ -4,7 +4,7 @@ import { CircleCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
-import { api, ApiError, type CompanyDetails } from '@/lib/api';
+import { api, ApiError, type BrandControl, type CompanyDetails } from '@/lib/api';
 import { useApi } from '@/lib/useApi';
 
 const FRAMEWORKS: Record<string, string> = {
@@ -18,6 +18,9 @@ export default function CompanyDetailsPage() {
   const { companyId, can } = useCompany();
   const admin = can('settings:edit');
   const { data, setData } = useApi<CompanyDetails>(`/v1/companies/${companyId}/settings/company`);
+  // Only the owner can change how clients pay: it is printed on every invoice.
+  const { data: control } = useApi<BrandControl>(`/v1/companies/${companyId}/settings/brand`);
+  const isOwner = Boolean(control?.isOwner);
   const [draft, setDraft] = useState<CompanyDetails | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -91,6 +94,23 @@ export default function CompanyDetailsPage() {
             </div>
           </section>
         </fieldset>
+        <section className="card stack" aria-labelledby="pay" style={{ gap: 12 }}>
+          <div>
+            <h2 id="pay" className="heading" style={{ fontSize: 15 }}>How clients pay you</h2>
+            <p className="small muted">Printed on every invoice, with the invoice number as the reference. Only the company owner can change it, because a wrong paybill or account sends money to the wrong place.</p>
+          </div>
+          <textarea
+            id="pi"
+            aria-labelledby="pay"
+            className="input textarea"
+            rows={3}
+            maxLength={500}
+            disabled={!isOwner}
+            placeholder={'M-Pesa paybill 123456, account: your invoice number\nKCB, account 1234567890, branch Upper Hill'}
+            {...f('paymentInstructions')}
+          />
+          {!isOwner && control && <p className="small muted">Ask {control.owner?.name ?? 'the owner'} to change this.</p>}
+        </section>
         {admin ? (
           <div><button className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save details'}</button></div>
         ) : (

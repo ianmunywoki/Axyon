@@ -23,6 +23,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
         { href: `${base}/look`, label: 'Company look', meta: '' },
       ],
     },
+    { title: 'Documents', items: [{ href: `${base}/letterhead`, label: 'Letterhead', meta: '' }] },
   ];
   return (
     <div className="settings">
@@ -39,7 +40,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
             ))}
           </div>
         ))}
-        {!admin && <p className="small muted" style={{ padding: '16px 10px' }}>Company settings can be changed by your company’s owners and admins.</p>}
+        {!admin && <p className="small muted" style={{ padding: '16px 10px' }}>Company settings can be changed by your company’s owners and admins. The brand is looked after by the owner and their brand manager.</p>}
       </nav>
       <div style={{ minWidth: 0 }}>{children}</div>
     </div>

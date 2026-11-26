@@ -3,6 +3,7 @@
 import { CircleCheck, ImageUp, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
+import { BrandControlCard } from '@/components/BrandControlCard';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type Look } from '@/lib/api';
 import { contrastOnWhite, initials, readableShade } from '@/lib/brand';
@@ -18,7 +19,8 @@ const SOURCE_KEY = { primary: 'primaryColor', secondary: 'secondaryColor', ink: 
 
 export default function CompanyLookPage() {
   const { companyId, companyName, look, refreshLook, can, logoUrl } = useCompany();
-  const admin = can('settings:edit');
+  // Only the owner, or the brand manager they appoint, can change the look.
+  const admin = can('brand:edit');
   const [draft, setDraft] = useState<Look>(look);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -102,6 +104,7 @@ export default function CompanyLookPage() {
       </header>
       <ErrorNote message={error} />
       {saved && <div className="alert alert-success" role="status"><CircleCheck size={16} style={{ color: 'var(--success)' }} aria-hidden /><span>{saved}</span></div>}
+      <BrandControlCard companyId={companyId} />
 
       <div className="grid-12" style={{ alignItems: 'start' }}>
         <fieldset disabled={!admin} className="span-5 stack" style={{ border: 0, padding: 0, margin: 0, gap: 18 }}>

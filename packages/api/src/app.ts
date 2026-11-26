@@ -303,24 +303,30 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
   // ----------------------------------------------------------------- reports
 
   app.get('/v1/companies/:companyId/reports/trial-balance', async (req) => {
-    const q = req.query as { from?: string; to?: string; asOf?: string; compare?: string };
-    return inCompany(req, (sql, actor) => trialBalance(sql, deps, actor, { from: q.from, to: q.to ?? q.asOf, compare: q.compare } as Parameters<typeof trialBalance>[3]));
+    const q = req.query as Record<string, unknown>;
+    const t = (k: string) => queryText(q[k]);
+    return inCompany(req, (sql, actor) =>
+      trialBalance(sql, deps, actor, { from: t('from'), to: t('to') ?? t('asOf'), compare: t('compare'), compareFrom: t('compareFrom'), compareTo: t('compareTo') } as Parameters<typeof trialBalance>[3]),
+    );
   });
 
   app.get('/v1/companies/:companyId/reports/accounts/:code', async (req) => {
     const { code } = req.params as { code: string };
-    const q = req.query as { from?: string; to?: string };
-    return inCompany(req, (sql, actor) => accountTransactions(sql, deps, actor, code, q));
+    const q = req.query as Record<string, unknown>;
+    return inCompany(req, (sql, actor) => accountTransactions(sql, deps, actor, code, { from: queryText(q.from), to: queryText(q.to) } as { from?: string; to?: string }));
   });
 
   app.get('/v1/companies/:companyId/reports/profit-and-loss', async (req) => {
-    const q = req.query as { from?: string; to?: string; basis?: string; division?: string; compare?: string };
-    return inCompany(req, (sql, actor) => profitAndLossReport(sql, deps, actor, q));
+    const q = req.query as Record<string, unknown>;
+    const t = (k: string) => queryText(q[k]);
+    return inCompany(req, (sql, actor) =>
+      profitAndLossReport(sql, deps, actor, { from: t('from'), to: t('to'), basis: t('basis'), division: t('division'), compare: t('compare'), compareFrom: t('compareFrom'), compareTo: t('compareTo') } as Parameters<typeof profitAndLossReport>[3]),
+    );
   });
 
   app.get('/v1/companies/:companyId/reports/aged-receivables', async (req) => {
-    const q = req.query as { asOf?: string };
-    return inCompany(req, (sql, actor) => agedReceivables(sql, deps, actor, q));
+    const q = req.query as Record<string, unknown>;
+    return inCompany(req, (sql, actor) => agedReceivables(sql, deps, actor, { asOf: queryText(q.asOf) } as { asOf?: string }));
   });
 
   app.post('/v1/companies/:companyId/reports/reviews', async (req) =>

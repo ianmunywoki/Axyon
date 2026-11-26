@@ -2,6 +2,7 @@
 
 import { Plus, Search, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api, type Client, type ClientSummary } from '@/lib/api';
 import { countryName, termsLabel } from '@/lib/labels';
 import { formatMoney } from '@/lib/money';
@@ -173,24 +174,27 @@ export function ClientPicker({
           )}
         </ul>
       )}
+      {typeof document !== 'undefined' && createPortal(
       <dialog ref={dialog} className="dialog dialog-wide" onClose={() => setAdding(false)} aria-labelledby={`${listId}-title`}>
-        {adding && (
-          <div className="dialog-body">
-            <h2 id={`${listId}-title`} className="heading">New client</h2>
-            <ClientForm
-              companyId={companyId}
-              compact
-              initialName={q.trim()}
-              onCancel={() => setAdding(false)}
-              onSaved={(c: Client) => {
-                setAdding(false);
-                load();
-                pick({ ...c, owed: 0, overdue: 0, invoiceCount: 0, lastInvoiceDate: null });
-              }}
-            />
-          </div>
-        )}
-      </dialog>
+          {adding && (
+            <div className="dialog-body">
+              <h2 id={`${listId}-title`} className="heading">New client</h2>
+              <ClientForm
+                companyId={companyId}
+                compact
+                initialName={q.trim()}
+                onCancel={() => setAdding(false)}
+                onSaved={(c: Client) => {
+                  setAdding(false);
+                  load();
+                  pick({ ...c, owed: 0, overdue: 0, invoiceCount: 0, lastInvoiceDate: null });
+                }}
+              />
+            </div>
+          )}
+        </dialog>,
+        document.body,
+      )}
     </div>
   );
 }
