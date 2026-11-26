@@ -21,12 +21,14 @@ export default function InvoicesPage() {
   const { companyId } = useParams<{ companyId: string }>();
   const router = useRouter();
   const [status, setStatus] = useState('');
-  const { data, error, loading } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?limit=200${status ? `&status=${status}` : ''}`);
-  const all = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?limit=200`);
+  // One request; the filters and the summary figures all come from the same list, so they always agree.
+  const { data: all, error, loading } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?limit=200`);
+  const data = all && (status ? all.filter((i) => i.status === status) : all);
 
   const today = todayIso();
-  const open = (all.data ?? []).filter((i) => i.status === 'issued' || i.status === 'part_paid');
+  const open = (all ?? []).filter((i) => i.status === 'issued' || i.status === 'part_paid');
   const overdue = open.filter((i) => i.dueDate < today);
+  const figure = (value: string | number) => (all ? value : '–');
   const base = `/c/${companyId}/invoices`;
 
   return (
@@ -41,15 +43,15 @@ export default function InvoicesPage() {
       <div className="grid-3">
         <div className="card stat">
           <div className="muted">Open invoices</div>
-          <div className="value">{open.length}</div>
+          <div className="value">{figure(open.length)}</div>
         </div>
         <div className="card stat">
           <div className="muted">Overdue</div>
-          <div className="value">{overdue.length}</div>
+          <div className="value">{figure(overdue.length)}</div>
         </div>
         <div className="card stat">
           <div className="muted">Issued, all time</div>
-          <div className="value">{formatMoney((all.data ?? []).reduce((t, i) => t + i.gross, 0))}</div>
+          <div className="value">{figure(formatMoney((all ?? []).reduce((t, i) => t + i.gross, 0)))}</div>
         </div>
       </div>
 
