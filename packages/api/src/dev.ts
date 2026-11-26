@@ -20,14 +20,25 @@ mkdirSync(dir, { recursive: true });
 const keyFile = join(dir, 'secret.key');
 if (!existsSync(keyFile)) writeFileSync(keyFile, randomBytes(32).toString('base64'), { mode: 0o600 });
 
-const fresh = !existsSync(join(dir, 'db', 'PG_VERSION'));
 const pg = new PGlite(join(dir, 'db'));
-if (fresh) {
-  for (const m of migrations()) await pg.exec(m.sql);
-  console.log('Created a new development database in', dir);
-} else {
-  const applied = await pg.query<{ n: number }>(`select count(*)::int as n from pg_tables where tablename = 'invoices'`);
-  if (applied.rows[0]?.n === 0) for (const m of migrations().slice(1)) await pg.exec(m.sql);
+// Apply any migrations this development database hasn't had yet, in order.
+await pg.exec(`create table if not exists axyon_dev_migrations (name text primary key, applied_at timestamptz not null default now())`);
+const done = new Set((await pg.query<{ name: string }>(`select name from axyon_dev_migrations`)).rows.map((r) => r.name));
+if (done.size === 0) {
+  // Databases made before this list existed already have the first migrations.
+  const has = async (t: string) => (await pg.query<{ n: number }>(`select count(*)::int as n from pg_tables where tablename = $1`, [t])).rows[0]!.n > 0;
+  for (const [name, table] of [['0001_foundation.sql', 'journal_entries'], ['0002_auth_and_documents.sql', 'invoices'], ['0003_company_settings.sql', 'company_branding']] as const) {
+    if (await has(table)) {
+      await pg.query(`insert into axyon_dev_migrations (name) values ($1)`, [name]);
+      done.add(name);
+    }
+  }
+}
+for (const m of migrations()) {
+  if (done.has(m.name)) continue;
+  await pg.exec(m.sql);
+  await pg.query(`insert into axyon_dev_migrations (name) values ($1)`, [m.name]);
+  console.log('Applied', m.name);
 }
 
 const deps = defaultDeps(pgliteDatabase(pg), SecretBox.fromBase64(readFileSync(keyFile, 'utf8').trim()), {
