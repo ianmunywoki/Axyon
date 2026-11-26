@@ -21,6 +21,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
 
   # Free secret scan. Fails the build if a key, token or password is committed.
   # Scans the full git history, so a secret removed in a later commit is still caught.

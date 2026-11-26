@@ -1,0 +1,85 @@
+'use client';
+
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useState } from 'react';
+import { AuthFrame } from '@/components/AuthFrame';
+import { ErrorNote } from '@/components/ErrorNote';
+import { api, ApiError } from '@/lib/api';
+
+const PLANS = [
+  { value: 'starter', label: 'Starter · KES 4,900 a month' },
+  { value: 'growth', label: 'Growth · KES 14,900 a month' },
+  { value: 'business', label: 'Business · KES 39,000 a month' },
+  { value: 'enterprise', label: 'Enterprise · from KES 150,000 a month' },
+];
+
+export default function SignUpPage() {
+  const router = useRouter();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    const body = {
+      companyName: f.get('companyName'),
+      kraPin: f.get('kraPin') || undefined,
+      plan: f.get('plan'),
+      ownerName: f.get('ownerName'),
+      email: f.get('email'),
+      password: f.get('password'),
+    };
+    setBusy(true);
+    setError(null);
+    try {
+      await api('/v1/signup', { method: 'POST', body });
+      await api('/v1/auth/login', { method: 'POST', body: { email: body.email, password: body.password } });
+      router.push('/sign-in/setup');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Sign-up failed. Try again.');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <AuthFrame>
+      <form className="auth-form" onSubmit={onSubmit}>
+        <div className="stack" style={{ gap: 'var(--space-1)' }}>
+          <h1 className="title">Start your trial</h1>
+          <p className="muted">One month free. No card needed.</p>
+        </div>
+        <ErrorNote message={error} />
+        <div className="field">
+          <label htmlFor="companyName">Company name</label>
+          <input id="companyName" name="companyName" className="input" required autoComplete="organization" />
+        </div>
+        <div className="field">
+          <label htmlFor="kraPin">KRA PIN <span className="muted">(optional)</span></label>
+          <input id="kraPin" name="kraPin" className="input mono" placeholder="P051234567A" pattern="[APap][0-9]{9}[A-Za-z]" />
+        </div>
+        <div className="field">
+          <label htmlFor="plan">Plan</label>
+          <select id="plan" name="plan" className="select" defaultValue="growth">
+            {PLANS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="ownerName">Your name</label>
+          <input id="ownerName" name="ownerName" className="input" required autoComplete="name" />
+        </div>
+        <div className="field">
+          <label htmlFor="email">Work email</label>
+          <input id="email" name="email" type="email" className="input" required autoComplete="username" />
+        </div>
+        <div className="field">
+          <label htmlFor="password">Password</label>
+          <input id="password" name="password" type="password" className="input" required minLength={12} autoComplete="new-password" />
+          <span className="hint">At least 12 characters. A short sentence works well.</span>
+        </div>
+        <button className="btn btn-primary btn-block" disabled={busy}>{busy ? 'Creating your company…' : 'Create company'}</button>
+        <p className="muted">Already on Axyon? <Link href="/sign-in">Sign in</Link></p>
+      </form>
+    </AuthFrame>
+  );
+}

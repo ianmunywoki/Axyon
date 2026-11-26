@@ -1,0 +1,38 @@
+import type { NextConfig } from 'next';
+
+const api = process.env.AXYON_API_URL ?? 'http://127.0.0.1:8080';
+
+const securityHeaders = [
+  // No inline script except what Next.js itself needs; no third-party origins at all.
+  {
+    key: 'Content-Security-Policy',
+    value: [
+      "default-src 'self'",
+      "script-src 'self' 'unsafe-inline'" + (process.env.NODE_ENV === 'development' ? " 'unsafe-eval'" : ''),
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data:",
+      "font-src 'self'",
+      "connect-src 'self'",
+      "frame-ancestors 'none'",
+      "base-uri 'self'",
+      "form-action 'self'",
+    ].join('; '),
+  },
+  { key: 'X-Frame-Options', value: 'DENY' },
+  { key: 'X-Content-Type-Options', value: 'nosniff' },
+  { key: 'Referrer-Policy', value: 'no-referrer' },
+  { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+];
+
+const config: NextConfig = {
+  poweredByHeader: false,
+  // The browser talks to one origin; /v1 is passed to the API, so the session cookie stays SameSite=Strict.
+  async rewrites() {
+    return [{ source: '/v1/:path*', destination: `${api}/v1/:path*` }];
+  },
+  async headers() {
+    return [{ source: '/:path*', headers: securityHeaders }];
+  },
+};
+
+export default config;

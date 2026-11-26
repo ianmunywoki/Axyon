@@ -10,6 +10,7 @@ This repository is the start of the build:
 | --- | --- | --- |
 | `packages/ledger` | The double-entry ledger engine: posting rules, Kenyan tax handling (VAT, withholding tax, withholding VAT, eTIMS checks, Paystack, M-Pesa), versioned tax rule packs, the Kenyan services chart of accounts, trial balance, accrual and cash profit and loss, profitability by division/client/project | 19 tests |
 | `packages/db` | The PostgreSQL foundation: workspaces, companies and subscriptions (one subscription runs one company), people, roles and permissions, the append-only ledger, audit log and activity outbox, with row-level security isolating every company; sign-in, sessions, invoices and receipts | 15 tests |
+| `packages/web` | The web app (Next.js): sign-up, sign-in with the authenticator step, the app shell, invoices (list, issue with live VAT, detail), recording M-Pesa, bank and Paystack payments, trial balance. Light and dark, phone and desktop | 3 tests + browser walk-through |
 | `packages/api` | The API service: sign-up, sign-in with mandatory two-step verification, sessions, role-based permissions, invoices and payments posting through the ledger, trial balance | 36 tests |
 
 ## Run it
@@ -20,8 +21,19 @@ Requires Node.js 22 or later.
 npm install
 npm test          # all tests (database and API tests use an in-memory PostgreSQL, no setup needed)
 npm run typecheck
-npm run build     # compiles every package to dist/
+npm run build     # compiles every package, including the web app
 ```
+
+### Try it on your computer
+
+Two terminals, nothing else to install (the development API keeps its data in `.axyon-dev/`):
+
+```bash
+npm run dev:api   # API on http://127.0.0.1:8080
+npm run dev:web   # web app on http://localhost:3000
+```
+
+Open http://localhost:3000, start a trial, scan the code with your authenticator app, and issue an invoice.
 
 To run the API against a real PostgreSQL: apply `packages/db/migrations/*.sql` in order, create a login role that is a member of `axyon_app`, `axyon_auth` and `axyon_provisioner`, then:
 
@@ -83,7 +95,7 @@ Tax rules in `packages/ledger/src/rules/kenya.ts` and the chart of accounts are 
 
 ## Next
 
-1. The web app shell in Next.js using the Axyon Design System, with the sign-in and two-step screens.
-2. Passkeys (WebAuthn) as a second step and as passwordless sign-in; recovery codes; inviting team members and editing roles.
-3. Customers and contacts, quotes, credit notes and overpayments; Paystack and M-Pesa Daraja webhooks recording payments automatically.
+1. Passkeys (WebAuthn) as a second step and as passwordless sign-in; recovery codes; inviting team members and editing roles.
+2. Customers and contacts, quotes, credit notes and overpayments; Paystack and M-Pesa Daraja webhooks recording payments automatically.
+3. Tenant branding (RADD Blue for RADD) and company settings.
 4. OpenAPI description generated from the routes.

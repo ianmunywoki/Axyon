@@ -7,9 +7,11 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "tsc -b packages/api",
-    "typecheck": "tsc -b packages/api",
+    "build": "tsc -b packages/api && npm run build -w @axyon/web",
+    "typecheck": "tsc -b packages/api && npm run typecheck -w @axyon/web",
     "test": "vitest run",
+    "dev:api": "tsc -b packages/api && node packages/api/dist/dev.js",
+    "dev:web": "npm run dev -w @axyon/web",
     "start": "node packages/api/dist/server.js"
   },
   "engines": {
