@@ -1,7 +1,7 @@
 import type { Sql } from '../db.js';
 import { forbidden, notFound } from '../errors.js';
 
-export const MODULES = ['invoices', 'payments', 'reports', 'settings', 'users'] as const;
+export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -15,11 +15,13 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
     name: 'Accountant',
     grants: [
       ['invoices', 'view'], ['invoices', 'create'], ['invoices', 'edit'], ['invoices', 'export'],
+      ['clients', 'view'], ['clients', 'create'], ['clients', 'edit'],
       ['payments', 'view'], ['payments', 'create'],
-      ['reports', 'view'], ['reports', 'export'],
+      ['reports', 'view'], ['reports', 'edit'], ['reports', 'export'],
+      ['journals', 'view'], ['journals', 'create'],
     ],
   },
-  { name: 'Viewer', grants: [['invoices', 'view'], ['payments', 'view'], ['reports', 'view']] },
+  { name: 'Viewer', grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['reports', 'view']] },
 ];
 
 export interface Actor {
@@ -27,6 +29,10 @@ export interface Actor {
   companyId: string;
   can(module: Module, action: Action): boolean;
   granted: string[];
+  /** The person who registered the company. */
+  isOwner: boolean;
+  /** Owner or the brand manager they appointed: the only people who can change the brand. */
+  canBrand: boolean;
 }
 
 /**
@@ -43,7 +49,27 @@ export async function loadActor(sql: Sql, companyId: string, userId: string): Pr
   );
   if (rows.length === 0) throw notFound('Company');
   const granted = new Set(rows.filter((r) => r.module).map((r) => `${r.module}:${r.action}`));
-  return { userId, companyId, granted: [...granted].sort(), can: (m, a) => granted.has(`${m}:${a}`) || granted.has(`${m}:admin`) };
+  const { rows: company } = await sql.query<{ owner_user_id: string | null; brand_manager_id: string | null }>(
+    `select owner_user_id, brand_manager_id from companies`,
+  );
+  const isOwner = company[0]?.owner_user_id === userId;
+  const canBrand = isOwner || company[0]?.brand_manager_id === userId;
+  if (canBrand) granted.add('brand:edit');
+  return {
+    userId,
+    companyId,
+    granted: [...granted].sort(),
+    isOwner,
+    canBrand,
+    can: (m, a) => granted.has(`${m}:${a}`) || granted.has(`${m}:admin`),
+  };
+}
+
+/** Logo, colours, letterhead and document design: owner or appointed brand manager only. */
+export function assertCanBrand(actor: Actor): void {
+  if (!actor.canBrand) {
+    throw forbidden('Only the company owner, or the brand manager they appoint, can change the company brand.');
+  }
 }
 
 export function assertCan(actor: Actor, module: Module, action: Action): void {

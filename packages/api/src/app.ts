@@ -1,12 +1,15 @@
 import cookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import type { Sql } from './db.js';
+import { pgCode, type Sql } from './db.js';
 import type { Deps } from './deps.js';
 import { ApiError, unauthorised } from './errors.js';
 import { listSessions, login, logout, myCompanies, resolveSession, signOutOthers, startTotpEnrollment, verifyMfa, type RequestMeta, type Session } from './services/auth.js';
 import { homeSummary } from './services/home.js';
 import { getDetails, getLogo, getLook, removeLogo, setLogo, updateDetails, updateLook } from './services/settings.js';
-import { createInvoice, getInvoice, listInvoices, recordReceipt, trialBalanceReport } from './services/invoicing.js';
+import { getBrandControl, getLetterhead, letterheadImage, listMembers, removeLetterhead, saveLetterhead, setBrandManager } from './services/brand.js';
+import { createCatalogueItem, createClient, getClient, listCatalogue, listClients, updateCatalogueItem, updateClient } from './services/clients.js';
+import { createInvoice, getInvoice, listInvoices, nextInvoiceNumber, recordReceipt } from './services/invoicing.js';
+import { accountTransactions, agedReceivables, lockPeriod, postJournal, profitAndLossReport, reviewAccount, trialBalance } from './services/reports.js';
 import { signUp } from './services/onboarding.js';
 import { loadActor, type Actor } from './services/permissions.js';
 
@@ -69,7 +72,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
   });
 
   app.addHook('onSend', async (_req, reply) => {
-    reply.header('cache-control', 'no-store');
+    // Versioned images (logo, letterhead) set their own caching; everything else is never stored.
+    if (!reply.hasHeader('cache-control')) reply.header('cache-control', 'no-store');
     reply.header('x-content-type-options', 'nosniff');
     reply.header('x-frame-options', 'DENY');
     reply.header('referrer-policy', 'no-referrer');
@@ -80,6 +84,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof ApiError) {
       return reply.status(err.status).send({ error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
+    }
+    // The database's own brand-control check (see migrations/0004) refused the change.
+    if (pgCode(err) === '42501') {
+      return reply.status(403).send({ error: { code: 'FORBIDDEN', message: 'Your role does not allow this' } });
     }
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status >= 400 && status < 500) {
@@ -169,7 +177,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
     const logo = await inCompany(req, (sql) => getLogo(sql));
     if (!logo) throw new ApiError(404, 'NOT_FOUND', 'This company has no logo yet');
     // Served as an image only: the type comes from the file's own bytes, checked on upload.
-    return reply.header('content-type', logo.type).header('content-disposition', 'inline').send(logo.data);
+    return reply.header('content-type', logo.type).header('content-disposition', 'inline').header('cache-control', 'private, no-cache').send(logo.data);
   });
 
   app.get('/v1/companies/:companyId/settings/company', async (req) => inCompany(req, (sql) => getDetails(sql)));
@@ -178,9 +186,92 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
     inCompany(req, (sql, actor) => updateDetails(sql, actor, (req.body ?? {}) as Parameters<typeof updateDetails>[2])),
   );
 
+  // ----------------------------------------------------------- brand control
+
+  app.get('/v1/companies/:companyId/settings/brand', async (req) => inCompany(req, (sql, actor) => getBrandControl(sql, actor)));
+
+  app.put('/v1/companies/:companyId/settings/brand', async (req) =>
+    inCompany(req, (sql, actor) => setBrandManager(sql, actor, (req.body as { brandManagerId?: string | null } | undefined)?.brandManagerId ?? null)),
+  );
+
+  app.get('/v1/companies/:companyId/members', async (req) => inCompany(req, (sql, actor) => listMembers(sql, actor)));
+
+  app.get('/v1/companies/:companyId/settings/letterhead', async (req) => inCompany(req, (sql) => getLetterhead(sql)));
+
+  // Two A4 page images of up to 4 MB each, sent as base64.
+  app.put('/v1/companies/:companyId/settings/letterhead', { bodyLimit: 12 * 1024 * 1024 }, async (req) =>
+    inCompany(req, (sql, actor) => saveLetterhead(sql, deps, actor, (req.body ?? {}) as Parameters<typeof saveLetterhead>[3])),
+  );
+
+  app.delete('/v1/companies/:companyId/settings/letterhead', async (req) => inCompany(req, (sql, actor) => removeLetterhead(sql, actor)));
+
+  app.get('/v1/companies/:companyId/letterheads/:letterheadId/:page', async (req, reply) => {
+    const { letterheadId, page } = req.params as { letterheadId: string; page: string };
+    const img = await inCompany(req, (sql) => letterheadImage(sql, letterheadId, page));
+    // A version never changes, so the browser may keep it.
+    return reply
+      .header('content-type', img.type)
+      .header('content-disposition', 'inline')
+      .header('cache-control', 'private, max-age=31536000, immutable')
+      .send(img.data);
+  });
+
+  // ----------------------------------------------------------------- clients
+
+  app.get('/v1/companies/:companyId/clients', async (req) => {
+    const q = req.query as { q?: string; archived?: string; limit?: string };
+    return inCompany(req, (sql, actor) => listClients(sql, deps, actor, { ...(q.q ? { q: q.q } : {}), archived: q.archived === 'true', ...(q.limit ? { limit: Number(q.limit) } : {}) }));
+  });
+
+  app.post('/v1/companies/:companyId/clients', async (req, reply) => {
+    const client = await inCompany(req, (sql, actor) => createClient(sql, deps, actor, (req.body ?? {}) as Parameters<typeof createClient>[3]));
+    return reply.status(201).send(client);
+  });
+
+  app.get('/v1/companies/:companyId/clients/:clientId', async (req) => {
+    const { clientId } = req.params as { clientId: string };
+    return inCompany(req, (sql, actor) => getClient(sql, deps, actor, clientId));
+  });
+
+  app.put('/v1/companies/:companyId/clients/:clientId', async (req) => {
+    const { clientId } = req.params as { clientId: string };
+    return inCompany(req, (sql, actor) => updateClient(sql, actor, clientId, (req.body ?? {}) as Parameters<typeof updateClient>[3]));
+  });
+
+  // --------------------------------------------------------------- catalogue
+
+  app.get('/v1/companies/:companyId/catalogue', async (req) => {
+    const q = req.query as { all?: string };
+    return inCompany(req, (sql, actor) => listCatalogue(sql, actor, { all: q.all === 'true' }));
+  });
+
+  app.post('/v1/companies/:companyId/catalogue', async (req, reply) => {
+    const item = await inCompany(req, (sql, actor) => createCatalogueItem(sql, deps, actor, (req.body ?? {}) as Parameters<typeof createCatalogueItem>[3]));
+    return reply.status(201).send(item);
+  });
+
+  app.put('/v1/companies/:companyId/catalogue/:itemId', async (req) => {
+    const { itemId } = req.params as { itemId: string };
+    return inCompany(req, (sql, actor) => updateCatalogueItem(sql, actor, itemId, (req.body ?? {}) as Parameters<typeof updateCatalogueItem>[3]));
+  });
+
+  // ---------------------------------------------------------------- invoices
+
   app.get('/v1/companies/:companyId/invoices', async (req) => {
-    const q = req.query as { status?: string; limit?: string };
-    return inCompany(req, (sql, actor) => listInvoices(sql, actor, { ...(q.status ? { status: q.status } : {}), ...(q.limit ? { limit: Number(q.limit) } : {}) }));
+    const q = req.query as { status?: string; clientId?: string; q?: string; limit?: string };
+    return inCompany(req, (sql, actor) =>
+      listInvoices(sql, deps, actor, {
+        ...(q.status ? { status: q.status } : {}),
+        ...(q.clientId ? { clientId: q.clientId } : {}),
+        ...(q.q ? { q: q.q } : {}),
+        ...(q.limit ? { limit: Number(q.limit) } : {}),
+      }),
+    );
+  });
+
+  app.get('/v1/companies/:companyId/invoices/next-number', async (req) => {
+    const { issueDate } = req.query as { issueDate?: string };
+    return inCompany(req, (sql, actor) => nextInvoiceNumber(sql, actor, issueDate ?? deps.now().toISOString().slice(0, 10)));
   });
 
   app.post('/v1/companies/:companyId/invoices', async (req, reply) => {
@@ -199,9 +290,40 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
     return reply.status(201).send(result);
   });
 
+  // ----------------------------------------------------------------- reports
+
   app.get('/v1/companies/:companyId/reports/trial-balance', async (req) => {
-    const { asOf } = req.query as { asOf?: string };
-    return inCompany(req, (sql, actor) => trialBalanceReport(sql, actor, asOf ?? deps.now().toISOString().slice(0, 10)));
+    const q = req.query as { from?: string; to?: string; asOf?: string; compare?: string };
+    return inCompany(req, (sql, actor) => trialBalance(sql, deps, actor, { from: q.from, to: q.to ?? q.asOf, compare: q.compare } as Parameters<typeof trialBalance>[3]));
+  });
+
+  app.get('/v1/companies/:companyId/reports/accounts/:code', async (req) => {
+    const { code } = req.params as { code: string };
+    const q = req.query as { from?: string; to?: string };
+    return inCompany(req, (sql, actor) => accountTransactions(sql, deps, actor, code, q));
+  });
+
+  app.get('/v1/companies/:companyId/reports/profit-and-loss', async (req) => {
+    const q = req.query as { from?: string; to?: string; basis?: string; division?: string; compare?: string };
+    return inCompany(req, (sql, actor) => profitAndLossReport(sql, deps, actor, q));
+  });
+
+  app.get('/v1/companies/:companyId/reports/aged-receivables', async (req) => {
+    const q = req.query as { asOf?: string };
+    return inCompany(req, (sql, actor) => agedReceivables(sql, deps, actor, q));
+  });
+
+  app.post('/v1/companies/:companyId/reports/reviews', async (req) =>
+    inCompany(req, (sql, actor) => reviewAccount(sql, actor, (req.body ?? {}) as Parameters<typeof reviewAccount>[2])),
+  );
+
+  app.post('/v1/companies/:companyId/books/lock', async (req) =>
+    inCompany(req, (sql, actor) => lockPeriod(sql, deps, actor, (req.body ?? {}) as Parameters<typeof lockPeriod>[3])),
+  );
+
+  app.post('/v1/companies/:companyId/journals', async (req, reply) => {
+    const result = await inCompany(req, (sql, actor) => postJournal(sql, deps, actor, req.body as Parameters<typeof postJournal>[3]));
+    return reply.status(201).send(result);
   });
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.

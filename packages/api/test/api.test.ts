@@ -188,17 +188,24 @@ describe('invoices and payments through the ledger', () => {
   let owner: Client;
   let companyId: string;
   let invoiceId: string;
+  const ids: Record<string, string> = {};
   const base = () => `/v1/companies/${companyId}`;
 
   beforeAll(async () => {
     const o = await fullyOnboard({ ...RADD, email: 'owner@raddtest.co.ke', companyName: 'RADD Test Ltd' });
     owner = o.client;
     companyId = o.companyId;
+    for (const [key, name, kraPin] of [['saf', 'Safaricom PLC', 'P051100001A'], ['kcb', 'KCB Bank', 'P051100002B'], ['x', 'X Ltd', 'P051100003C']] as const) {
+      const res = await owner.post(`${base()}/clients`, { name, kraPin });
+      expect(res.status).toBe(201);
+      ids[key] = res.body.id;
+    }
   });
 
   it('issues an invoice and posts it to the ledger', async () => {
     const res = await owner.post(`${base()}/invoices`, {
-      client: 'Safaricom PLC',
+      clientId: ids.saf,
+      poNumber: 'LPO-7781',
       issueDate: '2026-11-19',
       lines: [
         { description: 'Website redesign, milestone 2', net: 6_000_000, vat: 'standard', account: '4010', division: 'Digital', project: 'SAF-WEB' },
@@ -206,7 +213,8 @@ describe('invoices and payments through the ledger', () => {
       ],
     });
     expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({ number: 'INV-2026-0001', net: 10_000_000, vat: 1_600_000, gross: 11_600_000, outstanding: 11_600_000, status: 'issued', dueDate: '2026-12-19' });
+    expect(res.body).toMatchObject({ number: 'INV-2026-0001', net: 10_000_000, vat: 1_600_000, gross: 11_600_000, outstanding: 11_600_000, status: 'issued', dueDate: '2026-12-19', poNumber: 'LPO-7781' });
+    expect(res.body.clientDetails).toMatchObject({ code: 'CL-26-0001', name: 'Safaricom PLC', kraPin: 'P051100001A' });
     invoiceId = res.body.id;
 
     const { rows } = await pg.query<{ account_code: string; debit_minor: number; credit_minor: number; division: string | null }>(
@@ -224,16 +232,17 @@ describe('invoices and payments through the ledger', () => {
   });
 
   it('numbers invoices in sequence and checks the input', async () => {
-    const second = await owner.post(`${base()}/invoices`, { client: 'KCB', issueDate: '2026-11-20', lines: [{ description: 'Training', net: 500_000, vat: 'exempt', account: '4040' }] });
+    const second = await owner.post(`${base()}/invoices`, { clientId: ids.kcb, issueDate: '2026-11-20', lines: [{ description: 'Training', net: 500_000, vat: 'exempt', account: '4040' }] });
     expect(second.body.number).toBe('INV-2026-0002');
     expect(second.body.vat).toBe(0);
 
     const bad = async (body: unknown) => (await owner.post(`${base()}/invoices`, body)).body.error.code;
-    expect(await bad({ client: 'X', issueDate: '19/11/2026', lines: [{ description: 'a', net: 1, vat: 'standard' }] })).toBe('INVALID_DATE');
-    expect(await bad({ client: 'X', issueDate: '2026-11-19', lines: [{ description: 'a', net: 10.5, vat: 'standard' }] })).toBe('INVALID_AMOUNT');
-    expect(await bad({ client: 'X', issueDate: '2026-11-19', lines: [{ description: 'a', net: 100, vat: 'standard', account: '1010' }] })).toBe('INVALID_ACCOUNT');
-    expect(await bad({ client: 'X', issueDate: '2026-11-19', lines: [{ description: 'a', net: 100, vat: 'luxury' }] })).toBe('INVALID_VAT');
-    expect(await bad({ client: 'X', issueDate: '2026-11-19', lines: [] })).toBe('INVALID_LINES');
+    expect(await bad({ client: 'Free text', issueDate: '2026-11-19', lines: [{ description: 'a', net: 1, vat: 'standard' }] })).toBe('CLIENT_REQUIRED');
+    expect(await bad({ clientId: ids.x, issueDate: '19/11/2026', lines: [{ description: 'a', net: 1, vat: 'standard' }] })).toBe('INVALID_DATE');
+    expect(await bad({ clientId: ids.x, issueDate: '2026-11-19', lines: [{ description: 'a', net: 10.5, vat: 'standard' }] })).toBe('INVALID_AMOUNT');
+    expect(await bad({ clientId: ids.x, issueDate: '2026-11-19', lines: [{ description: 'a', net: 100, vat: 'standard', account: '1010' }] })).toBe('INVALID_ACCOUNT');
+    expect(await bad({ clientId: ids.x, issueDate: '2026-11-19', lines: [{ description: 'a', net: 100, vat: 'luxury' }] })).toBe('INVALID_VAT');
+    expect(await bad({ clientId: ids.x, issueDate: '2026-11-19', lines: [] })).toBe('INVALID_LINES');
   });
 
   it('matches an M-Pesa payment net of 5% withholding tax and marks the invoice paid', async () => {
@@ -260,17 +269,18 @@ describe('invoices and payments through the ledger', () => {
   });
 
   it('produces a balanced trial balance', async () => {
-    const tb = await owner.get(`${base()}/reports/trial-balance?asOf=2026-11-30`);
+    const tb = await owner.get(`${base()}/reports/trial-balance?to=2026-11-30`);
     expect(tb.status).toBe(200);
-    expect(tb.body.totalDebit).toBe(tb.body.totalCredit);
-    const by = Object.fromEntries(tb.body.lines.map((l: { code: string; debit: number; credit: number }) => [l.code, l.debit - l.credit]));
+    expect(tb.body.balanced).toBe(true);
+    expect(tb.body.totals.closingDebit).toBe(tb.body.totals.closingCredit);
+    const by = Object.fromEntries(tb.body.lines.map((l: { code: string; closing: number }) => [l.code, l.closing]));
     expect(by).toMatchObject({ '1020': 11_100_000, '1010': 500_000, '1145': 500_000, '2100': -1_600_000, '4010': -6_000_000, '4000': -4_000_000, '4040': -500_000 });
     expect(by['1100'] ?? 0).toBe(0);
   });
 
   it('refuses postings into a locked period', async () => {
     await pg.query(`insert into period_locks (company_id, locked_through, locked_by) select $1, '2026-10-31', user_id from memberships where company_id = $1 limit 1`, [companyId]);
-    const res = await owner.post(`${base()}/invoices`, { client: 'Late Ltd', issueDate: '2026-10-15', lines: [{ description: 'Old work', net: 100_000, vat: 'standard' }] });
+    const res = await owner.post(`${base()}/invoices`, { clientId: ids.x, issueDate: '2026-10-15', lines: [{ description: 'Old work', net: 100_000, vat: 'standard' }] });
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe('PERIOD_LOCKED');
   });
@@ -301,7 +311,7 @@ describe('invoices and payments through the ledger', () => {
     expect(inv.body.receipts).toHaveLength(1);
     expect((await v.post(`${base()}/invoices/${invoiceId}/receipts`, { date: '2026-11-26', channel: 'bank', amount: 100 })).status).toBe(403);
     expect((await v.get(`${base()}/reports/trial-balance`)).status).toBe(200);
-    const create = await v.post(`${base()}/invoices`, { client: 'X', issueDate: '2026-11-19', lines: [{ description: 'a', net: 100, vat: 'standard' }] });
+    const create = await v.post(`${base()}/invoices`, { clientId: ids.x, issueDate: '2026-11-19', lines: [{ description: 'a', net: 100, vat: 'standard' }] });
     expect(create.status).toBe(403);
     expect(create.body.error.message).toMatch(/create invoices/);
   });

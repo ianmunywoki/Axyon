@@ -191,10 +191,14 @@ describe('home', () => {
     expect(empty.receivables.total).toBe(0);
     expect(empty.attention).toEqual([]);
 
+    const client = async (name: string, kraPin: string) => (await c.post(`${base}/clients`, { name, kraPin })).body.id as string;
+    const savannah = await client('Savannah Telecom', 'P051200001A');
+    const twiga = await client('Twiga Fresh', 'P051200002B');
+    const tausi = await client('Tausi Hotels', 'P051200003C');
     const issue = (body: object) => c.post(`${base}/invoices`, body);
-    const a = (await issue({ client: 'Savannah Telecom', issueDate: '2026-10-20', dueDate: '2026-11-07', lines: [{ description: 'Support', net: 5_000_000, vat: 'standard', division: 'Managed Services' }] })).body;
-    const b = (await issue({ client: 'Twiga Fresh', issueDate: '2026-11-10', dueDate: '2026-11-21', lines: [{ description: 'Website', net: 3_000_000, vat: 'standard', account: '4010', division: 'Digital' }] })).body;
-    await issue({ client: 'Tausi Hotels', issueDate: '2026-11-12', lines: [{ description: 'Security review', net: 2_000_000, vat: 'standard', division: 'Cybersecurity' }] });
+    const a = (await issue({ clientId: savannah, issueDate: '2026-10-20', dueDate: '2026-11-07', lines: [{ description: 'Support', net: 5_000_000, vat: 'standard', division: 'Managed Services' }] })).body;
+    const b = (await issue({ clientId: twiga, issueDate: '2026-11-10', dueDate: '2026-11-21', lines: [{ description: 'Website', net: 3_000_000, vat: 'standard', account: '4010', division: 'Digital' }] })).body;
+    await issue({ clientId: tausi, issueDate: '2026-11-12', lines: [{ description: 'Security review', net: 2_000_000, vat: 'standard', division: 'Cybersecurity' }] });
     await c.post(`${base}/invoices/${b.id}/receipts`, { date: '2026-11-15', channel: 'mpesa', amount: 1_000_000, reference: 'QFT1' });
 
     const h = (await c.get(`${base}/home`)).body;

@@ -51,12 +51,13 @@ export async function signUp(deps: Deps, input: SignUpInput): Promise<{ companyI
          values ($1::uuid, $2::uuid, $3, 'trialing', $4, $5::date)`,
         [ids.subscription, ids.workspace, input.plan, String(input.billingEmail ?? email).trim().toLowerCase(), trialEnds],
       );
-      await sql.query(
-        `insert into companies (id, workspace_id, subscription_id, legal_name, kra_pin) values ($1::uuid, $2::uuid, $3::uuid, $4, $5)`,
-        [ids.company, ids.workspace, ids.subscription, companyName, kraPin],
-      );
       await sql.query(`insert into users (id, email, display_name) values ($1::uuid, $2, $3)`, [ids.user, email, ownerName]);
       await sql.query(`insert into user_credentials (user_id, password_hash) values ($1::uuid, $2)`, [ids.user, passwordHash]);
+      // The person who registers the company is its owner: they alone can appoint the brand manager.
+      await sql.query(
+        `insert into companies (id, workspace_id, subscription_id, legal_name, kra_pin, owner_user_id) values ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::uuid)`,
+        [ids.company, ids.workspace, ids.subscription, companyName, kraPin, ids.user],
+      );
 
       let ownerRole = '';
       for (const role of SYSTEM_ROLES) {

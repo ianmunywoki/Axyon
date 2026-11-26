@@ -1,0 +1,449 @@
+import { Ledger, plSection, profitAndLoss, profitabilityBy, type Account, type Basis, type SourceType } from '@axyon/ledger';
+import type { Sql } from '../db.js';
+import type { Deps } from '../deps.js';
+import { badRequest, notFound, unprocessable } from '../errors.js';
+import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
+import { assertCan, type Actor } from './permissions.js';
+import { addDays, assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
+
+const CASH_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030']);
+
+const monthStart = (date: string) => `${date.slice(0, 8)}01`;
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
+
+function period(deps: Deps, from: unknown, to: unknown) {
+  const end = to === undefined || to === '' ? kenyaDate(deps.now()) : assertDate(to, 'End date');
+  const start = from === undefined || from === '' ? monthStart(end) : assertDate(from, 'Start date');
+  if (start > end) throw badRequest('INVALID_PERIOD', 'The start date is after the end date');
+  return { from: start, to: end };
+}
+
+/** The period of the same length just before, or the same dates a year earlier. */
+function comparePeriod(from: string, to: string, compare: string) {
+  if (compare === 'last_year') {
+    const back = (d: string) => `${Number(d.slice(0, 4)) - 1}${d.slice(4)}`.replace(/-02-29$/, '-02-28');
+    return { from: back(from), to: back(to) };
+  }
+  if (compare === 'previous') {
+    // Whole months compare with the month(s) before; any other range with the same number of days before it.
+    const isMonthStart = from.endsWith('-01');
+    const nextDay = addDays(to, 1);
+    if (isMonthStart && nextDay.endsWith('-01')) {
+      const months = (Number(nextDay.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(nextDay.slice(5, 7)) - Number(from.slice(5, 7));
+      const d = new Date(Date.UTC(Number(from.slice(0, 4)), Number(from.slice(5, 7)) - 1 - months, 1));
+      return { from: d.toISOString().slice(0, 10), to: addDays(from, -1) };
+    }
+    const days = daysBetween(from, to) + 1;
+    return { from: addDays(from, -days), to: addDays(from, -1) };
+  }
+  return null;
+}
+
+// ------------------------------------------------------------- trial balance
+
+export interface TrialBalanceRow {
+  code: string;
+  name: string;
+  type: Account['type'];
+  contra: boolean;
+  /** Balances are signed: positive is a debit balance, negative a credit balance. */
+  opening: number;
+  debit: number;
+  credit: number;
+  closing: number;
+  /** Net effect of adjusting entries in the period. */
+  adjustments: number;
+  /** Closing balance before adjusting entries. */
+  unadjusted: number;
+  compare: number | null;
+  review: { by: string; at: string; note: string | null } | null;
+}
+
+export async function trialBalance(sql: Sql, deps: Deps, actor: Actor, opts: { from?: string; to?: string; compare?: string } = {}) {
+  assertCan(actor, 'reports', 'view');
+  const { from, to } = period(deps, opts.from, opts.to);
+  const compare = opts.compare && opts.compare !== 'none' ? comparePeriod(from, to, opts.compare) : null;
+  if (opts.compare && !['none', 'previous', 'last_year'].includes(opts.compare)) throw badRequest('INVALID_COMPARE', 'Compare with none, previous or last_year');
+
+  const { rows } = await sql.query<{ code: string; name: string; type: Account['type']; is_contra: boolean; opening: string; dr: string; cr: string; adj: string; cmp: string }>(
+    `select a.code, a.name, a.type, a.is_contra,
+            coalesce(sum(l.debit_minor - l.credit_minor) filter (where e.entry_date < $1::date), 0)::text as opening,
+            coalesce(sum(l.debit_minor) filter (where e.entry_date between $1::date and $2::date), 0)::text as dr,
+            coalesce(sum(l.credit_minor) filter (where e.entry_date between $1::date and $2::date), 0)::text as cr,
+            coalesce(sum(l.debit_minor - l.credit_minor) filter (where e.entry_date between $1::date and $2::date and e.is_adjusting), 0)::text as adj,
+            coalesce(sum(l.debit_minor - l.credit_minor) filter (where $3::date is not null and e.entry_date <= $3::date), 0)::text as cmp
+       from accounts a
+       left join journal_lines l on l.account_code = a.code
+       left join journal_entries e on e.id = l.entry_id
+      group by a.code, a.name, a.type, a.is_contra
+      order by a.code`,
+    [from, to, compare?.to ?? null],
+  );
+
+  const { rows: reviews } = await sql.query<{ account_code: string; by: string; at: string; note: string | null }>(
+    `select r.account_code, u.display_name as by, r.reviewed_at::text as at, r.note
+       from account_reviews r join users u on u.id = r.reviewed_by where r.period_end = $1::date`,
+    [to],
+  );
+  const reviewed = new Map(reviews.map((r) => [r.account_code, { by: r.by, at: r.at, note: r.note }]));
+
+  const lines: TrialBalanceRow[] = rows
+    .map((r) => {
+      const opening = Number(r.opening);
+      const debit = Number(r.dr);
+      const credit = Number(r.cr);
+      const closing = opening + debit - credit;
+      const adjustments = Number(r.adj);
+      return {
+        code: r.code,
+        name: r.name,
+        type: r.type,
+        contra: r.is_contra,
+        opening,
+        debit,
+        credit,
+        closing,
+        adjustments,
+        unadjusted: closing - adjustments,
+        compare: compare ? Number(r.cmp) : null,
+        review: reviewed.get(r.code) ?? null,
+      };
+    })
+    .filter((r) => r.opening || r.debit || r.credit || r.closing || r.compare);
+
+  const sumDr = (pick: (r: TrialBalanceRow) => number) => lines.reduce((t, r) => t + Math.max(pick(r), 0), 0);
+  const sumCr = (pick: (r: TrialBalanceRow) => number) => lines.reduce((t, r) => t + Math.max(-pick(r), 0), 0);
+  const totals = {
+    closingDebit: sumDr((r) => r.closing),
+    closingCredit: sumCr((r) => r.closing),
+    openingDebit: sumDr((r) => r.opening),
+    openingCredit: sumCr((r) => r.opening),
+    periodDebit: lines.reduce((t, r) => t + r.debit, 0),
+    periodCredit: lines.reduce((t, r) => t + r.credit, 0),
+    unadjustedDebit: sumDr((r) => r.unadjusted),
+    unadjustedCredit: sumCr((r) => r.unadjusted),
+    adjustmentsDebit: lines.reduce((t, r) => t + Math.max(r.adjustments, 0), 0),
+    adjustmentsCredit: lines.reduce((t, r) => t + Math.max(-r.adjustments, 0), 0),
+    compareDebit: compare ? sumDr((r) => r.compare ?? 0) : null,
+    compareCredit: compare ? sumCr((r) => r.compare ?? 0) : null,
+  };
+
+  const notes = await trialBalanceNotes(sql, lines, to, totals.closingDebit - totals.closingCredit);
+  const { rows: lock } = await sql.query<{ locked_through: string }>(`select locked_through::text as locked_through from period_locks`);
+
+  return {
+    from,
+    to,
+    compare,
+    lines,
+    totals,
+    balanced: totals.closingDebit === totals.closingCredit,
+    notes,
+    lockedThrough: lock[0]?.locked_through ?? null,
+    reviewedCount: lines.filter((l) => l.review).length,
+    canReview: actor.can('reports', 'edit'),
+    canLock: actor.can('reports', 'approve'),
+  };
+}
+
+export interface ReportNote {
+  tone: 'warning' | 'critical' | 'info';
+  account?: string;
+  text: string;
+  invoices?: { id: string; number: string }[];
+}
+
+/** Things an accountant would want flagged before signing off. */
+async function trialBalanceNotes(sql: Sql, lines: TrialBalanceRow[], to: string, difference: number): Promise<ReportNote[]> {
+  const notes: ReportNote[] = [];
+  const kes = (minor: number) => `KES ${(Math.abs(minor) / 100).toLocaleString('en-KE', { maximumFractionDigits: 0 })}`;
+  if (difference !== 0) {
+    notes.push({ tone: 'critical', text: `Debits and credits differ by ${kes(difference)}. Contact support: this should never happen.` });
+  }
+  const pending = lines.find((l) => l.code === '1145');
+  if (pending && pending.closing > 0) {
+    const { rows } = await sql.query<{ id: string; number: string }>(
+      `select distinct i.id, i.number from receipts r join invoices i on i.id = r.invoice_id
+        where r.withheld_income_tax_minor > 0 and r.receipt_date <= $1::date order by i.number limit 8`,
+      [to],
+    );
+    notes.push({
+      tone: 'warning',
+      account: '1145',
+      text: `${kes(pending.closing)} of tax withheld by clients has no certificate yet. You can only claim it against your income tax once the client's certificate is in.`,
+      invoices: rows,
+    });
+  }
+  for (const l of lines) {
+    if (CASH_ACCOUNTS.has(l.code) && l.closing < 0) {
+      notes.push({ tone: 'critical', account: l.code, text: `${l.name} shows a credit balance of ${kes(l.closing)}: more paid out than came in. Check for a missing receipt or a payment posted twice.` });
+    }
+  }
+  const obe = lines.find((l) => l.code === '3400');
+  if (obe && obe.closing !== 0) {
+    notes.push({ tone: 'info', account: '3400', text: `Opening balance equity holds ${kes(obe.closing)}. Your accountant should move it to share capital or retained earnings.` });
+  }
+  const receivable = lines.find((l) => l.code === '1100');
+  if (receivable && receivable.closing < 0) {
+    notes.push({ tone: 'warning', account: '1100', text: `Trade receivables are in credit (${kes(receivable.closing)}): a client may have paid more than they owe.` });
+  }
+  return notes;
+}
+
+// ------------------------------------------------------ account transactions
+
+export async function accountTransactions(sql: Sql, deps: Deps, actor: Actor, code: string, opts: { from?: string; to?: string } = {}) {
+  assertCan(actor, 'reports', 'view');
+  if (!/^[0-9]{4}$/.test(code)) throw notFound('Account');
+  const { from, to } = period(deps, opts.from, opts.to);
+  const { rows: acc } = await sql.query<{ code: string; name: string; type: string }>(`select code, name, type from accounts where code = $1`, [code]);
+  if (!acc[0]) throw notFound('Account');
+  const { rows: op } = await sql.query<{ opening: string }>(
+    `select coalesce(sum(l.debit_minor - l.credit_minor), 0)::text as opening
+       from journal_lines l join journal_entries e on e.id = l.entry_id
+      where l.account_code = $1 and e.entry_date < $2::date`,
+    [code, from],
+  );
+  const { rows } = await sql.query<{ entry_id: string; seq: string; entry_date: string; memo: string; source_type: SourceType; source_id: string; document_id: string | null; is_adjusting: boolean; debit_minor: string; credit_minor: string; client: string | null; division: string | null; line_memo: string | null }>(
+    `select e.id as entry_id, e.seq::text as seq, e.entry_date::text as entry_date, e.memo, e.source_type, e.source_id, e.document_id, e.is_adjusting,
+            l.debit_minor::text as debit_minor, l.credit_minor::text as credit_minor, l.client, l.division, l.memo as line_memo
+       from journal_lines l join journal_entries e on e.id = l.entry_id
+      where l.account_code = $1 and e.entry_date between $2::date and $3::date
+      order by e.entry_date, e.seq, l.line_no
+      limit 2000`,
+    [code, from, to],
+  );
+  const invoiceIds = [...new Set(rows.map((r) => (r.source_type === 'invoice' ? r.source_id : r.document_id)).filter(isUuid))];
+  const numbers = new Map<string, string>();
+  if (invoiceIds.length) {
+    const { rows: inv } = await sql.query<{ id: string; number: string }>(`select id, number from invoices where id = any($1::uuid[])`, [invoiceIds]);
+    for (const i of inv) numbers.set(i.id, i.number);
+  }
+  const { rows: cl } = await sql.query<{ code: string; name: string }>(`select code, name from clients`);
+  const clientNames = new Map(cl.map((c) => [c.code, c.name]));
+
+  let balance = Number(op[0]!.opening);
+  const opening = balance;
+  const transactions = rows.map((r) => {
+    const debit = Number(r.debit_minor);
+    const credit = Number(r.credit_minor);
+    balance += debit - credit;
+    const invoiceId = r.source_type === 'invoice' ? r.source_id : r.document_id;
+    return {
+      entryId: r.entry_id,
+      seq: Number(r.seq),
+      date: r.entry_date,
+      memo: r.line_memo ?? r.memo,
+      entryMemo: r.memo,
+      source: r.source_type,
+      adjusting: r.is_adjusting,
+      invoice: isUuid(invoiceId) && numbers.has(invoiceId) ? { id: invoiceId, number: numbers.get(invoiceId)! } : null,
+      client: r.client ? { code: r.client, name: clientNames.get(r.client) ?? r.client } : null,
+      division: r.division,
+      debit,
+      credit,
+      balance,
+    };
+  });
+  return { account: acc[0], from, to, opening, closing: balance, transactions };
+}
+
+// --------------------------------------------------------- profit and loss
+
+/** Rebuild the company's ledger in memory from the database, for reports that need every entry. */
+async function loadLedger(sql: Sql, companyId: string): Promise<Ledger> {
+  const base = await ledgerFor(sql, companyId);
+  const ledger = new Ledger({ companyId, accounts: base.chart.map((a) => ({ ...a, active: true })) });
+  const { rows: entries } = await sql.query<{ id: string; entry_date: string; memo: string; source_type: SourceType; source_id: string; document_id: string | null; prepared_by: string; approved_by: string | null }>(
+    `select id, entry_date::text as entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by from journal_entries order by seq`,
+  );
+  const { rows: lines } = await sql.query<{ entry_id: string; account_code: string; debit_minor: string; credit_minor: string; division: string | null; client: string | null; project: string | null; service: string | null }>(
+    `select entry_id, account_code, debit_minor::text as debit_minor, credit_minor::text as credit_minor, division, client, project, service
+       from journal_lines order by entry_id, line_no`,
+  );
+  const byEntry = new Map<string, typeof lines>();
+  for (const l of lines) byEntry.set(l.entry_id, [...(byEntry.get(l.entry_id) ?? []), l]);
+  for (const e of entries) {
+    ledger.post({
+      date: e.entry_date,
+      memo: e.memo,
+      source: { type: e.source_type, id: e.source_id, ...(e.document_id ? { documentId: e.document_id } : {}) },
+      preparedBy: e.prepared_by,
+      ...(e.approved_by ? { approvedBy: e.approved_by } : {}),
+      lines: (byEntry.get(e.id) ?? []).map((l) => ({
+        account: l.account_code,
+        ...(Number(l.debit_minor) ? { debit: Number(l.debit_minor) } : { credit: Number(l.credit_minor) }),
+        dimensions: {
+          ...(l.division ? { division: l.division } : {}),
+          ...(l.client ? { client: l.client } : {}),
+          ...(l.project ? { project: l.project } : {}),
+          ...(l.service ? { service: l.service } : {}),
+        },
+      })),
+    });
+  }
+  return ledger;
+}
+
+const PL_SECTIONS = [
+  { key: 'revenue', label: 'Income', sign: 1 },
+  { key: 'costOfServices', label: 'Cost of delivering services', sign: -1 },
+  { key: 'operatingExpenses', label: 'Running costs', sign: -1 },
+  { key: 'otherIncome', label: 'Other income', sign: 1 },
+  { key: 'otherExpenses', label: 'Other costs', sign: -1 },
+  { key: 'tax', label: 'Tax', sign: -1 },
+] as const;
+
+export async function profitAndLossReport(sql: Sql, deps: Deps, actor: Actor, opts: { from?: string; to?: string; basis?: string; division?: string; compare?: string } = {}) {
+  assertCan(actor, 'reports', 'view');
+  const { from, to } = period(deps, opts.from, opts.to);
+  const basis = (opts.basis ?? 'accrual') as Basis;
+  if (!['accrual', 'cash'].includes(basis)) throw badRequest('INVALID_BASIS', 'Basis is accrual or cash');
+  const division = optionalText(opts.division, 100, 'Division');
+  const compare = opts.compare && opts.compare !== 'none' ? comparePeriod(from, to, opts.compare) : null;
+
+  const ledger = await loadLedger(sql, actor.companyId);
+  const filter = division ? { division } : undefined;
+  const now = profitAndLoss(ledger, { from, to, basis, ...(filter ? { filter } : {}) });
+  const before = compare ? profitAndLoss(ledger, { from: compare.from, to: compare.to, basis, ...(filter ? { filter } : {}) }) : null;
+  const names = new Map(ledger.chart.map((a) => [a.code, a.name]));
+
+  const sections = PL_SECTIONS.map((s) => {
+    const codes = new Set<string>();
+    for (const m of [now.byAccount, before?.byAccount]) for (const [code] of m ?? []) if (plSection(code) === s.key) codes.add(code);
+    const accounts = [...codes]
+      .sort()
+      .map((code) => ({ code, name: names.get(code) ?? code, amount: now.byAccount.get(code) ?? 0, compare: before ? before.byAccount.get(code) ?? 0 : null }))
+      .filter((a) => a.amount || a.compare);
+    return {
+      key: s.key,
+      label: s.label,
+      accounts,
+      total: accounts.reduce((t, a) => t + a.amount, 0),
+      compareTotal: before ? accounts.reduce((t, a) => t + (a.compare ?? 0), 0) : null,
+    };
+  }).filter((s) => s.accounts.length);
+
+  const pick = (p: typeof now) => ({
+    revenue: p.revenue,
+    grossProfit: p.grossProfit,
+    operatingProfit: p.operatingProfit,
+    profitBeforeTax: p.profitBeforeTax,
+    profitAfterTax: p.profitAfterTax,
+  });
+  const byDivision = division ? [] : profitabilityBy(ledger, 'division', { from, to, basis }).filter((d) => d.revenue || d.directCost);
+  return { from, to, basis, division, compare, sections, totals: pick(now), compareTotals: before ? pick(before) : null, byDivision };
+}
+
+// --------------------------------------------------------- aged receivables
+
+export async function agedReceivables(sql: Sql, deps: Deps, actor: Actor, opts: { asOf?: string } = {}) {
+  assertCan(actor, 'reports', 'view');
+  const asOf = opts.asOf ? assertDate(opts.asOf, 'Date') : kenyaDate(deps.now());
+  const { rows } = await sql.query<{ id: string; number: string; client: string; client_id: string | null; code: string | null; due_date: string; gross_minor: string; settled: string }>(
+    `select i.id, i.number, i.client, i.client_id, i.client_details->>'code' as code, i.due_date::text as due_date, i.gross_minor::text as gross_minor,
+            coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r
+                       where r.invoice_id = i.id and r.receipt_date <= $1::date), 0)::text as settled
+       from invoices i
+      where i.status <> 'void' and i.issue_date <= $1::date`,
+    [asOf],
+  );
+  const BUCKETS = ['current', 'd1_30', 'd31_60', 'd61_90', 'd90plus'] as const;
+  type Bucket = (typeof BUCKETS)[number];
+  const bucketOf = (dueDate: string): Bucket => {
+    const late = daysBetween(dueDate, asOf);
+    if (late <= 0) return 'current';
+    if (late <= 30) return 'd1_30';
+    if (late <= 60) return 'd31_60';
+    if (late <= 90) return 'd61_90';
+    return 'd90plus';
+  };
+  const empty = () => Object.fromEntries(BUCKETS.map((b) => [b, 0])) as Record<Bucket, number>;
+  const byClient = new Map<string, { clientId: string | null; code: string | null; name: string; buckets: Record<Bucket, number>; total: number; invoices: { id: string; number: string; dueDate: string; outstanding: number; bucket: Bucket }[] }>();
+  const totals = empty();
+  for (const r of rows) {
+    const outstanding = Number(r.gross_minor) - Number(r.settled);
+    if (outstanding <= 0) continue;
+    const key = r.client_id ?? `name:${r.client}`;
+    const entry = byClient.get(key) ?? { clientId: r.client_id, code: r.code, name: r.client, buckets: empty(), total: 0, invoices: [] };
+    const b = bucketOf(r.due_date);
+    entry.buckets[b] += outstanding;
+    entry.total += outstanding;
+    entry.invoices.push({ id: r.id, number: r.number, dueDate: r.due_date, outstanding, bucket: b });
+    totals[b] += outstanding;
+    byClient.set(key, entry);
+  }
+  const clients = [...byClient.values()].sort((a, b) => b.total - a.total);
+  return { asOf, clients, totals, total: Object.values(totals).reduce((t, v) => t + v, 0) };
+}
+
+// ------------------------------------------------------------ manual journals
+
+export interface JournalInput {
+  date: string;
+  memo: string;
+  /** Adjusting entries (depreciation, accruals, corrections) show separately in the adjusted trial balance. */
+  adjusting?: boolean;
+  lines: { account: string; debit?: number; credit?: number; division?: string; memo?: string }[];
+}
+
+export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: JournalInput) {
+  assertCan(actor, 'journals', 'create');
+  const date = assertDate(input?.date, 'Date');
+  const memo = optionalText(input.memo, 300, 'Description');
+  if (!memo) throw badRequest('INVALID_MEMO', 'Describe the journal');
+  if (!Array.isArray(input.lines) || input.lines.length < 2 || input.lines.length > 100) throw badRequest('INVALID_LINES', 'A journal needs between 2 and 100 lines');
+  const lines = input.lines.map((l, i) => {
+    const debit = l.debit ? assertAmount(l.debit, `Line ${i + 1} debit`) : 0;
+    const credit = l.credit ? assertAmount(l.credit, `Line ${i + 1} credit`) : 0;
+    if ((debit > 0) === (credit > 0)) throw badRequest('INVALID_LINES', `Line ${i + 1} needs a debit or a credit, not both`);
+    const division = optionalText(l.division, 100, 'Division');
+    return { account: String(l.account), ...(debit ? { debit } : { credit }), dimensions: division ? { division } : {}, ...(l.memo ? { memo: String(l.memo).slice(0, 200) } : {}) };
+  });
+  await lockCompany(sql, actor.companyId);
+  const ledger = await ledgerFor(sql, actor.companyId);
+  const id = await postEntry(sql, deps, ledger, actor, { date, memo, lines, source: { type: 'journal', id: deps.newId() }, preparedBy: actor.userId }, { adjusting: Boolean(input.adjusting) });
+  await audit(sql, actor, 'journal.posted', 'journal_entry', id, { date, memo, adjusting: Boolean(input.adjusting) });
+  return { id };
+}
+
+// ----------------------------------------------------- review and period lock
+
+export async function reviewAccount(sql: Sql, actor: Actor, input: { periodEnd?: string; code?: string; reviewed?: boolean; note?: string | null }) {
+  assertCan(actor, 'reports', 'edit');
+  const periodEnd = assertDate(input?.periodEnd, 'Period end');
+  const code = String(input.code ?? '');
+  const { rows } = await sql.query(`select 1 from accounts where code = $1`, [code]);
+  if (!rows[0]) throw notFound('Account');
+  if (input.reviewed === false) {
+    await sql.query(`delete from account_reviews where period_end = $1::date and account_code = $2`, [periodEnd, code]);
+  } else {
+    const note = optionalText(input.note, 500, 'Note');
+    await sql.query(
+      `insert into account_reviews (company_id, period_end, account_code, reviewed_by, note) values ($1::uuid, $2::date, $3, $4::uuid, $5)
+       on conflict (company_id, period_end, account_code) do update set reviewed_by = excluded.reviewed_by, reviewed_at = now(), note = excluded.note`,
+      [actor.companyId, periodEnd, code, actor.userId, note],
+    );
+  }
+  await audit(sql, actor, input.reviewed === false ? 'report.review_cleared' : 'report.account_reviewed', 'account', code, { periodEnd });
+  return { ok: true };
+}
+
+/** Close the books up to a date: nothing can be posted on or before it afterwards. Locks only move forward. */
+export async function lockPeriod(sql: Sql, deps: Deps, actor: Actor, input: { through?: string }) {
+  assertCan(actor, 'reports', 'approve');
+  const through = assertDate(input?.through, 'Lock date');
+  if (through > kenyaDate(deps.now())) throw badRequest('INVALID_LOCK', 'You can only lock dates that have passed');
+  const { rows } = await sql.query<{ locked_through: string }>(`select locked_through::text as locked_through from period_locks`);
+  if (rows[0] && through <= rows[0].locked_through) {
+    throw unprocessable('PERIOD_LOCKED', `The books are already locked through ${rows[0].locked_through}. Locks only move forward.`);
+  }
+  await sql.query(
+    `insert into period_locks (company_id, locked_through, locked_by) values ($1::uuid, $2::date, $3::uuid)
+     on conflict (company_id) do update set locked_through = excluded.locked_through, locked_by = excluded.locked_by, locked_at = now()`,
+    [actor.companyId, through, actor.userId],
+  );
+  await audit(sql, actor, 'books.locked', 'company', actor.companyId, { through });
+  return { lockedThrough: through };
+}
+

@@ -1,6 +1,6 @@
 import type { Sql } from '../db.js';
 import { badRequest } from '../errors.js';
-import { assertCan, type Actor } from './permissions.js';
+import { assertCan, assertCanBrand, type Actor } from './permissions.js';
 
 // ------------------------------------------------------------------ colour
 
@@ -46,6 +46,8 @@ export interface Look {
   warmth: number;
   pattern: 'none' | 'dots';
   documentFooter: string | null;
+  /** Documents use Axyon's built-in design (logo and colours) or the company's uploaded letterhead. */
+  documentStyle: 'axyon' | 'letterhead';
   hasLogo: boolean;
   logoVersion: string | null;
 }
@@ -59,11 +61,18 @@ const DEFAULT_LOOK = {
   warmth: 30,
   pattern: 'none',
   document_footer: null,
+  document_style: 'axyon',
   has_logo: false,
   logo_version: null,
 };
 
-type LookRow = typeof DEFAULT_LOOK & { action_source: Look['actionSource']; pattern: Look['pattern']; document_footer: string | null; logo_version: string | null };
+type LookRow = typeof DEFAULT_LOOK & {
+  action_source: Look['actionSource'];
+  pattern: Look['pattern'];
+  document_footer: string | null;
+  document_style: Look['documentStyle'];
+  logo_version: string | null;
+};
 
 function toLook(r: LookRow): Look {
   const source = r.action_source === 'primary' ? r.primary_color : r.action_source === 'ink' ? r.ink_color : r.secondary_color;
@@ -77,6 +86,7 @@ function toLook(r: LookRow): Look {
     warmth: r.warmth,
     pattern: r.pattern,
     documentFooter: r.document_footer,
+    documentStyle: r.document_style,
     hasLogo: r.has_logo,
     logoVersion: r.logo_version,
   };
@@ -86,7 +96,7 @@ function toLook(r: LookRow): Look {
 export async function getLook(sql: Sql): Promise<Look> {
   const { rows } = await sql.query<LookRow>(
     `select primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, document_footer,
-            logo is not null as has_logo, extract(epoch from logo_updated_at)::bigint::text as logo_version
+            document_style, logo is not null as has_logo, extract(epoch from logo_updated_at)::bigint::text as logo_version
        from company_branding`,
   );
   return toLook((rows[0] as LookRow | undefined) ?? (DEFAULT_LOOK as LookRow));
@@ -101,10 +111,11 @@ export interface LookInput {
   warmth?: number;
   pattern?: string;
   documentFooter?: string | null;
+  documentStyle?: string;
 }
 
 export async function updateLook(sql: Sql, actor: Actor, input: LookInput): Promise<Look> {
-  assertCan(actor, 'settings', 'edit');
+  assertCanBrand(actor);
   const current = await getLook(sql);
   const color = (v: unknown, fallback: string, label: string) => {
     if (v === undefined) return fallback;
@@ -121,22 +132,28 @@ export async function updateLook(sql: Sql, actor: Actor, input: LookInput): Prom
     warmth: input.warmth ?? current.warmth,
     pattern: input.pattern ?? current.pattern,
     footer: input.documentFooter === undefined ? current.documentFooter : input.documentFooter ? String(input.documentFooter).trim() : null,
+    style: input.documentStyle ?? current.documentStyle,
   };
+  if (!['axyon', 'letterhead'].includes(next.style)) throw badRequest('INVALID_DOCUMENT_STYLE', 'Documents use the Axyon design or your letterhead');
+  if (next.style === 'letterhead') {
+    const { rows } = await sql.query(`select 1 from letterheads where active`);
+    if (rows.length === 0) throw badRequest('NO_LETTERHEAD', 'Upload a letterhead first');
+  }
   if (!['primary', 'secondary', 'ink'].includes(next.source)) throw badRequest('INVALID_ACTION_SOURCE', 'Buttons can use the primary, secondary or ink colour');
   if (!Number.isInteger(next.warmth) || next.warmth < 0 || next.warmth > 100) throw badRequest('INVALID_WARMTH', 'Warmth goes from 0 to 100');
   if (!['none', 'dots'].includes(next.pattern)) throw badRequest('INVALID_PATTERN', 'Pattern is none or dots');
   if (next.footer && next.footer.length > 200) throw badRequest('INVALID_FOOTER', 'Keep the footer under 200 characters');
 
   await sql.query(
-    `insert into company_branding (company_id, primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, document_footer, updated_at, updated_by)
-     values ($1::uuid, $2, $3, $4, $5, $6, $7::int, $8, $9, now(), $10::uuid)
+    `insert into company_branding (company_id, primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, document_footer, document_style, updated_at, updated_by)
+     values ($1::uuid, $2, $3, $4, $5, $6, $7::int, $8, $9, $11, now(), $10::uuid)
      on conflict (company_id) do update set primary_color = excluded.primary_color, secondary_color = excluded.secondary_color,
        ink_color = excluded.ink_color, neutral_color = excluded.neutral_color, action_source = excluded.action_source,
        warmth = excluded.warmth, pattern = excluded.pattern, document_footer = excluded.document_footer,
-       updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-    [actor.companyId, next.primary, next.secondary, next.ink, next.neutral, next.source, next.warmth, next.pattern, next.footer, actor.userId],
+       document_style = excluded.document_style, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+    [actor.companyId, next.primary, next.secondary, next.ink, next.neutral, next.source, next.warmth, next.pattern, next.footer, actor.userId, next.style],
   );
-  await audit(sql, actor, 'company.look_updated', { primary: next.primary, secondary: next.secondary, action: next.source });
+  await audit(sql, actor, 'company.look_updated', { primary: next.primary, secondary: next.secondary, action: next.source, documents: next.style });
   return getLook(sql);
 }
 
@@ -153,7 +170,7 @@ export function sniffImage(buf: Buffer): 'image/png' | 'image/jpeg' | 'image/web
 }
 
 export async function setLogo(sql: Sql, actor: Actor, dataUrl: unknown): Promise<Look> {
-  assertCan(actor, 'settings', 'edit');
+  assertCanBrand(actor);
   const m = /^data:([a-z/+.-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl ?? ''));
   if (!m) throw badRequest('INVALID_LOGO', 'Upload a PNG, JPEG or WebP image');
   const buf = Buffer.from(m[2]!, 'base64');
@@ -172,7 +189,7 @@ export async function setLogo(sql: Sql, actor: Actor, dataUrl: unknown): Promise
 }
 
 export async function removeLogo(sql: Sql, actor: Actor): Promise<Look> {
-  assertCan(actor, 'settings', 'edit');
+  assertCanBrand(actor);
   await sql.query(`update company_branding set logo = null, logo_type = null, logo_updated_at = now(), updated_at = now(), updated_by = $1::uuid`, [actor.userId]);
   await audit(sql, actor, 'company.logo_removed', {});
   return getLook(sql);
