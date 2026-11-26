@@ -1,73 +1,102 @@
 'use client';
 
-import { FileText, Plus } from 'lucide-react';
+import { FileText, List, Plus, Search } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { useState } from 'react';
+import { Suspense, useMemo, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
+import { useCompany } from '@/components/Shell';
 import { StatusChip } from '@/components/StatusChip';
 import type { InvoiceSummary } from '@/lib/api';
-import { formatDate, formatMoney, todayIso } from '@/lib/money';
+import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 
 const FILTERS = [
   { value: '', label: 'All' },
-  { value: 'issued', label: 'Unpaid' },
-  { value: 'part_paid', label: 'Part paid' },
+  { value: 'open', label: 'Unpaid' },
+  { value: 'overdue', label: 'Overdue' },
   { value: 'paid', label: 'Paid' },
 ];
 
 export default function InvoicesPage() {
+  return (
+    <Suspense fallback={<main className="page muted">Loading…</main>}>
+      <Invoices />
+    </Suspense>
+  );
+}
+
+function Invoices() {
   const { companyId } = useParams<{ companyId: string }>();
   const router = useRouter();
   const params = useSearchParams();
-  const [status, setStatus] = useState(params.get('status') ?? '');
-  // One request; the filters and the summary figures all come from the same list, so they always agree.
-  const { data: all, error, loading } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?limit=200`);
-  const data = all && (status ? all.filter((i) => i.status === status) : all);
+  const { can } = useCompany();
+  const [status, setStatus] = useState(params.get('status') === 'issued' ? 'open' : params.get('status') ?? '');
+  const [q, setQ] = useState('');
+  // One request; filters, search and the summary all come from the same list, so they always agree.
+  const { data: all, error, loading } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?limit=500`);
 
-  const today = todayIso();
-  const open = (all ?? []).filter((i) => i.status === 'issued' || i.status === 'part_paid');
-  const overdue = open.filter((i) => i.dueDate < today);
+  const open = (all ?? []).filter((i) => i.outstanding > 0 && i.status !== 'void');
+  const overdue = open.filter((i) => i.daysOverdue > 0);
+  const data = useMemo(() => {
+    let list = all ?? [];
+    if (status === 'open') list = list.filter((i) => i.outstanding > 0 && i.status !== 'void');
+    if (status === 'overdue') list = list.filter((i) => i.daysOverdue > 0);
+    if (status === 'paid') list = list.filter((i) => i.status === 'paid');
+    const needle = q.trim().toLowerCase();
+    if (needle) list = list.filter((i) => [i.number, i.client, i.clientCode ?? ''].some((s) => s.toLowerCase().includes(needle)));
+    return list;
+  }, [all, status, q]);
   const base = `/c/${companyId}/invoices`;
 
   return (
     <main className="page page-narrow">
       <div className="row-between">
         <h1 className="title">Invoices</h1>
-        <Link className="btn btn-primary" href={`${base}/new`}>
-          <Plus size={20} aria-hidden /> New invoice
-        </Link>
+        <div className="row">
+          <Link className="btn btn-ghost" href={`${base}/services`}><List size={16} aria-hidden /> Services list</Link>
+          {can('invoices:create') && (
+            <Link className="btn btn-primary" href={`${base}/new`}>
+              <Plus size={18} aria-hidden /> New invoice
+            </Link>
+          )}
+        </div>
       </div>
 
       <p className="lead">
         {all ? (
           open.length === 0 ? 'Every invoice is paid.' : (
             <>
-              <b className="figure" style={{ color: 'var(--ink)' }}>{open.length}</b> open
-              {overdue.length > 0 && <>, <b className="figure" style={{ color: 'var(--critical)' }}>{overdue.length} overdue</b></>}
-              {' '}· <span className="figure">{formatMoney(all.reduce((t, i) => t + i.gross, 0))}</span> invoiced in total.
+              Clients owe <b className="figure" style={{ color: 'var(--ink)' }}>{formatMoney(open.reduce((t, i) => t + i.outstanding, 0))}</b> on {open.length} invoice{open.length === 1 ? '' : 's'}
+              {overdue.length > 0 ? <>; <b className="figure" style={{ color: 'var(--critical)' }}>{formatMoney(overdue.reduce((t, i) => t + i.outstanding, 0))}</b> is overdue.</> : '.'}
             </>
           )
-        ) : '\u00a0'}
+        ) : ' '}
       </p>
 
-      <div className="row" role="group" aria-label="Filter by status">
-        {FILTERS.map((f) => (
-          <button key={f.value} className="btn" aria-pressed={status === f.value} style={status === f.value ? { background: 'var(--axis-soft)', borderColor: 'var(--axis)' } : undefined} onClick={() => setStatus(f.value)}>
-            {f.label}
-          </button>
-        ))}
+      <div className="row-between">
+        <div className="segmented" role="group" aria-label="Filter invoices">
+          {FILTERS.map((f) => (
+            <button key={f.value} aria-pressed={status === f.value} onClick={() => setStatus(f.value)}>
+              {f.label}
+              {f.value === 'overdue' && overdue.length > 0 && <span className="count">{overdue.length}</span>}
+            </button>
+          ))}
+        </div>
+        <div className="combo-input search">
+          <Search size={16} aria-hidden className="muted" />
+          <input className="input" aria-label="Search invoices" placeholder="Number, client or client ID" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
       </div>
 
       <ErrorNote message={error} />
 
-      {data && data.length === 0 ? (
+      {data.length === 0 && !loading ? (
         <div className="card empty">
           <FileText size={24} aria-hidden className="muted" />
-          <p className="heading">{status ? 'No invoices with this status' : 'No invoices yet'}</p>
-          {!status && <p className="muted">Issue your first invoice. Axyon posts it to your books and works out the VAT.</p>}
-          {!status && <Link className="btn btn-primary" href={`${base}/new`}>New invoice</Link>}
+          <p className="heading">{status || q ? 'Nothing matches' : 'No invoices yet'}</p>
+          {!status && !q && <p className="muted">Issue your first invoice. Axyon works out the VAT and posts it to your books.</p>}
+          {!status && !q && can('invoices:create') && <Link className="btn btn-primary" href={`${base}/new`}>New invoice</Link>}
         </div>
       ) : (
         <div className="table-wrap">
@@ -80,25 +109,27 @@ export default function InvoicesPage() {
                 <th>Due</th>
                 <th>Status</th>
                 <th className="num">Amount</th>
+                <th className="num">Still owed</th>
               </tr>
             </thead>
             <tbody>
-              {(data ?? []).map((inv) => {
-                const late = (inv.status === 'issued' || inv.status === 'part_paid') && inv.dueDate < today;
-                return (
-                  <tr key={inv.id} className="link" onClick={() => router.push(`${base}/${inv.id}`)}>
-                    <td className="mono"><Link href={`${base}/${inv.id}`}>{inv.number}</Link></td>
-                    <td>{inv.client}</td>
-                    <td>{formatDate(inv.issueDate)}</td>
-                    <td>
-                      {formatDate(inv.dueDate)}
-                      {late && <span className="chip tone-critical" style={{ marginLeft: 8 }}><span className="dot" aria-hidden />Overdue</span>}
-                    </td>
-                    <td><StatusChip status={inv.status} /></td>
-                    <td className="num figure">{formatMoney(inv.gross)}</td>
-                  </tr>
-                );
-              })}
+              {data.map((inv) => (
+                <tr key={inv.id} className="link" onClick={() => router.push(`${base}/${inv.id}`)}>
+                  <td className="mono"><Link href={`${base}/${inv.id}`}>{inv.number}</Link></td>
+                  <td>
+                    {inv.client}
+                    {inv.clientCode && <span className="code" style={{ display: 'block' }}>{inv.clientCode}</span>}
+                  </td>
+                  <td>{formatDate(inv.issueDate)}</td>
+                  <td>
+                    {formatDate(inv.dueDate)}
+                    {inv.daysOverdue > 0 && <span className="small" style={{ display: 'block', color: 'var(--critical)' }}>{inv.daysOverdue} day{inv.daysOverdue === 1 ? '' : 's'} late</span>}
+                  </td>
+                  <td><StatusChip status={inv.status} /></td>
+                  <td className="num figure">{formatMoney(inv.gross)}</td>
+                  <td className="num figure" style={{ color: inv.outstanding === 0 ? 'var(--ink-muted)' : undefined }}>{inv.outstanding === 0 ? '–' : formatMoney(inv.outstanding)}</td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>

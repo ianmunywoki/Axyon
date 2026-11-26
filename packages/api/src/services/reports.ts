@@ -1,7 +1,7 @@
-import { Ledger, plSection, profitAndLoss, profitabilityBy, type Account, type Basis, type SourceType } from '@axyon/ledger';
+import { Ledger, LedgerError, plSection, profitAndLoss, profitabilityBy, type Account, type Basis, type SourceType } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
-import { badRequest, notFound, unprocessable } from '../errors.js';
+import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
@@ -56,7 +56,7 @@ export interface TrialBalanceRow {
   /** Closing balance before adjusting entries. */
   unadjusted: number;
   compare: number | null;
-  review: { by: string; at: string; note: string | null } | null;
+  review: { by: string; at: string; note: string | null; stale: boolean } | null;
 }
 
 export async function trialBalance(sql: Sql, deps: Deps, actor: Actor, opts: { from?: string; to?: string; compare?: string } = {}) {
@@ -80,12 +80,15 @@ export async function trialBalance(sql: Sql, deps: Deps, actor: Actor, opts: { f
     [from, to, compare?.to ?? null],
   );
 
-  const { rows: reviews } = await sql.query<{ account_code: string; by: string; at: string; note: string | null }>(
-    `select r.account_code, u.display_name as by, r.reviewed_at::text as at, r.note
+  // A review stands only while nothing has been posted to the account since: otherwise it is stale.
+  const { rows: reviews } = await sql.query<{ account_code: string; by: string; at: string; note: string | null; closing_minor: string; last_seq: string; seq_now: string }>(
+    `select r.account_code, u.display_name as by, r.reviewed_at::text as at, r.note, r.closing_minor::text as closing_minor, r.last_seq::text as last_seq,
+            coalesce((select max(e.seq) from journal_lines l join journal_entries e on e.id = l.entry_id
+                       where l.account_code = r.account_code and e.entry_date <= r.period_end), 0)::text as seq_now
        from account_reviews r join users u on u.id = r.reviewed_by where r.period_end = $1::date`,
     [to],
   );
-  const reviewed = new Map(reviews.map((r) => [r.account_code, { by: r.by, at: r.at, note: r.note }]));
+  const reviewed = new Map(reviews.map((r) => [r.account_code, r]));
 
   const lines: TrialBalanceRow[] = rows
     .map((r) => {
@@ -106,7 +109,12 @@ export async function trialBalance(sql: Sql, deps: Deps, actor: Actor, opts: { f
         adjustments,
         unadjusted: closing - adjustments,
         compare: compare ? Number(r.cmp) : null,
-        review: reviewed.get(r.code) ?? null,
+        review: (() => {
+          const rv = reviewed.get(r.code);
+          if (!rv) return null;
+          const stale = rv.last_seq !== rv.seq_now || Number(rv.closing_minor) !== closing;
+          return { by: rv.by, at: rv.at, note: rv.note, stale };
+        })(),
       };
     })
     .filter((r) => r.opening || r.debit || r.credit || r.closing || r.compare);
@@ -140,7 +148,7 @@ export async function trialBalance(sql: Sql, deps: Deps, actor: Actor, opts: { f
     balanced: totals.closingDebit === totals.closingCredit,
     notes,
     lockedThrough: lock[0]?.locked_through ?? null,
-    reviewedCount: lines.filter((l) => l.review).length,
+    reviewedCount: lines.filter((l) => l.review && !l.review.stale).length,
     canReview: actor.can('reports', 'edit'),
     canLock: actor.can('reports', 'approve'),
   };
@@ -210,9 +218,11 @@ export async function accountTransactions(sql: Sql, deps: Deps, actor: Actor, co
        from journal_lines l join journal_entries e on e.id = l.entry_id
       where l.account_code = $1 and e.entry_date between $2::date and $3::date
       order by e.entry_date, e.seq, l.line_no
-      limit 2000`,
+      limit 2001`,
     [code, from, to],
   );
+  const truncated = rows.length > 2000;
+  if (truncated) rows.length = 2000;
   const invoiceIds = [...new Set(rows.map((r) => (r.source_type === 'invoice' ? r.source_id : r.document_id)).filter(isUuid))];
   const numbers = new Map<string, string>();
   if (invoiceIds.length) {
@@ -245,24 +255,32 @@ export async function accountTransactions(sql: Sql, deps: Deps, actor: Actor, co
       balance,
     };
   });
-  return { account: acc[0], from, to, opening, closing: balance, transactions };
+  // When cut short, the closing balance shown is only up to the last row listed: say so.
+  return { account: acc[0], from, to, opening, closing: balance, transactions, truncated };
 }
 
 // --------------------------------------------------------- profit and loss
 
 /** Rebuild the company's ledger in memory from the database, for reports that need every entry. */
-async function loadLedger(sql: Sql, companyId: string): Promise<Ledger> {
+async function loadLedger(sql: Sql, companyId: string, to: string): Promise<Ledger> {
   const base = await ledgerFor(sql, companyId);
   const ledger = new Ledger({ companyId, accounts: base.chart.map((a) => ({ ...a, active: true })) });
   const { rows: entries } = await sql.query<{ id: string; entry_date: string; memo: string; source_type: SourceType; source_id: string; document_id: string | null; prepared_by: string; approved_by: string | null }>(
-    `select id, entry_date::text as entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by from journal_entries order by seq`,
+    `select id, entry_date::text as entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by
+       from journal_entries where entry_date <= $1::date order by seq`,
+    [to],
   );
   const { rows: lines } = await sql.query<{ entry_id: string; account_code: string; debit_minor: string; credit_minor: string; division: string | null; client: string | null; project: string | null; service: string | null }>(
-    `select entry_id, account_code, debit_minor::text as debit_minor, credit_minor::text as credit_minor, division, client, project, service
-       from journal_lines order by entry_id, line_no`,
+    `select l.entry_id, l.account_code, l.debit_minor::text as debit_minor, l.credit_minor::text as credit_minor, l.division, l.client, l.project, l.service
+       from journal_lines l join journal_entries e on e.id = l.entry_id where e.entry_date <= $1::date order by l.entry_id, l.line_no`,
+    [to],
   );
   const byEntry = new Map<string, typeof lines>();
-  for (const l of lines) byEntry.set(l.entry_id, [...(byEntry.get(l.entry_id) ?? []), l]);
+  for (const l of lines) {
+    const list = byEntry.get(l.entry_id);
+    if (list) list.push(l);
+    else byEntry.set(l.entry_id, [l]);
+  }
   for (const e of entries) {
     ledger.post({
       date: e.entry_date,
@@ -302,7 +320,7 @@ export async function profitAndLossReport(sql: Sql, deps: Deps, actor: Actor, op
   const division = optionalText(opts.division, 100, 'Division');
   const compare = opts.compare && opts.compare !== 'none' ? comparePeriod(from, to, opts.compare) : null;
 
-  const ledger = await loadLedger(sql, actor.companyId);
+  const ledger = await loadLedger(sql, actor.companyId, to);
   const filter = division ? { division } : undefined;
   const now = profitAndLoss(ledger, { from, to, basis, ...(filter ? { filter } : {}) });
   const before = compare ? profitAndLoss(ledger, { from: compare.from, to: compare.to, basis, ...(filter ? { filter } : {}) }) : null;
@@ -382,29 +400,119 @@ export async function agedReceivables(sql: Sql, deps: Deps, actor: Actor, opts: 
 export interface JournalInput {
   date: string;
   memo: string;
-  /** Adjusting entries (depreciation, accruals, corrections) show separately in the adjusted trial balance. */
-  adjusting?: boolean;
   lines: { account: string; debit?: number; credit?: number; division?: string; memo?: string }[];
 }
 
-export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: JournalInput) {
-  assertCan(actor, 'journals', 'create');
+/**
+ * Accounts that hold money or mirror documents. A manual journal touching them can hide a cash
+ * shortfall or write off what a client owes, so it needs a second person unless the owner posts it.
+ */
+export const CONTROL_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1100', '1140', '1145', '1150', '1160', '2000', '2100', '2105', '2110', '2115']);
+/** Manual journals at or above this total need a second person, unless the owner posts them. KES 250,000. */
+export const JOURNAL_APPROVAL_LIMIT = 25_000_000;
+
+function cleanJournal(input: JournalInput, today: string) {
   const date = assertDate(input?.date, 'Date');
+  if (date > today) throw badRequest('INVALID_DATE', 'A journal cannot be dated in the future');
   const memo = optionalText(input.memo, 300, 'Description');
   if (!memo) throw badRequest('INVALID_MEMO', 'Describe the journal');
   if (!Array.isArray(input.lines) || input.lines.length < 2 || input.lines.length > 100) throw badRequest('INVALID_LINES', 'A journal needs between 2 and 100 lines');
   const lines = input.lines.map((l, i) => {
+    if (!l || typeof l !== 'object') throw badRequest('INVALID_LINES', `Line ${i + 1} is not valid`);
     const debit = l.debit ? assertAmount(l.debit, `Line ${i + 1} debit`) : 0;
     const credit = l.credit ? assertAmount(l.credit, `Line ${i + 1} credit`) : 0;
     if ((debit > 0) === (credit > 0)) throw badRequest('INVALID_LINES', `Line ${i + 1} needs a debit or a credit, not both`);
     const division = optionalText(l.division, 100, 'Division');
-    return { account: String(l.account), ...(debit ? { debit } : { credit }), dimensions: division ? { division } : {}, ...(l.memo ? { memo: String(l.memo).slice(0, 200) } : {}) };
+    return { account: String(l.account), debit: debit || undefined, credit: credit || undefined, dimensions: division ? { division } : {}, ...(l.memo ? { memo: String(l.memo).slice(0, 200) } : {}) };
   });
-  await lockCompany(sql, actor.companyId);
+  const total = lines.reduce((t, l) => t + (l.debit ?? 0), 0);
+  return { date, memo, lines, total };
+}
+
+async function postChecked(sql: Sql, deps: Deps, actor: Actor, j: ReturnType<typeof cleanJournal>, preparedBy: string, approvedBy?: string) {
   const ledger = await ledgerFor(sql, actor.companyId);
-  const id = await postEntry(sql, deps, ledger, actor, { date, memo, lines, source: { type: 'journal', id: deps.newId() }, preparedBy: actor.userId }, { adjusting: Boolean(input.adjusting) });
-  await audit(sql, actor, 'journal.posted', 'journal_entry', id, { date, memo, adjusting: Boolean(input.adjusting) });
-  return { id };
+  // Every manual journal counts as an adjustment, so none can be kept out of the adjusted trial balance.
+  return postEntry(
+    sql, deps, ledger, actor,
+    { date: j.date, memo: j.memo, lines: j.lines, source: { type: 'journal', id: deps.newId() }, preparedBy, ...(approvedBy ? { approvedBy } : {}) },
+    { adjusting: true },
+  );
+}
+
+/**
+ * Post a manual journal. The owner's post straight away. Anyone else's go straight through only when
+ * small and away from control accounts; otherwise they wait for a second person to approve them.
+ */
+export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: JournalInput) {
+  assertCan(actor, 'journals', 'create');
+  const j = cleanJournal(input, kenyaDate(deps.now()));
+  await lockCompany(sql, actor.companyId);
+  // Check the journal against the ledger now, so a bad one is refused before anyone is asked to approve it.
+  const ledger = await ledgerFor(sql, actor.companyId);
+  try {
+    ledger.check({ date: j.date, memo: j.memo, lines: j.lines, preparedBy: actor.userId });
+  } catch (err) {
+    if (err instanceof LedgerError) throw unprocessable(err.code, err.message);
+    throw err;
+  }
+  const touchesControl = j.lines.some((l) => CONTROL_ACCOUNTS.has(l.account));
+  const reason = !actor.isOwner && touchesControl ? 'control_account' : !actor.isOwner && j.total >= JOURNAL_APPROVAL_LIMIT ? 'over_limit' : null;
+  if (reason) {
+    const id = deps.newId();
+    await sql.query(
+      `insert into journal_requests (id, company_id, entry_date, memo, lines, total_minor, reason, prepared_by)
+       values ($1::uuid, $2::uuid, $3::date, $4, $5::jsonb, $6::bigint, $7, $8::uuid)`,
+      [id, actor.companyId, j.date, j.memo, JSON.stringify(j.lines), j.total, reason, actor.userId],
+    );
+    await audit(sql, actor, 'journal.submitted', 'journal_request', id, { date: j.date, memo: j.memo, total: j.total, reason });
+    return { status: 'pending' as const, requestId: id, reason };
+  }
+  const entryId = await postChecked(sql, deps, actor, j, actor.userId);
+  await audit(sql, actor, 'journal.posted', 'journal_entry', entryId, { date: j.date, memo: j.memo, total: j.total });
+  return { status: 'posted' as const, id: entryId };
+}
+
+export async function listJournalRequests(sql: Sql, actor: Actor) {
+  assertCan(actor, 'journals', 'view');
+  const { rows } = await sql.query<{ id: string; entry_date: string; memo: string; lines: unknown; total_minor: string; reason: string; status: string; prepared_by: string; preparer: string; prepared_at: string; decider: string | null; decided_at: string | null; decision_note: string | null }>(
+    `select r.id, r.entry_date::text as entry_date, r.memo, r.lines, r.total_minor::text as total_minor, r.reason, r.status, r.prepared_by,
+            p.display_name as preparer, r.prepared_at::text as prepared_at, d.display_name as decider, r.decided_at::text as decided_at, r.decision_note
+       from journal_requests r join users p on p.id = r.prepared_by left join users d on d.id = r.decided_by
+      order by (r.status = 'pending') desc, r.prepared_at desc limit 100`,
+  );
+  return rows.map((r) => ({
+    id: r.id, date: r.entry_date, memo: r.memo, lines: r.lines, total: Number(r.total_minor), reason: r.reason, status: r.status,
+    preparedBy: r.preparer, preparedAt: r.prepared_at, decidedBy: r.decider, decidedAt: r.decided_at, note: r.decision_note,
+    canDecide: r.status === 'pending' && actor.can('journals', 'approve') && r.prepared_by !== actor.userId,
+  }));
+}
+
+/** Approve or reject a waiting journal. Never by the person who prepared it. */
+export async function decideJournal(sql: Sql, deps: Deps, actor: Actor, id: string, input: { approve?: boolean; note?: string | null }) {
+  assertCan(actor, 'journals', 'approve');
+  if (!isUuid(id)) throw notFound('Journal');
+  if (typeof input?.approve !== 'boolean') throw badRequest('INVALID_DECISION', 'Approve or reject');
+  await lockCompany(sql, actor.companyId);
+  const { rows } = await sql.query<{ entry_date: string; memo: string; lines: JournalInput['lines']; total_minor: string; status: string; prepared_by: string }>(
+    `select entry_date::text as entry_date, memo, lines, total_minor::text as total_minor, status, prepared_by from journal_requests where id = $1::uuid`,
+    [id],
+  );
+  const r = rows[0];
+  if (!r) throw notFound('Journal');
+  if (r.status !== 'pending') throw conflict('ALREADY_DECIDED', 'This journal has already been decided');
+  if (r.prepared_by === actor.userId) throw forbidden('Someone other than the person who prepared a journal must approve it.');
+  const note = optionalText(input.note, 300, 'Note');
+  let entryId: string | null = null;
+  if (input.approve) {
+    const j = cleanJournal({ date: r.entry_date, memo: r.memo, lines: (r.lines as { account: string; debit?: number; credit?: number; dimensions?: { division?: string }; memo?: string }[]).map((l) => ({ account: l.account, debit: l.debit, credit: l.credit, division: l.dimensions?.division, memo: l.memo })) }, kenyaDate(deps.now()));
+    entryId = await postChecked(sql, deps, actor, j, r.prepared_by, actor.userId);
+  }
+  await sql.query(
+    `update journal_requests set status = $2, decided_by = $3::uuid, decided_at = now(), decision_note = $4, entry_id = $5::uuid where id = $1::uuid`,
+    [id, input.approve ? 'approved' : 'rejected', actor.userId, note, entryId],
+  );
+  await audit(sql, actor, input.approve ? 'journal.approved' : 'journal.rejected', 'journal_request', id, { entryId, note });
+  return { status: input.approve ? 'approved' : 'rejected', entryId };
 }
 
 // ----------------------------------------------------- review and period lock
@@ -415,25 +523,46 @@ export async function reviewAccount(sql: Sql, actor: Actor, input: { periodEnd?:
   const code = String(input.code ?? '');
   const { rows } = await sql.query(`select 1 from accounts where code = $1`, [code]);
   if (!rows[0]) throw notFound('Account');
+  const { rows: lock } = await sql.query<{ locked_through: string }>(`select locked_through::text as locked_through from period_locks`);
+  if (lock[0] && periodEnd <= lock[0].locked_through) {
+    throw unprocessable('PERIOD_LOCKED', `The books are locked through ${lock[0].locked_through}, so reviews for that period are final.`);
+  }
   if (input.reviewed === false) {
     await sql.query(`delete from account_reviews where period_end = $1::date and account_code = $2`, [periodEnd, code]);
   } else {
     const note = optionalText(input.note, 500, 'Note');
+    // Remember what was seen, so any later posting shows the review as stale.
+    const { rows: seen } = await sql.query<{ closing: string; last_seq: string }>(
+      `select coalesce(sum(l.debit_minor - l.credit_minor), 0)::text as closing, coalesce(max(e.seq), 0)::text as last_seq
+         from journal_lines l join journal_entries e on e.id = l.entry_id where l.account_code = $1 and e.entry_date <= $2::date`,
+      [code, periodEnd],
+    );
     await sql.query(
-      `insert into account_reviews (company_id, period_end, account_code, reviewed_by, note) values ($1::uuid, $2::date, $3, $4::uuid, $5)
-       on conflict (company_id, period_end, account_code) do update set reviewed_by = excluded.reviewed_by, reviewed_at = now(), note = excluded.note`,
-      [actor.companyId, periodEnd, code, actor.userId, note],
+      `insert into account_reviews (company_id, period_end, account_code, reviewed_by, note, closing_minor, last_seq)
+       values ($1::uuid, $2::date, $3, $4::uuid, $5, $6::bigint, $7::bigint)
+       on conflict (company_id, period_end, account_code) do update
+         set reviewed_by = excluded.reviewed_by, reviewed_at = now(), note = excluded.note, closing_minor = excluded.closing_minor, last_seq = excluded.last_seq`,
+      [actor.companyId, periodEnd, code, actor.userId, note, seen[0]!.closing, seen[0]!.last_seq],
     );
   }
   await audit(sql, actor, input.reviewed === false ? 'report.review_cleared' : 'report.account_reviewed', 'account', code, { periodEnd });
   return { ok: true };
 }
 
-/** Close the books up to a date: nothing can be posted on or before it afterwards. Locks only move forward. */
+/**
+ * Close the books up to a date: nothing can be posted on or before it afterwards. Locks move
+ * forward only, and only to the end of a past month, unless the owner decides otherwise.
+ */
 export async function lockPeriod(sql: Sql, deps: Deps, actor: Actor, input: { through?: string }) {
   assertCan(actor, 'reports', 'approve');
   const through = assertDate(input?.through, 'Lock date');
-  if (through > kenyaDate(deps.now())) throw badRequest('INVALID_LOCK', 'You can only lock dates that have passed');
+  const today = kenyaDate(deps.now());
+  if (through > today) throw badRequest('INVALID_LOCK', 'You can only lock dates that have passed');
+  if (through >= monthStart(today) && !actor.isOwner) {
+    throw badRequest('INVALID_LOCK', 'Only the owner can lock the current month. Lock up to the end of last month instead.');
+  }
+  // Take the posting lock, so nothing can slip into the period while it is being closed.
+  await lockCompany(sql, actor.companyId);
   const { rows } = await sql.query<{ locked_through: string }>(`select locked_through::text as locked_through from period_locks`);
   if (rows[0] && through <= rows[0].locked_through) {
     throw unprocessable('PERIOD_LOCKED', `The books are already locked through ${rows[0].locked_through}. Locks only move forward.`);
@@ -443,7 +572,22 @@ export async function lockPeriod(sql: Sql, deps: Deps, actor: Actor, input: { th
      on conflict (company_id) do update set locked_through = excluded.locked_through, locked_by = excluded.locked_by, locked_at = now()`,
     [actor.companyId, through, actor.userId],
   );
-  await audit(sql, actor, 'books.locked', 'company', actor.companyId, { through });
+  await audit(sql, actor, 'books.locked', 'company', actor.companyId, { through, previous: rows[0]?.locked_through ?? null });
   return { lockedThrough: through };
 }
 
+/** Reopen locked books, owner only, with a reason that goes in the audit log. */
+export async function unlockPeriod(sql: Sql, actor: Actor, input: { through?: string | null; reason?: string }) {
+  if (!actor.isOwner) throw forbidden('Only the company owner can reopen locked books.');
+  const reason = optionalText(input?.reason, 300, 'Reason');
+  if (!reason) throw badRequest('REASON_REQUIRED', 'Say why the books are being reopened');
+  const through = input.through ? assertDate(input.through, 'Lock date') : null;
+  await lockCompany(sql, actor.companyId);
+  const { rows } = await sql.query<{ locked_through: string }>(`select locked_through::text as locked_through from period_locks`);
+  if (!rows[0]) throw badRequest('NOT_LOCKED', 'The books are not locked');
+  if (through && through >= rows[0].locked_through) throw badRequest('INVALID_LOCK', 'To lock further, use Lock instead');
+  if (through) await sql.query(`update period_locks set locked_through = $1::date, locked_by = $2::uuid, locked_at = now()`, [through, actor.userId]);
+  else await sql.query(`delete from period_locks`);
+  await audit(sql, actor, 'books.reopened', 'company', actor.companyId, { from: rows[0].locked_through, to: through, reason });
+  return { lockedThrough: through };
+}

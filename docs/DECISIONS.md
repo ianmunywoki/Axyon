@@ -44,3 +44,16 @@ Shared database, shared schema, `company_id` on every company row, PostgreSQL ro
 
 ## 2026-11-17 · Modular monolith, TypeScript, PostgreSQL
 One codebase and one database, with strict module boundaries so any module can be split out later. See the Product Requirements and Architecture doc.
+
+## Clients, brand control and the books (26 Nov 2026)
+
+Reviewed by an independent security pass before shipping; these are the decisions that came out of it.
+
+- **Client IDs** are `CL-YY-NNNN`: the year the client joined, then a number that restarts each year. Every Kenyan client needs a KRA PIN; clients abroad give their own tax number. An invoice keeps a copy of the client and of the company's own details (name, PIN, address, how to pay) as they were when issued, so later edits never rewrite an invoice that has gone out.
+- **Brand control**: only the person who registered the company (`companies.owner_user_id`) or one brand manager they appoint can change the logo, colours, letterhead or document design. The API checks it and database triggers check it again for every role except a superuser or the tables' owner. A brand manager who leaves loses the role automatically; AI agents cannot be appointed.
+- **How clients pay** (paybill, bank details) can be changed only by the owner, enforced in the API and the database, with before/after in the audit log.
+- **Letterheads**: the browser turns a PDF into an image with pdf.js, so the server never opens a PDF. The server accepts PNG or JPEG only, checked by content, A4 in shape, at most 3,600 px wide and 4 MB, ending cleanly (no data hidden after the image). Images are stored once by hash; every change is a new version and issued invoices keep theirs. Large uploads are refused before the body is read unless the request is fully signed in.
+- **Manual journals**: the owner's post straight away. Anyone else's post straight away only if under KES 250,000 and away from control accounts (bank, M-Pesa, receivables, payables, VAT, withholding tax); otherwise a second person with approval rights must approve, never the preparer. Journals cannot be future-dated, and all manual journals show as adjustments.
+- **Reviews and locks**: an account review remembers the balance and last entry it saw and shows as stale after any later posting; reviews in a locked period are final. Only the owner can lock the current month or reopen locked books, and reopening needs a reason that goes in the audit log.
+- **Deployment**: the API's login role should be `NOINHERIT`, granted the three roles, and never own the tables. `AXYON_TRUST_PROXY` names the proxy in front; by default no forwarded address is trusted.
+- **Still to do**: re-encode uploaded images on the server before any server-side PDF rendering ships; per-session rate limits on uploads and reports; an audited owner-transfer flow.

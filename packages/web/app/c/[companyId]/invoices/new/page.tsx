@@ -1,41 +1,206 @@
 'use client';
 
 import { applyRate, rulesFor, vatRate, type VatCode } from '@axyon/ledger';
-import { Plus, Trash2 } from 'lucide-react';
+import { BookmarkPlus, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
-import { useMemo, useState } from 'react';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { ClientPicker } from '@/components/ClientPicker';
 import { ErrorNote } from '@/components/ErrorNote';
-import { api, ApiError, signInRedirect, type InvoiceDetail } from '@/lib/api';
-import { DIVISIONS, REVENUE_ACCOUNTS, VAT_OPTIONS } from '@/lib/labels';
+import { InvoiceDocument, type DocData } from '@/components/InvoiceDocument';
+import { useCompany } from '@/components/Shell';
+import { api, ApiError, signInRedirect, type CatalogueItem, type ClientSummary, type InvoiceDetail } from '@/lib/api';
+import { DIVISIONS, REVENUE_ACCOUNTS, TERMS, VAT_OPTIONS } from '@/lib/labels';
 import { addDaysIso, formatMoney, parseMoney, todayIso } from '@/lib/money';
+import { useDocAssets } from '@/lib/useDocAssets';
 
 interface Line {
   key: number;
   description: string;
-  amount: string;
+  quantity: string;
+  rate: string;
   vat: VatCode;
   account: string;
   division: string;
+  more: boolean;
+}
+
+interface Draft {
+  clientId: string | null;
+  issueDate: string;
+  terms: number | 'custom';
+  dueDate: string;
+  poNumber: string;
+  notes: string;
+  lines: Omit<Line, 'key' | 'more'>[];
 }
 
 let nextKey = 1;
-const blankLine = (): Line => ({ key: nextKey++, description: '', amount: '', vat: 'standard', account: '4000', division: '' });
+const blankLine = (division = ''): Line => ({ key: nextKey++, description: '', quantity: '1', rate: '', vat: 'standard', account: '4000', division, more: false });
+const parseQty = (s: string) => {
+  const n = Number(s.replace(/,/g, '').trim());
+  return Number.isFinite(n) && n > 0 && Math.round(n * 100) === n * 100 ? n : null;
+};
+const draftKey = (companyId: string) => `axyon.draft.invoice.${companyId}`;
 
 export default function NewInvoicePage() {
+  return (
+    <Suspense fallback={<main className="page muted">Loading…</main>}>
+      <Editor />
+    </Suspense>
+  );
+}
+
+function Editor() {
   const { companyId } = useParams<{ companyId: string }>();
+  const params = useSearchParams();
   const router = useRouter();
-  const [client, setClient] = useState('');
+  const { look, logoUrl, can } = useCompany();
+  const { company, letterhead } = useDocAssets(companyId);
+
+  const [client, setClient] = useState<ClientSummary | null>(null);
   const [issueDate, setIssueDate] = useState(todayIso());
-  const [dueDate, setDueDate] = useState(addDaysIso(todayIso(), 30));
+  const [terms, setTerms] = useState<number | 'custom'>(30);
+  const [customDue, setCustomDue] = useState(addDaysIso(todayIso(), 30));
+  const [poNumber, setPoNumber] = useState('');
+  const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<Line[]>([blankLine()]);
+  const [catalogue, setCatalogue] = useState<CatalogueItem[]>([]);
+  const [number, setNumber] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [restored, setRestored] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
+  const ready = useRef(false);
 
+  const dueDate = terms === 'custom' ? customDue : addDaysIso(issueDate, terms);
   const update = (key: number, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
-  // The same VAT maths and rule pack the server uses, so the preview matches what gets posted.
-  const totals = useMemo(() => {
+  useEffect(() => {
+    api<CatalogueItem[]>(`/v1/companies/${companyId}/catalogue`).then(setCatalogue).catch(() => undefined);
+  }, [companyId]);
+
+  useEffect(() => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(issueDate)) return;
+    api<{ number: string }>(`/v1/companies/${companyId}/invoices/next-number?issueDate=${issueDate}`).then((r) => setNumber(r.number)).catch(() => undefined);
+  }, [companyId, issueDate]);
+
+  // Start from: a client (?client=), an invoice to copy (?from=), or this device's unfinished draft.
+  useEffect(() => {
+    const fromClient = params.get('client');
+    const from = params.get('from');
+    const loadClient = (id: string) =>
+      api<ClientSummary[]>(`/v1/companies/${companyId}/clients`).then((all) => all.find((c) => c.id === id) ?? null);
+
+    (async () => {
+      if (from) {
+        const inv = await api<InvoiceDetail>(`/v1/companies/${companyId}/invoices/${from}`).catch(() => null);
+        if (inv) {
+          if (inv.clientDetails) setClient(await loadClient(inv.clientDetails.id));
+          setNotes(inv.notes ?? '');
+          setLines(inv.lines.map((l) => ({
+            key: nextKey++,
+            description: l.description,
+            quantity: String(l.quantity ?? 1),
+            rate: ((l.rate ?? l.net) / 100).toFixed(2),
+            vat: l.vat,
+            account: l.revenueAccount,
+            division: l.dimensions?.division ?? '',
+            more: false,
+          })));
+        }
+      } else if (fromClient) {
+        const c = await loadClient(fromClient);
+        if (c) choose(c);
+      } else {
+        try {
+          const raw = localStorage.getItem(draftKey(companyId));
+          if (raw) {
+            const d = JSON.parse(raw) as Draft;
+            if (d.clientId) setClient(await loadClient(d.clientId));
+            setIssueDate(d.issueDate);
+            setTerms(d.terms);
+            setCustomDue(d.dueDate);
+            setPoNumber(d.poNumber);
+            setNotes(d.notes);
+            if (d.lines?.length) setLines(d.lines.map((l) => ({ ...l, key: nextKey++, more: false })));
+            setRestored(true);
+          }
+        } catch {
+          /* a damaged draft is simply ignored */
+        }
+      }
+      ready.current = true;
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companyId]);
+
+  // Keep an unfinished invoice on this device only, so a closed tab loses nothing. Cleared on issue and on sign-out.
+  useEffect(() => {
+    if (!ready.current) return;
+    const t = setTimeout(() => {
+      const empty = !client && lines.every((l) => !l.description && !l.rate);
+      try {
+        if (empty) localStorage.removeItem(draftKey(companyId));
+        else {
+          const d: Draft = { clientId: client?.id ?? null, issueDate, terms, dueDate: customDue, poNumber, notes, lines: lines.map(({ key: _k, more: _m, ...l }) => l) };
+          localStorage.setItem(draftKey(companyId), JSON.stringify(d));
+        }
+      } catch {
+        /* storage full or blocked: drafts are a convenience only */
+      }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [companyId, client, issueDate, terms, customDue, poNumber, notes, lines]);
+
+  function choose(c: ClientSummary | null) {
+    setClient(c);
+    if (c) {
+      setTerms(TERMS.some((t) => t.value === c.paymentTermsDays) ? c.paymentTermsDays : 'custom');
+      if (!TERMS.some((t) => t.value === c.paymentTermsDays)) setCustomDue(addDaysIso(issueDate, c.paymentTermsDays));
+      if (c.defaultDivision) setLines((ls) => ls.map((l) => (l.division ? l : { ...l, division: c.defaultDivision! })));
+    }
+  }
+
+  function discardDraft() {
+    try {
+      localStorage.removeItem(draftKey(companyId));
+    } catch {
+      /* ignore */
+    }
+    setClient(null);
+    setPoNumber('');
+    setNotes('');
+    setLines([blankLine()]);
+    setRestored(false);
+  }
+
+  function applyItem(key: number, item: CatalogueItem) {
+    update(key, {
+      description: item.description ? `${item.name}\n${item.description}` : item.name,
+      rate: (item.unitPrice / 100).toFixed(2),
+      vat: item.vat,
+      account: item.revenueAccount,
+      ...(item.division ? { division: item.division } : {}),
+    });
+  }
+
+  async function saveToCatalogue(l: Line) {
+    const price = parseMoney(l.rate);
+    if (!l.description.trim() || price === null) return;
+    try {
+      const item = await api<CatalogueItem>(`/v1/companies/${companyId}/catalogue`, {
+        method: 'POST',
+        body: { name: l.description.split('\n')[0]!.trim().slice(0, 200), unitPrice: price, vat: l.vat, revenueAccount: l.account, division: l.division || null },
+      });
+      setCatalogue((c) => [...c, item].sort((a, b) => a.name.localeCompare(b.name)));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not save to your services list.');
+    }
+  }
+
+  // The same VAT maths and rule pack as the server, so the totals match what gets posted.
+  const calc = useMemo(() => {
     let pack;
     try {
       pack = rulesFor(issueDate);
@@ -44,38 +209,74 @@ export default function NewInvoicePage() {
     }
     let net = 0;
     let vat = 0;
-    for (const l of lines) {
-      const cents = parseMoney(l.amount);
-      if (cents === null) continue;
-      net += cents;
-      vat += applyRate(cents, vatRate(pack, l.vat));
-    }
-    return { net, vat, gross: net + vat };
-  }, [lines, issueDate]);
+    const docLines = lines.map((l) => {
+      const q = parseQty(l.quantity) ?? 0;
+      const rate = parseMoney(l.rate) ?? 0;
+      const lineNet = Math.round(q * rate);
+      net += lineNet;
+      vat += applyRate(lineNet, vatRate(pack, l.vat));
+      return { description: l.description, quantity: q || 1, rate, net: lineNet, vat: l.vat };
+    });
+    const wht = client?.withholdsIncomeTax ? applyRate(net, pack.withholdingIncomeTax.professionalResident) : 0;
+    const whvat = client?.withholdsVat && vat > 0 ? applyRate(net, pack.withholdingVat) : 0;
+    return { net, vat, gross: net + vat, docLines, wht, whvat };
+  }, [lines, issueDate, client]);
+
+  const doc: DocData | null = calc && {
+    number: number || '—',
+    issueDate,
+    dueDate,
+    termsDays: terms === 'custom' ? null : terms,
+    poNumber: poNumber.trim() || null,
+    client,
+    lines: calc.docLines,
+    net: calc.net,
+    vat: calc.vat,
+    gross: calc.gross,
+    notes: notes.trim() || null,
+  };
+
+  const problems = [
+    !client && 'Choose who the invoice is for.',
+    ...lines.map((l, i) => {
+      if (!l.description.trim()) return `Line ${i + 1} needs a description.`;
+      if (parseQty(l.quantity) === null) return `Line ${i + 1}: the quantity must be above zero.`;
+      if (parseMoney(l.rate) === null) return `Line ${i + 1} needs a price, for example 45,000.`;
+      return false;
+    }),
+    terms === 'custom' && customDue < issueDate && 'The due date is before the issue date.',
+  ].filter(Boolean) as string[];
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const bad = lines.findIndex((l) => !l.description.trim() || parseMoney(l.amount) === null);
-    if (bad >= 0) return setError(`Line ${bad + 1} needs a description and an amount, for example 120,000.`);
+    if (problems.length) return setError(problems[0]!);
     setBusy(true);
     setError(null);
     try {
       const invoice = await api<InvoiceDetail>(`/v1/companies/${companyId}/invoices`, {
         method: 'POST',
         body: {
-          client,
+          clientId: client!.id,
           issueDate,
-          dueDate,
+          ...(terms === 'custom' ? { dueDate: customDue } : { termsDays: terms }),
+          poNumber: poNumber.trim() || null,
+          notes: notes.trim() || null,
           lines: lines.map((l) => ({
             description: l.description.trim(),
-            net: parseMoney(l.amount),
+            quantity: parseQty(l.quantity),
+            rate: parseMoney(l.rate),
             vat: l.vat,
             account: l.account,
             ...(l.division ? { division: l.division } : {}),
           })),
         },
       });
-      router.push(`/c/${companyId}/invoices/${invoice.id}`);
+      try {
+        localStorage.removeItem(draftKey(companyId));
+      } catch {
+        /* ignore */
+      }
+      router.push(`/c/${companyId}/invoices/${invoice.id}?issued=1`);
     } catch (err) {
       const to = signInRedirect(err);
       if (to) return router.replace(to);
@@ -84,97 +285,221 @@ export default function NewInvoicePage() {
     }
   }
 
-  return (
-    <main className="page">
-      <div className="stack" style={{ gap: 'var(--space-1)' }}>
-        <Link href={`/c/${companyId}/invoices`} className="small">← Invoices</Link>
-        <h1 className="title">New invoice</h1>
-      </div>
+  const letterheadDoc = look.documentStyle === 'letterhead' && letterhead ? { id: letterhead.id, margins: letterhead.margins, hasNext: letterhead.hasNext } : null;
 
-      <form className="stack" onSubmit={onSubmit} style={{ gap: 'var(--space-6)' }}>
+  return (
+    <main className="editor">
+      <form className="editor-form stack" onSubmit={onSubmit} style={{ gap: 22 }}>
+        <div className="stack" style={{ gap: 4 }}>
+          <Link href={`/c/${companyId}/invoices`} className="small">← Invoices</Link>
+          <div className="row-between">
+            <h1 className="title">New invoice</h1>
+            <span className="code" aria-live="polite">{number}</span>
+          </div>
+          {restored && (
+            <div className="small muted row" style={{ gap: 8 }}>
+              Picked up where you left off on this device.
+              <button type="button" className="link-btn small" onClick={discardDraft}>Start over</button>
+            </div>
+          )}
+        </div>
+
         <ErrorNote message={error} />
 
-        <section className="card grid-3">
-          <div className="field">
-            <label htmlFor="client">Client</label>
-            <input id="client" className="input" value={client} onChange={(e) => setClient(e.target.value)} required maxLength={200} autoFocus />
-          </div>
+        <section className="stack" style={{ gap: 14 }}>
+          <ClientPicker companyId={companyId} value={client} onChange={choose} canCreate={can('clients:create')} />
+        </section>
+
+        <section className="editor-meta">
           <div className="field">
             <label htmlFor="issueDate">Issue date</label>
-            <input id="issueDate" type="date" className="input" value={issueDate} required
-              onChange={(e) => { setIssueDate(e.target.value); setDueDate(addDaysIso(e.target.value, 30)); }} />
+            <input id="issueDate" type="date" className="input" value={issueDate} required onChange={(e) => setIssueDate(e.target.value)} />
+          </div>
+          <div className="field">
+            <label htmlFor="terms">Terms</label>
+            <select id="terms" className="select" value={String(terms)} onChange={(e) => setTerms(e.target.value === 'custom' ? 'custom' : Number(e.target.value))}>
+              {TERMS.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+              <option value="custom">Pick a date</option>
+            </select>
           </div>
           <div className="field">
             <label htmlFor="dueDate">Due date</label>
-            <input id="dueDate" type="date" className="input" value={dueDate} min={issueDate} required onChange={(e) => setDueDate(e.target.value)} />
-            <span className="hint">30 days unless you change it.</span>
+            {terms === 'custom' ? (
+              <input id="dueDate" type="date" className="input" value={customDue} min={issueDate} onChange={(e) => setCustomDue(e.target.value)} />
+            ) : (
+              <output id="dueDate" className="input input-static">{new Date(`${dueDate}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}</output>
+            )}
+          </div>
+          <div className="field">
+            <label htmlFor="po">Client PO / LPO</label>
+            <input id="po" className="input" value={poNumber} onChange={(e) => setPoNumber(e.target.value)} maxLength={60} placeholder="Optional" />
           </div>
         </section>
 
-        <section className="card stack">
-          <h2 className="heading">Lines</h2>
-          <datalist id="divisions">{DIVISIONS.map((d) => <option key={d} value={d} />)}</datalist>
-          <div className="lines">
-            {lines.map((l, i) => (
-              <div className="line-row" key={l.key}>
-                <div className="field">
-                  <label htmlFor={`desc-${l.key}`}>{i === 0 ? 'Description' : <span className="sr-only">Description</span>}</label>
-                  <input id={`desc-${l.key}`} className="input" value={l.description} onChange={(e) => update(l.key, { description: e.target.value })} maxLength={500} required />
-                </div>
-                <div className="field">
-                  <label htmlFor={`acct-${l.key}`}>{i === 0 ? 'Revenue type' : <span className="sr-only">Revenue type</span>}</label>
-                  <select id={`acct-${l.key}`} className="select" value={l.account} onChange={(e) => update(l.key, { account: e.target.value })}>
-                    {REVENUE_ACCOUNTS.map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
-                  </select>
-                </div>
-                <div className="field">
-                  <label htmlFor={`div-${l.key}`}>{i === 0 ? 'Division' : <span className="sr-only">Division</span>}</label>
-                  <input id={`div-${l.key}`} className="input" list="divisions" value={l.division} onChange={(e) => update(l.key, { division: e.target.value })} maxLength={100} />
-                </div>
-                <div className="field">
-                  <label htmlFor={`vat-${l.key}`}>{i === 0 ? 'VAT' : <span className="sr-only">VAT</span>}</label>
-                  <select id={`vat-${l.key}`} className="select" value={l.vat} onChange={(e) => update(l.key, { vat: e.target.value as VatCode })}>
-                    {VAT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                  </select>
-                </div>
-                <div className="field">
-                  <label htmlFor={`amt-${l.key}`}>{i === 0 ? 'Amount (KES)' : <span className="sr-only">Amount</span>}</label>
-                  <input id={`amt-${l.key}`} className="input mono num" inputMode="decimal" placeholder="0.00" value={l.amount}
-                    aria-invalid={l.amount !== '' && parseMoney(l.amount) === null}
-                    onChange={(e) => update(l.key, { amount: e.target.value })} required />
-                </div>
-                <button type="button" className="btn btn-ghost" aria-label={`Remove line ${i + 1}`} disabled={lines.length === 1}
-                  onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}>
-                  <Trash2 size={16} />
-                </button>
-              </div>
-            ))}
+        <section className="stack" style={{ gap: 10 }} aria-labelledby="lines-h">
+          <div className="row-between">
+            <h2 id="lines-h" className="heading">What you’re billing</h2>
+            <Link className="small" href={`/c/${companyId}/invoices/services`}>Services list</Link>
           </div>
+          <div className="line-head" aria-hidden>
+            <span>Description</span><span className="num">Qty</span><span className="num">Price (KES)</span><span className="num">Amount</span><span />
+          </div>
+          {lines.map((l, i) => {
+            const lineNet = Math.round((parseQty(l.quantity) ?? 0) * (parseMoney(l.rate) ?? 0));
+            const known = catalogue.some((c) => c.name.toLowerCase() === l.description.split('\n')[0]!.trim().toLowerCase());
+            return (
+              <div className="line-card" key={l.key}>
+                <div className="line-main">
+                  <ServiceInput
+                    id={`desc-${l.key}`}
+                    label={`Line ${i + 1} description`}
+                    value={l.description}
+                    catalogue={catalogue}
+                    onChange={(v) => update(l.key, { description: v })}
+                    onPick={(item) => applyItem(l.key, item)}
+                  />
+                  <input aria-label={`Line ${i + 1} quantity`} className="input mono num" inputMode="decimal" value={l.quantity}
+                    aria-invalid={parseQty(l.quantity) === null} onChange={(e) => update(l.key, { quantity: e.target.value })} />
+                  <input aria-label={`Line ${i + 1} price before VAT`} className="input mono num" inputMode="decimal" placeholder="0.00" value={l.rate}
+                    aria-invalid={l.rate !== '' && parseMoney(l.rate) === null} onChange={(e) => update(l.key, { rate: e.target.value })} />
+                  <span className="figure num line-amount">{formatMoney(lineNet).replace('KES ', '')}</span>
+                  <button type="button" className="btn btn-ghost btn-icon" aria-label={`Remove line ${i + 1}`} disabled={lines.length === 1}
+                    onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}>
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+                <div className="line-sub">
+                  <select aria-label={`Line ${i + 1} VAT`} className="select select-sm" value={l.vat} onChange={(e) => update(l.key, { vat: e.target.value as VatCode })}>
+                    {VAT_OPTIONS.map((o) => <option key={o.value} value={o.value}>VAT {o.label}</option>)}
+                  </select>
+                  <select aria-label={`Line ${i + 1} division`} className="select select-sm" value={l.division} onChange={(e) => update(l.key, { division: e.target.value })}>
+                    <option value="">No division</option>
+                    {DIVISIONS.map((d) => <option key={d} value={d}>{d}</option>)}
+                  </select>
+                  <button type="button" className="link-btn small" aria-expanded={l.more} onClick={() => update(l.key, { more: !l.more })}>
+                    Revenue type <ChevronDown size={13} aria-hidden style={{ transform: l.more ? 'rotate(180deg)' : undefined, verticalAlign: -2 }} />
+                  </button>
+                  {l.more && (
+                    <select aria-label={`Line ${i + 1} revenue type`} className="select select-sm" value={l.account} onChange={(e) => update(l.key, { account: e.target.value })}>
+                      {REVENUE_ACCOUNTS.map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
+                    </select>
+                  )}
+                  {can('invoices:edit') && !known && l.description.trim() && parseMoney(l.rate) !== null && (
+                    <button type="button" className="link-btn small" style={{ marginLeft: 'auto' }} onClick={() => saveToCatalogue(l)}>
+                      <BookmarkPlus size={13} aria-hidden style={{ verticalAlign: -2 }} /> Save to services
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
           <div>
-            <button type="button" className="btn" onClick={() => setLines((ls) => [...ls, blankLine()])}>
-              <Plus size={16} aria-hidden /> Add line
+            <button type="button" className="btn btn-sm" onClick={() => setLines((ls) => [...ls, blankLine(client?.defaultDivision ?? '')])}>
+              <Plus size={15} aria-hidden /> Add line
             </button>
           </div>
-
-          {totals ? (
-            <div className="totals">
-              <div><span className="muted">Subtotal</span><span className="figure">{formatMoney(totals.net)}</span></div>
-              <div><span className="muted">VAT</span><span className="figure">{formatMoney(totals.vat)}</span></div>
-              <div className="grand"><span>Total</span><span className="figure">{formatMoney(totals.gross)}</span></div>
-            </div>
-          ) : (
-            <p className="muted">No Kenyan tax rules cover this date yet, so the invoice can’t be issued for it.</p>
-          )}
         </section>
 
-        <div className="row" style={{ justifyContent: 'flex-end' }}>
+        <section className="field">
+          <label htmlFor="notes">Note to the client</label>
+          <textarea id="notes" className="input textarea" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={1000} placeholder="Optional, printed on the invoice" />
+        </section>
+
+        {calc ? (
+          <section className="editor-totals" aria-live="polite">
+            <div className="totals-grid">
+              <span className="muted">Subtotal</span><span className="figure">{formatMoney(calc.net)}</span>
+              <span className="muted">VAT</span><span className="figure">{formatMoney(calc.vat)}</span>
+              <span className="grand-l">Total</span><span className="figure grand-v">{formatMoney(calc.gross)}</span>
+            </div>
+            {client && (calc.wht > 0 || calc.whvat > 0) && calc.gross > 0 && (
+              <p className="receive">
+                You’ll receive <b className="figure">{formatMoney(calc.gross - calc.wht - calc.whvat)}</b>: {client.name.replace(/ (Ltd|Limited|PLC)\.?$/i, '')} withholds{' '}
+                {[calc.wht > 0 && `${formatMoney(calc.wht)} income tax`, calc.whvat > 0 && `${formatMoney(calc.whvat)} VAT`].filter(Boolean).join(' and ')}.
+                {' '}Collect their certificate{calc.wht > 0 && calc.whvat > 0 ? 's' : ''}: it’s money you claim back from KRA.
+              </p>
+            )}
+          </section>
+        ) : (
+          <p className="muted">No Kenyan tax rules cover this date yet, so the invoice can’t be issued for it.</p>
+        )}
+
+        <div className="editor-actions">
+          <button type="button" className="btn preview-toggle" onClick={() => setShowPreview((s) => !s)}>{showPreview ? 'Hide preview' : 'Preview'}</button>
           <Link className="btn" href={`/c/${companyId}/invoices`}>Cancel</Link>
-          <button className="btn btn-primary" disabled={busy || !totals || !client.trim()}>
-            {busy ? 'Issuing…' : 'Issue invoice'}
-          </button>
+          <button className="btn btn-primary" disabled={busy || !calc} title={problems[0] ?? undefined}>{busy ? 'Issuing…' : 'Issue invoice'}</button>
         </div>
-        <p className="small muted" style={{ textAlign: 'right' }}>Issuing posts the invoice to your books. Once issued it can’t be edited.</p>
+        <p className="small muted" style={{ textAlign: 'right', marginTop: -10 }}>Issuing posts it to your books. After that, corrections are made with a credit note, never by editing.</p>
       </form>
+
+      <aside className={`editor-preview${showPreview ? ' is-open' : ''}`} aria-label="Preview: what the client receives">
+        <div className="small muted" style={{ marginBottom: 10 }}>
+          Preview · {letterheadDoc ? 'on your letterhead' : 'Axyon design with your logo'}
+        </div>
+        {company && doc ? (
+          <InvoiceDocument companyId={companyId} company={company} look={look} logoUrl={logoUrl} letterhead={letterheadDoc} doc={doc} scale="fit" />
+        ) : (
+          <div className="muted">Loading preview…</div>
+        )}
+      </aside>
     </main>
+  );
+}
+
+/** Description with suggestions from the services list. Typing anything else is fine too. */
+function ServiceInput({ id, label, value, catalogue, onChange, onPick }: {
+  id: string;
+  label: string;
+  value: string;
+  catalogue: CatalogueItem[];
+  onChange: (v: string) => void;
+  onPick: (item: CatalogueItem) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const first = value.split('\n')[0]!.trim().toLowerCase();
+  const matches = catalogue.filter((c) => !first || c.name.toLowerCase().includes(first)).filter((c) => c.name.toLowerCase() !== first).slice(0, 6);
+  const show = open && matches.length > 0;
+  return (
+    <div className="combo" style={{ gap: 0 }}>
+      <textarea
+        id={id}
+        aria-label={label}
+        role="combobox"
+        aria-expanded={show}
+        aria-controls={`${id}-list`}
+        aria-autocomplete="list"
+        className="input textarea line-desc"
+        rows={1}
+        value={value}
+        placeholder="Type, or pick from your services"
+        maxLength={500}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 120)}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setOpen(true);
+          setActive(0);
+        }}
+        onKeyDown={(e) => {
+          if (!show) return;
+          if (e.key === 'ArrowDown') { e.preventDefault(); setActive((a) => Math.min(a + 1, matches.length - 1)); }
+          if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
+          if (e.key === 'Enter') { e.preventDefault(); onPick(matches[active]!); setOpen(false); }
+          if (e.key === 'Escape') setOpen(false);
+        }}
+      />
+      {show && (
+        <ul id={`${id}-list`} role="listbox" className="combo-list">
+          {matches.map((m, i) => (
+            <li key={m.id} role="option" aria-selected={i === active} className="combo-option"
+              onMouseDown={(e) => e.preventDefault()} onClick={() => { onPick(m); setOpen(false); }} onMouseEnter={() => setActive(i)}>
+              <span style={{ flex: 1 }}>{m.name}{m.unit ? <span className="small muted"> · per {m.unit}</span> : null}</span>
+              <span className="small figure muted">{formatMoney(m.unitPrice)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

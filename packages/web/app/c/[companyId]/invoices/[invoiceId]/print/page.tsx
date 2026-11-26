@@ -1,0 +1,49 @@
+'use client';
+
+import { ArrowLeft, Printer } from 'lucide-react';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
+import { useEffect } from 'react';
+import { ErrorNote } from '@/components/ErrorNote';
+import { InvoiceDocument } from '@/components/InvoiceDocument';
+import { useCompany } from '@/components/Shell';
+import type { InvoiceDetail } from '@/lib/api';
+import { useApi } from '@/lib/useApi';
+import { useDocAssets } from '@/lib/useDocAssets';
+
+/** The invoice alone, at real A4 size. Print it, or choose "Save as PDF" in the print window. */
+export default function PrintInvoice() {
+  const { companyId, invoiceId } = useParams<{ companyId: string; invoiceId: string }>();
+  const { look, logoUrl } = useCompany();
+  const { company } = useDocAssets(companyId);
+  const { data: inv, error } = useApi<InvoiceDetail>(`/v1/companies/${companyId}/invoices/${invoiceId}`);
+
+  useEffect(() => {
+    if (inv) document.title = `${inv.number} · ${inv.client}`;
+  }, [inv]);
+
+  if (error) return <main className="page"><ErrorNote message={error} /></main>;
+  if (!inv || !company) return <main className="page muted" aria-busy>Preparing the invoice…</main>;
+  return (
+    <main className="print-view">
+      <div className="print-bar no-print">
+        <Link className="btn btn-ghost" href={`/c/${companyId}/invoices/${invoiceId}`}><ArrowLeft size={16} aria-hidden /> Back</Link>
+        <span className="small muted">To save a PDF, choose “Save as PDF” as the printer.</span>
+        <button className="btn btn-primary" onClick={() => window.print()}><Printer size={16} aria-hidden /> Print or save PDF</button>
+      </div>
+      <InvoiceDocument
+        companyId={companyId}
+        company={company}
+        look={look}
+        logoUrl={logoUrl}
+        letterhead={inv.letterhead}
+        scale={1}
+        doc={{
+          number: inv.number, issueDate: inv.issueDate, dueDate: inv.dueDate, termsDays: inv.termsDays, poNumber: inv.poNumber,
+          client: inv.clientDetails, lines: inv.lines, net: inv.net, vat: inv.vat, gross: inv.gross, paid: inv.gross - inv.outstanding,
+          notes: inv.notes, status: inv.status,
+        }}
+      />
+    </main>
+  );
+}

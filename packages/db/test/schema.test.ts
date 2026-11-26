@@ -64,13 +64,13 @@ beforeAll(async () => {
       ('${ID.s1}', '${ID.w1}', 'business', 'billing@radd.co.ke'),
       ('${ID.s2}', '${ID.w2}', 'growth', 'billing@other.co.ke'),
       ('${ID.s3}', '${ID.w1}', 'starter', 'billing@radd.co.ke');
-    insert into companies (id, workspace_id, subscription_id, legal_name, kra_pin) values
-      ('${ID.a}', '${ID.w1}', '${ID.s1}', 'RADD Ltd', 'P051234567A'),
-      ('${ID.b}', '${ID.w2}', '${ID.s2}', 'Other Ltd', null);
     insert into users (id, email, display_name) values
       ('${ID.ian}', 'ian@radd.co.ke', 'Ian'),
       ('${ID.fm}', 'finance@radd.co.ke', 'Finance manager'),
       ('${ID.other}', 'owner@other.co.ke', 'Other owner');
+    insert into companies (id, workspace_id, subscription_id, legal_name, kra_pin, owner_user_id) values
+      ('${ID.a}', '${ID.w1}', '${ID.s1}', 'RADD Ltd', 'P051234567A', '${ID.ian}'),
+      ('${ID.b}', '${ID.w2}', '${ID.s2}', 'Other Ltd', null, '${ID.other}');
     insert into roles (id, company_id, name, is_system) values
       ('${ID.roleA}', '${ID.a}', 'Owner', true), ('${ID.roleB}', '${ID.b}', 'Owner', true);
     insert into memberships (company_id, user_id, role_id) values
@@ -168,20 +168,20 @@ describe('tenant isolation', () => {
 describe('one subscription runs one company', () => {
   it('refuses a second company on the same subscription', async () => {
     await rejects(
-      db.query(`insert into companies (workspace_id, subscription_id, legal_name) values ('${ID.w1}', '${ID.s1}', 'RADD Two Ltd')`),
+      db.query(`insert into companies (workspace_id, subscription_id, legal_name, owner_user_id) values ('${ID.w1}', '${ID.s1}', 'RADD Two Ltd', '${ID.ian}')`),
       /duplicate key/,
     );
   });
 
   it('refuses a company paid for by a subscription in another workspace', async () => {
     await rejects(
-      db.query(`insert into companies (workspace_id, subscription_id, legal_name) values ('${ID.w2}', '${ID.s3}', 'Cross Ltd')`),
+      db.query(`insert into companies (workspace_id, subscription_id, legal_name, owner_user_id) values ('${ID.w2}', '${ID.s3}', 'Cross Ltd', '${ID.ian}')`),
       /foreign key/,
     );
   });
 
   it('allows a second company in the same workspace with its own subscription', async () => {
-    await db.query(`insert into companies (workspace_id, subscription_id, legal_name) values ('${ID.w1}', '${ID.s3}', 'RADD Labs Ltd')`);
+    await db.query(`insert into companies (workspace_id, subscription_id, legal_name, owner_user_id) values ('${ID.w1}', '${ID.s3}', 'RADD Labs Ltd', '${ID.ian}')`);
     const { rows } = await db.query<{ n: number }>(`select count(*)::int as n from companies where workspace_id = '${ID.w1}'`);
     expect(rows[0]!.n).toBe(2);
   });

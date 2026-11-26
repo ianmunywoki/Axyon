@@ -31,3 +31,24 @@ export const MATCH: Record<string, string> = {
   full_less_whvat: 'Paid in full, less 2% withholding VAT. Collect the client’s certificate.',
   partial: 'Part payment recorded.',
 };
+
+export const TERMS = [
+  { value: 0, label: 'Due on receipt' },
+  { value: 7, label: '7 days' },
+  { value: 14, label: '14 days' },
+  { value: 30, label: '30 days' },
+  { value: 45, label: '45 days' },
+  { value: 60, label: '60 days' },
+  { value: 90, label: '90 days' },
+] as const;
+
+export const termsLabel = (days: number) => TERMS.find((t) => t.value === days)?.label ?? `${days} days`;
+
+/** Kenya first; the rest are the countries Kenyan service firms most often bill. Any ISO code is accepted. */
+export const COUNTRIES = [
+  ['KE', 'Kenya'], ['UG', 'Uganda'], ['TZ', 'Tanzania'], ['RW', 'Rwanda'], ['ET', 'Ethiopia'], ['SS', 'South Sudan'],
+  ['NG', 'Nigeria'], ['ZA', 'South Africa'], ['GB', 'United Kingdom'], ['US', 'United States'], ['AE', 'United Arab Emirates'],
+  ['DE', 'Germany'], ['NL', 'Netherlands'], ['FR', 'France'], ['IN', 'India'], ['CN', 'China'],
+] as const;
+
+export const countryName = (code: string) => COUNTRIES.find(([c]) => c === code)?.[1] ?? code;

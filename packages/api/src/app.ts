@@ -9,7 +9,8 @@ import { getDetails, getLogo, getLook, removeLogo, setLogo, updateDetails, updat
 import { getBrandControl, getLetterhead, letterheadImage, listMembers, removeLetterhead, saveLetterhead, setBrandManager } from './services/brand.js';
 import { createCatalogueItem, createClient, getClient, listCatalogue, listClients, updateCatalogueItem, updateClient } from './services/clients.js';
 import { createInvoice, getInvoice, listInvoices, nextInvoiceNumber, recordReceipt } from './services/invoicing.js';
-import { accountTransactions, agedReceivables, lockPeriod, postJournal, profitAndLossReport, reviewAccount, trialBalance } from './services/reports.js';
+import { accountTransactions, agedReceivables, decideJournal, listJournalRequests, lockPeriod, postJournal, profitAndLossReport, reviewAccount, trialBalance, unlockPeriod } from './services/reports.js';
+import { queryText } from './services/validate.js';
 import { signUp } from './services/onboarding.js';
 import { loadActor, type Actor } from './services/permissions.js';
 
@@ -37,13 +38,14 @@ function fullSession(req: FastifyRequest): Session {
   return req.session;
 }
 
-export function buildApp(deps: Deps, options: { logger?: boolean } = {}): FastifyInstance {
+export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: boolean | number | string } = {}): FastifyInstance {
   const app = Fastify({
     logger: options.logger
       ? { redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'] }
       : false,
     bodyLimit: 256 * 1024,
-    trustProxy: true,
+    // Only trust X-Forwarded-For from the proxy in front (hop count or address), never from anyone.
+    trustProxy: (options.trustProxy ?? false) as boolean,
   });
 
   app.register(cookie);
@@ -106,6 +108,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
     return deps.db.run('axyon_app', { companyId, userId: session.userId }, async (sql) => fn(sql, await loadActor(sql, companyId, session.userId)));
   }
 
+  /** For routes with large bodies: refuse before the body is read unless fully signed in. */
+  const signedInFirst = { onRequest: async (req: FastifyRequest) => void fullSession(req) };
+
   // ------------------------------------------------------------------ public
 
   app.get('/health', async () => ({ ok: true }));
@@ -167,7 +172,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
     inCompany(req, (sql, actor) => updateLook(sql, actor, (req.body ?? {}) as Parameters<typeof updateLook>[2])),
   );
 
-  app.put('/v1/companies/:companyId/settings/logo', { bodyLimit: 1024 * 1024 }, async (req) =>
+  app.put('/v1/companies/:companyId/settings/logo', { bodyLimit: 1024 * 1024, ...signedInFirst }, async (req) =>
     inCompany(req, (sql, actor) => setLogo(sql, actor, (req.body as { dataUrl?: string } | undefined)?.dataUrl)),
   );
 
@@ -199,7 +204,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
   app.get('/v1/companies/:companyId/settings/letterhead', async (req) => inCompany(req, (sql) => getLetterhead(sql)));
 
   // Two A4 page images of up to 4 MB each, sent as base64.
-  app.put('/v1/companies/:companyId/settings/letterhead', { bodyLimit: 12 * 1024 * 1024 }, async (req) =>
+  app.put('/v1/companies/:companyId/settings/letterhead', { bodyLimit: 12 * 1024 * 1024, ...signedInFirst }, async (req) =>
     inCompany(req, (sql, actor) => saveLetterhead(sql, deps, actor, (req.body ?? {}) as Parameters<typeof saveLetterhead>[3])),
   );
 
@@ -208,19 +213,21 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
   app.get('/v1/companies/:companyId/letterheads/:letterheadId/:page', async (req, reply) => {
     const { letterheadId, page } = req.params as { letterheadId: string; page: string };
     const img = await inCompany(req, (sql) => letterheadImage(sql, letterheadId, page));
-    // A version never changes, so the browser may keep it.
+    // A version never changes, but access can be taken away: keep it for a day at most, per signed-in user.
     return reply
       .header('content-type', img.type)
       .header('content-disposition', 'inline')
-      .header('cache-control', 'private, max-age=31536000, immutable')
+      .header('cache-control', 'private, max-age=86400')
+      .header('vary', 'Cookie')
       .send(img.data);
   });
 
   // ----------------------------------------------------------------- clients
 
   app.get('/v1/companies/:companyId/clients', async (req) => {
-    const q = req.query as { q?: string; archived?: string; limit?: string };
-    return inCompany(req, (sql, actor) => listClients(sql, deps, actor, { ...(q.q ? { q: q.q } : {}), archived: q.archived === 'true', ...(q.limit ? { limit: Number(q.limit) } : {}) }));
+    const q = req.query as { q?: unknown; archived?: string; limit?: string };
+    const text = queryText(q.q);
+    return inCompany(req, (sql, actor) => listClients(sql, deps, actor, { ...(text ? { q: text } : {}), archived: q.archived === 'true', ...(q.limit ? { limit: Number(q.limit) } : {}) }));
   });
 
   app.post('/v1/companies/:companyId/clients', async (req, reply) => {
@@ -258,12 +265,15 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
   // ---------------------------------------------------------------- invoices
 
   app.get('/v1/companies/:companyId/invoices', async (req) => {
-    const q = req.query as { status?: string; clientId?: string; q?: string; limit?: string };
+    const q = req.query as { status?: unknown; clientId?: unknown; q?: unknown; limit?: string };
+    const status = queryText(q.status);
+    const clientId = queryText(q.clientId);
+    const text = queryText(q.q);
     return inCompany(req, (sql, actor) =>
       listInvoices(sql, deps, actor, {
-        ...(q.status ? { status: q.status } : {}),
-        ...(q.clientId ? { clientId: q.clientId } : {}),
-        ...(q.q ? { q: q.q } : {}),
+        ...(status ? { status } : {}),
+        ...(clientId ? { clientId } : {}),
+        ...(text ? { q: text } : {}),
         ...(q.limit ? { limit: Number(q.limit) } : {}),
       }),
     );
@@ -321,9 +331,20 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
     inCompany(req, (sql, actor) => lockPeriod(sql, deps, actor, (req.body ?? {}) as Parameters<typeof lockPeriod>[3])),
   );
 
+  app.post('/v1/companies/:companyId/books/unlock', async (req) =>
+    inCompany(req, (sql, actor) => unlockPeriod(sql, actor, (req.body ?? {}) as Parameters<typeof unlockPeriod>[2])),
+  );
+
   app.post('/v1/companies/:companyId/journals', async (req, reply) => {
     const result = await inCompany(req, (sql, actor) => postJournal(sql, deps, actor, req.body as Parameters<typeof postJournal>[3]));
-    return reply.status(201).send(result);
+    return reply.status(result.status === 'pending' ? 202 : 201).send(result);
+  });
+
+  app.get('/v1/companies/:companyId/journals/requests', async (req) => inCompany(req, (sql, actor) => listJournalRequests(sql, actor)));
+
+  app.post('/v1/companies/:companyId/journals/requests/:requestId/decision', async (req) => {
+    const { requestId } = req.params as { requestId: string };
+    return inCompany(req, (sql, actor) => decideJournal(sql, deps, actor, requestId, (req.body ?? {}) as Parameters<typeof decideJournal>[4]));
   });
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.

@@ -19,17 +19,61 @@ alter table companies
 update companies c set owner_user_id = coalesce(
   (select a.actor_id from audit_log a where a.company_id = c.id and a.action = 'company.created' order by a.id limit 1),
   (select m.user_id from memberships m join roles r on r.id = m.role_id
-    where m.company_id = c.id and r.name = 'Owner' order by m.created_at limit 1)
+    where m.company_id = c.id and r.name = 'Owner' and m.status = 'active' order by m.created_at limit 1)
 );
+alter table companies alter column owner_user_id set not null;
 
-grant update (brand_manager_id) on companies to axyon_app;
+-- How clients pay: printed on every invoice (M-Pesa paybill, bank details). Owner only (trigger below).
+alter table companies add column payment_instructions text check (payment_instructions is null or length(payment_instructions) <= 500);
+
+grant update (brand_manager_id, payment_instructions) on companies to axyon_app;
+
+-- A brand manager who leaves the company (or is removed) loses the role at once.
+create or replace function clear_departed_brand_manager() returns trigger
+language plpgsql as $$
+begin
+  if new.status <> 'active' then
+    update companies set brand_manager_id = null where id = new.company_id and brand_manager_id = new.user_id;
+  end if;
+  return new;
+end $$;
+create trigger memberships_brand_manager after update of status on memberships
+  for each row execute function clear_departed_brand_manager();
+
+-- Brand and payment details are guarded for every database role except a superuser or the role that
+-- owns the tables (migrations). The login role a deployment uses can therefore never get round them,
+-- even if a query runs without switching to axyon_app.
+create or replace function is_schema_admin() returns boolean
+language sql stable as $$
+  select coalesce((select rolsuper from pg_roles where rolname = current_user), false)
+      or current_user = (select tableowner from pg_tables where schemaname = 'public' and tablename = 'companies')
+$$;
+
+-- An active, human member who is the owner or the appointed brand manager.
+create or replace function app_is_brand_keeper(company uuid) returns boolean
+language sql stable as $$
+  select exists (
+    select 1 from companies c
+      join memberships m on m.company_id = c.id and m.user_id = app_user_id() and m.status = 'active'
+     where c.id = company and app_user_id() in (c.owner_user_id, c.brand_manager_id)
+  )
+$$;
 
 create or replace function guard_brand_manager() returns trigger
 language plpgsql as $$
 begin
-  if current_user = 'axyon_app' and new.brand_manager_id is distinct from old.brand_manager_id
-     and (app_user_id() is null or app_user_id() is distinct from old.owner_user_id) then
+  if is_schema_admin() then
+    return new;
+  end if;
+  if new.owner_user_id is distinct from old.owner_user_id then
+    raise exception 'The company owner cannot be changed here' using errcode = '42501';
+  end if;
+  if new.brand_manager_id is distinct from old.brand_manager_id and app_user_id() is distinct from old.owner_user_id then
     raise exception 'Only the company owner can appoint the brand manager' using errcode = '42501';
+  end if;
+  -- Where clients send money: only the owner can change it.
+  if new.payment_instructions is distinct from old.payment_instructions and app_user_id() is distinct from old.owner_user_id then
+    raise exception 'Only the company owner can change how clients pay' using errcode = '42501';
   end if;
   return new;
 end $$;
@@ -39,16 +83,11 @@ create trigger companies_brand_manager before update on companies
 
 create or replace function assert_brand_keeper() returns trigger
 language plpgsql as $$
-declare
-  allowed boolean;
 begin
-  if current_user <> 'axyon_app' then
+  if is_schema_admin() then
     return coalesce(new, old);
   end if;
-  select app_user_id() is not null and app_user_id() in (c.owner_user_id, c.brand_manager_id)
-    into allowed
-    from companies c where c.id = coalesce(new.company_id, old.company_id);
-  if not coalesce(allowed, false) then
+  if not app_is_brand_keeper(coalesce(new.company_id, old.company_id)) then
     raise exception 'Only the owner or the brand manager can change the company brand' using errcode = '42501';
   end if;
   return coalesce(new, old);
@@ -119,16 +158,24 @@ create index catalogue_items_company on catalogue_items (company_id, lower(name)
 -- ---------------------------------------------------------------- letterheads
 
 -- Each change makes a new version, so an issued invoice always shows the letterhead it went out on.
+-- Images are stored once by content hash, so moving the writing area never copies them.
 -- Images only (PNG or JPEG, checked by content in the API). A PDF is turned into an image in the
 -- uploader's own browser, so the server never has to open a PDF.
+create table letterhead_images (
+  company_id  uuid  not null references companies(id),
+  sha256      bytea not null check (octet_length(sha256) = 32),
+  image       bytea not null check (octet_length(image) <= 4194304),
+  type        text  not null check (type in ('image/png', 'image/jpeg')),
+  created_at  timestamptz not null default now(),
+  primary key (company_id, sha256)
+);
+
 create table letterheads (
   id           uuid primary key default gen_random_uuid(),
   company_id   uuid not null references companies(id),
-  version      int  not null check (version > 0),
-  first_image  bytea not null check (octet_length(first_image) <= 4194304),
-  first_type   text  not null check (first_type in ('image/png', 'image/jpeg')),
-  next_image   bytea check (next_image is null or octet_length(next_image) <= 4194304),
-  next_type    text  check (next_type in ('image/png', 'image/jpeg')),
+  version      int  not null check (version between 1 and 500),
+  first_hash   bytea not null,
+  next_hash    bytea,
   source_name  text  check (source_name is null or length(source_name) <= 200),
   -- Writing area in millimetres from each edge of an A4 page: {"first": {...}, "next": {...}}.
   margins      jsonb not null,
@@ -137,11 +184,14 @@ create table letterheads (
   created_at   timestamptz not null default now(),
   unique (company_id, version),
   unique (id, company_id),
-  check ((next_image is null) = (next_type is null))
+  foreign key (company_id, first_hash) references letterhead_images (company_id, sha256),
+  foreign key (company_id, next_hash) references letterhead_images (company_id, sha256)
 );
 create unique index letterheads_one_active on letterheads (company_id) where active;
 
 create trigger letterheads_keeper before insert or update or delete on letterheads
+  for each row execute function assert_brand_keeper();
+create trigger letterhead_images_keeper before insert or update or delete on letterhead_images
   for each row execute function assert_brand_keeper();
 
 -- ------------------------------------------------------------------ invoices
@@ -153,6 +203,9 @@ alter table invoices
   add column terms_days     int  check (terms_days is null or terms_days between 0 and 365),
   add column notes          text check (notes is null or length(notes) <= 1000),
   add column letterhead_id  uuid,
+  -- The company's own details as printed on the day (name, PIN, address, how to pay), so a later
+  -- change never rewrites an invoice that has already gone out.
+  add column issuer_details jsonb,
   add foreign key (client_id, company_id) references clients (id, company_id),
   add foreign key (letterhead_id, company_id) references letterheads (id, company_id);
 create index invoices_client on invoices (company_id, client_id);
@@ -161,6 +214,27 @@ create index invoices_client on invoices (company_id, client_id);
 
 alter table journal_entries add column is_adjusting boolean not null default false;
 
+-- Manual journals that need a second person: large ones, and any that touch control accounts
+-- (bank, M-Pesa, receivables, payables, VAT, withholding tax), unless the owner posts them.
+create table journal_requests (
+  id            uuid primary key default gen_random_uuid(),
+  company_id    uuid not null references companies(id),
+  entry_date    date not null,
+  memo          text not null check (length(memo) between 1 and 300),
+  lines         jsonb not null,
+  total_minor   bigint not null check (total_minor > 0),
+  reason        text not null check (reason in ('control_account', 'over_limit')),
+  status        text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  prepared_by   uuid not null references users(id),
+  prepared_at   timestamptz not null default now(),
+  decided_by    uuid references users(id),
+  decided_at    timestamptz,
+  decision_note text check (decision_note is null or length(decision_note) <= 300),
+  entry_id      uuid,
+  check (decided_by is null or decided_by <> prepared_by),
+  foreign key (entry_id, company_id) references journal_entries (id, company_id)
+);
+
 create table account_reviews (
   company_id    uuid not null references companies(id),
   period_end    date not null,
@@ -168,6 +242,9 @@ create table account_reviews (
   reviewed_by   uuid not null references users(id),
   reviewed_at   timestamptz not null default now(),
   note          text check (note is null or length(note) <= 500),
+  -- The balance and last entry seen when reviewed: any later posting makes the review stale.
+  closing_minor bigint not null,
+  last_seq      bigint not null,
   primary key (company_id, period_end, account_code),
   foreign key (company_id, account_code) references accounts (company_id, code)
 );
@@ -178,7 +255,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['clients', 'catalogue_items', 'letterheads', 'account_reviews'] loop
+  foreach t in array array['clients', 'catalogue_items', 'letterheads', 'letterhead_images', 'account_reviews', 'journal_requests'] loop
     execute format('alter table %I enable row level security', t);
     execute format('alter table %I force row level security', t);
     execute format(
@@ -193,9 +270,11 @@ grant update (name, country, kra_pin, tax_id, email, phone, address, contact_nam
               default_division, withholds_income_tax, withholds_vat, notes, archived_at, updated_at) on clients to axyon_app;
 grant select, insert on catalogue_items to axyon_app;
 grant update (name, description, unit, unit_price_minor, vat, revenue_account, division, active, updated_at) on catalogue_items to axyon_app;
-grant select, insert on letterheads to axyon_app;
+grant select, insert on letterheads, letterhead_images to axyon_app;
 grant update (active) on letterheads to axyon_app;
 grant select, insert, update, delete on account_reviews to axyon_app;
+grant select, insert on journal_requests to axyon_app;
+grant update (status, decided_by, decided_at, decision_note, entry_id) on journal_requests to axyon_app;
 
 -- New permissions for existing companies' standard roles. New companies get them at sign-up.
 insert into role_permissions (company_id, role_id, module, action)

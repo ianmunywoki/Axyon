@@ -1,11 +1,12 @@
 'use client';
 
-import { FileText, Home, LogOut, Scale, Settings, ShieldCheck } from 'lucide-react';
+import { BarChart3, Building2, Check, FileText, Home, LogOut, Settings, ShieldCheck, Users } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api, signInRedirect, type Look, type Me } from '@/lib/api';
 import { initials, lookVars } from '@/lib/brand';
+import { ThemeSwitch } from './ThemeSwitch';
 
 interface CompanyCtx {
   me: Me;
@@ -80,10 +81,17 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   const items = [
     { href: base, label: 'Home', icon: Home, exact: true, show: true },
     { href: `${base}/invoices`, label: 'Invoices', icon: FileText, show: can('invoices:view') },
-    { href: `${base}/reports/trial-balance`, label: 'Trial balance', icon: Scale, show: can('reports:view') },
+    { href: `${base}/clients`, label: 'Clients', icon: Users, show: can('clients:view') },
+    { href: `${base}/reports`, label: 'Reports', icon: BarChart3, show: can('reports:view') },
   ];
 
   async function signOut() {
+    // Unfinished drafts are kept on this device only; a shared computer should not keep them after sign-out.
+    try {
+      for (const k of Object.keys(localStorage)) if (k.startsWith('axyon.draft.')) localStorage.removeItem(k);
+    } catch {
+      /* storage blocked */
+    }
     await api('/v1/auth/logout', { method: 'POST', body: {} }).catch(() => undefined);
     router.replace('/sign-in');
   }
@@ -108,6 +116,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
             );
           })}
           <div className="spacer" />
+          <ThemeSwitch />
           <Link href={`${base}/settings`} className="rail-item" aria-label="Settings" aria-current={pathname.startsWith(`${base}/settings`) ? 'page' : undefined}>
             <Settings size={20} strokeWidth={1.7} aria-hidden />
             <span className="tip">Settings</span>
@@ -122,6 +131,18 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
                   <div style={{ fontWeight: 600 }}>{me.name}</div>
                   <div className="small muted">{me.email}</div>
                 </div>
+                {me.companies.length > 1 && (
+                  <>
+                    <div className="small muted" style={{ padding: '8px 10px 2px' }}>Companies</div>
+                    {me.companies.map((co) => (
+                      <Link key={co.id} role="menuitem" href={`/c/${co.id}`}>
+                        <Building2 size={16} aria-hidden /> <span style={{ flex: 1 }}>{co.legalName}</span>
+                        {co.id === companyId && <Check size={15} aria-hidden />}
+                      </Link>
+                    ))}
+                    <div style={{ height: 1, background: 'var(--line)', margin: '6px 4px' }} />
+                  </>
+                )}
                 <Link role="menuitem" href={`${base}/settings/security`}><ShieldCheck size={16} aria-hidden /> Sign-in and security</Link>
                 <button role="menuitem" onClick={signOut}><LogOut size={16} aria-hidden /> Sign out</button>
               </div>

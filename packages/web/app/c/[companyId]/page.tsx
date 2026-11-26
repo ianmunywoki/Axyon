@@ -149,9 +149,6 @@ export default function HomePage() {
             )}
           </p>
         </div>
-        <div className="row" style={{ marginLeft: 'auto' }}>
-          {can('invoices:create') && <Link className="btn btn-primary" style={{ minHeight: 42 }} href={`${base}/invoices/new`}><Plus size={18} aria-hidden /> New invoice</Link>}
-        </div>
       </header>
 
       <div className="grid-12" style={{ position: 'relative' }}>

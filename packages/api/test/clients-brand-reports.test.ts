@@ -283,7 +283,7 @@ describe('brand control', () => {
     const img = await viewer.c.get(`${base}/letterheads/${v1.body.active.id}/first`);
     expect(img.status).toBe(200);
     expect(img.headers['content-type']).toBe('image/png');
-    expect(img.headers['cache-control']).toContain('immutable');
+    expect(img.headers['cache-control']).toBe('private, max-age=86400');
     expect((await viewer.c.get(`${base}/letterheads/${v2.body.active.id}/next`)).status).toBe(200);
 
     const removed = await owner.del(`${base}/settings/letterhead`);
@@ -314,8 +314,8 @@ describe('reports', () => {
     const kilima = (await owner.post(`${base}/clients`, { name: 'Kilima Logistics', kraPin: 'P051400001A', withholdsIncomeTax: true })).body;
     const jua = (await owner.post(`${base}/clients`, { name: 'Jua Solar', kraPin: 'P051400002B', paymentTermsDays: 7 })).body;
 
-    // Opening balances, then October and November trading.
-    expect((await accountant.c.post(`${base}/journals`, {
+    // Opening balances (the owner posts straight away), then October and November trading.
+    expect((await owner.post(`${base}/journals`, {
       date: '2026-10-01', memo: 'Opening balances',
       lines: [{ account: '1010', debit: 50_000_000 }, { account: '3000', credit: 10_000_000 }, { account: '3100', credit: 40_000_000 }],
     })).status).toBe(201);
@@ -323,11 +323,18 @@ describe('reports', () => {
     await owner.post(`${base}/invoices/${invA}/receipts`, { date: '2026-11-03', channel: 'bank', amount: 11_100_000, reference: 'FT1' });
     await owner.post(`${base}/invoices`, { clientId: jua.id, issueDate: '2026-11-10', lines: [{ description: 'Website', rate: 5_000_000, vat: 'standard', account: '4010', division: 'Digital' }] });
     await owner.post(`${base}/invoices`, { clientId: jua.id, issueDate: '2026-08-01', dueDate: '2026-08-08', lines: [{ description: 'Old audit', rate: 1_000_000, vat: 'standard', division: 'Cybersecurity' }] });
-    await accountant.c.post(`${base}/journals`, { date: '2026-11-20', memo: 'November rent', lines: [{ account: '6100', debit: 8_000_000 }, { account: '1010', credit: 8_000_000 }] });
-    await accountant.c.post(`${base}/journals`, {
-      date: '2026-11-30', memo: 'Depreciation, November', adjusting: true,
+    // Rent paid from the bank touches a control account, so it waits for the owner.
+    const rent = await accountant.c.post(`${base}/journals`, { date: '2026-11-20', memo: 'November rent', lines: [{ account: '6100', debit: 8_000_000 }, { account: '1010', credit: 8_000_000 }] });
+    expect(rent.status).toBe(202);
+    expect(rent.body).toMatchObject({ status: 'pending', reason: 'control_account' });
+    expect((await accountant.c.post(`${base}/journals/requests/${rent.body.requestId}/decision`, { approve: true })).status).toBe(403);
+    const ok = await owner.post(`${base}/journals/requests/${rent.body.requestId}/decision`, { approve: true });
+    expect(ok.body.status).toBe('approved');
+    // Small, away from control accounts: posts straight away.
+    expect((await accountant.c.post(`${base}/journals`, {
+      date: '2026-11-26', memo: 'Depreciation, November',
       lines: [{ account: '6700', debit: 500_000 }, { account: '1505', credit: 500_000 }],
-    });
+    })).status).toBe(201);
   });
 
   it('shows opening balances, movements, closing balances and adjustments for a period', async () => {
@@ -337,7 +344,8 @@ describe('reports', () => {
     expect(row('1010')).toMatchObject({ opening: 50_000_000, debit: 11_100_000, credit: 8_000_000, closing: 53_100_000, compare: 50_000_000 });
     expect(row('1100')).toMatchObject({ opening: 11_600_000 + 1_160_000, credit: 11_600_000 });
     expect(row('6700')).toMatchObject({ closing: 500_000, adjustments: 500_000, unadjusted: 0 });
-    expect(tb.totals.adjustmentsDebit).toBe(500_000);
+    // Every manual journal counts as an adjustment.
+    expect(tb.totals.adjustmentsDebit).toBe(8_000_000 + 500_000);
     expect(tb.totals.unadjustedDebit).toBe(tb.totals.unadjustedCredit);
     expect(tb.notes.find((n: { account?: string }) => n.account === '1145')).toMatchObject({ tone: 'warning', invoices: [{ number: 'INV-2026-0001' }] });
   });
@@ -377,24 +385,124 @@ describe('reports', () => {
   it('lets the accountant mark accounts reviewed, and only the owner lock the books', async () => {
     expect((await accountant.c.post(`${base}/reports/reviews`, { periodEnd: '2026-11-30', code: '1010', note: 'Agrees to KCB statement' })).status).toBe(200);
     const tb = (await owner.get(`${base}/reports/trial-balance?from=2026-11-01&to=2026-11-30`)).body;
-    expect(tb.lines.find((l: { code: string }) => l.code === '1010').review).toMatchObject({ by: 'Akinyi Accountant', note: 'Agrees to KCB statement' });
+    expect(tb.lines.find((l: { code: string }) => l.code === '1010').review).toMatchObject({ by: 'Akinyi Accountant', note: 'Agrees to KCB statement', stale: false });
     expect(tb.reviewedCount).toBe(1);
+    // A later posting to the account makes the review stale.
+    await owner.post(`${base}/journals`, { date: '2026-11-26', memo: 'Bank charges', lines: [{ account: '6310', debit: 10_000 }, { account: '1010', credit: 10_000 }] });
+    const after = (await owner.get(`${base}/reports/trial-balance?from=2026-11-01&to=2026-11-30`)).body;
+    expect(after.lines.find((l: { code: string }) => l.code === '1010').review.stale).toBe(true);
+    expect(after.reviewedCount).toBe(0);
     await accountant.c.post(`${base}/reports/reviews`, { periodEnd: '2026-11-30', code: '1010', reviewed: false });
-    expect((await owner.get(`${base}/reports/trial-balance?from=2026-11-01&to=2026-11-30`)).body.reviewedCount).toBe(0);
+    expect((await owner.get(`${base}/reports/trial-balance?from=2026-11-01&to=2026-11-30`)).body.lines.find((l: { code: string }) => l.code === '1010').review).toBeNull();
 
     expect((await accountant.c.post(`${base}/books/lock`, { through: '2026-10-31' })).status).toBe(403);
     expect((await owner.post(`${base}/books/lock`, { through: '2026-12-31' })).body.error.code).toBe('INVALID_LOCK');
     expect((await owner.post(`${base}/books/lock`, { through: '2026-10-31' })).body).toEqual({ lockedThrough: '2026-10-31' });
     expect((await owner.post(`${base}/books/lock`, { through: '2026-09-30' })).body.error.code).toBe('PERIOD_LOCKED');
-    const late = await accountant.c.post(`${base}/journals`, { date: '2026-10-15', memo: 'Late', lines: [{ account: '6100', debit: 100 }, { account: '1010', credit: 100 }] });
+    const late = await accountant.c.post(`${base}/journals`, { date: '2026-10-15', memo: 'Late', lines: [{ account: '6100', debit: 100 }, { account: '6400', credit: 100 }] });
     expect(late.body.error.code).toBe('PERIOD_LOCKED');
+    expect((await accountant.c.post(`${base}/reports/reviews`, { periodEnd: '2026-10-31', code: '1010' })).body.error.code).toBe('PERIOD_LOCKED');
     expect((await owner.get(`${base}/reports/trial-balance`)).body.lockedThrough).toBe('2026-10-31');
+    // Reopening: owner only, with a reason.
+    expect((await accountant.c.post(`${base}/books/unlock`, { reason: 'Fix' })).status).toBe(403);
+    expect((await owner.post(`${base}/books/unlock`, {})).body.error.code).toBe('REASON_REQUIRED');
+    expect((await owner.post(`${base}/books/unlock`, { through: '2026-09-30', reason: 'Auditor adjustment for October' })).body).toEqual({ lockedThrough: '2026-09-30' });
   });
 
-  it('checks journals and keeps viewers out of them', async () => {
+  it('checks journals: dates, balance, accounts, size and who approves', async () => {
     const bad = async (body: object) => (await accountant.c.post(`${base}/journals`, body)).body.error.code;
+    expect(await bad({ date: '2026-12-31', memo: 'Future', lines: [{ account: '6100', debit: 100 }, { account: '6400', credit: 100 }] })).toBe('INVALID_DATE');
+    expect(await bad({ date: '2026-02-31', memo: 'No such day', lines: [{ account: '6100', debit: 100 }, { account: '6400', credit: 100 }] })).toBe('INVALID_DATE');
+    expect(await bad({ date: '2026-11-21', memo: 'Nulls', lines: [null, null] })).toBe('INVALID_LINES');
+    // Large, even away from control accounts: waits for approval.
+    const big = await accountant.c.post(`${base}/journals`, { date: '2026-11-21', memo: 'Accrue audit fee', lines: [{ account: '6300', debit: 30_000_000 }, { account: '2010', credit: 30_000_000 }] });
+    expect(big.body).toMatchObject({ status: 'pending', reason: 'over_limit' });
+    const list = (await owner.get(`${base}/journals/requests`)).body;
+    expect(list[0]).toMatchObject({ memo: 'Accrue audit fee', status: 'pending', canDecide: true, preparedBy: 'Akinyi Accountant' });
+    expect((await owner.post(`${base}/journals/requests/${big.body.requestId}/decision`, { approve: false, note: 'Not yet invoiced' })).body.status).toBe('rejected');
+    expect((await owner.post(`${base}/journals/requests/${big.body.requestId}/decision`, { approve: true })).body.error.code).toBe('ALREADY_DECIDED');
     expect(await bad({ date: '2026-11-21', memo: 'Unbalanced', lines: [{ account: '6100', debit: 100 }, { account: '1010', credit: 90 }] })).toBe('UNBALANCED');
     expect(await bad({ date: '2026-11-21', memo: 'Both', lines: [{ account: '6100', debit: 100, credit: 100 }, { account: '1010', credit: 100 }] })).toBe('INVALID_LINES');
     expect(await bad({ date: '2026-11-21', memo: 'Unknown', lines: [{ account: '9999', debit: 100 }, { account: '1010', credit: 100 }] })).toBe('UNKNOWN_ACCOUNT');
+  });
+});
+
+describe('hardening from the security review', () => {
+  let owner: Client;
+  let base: string;
+  let companyId: string;
+  let partner: { c: Client; id: string };
+
+  beforeAll(async () => {
+    const o = await onboard('owner@hardening.co.ke', 'Hardening Ltd');
+    owner = o.c;
+    companyId = o.companyId;
+    base = `/v1/companies/${companyId}`;
+    partner = await member(companyId, 'partner@hardening.co.ke', 'Second Owner', 'Owner');
+  });
+
+  it('lets only the owner change how clients pay, and keeps issued invoices as they were', async () => {
+    expect((await owner.put(`${base}/settings/company`, { paymentInstructions: 'M-Pesa paybill 123456, account: invoice number' })).status).toBe(200);
+    const denied = await partner.c.put(`${base}/settings/company`, { paymentInstructions: 'Paybill 999999' });
+    expect(denied.status).toBe(403);
+    // Other details stay open to anyone allowed to edit settings.
+    expect((await partner.c.put(`${base}/settings/company`, { phone: '+254 700 000 000' })).status).toBe(200);
+    const asUser = (userId: string, q: string) =>
+      pg.transaction(async (tx) => {
+        await tx.query('set local role axyon_app');
+        await tx.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [companyId, userId]);
+        return tx.query(q);
+      });
+    await expect(asUser(partner.id, `update companies set payment_instructions = 'Paybill 999999'`)).rejects.toThrow(/Only the company owner/);
+
+    const client = (await owner.post(`${base}/clients`, { name: 'Snapshot Ltd', kraPin: 'P051500001A' })).body;
+    const inv = (await owner.post(`${base}/invoices`, { clientId: client.id, issueDate: '2026-11-26', lines: [{ description: 'Work', quantity: 1.15, rate: 333, vat: 'standard' }] })).body;
+    expect(inv.lines[0].net).toBe(383);
+    expect(inv.issuer).toMatchObject({ legalName: 'Hardening Ltd', paymentInstructions: 'M-Pesa paybill 123456, account: invoice number' });
+    await owner.put(`${base}/settings/company`, { paymentInstructions: 'New paybill 222222' });
+    expect((await owner.get(`${base}/invoices/${inv.id}`)).body.issuer.paymentInstructions).toBe('M-Pesa paybill 123456, account: invoice number');
+    const audit = await pg.query<{ detail: { changes: Record<string, { from: unknown; to: unknown }> } }>(
+      `select detail from audit_log where company_id = $1 and action = 'company.details_updated' order by id desc limit 1`, [companyId],
+    );
+    expect(audit.rows[0]!.detail.changes.paymentInstructions).toEqual({ from: 'M-Pesa paybill 123456, account: invoice number', to: 'New paybill 222222' });
+  });
+
+  it('refuses large uploads before reading them unless signed in', async () => {
+    const res = await app.inject({
+      method: 'PUT',
+      url: `${base}/settings/letterhead`,
+      payload: '{bad json and no session',
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('takes the brand away from a brand manager who leaves, and never appoints an AI agent', async () => {
+    await owner.put(`${base}/settings/brand`, { brandManagerId: partner.id });
+    expect((await partner.c.put(`${base}/settings/look`, { warmth: 20 })).status).toBe(200);
+    await pg.query(`update memberships set status = 'removed' where company_id = $1 and user_id = $2`, [companyId, partner.id]);
+    const { rows } = await pg.query<{ brand_manager_id: string | null }>(`select brand_manager_id from companies where id = $1`, [companyId]);
+    expect(rows[0]!.brand_manager_id).toBeNull();
+    await pg.query(`update memberships set status = 'active' where company_id = $1 and user_id = $2`, [companyId, partner.id]);
+    expect((await partner.c.put(`${base}/settings/look`, { warmth: 30 })).status).toBe(403);
+
+    const { rows: agent } = await pg.query<{ id: string }>(`insert into users (email, display_name, is_agent) values ('agent@hardening.co.ke', 'Agent', true) returning id`);
+    await pg.query(`insert into memberships (company_id, user_id, role_id) select $1, $2, id from roles where company_id = $1 and name = 'Viewer'`, [companyId, agent[0]!.id]);
+    expect((await owner.put(`${base}/settings/brand`, { brandManagerId: agent[0]!.id })).body.error.code).toBe('INVALID_USER');
+  });
+
+  it('only lets the owner lock the current month', async () => {
+    expect((await partner.c.post(`${base}/books/lock`, { through: '2026-11-25' })).body.error.code).toBe('INVALID_LOCK');
+    expect((await partner.c.post(`${base}/books/lock`, { through: '2026-10-31' })).status).toBe(200);
+  });
+
+  it('reads input strictly', async () => {
+    expect((await owner.get(`${base}/clients?q=a&q=b`)).status).toBe(200);
+    expect((await owner.get(`${base}/invoices?q=a&q=b`)).status).toBe(200);
+    expect((await owner.post(`${base}/clients`, { name: 'Strict Ltd', kraPin: 'P051500002A', withholdsVat: 'false' })).body.error.code).toBe('INVALID_FIELD');
+    const client = (await owner.get(`${base}/clients?q=Snapshot`)).body[0];
+    expect((await owner.post(`${base}/invoices`, { clientId: client.id, issueDate: '2027-06-01', lines: [{ description: 'x', rate: 100, vat: 'standard' }] })).body.error.code).toBe('INVALID_DATE');
+    const inv = (await owner.get(`${base}/invoices?clientId=${client.id}`)).body[0];
+    expect((await owner.post(`${base}/invoices/${inv.id}/receipts`, { date: '2026-12-01', channel: 'bank', amount: 100 })).body.error.code).toBe('INVALID_DATE');
   });
 });

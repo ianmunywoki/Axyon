@@ -1,5 +1,5 @@
 import type { Sql } from '../db.js';
-import { badRequest } from '../errors.js';
+import { badRequest, forbidden } from '../errors.js';
 import { assertCan, assertCanBrand, type Actor } from './permissions.js';
 
 // ------------------------------------------------------------------ colour
@@ -173,6 +173,8 @@ export async function setLogo(sql: Sql, actor: Actor, dataUrl: unknown): Promise
   assertCanBrand(actor);
   const m = /^data:([a-z/+.-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl ?? ''));
   if (!m) throw badRequest('INVALID_LOGO', 'Upload a PNG, JPEG or WebP image');
+  // Refuse oversize input before decoding it.
+  if (m[2]!.length > Math.ceil((MAX_LOGO * 4) / 3) + 4) throw badRequest('LOGO_TOO_LARGE', 'Keep the logo under 512 KB. A square PNG of 512 × 512 pixels is plenty.');
   const buf = Buffer.from(m[2]!, 'base64');
   if (buf.length > MAX_LOGO) throw badRequest('LOGO_TOO_LARGE', 'Keep the logo under 512 KB. A square PNG of 512 × 512 pixels is plenty.');
   const type = sniffImage(buf);
@@ -211,13 +213,15 @@ export interface CompanyDetails {
   phone: string | null;
   email: string | null;
   website: string | null;
+  /** How clients pay: printed on every invoice. */
+  paymentInstructions: string | null;
   reportingFramework: string;
   baseCurrency: string;
 }
 
 export async function getDetails(sql: Sql): Promise<CompanyDetails> {
   const { rows } = await sql.query<Record<string, unknown>>(
-    `select legal_name, trading_name, kra_pin, vat_registered, address, phone, email, website, reporting_framework, base_currency from companies`,
+    `select legal_name, trading_name, kra_pin, vat_registered, address, phone, email, website, payment_instructions, reporting_framework, base_currency from companies`,
   );
   const r = rows[0]!;
   return {
@@ -229,6 +233,7 @@ export async function getDetails(sql: Sql): Promise<CompanyDetails> {
     phone: (r.phone as string) ?? null,
     email: (r.email as string) ?? null,
     website: (r.website as string) ?? null,
+    paymentInstructions: (r.payment_instructions as string) ?? null,
     reportingFramework: r.reporting_framework as string,
     baseCurrency: r.base_currency as string,
   };
@@ -250,15 +255,27 @@ export async function updateDetails(sql: Sql, actor: Actor, input: Partial<Compa
   if (kraPin && !/^[AP][0-9]{9}[A-Z]$/.test(kraPin)) throw badRequest('INVALID_KRA_PIN', 'A KRA PIN looks like P051234567A');
   const email = text(input.email, cur.email, 200, 'Email');
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw badRequest('INVALID_EMAIL', 'Enter a valid email address');
-  const vatRegistered = input.vatRegistered === undefined ? cur.vatRegistered : Boolean(input.vatRegistered);
+  if (input.vatRegistered !== undefined && typeof input.vatRegistered !== 'boolean') throw badRequest('INVALID_DETAILS', 'VAT registered must be true or false');
+  const vatRegistered = input.vatRegistered ?? cur.vatRegistered;
+  // Where clients send money is the most sensitive line on an invoice: only the owner can change it.
+  const paymentInstructions = text(input.paymentInstructions, cur.paymentInstructions, 500, 'How clients pay');
+  if (paymentInstructions !== cur.paymentInstructions && !actor.isOwner) {
+    throw forbidden('Only the company owner can change how clients pay you.');
+  }
   await sql.query(
-    `update companies set legal_name = $1, trading_name = $2, kra_pin = $3, vat_registered = $4, address = $5, phone = $6, email = $7, website = $8
+    `update companies set legal_name = $1, trading_name = $2, kra_pin = $3, vat_registered = $4, address = $5, phone = $6, email = $7, website = $8,
+            payment_instructions = $10
       where id = $9::uuid`,
     [legalName, text(input.tradingName, cur.tradingName, 200, 'Trading name'), kraPin, vatRegistered, text(input.address, cur.address, 300, 'Address'),
-      text(input.phone, cur.phone, 40, 'Phone'), email, text(input.website, cur.website, 200, 'Website'), actor.companyId],
+      text(input.phone, cur.phone, 40, 'Phone'), email, text(input.website, cur.website, 200, 'Website'), actor.companyId,
+      paymentInstructions],
   );
-  await audit(sql, actor, 'company.details_updated', {});
-  return getDetails(sql);
+  const next = await getDetails(sql);
+  const changes = Object.fromEntries(
+    (Object.keys(next) as (keyof CompanyDetails)[]).filter((k) => next[k] !== cur[k]).map((k) => [k, { from: cur[k], to: next[k] }]),
+  );
+  await audit(sql, actor, 'company.details_updated', { changes });
+  return next;
 }
 
 async function audit(sql: Sql, actor: Actor, action: string, detail: Record<string, unknown>) {

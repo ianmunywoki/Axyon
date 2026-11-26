@@ -3,7 +3,7 @@ import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { audit, lockCompany } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
-import { EMAIL, KRA_PIN, assertAmount, isUuid, kenyaDate, optionalText } from './validate.js';
+import { EMAIL, KRA_PIN, assertAmount, isUuid, kenyaDate, optionalBool, optionalText } from './validate.js';
 
 // ------------------------------------------------------------------ clients
 
@@ -126,8 +126,8 @@ function cleanClient(input: ClientInput, current?: Client) {
     contactName: optionalText(pick('contactName'), 120, 'Contact name'),
     paymentTermsDays: terms,
     defaultDivision: optionalText(pick('defaultDivision'), 100, 'Division'),
-    withholdsIncomeTax: Boolean(pick('withholdsIncomeTax') ?? false),
-    withholdsVat: Boolean(pick('withholdsVat') ?? false),
+    withholdsIncomeTax: optionalBool(pick('withholdsIncomeTax'), 'Withholds income tax') ?? false,
+    withholdsVat: optionalBool(pick('withholdsVat'), 'Withholds VAT') ?? false,
     notes: optionalText(pick('notes'), 1000, 'Notes'),
   };
 }
@@ -161,6 +161,7 @@ export async function createClient(sql: Sql, deps: Deps, actor: Actor, input: Cl
     [year],
   );
   const seq = seqRows[0]!.next;
+  if (seq > 9999) throw conflict('TOO_MANY_CLIENTS', `There are already 9,999 clients who joined in ${year}`);
   const code = `CL-${String(year % 100).padStart(2, '0')}-${String(seq).padStart(4, '0')}`;
   const id = deps.newId();
   try {
@@ -191,7 +192,7 @@ export async function updateClient(sql: Sql, actor: Actor, id: string, input: Cl
   const current = await getClientRecord(sql, id);
   const c = cleanClient(input ?? {}, current);
   await duplicatePin(sql, c.kraPin, id);
-  const archived = input?.archived === undefined ? current.archived : Boolean(input.archived);
+  const archived = optionalBool(input?.archived, 'Archived') ?? current.archived;
   try {
     await sql.query(
       `update clients set name = $2, country = $3, kra_pin = $4, tax_id = $5, email = $6, phone = $7, address = $8, contact_name = $9,
@@ -205,7 +206,14 @@ export async function updateClient(sql: Sql, actor: Actor, id: string, input: Cl
     if (pgCode(err) === '23505') throw conflict('DUPLICATE_KRA_PIN', `A client with KRA PIN ${c.kraPin} already exists`);
     throw err;
   }
-  await audit(sql, actor, 'client.updated', 'client', id, { code: current.code });
+  // Record exactly what changed, before and after: a changed PIN or withholding flag matters at audit time.
+  const after = { ...c, archived };
+  const changes = Object.fromEntries(
+    (Object.keys(after) as (keyof typeof after)[])
+      .filter((k) => (current as unknown as Record<string, unknown>)[k] !== after[k])
+      .map((k) => [k, { from: (current as unknown as Record<string, unknown>)[k] ?? null, to: after[k] ?? null }]),
+  );
+  await audit(sql, actor, 'client.updated', 'client', id, { code: current.code, changes });
   return getClientRecord(sql, id);
 }
 
@@ -245,19 +253,22 @@ export async function listClients(sql: Sql, deps: Deps, actor: Actor, opts: { q?
   }));
 }
 
+type InvRow = { id: string; number: string; issue_date: string; due_date: string; status: string; gross_minor: string; settled: string };
+
 /** One client with their invoices, payments and a running statement. */
 export async function getClient(sql: Sql, deps: Deps, actor: Actor, id: string) {
   assertCan(actor, 'clients', 'view');
   const client = await getClientRecord(sql, id);
   const today = kenyaDate(deps.now());
-  const { rows: invoices } = await sql.query<{ id: string; number: string; issue_date: string; due_date: string; status: string; gross_minor: string; settled: string }>(
+  // Invoices and payments are shown only to people allowed to see them.
+  const { rows: invoices } = !actor.can('invoices', 'view') ? { rows: [] as InvRow[] } : await sql.query<InvRow>(
     `select i.id, i.number, i.issue_date::text as issue_date, i.due_date::text as due_date, i.status, i.gross_minor::text as gross_minor,
             coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id), 0)::text as settled
        from invoices i where i.client_id = $1::uuid
       order by i.issue_date desc, i.number desc`,
     [id],
   );
-  const payments = actor.can('payments', 'view')
+  const payments = actor.can('payments', 'view') && actor.can('invoices', 'view')
     ? (
         await sql.query<{ id: string; invoice_id: string; number: string; receipt_date: string; channel: string; reference: string | null; amount_minor: string; wht: string; whvat: string }>(
           `select r.id, r.invoice_id, i.number, r.receipt_date::text as receipt_date, r.channel, r.reference, r.amount_minor::text as amount_minor,
@@ -363,7 +374,7 @@ async function cleanItem(sql: Sql, input: CatalogueItemInput, current?: ReturnTy
     vat,
     revenueAccount,
     division: input.division === undefined ? current?.division ?? null : optionalText(input.division, 100, 'Division'),
-    active: input.active === undefined ? current?.active ?? true : Boolean(input.active),
+    active: optionalBool(input.active, 'Active') ?? current?.active ?? true,
   };
 }
 

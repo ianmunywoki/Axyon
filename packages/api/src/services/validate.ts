@@ -8,8 +8,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID.test(v);
 
 export function assertDate(value: unknown, label: string): string {
-  if (typeof value !== 'string' || !ISO_DATE.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) {
-    throw badRequest('INVALID_DATE', `${label} must be a date like 2026-11-19`);
+  // Round-trip check: 2026-02-31 must not quietly become 3 March.
+  if (typeof value !== 'string' || !ISO_DATE.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))
+      || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value || value < '1990-01-01' || value > '2199-12-31') {
+    throw badRequest('INVALID_DATE', `${label} must be a real date like 2026-11-19`);
   }
   return value;
 }
@@ -38,3 +40,24 @@ export const KRA_PIN = /^[AP][0-9]{9}[A-Z]$/;
 
 /** Today in Kenya (UTC+3), as YYYY-MM-DD. */
 export const kenyaDate = (now: Date) => new Date(now.getTime() + 3 * 3_600_000).toISOString().slice(0, 10);
+
+/** A yes/no field: only true or false, never "false" turning into yes. */
+export function optionalBool(value: unknown, label: string): boolean | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'boolean') throw badRequest('INVALID_FIELD', `${label} must be true or false`);
+  return value;
+}
+
+/** A search term from the query string: only a single string counts. */
+export const queryText = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 100) : undefined);
+
+/**
+ * Quantity × price in whole cents, using integer maths so 1.15 × 333 is never off by a cent.
+ * Quantities have at most two decimal places.
+ */
+export function lineNet(quantity: number, rateMinor: number): number | null {
+  const q100 = Math.round(quantity * 100);
+  if (!Number.isFinite(quantity) || quantity <= 0 || Math.abs(quantity * 100 - q100) > 1e-6) return null;
+  const net = (BigInt(q100) * BigInt(rateMinor) + 50n) / 100n;
+  return net > BigInt(MAX_AMOUNT) ? null : Number(net);
+}

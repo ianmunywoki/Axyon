@@ -1,5 +1,6 @@
 import '@fontsource-variable/inter';
 import type { Metadata } from 'next';
+import { cookies } from 'next/headers';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -8,9 +9,11 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+/** Light, dark or automatic (follow the device). Read on the server so the page never flashes the wrong colours. */
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const theme = (await cookies()).get('axyon_theme')?.value;
   return (
-    <html lang="en-KE">
+    <html lang="en-KE" {...(theme === 'light' || theme === 'dark' ? { 'data-theme': theme } : {})}>
       <body>{children}</body>
     </html>
   );

@@ -15,7 +15,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { clientForInvoice } from './clients.js';
-import { addDays, assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
+import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 
@@ -88,10 +88,9 @@ function lineAmount(l: InvoiceLineInput, i: number): { quantity?: number; rate?:
   if (l.rate !== undefined) {
     const rate = assertAmount(l.rate, `Line ${i + 1} price`, true);
     const quantity = l.quantity ?? 1;
-    if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity <= 0 || quantity > 1_000_000 || Math.round(quantity * 100) !== quantity * 100) {
-      throw badRequest('INVALID_QUANTITY', `Line ${i + 1}: quantity must be above zero, with at most two decimal places`);
-    }
-    return { quantity, rate, net: assertAmount(Math.round(quantity * rate), `Line ${i + 1} amount`) };
+    const net = typeof quantity === 'number' && quantity <= 1_000_000 ? lineNet(quantity, rate) : null;
+    if (net === null) throw badRequest('INVALID_QUANTITY', `Line ${i + 1}: quantity must be above zero, with at most two decimal places`);
+    return { quantity, rate, net: assertAmount(net, `Line ${i + 1} amount`) };
   }
   return { net: assertAmount(l.net, `Line ${i + 1} amount`) };
 }
@@ -100,6 +99,8 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
   assertCan(actor, 'invoices', 'create');
   const c = await clientForInvoice(sql, input?.clientId);
   const issueDate = assertDate(input.issueDate, 'Issue date');
+  const today = kenyaDate(deps.now());
+  if (issueDate > addDays(today, 60)) throw badRequest('INVALID_DATE', 'An invoice can be dated at most 60 days ahead');
   const termsDays = input.termsDays ?? c.paymentTermsDays;
   if (!Number.isInteger(termsDays) || termsDays < 0 || termsDays > 365) throw badRequest('INVALID_TERMS', 'Payment terms are between 0 and 365 days');
   const dueDate = input.dueDate === undefined ? addDays(issueDate, termsDays) : assertDate(input.dueDate, 'Due date');
@@ -114,7 +115,8 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
   const ledger = await ledgerFor(sql, actor.companyId);
 
   const lines = input.lines.map((l, i) => {
-    const description = String(l?.description ?? '').trim();
+    if (!l || typeof l !== 'object') throw badRequest('INVALID_LINES', `Line ${i + 1} is not valid`);
+    const description = String(l.description ?? '').trim();
     if (!description || description.length > 500) throw badRequest('INVALID_LINES', `Line ${i + 1} needs a description`);
     if (!VAT_CODES.includes(l.vat)) throw badRequest('INVALID_VAT', `Line ${i + 1}: VAT must be one of ${VAT_CODES.join(', ')}`);
     const account = l.account ?? '4000';
@@ -151,6 +153,17 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
     id: c.id, code: c.code, name: c.name, country: c.country, kraPin: c.kraPin, taxId: c.taxId, email: c.email,
     address: c.address, contactName: c.contactName, withholdsIncomeTax: c.withholdsIncomeTax, withholdsVat: c.withholdsVat,
   };
+  // The company as printed today, kept with the invoice: a later change of address or paybill never
+  // rewrites an invoice that has already gone out.
+  const { rows: issuerRows } = await sql.query<Record<string, string | null>>(
+    `select c.legal_name, c.trading_name, c.kra_pin, c.address, c.phone, c.email, c.website, c.payment_instructions, b.document_footer
+       from companies c left join company_branding b on b.company_id = c.id`,
+  );
+  const ir = issuerRows[0]!;
+  const issuer = {
+    legalName: ir.legal_name, tradingName: ir.trading_name, kraPin: ir.kra_pin, address: ir.address, phone: ir.phone,
+    email: ir.email, website: ir.website, paymentInstructions: ir.payment_instructions, documentFooter: ir.document_footer ?? null,
+  };
   // Documents go out on the letterhead in use today, and keep it for good.
   const { rows: lh } = await sql.query<{ id: string }>(
     `select l.id from letterheads l join company_branding b on b.company_id = l.company_id and b.document_style = 'letterhead' where l.active`,
@@ -159,11 +172,11 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
   const entryId = await postEntry(sql, deps, ledger, actor, invoiceEntry(invoice));
   await sql.query(
     `insert into invoices (id, company_id, number, issue_date, due_date, client, client_id, client_details, po_number, terms_days, notes, letterhead_id,
-                           lines, net_minor, vat_minor, gross_minor, journal_entry_id, created_by)
+                           lines, net_minor, vat_minor, gross_minor, journal_entry_id, created_by, issuer_details)
      values ($1::uuid, $2::uuid, $3, $4::date, $5::date, $6, $7::uuid, $8::jsonb, $9, $10::int, $11, $12::uuid,
-             $13::jsonb, $14::bigint, $15::bigint, $16::bigint, $17::uuid, $18::uuid)`,
+             $13::jsonb, $14::bigint, $15::bigint, $16::bigint, $17::uuid, $18::uuid, $19::jsonb)`,
     [invoice.id, actor.companyId, number, issueDate, dueDate, c.name, c.id, JSON.stringify(snapshot), poNumber, termsDays, notes, lh[0]?.id ?? null,
-      JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, actor.userId],
+      JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, actor.userId, JSON.stringify(issuer)],
   );
   await audit(sql, actor, 'invoice.issued', 'invoice', invoice.id, { number, gross: totals.gross, client: c.name, clientCode: c.code }, 'invoice.issued');
   return getInvoice(sql, actor, invoice.id);
@@ -177,6 +190,7 @@ interface InvoiceRow {
   client: string;
   client_id: string | null;
   client_details: ClientOnInvoice | null;
+  issuer_details: Record<string, string | null> | null;
   po_number: string | null;
   terms_days: number | null;
   notes: string | null;
@@ -193,7 +207,7 @@ interface InvoiceRow {
 async function invoiceRow(sql: Sql, id: string): Promise<InvoiceRow> {
   if (!isUuid(id)) throw notFound('Invoice');
   const { rows } = await sql.query<InvoiceRow>(
-    `select id, number, issue_date::text as issue_date, due_date::text as due_date, client, client_id, client_details, po_number, terms_days, notes,
+    `select id, number, issue_date::text as issue_date, due_date::text as due_date, client, client_id, client_details, issuer_details, po_number, terms_days, notes,
             letterhead_id, lines, net_minor::text as net_minor, vat_minor::text as vat_minor, gross_minor::text as gross_minor,
             status, created_by, journal_entry_id
        from invoices where id = $1::uuid`,
@@ -226,7 +240,7 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
   let letterhead: { id: string; version: number; margins: unknown; hasNext: boolean } | null = null;
   if (row.letterhead_id) {
     const { rows: lh } = await sql.query<{ id: string; version: number; margins: unknown; has_next: boolean }>(
-      `select id, version, margins, next_image is not null as has_next from letterheads where id = $1::uuid`,
+      `select id, version, margins, next_hash is not null as has_next from letterheads where id = $1::uuid`,
       [row.letterhead_id],
     );
     if (lh[0]) letterhead = { id: lh[0].id, version: lh[0].version, margins: lh[0].margins, hasNext: lh[0].has_next };
@@ -241,6 +255,8 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
     number: row.number,
     client: row.client,
     clientDetails: client,
+    /** The company's details as printed when issued (null for invoices from before this was kept). */
+    issuer: row.issuer_details,
     issueDate: row.issue_date,
     dueDate: row.due_date,
     termsDays: row.terms_days,
@@ -322,6 +338,7 @@ export async function listInvoices(sql: Sql, deps: Deps, actor: Actor, opts: { s
 export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceId: string, input: ReceiptInput) {
   assertCan(actor, 'payments', 'create');
   const date = assertDate(input?.date, 'Payment date');
+  if (date > kenyaDate(deps.now())) throw badRequest('INVALID_DATE', 'A payment cannot be dated in the future');
   if (!CHANNELS.includes(input.channel)) throw badRequest('INVALID_CHANNEL', `Channel must be one of ${CHANNELS.join(', ')}`);
   const amount = assertAmount(input.amount, 'Amount');
   const reference = input.reference ? String(input.reference).trim().toUpperCase().slice(0, 100) : null;

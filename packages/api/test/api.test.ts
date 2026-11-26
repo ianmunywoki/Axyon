@@ -232,7 +232,7 @@ describe('invoices and payments through the ledger', () => {
   });
 
   it('numbers invoices in sequence and checks the input', async () => {
-    const second = await owner.post(`${base()}/invoices`, { clientId: ids.kcb, issueDate: '2026-11-20', lines: [{ description: 'Training', net: 500_000, vat: 'exempt', account: '4040' }] });
+    const second = await owner.post(`${base()}/invoices`, { clientId: ids.kcb, issueDate: '2026-11-19', lines: [{ description: 'Training', net: 500_000, vat: 'exempt', account: '4040' }] });
     expect(second.body.number).toBe('INV-2026-0002');
     expect(second.body.vat).toBe(0);
 
@@ -246,7 +246,7 @@ describe('invoices and payments through the ledger', () => {
   });
 
   it('matches an M-Pesa payment net of 5% withholding tax and marks the invoice paid', async () => {
-    const res = await owner.post(`${base()}/invoices/${invoiceId}/receipts`, { date: '2026-11-25', channel: 'mpesa', amount: 11_100_000, reference: 'skl1234xyz' });
+    const res = await owner.post(`${base()}/invoices/${invoiceId}/receipts`, { date: '2026-11-19', channel: 'mpesa', amount: 11_100_000, reference: 'skl1234xyz' });
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ match: 'full_less_wht', withheldIncomeTax: 500_000, withheldVat: 0 });
     expect(res.body.invoice).toMatchObject({ status: 'paid', outstanding: 0 });
@@ -254,18 +254,18 @@ describe('invoices and payments through the ledger', () => {
   });
 
   it('refuses a second payment on a paid invoice and a reused M-Pesa code', async () => {
-    expect((await owner.post(`${base()}/invoices/${invoiceId}/receipts`, { date: '2026-11-26', channel: 'mpesa', amount: 100 })).body.error.code).toBe('ALREADY_PAID');
+    expect((await owner.post(`${base()}/invoices/${invoiceId}/receipts`, { date: '2026-11-19', channel: 'mpesa', amount: 100 })).body.error.code).toBe('ALREADY_PAID');
     const list = await owner.get(`${base()}/invoices?status=issued`);
     const other = list.body[0].id;
-    expect((await owner.post(`${base()}/invoices/${other}/receipts`, { date: '2026-11-26', channel: 'mpesa', amount: 100_000, reference: 'SKL1234XYZ' })).body.error.code).toBe('DUPLICATE_PAYMENT');
+    expect((await owner.post(`${base()}/invoices/${other}/receipts`, { date: '2026-11-19', channel: 'mpesa', amount: 100_000, reference: 'SKL1234XYZ' })).body.error.code).toBe('DUPLICATE_PAYMENT');
   });
 
   it('takes part payments and refuses overpayments', async () => {
     const inv = (await owner.get(`${base()}/invoices?status=issued`)).body[0];
-    const part = await owner.post(`${base()}/invoices/${inv.id}/receipts`, { date: '2026-11-26', channel: 'bank', amount: 200_000 });
+    const part = await owner.post(`${base()}/invoices/${inv.id}/receipts`, { date: '2026-11-19', channel: 'bank', amount: 200_000 });
     expect(part.body.invoice).toMatchObject({ status: 'part_paid', outstanding: 300_000 });
-    expect((await owner.post(`${base()}/invoices/${inv.id}/receipts`, { date: '2026-11-27', channel: 'bank', amount: 400_000 })).body.error.code).toBe('OVERPAYMENT');
-    expect((await owner.post(`${base()}/invoices/${inv.id}/receipts`, { date: '2026-11-27', channel: 'bank', amount: 300_000 })).body.invoice.status).toBe('paid');
+    expect((await owner.post(`${base()}/invoices/${inv.id}/receipts`, { date: '2026-11-19', channel: 'bank', amount: 400_000 })).body.error.code).toBe('OVERPAYMENT');
+    expect((await owner.post(`${base()}/invoices/${inv.id}/receipts`, { date: '2026-11-19', channel: 'bank', amount: 300_000 })).body.invoice.status).toBe('paid');
   });
 
   it('produces a balanced trial balance', async () => {
@@ -290,7 +290,7 @@ describe('invoices and payments through the ledger', () => {
     const theirs = `/v1/companies/${other.companyId}`;
     expect((await other.client.get(`${theirs}/invoices/${invoiceId}`)).status).toBe(404);
     expect((await other.client.get(`${base()}/invoices`)).status).toBe(404);
-    expect((await other.client.post(`${base()}/invoices/${invoiceId}/receipts`, { date: '2026-11-26', channel: 'bank', amount: 100 })).status).toBe(404);
+    expect((await other.client.post(`${base()}/invoices/${invoiceId}/receipts`, { date: '2026-11-19', channel: 'bank', amount: 100 })).status).toBe(404);
     expect((await other.client.get(`${theirs}/invoices`)).body).toEqual([]);
     expect((await owner.get(`/v1/companies/not-a-uuid/invoices`)).status).toBe(404);
   });
@@ -309,7 +309,7 @@ describe('invoices and payments through the ledger', () => {
     expect((await v.get(`${base()}/invoices`)).status).toBe(200);
     const inv = await v.get(`${base()}/invoices/${invoiceId}`);
     expect(inv.body.receipts).toHaveLength(1);
-    expect((await v.post(`${base()}/invoices/${invoiceId}/receipts`, { date: '2026-11-26', channel: 'bank', amount: 100 })).status).toBe(403);
+    expect((await v.post(`${base()}/invoices/${invoiceId}/receipts`, { date: '2026-11-19', channel: 'bank', amount: 100 })).status).toBe(403);
     expect((await v.get(`${base()}/reports/trial-balance`)).status).toBe(200);
     const create = await v.post(`${base()}/invoices`, { clientId: ids.x, issueDate: '2026-11-19', lines: [{ description: 'a', net: 100, vat: 'standard' }] });
     expect(create.status).toBe(403);
