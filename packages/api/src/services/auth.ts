@@ -179,3 +179,52 @@ export async function myCompanies(deps: Deps, userId: string): Promise<{ id: str
     return rows.map((r) => ({ id: r.id, legalName: r.legal_name }));
   });
 }
+
+export interface SessionInfo {
+  id: string;
+  current: boolean;
+  createdAt: string;
+  lastSeenAt: string;
+  ip: string | null;
+  device: string;
+}
+
+/** A short, readable name for a browser and system from its user-agent string. */
+export function deviceName(ua: string | null): string {
+  if (!ua) return 'Unknown device';
+  const os = /iPhone|iPad/.test(ua) ? 'iPhone or iPad' : /Android/.test(ua) ? 'Android' : /Mac OS X|Macintosh/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : 'Unknown system';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'a browser';
+  return `${browser} on ${os}`;
+}
+
+export async function listSessions(deps: Deps, session: Session): Promise<SessionInfo[]> {
+  const now = deps.now();
+  return deps.db.run('axyon_auth', {}, async (sql) => {
+    const { rows } = await sql.query<{ id: string; created_at: Date; last_seen_at: Date; ip: string | null; user_agent: string | null }>(
+      `select id, created_at, last_seen_at, ip, user_agent from sessions
+        where user_id = $1::uuid and revoked_at is null and mfa_passed
+          and expires_at > $2::timestamptz and last_seen_at > $3::timestamptz
+        order by last_seen_at desc limit 50`,
+      [session.userId, now.toISOString(), new Date(now.getTime() - deps.session.idleMs).toISOString()],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      current: r.id === session.id,
+      createdAt: new Date(r.created_at).toISOString(),
+      lastSeenAt: new Date(r.last_seen_at).toISOString(),
+      ip: r.ip,
+      device: deviceName(r.user_agent),
+    }));
+  });
+}
+
+/** Sign out everywhere else, for example after using a shared computer. */
+export async function signOutOthers(deps: Deps, session: Session): Promise<number> {
+  return deps.db.run('axyon_auth', {}, async (sql) => {
+    const { rows } = await sql.query<{ id: string }>(
+      `update sessions set revoked_at = $3::timestamptz where user_id = $1::uuid and id <> $2::uuid and revoked_at is null returning id`,
+      [session.userId, session.id, deps.now().toISOString()],
+    );
+    return rows.length;
+  });
+}

@@ -9,7 +9,7 @@ export default function Home() {
   const router = useRouter();
   useEffect(() => {
     api<Me>('/v1/me')
-      .then((me) => router.replace(me.companies[0] ? `/c/${me.companies[0].id}/invoices` : '/signup'))
+      .then((me) => router.replace(me.companies[0] ? `/c/${me.companies[0].id}` : '/signup'))
       .catch((err) => router.replace(signInRedirect(err) ?? '/sign-in'));
   }, [router]);
   return null;

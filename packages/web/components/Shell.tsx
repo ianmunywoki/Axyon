@@ -1,50 +1,87 @@
 'use client';
 
-import { BarChart3, Briefcase, FileText, FolderKanban, LogOut, Menu, Scale, Search, Users, Wrench } from 'lucide-react';
+import { FileText, Home, LogOut, Scale, Settings, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { createContext, useContext, useEffect, useState } from 'react';
-import { api, signInRedirect, type Me } from '@/lib/api';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { api, signInRedirect, type Look, type Me } from '@/lib/api';
+import { initials, lookVars } from '@/lib/brand';
 
-const MeContext = createContext<Me | null>(null);
-export const useMe = () => useContext(MeContext);
+interface CompanyCtx {
+  me: Me;
+  companyId: string;
+  companyName: string;
+  look: Look;
+  permissions: Set<string>;
+  can: (perm: string) => boolean;
+  refreshLook: () => Promise<void>;
+  logoUrl: string | null;
+}
 
-type Item = { label: string; href?: string; icon: React.ComponentType<{ size?: number }> };
-const NAV: { title: string; items: Item[] }[] = [
-  { title: 'CRM', items: [{ label: 'Customers', icon: Users }] },
-  { title: 'Sales', items: [{ label: 'Quotes', icon: Briefcase }] },
-  { title: 'Delivery', items: [{ label: 'Projects', icon: FolderKanban }] },
-  {
-    title: 'Finance',
-    items: [
-      { label: 'Invoices', href: 'invoices', icon: FileText },
-      { label: 'Trial balance', href: 'reports/trial-balance', icon: Scale },
-    ],
-  },
-  { title: 'Operations', items: [{ label: 'Service desk', icon: Wrench }] },
-  { title: 'Intelligence', items: [{ label: 'Reports', icon: BarChart3 }] },
-];
+const Ctx = createContext<CompanyCtx | null>(null);
+export function useCompany(): CompanyCtx {
+  const c = useContext(Ctx);
+  if (!c) throw new Error('useCompany outside Shell');
+  return c;
+}
+
+/** Apply a company's colours to the whole document, so the page background matches too. */
+export function applyLook(look: Look) {
+  const vars = lookVars(look);
+  for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v);
+}
 
 export function Shell({ companyId, children }: { companyId: string; children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const [me, setMe] = useState<Me | null>(null);
-  const [open, setOpen] = useState(false);
+  const [look, setLook] = useState<Look | null>(null);
+  const [perms, setPerms] = useState<Set<string>>(new Set());
+  const [menu, setMenu] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const refreshLook = useCallback(async () => {
+    const l = await api<Look>(`/v1/companies/${companyId}/settings/look`);
+    setLook(l);
+    applyLook(l);
+  }, [companyId]);
 
   useEffect(() => {
-    api<Me>('/v1/me')
-      .then((m) => {
+    Promise.all([api<Me>('/v1/me'), api<Look>(`/v1/companies/${companyId}/settings/look`), api<{ permissions: string[] }>(`/v1/companies/${companyId}/access`)])
+      .then(([m, l, a]) => {
         if (!m.companies.some((c) => c.id === companyId)) return router.replace('/');
         setMe(m);
+        setLook(l);
+        applyLook(l);
+        setPerms(new Set(a.permissions));
       })
       .catch((err) => router.replace(signInRedirect(err) ?? '/sign-in'));
   }, [companyId, router]);
 
-  useEffect(() => setOpen(false), [pathname]);
+  useEffect(() => setMenu(false), [pathname]);
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: MouseEvent) => menuRef.current && !menuRef.current.contains(e.target as Node) && setMenu(false);
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setMenu(false);
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [menu]);
 
-  if (!me) return <div className="page muted" aria-busy>Loading…</div>;
-  const company = me.companies.find((c) => c.id === companyId);
+  if (!me || !look) return <div className="page muted" aria-busy>Loading…</div>;
+  const company = me.companies.find((c) => c.id === companyId)!;
   const base = `/c/${companyId}`;
+  const can = (p: string) => perms.has(p) || perms.has(`${p.split(':')[0]}:admin`);
+  const logoUrl = look.hasLogo ? `/v1/companies/${companyId}/logo?v=${look.logoVersion ?? ''}` : null;
+
+  const items = [
+    { href: base, label: 'Home', icon: Home, exact: true, show: true },
+    { href: `${base}/invoices`, label: 'Invoices', icon: FileText, show: can('invoices:view') },
+    { href: `${base}/reports/trial-balance`, label: 'Trial balance', icon: Scale, show: can('reports:view') },
+  ];
 
   async function signOut() {
     await api('/v1/auth/logout', { method: 'POST', body: {} }).catch(() => undefined);
@@ -52,58 +89,47 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   }
 
   return (
-    <MeContext.Provider value={me}>
+    <Ctx.Provider value={{ me, companyId, companyName: company.legalName, look, permissions: perms, can, refreshLook, logoUrl }}>
       <div className="shell">
-        <nav className="sidebar" data-open={open} aria-label="Main">
-          <div className="wordmark">
-            <span className="wordmark-mark" aria-hidden />
-            Axyon
-          </div>
-          <div className="company">
-            <div className="small muted">Company</div>
-            <div style={{ fontWeight: 500 }}>{company?.legalName}</div>
-          </div>
-          {NAV.map((group) => (
-            <div className="nav-group" key={group.title}>
-              <div className="nav-title">{group.title}</div>
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                if (!item.href) {
-                  return (
-                    <span className="nav-item" aria-disabled="true" key={item.label}>
-                      <Icon size={20} /> {item.label} <span className="soon">Soon</span>
-                    </span>
-                  );
-                }
-                const href = `${base}/${item.href}`;
-                const active = pathname === href || pathname.startsWith(`${href}/`);
-                return (
-                  <Link className="nav-item" href={href} key={item.label} aria-current={active ? 'page' : undefined}>
-                    <Icon size={20} /> {item.label}
-                  </Link>
-                );
-              })}
-            </div>
-          ))}
-          <div className="sidebar-foot">
-            <div className="small muted" style={{ padding: '0 var(--space-2)' }}>{me.name} · {me.email}</div>
-            <button className="nav-item btn-ghost" style={{ border: 0, background: 'none', font: 'inherit', cursor: 'pointer' }} onClick={signOut}>
-              <LogOut size={20} /> Sign out
+        <nav className="rail" aria-label="Main">
+          {logoUrl ? (
+            <img className="rail-logo" src={logoUrl} alt={company.legalName} />
+          ) : (
+            <div className="rail-initials" style={{ background: look.primaryColor }} aria-label={company.legalName}>{initials(company.legalName)}</div>
+          )}
+          {items.filter((i) => i.show).map((i) => {
+            const active = i.exact ? pathname === i.href : pathname === i.href || pathname.startsWith(`${i.href}/`);
+            const Icon = i.icon;
+            return (
+              <Link key={i.href} href={i.href} className="rail-item" aria-label={i.label} aria-current={active ? 'page' : undefined}>
+                <Icon size={20} strokeWidth={1.7} aria-hidden />
+                <span className="tip">{i.label}</span>
+              </Link>
+            );
+          })}
+          <div className="spacer" />
+          <Link href={`${base}/settings`} className="rail-item" aria-label="Settings" aria-current={pathname.startsWith(`${base}/settings`) ? 'page' : undefined}>
+            <Settings size={20} strokeWidth={1.7} aria-hidden />
+            <span className="tip">Settings</span>
+          </Link>
+          <div ref={menuRef} style={{ position: 'relative' }}>
+            <button className="avatar" aria-label="Your account" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
+              {initials(me.name)}
             </button>
+            {menu && (
+              <div className="menu" role="menu">
+                <div style={{ padding: '8px 10px 10px' }}>
+                  <div style={{ fontWeight: 600 }}>{me.name}</div>
+                  <div className="small muted">{me.email}</div>
+                </div>
+                <Link role="menuitem" href={`${base}/settings/security`}><ShieldCheck size={16} aria-hidden /> Sign-in and security</Link>
+                <button role="menuitem" onClick={signOut}><LogOut size={16} aria-hidden /> Sign out</button>
+              </div>
+            )}
           </div>
         </nav>
-        <div>
-          <header className="topbar">
-            <button className="btn btn-ghost menu-btn" aria-label="Open menu" onClick={() => setOpen((o) => !o)}>
-              <Menu size={20} />
-            </button>
-            <div className="search" role="search" aria-label="Search (coming soon)">
-              <Search size={16} aria-hidden /> Search Axyon <span className="kbd">⌘K</span>
-            </div>
-          </header>
-          {children}
-        </div>
+        <div style={{ minWidth: 0 }}>{children}</div>
       </div>
-    </MeContext.Provider>
+    </Ctx.Provider>
   );
 }

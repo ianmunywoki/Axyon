@@ -10,7 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, init: { method?: 'GET' | 'POST'; body?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown } = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
@@ -89,4 +89,75 @@ export interface TrialBalance {
   lines: { code: string; name: string; type: string; debit: number; credit: number }[];
   totalDebit: number;
   totalCredit: number;
+}
+
+export interface Look {
+  primaryColor: string;
+  secondaryColor: string;
+  inkColor: string;
+  neutralColor: string;
+  actionSource: 'primary' | 'secondary' | 'ink';
+  actionColor: string;
+  warmth: number;
+  pattern: 'none' | 'dots';
+  documentFooter: string | null;
+  hasLogo: boolean;
+  logoVersion: string | null;
+}
+
+export interface CompanyDetails {
+  legalName: string;
+  tradingName: string | null;
+  kraPin: string | null;
+  vatRegistered: boolean;
+  address: string | null;
+  phone: string | null;
+  email: string | null;
+  website: string | null;
+  reportingFramework: string;
+  baseCurrency: string;
+}
+
+export interface OpenInvoice {
+  id: string;
+  number: string;
+  client: string;
+  dueDate: string;
+  outstanding: number;
+  daysToDue: number;
+  status: string;
+}
+
+export interface Attention {
+  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return';
+  tone: 'critical' | 'warning';
+  count?: number;
+  amount: number;
+  dueDate?: string;
+  days?: number;
+  month?: string;
+  invoices?: { id: string; number: string; client: string; days: number; outstanding: number }[];
+}
+
+export interface HomeData {
+  today: string;
+  company: string;
+  canEditSettings: boolean;
+  receivables: { total: number; overdue: number; next14: number; later: number; count: number; invoices: OpenInvoice[] } | null;
+  attention: Attention[];
+  cash: { today: number; forecast: { date: string; balance: number }[]; basis: string } | null;
+  flow: { month: string; quotesWon: number | null; invoiced: number; paid: number; owed: number; overdue: number } | null;
+  divisions: { month: string; total: number; rows: { name: string; amount: number; lastMonth: number }[] } | null;
+  calendar: { date: string; days: number; title: string; kind: string }[];
+  recent: ({ type: string; at: string; subjectId: string } & Record<string, unknown>)[];
+  setup: { logo: boolean; kraPin: boolean; firstInvoice: boolean; firstPayment: boolean; team: boolean };
+}
+
+export interface SessionInfo {
+  id: string;
+  current: boolean;
+  createdAt: string;
+  lastSeenAt: string;
+  ip: string | null;
+  device: string;
 }

@@ -5,11 +5,12 @@ export function AuthFrame({ children }: { children: React.ReactNode }) {
   return (
     <div className="auth">
       <aside className="auth-panel">
-        <div className="wordmark">
+        <div className="halftone" aria-hidden style={{ opacity: 0.35 }} />
+        <div className="wordmark" style={{ position: 'relative' }}>
           <span className="wordmark-mark" aria-hidden />
           Axyon
         </div>
-        <div className="stack">
+        <div className="stack" style={{ position: 'relative' }}>
           <p className="display">One platform. Complete operational control.</p>
           <ul className="auth-points" style={{ listStyle: 'none', padding: 0, margin: 0 }}>
             <li><Check size={16} aria-hidden /> Invoices, payments and your books in one place, built for Kenyan tax.</li>

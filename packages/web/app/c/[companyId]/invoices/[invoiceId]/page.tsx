@@ -51,11 +51,17 @@ export default function InvoicePage() {
         </div>
       )}
 
-      <div className="grid-3">
-        <div className="card stat"><div className="muted">Total</div><div className="value">{formatMoney(inv.gross)}</div></div>
-        <div className="card stat"><div className="muted">VAT</div><div className="value">{formatMoney(inv.vat)}</div></div>
-        <div className="card stat"><div className="muted">Still owed</div><div className="value">{formatMoney(inv.outstanding)}</div></div>
-      </div>
+      <section className="card row" style={{ gap: 32, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <div>
+          <div className="small muted">Total</div>
+          <div className="big-figure"><span className="cur">KES</span>{formatMoney(inv.gross).replace('KES ', '')}</div>
+        </div>
+        <div>
+          <div className="small muted">Still owed</div>
+          <div className="big-figure" style={{ color: inv.outstanding > 0 && late ? 'var(--critical)' : inv.outstanding === 0 ? 'var(--success)' : 'var(--ink)' }}><span className="cur">KES</span>{formatMoney(inv.outstanding).replace('KES ', '')}</div>
+        </div>
+        <p className="muted" style={{ flex: '1 1 240px', textAlign: 'right' }}>Includes <span className="figure">{formatMoney(inv.vat)}</span> VAT on <span className="figure">{formatMoney(inv.net)}</span>.</p>
+      </section>
 
       <section className="stack">
         <h2 className="heading">Lines</h2>

@@ -1,0 +1,47 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import { useCompany } from '@/components/Shell';
+
+/**
+ * Settings, grouped the way people look for them. Only sections that work today are listed;
+ * the rest (team and roles, plan and billing, payment methods, payroll, integrations…)
+ * appear as each feature ships.
+ */
+export default function SettingsLayout({ children }: { children: React.ReactNode }) {
+  const { companyId, can } = useCompany();
+  const pathname = usePathname();
+  const base = `/c/${companyId}/settings`;
+  const admin = can('settings:edit');
+  const groups = [
+    { title: 'You', items: [{ href: `${base}/security`, label: 'Sign-in and security', meta: '2-step on' }] },
+    {
+      title: 'Company',
+      items: [
+        { href: `${base}/company`, label: 'Company details and tax', meta: '' },
+        { href: `${base}/look`, label: 'Company look', meta: '' },
+      ],
+    },
+  ];
+  return (
+    <div className="settings">
+      <nav className="settings-nav" aria-label="Settings">
+        <div className="title" style={{ fontSize: 24, lineHeight: '30px', padding: '0 10px 6px' }}>Settings</div>
+        {groups.map((g) => (
+          <div key={g.title} style={{ display: 'contents' }}>
+            <div className="group">{g.title}</div>
+            {g.items.map((i) => (
+              <Link key={i.href} href={i.href} aria-current={pathname === i.href ? 'page' : undefined}>
+                <span>{i.label}</span>
+                {i.meta && <span className="meta">{i.meta}</span>}
+              </Link>
+            ))}
+          </div>
+        ))}
+        {!admin && <p className="small muted" style={{ padding: '16px 10px' }}>Company settings can be changed by your company’s owners and admins.</p>}
+      </nav>
+      <div style={{ minWidth: 0 }}>{children}</div>
+    </div>
+  );
+}

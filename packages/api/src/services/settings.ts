@@ -1,0 +1,253 @@
+import type { Sql } from '../db.js';
+import { badRequest } from '../errors.js';
+import { assertCan, type Actor } from './permissions.js';
+
+// ------------------------------------------------------------------ colour
+
+const HEX = /^#[0-9A-F]{6}$/;
+
+function luminance(hex: string): number {
+  const n = parseInt(hex.slice(1), 16);
+  const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * ch[0]! + 0.7152 * ch[1]! + 0.0722 * ch[2]!;
+}
+
+/** WCAG contrast of a colour against white. */
+export function contrastOnWhite(hex: string): number {
+  return 1.05 / (luminance(hex) + 0.05);
+}
+
+/** The colour itself if text in it is readable on white (4.5:1), else the nearest deeper shade that is. */
+export function readableShade(hex: string): string {
+  let [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+  let out = hex;
+  for (let i = 0; i < 40 && contrastOnWhite(out) < 4.5; i++) {
+    r = Math.round(r * 0.92);
+    g = Math.round(g * 0.92);
+    b = Math.round(b * 0.92);
+    out = `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`.toUpperCase();
+  }
+  return out;
+}
+
+// -------------------------------------------------------------------- look
+
+export interface Look {
+  primaryColor: string;
+  secondaryColor: string;
+  inkColor: string;
+  neutralColor: string;
+  actionSource: 'primary' | 'secondary' | 'ink';
+  /** Worked out: the colour buttons and links actually use. */
+  actionColor: string;
+  warmth: number;
+  pattern: 'none' | 'dots';
+  documentFooter: string | null;
+  hasLogo: boolean;
+  logoVersion: string | null;
+}
+
+const DEFAULT_LOOK = {
+  primary_color: '#2D4BD8',
+  secondary_color: '#2D4BD8',
+  ink_color: '#0A0A0C',
+  neutral_color: '#E7E3DA',
+  action_source: 'secondary',
+  warmth: 30,
+  pattern: 'none',
+  document_footer: null,
+  has_logo: false,
+  logo_version: null,
+};
+
+type LookRow = typeof DEFAULT_LOOK & { action_source: Look['actionSource']; pattern: Look['pattern']; document_footer: string | null; logo_version: string | null };
+
+function toLook(r: LookRow): Look {
+  const source = r.action_source === 'primary' ? r.primary_color : r.action_source === 'ink' ? r.ink_color : r.secondary_color;
+  return {
+    primaryColor: r.primary_color,
+    secondaryColor: r.secondary_color,
+    inkColor: r.ink_color,
+    neutralColor: r.neutral_color,
+    actionSource: r.action_source,
+    actionColor: readableShade(source),
+    warmth: r.warmth,
+    pattern: r.pattern,
+    documentFooter: r.document_footer,
+    hasLogo: r.has_logo,
+    logoVersion: r.logo_version,
+  };
+}
+
+/** Every member can read the look: the app needs it to draw itself in the company's brand. */
+export async function getLook(sql: Sql): Promise<Look> {
+  const { rows } = await sql.query<LookRow>(
+    `select primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, document_footer,
+            logo is not null as has_logo, extract(epoch from logo_updated_at)::bigint::text as logo_version
+       from company_branding`,
+  );
+  return toLook((rows[0] as LookRow | undefined) ?? (DEFAULT_LOOK as LookRow));
+}
+
+export interface LookInput {
+  primaryColor?: string;
+  secondaryColor?: string;
+  inkColor?: string;
+  neutralColor?: string;
+  actionSource?: string;
+  warmth?: number;
+  pattern?: string;
+  documentFooter?: string | null;
+}
+
+export async function updateLook(sql: Sql, actor: Actor, input: LookInput): Promise<Look> {
+  assertCan(actor, 'settings', 'edit');
+  const current = await getLook(sql);
+  const color = (v: unknown, fallback: string, label: string) => {
+    if (v === undefined) return fallback;
+    const s = String(v).trim().toUpperCase();
+    if (!HEX.test(s)) throw badRequest('INVALID_COLOR', `${label} must be a colour like #26399B`);
+    return s;
+  };
+  const next = {
+    primary: color(input.primaryColor, current.primaryColor, 'Primary colour'),
+    secondary: color(input.secondaryColor, current.secondaryColor, 'Secondary colour'),
+    ink: color(input.inkColor, current.inkColor, 'Ink colour'),
+    neutral: color(input.neutralColor, current.neutralColor, 'Neutral colour'),
+    source: input.actionSource ?? current.actionSource,
+    warmth: input.warmth ?? current.warmth,
+    pattern: input.pattern ?? current.pattern,
+    footer: input.documentFooter === undefined ? current.documentFooter : input.documentFooter ? String(input.documentFooter).trim() : null,
+  };
+  if (!['primary', 'secondary', 'ink'].includes(next.source)) throw badRequest('INVALID_ACTION_SOURCE', 'Buttons can use the primary, secondary or ink colour');
+  if (!Number.isInteger(next.warmth) || next.warmth < 0 || next.warmth > 100) throw badRequest('INVALID_WARMTH', 'Warmth goes from 0 to 100');
+  if (!['none', 'dots'].includes(next.pattern)) throw badRequest('INVALID_PATTERN', 'Pattern is none or dots');
+  if (next.footer && next.footer.length > 200) throw badRequest('INVALID_FOOTER', 'Keep the footer under 200 characters');
+
+  await sql.query(
+    `insert into company_branding (company_id, primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, document_footer, updated_at, updated_by)
+     values ($1::uuid, $2, $3, $4, $5, $6, $7::int, $8, $9, now(), $10::uuid)
+     on conflict (company_id) do update set primary_color = excluded.primary_color, secondary_color = excluded.secondary_color,
+       ink_color = excluded.ink_color, neutral_color = excluded.neutral_color, action_source = excluded.action_source,
+       warmth = excluded.warmth, pattern = excluded.pattern, document_footer = excluded.document_footer,
+       updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+    [actor.companyId, next.primary, next.secondary, next.ink, next.neutral, next.source, next.warmth, next.pattern, next.footer, actor.userId],
+  );
+  await audit(sql, actor, 'company.look_updated', { primary: next.primary, secondary: next.secondary, action: next.source });
+  return getLook(sql);
+}
+
+// -------------------------------------------------------------------- logo
+
+const MAX_LOGO = 512 * 1024;
+
+/** Identify an image by its first bytes, never by what the browser claims. */
+export function sniffImage(buf: Buffer): 'image/png' | 'image/jpeg' | 'image/webp' | null {
+  if (buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length > 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  return null;
+}
+
+export async function setLogo(sql: Sql, actor: Actor, dataUrl: unknown): Promise<Look> {
+  assertCan(actor, 'settings', 'edit');
+  const m = /^data:([a-z/+.-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl ?? ''));
+  if (!m) throw badRequest('INVALID_LOGO', 'Upload a PNG, JPEG or WebP image');
+  const buf = Buffer.from(m[2]!, 'base64');
+  if (buf.length > MAX_LOGO) throw badRequest('LOGO_TOO_LARGE', 'Keep the logo under 512 KB. A square PNG of 512 × 512 pixels is plenty.');
+  const type = sniffImage(buf);
+  if (!type) throw badRequest('INVALID_LOGO', 'Upload a PNG, JPEG or WebP image. SVG is not accepted for security reasons.');
+  await sql.query(
+    `insert into company_branding (company_id, logo, logo_type, logo_updated_at, updated_at, updated_by)
+     values ($1::uuid, decode($2, 'base64'), $3, now(), now(), $4::uuid)
+     on conflict (company_id) do update set logo = excluded.logo, logo_type = excluded.logo_type,
+       logo_updated_at = excluded.logo_updated_at, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+    [actor.companyId, buf.toString('base64'), type, actor.userId],
+  );
+  await audit(sql, actor, 'company.logo_updated', { type, bytes: buf.length });
+  return getLook(sql);
+}
+
+export async function removeLogo(sql: Sql, actor: Actor): Promise<Look> {
+  assertCan(actor, 'settings', 'edit');
+  await sql.query(`update company_branding set logo = null, logo_type = null, logo_updated_at = now(), updated_at = now(), updated_by = $1::uuid`, [actor.userId]);
+  await audit(sql, actor, 'company.logo_removed', {});
+  return getLook(sql);
+}
+
+export async function getLogo(sql: Sql): Promise<{ type: string; data: Buffer } | null> {
+  const { rows } = await sql.query<{ logo_type: string; b64: string }>(`select logo_type, encode(logo, 'base64') as b64 from company_branding where logo is not null`);
+  return rows[0] ? { type: rows[0].logo_type, data: Buffer.from(rows[0].b64, 'base64') } : null;
+}
+
+// ----------------------------------------------------------------- details
+
+export interface CompanyDetails {
+  legalName: string;
+  tradingName: string | null;
+  kraPin: string | null;
+  vatRegistered: boolean;
+  address: string | null;
+  phone: string | null;
+  email: string | null;
+  website: string | null;
+  reportingFramework: string;
+  baseCurrency: string;
+}
+
+export async function getDetails(sql: Sql): Promise<CompanyDetails> {
+  const { rows } = await sql.query<Record<string, unknown>>(
+    `select legal_name, trading_name, kra_pin, vat_registered, address, phone, email, website, reporting_framework, base_currency from companies`,
+  );
+  const r = rows[0]!;
+  return {
+    legalName: r.legal_name as string,
+    tradingName: (r.trading_name as string) ?? null,
+    kraPin: (r.kra_pin as string) ?? null,
+    vatRegistered: Boolean(r.vat_registered),
+    address: (r.address as string) ?? null,
+    phone: (r.phone as string) ?? null,
+    email: (r.email as string) ?? null,
+    website: (r.website as string) ?? null,
+    reportingFramework: r.reporting_framework as string,
+    baseCurrency: r.base_currency as string,
+  };
+}
+
+export async function updateDetails(sql: Sql, actor: Actor, input: Partial<CompanyDetails>): Promise<CompanyDetails> {
+  assertCan(actor, 'settings', 'edit');
+  const cur = await getDetails(sql);
+  const text = (v: unknown, fallback: string | null, max: number, label: string): string | null => {
+    if (v === undefined) return fallback;
+    if (v === null || String(v).trim() === '') return null;
+    const s = String(v).trim();
+    if (s.length > max) throw badRequest('INVALID_DETAILS', `${label} is too long`);
+    return s;
+  };
+  const legalName = text(input.legalName, cur.legalName, 200, 'Legal name');
+  if (!legalName) throw badRequest('INVALID_DETAILS', 'Enter the legal name');
+  const kraPin = text(input.kraPin, cur.kraPin, 11, 'KRA PIN')?.toUpperCase() ?? null;
+  if (kraPin && !/^[AP][0-9]{9}[A-Z]$/.test(kraPin)) throw badRequest('INVALID_KRA_PIN', 'A KRA PIN looks like P051234567A');
+  const email = text(input.email, cur.email, 200, 'Email');
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw badRequest('INVALID_EMAIL', 'Enter a valid email address');
+  const vatRegistered = input.vatRegistered === undefined ? cur.vatRegistered : Boolean(input.vatRegistered);
+  await sql.query(
+    `update companies set legal_name = $1, trading_name = $2, kra_pin = $3, vat_registered = $4, address = $5, phone = $6, email = $7, website = $8
+      where id = $9::uuid`,
+    [legalName, text(input.tradingName, cur.tradingName, 200, 'Trading name'), kraPin, vatRegistered, text(input.address, cur.address, 300, 'Address'),
+      text(input.phone, cur.phone, 40, 'Phone'), email, text(input.website, cur.website, 200, 'Website'), actor.companyId],
+  );
+  await audit(sql, actor, 'company.details_updated', {});
+  return getDetails(sql);
+}
+
+async function audit(sql: Sql, actor: Actor, action: string, detail: Record<string, unknown>) {
+  await sql.query(
+    `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, $2::uuid, $3, 'company', $1::text, $4::jsonb)`,
+    [actor.companyId, actor.userId, action, JSON.stringify(detail)],
+  );
+}
+

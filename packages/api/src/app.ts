@@ -3,7 +3,9 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import type { Sql } from './db.js';
 import type { Deps } from './deps.js';
 import { ApiError, unauthorised } from './errors.js';
-import { login, logout, myCompanies, resolveSession, startTotpEnrollment, verifyMfa, type RequestMeta, type Session } from './services/auth.js';
+import { listSessions, login, logout, myCompanies, resolveSession, signOutOthers, startTotpEnrollment, verifyMfa, type RequestMeta, type Session } from './services/auth.js';
+import { homeSummary } from './services/home.js';
+import { getDetails, getLogo, getLook, removeLogo, setLogo, updateDetails, updateLook } from './services/settings.js';
 import { createInvoice, getInvoice, listInvoices, recordReceipt, trialBalanceReport } from './services/invoicing.js';
 import { signUp } from './services/onboarding.js';
 import { loadActor, type Actor } from './services/permissions.js';
@@ -140,6 +142,41 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
     const s = fullSession(req);
     return { id: s.userId, email: s.email, name: s.displayName, companies: await myCompanies(deps, s.userId) };
   });
+
+  app.get('/v1/me/sessions', async (req) => listSessions(deps, fullSession(req)));
+
+  app.post('/v1/me/sessions/sign-out-others', async (req) => ({ signedOut: await signOutOthers(deps, fullSession(req)) }));
+
+  app.get('/v1/companies/:companyId/access', async (req) =>
+    inCompany(req, async (_sql, actor) => ({ permissions: actor.granted })),
+  );
+
+  app.get('/v1/companies/:companyId/home', async (req) => inCompany(req, (sql, actor) => homeSummary(sql, deps, actor)));
+
+  app.get('/v1/companies/:companyId/settings/look', async (req) => inCompany(req, (sql) => getLook(sql)));
+
+  app.put('/v1/companies/:companyId/settings/look', async (req) =>
+    inCompany(req, (sql, actor) => updateLook(sql, actor, (req.body ?? {}) as Parameters<typeof updateLook>[2])),
+  );
+
+  app.put('/v1/companies/:companyId/settings/logo', { bodyLimit: 1024 * 1024 }, async (req) =>
+    inCompany(req, (sql, actor) => setLogo(sql, actor, (req.body as { dataUrl?: string } | undefined)?.dataUrl)),
+  );
+
+  app.delete('/v1/companies/:companyId/settings/logo', async (req) => inCompany(req, (sql, actor) => removeLogo(sql, actor)));
+
+  app.get('/v1/companies/:companyId/logo', async (req, reply) => {
+    const logo = await inCompany(req, (sql) => getLogo(sql));
+    if (!logo) throw new ApiError(404, 'NOT_FOUND', 'This company has no logo yet');
+    // Served as an image only: the type comes from the file's own bytes, checked on upload.
+    return reply.header('content-type', logo.type).header('content-disposition', 'inline').send(logo.data);
+  });
+
+  app.get('/v1/companies/:companyId/settings/company', async (req) => inCompany(req, (sql) => getDetails(sql)));
+
+  app.put('/v1/companies/:companyId/settings/company', async (req) =>
+    inCompany(req, (sql, actor) => updateDetails(sql, actor, (req.body ?? {}) as Parameters<typeof updateDetails>[2])),
+  );
 
   app.get('/v1/companies/:companyId/invoices', async (req) => {
     const q = req.query as { status?: string; limit?: string };

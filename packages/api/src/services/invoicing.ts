@@ -175,7 +175,7 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
      values ($1::uuid, $2::uuid, $3, $4::date, $5::date, $6, $7::jsonb, $8::bigint, $9::bigint, $10::bigint, $11::uuid, $12::uuid)`,
     [invoice.id, actor.companyId, number, issueDate, dueDate, client, JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, actor.userId],
   );
-  await audit(sql, actor, 'invoice.issued', 'invoice', invoice.id, { number, gross: totals.gross }, 'invoice.issued');
+  await audit(sql, actor, 'invoice.issued', 'invoice', invoice.id, { number, gross: totals.gross, client }, 'invoice.issued');
   return getInvoice(sql, actor, invoice.id);
 }
 
@@ -302,7 +302,7 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   }
   const remaining = outstanding - (amount + match.withheldIncomeTax + match.withheldVat);
   await sql.query(`update invoices set status = $2 where id = $1::uuid`, [row.id, remaining <= 0 ? 'paid' : 'part_paid']);
-  await audit(sql, actor, 'payment.recorded', 'receipt', receiptId, { invoice: row.number, amount, channel: input.channel, match: match.kind, reference }, 'payment.received');
+  await audit(sql, actor, 'payment.recorded', 'receipt', receiptId, { invoice: row.number, client: row.client, amount, channel: input.channel, match: match.kind, reference }, 'payment.received');
   return { receiptId, match: match.kind, withheldIncomeTax: match.withheldIncomeTax, withheldVat: match.withheldVat, invoice: await getInvoice(sql, actor, row.id) };
 }
 

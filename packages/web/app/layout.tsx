@@ -1,5 +1,4 @@
-import { GeistMono } from 'geist/font/mono';
-import { GeistSans } from 'geist/font/sans';
+import '@fontsource-variable/inter';
 import type { Metadata } from 'next';
 import './globals.css';
 
@@ -11,7 +10,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en-KE" className={`${GeistSans.variable} ${GeistMono.variable}`}>
+    <html lang="en-KE">
       <body>{children}</body>
     </html>
   );

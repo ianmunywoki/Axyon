@@ -1,0 +1,219 @@
+import type { Sql } from '../db.js';
+import type { Deps } from '../deps.js';
+import type { Actor } from './permissions.js';
+
+/**
+ * Everything the Home page shows, in one request, cut to what this person may see.
+ * Amounts are cents. Dates are Kenyan (UTC+3).
+ */
+
+const DAY = 86_400_000;
+export const kenyaToday = (now: Date) => new Date(now.getTime() + 3 * 3_600_000).toISOString().slice(0, 10);
+const addDays = (iso: string, n: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
+const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY);
+const monthStart = (iso: string) => `${iso.slice(0, 7)}-01`;
+const prevMonthStart = (iso: string) => {
+  const d = new Date(`${iso.slice(0, 7)}-01T00:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() - 1);
+  return d.toISOString().slice(0, 10);
+};
+const nextMonthStart = (iso: string) => {
+  const d = new Date(`${iso.slice(0, 7)}-01T00:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() + 1);
+  return d.toISOString().slice(0, 10);
+};
+
+export interface OpenInvoice {
+  id: string;
+  number: string;
+  client: string;
+  dueDate: string;
+  outstanding: number;
+  /** Negative: days overdue. */
+  daysToDue: number;
+  status: string;
+}
+
+export interface Deadline {
+  date: string;
+  days: number;
+  title: string;
+  kind: 'payroll_tax' | 'vat' | 'instalment_tax';
+}
+
+/** Kenyan statutory dates in the next `horizon` days (December year end assumed for instalment tax). */
+export function taxCalendar(today: string, vatRegistered: boolean, horizon = 45): Deadline[] {
+  const out: Deadline[] = [];
+  let m = monthStart(today);
+  for (let i = 0; i < 3; i++) {
+    const ym = m.slice(0, 7);
+    const month = Number(ym.slice(5, 7));
+    const candidates: Deadline[] = [
+      { date: `${ym}-09`, days: 0, title: 'PAYE, SHIF, NSSF and housing levy', kind: 'payroll_tax' },
+    ];
+    if (vatRegistered) candidates.push({ date: `${ym}-20`, days: 0, title: 'VAT return and payment', kind: 'vat' });
+    if ([4, 6, 9, 12].includes(month)) candidates.push({ date: `${ym}-20`, days: 0, title: 'Instalment tax', kind: 'instalment_tax' });
+    for (const c of candidates) {
+      const d = daysBetween(today, c.date);
+      if (d >= 0 && d <= horizon) out.push({ ...c, days: d });
+    }
+    m = nextMonthStart(m);
+  }
+  return out.sort((a, b) => a.days - b.days);
+}
+
+export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
+  const today = kenyaToday(deps.now());
+  const canInvoices = actor.can('invoices', 'view');
+  const canReports = actor.can('reports', 'view');
+  const thisMonth = monthStart(today);
+  const lastMonth = prevMonthStart(today);
+  const nextMonth = nextMonthStart(today);
+
+  const company = (
+    await sql.query<{ legal_name: string; vat_registered: boolean; kra_pin: string | null; has_logo: boolean; invoices: number; receipts: number; members: number }>(
+      `select c.legal_name, c.vat_registered, c.kra_pin,
+              exists (select 1 from company_branding b where b.logo is not null) as has_logo,
+              (select count(*)::int from invoices) as invoices,
+              (select count(*)::int from receipts) as receipts,
+              (select count(*)::int from memberships where status = 'active') as members
+         from companies c`,
+    )
+  ).rows[0]!;
+
+  let receivables = null;
+  let attention: Record<string, unknown>[] = [];
+  if (canInvoices) {
+    const { rows } = await sql.query<{ id: string; number: string; client: string; due_date: string; status: string; outstanding: string }>(
+      `select i.id, i.number, i.client, i.due_date::text as due_date, i.status,
+              (i.gross_minor - coalesce(sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor), 0))::text as outstanding
+         from invoices i left join receipts r on r.invoice_id = i.id
+        where i.status in ('issued', 'part_paid')
+        group by i.id
+        order by i.due_date, i.number`,
+    );
+    const open: OpenInvoice[] = rows
+      .map((r) => ({ id: r.id, number: r.number, client: r.client, dueDate: r.due_date, outstanding: Number(r.outstanding), daysToDue: daysBetween(today, r.due_date), status: r.status }))
+      .filter((r) => r.outstanding > 0);
+    const sum = (xs: OpenInvoice[]) => xs.reduce((t, x) => t + x.outstanding, 0);
+    const overdue = open.filter((i) => i.daysToDue < 0);
+    const soon = open.filter((i) => i.daysToDue >= 0 && i.daysToDue <= 14);
+    const later = open.filter((i) => i.daysToDue > 14);
+    receivables = { total: sum(open), overdue: sum(overdue), next14: sum(soon), later: sum(later), count: open.length, invoices: open.slice(0, 60) };
+
+    if (overdue.length) {
+      attention.push({ kind: 'overdue', tone: 'critical', count: overdue.length, amount: sum(overdue), invoices: overdue.slice(0, 5).map((i) => ({ id: i.id, number: i.number, client: i.client, days: -i.daysToDue, outstanding: i.outstanding })) });
+    }
+    const dueSoon = open.filter((i) => i.daysToDue >= 0 && i.daysToDue <= 3);
+    if (dueSoon.length) {
+      attention.push({ kind: 'due_soon', tone: 'warning', count: dueSoon.length, amount: sum(dueSoon), invoices: dueSoon.slice(0, 5).map((i) => ({ id: i.id, number: i.number, client: i.client, days: i.daysToDue, outstanding: i.outstanding })) });
+    }
+  }
+
+  let cash = null;
+  let flow = null;
+  let divisions = null;
+  if (canReports) {
+    const bal = async (where: string, params: unknown[]) =>
+      Number(
+        (
+          await sql.query<{ v: string }>(
+            `select coalesce(sum(l.debit_minor - l.credit_minor), 0)::text as v
+               from journal_lines l join journal_entries e on e.id = l.entry_id join accounts a on a.code = l.account_code
+              where ${where}`,
+            params,
+          )
+        ).rows[0]!.v,
+      );
+    const cashToday = await bal(`a.statement_line = 'Cash and cash equivalents' and e.entry_date <= $1::date`, [today]);
+    const whtPending = await bal(`a.code = '1145'`, []);
+    const outputVat = -(await bal(`a.code = '2100' and e.entry_date >= $1::date and e.entry_date < $2::date`, [thisMonth, nextMonth]));
+    const inputVat = await bal(`a.code = '1160' and e.entry_date >= $1::date and e.entry_date < $2::date`, [thisMonth, nextMonth]);
+    const vatWithheld = await bal(`a.code = '1150' and e.entry_date >= $1::date and e.entry_date < $2::date`, [thisMonth, nextMonth]);
+    const vatEstimate = Math.max(0, outputVat - inputVat - vatWithheld);
+
+    if (whtPending > 0) {
+      const { rows } = await sql.query<{ n: number }>(`select count(*)::int as n from receipts where withheld_income_tax_minor > 0`);
+      attention.push({ kind: 'wht_certificates', tone: 'warning', count: rows[0]!.n, amount: whtPending });
+    }
+    if (company.vat_registered || vatEstimate > 0) {
+      const due = `${nextMonth.slice(0, 7)}-20`;
+      attention.push({ kind: 'vat_return', tone: 'warning', amount: vatEstimate, dueDate: due, days: daysBetween(today, due), month: thisMonth.slice(0, 7) });
+    }
+
+    // Cash ahead: today's balance plus invoices as they fall due. Overdue invoices are left out
+    // until paid; bills and payroll join once Axyon records them.
+    const inflows = new Map<string, number>();
+    for (const i of receivables?.invoices ?? []) if (i.daysToDue >= 0 && i.daysToDue <= 30) inflows.set(i.dueDate, (inflows.get(i.dueDate) ?? 0) + i.outstanding);
+    let running = cashToday;
+    const points = [];
+    for (let d = 0; d <= 30; d++) {
+      const date = addDays(today, d);
+      running += inflows.get(date) ?? 0;
+      points.push({ date, balance: running });
+    }
+    cash = { today: cashToday, forecast: points, basis: 'invoices_only' };
+
+    const settled = Number(
+      (
+        await sql.query<{ v: string }>(
+          `select coalesce(sum(amount_minor + withheld_income_tax_minor + withheld_vat_minor), 0)::text as v from receipts where receipt_date >= $1::date and receipt_date < $2::date`,
+          [thisMonth, nextMonth],
+        )
+      ).rows[0]!.v,
+    );
+    const invoiced = Number(
+      (await sql.query<{ v: string }>(`select coalesce(sum(gross_minor), 0)::text as v from invoices where issue_date >= $1::date and issue_date < $2::date`, [thisMonth, nextMonth])).rows[0]!.v,
+    );
+    flow = { month: thisMonth.slice(0, 7), quotesWon: null, invoiced, paid: settled, owed: receivables?.total ?? 0, overdue: receivables?.overdue ?? 0 };
+
+    const { rows: div } = await sql.query<{ division: string; month: string; v: string }>(
+      `select coalesce(l.division, '') as division, to_char(e.entry_date, 'YYYY-MM') as month, sum(l.credit_minor - l.debit_minor)::text as v
+         from journal_lines l join journal_entries e on e.id = l.entry_id join accounts a on a.code = l.account_code
+        where a.type = 'revenue' and e.entry_date >= $1::date and e.entry_date < $2::date
+        group by 1, 2`,
+      [lastMonth, nextMonth],
+    );
+    const byDiv = new Map<string, { now: number; before: number }>();
+    for (const r of div) {
+      const e = byDiv.get(r.division) ?? { now: 0, before: 0 };
+      if (r.month === thisMonth.slice(0, 7)) e.now += Number(r.v);
+      else e.before += Number(r.v);
+      byDiv.set(r.division, e);
+    }
+    const divRows = [...byDiv.entries()]
+      .map(([name, v]) => ({ name: name || 'No division', amount: v.now, lastMonth: v.before }))
+      .filter((r) => r.amount !== 0 || r.lastMonth !== 0)
+      .sort((a, b) => b.amount - a.amount);
+    divisions = { month: thisMonth.slice(0, 7), total: divRows.reduce((t, r) => t + r.amount, 0), rows: divRows };
+  }
+
+  const { rows: events } = await sql.query<{ type: string; payload: Record<string, unknown>; occurred_at: Date; subject_id: string }>(
+    `select type, payload, occurred_at, subject_id from activity_events order by occurred_at desc limit 8`,
+  );
+  const recent = events
+    .filter((e) => (e.type.startsWith('invoice.') || e.type.startsWith('payment.') ? canInvoices : true))
+    .map((e) => ({ type: e.type, at: new Date(e.occurred_at).toISOString(), subjectId: e.subject_id, ...e.payload }));
+
+  const setup = {
+    logo: company.has_logo,
+    kraPin: Boolean(company.kra_pin),
+    firstInvoice: company.invoices > 0,
+    firstPayment: company.receipts > 0,
+    team: company.members > 1,
+  };
+
+  return {
+    today,
+    company: company.legal_name,
+    canEditSettings: actor.can('settings', 'edit'),
+    receivables,
+    attention,
+    cash,
+    flow,
+    divisions,
+    calendar: taxCalendar(today, company.vat_registered),
+    recent,
+    setup,
+  };
+}

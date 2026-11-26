@@ -10,8 +10,8 @@ This repository is the start of the build:
 | --- | --- | --- |
 | `packages/ledger` | The double-entry ledger engine: posting rules, Kenyan tax handling (VAT, withholding tax, withholding VAT, eTIMS checks, Paystack, M-Pesa), versioned tax rule packs, the Kenyan services chart of accounts, trial balance, accrual and cash profit and loss, profitability by division/client/project | 19 tests |
 | `packages/db` | The PostgreSQL foundation: workspaces, companies and subscriptions (one subscription runs one company), people, roles and permissions, the append-only ledger, audit log and activity outbox, with row-level security isolating every company; sign-in, sessions, invoices and receipts | 15 tests |
-| `packages/web` | The web app (Next.js): sign-up, sign-in with the authenticator step, the app shell, invoices (list, issue with live VAT, detail), recording M-Pesa, bank and Paystack payments, trial balance. Light and dark, phone and desktop | 3 tests + browser walk-through |
-| `packages/api` | The API service: sign-up, sign-in with mandatory two-step verification, sessions, role-based permissions, invoices and payments posting through the ledger, trial balance | 36 tests |
+| `packages/web` | The web app (Next.js): sign-up and two-step sign-in; **Home** (what needs attention, a swipeable widget stack: money coming in, money flow, cash ahead, revenue by division; Kenyan tax calendar; recent activity; setup steps for new companies); **Settings** (company look with logo and brand colours applied app-wide, company details and tax, sign-in and security); invoices and payments; trial balance. Apple's SF font (Inter elsewhere), light and dark, phone and desktop | 3 tests + browser walk-through |
+| `packages/api` | The API service: sign-up, sign-in with mandatory two-step verification, sessions, role-based permissions, invoices and payments posting through the ledger, trial balance, Home summary, company look and logo, company details, signed-in devices | 47 tests |
 
 ## Run it
 
@@ -57,6 +57,12 @@ All amounts are whole cents (KES 1,160.00 is `116000`). All dates are `YYYY-MM-D
 | GET | `/v1/companies/:id/invoices/:invoiceId` | `invoices:view` (payments shown with `payments:view`) |
 | POST | `/v1/companies/:id/invoices/:invoiceId/receipts` | `payments:create` |
 | GET | `/v1/companies/:id/reports/trial-balance?asOf=` | `reports:view` |
+| GET | `/v1/companies/:id/home` | Any member; sections follow their permissions |
+| GET/PUT | `/v1/companies/:id/settings/look` | Read: any member. Change: `settings:edit` |
+| PUT/DELETE | `/v1/companies/:id/settings/logo` | `settings:edit` (PNG, JPEG or WebP up to 512 KB, checked by content; no SVG) |
+| GET | `/v1/companies/:id/logo` | Any member |
+| GET/PUT | `/v1/companies/:id/settings/company` | Read: any member. Change: `settings:edit` |
+| GET | `/v1/me/sessions` · POST `/v1/me/sessions/sign-out-others` | Yourself |
 
 Errors are `{ "error": { "code", "message" } }` with plain-language messages.
 
@@ -95,7 +101,8 @@ Tax rules in `packages/ledger/src/rules/kenya.ts` and the chart of accounts are 
 
 ## Next
 
-1. Passkeys (WebAuthn) as a second step and as passwordless sign-in; recovery codes; inviting team members and editing roles.
-2. Customers and contacts, quotes, credit notes and overpayments; Paystack and M-Pesa Daraja webhooks recording payments automatically.
-3. Tenant branding (RADD Blue for RADD) and company settings.
-4. OpenAPI description generated from the routes.
+1. Real documents: invoice PDF and email in the company's look (logo, colours, footer).
+2. Passkeys (WebAuthn) as a second step and as passwordless sign-in; recovery codes; inviting team members and editing roles.
+3. Customers and contacts, quotes, credit notes and overpayments; Paystack and M-Pesa Daraja webhooks recording payments automatically.
+4. Team invites and roles in Settings; the company's own sign-in address (axyon.radd.co.ke) with its branded sign-in page.
+5. OpenAPI description generated from the routes.

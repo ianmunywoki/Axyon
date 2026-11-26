@@ -2,7 +2,7 @@
 
 import { FileText, Plus } from 'lucide-react';
 import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { StatusChip } from '@/components/StatusChip';
@@ -20,7 +20,8 @@ const FILTERS = [
 export default function InvoicesPage() {
   const { companyId } = useParams<{ companyId: string }>();
   const router = useRouter();
-  const [status, setStatus] = useState('');
+  const params = useSearchParams();
+  const [status, setStatus] = useState(params.get('status') ?? '');
   // One request; the filters and the summary figures all come from the same list, so they always agree.
   const { data: all, error, loading } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?limit=200`);
   const data = all && (status ? all.filter((i) => i.status === status) : all);
@@ -28,11 +29,10 @@ export default function InvoicesPage() {
   const today = todayIso();
   const open = (all ?? []).filter((i) => i.status === 'issued' || i.status === 'part_paid');
   const overdue = open.filter((i) => i.dueDate < today);
-  const figure = (value: string | number) => (all ? value : '–');
   const base = `/c/${companyId}/invoices`;
 
   return (
-    <main className="page">
+    <main className="page page-narrow">
       <div className="row-between">
         <h1 className="title">Invoices</h1>
         <Link className="btn btn-primary" href={`${base}/new`}>
@@ -40,20 +40,17 @@ export default function InvoicesPage() {
         </Link>
       </div>
 
-      <div className="grid-3">
-        <div className="card stat">
-          <div className="muted">Open invoices</div>
-          <div className="value">{figure(open.length)}</div>
-        </div>
-        <div className="card stat">
-          <div className="muted">Overdue</div>
-          <div className="value">{figure(overdue.length)}</div>
-        </div>
-        <div className="card stat">
-          <div className="muted">Issued, all time</div>
-          <div className="value">{figure(formatMoney((all ?? []).reduce((t, i) => t + i.gross, 0)))}</div>
-        </div>
-      </div>
+      <p className="lead">
+        {all ? (
+          open.length === 0 ? 'Every invoice is paid.' : (
+            <>
+              <b className="figure" style={{ color: 'var(--ink)' }}>{open.length}</b> open
+              {overdue.length > 0 && <>, <b className="figure" style={{ color: 'var(--critical)' }}>{overdue.length} overdue</b></>}
+              {' '}· <span className="figure">{formatMoney(all.reduce((t, i) => t + i.gross, 0))}</span> invoiced in total.
+            </>
+          )
+        ) : '\u00a0'}
+      </p>
 
       <div className="row" role="group" aria-label="Filter by status">
         {FILTERS.map((f) => (

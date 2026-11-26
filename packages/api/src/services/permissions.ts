@@ -26,6 +26,7 @@ export interface Actor {
   userId: string;
   companyId: string;
   can(module: Module, action: Action): boolean;
+  granted: string[];
 }
 
 /**
@@ -42,7 +43,7 @@ export async function loadActor(sql: Sql, companyId: string, userId: string): Pr
   );
   if (rows.length === 0) throw notFound('Company');
   const granted = new Set(rows.filter((r) => r.module).map((r) => `${r.module}:${r.action}`));
-  return { userId, companyId, can: (m, a) => granted.has(`${m}:${a}`) || granted.has(`${m}:admin`) };
+  return { userId, companyId, granted: [...granted].sort(), can: (m, a) => granted.has(`${m}:${a}`) || granted.has(`${m}:admin`) };
 }
 
 export function assertCan(actor: Actor, module: Module, action: Action): void {
