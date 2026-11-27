@@ -57,3 +57,18 @@ Reviewed by an independent security pass before shipping; these are the decision
 - **Reviews and locks**: an account review remembers the balance and last entry it saw and shows as stale after any later posting; reviews in a locked period are final. Only the owner can lock the current month or reopen locked books, and reopening needs a reason that goes in the audit log.
 - **Deployment**: the API's login role should be `NOINHERIT`, granted the three roles, and never own the tables. `AXYON_TRUST_PROXY` names the proxy in front; by default no forwarded address is trusted.
 - **Still to do**: re-encode uploaded images on the server before any server-side PDF rendering ships; per-session rate limits on uploads and reports; an audited owner-transfer flow.
+
+## 2026-11-27 · Version 3: quotes, client links, credit notes, people
+
+- Client links are 256-bit tokens; only the SHA-256 is used for lookup, the token is kept sealed (AES-GCM, bound to company, type and document) so the team can copy it again. 180 days, one live link per document, can be switched off.
+- Clients read documents through a separate database role (`axyon_public`) that can only call narrow SECURITY DEFINER functions; every read in them names the link's company explicitly, and line items go out without accounts or divisions.
+- Views are counted by a beacon from the page after 2 seconds on screen, not by fetching (WhatsApp and email previews would inflate them) and not for signed-in staff.
+- Quote acceptance from the link needs a name and an "I am authorised" confirmation; the audit log keeps name, role, time, IP and device.
+- Fable security review (27 Nov) and fixes:
+  - High: rate limit keyed on one shared address → now per link (10 writes, 120 reads a minute) plus a looser per-address cap, checked before the session lookup. Deployment must overwrite X-Forwarded-For at the edge.
+  - High: a Viewer could fetch a link token and accept a quote as the client → link tokens need `invoices:create`.
+  - Medium: credit notes could credit a line more than once → amounts are added up per line and capped by what earlier notes left.
+  - Medium: public functions left the company switched in the caller's transaction, and one was granted to the app role → grant removed, setting cleared.
+  - Medium: staff answers could race a client's answer → quote rows locked for changes; staff answers only change open quotes.
+  - Low: re-invited former members now rejoin; nobody can change or remove someone whose role is beyond their own; concurrent first share no longer fails.
+  - Open: server-side re-encoding of images; keep /d/ and /join/ addresses out of web server logs; owner transfer.
