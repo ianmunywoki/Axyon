@@ -6,6 +6,7 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useMemo, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
+import { SalesTabs } from '@/components/SalesTabs';
 import { StatusChip } from '@/components/StatusChip';
 import type { InvoiceSummary } from '@/lib/api';
 import { formatDate, formatMoney } from '@/lib/money';
@@ -43,6 +44,7 @@ function Invoices() {
     if (status === 'open') list = list.filter((i) => i.outstanding > 0 && i.status !== 'void');
     if (status === 'overdue') list = list.filter((i) => i.daysOverdue > 0);
     if (status === 'paid') list = list.filter((i) => i.status === 'paid');
+    if (status === 'credited') list = list.filter((i) => i.status === 'credited');
     const needle = q.trim().toLowerCase();
     if (needle) list = list.filter((i) => [i.number, i.client, i.clientCode ?? ''].some((s) => s.toLowerCase().includes(needle)));
     return list;
@@ -51,6 +53,7 @@ function Invoices() {
 
   return (
     <main className="page page-narrow">
+      <SalesTabs companyId={companyId} />
       <div className="row-between">
         <h1 className="title">Invoices</h1>
         <div className="row">

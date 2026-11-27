@@ -80,7 +80,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
 
   const items = [
     { href: base, label: 'Home', icon: Home, exact: true, show: true },
-    { href: `${base}/invoices`, label: 'Invoices', icon: FileText, show: can('invoices:view') },
+    { href: `${base}/invoices`, label: 'Sales', icon: FileText, show: can('invoices:view'), also: [`${base}/quotes`, `${base}/credit-notes`] },
     { href: `${base}/clients`, label: 'Clients', icon: Users, show: can('clients:view') },
     { href: `${base}/reports`, label: 'Reports', icon: BarChart3, show: can('reports:view') },
   ];
@@ -106,7 +106,8 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
             <div className="rail-initials" style={{ background: look.primaryColor }} aria-label={company.legalName}>{initials(company.legalName)}</div>
           )}
           {items.filter((i) => i.show).map((i) => {
-            const active = i.exact ? pathname === i.href : pathname === i.href || pathname.startsWith(`${i.href}/`);
+            const under = (h: string) => pathname === h || pathname.startsWith(`${h}/`);
+            const active = i.exact ? pathname === i.href : under(i.href) || ('also' in i && (i.also as string[]).some(under));
             const Icon = i.icon;
             return (
               <Link key={i.href} href={i.href} className="rail-item" aria-label={i.label} aria-current={active ? 'page' : undefined}>
@@ -149,8 +150,17 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
             )}
           </div>
         </nav>
-        <div style={{ minWidth: 0 }}>{children}</div>
+        <BrandBackdrop look={look} companyId={companyId} />
+        <div className="shell-main">{children}</div>
       </div>
     </Ctx.Provider>
   );
+}
+
+/** The company's pattern or picture, faint behind the top of every page. Never printed. */
+function BrandBackdrop({ look, companyId }: { look: Look; companyId: string }) {
+  if (look.pattern === 'none' || (look.pattern === 'image' && !look.hasBackground)) return null;
+  const style: React.CSSProperties = { opacity: look.patternStrength / 100 };
+  if (look.pattern === 'image') style.backgroundImage = `url("/v1/companies/${companyId}/background?v=${encodeURIComponent(look.backgroundVersion ?? '')}")`;
+  return <div className={`brand-backdrop ${look.pattern}`} style={style} aria-hidden />;
 }

@@ -25,7 +25,7 @@ export default function ReportsPage() {
       title: 'How the business is doing',
       items: [
         { title: 'Profit and loss', about: 'Income, costs and profit for any period, on accrual or cash basis, by division.', href: `${base}/profit-and-loss`, icon: ChartColumn },
-        { title: 'Balance sheet', about: 'What the company owns and owes on a date.', icon: Scale },
+        { title: 'Balance sheet', about: 'What the company owns and owes on a date.', href: `${base}/balance-sheet`, icon: Scale },
         { title: 'Cash flow', about: 'Where cash came from and went.', icon: FileStack },
       ],
     },
@@ -36,8 +36,8 @@ export default function ReportsPage() {
     {
       title: 'Tax',
       items: [
-        { title: 'VAT summary', about: 'Output and input VAT for your return.', icon: Stamp },
-        { title: 'Withholding certificates', about: 'Tax clients withheld, and the certificates still to collect.', icon: Stamp },
+        { title: 'VAT summary', about: 'VAT month by month for your iTax return, with the date it’s due.', href: `${base}/vat`, icon: Stamp },
+        { title: 'Withholding certificates', about: 'Tax clients withheld, and the certificates still to collect.', href: `${base}/withholding`, icon: Stamp },
       ],
     },
     {

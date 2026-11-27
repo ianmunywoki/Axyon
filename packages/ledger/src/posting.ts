@@ -77,6 +77,31 @@ export type ReceiptMatch =
  * income tax (on the amount before VAT) and, for appointed agents, less 2% withholding VAT.
  * Those deductions are tax credits for the seller, not money still owed.
  */
+/**
+ * A credit note against an invoice: the mirror of the invoice entry. Revenue and output VAT come
+ * back, and what the client owes goes down. Dr revenue (per line), Dr output VAT, Cr receivables.
+ */
+export function creditNoteEntry(note: { id: string; number: string; date: string; client: string; invoiceId: string; lines: Invoice['lines']; preparedBy: string }, pack: RulePack = rulesFor(note.date)): EntryInput {
+  const totals = invoiceTotals({ id: note.id, number: note.number, date: note.date, client: note.client, lines: note.lines, preparedBy: note.preparedBy }, pack);
+  const lines: LineInput[] = [
+    ...note.lines.map((l) => ({
+      account: l.revenueAccount,
+      debit: l.net,
+      dimensions: { client: note.client, ...(l.dimensions ?? {}) },
+      memo: l.description,
+    })),
+    { account: ACCOUNTS.receivables, credit: totals.gross, dimensions: { client: note.client } },
+  ];
+  if (totals.vat > 0) lines.push({ account: ACCOUNTS.outputVat, debit: totals.vat, dimensions: { client: note.client } });
+  return {
+    date: note.date,
+    memo: `Credit note ${note.number}`,
+    lines: lines.filter((l) => (l.credit ?? l.debit ?? 0) > 0),
+    source: { type: 'credit_note', id: note.id, documentId: note.invoiceId },
+    preparedBy: note.preparedBy,
+  };
+}
+
 export function matchReceipt(
   amount: Minor,
   invoice: Invoice,

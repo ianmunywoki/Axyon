@@ -1,0 +1,132 @@
+'use client';
+
+import { applyRate, rulesFor, vatRate } from '@axyon/ledger';
+import { FileMinus, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, ApiError, type CreditNoteDetail, type InvoiceDetail } from '@/lib/api';
+import { formatMoney, parseMoney, todayIso } from '@/lib/money';
+import { ErrorNote } from './ErrorNote';
+
+/**
+ * Correct an issued invoice with a credit note: all of what is still owed, or amounts against
+ * chosen lines. The effect on what the client owes, and on VAT, is shown before anything posts.
+ */
+export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }: {
+  open: boolean;
+  onClose: () => void;
+  companyId: string;
+  invoice: InvoiceDetail;
+  onIssued: (note: CreditNoteDetail) => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [mode, setMode] = useState<'full' | 'lines'>('full');
+  const [amounts, setAmounts] = useState<string[]>(() => invoice.lines.map(() => ''));
+  const [reason, setReason] = useState('');
+  const [date, setDate] = useState(todayIso());
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const d = ref.current;
+    if (!d) return;
+    if (open && !d.open) d.showModal();
+    if (!open && d.open) d.close();
+  }, [open]);
+
+  const effect = useMemo(() => {
+    if (mode === 'full') return { gross: invoice.outstanding, vat: Math.round((invoice.vat * invoice.outstanding) / Math.max(1, invoice.gross)), ok: invoice.outstanding > 0 };
+    let pack;
+    try {
+      pack = rulesFor(invoice.issueDate);
+    } catch {
+      return { gross: 0, vat: 0, ok: false };
+    }
+    let gross = 0;
+    let vat = 0;
+    let ok = true;
+    let any = false;
+    amounts.forEach((a, i) => {
+      if (!a.trim()) return;
+      const net = parseMoney(a);
+      const line = invoice.lines[i]!;
+      if (net === null || net <= 0 || net > line.net) {
+        ok = false;
+        return;
+      }
+      any = true;
+      const v = applyRate(net, vatRate(pack, line.vat));
+      vat += v;
+      gross += net + v;
+    });
+    return { gross, vat, ok: ok && any && gross <= invoice.outstanding };
+  }, [mode, amounts, invoice]);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (reason.trim().length < 3) return setError('Say why the invoice is being credited. It is printed on the credit note.');
+    if (!effect.ok) return setError(mode === 'lines' ? 'Enter amounts before VAT, no more than each line and in total no more than what is owed.' : 'Nothing is owed on this invoice.');
+    setBusy(true);
+    setError(null);
+    try {
+      const body = mode === 'full'
+        ? { date, reason: reason.trim(), full: true }
+        : { date, reason: reason.trim(), lines: amounts.map((a, i) => ({ line: i, net: parseMoney(a) })).filter((l) => l.net) };
+      const note = await api<CreditNoteDetail>(`/v1/companies/${companyId}/invoices/${invoice.id}/credit-notes`, { method: 'POST', body });
+      onIssued(note);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'The credit note could not be issued.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <dialog className="dialog dialog-wide" ref={ref} aria-labelledby="cn-title" onClose={onClose}>
+      <form className="dialog-body" onSubmit={submit}>
+        <div className="row-between" style={{ alignItems: 'flex-start' }}>
+          <div>
+            <h2 className="heading" id="cn-title">Credit note for {invoice.number}</h2>
+            <p className="small muted" style={{ marginTop: 4 }}>Issued invoices are never edited. A credit note reduces what the client owes and reverses the revenue and VAT in your books.</p>
+          </div>
+          <button type="button" className="btn btn-ghost btn-icon" aria-label="Close" onClick={onClose}><X size={18} /></button>
+        </div>
+        <ErrorNote message={error} />
+        <div className="segmented" role="group" aria-label="How much to credit">
+          <button type="button" aria-pressed={mode === 'full'} onClick={() => setMode('full')}>All that’s owed</button>
+          <button type="button" aria-pressed={mode === 'lines'} onClick={() => setMode('lines')}>Part, by line</button>
+        </div>
+        {mode === 'lines' && (
+          <div className="stack" style={{ gap: 8 }}>
+            {invoice.lines.map((l, i) => (
+              <div key={i} className="row" style={{ gap: 12 }}>
+                <span style={{ flex: 1, minWidth: 0, fontSize: 13 }}>{l.description.split('\n')[0]}<span className="small muted figure" style={{ display: 'block' }}>Up to {formatMoney(l.net)} before VAT</span></span>
+                <input className="input mono num" style={{ width: 150 }} inputMode="decimal" placeholder="0.00" aria-label={`Credit for line ${i + 1}, before VAT`}
+                  value={amounts[i]} onChange={(e) => setAmounts((a) => a.map((x, n) => (n === i ? e.target.value : x)))} />
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="grid-2">
+          <label className="field">
+            <span className="label">Reason, printed on the credit note</span>
+            <input className="input" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} placeholder="For example: Milestone 3 cancelled by agreement" required />
+          </label>
+          <label className="field">
+            <span className="label">Date</span>
+            <input className="input" type="date" value={date} min={invoice.issueDate} max={todayIso()} onChange={(e) => setDate(e.target.value)} required />
+          </label>
+        </div>
+        <div className="soft-box" style={{ fontSize: 13 }}>
+          Owed goes from <b className="figure">{formatMoney(invoice.outstanding)}</b> to <b className="figure">{formatMoney(Math.max(0, invoice.outstanding - effect.gross))}</b>
+          {effect.vat > 0 && <> · output VAT falls by about <span className="figure">{formatMoney(effect.vat)}</span></>}
+        </div>
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary" disabled={busy || !effect.ok}>
+            <FileMinus size={16} aria-hidden /> {busy ? 'Issuing…' : `Issue credit note · ${formatMoney(effect.gross)}`}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}

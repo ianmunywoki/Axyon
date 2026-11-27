@@ -9,8 +9,8 @@ export interface Sql {
  * Database roles (see migrations/0002). Every unit of work runs in one transaction under exactly
  * one of them, with the company and user set for row-level security.
  */
-export type DbRole = 'axyon_app' | 'axyon_auth' | 'axyon_provisioner';
-const ROLES: ReadonlySet<DbRole> = new Set(['axyon_app', 'axyon_auth', 'axyon_provisioner']);
+export type DbRole = 'axyon_app' | 'axyon_auth' | 'axyon_provisioner' | 'axyon_public';
+const ROLES: ReadonlySet<DbRole> = new Set(['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public']);
 
 export interface DbContext {
   companyId?: string;

@@ -86,7 +86,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   if (canInvoices) {
     const { rows } = await sql.query<{ id: string; number: string; client: string; due_date: string; status: string; outstanding: string }>(
       `select i.id, i.number, i.client, i.due_date::text as due_date, i.status,
-              (i.gross_minor - coalesce(sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor), 0))::text as outstanding
+              (i.gross_minor - i.credited_minor - coalesce(sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor), 0))::text as outstanding
          from invoices i left join receipts r on r.invoice_id = i.id
         where i.status in ('issued', 'part_paid')
         group by i.id
@@ -165,7 +165,14 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     const invoiced = Number(
       (await sql.query<{ v: string }>(`select coalesce(sum(gross_minor), 0)::text as v from invoices where issue_date >= $1::date and issue_date < $2::date`, [thisMonth, nextMonth])).rows[0]!.v,
     );
-    flow = { month: thisMonth.slice(0, 7), quotesWon: null, invoiced, paid: settled, owed: receivables?.total ?? 0, overdue: receivables?.overdue ?? 0 };
+    // Quotes the client said yes to this month (accepted, or already invoiced).
+    const quotesWon = Number(
+      (await sql.query<{ v: string }>(
+        `select coalesce(sum(gross_minor), 0)::text as v from quotes where status in ('accepted', 'converted') and responded_at >= $1::date and responded_at < $2::date`,
+        [thisMonth, nextMonth],
+      )).rows[0]!.v,
+    );
+    flow = { month: thisMonth.slice(0, 7), quotesWon, invoiced, paid: settled, owed: receivables?.total ?? 0, overdue: receivables?.overdue ?? 0 };
 
     const { rows: div } = await sql.query<{ division: string; month: string; v: string }>(
       `select coalesce(l.division, '') as division, to_char(e.entry_date, 'YYYY-MM') as month, sum(l.credit_minor - l.debit_minor)::text as v

@@ -1,5 +1,6 @@
 import {
   LedgerError,
+  creditNoteEntry,
   invoiceEntry,
   invoiceTotals,
   matchReceipt,
@@ -15,29 +16,14 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { clientForInvoice } from './clients.js';
+import { activeLetterheadId, addEvent, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, timeline, type ClientOnDocument, type LineInput } from './documents.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 
-const VAT_CODES: readonly VatCode[] = ['standard', 'reduced', 'zero', 'exempt'];
 const CHANNELS: readonly Channel[] = ['bank', 'mpesa', 'paystack'];
-const MAX_LINES = 200;
 
-export interface InvoiceLineInput {
-  description: string;
-  /** Quantity, up to two decimal places. With `rate`, the line amount is quantity × rate. */
-  quantity?: number;
-  /** Price per unit before VAT, in cents. */
-  rate?: number;
-  /** Amount before VAT, in cents. Worked out from quantity × rate when a rate is given. */
-  net?: number;
-  vat: VatCode;
-  /** Revenue account code; defaults to 4000. */
-  account?: string;
-  division?: string;
-  project?: string;
-  service?: string;
-}
+export type InvoiceLineInput = LineInput;
 
 export interface CreateInvoiceInput {
   clientId: string;
@@ -53,19 +39,7 @@ export interface CreateInvoiceInput {
 }
 
 /** What appears on the invoice about the client, kept with it so later edits never change an issued document. */
-export interface ClientOnInvoice {
-  id: string;
-  code: string;
-  name: string;
-  country: string;
-  kraPin: string | null;
-  taxId: string | null;
-  email: string | null;
-  address: string | null;
-  contactName: string | null;
-  withholdsIncomeTax: boolean;
-  withholdsVat: boolean;
-}
+export type ClientOnInvoice = ClientOnDocument;
 
 export interface ReceiptInput {
   date: string;
@@ -84,18 +58,7 @@ export function expectedWithholding(net: number, vat: number, issueDate: string,
   return { incomeTax, vat: withheldVat, receive: net + vat - incomeTax - withheldVat };
 }
 
-function lineAmount(l: InvoiceLineInput, i: number): { quantity?: number; rate?: number; net: number } {
-  if (l.rate !== undefined) {
-    const rate = assertAmount(l.rate, `Line ${i + 1} price`, true);
-    const quantity = l.quantity ?? 1;
-    const net = typeof quantity === 'number' && quantity <= 1_000_000 ? lineNet(quantity, rate) : null;
-    if (net === null) throw badRequest('INVALID_QUANTITY', `Line ${i + 1}: quantity must be above zero, with at most two decimal places`);
-    return { quantity, rate, net: assertAmount(net, `Line ${i + 1} amount`) };
-  }
-  return { net: assertAmount(l.net, `Line ${i + 1} amount`) };
-}
-
-export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: CreateInvoiceInput) {
+export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: CreateInvoiceInput, opts: { quoteId?: string } = {}) {
   assertCan(actor, 'invoices', 'create');
   const c = await clientForInvoice(sql, input?.clientId);
   const issueDate = assertDate(input.issueDate, 'Issue date');
@@ -105,40 +68,14 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
   if (!Number.isInteger(termsDays) || termsDays < 0 || termsDays > 365) throw badRequest('INVALID_TERMS', 'Payment terms are between 0 and 365 days');
   const dueDate = input.dueDate === undefined ? addDays(issueDate, termsDays) : assertDate(input.dueDate, 'Due date');
   if (dueDate < issueDate) throw badRequest('INVALID_DATE', 'The due date cannot be before the issue date');
-  if (!Array.isArray(input.lines) || input.lines.length === 0 || input.lines.length > MAX_LINES) {
-    throw badRequest('INVALID_LINES', `An invoice needs between 1 and ${MAX_LINES} lines`);
-  }
   const poNumber = optionalText(input.poNumber, 60, 'Purchase order number');
   const notes = optionalText(input.notes, 1000, 'Note');
 
   await lockCompany(sql, actor.companyId);
   const ledger = await ledgerFor(sql, actor.companyId);
+  const lines = cleanLines(ledger, input.lines);
 
-  const lines = input.lines.map((l, i) => {
-    if (!l || typeof l !== 'object') throw badRequest('INVALID_LINES', `Line ${i + 1} is not valid`);
-    const description = String(l.description ?? '').trim();
-    if (!description || description.length > 500) throw badRequest('INVALID_LINES', `Line ${i + 1} needs a description`);
-    if (!VAT_CODES.includes(l.vat)) throw badRequest('INVALID_VAT', `Line ${i + 1}: VAT must be one of ${VAT_CODES.join(', ')}`);
-    const account = l.account ?? '4000';
-    let acc: Account;
-    try {
-      acc = ledger.account(account);
-    } catch {
-      throw badRequest('INVALID_ACCOUNT', `Line ${i + 1}: account ${account} does not exist`);
-    }
-    if (acc.type !== 'revenue' || acc.contra) throw badRequest('INVALID_ACCOUNT', `Line ${i + 1}: ${account} is not a revenue account`);
-    const dims: Record<string, string> = {};
-    for (const k of ['division', 'project', 'service'] as const) if (l[k]) dims[k] = String(l[k]).slice(0, 100);
-    return { description, ...lineAmount(l, i), vat: l.vat, revenueAccount: account, dimensions: dims };
-  });
-
-  // Numbers restart each year: INV-2026-0001, INV-2027-0001 ...
-  const year = issueDate.slice(0, 4);
-  const { rows: countRows } = await sql.query<{ n: number }>(
-    `select coalesce(max(substring(number from '^INV-[0-9]{4}-([0-9]+)$')::int), 0)::int as n from invoices where number like $1`,
-    [`INV-${year}-%`],
-  );
-  const number = `INV-${year}-${String(countRows[0]!.n + 1).padStart(4, '0')}`;
+  const number = await nextNumber(sql, 'invoices', 'INV', issueDate);
   // The ledger tags each line with the client ID, which never changes even if the name does.
   const invoice: Invoice = { id: deps.newId(), number, date: issueDate, client: c.code, lines, preparedBy: actor.userId };
 
@@ -149,35 +86,21 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
     if (err instanceof LedgerError) throw unprocessable(err.code, err.message);
     throw err;
   }
-  const snapshot: ClientOnInvoice = {
-    id: c.id, code: c.code, name: c.name, country: c.country, kraPin: c.kraPin, taxId: c.taxId, email: c.email,
-    address: c.address, contactName: c.contactName, withholdsIncomeTax: c.withholdsIncomeTax, withholdsVat: c.withholdsVat,
-  };
-  // The company as printed today, kept with the invoice: a later change of address or paybill never
-  // rewrites an invoice that has already gone out.
-  const { rows: issuerRows } = await sql.query<Record<string, string | null>>(
-    `select c.legal_name, c.trading_name, c.kra_pin, c.address, c.phone, c.email, c.website, c.payment_instructions, b.document_footer
-       from companies c left join company_branding b on b.company_id = c.id`,
-  );
-  const ir = issuerRows[0]!;
-  const issuer = {
-    legalName: ir.legal_name, tradingName: ir.trading_name, kraPin: ir.kra_pin, address: ir.address, phone: ir.phone,
-    email: ir.email, website: ir.website, paymentInstructions: ir.payment_instructions, documentFooter: ir.document_footer ?? null,
-  };
-  // Documents go out on the letterhead in use today, and keep it for good.
-  const { rows: lh } = await sql.query<{ id: string }>(
-    `select l.id from letterheads l join company_branding b on b.company_id = l.company_id and b.document_style = 'letterhead' where l.active`,
-  );
+  const snapshot = clientSnapshot(c);
+  const issuer = await issuerSnapshot(sql);
+  const letterheadId = await activeLetterheadId(sql);
+  const quoteId = opts.quoteId ?? null;
 
   const entryId = await postEntry(sql, deps, ledger, actor, invoiceEntry(invoice));
   await sql.query(
     `insert into invoices (id, company_id, number, issue_date, due_date, client, client_id, client_details, po_number, terms_days, notes, letterhead_id,
-                           lines, net_minor, vat_minor, gross_minor, journal_entry_id, created_by, issuer_details)
+                           lines, net_minor, vat_minor, gross_minor, journal_entry_id, created_by, issuer_details, quote_id)
      values ($1::uuid, $2::uuid, $3, $4::date, $5::date, $6, $7::uuid, $8::jsonb, $9, $10::int, $11, $12::uuid,
-             $13::jsonb, $14::bigint, $15::bigint, $16::bigint, $17::uuid, $18::uuid, $19::jsonb)`,
-    [invoice.id, actor.companyId, number, issueDate, dueDate, c.name, c.id, JSON.stringify(snapshot), poNumber, termsDays, notes, lh[0]?.id ?? null,
-      JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, actor.userId, JSON.stringify(issuer)],
+             $13::jsonb, $14::bigint, $15::bigint, $16::bigint, $17::uuid, $18::uuid, $19::jsonb, $20::uuid)`,
+    [invoice.id, actor.companyId, number, issueDate, dueDate, c.name, c.id, JSON.stringify(snapshot), poNumber, termsDays, notes, letterheadId,
+      JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, actor.userId, JSON.stringify(issuer), quoteId],
   );
+  await addEvent(sql, actor, 'invoice', invoice.id, 'issued', quoteId ? { detail: { fromQuote: quoteId } } : {});
   await audit(sql, actor, 'invoice.issued', 'invoice', invoice.id, { number, gross: totals.gross, client: c.name, clientCode: c.code }, 'invoice.issued');
   return getInvoice(sql, actor, invoice.id);
 }
@@ -199,6 +122,8 @@ interface InvoiceRow {
   net_minor: string;
   vat_minor: string;
   gross_minor: string;
+  credited_minor: string;
+  quote_id: string | null;
   status: string;
   created_by: string;
   journal_entry_id: string;
@@ -209,7 +134,7 @@ async function invoiceRow(sql: Sql, id: string): Promise<InvoiceRow> {
   const { rows } = await sql.query<InvoiceRow>(
     `select id, number, issue_date::text as issue_date, due_date::text as due_date, client, client_id, client_details, issuer_details, po_number, terms_days, notes,
             letterhead_id, lines, net_minor::text as net_minor, vat_minor::text as vat_minor, gross_minor::text as gross_minor,
-            status, created_by, journal_entry_id
+            credited_minor::text as credited_minor, quote_id, status, created_by, journal_entry_id
        from invoices where id = $1::uuid`,
     [id],
   );
@@ -222,7 +147,9 @@ const ledgerClient = (row: InvoiceRow) => row.client_details?.code ?? row.client
 
 async function settledOn(sql: Sql, invoiceId: string): Promise<number> {
   const { rows } = await sql.query<{ settled: string }>(
-    `select coalesce(sum(amount_minor + withheld_income_tax_minor + withheld_vat_minor), 0)::text as settled from receipts where invoice_id = $1::uuid`,
+    // Settled = payments (with tax the client withheld) plus credit notes.
+    `select ((select credited_minor from invoices where id = $1::uuid)
+             + coalesce((select sum(amount_minor + withheld_income_tax_minor + withheld_vat_minor) from receipts where invoice_id = $1::uuid), 0))::text as settled`,
     [invoiceId],
   );
   return Number(rows[0]!.settled);
@@ -248,8 +175,16 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
   const gross = Number(row.gross_minor);
   const net = Number(row.net_minor);
   const vat = Number(row.vat_minor);
-  const settled = receipts.reduce((t, r) => t + Number(r.amount_minor) + Number(r.withheld_income_tax_minor) + Number(r.withheld_vat_minor), 0);
+  const credited = Number(row.credited_minor);
+  const settled = credited + receipts.reduce((t, r) => t + Number(r.amount_minor) + Number(r.withheld_income_tax_minor) + Number(r.withheld_vat_minor), 0);
   const client = row.client_details;
+  const { rows: credits } = await sql.query<{ id: string; number: string; issue_date: string; gross_minor: string; reason: string }>(
+    `select id, number, issue_date::text as issue_date, gross_minor::text as gross_minor, reason from credit_notes where invoice_id = $1::uuid order by created_at`,
+    [id],
+  );
+  const { rows: quote } = row.quote_id
+    ? await sql.query<{ id: string; number: string }>(`select id, number from quotes where id = $1::uuid`, [row.quote_id])
+    : { rows: [] as { id: string; number: string }[] };
   return {
     id: row.id,
     number: row.number,
@@ -267,8 +202,12 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
     net,
     vat,
     gross,
+    credited,
     outstanding: gross - settled,
     expected: client ? expectedWithholding(net, vat, row.issue_date, client) : null,
+    creditNotes: credits.map((c) => ({ id: c.id, number: c.number, date: c.issue_date, gross: Number(c.gross_minor), reason: c.reason })),
+    quote: quote[0] ?? null,
+    timeline: await timeline(sql, 'invoice', row.id),
     letterhead,
     journalEntryId: row.journal_entry_id,
     receipts: actor.can('payments', 'view')
@@ -307,7 +246,7 @@ export async function listInvoices(sql: Sql, deps: Deps, actor: Actor, opts: { s
   const { rows } = await sql.query<{ id: string; number: string; client: string; client_id: string | null; client_code: string | null; issue_date: string; due_date: string; status: string; gross_minor: string; settled: string }>(
     `select i.id, i.number, i.client, i.client_id, i.client_details->>'code' as client_code, i.issue_date::text as issue_date, i.due_date::text as due_date,
             i.status, i.gross_minor::text as gross_minor,
-            coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id), 0)::text as settled
+            (i.credited_minor + coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id), 0))::text as settled
        from invoices i
       where ($1::text is null or i.status = $1::text)
         and (not $2::boolean or (i.status in ('issued', 'part_paid') and i.due_date < $3::date))
@@ -318,7 +257,7 @@ export async function listInvoices(sql: Sql, deps: Deps, actor: Actor, opts: { s
   );
   return rows.map((r) => {
     const gross = Number(r.gross_minor);
-    const outstanding = r.status === 'void' ? 0 : gross - Number(r.settled);
+    const outstanding = r.status === 'void' ? 0 : Math.max(0, gross - Number(r.settled));
     return {
       id: r.id,
       number: r.number,
@@ -346,6 +285,7 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   await lockCompany(sql, actor.companyId);
   const row = await invoiceRow(sql, invoiceId);
   if (row.status === 'void') throw conflict('INVOICE_VOID', 'This invoice was voided');
+  if (row.status === 'credited') throw conflict('INVOICE_CREDITED', 'This invoice was cancelled with a credit note');
   if (date < row.issue_date) throw badRequest('INVALID_DATE', 'A payment cannot be dated before its invoice');
 
   const invoice: Invoice = { id: row.id, number: row.number, date: row.issue_date, client: ledgerClient(row), lines: row.lines, preparedBy: row.created_by };
@@ -373,6 +313,143 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   }
   const remaining = outstanding - (amount + match.withheldIncomeTax + match.withheldVat);
   await sql.query(`update invoices set status = $2 where id = $1::uuid`, [row.id, remaining <= 0 ? 'paid' : 'part_paid']);
+  await addEvent(sql, actor, 'invoice', row.id, remaining <= 0 ? 'paid' : 'part_paid', { detail: { amount, channel: input.channel, reference } });
   await audit(sql, actor, 'payment.recorded', 'receipt', receiptId, { invoice: row.number, client: row.client, amount, channel: input.channel, match: match.kind, reference }, 'payment.received');
   return { receiptId, match: match.kind, withheldIncomeTax: match.withheldIncomeTax, withheldVat: match.withheldVat, invoice: await getInvoice(sql, actor, row.id) };
+}
+
+// ------------------------------------------------------------- credit notes
+
+export interface CreditNoteInput {
+  date: string;
+  /** Why: printed on the credit note and kept in the audit log. */
+  reason: string;
+  /** Credit the whole of what is still owed... */
+  full?: boolean;
+  /** ...or these amounts against lines of the invoice: the line's index and the amount before VAT to credit. */
+  lines?: { line: number; net: number }[];
+}
+
+/**
+ * Correct an issued invoice: never by editing it, always with a credit note that reverses part or
+ * all of it in the books. A credit note can only reduce what is still owed; refunds of money
+ * already paid come later.
+ */
+export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoiceId: string, input: CreditNoteInput) {
+  assertCan(actor, 'invoices', 'edit');
+  const date = assertDate(input?.date, 'Credit note date');
+  if (date > kenyaDate(deps.now())) throw badRequest('INVALID_DATE', 'A credit note cannot be dated in the future');
+  const reason = optionalText(input.reason, 500, 'Reason');
+  if (!reason || reason.length < 3) throw badRequest('REASON_REQUIRED', 'Say why the invoice is being credited');
+
+  await lockCompany(sql, actor.companyId);
+  const row = await invoiceRow(sql, invoiceId);
+  if (row.status === 'void' || row.status === 'credited') throw conflict('INVOICE_CLOSED', `${row.number} is already cancelled`);
+  if (date < row.issue_date) throw badRequest('INVALID_DATE', 'A credit note cannot be dated before its invoice');
+  const outstanding = Number(row.gross_minor) - (await settledOn(sql, row.id));
+  if (outstanding <= 0) throw conflict('NOTHING_OWED', `${row.number} is fully paid. Credit notes reduce what is still owed; refunds come later.`);
+
+  // What each line can still be credited: its net, less what earlier credit notes took from it.
+  const invLines = row.lines as (InvoiceRow['lines'][number])[];
+  const { rows: earlier } = await sql.query<{ lines: { sourceLine?: number; net: number }[] }>(`select lines from credit_notes where invoice_id = $1::uuid`, [row.id]);
+  const prior = invLines.map(() => 0);
+  for (const n of earlier) for (const l of n.lines) if (Number.isInteger(l.sourceLine) && prior[l.sourceLine!] !== undefined) prior[l.sourceLine!]! += l.net;
+  const left = invLines.map((l, i) => Math.max(0, l.net - prior[i]!));
+
+  let picks: { line: number; net: number }[];
+  if (input.full) {
+    // All that is owed, spread over what each line still has; if part is paid, in proportion.
+    const all = left.map((net, i) => ({ line: i, net })).filter((p) => p.net > 0);
+    const allGross = lineTotals(all.map((p) => ({ net: p.net, vat: invLines[p.line]!.vat })), row.issue_date).gross;
+    if (outstanding >= allGross) picks = all;
+    else {
+      const share = outstanding / allGross;
+      picks = all.map((p) => ({ line: p.line, net: Math.floor(p.net * share) })).filter((p) => p.net > 0);
+    }
+  } else {
+    if (!Array.isArray(input.lines) || input.lines.length === 0) throw badRequest('INVALID_LINES', 'Choose what to credit');
+    // The same line listed twice counts once, added up.
+    const byLine = new Map<number, number>();
+    input.lines.forEach((p, i) => {
+      if (!p || typeof p !== 'object' || !Number.isInteger(p.line) || !invLines[p.line]) throw badRequest('INVALID_LINES', `Credit line ${i + 1} does not match a line on ${row.number}`);
+      const amount = assertAmount(p.net, `Credit line ${i + 1}`);
+      byLine.set(p.line, (byLine.get(p.line) ?? 0) + amount);
+    });
+    picks = [...byLine].map(([line, net]) => {
+      if (net > left[line]!) {
+        throw badRequest('INVALID_LINES', left[line] === invLines[line]!.net
+          ? `The credit for line ${line + 1} is more than that line on the invoice`
+          : `Line ${line + 1} has KES ${left[line]! / 100} left to credit after earlier credit notes`);
+      }
+      return { line, net };
+    });
+  }
+  const lines = picks.map((p) => {
+    const l = invLines[p.line]!;
+    return { description: l.description.split('\n')[0]!, net: p.net, vat: l.vat, revenueAccount: l.revenueAccount, dimensions: l.dimensions ?? {}, sourceLine: p.line };
+  });
+  let totals = lineTotals(lines, row.issue_date);
+  if (input.full && lines.length > 0) {
+    // Part-paid: nudge the last line a cent at a time so the credit meets what is owed as closely as VAT rounding allows.
+    const last = lines[lines.length - 1]!;
+    for (let n = 0; n < 50 && totals.gross < outstanding && last.net < left[last.sourceLine]!; n++) {
+      last.net += 1;
+      totals = lineTotals(lines, row.issue_date);
+      if (totals.gross > outstanding) {
+        last.net -= 1;
+        totals = lineTotals(lines, row.issue_date);
+        break;
+      }
+    }
+  }
+  if (totals.gross <= 0) throw badRequest('INVALID_LINES', 'The credit must be more than zero');
+  if (totals.gross > outstanding) throw unprocessable('MORE_THAN_OWED', `This credit (KES ${totals.gross / 100}) is more than the KES ${outstanding / 100} still owed on ${row.number}`);
+
+  const number = await nextNumber(sql, 'credit_notes', 'CN', date);
+  const id = deps.newId();
+  const ledger = await ledgerFor(sql, actor.companyId);
+  // VAT on a credit note follows the rate of the original invoice.
+  const entry = creditNoteEntry({ id, number, date, client: ledgerClient(row), invoiceId: row.id, lines, preparedBy: actor.userId }, rulesFor(row.issue_date));
+  const entryId = await postEntry(sql, deps, ledger, actor, entry);
+  await sql.query(
+    `insert into credit_notes (id, company_id, number, issue_date, invoice_id, client_details, issuer_details, reason, lines, net_minor, vat_minor, gross_minor,
+                               journal_entry_id, letterhead_id, created_by)
+     values ($1::uuid, $2::uuid, $3, $4::date, $5::uuid, $6::jsonb, $7::jsonb, $8, $9::jsonb, $10::bigint, $11::bigint, $12::bigint, $13::uuid, $14::uuid, $15::uuid)`,
+    [id, actor.companyId, number, date, row.id, JSON.stringify(row.client_details ?? { name: row.client }), JSON.stringify(await issuerSnapshot(sql)), reason,
+      JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, await activeLetterheadId(sql), actor.userId],
+  );
+  const remaining = outstanding - totals.gross;
+  const { rows: paid } = await sql.query<{ n: number }>(`select count(*)::int as n from receipts where invoice_id = $1::uuid`, [row.id]);
+  const status = remaining > 0 ? row.status : paid[0]!.n > 0 ? 'paid' : 'credited';
+  await sql.query(`update invoices set credited_minor = credited_minor + $2::bigint, status = $3 where id = $1::uuid`, [row.id, totals.gross, status]);
+  await addEvent(sql, actor, 'invoice', row.id, 'credited', { detail: { creditNote: number, creditNoteId: id, amount: totals.gross } });
+  await addEvent(sql, actor, 'credit_note', id, 'issued', { detail: { invoice: row.number } });
+  await audit(sql, actor, 'credit_note.issued', 'credit_note', id, { number, invoice: row.number, gross: totals.gross, reason });
+  return getCreditNote(sql, actor, id);
+}
+
+export async function getCreditNote(sql: Sql, actor: Actor, id: string) {
+  assertCan(actor, 'invoices', 'view');
+  if (!isUuid(id)) throw notFound('Credit note');
+  const { rows } = await sql.query<{ id: string; number: string; issue_date: string; invoice_id: string; invoice_number: string; client_details: ClientOnDocument; issuer_details: Record<string, string | null>; reason: string; lines: unknown[]; net_minor: string; vat_minor: string; gross_minor: string; letterhead_id: string | null }>(
+    `select c.id, c.number, c.issue_date::text as issue_date, c.invoice_id, i.number as invoice_number, c.client_details, c.issuer_details, c.reason, c.lines,
+            c.net_minor::text as net_minor, c.vat_minor::text as vat_minor, c.gross_minor::text as gross_minor, c.letterhead_id
+       from credit_notes c join invoices i on i.id = c.invoice_id where c.id = $1::uuid`,
+    [id],
+  );
+  const c = rows[0];
+  if (!c) throw notFound('Credit note');
+  let letterhead = null;
+  if (c.letterhead_id) {
+    const { rows: lh } = await sql.query<{ id: string; version: number; margins: unknown; has_next: boolean }>(
+      `select id, version, margins, next_hash is not null as has_next from letterheads where id = $1::uuid`,
+      [c.letterhead_id],
+    );
+    if (lh[0]) letterhead = { id: lh[0].id, version: lh[0].version, margins: lh[0].margins, hasNext: lh[0].has_next };
+  }
+  return {
+    id: c.id, number: c.number, issueDate: c.issue_date, invoice: { id: c.invoice_id, number: c.invoice_number }, client: c.client_details.name,
+    clientDetails: c.client_details, issuer: c.issuer_details, reason: c.reason, lines: c.lines, net: Number(c.net_minor), vat: Number(c.vat_minor),
+    gross: Number(c.gross_minor), letterhead, timeline: await timeline(sql, 'credit_note', c.id),
+  };
 }

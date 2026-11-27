@@ -33,7 +33,16 @@ const config: NextConfig = {
     return [{ source: '/v1/:path*', destination: `${api}/v1/:path*` }];
   },
   async headers() {
-    return [{ source: '/:path*', headers: securityHeaders }];
+    // Client links and invitations: the address is the key, so never cache or index those pages.
+    const privateLink = [
+      { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+      { key: 'Cache-Control', value: 'no-store' },
+    ];
+    return [
+      { source: '/:path*', headers: securityHeaders },
+      { source: '/d/:path*', headers: privateLink },
+      { source: '/join/:path*', headers: privateLink },
+    ];
   },
 };
 

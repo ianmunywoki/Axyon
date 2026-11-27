@@ -1,8 +1,17 @@
-export const STATUS: Record<string, { label: string; tone: 'neutral' | 'success' | 'warning' | 'critical' }> = {
+export const STATUS: Record<string, { label: string; tone: 'neutral' | 'success' | 'warning' | 'critical' | 'axis' }> = {
   issued: { label: 'Unpaid', tone: 'neutral' },
   part_paid: { label: 'Part paid', tone: 'warning' },
   paid: { label: 'Paid', tone: 'success' },
   void: { label: 'Void', tone: 'critical' },
+  credited: { label: 'Credited', tone: 'neutral' },
+};
+
+export const QUOTE_STATUS: Record<string, { label: string; tone: 'neutral' | 'success' | 'warning' | 'critical' | 'axis' }> = {
+  open: { label: 'Open', tone: 'neutral' },
+  accepted: { label: 'Accepted', tone: 'success' },
+  declined: { label: 'Declined', tone: 'critical' },
+  expired: { label: 'Expired', tone: 'warning' },
+  converted: { label: 'Invoiced', tone: 'axis' },
 };
 
 export const CHANNELS = { mpesa: 'M-Pesa', bank: 'Bank transfer', paystack: 'Paystack' } as const;

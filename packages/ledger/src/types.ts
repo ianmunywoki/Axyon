@@ -44,7 +44,8 @@ export type SourceType =
   | 'bill_payment'
   | 'payroll'
   | 'journal'
-  | 'reversal';
+  | 'reversal'
+  | 'credit_note';
 
 export interface Source {
   type: SourceType;

@@ -7,6 +7,7 @@ import { useCompany } from '@/components/Shell';
 import type { Attention, HomeData, OpenInvoice } from '@/lib/api';
 import { formatDate } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
+import { useMedia, useWidth } from '@/lib/useWidth';
 
 /** Whole shillings unless there are cents: 412,000 or 34,800.50. */
 export function amount(cents: number): string {
@@ -67,8 +68,8 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boole
         tone: 'warning',
         title: `Collect withholding tax certificate${a.count === 1 ? '' : 's'} from ${words[a.count!]?.toLowerCase() ?? a.count} client${a.count === 1 ? '' : 's'}`,
         detail: `KES ${amount(a.amount)} of tax credits waiting · claim them on iTax once received`,
-        verb: 'See payments',
-        href: `${base}/invoices?status=paid`,
+        verb: 'Track certificates',
+        href: `${base}/reports/withholding`,
       });
     }
     if (a.kind === 'vat_return') {
@@ -78,7 +79,7 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boole
         title: `VAT return for ${monthName(a.month!)} due ${formatDate(a.dueDate!).replace(/ \d{4}$/, '')}`,
         detail: `Estimated KES ${amount(a.amount)} so far · ${a.days} days left`,
         verb: 'Review',
-        href: `${base}/reports/trial-balance`,
+        href: `${base}/reports/vat`,
       });
     }
   }
@@ -110,6 +111,8 @@ export default function HomePage() {
   const base = `/c/${companyId}`;
   const { data: h, error } = useApi<HomeData>(`/v1/companies/${companyId}/home`);
   const [snoozed, setSnoozed] = useState<Record<string, true>>({});
+  // Wide screens show every widget at once; narrower ones keep the flip-through stack.
+  const wide = useMedia('(min-width: 1280px)');
 
   useEffect(() => {
     if (h) setSnoozed(loadSnoozed(h.today));
@@ -134,7 +137,6 @@ export default function HomePage() {
 
   return (
     <main className="page">
-      {look.pattern === 'dots' && <div className="halftone" aria-hidden />}
       <header className="row-between" style={{ alignItems: 'flex-start', position: 'relative' }}>
         <div style={{ flex: '1 1 560px', maxWidth: 780 }}>
           <div className="eyebrow">{new Date(`${h.today}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })} · {companyName}</div>
@@ -149,10 +151,11 @@ export default function HomePage() {
             )}
           </p>
         </div>
+        <Kpis h={h} />
       </header>
 
       <div className="grid-12" style={{ position: 'relative' }}>
-        <section aria-labelledby="na" className="span-7 stack" style={{ gap: 14, alignContent: 'start' }}>
+        <section aria-labelledby="na" className={`${wide ? 'span-5' : 'span-7'} stack`} style={{ gap: 14, alignContent: 'start' }}>
           <div className="row">
             <Ring done={todos.length - open.length} total={todos.length} />
             <h2 id="na" className="heading" style={{ fontSize: 18 }}>Needs attention</h2>
@@ -184,27 +187,70 @@ export default function HomePage() {
               ),
             )}
           </div>
+          {wide && (
+            <div className="stack" style={{ gap: 10, marginTop: 10 }}>
+              <h2 className="heading" style={{ fontSize: 16 }}>Recent</h2>
+              {h.recent.length === 0 && <p className="muted small">Invoices and payments will appear here as they happen.</p>}
+              {h.recent.slice(0, 5).map((e, i) => <RecentLine key={i} e={e} base={base} />)}
+            </div>
+          )}
         </section>
 
-        <section aria-label="Your business at a glance" className="span-5">
-          <WidgetStack h={h} base={base} />
-        </section>
+        {wide && h.receivables ? (
+          <section aria-labelledby="mi" className="span-7 stack" style={{ gap: 14, alignContent: 'start' }}>
+            <div className="row"><h2 id="mi" className="heading" style={{ fontSize: 18, flex: 1 }}>Money coming in</h2><Link className="small" href={`${base}/invoices?status=issued`}>All unpaid invoices</Link></div>
+            <div className="widget-card"><MoneyIn r={h.receivables} base={base} anyIssued={h.setup.firstInvoice} tall /></div>
+          </section>
+        ) : (
+          <section aria-label="Your business at a glance" className="span-5">
+            <WidgetStack h={h} base={base} />
+          </section>
+        )}
       </div>
 
+      {wide && (h.flow || h.cash || h.divisions) && (
+        <div className="widget-row" style={{ position: 'relative' }}>
+          {h.flow && <section aria-labelledby="w-flow" className="widget-card"><h2 id="w-flow" className="heading widget-title">Money flow this month</h2><Flow f={h.flow} /></section>}
+          {h.cash && <section aria-labelledby="w-cash" className="widget-card"><h2 id="w-cash" className="heading widget-title">Cash ahead</h2><CashAhead c={h.cash} /></section>}
+          {h.divisions && <section aria-labelledby="w-div" className="widget-card"><h2 id="w-div" className="heading widget-title">Revenue by division</h2><Divisions d={h.divisions} /></section>}
+        </div>
+      )}
+
       <div className="grid-12" style={{ position: 'relative', alignItems: 'start' }}>
-        <section aria-labelledby="tc" className="span-7 card" style={{ background: 'color-mix(in srgb, var(--surface-raised) 72%, transparent)' }}>
+        <section aria-labelledby="tc" className={`${wide ? 'span-12' : 'span-7'} card`} style={{ background: 'color-mix(in srgb, var(--surface-raised) 72%, transparent)' }}>
           <div className="row-between"><h2 id="tc" className="heading" style={{ fontSize: 16 }}>Tax and payroll calendar</h2><span className="small muted">Kenya · next 6 weeks</span></div>
           <Calendar items={h.calendar} />
         </section>
-        <section aria-labelledby="ra" className="span-5" style={{ padding: '20px 4px' }}>
+        {!wide && <section aria-labelledby="ra" className="span-5" style={{ padding: '20px 4px' }}>
           <h2 id="ra" className="heading" style={{ fontSize: 16, marginBottom: 10 }}>Recent</h2>
           {h.recent.length === 0 && <p className="muted small">Invoices and payments will appear here as they happen.</p>}
           <div className="stack" style={{ gap: 10 }}>
             {h.recent.slice(0, 5).map((e, i) => <RecentLine key={i} e={e} base={base} />)}
           </div>
-        </section>
+        </section>}
       </div>
     </main>
+  );
+}
+
+/** The four numbers an owner checks first, along the top on wide screens. */
+function Kpis({ h }: { h: HomeData }) {
+  const items = [
+    h.receivables && { label: 'Owed to you', value: h.receivables.total, tone: 'ink' },
+    h.receivables && { label: 'Overdue', value: h.receivables.overdue, tone: h.receivables.overdue > 0 ? 'critical' : 'ink' },
+    h.cash && { label: 'In the bank', value: h.cash.today, tone: 'ink' },
+    h.flow && { label: 'Invoiced this month', value: h.flow.invoiced, tone: 'ink' },
+  ].filter(Boolean) as { label: string; value: number; tone: string }[];
+  if (!items.length) return null;
+  return (
+    <dl className="kpis" aria-label="Key figures">
+      {items.map((k) => (
+        <div key={k.label} className="kpi">
+          <dt>{k.label}</dt>
+          <dd className="figure" style={k.tone === 'critical' ? { color: 'var(--critical)' } : undefined}><span className="cur">KES</span>{shortKes(k.value).replace('KES ', '')}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -245,7 +291,7 @@ function RecentLine({ e, base }: { e: HomeData['recent'][number]; base: string }
 }
 
 function Calendar({ items }: { items: HomeData['calendar'] }) {
-  const W = 700;
+  const [box, W] = useWidth<HTMLDivElement>(700);
   const span = 45;
   const x = (d: number) => 14 + (Math.min(d, span) / span) * (W - 40);
   const byDate = new Map<string, { date: string; days: number; titles: string[] }>();
@@ -256,7 +302,8 @@ function Calendar({ items }: { items: HomeData['calendar'] }) {
   }
   const marks = [...byDate.values()];
   return (
-    <svg viewBox={`0 0 ${W} 96`} role="img" aria-label={items.map((i) => `${i.title} on ${formatDate(i.date)}`).join('; ') || 'No deadlines in the next six weeks'} style={{ width: '100%', height: 'auto', display: 'block', marginTop: 10 }}>
+    <div ref={box}>
+    <svg width={W} height={96} viewBox={`0 0 ${W} 96`} role="img" aria-label={items.map((i) => `${i.title} on ${formatDate(i.date)}`).join('; ') || 'No deadlines in the next six weeks'} style={{ width: '100%', height: 96, display: 'block', marginTop: 10 }}>
       <line x1="14" y1="48" x2={W - 14} y2="48" stroke="var(--line)" strokeWidth="2" strokeLinecap="round" />
       <circle cx="14" cy="48" r="6" fill="var(--axis)" />
       <text x="14" y="28" fontSize="12" fontWeight="600" fill="var(--ink)">Today</text>
@@ -268,6 +315,7 @@ function Calendar({ items }: { items: HomeData['calendar'] }) {
         </g>
       ))}
     </svg>
+    </div>
   );
 }
 
@@ -319,7 +367,8 @@ function WidgetStack({ h, base }: { h: HomeData; base: string }) {
   );
 }
 
-function MoneyIn({ r, base, anyIssued }: { r: NonNullable<HomeData['receivables']>; base: string; anyIssued: boolean }) {
+function MoneyIn({ r, base, anyIssued, tall }: { r: NonNullable<HomeData['receivables']>; base: string; anyIssued: boolean; tall?: boolean }) {
+  const [box, W] = useWidth<HTMLDivElement>(440);
   const [sel, setSel] = useState<OpenInvoice | null>(r.invoices.find((i) => i.daysToDue < 0) ?? r.invoices[0] ?? null);
   if (r.count === 0)
     return anyIssued ? (
@@ -327,16 +376,22 @@ function MoneyIn({ r, base, anyIssued }: { r: NonNullable<HomeData['receivables'
     ) : (
       <Empty title="No invoices yet" text="Each unpaid invoice will appear here as a dot on its due date, so you can see at a glance what’s late and what’s coming." />
     );
-  const W = 440;
-  const lo = -21;
+  const H = tall ? 260 : 168;
+  // Stretch back far enough to show the oldest overdue invoice (up to 12 weeks), so no dot sits off the edge.
+  const oldest = Math.min(0, ...r.invoices.map((i) => i.daysToDue));
+  const lo = Math.max(-84, Math.min(-21, Math.floor((oldest - 4) / 7) * 7));
   const hi = 45;
-  const x = (d: number) => 10 + ((Math.max(lo, Math.min(hi, d)) - lo) / (hi - lo)) * (W - 20);
+  const pad = tall ? 26 : 18;
+  const x = (d: number) => pad + ((Math.max(lo, Math.min(hi, d)) - lo) / (hi - lo)) * (W - pad * 2);
+  const ticks = [-84, -56, -28, -14].filter((t) => t >= lo + 3);
   const max = Math.max(...r.invoices.map((i) => i.outstanding));
-  const rad = (v: number) => 6 + 12 * Math.sqrt(v / max);
-  const ys = [66, 104, 80, 112, 58, 96, 74, 118, 88, 62];
+  const rad = (v: number) => (tall ? 7 : 6) + (tall ? 16 : 12) * Math.sqrt(v / max);
+  // Spread the dots across the band so they don't sit on one line; same order every time.
+  const band = H - 50;
+  const ys = [0.38, 0.72, 0.5, 0.82, 0.3, 0.64, 0.46, 0.88, 0.58, 0.34].map((f) => 18 + f * band);
   const tx = x(0);
   return (
-    <div>
+    <div ref={box}>
       <div className="row" style={{ alignItems: 'baseline', gap: 10 }}><Kes cents={r.total} className="big-figure" /><span className="small muted">from {r.count} invoice{r.count === 1 ? '' : 's'}</span></div>
       <div style={{ display: 'flex', gap: 6, marginTop: 12, height: 6 }}>
         {r.overdue > 0 && <span style={{ flex: r.overdue, background: 'var(--critical)', borderRadius: 999 }} />}
@@ -348,10 +403,11 @@ function MoneyIn({ r, base, anyIssued }: { r: NonNullable<HomeData['receivables'
         <div><div style={{ fontWeight: 600, color: 'var(--ink-soft)' }}>Next 2 weeks</div><div className="figure">{amount(r.next14)}</div></div>
         <div><div style={{ fontWeight: 600, color: 'var(--ink-soft)' }}>Later</div><div className="figure">{amount(r.later)}</div></div>
       </div>
-      <svg viewBox={`0 0 ${W} 168`} role="img" aria-label="Unpaid invoices placed by due date. Choose a dot for its details." style={{ width: '100%', height: 'auto', display: 'block', marginTop: 10 }}>
-        <rect x="6" y="18" width={tx - 6} height="124" rx="12" fill="var(--critical-soft)" />
-        <line x1="6" y1="142" x2={W - 6} y2="142" stroke="var(--line)" />
-        <line x1={tx} y1="10" x2={tx} y2="148" stroke="var(--ink)" strokeWidth="1.2" strokeDasharray="2 3" />
+      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Unpaid invoices placed by due date. Choose a dot for its details." style={{ width: '100%', height: H, display: 'block', marginTop: 10 }}>
+        <rect x="6" y="18" width={Math.max(0, tx - 6)} height={H - 44} rx="12" fill="var(--critical-soft)" />
+        <line x1="6" y1={H - 26} x2={W - 6} y2={H - 26} stroke="var(--line)" />
+        {[7, 14, 21, 28, 35, 42].map((d) => <line key={d} x1={x(d)} y1="18" x2={x(d)} y2={H - 26} stroke="var(--line)" strokeDasharray="1 5" />)}
+        <line x1={tx} y1="10" x2={tx} y2={H - 20} stroke="var(--ink)" strokeWidth="1.2" strokeDasharray="2 3" />
         {r.invoices.map((inv, n) => {
           const over = inv.daysToDue < 0;
           const cx = x(inv.daysToDue);
@@ -361,14 +417,15 @@ function MoneyIn({ r, base, anyIssued }: { r: NonNullable<HomeData['receivables'
             <g key={inv.id} role="button" tabIndex={0} aria-label={`${inv.client}, ${inv.number}, KES ${amount(inv.outstanding)}`} style={{ cursor: 'pointer', outline: 'none' }} onClick={() => setSel(inv)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setSel(inv)}>
               {on && <circle cx={cx} cy={cy} r={rad(inv.outstanding) + 5} fill="none" stroke={over ? 'var(--critical)' : 'var(--axis)'} strokeOpacity=".4" strokeWidth="2" />}
               <circle cx={cx} cy={cy} r={rad(inv.outstanding)} fill={over ? 'var(--critical)' : 'var(--axis)'} fillOpacity={over ? 0.85 : Math.max(0.3, 0.92 - inv.daysToDue / 60)} />
+              {tall && W > 640 && rad(inv.outstanding) > 14 && <text x={cx} y={cy + 4} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#fff" style={{ pointerEvents: 'none' }}>{shortKes(inv.outstanding).replace('KES ', '')}</text>}
             </g>
           );
         })}
-        <text x={tx} y="162" textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--ink)">Today</text>
-        <text x={x(-14)} y="162" textAnchor="middle" fontSize="11" fill="var(--critical)">2 weeks ago</text>
-        <text x={x(14)} y="162" textAnchor="middle" fontSize="11" fill="var(--ink-muted)">+2 weeks</text>
-        <text x={x(28)} y="162" textAnchor="middle" fontSize="11" fill="var(--ink-muted)">+4 weeks</text>
-        <text x={x(42)} y="162" textAnchor="middle" fontSize="11" fill="var(--ink-muted)">+6 weeks</text>
+        <text x={tx} y={H - 6} textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--ink)">Today</text>
+        {ticks.map((t) => <text key={t} x={x(t)} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--critical)">{-t / 7} weeks ago</text>)}
+        <text x={x(14)} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--ink-muted)">+2 weeks</text>
+        <text x={x(28)} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--ink-muted)">+4 weeks</text>
+        <text x={x(42)} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--ink-muted)">+6 weeks</text>
       </svg>
       {sel && (
         <div className="soft-box row" style={{ marginTop: 10 }}>
@@ -388,31 +445,33 @@ function MoneyIn({ r, base, anyIssued }: { r: NonNullable<HomeData['receivables'
 function Flow({ f }: { f: NonNullable<HomeData['flow']> }) {
   if (f.invoiced === 0 && f.paid === 0) return <Empty title="Nothing invoiced this month yet" text="Once you invoice and get paid, you’ll see the money move from invoiced to paid here." />;
   const month = new Date(`${f.month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' });
+  const [box, W] = useWidth<HTMLDivElement>(420);
   const top = Math.max(f.invoiced, f.paid, 1);
   const H = 150;
+  const R = W - 24;
   const hi = (v: number) => Math.max(4, (v / top) * H);
   const a = hi(f.invoiced);
   const p = hi(Math.min(f.paid, f.invoiced || f.paid));
   const gap = Math.max(0, a - p);
   return (
-    <div>
+    <div ref={box}>
       <div className="small muted">{month}, from invoiced to paid</div>
       <div className="grid-2" style={{ gap: 8, marginTop: 12 }}>
         <div><div className="small muted">Invoiced</div><Kes cents={f.invoiced} className="heading" /></div>
         <div><div className="small muted">Paid</div><Kes cents={f.paid} className="heading" /></div>
       </div>
-      <svg viewBox="0 0 420 200" role="img" aria-label={`${month}: KES ${amount(f.invoiced)} invoiced, KES ${amount(f.paid)} paid`} style={{ width: '100%', height: 'auto', display: 'block', marginTop: 12 }}>
-        <path d={`M12 20 C 200 20, 200 30, 396 30 L 396 ${30 + p} C 200 ${30 + p}, 200 ${20 + p}, 12 ${20 + p} Z`} fill="var(--axis)" fillOpacity=".3" />
-        {gap > 0 && <path d={`M12 ${20 + p} C 200 ${20 + p}, 200 ${48 + p}, 396 ${48 + p} L 396 ${48 + p + gap} C 200 ${48 + p + gap}, 200 ${20 + a}, 12 ${20 + a} Z`} fill="var(--axis)" fillOpacity=".1" />}
+      <svg width={W} height={200} viewBox={`0 0 ${W} 200`} role="img" aria-label={`${month}: KES ${amount(f.invoiced)} invoiced, KES ${amount(f.paid)} paid`} style={{ width: '100%', height: 200, display: 'block', marginTop: 12 }}>
+        <path d={`M12 20 C ${R / 2} 20, ${R / 2} 30, ${R} 30 L ${R} ${30 + p} C ${R / 2} ${30 + p}, ${R / 2} ${20 + p}, 12 ${20 + p} Z`} fill="var(--axis)" fillOpacity=".3" />
+        {gap > 0 && <path d={`M12 ${20 + p} C ${R / 2} ${20 + p}, ${R / 2} ${48 + p}, ${R} ${48 + p} L ${R} ${48 + p + gap} C ${R / 2} ${48 + p + gap}, ${R / 2} ${20 + a}, 12 ${20 + a} Z`} fill="var(--axis)" fillOpacity=".1" />}
         <rect x="0" y="20" width="12" height={a} rx="3" fill="var(--axis)" />
-        <rect x="396" y="30" width="12" height={p} rx="3" fill="var(--axis)" />
-        {gap > 0 && <rect x="396" y={48 + p} width="6" height={gap} rx="2" fill="var(--axis)" fillOpacity=".4" />}
+        <rect x={R} y="30" width="12" height={p} rx="3" fill="var(--axis)" />
+        {gap > 0 && <rect x={R} y={48 + p} width="6" height={gap} rx="2" fill="var(--axis)" fillOpacity=".4" />}
       </svg>
       <div className="grid-2" style={{ gap: 12, marginTop: 10, fontSize: 12, lineHeight: '17px' }}>
         <div className="soft-box"><div style={{ fontWeight: 600, fontSize: 13 }}>Still owed, all months</div><div className="figure muted">KES {amount(f.owed)}</div></div>
         <div className="soft-box"><div style={{ fontWeight: 600, fontSize: 13 }}>Overdue</div><div className="figure" style={{ color: f.overdue ? 'var(--critical)' : 'var(--ink-muted)', fontWeight: f.overdue ? 600 : 400 }}>KES {amount(f.overdue)}</div></div>
       </div>
-      <p className="small muted" style={{ marginTop: 8 }}>Won quotes join this flow when quotes arrive in Axyon.</p>
+      {f.quotesWon !== null && <p className="small muted" style={{ marginTop: 8 }}>Quotes won this month: <b className="figure" style={{ color: 'var(--ink)' }}>KES {amount(f.quotesWon)}</b></p>}
     </div>
   );
 }
@@ -422,19 +481,19 @@ function CashAhead({ c }: { c: NonNullable<HomeData['cash']> }) {
   const vals = pts.map((p) => p.balance);
   const min = Math.min(...vals, 0);
   const max = Math.max(...vals, 1);
-  const W = 440;
-  const H = 150;
+  const [box, W] = useWidth<HTMLDivElement>(440);
+  const H = 170;
   const xs = (n: number) => (n / (pts.length - 1)) * W;
   const ys = (v: number) => 14 + (1 - (v - min) / (max - min || 1)) * (H - 28);
   const line = pts.map((p, n) => `${n ? 'L' : 'M'}${xs(n).toFixed(1)} ${ys(p.balance).toFixed(1)}`).join(' ');
   const end = pts[pts.length - 1]!;
   return (
-    <div>
+    <div ref={box}>
       <div className="row" style={{ alignItems: 'baseline', gap: 10 }}><Kes cents={c.today} className="big-figure" /><span className="small muted">in the bank today</span></div>
       <p style={{ fontSize: 13, color: 'var(--ink-soft)', marginTop: 6 }}>
         Expected <b className="figure" style={{ color: 'var(--ink)' }}>KES {amount(end.balance)}</b> by {formatDate(end.date).replace(/ \d{4}$/, '')} as invoices fall due.
       </p>
-      <svg viewBox={`0 0 ${W} ${H + 24}`} role="img" aria-label={`Cash from KES ${amount(c.today)} today to KES ${amount(end.balance)} in 30 days`} style={{ width: '100%', height: 'auto', display: 'block', marginTop: 14 }}>
+      <svg width={W} height={H + 24} viewBox={`0 0 ${W} ${H + 24}`} role="img" aria-label={`Cash from KES ${amount(c.today)} today to KES ${amount(end.balance)} in 30 days`} style={{ width: '100%', height: H + 24, display: 'block', marginTop: 14 }}>
         <line x1="0" y1={H} x2={W} y2={H} stroke="var(--line)" />
         <path d={`${line} L ${W} ${H} L 0 ${H} Z`} fill="var(--axis)" fillOpacity=".09" />
         <path d={line} fill="none" stroke="var(--axis)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" strokeDasharray="5 5" />

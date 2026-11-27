@@ -1,5 +1,5 @@
-import { Ledger, LedgerError, plSection, profitAndLoss, profitabilityBy, type Account, type Basis, type SourceType } from '@axyon/ledger';
-import type { Sql } from '../db.js';
+import { Ledger, LedgerError, whtCertificateEntry, plSection, profitAndLoss, profitabilityBy, type Account, type Basis, type SourceType } from '@axyon/ledger';
+import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
@@ -183,7 +183,9 @@ async function trialBalanceNotes(sql: Sql, lines: TrialBalanceRow[], to: string,
   if (pending && pending.closing > 0) {
     const { rows } = await sql.query<{ id: string; number: string }>(
       `select distinct i.id, i.number from receipts r join invoices i on i.id = r.invoice_id
-        where r.withheld_income_tax_minor > 0 and r.receipt_date <= $1::date order by i.number limit 8`,
+        where r.withheld_income_tax_minor > 0 and r.receipt_date <= $1::date
+          and not exists (select 1 from wht_certificates w where w.receipt_id = r.id)
+        order by i.number limit 8`,
       [to],
     );
     notes.push({
@@ -372,8 +374,9 @@ export async function agedReceivables(sql: Sql, deps: Deps, actor: Actor, opts: 
   const asOf = opts.asOf ? assertDate(opts.asOf, 'Date') : kenyaDate(deps.now());
   const { rows } = await sql.query<{ id: string; number: string; client: string; client_id: string | null; code: string | null; due_date: string; gross_minor: string; settled: string }>(
     `select i.id, i.number, i.client, i.client_id, i.client_details->>'code' as code, i.due_date::text as due_date, i.gross_minor::text as gross_minor,
-            coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r
-                       where r.invoice_id = i.id and r.receipt_date <= $1::date), 0)::text as settled
+            (coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r
+                        where r.invoice_id = i.id and r.receipt_date <= $1::date), 0)
+             + coalesce((select sum(c.gross_minor) from credit_notes c where c.invoice_id = i.id and c.issue_date <= $1::date), 0))::text as settled
        from invoices i
       where i.status <> 'void' and i.issue_date <= $1::date`,
     [asOf],
@@ -606,4 +609,154 @@ export async function unlockPeriod(sql: Sql, actor: Actor, input: { through?: st
   else await sql.query(`delete from period_locks`);
   await audit(sql, actor, 'books.reopened', 'company', actor.companyId, { from: rows[0].locked_through, to: through, reason });
   return { lockedThrough: through };
+}
+
+// ------------------------------------------------------------ balance sheet
+
+/** What the company owns and owes on a date. Profit not yet closed into retained earnings shows as its own line. */
+export async function balanceSheet(sql: Sql, deps: Deps, actor: Actor, opts: { asOf?: string } = {}) {
+  assertCan(actor, 'reports', 'view');
+  const asOf = opts.asOf ? assertDate(opts.asOf, 'Date') : kenyaDate(deps.now());
+  const { rows } = await sql.query<{ code: string; name: string; type: Account['type']; statement_line: string; balance: string }>(
+    `select a.code, a.name, a.type, a.statement_line,
+            coalesce(sum(l.debit_minor - l.credit_minor) filter (where e.entry_date <= $1::date), 0)::text as balance
+       from accounts a left join journal_lines l on l.account_code = a.code left join journal_entries e on e.id = l.entry_id
+      group by a.code, a.name, a.type, a.statement_line order by a.code`,
+    [asOf],
+  );
+  const group = (type: Account['type'], sign: 1 | -1) => {
+    const lines = new Map<string, { line: string; total: number; accounts: { code: string; name: string; amount: number }[] }>();
+    for (const r of rows.filter((x) => x.type === type)) {
+      const amount = sign * Number(r.balance);
+      if (!amount) continue;
+      const g = lines.get(r.statement_line) ?? { line: r.statement_line, total: 0, accounts: [] };
+      g.total += amount;
+      g.accounts.push({ code: r.code, name: r.name, amount });
+      lines.set(r.statement_line, g);
+    }
+    return [...lines.values()];
+  };
+  const assets = group('asset', 1);
+  const liabilities = group('liability', -1);
+  const equity = group('equity', -1);
+  const profit = -rows.filter((r) => r.type === 'revenue' || r.type === 'expense').reduce((t, r) => t + Number(r.balance), 0);
+  if (profit) equity.push({ line: 'Profit not yet closed to retained earnings', total: profit, accounts: [] });
+  const sum = (g: { total: number }[]) => g.reduce((t, x) => t + x.total, 0);
+  const totals = { assets: sum(assets), liabilities: sum(liabilities), equity: sum(equity) };
+  return { asOf, assets, liabilities, equity, totals, balanced: totals.assets === totals.liabilities + totals.equity };
+}
+
+// ------------------------------------------------------------- VAT summary
+
+/** VAT month by month: sales by rate, output VAT, VAT clients withheld, and an estimate of what to pay KRA. */
+export async function vatSummary(sql: Sql, deps: Deps, actor: Actor, opts: { from?: string; to?: string } = {}) {
+  assertCan(actor, 'reports', 'view');
+  const { from, to } = period(deps, opts.from, opts.to);
+  const { rows: docs } = await sql.query<{ kind: string; issue_date: string; lines: { net: number; vat: string }[] }>(
+    `select 'invoice' as kind, issue_date::text as issue_date, lines from invoices where status <> 'void' and issue_date between $1::date and $2::date
+     union all
+     select 'credit' as kind, issue_date::text as issue_date, lines from credit_notes where issue_date between $1::date and $2::date`,
+    [from, to],
+  );
+  const { rows: ledgerRows } = await sql.query<{ month: string; account_code: string; amount: string }>(
+    `select to_char(e.entry_date, 'YYYY-MM') as month, l.account_code, sum(l.credit_minor - l.debit_minor)::text as amount
+       from journal_lines l join journal_entries e on e.id = l.entry_id
+      where l.account_code in ('2100', '1150', '1160') and e.entry_date between $1::date and $2::date
+      group by 1, 2`,
+    [from, to],
+  );
+  type Month = { month: string; standard: number; reduced: number; zero: number; exempt: number; outputVat: number; inputVat: number; withheld: number; payable: number; dueDate: string };
+  const months = new Map<string, Month>();
+  const m = (key: string): Month => {
+    let x = months.get(key);
+    if (!x) {
+      const [y, mo] = key.split('-').map(Number) as [number, number];
+      const due = new Date(Date.UTC(y, mo, 20)).toISOString().slice(0, 10);
+      x = { month: key, standard: 0, reduced: 0, zero: 0, exempt: 0, outputVat: 0, inputVat: 0, withheld: 0, payable: 0, dueDate: due };
+      months.set(key, x);
+    }
+    return x;
+  };
+  for (const d of docs) {
+    const row = m(d.issue_date.slice(0, 7));
+    for (const l of d.lines) {
+      const k = (['standard', 'reduced', 'zero', 'exempt'].includes(l.vat) ? l.vat : 'standard') as 'standard';
+      row[k] += d.kind === 'credit' ? -l.net : l.net;
+    }
+  }
+  for (const r of ledgerRows) {
+    const row = m(r.month);
+    const v = Number(r.amount);
+    if (r.account_code === '2100') row.outputVat += v;
+    if (r.account_code === '1160') row.inputVat += -v;
+    if (r.account_code === '1150') row.withheld += -v;
+  }
+  const list = [...months.values()].sort((a, b) => a.month.localeCompare(b.month));
+  for (const x of list) x.payable = x.outputVat - x.inputVat - x.withheld;
+  return { from, to, months: list, totals: list.reduce((t, x) => ({ outputVat: t.outputVat + x.outputVat, inputVat: t.inputVat + x.inputVat, withheld: t.withheld + x.withheld, payable: t.payable + x.payable }), { outputVat: 0, inputVat: 0, withheld: 0, payable: 0 }) };
+}
+
+// ------------------------------------------------- withholding certificates
+
+/** Every payment where the client withheld income tax, and whether their certificate is in. */
+export async function whtCertificates(sql: Sql, actor: Actor) {
+  assertCan(actor, 'reports', 'view');
+  const { rows } = await sql.query<{ receipt_id: string; receipt_date: string; wht: string; invoice_id: string; number: string; client: string; code: string | null; certificate_number: string | null; certificate_date: string | null }>(
+    `select r.id as receipt_id, r.receipt_date::text as receipt_date, r.withheld_income_tax_minor::text as wht, i.id as invoice_id, i.number, i.client,
+            i.client_details->>'code' as code, w.certificate_number, w.certificate_date::text as certificate_date
+       from receipts r join invoices i on i.id = r.invoice_id
+       left join wht_certificates w on w.receipt_id = r.id
+      where r.withheld_income_tax_minor > 0
+      order by (w.receipt_id is null) desc, r.receipt_date desc`,
+  );
+  const items = rows.map((r) => ({
+    receiptId: r.receipt_id, date: r.receipt_date, amount: Number(r.wht), invoice: { id: r.invoice_id, number: r.number }, client: r.client, clientCode: r.code,
+    certificate: r.certificate_number ? { number: r.certificate_number, date: r.certificate_date } : null,
+  }));
+  const pending = items.filter((i) => !i.certificate);
+  return { items, pendingTotal: pending.reduce((t, i) => t + i.amount, 0), pendingCount: pending.length, canRecord: actor.can('payments', 'create') };
+}
+
+/** The client's certificate arrived: move the tax credit from pending to received, so it can be claimed. */
+export async function recordCertificate(sql: Sql, deps: Deps, actor: Actor, receiptId: string, input: { number?: string; date?: string }) {
+  assertCan(actor, 'payments', 'create');
+  if (!isUuid(receiptId)) throw notFound('Payment');
+  const number = optionalText(input?.number, 60, 'Certificate number');
+  if (!number || number.length < 3) throw badRequest('INVALID_CERTIFICATE', 'Enter the certificate number from iTax');
+  const date = assertDate(input.date, 'Certificate date');
+  if (date > kenyaDate(deps.now())) throw badRequest('INVALID_DATE', 'The certificate date cannot be in the future');
+  await lockCompany(sql, actor.companyId);
+  const { rows } = await sql.query<{ wht: string; client: string; receipt_date: string; has: boolean }>(
+    `select r.withheld_income_tax_minor::text as wht, coalesce(i.client_details->>'code', i.client) as client, r.receipt_date::text as receipt_date,
+            exists (select 1 from wht_certificates w where w.receipt_id = r.id) as has
+       from receipts r join invoices i on i.id = r.invoice_id where r.id = $1::uuid`,
+    [receiptId],
+  );
+  const r = rows[0];
+  if (!r || Number(r.wht) <= 0) throw notFound('Payment');
+  if (r.has) throw conflict('ALREADY_RECORDED', 'The certificate for this payment is already recorded');
+  if (date < r.receipt_date) throw badRequest('INVALID_DATE', 'The certificate cannot be dated before the payment');
+  const ledger = await ledgerFor(sql, actor.companyId);
+  const entryId = await postEntry(sql, deps, ledger, actor, { ...whtCertificateEntry({ id: deps.newId(), date, amount: Number(r.wht), client: r.client, preparedBy: actor.userId }), approvedBy: undefined } as never);
+  try {
+    await sql.query(
+      `insert into wht_certificates (company_id, receipt_id, certificate_number, certificate_date, amount_minor, journal_entry_id, recorded_by)
+       values ($1::uuid, $2::uuid, $3, $4::date, $5::bigint, $6::uuid, $7::uuid)`,
+      [actor.companyId, receiptId, number.toUpperCase(), date, r.wht, entryId, actor.userId],
+    );
+  } catch (err) {
+    if (pgCode(err) === '23505') throw conflict('DUPLICATE_CERTIFICATE', `Certificate ${number} is already recorded`);
+    throw err;
+  }
+  await audit(sql, actor, 'wht.certificate_recorded', 'receipt', receiptId, { number, amount: Number(r.wht) });
+  return { ok: true };
+}
+
+// ------------------------------------------------------------- chart of accounts
+
+/** Every active account, for choosing one in a journal. */
+export async function listAccounts(sql: Sql, actor: Actor) {
+  if (!actor.can('journals', 'view') && !actor.can('reports', 'view')) assertCan(actor, 'journals', 'view');
+  const { rows } = await sql.query<{ code: string; name: string; type: string }>(`select code, name, type from accounts where is_active order by code`);
+  return rows.map((r) => ({ ...r, control: CONTROL_ACCOUNTS.has(r.code) }));
 }

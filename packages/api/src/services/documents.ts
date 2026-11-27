@@ -1,0 +1,159 @@
+import { applyRate, rulesFor, vatRate, type Account, type Ledger, type VatCode } from '@axyon/ledger';
+import type { Sql } from '../db.js';
+import { badRequest } from '../errors.js';
+import type { Client } from './clients.js';
+import type { Actor } from './permissions.js';
+import { assertAmount, lineNet } from './validate.js';
+
+// What invoices, quotes and credit notes share: lines, the client and company as printed, numbering
+// and the timeline of what happened to a document.
+
+export const VAT_CODES: readonly VatCode[] = ['standard', 'reduced', 'zero', 'exempt'];
+export const MAX_LINES = 200;
+
+export interface LineInput {
+  description: string;
+  /** Quantity, up to two decimal places. With `rate`, the line amount is quantity × rate. */
+  quantity?: number;
+  /** Price per unit before VAT, in cents. */
+  rate?: number;
+  /** Amount before VAT, in cents. Worked out from quantity × rate when a rate is given. */
+  net?: number;
+  vat: VatCode;
+  /** Revenue account code; defaults to 4000. */
+  account?: string;
+  division?: string;
+  project?: string;
+  service?: string;
+}
+
+export interface CleanLine {
+  description: string;
+  quantity?: number;
+  rate?: number;
+  net: number;
+  vat: VatCode;
+  revenueAccount: string;
+  dimensions: Record<string, string>;
+}
+
+function lineAmount(l: LineInput, i: number): { quantity?: number; rate?: number; net: number } {
+  if (l.rate !== undefined) {
+    const rate = assertAmount(l.rate, `Line ${i + 1} price`, true);
+    const quantity = l.quantity ?? 1;
+    const net = typeof quantity === 'number' && quantity <= 1_000_000 ? lineNet(quantity, rate) : null;
+    if (net === null) throw badRequest('INVALID_QUANTITY', `Line ${i + 1}: quantity must be above zero, with at most two decimal places`);
+    return { quantity, rate, net: assertAmount(net, `Line ${i + 1} amount`) };
+  }
+  return { net: assertAmount(l.net, `Line ${i + 1} amount`) };
+}
+
+/** Check every line against the company's chart: description, amount, VAT code, a revenue account. */
+export function cleanLines(ledger: Ledger, input: unknown): CleanLine[] {
+  if (!Array.isArray(input) || input.length === 0 || input.length > MAX_LINES) {
+    throw badRequest('INVALID_LINES', `Add between 1 and ${MAX_LINES} lines`);
+  }
+  return (input as LineInput[]).map((l, i) => {
+    if (!l || typeof l !== 'object') throw badRequest('INVALID_LINES', `Line ${i + 1} is not valid`);
+    const description = String(l.description ?? '').trim();
+    if (!description || description.length > 500) throw badRequest('INVALID_LINES', `Line ${i + 1} needs a description`);
+    if (!VAT_CODES.includes(l.vat)) throw badRequest('INVALID_VAT', `Line ${i + 1}: VAT must be one of ${VAT_CODES.join(', ')}`);
+    const account = l.account ?? '4000';
+    let acc: Account;
+    try {
+      acc = ledger.account(account);
+    } catch {
+      throw badRequest('INVALID_ACCOUNT', `Line ${i + 1}: account ${account} does not exist`);
+    }
+    if (acc.type !== 'revenue' || acc.contra) throw badRequest('INVALID_ACCOUNT', `Line ${i + 1}: ${account} is not a revenue account`);
+    const dims: Record<string, string> = {};
+    for (const k of ['division', 'project', 'service'] as const) if (l[k]) dims[k] = String(l[k]).slice(0, 100);
+    return { description, ...lineAmount(l, i), vat: l.vat, revenueAccount: account, dimensions: dims };
+  });
+}
+
+/** Net, VAT and gross for lines, with the same per-line rounding as posting. */
+export function lineTotals(lines: Pick<CleanLine, 'net' | 'vat'>[], date: string) {
+  const pack = rulesFor(date);
+  let net = 0;
+  let vat = 0;
+  for (const l of lines) {
+    net += l.net;
+    vat += applyRate(l.net, vatRate(pack, l.vat));
+  }
+  return { net, vat, gross: net + vat };
+}
+
+export interface ClientOnDocument {
+  id: string;
+  code: string;
+  name: string;
+  country: string;
+  kraPin: string | null;
+  taxId: string | null;
+  email: string | null;
+  address: string | null;
+  contactName: string | null;
+  withholdsIncomeTax: boolean;
+  withholdsVat: boolean;
+}
+
+export const clientSnapshot = (c: Client): ClientOnDocument => ({
+  id: c.id, code: c.code, name: c.name, country: c.country, kraPin: c.kraPin, taxId: c.taxId, email: c.email,
+  address: c.address, contactName: c.contactName, withholdsIncomeTax: c.withholdsIncomeTax, withholdsVat: c.withholdsVat,
+});
+
+/**
+ * The company as printed today, kept with the document: a later change of address or paybill never
+ * rewrites a document that has already gone out.
+ */
+export async function issuerSnapshot(sql: Sql) {
+  const { rows } = await sql.query<Record<string, string | null>>(
+    `select c.legal_name, c.trading_name, c.kra_pin, c.address, c.phone, c.email, c.website, c.payment_instructions, b.document_footer
+       from companies c left join company_branding b on b.company_id = c.id`,
+  );
+  const r = rows[0]!;
+  return {
+    legalName: r.legal_name, tradingName: r.trading_name, kraPin: r.kra_pin, address: r.address, phone: r.phone,
+    email: r.email, website: r.website, paymentInstructions: r.payment_instructions, documentFooter: r.document_footer ?? null,
+  };
+}
+
+/** Documents go out on the letterhead in use today, and keep it for good. */
+export async function activeLetterheadId(sql: Sql): Promise<string | null> {
+  const { rows } = await sql.query<{ id: string }>(
+    `select l.id from letterheads l join company_branding b on b.company_id = l.company_id and b.document_style = 'letterhead' where l.active`,
+  );
+  return rows[0]?.id ?? null;
+}
+
+/** Numbers restart each year: INV-2026-0001, QUO-2026-0001, CN-2026-0001. Call with the company lock held. */
+export async function nextNumber(sql: Sql, table: 'invoices' | 'quotes' | 'credit_notes', prefix: 'INV' | 'QUO' | 'CN', date: string): Promise<string> {
+  const year = date.slice(0, 4);
+  const { rows } = await sql.query<{ n: number }>(
+    `select coalesce(max(substring(number from '^${prefix}-[0-9]{4}-([0-9]+)$')::int), 0)::int as n from ${table} where number like $1`,
+    [`${prefix}-${year}-%`],
+  );
+  return `${prefix}-${year}-${String(rows[0]!.n + 1).padStart(4, '0')}`;
+}
+
+export type DocType = 'invoice' | 'quote' | 'credit_note';
+export type EventKind = 'issued' | 'shared' | 'viewed' | 'accepted' | 'declined' | 'converted' | 'credited' | 'paid' | 'part_paid' | 'link_revoked';
+
+/** Add a line to a document's timeline. */
+export async function addEvent(sql: Sql, actor: Actor | null, docType: DocType, docId: string, kind: EventKind, opts: { channel?: 'email' | 'whatsapp' | 'link'; detail?: Record<string, unknown> } = {}) {
+  await sql.query(
+    `insert into document_events (company_id, doc_type, doc_id, kind, channel, detail, actor_id) values (app_company_id(), $1, $2::uuid, $3, $4, $5::jsonb, $6::uuid)`,
+    [docType, docId, kind, opts.channel ?? null, JSON.stringify(opts.detail ?? {}), actor?.userId ?? null],
+  );
+}
+
+export async function timeline(sql: Sql, docType: DocType, docId: string) {
+  const { rows } = await sql.query<{ kind: string; channel: string | null; detail: Record<string, unknown>; at: string; who: string | null }>(
+    `select e.kind, e.channel, e.detail, e.at::text as at, u.display_name as who
+       from document_events e left join users u on u.id = e.actor_id
+      where e.doc_type = $1 and e.doc_id = $2::uuid order by e.at, e.id`,
+    [docType, docId],
+  );
+  return rows.map((r) => ({ kind: r.kind, channel: r.channel, detail: r.detail, at: r.at, by: r.who }));
+}

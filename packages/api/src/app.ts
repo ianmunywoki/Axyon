@@ -5,11 +5,15 @@ import type { Deps } from './deps.js';
 import { ApiError, unauthorised } from './errors.js';
 import { listSessions, login, logout, myCompanies, resolveSession, signOutOthers, startTotpEnrollment, verifyMfa, type RequestMeta, type Session } from './services/auth.js';
 import { homeSummary } from './services/home.js';
-import { getDetails, getLogo, getLook, removeLogo, setLogo, updateDetails, updateLook } from './services/settings.js';
+import { getBackground, getDetails, getLogo, getLook, removeBackground, removeLogo, setBackground, setLogo, updateDetails, updateLook } from './services/settings.js';
 import { getBrandControl, getLetterhead, letterheadImage, listMembers, removeLetterhead, saveLetterhead, setBrandManager } from './services/brand.js';
 import { createCatalogueItem, createClient, getClient, listCatalogue, listClients, updateCatalogueItem, updateClient } from './services/clients.js';
-import { createInvoice, getInvoice, listInvoices, nextInvoiceNumber, recordReceipt } from './services/invoicing.js';
-import { accountTransactions, agedReceivables, decideJournal, listJournalRequests, lockPeriod, postJournal, profitAndLossReport, reviewAccount, trialBalance, unlockPeriod } from './services/reports.js';
+import { createCreditNote, createInvoice, getCreditNote, getInvoice, listInvoices, nextInvoiceNumber, recordReceipt } from './services/invoicing.js';
+import { convertQuote, createQuote, getQuote, listQuotes, nextQuoteNumber, respondToQuote } from './services/quotes.js';
+import { getOrCreateLink, publicDocument, publicImage, publicRespondQuote, recordShared, revokeLink } from './services/sharing.js';
+import { acceptAsNewUser, acceptAsSignedIn, changeRole, invitationForJoin, invite, listTeam, removeMember, revokeInvitation } from './services/team.js';
+import type { DocType } from './services/documents.js';
+import { accountTransactions, agedReceivables, balanceSheet, listAccounts, recordCertificate, vatSummary, whtCertificates, decideJournal, listJournalRequests, lockPeriod, postJournal, profitAndLossReport, reviewAccount, trialBalance, unlockPeriod } from './services/reports.js';
 import { queryText } from './services/validate.js';
 import { signUp } from './services/onboarding.js';
 import { loadActor, type Actor } from './services/permissions.js';
@@ -29,6 +33,32 @@ function tokenFrom(req: FastifyRequest): string | undefined {
   return req.cookies[SESSION_COOKIE];
 }
 
+/** Hide the token part of public addresses (client document links, invitations) in logs. */
+export function redactUrl(url: string): string {
+  return url.replace(/\/v1\/public\/(documents|invitations)\/[^/?#]+/, '/v1/public/$1/[token]');
+}
+
+/** At most `limit` requests a minute for each key. */
+export function rateLimiter(now: () => Date) {
+  const hits = new Map<string, { start: number; n: number }>();
+  let calls = 0;
+  return {
+    allow(key: string, limit: number): boolean {
+      const t = now().getTime();
+      if (hits.size > 10_000 && ++calls % 1000 === 0) for (const [k, v] of hits) if (t - v.start > 60_000) hits.delete(k);
+      const h = hits.get(key);
+      if (!h || t - h.start > 60_000) {
+        hits.set(key, { start: t, n: 1 });
+        return true;
+      }
+      h.n += 1;
+      return h.n <= limit;
+    },
+  };
+}
+
+const DOC_TYPES = new Set<DocType>(['invoice', 'quote', 'credit_note']);
+
 const meta = (req: FastifyRequest): RequestMeta => ({ ip: req.ip, userAgent: req.headers['user-agent'] });
 
 /** A fully signed-in person: password and second step both done. */
@@ -41,7 +71,13 @@ function fullSession(req: FastifyRequest): Session {
 export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: boolean | number | string } = {}): FastifyInstance {
   const app = Fastify({
     logger: options.logger
-      ? { redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'] }
+      ? {
+          redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'],
+          // Client links and invitations carry their secret in the address: never write it to the logs.
+          serializers: {
+            req: (req: { method: string; url: string; ip?: string }) => ({ method: req.method, url: redactUrl(req.url), ip: req.ip }),
+          },
+        }
       : false,
     bodyLimit: 256 * 1024,
     // Only trust X-Forwarded-For from the proxy in front (hop count or address), never from anyone.
@@ -59,6 +95,19 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
       path: '/',
       maxAge: Math.floor(deps.session.maxAgeMs / 1000),
     });
+
+  // Public addresses take no sign-in. Limits are counted per link (so one visitor can't block every
+  // company's clients) and, more loosely, per address. Behind a proxy, the address is only real if
+  // the proxy overwrites X-Forwarded-For (see deploy notes). Checked before any database work.
+  const limiter = rateLimiter(deps.now);
+  app.addHook('onRequest', async (req) => {
+    if (!req.url.startsWith('/v1/public/')) return;
+    const write = req.method !== 'GET';
+    const m = /^\/v1\/public\/(documents|invitations)\/([^/?#]+)/.exec(req.url);
+    const link = m ? `${m[1]}:${m[2]!.slice(0, 64)}` : 'none';
+    const ok = limiter.allow(`l:${link}:${write ? 'w' : 'r'}`, write ? 10 : 120) && limiter.allow(`a:${req.ip}`, 600);
+    if (!ok) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
+  });
 
   app.addHook('onRequest', async (req) => {
     req.session = await resolveSession(deps, tokenFrom(req));
@@ -351,6 +400,186 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
   app.post('/v1/companies/:companyId/journals/requests/:requestId/decision', async (req) => {
     const { requestId } = req.params as { requestId: string };
     return inCompany(req, (sql, actor) => decideJournal(sql, deps, actor, requestId, (req.body ?? {}) as Parameters<typeof decideJournal>[4]));
+  });
+
+  // ------------------------------------------------------------ background
+
+  // The browser re-draws the image as a JPEG of at most 2 MB before sending it.
+  app.put('/v1/companies/:companyId/settings/background', { bodyLimit: 3 * 1024 * 1024, ...signedInFirst }, async (req) =>
+    inCompany(req, (sql, actor) => setBackground(sql, actor, (req.body as { dataUrl?: string } | undefined)?.dataUrl)),
+  );
+
+  app.delete('/v1/companies/:companyId/settings/background', async (req) => inCompany(req, (sql, actor) => removeBackground(sql, actor)));
+
+  app.get('/v1/companies/:companyId/background', async (req, reply) => {
+    const bg = await inCompany(req, (sql) => getBackground(sql));
+    if (!bg) throw new ApiError(404, 'NOT_FOUND', 'This company has no background image');
+    // Addressed by version (?v=), so it can be kept for a day; still per signed-in user only.
+    return reply.header('content-type', bg.type).header('content-disposition', 'inline').header('cache-control', 'private, max-age=86400').header('vary', 'Cookie').send(bg.data);
+  });
+
+  // ------------------------------------------------------------------ quotes
+
+  app.get('/v1/companies/:companyId/quotes', async (req) => inCompany(req, (sql, actor) => listQuotes(sql, deps, actor)));
+
+  app.get('/v1/companies/:companyId/quotes/next-number', async (req) => {
+    const issueDate = queryText((req.query as Record<string, unknown>).issueDate);
+    return inCompany(req, (sql, actor) => nextQuoteNumber(sql, actor, issueDate ?? deps.now().toISOString().slice(0, 10)));
+  });
+
+  app.post('/v1/companies/:companyId/quotes', async (req, reply) => {
+    const quote = await inCompany(req, (sql, actor) => createQuote(sql, deps, actor, req.body as Parameters<typeof createQuote>[3]));
+    return reply.status(201).send(quote);
+  });
+
+  app.get('/v1/companies/:companyId/quotes/:quoteId', async (req) => {
+    const { quoteId } = req.params as { quoteId: string };
+    return inCompany(req, (sql, actor) => getQuote(sql, deps, actor, quoteId));
+  });
+
+  app.post('/v1/companies/:companyId/quotes/:quoteId/response', async (req) => {
+    const { quoteId } = req.params as { quoteId: string };
+    return inCompany(req, (sql, actor) => respondToQuote(sql, deps, actor, quoteId, (req.body ?? {}) as Parameters<typeof respondToQuote>[4]));
+  });
+
+  app.post('/v1/companies/:companyId/quotes/:quoteId/convert', async (req, reply) => {
+    const { quoteId } = req.params as { quoteId: string };
+    const invoice = await inCompany(req, (sql, actor) => convertQuote(sql, deps, actor, quoteId, (req.body ?? {}) as Parameters<typeof convertQuote>[4]));
+    return reply.status(201).send(invoice);
+  });
+
+  // ------------------------------------------------------------ credit notes
+
+  app.post('/v1/companies/:companyId/invoices/:invoiceId/credit-notes', async (req, reply) => {
+    const { invoiceId } = req.params as { invoiceId: string };
+    const note = await inCompany(req, (sql, actor) => createCreditNote(sql, deps, actor, invoiceId, req.body as Parameters<typeof createCreditNote>[4]));
+    return reply.status(201).send(note);
+  });
+
+  app.get('/v1/companies/:companyId/credit-notes/:noteId', async (req) => {
+    const { noteId } = req.params as { noteId: string };
+    return inCompany(req, (sql, actor) => getCreditNote(sql, actor, noteId));
+  });
+
+  // ----------------------------------------------------------------- sharing
+
+  const docParams = (req: FastifyRequest) => {
+    const { docType, docId } = req.params as { docType: string; docId: string };
+    const type = docType.replace('-', '_') as DocType;
+    if (!DOC_TYPES.has(type)) throw new ApiError(404, 'NOT_FOUND', 'Document was not found');
+    return { type, docId };
+  };
+
+  app.post('/v1/companies/:companyId/documents/:docType/:docId/link', async (req) => {
+    const { type, docId } = docParams(req);
+    return inCompany(req, (sql, actor) => getOrCreateLink(sql, deps, actor, type, docId));
+  });
+
+  app.delete('/v1/companies/:companyId/documents/:docType/:docId/link', async (req) => {
+    const { type, docId } = docParams(req);
+    return inCompany(req, (sql, actor) => revokeLink(sql, actor, type, docId));
+  });
+
+  app.post('/v1/companies/:companyId/documents/:docType/:docId/shared', async (req) => {
+    const { type, docId } = docParams(req);
+    return inCompany(req, (sql, actor) => recordShared(sql, actor, type, docId, (req.body as { channel?: unknown } | undefined)?.channel));
+  });
+
+  // ------------------------------------------------------------------ team
+
+  app.get('/v1/companies/:companyId/team', async (req) => inCompany(req, (sql, actor) => listTeam(sql, actor)));
+
+  app.post('/v1/companies/:companyId/team/invitations', async (req, reply) => {
+    const result = await inCompany(req, (sql, actor) => invite(sql, deps, actor, (req.body ?? {}) as Parameters<typeof invite>[3]));
+    return reply.status(201).send(result);
+  });
+
+  app.delete('/v1/companies/:companyId/team/invitations/:invitationId', async (req) => {
+    const { invitationId } = req.params as { invitationId: string };
+    return inCompany(req, (sql, actor) => revokeInvitation(sql, actor, invitationId));
+  });
+
+  app.put('/v1/companies/:companyId/team/members/:userId', async (req) => {
+    const { userId } = req.params as { userId: string };
+    return inCompany(req, (sql, actor) => changeRole(sql, actor, userId, (req.body ?? {}) as { roleId?: string }));
+  });
+
+  app.delete('/v1/companies/:companyId/team/members/:userId', async (req) => {
+    const { userId } = req.params as { userId: string };
+    return inCompany(req, (sql, actor) => removeMember(sql, actor, userId));
+  });
+
+  // ------------------------------------------------------- more reports
+
+  app.get('/v1/companies/:companyId/reports/balance-sheet', async (req) => {
+    const q = req.query as Record<string, unknown>;
+    return inCompany(req, (sql, actor) => balanceSheet(sql, deps, actor, { asOf: queryText(q.asOf) } as { asOf?: string }));
+  });
+
+  app.get('/v1/companies/:companyId/reports/vat', async (req) => {
+    const q = req.query as Record<string, unknown>;
+    return inCompany(req, (sql, actor) => vatSummary(sql, deps, actor, { from: queryText(q.from), to: queryText(q.to) } as { from?: string; to?: string }));
+  });
+
+  app.get('/v1/companies/:companyId/accounts', async (req) => inCompany(req, (sql, actor) => listAccounts(sql, actor)));
+
+  app.get('/v1/companies/:companyId/reports/withholding', async (req) => inCompany(req, (sql, actor) => whtCertificates(sql, actor)));
+
+  app.post('/v1/companies/:companyId/receipts/:receiptId/certificate', async (req, reply) => {
+    const { receiptId } = req.params as { receiptId: string };
+    const result = await inCompany(req, (sql, actor) => recordCertificate(sql, deps, actor, receiptId, (req.body ?? {}) as { number?: string; date?: string }));
+    return reply.status(201).send(result);
+  });
+
+  // ------------------------------------------------------ public (no sign-in)
+  // Each runs as axyon_public, which can only call the narrow functions in migrations/0005.
+
+  const publicRun = <T>(fn: (sql: Sql) => Promise<T>) => deps.db.run('axyon_public', {}, fn);
+  const publicHeaders = (reply: FastifyReply) => reply.header('x-robots-tag', 'noindex, nofollow').header('referrer-policy', 'no-referrer');
+
+  app.get('/v1/public/documents/:token', async (req, reply) => {
+    const { token } = req.params as { token: string };
+    // The company's own people previewing the link don't count as the client opening it.
+    // Reading never counts as a view: link previews in WhatsApp and email would inflate it.
+    // The page sends a separate beacon once it has been on screen for a moment.
+    const doc = await publicRun((sql) => publicDocument(sql, token, false));
+    return publicHeaders(reply).send(doc);
+  });
+
+  app.post('/v1/public/documents/:token/viewed', async (req, reply) => {
+    const { token } = req.params as { token: string };
+    // The company's own people opening the link don't count as the client.
+    if (!req.session?.mfaPassed) await publicRun((sql) => publicDocument(sql, token, true));
+    return publicHeaders(reply).status(204).send();
+  });
+
+  app.get('/v1/public/documents/:token/image/:kind', async (req, reply) => {
+    const { token, kind } = req.params as { token: string; kind: string };
+    const img = await publicRun((sql) => publicImage(sql, token, kind));
+    return publicHeaders(reply).header('content-type', img.type).header('content-disposition', 'inline').header('cache-control', 'private, max-age=3600').send(img.data);
+  });
+
+  app.post('/v1/public/documents/:token/response', async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const result = await publicRun((sql) => publicRespondQuote(sql, token, (req.body ?? {}) as Parameters<typeof publicRespondQuote>[2], meta(req)));
+    return publicHeaders(reply).send(result);
+  });
+
+  app.get('/v1/public/invitations/:token', async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const info = await invitationForJoin(deps.db, token);
+    const s = req.session;
+    return publicHeaders(reply).send({ ...info, signedInAs: s?.mfaPassed ? s.email : null });
+  });
+
+  app.post('/v1/public/invitations/:token/accept', async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const body = (req.body ?? {}) as { name?: string; password?: string };
+    // Signed in fully: join with this account. Otherwise: create the account from the invitation.
+    if (req.session?.mfaPassed) {
+      return publicHeaders(reply).send(await acceptAsSignedIn(deps, token, { id: req.session.userId, email: req.session.email }));
+    }
+    return publicHeaders(reply).status(201).send(await acceptAsNewUser(deps, token, body));
   });
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.

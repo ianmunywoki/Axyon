@@ -55,7 +55,7 @@ export interface InvoiceSummary {
   clientCode: string | null;
   issueDate: string;
   dueDate: string;
-  status: 'issued' | 'part_paid' | 'paid' | 'void';
+  status: 'issued' | 'part_paid' | 'paid' | 'void' | 'credited';
   gross: number;
   outstanding: number;
   daysOverdue: number;
@@ -122,11 +122,15 @@ export interface InvoiceDetail {
   termsDays: number | null;
   poNumber: string | null;
   notes: string | null;
-  status: 'issued' | 'part_paid' | 'paid' | 'void';
+  status: 'issued' | 'part_paid' | 'paid' | 'void' | 'credited';
   lines: InvoiceLine[];
   net: number;
   vat: number;
   gross: number;
+  credited: number;
+  creditNotes: { id: string; number: string; date: string; gross: number; reason: string }[];
+  quote: { id: string; number: string } | null;
+  timeline: TimelineEvent[];
   outstanding: number;
   expected: { incomeTax: number; vat: number; receive: number } | null;
   letterhead: LetterheadRef | null;
@@ -302,7 +306,10 @@ export interface Look {
   actionSource: 'primary' | 'secondary' | 'ink';
   actionColor: string;
   warmth: number;
-  pattern: 'none' | 'dots';
+  pattern: 'none' | 'dots' | 'image';
+  patternStrength: number;
+  hasBackground: boolean;
+  backgroundVersion: string | null;
   documentFooter: string | null;
   documentStyle: 'axyon' | 'letterhead';
   hasLogo: boolean;
@@ -365,4 +372,135 @@ export interface SessionInfo {
   lastSeenAt: string;
   ip: string | null;
   device: string;
+}
+
+// ------------------------------------------------------- documents, phase 3
+
+export interface TimelineEvent {
+  kind: 'issued' | 'shared' | 'viewed' | 'accepted' | 'declined' | 'converted' | 'credited' | 'paid' | 'part_paid' | 'link_revoked';
+  channel: 'email' | 'whatsapp' | 'link' | null;
+  detail: Record<string, unknown>;
+  at: string;
+  by: string | null;
+}
+
+export type QuoteStatus = 'open' | 'accepted' | 'declined' | 'converted' | 'expired';
+
+export interface QuoteSummary {
+  id: string;
+  number: string;
+  client: string;
+  clientCode: string | null;
+  clientId: string;
+  issueDate: string;
+  expiryDate: string;
+  gross: number;
+  status: QuoteStatus;
+  invoiceId: string | null;
+}
+
+export interface QuoteDetail {
+  id: string;
+  number: string;
+  issueDate: string;
+  expiryDate: string;
+  client: string;
+  clientDetails: ClientOnInvoice;
+  issuer: InvoiceDetail['issuer'];
+  poNumber: string | null;
+  notes: string | null;
+  lines: InvoiceLine[];
+  net: number;
+  vat: number;
+  gross: number;
+  status: QuoteStatus;
+  response: { at: string; name: string | null; via: 'client' | 'staff' | null } | null;
+  invoice: { id: string; number: string } | null;
+  letterhead: LetterheadRef | null;
+  timeline: TimelineEvent[];
+}
+
+export interface CreditNoteDetail {
+  id: string;
+  number: string;
+  issueDate: string;
+  invoice: { id: string; number: string };
+  client: string;
+  clientDetails: ClientOnInvoice;
+  issuer: InvoiceDetail['issuer'];
+  reason: string;
+  lines: InvoiceLine[];
+  net: number;
+  vat: number;
+  gross: number;
+  letterhead: LetterheadRef | null;
+  timeline: TimelineEvent[];
+}
+
+export interface LinkInfo {
+  token: string;
+  createdAt: string;
+  expiresAt: string;
+  firstViewedAt: string | null;
+  lastViewedAt: string | null;
+  views: number;
+}
+
+export interface PublicDoc {
+  type: 'invoice' | 'quote' | 'credit_note';
+  number: string;
+  issueDate: string;
+  dueDate: string;
+  expiryDate?: string;
+  termsDays?: number | null;
+  poNumber: string | null;
+  client: ClientOnInvoice | null;
+  issuer: InvoiceDetail['issuer'];
+  lines: { description: string; quantity?: number; rate?: number; net: number; vat: VatCode }[];
+  net: number;
+  vat: number;
+  gross: number;
+  credited?: number;
+  paid?: number;
+  notes?: string | null;
+  reason?: string;
+  invoiceNumber?: string | null;
+  status: string;
+  respondedAt?: string | null;
+  respondedName?: string | null;
+  letterhead: { id: string; margins: { first: Margins; next: Margins }; hasNext: boolean } | null;
+  look: { primaryColor: string; secondaryColor: string; inkColor: string; neutralColor: string; actionSource: 'primary' | 'secondary' | 'ink'; actionColor: string; warmth: number; documentFooter: string | null; hasLogo: boolean } | null;
+  expiresAt: string;
+}
+
+export interface TeamData {
+  members: { id: string; name: string; email: string; role: string; roleId: string; status: string; joined: string; isOwner: boolean; isBrandManager: boolean; isYou: boolean }[];
+  invitations: { id: string; email: string; role: string; createdAt: string; expiresAt: string; by: string }[];
+  roles: { id: string; name: string }[];
+  canInvite: boolean;
+  canManage: boolean;
+}
+
+export interface BalanceSheetData {
+  asOf: string;
+  assets: BsGroup[];
+  liabilities: BsGroup[];
+  equity: BsGroup[];
+  totals: { assets: number; liabilities: number; equity: number };
+  balanced: boolean;
+}
+export interface BsGroup { line: string; total: number; accounts: { code: string; name: string; amount: number }[] }
+
+export interface VatSummaryData {
+  from: string;
+  to: string;
+  months: { month: string; standard: number; reduced: number; zero: number; exempt: number; outputVat: number; inputVat: number; withheld: number; payable: number; dueDate: string }[];
+  totals: { outputVat: number; inputVat: number; withheld: number; payable: number };
+}
+
+export interface WhtData {
+  items: { receiptId: string; date: string; amount: number; invoice: { id: string; number: string }; client: string; clientCode: string | null; certificate: { number: string; date: string } | null }[];
+  pendingTotal: number;
+  pendingCount: number;
+  canRecord: boolean;
 }

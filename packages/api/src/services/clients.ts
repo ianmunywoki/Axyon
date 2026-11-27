@@ -222,8 +222,8 @@ const OWED_SQL = `
   left join lateral (
     select count(*)::int as invoice_count,
            max(i.issue_date)::text as last_invoice_date,
-           coalesce(sum(i.gross_minor - coalesce(p.settled, 0)) filter (where i.status in ('issued', 'part_paid')), 0)::text as owed,
-           coalesce(sum(i.gross_minor - coalesce(p.settled, 0)) filter (where i.status in ('issued', 'part_paid') and i.due_date < $1::date), 0)::text as overdue
+           coalesce(sum(i.gross_minor - i.credited_minor - coalesce(p.settled, 0)) filter (where i.status in ('issued', 'part_paid')), 0)::text as owed,
+           coalesce(sum(i.gross_minor - i.credited_minor - coalesce(p.settled, 0)) filter (where i.status in ('issued', 'part_paid') and i.due_date < $1::date), 0)::text as overdue
       from invoices i
       left join lateral (
         select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) as settled from receipts r where r.invoice_id = i.id
@@ -263,7 +263,7 @@ export async function getClient(sql: Sql, deps: Deps, actor: Actor, id: string) 
   // Invoices and payments are shown only to people allowed to see them.
   const { rows: invoices } = !actor.can('invoices', 'view') ? { rows: [] as InvRow[] } : await sql.query<InvRow>(
     `select i.id, i.number, i.issue_date::text as issue_date, i.due_date::text as due_date, i.status, i.gross_minor::text as gross_minor,
-            coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id), 0)::text as settled
+            (i.credited_minor + coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id), 0))::text as settled
        from invoices i where i.client_id = $1::uuid
       order by i.issue_date desc, i.number desc`,
     [id],
@@ -293,10 +293,10 @@ export async function getClient(sql: Sql, deps: Deps, actor: Actor, id: string) 
 
   const list = invoices.map((r) => {
     const gross = Number(r.gross_minor);
-    const outstanding = r.status === 'void' ? 0 : gross - Number(r.settled);
+    const outstanding = r.status === 'void' ? 0 : Math.max(0, gross - Number(r.settled));
     return { id: r.id, number: r.number, issueDate: r.issue_date, dueDate: r.due_date, status: r.status, gross, outstanding, overdue: outstanding > 0 && r.due_date < today };
   });
-  const live = list.filter((i) => i.status !== 'void');
+  const live = list.filter((i) => i.status !== 'void' && i.status !== 'credited');
   return {
     client,
     invoices: list,

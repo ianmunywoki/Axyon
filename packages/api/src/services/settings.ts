@@ -1,5 +1,6 @@
 import type { Sql } from '../db.js';
 import { badRequest, forbidden } from '../errors.js';
+import { imageSize } from './brand.js';
 import { assertCan, assertCanBrand, type Actor } from './permissions.js';
 
 // ------------------------------------------------------------------ colour
@@ -44,7 +45,12 @@ export interface Look {
   /** Worked out: the colour buttons and links actually use. */
   actionColor: string;
   warmth: number;
-  pattern: 'none' | 'dots';
+  /** A background behind every page: none, the brand dots, or the company's own image. */
+  pattern: 'none' | 'dots' | 'image';
+  /** How strongly the pattern or image shows, 5 to 60. */
+  patternStrength: number;
+  hasBackground: boolean;
+  backgroundVersion: string | null;
   documentFooter: string | null;
   /** Documents use Axyon's built-in design (logo and colours) or the company's uploaded letterhead. */
   documentStyle: 'axyon' | 'letterhead';
@@ -60,6 +66,9 @@ const DEFAULT_LOOK = {
   action_source: 'secondary',
   warmth: 30,
   pattern: 'none',
+  pattern_strength: 22,
+  has_background: false,
+  background_version: null,
   document_footer: null,
   document_style: 'axyon',
   has_logo: false,
@@ -72,6 +81,7 @@ type LookRow = typeof DEFAULT_LOOK & {
   document_footer: string | null;
   document_style: Look['documentStyle'];
   logo_version: string | null;
+  background_version: string | null;
 };
 
 function toLook(r: LookRow): Look {
@@ -85,6 +95,9 @@ function toLook(r: LookRow): Look {
     actionColor: readableShade(source),
     warmth: r.warmth,
     pattern: r.pattern,
+    patternStrength: r.pattern_strength,
+    hasBackground: r.has_background,
+    backgroundVersion: r.background_version,
     documentFooter: r.document_footer,
     documentStyle: r.document_style,
     hasLogo: r.has_logo,
@@ -95,8 +108,9 @@ function toLook(r: LookRow): Look {
 /** Every member can read the look: the app needs it to draw itself in the company's brand. */
 export async function getLook(sql: Sql): Promise<Look> {
   const { rows } = await sql.query<LookRow>(
-    `select primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, document_footer,
-            document_style, logo is not null as has_logo, extract(epoch from logo_updated_at)::bigint::text as logo_version
+    `select primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, pattern_strength, document_footer,
+            document_style, logo is not null as has_logo, extract(epoch from logo_updated_at)::bigint::text as logo_version,
+            background is not null as has_background, extract(epoch from background_updated_at)::bigint::text as background_version
        from company_branding`,
   );
   return toLook((rows[0] as LookRow | undefined) ?? (DEFAULT_LOOK as LookRow));
@@ -110,6 +124,7 @@ export interface LookInput {
   actionSource?: string;
   warmth?: number;
   pattern?: string;
+  patternStrength?: number;
   documentFooter?: string | null;
   documentStyle?: string;
 }
@@ -131,6 +146,7 @@ export async function updateLook(sql: Sql, actor: Actor, input: LookInput): Prom
     source: input.actionSource ?? current.actionSource,
     warmth: input.warmth ?? current.warmth,
     pattern: input.pattern ?? current.pattern,
+    strength: input.patternStrength ?? current.patternStrength,
     footer: input.documentFooter === undefined ? current.documentFooter : input.documentFooter ? String(input.documentFooter).trim() : null,
     style: input.documentStyle ?? current.documentStyle,
   };
@@ -141,17 +157,19 @@ export async function updateLook(sql: Sql, actor: Actor, input: LookInput): Prom
   }
   if (!['primary', 'secondary', 'ink'].includes(next.source)) throw badRequest('INVALID_ACTION_SOURCE', 'Buttons can use the primary, secondary or ink colour');
   if (!Number.isInteger(next.warmth) || next.warmth < 0 || next.warmth > 100) throw badRequest('INVALID_WARMTH', 'Warmth goes from 0 to 100');
-  if (!['none', 'dots'].includes(next.pattern)) throw badRequest('INVALID_PATTERN', 'Pattern is none or dots');
+  if (!['none', 'dots', 'image'].includes(next.pattern)) throw badRequest('INVALID_PATTERN', 'The background is none, dots or your image');
+  if (next.pattern === 'image' && !current.hasBackground) throw badRequest('NO_BACKGROUND', 'Upload a background image first');
+  if (!Number.isInteger(next.strength) || next.strength < 5 || next.strength > 60) throw badRequest('INVALID_STRENGTH', 'Strength goes from 5 to 60');
   if (next.footer && next.footer.length > 200) throw badRequest('INVALID_FOOTER', 'Keep the footer under 200 characters');
 
   await sql.query(
-    `insert into company_branding (company_id, primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, document_footer, document_style, updated_at, updated_by)
-     values ($1::uuid, $2, $3, $4, $5, $6, $7::int, $8, $9, $11, now(), $10::uuid)
+    `insert into company_branding (company_id, primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, document_footer, document_style, pattern_strength, updated_at, updated_by)
+     values ($1::uuid, $2, $3, $4, $5, $6, $7::int, $8, $9, $11, $12::int, now(), $10::uuid)
      on conflict (company_id) do update set primary_color = excluded.primary_color, secondary_color = excluded.secondary_color,
        ink_color = excluded.ink_color, neutral_color = excluded.neutral_color, action_source = excluded.action_source,
-       warmth = excluded.warmth, pattern = excluded.pattern, document_footer = excluded.document_footer,
+       warmth = excluded.warmth, pattern = excluded.pattern, document_footer = excluded.document_footer, pattern_strength = excluded.pattern_strength,
        document_style = excluded.document_style, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-    [actor.companyId, next.primary, next.secondary, next.ink, next.neutral, next.source, next.warmth, next.pattern, next.footer, actor.userId, next.style],
+    [actor.companyId, next.primary, next.secondary, next.ink, next.neutral, next.source, next.warmth, next.pattern, next.footer, actor.userId, next.style, next.strength],
   );
   await audit(sql, actor, 'company.look_updated', { primary: next.primary, secondary: next.secondary, action: next.source, documents: next.style });
   return getLook(sql);
@@ -285,3 +303,54 @@ async function audit(sql: Sql, actor: Actor, action: string, detail: Record<stri
   );
 }
 
+
+// ---------------------------------------------------------- background
+
+const MAX_BACKGROUND = 2 * 1024 * 1024;
+
+/**
+ * The company's own background image, shown faintly behind every page. The browser re-draws it as a
+ * JPEG first (dropping metadata). Here only the JPEG start, frame header and end are checked; it is
+ * always served as image/jpeg with nosniff, so other bytes inside can't run. Server re-encoding is planned.
+ */
+export async function setBackground(sql: Sql, actor: Actor, dataUrl: unknown): Promise<Look> {
+  assertCanBrand(actor);
+  const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl ?? ''));
+  if (!m) throw badRequest('INVALID_BACKGROUND', 'Upload a JPEG, PNG or WebP image');
+  if (m[1]!.length > Math.ceil((MAX_BACKGROUND * 4) / 3) + 4) throw badRequest('BACKGROUND_TOO_LARGE', 'Keep the background under 2 MB');
+  const buf = Buffer.from(m[1]!, 'base64');
+  if (buf.length > MAX_BACKGROUND || sniffImage(buf) !== 'image/jpeg' || buf[buf.length - 2] !== 0xff || buf[buf.length - 1] !== 0xd9) {
+    throw badRequest('INVALID_BACKGROUND', 'Upload a JPEG, PNG or WebP image');
+  }
+  const size = imageSize(buf, 'image/jpeg');
+  if (!size || size.width < 400 || size.width > 4000 || size.height < 200 || size.height > 4000) {
+    throw badRequest('INVALID_BACKGROUND', 'The background should be between 400 and 4,000 pixels wide');
+  }
+  await sql.query(
+    `insert into company_branding (company_id, background, background_type, background_updated_at, pattern, updated_at, updated_by)
+     values ($1::uuid, $2::bytea, 'image/jpeg', now(), 'image', now(), $3::uuid)
+     on conflict (company_id) do update set background = excluded.background, background_type = excluded.background_type,
+       background_updated_at = now(), pattern = 'image', updated_at = now(), updated_by = excluded.updated_by`,
+    [actor.companyId, buf, actor.userId],
+  );
+  await audit(sql, actor, 'company.background_updated', { bytes: buf.length, width: size.width, height: size.height });
+  return getLook(sql);
+}
+
+export async function removeBackground(sql: Sql, actor: Actor): Promise<Look> {
+  assertCanBrand(actor);
+  await sql.query(
+    `update company_branding set background = null, background_type = null, background_updated_at = now(),
+            pattern = case when pattern = 'image' then 'none' else pattern end, updated_at = now(), updated_by = $1::uuid`,
+    [actor.userId],
+  );
+  await audit(sql, actor, 'company.background_removed', {});
+  return getLook(sql);
+}
+
+export async function getBackground(sql: Sql): Promise<{ type: string; data: Buffer } | null> {
+  const { rows } = await sql.query<{ type: string; b64: string }>(
+    `select background_type as type, encode(background, 'base64') as b64 from company_branding where background is not null`,
+  );
+  return rows[0] ? { type: rows[0].type, data: Buffer.from(rows[0].b64, 'base64') } : null;
+}

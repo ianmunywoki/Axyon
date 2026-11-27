@@ -18,7 +18,11 @@ export interface DocLine {
   vat: VatCode;
 }
 
+export type DocKind = 'invoice' | 'quote' | 'credit_note';
+
 export interface DocData {
+  /** Invoice unless said otherwise. */
+  kind?: DocKind;
   number: string;
   issueDate: string;
   dueDate: string;
@@ -33,7 +37,16 @@ export interface DocData {
   paid?: number;
   notes: string | null;
   status?: string;
+  /** Credit notes: the reason, and the invoice they reduce. */
+  reason?: string | null;
+  invoiceNumber?: string | null;
+  /** Credited against an invoice so far. */
+  credited?: number;
 }
+
+const TITLE: Record<DocKind, string> = { invoice: 'Invoice', quote: 'Quotation', credit_note: 'Credit note' };
+const NO_LABEL: Record<DocKind, string> = { invoice: 'Invoice no.', quote: 'Quote no.', credit_note: 'Credit note no.' };
+const TO_LABEL: Record<DocKind, string> = { invoice: 'Bill to', quote: 'Prepared for', credit_note: 'Credit to' };
 
 export interface DocLetterhead {
   id: string;
@@ -55,6 +68,8 @@ export interface DocProps {
   scale?: 'fit' | number;
   /** Show the writing area outline (letterhead settings). */
   showWritingArea?: boolean;
+  /** Where letterhead pages load from, when not the signed-in company address (the client's link). */
+  letterheadUrl?: (page: 'first' | 'next') => string;
 }
 
 const PAGE_W = 210;
@@ -135,6 +150,7 @@ export function InvoiceDocument(props: DocProps) {
     if (!letterhead) return null;
     const page = n === 0 ? 'first' : 'next';
     if (props.letterheadImages) return page === 'first' ? props.letterheadImages.first : props.letterheadImages.next ?? props.letterheadImages.first;
+    if (props.letterheadUrl) return props.letterheadUrl(page);
     return `/v1/companies/${props.companyId}/letterheads/${letterhead.id}/${page}`;
   };
 
@@ -170,7 +186,8 @@ export function InvoiceDocument(props: DocProps) {
 
 function FirstPageHead({ company, logoUrl, doc, builtIn, look }: DocProps & { builtIn: boolean }) {
   const name = company.tradingName || company.legalName;
-  const terms = doc.termsDays === 0 ? 'Due on receipt' : doc.termsDays ? `${doc.termsDays} days` : null;
+  const kind = doc.kind ?? 'invoice';
+  const terms = kind !== 'invoice' ? null : doc.termsDays === 0 ? 'Due on receipt' : doc.termsDays ? `${doc.termsDays} days` : null;
   return (
     <>
       {builtIn && (
@@ -192,18 +209,20 @@ function FirstPageHead({ company, logoUrl, doc, builtIn, look }: DocProps & { bu
       )}
       <div className="doc-title-row">
         <div>
-          <div className="doc-title">Invoice</div>
+          <div className="doc-title">{TITLE[kind]}</div>
           {!builtIn && company.kraPin && <div className="doc-soft">{company.tradingName || company.legalName} · KRA PIN {company.kraPin}</div>}
         </div>
         <dl className="doc-meta">
-          <div><dt>Invoice no.</dt><dd>{doc.number}</dd></div>
-          <div><dt>Issued</dt><dd>{formatDate(doc.issueDate)}</dd></div>
-          <div><dt>Due</dt><dd>{formatDate(doc.dueDate)}{terms ? <span className="doc-soft"> · {terms}</span> : null}</dd></div>
+          <div><dt>{NO_LABEL[kind]}</dt><dd>{doc.number}</dd></div>
+          <div><dt>{kind === 'quote' ? 'Date' : 'Issued'}</dt><dd>{formatDate(doc.issueDate)}</dd></div>
+          {kind === 'invoice' && <div><dt>Due</dt><dd>{formatDate(doc.dueDate)}{terms ? <span className="doc-soft"> · {terms}</span> : null}</dd></div>}
+          {kind === 'quote' && <div><dt>Valid until</dt><dd>{formatDate(doc.dueDate)}</dd></div>}
+          {kind === 'credit_note' && doc.invoiceNumber && <div><dt>Against invoice</dt><dd>{doc.invoiceNumber}</dd></div>}
           {doc.poNumber && <div><dt>Your PO</dt><dd>{doc.poNumber}</dd></div>}
         </dl>
       </div>
       <div className="doc-billto">
-        <div className="doc-label">Bill to</div>
+        <div className="doc-label">{TO_LABEL[kind]}</div>
         {doc.client ? (
           <>
             <div className="doc-client-name">{doc.client.name}</div>
@@ -226,7 +245,7 @@ function FirstPageHead({ company, logoUrl, doc, builtIn, look }: DocProps & { bu
 function ContinuedHead({ doc, page, pages }: { doc: DocData; page: number; pages: number }) {
   return (
     <div className="doc-continued">
-      <b>Invoice {doc.number}</b>
+      <b>{TITLE[doc.kind ?? 'invoice']} {doc.number}</b>
       <span className="doc-soft">{doc.client?.name ?? ''} · continued, page {page} of {pages}</span>
     </div>
   );
@@ -265,17 +284,31 @@ function LinesTable({ doc, indexes }: { doc: DocData; indexes: number[] }) {
 }
 
 function Tail({ doc, company }: DocProps) {
-  const balance = doc.gross - (doc.paid ?? 0);
+  const kind = doc.kind ?? 'invoice';
+  const credited = doc.credited ?? 0;
+  const balance = doc.gross - credited - (doc.paid ?? 0);
   return (
     <div className="doc-tail">
       <div className="doc-tail-left">
+        {kind === 'credit_note' && doc.reason && (
+          <div>
+            <div className="doc-label">Reason</div>
+            <div style={{ whiteSpace: 'pre-line' }}>{doc.reason}</div>
+          </div>
+        )}
+        {kind === 'quote' && (
+          <div>
+            <div className="doc-label">Validity</div>
+            <div>This quotation is valid until {formatDate(doc.dueDate)}. Prices are in Kenya shillings and include VAT where shown.</div>
+          </div>
+        )}
         {doc.notes && (
           <div>
             <div className="doc-label">Note</div>
             <div style={{ whiteSpace: 'pre-line' }}>{doc.notes}</div>
           </div>
         )}
-        {company.paymentInstructions && (
+        {kind === 'invoice' && company.paymentInstructions && (
           <div className="doc-pay">
             <div className="doc-label">How to pay</div>
             <div style={{ whiteSpace: 'pre-line' }}>{company.paymentInstructions}</div>
@@ -286,10 +319,11 @@ function Tail({ doc, company }: DocProps) {
       <div className="doc-totals">
         <div><span>Subtotal</span><span>{money(doc.net)}</span></div>
         <div><span>VAT</span><span>{money(doc.vat)}</span></div>
-        <div className="doc-grand"><span>Total KES</span><span>{money(doc.gross)}</span></div>
-        {doc.paid ? (
+        <div className="doc-grand"><span>{kind === 'credit_note' ? 'Total credited KES' : 'Total KES'}</span><span>{money(doc.gross)}</span></div>
+        {kind === 'invoice' && credited > 0 && <div><span>Credited</span><span>−{money(credited)}</span></div>}
+        {kind === 'invoice' && (doc.paid || credited) ? (
           <>
-            <div><span>Paid</span><span>−{money(doc.paid)}</span></div>
+            {doc.paid ? <div><span>Paid</span><span>−{money(doc.paid)}</span></div> : null}
             <div className="doc-grand"><span>Balance due</span><span>{money(balance)}</span></div>
           </>
         ) : null}

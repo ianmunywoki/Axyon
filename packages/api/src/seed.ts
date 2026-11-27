@@ -8,9 +8,12 @@ import { defaultDeps } from './deps.js';
 import { openDevDatabase } from './dev-db.js';
 import { saveLetterhead, setBrandManager } from './services/brand.js';
 import { createCatalogueItem, createClient, type ClientInput } from './services/clients.js';
-import { createInvoice, recordReceipt } from './services/invoicing.js';
+import { createCreditNote, createInvoice, recordReceipt } from './services/invoicing.js';
+import { convertQuote, createQuote, respondToQuote } from './services/quotes.js';
+import { getOrCreateLink, publicDocument, publicRespondQuote, recordShared } from './services/sharing.js';
+import { invite } from './services/team.js';
 import { SYSTEM_ROLES, loadActor, type Actor } from './services/permissions.js';
-import { lockPeriod, postJournal, reviewAccount } from './services/reports.js';
+import { lockPeriod, postJournal, recordCertificate, reviewAccount } from './services/reports.js';
 import { setLogo, updateDetails, updateLook } from './services/settings.js';
 import { addDays, kenyaDate } from './services/validate.js';
 
@@ -53,7 +56,10 @@ if (people.length !== 1) {
 const owner = people[0]!;
 const { rows: existing } = await pg.query<{ id: string }>(`select id from companies where legal_name = $1 and owner_user_id = $2`, [SAMPLE_NAME, owner.id]);
 if (existing[0]) {
-  console.log(`${SAMPLE_NAME} already exists for ${owner.email}. Delete .axyon-dev to start again.`);
+  // Already there: add whatever newer sample data it is missing (quotes, credit notes, sharing, team).
+  const added = await addSalesSamples(existing[0].id);
+  console.log(added ? `Added quotes, credit notes, certificates and an invitation to ${SAMPLE_NAME}.` : `${SAMPLE_NAME} already has everything. Delete .axyon-dev to start again.`);
+  await pg.close();
   process.exit(0);
 }
 
@@ -277,6 +283,89 @@ for (const code of ['1010', '1020', '1100']) {
 }
 await asOwner((sql, a) => lockPeriod(sql, deps, a, { through: monthEnd(2) }));
 
+await addSalesSamples(ids.company);
+
 console.log(`Added "${SAMPLE_NAME}" for ${owner.email}: ${clientList.length} clients, ${plans.length} invoices, six months of books.`);
 console.log('Start the API again (npm run dev:api) and switch company from your initials at the bottom left.');
 await pg.close();
+
+// ------------------------------------------------ quotes, credit notes, sharing
+
+/**
+ * Quotes in every state, two credit notes, withholding certificates, links clients have opened and
+ * a pending invitation. Runs once per sample company; safe to call on one made before these existed.
+ */
+async function addSalesSamples(companyId: string): Promise<boolean> {
+  const run = <T>(userId: string, fn: (sql: Sql, actor: Actor) => Promise<T>) =>
+    deps.db.run('axyon_app', { companyId, userId }, async (sql) => fn(sql, await loadActor(sql, companyId, userId)));
+  const own = <T>(fn: (sql: Sql, actor: Actor) => Promise<T>) => run(owner.id, fn);
+  const { rows: q } = await pg.query<{ n: number }>(`select count(*)::int as n from quotes where company_id = $1::uuid`, [companyId]);
+  if (q[0]!.n > 0) return false;
+
+  const clients = await own(async (sql) => (await sql.query<{ id: string; code: string; name: string }>(`select id, code, name from clients`)).rows);
+  const byName = (part: string) => clients.find((c) => c.name.toLowerCase().includes(part))!;
+  const { rows: acc } = await pg.query<{ id: string }>(`select id from users where email = 'wanjiku.mwangi@sample.axyon.test'`);
+  const accountant = acc[0]?.id ?? owner.id;
+  const back = (days: number) => addDays(today, -days);
+  const line = (description: string, rate: number, division: string, quantity = 1, account = '4010') => ({ description, quantity, rate, vat: 'standard' as const, account, division });
+  const publicRun = <T>(fn: (sql: Sql) => Promise<T>) => deps.db.run('axyon_public', {}, fn);
+
+  // Open, sent on WhatsApp and opened three times.
+  const pwani = await own((sql, a) => createQuote(sql, deps, a, { clientId: byName('pwani').id, issueDate: back(12), validDays: 30, lines: [line('Website phase 2: online shop with M-Pesa checkout', 38_000_000, 'Digital'), line('Product catalogue set-up, 120 items', 6_500_000, 'Digital')] }));
+  const pwaniLink = await own((sql, a) => getOrCreateLink(sql, deps, a, 'quote', pwani.id));
+  await own((sql, a) => recordShared(sql, a, 'quote', pwani.id, 'whatsapp'));
+  for (let i = 0; i < 3; i++) await publicRun((sql) => publicDocument(sql, pwaniLink.token, true));
+
+  // Accepted by the client from their link, not invoiced yet.
+  const kijani = await own((sql, a) => createQuote(sql, deps, a, { clientId: byName('kijani').id, issueDate: back(20), validDays: 30, lines: [line('Managed security monitoring, 12 months', 2_400_000, 'Cybersecurity', 12, '4000')] }));
+  const kijaniLink = await own((sql, a) => getOrCreateLink(sql, deps, a, 'quote', kijani.id));
+  await own((sql, a) => recordShared(sql, a, 'quote', kijani.id, 'email'));
+  await publicRun((sql) => publicDocument(sql, kijaniLink.token, true));
+  await publicRun((sql) => publicRespondQuote(sql, kijaniLink.token, { accept: true, name: 'Grace Njeri', role: 'Head of Finance', authorised: true }, { ip: '197.232.0.10', userAgent: 'Sample data' }));
+
+  // Accepted by phone and turned into an invoice.
+  const jua = await own((sql, a) => createQuote(sql, deps, a, { clientId: byName('jua').id, issueDate: back(16), validDays: 30, lines: [line('Website care plan, monthly', 3_500_000, 'Digital', 3, '4000')] }));
+  await own((sql, a) => respondToQuote(sql, deps, a, jua.id, { accept: true, name: 'Daniel Kariuki' }));
+  await own((sql, a) => convertQuote(sql, deps, a, jua.id, { issueDate: back(5) }));
+
+  // Declined, and one left to expire.
+  const harbour = await own((sql, a) => createQuote(sql, deps, a, { clientId: byName('harbour').id, issueDate: back(25), validDays: 30, lines: [line('Fleet dashboard prototype', 21_000_000, 'Technology')] }));
+  await own((sql, a) => respondToQuote(sql, deps, a, harbour.id, { accept: false, name: 'Operations team' }));
+  await own((sql, a) => createQuote(sql, deps, a, { clientId: byName('amani').id, issueDate: back(30), validDays: 14, lines: [line('Phishing simulation programme, 6 months', 1_800_000, 'Cybersecurity', 6, '4040')] }));
+
+  // Fresh, not sent yet.
+  await own((sql, a) => createQuote(sql, deps, a, { clientId: byName('tausi').id, issueDate: back(1), validDays: 14, lines: [line('Online shop care, monthly', 2_200_000, 'Digital', 1, '4000'), line('Product photo retouching, per image', 50_000, 'Digital', 60)] }));
+
+  // Credit notes: two users dropped from Mto's latest month; Baraka's support hours cancelled.
+  const open = await own(async (sql) => (await sql.query<{ id: string; client: string; gross: string }>(
+    `select id, client, gross_minor::text as gross from invoices where status = 'issued' order by issue_date desc`,
+  )).rows);
+  const mto = open.find((i) => i.client.toLowerCase().includes('mto'));
+  if (mto) await own((sql, a) => createCreditNote(sql, deps, a, mto.id, { date: today, reason: 'Two users left the IT Care Plus plan on the 1st', lines: [{ line: 0, net: 1_400_000 }] }));
+  const baraka = open.find((i) => i.client.toLowerCase().includes('baraka'));
+  if (baraka) {
+    await own((sql, a) => createCreditNote(sql, deps, a, baraka.id, { date: today, reason: 'Support hours were already covered by the build warranty', full: true }));
+  }
+
+  // Share a few invoices so their timelines and view counts show.
+  for (const inv of open.slice(0, 3)) {
+    const link = await own((sql, a) => getOrCreateLink(sql, deps, a, 'invoice', inv.id));
+    await own((sql, a) => recordShared(sql, a, 'invoice', inv.id, 'whatsapp'));
+    await publicRun((sql) => publicDocument(sql, link.token, true));
+  }
+
+  // Withholding certificates: the older ones are in; the last two months still to collect.
+  const waiting = await own(async (sql) => (await sql.query<{ id: string; receipt_date: string }>(
+    `select r.id, r.receipt_date::text as receipt_date from receipts r where r.withheld_income_tax_minor > 0 and r.receipt_date < $1::date order by r.receipt_date`,
+    [back(60)],
+  )).rows);
+  let n = 0;
+  for (const r of waiting) {
+    await run(accountant, (sql, a) => recordCertificate(sql, deps, a, r.id, { number: `KRAWHT${String(2610000 + ++n)}`, date: today }));
+  }
+
+  // Someone invited and not joined yet.
+  const roles = await own(async (sql) => (await sql.query<{ id: string; name: string }>(`select id, name from roles`)).rows);
+  await own((sql, a) => invite(sql, deps, a, { email: 'achieng.odhiambo@sample.axyon.test', roleId: roles.find((r) => r.name === 'Viewer')!.id }));
+  return true;
+}

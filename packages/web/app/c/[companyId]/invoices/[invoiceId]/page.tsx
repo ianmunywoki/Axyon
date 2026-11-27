@@ -1,10 +1,13 @@
 'use client';
 
-import { CircleCheck, Copy, Printer, Wallet } from 'lucide-react';
+import { CircleCheck, Copy, FileMinus, Printer, Send, Wallet } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useRef, useState } from 'react';
+import { CreditNoteDialog } from '@/components/CreditNoteDialog';
+import { DocTimeline } from '@/components/DocTimeline';
 import { ErrorNote } from '@/components/ErrorNote';
+import { ShareDialog } from '@/components/ShareDialog';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
 import { useCompany } from '@/components/Shell';
 import { StatusChip } from '@/components/StatusChip';
@@ -29,9 +32,11 @@ export default function InvoicePage() {
 function Invoice() {
   const { companyId, invoiceId } = useParams<{ companyId: string; invoiceId: string }>();
   const params = useSearchParams();
-  const { look, logoUrl, can } = useCompany();
+  const { look, logoUrl, can, companyName } = useCompany();
   const { company } = useDocAssets(companyId);
-  const { data: inv, error, setData } = useApi<InvoiceDetail>(`/v1/companies/${companyId}/invoices/${invoiceId}`);
+  const { data: inv, error, setData, reload } = useApi<InvoiceDetail>(`/v1/companies/${companyId}/invoices/${invoiceId}`);
+  const [sharing, setSharing] = useState(false);
+  const [crediting, setCrediting] = useState(false);
   const [notice, setNotice] = useState<string | null>(params.get('issued') ? 'Invoice issued and posted to your books.' : null);
   const dialog = useRef<HTMLDialogElement>(null);
   const base = `/c/${companyId}`;
@@ -40,20 +45,23 @@ function Invoice() {
   if (!inv) return <main className="page muted" aria-busy>Loading…</main>;
   const open = inv.status === 'issued' || inv.status === 'part_paid';
   const late = open && inv.dueDate < todayIso();
-  const paid = inv.gross - inv.outstanding;
+  const paid = inv.gross - inv.credited - inv.outstanding;
   const c = inv.clientDetails;
 
   return (
     <main className="invoice-view">
       <div className="invoice-side stack" style={{ gap: 22 }}>
         <div className="stack" style={{ gap: 4 }}>
-          <Link href={`${base}/invoices`} className="small">← Invoices</Link>
+          <Link href={`${base}/invoices`} className="small">← Sales · Invoices</Link>
           <div className="row" style={{ flexWrap: 'wrap' }}>
             <h1 className="title" style={{ fontSize: 26, lineHeight: '32px' }}>{inv.number}</h1>
             <StatusChip status={inv.status} />
             {late && <span className="chip tone-critical"><span className="dot" aria-hidden />Overdue</span>}
           </div>
-          <p className="muted">Issued {formatDate(inv.issueDate)} · due {formatDate(inv.dueDate)}{inv.poNumber ? ` · PO ${inv.poNumber}` : ''}</p>
+          <p className="muted">
+            Issued {formatDate(inv.issueDate)} · due {formatDate(inv.dueDate)}{inv.poNumber ? ` · PO ${inv.poNumber}` : ''}
+            {inv.quote && <> · from quote <Link className="mono" href={`${base}/quotes/${inv.quote.id}`}>{inv.quote.number}</Link></>}
+          </p>
         </div>
 
         {notice && (
@@ -77,11 +85,12 @@ function Invoice() {
             </div>
           </div>
           {inv.gross > 0 && (
-            <div className="paid-bar" role="img" aria-label={`${Math.round((paid / inv.gross) * 100)}% paid`}>
+            <div className="paid-bar" role="img" aria-label={`${Math.round((paid / inv.gross) * 100)}% paid${inv.credited ? `, ${Math.round((inv.credited / inv.gross) * 100)}% credited` : ''}`}>
               <span style={{ width: `${(paid / inv.gross) * 100}%` }} />
+              {inv.credited > 0 && <span className="credited" style={{ width: `${(inv.credited / inv.gross) * 100}%` }} />}
             </div>
           )}
-          {inv.expected && inv.expected.receive < inv.gross && open && (
+          {inv.expected && inv.expected.receive < inv.gross && open && inv.credited === 0 && (
             <p className="small muted">
               Expect <b className="figure" style={{ color: 'var(--ink)' }}>{formatMoney(inv.expected.receive)}</b> in your account: the client withholds{' '}
               {[inv.expected.incomeTax && `${formatMoney(inv.expected.incomeTax)} income tax`, inv.expected.vat && `${formatMoney(inv.expected.vat)} VAT`].filter(Boolean).join(' and ')}.
@@ -93,6 +102,11 @@ function Invoice() {
                 <Wallet size={18} aria-hidden /> Record payment
               </button>
             )}
+            {can('invoices:create') && inv.status !== 'void' && (
+              <button className={`btn ${open && !(inv.receipts !== undefined && can('payments:create')) ? 'btn-primary' : ''}`} onClick={() => setSharing(true)}>
+                <Send size={16} aria-hidden /> Send to client
+              </button>
+            )}
             <Link className="btn" href={`${base}/invoices/${inv.id}/print`} target="_blank" rel="noopener">
               <Printer size={16} aria-hidden /> PDF or print
             </Link>
@@ -100,6 +114,11 @@ function Invoice() {
               <Link className="btn btn-ghost" href={`${base}/invoices/new?from=${inv.id}`}>
                 <Copy size={16} aria-hidden /> Duplicate
               </Link>
+            )}
+            {open && can('invoices:edit') && (
+              <button className="btn btn-ghost" onClick={() => setCrediting(true)}>
+                <FileMinus size={16} aria-hidden /> Credit note
+              </button>
             )}
           </div>
         </section>
@@ -141,6 +160,26 @@ function Invoice() {
           </section>
         )}
 
+        {inv.creditNotes.length > 0 && (
+          <section className="stack" style={{ gap: 8 }}>
+            <h2 className="heading">Credit notes</h2>
+            {inv.creditNotes.map((n) => (
+              <Link key={n.id} href={`${base}/credit-notes/${n.id}`} className="client-card client-link">
+                <div className="client-avatar" aria-hidden style={{ background: 'var(--critical-soft)', color: 'var(--critical)' }}><FileMinus size={16} /></div>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontWeight: 600, color: 'var(--ink)' }}><span className="mono">{n.number}</span> · <span className="figure">−{formatMoney(n.gross)}</span></div>
+                  <div className="small muted">{formatDate(n.date)} · {n.reason}</div>
+                </div>
+              </Link>
+            ))}
+          </section>
+        )}
+
+        <section className="stack" style={{ gap: 10 }}>
+          <h2 className="heading">Activity</h2>
+          <DocTimeline events={inv.timeline} base={base} kind="invoice" />
+        </section>
+
         <details className="booking">
           <summary>How it was booked</summary>
           <div className="table-wrap" style={{ marginTop: 10 }}>
@@ -172,13 +211,40 @@ function Invoice() {
             scale="fit"
             doc={{
               number: inv.number, issueDate: inv.issueDate, dueDate: inv.dueDate, termsDays: inv.termsDays, poNumber: inv.poNumber,
-              client: c, lines: inv.lines, net: inv.net, vat: inv.vat, gross: inv.gross, paid, notes: inv.notes, status: inv.status,
+              client: c, lines: inv.lines, net: inv.net, vat: inv.vat, gross: inv.gross, paid, credited: inv.credited, notes: inv.notes, status: inv.status,
             }}
           />
         ) : (
           <div className="muted">Loading…</div>
         )}
       </aside>
+
+      <ShareDialog
+        open={sharing}
+        onClose={() => setSharing(false)}
+        onChanged={reload}
+        companyId={companyId}
+        companyName={inv.issuer?.tradingName || inv.issuer?.legalName || companyName}
+        kind="invoice"
+        docId={inv.id}
+        number={inv.number}
+        client={{ id: c?.id, name: inv.client, email: c?.email, contactName: c?.contactName }}
+        amount={inv.outstanding > 0 ? inv.outstanding : inv.gross}
+        date={inv.dueDate}
+      />
+      {crediting && (
+        <CreditNoteDialog
+          open={crediting}
+          onClose={() => setCrediting(false)}
+          companyId={companyId}
+          invoice={inv}
+          onIssued={(note) => {
+            setCrediting(false);
+            setNotice(`Credit note ${note.number} issued for ${formatMoney(note.gross)} and posted to your books.`);
+            reload();
+          }}
+        />
+      )}
 
       <PaymentDialog
         ref={dialog}

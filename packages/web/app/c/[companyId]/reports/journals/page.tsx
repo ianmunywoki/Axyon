@@ -1,8 +1,9 @@
 'use client';
 
-import { Check, X } from 'lucide-react';
+import { Check, CircleCheck, Plus, X } from 'lucide-react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useSearchParams } from 'next/navigation';
+import { Suspense } from 'react';
 import { useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { api, ApiError, type JournalRequest } from '@/lib/api';
@@ -13,6 +14,15 @@ const REASON = { control_account: 'Touches bank, receivables, payables or tax ac
 
 /** Manual journals waiting for a second person, and the ones already decided. */
 export default function JournalsPage() {
+  return (
+    <Suspense fallback={<main className="page muted">Loading…</main>}>
+      <Journals />
+    </Suspense>
+  );
+}
+
+function Journals() {
+  const params = useSearchParams();
   const { companyId } = useParams<{ companyId: string }>();
   const { data, error, reload } = useApi<JournalRequest[]>(`/v1/companies/${companyId}/journals/requests`);
   const [problem, setProblem] = useState<string | null>(null);
@@ -34,9 +44,12 @@ export default function JournalsPage() {
     <main className="page page-narrow">
       <div className="stack" style={{ gap: 4 }}>
         <Link href={`/c/${companyId}/reports`} className="small">← Reports</Link>
-        <h1 className="title">Journals</h1>
+        <div className="row-between"><h1 className="title">Journals</h1><Link className="btn btn-primary" href={`/c/${companyId}/reports/journals/new`}><Plus size={17} aria-hidden /> New journal</Link></div>
         <p className="lead" style={{ marginTop: 6 }}>Manual journals that touch money accounts, or are large, need a second person before they reach the books. Nobody approves their own.</p>
       </div>
+      {(params.get('sent') || params.get('posted')) && (
+        <div className="alert alert-success" role="status"><CircleCheck size={16} aria-hidden style={{ color: 'var(--success)' }} /><span>{params.get('sent') ? 'Sent for approval. It reaches the books once a second person approves it.' : 'Journal posted to the books.'}</span></div>
+      )}
       <ErrorNote message={error ?? problem} />
       <section className="stack" style={{ gap: 10 }}>
         <h2 className="heading">Waiting for approval</h2>

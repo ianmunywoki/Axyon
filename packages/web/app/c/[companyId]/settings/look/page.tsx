@@ -1,6 +1,6 @@
 'use client';
 
-import { CircleCheck, ImageUp, Trash2 } from 'lucide-react';
+import { CircleCheck, Grip, ImageUp, Images, Slash, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { BrandControlCard } from '@/components/BrandControlCard';
@@ -26,6 +26,8 @@ export default function CompanyLookPage() {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
+  const bgFile = useRef<HTMLInputElement>(null);
+  const [bgBusy, setBgBusy] = useState(false);
 
   useEffect(() => setDraft(look), [look]);
   const dirty = JSON.stringify(draft) !== JSON.stringify(look);
@@ -44,7 +46,7 @@ export default function CompanyLookPage() {
         method: 'PUT',
         body: {
           primaryColor: draft.primaryColor, secondaryColor: draft.secondaryColor, inkColor: draft.inkColor, neutralColor: draft.neutralColor,
-          actionSource: draft.actionSource, warmth: draft.warmth, pattern: draft.pattern, documentFooter: draft.documentFooter ?? '',
+          actionSource: draft.actionSource, warmth: draft.warmth, pattern: draft.pattern, patternStrength: draft.patternStrength, documentFooter: draft.documentFooter ?? '',
         },
       });
       await refreshLook();
@@ -72,6 +74,34 @@ export default function CompanyLookPage() {
       setSaved('Logo updated.');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not upload the logo.');
+    }
+  }
+
+  async function uploadBackground(f: File) {
+    setError(null);
+    setSaved(null);
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(f.type)) return setError('Use a JPEG, PNG or WebP picture.');
+    if (f.size > 15 * 1024 * 1024) return setError('That picture is over 15 MB. Choose a smaller one.');
+    setBgBusy(true);
+    try {
+      const dataUrl = await toBackgroundJpeg(f);
+      await api(`/v1/companies/${companyId}/settings/background`, { method: 'PUT', body: { dataUrl } });
+      await refreshLook();
+      setSaved('Background picture added. It now shows faintly behind every page.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Could not use that picture.');
+    } finally {
+      setBgBusy(false);
+    }
+  }
+
+  async function removeBackground() {
+    try {
+      await api(`/v1/companies/${companyId}/settings/background`, { method: 'DELETE' });
+      await refreshLook();
+      setSaved('Background picture removed.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not remove the picture.');
     }
   }
 
@@ -159,14 +189,45 @@ export default function CompanyLookPage() {
           </section>
 
           <section className="card stack" aria-labelledby="bg">
-            <h2 id="bg" className="heading" style={{ fontSize: 15 }}>Background and pattern</h2>
+            <h2 id="bg" className="heading" style={{ fontSize: 15 }}>Background</h2>
+            <p className="small muted" style={{ marginTop: -8 }}>Shown faintly at the top of every page in Axyon, for everyone in the company. Never printed on documents.</p>
+            <div className="seg-cards" role="radiogroup" aria-label="Background">
+              {([
+                { k: 'none', label: 'Plain', icon: Slash },
+                { k: 'dots', label: 'Brand dots', icon: Grip },
+                { k: 'image', label: 'Your picture', icon: Images },
+              ] as const).map((o) => {
+                const Icon = o.icon;
+                const on = draft.pattern === o.k;
+                const needsUpload = o.k === 'image' && !look.hasBackground;
+                return (
+                  <button key={o.k} type="button" role="radio" aria-checked={on} className="seg-card" onClick={() => (needsUpload ? bgFile.current?.click() : set({ pattern: o.k }))}>
+                    <span className={`seg-thumb ${o.k}`} style={o.k === 'image' && look.hasBackground ? { backgroundImage: `url("/v1/companies/${companyId}/background?v=${encodeURIComponent(look.backgroundVersion ?? '')}")` } : undefined}>
+                      {(o.k === 'none' || needsUpload) && <Icon size={18} aria-hidden />}
+                    </span>
+                    <span>{needsUpload ? 'Add a picture' : o.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <input ref={bgFile} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void uploadBackground(f); }} />
+            {draft.pattern !== 'none' && (
+              <label className="field">
+                <span className="label row-between"><span>Strength</span><span className="figure muted">{draft.patternStrength}%</span></span>
+                <input type="range" min={5} max={60} step={1} value={draft.patternStrength} onChange={(e) => set({ patternStrength: Number(e.target.value) })} style={{ accentColor: action }} />
+              </label>
+            )}
+            {look.hasBackground && (
+              <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <button type="button" className="btn btn-sm" disabled={bgBusy} onClick={() => bgFile.current?.click()}><ImageUp size={15} aria-hidden /> {bgBusy ? 'Preparing…' : 'Replace picture'}</button>
+                <button type="button" className="btn btn-sm btn-ghost" onClick={removeBackground}><Trash2 size={15} aria-hidden /> Remove picture</button>
+              </div>
+            )}
+            {bgBusy && !look.hasBackground && <p className="small muted" aria-live="polite">Preparing your picture…</p>}
+            <p className="small muted">A wide photo or texture works best, 2000 pixels across or more. Axyon redraws it in your browser as a clean JPEG (removing location and camera details) before it is uploaded.</p>
             <label className="field">
               <span className="label">Warmth, from your neutral colour</span>
               <input type="range" min={0} max={100} step={5} value={draft.warmth} onChange={(e) => set({ warmth: Number(e.target.value) })} style={{ accentColor: action }} />
-            </label>
-            <label className="row" style={{ cursor: 'pointer', fontSize: 13 }}>
-              <input type="checkbox" checked={draft.pattern === 'dots'} onChange={(e) => set({ pattern: e.target.checked ? 'dots' : 'none' })} style={{ width: 18, height: 18, accentColor: action }} />
-              Halftone dots in the primary colour, behind the Home greeting and on sign-in
             </label>
           </section>
 
@@ -183,7 +244,8 @@ export default function CompanyLookPage() {
         <div className="span-7 stack" style={{ gap: 18, ...previewVars }}>
           <div className="small muted" style={{ fontWeight: 600, letterSpacing: '.06em' }}>LIVE PREVIEW</div>
           <section aria-label="Home preview" style={{ position: 'relative', overflow: 'hidden', borderRadius: 20, padding: '22px 24px', background: 'color-mix(in srgb, var(--neutral) var(--warmth-pct), #fcfbf9)', boxShadow: 'var(--card-shadow)', color: '#0a0a0c' }}>
-            {draft.pattern === 'dots' && <div className="halftone" aria-hidden style={{ width: 380, height: 200, top: -20, right: -20, opacity: 0.25 }} />}
+            {draft.pattern === 'dots' && <div className="brand-backdrop dots" aria-hidden style={{ position: 'absolute', left: 0, height: '100%', opacity: draft.patternStrength / 100 }} />}
+            {draft.pattern === 'image' && look.hasBackground && <div className="brand-backdrop image" aria-hidden style={{ position: 'absolute', left: 0, height: '100%', opacity: draft.patternStrength / 100, backgroundImage: `url("/v1/companies/${companyId}/background?v=${encodeURIComponent(look.backgroundVersion ?? '')}")` }} />}
             <div className="row" style={{ position: 'relative' }}>
               <div style={{ width: 34, height: 34, borderRadius: 9, overflow: 'hidden', flex: 'none' }}>{logo}</div>
               <div style={{ flex: 1 }}><div className="small" style={{ color: '#6b6e76' }}>Thursday, 26 November</div><div style={{ fontSize: 24, lineHeight: '30px', fontWeight: 600, letterSpacing: '-0.02em', color: draft.inkColor }}>Good morning.</div></div>
@@ -230,4 +292,37 @@ export default function CompanyLookPage() {
       </div>
     </main>
   );
+}
+
+/**
+ * Redraw a picture as a JPEG no wider than 2000 pixels and under 2 MB. Redrawing drops metadata
+ * (location, camera) and anything hidden in the file, so only plain pixels reach the server.
+ */
+async function toBackgroundJpeg(f: File): Promise<string> {
+  let bmp: ImageBitmap;
+  try {
+    bmp = await createImageBitmap(f);
+  } catch {
+    throw new Error('That picture could not be read. Try a JPEG or PNG.');
+  }
+  if (bmp.width < 400 || bmp.height < 200) throw new Error('That picture is too small. Use one at least 1200 pixels across.');
+  let width = Math.min(2000, bmp.width);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const height = Math.round((bmp.height * width) / bmp.width);
+    if (height > 4000) {
+      width = Math.floor((4000 * bmp.width) / bmp.height);
+      continue;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(bmp, 0, 0, width, height);
+    const url = canvas.toDataURL('image/jpeg', attempt < 2 ? 0.82 : 0.72);
+    if (url.length * 0.75 < 1.9 * 1024 * 1024) return url;
+    width = Math.max(400, Math.round(width * 0.8));
+  }
+  throw new Error('That picture is too detailed to make small enough. Try another one.');
 }
