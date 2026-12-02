@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Database } from './db.js';
 import type { SecretBox } from './security/crypto.js';
 import { DEFAULT_PARAMS, type HashParams } from './security/password.js';
+import { tenancyFromEnv, type Tenancy } from './tenancy.js';
 
 export interface Deps {
   db: Database;
@@ -25,6 +26,8 @@ export interface Deps {
   publicUrl: string;
   /** Work started after a reply has gone (webhook processing). Tests wait on it. */
   later: (job: () => Promise<void>) => void;
+  /** Which email domains may hold an account here, and whether the deployment is private to one company. */
+  tenancy: Tenancy;
 }
 
 export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Deps> = {}): Deps {
@@ -43,6 +46,7 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
         job().catch((err) => console.error('Background job failed:', err instanceof Error ? err.message : err));
       });
     },
+    tenancy: tenancyFromEnv(process.env),
     ...overrides,
   };
 }
