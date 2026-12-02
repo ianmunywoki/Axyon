@@ -1,8 +1,10 @@
 'use client';
 
-import { CircleCheck, Laptop, ShieldCheck, Smartphone } from 'lucide-react';
+import { CircleCheck, Laptop, Smartphone } from 'lucide-react';
 import { useState } from 'react';
+import { RecoveryCodesCard } from '@/components/RecoveryCodesCard';
 import { useCompany } from '@/components/Shell';
+import { TwoStepCard } from '@/components/TwoStepCard';
 import { api, type SessionInfo } from '@/lib/api';
 import { useApi } from '@/lib/useApi';
 
@@ -17,7 +19,12 @@ export default function SecurityPage() {
   const { me } = useCompany();
   const { data, reload } = useApi<SessionInfo[]>('/v1/me/sessions');
   const [note, setNote] = useState<string | null>(null);
+  // Bumped after moving to a new phone, so the recovery-codes card loads its new count.
+  const [version, setVersion] = useState(0);
   const others = (data ?? []).filter((s) => !s.current);
+  const current = data?.find((s) => s.current);
+  // Signed in with a recovery code within the last 10 minutes: the password alone can start a move to a new phone.
+  const recentRecovery = current?.secondStep === 'recovery_code' && Boolean(current.secondStepAt) && Date.now() - Date.parse(current.secondStepAt!) < 10 * 60 * 1000;
 
   async function signOutOthers() {
     const r = await api<{ signedOut: number }>('/v1/me/sessions/sign-out-others', { method: 'POST', body: {} });
@@ -32,13 +39,15 @@ export default function SecurityPage() {
         <h1 className="title" style={{ marginTop: 8 }}>Sign-in and security</h1>
         <p className="lead" style={{ marginTop: 8 }}>{me.email}</p>
       </header>
-      <section className="card row" style={{ gap: 16, maxWidth: 760 }}>
-        <span style={{ width: 40, height: 40, borderRadius: 12, background: 'var(--success-soft)', color: 'var(--success)', display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' }}><ShieldCheck size={20} aria-hidden /></span>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 600 }}>Two-step sign-in is on</div>
-          <div className="small muted">Every sign-in asks for a code from your authenticator app. It can’t be turned off in Axyon. Passkeys arrive next.</div>
-        </div>
-      </section>
+      <TwoStepCard
+        email={me.email}
+        recentRecovery={recentRecovery}
+        onChanged={() => {
+          setVersion((v) => v + 1);
+          reload();
+        }}
+      />
+      <RecoveryCodesCard key={version} email={me.email} />
       <section className="stack" style={{ maxWidth: 760, gap: 12 }}>
         <div className="row-between">
           <h2 className="heading">Where you’re signed in</h2>
@@ -51,7 +60,7 @@ export default function SecurityPage() {
               <span style={{ color: 'var(--ink-muted)' }}>{/iPhone|Android/.test(s.device) ? <Smartphone size={20} aria-hidden /> : <Laptop size={20} aria-hidden />}</span>
               <div style={{ flex: 1 }}>
                 <div style={{ fontWeight: 600 }}>{s.device}{s.current && <span className="chip tone-success" style={{ marginLeft: 8 }}><span className="dot" />This device</span>}</div>
-                <div className="small muted">{ago(s.lastSeenAt)}{s.ip ? ` · ${s.ip}` : ''} · signed in {new Date(s.createdAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>
+                <div className="small muted">{ago(s.lastSeenAt)}{s.ip ? ` · ${s.ip}` : ''} · signed in {new Date(s.createdAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}{s.secondStep === 'recovery_code' && ' with a recovery code'}</div>
               </div>
             </div>
           ))}

@@ -648,6 +648,14 @@ export async function balanceSheet(sql: Sql, deps: Deps, actor: Actor, opts: { a
 
 // ------------------------------------------------------------- VAT summary
 
+/** "2026-11" → "2026-12". */
+const nextMonth = (month: string) => {
+  const [y, m] = month.split('-').map(Number) as [number, number];
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+};
+/** A month's VAT return and payment are due on the 20th of the month after. */
+const vatDueDate = (month: string) => `${nextMonth(month)}-20`;
+
 /** VAT month by month: sales by rate, output VAT, VAT clients withheld, and an estimate of what to pay KRA. */
 export async function vatSummary(sql: Sql, deps: Deps, actor: Actor, opts: { from?: string; to?: string } = {}) {
   assertCan(actor, 'reports', 'view');
@@ -670,9 +678,7 @@ export async function vatSummary(sql: Sql, deps: Deps, actor: Actor, opts: { fro
   const m = (key: string): Month => {
     let x = months.get(key);
     if (!x) {
-      const [y, mo] = key.split('-').map(Number) as [number, number];
-      const due = new Date(Date.UTC(y, mo, 20)).toISOString().slice(0, 10);
-      x = { month: key, standard: 0, reduced: 0, zero: 0, exempt: 0, outputVat: 0, inputVat: 0, withheld: 0, payable: 0, dueDate: due };
+      x = { month: key, standard: 0, reduced: 0, zero: 0, exempt: 0, outputVat: 0, inputVat: 0, withheld: 0, payable: 0, dueDate: vatDueDate(key) };
       months.set(key, x);
     }
     return x;
@@ -832,4 +838,77 @@ export async function cashFlow(sql: Sql, deps: Deps, actor: Actor, opts: { from?
     totals: list.reduce((t, m) => ({ clients: t.clients + m.clients, suppliers: t.suppliers + m.suppliers, payroll: t.payroll + m.payroll, transfers: t.transfers + m.transfers, other: t.other + m.other }), { clients: 0, suppliers: 0, payroll: 0, transfers: 0, other: 0 }),
     accounts: accounts.map((a) => ({ code: a.code, name: a.name, balance: Number(a.v) })),
   };
+}
+
+// --------------------------------------------------------- report glimpses
+
+/**
+ * One live figure per report, for the Reports page. Each is taken from the report it stands for,
+ * run as that report opens by default, so the two always agree. A figure is left out when the
+ * person could not open its report.
+ */
+export interface ReportGlimpse {
+  asOf: string;
+  /** Profit and loss: profit after tax this month so far, accrual basis. Negative is a loss. */
+  profit?: { from: string; to: string; amount: number };
+  /** Cash flow: bank, M-Pesa, Paystack clearing and petty cash together, today. */
+  cash?: { amount: number };
+  /** Money owed by age: what clients owe past the due date, and on how many invoices. */
+  overdue?: { amount: number; invoices: number };
+  /** VAT summary: the next return, the month it covers and the estimate to pay. Negative is a credit. */
+  vat?: { month: string; dueDate: string; payable: number };
+  /** Withholding certificates still to collect, and the tax they release. */
+  withholding?: { count: number; amount: number };
+  /** Balance sheet: assets less liabilities, today. */
+  netAssets?: { amount: number };
+  /** Trial balance: whether debits equal credits. Difference is debits less credits. */
+  trialBalance?: { balanced: boolean; difference: number };
+  /** Journals: manual journals waiting for a second person. */
+  journals?: { waiting: number };
+}
+
+export async function reportGlimpse(sql: Sql, deps: Deps, actor: Actor): Promise<ReportGlimpse> {
+  const asOf = kenyaDate(deps.now());
+  const out: ReportGlimpse = { asOf };
+
+  if (actor.can('reports', 'view')) {
+    const pl = await profitAndLossReport(sql, deps, actor);
+    out.profit = { from: pl.from, to: pl.to, amount: pl.totals.profitAfterTax };
+
+    out.cash = { amount: (await cashFlow(sql, deps, actor, {})).closing };
+
+    const aged = await agedReceivables(sql, deps, actor);
+    out.overdue = {
+      amount: aged.total - aged.totals.current,
+      invoices: aged.clients.reduce((n, c) => n + c.invoices.filter((i) => i.bucket !== 'current').length, 0),
+    };
+
+    // The return due next: last month's until its 20th has passed, then this month's (still adding up).
+    const thisMonth = asOf.slice(0, 7);
+    const lastMonth = addDays(`${thisMonth}-01`, -1).slice(0, 7);
+    const month = vatDueDate(lastMonth) >= asOf ? lastMonth : thisMonth;
+    const monthEnd = addDays(`${nextMonth(month)}-01`, -1);
+    const vat = await vatSummary(sql, deps, actor, { from: `${month}-01`, to: monthEnd < asOf ? monthEnd : asOf });
+    const row = vat.months.find((m) => m.month === month);
+    const { rows: company } = await sql.query<{ vat_registered: boolean }>(`select vat_registered from companies`);
+    // As on Home: shown for a company that files VAT, or one that has charged or paid some.
+    if (company[0]?.vat_registered || row?.outputVat || row?.inputVat || row?.withheld) {
+      out.vat = { month, dueDate: vatDueDate(month), payable: row?.payable ?? 0 };
+    }
+
+    const wht = await whtCertificates(sql, actor);
+    out.withholding = { count: wht.pendingCount, amount: wht.pendingTotal };
+
+    const bs = await balanceSheet(sql, deps, actor);
+    out.netAssets = { amount: bs.totals.assets - bs.totals.liabilities };
+
+    const tb = await trialBalance(sql, deps, actor);
+    out.trialBalance = { balanced: tb.balanced, difference: tb.totals.closingDebit - tb.totals.closingCredit };
+  }
+
+  if (actor.can('journals', 'view')) {
+    const { rows } = await sql.query<{ n: number }>(`select count(*)::int as n from journal_requests where status = 'pending'`);
+    out.journals = { waiting: rows[0]!.n };
+  }
+  return out;
 }

@@ -3,15 +3,26 @@
 import { Archive, CircleCheck, Pencil, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useState } from 'react';
+import { Suspense, useRef, useState } from 'react';
 import { ClientForm } from '@/components/ClientForm';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
+import { SortTh } from '@/components/SortTh';
 import { StatusChip } from '@/components/StatusChip';
 import { api, type ClientDetail } from '@/lib/api';
-import { CHANNELS, countryName, termsLabel } from '@/lib/labels';
+import { CHANNELS, countryName, invoiceStatusRank, termsLabel } from '@/lib/labels';
 import { formatDate, formatMoney } from '@/lib/money';
+import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+
+const COLUMNS: Record<'number' | 'issued' | 'due' | 'status' | 'amount' | 'owed', Column<ClientDetail['invoices'][number]>> = {
+  number: { value: (i) => i.number },
+  issued: { value: (i) => i.issueDate, first: 'desc' },
+  due: { value: (i) => i.dueDate, first: 'desc' },
+  status: { value: (i) => invoiceStatusRank(i.status, i.overdue) },
+  amount: { value: (i) => i.gross, first: 'desc' },
+  owed: { value: (i) => i.outstanding, first: 'desc' },
+};
 
 export default function ClientPage() {
   return (
@@ -29,6 +40,9 @@ function ClientView() {
   const { data, error, reload } = useApi<ClientDetail>(`/v1/companies/${companyId}/clients/${clientId}`);
   const [editing, setEditing] = useState(false);
   const base = `/c/${companyId}`;
+  const { sorted, sort, toggle } = useSort('client-invoices', data?.invoices, COLUMNS, { key: 'number', dir: 'desc' });
+  const body = useRef<HTMLTableSectionElement>(null);
+  useRowMotion(body, sorted.map((i) => i.id).join());
 
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
   if (!data) return <main className="page muted" aria-busy>Loading…</main>;
@@ -121,10 +135,19 @@ function ClientView() {
         ) : (
           <div className="table-wrap">
             <table className="table">
-              <thead><tr><th>Number</th><th>Issued</th><th>Due</th><th>Status</th><th className="num">Amount</th><th className="num">Still owed</th></tr></thead>
-              <tbody>
-                {data.invoices.map((i) => (
-                  <tr key={i.id} className="link" onClick={() => router.push(`${base}/invoices/${i.id}`)}>
+              <thead>
+                <tr>
+                  <SortTh k="number" sort={sort} onSort={toggle}>Number</SortTh>
+                  <SortTh k="issued" sort={sort} onSort={toggle}>Issued</SortTh>
+                  <SortTh k="due" sort={sort} onSort={toggle}>Due</SortTh>
+                  <SortTh k="status" sort={sort} onSort={toggle}>Status</SortTh>
+                  <SortTh k="amount" sort={sort} onSort={toggle} num>Amount</SortTh>
+                  <SortTh k="owed" sort={sort} onSort={toggle} num>Still owed</SortTh>
+                </tr>
+              </thead>
+              <tbody ref={body}>
+                {sorted.map((i) => (
+                  <tr key={i.id} data-key={i.id} className="link" onClick={() => router.push(`${base}/invoices/${i.id}`)}>
                     <td className="mono"><Link href={`${base}/invoices/${i.id}`}>{i.number}</Link></td>
                     <td>{formatDate(i.issueDate)}</td>
                     <td style={i.overdue ? { color: 'var(--critical)' } : undefined}>{formatDate(i.dueDate)}</td>

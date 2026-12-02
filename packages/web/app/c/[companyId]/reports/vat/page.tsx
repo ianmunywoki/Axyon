@@ -3,13 +3,27 @@
 import { CalendarClock, Download } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
+import { SortTh } from '@/components/SortTh';
 import type { VatSummaryData } from '@/lib/api';
 import { todayIso } from '@/lib/money';
 import { amt, downloadCsv, shortDate } from '@/lib/periods';
+import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+
+const COLUMNS: Record<'month' | 'standard' | 'reduced' | 'zeroExempt' | 'output' | 'input' | 'withheld' | 'payable' | 'due', Column<VatSummaryData['months'][number]>> = {
+  month: { value: (m) => m.month, first: 'desc' },
+  standard: { value: (m) => m.standard, first: 'desc' },
+  reduced: { value: (m) => m.reduced, first: 'desc' },
+  zeroExempt: { value: (m) => m.zero + m.exempt, first: 'desc' },
+  output: { value: (m) => m.outputVat, first: 'desc' },
+  input: { value: (m) => m.inputVat, first: 'desc' },
+  withheld: { value: (m) => m.withheld, first: 'desc' },
+  payable: { value: (m) => m.payable, first: 'desc' },
+  due: { value: (m) => m.dueDate, first: 'desc' },
+};
 
 const monthName = (ym: string) => new Date(`${ym}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const daysTo = (d: string) => Math.round((Date.parse(`${d}T00:00:00Z`) - Date.parse(`${todayIso()}T00:00:00Z`)) / 86_400_000);
@@ -26,6 +40,9 @@ export default function VatPage() {
   const [from, setFrom] = useState(sixMonthsAgo());
   const [to, setTo] = useState(todayIso());
   const { data: v, error } = useApi<VatSummaryData>(`/v1/companies/${companyId}/reports/vat?from=${from}&to=${to}`);
+  const { sorted, sort, toggle } = useSort('vat', v?.months, COLUMNS, { key: 'month', dir: 'asc' });
+  const body = useRef<HTMLTableSectionElement>(null);
+  useRowMotion(body, sorted.map((m) => m.month).join());
   const thisMonth = todayIso().slice(0, 7);
   // The return due next (on or after today), and the one before it.
   const due = v?.months.find((m) => m.dueDate >= todayIso()) ?? null;
@@ -83,12 +100,22 @@ export default function VatPage() {
         <div className="table-wrap">
           <table className="table">
             <thead>
-              <tr><th>Month</th><th className="num">Sales 16%</th><th className="num">Sales 8%</th><th className="num">Zero and exempt</th><th className="num">VAT charged</th><th className="num">VAT on costs</th><th className="num">Withheld by clients</th><th className="num">To pay</th><th>Due</th></tr>
+              <tr>
+                <SortTh k="month" sort={sort} onSort={toggle}>Month</SortTh>
+                <SortTh k="standard" sort={sort} onSort={toggle} num>Sales 16%</SortTh>
+                <SortTh k="reduced" sort={sort} onSort={toggle} num>Sales 8%</SortTh>
+                <SortTh k="zeroExempt" sort={sort} onSort={toggle} num>Zero and exempt</SortTh>
+                <SortTh k="output" sort={sort} onSort={toggle} num>VAT charged</SortTh>
+                <SortTh k="input" sort={sort} onSort={toggle} num>VAT on costs</SortTh>
+                <SortTh k="withheld" sort={sort} onSort={toggle} num>Withheld by clients</SortTh>
+                <SortTh k="payable" sort={sort} onSort={toggle} num>To pay</SortTh>
+                <SortTh k="due" sort={sort} onSort={toggle}>Due</SortTh>
+              </tr>
             </thead>
-            <tbody>
+            <tbody ref={body}>
               {v.months.length === 0 && <tr><td colSpan={9} className="muted">No VAT in this period.</td></tr>}
-              {v.months.map((m) => (
-                <tr key={m.month} className={m.month === thisMonth ? 'vat-open' : undefined}>
+              {sorted.map((m) => (
+                <tr key={m.month} data-key={m.month} className={m.month === thisMonth ? 'vat-open' : undefined}>
                   <td>{monthName(m.month)}{m.month === thisMonth && <span className="tag" style={{ marginLeft: 6 }}>So far</span>}</td>
                   <td className="num figure">{amt(m.standard)}</td>
                   <td className="num figure">{amt(m.reduced)}</td>

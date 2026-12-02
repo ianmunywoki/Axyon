@@ -2,6 +2,11 @@ import '@fontsource-variable/inter';
 import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
 import './globals.css';
+import './viz.css';
+import './viz-sales.css';
+import './viz-spend.css';
+import './reports-hub.css';
+import './command.css';
 
 export const metadata: Metadata = {
   title: { default: 'Axyon', template: '%s · Axyon' },

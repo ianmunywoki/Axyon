@@ -6,10 +6,19 @@ import { useParams } from 'next/navigation';
 import { useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
+import { SortTh } from '@/components/SortTh';
 import { api, ApiError, type CatalogueItem, type VatCode } from '@/lib/api';
 import { DIVISIONS, REVENUE_ACCOUNTS, VAT_OPTIONS } from '@/lib/labels';
 import { formatMoney, parseMoney } from '@/lib/money';
+import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+
+const COLUMNS: Record<'name' | 'division' | 'vat' | 'price', Column<CatalogueItem>> = {
+  name: { value: (i) => i.name },
+  division: { value: (i) => i.division },
+  vat: { value: (i) => VAT_OPTIONS.findIndex((v) => v.value === i.vat) },
+  price: { value: (i) => i.unitPrice, first: 'desc' },
+};
 
 type Form = { id?: string; name: string; description: string; unit: string; price: string; vat: VatCode; revenueAccount: string; division: string; active: boolean };
 const blank: Form = { name: '', description: '', unit: '', price: '', vat: 'standard', revenueAccount: '4000', division: '', active: true };
@@ -24,6 +33,9 @@ export default function ServicesPage() {
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const editable = can('invoices:edit');
+  const { sorted, sort, toggle } = useSort('services', data, COLUMNS, { key: 'name', dir: 'asc' });
+  const body = useRef<HTMLTableSectionElement>(null);
+  useRowMotion(body, sorted.map((i) => i.id).join());
 
   function edit(item?: CatalogueItem) {
     setProblem(null);
@@ -69,10 +81,18 @@ export default function ServicesPage() {
       ) : (
         <div className="table-wrap">
           <table className="table">
-            <thead><tr><th>Service</th><th>Division</th><th>VAT</th><th className="num">Price</th><th /></tr></thead>
-            <tbody>
-              {(data ?? []).map((i) => (
-                <tr key={i.id} style={i.active ? undefined : { opacity: 0.55 }}>
+            <thead>
+              <tr>
+                <SortTh k="name" sort={sort} onSort={toggle}>Service</SortTh>
+                <SortTh k="division" sort={sort} onSort={toggle}>Division</SortTh>
+                <SortTh k="vat" sort={sort} onSort={toggle}>VAT</SortTh>
+                <SortTh k="price" sort={sort} onSort={toggle} num>Price</SortTh>
+                <th />
+              </tr>
+            </thead>
+            <tbody ref={body}>
+              {sorted.map((i) => (
+                <tr key={i.id} data-key={i.id} style={i.active ? undefined : { opacity: 0.55 }}>
                   <td>
                     <b style={{ fontWeight: 600 }}>{i.name}</b>{!i.active && <span className="tag" style={{ marginLeft: 8 }}>Hidden</span>}
                     {i.description && <span className="small muted" style={{ display: 'block' }}>{i.description}</span>}

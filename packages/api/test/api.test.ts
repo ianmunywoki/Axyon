@@ -17,13 +17,15 @@ const tick = (seconds: number) => (nowMs += seconds * 1000);
 let pg: PGlite;
 let app: FastifyInstance;
 
-/** A client that keeps its session cookie, like a browser. */
+/** A client that keeps its session cookie, like a browser, from one network address. */
 class Client {
   cookie?: string;
+  constructor(readonly ip = '127.0.0.1') {}
   async req(method: 'GET' | 'POST', url: string, body?: unknown, headers: Record<string, string> = {}) {
     const res = await app.inject({
       method,
       url,
+      remoteAddress: this.ip,
       ...(body !== undefined ? { payload: body as object } : {}),
       headers: { ...(this.cookie ? { cookie: `${SESSION_COOKIE}=${this.cookie}` } : {}), ...headers },
     });
@@ -128,7 +130,8 @@ describe('sign-up and sign-in', () => {
 
     const before = c.cookie;
     const ok = await c.post('/v1/auth/mfa/verify', { code: totp(secret, nowMs) });
-    expect(ok.body).toEqual({ next: 'done' });
+    // Finishing setup also hands over the first recovery codes, once (see recovery-codes.test.ts).
+    expect(ok.body).toEqual({ next: 'done', recoveryCodes: expect.any(Array) });
     expect(c.cookie).not.toBe(before); // session rotated after MFA
 
     const me = await c.get('/v1/me');
@@ -172,15 +175,18 @@ describe('sign-up and sign-in', () => {
     expect(token).not.toBe(live);
   });
 
-  it('locks an account after five wrong passwords, even for the right one', async () => {
+  it('holds back an address after five wrong passwords for an email, without locking the owner out elsewhere', async () => {
     const victim = { ...RADD, email: 'lock@example.co.ke', companyName: 'Lock Test Ltd', kraPin: undefined };
     await new Client().post('/v1/signup', victim);
-    const c = new Client();
-    for (let i = 0; i < 5; i++) await c.post('/v1/auth/login', { email: victim.email, password: 'Totally wrong password' });
-    const res = await c.post('/v1/auth/login', { email: victim.email, password: victim.password });
-    expect(res.status).toBe(429);
+    // Documentation addresses (TEST-NET), so each is a distinct client.
+    const guesser = new Client('203.0.113.10');
+    for (let i = 0; i < 5; i++) expect((await guesser.post('/v1/auth/login', { email: victim.email, password: 'Totally wrong password' })).status).toBe(401);
+    // That address, for that email, waits 15 minutes, even with the right password...
+    expect((await guesser.post('/v1/auth/login', { email: victim.email, password: victim.password })).status).toBe(429);
+    // ...but the account isn't locked: the owner, somewhere else, signs in.
+    expect((await new Client('198.51.100.20').post('/v1/auth/login', { email: victim.email, password: victim.password })).status).toBe(200);
     tick(16 * 60);
-    expect((await c.post('/v1/auth/login', { email: victim.email, password: victim.password })).status).toBe(200);
+    expect((await guesser.post('/v1/auth/login', { email: victim.email, password: victim.password })).status).toBe(200);
   });
 });
 

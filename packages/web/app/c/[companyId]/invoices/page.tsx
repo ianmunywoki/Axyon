@@ -3,14 +3,30 @@
 import { FileText, List, Plus, Search } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { SalesTabs } from '@/components/SalesTabs';
+import { SortTh } from '@/components/SortTh';
 import { StatusChip } from '@/components/StatusChip';
+import { invoiceInPick, invoiceLit, invoicePickLabel, isUnpaid, lateDays, Lifelines } from '@/components/viz/Lifelines';
+import { PickChip } from '@/components/viz/VizFrame';
 import type { InvoiceSummary } from '@/lib/api';
-import { formatDate, formatMoney } from '@/lib/money';
+import { invoiceStatusRank } from '@/lib/labels';
+import { type Pick, useLinked, useReducedMotion } from '@/lib/linked';
+import { formatDate, formatMoney, todayIso } from '@/lib/money';
+import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+
+const COLUMNS: Record<'number' | 'client' | 'issued' | 'due' | 'status' | 'amount' | 'owed', Column<InvoiceSummary>> = {
+  number: { value: (i) => i.number },
+  client: { value: (i) => i.client },
+  issued: { value: (i) => i.issueDate, first: 'desc' },
+  due: { value: (i) => i.dueDate, first: 'desc' },
+  status: { value: (i) => invoiceStatusRank(i.status, i.daysOverdue > 0) },
+  amount: { value: (i) => i.gross, first: 'desc' },
+  owed: { value: (i) => i.outstanding, first: 'desc' },
+};
 
 const FILTERS = [
   { value: '', label: 'All' },
@@ -36,11 +52,20 @@ function Invoices() {
   const [q, setQ] = useState('');
   // One request; filters, search and the summary all come from the same list, so they always agree.
   const { data: all, error, loading } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?limit=500`);
+  // The visual and the table share one hover and one pick (kept in the address as ?pick=).
+  const linked = useLinked();
+  const { hover, setHover, setPick } = linked;
+  // Only picks this page knows (one invoice, or every overdue one); anything else in the address is ignored.
+  const pick = linked.pick && (linked.pick.kind === 'invoice' || linked.pick.kind === 'overdue') ? linked.pick : null;
+  const reduce = useReducedMotion();
+  const today = todayIso();
+  const pickedHere = useRef(false);
 
-  const open = (all ?? []).filter((i) => i.outstanding > 0 && i.status !== 'void');
-  const overdue = open.filter((i) => i.daysOverdue > 0);
+  const open = (all ?? []).filter(isUnpaid);
+  const overdue = open.filter((i) => lateDays(i, today) > 0);
   const data = useMemo(() => {
-    let list = all ?? [];
+    // A pick from the visual narrows first; the filters and search then apply as usual.
+    let list = (all ?? []).filter((i) => invoiceInPick(i, pick, today));
     if (status === 'open') list = list.filter((i) => i.outstanding > 0 && i.status !== 'void');
     if (status === 'overdue') list = list.filter((i) => i.daysOverdue > 0);
     if (status === 'paid') list = list.filter((i) => i.status === 'paid');
@@ -48,8 +73,28 @@ function Invoices() {
     const needle = q.trim().toLowerCase();
     if (needle) list = list.filter((i) => [i.number, i.client, i.clientCode ?? ''].some((s) => s.toLowerCase().includes(needle)));
     return list;
-  }, [all, status, q]);
+  }, [all, status, q, pick, today]);
+  const { sorted, sort, toggle } = useSort('invoices', data, COLUMNS, { key: 'number', dir: 'desc' });
+  const body = useRef<HTMLTableSectionElement>(null);
+  useRowMotion(body, sorted.map((i) => i.id).join());
   const base = `/c/${companyId}/invoices`;
+
+  // Picking in the visual shows that invoice (or group) whatever the filters were, and brings
+  // the first matching row into view if it is below the fold.
+  const choose = (p: Pick | null) => {
+    const same = !!p && !!pick && p.kind === pick.kind && p.id === pick.id;
+    if (p && !same) {
+      setStatus('');
+      setQ('');
+      pickedHere.current = true;
+    }
+    setPick(p);
+  };
+  useEffect(() => {
+    if (!pickedHere.current) return;
+    pickedHere.current = false;
+    body.current?.querySelector('tr')?.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+  }, [pick, reduce]);
 
   return (
     <main className="page page-narrow">
@@ -77,6 +122,17 @@ function Invoices() {
         ) : ' '}
       </p>
 
+      {all && (
+        <Lifelines
+          invoices={all}
+          today={today}
+          base={base}
+          linked={linked}
+          onPick={choose}
+          newHref={can('invoices:create') && all.length > 0 ? `${base}/new` : undefined}
+        />
+      )}
+
       <div className="row-between">
         <div className="segmented" role="group" aria-label="Filter invoices">
           {FILTERS.map((f) => (
@@ -94,31 +150,42 @@ function Invoices() {
 
       <ReviewPayments companyId={companyId} />
       <ErrorNote message={error} />
+      <PickChip pick={pick} label={invoicePickLabel(pick, all)} onClear={() => setPick(null)} />
 
       {data.length === 0 && !loading ? (
         <div className="card empty">
           <FileText size={24} aria-hidden className="muted" />
-          <p className="heading">{status || q ? 'Nothing matches' : 'No invoices yet'}</p>
-          {!status && !q && <p className="muted">Issue your first invoice. Axyon works out the VAT and posts it to your books.</p>}
-          {!status && !q && can('invoices:create') && <Link className="btn btn-primary" href={`${base}/new`}>New invoice</Link>}
+          <p className="heading">{status || q || pick ? 'Nothing matches' : 'No invoices yet'}</p>
+          {!status && !q && !pick && <p className="muted">Issue your first invoice. Axyon works out the VAT and posts it to your books.</p>}
+          {!status && !q && !pick && can('invoices:create') && <Link className="btn btn-primary" href={`${base}/new`}>New invoice</Link>}
         </div>
       ) : (
         <div className="table-wrap">
           <table className="table" aria-busy={loading}>
             <thead>
               <tr>
-                <th>Number</th>
-                <th>Client</th>
-                <th>Issued</th>
-                <th>Due</th>
-                <th>Status</th>
-                <th className="num">Amount</th>
-                <th className="num">Still owed</th>
+                <SortTh k="number" sort={sort} onSort={toggle}>Number</SortTh>
+                <SortTh k="client" sort={sort} onSort={toggle}>Client</SortTh>
+                <SortTh k="issued" sort={sort} onSort={toggle}>Issued</SortTh>
+                <SortTh k="due" sort={sort} onSort={toggle}>Due</SortTh>
+                <SortTh k="status" sort={sort} onSort={toggle}>Status</SortTh>
+                <SortTh k="amount" sort={sort} onSort={toggle} num>Amount</SortTh>
+                <SortTh k="owed" sort={sort} onSort={toggle} num>Still owed</SortTh>
               </tr>
             </thead>
-            <tbody>
-              {data.map((inv) => (
-                <tr key={inv.id} className="link" onClick={() => router.push(`${base}/${inv.id}`)}>
+            <tbody ref={body}>
+              {sorted.map((inv) => (
+                <tr
+                  key={inv.id}
+                  data-key={inv.id}
+                  className="link"
+                  data-hot={invoiceLit(inv, hover, today) ? '' : undefined}
+                  onClick={() => router.push(`${base}/${inv.id}`)}
+                  onMouseEnter={() => setHover(inv.id)}
+                  onMouseLeave={() => setHover(null)}
+                  onFocus={() => setHover(inv.id)}
+                  onBlur={() => setHover(null)}
+                >
                   <td className="mono"><Link href={`${base}/${inv.id}`}>{inv.number}</Link></td>
                   <td>
                     {inv.client}
@@ -135,6 +202,14 @@ function Invoices() {
                 </tr>
               ))}
             </tbody>
+            {sorted.length > 1 && (
+              <tfoot>
+                <tr>
+                  <td colSpan={6}>Still owed on these {sorted.length} invoices</td>
+                  <td className="num figure">{formatMoney(sorted.reduce((t, i) => t + i.outstanding, 0))}</td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
       )}

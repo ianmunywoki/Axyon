@@ -373,6 +373,45 @@ export interface SessionInfo {
   lastSeenAt: string;
   ip: string | null;
   device: string;
+  /** How the session passed two-step sign-in, and when. */
+  secondStep: 'totp' | 'recovery_code' | null;
+  secondStepAt: string | null;
+}
+
+/** The second step of sign-in. Codes come only when that code finished setting up the authenticator. */
+export interface MfaVerifyResult {
+  next: 'done';
+  recoveryCodes?: string[];
+}
+
+/** Sign-in with a recovery code instead of the authenticator. */
+export interface RecoverySignInResult {
+  next: 'done';
+  recoveryCodesLeft: number;
+  /** Other sessions ended by this sign-in. */
+  signedOutOthers: number;
+}
+
+/** Moving to a new phone, step 1: the new key, staged until a code from it is confirmed. */
+export interface NewPhoneStart {
+  secret: string;
+  otpauthUri: string;
+  expiresAt: string;
+  via: 'totp' | 'recovery_code' | 'recent_recovery_sign_in';
+}
+
+/** Moving to a new phone, step 2: done. New recovery codes, shown once. */
+export interface NewPhoneDone {
+  recoveryCodes: string[];
+  createdAt: string;
+  signedOutOthers: number;
+}
+
+/** How many recovery codes are left; never the codes. `total` 0 means none were ever made. */
+export interface RecoveryCodeStatus {
+  remaining: number;
+  total: number;
+  createdAt: string | null;
 }
 
 // ------------------------------------------------------- documents, phase 3
@@ -504,6 +543,22 @@ export interface WhtData {
   pendingTotal: number;
   pendingCount: number;
   canRecord: boolean;
+}
+
+/** One live figure per report for the Reports page. A field is missing when the person cannot open that report. */
+export interface ReportGlimpse {
+  asOf: string;
+  /** Profit after tax this month so far, accrual basis. Negative is a loss. */
+  profit?: { from: string; to: string; amount: number };
+  cash?: { amount: number };
+  overdue?: { amount: number; invoices: number };
+  /** The next VAT return. Negative payable is a credit carried forward. */
+  vat?: { month: string; dueDate: string; payable: number };
+  withholding?: { count: number; amount: number };
+  netAssets?: { amount: number };
+  /** Difference is debits less credits. */
+  trialBalance?: { balanced: boolean; difference: number };
+  journals?: { waiting: number };
 }
 
 // --------------------------------------------------------------- money out

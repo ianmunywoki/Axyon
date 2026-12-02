@@ -1,11 +1,12 @@
 'use client';
 
-import { BarChart3, Building2, Check, FileText, Home, LogOut, Receipt, Settings, ShieldCheck, Users } from 'lucide-react';
+import { BarChart3, Building2, Check, FileText, Home, LogOut, Receipt, Search, Settings, ShieldCheck, Users } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
 import { api, signInRedirect, type Look, type Me } from '@/lib/api';
 import { initials, lookVars } from '@/lib/brand';
+import { CommandBar, commandBarShortcut, openCommandBar } from './CommandBar';
 import { ThemeSwitch } from './ThemeSwitch';
 
 interface CompanyCtx {
@@ -89,7 +90,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   async function signOut() {
     // Unfinished drafts are kept on this device only; a shared computer should not keep them after sign-out.
     try {
-      for (const k of Object.keys(localStorage)) if (k.startsWith('axyon.draft.')) localStorage.removeItem(k);
+      for (const k of Object.keys(localStorage)) if (k.startsWith('axyon.draft.') || k.startsWith('axyon.recent.')) localStorage.removeItem(k);
     } catch {
       /* storage blocked */
     }
@@ -106,18 +107,25 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
           ) : (
             <div className="rail-initials" style={{ background: look.primaryColor }} aria-label={company.legalName}>{initials(company.legalName)}</div>
           )}
-          {items.filter((i) => i.show).map((i) => {
-            const under = (h: string) => pathname === h || pathname.startsWith(`${h}/`);
-            const active = i.exact ? pathname === i.href : under(i.href) || ('also' in i && (i.also as string[]).some(under));
-            const Icon = i.icon;
-            return (
-              <Link key={i.href} href={i.href} className="rail-item" aria-label={i.label} aria-current={active ? 'page' : undefined}>
-                <Icon size={20} strokeWidth={1.7} aria-hidden />
-                <span className="tip">{i.label}</span>
-              </Link>
-            );
-          })}
-          <div className="spacer" />
+          <RailDock path={pathname}>
+            {items.filter((i) => i.show).map((i) => {
+              const under = (h: string) => pathname === h || pathname.startsWith(`${h}/`);
+              const active = i.exact ? pathname === i.href : under(i.href) || ('also' in i && (i.also as string[]).some(under));
+              const Icon = i.icon;
+              return (
+                <Link key={i.href} href={i.href} className="rail-item dock-item" aria-label={i.label} aria-current={active ? 'page' : undefined}>
+                  <span className="dock-icon"><Icon size={20} strokeWidth={1.7} aria-hidden /></span>
+                  <span className="dock-label" aria-hidden>{i.label}</span>
+                  <span className="tip">{i.label}</span>
+                </Link>
+              );
+            })}
+          </RailDock>
+          <div className="rail-foot">
+          <button className="rail-item rail-button" aria-label="Search and go to" aria-keyshortcuts="Meta+K Control+K" onClick={openCommandBar}>
+            <Search size={20} strokeWidth={1.7} aria-hidden />
+            <span className="tip">Search and go to · <SearchKeys /></span>
+          </button>
           <ThemeSwitch />
           <Link href={`${base}/settings`} className="rail-item" aria-label="Settings" aria-current={pathname.startsWith(`${base}/settings`) ? 'page' : undefined}>
             <Settings size={20} strokeWidth={1.7} aria-hidden />
@@ -150,12 +158,157 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
               </div>
             )}
           </div>
+          </div>
         </nav>
         <BrandBackdrop look={look} companyId={companyId} />
-        <div className="shell-main">{children}</div>
+        <CommandBar />
+        {/* Moving between pages: the old page fades and the new one rises 8px into place (160ms).
+            The rail stays still as the anchor. Same-page changes (sorting, picks) never animate here. */}
+        <div className="shell-main">
+          <ViewTransition key={pathname} enter="page-in" exit="page-out" default="none">
+            <div>{children}</div>
+          </ViewTransition>
+        </div>
       </div>
     </Ctx.Provider>
   );
+}
+
+/**
+ * The main menu, centred on the screen in the rail. With a mouse, icons near the pointer grow
+ * like the macOS Dock: 1 + 0.45 x cos^2 of the distance (out to 120px) from each icon's resting
+ * centre, so the menu never chases the pointer. Each frame eases 28% of the way to its target,
+ * written straight to the elements (no re-render). The nearest icon shows its name underneath;
+ * a small pill on the rail's edge marks the page you're on. Keyboard focus grows the focused
+ * icon and Up/Down move between them. Off for touch, narrow screens and reduced motion, where
+ * the plain tooltip remains.
+ */
+function RailDock({ children, path }: { children: React.ReactNode; path: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const pill = useRef<HTMLSpanElement>(null);
+  const on = useRef(false);
+  const state = useRef({ target: [] as number[], now: [] as number[], near: -1, frame: 0 });
+  const PITCH = 52; // resting slot (48) + gap (4)
+  const RANGE = 120;
+
+  const placePill = useCallback(() => {
+    const box = ref.current;
+    const p = pill.current;
+    if (!box || !p) return;
+    const active = box.querySelector<HTMLElement>('.dock-item[aria-current="page"] .dock-icon');
+    if (!active) {
+      p.style.opacity = '0';
+      return;
+    }
+    const top = active.getBoundingClientRect().top - box.getBoundingClientRect().top + active.offsetHeight / 2 - 9;
+    p.style.opacity = '1';
+    p.style.transform = `translateY(${top.toFixed(1)}px)`;
+  }, []);
+
+  const tick = useCallback(() => {
+    const box = ref.current;
+    const st = state.current;
+    if (!box) return;
+    const els = Array.from(box.querySelectorAll<HTMLElement>('.dock-item'));
+    let moving = false;
+    els.forEach((el, i) => {
+      const target = st.target[i] ?? 1;
+      const cur = st.now[i] ?? 1;
+      const next = Math.abs(target - cur) < 0.002 ? target : cur + (target - cur) * 0.28;
+      if (next !== target) moving = true;
+      st.now[i] = next;
+      el.style.setProperty('--s', next.toFixed(4));
+      const label = i === st.near ? Math.min(1, Math.max(0, (next - 1.15) / 0.15)) : 0;
+      el.style.setProperty('--l', label.toFixed(3));
+      el.toggleAttribute('data-near', i === st.near && label > 0.05);
+    });
+    placePill();
+    st.frame = moving ? requestAnimationFrame(tick) : 0;
+  }, [placePill]);
+
+  const aim = useCallback((pointer: number | null, peak = 0.45) => {
+    const box = ref.current;
+    if (!box) return;
+    const n = box.querySelectorAll('.dock-item').length;
+    const mid = (n - 1) / 2;
+    const st = state.current;
+    let best = -1;
+    let bestScale = 1;
+    for (let i = 0; i < n; i++) {
+      let sc = 1;
+      if (pointer !== null) {
+        const d = Math.min(Math.abs(pointer - (i - mid) * PITCH), RANGE);
+        sc = 1 + peak * Math.cos((d / RANGE) * (Math.PI / 2)) ** 2;
+      }
+      st.target[i] = sc;
+      if (sc > bestScale) {
+        bestScale = sc;
+        best = i;
+      }
+    }
+    st.near = best;
+    if (!st.frame) st.frame = requestAnimationFrame(tick);
+  }, [tick]);
+
+  useEffect(() => {
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const mouse = window.matchMedia('(min-width: 901px) and (hover: hover) and (pointer: fine)');
+    const update = () => {
+      on.current = !calm.matches && mouse.matches;
+      ref.current?.toggleAttribute('data-dock', on.current);
+    };
+    update();
+    calm.addEventListener('change', update);
+    mouse.addEventListener('change', update);
+    window.addEventListener('resize', placePill);
+    return () => {
+      calm.removeEventListener('change', update);
+      mouse.removeEventListener('change', update);
+      window.removeEventListener('resize', placePill);
+      cancelAnimationFrame(state.current.frame);
+    };
+  }, [placePill]);
+  // The pill slides to the new page's icon.
+  useEffect(() => placePill(), [path, placePill]);
+
+  const offsetOf = (el: Element) => {
+    const box = ref.current!;
+    const items = Array.from(box.querySelectorAll('.dock-item'));
+    const i = items.indexOf(el.closest('.dock-item')!);
+    return (i - (items.length - 1) / 2) * PITCH;
+  };
+  return (
+    <div
+      ref={ref}
+      className="rail-dock"
+      onPointerMove={(e) => {
+        if (!on.current || e.pointerType !== 'mouse') return;
+        const r = ref.current!.getBoundingClientRect();
+        aim(e.clientY - (r.top + r.height / 2));
+      }}
+      onPointerLeave={() => on.current && aim(null)}
+      onFocus={(e) => on.current && e.target.matches(':focus-visible') && aim(offsetOf(e.target), 0.25)}
+      onBlur={() => on.current && aim(null)}
+      onKeyDown={(e) => {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        const items = Array.from(ref.current!.querySelectorAll<HTMLElement>('.dock-item'));
+        const i = items.indexOf(document.activeElement as HTMLElement);
+        if (i < 0) return;
+        e.preventDefault();
+        items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]!.focus();
+      }}
+    >
+      <span ref={pill} className="rail-pill" aria-hidden />
+      {children}
+    </div>
+  );
+}
+
+/** "⌘K" on a Mac, "Ctrl K" elsewhere: worked out in the browser, after the first render. */
+function SearchKeys() {
+  const [keys, setKeys] = useState('');
+  useEffect(() => setKeys(commandBarShortcut()), []);
+  return <>{keys}</>;
 }
 
 /** The company's pattern or picture, faint behind the top of every page. Never printed. */
