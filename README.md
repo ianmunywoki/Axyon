@@ -99,6 +99,10 @@ Errors are `{ "error": { "code", "message" } }` with plain-language messages.
 
 Tax rules in `packages/ledger/src/rules/kenya.ts` and the chart of accounts are marked **draft-unreviewed**. They follow the Axyon Accounting Review (19 Nov 2026) but must be confirmed and signed by an ICPAK-registered accountant before any company other than RADD relies on them. See `docs/DECISIONS.md`.
 
+## Changing the code
+
+Every change reaches `main` the same way: a branch, a pull request, the automated checks, an independent review, then a squash merge. Deploying is a separate step that only Ian approves. See [docs/DELIVERY.md](docs/DELIVERY.md).
+
 ## Next
 
 1. Real documents: invoice PDF and email in the company's look (logo, colours, footer).
