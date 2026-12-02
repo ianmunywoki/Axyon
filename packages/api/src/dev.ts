@@ -3,6 +3,7 @@ import { openDevDatabase } from './dev-db.js';
 import { pgliteDatabase } from './db.js';
 import { defaultDeps } from './deps.js';
 import { demoProviders } from './payments/providers.js';
+import { describeTenancy } from './tenancy.js';
 
 /**
  * Local development server: the real API on an embedded PostgreSQL (PGlite) kept in .axyon-dev/,
@@ -23,6 +24,7 @@ const deps = defaultDeps(pgliteDatabase(pg), box, {
   ...(demo ? { providers: demoProviders(publicUrl) } : {}),
 });
 if (demo) console.log('Online payments: local demo (set AXYON_PAYMENTS_DEMO=0 to use the Paystack and Safaricom sandboxes)');
+console.log(describeTenancy(deps.tenancy));
 const app = buildApp(deps, { logger: true });
 const port = Number(process.env.PORT ?? 8080);
 await app.listen({ port, host: '127.0.0.1' });
