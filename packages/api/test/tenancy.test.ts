@@ -138,13 +138,22 @@ describe('tenancy settings', () => {
       'ian@radd.co.ke.example.com', // the allowed domain as a prefix
       'ian@xradd.co.ke', // as a suffix of another name
       'ian@mail.radd.co.ke', // a sub-domain, not listed
-      'ian@radd.co.ke.', // …fine above; the next ones are not
       'ian@radd.co', 'ian@co.ke', 'ian@radd.co.ke.ke', 'ian@raddcoke', 'ian@radd-co.ke',
       'ian@radd.co.ke@evil.example', 'evil@evil.example@radd.co.ke', 'ian@evil.example?radd.co.ke', 'ian@evil.example/radd.co.ke', 'ian@evil.example#@radd.co.ke',
       'ian @radd.co.ke', 'ian@radd.co.ke evil.example', 'ian@radd.co.ke\n@evil.example',
       '@radd.co.ke', 'radd.co.ke', 'ian', '', null, undefined, 42, {},
-    ].filter((v) => v !== 'ian@radd.co.ke.')) {
+    ]) {
       expect(emailAllowed(RADD_ONLY, no), String(no)).toBe(false);
+    }
+    // Look-alike characters: a full-width dot, a hidden zero-width space, a Cyrillic letter. None is the domain.
+    for (const no of ['ian@radd\uFF0Eco\uFF0Eke', 'ian@radd.co.ke\u200B', 'ian@r\u0430dd.co.ke', 'ian@radd.co.ke\u00A0x']) {
+      expect(emailAllowed(RADD_ONLY, no), JSON.stringify(no)).toBe(false);
+    }
+    // Two spellings that are the real address once tidied, and are stored as the real address:
+    // the Kelvin sign lower-cases to a plain k, and a no-break space at the end is a surrounding space.
+    for (const same of ['ian@radd.co.\u212Ae', 'ian@radd.co.ke\u00A0']) {
+      expect(emailAllowed(RADD_ONLY, same), JSON.stringify(same)).toBe(true);
+      expect(canonicalEmail(RADD_ONLY, same)).toBe('ian@radd.co.ke');
     }
     expect(emailAllowed({ allowedEmailDomains: ['radd.co.ke', 'mail.radd.co.ke'], ownerEmail: null }, 'ian@mail.radd.co.ke')).toBe(true);
     expect(emailDomain('Ian@RADD.co.ke.')).toBe('radd.co.ke');
@@ -562,9 +571,10 @@ describe('the set-up command (npm run provision)', () => {
     expect(out).toContain('sign in as ian@radd.co.ke');
     expect(out).not.toContain(PASS);
 
-    // Run again: it says so plainly and changes nothing.
+    // Run again: it says so plainly, before asking for anything, and changes nothing.
     const again = script(['Rival Ltd', '', 'Someone Else', PASS, PASS]);
     expect(await runProvision(again.io, deps)).toBe(1);
+    expect(again.asked).toHaveLength(0);
     expect(again.said.join('\n')).toContain('This Axyon already has its company. Nothing was changed.');
     expect(await count(pg, 'companies')).toBe(1);
   });

@@ -148,6 +148,13 @@ export interface ProvisionInput {
 
 /** Any one number: every provisioning run takes the same lock, so two at once cannot both find no company. */
 const PROVISION_LOCK = 7_018_001;
+const ALREADY_SET_UP = 'This Axyon already has its company. Nothing was changed. Sign in, and invite people from Settings, People.';
+
+/** For the set-up command, so it can say so before asking anyone to type a password. provisionCompany checks again under its lock. */
+export async function assertNotSetUp(deps: CompanyDeps): Promise<void> {
+  const n = await deps.db.run('axyon_provisioner', {}, async (sql) => (await sql.query<{ n: number }>(`select count(*)::int as n from companies`)).rows[0]?.n ?? 0);
+  if (n > 0) throw conflict('ALREADY_SET_UP', ALREADY_SET_UP);
+}
 
 /**
  * A private deployment's one company, created once for the owner named in AXYON_OWNER_EMAIL.
@@ -175,9 +182,7 @@ export async function provisionCompany(deps: CompanyDeps, input: ProvisionInput)
     await deps.db.run('axyon_provisioner', { companyId: ids.company, userId: ids.user }, async (sql) => {
       await sql.query(`select pg_advisory_xact_lock($1)`, [PROVISION_LOCK]);
       const { rows } = await sql.query<{ n: number }>(`select count(*)::int as n from companies`);
-      if ((rows[0]?.n ?? 0) > 0) {
-        throw conflict('ALREADY_SET_UP', 'This Axyon already has its company. Nothing was changed. Sign in, and invite people from Settings, People.');
-      }
+      if ((rows[0]?.n ?? 0) > 0) throw conflict('ALREADY_SET_UP', ALREADY_SET_UP);
       await insertCompany(sql, deps, ids, { companyName, kraPin, ownerName, email, passwordHash, subscription: { kind: 'no_charge', plan: PRIVATE_PLAN, billingEmail: email } });
     });
   } catch (err) {

@@ -47,8 +47,8 @@ The API reads its settings from the environment at start-up. Keep secrets in the
 
 | Setting | What it does | If unset |
 | --- | --- | --- |
-| `DATABASE_URL` | PostgreSQL connection for the API's login role | The API cannot start |
-| `AXYON_SECRET_KEY` | 32 random bytes, base64. Seals authenticator seeds and payment keys | The API cannot start |
+| `DATABASE_URL` | PostgreSQL connection for the API's login role | Required |
+| `AXYON_SECRET_KEY` | 32 random bytes, base64. Seals authenticator seeds, payment keys and client link tokens | Required: the API does not start |
 | `AXYON_PUBLIC_URL` | The https address people and payment providers reach Axyon on. The only place the host name is set | `http://localhost:3000` |
 | `AXYON_TRUST_PROXY` | How many proxies sit in front, or their address | No forwarded address is trusted |
 | `AXYON_ALLOWED_EMAIL_DOMAINS` | Comma-separated email domains, for example `radd.co.ke`. Only addresses at exactly these domains can sign up, be invited, join or sign in. A sub-domain counts only if it is listed | Any domain |

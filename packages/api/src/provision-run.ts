@@ -1,5 +1,5 @@
 import { ApiError } from './errors.js';
-import { provisionCompany, type CompanyDeps } from './services/onboarding.js';
+import { assertNotSetUp, provisionCompany, type CompanyDeps } from './services/onboarding.js';
 import { describeTenancy } from './tenancy.js';
 
 /** How the set-up command talks to the person running it. Tests pass scripted answers. */
@@ -20,20 +20,23 @@ export async function runProvision(io: ProvisionIo, deps: CompanyDeps): Promise<
     return 1;
   }
   io.say(describeTenancy(deps.tenancy));
-  io.say(`This creates the one company of this Axyon, owned by ${owner}. It runs once.`);
-  io.say('');
-
-  const companyName = (await io.ask('Company name: ')).trim();
-  const kraPin = (await io.ask('KRA PIN (optional, press Enter to skip): ')).trim();
-  const ownerName = (await io.ask('Owner’s full name: ')).trim();
-  const password = await io.ask('Password for the owner (at least 12 characters; a short sentence works well): ', { hidden: true });
-  const again = await io.ask('Type the password again: ', { hidden: true });
-  if (password !== again) {
-    io.say('The two passwords did not match. Nothing was changed. Run the command again.');
-    return 1;
-  }
 
   try {
+    // Say so before asking anyone to type a password for nothing.
+    await assertNotSetUp(deps);
+    io.say(`This creates the one company of this Axyon, owned by ${owner}. It runs once.`);
+    io.say('');
+
+    const companyName = (await io.ask('Company name: ')).trim();
+    const kraPin = (await io.ask('KRA PIN (optional, press Enter to skip): ')).trim();
+    const ownerName = (await io.ask('Owner’s full name: ')).trim();
+    const password = await io.ask('Password for the owner (at least 12 characters; a short sentence works well): ', { hidden: true });
+    const again = await io.ask('Type the password again: ', { hidden: true });
+    if (password !== again) {
+      io.say('The two passwords did not match. Nothing was changed. Run the command again.');
+      return 1;
+    }
+
     const made = await provisionCompany(deps, { companyName, ownerName, password, ...(kraPin ? { kraPin } : {}) });
     io.say('');
     io.say(`Done. ${companyName} is set up and will never be charged.`);
