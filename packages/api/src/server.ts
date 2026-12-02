@@ -4,6 +4,7 @@ import { pgDatabase } from './db.js';
 import { defaultDeps } from './deps.js';
 import { parseTrustProxy, trustProxyWarning } from './security/client-address.js';
 import { SecretBox } from './security/crypto.js';
+import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
 
 /**
  * Production entry point.
@@ -20,16 +21,32 @@ import { SecretBox } from './security/crypto.js';
  *                       every forwarded address: only if the edge replaces the header entirely.
  *                       Unset: none trusted, every request seems to come from the web server, and a warning
  *                       is logged at start-up. Anything else stops start-up with an error.
+ *   AXYON_PUBLIC_URL    The https address people and payment providers reach Axyon on. The only place
+ *                       the host name is set: nothing in the code names it.
+ *   AXYON_ALLOWED_EMAIL_DOMAINS, AXYON_OWNER_EMAIL
+ *                       Optional. Limit accounts to listed email domains; make the deployment private
+ *                       to one company (see tenancy.ts and `npm run provision`). Unset: the open platform.
  *   PORT                default 8080
  */
+let tenancy: Tenancy;
+try {
+  tenancy = tenancyFromEnv(process.env);
+} catch (err) {
+  // A setting that cannot be read stops the server: it never falls back to open sign-up.
+  if (!(err instanceof ConfigError)) throw err;
+  console.error(err.message);
+  process.exit(1);
+}
 const trust = process.env.AXYON_TRUST_PROXY;
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 20 });
 const deps = defaultDeps(pgDatabase(pool), SecretBox.fromBase64(process.env.AXYON_SECRET_KEY), {
   session: { maxAgeMs: 12 * 3_600_000, idleMs: 3_600_000, secureCookie: process.env.NODE_ENV !== 'development' },
+  tenancy,
 });
 const app = buildApp(deps, { logger: true, ...(trust ? { trustProxy: trust } : {}) });
 const warning = trustProxyWarning(parseTrustProxy(trust), process.env.NODE_ENV !== 'development');
 if (warning) app.log.warn(warning);
+app.log.info(describeTenancy(tenancy));
 
 const port = Number(process.env.PORT ?? 8080);
 app.listen({ port, host: '0.0.0.0' }).catch((err) => {

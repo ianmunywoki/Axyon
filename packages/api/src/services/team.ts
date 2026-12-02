@@ -1,9 +1,10 @@
-import type { Database, Sql } from '../db.js';
+import type { Sql } from '../db.js';
 import { pgCode } from '../db.js';
 import type { Deps } from '../deps.js';
-import { badRequest, conflict, forbidden, notFound } from '../errors.js';
+import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { newToken, tokenHash } from '../security/crypto.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
+import { canonicalEmail, domainList, emailAllowed } from '../tenancy.js';
 import { audit } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { EMAIL, isUuid, optionalText } from './validate.js';
@@ -46,8 +47,12 @@ export async function listTeam(sql: Sql, actor: Actor) {
 /** Invite someone by email with a role. Returns the one-time join token: show it once, then only its hash remains. */
 export async function invite(sql: Sql, deps: Deps, actor: Actor, input: { email?: string; roleId?: string }) {
   assertCan(actor, 'users', 'create');
-  const email = String(input?.email ?? '').trim().toLowerCase();
+  const email = canonicalEmail(deps.tenancy, input?.email);
   if (!EMAIL.test(email) || email.length > 200) throw badRequest('INVALID_EMAIL', 'Enter a valid email address');
+  // Checked before anything is looked up. The inviter is signed in, so the domains can be named.
+  if (!emailAllowed(deps.tenancy, email)) {
+    throw new ApiError(403, 'EMAIL_NOT_ALLOWED', `Only ${domainList(deps.tenancy)} addresses can be invited here. Use the person’s work address.`);
+  }
   if (!isUuid(input.roleId)) throw badRequest('INVALID_ROLE', 'Choose a role');
   const { rows: role } = await sql.query<{ name: string }>(`select name from roles where id = $1::uuid`, [input.roleId]);
   if (!role[0]) throw badRequest('INVALID_ROLE', 'Choose a role');
@@ -132,13 +137,15 @@ export async function removeMember(sql: Sql, actor: Actor, userId: string) {
 
 // ------------------------------------------------------------- joining
 
-export async function invitationForJoin(db: Database, token: string) {
+export async function invitationForJoin(deps: Deps, token: string) {
+  const db = deps.db;
   if (!TOKEN.test(token)) throw notFound('Invitation');
   const info = await db.run('axyon_public', {}, async (sql) => {
     const { rows } = await sql.query<{ v: Record<string, string> | null }>(`select public_invitation($1::bytea) as v`, [tokenHash(token)]);
     return rows[0]?.v ?? null;
   });
-  if (!info) throw notFound('Invitation');
+  // An invitation to an address this deployment no longer accepts reads as if it never existed.
+  if (!info || !emailAllowed(deps.tenancy, info.email)) throw notFound('Invitation');
   // Whether they already have an Axyon account decides between "sign in" and "create a password".
   const exists = await db.run('axyon_auth', {}, async (sql) => {
     const { rows } = await sql.query(`select 1 from users where lower(email) = $1`, [info.email]);
@@ -147,17 +154,18 @@ export async function invitationForJoin(db: Database, token: string) {
   return { company: info.company, role: info.role, email: info.email, invitedBy: info.invitedBy, expiresAt: info.expiresAt, hasAccount: exists };
 }
 
-async function claim(db: Database, token: string) {
+async function claim(deps: Deps, token: string) {
   if (!TOKEN.test(token)) throw notFound('Invitation');
-  const info = await db.run('axyon_provisioner', {}, async (sql) => {
+  const info = await deps.db.run('axyon_provisioner', {}, async (sql) => {
     const { rows } = await sql.query<{ v: { id: string; companyId: string; email: string; roleId: string; role: string } | null }>(`select public_invitation($1::bytea) as v`, [tokenHash(token)]);
     return rows[0]?.v ?? null;
   });
-  if (!info) throw notFound('Invitation');
-  return info;
+  // Every way of joining passes here: no account or membership comes from an address outside the allowed domains.
+  if (!info || !emailAllowed(deps.tenancy, info.email)) throw notFound('Invitation');
+  return { ...info, email: canonicalEmail(deps.tenancy, info.email) };
 }
 
-async function joinCompany(db: Database, inv: { id: string; companyId: string; roleId: string; role: string }, userId: string) {
+async function joinCompany(db: Deps['db'], inv: { id: string; companyId: string; roleId: string; role: string }, userId: string) {
   await db.run('axyon_provisioner', { companyId: inv.companyId }, async (sql) => {
     // The invitation is claimed in the same transaction as the membership, so a link works once.
     const { rows } = await sql.query(
@@ -179,7 +187,7 @@ async function joinCompany(db: Database, inv: { id: string; companyId: string; r
 
 /** Someone new: create their account from the invitation. They then sign in and set up their authenticator app. */
 export async function acceptAsNewUser(deps: Deps, token: string, input: { name?: string; password?: string }) {
-  const inv = await claim(deps.db, token);
+  const inv = await claim(deps, token);
   const name = optionalText(input?.name, 120, 'Name');
   if (!name) throw badRequest('INVALID_NAME', 'Enter your name');
   const password = String(input.password ?? '');
@@ -202,8 +210,8 @@ export async function acceptAsNewUser(deps: Deps, token: string, input: { name?:
 
 /** Someone with an account, signed in as the invited email address. */
 export async function acceptAsSignedIn(deps: Deps, token: string, user: { id: string; email: string }) {
-  const inv = await claim(deps.db, token);
-  if (user.email.toLowerCase() !== inv.email) throw forbidden(`This invitation is for ${inv.email}. Sign in with that address to accept it.`);
+  const inv = await claim(deps, token);
+  if (canonicalEmail(deps.tenancy, user.email) !== inv.email) throw forbidden(`This invitation is for ${inv.email}. Sign in with that address to accept it.`);
   await joinCompany(deps.db, inv, user.id);
   return { companyId: inv.companyId };
 }

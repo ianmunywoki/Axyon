@@ -6,11 +6,13 @@ import { useState } from 'react';
 import { AuthFrame } from '@/components/AuthFrame';
 import { ErrorNote } from '@/components/ErrorNote';
 import { api, ApiError } from '@/lib/api';
+import { useSignUpMode } from '@/lib/useSignUpMode';
 
 export default function SignInPage() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { mode } = useSignUpMode();
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -48,9 +50,13 @@ export default function SignInPage() {
         <button className="btn btn-primary btn-block" disabled={busy}>
           {busy ? 'Signing in…' : 'Continue'}
         </button>
-        <p className="muted">
-          New to Axyon? <Link href="/signup">Start a one-month trial</Link>
-        </p>
+        {mode === 'open' && (
+          <p className="muted">
+            New to Axyon? <Link href="/signup">Start a one-month trial</Link>
+          </p>
+        )}
+        {/* A private Axyon takes no sign-ups: no trial, no plans, nothing to pay. */}
+        {mode === 'closed' && <p className="muted">New here? Ask the owner of this Axyon for an invitation.</p>}
       </form>
     </AuthFrame>
   );

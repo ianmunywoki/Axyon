@@ -5,6 +5,7 @@ import { newToken, tokenHash } from '../security/crypto.js';
 import { burnPasswordCheck, hashPassword, verifyPassword } from '../security/password.js';
 import { newRecoveryCodes, normaliseRecoveryCode } from '../security/recovery.js';
 import { newTotpSecret, otpauthUri, verifyTotp } from '../security/totp.js';
+import { canonicalEmail, emailAllowed } from '../tenancy.js';
 import type { Sql } from '../db.js';
 
 export type SecondStepMethod = 'totp' | 'recovery_code';
@@ -74,9 +75,14 @@ function assertNotLocked(lockedUntil: Date | string | null, deps: Deps): void {
  * is counted as it arrives, before the slow check, and a right password takes it back. A wrong
  * password gets the same answer, after the same work, whether the email is unknown, known or locked.
  * Only someone with the right password learns that the account is locked.
+ *
+ * An address at an email domain this deployment does not accept is treated as an unknown email,
+ * whether or not an account exists for it: the same count, the same lookup, the same slow check,
+ * the same answer. Its password is never checked, so nothing can be learned about that account.
  */
 export async function login(deps: Deps, email: string, password: string, meta: RequestMeta): Promise<{ token: string; mfaEnrolled: boolean }> {
-  const normalised = String(email ?? '').trim().toLowerCase();
+  const normalised = canonicalEmail(deps.tenancy, email);
+  const allowed = emailAllowed(deps.tenancy, normalised);
   const attempt = deps.signInThrottle.begin(meta.client ?? clientAddress(meta.ip), normalised);
   if (!attempt) throw tooMany('Too many sign-in attempts. Wait 15 minutes and try again.');
 
@@ -93,7 +99,7 @@ export async function login(deps: Deps, email: string, password: string, meta: R
       );
       return rows[0];
     });
-    if (!row) {
+    if (!row || !allowed) {
       await burnPasswordCheck(String(password ?? ''), deps.passwordParams);
     } else {
       const result = await verifyPassword(String(password ?? ''), row.password_hash, deps.passwordParams);
@@ -104,8 +110,8 @@ export async function login(deps: Deps, email: string, password: string, meta: R
     attempt.cancel();
     throw err;
   }
-  // A wrong password (or unknown email) keeps its attempt counted.
-  if (!row || !ok) throw unauthorised('INVALID_CREDENTIALS', GENERIC);
+  // A wrong password (or an unknown or outside email) keeps its attempt counted.
+  if (!row || !allowed || !ok) throw unauthorised('INVALID_CREDENTIALS', GENERIC);
   attempt.passed();
   const user = row;
 
@@ -144,6 +150,8 @@ export async function resolveSession(deps: Deps, token: string | undefined): Pro
     );
     const s = rows[0];
     if (!s) return null;
+    // A session opened before the allowed domains were narrowed stops working at once.
+    if (!emailAllowed(deps.tenancy, s.email)) return null;
     await sql.query(`update sessions set last_seen_at = $2::timestamptz where id = $1::uuid`, [s.id, now.toISOString()]);
     return {
       id: s.id, userId: s.user_id, email: s.email, displayName: s.display_name, mfaPassed: s.mfa_passed, mfaEnrolled: s.totp_enabled,
