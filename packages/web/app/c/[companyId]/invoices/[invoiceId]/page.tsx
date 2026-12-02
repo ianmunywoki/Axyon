@@ -35,7 +35,8 @@ function Invoice() {
   const { look, logoUrl, can, companyName } = useCompany();
   const { company } = useDocAssets(companyId);
   const { data: inv, error, setData, reload } = useApi<InvoiceDetail>(`/v1/companies/${companyId}/invoices/${invoiceId}`);
-  const [sharing, setSharing] = useState(false);
+  // "Send reminder" from the Invoices page lands here with ?send=1 and opens the send dialog.
+  const [sharing, setSharing] = useState(() => params.get('send') === '1' && can('invoices:create'));
   const [crediting, setCrediting] = useState(false);
   const [notice, setNotice] = useState<string | null>(params.get('issued') ? 'Invoice issued and posted to your books.' : null);
   const dialog = useRef<HTMLDialogElement>(null);

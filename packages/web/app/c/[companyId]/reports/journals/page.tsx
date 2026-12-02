@@ -4,11 +4,20 @@ import { Check, CircleCheck, Plus, X } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense } from 'react';
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
+import { SortTh } from '@/components/SortTh';
 import { api, ApiError, type JournalRequest } from '@/lib/api';
 import { amt, shortDate } from '@/lib/periods';
+import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+
+const COLUMNS: Record<'journal' | 'preparedBy' | 'decision' | 'amount', Column<JournalRequest>> = {
+  journal: { value: (j) => j.date, first: 'desc' },
+  preparedBy: { value: (j) => j.preparedBy },
+  decision: { value: (j) => j.status },
+  amount: { value: (j) => j.total, first: 'desc' },
+};
 
 const REASON = { control_account: 'Touches bank, receivables, payables or tax accounts', over_limit: 'KES 250,000 or more' } as const;
 
@@ -38,7 +47,10 @@ function Journals() {
   }
 
   const pending = (data ?? []).filter((j) => j.status === 'pending');
-  const done = (data ?? []).filter((j) => j.status !== 'pending');
+  const done = useMemo(() => (data ?? []).filter((j) => j.status !== 'pending'), [data]);
+  const { sorted, sort, toggle } = useSort('journals-decided', done, COLUMNS, { key: 'journal', dir: 'desc' });
+  const body = useRef<HTMLTableSectionElement>(null);
+  useRowMotion(body, sorted.map((j) => j.id).join());
 
   return (
     <main className="page page-narrow">
@@ -83,10 +95,17 @@ function Journals() {
           <h2 className="heading">Decided</h2>
           <div className="table-wrap">
             <table className="table">
-              <thead><tr><th>Journal</th><th>Prepared by</th><th>Decision</th><th className="num">Amount</th></tr></thead>
-              <tbody>
-                {done.map((j) => (
-                  <tr key={j.id}>
+              <thead>
+                <tr>
+                  <SortTh k="journal" sort={sort} onSort={toggle}>Journal</SortTh>
+                  <SortTh k="preparedBy" sort={sort} onSort={toggle}>Prepared by</SortTh>
+                  <SortTh k="decision" sort={sort} onSort={toggle}>Decision</SortTh>
+                  <SortTh k="amount" sort={sort} onSort={toggle} num>Amount</SortTh>
+                </tr>
+              </thead>
+              <tbody ref={body}>
+                {sorted.map((j) => (
+                  <tr key={j.id} data-key={j.id}>
                     <td>{j.memo}<span className="small muted" style={{ display: 'block' }}>{shortDate(j.date)}</span></td>
                     <td>{j.preparedBy}</td>
                     <td><span className={`tag ${j.status === 'approved' ? 'tag-success' : 'tag-critical'}`}>{j.status === 'approved' ? 'Approved' : 'Rejected'}</span> <span className="small muted">by {j.decidedBy}</span></td>

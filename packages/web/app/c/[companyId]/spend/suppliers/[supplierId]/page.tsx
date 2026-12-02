@@ -3,14 +3,25 @@
 import { Pencil, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
+import { SortTh } from '@/components/SortTh';
 import { costAccounts, SupplierForm } from '@/components/SupplierForm';
 import type { BillSummary, ChartAccount, Supplier } from '@/lib/api';
-import { whtLabel } from '@/lib/labels';
+import { billStatusRank, whtLabel } from '@/lib/labels';
 import { formatDate, formatMoney } from '@/lib/money';
+import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+
+const COLUMNS: Record<'number' | 'reference' | 'dated' | 'due' | 'status' | 'amount', Column<BillSummary>> = {
+  number: { value: (b) => b.number },
+  reference: { value: (b) => b.supplierReference },
+  dated: { value: (b) => b.billDate, first: 'desc' },
+  due: { value: (b) => b.dueDate, first: 'desc' },
+  status: { value: billStatusRank },
+  amount: { value: (b) => b.gross, first: 'desc' },
+};
 
 export default function SupplierPage() {
   const { companyId, supplierId } = useParams<{ companyId: string; supplierId: string }>();
@@ -20,6 +31,9 @@ export default function SupplierPage() {
   const { data: chart } = useApi<ChartAccount[]>(`/v1/companies/${companyId}/accounts`);
   const [editing, setEditing] = useState(false);
   const base = `/c/${companyId}/spend`;
+  const { sorted, sort, toggle } = useSort('supplier-bills', s?.bills, COLUMNS, { key: 'status', dir: 'asc' });
+  const body = useRef<HTMLTableSectionElement>(null);
+  useRowMotion(body, sorted.map((b) => b.id).join());
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
   if (!s) return <main className="page muted" aria-busy>Loading…</main>;
   return (
@@ -43,11 +57,20 @@ export default function SupplierPage() {
       </div>
       <div className="table-wrap">
         <table className="table">
-          <thead><tr><th>Bill</th><th>Their invoice</th><th>Dated</th><th>Due</th><th>Status</th><th className="num">Amount</th></tr></thead>
-          <tbody>
+          <thead>
+            <tr>
+              <SortTh k="number" sort={sort} onSort={toggle}>Bill</SortTh>
+              <SortTh k="reference" sort={sort} onSort={toggle}>Their invoice</SortTh>
+              <SortTh k="dated" sort={sort} onSort={toggle}>Dated</SortTh>
+              <SortTh k="due" sort={sort} onSort={toggle}>Due</SortTh>
+              <SortTh k="status" sort={sort} onSort={toggle}>Status</SortTh>
+              <SortTh k="amount" sort={sort} onSort={toggle} num>Amount</SortTh>
+            </tr>
+          </thead>
+          <tbody ref={body}>
             {s.bills.length === 0 && <tr><td colSpan={6} className="muted">No bills yet.</td></tr>}
-            {s.bills.map((b) => (
-              <tr key={b.id} className="link" onClick={() => router.push(`${base}/bills/${b.id}`)}>
+            {sorted.map((b) => (
+              <tr key={b.id} data-key={b.id} className="link" onClick={() => router.push(`${base}/bills/${b.id}`)}>
                 <td className="mono"><Link href={`${base}/bills/${b.id}`}>{b.number}</Link></td>
                 <td className="mono small">{b.supplierReference ?? '–'}</td>
                 <td>{formatDate(b.billDate)}</td>

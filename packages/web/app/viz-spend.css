@@ -1,0 +1,176 @@
+/* viz-spend: the Pay Calendar (Bills), The Hundred (Suppliers) and Rhythm (Clients).
+   Owned by components/viz/PayCalendar.tsx, TheHundred.tsx and Rhythm.tsx, and the three pages
+   that show them. Colour means status only: --axis money, --critical overdue, --warning-dot tax. */
+
+/* The filter row keeps the pick chip beside the filters, so picking never pushes the table down. */
+.viz-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.viz-tools-row { scroll-margin-top: 24px; }
+
+/* Legend keys in a visual's head: the mark beside plain text, never coloured text. */
+.viz-key { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.viz-key svg { flex: none; overflow: visible; }
+
+/* ---------------------------------------------------------------- Pay Calendar (Bills) */
+
+/* The measured boxes take their width from the page, never from what they draw (which is sized
+   from that width): without this a wide first render would hold the card open on a phone. */
+.pc, .hd, .rh { contain: inline-size; }
+.pc { position: relative; min-height: 250px; }
+.pc-svg { touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.pc-svg[data-dragging] { cursor: ew-resize; }
+.pc-svg text { font-size: 11px; fill: var(--ink-muted); }
+.pc-svg .pc-strong { fill: var(--ink); font-weight: 600; }
+
+.pc-due { fill: var(--axis); }
+.pc-over { fill: var(--critical); }
+.pc-flag { stroke: var(--warning-dot); stroke-width: 2px; }
+.pc-block[data-picked] { stroke: var(--ink); stroke-width: 2px; }
+.pc-step { fill: none; stroke: var(--ink); stroke-width: 1.5px; stroke-linejoin: round; stroke-linecap: round; }
+.viz-key .pc-step { stroke-width: 1.5px; }
+
+.pc-weekend { fill: var(--surface); opacity: 0.8; }
+.pc-hair { stroke: var(--line); stroke-width: 1px; shape-rendering: crispEdges; }
+.pc-sel { fill: var(--axis-soft); }
+.pc-sel-live { fill: color-mix(in srgb, var(--axis) 14%, transparent); }
+
+.pc-caption { font-size: 11.5px; }
+.pc-svg .pc-day { font-size: 10.5px; }
+.pc-svg .pc-empty { font-size: 13px; fill: var(--ink-soft); }
+
+/* Asking the running total about a date: a dot on the step line and the amount by then. */
+.pc-ask { pointer-events: none; }
+.pc-ask-line { stroke: var(--ink); stroke-width: 1px; opacity: 0.25; }
+.pc-ask-dot { fill: var(--ink); stroke: var(--surface-raised); stroke-width: 2px; }
+.pc-ask-back { fill: var(--surface-raised); stroke: var(--line); stroke-width: 1px; }
+.pc-svg .pc-ask-label { font-size: 11.5px; font-weight: 600; fill: var(--ink); }
+
+/* The 20th: withholding tax to KRA. */
+.pc-pin { cursor: default; }
+.pc-pin-line { stroke: var(--warning-dot); stroke-width: 1.25px; opacity: 0.7; }
+.pc-pin-dot { fill: var(--warning-dot); }
+
+/* Week brackets under the days: each one a button that picks its week. */
+.pc-weeks { position: relative; width: 100%; height: 30px; margin-top: 2px; }
+.pc-week {
+  position: absolute; top: 0; height: 28px; padding: 9px 0 0; border: 0; border-radius: 8px; background: none;
+  font: inherit; font-size: 11.5px; line-height: 16px; color: var(--ink-muted); white-space: nowrap; overflow: hidden; cursor: pointer;
+  transition: color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
+}
+.pc-week::before {
+  content: ''; position: absolute; left: 5px; right: 5px; top: 2px; height: 5px;
+  border: 1px solid var(--line-strong); border-top: 0; border-radius: 0 0 4px 4px;
+}
+.pc-week:hover { color: var(--ink); background: var(--surface); }
+.pc-week:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; color: var(--ink); }
+.pc-week[aria-pressed='true'] { color: var(--ink); font-weight: 600; background: var(--axis-soft); }
+.pc-week[aria-pressed='true']::before { border-color: var(--axis); }
+.pc-hint { color: var(--ink-muted); }
+.pc-hint::before { content: '·'; margin-right: 14px; }
+
+/* Narrow: a row per week, each a single stacked bar with the week's total. */
+.pc-list { display: grid; gap: 4px; }
+.pc-wrow { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-height: 34px; }
+.pc-wrow .pc-week { position: static; height: 30px; padding: 0 6px; text-align: left; font-size: 12px; }
+.pc-wrow .pc-week::before { display: none; }
+.pc-wtotal { font-size: 13px; text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; min-width: 92px; }
+.pc-wpin { grid-column: 2 / -1; display: inline-flex; gap: 6px; align-items: center; font-size: 12px; line-height: 16px; color: var(--ink-soft); margin: -4px 0 4px; }
+.pc-empty-note { color: var(--ink-soft); font-size: 13px; margin: 4px 0 8px; }
+
+/* ---------------------------------------------------------------- The Hundred (Suppliers) */
+
+.hd { display: flex; align-items: flex-start; gap: 32px; min-height: 252px; }
+.hd-narrow { flex-direction: column; gap: 14px; min-height: 0; }
+.hd-svg { width: auto; max-width: 100%; height: auto; flex: none; }
+
+.hd-dot { fill: var(--hd-c); }
+.hd-dot.hd-hollow { fill: var(--surface-raised); stroke: var(--hd-c); stroke-width: 2px; }
+.hd-s0 { --hd-c: var(--axis); }
+.hd-s1 { --hd-c: color-mix(in srgb, var(--axis) 55%, var(--surface-raised)); }
+.hd-pool { --hd-c: var(--ink-muted); }
+.hd-none { --hd-c: var(--line-strong); }
+.hd-in { animation: viz-fade 200ms var(--ease-out) both; animation-delay: var(--d, 0ms); }
+
+.hd-bracket { fill: none; stroke: var(--line-strong); stroke-width: 1px; }
+.hd-label text { font-size: 12px; }
+.hd-name { fill: var(--ink-soft); }
+.hd-count { fill: var(--ink); font-weight: 600; }
+.hd-label { transition: opacity var(--t-fast) var(--ease); }
+.hd-svg[data-hovering] .hd-label:not([data-hot]) { opacity: 0.35; }
+.hd-label[data-hot] .hd-bracket { stroke: var(--ink); }
+
+.hd-legend { display: grid; gap: 12px; align-content: start; padding-top: 30px; max-width: 230px; font-size: 12.5px; line-height: 18px; color: var(--ink-muted); }
+.hd-narrow .hd-legend { padding-top: 0; max-width: none; }
+.hd-legend > div { display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: 10px; align-items: start; }
+.hd-legend svg { margin-top: 3px; overflow: visible; }
+.hd-legend b { color: var(--ink); font-weight: 600; }
+.hd-legend .hd-empty { display: block; color: var(--ink-soft); font-size: 13px; }
+
+/* ---------------------------------------------------------------- Rhythm (Clients) */
+
+.rh { --rh-cols: minmax(140px, 220px) var(--rh-cw) 112px 40px minmax(0, 1fr); display: grid; gap: 4px; align-content: start; }
+.rh[data-loading] { min-height: 250px; }
+.rh-body { display: grid; gap: 4px; }
+.rh-narrow { --rh-cols: minmax(0, 1fr) var(--rh-cw); }
+.rh-row {
+  display: grid; grid-template-columns: var(--rh-cols); align-items: center; column-gap: 18px; min-height: 26px;
+  cursor: pointer; transition: opacity var(--t-fast) var(--ease);
+}
+.rh-narrow .rh-row { column-gap: 12px; min-height: 30px; }
+.rh-head, .rh-more, .rh-ghost { cursor: default; }
+.rh-head { margin-bottom: 2px; }
+.rh[data-hovering] .rh-body .rh-row:not([data-hot]) { opacity: 0.35; }
+
+.rh-name { display: grid; min-width: 0; }
+.rh-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 18px; color: var(--ink); }
+.rh-row[data-picked] .rh-name-text { font-weight: 600; }
+.rh-meta { font-size: 11.5px; line-height: 15px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rh-more .rh-name-text { color: var(--ink-muted); }
+
+.rh-cells { display: grid; grid-auto-flow: column; grid-auto-columns: var(--rh-cell); gap: var(--rh-gap); }
+.rh-cell {
+  display: block; width: var(--rh-cell); height: var(--rh-cell); border-radius: 5px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line-strong) 45%, transparent);
+}
+.rh-narrow .rh-cell { border-radius: 4px; }
+.rh-l1 { background: color-mix(in srgb, var(--axis) 26%, var(--surface-raised)); box-shadow: none; }
+.rh-l2 { background: color-mix(in srgb, var(--axis) 48%, var(--surface-raised)); box-shadow: none; }
+.rh-l3 { background: color-mix(in srgb, var(--axis) 72%, var(--surface-raised)); box-shadow: none; }
+.rh-l4 { background: var(--axis); box-shadow: none; }
+/* The month in focus (hovered cell, or a hovered or picked month column): a ring with a surface gap. */
+.rh-cell[data-hot], .rh-cell[data-col] { box-shadow: 0 0 0 2px var(--surface-raised), 0 0 0 3.5px var(--ink); }
+
+.rh-month {
+  all: unset; box-sizing: border-box; width: var(--rh-cell); height: 22px; border-radius: 6px; text-align: center;
+  font-size: 11px; line-height: 22px; color: var(--ink-muted); cursor: pointer; letter-spacing: -0.01em;
+  transition: color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
+}
+.rh-month[data-now] { color: var(--ink); font-weight: 600; }
+.rh-month:hover { color: var(--ink); background: var(--surface); }
+.rh-month:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.rh-month[aria-pressed='true'] { color: var(--ink); font-weight: 600; background: var(--axis-soft); }
+.rh-colhead { font-size: 11px; color: var(--ink-muted); text-align: right; white-space: nowrap; }
+
+.rh-total { font-size: 13px; color: var(--ink); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rh-share { font-size: 12px; color: var(--ink-muted); text-align: right; font-variant-numeric: tabular-nums; }
+.rh-status { display: flex; gap: 6px; align-items: center; min-width: 0; overflow: hidden; }
+.rh-pill { height: 22px; font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; }
+.rh-pill:not(.tone-critical) { color: var(--ink-soft); }
+.rh-quiet {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: var(--radius-full); flex: none;
+  border: 1px solid var(--line-strong); font-size: 11.5px; color: var(--ink-soft); white-space: nowrap;
+}
+
+.rh-scale { gap: 3px; }
+.rh-scale .rh-cell { width: 10px; height: 10px; border-radius: 3px; }
+.rh-scale .rh-cell:first-of-type { margin-left: 4px; }
+.rh-scale .rh-cell:last-of-type { margin-right: 4px; }
+
+.rh-ghost-bar { display: block; width: 120px; height: 10px; border-radius: 99px; background: var(--surface); }
+.rh-ghost-text { grid-column: 3 / -1; font-size: 13px; color: var(--ink-soft); }
+.rh-narrow .rh-ghost { grid-template-columns: auto; row-gap: 8px; }
+.rh-narrow .rh-ghost-text { grid-column: auto; }
+
+/* On a phone the readout's sentence wraps instead of ending in an ellipsis. */
+@media (max-width: 720px) {
+  .viz-card:has(> .pc, > .hd, > .rh) .viz-readout-title { white-space: normal; }
+}

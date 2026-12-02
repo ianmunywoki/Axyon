@@ -3,7 +3,8 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { pgCode, type Sql } from './db.js';
 import type { Deps } from './deps.js';
 import { ApiError, unauthorised } from './errors.js';
-import { listSessions, login, logout, myCompanies, resolveSession, signOutOthers, startTotpEnrollment, verifyMfa, type RequestMeta, type Session } from './services/auth.js';
+import { clientAddress, fastifyTrustProxy, parseTrustProxy } from './security/client-address.js';
+import { confirmAuthenticatorReplacement, listSessions, login, logout, myCompanies, recoveryCodeStatus, regenerateRecoveryCodes, resolveSession, signOutOthers, startAuthenticatorReplacement, startTotpEnrollment, verifyMfa, verifyRecoveryCode, type RequestMeta, type Session } from './services/auth.js';
 import { homeSummary } from './services/home.js';
 import { getBackground, getDetails, getLogo, getLook, removeBackground, removeLogo, setBackground, setLogo, updateDetails, updateLook } from './services/settings.js';
 import { getBrandControl, getLetterhead, letterheadImage, listMembers, removeLetterhead, saveLetterhead, setBrandManager } from './services/brand.js';
@@ -15,7 +16,7 @@ import { acceptAsNewUser, acceptAsSignedIn, changeRole, invitationForJoin, invit
 import type { DocType } from './services/documents.js';
 import { getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, updatePaystack, verifyPaystackReturn } from './services/payments.js';
 import { createBill, createSupplier, getBill, getSupplier, listBills, listSuppliers, payBill, spendSummary, updateSupplier } from './services/bills.js';
-import { accountTransactions, agedReceivables, balanceSheet, cashFlow, listAccounts, recordCertificate, vatSummary, whtCertificates, decideJournal, listJournalRequests, lockPeriod, postJournal, profitAndLossReport, reviewAccount, trialBalance, unlockPeriod } from './services/reports.js';
+import { accountTransactions, agedReceivables, balanceSheet, cashFlow, listAccounts, recordCertificate, vatSummary, whtCertificates, decideJournal, listJournalRequests, lockPeriod, postJournal, profitAndLossReport, reportGlimpse, reviewAccount, trialBalance, unlockPeriod } from './services/reports.js';
 import { queryText } from './services/validate.js';
 import { signUp } from './services/onboarding.js';
 import { loadActor, type Actor } from './services/permissions.js';
@@ -70,7 +71,7 @@ export function rateLimiter(now: () => Date) {
 
 const DOC_TYPES = new Set<DocType>(['invoice', 'quote', 'credit_note']);
 
-const meta = (req: FastifyRequest): RequestMeta => ({ ip: req.ip, userAgent: req.headers['user-agent'] });
+const meta = (req: FastifyRequest): RequestMeta => ({ ip: req.ip, userAgent: req.headers['user-agent'], client: clientAddress(req.ip) });
 
 /** A fully signed-in person: password and second step both done. */
 function fullSession(req: FastifyRequest): Session {
@@ -79,7 +80,13 @@ function fullSession(req: FastifyRequest): Session {
   return req.session;
 }
 
-export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: boolean | number | string } = {}): FastifyInstance {
+/**
+ * `trustProxy` is the text of AXYON_TRUST_PROXY (see security/client-address.ts): unset for none, the
+ * web server's address (the supported layout), a number of proxies, or true. Anything else that isn't
+ * an address or CIDR range is refused here, at start-up.
+ */
+export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: string } = {}): FastifyInstance {
+  const trust = parseTrustProxy(options.trustProxy);
   const app = Fastify({
     logger: options.logger
       ? {
@@ -91,8 +98,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
         }
       : false,
     bodyLimit: 256 * 1024,
-    // Only trust X-Forwarded-For from the proxy in front (hop count or address), never from anyone.
-    trustProxy: (options.trustProxy ?? false) as boolean,
+    // Only trust X-Forwarded-For from the proxy in front, never from anyone.
+    trustProxy: fastifyTrustProxy(trust),
   });
 
   app.register(cookie);
@@ -216,9 +223,20 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
   app.post('/v1/auth/mfa/verify', async (req, reply) => {
     if (!req.session) throw unauthorised();
     const { code } = (req.body ?? {}) as { code?: string };
-    const token = await verifyMfa(deps, req.session, code ?? '', meta(req));
+    const { token, recoveryCodes } = await verifyMfa(deps, req.session, code ?? '', meta(req));
     setSessionCookie(reply, token);
-    return { next: 'done' };
+    // Only when this finished setup: the first recovery codes, in this response and never again.
+    return recoveryCodes ? { next: 'done', recoveryCodes } : { next: 'done' };
+  });
+
+  // Instead of the authenticator code: one of the person's recovery codes, spent on use. Every other
+  // session ends (the lost phone's too).
+  app.post('/v1/auth/mfa/recovery-code', async (req, reply) => {
+    if (!req.session) throw unauthorised();
+    const { code } = (req.body ?? {}) as { code?: unknown };
+    const { token, remaining, signedOutOthers } = await verifyRecoveryCode(deps, req.session, code, meta(req));
+    setSessionCookie(reply, token);
+    return { next: 'done', recoveryCodesLeft: remaining, signedOutOthers };
   });
 
   app.post('/v1/auth/logout', async (req, reply) => {
@@ -237,6 +255,32 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
   app.get('/v1/me/sessions', async (req) => listSessions(deps, fullSession(req)));
 
   app.post('/v1/me/sessions/sign-out-others', async (req) => ({ signedOut: await signOutOthers(deps, fullSession(req)) }));
+
+  app.get('/v1/me/recovery-codes', async (req) => recoveryCodeStatus(deps, fullSession(req)));
+
+  // A new set replaces the old one. Needs a current authenticator code as well as the session.
+  app.post('/v1/me/recovery-codes', async (req, reply) => {
+    const session = fullSession(req);
+    const { code } = (req.body ?? {}) as { code?: unknown };
+    return reply.status(201).send(await regenerateRecoveryCodes(deps, session, code, meta(req)));
+  });
+
+  // Moving two-step sign-in to a new phone. Start: the password again, plus a current authenticator
+  // code, a recovery code, or a recovery sign-in in the last 10 minutes. The new seed is only staged.
+  app.post('/v1/me/authenticator/replace', async (req) => {
+    const session = fullSession(req);
+    const body = (req.body ?? {}) as { password?: unknown; code?: unknown; recoveryCode?: unknown };
+    return startAuthenticatorReplacement(deps, session, { password: body.password, code: body.code, recoveryCode: body.recoveryCode }, meta(req));
+  });
+
+  // Confirm with a code from the new phone: the swap, new recovery codes, every other session ended.
+  app.post('/v1/me/authenticator/replace/confirm', async (req, reply) => {
+    const session = fullSession(req);
+    const { code } = (req.body ?? {}) as { code?: unknown };
+    const { token, recoveryCodes, createdAt, signedOutOthers } = await confirmAuthenticatorReplacement(deps, session, code, meta(req));
+    setSessionCookie(reply, token);
+    return { recoveryCodes, createdAt, signedOutOthers };
+  });
 
   app.get('/v1/companies/:companyId/access', async (req) =>
     inCompany(req, async (_sql, actor) => ({ permissions: actor.granted })),
@@ -406,6 +450,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
     const q = req.query as Record<string, unknown>;
     return inCompany(req, (sql, actor) => agedReceivables(sql, deps, actor, { asOf: queryText(q.asOf) } as { asOf?: string }));
   });
+
+  // One live figure per report for the Reports page; each only if the person could open that report.
+  app.get('/v1/companies/:companyId/reports/glimpse', async (req) => inCompany(req, (sql, actor) => reportGlimpse(sql, deps, actor)));
 
   app.post('/v1/companies/:companyId/reports/reviews', async (req) =>
     inCompany(req, (sql, actor) => reviewAccount(sql, actor, (req.body ?? {}) as Parameters<typeof reviewAccount>[2])),

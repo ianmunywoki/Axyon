@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Database } from './db.js';
 import type { SecretBox } from './security/crypto.js';
 import { DEFAULT_PARAMS, type HashParams } from './security/password.js';
+import { signInThrottle, type SignInThrottle } from './security/throttle.js';
 import { tenancyFromEnv, type Tenancy } from './tenancy.js';
 
 export interface Deps {
@@ -19,7 +20,13 @@ export interface Deps {
     /** Send the cookie only over HTTPS. Off only for local development. */
     secureCookie: boolean;
   };
-  lockout: { maxAttempts: number; lockMs: number };
+  /**
+   * Wrong second-step codes in a row before the account locks, and how long: the first lock lasts
+   * `lockMs`, each further one twice as long as the last, up to `maxLockMs`.
+   */
+  lockout: { maxAttempts: number; lockMs: number; maxLockMs: number };
+  /** Wrong passwords, counted per network address and per address and email. Never locks an account. */
+  signInThrottle: SignInThrottle;
   /** Paystack and M-Pesa. Tests pass fakes. */
   providers: PaymentProviders;
   /** The address clients and providers reach Axyon on (for payment return pages and M-Pesa callbacks). */
@@ -31,14 +38,16 @@ export interface Deps {
 }
 
 export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Deps> = {}): Deps {
-  return {
+  const deps: Deps = {
     db,
     box,
     now: () => new Date(),
     newId: randomUUID,
     passwordParams: DEFAULT_PARAMS,
     session: { maxAgeMs: 12 * 60 * 60 * 1000, idleMs: 60 * 60 * 1000, secureCookie: true },
-    lockout: { maxAttempts: 5, lockMs: 15 * 60 * 1000 },
+    lockout: { maxAttempts: 5, lockMs: 15 * 60 * 1000, maxLockMs: 24 * 60 * 60 * 1000 },
+    // Follows deps.now, including a clock that tests override.
+    signInThrottle: signInThrottle(() => deps.now()),
     providers: realProviders(),
     publicUrl: process.env.AXYON_PUBLIC_URL ?? 'http://localhost:3000',
     later: (job) => {
@@ -49,4 +58,5 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     tenancy: tenancyFromEnv(process.env),
     ...overrides,
   };
+  return deps;
 }

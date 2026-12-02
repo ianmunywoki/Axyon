@@ -1,0 +1,852 @@
+'use client';
+
+import {
+  ArrowLeftRight, BarChart3, BookCheck, Building2, ChartColumn, Clock, CreditCard, FileBadge, FileImage, FilePen, FilePlus2,
+  FileSignature, FileText, House, Landmark, List, NotebookPen, Palette, Receipt, ReceiptText, Scale, Search, Settings, ShieldCheck,
+  Stamp, Store, UserCog, UserPlus, Users, type LucideIcon,
+} from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCompany } from '@/components/Shell';
+import { api, type BillSummary, type ClientSummary, type InvoiceSummary, type QuoteSummary, type SupplierSummary } from '@/lib/api';
+import { formatMoney, todayIso } from '@/lib/money';
+
+/* ------------------------------------------------------------------ public */
+
+const OPEN_EVENT = 'axyon:command-bar';
+const SHORTCUTS_KEY = 'axyon.shortcuts';
+
+/** Open the command bar from anywhere in the company app, such as a search button in the rail. */
+export function openCommandBar() {
+  window.dispatchEvent(new CustomEvent(OPEN_EVENT));
+}
+
+/** "⌘K" on Apple devices, "Ctrl K" elsewhere. For tooltips and labels; call it in the browser. */
+export function commandBarShortcut(): string {
+  return isMac() ? '⌘K' : 'Ctrl K';
+}
+
+/**
+ * Turn the single-letter shortcuts ("/", "G then I", "N then I") on or off for this device.
+ * WCAG 2.1.4 asks that character-key shortcuts can be switched off; ⌘K / Ctrl K always works.
+ */
+export function setCharacterShortcuts(on: boolean) {
+  try {
+    if (on) localStorage.removeItem(SHORTCUTS_KEY);
+    else localStorage.setItem(SHORTCUTS_KEY, 'off');
+  } catch {
+    /* storage blocked */
+  }
+}
+
+/* ------------------------------------------------------------------- model */
+
+type Kind = 'invoice' | 'quote' | 'bill' | 'client' | 'supplier';
+type Source = 'invoices' | 'quotes' | 'bills' | 'clients' | 'suppliers';
+type Tone = 'critical' | 'success' | 'warning';
+type Range = [number, number];
+type Slot = 'title' | number | null; // where a match is shown: the main text, a detail segment, or nowhere (keywords)
+
+interface Seg { text: string; prefix?: string; tone?: Tone }
+interface Field {
+  lower: string;
+  mode: 'code' | 'name' | 'pin';
+  weight: number;
+  slot: Slot;
+  markable: boolean;
+  tailAt: number; // where the trailing digits start, or -1
+  compact: string; // without spaces, dashes, dots and slashes
+  pos: number[]; // index in `lower` of each compact character
+  starts: number[]; // word starts
+  initials: string;
+}
+interface Entry { kind: Kind; id: string; title: string; detail: Seg[]; fields: Field[]; date: string; href: string }
+interface Command { key: string; group: 'go' | 'create'; title: string; context: string; icon: LucideIcon; href: string; fields: Field[]; keys?: [string, string]; primary?: boolean }
+interface Recent { kind: Kind; id: string; label: string; detail: string; href: string }
+interface Row {
+  key: string;
+  icon: LucideIcon;
+  title: string;
+  titleRanges?: Range[];
+  detail: Seg[];
+  detailHit?: { slot: number; ranges: Range[] };
+  keys?: [string, string];
+  href: string;
+  recent?: Recent;
+}
+interface Group { id: string; label: string; rows: Row[] }
+
+const SOURCES: Record<Source, { perm: string; kind: Kind; label: string; url: (companyId: string) => string }> = {
+  invoices: { perm: 'invoices:view', kind: 'invoice', label: 'Invoices', url: (c) => `/v1/companies/${c}/invoices?limit=500` },
+  quotes: { perm: 'invoices:view', kind: 'quote', label: 'Quotes', url: (c) => `/v1/companies/${c}/quotes` },
+  bills: { perm: 'bills:view', kind: 'bill', label: 'Bills', url: (c) => `/v1/companies/${c}/bills` },
+  clients: { perm: 'clients:view', kind: 'client', label: 'Clients', url: (c) => `/v1/companies/${c}/clients?archived=true&limit=500` },
+  suppliers: { perm: 'bills:view', kind: 'supplier', label: 'Suppliers', url: (c) => `/v1/companies/${c}/suppliers` },
+};
+const SOURCE_ORDER: Source[] = ['invoices', 'quotes', 'bills', 'clients', 'suppliers'];
+const KIND_SOURCE: Record<Kind, Source> = { invoice: 'invoices', quote: 'quotes', bill: 'bills', client: 'clients', supplier: 'suppliers' };
+const KIND_ICON: Record<Kind, LucideIcon> = { invoice: FileText, quote: FileSignature, bill: ReceiptText, client: Building2, supplier: Store };
+const KIND_PATH: Record<Kind, string> = { invoice: 'invoices', quote: 'quotes', bill: 'spend/bills', client: 'clients', supplier: 'spend/suppliers' };
+const hrefFor = (companyId: string, kind: Kind, id: string) => `/c/${companyId}/${KIND_PATH[kind]}/${encodeURIComponent(id)}`;
+
+const PER_GROUP = 6;
+const RECENT_SHOWN = 5;
+const RECENT_KEPT = 8;
+const STALE_MS = 5 * 60_000;
+const SEQUENCE_MS = 1200;
+
+/* ------------------------------------------------------------ the commands */
+
+interface CommandDef { title: string; context: string; icon: LucideIcon; path: string; perm?: string; words?: string[]; keys?: [string, string]; primary?: boolean }
+
+const GO: CommandDef[] = [
+  { title: 'Home', context: 'Today at a glance', icon: House, path: '', words: ['dashboard', 'overview', 'start'], keys: ['G', 'H'], primary: true },
+  { title: 'Invoices', context: 'Sales', icon: FileText, path: '/invoices', perm: 'invoices:view', words: ['sales', 'billing', 'receivables', 'unpaid', 'overdue'], keys: ['G', 'I'], primary: true },
+  { title: 'Quotes', context: 'Sales', icon: FileSignature, path: '/quotes', perm: 'invoices:view', words: ['estimates', 'quotations', 'proposals', 'sales'], keys: ['G', 'Q'], primary: true },
+  { title: 'Services list', context: 'Sales', icon: List, path: '/invoices/services', perm: 'invoices:view', words: ['catalogue', 'products', 'prices', 'items'] },
+  { title: 'Bills', context: 'Spend', icon: ReceiptText, path: '/spend', perm: 'bills:view', words: ['spend', 'expenses', 'payables', 'purchases', 'to pay'], keys: ['G', 'B'], primary: true },
+  { title: 'Suppliers', context: 'Spend', icon: Store, path: '/spend/suppliers', perm: 'bills:view', words: ['vendors', 'spend'], keys: ['G', 'S'], primary: true },
+  { title: 'Clients', context: 'Everyone you bill', icon: Users, path: '/clients', perm: 'clients:view', words: ['customers', 'contacts'], keys: ['G', 'C'], primary: true },
+  { title: 'Reports', context: 'All reports', icon: BarChart3, path: '/reports', perm: 'reports:view', words: ['accounts', 'books'], keys: ['G', 'R'], primary: true },
+  { title: 'Profit and loss', context: 'Reports', icon: ChartColumn, path: '/reports/profit-and-loss', perm: 'reports:view', words: ['p&l', 'pnl', 'income statement', 'profit', 'revenue', 'reports'] },
+  { title: 'Balance sheet', context: 'Reports', icon: Scale, path: '/reports/balance-sheet', perm: 'reports:view', words: ['assets', 'liabilities', 'equity', 'net assets', 'reports'] },
+  { title: 'Cash flow', context: 'Reports', icon: ArrowLeftRight, path: '/reports/cash-flow', perm: 'reports:view', words: ['bank', 'm-pesa', 'mpesa', 'paystack', 'cash', 'reports'] },
+  { title: 'Money owed by age', context: 'Reports', icon: Clock, path: '/reports/aged-receivables', perm: 'reports:view', words: ['aged receivables', 'debtors', 'ageing', 'aging', 'overdue', 'reports'] },
+  { title: 'VAT summary', context: 'Reports · Tax', icon: Stamp, path: '/reports/vat', perm: 'reports:view', words: ['tax', 'kra', 'itax', 'vat return', 'reports'] },
+  { title: 'Withholding certificates', context: 'Reports · Tax', icon: FileBadge, path: '/reports/withholding', perm: 'reports:view', words: ['wht', 'withholding tax', 'tax', 'kra', 'certificates', 'reports'] },
+  { title: 'Trial balance', context: 'Reports', icon: BookCheck, path: '/reports/trial-balance', perm: 'reports:view', words: ['tb', 'ledger', 'accounts', 'lock the month', 'reports'] },
+  { title: 'Journals', context: 'Reports', icon: NotebookPen, path: '/reports/journals', perm: 'journals:view', words: ['journal entries', 'manual journals', 'approvals', 'reports'] },
+  { title: 'Settings', context: 'Company, people and security', icon: Settings, path: '/settings', words: ['preferences', 'settings'], primary: true },
+  { title: 'Sign-in and security', context: 'Settings', icon: ShieldCheck, path: '/settings/security', words: ['password', '2-step', 'two-step', '2fa', 'mfa', 'sessions', 'settings'] },
+  { title: 'Company details and tax', context: 'Settings', icon: Landmark, path: '/settings/company', words: ['kra pin', 'vat registration', 'address', 'company', 'settings'] },
+  { title: 'Company look', context: 'Settings', icon: Palette, path: '/settings/look', words: ['brand', 'logo', 'colours', 'colors', 'theme', 'pattern', 'settings'] },
+  { title: 'People', context: 'Settings', icon: UserCog, path: '/settings/people', perm: 'users:view', words: ['team', 'users', 'members', 'invite', 'roles', 'settings'] },
+  { title: 'Letterhead', context: 'Settings', icon: FileImage, path: '/settings/letterhead', words: ['stationery', 'header', 'documents', 'settings'] },
+  { title: 'Online payments', context: 'Settings', icon: CreditCard, path: '/settings/payments', words: ['m-pesa', 'mpesa', 'paystack', 'payment links', 'settings'] },
+];
+
+const CREATE: CommandDef[] = [
+  { title: 'New invoice', context: 'Sales', icon: FilePlus2, path: '/invoices/new', perm: 'invoices:create', words: ['create invoice', 'add invoice', 'bill a client', 'invoice'], keys: ['N', 'I'] },
+  { title: 'New quote', context: 'Sales', icon: FilePen, path: '/quotes/new', perm: 'invoices:create', words: ['create quote', 'estimate', 'quotation', 'proposal'], keys: ['N', 'Q'] },
+  { title: 'New client', context: 'Clients', icon: UserPlus, path: '/clients/new', perm: 'clients:create', words: ['add client', 'create client', 'customer'], keys: ['N', 'C'] },
+  { title: 'Record a bill', context: 'Spend', icon: Receipt, path: '/spend/bills/new', perm: 'bills:create', words: ['new bill', 'add bill', 'enter bill', 'expense'], keys: ['N', 'B'] },
+  { title: 'New supplier', context: 'Spend', icon: Store, path: '/spend/suppliers/new', perm: 'bills:create', words: ['add supplier', 'vendor'], keys: ['N', 'S'] },
+  { title: 'New journal', context: 'Reports', icon: NotebookPen, path: '/reports/journals/new', perm: 'journals:create', words: ['journal entry', 'manual journal', 'adjustment'], keys: ['N', 'J'] },
+];
+
+function buildCommands(companyId: string, can: (perm: string) => boolean): Command[] {
+  const base = `/c/${companyId}`;
+  const make = (group: Command['group']) => (d: CommandDef): Command => ({
+    key: `${group}:${d.path}`,
+    group,
+    title: d.title,
+    context: d.context,
+    icon: d.icon,
+    href: `${base}${d.path}`,
+    keys: d.keys,
+    primary: d.primary,
+    fields: [field(d.title, 'name', 1, 'title', true), ...(d.words ?? []).map((w) => field(w, 'name', 0.82, null))],
+  });
+  return [...GO.filter((d) => !d.perm || can(d.perm)).map(make('go')), ...CREATE.filter((d) => !d.perm || can(d.perm)).map(make('create'))];
+}
+
+/* -------------------------------------------------------------- the search */
+
+const SEP = /[^\p{L}\p{N}]/u;
+const COMPACT_SKIP = /[\s\-/.]/;
+const SMALL_WORDS = new Set(['a', 'and', 'by', 'of', 'the', 'to']);
+
+function field(text: string, mode: Field['mode'], weight: number, slot: Slot, initials = false): Field {
+  const lower = text.toLowerCase();
+  const tail = /\d+$/.exec(lower);
+  let compact = '';
+  const pos: number[] = [];
+  const starts: number[] = [];
+  for (let i = 0; i < lower.length; i++) {
+    const ch = lower[i]!;
+    if (!COMPACT_SKIP.test(ch)) {
+      compact += ch;
+      pos.push(i);
+    }
+    if (!SEP.test(ch) && (i === 0 || SEP.test(lower[i - 1]!))) starts.push(i);
+  }
+  const words = lower.split(SEP).filter((w) => w && !SMALL_WORDS.has(w));
+  return {
+    lower,
+    mode,
+    weight,
+    slot,
+    // A few characters change length when lower-cased; then match ranges would point at the wrong letters.
+    markable: lower.length === text.length,
+    tailAt: tail ? tail.index : -1,
+    compact,
+    pos,
+    starts,
+    initials: initials ? words.map((w) => w[0]).join('') : '',
+  };
+}
+
+interface Query { raw: string; compact: string; words: string[]; digits: boolean; prefixNum: { letters: string; num: string } | null }
+
+function parseQuery(text: string): Query | null {
+  const raw = text.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!raw) return null;
+  const m = /^([a-z]{1,5})[\s-]*(\d+)$/.exec(raw); // "inv 14", "cl-3"
+  return {
+    raw,
+    compact: Array.from(raw).filter((c) => !COMPACT_SKIP.test(c)).join(''),
+    words: raw.split(' '),
+    digits: /^\d+$/.test(raw),
+    prefixNum: m ? { letters: m[1]!, num: m[2]! } : null,
+  };
+}
+
+type Match = [number, Range[]];
+
+/** Document numbers, client codes, supplier references: "0014" and "inv 14" find INV-2026-0014. */
+function matchCode(q: Query, f: Field): Match | null {
+  const { lower } = f;
+  const n = q.raw.length;
+  const len = lower.length;
+  if (lower === q.raw) return [100, [[0, len]]];
+  if (q.compact.length >= 2 && f.compact === q.compact) return [98, [[0, len]]];
+  const tail = f.tailAt >= 0 ? lower.slice(f.tailAt) : '';
+  const pre = q.prefixNum;
+  if (tail && q.digits) {
+    if (tail === q.raw) return [96, [[f.tailAt, len]]];
+    if (Number(tail) === Number(q.raw)) return [94, [[f.tailAt, len]]];
+  }
+  if (tail && pre && lower.startsWith(pre.letters) && Number(tail) === Number(pre.num)) return [92, [[0, pre.letters.length], [f.tailAt, len]]];
+  if (lower.startsWith(q.raw)) return [88, [[0, n]]];
+  if (q.compact.length >= 2 && f.compact.startsWith(q.compact)) return [84, [[0, f.pos[q.compact.length - 1]! + 1]]];
+  if (n >= 3 && lower.endsWith(q.raw)) return [82, [[len - n, len]]];
+  if (tail && q.digits && n >= 2 && tail.endsWith(q.raw)) return [80, [[len - n, len]]];
+  if (tail && pre && lower.startsWith(pre.letters) && tail.endsWith(pre.num)) return [72, [[0, pre.letters.length], [len - pre.num.length, len]]];
+  if (n >= 2) {
+    const i = lower.indexOf(q.raw);
+    if (i >= 0) return [q.digits ? 40 : 50, [[i, i + n]]];
+  }
+  return null;
+}
+
+/** Names: the whole name first, then the start of any word, then anywhere. */
+function matchName(q: Query, f: Field): Match | null {
+  const { lower } = f;
+  const n = q.raw.length;
+  if (lower === q.raw) return [100, [[0, n]]];
+  if (lower.startsWith(q.raw)) return [90, [[0, n]]];
+  for (const s of f.starts) if (s > 0 && lower.startsWith(q.raw, s)) return [78, [[s, s + n]]];
+  if (q.words.length > 1) {
+    const ranges: Range[] = [];
+    for (const w of q.words) {
+      const s = f.starts.find((st) => lower.startsWith(w, st));
+      if (s === undefined) break;
+      ranges.push([s, s + w.length]);
+    }
+    if (ranges.length === q.words.length) return [70, ranges];
+  }
+  if (f.initials && n >= 2 && !q.raw.includes(' ') && f.initials.startsWith(q.raw)) return [n === f.initials.length ? 68 : 60, []];
+  if (n >= 2) {
+    const i = lower.indexOf(q.raw);
+    if (i >= 0) return [45, [[i, i + n]]];
+  }
+  return null;
+}
+
+/** KRA PINs: whole, from the start, or (with four characters or more) anywhere. */
+function matchPin(q: Query, f: Field): Match | null {
+  const n = q.raw.length;
+  if (f.lower === q.raw) return [100, [[0, n]]];
+  if (n >= 3 && f.lower.startsWith(q.raw)) return [86, [[0, n]]];
+  if (n >= 4) {
+    const i = f.lower.indexOf(q.raw);
+    if (i >= 0) return [48, [[i, i + n]]];
+  }
+  return null;
+}
+
+interface Hit { score: number; slot: Slot; ranges: Range[] }
+
+function score(q: Query, fields: Field[]): Hit | null {
+  let best: Hit | null = null;
+  let shown: Hit | null = null; // the best match that can be emphasised on screen
+  for (const f of fields) {
+    const m = f.mode === 'code' ? matchCode(q, f) : f.mode === 'pin' ? matchPin(q, f) : matchName(q, f);
+    if (!m) continue;
+    const hit = { score: m[0] * f.weight, slot: f.slot, ranges: f.markable ? m[1] : [] };
+    if (!best || hit.score > best.score) best = hit;
+    if (f.slot !== null && hit.ranges.length && (!shown || hit.score > shown.score)) shown = hit;
+  }
+  // A keyword can rank a row ("invoice" → New invoice) while the letters still show in its title.
+  return best && best.slot === null && shown ? { ...best, slot: shown.slot, ranges: shown.ranges } : best;
+}
+
+/* --------------------------------------------- data: shaped once, per company */
+
+const DAY = 86_400_000;
+const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / DAY);
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+function shortDate(iso: string, today: string) {
+  const d = new Date(`${iso}T00:00:00Z`);
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(iso.slice(0, 4) === today.slice(0, 4) ? {} : { year: 'numeric' }), timeZone: 'UTC' });
+}
+
+function invoiceStatus(i: InvoiceSummary, today: string): Seg {
+  if (i.status === 'void') return { text: 'Void' };
+  if (i.status === 'credited') return { text: 'Credited' };
+  if (i.status === 'paid') return { text: 'Paid', tone: 'success' };
+  const part = i.status === 'part_paid';
+  if (i.daysOverdue > 0) return { text: `${part ? 'Part paid, ' : ''}${plural(i.daysOverdue, 'day')} late`, tone: 'critical' };
+  return { text: `${part ? 'Part paid, due' : 'Due'} ${shortDate(i.dueDate, today)}` };
+}
+
+function quoteStatus(q: QuoteSummary, today: string): Seg {
+  if (q.status === 'accepted') return { text: 'Accepted, not invoiced yet', tone: 'success' };
+  if (q.status === 'converted') return { text: 'Invoiced', tone: 'success' };
+  if (q.status === 'declined') return { text: 'Declined' };
+  if (q.status === 'expired') return { text: 'Expired' };
+  const left = daysBetween(today, q.expiryDate);
+  if (left < 0) return { text: 'Expired' };
+  if (left === 0) return { text: 'Expires today', tone: 'warning' };
+  if (left <= 5) return { text: `Expires in ${plural(left, 'day')}`, tone: 'warning' };
+  return { text: `Open until ${shortDate(q.expiryDate, today)}` };
+}
+
+function billStatus(b: BillSummary, today: string): Seg {
+  if (b.status === 'paid') return { text: 'Paid', tone: 'success' };
+  if (b.overdue) return { text: `${plural(Math.max(1, daysBetween(b.dueDate, today)), 'day')} late`, tone: 'critical' };
+  return { text: `Due ${shortDate(b.dueDate, today)}` };
+}
+
+function shape(source: Source, rows: unknown, companyId: string, today: string): Entry[] {
+  if (!Array.isArray(rows)) return [];
+  const kind = SOURCES[source].kind;
+  const href = (id: string) => hrefFor(companyId, kind, id);
+  /** Add a detail segment and return its index, so a match in it can be emphasised. */
+  const add = (detail: Seg[], seg: Seg) => detail.push(seg) - 1;
+  switch (source) {
+    case 'invoices':
+      return (rows as InvoiceSummary[]).map((i) => ({
+        kind, id: i.id, title: i.number, date: i.issueDate, href: href(i.id),
+        detail: [{ text: i.client }, { text: formatMoney(i.gross) }, invoiceStatus(i, today)],
+        fields: [field(i.number, 'code', 1, 'title'), field(i.client, 'name', 0.92, 0)],
+      }));
+    case 'quotes':
+      return (rows as QuoteSummary[]).map((q) => ({
+        kind, id: q.id, title: q.number, date: q.issueDate, href: href(q.id),
+        detail: [{ text: q.client }, { text: formatMoney(q.gross) }, quoteStatus(q, today)],
+        fields: [field(q.number, 'code', 1, 'title'), field(q.client, 'name', 0.92, 0)],
+      }));
+    case 'bills':
+      return (rows as BillSummary[]).map((b) => {
+        const detail: Seg[] = [{ text: b.supplier }];
+        const fields = [field(b.number, 'code', 1, 'title'), field(b.supplier, 'name', 0.92, 0)];
+        if (b.supplierReference) fields.push(field(b.supplierReference, 'code', 0.97, add(detail, { prefix: 'Ref ', text: b.supplierReference })));
+        detail.push({ text: formatMoney(b.gross) }, billStatus(b, today));
+        return { kind, id: b.id, title: b.number, date: b.billDate, href: href(b.id), detail, fields };
+      });
+    case 'clients':
+      return (rows as ClientSummary[]).map((c) => {
+        const detail: Seg[] = [{ text: c.code }];
+        const fields = [field(c.name, 'name', 1, 'title'), field(c.code, 'code', 1, 0)];
+        const pin = c.kraPin ?? c.taxId;
+        if (pin) fields.push(field(pin, 'pin', 1, add(detail, { text: pin })));
+        if (c.overdue > 0) detail.push({ text: `${formatMoney(c.overdue)} overdue`, tone: 'critical' });
+        else if (c.owed > 0) detail.push({ text: `${formatMoney(c.owed)} owed` });
+        if (c.archived) detail.push({ text: 'Archived' });
+        return { kind, id: c.id, title: c.name, date: c.lastInvoiceDate ?? c.createdAt?.slice(0, 10) ?? '', href: href(c.id), detail, fields };
+      });
+    case 'suppliers':
+      return (rows as SupplierSummary[]).map((s) => {
+        const detail: Seg[] = [{ text: s.code }];
+        const fields = [field(s.name, 'name', 1, 'title'), field(s.code, 'code', 1, 0)];
+        const pin = s.kraPin ?? s.taxId;
+        if (pin) fields.push(field(pin, 'pin', 1, add(detail, { text: pin })));
+        if (s.owed > 0) detail.push({ text: `${formatMoney(s.owed)} to pay` });
+        if (s.archived) detail.push({ text: 'Archived' });
+        return { kind, id: s.id, title: s.name, date: '', href: href(s.id), detail, fields };
+      });
+  }
+}
+
+/*
+ * One store per person and company, kept for the browser session. Nothing is shared between
+ * companies (or between people on one computer): every read and write goes through this key.
+ */
+interface Snapshot { entries: Partial<Record<Source, Entry[]>>; loading: Source[]; failed: Source[] }
+interface Store { snap: Snapshot; fetchedAt: number; listeners: Set<() => void> }
+const EMPTY: Snapshot = { entries: {}, loading: [], failed: [] };
+const stores = new Map<string, Store>();
+
+function storeFor(key: string): Store {
+  let s = stores.get(key);
+  if (!s) stores.set(key, (s = { snap: EMPTY, fetchedAt: 0, listeners: new Set() }));
+  return s;
+}
+
+/** Fetch every list this person may see, in parallel; each one shows up as soon as it lands. */
+function load(key: string, companyId: string, sources: Source[]) {
+  const s = storeFor(key);
+  const stale = Date.now() - s.fetchedAt > STALE_MS;
+  const want = sources.filter((src) => !s.snap.loading.includes(src) && (stale || !s.snap.entries[src]));
+  if (want.length === 0) return;
+  if (stale) s.fetchedAt = Date.now();
+  const today = todayIso();
+  const update = (fn: (snap: Snapshot) => Snapshot) => {
+    s.snap = fn(s.snap);
+    for (const l of s.listeners) l();
+  };
+  update((snap) => ({ ...snap, loading: [...snap.loading, ...want], failed: snap.failed.filter((f) => !want.includes(f)) }));
+  for (const src of want) {
+    api<unknown>(SOURCES[src].url(companyId))
+      .then((rows) => update((snap) => ({ ...snap, entries: { ...snap.entries, [src]: shape(src, rows, companyId, today) }, loading: snap.loading.filter((l) => l !== src) })))
+      .catch(() => update((snap) => ({ ...snap, loading: snap.loading.filter((l) => l !== src), failed: [...snap.failed, src] })));
+  }
+}
+
+/* ---------------------------------------------------------------- recents */
+
+const KINDS: Kind[] = ['invoice', 'quote', 'bill', 'client', 'supplier'];
+const recentKey = (companyId: string) => `axyon.recent.${companyId}`;
+
+function readRecent(companyId: string, userId: string): Recent[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(recentKey(companyId)) ?? 'null') as { by?: unknown; items?: unknown } | null;
+    // Written by someone else on this computer: not theirs to see.
+    if (!v || v.by !== userId || !Array.isArray(v.items)) return [];
+    return (v.items as Partial<Recent>[])
+      .filter((r): r is Recent => KINDS.includes(r.kind as Kind) && typeof r.id === 'string' && /^[\w-]{1,64}$/.test(r.id) && typeof r.label === 'string')
+      .map((r) => ({ ...r, detail: typeof r.detail === 'string' ? r.detail : '', href: hrefFor(companyId, r.kind, r.id) }))
+      .slice(0, RECENT_KEPT);
+  } catch {
+    return [];
+  }
+}
+
+function pushRecent(companyId: string, userId: string, r: Recent) {
+  const items = [r, ...readRecent(companyId, userId).filter((x) => !(x.kind === r.kind && x.id === r.id))].slice(0, RECENT_KEPT);
+  try {
+    localStorage.setItem(recentKey(companyId), JSON.stringify({ by: userId, items }));
+  } catch {
+    /* storage blocked or full */
+  }
+}
+
+/* ---------------------------------------------------------------- results */
+
+const plain = (segs: Seg[]) => segs.map((s) => `${s.prefix ?? ''}${s.text}`).join(' · ');
+
+function entryRow(e: Entry, hit: Hit | null, key = `${e.kind}:${e.id}`): Row {
+  return {
+    key,
+    icon: KIND_ICON[e.kind],
+    title: e.title,
+    titleRanges: hit?.slot === 'title' ? hit.ranges : undefined,
+    detail: e.detail,
+    detailHit: hit && typeof hit.slot === 'number' ? { slot: hit.slot, ranges: hit.ranges } : undefined,
+    href: e.href,
+    recent: { kind: e.kind, id: e.id, label: e.title, detail: plain(e.detail), href: e.href },
+  };
+}
+
+function commandRow(c: Command, hit: Hit | null, hints: boolean): Row {
+  return {
+    key: c.key,
+    icon: c.icon,
+    title: c.title,
+    titleRanges: hit?.slot === 'title' ? hit.ranges : undefined,
+    detail: [{ text: c.context }],
+    keys: hints ? c.keys : undefined,
+    href: c.href,
+  };
+}
+
+function search(text: string, commands: Command[], snap: Snapshot, sources: Source[], recent: Recent[], hints: boolean): Group[] {
+  const q = parseQuery(text);
+  if (!q) {
+    const groups: Group[] = [];
+    const rows: Row[] = [];
+    for (const r of recent) {
+      const src = KIND_SOURCE[r.kind];
+      if (!sources.includes(src)) continue; // no longer allowed to see this kind of thing
+      const list = snap.entries[src];
+      const live = list?.find((e) => e.kind === r.kind && e.id === r.id);
+      if (list && !live) continue; // deleted since
+      rows.push(live ? entryRow(live, null, `recent:${r.kind}:${r.id}`) : { key: `recent:${r.kind}:${r.id}`, icon: KIND_ICON[r.kind], title: r.label, detail: r.detail ? [{ text: r.detail }] : [], href: r.href, recent: r });
+      if (rows.length === RECENT_SHOWN) break;
+    }
+    if (rows.length) groups.push({ id: 'recent', label: 'Recently opened', rows });
+    groups.push({ id: 'go', label: 'Go to', rows: commands.filter((c) => c.group === 'go' && c.primary).map((c) => commandRow(c, null, hints)) });
+    const create = commands.filter((c) => c.group === 'create');
+    if (create.length) groups.push({ id: 'create', label: 'Create', rows: create.map((c) => commandRow(c, null, hints)) });
+    return groups;
+  }
+
+  const ranked: { group: Group; best: number; order: number }[] = [];
+  (['go', 'create'] as const).forEach((g, order) => {
+    const hits = commands
+      .filter((c) => c.group === g)
+      .map((c) => ({ c, hit: score(q, c.fields) }))
+      .filter((x): x is { c: Command; hit: Hit } => x.hit !== null)
+      .sort((a, b) => b.hit.score - a.hit.score)
+      .slice(0, PER_GROUP);
+    if (hits.length) ranked.push({ group: { id: g, label: g === 'go' ? 'Go to' : 'Create', rows: hits.map((x) => commandRow(x.c, x.hit, hints)) }, best: hits[0]!.hit.score, order });
+  });
+  SOURCE_ORDER.forEach((src, i) => {
+    const list = sources.includes(src) ? snap.entries[src] : undefined;
+    if (!list) return;
+    const hits: { e: Entry; hit: Hit }[] = [];
+    for (const e of list) {
+      const hit = score(q, e.fields);
+      if (hit) hits.push({ e, hit });
+    }
+    if (!hits.length) return;
+    hits.sort((a, b) => b.hit.score - a.hit.score || (a.e.date < b.e.date ? 1 : a.e.date > b.e.date ? -1 : 0) || a.e.title.localeCompare(b.e.title));
+    ranked.push({ group: { id: src, label: SOURCES[src].label, rows: hits.slice(0, PER_GROUP).map((x) => entryRow(x.e, x.hit)) }, best: hits[0]!.hit.score, order: 2 + i });
+  });
+  // The group with the strongest match comes first, so Enter does the likely thing.
+  return ranked.sort((a, b) => b.best - a.best || a.order - b.order).map((r) => r.group);
+}
+
+/* ------------------------------------------------------------- the browser */
+
+function isMac() {
+  if (typeof navigator === 'undefined') return false;
+  const p = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || '';
+  return /mac|iphone|ipad|ipod/i.test(p);
+}
+
+const NOT_TEXT = new Set(['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit']);
+function isTyping(t: EventTarget | null) {
+  if (!(t instanceof HTMLElement)) return false;
+  if (t.isContentEditable || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return true;
+  if (t instanceof HTMLInputElement) return !NOT_TEXT.has(t.type);
+  return Boolean(t.closest('[role="textbox"], [role="combobox"], [contenteditable="true"], [contenteditable=""]'));
+}
+
+const otherDialogOpen = (mine: HTMLDialogElement | null) => Array.from(document.querySelectorAll('dialog[open]')).some((d) => d !== mine);
+
+function characterShortcutsOn() {
+  try {
+    return localStorage.getItem(SHORTCUTS_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+/* -------------------------------------------------------------- component */
+
+/**
+ * The command bar: ⌘K / Ctrl K, or "/" outside a text field. Jump to a page, create something,
+ * or find a document or person by number, code, KRA PIN or name. Opens without animation.
+ * Mount once inside the company Shell.
+ */
+export function CommandBar() {
+  const { companyId, can, me } = useCompany();
+  const router = useRouter();
+  const uid = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const returnTo = useRef<HTMLElement | null>(null);
+  const downOnBackdrop = useRef(false);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [activeKey, setActiveKey] = useState<string | null>(null); // null follows the top result
+  const [recent, setRecent] = useState<Recent[]>([]);
+  const [hints, setHints] = useState(true);
+  const [mac, setMac] = useState(false);
+
+  const storeKey = `${me.id}:${companyId}`;
+  const subscribe = useCallback((cb: () => void) => {
+    const s = storeFor(storeKey);
+    s.listeners.add(cb);
+    return () => void s.listeners.delete(cb);
+  }, [storeKey]);
+  const snap = useSyncExternalStore(subscribe, () => storeFor(storeKey).snap, () => EMPTY);
+
+  // `can` is rebuilt on every Shell render; memoise on what it answers instead.
+  const permKey = ['invoices:view', 'invoices:create', 'bills:view', 'bills:create', 'clients:view', 'clients:create', 'reports:view', 'journals:view', 'journals:create', 'users:view'].map((p) => (can(p) ? 1 : 0)).join('');
+  const commands = useMemo(() => buildCommands(companyId, can), [companyId, permKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sources = useMemo(() => SOURCE_ORDER.filter((s) => can(SOURCES[s].perm)), [permKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const show = useCallback(() => {
+    if (dialog.current?.open) return;
+    returnTo.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    setQuery('');
+    setActiveKey(null);
+    setRecent(readRecent(companyId, me.id));
+    setHints(characterShortcutsOn());
+    setOpen(true);
+    load(storeKey, companyId, sources);
+  }, [companyId, me.id, storeKey, sources]);
+
+  const hide = useCallback(() => dialog.current?.close(), []);
+
+  // showModal before the browser paints, so the bar appears on the same frame as the key press.
+  useLayoutEffect(() => {
+    const d = dialog.current;
+    if (!open || !d) return;
+    if (!d.open) d.showModal();
+    input.current?.focus();
+  }, [open]);
+
+  // A different company or person: close, and start clean.
+  useEffect(() => {
+    hide();
+    setQuery('');
+  }, [storeKey, hide]);
+
+  useEffect(() => setMac(isMac()), []);
+
+  const groups = useMemo(() => (open ? search(query, commands, snap, sources, recent, hints) : []), [open, query, commands, snap, sources, recent, hints]);
+  const rows = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
+  const found = rows.findIndex((r) => r.key === activeKey);
+  const active = found >= 0 ? found : 0;
+  // Read by key handlers, so ↓ then ↵ faster than a render still opens the row that was moved to.
+  const activeNow = useRef(active);
+  useLayoutEffect(() => {
+    activeNow.current = active;
+  }, [active]);
+  const optionId = (i: number) => `${uid}-opt-${i}`;
+  const listId = `${uid}-list`;
+  const firstLoad = sources.some((s) => snap.loading.includes(s) && !snap.entries[s]);
+
+  // Global keys: ⌘K / Ctrl K anywhere, "/" and two-key jumps when not typing.
+  const sequences = useMemo(() => new Map(commands.filter((c) => c.keys).map((c) => [c.keys!.join(' ').toLowerCase(), c.href])), [commands]);
+  useEffect(() => {
+    const onMac = isMac();
+    let lead: { key: string; at: number } | null = null;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      const k = e.key.toLowerCase();
+      const mod = onMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (k === 'k' && mod && !e.altKey && !e.shiftKey) {
+        if (otherDialogOpen(dialog.current)) return;
+        e.preventDefault();
+        if (dialog.current?.open) hide();
+        else show();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey || dialog.current?.open || isTyping(e.target) || otherDialogOpen(dialog.current) || !characterShortcutsOn()) {
+        lead = null;
+        return;
+      }
+      if (e.key === '/') {
+        e.preventDefault();
+        lead = null;
+        show();
+        return;
+      }
+      if (lead && Date.now() - lead.at < SEQUENCE_MS) {
+        const href = sequences.get(`${lead.key} ${k}`);
+        lead = null;
+        if (href) {
+          e.preventDefault();
+          router.push(href);
+        }
+        return;
+      }
+      lead = (k === 'g' || k === 'n') && !e.shiftKey && !e.repeat ? { key: k, at: Date.now() } : null;
+    };
+    const onOpen = () => show();
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener(OPEN_EVENT, onOpen);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener(OPEN_EVENT, onOpen);
+    };
+  }, [show, hide, router, sequences]);
+
+  // Keep the highlighted row in view (and its group's name, when it is the first in a group).
+  useLayoutEffect(() => {
+    const box = listRef.current;
+    const el = open ? document.getElementById(optionId(active)) : null;
+    if (!box || !el) return;
+    if (active === 0) return void (box.scrollTop = 0);
+    const label = el.previousElementSibling?.classList.contains('cmdk-label') ? (el.previousElementSibling as HTMLElement) : el;
+    const top = label.offsetTop - 6;
+    const bottom = el.offsetTop + el.offsetHeight + 6;
+    if (top < box.scrollTop) box.scrollTop = top;
+    else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
+  }, [active, open, rows]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function onClose() {
+    setOpen(false);
+    const el = returnTo.current;
+    returnTo.current = null;
+    if (el?.isConnected) el.focus({ preventScroll: true });
+  }
+
+  function run(row: Row, newTab: boolean) {
+    if (row.recent) pushRecent(companyId, me.id, row.recent);
+    if (newTab) {
+      window.open(row.href, '_blank', 'noopener');
+      return;
+    }
+    hide();
+    router.push(row.href);
+  }
+
+  function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing) return;
+    const n = rows.length;
+    const at = activeNow.current;
+    const go = (i: number) => {
+      e.preventDefault();
+      if (!n) return;
+      activeNow.current = (i + n) % n;
+      setActiveKey(rows[activeNow.current]!.key);
+    };
+    switch (e.key) {
+      case 'ArrowDown': return go(at + 1);
+      case 'ArrowUp': return go(at - 1);
+      case 'Home': return e.shiftKey ? undefined : go(0);
+      case 'End': return e.shiftKey ? undefined : go(n - 1);
+      case 'Enter': {
+        e.preventDefault();
+        const row = rows[at];
+        if (row) run(row, e.metaKey || e.ctrlKey);
+        return;
+      }
+      case 'Escape':
+        e.preventDefault();
+        hide();
+        return;
+    }
+  }
+
+  const status = !query.trim() ? '' : rows.length === 0 ? (firstLoad ? 'Searching…' : 'No results') : rows.length === 1 ? '1 result' : `${rows.length} results`;
+  let index = -1;
+
+  return (
+    <dialog
+      ref={dialog}
+      className="cmdk"
+      aria-label="Command bar"
+      onClose={onClose}
+      onPointerDown={(e) => (downOnBackdrop.current = e.target === e.currentTarget)}
+      onClick={(e) => {
+        if (downOnBackdrop.current && e.target === e.currentTarget) hide();
+      }}
+    >
+      {open && (
+        <div className="cmdk-panel">
+          <div className="cmdk-field">
+            <Search size={20} strokeWidth={1.6} aria-hidden />
+            <input
+              ref={input}
+              className="cmdk-input"
+              role="combobox"
+              aria-expanded={rows.length > 0}
+              aria-controls={listId}
+              aria-autocomplete="list"
+              aria-activedescendant={rows.length ? optionId(active) : undefined}
+              aria-label="Go to a page, or find a document or client"
+              aria-describedby={`${uid}-help`}
+              placeholder="Go to a page, or find an invoice, client or bill…"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              enterKeyHint="go"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActiveKey(null);
+              }}
+              onKeyDown={onKeyDown}
+            />
+          </div>
+
+          <div ref={listRef} className="cmdk-list" id={listId} role="listbox" aria-label="Results">
+            {groups.map((g) => (
+              <div key={g.id} role="group" aria-labelledby={`${uid}-g-${g.id}`} className="cmdk-group">
+                <div className="cmdk-label" id={`${uid}-g-${g.id}`} role="presentation">{g.label}</div>
+                {g.rows.map((row) => {
+                  const i = ++index;
+                  const Icon = row.icon;
+                  return (
+                    <div
+                      key={row.key}
+                      id={optionId(i)}
+                      role="option"
+                      aria-selected={i === active}
+                      className="cmdk-row"
+                      onPointerMove={() => i !== active && setActiveKey(row.key)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(e) => run(row, e.metaKey || e.ctrlKey)}
+                      onAuxClick={(e) => e.button === 1 && run(row, true)}
+                    >
+                      <Icon className="cmdk-icon" size={18} strokeWidth={1.6} aria-hidden />
+                      <span className="cmdk-text">
+                        <span className="cmdk-title"><Marked text={row.title} ranges={row.titleRanges} /></span>
+                        {row.detail.length > 0 && (
+                          <span className="cmdk-detail">
+                            {row.detail.map((s, si) => (
+                              <span key={si} className={s.tone ? `cmdk-tone-${s.tone}` : undefined}>
+                                {si > 0 && <span className="cmdk-sep" aria-hidden> · </span>}
+                                {s.prefix}
+                                <Marked text={s.text} ranges={row.detailHit?.slot === si ? row.detailHit.ranges : undefined} />
+                              </span>
+                            ))}
+                          </span>
+                        )}
+                      </span>
+                      {row.keys && (
+                        <span className="cmdk-keys" aria-hidden>
+                          <kbd>{row.keys[0]}</kbd>
+                          <kbd>{row.keys[1]}</kbd>
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+
+          {rows.length === 0 && (
+            <div className="cmdk-empty">
+              {firstLoad ? (
+                <p>Looking through your documents…</p>
+              ) : (
+                <>
+                  <p>Nothing matches “{query.trim()}”.</p>
+                  <p className="cmdk-empty-hint">Try a number such as 0014, a client code, a KRA PIN or the start of a name.</p>
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="cmdk-foot" aria-hidden>
+            <span><kbd>↑</kbd><kbd>↓</kbd> to move</span>
+            <span><kbd>↵</kbd> to open</span>
+            <span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd><kbd>↵</kbd> new tab</span>
+            <span><kbd>esc</kbd> to close</span>
+            <span className="cmdk-status">
+              {firstLoad ? (rows.length ? 'Loading documents…' : '') : snap.failed.some((s) => sources.includes(s)) ? 'Some documents didn’t load' : ''}
+            </span>
+          </div>
+          <p id={`${uid}-help`} className="sr-only">Use the up and down arrows to move through results, Enter to open one, and Escape to close.</p>
+          <div className="sr-only" role="status" aria-live="polite">{status}</div>
+        </div>
+      )}
+    </dialog>
+  );
+}
+
+/** Text with the matched letters emphasised. */
+function Marked({ text, ranges }: { text: string; ranges?: Range[] }) {
+  if (!ranges?.length) return <>{text}</>;
+  const out: React.ReactNode[] = [];
+  let at = 0;
+  [...ranges].sort((a, b) => a[0] - b[0]).forEach(([s, e], i) => {
+    if (s < at || e <= s) return;
+    if (s > at) out.push(text.slice(at, s));
+    out.push(<mark key={i}>{text.slice(s, e)}</mark>);
+    at = e;
+  });
+  if (at < text.length) out.push(text.slice(at));
+  return <>{out}</>;
+}

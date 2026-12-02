@@ -2,11 +2,11 @@ import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrations } from '../src/index.js';
 
-// Migration 0007: a subscription that is never charged (a private deployment's own company).
+// Migration 0009: a subscription that is never charged (a private deployment's own company).
 // Proves the migration is safe to apply over existing data, that code from before it keeps working,
 // and that the database refuses every state that could block such a company.
 
-const MIGRATION = '0007_no_charge_subscription.sql';
+const MIGRATION = '0009_no_charge_subscription.sql';
 const W = '00000000-0000-4000-8000-000000000001';
 const S_TRIAL = '00000000-0000-4000-8000-000000000011';
 const S_PAST_DUE = '00000000-0000-4000-8000-000000000012';
@@ -40,7 +40,7 @@ afterAll(async () => {
   await db.close();
 });
 
-describe('migration 0007: the no-charge subscription', () => {
+describe('migration 0009: the no-charge subscription', () => {
   it('applies over existing subscriptions and leaves each exactly as it was, charged as before', async () => {
     const before = (await db.query<Record<string, unknown>>(`select id, plan, status, trial_ends_at::text as trial_ends_at from subscriptions order by id`)).rows;
     expect(before).toHaveLength(3);

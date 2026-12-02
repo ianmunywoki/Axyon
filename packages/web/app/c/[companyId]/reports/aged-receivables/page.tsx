@@ -2,12 +2,25 @@
 
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
+import { SortTh } from '@/components/SortTh';
 import type { AgeBucket, AgedReceivables } from '@/lib/api';
 import { todayIso } from '@/lib/money';
 import { amt, downloadCsv, shortDate } from '@/lib/periods';
+import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+
+type Row = AgedReceivables['clients'][number];
+const COLUMNS: Record<'client' | AgeBucket | 'total', Column<Row>> = {
+  client: { value: (c) => c.name },
+  current: { value: (c) => c.buckets.current, first: 'desc' },
+  d1_30: { value: (c) => c.buckets.d1_30, first: 'desc' },
+  d31_60: { value: (c) => c.buckets.d31_60, first: 'desc' },
+  d61_90: { value: (c) => c.buckets.d61_90, first: 'desc' },
+  d90plus: { value: (c) => c.buckets.d90plus, first: 'desc' },
+  total: { value: (c) => c.total, first: 'desc' },
+};
 
 const BUCKETS: { key: AgeBucket; label: string; color: string }[] = [
   { key: 'current', label: 'Not due yet', color: 'var(--success)' },
@@ -22,6 +35,9 @@ export default function AgedReceivablesPage() {
   const router = useRouter();
   const [asOf, setAsOf] = useState(todayIso());
   const { data, error } = useApi<AgedReceivables>(`/v1/companies/${companyId}/reports/aged-receivables?asOf=${asOf}`);
+  const { sorted, sort, toggle } = useSort('aged-receivables', data?.clients, COLUMNS, { key: 'total', dir: 'desc' });
+  const body = useRef<HTMLTableSectionElement>(null);
+  useRowMotion(body, sorted.map((c) => c.clientId ?? c.name).join());
 
   return (
     <main className="page page-narrow">
@@ -62,10 +78,16 @@ export default function AgedReceivablesPage() {
           ) : (
             <div className="table-wrap">
               <table className="table">
-                <thead><tr><th>Client</th>{BUCKETS.map((b) => <th key={b.key} className="num">{b.label}</th>)}<th className="num">Total</th></tr></thead>
-                <tbody>
-                  {data.clients.map((c) => (
-                    <tr key={c.clientId ?? c.name} className={c.clientId ? 'link' : undefined} onClick={() => c.clientId && router.push(`/c/${companyId}/clients/${c.clientId}`)}>
+                <thead>
+                  <tr>
+                    <SortTh k="client" sort={sort} onSort={toggle}>Client</SortTh>
+                    {BUCKETS.map((b) => <SortTh key={b.key} k={b.key} sort={sort} onSort={toggle} num>{b.label}</SortTh>)}
+                    <SortTh k="total" sort={sort} onSort={toggle} num>Total</SortTh>
+                  </tr>
+                </thead>
+                <tbody ref={body}>
+                  {sorted.map((c) => (
+                    <tr key={c.clientId ?? c.name} data-key={c.clientId ?? c.name} className={c.clientId ? 'link' : undefined} onClick={() => c.clientId && router.push(`/c/${companyId}/clients/${c.clientId}`)}>
                       <td>{c.name}{c.code && <span className="code" style={{ display: 'block' }}>{c.code}</span>}</td>
                       {BUCKETS.map((b) => <td key={b.key} className="num figure" style={c.buckets[b.key] && b.key !== 'current' ? { color: b.color } : undefined}>{c.buckets[b.key] ? amt(c.buckets[b.key]) : <span className="muted">–</span>}</td>)}
                       <td className="num figure" style={{ fontWeight: 600 }}>{amt(c.total)}</td>

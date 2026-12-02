@@ -3,10 +3,13 @@
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, type MfaVerifyResult } from '@/lib/api';
 
-/** Six-digit authenticator code. On success the server issues a fresh session and we go to the app. */
-export function CodeForm({ submitLabel = 'Verify and continue' }: { submitLabel?: string }) {
+/**
+ * Six-digit authenticator code. On success the server issues a fresh session and we go to the app,
+ * unless `onVerified` takes over (setup uses it to show the first recovery codes).
+ */
+export function CodeForm({ submitLabel = 'Verify and continue', onVerified }: { submitLabel?: string; onVerified?: (result: MfaVerifyResult) => void }) {
   const router = useRouter();
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -17,8 +20,9 @@ export function CodeForm({ submitLabel = 'Verify and continue' }: { submitLabel?
     setBusy(true);
     setError(null);
     try {
-      await api('/v1/auth/mfa/verify', { method: 'POST', body: { code } });
-      router.replace('/');
+      const result = await api<MfaVerifyResult>('/v1/auth/mfa/verify', { method: 'POST', body: { code } });
+      if (onVerified) onVerified(result);
+      else router.replace('/');
     } catch (err) {
       if (err instanceof ApiError && err.code === 'UNAUTHENTICATED') return router.replace('/sign-in');
       setError(err instanceof ApiError ? err.message : 'That did not work. Try again.');

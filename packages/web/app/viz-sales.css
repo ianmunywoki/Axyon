@@ -1,0 +1,93 @@
+/* viz-sales: Lifelines (components/viz/Lifelines.tsx) and the Decision Line
+   (components/viz/DecisionLine.tsx). Colour means status only: --axis neutral money,
+   --critical overdue, --success won or paid, --warning-dot expiring. Text wears text tokens,
+   except a label set inside a filled block (on-colour). */
+
+.ll-box, .dl-box { position: relative; min-width: 0; }
+.ll-svg text, .dl-svg text { font-size: 12px; }
+
+/* ---------------------------------------------------------------- Lifelines */
+
+.ll-grid { stroke: var(--line); stroke-width: 1px; shape-rendering: crispEdges; pointer-events: none; }
+.ll-tick { font-size: 11px; fill: var(--ink-muted); pointer-events: none; }
+.ll-svg .ll-tick { font-size: 11px; }
+.ll-today { stroke: var(--ink); stroke-width: 1.2px; stroke-dasharray: 2 3; pointer-events: none; }
+.ll-svg .ll-today-label { font-size: 11px; font-weight: 600; fill: var(--ink); pointer-events: none; }
+.ll-svg .ll-empty { fill: var(--ink-muted); font-size: 13px; pointer-events: none; paint-order: stroke; stroke: var(--surface-raised); stroke-width: 4px; stroke-linejoin: round; }
+
+.ll-term { fill: var(--axis); fill-opacity: 0.3; }
+.ll-tail { fill: var(--critical); }
+.ll-paid { fill: var(--success); }
+
+/* A surface halo keeps labels readable where a month line runs under them. */
+.ll-label { paint-order: stroke; stroke: var(--surface-raised); stroke-width: 3px; stroke-linejoin: round; }
+.ll-name { fill: var(--ink); font-weight: 600; }
+.ll-rest { fill: var(--ink-muted); }
+
+.ll-hit { fill: transparent; transition: fill var(--t-fast) var(--ease); }
+/* The shared picked stroke would reach the labels through the group; draw it on the bar only. */
+.ll-row.viz-mark[data-picked] { stroke: none; }
+.ll-row[data-picked] .ll-hit { fill: var(--surface); }
+.ll-row[data-picked] .ll-label { stroke-opacity: 0; }
+.ll-row[data-picked] .ll-bar { stroke: var(--ink); stroke-width: 1.5px; }
+
+/* The axis left of Today (and the label above it) picks every overdue invoice. */
+.ll-axis-hit { fill: transparent; cursor: pointer; transition: fill var(--t-fast) var(--ease); }
+.ll-axis-hit[data-hot] { fill: var(--critical-soft); }
+.ll-overdue-link, .ll-more { cursor: pointer; }
+.ll-svg .ll-overdue-link text { font-size: 11px; font-weight: 600; fill: var(--ink-soft); transition: fill var(--t-fast) var(--ease); }
+.ll-svg .ll-more text { font-size: 12px; font-weight: 600; fill: var(--ink-soft); transition: fill var(--t-fast) var(--ease); }
+.ll-overdue-link[data-hot] text, .ll-more:hover text, .ll-more[data-hot] text { fill: var(--ink); }
+.ll-overdue-link[data-hot] .ll-hit { fill: var(--critical-soft); }
+.ll-more:hover .ll-hit, .ll-more[data-hot] .ll-hit { fill: var(--surface); }
+
+.ll-key { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 12px; color: var(--ink-muted); }
+.ll-key > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.ll-sw { display: inline-block; width: 16px; height: 8px; border-radius: 3px; }
+.ll-sw-term { background: color-mix(in srgb, var(--axis) 30%, transparent); }
+.ll-sw-late { background: var(--critical); }
+.ll-sw-paid { height: 3px; border-radius: 2px; background: var(--success); }
+.ll-sw-svg { fill: var(--axis); fill-opacity: 0.3; }
+
+/* ------------------------------------------------------------ Decision Line */
+
+.dl-zone { cursor: pointer; }
+.dl-zone-empty { cursor: default; }
+.dl-svg .dl-zone-name { fill: var(--ink); font-weight: 600; }
+.dl-svg .dl-zone-sum { fill: var(--ink-muted); font-weight: 400; transition: fill var(--t-fast) var(--ease); }
+.dl-bracket { fill: none; stroke: var(--line-strong); stroke-width: 1px; transition: stroke var(--t-fast) var(--ease); }
+.dl-zone[data-hot] .dl-bracket { stroke: var(--ink); }
+.dl-zone[data-hot] .dl-zone-sum { fill: var(--ink-soft); }
+.dl-zone[data-picked] .dl-bracket { stroke: var(--ink); stroke-width: 2px; }
+.dl-hit { fill: transparent; }
+.dl-placeholder { fill: var(--surface); }
+.dl-svg .dl-empty { fill: var(--ink-muted); pointer-events: none; }
+
+.dl-shape.dl-lost { fill: var(--ink-muted); fill-opacity: 0.25; }
+.dl-shape.dl-waiting { fill: var(--axis); }
+.dl-shape.dl-won { fill: var(--success); }
+/* Won but not yet billed: an outline, not a fill. */
+.dl-shape.dl-accepted { fill: transparent; stroke: var(--success); stroke-width: 1.5px; }
+.dl-block.viz-mark[data-picked] { stroke: none; }
+.dl-block[data-picked] .dl-shape { stroke: var(--ink); stroke-width: 2px; }
+
+.dl-svg .dl-in { font-weight: 600; pointer-events: none; }
+.dl-svg .dl-in-amount { font-size: 11px; font-weight: 500; opacity: 0.85; }
+.dl-on-axis { fill: var(--on-axis); }
+.dl-on-success { fill: var(--surface-raised); }
+.dl-on-plain { fill: var(--ink); }
+
+/* Time left to answer: shortens towards expiry, amber in the last days. */
+.dl-left { fill: var(--axis); }
+.dl-left.dl-left-warn { fill: var(--warning-dot); }
+.dl-svg .dl-key text { font-size: 11.5px; fill: var(--ink-muted); }
+
+.dl-aside b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* Entrance: lost and won quotes slide out from the middle of Waiting to their side. */
+@keyframes dl-slide { from { opacity: 0; transform: translateX(var(--dx, 0px)); } }
+.dl-from-centre { animation: dl-slide var(--t-draw, 420ms) var(--ease-out) both; animation-delay: var(--d, 0ms); }
+
+@media (prefers-reduced-motion: reduce) {
+  .dl-from-centre { animation: none !important; }
+}

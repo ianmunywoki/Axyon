@@ -1,0 +1,116 @@
+/* Reports hub (app/c/[companyId]/reports/page.tsx): report tiles in three groups, each tile
+   carrying one live figure from its report. Colour stays status-only: --critical for overdue. */
+
+/* Wide enough for three 320px tiles beside the 220px group column on a laptop screen. */
+.reports-hub { max-width: 1400px; }
+.hub-groups { display: grid; gap: 48px; }
+.hub-group { display: grid; gap: 14px; }
+.hub-group-head { display: grid; gap: 2px; }
+.hub-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 16px; }
+
+/* Group name in its own sticky column, so it stays in view while its tiles scroll past. */
+@media (min-width: 1180px) {
+  .hub-group { grid-template-columns: 220px minmax(0, 1fr); gap: 40px; align-items: start; }
+  .hub-group-head { position: sticky; top: 40px; padding-top: 2px; }
+}
+
+.hub-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 20px;
+  min-height: 208px;
+  padding: 24px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--card-shadow);
+  color: var(--ink);
+  text-decoration: none !important;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 160ms var(--ease-out);
+}
+/* The lifted shadow sits on its own layer and fades in, so hover only moves opacity and transform. */
+.hub-tile::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--pop-shadow);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms var(--ease-out);
+}
+.hub-tile:active { transform: scale(0.985); transition-duration: var(--t-press); }
+
+.hub-tile-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.hub-plate {
+  width: 72px;
+  height: 72px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-lg);
+  background: var(--axis-soft);
+  color: var(--axis);
+  transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+.hub-plate svg { display: block; width: 36px; height: 36px; }
+
+.hub-glimpse {
+  display: grid;
+  gap: 2px;
+  justify-items: end;
+  min-width: 0;
+  padding-top: 4px;
+  text-align: right;
+  animation: hub-glimpse-in var(--t-base) var(--ease-out) both;
+}
+.hub-glimpse-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Proportional digits: a standalone figure, not a column that has to line up. */
+.hub-glimpse-figure { font-size: 20px; line-height: 26px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; color: var(--ink); }
+.hub-glimpse-figure .cur { margin-right: 0.25em; }
+.hub-glimpse[data-critical] .hub-glimpse-figure,
+.hub-glimpse[data-critical] .cur { color: var(--critical); }
+
+.hub-tile-text { display: grid; gap: 4px; }
+.hub-tile-name { font-size: 19px; line-height: 24px; font-weight: 600; letter-spacing: -0.015em; }
+.hub-tile-about {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ink-soft);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* The figure arrives after the tile: a short fade says it is new, it never counts up. */
+@keyframes hub-glimpse-in { from { opacity: 0; } }
+@keyframes hub-draw { from { stroke-dashoffset: 1; } }
+
+@media (hover: hover) {
+  .hub-tile:hover { transform: translateY(-2px); }
+  .hub-tile:hover:active { transform: translateY(-2px) scale(0.985); }
+  .hub-tile:hover::after { opacity: 1; }
+  .hub-tile:hover .hub-plate { background: var(--axis); color: var(--on-axis); }
+}
+/* The icon redraws once per hover. Strokes measure 1 (pathLength, set in PlateIcon). */
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .hub-tile:hover .hub-plate svg[data-draw] :is(path, circle, rect, line, polyline, polygon, ellipse) {
+    stroke-dasharray: 1;
+    animation: hub-draw var(--t-draw) var(--ease-out);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-tile:hover, .hub-tile:active, .hub-tile:hover:active { transform: none; }
+  .hub-glimpse { animation: none; }
+}
+
+@media (max-width: 520px) {
+  .hub-groups { gap: 36px; }
+  .hub-tile { min-height: 184px; padding: 20px; }
+  .hub-plate { width: 56px; height: 56px; border-radius: 16px; }
+  .hub-plate svg { width: 28px; height: 28px; }
+}

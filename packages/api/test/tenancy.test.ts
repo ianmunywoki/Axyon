@@ -50,14 +50,15 @@ async function serve(pg: PGlite, tenancy?: Tenancy): Promise<{ app: FastifyInsta
   return { app, deps };
 }
 
-/** A client that keeps its session cookie, like a browser. */
+/** A client that keeps its session cookie, like a browser, from one network address. */
 class Client {
   cookie?: string;
-  constructor(private app: FastifyInstance) {}
+  constructor(private app: FastifyInstance, readonly ip = '127.0.0.1') {}
   async req(method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, body?: unknown) {
     const res = await this.app.inject({
       method,
       url,
+      remoteAddress: this.ip,
       ...(body !== undefined ? { payload: body as object } : {}),
       headers: this.cookie ? { cookie: `${SESSION_COOKIE}=${this.cookie}` } : {},
     });
@@ -295,10 +296,10 @@ describe('accounts limited to listed email domains', () => {
     for (const res of [real, wrong, none]) expect(res).toEqual(unknown);
     expect(c.cookie).toBeUndefined();
     expect(await count(pg, 'sessions')).toBe(sessionsBefore);
-    // Nothing is counted against the outside account, so the attempts cannot be told apart later either.
-    const cred = async () => (await pg.query<{ failed_attempts: number; locked: boolean }>(
-      `select c.failed_attempts, c.locked_until is not null as locked from user_credentials c join users u on u.id = c.user_id where u.email = 'outsider@elsewhere.example'`)).rows[0];
-    expect(await cred()).toEqual({ failed_attempts: 0, locked: false });
+    // Nothing is counted against the outside account or written to its log, so the attempts leave no trace on it.
+    const cred = async () => (await pg.query<{ second_step_failures: number; lock_count: number; locked: boolean }>(
+      `select c.second_step_failures, c.lock_count, c.locked_until is not null as locked from user_credentials c join users u on u.id = c.user_id where u.email = 'outsider@elsewhere.example'`)).rows[0];
+    expect(await cred()).toEqual({ second_step_failures: 0, lock_count: 0, locked: false });
 
     // Even a locked outside account gets the plain answer, not "too many attempts".
     await pg.query(`update user_credentials set locked_until = $1::timestamptz where user_id = (select id from users where email = 'outsider@elsewhere.example')`, [new Date(nowMs + 600_000).toISOString()]);
@@ -309,6 +310,49 @@ describe('accounts limited to listed email domains', () => {
     for (const email of ['ian@radd.co.ke.example.com', 'ian@xradd.co.ke', 'ian@mail.radd.co.ke', 'ian@radd.co.ke@elsewhere.example']) {
       expect(await new Client(app).post('/v1/auth/login', { email, password: PASSWORD }), email).toEqual(unknown);
     }
+  });
+
+  it('holds back guesses at an outside address exactly as it does for an unknown one', async () => {
+    // Documentation addresses (TEST-NET), so each is a distinct client with its own count.
+    const answers = async (ip: string, email: string, password: string) => {
+      const c = new Client(app, ip);
+      const seen = [];
+      for (let i = 0; i < 7; i++) seen.push(await c.post('/v1/auth/login', { email, password }));
+      return seen;
+    };
+    const unknown = await answers('203.0.113.21', 'ghost@elsewhere.example', PASSWORD);
+    const outsideRightPassword = await answers('203.0.113.22', 'outsider@elsewhere.example', PASSWORD);
+    const outsideWrongPassword = await answers('203.0.113.23', 'outsider@elsewhere.example', 'not the password at all');
+    expect(unknown.map((r) => r.status)).toEqual([401, 401, 401, 401, 401, 429, 429]);
+    expect(outsideRightPassword).toEqual(unknown);
+    expect(outsideWrongPassword).toEqual(unknown);
+    // A real, allowed account with the right password is never held back by its own sign-ins.
+    const real = new Client(app, '203.0.113.24');
+    for (let i = 0; i < 7; i++) expect((await real.post('/v1/auth/login', { email: 'ian@radd.co.ke', password: PASSWORD })).status).toBe(200);
+  });
+
+  it('gives an outside account no other way in: second step, recovery codes, moving to a new phone', async () => {
+    // Password accepted on the deployment as it was: a half-finished sign-in for the outside account.
+    const half = new Client(before);
+    expect((await half.post('/v1/auth/login', { email: 'outsider@elsewhere.example', password: PASSWORD })).status).toBe(200);
+    const c = new Client(app);
+    c.cookie = half.cookie;
+    for (const [method, url, body] of [
+      ['POST', '/v1/auth/mfa/verify', { code: '000000' }],
+      ['POST', '/v1/auth/mfa/recovery-code', { code: 'AAAAA-AAAAA' }],
+      ['POST', '/v1/auth/mfa/setup', {}],
+      ['GET', '/v1/me/recovery-codes', undefined],
+      ['POST', '/v1/me/recovery-codes', { code: '000000' }],
+      ['POST', '/v1/me/authenticator/replace', { password: PASSWORD }],
+      ['POST', '/v1/me/authenticator/replace/confirm', { code: '000000' }],
+    ] as const) {
+      const res = await c.req(method, url, body);
+      expect(res.status, url).toBe(401);
+      expect(res.body.error.code, url).toBe('UNAUTHENTICATED');
+    }
+    // No wrong code was counted against the account: the requests never reached it.
+    const { rows } = await pg.query(`select c.second_step_failures, c.lock_count from user_credentials c join users u on u.id = c.user_id where u.email = 'outsider@elsewhere.example'`);
+    expect(rows).toEqual([{ second_step_failures: 0, lock_count: 0 }]);
   });
 
   it('ends at once a session whose address is no longer allowed', async () => {
@@ -455,7 +499,8 @@ describe('a private deployment: one company, set up from the server, never charg
     expect((await c.get(`/v1/companies/${companyId}/home`)).body.error.code).toBe('MFA_REQUIRED');
     ownerSecret = (await c.post('/v1/auth/mfa/setup')).body.secret;
     expect((await c.post('/v1/auth/mfa/verify', { code: '000000' })).status).toBe(401);
-    expect((await c.post('/v1/auth/mfa/verify', { code: totp(ownerSecret, nowMs) })).body).toEqual({ next: 'done' });
+    // Finishing set-up also hands over the first recovery codes, as for everyone.
+    expect((await c.post('/v1/auth/mfa/verify', { code: totp(ownerSecret, nowMs) })).body).toEqual({ next: 'done', recoveryCodes: expect.any(Array) });
     const me = (await c.get('/v1/me')).body;
     expect(me).toMatchObject({ id: ownerId, email: 'ian@radd.co.ke', companies: [{ id: companyId, legalName: 'RADD Limited' }] });
     owner = c;

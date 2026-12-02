@@ -2,6 +2,7 @@ import pg from 'pg';
 import { buildApp } from './app.js';
 import { pgDatabase } from './db.js';
 import { defaultDeps } from './deps.js';
+import { parseTrustProxy, trustProxyWarning } from './security/client-address.js';
 import { SecretBox } from './security/crypto.js';
 import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
 
@@ -11,7 +12,15 @@ import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './te
  *                       axyon_auth and axyon_provisioner, so it holds no rights until the API switches role.
  *                       Never the role that owns the tables.
  *   AXYON_SECRET_KEY    32 random bytes, base64 (openssl rand -base64 32). Keep it in the host's secret store.
- *   AXYON_TRUST_PROXY   How many proxies sit in front (e.g. 1), or their address. Unset: none trusted.
+ *   AXYON_TRUST_PROXY   Who may say which address a request came from (X-Forwarded-For). Sign-in limits and
+ *                       audit logs depend on it. Supported layout: an edge that overwrites X-Forwarded-For →
+ *                       the Next.js web server → this API, with this set to the web server's address
+ *                       (e.g. 127.0.0.1, or a comma-separated list of addresses or CIDR ranges; loopback,
+ *                       linklocal and uniquelocal also work). A whole number trusts that many proxies,
+ *                       whoever connects: only if this port can be reached through them alone. "true" trusts
+ *                       every forwarded address: only if the edge replaces the header entirely.
+ *                       Unset: none trusted, every request seems to come from the web server, and a warning
+ *                       is logged at start-up. Anything else stops start-up with an error.
  *   AXYON_PUBLIC_URL    The https address people and payment providers reach Axyon on. The only place
  *                       the host name is set: nothing in the code names it.
  *   AXYON_ALLOWED_EMAIL_DOMAINS, AXYON_OWNER_EMAIL
@@ -34,7 +43,9 @@ const deps = defaultDeps(pgDatabase(pool), SecretBox.fromBase64(process.env.AXYO
   session: { maxAgeMs: 12 * 3_600_000, idleMs: 3_600_000, secureCookie: process.env.NODE_ENV !== 'development' },
   tenancy,
 });
-const app = buildApp(deps, { logger: true, ...(trust ? { trustProxy: /^\d+$/.test(trust) ? Number(trust) : trust } : {}) });
+const app = buildApp(deps, { logger: true, ...(trust ? { trustProxy: trust } : {}) });
+const warning = trustProxyWarning(parseTrustProxy(trust), process.env.NODE_ENV !== 'development');
+if (warning) app.log.warn(warning);
 app.log.info(describeTenancy(tenancy));
 
 const port = Number(process.env.PORT ?? 8080);

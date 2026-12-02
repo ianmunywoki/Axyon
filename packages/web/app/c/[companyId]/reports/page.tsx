@@ -1,85 +1,165 @@
 'use client';
 
-import { ArrowRight, BookCheck, ChartColumn, Clock, FileStack, Scale, Stamp } from 'lucide-react';
+import { Banknote, BookCheck, Certificate, ChartColumn, Hourglass, Landmark, NotebookPen, Scale, type LucideIcon } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useCompany } from '@/components/Shell';
-import { api, type JournalRequest } from '@/lib/api';
+import { api, type JournalRequest, type ReportGlimpse } from '@/lib/api';
+import { useApi } from '@/lib/useApi';
 
-type Item = { title: string; about: string; href?: string; icon: typeof Scale; badge?: string };
+type Glimpse = { label: string; figure: ReactNode; critical?: boolean };
+type Tile = { title: string; about: string; href: string; icon: LucideIcon; glimpse: Glimpse | null };
 
-/** Reports, grouped by the question they answer rather than by accounting jargon. */
+/** Whole shillings: a glimpse is a pointer to the report, which has the exact figure. */
+function Kes({ cents, suffix }: { cents: number; suffix?: string }) {
+  return (
+    <>
+      {cents < 0 ? '−' : ''}<span className="cur">KES</span>{Math.round(Math.abs(cents) / 100).toLocaleString('en-KE')}{suffix}
+    </>
+  );
+}
+
+const dayMonth = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** Reports, grouped by the question they answer. Each tile carries one live figure from its report. */
 export default function ReportsPage() {
   const { companyId } = useParams<{ companyId: string }>();
   const { can } = useCompany();
-  const [pending, setPending] = useState(0);
+  const canJournals = can('journals:view');
   const base = `/c/${companyId}/reports`;
-  useEffect(() => {
-    if (!can('journals:view')) return;
-    api<JournalRequest[]>(`/v1/companies/${companyId}/journals/requests`).then((r) => setPending(r.filter((j) => j.status === 'pending').length)).catch(() => undefined);
-  }, [companyId, can]);
+  const { data: g, error } = useApi<ReportGlimpse>(`/v1/companies/${companyId}/reports/glimpse`);
 
-  const groups: { title: string; items: Item[] }[] = [
+  // If the figures cannot load, still say how many journals are waiting, as this page always has.
+  const [waitingFallback, setWaitingFallback] = useState<number | null>(null);
+  useEffect(() => {
+    if (!error || !canJournals) return;
+    api<JournalRequest[]>(`/v1/companies/${companyId}/journals/requests`).then((r) => setWaitingFallback(r.filter((j) => j.status === 'pending').length)).catch(() => undefined);
+  }, [error, canJournals, companyId]);
+  const waiting = g?.journals?.waiting ?? waitingFallback;
+
+  const profit: Glimpse | null = g?.profit ? { label: g.profit.amount < 0 ? 'Loss this month' : 'Profit this month', figure: <Kes cents={Math.abs(g.profit.amount)} /> } : null;
+  const cash: Glimpse | null = g?.cash ? { label: 'Cash today', figure: <Kes cents={g.cash.amount} /> } : null;
+  const overdue: Glimpse | null = g?.overdue
+    ? g.overdue.amount > 0
+      ? { label: `${plural(g.overdue.invoices, 'invoice', 'invoices')} overdue`, figure: <Kes cents={g.overdue.amount} />, critical: true }
+      : { label: 'Overdue', figure: 'None' }
+    : null;
+  const vat: Glimpse | null = g?.vat
+    ? {
+        label: `Return due ${dayMonth(g.vat.dueDate)}`,
+        figure: g.vat.payable > 0 ? <Kes cents={g.vat.payable} /> : g.vat.payable < 0 ? <Kes cents={-g.vat.payable} suffix=" credit" /> : 'Nothing to pay',
+      }
+    : null;
+  const withholding: Glimpse | null = g?.withholding ? { label: 'Certificates', figure: g.withholding.count ? `${g.withholding.count} to collect` : 'All in' } : null;
+  const netAssets: Glimpse | null = g?.netAssets ? { label: 'Net assets', figure: <Kes cents={g.netAssets.amount} /> } : null;
+  const trial: Glimpse | null = g?.trialBalance
+    ? { label: 'Debits and credits', figure: g.trialBalance.balanced ? 'Balanced' : <>Out by <Kes cents={Math.abs(g.trialBalance.difference)} /></> }
+    : null;
+  const journals: Glimpse | null = waiting === null || waiting === undefined ? null : { label: 'For approval', figure: waiting ? `${waiting} waiting` : 'None waiting' };
+
+  const groups: { title: string; about: string; tiles: Tile[] }[] = [
     {
-      title: 'How the business is doing',
-      items: [
-        { title: 'Profit and loss', about: 'Income, costs and profit for any period, on accrual or cash basis, by division.', href: `${base}/profit-and-loss`, icon: ChartColumn },
-        { title: 'Balance sheet', about: 'What the company owns and owes on a date.', href: `${base}/balance-sheet`, icon: Scale },
-        { title: 'Cash flow', about: 'Money in and out of bank, M-Pesa and Paystack, month by month.', href: `${base}/cash-flow`, icon: FileStack },
+      title: 'Everyday',
+      about: 'How the business is doing right now.',
+      tiles: [
+        { title: 'Profit and loss', about: 'What you earned, what it cost and what was left, for any period or division.', href: `${base}/profit-and-loss`, icon: ChartColumn, glimpse: profit },
+        { title: 'Cash flow', about: 'What came in and went out of bank, M-Pesa and Paystack, month by month.', href: `${base}/cash-flow`, icon: Banknote, glimpse: cash },
+        { title: 'Money owed by age', about: 'Who owes you and how late they are, so you know who to call first.', href: `${base}/aged-receivables`, icon: Hourglass, glimpse: overdue },
       ],
     },
     {
-      title: 'Who owes what',
-      items: [{ title: 'Money owed by age', about: 'What each client owes, by how late it is.', href: `${base}/aged-receivables`, icon: Clock }],
-    },
-    {
       title: 'Tax',
-      items: [
-        { title: 'VAT summary', about: 'VAT month by month for your iTax return, with the date it’s due.', href: `${base}/vat`, icon: Stamp },
-        { title: 'Withholding certificates', about: 'Tax clients withheld, and the certificates still to collect.', href: `${base}/withholding`, icon: Stamp },
+      about: 'What KRA expects and when.',
+      tiles: [
+        { title: 'VAT summary', about: 'VAT charged and paid each month, ready for your iTax return by the 20th.', href: `${base}/vat`, icon: Landmark, glimpse: vat },
+        { title: 'Withholding certificates', about: 'Tax your clients held back, and the certificates still to collect.', href: `${base}/withholding`, icon: Certificate, glimpse: withholding },
       ],
     },
     {
       title: 'For your accountant',
-      items: [
-        { title: 'Trial balance', about: 'Every account’s balance, with opening, movement and adjustments. Review and lock the month.', href: `${base}/trial-balance`, icon: BookCheck },
-        ...(can('journals:view') ? [{ title: 'Journals', about: 'Manual journals and the ones waiting for approval.', href: `${base}/journals`, icon: FileStack, ...(pending ? { badge: `${pending} waiting` } : {}) }] : []),
+      about: 'The formal books.',
+      tiles: [
+        { title: 'Balance sheet', about: 'What the company owns and owes on any date, and what is left for its owners.', href: `${base}/balance-sheet`, icon: Scale, glimpse: netAssets },
+        { title: 'Trial balance', about: 'Every account’s balance for the month. Review each one, then lock the books.', href: `${base}/trial-balance`, icon: BookCheck, glimpse: trial },
+        ...(canJournals ? [{ title: 'Journals', about: 'Post manual adjustments, and approve the ones waiting on a second person.', href: `${base}/journals`, icon: NotebookPen, glimpse: journals }] : []),
       ],
     },
   ];
 
   return (
-    <main className="page page-narrow">
+    <main className="page reports-hub">
       <div>
         <h1 className="title">Reports</h1>
         <p className="lead" style={{ marginTop: 8 }}>Straight from your books, always up to date.</p>
       </div>
-      {groups.map((g) => (
-        <section key={g.title} className="stack" style={{ gap: 10 }}>
-          <h2 className="eyebrow">{g.title}</h2>
-          <div className="report-grid">
-            {g.items.map((i) => {
-              const Icon = i.icon;
-              const body = (
-                <>
-                  <span className="report-icon" aria-hidden><Icon size={18} strokeWidth={1.8} /></span>
-                  <span style={{ minWidth: 0 }}>
-                    <span className="report-title">{i.title} {i.badge && <span className="tag tag-warning">{i.badge}</span>}{!i.href && <span className="tag">Soon</span>}</span>
-                    <span className="small muted" style={{ display: 'block', marginTop: 2 }}>{i.about}</span>
-                  </span>
-                  {i.href && <ArrowRight size={16} aria-hidden className="report-arrow" />}
-                </>
-              );
-              return i.href ? (
-                <Link key={i.title} href={i.href} className="report-card">{body}</Link>
-              ) : (
-                <div key={i.title} className="report-card is-soon" aria-disabled>{body}</div>
-              );
-            })}
-          </div>
-        </section>
-      ))}
+      <div className="hub-groups">
+        {groups.map((group) => (
+          <Group key={group.title} {...group} />
+        ))}
+      </div>
     </main>
   );
+}
+
+function Group({ title, about, tiles }: { title: string; about: string; tiles: Tile[] }) {
+  const id = useId();
+  return (
+    <section className="hub-group" aria-labelledby={id}>
+      <div className="hub-group-head">
+        <h2 className="heading" id={id}>{title}</h2>
+        <p className="muted">{about}</p>
+      </div>
+      <div className="hub-tiles">
+        {tiles.map((t) => (
+          <ReportTile key={t.href} tile={t} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function ReportTile({ tile }: { tile: Tile }) {
+  const id = useId();
+  const { glimpse } = tile;
+  return (
+    <Link
+      href={tile.href}
+      className="hub-tile"
+      aria-labelledby={`${id}-name`}
+      aria-describedby={glimpse ? `${id}-glimpse ${id}-about` : `${id}-about`}
+    >
+      <span className="hub-tile-top">
+        <span className="hub-plate" aria-hidden>
+          <PlateIcon icon={tile.icon} />
+        </span>
+        {glimpse && (
+          <span className="hub-glimpse" id={`${id}-glimpse`} data-critical={glimpse.critical || undefined}>
+            <span className="small muted hub-glimpse-label">{glimpse.label}</span>
+            <span className="hub-glimpse-figure">{glimpse.figure}</span>
+          </span>
+        )}
+      </span>
+      <span className="hub-tile-text">
+        <span className="hub-tile-name" id={`${id}-name`}>{tile.title}</span>
+        <span className="hub-tile-about" id={`${id}-about`}>{tile.about}</span>
+      </span>
+    </Link>
+  );
+}
+
+/**
+ * Every stroke in the icon is told it measures 1, so a single dash rule in the CSS can redraw
+ * any Lucide icon on hover, whatever its real path lengths.
+ */
+function PlateIcon({ icon: Icon }: { icon: LucideIcon }) {
+  const ref = useRef<SVGSVGElement>(null);
+  useEffect(() => {
+    const svg = ref.current;
+    if (!svg) return;
+    svg.querySelectorAll('path, circle, rect, line, polyline, polygon, ellipse').forEach((el) => el.setAttribute('pathLength', '1'));
+    svg.dataset.draw = '';
+  }, []);
+  return <Icon ref={ref} size={36} strokeWidth={1.5} aria-hidden />;
 }

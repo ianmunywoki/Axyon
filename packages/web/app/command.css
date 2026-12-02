@@ -1,0 +1,157 @@
+/*
+ * Command bar (components/CommandBar.tsx). It opens and closes without animation, and nothing in
+ * it moves while you type or arrow through results: it is used many times a day.
+ */
+
+.cmdk {
+  position: fixed;
+  inset: max(12px, 14vh) 0 auto;
+  margin: 0 auto;
+  width: min(640px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100vh - max(12px, 14vh) - 12px);
+  max-height: calc(100dvh - max(12px, 14vh) - 12px);
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  background: var(--surface-raised);
+  color: var(--ink);
+  box-shadow: var(--pop-shadow);
+  overflow: hidden;
+}
+.cmdk[open] { display: flex; }
+/* A soft dim, no blur: the page stays recognisable behind the bar. */
+.cmdk::backdrop { background: rgba(10, 10, 12, 0.24); }
+:root[data-theme='dark'] .cmdk::backdrop { background: rgba(0, 0, 0, 0.5); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .cmdk::backdrop { background: rgba(0, 0, 0, 0.5); }
+}
+
+.cmdk-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* ------------------------------------------------------------- field */
+
+.cmdk-field { flex: none; display: flex; align-items: center; gap: 12px; height: 60px; padding: 0 20px; border-bottom: 1px solid var(--line); }
+.cmdk-field > svg { flex: none; color: var(--ink-muted); }
+.cmdk-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 17px;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+}
+.cmdk-input::placeholder { color: var(--ink-muted); opacity: 1; }
+/* The bar is modal and the input is its only control: the caret marks focus, a ring would only add noise. */
+.cmdk-input:focus,
+.cmdk-input:focus-visible { outline: none; }
+.cmdk-input::-webkit-search-cancel-button { display: none; }
+
+/* ----------------------------------------------------------- results */
+
+.cmdk-list {
+  position: relative; /* rows measure their offset from here to stay in view */
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(440px, 56vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-behavior: auto;
+  padding: 4px 8px 8px;
+}
+.cmdk-list:empty { display: none; }
+.cmdk-group + .cmdk-group { margin-top: 4px; }
+.cmdk-label { padding: 10px 12px 6px; font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0.01em; color: var(--ink-muted); }
+
+.cmdk-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cmdk-row[aria-selected='true'] { background: var(--axis-soft); }
+.cmdk-icon { flex: none; color: var(--ink-muted); }
+.cmdk-row[aria-selected='true'] .cmdk-icon { color: var(--axis); }
+
+.cmdk-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; white-space: nowrap; }
+.cmdk-title { flex: 0 1 auto; min-width: 0; max-width: 72%; overflow: hidden; text-overflow: ellipsis; font-size: 14px; line-height: 20px; font-weight: 500; }
+.cmdk-detail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; line-height: 18px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+.cmdk-sep { color: var(--ink-muted); }
+.cmdk-tone-critical { color: var(--critical); }
+.cmdk-tone-success { color: var(--success); }
+.cmdk-tone-warning { color: var(--warning); }
+
+/* The letters that matched: heavier ink, no highlighter colour. */
+.cmdk mark { background: none; color: var(--ink); font-weight: 700; }
+.cmdk-detail mark { font-weight: 600; }
+
+.cmdk-keys { flex: none; display: inline-flex; gap: 4px; }
+.cmdk kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink-muted);
+  font: 500 11px/1 var(--font-sans);
+}
+.cmdk-row[aria-selected='true'] kbd { border-color: var(--line-strong); color: var(--ink-soft); }
+
+/* ------------------------------------------------------ empty, footer */
+
+.cmdk-empty { padding: 28px 24px 32px; text-align: center; font-size: 14px; line-height: 20px; color: var(--ink); }
+.cmdk-empty-hint { margin-top: 4px; font-size: 13px; line-height: 18px; color: var(--ink-muted); }
+
+.cmdk-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 40px;
+  padding: 0 16px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.cmdk-foot > span { display: inline-flex; align-items: center; gap: 6px; }
+.cmdk-foot > span > kbd + kbd { margin-left: -3px; }
+.cmdk-foot .cmdk-status { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* ------------------------------------------------------------ narrow */
+
+@media (max-width: 720px) {
+  .cmdk { inset: 8px 0 auto; width: calc(100vw - 16px); max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); }
+  .cmdk-field { padding: 0 16px; }
+  .cmdk-list { max-height: none; }
+  .cmdk-row { min-height: 52px; padding: 6px 12px; }
+  .cmdk-text { flex-direction: column; align-items: stretch; gap: 0; }
+  .cmdk-title { max-width: none; }
+  .cmdk-detail { flex: none; }
+}
+/* No keyboard to hint at on touch screens. */
+@media (hover: none) and (pointer: coarse) {
+  .cmdk-foot,
+  .cmdk-keys { display: none; }
+}
+
+@media (forced-colors: active) {
+  .cmdk { border: 1px solid CanvasText; }
+  .cmdk-row[aria-selected='true'] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .cmdk mark { text-decoration: underline; }
+}

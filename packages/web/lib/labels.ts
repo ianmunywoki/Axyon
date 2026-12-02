@@ -14,6 +14,12 @@ export const QUOTE_STATUS: Record<string, { label: string; tone: 'neutral' | 'su
   converted: { label: 'Invoiced', tone: 'axis' },
 };
 
+// Status columns sort by what needs attention first, not A to Z.
+const INVOICE_RANK: Record<string, number> = { part_paid: 0, issued: 1, paid: 2, credited: 3, void: 4 };
+export const invoiceStatusRank = (status: string, overdue: boolean) => (overdue ? 0 : 10) + (INVOICE_RANK[status] ?? 9);
+export const QUOTE_RANK: Record<string, number> = { open: 0, accepted: 1, converted: 2, declined: 3, expired: 4 };
+export const billStatusRank = (b: { status: string; overdue: boolean }) => (b.status === 'paid' ? 2 : b.overdue ? 0 : 1);
+
 export const CHANNELS = { mpesa: 'M-Pesa', bank: 'Bank transfer', paystack: 'Paystack' } as const;
 
 export const VAT_OPTIONS = [

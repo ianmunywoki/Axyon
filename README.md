@@ -50,7 +50,7 @@ The API reads its settings from the environment at start-up. Keep secrets in the
 | `DATABASE_URL` | PostgreSQL connection for the API's login role | Required |
 | `AXYON_SECRET_KEY` | 32 random bytes, base64. Seals authenticator seeds, payment keys and client link tokens | Required: the API does not start |
 | `AXYON_PUBLIC_URL` | The https address people and payment providers reach Axyon on. The only place the host name is set | `http://localhost:3000` |
-| `AXYON_TRUST_PROXY` | How many proxies sit in front, or their address | No forwarded address is trusted |
+| `AXYON_TRUST_PROXY` | Which proxy may say where a request came from: the web server's address (the supported layout), a number of proxies, or `true`. Sign-in limits and audit logs depend on it | None trusted; a warning is logged in production |
 | `AXYON_ALLOWED_EMAIL_DOMAINS` | Comma-separated email domains, for example `radd.co.ke`. Only addresses at exactly these domains can sign up, be invited, join or sign in. A sub-domain counts only if it is listed | Any domain |
 | `AXYON_OWNER_EMAIL` | Makes the deployment private to one company, owned by this address: public sign-up is closed, and the company is created by `npm run provision` with a subscription that is never charged | The open platform: public sign-up, one-month trial |
 | `PORT` | Port the API listens on | `8080` |

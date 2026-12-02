@@ -36,7 +36,7 @@ interface NewCompany {
   passwordHash: string;
   subscription:
     | { kind: 'trial'; plan: Plan; billingEmail: string; trialEnds: string }
-    /** Never charged: active from the start, with no trial and no end. See migrations/0007. */
+    /** Never charged: active from the start, with no trial and no end. See migrations/0009. */
     | { kind: 'no_charge'; plan: Plan; billingEmail: string };
 }
 
