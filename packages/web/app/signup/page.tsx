@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { AuthFrame } from '@/components/AuthFrame';
 import { ErrorNote } from '@/components/ErrorNote';
 import { api, ApiError } from '@/lib/api';
+import { useSignUpMode } from '@/lib/useSignUpMode';
 
 const PLANS = [
   { value: 'starter', label: 'Starter · KES 4,900 a month' },
@@ -18,6 +19,7 @@ export default function SignUpPage() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { mode, error: modeError } = useSignUpMode();
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -40,6 +42,27 @@ export default function SignUpPage() {
       setError(err instanceof ApiError ? err.message : 'Sign-up failed. Try again.');
       setBusy(false);
     }
+  }
+
+  // A private Axyon (one company, set up from the server) offers no trial and no plans.
+  // Until the API has said which this is, show neither the offer nor the refusal.
+  if (mode !== 'open') {
+    return (
+      <AuthFrame>
+        <div className="auth-form">
+          {mode === 'closed' && (
+            <>
+              <div className="stack" style={{ gap: 'var(--space-1)' }}>
+                <h1 className="title">Sign-up is closed</h1>
+                <p className="muted">This Axyon is private to one company. If you work there, ask its owner for an invitation, then sign in.</p>
+              </div>
+              <Link className="btn btn-primary btn-block" href="/sign-in">Go to sign in</Link>
+            </>
+          )}
+          <ErrorNote message={modeError} />
+        </div>
+      </AuthFrame>
+    );
   }
 
   return (

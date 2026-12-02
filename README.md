@@ -41,13 +41,41 @@ To run the API against a real PostgreSQL: apply `packages/db/migrations/*.sql` i
 DATABASE_URL=postgres://... AXYON_SECRET_KEY=$(openssl rand -base64 32) npm start
 ```
 
+### Settings
+
+The API reads its settings from the environment at start-up. Keep secrets in the host's secret store, never in a file in this repository.
+
+| Setting | What it does | If unset |
+| --- | --- | --- |
+| `DATABASE_URL` | PostgreSQL connection for the API's login role | The API cannot start |
+| `AXYON_SECRET_KEY` | 32 random bytes, base64. Seals authenticator seeds and payment keys | The API cannot start |
+| `AXYON_PUBLIC_URL` | The https address people and payment providers reach Axyon on. The only place the host name is set | `http://localhost:3000` |
+| `AXYON_TRUST_PROXY` | How many proxies sit in front, or their address | No forwarded address is trusted |
+| `AXYON_ALLOWED_EMAIL_DOMAINS` | Comma-separated email domains, for example `radd.co.ke`. Only addresses at exactly these domains can sign up, be invited, join or sign in. A sub-domain counts only if it is listed | Any domain |
+| `AXYON_OWNER_EMAIL` | Makes the deployment private to one company, owned by this address: public sign-up is closed, and the company is created by `npm run provision` with a subscription that is never charged | The open platform: public sign-up, one-month trial |
+| `PORT` | Port the API listens on | `8080` |
+
+With neither `AXYON_ALLOWED_EMAIL_DOMAINS` nor `AXYON_OWNER_EMAIL` set, Axyon behaves as the open platform. A value that cannot be read (a domain with a typing slip, an owner outside the allowed domains) stops the API at start-up with a plain message; it never falls back to open sign-up. The first log line states which rules are in force.
+
+### A private deployment (one company, never charged)
+
+For an organization running Axyon for itself, as RADD does:
+
+1. Set `AXYON_OWNER_EMAIL` to the owner's address and `AXYON_ALLOWED_EMAIL_DOMAINS` to the organization's email domains, for the API and for the command below.
+2. Apply every migration in `packages/db/migrations`.
+3. On the server, run `npm run provision`. It asks for the company name, the KRA PIN, the owner's name and a password, typed at the prompt and not shown. It creates the company once and refuses to run a second time.
+4. Open Axyon, sign in as the owner, and set up the authenticator app. Invite everyone else from Settings, People.
+
+To try it on your computer: stop `dev:api`, run `AXYON_OWNER_EMAIL=you@example.com npm run dev:provision`, then start `dev:api` with the same setting.
+
 ## API (v1)
 
 All amounts are whole cents (KES 1,160.00 is `116000`). All dates are `YYYY-MM-DD`. Requests that change data must be JSON.
 
 | Method | Path | Who |
 | --- | --- | --- |
-| POST | `/v1/signup` | Anyone. Creates workspace, subscription (1-month trial), company, owner, roles, chart of accounts. |
+| POST | `/v1/signup` | Anyone, at an allowed email domain. Creates workspace, subscription (1-month trial), company, owner, roles, chart of accounts. Closed to everyone on a private deployment. |
+| GET | `/v1/auth/options` | Anyone. Whether sign-up is `open` or `closed` here, so the pages offer the right thing. |
 | POST | `/v1/auth/login` | Email and password. Returns `next: "mfa"` or `"mfa_setup"`. |
 | POST | `/v1/auth/mfa/setup` | After password. Returns the authenticator secret and `otpauth://` link. |
 | POST | `/v1/auth/mfa/verify` | After password. Issues a fresh, fully signed-in session. |
@@ -85,6 +113,9 @@ Errors are `{ "error": { "code", "message" } }` with plain-language messages.
 - Passwords use scrypt; authenticator seeds are sealed with AES-256-GCM using a key the database never sees.
 - A company's invoices are invisible to other companies, and company IDs cannot be probed (non-members get "not found").
 - Roles are enforced: a Viewer can read but not issue invoices or record payments.
+- Where email domains are limited, only an exact match gets in: `radd.co.ke.example.com`, `xradd.co.ke` and unlisted sub-domains are refused at sign-up, invitation, joining and sign-in. An outside address gets the same sign-in answer as an unknown one, and a session opened before the limit stops working.
+- On a private deployment nobody can sign up, before or after its company exists. The company is created once from the server, owned by the configured address, and a second one is refused. Its subscription has no trial, is never charged, and the database refuses to let it lapse. Owner-only actions stay with the owner, and two-step sign-in stays mandatory.
+- With neither setting present, sign-up, trials, invitations and sign-in behave exactly as before.
 - A KES 100,000 + VAT invoice paid by M-Pesa net of 5% withholding tax is matched, posted and marked paid; the same M-Pesa code cannot be recorded twice; part payments work, overpayments are refused for now; locked periods are respected; the trial balance balances.
 - Tenant code cannot read credentials or sessions, or edit invoice amounts, even with direct database access.
 
