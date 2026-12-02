@@ -26,7 +26,7 @@ export default function ReportsPage() {
       items: [
         { title: 'Profit and loss', about: 'Income, costs and profit for any period, on accrual or cash basis, by division.', href: `${base}/profit-and-loss`, icon: ChartColumn },
         { title: 'Balance sheet', about: 'What the company owns and owes on a date.', href: `${base}/balance-sheet`, icon: Scale },
-        { title: 'Cash flow', about: 'Where cash came from and went.', icon: FileStack },
+        { title: 'Cash flow', about: 'Money in and out of bank, M-Pesa and Paystack, month by month.', href: `${base}/cash-flow`, icon: FileStack },
       ],
     },
     {

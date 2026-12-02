@@ -72,3 +72,23 @@ Reviewed by an independent security pass before shipping; these are the decision
   - Medium: staff answers could race a client's answer → quote rows locked for changes; staff answers only change open quotes.
   - Low: re-invited former members now rejoin; nobody can change or remove someone whose role is beyond their own; concurrent first share no longer fails.
   - Open: server-side re-encoding of images; keep /d/ and /join/ addresses out of web server logs; owner transfer.
+
+## 2026-12-02 · Version 4: suppliers, bills, online payments, cash flow
+
+- **Suppliers** are `SUP-YY-NNNN`, one per KRA PIN in a company. A supplier without a PIN can be paid, but its bills are flagged (the expense may be disallowed).
+- **Bills** claim input VAT only with an eTIMS invoice number and the supplier's PIN. Withholding tax is worked out on the bill and taken off when it is paid; paying a bill needs `bills:approve`. A supplier's invoice number is compared without spaces, dashes or case, so the same bill can't be booked twice.
+- **Online payments** (Paystack, M-Pesa STK) are set up per company by the owner only. Keys are sealed (AES-GCM, bound to the company and field) and never sent back to a browser. Nothing is posted until the provider confirms directly: Paystack by re-reading the transaction (reference, KES, exact amount, test/live mode); M-Pesa by Safaricom's status query, with the amount taken from our own record.
+- **Webhooks**: Paystack's are accepted only with a valid `Paystack-Signature` (HMAC-SHA512 with the signing secret, within 5 minutes); the older key-signed header is accepted only while no signing secret is set. M-Pesa callbacks are unsigned, so each prompt has its own callback address carrying a one-off token (only its hash is stored).
+- **Paying twice**: an online payment for an invoice already paid another way is kept as the client's credit (account 2025). A payment code already in the books, typed in by hand or received online, is never counted twice: it goes to a person instead.
+- **Phones**: at most 3 M-Pesa prompts an hour and 5 a day to one number, counted across every company on the server; only a working invoice link counts.
+- Fable security review (2 Dec) and fixes:
+  - High: percent-encoded paths (`/v1/%70ublic/…`) reached the public routes past the rate limits and log redaction → any path with `%` is refused first.
+  - High: a "still processing" answer from Safaricom marked a prompt failed, and a paid callback for a prompt whose push reply was lost was dropped → only final result codes fail a prompt; the callback's own token ties it to the prompt and settles it.
+  - Medium: a resent Paystack webhook was ignored even when the first try hadn't finished → handled again until it reaches a final answer; open card payments are re-checked when the client reopens the link.
+  - Medium: when the status query beat the callback, the receipt carried the checkout id, not the M-Pesa code → wait up to two minutes for the code; if it comes later it is kept on the payment, so typing it in by hand is caught.
+  - Medium: a payment that couldn't be posted (for example in a locked period) stayed pending for ever → posted on today's date instead, or held for a person.
+  - Medium: changing only the public key could flip test/live → both keys must agree, and Paystack's own `domain` must match.
+  - Medium: the phone limit ran before the link was checked and per company only → after the link, across companies.
+  - Low: query counter race closed; duplicate guards tightened; webhook evidence kept without card, email or phone; the token-lookup policies now apply only to the role that owns the lookup functions.
+- **Before going live**: a public https address for webhooks and callbacks; the edge must overwrite X-Forwarded-For; a scheduled sweep of payments still open after an hour (today they are re-checked when the client returns or the provider retries).
+- **Open**: applying or refunding client credit; the KES 24,000 monthly withholding threshold (for the accountant to confirm); booking Paystack fees and payouts at settlement.

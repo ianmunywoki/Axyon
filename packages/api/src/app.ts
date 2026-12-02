@@ -13,7 +13,9 @@ import { convertQuote, createQuote, getQuote, listQuotes, nextQuoteNumber, respo
 import { getOrCreateLink, publicDocument, publicImage, publicRespondQuote, recordShared, revokeLink } from './services/sharing.js';
 import { acceptAsNewUser, acceptAsSignedIn, changeRole, invitationForJoin, invite, listTeam, removeMember, revokeInvitation } from './services/team.js';
 import type { DocType } from './services/documents.js';
-import { accountTransactions, agedReceivables, balanceSheet, listAccounts, recordCertificate, vatSummary, whtCertificates, decideJournal, listJournalRequests, lockPeriod, postJournal, profitAndLossReport, reviewAccount, trialBalance, unlockPeriod } from './services/reports.js';
+import { getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, updatePaystack, verifyPaystackReturn } from './services/payments.js';
+import { createBill, createSupplier, getBill, getSupplier, listBills, listSuppliers, payBill, spendSummary, updateSupplier } from './services/bills.js';
+import { accountTransactions, agedReceivables, balanceSheet, cashFlow, listAccounts, recordCertificate, vatSummary, whtCertificates, decideJournal, listJournalRequests, lockPeriod, postJournal, profitAndLossReport, reviewAccount, trialBalance, unlockPeriod } from './services/reports.js';
 import { queryText } from './services/validate.js';
 import { signUp } from './services/onboarding.js';
 import { loadActor, type Actor } from './services/permissions.js';
@@ -35,8 +37,17 @@ function tokenFrom(req: FastifyRequest): string | undefined {
 
 /** Hide the token part of public addresses (client document links, invitations) in logs. */
 export function redactUrl(url: string): string {
-  return url.replace(/\/v1\/public\/(documents|invitations)\/[^/?#]+/, '/v1/public/$1/[token]');
+  // Such a path is refused before anything else runs; it is never logged as sent.
+  if (pathOf(url).includes('%')) return '[encoded path]';
+  return url
+    .replace(/\/v1\/public\/(documents|invitations)\/[^/?#]+/, '/v1/public/$1/[token]')
+    .replace(/\/v1\/webhooks\/mpesa\/[^/?#]+/, '/v1/webhooks/mpesa/[token]');
 }
+
+const pathOf = (url: string) => {
+  const q = url.search(/[?#]/);
+  return q === -1 ? url : url.slice(0, q);
+};
 
 /** At most `limit` requests a minute for each key. */
 export function rateLimiter(now: () => Date) {
@@ -100,6 +111,11 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
   // company's clients) and, more loosely, per address. Behind a proxy, the address is only real if
   // the proxy overwrites X-Forwarded-For (see deploy notes). Checked before any database work.
   const limiter = rateLimiter(deps.now);
+  // No address here needs percent-encoding. The router decodes it (so /v1/%70ublic/… would reach
+  // /v1/public/…), which would slip past the prefix checks below; such paths are refused first.
+  app.addHook('onRequest', async (req) => {
+    if (pathOf(req.url).includes('%')) throw new ApiError(404, 'NOT_FOUND', 'Not found');
+  });
   app.addHook('onRequest', async (req) => {
     if (!req.url.startsWith('/v1/public/')) return;
     const write = req.method !== 'GET';
@@ -108,6 +124,16 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
     const ok = limiter.allow(`l:${link}:${write ? 'w' : 'r'}`, write ? 10 : 120) && limiter.allow(`a:${req.ip}`, 600);
     if (!ok) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
   });
+
+  // Webhooks come from the providers' servers: a loose cap per address, before anything else.
+  app.addHook('onRequest', async (req) => {
+    if (!req.url.startsWith('/v1/webhooks/')) return;
+    if (!limiter.allow(`h:${req.ip}`, 300)) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many requests');
+  });
+  // M-Pesa prompts to one phone number, across every company on this server: a quick first check
+  // in memory; the hour and day limits are counted in the database (payment_phone_recent).
+  const phoneLimiter = rateLimiter(deps.now);
+  const allowPhone = (key: string) => phoneLimiter.allow(`p:${key}`, 3);
 
   app.addHook('onRequest', async (req) => {
     req.session = await resolveSession(deps, tokenFrom(req));
@@ -418,6 +444,48 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
     return reply.header('content-type', bg.type).header('content-disposition', 'inline').header('cache-control', 'private, max-age=86400').header('vary', 'Cookie').send(bg.data);
   });
 
+  // ------------------------------------------------------------- money out
+
+  app.get('/v1/companies/:companyId/suppliers', async (req) => inCompany(req, (sql, actor) => listSuppliers(sql, actor)));
+
+  app.post('/v1/companies/:companyId/suppliers', async (req, reply) => {
+    const s = await inCompany(req, (sql, actor) => createSupplier(sql, deps, actor, (req.body ?? {}) as Parameters<typeof createSupplier>[3]));
+    return reply.status(201).send(s);
+  });
+
+  app.get('/v1/companies/:companyId/suppliers/:supplierId', async (req) => {
+    const { supplierId } = req.params as { supplierId: string };
+    return inCompany(req, (sql, actor) => getSupplier(sql, actor, supplierId));
+  });
+
+  app.put('/v1/companies/:companyId/suppliers/:supplierId', async (req) => {
+    const { supplierId } = req.params as { supplierId: string };
+    return inCompany(req, (sql, actor) => updateSupplier(sql, actor, supplierId, (req.body ?? {}) as Parameters<typeof updateSupplier>[3]));
+  });
+
+  app.get('/v1/companies/:companyId/bills', async (req) => {
+    const q = req.query as Record<string, unknown>;
+    return inCompany(req, (sql, actor) => listBills(sql, actor, { status: queryText(q.status), supplierId: queryText(q.supplierId) } as { status?: string; supplierId?: string }));
+  });
+
+  app.get('/v1/companies/:companyId/bills/summary', async (req) => inCompany(req, (sql, actor) => spendSummary(sql, deps, actor)));
+
+  app.post('/v1/companies/:companyId/bills', async (req, reply) => {
+    const bill = await inCompany(req, (sql, actor) => createBill(sql, deps, actor, (req.body ?? {}) as Parameters<typeof createBill>[3]));
+    return reply.status(201).send(bill);
+  });
+
+  app.get('/v1/companies/:companyId/bills/:billId', async (req) => {
+    const { billId } = req.params as { billId: string };
+    return inCompany(req, (sql, actor) => getBill(sql, deps, actor, billId));
+  });
+
+  app.post('/v1/companies/:companyId/bills/:billId/payment', async (req, reply) => {
+    const { billId } = req.params as { billId: string };
+    const bill = await inCompany(req, (sql, actor) => payBill(sql, deps, actor, billId, (req.body ?? {}) as Parameters<typeof payBill>[4]));
+    return reply.status(201).send(bill);
+  });
+
   // ------------------------------------------------------------------ quotes
 
   app.get('/v1/companies/:companyId/quotes', async (req) => inCompany(req, (sql, actor) => listQuotes(sql, deps, actor)));
@@ -516,6 +584,11 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
     return inCompany(req, (sql, actor) => balanceSheet(sql, deps, actor, { asOf: queryText(q.asOf) } as { asOf?: string }));
   });
 
+  app.get('/v1/companies/:companyId/reports/cash-flow', async (req) => {
+    const q = req.query as Record<string, unknown>;
+    return inCompany(req, (sql, actor) => cashFlow(sql, deps, actor, { from: queryText(q.from), to: queryText(q.to) } as { from?: string; to?: string }));
+  });
+
   app.get('/v1/companies/:companyId/reports/vat', async (req) => {
     const q = req.query as Record<string, unknown>;
     return inCompany(req, (sql, actor) => vatSummary(sql, deps, actor, { from: queryText(q.from), to: queryText(q.to) } as { from?: string; to?: string }));
@@ -580,6 +653,76 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
       return publicHeaders(reply).send(await acceptAsSignedIn(deps, token, { id: req.session.userId, email: req.session.email }));
     }
     return publicHeaders(reply).status(201).send(await acceptAsNewUser(deps, token, body));
+  });
+
+  // ------------------------------------------------------- online payments
+
+  app.get('/v1/companies/:companyId/settings/payments', async (req) => inCompany(req, (sql, actor) => getPaymentSettings(sql, deps, actor)));
+
+  app.put('/v1/companies/:companyId/settings/payments/paystack', async (req) =>
+    inCompany(req, (sql, actor) => updatePaystack(sql, deps, actor, (req.body ?? {}) as Parameters<typeof updatePaystack>[3])),
+  );
+
+  app.put('/v1/companies/:companyId/settings/payments/mpesa', async (req) =>
+    inCompany(req, (sql, actor) => updateMpesa(sql, deps, actor, (req.body ?? {}) as Parameters<typeof updateMpesa>[3])),
+  );
+
+  app.get('/v1/companies/:companyId/payments/review', async (req) => inCompany(req, (sql, actor) => paymentsToReview(sql, actor)));
+
+  app.get('/v1/public/documents/:token/pay', async (req, reply) => {
+    const { token } = req.params as { token: string };
+    return publicHeaders(reply).send(await publicPayOptions(deps, token));
+  });
+
+  app.post('/v1/public/documents/:token/pay/paystack', async (req, reply) => {
+    const { token } = req.params as { token: string };
+    return publicHeaders(reply).send(await startPaystack(deps, token, (req.body ?? {}) as { email?: unknown }));
+  });
+
+  app.post('/v1/public/documents/:token/pay/paystack/verify', async (req, reply) => {
+    const { token } = req.params as { token: string };
+    return publicHeaders(reply).send(await verifyPaystackReturn(deps, token, (req.body as { reference?: unknown } | undefined)?.reference));
+  });
+
+  app.post('/v1/public/documents/:token/pay/mpesa', async (req, reply) => {
+    const { token } = req.params as { token: string };
+    return publicHeaders(reply).send(await startMpesa(deps, token, (req.body ?? {}) as { phone?: unknown }, allowPhone));
+  });
+
+  app.get('/v1/public/documents/:token/pay/mpesa/:reference', async (req, reply) => {
+    const { token, reference } = req.params as { token: string; reference: string };
+    return publicHeaders(reply).send(await mpesaStatus(deps, token, reference));
+  });
+
+  // Local demo checkout only (dev.ts). Never registered when real providers are in use.
+  if (deps.providers.demo) {
+    const demo = deps.providers.demo;
+    app.post('/v1/dev/pay-demo', async (req) => {
+      const reference = String((req.body as { reference?: unknown } | undefined)?.reference ?? '');
+      return { ok: demo.pay(reference) };
+    });
+  }
+
+  // Provider webhooks. Paystack's signature is over the exact bytes sent, so this scope keeps the raw body.
+  void app.register(async (hooks) => {
+    hooks.addContentTypeParser('application/json', { parseAs: 'buffer', bodyLimit: 64 * 1024 }, (_req, body, done) => done(null, body));
+    hooks.post('/v1/webhooks/paystack/:hookId', async (req, reply) => {
+      const { hookId } = req.params as { hookId: string };
+      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const status = await paystackWebhook(deps, hookId, raw, req.headers as Record<string, string | string[] | undefined>);
+      return reply.status(status).send(status === 200 ? { ok: true } : { error: { code: 'REFUSED', message: 'Refused' } });
+    });
+    hooks.post('/v1/webhooks/mpesa/:callbackToken', async (req, reply) => {
+      const { callbackToken } = req.params as { callbackToken: string };
+      let body: unknown = null;
+      try {
+        body = Buffer.isBuffer(req.body) ? JSON.parse(req.body.toString('utf8')) : null;
+      } catch {
+        body = null;
+      }
+      await mpesaCallback(deps, callbackToken, body);
+      return reply.send({ ResultCode: 0, ResultDesc: 'Accepted' });
+    });
   });
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.

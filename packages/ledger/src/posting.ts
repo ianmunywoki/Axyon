@@ -146,6 +146,8 @@ export interface Receipt {
   channel: Channel;
   /** Money actually received (for Paystack: the gross the customer paid, before fees). */
   amount: Minor;
+  /** Part of the amount beyond what the invoice still owed: held as the client's credit. */
+  excess?: Minor;
   preparedBy: string;
 }
 
@@ -154,7 +156,9 @@ export interface Receipt {
  * Dr cash/clearing, Dr WHT recoverable (certificate pending), Dr VAT withheld by agents, Cr receivables.
  */
 export function receiptEntry(receipt: Receipt, invoice: Invoice, match: ReceiptMatch = matchReceipt(receipt.amount, invoice)): EntryInput {
-  const settled = receipt.amount + match.withheldIncomeTax + match.withheldVat;
+  const excess = receipt.excess ?? 0;
+  if (excess < 0 || excess > receipt.amount) throw new LedgerError('INVALID_AMOUNT', 'The excess must be part of the amount received');
+  const settled = receipt.amount - excess + match.withheldIncomeTax + match.withheldVat;
   const client = { client: invoice.client };
   const lines: LineInput[] = [{ account: CHANNEL_ACCOUNT[receipt.channel], debit: receipt.amount, dimensions: client }];
   if (match.withheldIncomeTax > 0) {
@@ -163,7 +167,8 @@ export function receiptEntry(receipt: Receipt, invoice: Invoice, match: ReceiptM
   if (match.withheldVat > 0) {
     lines.push({ account: ACCOUNTS.vatWithheldByAgents, debit: match.withheldVat, dimensions: client });
   }
-  lines.push({ account: ACCOUNTS.receivables, credit: settled, dimensions: client });
+  if (settled > 0) lines.push({ account: ACCOUNTS.receivables, credit: settled, dimensions: client });
+  if (excess > 0) lines.push({ account: ACCOUNTS.clientCredits, credit: excess, dimensions: client, memo: `Paid beyond what ${invoice.number} owed` });
   return {
     date: receipt.date,
     memo: `Payment for invoice ${invoice.number}`,

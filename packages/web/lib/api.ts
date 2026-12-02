@@ -341,9 +341,10 @@ export interface OpenInvoice {
 }
 
 export interface Attention {
-  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return';
+  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due';
   tone: 'critical' | 'warning';
   count?: number;
+  overdue?: number;
   amount: number;
   dueDate?: string;
   days?: number;
@@ -504,3 +505,56 @@ export interface WhtData {
   pendingCount: number;
   canRecord: boolean;
 }
+
+// --------------------------------------------------------------- money out
+
+export interface Supplier {
+  id: string;
+  code: string;
+  name: string;
+  country: string;
+  kraPin: string | null;
+  taxId: string | null;
+  email: string | null;
+  phone: string | null;
+  contactName: string | null;
+  resident: boolean;
+  whtCategory: 'none' | 'professional' | 'management' | 'training';
+  defaultAccount: string | null;
+  paymentTermsDays: number;
+  notes: string | null;
+  archived: boolean;
+}
+export interface SupplierSummary extends Supplier { owed: number; billedThisYear: number; bills: number }
+
+export interface BillSummary {
+  id: string;
+  number: string;
+  supplier: string;
+  supplierCode: string;
+  supplierId: string;
+  supplierReference: string | null;
+  billDate: string;
+  dueDate: string;
+  net: number;
+  vat: number;
+  gross: number;
+  wht: number;
+  status: 'unpaid' | 'paid';
+  overdue: boolean;
+  flagged: boolean;
+}
+export interface BillDetail extends BillSummary {
+  supplierDetails: { id: string; code: string; name: string; kraPin: string | null; country: string; resident: boolean };
+  etimsInvoiceNumber: string | null;
+  etimsExclusion: string | null;
+  lines: { description: string; net: number; vat: VatCode; expenseAccount: string; accountName: string; dimensions: { division?: string } }[];
+  vatClaimed: boolean;
+  whtCategory: Supplier['whtCategory'];
+  toPay: number;
+  flags: { code: string; message: string; amount?: number }[];
+  notes: string | null;
+  payment: { id: string; date: string; channel: 'bank' | 'mpesa'; reference: string | null; amount: number; wht: number; by: string } | null;
+}
+export interface SpendSummary { owed: number; overdue: number; dueThisWeek: number; unpaid: number; whtDue: number; whtDueDate: string; whtThisMonth: number }
+export interface ChartAccount { code: string; name: string; type: string; control: boolean; contra: boolean }

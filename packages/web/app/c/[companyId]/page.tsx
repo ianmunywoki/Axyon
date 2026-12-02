@@ -62,6 +62,26 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boole
         href: `${base}/invoices?status=issued`,
       });
     }
+    if (a.kind === 'payments_review') {
+      out.push({
+        id: 'payments_review',
+        tone: 'critical',
+        title: `${words[a.count!] ?? a.count} online payment${a.count === 1 ? '' : 's'} to check`,
+        detail: `KES ${amount(a.amount)} arrived but didn’t match what was asked, or was already recorded. Nothing was posted.`,
+        verb: 'Check',
+        href: `${base}/invoices`,
+      });
+    }
+    if (a.kind === 'bills_due') {
+      out.push({
+        id: 'bills_due',
+        tone: a.tone,
+        title: a.overdue ? `${words[a.overdue] ?? a.overdue} supplier bill${a.overdue === 1 ? '' : 's'} overdue` : `${words[a.count!] ?? a.count} bill${a.count === 1 ? '' : 's'} due this week`,
+        detail: `KES ${amount(a.amount)} to pay suppliers, after withholding tax`,
+        verb: 'See bills',
+        href: `${base}/spend`,
+      });
+    }
     if (a.kind === 'wht_certificates') {
       out.push({
         id: 'wht',
@@ -501,7 +521,7 @@ function CashAhead({ c }: { c: NonNullable<HomeData['cash']> }) {
         <text x="0" y={H + 18} fontSize="11" fontWeight="600" fill="var(--ink)">Today</text>
         <text x={W} y={H + 18} textAnchor="end" fontSize="11" fill="var(--ink-muted)">{formatDate(end.date).replace(/ \d{4}$/, '')}</text>
       </svg>
-      <p className="small muted" style={{ marginTop: 6 }}>Estimate from invoices as they fall due. Bills and payroll join once Axyon records them.</p>
+      <p className="small muted" style={{ marginTop: 6 }}>{c.basis === 'invoices_and_bills' ? 'Estimate from invoices and bills as they fall due. Payroll joins once Axyon runs it.' : 'Estimate from invoices as they fall due. Bills and payroll join once Axyon records them.'}</p>
     </div>
   );
 }

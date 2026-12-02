@@ -134,6 +134,7 @@ export const ACCOUNTS = {
   vatWithheldByAgents: '1150',
   inputVat: '1160',
   payables: '2000',
+  clientCredits: '2025',
   outputVat: '2100',
   whtPayable: '2110',
   paymentProcessingFees: '6320',

@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 
 /**
  * Sealing small secrets (TOTP seeds, later: API keys for connectors) with AES-256-GCM.
@@ -29,6 +29,15 @@ export class SecretBox {
     cipher.setAAD(Buffer.from(context));
     const ct = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
     return ['v1', iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), ct.toString('base64url')].join('.');
+  }
+
+  /**
+   * A keyed fingerprint (HMAC-SHA256 under a key derived for `purpose`), for values like phone
+   * numbers that must be matched without being stored, and that are too guessable for a plain hash.
+   */
+  mac(purpose: string, value: string): Buffer {
+    const sub = createHmac('sha256', this.key).update(`axyon:${purpose}`).digest();
+    return createHmac('sha256', sub).update(value).digest();
   }
 
   open(sealed: string, context: string): string {

@@ -61,3 +61,11 @@ export const COUNTRIES = [
 ] as const;
 
 export const countryName = (code: string) => COUNTRIES.find(([c]) => c === code)?.[1] ?? code;
+
+export const WHT_CATEGORIES = [
+  { value: 'none', label: 'No withholding', hint: 'Goods, rent and most suppliers' },
+  { value: 'professional', label: 'Professional or consultancy fees', hint: '5% for Kenyan residents' },
+  { value: 'management', label: 'Management fees', hint: '2% for Kenyan residents (draft, check)' },
+  { value: 'training', label: 'Training fees', hint: 'Withheld at the training rate' },
+] as const;
+export const whtLabel = (v: string) => WHT_CATEGORIES.find((w) => w.value === v)?.label ?? v;

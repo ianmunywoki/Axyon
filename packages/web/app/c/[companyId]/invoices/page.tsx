@@ -92,6 +92,7 @@ function Invoices() {
         </div>
       </div>
 
+      <ReviewPayments companyId={companyId} />
       <ErrorNote message={error} />
 
       {data.length === 0 && !loading ? (
@@ -138,5 +139,26 @@ function Invoices() {
         </div>
       )}
     </main>
+  );
+}
+
+/** Online payments that arrived but didn't match, or were already recorded: nothing was posted for them. */
+function ReviewPayments({ companyId }: { companyId: string }) {
+  const { can } = useCompany();
+  const { data } = useApi<{ id: string; provider: string; reference: string; amount: number; detail: Record<string, unknown>; invoice: { id: string; number: string }; client: string }[]>(
+    can('payments:view') ? `/v1/companies/${companyId}/payments/review` : null,
+  );
+  if (!data || data.length === 0) return null;
+  return (
+    <section className="alert alert-critical" role="note" style={{ display: 'grid', gap: 8, color: 'var(--ink)' }}>
+      <b>Online payments to check</b>
+      {data.map((p) => (
+        <div key={p.id} className="row small" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <span className="mono">{p.provider === 'mpesa' ? 'M-Pesa' : 'Paystack'} {p.reference}</span>
+          <span>· {p.client} · <Link href={`/c/${companyId}/invoices/${p.invoice.id}`} className="mono">{p.invoice.number}</Link></span>
+          <span className="muted">· {String(p.detail.reason ?? (p.detail.paystack ? 'amount or currency differed from what was asked' : 'needs a look'))}. Nothing was posted; check it in your {p.provider === 'mpesa' ? 'M-Pesa' : 'Paystack'} account, then record it by hand if it’s real.</span>
+        </div>
+      ))}
+    </section>
   );
 }

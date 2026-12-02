@@ -293,6 +293,17 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   const outstanding = gross - (await settledOn(sql, row.id));
   if (outstanding <= 0) throw conflict('ALREADY_PAID', `Invoice ${row.number} is already paid`);
 
+  // A code already received online (paid through the invoice link, or held as the client's credit)
+  // is the same money: recording it by hand as well would count it twice.
+  if (reference) {
+    const { rows: online } = await sql.query<{ seen: boolean }>(
+      `select (exists (select 1 from client_credits where reference = $1)
+            or exists (select 1 from payment_attempts where status in ('succeeded', 'needs_review') and upper(provider_reference) = $1)) as seen`,
+      [reference],
+    );
+    if (online[0]?.seen) throw conflict('DUPLICATE_PAYMENT', `Payment ${reference} was already received online`);
+  }
+
   const match = matchReceipt(amount, invoice, { outstanding });
   if (match.kind === 'overpayment') {
     throw unprocessable('OVERPAYMENT', `This is more than the ${outstanding / 100} KES still owed on ${row.number}. Overpayments and credits come in a later release.`);

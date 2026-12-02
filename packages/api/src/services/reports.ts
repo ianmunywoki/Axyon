@@ -756,7 +756,80 @@ export async function recordCertificate(sql: Sql, deps: Deps, actor: Actor, rece
 
 /** Every active account, for choosing one in a journal. */
 export async function listAccounts(sql: Sql, actor: Actor) {
-  if (!actor.can('journals', 'view') && !actor.can('reports', 'view')) assertCan(actor, 'journals', 'view');
-  const { rows } = await sql.query<{ code: string; name: string; type: string }>(`select code, name, type from accounts where is_active order by code`);
+  if (!actor.can('journals', 'view') && !actor.can('reports', 'view') && !actor.can('bills', 'view')) assertCan(actor, 'journals', 'view');
+  const { rows } = await sql.query<{ code: string; name: string; type: string; contra: boolean }>(`select code, name, type, is_contra as contra from accounts where is_active order by code`);
   return rows.map((r) => ({ ...r, control: CONTROL_ACCOUNTS.has(r.code) }));
+}
+
+// ------------------------------------------------------------------ cash flow
+
+/**
+ * Money in and out of the cash accounts (bank, M-Pesa, Paystack clearing, petty cash), month by
+ * month, by what caused it. Moves between the company's own cash accounts (a Paystack payout to
+ * the bank) net to the fee alone.
+ */
+export async function cashFlow(sql: Sql, deps: Deps, actor: Actor, opts: { from?: string; to?: string }) {
+  assertCan(actor, 'reports', 'view');
+  const today = kenyaDate(deps.now());
+  const to = opts.to ? assertDate(opts.to, 'To') : today;
+  // By default, this month and the five before it.
+  const start = new Date(Date.UTC(Number(to.slice(0, 4)), Number(to.slice(5, 7)) - 6, 1)).toISOString().slice(0, 10);
+  const from = opts.from ? assertDate(opts.from, 'From') : start;
+  if (from > to) throw badRequest('INVALID_RANGE', 'The start is after the end');
+  const CASH = `a.statement_line = 'Cash and cash equivalents'`;
+  const { rows: open } = await sql.query<{ v: string }>(
+    `select coalesce(sum(l.debit_minor - l.credit_minor), 0)::text as v from journal_lines l join journal_entries e on e.id = l.entry_id
+       join accounts a on a.code = l.account_code and a.company_id = l.company_id where ${CASH} and e.entry_date < $1::date`,
+    [from],
+  );
+  const { rows } = await sql.query<{ month: string; source: string; v_in: string; v_out: string }>(
+    `select to_char(e.entry_date, 'YYYY-MM') as month, e.source_type as source,
+            coalesce(sum(greatest(l.debit_minor - l.credit_minor, 0)), 0)::text as v_in,
+            coalesce(sum(greatest(l.credit_minor - l.debit_minor, 0)), 0)::text as v_out
+       from journal_lines l join journal_entries e on e.id = l.entry_id join accounts a on a.code = l.account_code and a.company_id = l.company_id
+      where ${CASH} and e.entry_date between $1::date and $2::date
+      group by 1, 2 order by 1`,
+    [from, to],
+  );
+  const { rows: accounts } = await sql.query<{ code: string; name: string; v: string }>(
+    `select a.code, a.name, coalesce(sum(l.debit_minor - l.credit_minor), 0)::text as v
+       from accounts a left join journal_lines l on l.account_code = a.code and l.company_id = a.company_id
+            and exists (select 1 from journal_entries e where e.id = l.entry_id and e.entry_date <= $1::date)
+      where ${CASH} group by a.code, a.name order by a.code`,
+    [to],
+  );
+  const LABEL: Record<string, string> = { receipt: 'clients', bill_payment: 'suppliers', settlement: 'transfers', payroll: 'payroll' };
+  const months = new Map<string, { month: string; clients: number; suppliers: number; payroll: number; transfers: number; other: number; in: number; out: number }>();
+  for (let m = from.slice(0, 7); m <= to.slice(0, 7); ) {
+    months.set(m, { month: m, clients: 0, suppliers: 0, payroll: 0, transfers: 0, other: 0, in: 0, out: 0 });
+    const [y, mo] = m.split('-').map(Number) as [number, number];
+    m = mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`;
+  }
+  for (const r of rows) {
+    const mm = months.get(r.month);
+    if (!mm) continue;
+    const net = Number(r.v_in) - Number(r.v_out);
+    const key = (LABEL[r.source] ?? 'other') as 'clients' | 'suppliers' | 'payroll' | 'transfers' | 'other';
+    mm[key] += net;
+    if (key !== 'transfers') {
+      mm.in += Number(r.v_in);
+      mm.out += Number(r.v_out);
+    } else if (net < 0) mm.out += -net;
+  }
+  let balance = Number(open[0]!.v);
+  const list = [...months.values()].map((m) => {
+    const opening = balance;
+    const net = m.clients + m.suppliers + m.payroll + m.transfers + m.other;
+    balance += net;
+    return { ...m, opening, net, closing: balance };
+  });
+  return {
+    from,
+    to,
+    opening: Number(open[0]!.v),
+    closing: balance,
+    months: list,
+    totals: list.reduce((t, m) => ({ clients: t.clients + m.clients, suppliers: t.suppliers + m.suppliers, payroll: t.payroll + m.payroll, transfers: t.transfers + m.transfers, other: t.other + m.other }), { clients: 0, suppliers: 0, payroll: 0, transfers: 0, other: 0 }),
+    accounts: accounts.map((a) => ({ code: a.code, name: a.name, balance: Number(a.v) })),
+  };
 }

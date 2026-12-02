@@ -4,6 +4,7 @@ import { CircleCheck, CircleX, Download, Lock, ShieldCheck, Stamp, X } from 'luc
 import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { InvoiceDocument, type DocData } from '@/components/InvoiceDocument';
+import { PayPanel } from '@/components/PayPanel';
 import { api, ApiError, type CompanyDetails, type Look, type PublicDoc } from '@/lib/api';
 import { initials } from '@/lib/brand';
 import { formatDate, formatMoney } from '@/lib/money';
@@ -136,9 +137,11 @@ export default function PublicDocumentPage() {
           )}
           {quoteExpired && <p className="small muted" style={{ marginTop: 12 }}>This quote has expired. Ask {name} for an updated one.</p>}
 
+          {doc.type === 'invoice' && balance > 0 && <PayPanel base={base} token={token} onPaid={load} />}
+
           {doc.type === 'invoice' && balance > 0 && company.paymentInstructions && (
             <div className="public-pay">
-              <div className="small" style={{ fontWeight: 600 }}>How to pay</div>
+              <div className="small" style={{ fontWeight: 600 }}>Or pay directly</div>
               <div style={{ whiteSpace: 'pre-line', fontSize: 14 }}>{company.paymentInstructions}</div>
               <div className="small muted">Reference: <span className="mono">{doc.number}</span></div>
               <p className="public-warn"><ShieldCheck size={14} aria-hidden /> {name}’s payment details never change by message. If these differ from earlier invoices, call {name} before paying.</p>

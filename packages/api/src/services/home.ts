@@ -136,6 +136,18 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
       const { rows } = await sql.query<{ n: number }>(`select count(distinct coalesce(i.client_id::text, i.client))::int as n from receipts r join invoices i on i.id = r.invoice_id where r.withheld_income_tax_minor > 0`);
       attention.push({ kind: 'wht_certificates', tone: 'warning', count: rows[0]!.n, amount: whtPending });
     }
+    if (actor.can('payments', 'view')) {
+      const { rows } = await sql.query<{ n: number; v: string }>(`select count(*)::int as n, coalesce(sum(amount_minor), 0)::text as v from payment_attempts where status = 'needs_review'`);
+      if (rows[0]!.n > 0) attention.unshift({ kind: 'payments_review', tone: 'critical', count: rows[0]!.n, amount: Number(rows[0]!.v) });
+    }
+    if (actor.can('bills', 'view')) {
+      const { rows } = await sql.query<{ n: number; v: string; overdue: number }>(
+        `select count(*)::int as n, coalesce(sum(gross_minor - wht_minor), 0)::text as v, count(*) filter (where due_date < $1::date)::int as overdue
+           from bills where status = 'unpaid' and due_date <= $1::date + 7`,
+        [today],
+      );
+      if (rows[0]!.n > 0) attention.push({ kind: 'bills_due', tone: rows[0]!.overdue ? 'critical' : 'warning', count: rows[0]!.n, overdue: rows[0]!.overdue, amount: Number(rows[0]!.v) });
+    }
     if (company.vat_registered || vatEstimate > 0) {
       const due = `${nextMonth.slice(0, 7)}-20`;
       attention.push({ kind: 'vat_return', tone: 'warning', amount: vatEstimate, dueDate: due, days: daysBetween(today, due), month: thisMonth.slice(0, 7) });
@@ -145,6 +157,17 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     // until paid; bills and payroll join once Axyon records them.
     const inflows = new Map<string, number>();
     for (const i of receivables?.invoices ?? []) if (i.daysToDue >= 0 && i.daysToDue <= 30) inflows.set(i.dueDate, (inflows.get(i.dueDate) ?? 0) + i.outstanding);
+    // Bills going out on their due dates (overdue ones today), net of the withholding tax kept back.
+    let billsIncluded = false;
+    if (actor.can('bills', 'view')) {
+      billsIncluded = true;
+      const { rows: due } = await sql.query<{ d: string; v: string }>(
+        `select greatest(due_date, $1::date)::text as d, sum(gross_minor - wht_minor)::text as v from bills
+          where status = 'unpaid' and due_date <= $1::date + 30 group by 1`,
+        [today],
+      );
+      for (const b of due) inflows.set(b.d, (inflows.get(b.d) ?? 0) - Number(b.v));
+    }
     let running = cashToday;
     const points = [];
     for (let d = 0; d <= 30; d++) {
@@ -152,7 +175,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
       running += inflows.get(date) ?? 0;
       points.push({ date, balance: running });
     }
-    cash = { today: cashToday, forecast: points, basis: 'invoices_only' };
+    cash = { today: cashToday, forecast: points, basis: billsIncluded ? 'invoices_and_bills' : 'invoices_only' };
 
     const settled = Number(
       (

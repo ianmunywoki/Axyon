@@ -12,6 +12,8 @@ import { createCreditNote, createInvoice, recordReceipt } from './services/invoi
 import { convertQuote, createQuote, respondToQuote } from './services/quotes.js';
 import { getOrCreateLink, publicDocument, publicRespondQuote, recordShared } from './services/sharing.js';
 import { invite } from './services/team.js';
+import { createBill, createSupplier, payBill } from './services/bills.js';
+import { updateMpesa, updatePaystack } from './services/payments.js';
 import { SYSTEM_ROLES, loadActor, type Actor } from './services/permissions.js';
 import { lockPeriod, postJournal, recordCertificate, reviewAccount } from './services/reports.js';
 import { setLogo, updateDetails, updateLook } from './services/settings.js';
@@ -57,8 +59,10 @@ const owner = people[0]!;
 const { rows: existing } = await pg.query<{ id: string }>(`select id from companies where legal_name = $1 and owner_user_id = $2`, [SAMPLE_NAME, owner.id]);
 if (existing[0]) {
   // Already there: add whatever newer sample data it is missing (quotes, credit notes, sharing, team).
-  const added = await addSalesSamples(existing[0].id);
-  console.log(added ? `Added quotes, credit notes, certificates and an invitation to ${SAMPLE_NAME}.` : `${SAMPLE_NAME} already has everything. Delete .axyon-dev to start again.`);
+  const sales = await addSalesSamples(existing[0].id);
+  const spend = await addSpendSamples(existing[0].id);
+  const added = [sales && 'quotes, credit notes, certificates and an invitation', spend && 'suppliers, bills and online payments'].filter(Boolean);
+  console.log(added.length ? `Added ${added.join('; ')} to ${SAMPLE_NAME}.` : `${SAMPLE_NAME} already has everything. Delete .axyon-dev to start again.`);
   await pg.close();
   process.exit(0);
 }
@@ -284,6 +288,7 @@ for (const code of ['1010', '1020', '1100']) {
 await asOwner((sql, a) => lockPeriod(sql, deps, a, { through: monthEnd(2) }));
 
 await addSalesSamples(ids.company);
+await addSpendSamples(ids.company);
 
 console.log(`Added "${SAMPLE_NAME}" for ${owner.email}: ${clientList.length} clients, ${plans.length} invoices, six months of books.`);
 console.log('Start the API again (npm run dev:api) and switch company from your initials at the bottom left.');
@@ -367,5 +372,68 @@ async function addSalesSamples(companyId: string): Promise<boolean> {
   // Someone invited and not joined yet.
   const roles = await own(async (sql) => (await sql.query<{ id: string; name: string }>(`select id, name from roles`)).rows);
   await own((sql, a) => invite(sql, deps, a, { email: 'achieng.odhiambo@sample.axyon.test', roleId: roles.find((r) => r.name === 'Viewer')!.id }));
+  return true;
+}
+
+// ------------------------------------------------- suppliers, bills, payments
+
+/**
+ * Money out: RADD's usual suppliers and three months of their bills (most paid, two due this
+ * week, one overdue). Online payments are switched on with demo test keys: on a local dev server
+ * they use the built-in demo of Paystack and M-Pesa; replace them with real test keys to use the
+ * providers' sandboxes.
+ */
+async function addSpendSamples(companyId: string): Promise<boolean> {
+  const run = <T>(fn: (sql: Sql, actor: Actor) => Promise<T>) =>
+    deps.db.run('axyon_app', { companyId, userId: owner.id }, async (sql) => fn(sql, await loadActor(sql, companyId, owner.id)));
+  const { rows: n } = await pg.query<{ n: number }>(`select count(*)::int as n from suppliers where company_id = $1::uuid`, [companyId]);
+  if (n[0]!.n > 0) return false;
+  // Never before the locked period: the sample's books are closed through two months ago.
+  const { rows: lock } = await pg.query<{ d: string | null }>(`select locked_through::text as d from period_locks where company_id = $1::uuid`, [companyId]);
+  const earliest = lock[0]?.d ? addDays(lock[0].d, 1) : '1990-01-01';
+  const back = (days: number) => { const d = addDays(today, -days); return d < earliest ? earliest : d; };
+  const S = async (input: Parameters<typeof createSupplier>[3]) => run((sql, a) => createSupplier(sql, deps, a, input));
+  const landlord = await S({ name: 'Westlands Business Towers Ltd', kraPin: 'P051223344A', defaultAccount: '6100', paymentTermsDays: 7, email: 'accounts@wbt.co.ke' });
+  const fibre = await S({ name: 'Safaricom PLC', kraPin: 'P051123456B', defaultAccount: '6120', paymentTermsDays: 14 });
+  const power = await S({ name: 'Kenya Power and Lighting Company', kraPin: 'P051098765C', defaultAccount: '6110', paymentTermsDays: 14 });
+  const designer = await S({ name: 'Kazi Creative Studio', kraPin: 'P051556677D', whtCategory: 'professional', defaultAccount: '5010', paymentTermsDays: 14, contactName: 'Achieng Otieno' });
+  const licences = await S({ name: 'Dynamics Cloud Distributors', kraPin: 'P051667788E', defaultAccount: '5020', paymentTermsDays: 30 });
+  const auditor = await S({ name: 'Mwangi and Partners CPA', kraPin: 'P051778899F', whtCategory: 'professional', defaultAccount: '6300', paymentTermsDays: 30 });
+  const informal = await S({ name: 'Jua Kali Furniture Works', defaultAccount: '1510', paymentTermsDays: 0 });
+
+  const bill = (supplier: { id: string }, daysAgo: number, ref: string, lines: { description: string; net: number; vat?: 'standard' | 'exempt' | 'zero'; account?: string; division?: string }[], etims = true) =>
+    run((sql, a) => createBill(sql, deps, a, {
+      supplierId: supplier.id, billDate: back(daysAgo), supplierReference: ref,
+      ...(etims ? { etimsInvoiceNumber: `KRAETIMS${ref.replace(/[^A-Z0-9]/gi, '')}` } : {}),
+      lines: lines.map((l) => ({ description: l.description, net: l.net, vat: l.vat ?? 'standard', ...(l.account ? { account: l.account } : {}), ...(l.division ? { division: l.division } : {}) })),
+    }));
+  const pay = (b: { id: string; billDate: string }, daysAfter: number, channel: 'bank' | 'mpesa', reference: string) =>
+    run((sql, a) => payBill(sql, deps, a, b.id, { date: addDays(b.billDate, daysAfter) > today ? today : addDays(b.billDate, daysAfter), channel, reference }));
+
+  const months = [55, 28, 2];
+  for (const [i, d] of months.entries()) {
+    const rent = await bill(landlord, d, `WBT-${String(2610 + i)}`, [{ description: 'Office rent, suite 4B', net: 9_500_000 }, { description: 'Service charge', net: 1_200_000 }]);
+    if (i < 2) await pay(rent, 3, 'bank', `FT26${String(1000 + i * 7)}RENT`);
+    const net = await bill(fibre, d + 5, `SAF-${String(88210 + i)}`, [{ description: 'Business fibre 100 Mbps', net: 1_400_000 }, { description: 'Staff mobile bundles', net: 600_000 }]);
+    if (i < 2) await pay(net, 6, 'mpesa', `SK${String.fromCharCode(65 + i)}7FIBRE0${i}`);
+    const kplc = await bill(power, d + 3, `KPLC-${String(55120 + i)}`, [{ description: 'Electricity, postpaid', net: 1_850_000 }]);
+    if (i < 2) await pay(kplc, 8, 'mpesa', `SK${String.fromCharCode(70 + i)}9KPLC00${i}`);
+  }
+  // Freelance design: 5% withholding tax kept back when paid.
+  const d1 = await bill(designer, 40, 'KCS-031', [{ description: 'Pwani Hotels brand illustrations', net: 12_000_000, division: 'Digital' }], false);
+  await pay(d1, 10, 'bank', 'FT26KAZI031');
+  await bill(designer, 12, 'KCS-036', [{ description: 'Website hero animations, Tausi Fashion', net: 8_500_000, division: 'Digital' }]);
+  // Licences resold to clients (cost of sales), and the auditor.
+  const lic = await bill(licences, 45, 'DCD-7781', [{ description: 'Microsoft 365 Business Premium, 40 seats', net: 26_400_000, division: 'Managed Services' }]);
+  await pay(lic, 20, 'bank', 'FT26DCD7781');
+  await bill(licences, 20, 'DCD-7840', [{ description: 'Microsoft 365 Business Premium, 42 seats', net: 27_720_000, division: 'Managed Services' }]);
+  await bill(auditor, 50, 'MP-2026-118', [{ description: 'Interim audit, half year', net: 15_000_000 }]);
+  // Bought without an eTIMS invoice: flagged, VAT stays in the cost.
+  const desk = await bill(informal, 25, 'JK-118', [{ description: 'Two office desks', net: 3_200_000, vat: 'exempt' }], false);
+  await pay(desk, 0, 'mpesa', 'SKJ1DESK01');
+
+  // Online payments in demo mode (test keys; replace with your own to use the real sandboxes).
+  await run((sql, a) => updatePaystack(sql, deps, a, { publicKey: 'pk_test_axyondemo000000', secretKey: 'sk_test_axyondemo000000', enabled: true })); // gitleaks:allow (made-up test key)
+  await run((sql, a) => updateMpesa(sql, deps, a, { enabled: true, live: false, type: 'paybill', shortcode: '174379', consumerKey: 'demo-consumer-key', consumerSecret: 'demo-consumer-secret', passkey: 'demo-passkey-sandbox' }));
   return true;
 }

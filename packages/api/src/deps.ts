@@ -1,3 +1,4 @@
+import { realProviders, type PaymentProviders } from './payments/providers.js';
 import { randomUUID } from 'node:crypto';
 import type { Database } from './db.js';
 import type { SecretBox } from './security/crypto.js';
@@ -18,6 +19,12 @@ export interface Deps {
     secureCookie: boolean;
   };
   lockout: { maxAttempts: number; lockMs: number };
+  /** Paystack and M-Pesa. Tests pass fakes. */
+  providers: PaymentProviders;
+  /** The address clients and providers reach Axyon on (for payment return pages and M-Pesa callbacks). */
+  publicUrl: string;
+  /** Work started after a reply has gone (webhook processing). Tests wait on it. */
+  later: (job: () => Promise<void>) => void;
 }
 
 export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Deps> = {}): Deps {
@@ -29,6 +36,13 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     passwordParams: DEFAULT_PARAMS,
     session: { maxAgeMs: 12 * 60 * 60 * 1000, idleMs: 60 * 60 * 1000, secureCookie: true },
     lockout: { maxAttempts: 5, lockMs: 15 * 60 * 1000 },
+    providers: realProviders(),
+    publicUrl: process.env.AXYON_PUBLIC_URL ?? 'http://localhost:3000',
+    later: (job) => {
+      setImmediate(() => {
+        job().catch((err) => console.error('Background job failed:', err instanceof Error ? err.message : err));
+      });
+    },
     ...overrides,
   };
 }

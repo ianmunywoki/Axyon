@@ -25,6 +25,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
       ],
     },
     { title: 'Documents', items: [{ href: `${base}/letterhead`, label: 'Letterhead', meta: '' }] },
+    { title: 'Money', items: [{ href: `${base}/payments`, label: 'Online payments', meta: '' }] },
   ];
   return (
     <div className="settings">
