@@ -93,7 +93,8 @@ export function tenancyFromEnv(env: Record<string, string | undefined>): Tenancy
   if (rawOwner) {
     const domain = emailDomain(rawOwner);
     if (!domain || !isDomain(domain)) throw new ConfigError('AXYON_OWNER_EMAIL is not an email address. Write one address, for example: owner@example.com');
-    ownerEmail = `${rawOwner.toLowerCase().slice(0, rawOwner.indexOf('@'))}@${domain}`;
+    const lower = rawOwner.toLowerCase();
+    ownerEmail = `${lower.slice(0, lower.indexOf('@'))}@${domain}`;
     if (allowedEmailDomains && !allowedEmailDomains.includes(domain)) {
       throw new ConfigError(`AXYON_OWNER_EMAIL is at ${domain}, which AXYON_ALLOWED_EMAIL_DOMAINS does not list. The owner could not sign in. Add the domain or correct the address.`);
     }

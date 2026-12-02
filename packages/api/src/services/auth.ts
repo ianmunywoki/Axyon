@@ -3,6 +3,7 @@ import { conflict, tooMany, unauthorised } from '../errors.js';
 import { newToken, tokenHash } from '../security/crypto.js';
 import { burnPasswordCheck, hashPassword, verifyPassword } from '../security/password.js';
 import { newTotpSecret, otpauthUri, verifyTotp } from '../security/totp.js';
+import { canonicalEmail, emailAllowed } from '../tenancy.js';
 import type { Sql } from '../db.js';
 
 export interface Session {
@@ -54,10 +55,12 @@ function assertNotLocked(lockedUntil: Date | string | null, deps: Deps): void {
 
 /**
  * Step 1 of sign-in. Returns a session that can only finish MFA (or set it up, for a new account).
- * Unknown emails take as long as known ones and get the same message.
+ * Unknown emails take as long as known ones and get the same message. So does an address at an
+ * email domain this deployment does not accept, whether or not an account exists for it.
  */
 export async function login(deps: Deps, email: string, password: string, meta: RequestMeta): Promise<{ token: string; mfaEnrolled: boolean }> {
-  const normalised = String(email ?? '').trim().toLowerCase();
+  const normalised = canonicalEmail(deps.tenancy, email);
+  const allowed = emailAllowed(deps.tenancy, normalised);
   const row = await deps.db.run('axyon_auth', {}, async (sql) => {
     const { rows } = await sql.query<{ id: string; password_hash: string; locked_until: Date | null; totp_enabled: boolean }>(
       `select u.id, c.password_hash, c.locked_until, c.totp_enabled
@@ -68,7 +71,7 @@ export async function login(deps: Deps, email: string, password: string, meta: R
     return rows[0];
   });
 
-  if (!row) {
+  if (!row || !allowed) {
     await burnPasswordCheck(String(password ?? ''), deps.passwordParams);
     throw unauthorised('INVALID_CREDENTIALS', GENERIC);
   }
@@ -111,6 +114,8 @@ export async function resolveSession(deps: Deps, token: string | undefined): Pro
     );
     const s = rows[0];
     if (!s) return null;
+    // A session opened before the allowed domains were narrowed stops working at once.
+    if (!emailAllowed(deps.tenancy, s.email)) return null;
     await sql.query(`update sessions set last_seen_at = $2::timestamptz where id = $1::uuid`, [s.id, now.toISOString()]);
     return { id: s.id, userId: s.user_id, email: s.email, displayName: s.display_name, mfaPassed: s.mfa_passed, mfaEnrolled: s.totp_enabled };
   });

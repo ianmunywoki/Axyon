@@ -190,6 +190,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
 
   app.get('/health', async () => ({ ok: true }));
 
+  // What the sign-in and sign-up pages should offer. Says nothing about any person or account.
+  app.get('/v1/auth/options', async () => ({ signUp: deps.tenancy.ownerEmail ? 'closed' : 'open' }));
+
   app.post('/v1/signup', async (req, reply) => {
     const result = await signUp(deps, req.body as Parameters<typeof signUp>[1]);
     return reply.status(201).send(result);
@@ -640,7 +643,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: b
 
   app.get('/v1/public/invitations/:token', async (req, reply) => {
     const { token } = req.params as { token: string };
-    const info = await invitationForJoin(deps.db, token);
+    const info = await invitationForJoin(deps, token);
     const s = req.session;
     return publicHeaders(reply).send({ ...info, signedInAs: s?.mfaPassed ? s.email : null });
   });
