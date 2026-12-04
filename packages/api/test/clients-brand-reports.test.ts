@@ -409,6 +409,36 @@ describe('reports', () => {
     expect((await owner.post(`${base}/books/unlock`, { through: '2026-09-30', reason: 'Auditor adjustment for October' })).body).toEqual({ lockedThrough: '2026-09-30' });
   });
 
+  it('cannot yet remove a lock altogether: the request is refused and nothing changes (known gap, docs/DECISIONS.md, 4 Dec 2026)', async () => {
+    // Reopening with no date asks to remove the lock. The API then runs `delete from period_locks`,
+    // and migration 0001 gives the app role select, insert and update on that table, never delete.
+    // The database refuses, the transaction is rolled back, and the owner is told their role does
+    // not allow it, which is the wrong reason. This test records today's behaviour so that it changes
+    // only by decision: see "Still to do" in docs/DECISIONS.md for the proposed fix.
+    const companyId = base.split('/').pop()!;
+    const lockRow = async () => (await pg.query(`select locked_through::text as through, locked_by, locked_at from period_locks where company_id = $1`, [companyId])).rows;
+    const reopenings = async () => (await pg.query<{ n: number }>(`select count(*)::int as n from audit_log where company_id = $1 and action = 'books.reopened'`, [companyId])).rows[0]!.n;
+    const before = { lock: await lockRow(), reopenings: await reopenings() };
+    expect(before.lock).toHaveLength(1);
+    expect(before.lock[0]).toMatchObject({ through: '2026-09-30' });
+
+    for (const body of [{ reason: 'Reopen everything' }, { through: null, reason: 'Reopen everything' }, { through: '', reason: 'Reopen everything' }]) {
+      const res = await owner.post(`${base}/books/unlock`, body);
+      expect(res.status).toBe(403);
+      expect(res.body.error).toEqual({ code: 'FORBIDDEN', message: 'Your role does not allow this' });
+    }
+    // Nothing moved: the lock is as it was, and no reopening was written to the audit log.
+    expect(await lockRow()).toEqual(before.lock);
+    expect(await reopenings()).toBe(before.reopenings);
+    expect((await owner.get(`${base}/reports/trial-balance`)).body.lockedThrough).toBe('2026-09-30');
+
+    // What does work: moving the lock back to an earlier date, owner only, with the reason kept.
+    expect((await owner.post(`${base}/books/unlock`, { through: '2026-08-31', reason: 'Reopen September' })).body).toEqual({ lockedThrough: '2026-08-31' });
+    expect(await reopenings()).toBe(before.reopenings + 1);
+    // Put back, so the tests that follow see the books as before.
+    expect((await owner.post(`${base}/books/lock`, { through: '2026-09-30' })).body).toEqual({ lockedThrough: '2026-09-30' });
+  });
+
   it('checks journals: dates, balance, accounts, size and who approves', async () => {
     const bad = async (body: object) => (await accountant.c.post(`${base}/journals`, body)).body.error.code;
     expect(await bad({ date: '2026-12-31', memo: 'Future', lines: [{ account: '6100', debit: 100 }, { account: '6400', credit: 100 }] })).toBe('INVALID_DATE');

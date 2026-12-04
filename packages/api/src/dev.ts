@@ -1,9 +1,10 @@
 import { buildApp } from './app.js';
 import { openDevDatabase } from './dev-db.js';
 import { pgliteDatabase } from './db.js';
+import { assertSettingsMatchDatabase } from './deployment.js';
 import { defaultDeps } from './deps.js';
 import { demoProviders } from './payments/providers.js';
-import { describeTenancy } from './tenancy.js';
+import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
 
 /**
  * Local development server: the real API on an embedded PostgreSQL (PGlite) kept in .axyon-dev/,
@@ -11,7 +12,25 @@ import { describeTenancy } from './tenancy.js';
  *
  *   npm run dev:api      (then npm run dev:web in another terminal)
  */
+// The same rules as the server, except that with none of the three settings present this is the
+// open platform. A blank or partial setting stops it here too.
+let tenancy: Tenancy;
+try {
+  tenancy = tenancyFromEnv(process.env);
+} catch (err) {
+  if (!(err instanceof ConfigError)) throw err;
+  console.error(err.message);
+  process.exit(1);
+}
 const { pg, box } = await openDevDatabase();
+try {
+  await assertSettingsMatchDatabase(pgliteDatabase(pg), tenancy);
+} catch (err) {
+  if (!(err instanceof ConfigError)) throw err;
+  console.error(err.message);
+  await pg.close();
+  process.exit(1);
+}
 
 // Online payments: a local demo of Paystack and M-Pesa unless AXYON_PAYMENTS_DEMO=0, in which case
 // the real sandboxes are called with the keys saved in Settings › Online payments.
@@ -21,6 +40,7 @@ const deps = defaultDeps(pgliteDatabase(pg), box, {
   // Plain http on localhost: the cookie cannot be Secure here. Production always sets it.
   session: { maxAgeMs: 12 * 3_600_000, idleMs: 3_600_000, secureCookie: false },
   publicUrl,
+  tenancy,
   ...(demo ? { providers: demoProviders(publicUrl) } : {}),
 });
 if (demo) console.log('Online payments: local demo (set AXYON_PAYMENTS_DEMO=0 to use the Paystack and Safaricom sandboxes)');

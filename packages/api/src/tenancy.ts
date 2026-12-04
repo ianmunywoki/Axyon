@@ -2,14 +2,26 @@
  * Who may hold an account on this deployment, and whether it is private to one company.
  *
  * Read once at start-up from the environment:
+ *   AXYON_DEPLOYMENT             "private" or "open". Says outright which kind of deployment this is,
+ *                                so that a missing or mistyped setting can never turn a private
+ *                                deployment into the open platform.
+ *                                  private  one company, public sign-up closed. Needs both settings
+ *                                           below. The company is created by `npm run provision`,
+ *                                           with a subscription that is never charged.
+ *                                  open     the platform: public sign-up. AXYON_OWNER_EMAIL must not
+ *                                           be set. AXYON_ALLOWED_EMAIL_DOMAINS may limit accounts.
+ *                                The server (`npm start`) refuses to start without it. With it unset
+ *                                and neither setting below present, development and the tests run as
+ *                                the open platform.
  *   AXYON_ALLOWED_EMAIL_DOMAINS  Comma-separated email domains, for example "radd.co.ke". Only addresses
  *                                at exactly these domains can sign up, be invited, join or sign in.
- *                                Sub-domains count only if listed. Unset: any domain.
- *   AXYON_OWNER_EMAIL            Makes the deployment private: public sign-up is closed, and its one
- *                                company is created for this address by `npm run provision`, with a
- *                                subscription that is never charged. Unset: the open platform.
+ *                                Sub-domains count only if listed.
+ *   AXYON_OWNER_EMAIL            The owner of a private deployment's one company.
  *
- * With neither set, nothing here changes how Axyon behaves.
+ * Every combination that is not clearly one of the two kinds stops start-up with a ConfigError: a
+ * setting that is present but blank, one of the private settings without the other, an owner on a
+ * deployment marked open, or either setting with AXYON_DEPLOYMENT missing. Nothing falls back to
+ * open sign-up.
  */
 export interface Tenancy {
   /** Email domains that may hold an account here, lower case. null: any domain. */
@@ -70,37 +82,79 @@ export function domainList(tenancy: Tenancy): string {
   return d.length <= 1 ? (d[0] ?? '') : `${d.slice(0, -1).join(', ')} or ${d[d.length - 1]}`;
 }
 
-/** Read the settings above. Throws ConfigError on anything that is not clearly a domain or an address. */
-export function tenancyFromEnv(env: Record<string, string | undefined>): Tenancy {
+const SETTINGS = ['AXYON_DEPLOYMENT', 'AXYON_ALLOWED_EMAIL_DOMAINS', 'AXYON_OWNER_EMAIL'] as const;
+const KINDS = 'Set AXYON_DEPLOYMENT to private (one company, public sign-up closed) or to open (the platform, public sign-up).';
+
+function domainsFrom(raw: string): string[] {
+  const seen = new Set<string>();
+  for (const part of raw.split(',')) {
+    if (!part.trim()) continue;
+    const domain = normaliseDomain(part);
+    if (!isDomain(domain)) {
+      throw new ConfigError(`AXYON_ALLOWED_EMAIL_DOMAINS: "${part.trim()}" is not an email domain. Write the domains only, separated by commas, for example: radd.co.ke`);
+    }
+    seen.add(domain);
+  }
+  if (seen.size === 0) throw new ConfigError('AXYON_ALLOWED_EMAIL_DOMAINS is set but lists no domain. Write the domains separated by commas, or remove the setting.');
+  return [...seen];
+}
+
+function ownerFrom(raw: string): { email: string; domain: string } {
+  const domain = emailDomain(raw);
+  if (!domain || !isDomain(domain)) throw new ConfigError('AXYON_OWNER_EMAIL is not an email address. Write one address, for example: owner@example.com');
+  const lower = raw.toLowerCase();
+  return { email: `${lower.slice(0, lower.indexOf('@'))}@${domain}`, domain };
+}
+
+/**
+ * Read the settings above. Throws ConfigError on anything that is not clearly one of the two kinds
+ * of deployment: it never guesses, and it never falls back to open sign-up.
+ *
+ * `requireKind`: the server passes true, so it cannot start unless AXYON_DEPLOYMENT says which kind
+ * it is. Without it, an environment that holds none of the three settings is the open platform
+ * (local development and the tests).
+ */
+export function tenancyFromEnv(env: Record<string, string | undefined>, options: { requireKind?: boolean } = {}): Tenancy {
+  // Present but blank is a slip (a line left half-written, a variable that failed to fill in), never
+  // a choice. Reading it as "not set" is how a private deployment would open by accident.
+  for (const name of SETTINGS) {
+    if (env[name] !== undefined && env[name].trim() === '') {
+      throw new ConfigError(`${name} is set but empty. Give it a value, or remove it altogether.`);
+    }
+  }
+  const kind = env.AXYON_DEPLOYMENT?.trim().toLowerCase();
   const rawDomains = env.AXYON_ALLOWED_EMAIL_DOMAINS?.trim();
-  let allowedEmailDomains: string[] | null = null;
-  if (rawDomains) {
-    const seen = new Set<string>();
-    for (const part of rawDomains.split(',')) {
-      if (!part.trim()) continue;
-      const domain = normaliseDomain(part);
-      if (!isDomain(domain)) {
-        throw new ConfigError(`AXYON_ALLOWED_EMAIL_DOMAINS: "${part.trim()}" is not an email domain. Write the domains only, separated by commas, for example: radd.co.ke`);
-      }
-      seen.add(domain);
-    }
-    if (seen.size === 0) throw new ConfigError('AXYON_ALLOWED_EMAIL_DOMAINS is set but lists no domain. Write the domains separated by commas, or remove the setting.');
-    allowedEmailDomains = [...seen];
-  }
-
   const rawOwner = env.AXYON_OWNER_EMAIL?.trim();
-  let ownerEmail: string | null = null;
-  if (rawOwner) {
-    const domain = emailDomain(rawOwner);
-    if (!domain || !isDomain(domain)) throw new ConfigError('AXYON_OWNER_EMAIL is not an email address. Write one address, for example: owner@example.com');
-    const lower = rawOwner.toLowerCase();
-    ownerEmail = `${lower.slice(0, lower.indexOf('@'))}@${domain}`;
-    if (allowedEmailDomains && !allowedEmailDomains.includes(domain)) {
-      throw new ConfigError(`AXYON_OWNER_EMAIL is at ${domain}, which AXYON_ALLOWED_EMAIL_DOMAINS does not list. The owner could not sign in. Add the domain or correct the address.`);
-    }
+
+  if (kind === undefined) {
+    const present = [rawOwner !== undefined && 'AXYON_OWNER_EMAIL', rawDomains !== undefined && 'AXYON_ALLOWED_EMAIL_DOMAINS'].filter(Boolean);
+    if (present.length > 0) throw new ConfigError(`${present.join(' and ')} ${present.length > 1 ? 'are' : 'is'} set, but AXYON_DEPLOYMENT is not. ${KINDS}`);
+    if (options.requireKind) throw new ConfigError(`AXYON_DEPLOYMENT is not set. ${KINDS}`);
+    return OPEN_PLATFORM;
   }
 
-  return Object.freeze({ allowedEmailDomains: allowedEmailDomains ? Object.freeze(allowedEmailDomains) : null, ownerEmail });
+  if (kind === 'open') {
+    if (rawOwner !== undefined) {
+      throw new ConfigError('AXYON_OWNER_EMAIL is set, but AXYON_DEPLOYMENT is open. An owner belongs to a private deployment: set AXYON_DEPLOYMENT to private, or remove AXYON_OWNER_EMAIL.');
+    }
+    return Object.freeze({ allowedEmailDomains: rawDomains === undefined ? null : Object.freeze(domainsFrom(rawDomains)), ownerEmail: null });
+  }
+
+  if (kind === 'private') {
+    const missing = [rawOwner === undefined && 'AXYON_OWNER_EMAIL', rawDomains === undefined && 'AXYON_ALLOWED_EMAIL_DOMAINS'].filter(Boolean);
+    if (missing.length > 0) {
+      throw new ConfigError(`AXYON_DEPLOYMENT is private, but ${missing.join(' and ')} ${missing.length > 1 ? 'are' : 'is'} not set. A private deployment needs the owner’s address and the email domains its people use.`);
+    }
+    const allowedEmailDomains = domainsFrom(rawDomains!);
+    const owner = ownerFrom(rawOwner!);
+    if (!allowedEmailDomains.includes(owner.domain)) {
+      throw new ConfigError(`AXYON_OWNER_EMAIL is at ${owner.domain}, which AXYON_ALLOWED_EMAIL_DOMAINS does not list. The owner could not sign in. Add the domain or correct the address.`);
+    }
+    return Object.freeze({ allowedEmailDomains: Object.freeze(allowedEmailDomains), ownerEmail: owner.email });
+  }
+
+  // The value is not repeated: whatever was written there by mistake stays out of the logs.
+  throw new ConfigError(`AXYON_DEPLOYMENT is neither private nor open. ${KINDS}`);
 }
 
 /** One line for the start-up log, so whoever runs the server can see which rules are in force. */
