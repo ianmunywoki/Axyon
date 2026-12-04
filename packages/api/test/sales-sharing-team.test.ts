@@ -214,6 +214,20 @@ describe('quotes, credit notes and client links', () => {
     expect((await anon().get(`/v1/public/documents/${fresh}`)).status).toBe(404);
   });
 
+  it('gives a link its 180 days by the clock that judges it, whatever the application clock says', async () => {
+    // The tests hold the application clock at a fixed date. A link's life must not depend on it:
+    // the database stamps the expiry and the database counts it down.
+    const inv = (await o.c.get(`${base}/invoices`)).body[0];
+    await o.c.post(`${base}/documents/invoice/${inv.id}/link`);
+    const { rows } = await pg.query<{ days: number }>(
+      `select extract(epoch from (expires_at - now())) / 86400 as days from document_links where doc_id = $1 and revoked_at is null`,
+      [inv.id],
+    );
+    expect(rows).toHaveLength(1);
+    expect(Number(rows[0]!.days)).toBeGreaterThan(179.9);
+    expect(Number(rows[0]!.days)).toBeLessThanOrEqual(180);
+  });
+
   it('serves the logo of the document’s own company only', async () => {
     const png = (seed: number) => {
       const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -372,8 +386,14 @@ describe('inviting people', () => {
     const inv = await o.c.post(`${base}/team/invitations`, { email: 'Achieng@Team.co.ke', roleId: role('Viewer') });
     expect(inv.status).toBe(201);
     expect(inv.body).toMatchObject({ email: 'achieng@team.co.ke', role: 'Viewer', expiresInDays: 7 });
-    const { rows } = await pg.query<{ token_hash: Uint8Array }>(`select token_hash from invitations where email = 'achieng@team.co.ke'`);
+    const { rows } = await pg.query<{ token_hash: Uint8Array; days: number }>(
+      `select token_hash, extract(epoch from (expires_at - now())) / 86400 as days from invitations where email = 'achieng@team.co.ke'`,
+    );
     expect(Buffer.from(rows[0]!.token_hash).toString('base64url')).not.toBe(inv.body.token);
+    // Seven days by the database clock, which is the clock that judges it. The application clock
+    // (held at a fixed date in these tests) plays no part, so the link cannot run out early or late.
+    expect(Number(rows[0]!.days)).toBeGreaterThan(6.99);
+    expect(Number(rows[0]!.days)).toBeLessThanOrEqual(7);
 
     const info = await new Client().get(`/v1/public/invitations/${inv.body.token}`);
     expect(info.body).toMatchObject({ company: 'Team Ltd', role: 'Viewer', email: 'achieng@team.co.ke', hasAccount: false, signedInAs: null });

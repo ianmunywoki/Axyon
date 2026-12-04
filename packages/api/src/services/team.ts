@@ -68,9 +68,12 @@ export async function invite(sql: Sql, deps: Deps, actor: Actor, input: { email?
   await sql.query(`update invitations set revoked_at = now() where email = $1 and accepted_at is null and revoked_at is null`, [email]);
   const token = newToken();
   const id = deps.newId();
+  // The database stamps the expiry, because the database judges it (listTeam, joinCompany and
+  // public_invitation all compare with its now()). One clock sets the 7 days and counts them down.
   await sql.query(
-    `insert into invitations (id, company_id, email, role_id, token_hash, invited_by, expires_at) values ($1::uuid, $2::uuid, $3, $4::uuid, $5::bytea, $6::uuid, $7::timestamptz)`,
-    [id, actor.companyId, email, input.roleId, tokenHash(token), actor.userId, new Date(deps.now().getTime() + INVITE_DAYS * 86_400_000).toISOString()],
+    `insert into invitations (id, company_id, email, role_id, token_hash, invited_by, expires_at)
+     values ($1::uuid, $2::uuid, $3, $4::uuid, $5::bytea, $6::uuid, now() + make_interval(days => $7::int))`,
+    [id, actor.companyId, email, input.roleId, tokenHash(token), actor.userId, INVITE_DAYS],
   );
   await audit(sql, actor, 'team.invited', 'invitation', id, { email, role: role[0].name });
   return { id, token, email, role: role[0].name, expiresInDays: INVITE_DAYS };
