@@ -61,13 +61,13 @@ export async function getOrCreateLink(sql: Sql, deps: Deps, actor: Actor, docTyp
   if (again[0]) return shape(deps, actor.companyId, docType, docId, again[0]);
   await sql.query(`update document_links set revoked_at = now() where doc_type = $1 and doc_id = $2::uuid and revoked_at is null`, [docType, docId]);
   const token = newToken();
-  const expires = new Date(deps.now().getTime() + LINK_DAYS * 86_400_000).toISOString();
+  // The database stamps the expiry, because the database judges it (here and in link_for).
   const { rows: made } = await sql.query<LinkRow>(
     `insert into document_links (company_id, doc_type, doc_id, token_hash, token_sealed, created_by, expires_at)
-     values ($1::uuid, $2, $3::uuid, $4::bytea, $5, $6::uuid, $7::timestamptz)
+     values ($1::uuid, $2, $3::uuid, $4::bytea, $5, $6::uuid, now() + make_interval(days => $7::int))
      returning id, token_sealed, created_at::text as created_at, expires_at::text as expires_at, first_viewed_at::text as first_viewed_at,
                last_viewed_at::text as last_viewed_at, view_count`,
-    [actor.companyId, docType, docId, tokenHash(token), deps.box.seal(token, sealContext(actor.companyId, docType, docId)), actor.userId, expires],
+    [actor.companyId, docType, docId, tokenHash(token), deps.box.seal(token, sealContext(actor.companyId, docType, docId)), actor.userId, LINK_DAYS],
   );
   await audit(sql, actor, 'document.link_created', docType, docId, {});
   return shape(deps, actor.companyId, docType, docId, made[0]!);

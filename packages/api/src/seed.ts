@@ -39,6 +39,12 @@ const arg = (name: string) => {
 };
 
 const { pg, box } = await openDevDatabase();
+// A database recorded as a private deployment's own holds one company only (migrations/0010).
+if ((await pg.query(`select 1 from private_deployment`)).rows.length > 0) {
+  console.error('This development database belongs to a private deployment, which holds one company only. The sample company cannot be added. Delete .axyon-dev to start again as the open platform.');
+  await pg.close();
+  process.exit(1);
+}
 const deps = defaultDeps(pgliteDatabase(pg), box);
 const today = kenyaDate(new Date());
 

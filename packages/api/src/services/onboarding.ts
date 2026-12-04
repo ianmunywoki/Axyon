@@ -96,17 +96,34 @@ async function insertCompany(sql: Sql, deps: CompanyDeps, ids: { workspace: stri
   );
 }
 
+/** What the database raises when a company is refused beside a private deployment, or its record is touched (migrations/0010). */
+const PRIVATE_DEPLOYMENT = 'P0010';
+
+/** One answer for everyone, whatever was sent and whichever check refused. */
+const signUpClosed = () =>
+  new ApiError(403, 'SIGNUP_CLOSED', 'Sign-up is closed here. This Axyon is private to one company. If you work there, ask its owner for an invitation, then sign in.');
+
+/** True when this database is recorded as a private deployment's own (migrations/0010). Runs as axyon_provisioner. */
+async function recordedAsPrivate(sql: Sql): Promise<boolean> {
+  return (await sql.query(`select 1 from private_deployment`)).rows.length > 0;
+}
+
 /**
  * Sign-up: one workspace, one subscription (on a one-month trial) and one company, with its owner,
  * the standard roles and the Kenyan services chart of accounts. All in one transaction.
  *
  * On a private deployment sign-up is closed to everyone, the owner included: the one company is
  * created from the server with provisionCompany. The answer is the same whatever was sent.
+ *
+ * Closed three times over: by the settings; by the database's own record of a private deployment,
+ * which holds even if the API is started with the settings missing; and by the database itself,
+ * which refuses the company row in the same transaction.
  */
 export async function signUp(deps: Deps, input: SignUpInput): Promise<{ companyId: string; userId: string; trialEndsAt: string }> {
-  if (deps.tenancy.ownerEmail) {
-    throw new ApiError(403, 'SIGNUP_CLOSED', 'Sign-up is closed here. This Axyon is private to one company. If you work there, ask its owner for an invitation, then sign in.');
-  }
+  if (deps.tenancy.ownerEmail) throw signUpClosed();
+  // The database's own record, whatever the settings say. Read before anything that was sent, so
+  // the answer is the same for everyone here too.
+  if (await deps.db.run('axyon_provisioner', {}, recordedAsPrivate)) throw signUpClosed();
   const email = canonicalEmail(deps.tenancy, input.email);
   const companyName = String(input.companyName ?? '').trim();
   const ownerName = String(input.ownerName ?? '').trim();
@@ -133,6 +150,9 @@ export async function signUp(deps: Deps, input: SignUpInput): Promise<{ companyI
       insertCompany(sql, deps, ids, { companyName, kraPin, ownerName, email, passwordHash, subscription: { kind: 'trial', plan: input.plan, billingEmail, trialEnds } }),
     );
   } catch (err) {
+    // The database refused the company in this same transaction: a private deployment was recorded
+    // after the check above. Nothing of the sign-up is kept.
+    if (pgCode(err) === PRIVATE_DEPLOYMENT) throw signUpClosed();
     if (pgCode(err) === '23505') throw conflict('EMAIL_TAKEN', 'An account with this email already exists. Sign in instead.');
     throw err;
   }
@@ -146,9 +166,14 @@ export interface ProvisionInput {
   password: string;
 }
 
-/** Any one number: every provisioning run takes the same lock, so two at once cannot both find no company. */
-const PROVISION_LOCK = 7_018_001;
+/**
+ * Every provisioning run takes this lock, so two at once cannot both find no company. The database
+ * uses the same number (migrations/0010): each company insert holds it shared, so a run also waits
+ * for any sign-up already under way before it counts. Change it in both places or not at all.
+ */
+export const PROVISION_LOCK = 7_018_001;
 const ALREADY_SET_UP = 'This Axyon already has its company. Nothing was changed. Sign in, and invite people from Settings, People.';
+export const NOT_PRIVATE = 'This Axyon is not set as private. Set AXYON_DEPLOYMENT to private, with AXYON_OWNER_EMAIL and AXYON_ALLOWED_EMAIL_DOMAINS, then run this again.';
 
 /** For the set-up command, so it can say so before asking anyone to type a password. provisionCompany checks again under its lock. */
 export async function assertNotSetUp(deps: CompanyDeps): Promise<void> {
@@ -163,10 +188,14 @@ export async function assertNotSetUp(deps: CompanyDeps): Promise<void> {
  *
  * Refuses when the deployment is not private or already has a company. The subscription is never
  * charged. The owner then signs in and sets up two-step sign-in like everyone else.
+ *
+ * In the same transaction the database is recorded as a private deployment's own (migrations/0010).
+ * From then on it refuses any further company, and the API refuses sign-up and refuses to start as
+ * the open platform, whatever its settings say.
  */
 export async function provisionCompany(deps: CompanyDeps, input: ProvisionInput): Promise<{ companyId: string; userId: string; ownerEmail: string }> {
   const email = deps.tenancy.ownerEmail;
-  if (!email) throw conflict('NOT_PRIVATE', 'This Axyon is not set as private. Set AXYON_OWNER_EMAIL to the owner’s address, then run this again.');
+  if (!email) throw conflict('NOT_PRIVATE', NOT_PRIVATE);
   const companyName = String(input?.companyName ?? '').trim();
   const ownerName = String(input?.ownerName ?? '').trim();
   const kraPin = input?.kraPin ? String(input.kraPin).trim().toUpperCase() : null;
@@ -184,8 +213,12 @@ export async function provisionCompany(deps: CompanyDeps, input: ProvisionInput)
       const { rows } = await sql.query<{ n: number }>(`select count(*)::int as n from companies`);
       if ((rows[0]?.n ?? 0) > 0) throw conflict('ALREADY_SET_UP', ALREADY_SET_UP);
       await insertCompany(sql, deps, ids, { companyName, kraPin, ownerName, email, passwordHash, subscription: { kind: 'no_charge', plan: PRIVATE_PLAN, billingEmail: email } });
+      // The database's own record that it is private. It accepts the row only while this is the one company.
+      await sql.query(`insert into private_deployment (company_id) values ($1::uuid)`, [ids.company]);
     });
   } catch (err) {
+    // The database refused: it is already recorded as private, or holds another company after all.
+    if (pgCode(err) === PRIVATE_DEPLOYMENT) throw conflict('ALREADY_SET_UP', ALREADY_SET_UP);
     if (pgCode(err) === '23505') throw conflict('EMAIL_TAKEN', 'An account with the owner’s email already exists. Nothing was changed.');
     throw err;
   }

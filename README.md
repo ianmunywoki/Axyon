@@ -38,7 +38,7 @@ Open http://localhost:3000, start a trial, scan the code with your authenticator
 To run the API against a real PostgreSQL: apply `packages/db/migrations/*.sql` in order, create a login role that is a member of `axyon_app`, `axyon_auth` and `axyon_provisioner`, then:
 
 ```bash
-DATABASE_URL=postgres://... AXYON_SECRET_KEY=$(openssl rand -base64 32) npm start
+DATABASE_URL=postgres://... AXYON_SECRET_KEY=$(openssl rand -base64 32) AXYON_DEPLOYMENT=open npm start
 ```
 
 ### Settings
@@ -51,22 +51,28 @@ The API reads its settings from the environment at start-up. Keep secrets in the
 | `AXYON_SECRET_KEY` | 32 random bytes, base64. Seals authenticator seeds, payment keys and client link tokens | Required: the API does not start |
 | `AXYON_PUBLIC_URL` | The https address people and payment providers reach Axyon on. The only place the host name is set | `http://localhost:3000` |
 | `AXYON_TRUST_PROXY` | Which proxy may say where a request came from: the web server's address (the supported layout), a number of proxies, or `true`. Sign-in limits and audit logs depend on it | None trusted; a warning is logged in production |
-| `AXYON_ALLOWED_EMAIL_DOMAINS` | Comma-separated email domains, for example `radd.co.ke`. Only addresses at exactly these domains can sign up, be invited, join or sign in. A sub-domain counts only if it is listed | Any domain |
-| `AXYON_OWNER_EMAIL` | Makes the deployment private to one company, owned by this address: public sign-up is closed, and the company is created by `npm run provision` with a subscription that is never charged | The open platform: public sign-up, one-month trial |
+| `AXYON_DEPLOYMENT` | Which kind of deployment this is: `private` (one company, public sign-up closed) or `open` (the platform, public sign-up). Stated outright, so that a missing or mistyped setting can never open a private deployment | Required by `npm start`: the API does not start. Development (`dev:api`) runs as the open platform when none of these three settings is present |
+| `AXYON_ALLOWED_EMAIL_DOMAINS` | Comma-separated email domains, for example `radd.co.ke`. Only addresses at exactly these domains can sign up, be invited, join or sign in. A sub-domain counts only if it is listed | Private: required. Open: any domain |
+| `AXYON_OWNER_EMAIL` | The owner of a private deployment's one company. The company is created for this address by `npm run provision`, with a subscription that is never charged | Private: required. Open: must not be set |
 | `PORT` | Port the API listens on | `8080` |
 
-With neither `AXYON_ALLOWED_EMAIL_DOMAINS` nor `AXYON_OWNER_EMAIL` set, Axyon behaves as the open platform. A value that cannot be read (a domain with a typing slip, an owner outside the allowed domains) stops the API at start-up with a plain message; it never falls back to open sign-up. The first log line states which rules are in force.
+The three deployment settings are read together, and anything that is not clearly one of the two kinds stops the API at start-up with a plain message. That covers a setting that is present but blank, `private` with the owner or the domains missing, an owner on a deployment marked `open`, either setting with `AXYON_DEPLOYMENT` missing, a domain with a typing slip, and an owner outside the allowed domains. It never falls back to open sign-up.
+
+The database keeps its own record too. Once `npm run provision` has created the company, the database is marked as a private deployment's own (migration 0010): it refuses any further company, the API refuses sign-up on it whatever the settings say, and before it listens the API checks its settings against that record and stops if they disagree. The first log line states which rules are in force.
 
 ### A private deployment (one company, never charged)
 
 For an organization running Axyon for itself, as RADD does:
 
-1. Set `AXYON_OWNER_EMAIL` to the owner's address and `AXYON_ALLOWED_EMAIL_DOMAINS` to the organization's email domains, for the API and for the command below.
-2. Apply every migration in `packages/db/migrations`.
-3. On the server, run `npm run provision`. It asks for the company name, the KRA PIN, the owner's name and a password, typed at the prompt and not shown. It creates the company once and refuses to run a second time.
-4. Open Axyon, sign in as the owner, and set up the authenticator app. Invite everyone else from Settings, People.
+1. Set `AXYON_DEPLOYMENT` to `private`, `AXYON_OWNER_EMAIL` to the owner's address and `AXYON_ALLOWED_EMAIL_DOMAINS` to the organization's email domains, for the API and for the command below. All three are needed.
+2. Apply every migration in `packages/db/migrations`, in order, on a database of its own. A database that already holds a company cannot become private.
+3. On the server, run `npm run provision` yourself, at a terminal. It asks for the company name, the KRA PIN, the owner's name and a password, typed at the prompt and not shown. It does not accept piped or redirected input, so the password is never left in a shell history or a script. It creates the company once, records in the database that the deployment is private, and refuses to run a second time.
+4. Start the API. The log must read `Private deployment for <owner>: public sign-up closed, accounts limited to <domains>.`, and `GET /v1/auth/options` must answer `{"signUp":"closed"}`.
+5. Open Axyon, sign in as the owner, and set up the authenticator app. Invite everyone else from Settings, People.
 
-To try it on your computer: stop `dev:api`, run `AXYON_OWNER_EMAIL=you@example.com npm run dev:provision`, then start `dev:api` with the same setting.
+A private deployment stays private. Making its database open again is a deliberate act by a database administrator, never a setting.
+
+To try it on your computer: stop `dev:api`, run `AXYON_DEV_DIR=.axyon-dev/private AXYON_DEPLOYMENT=private AXYON_OWNER_EMAIL=you@example.com AXYON_ALLOWED_EMAIL_DOMAINS=example.com npm run dev:provision`, then start `dev:api` with the same four settings. `AXYON_DEV_DIR` gives it a development database of its own, because one that already holds a company cannot become private.
 
 ## API (v1)
 
@@ -115,7 +121,11 @@ Errors are `{ "error": { "code", "message" } }` with plain-language messages.
 - Roles are enforced: a Viewer can read but not issue invoices or record payments.
 - Where email domains are limited, only an exact match gets in: `radd.co.ke.example.com`, `xradd.co.ke` and unlisted sub-domains are refused at sign-up, invitation, joining and sign-in. An outside address gets the same sign-in answer as an unknown one, and a session opened before the limit stops working.
 - On a private deployment nobody can sign up, before or after its company exists. The company is created once from the server, owned by the configured address, and a second one is refused. Its subscription has no trial, is never charged, and the database refuses to let it lapse. Owner-only actions stay with the owner, and two-step sign-in stays mandatory.
-- With neither setting present, sign-up, trials, invitations and sign-in behave exactly as before.
+- With none of the deployment settings present, sign-up, trials, invitations and sign-in behave in development and the tests exactly as before. The server itself does not start until `AXYON_DEPLOYMENT` says which kind of deployment it is.
+- A blank or partial private-deployment setting stops start-up, as does a mistyped setting name, because the real one is then missing. Nothing falls back to open sign-up.
+- The database records that a deployment is private in the same transaction that creates its company. On that database sign-up stays closed even when the API is started with its settings missing, the database itself refuses a second company for every role, and nobody can change or remove the record. The API stops at start-up when its settings and that record disagree.
+- The set-up command reads nothing from a pipe or a file: a piped password stays unread. At a terminal the password is never shown.
+- An invitation and a client link expire by the clock that judges them, so the period cannot run short or long.
 - A KES 100,000 + VAT invoice paid by M-Pesa net of 5% withholding tax is matched, posted and marked paid; the same M-Pesa code cannot be recorded twice; part payments work, overpayments are refused for now; locked periods are respected; the trial balance balances.
 - Tenant code cannot read credentials or sessions, or edit invoice amounts, even with direct database access.
 
@@ -131,6 +141,8 @@ Errors are `{ "error": { "code", "message" } }` with plain-language messages.
 Tax rules in `packages/ledger/src/rules/kenya.ts` and the chart of accounts are marked **draft-unreviewed**. They follow the Axyon Accounting Review (19 Nov 2026) but must be confirmed and signed by an ICPAK-registered accountant before any company other than RADD relies on them. See `docs/DECISIONS.md`.
 
 ## Changing the code
+
+Read Ian's standing rules first: [docs/STANDING_RULES.md](docs/STANDING_RULES.md) is a copy of them (the master is Ian's own file, and the copy says so). Build only a scope Ian has approved.
 
 Every change reaches `main` the same way: a branch, a pull request, the automated checks, an independent review, then a squash merge. Deploying is a separate step that only Ian approves. See [docs/DELIVERY.md](docs/DELIVERY.md).
 

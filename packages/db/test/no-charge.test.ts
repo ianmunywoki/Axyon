@@ -19,12 +19,18 @@ let db: PGlite;
 
 const subs = async () => (await db.query(`select id, plan, status, trial_ends_at::text as trial_ends_at, no_charge from subscriptions order by id`)).rows;
 
+/** Every migration before 0009, and 0009 itself. Later migrations play no part in this file. */
+function split() {
+  const all = migrations();
+  const at = all.findIndex((m) => m.name === MIGRATION);
+  expect(at).toBeGreaterThan(0);
+  return { earlier: all.slice(0, at), migration: all[at]! };
+}
+
 beforeAll(async () => {
   db = new PGlite();
-  const all = migrations();
-  expect(all.at(-1)!.name).toBe(MIGRATION);
   // A database as it stood before this migration, holding subscriptions in every state.
-  for (const m of all.slice(0, -1)) await db.exec(m.sql);
+  for (const m of split().earlier) await db.exec(m.sql);
   await db.exec(`
     insert into workspaces (id, name) values ('${W}', 'Existing workspace');
     insert into subscriptions (id, workspace_id, plan, status, billing_email, trial_ends_at) values
@@ -44,7 +50,7 @@ describe('migration 0009: the no-charge subscription', () => {
   it('applies over existing subscriptions and leaves each exactly as it was, charged as before', async () => {
     const before = (await db.query<Record<string, unknown>>(`select id, plan, status, trial_ends_at::text as trial_ends_at from subscriptions order by id`)).rows;
     expect(before).toHaveLength(3);
-    await db.exec(migrations().at(-1)!.sql);
+    await db.exec(split().migration.sql);
     expect(await subs()).toEqual(before.map((row) => ({ ...row, no_charge: false })));
     // The company on the trial subscription is untouched too.
     expect((await db.query(`select legal_name from companies where subscription_id = $1`, [S_TRIAL])).rows).toEqual([{ legal_name: 'Existing Ltd' }]);

@@ -1,15 +1,17 @@
 import { randomBytes } from 'node:crypto';
+import { PassThrough, Writable } from 'node:stream';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, SESSION_COOKIE } from '../src/app.js';
-import { pgliteDatabase } from '../src/db.js';
+import { pgliteDatabase, type Database } from '../src/db.js';
+import { assertSettingsMatchDatabase } from '../src/deployment.js';
 import { defaultDeps, type Deps } from '../src/deps.js';
-import { runProvision, type ProvisionIo } from '../src/provision-run.js';
+import { NOT_A_TERMINAL, runProvision, terminalIo, type ProvisionIo } from '../src/provision-run.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { totp } from '../src/security/totp.js';
-import { provisionCompany } from '../src/services/onboarding.js';
+import { PROVISION_LOCK, provisionCompany } from '../src/services/onboarding.js';
 import { canonicalEmail, ConfigError, describeTenancy, emailAllowed, emailDomain, OPEN_PLATFORM, tenancyFromEnv, type Tenancy } from '../src/tenancy.js';
 
 // Who may hold an account on a deployment, and the private deployment that runs one company
@@ -99,35 +101,126 @@ afterAll(async () => {
 // --------------------------------------------------------------- settings
 
 describe('tenancy settings', () => {
-  it('leaves the platform open when nothing is set', () => {
+  const PRIVATE_ENV = { AXYON_DEPLOYMENT: 'private', AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke', AXYON_OWNER_EMAIL: 'ian@radd.co.ke' };
+
+  it('leaves the platform open when none of the settings is present', () => {
     expect(tenancyFromEnv({})).toEqual(OPEN_PLATFORM);
-    expect(tenancyFromEnv({ AXYON_ALLOWED_EMAIL_DOMAINS: '', AXYON_OWNER_EMAIL: '   ' })).toEqual(OPEN_PLATFORM);
+    expect(tenancyFromEnv({ AXYON_DEPLOYMENT: 'open' })).toEqual(OPEN_PLATFORM);
+    expect(tenancyFromEnv({ PORT: '8080', AXYON_PUBLIC_URL: 'https://axyon.example' })).toEqual(OPEN_PLATFORM);
     expect(emailAllowed(OPEN_PLATFORM, 'anyone@anywhere.example')).toBe(true);
     expect(describeTenancy(OPEN_PLATFORM)).toMatch(/^Open platform/);
   });
 
+  it('reads a private deployment only when all three settings say so', () => {
+    expect(tenancyFromEnv(PRIVATE_ENV)).toEqual(RADD_PRIVATE);
+    expect(tenancyFromEnv(PRIVATE_ENV, { requireKind: true })).toEqual(RADD_PRIVATE);
+    expect(tenancyFromEnv({ ...PRIVATE_ENV, AXYON_DEPLOYMENT: '  Private ' })).toEqual(RADD_PRIVATE);
+  });
+
+  it('stops on a setting that is present but blank, instead of reading it as not set', () => {
+    // Before, "" and " " read as unset: a private deployment with a blank owner started as the open platform.
+    for (const name of ['AXYON_DEPLOYMENT', 'AXYON_ALLOWED_EMAIL_DOMAINS', 'AXYON_OWNER_EMAIL'] as const) {
+      for (const blank of ['', ' ', '\t', ' \n ', '\u00A0']) {
+        // On its own, beside a complete private deployment, and beside an open one.
+        for (const rest of [{}, PRIVATE_ENV, { AXYON_DEPLOYMENT: 'open' }]) {
+          const env = { ...rest, [name]: blank };
+          expect(() => tenancyFromEnv(env), JSON.stringify(env)).toThrow(ConfigError);
+          expect(() => tenancyFromEnv(env), JSON.stringify(env)).toThrow(`${name} is set but empty`);
+          expect(() => tenancyFromEnv(env, { requireKind: true }), JSON.stringify(env)).toThrow(ConfigError);
+        }
+      }
+    }
+  });
+
+  it('stops on a partial private deployment: one of its settings without the others', () => {
+    const partial: [Record<string, string>, RegExp][] = [
+      // Fable M-1 (a): the owner set and the domains missing would have accepted any email domain.
+      [{ AXYON_DEPLOYMENT: 'private', AXYON_OWNER_EMAIL: 'ian@radd.co.ke' }, /AXYON_ALLOWED_EMAIL_DOMAINS is not set/],
+      // Fable M-1 (b): the domains set and the owner missing would have started as the open platform.
+      [{ AXYON_DEPLOYMENT: 'private', AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke' }, /AXYON_OWNER_EMAIL is not set/],
+      [{ AXYON_DEPLOYMENT: 'private' }, /AXYON_OWNER_EMAIL and AXYON_ALLOWED_EMAIL_DOMAINS are not set/],
+      // The kind missing: the two settings of the earlier version no longer make a deployment private, or open, on their own.
+      [{ AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke', AXYON_OWNER_EMAIL: 'ian@radd.co.ke' }, /AXYON_DEPLOYMENT is not/],
+      [{ AXYON_OWNER_EMAIL: 'ian@radd.co.ke' }, /AXYON_OWNER_EMAIL is set, but AXYON_DEPLOYMENT is not/],
+      [{ AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke' }, /AXYON_ALLOWED_EMAIL_DOMAINS is set, but AXYON_DEPLOYMENT is not/],
+      // An owner on a deployment marked open: one of the two is a slip, and it is not for the API to pick.
+      [{ AXYON_DEPLOYMENT: 'open', AXYON_OWNER_EMAIL: 'ian@radd.co.ke' }, /AXYON_DEPLOYMENT is open/],
+      [{ AXYON_DEPLOYMENT: 'open', AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke', AXYON_OWNER_EMAIL: 'ian@radd.co.ke' }, /AXYON_DEPLOYMENT is open/],
+    ];
+    for (const [env, message] of partial) {
+      expect(() => tenancyFromEnv(env), JSON.stringify(env)).toThrow(ConfigError);
+      expect(() => tenancyFromEnv(env), JSON.stringify(env)).toThrow(message);
+      expect(() => tenancyFromEnv(env, { requireKind: true }), JSON.stringify(env)).toThrow(ConfigError);
+    }
+  });
+
+  it('stops on a mistyped setting name, because the real one is then missing', () => {
+    const { AXYON_DEPLOYMENT, AXYON_ALLOWED_EMAIL_DOMAINS, AXYON_OWNER_EMAIL } = PRIVATE_ENV;
+    for (const env of [
+      { AXYON_DEPLOYMENT, AXYON_OWNER_EMAIL, AXYON_ALLOWED_EMAIL_DOMAIN: AXYON_ALLOWED_EMAIL_DOMAINS },
+      { AXYON_DEPLOYMENT, AXYON_ALLOWED_EMAIL_DOMAINS, AXYON_OWNER_EMAL: AXYON_OWNER_EMAIL },
+      { AXYON_DEPLOYMENT_MODE: AXYON_DEPLOYMENT, AXYON_ALLOWED_EMAIL_DOMAINS, AXYON_OWNER_EMAIL },
+      { AXYON_DEPLOYMENT_MODE: AXYON_DEPLOYMENT, AXYON_ALLOWED_EMAIL_DOMAINS, AXYON_OWNER_EMAL: AXYON_OWNER_EMAIL },
+      { AXYON_DEPLOYMENT_MODE: AXYON_DEPLOYMENT, AXYON_ALLOWED_EMAIL_DOMAIN: AXYON_ALLOWED_EMAIL_DOMAINS, AXYON_OWNER_EMAIL },
+    ]) {
+      expect(() => tenancyFromEnv(env), JSON.stringify(env)).toThrow(ConfigError);
+    }
+  });
+
+  it('stops the server when the kind of deployment is not stated at all', () => {
+    // All three names mistyped, or the settings file not loaded: nothing is present. Development and
+    // the tests may run that way; the server may not, because that is how a private deployment
+    // would open by omission.
+    for (const env of [{}, { AXYON_DEPLOYMENT_MODE: 'private', AXYON_ALLOWED_EMAIL_DOMAIN: 'radd.co.ke', AXYON_OWNER_EMAL: 'ian@radd.co.ke' }]) {
+      expect(() => tenancyFromEnv(env, { requireKind: true }), JSON.stringify(env)).toThrow(ConfigError);
+      expect(() => tenancyFromEnv(env, { requireKind: true }), JSON.stringify(env)).toThrow('AXYON_DEPLOYMENT is not set');
+    }
+    expect(tenancyFromEnv({ AXYON_DEPLOYMENT: 'open' }, { requireKind: true })).toEqual(OPEN_PLATFORM);
+  });
+
+  it('stops on a kind it does not know, without repeating what was written', () => {
+    const messages = new Set<string>();
+    for (const bad of ['privte', 'closed', 'true', '1', 'private,open', 'private deployment', 'radd.co.ke', 'S3cret-pasted-on-the-wrong-line']) {
+      const read = () => tenancyFromEnv({ ...PRIVATE_ENV, AXYON_DEPLOYMENT: bad });
+      expect(read, bad).toThrow(ConfigError);
+      expect(read, bad).toThrow('AXYON_DEPLOYMENT is neither private nor open');
+      try {
+        read();
+      } catch (err) {
+        messages.add((err as Error).message);
+      }
+    }
+    // One fixed sentence whatever was written, so a value pasted on the wrong line never reaches a log.
+    expect(messages.size).toBe(1);
+    expect([...messages][0]).not.toContain('S3cret');
+  });
+
   it('reads domains whatever their case, spacing or trailing dots, once each', () => {
-    const t = tenancyFromEnv({ AXYON_ALLOWED_EMAIL_DOMAINS: ' RADD.co.ke. , example.COM,radd.co.ke, ' });
+    const t = tenancyFromEnv({ AXYON_DEPLOYMENT: 'open', AXYON_ALLOWED_EMAIL_DOMAINS: ' RADD.co.ke. , example.COM,radd.co.ke, ' });
     expect(t.allowedEmailDomains).toEqual(['radd.co.ke', 'example.com']);
     expect(t.ownerEmail).toBeNull();
+    expect(tenancyFromEnv({ AXYON_DEPLOYMENT: 'open', AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke' })).toEqual(RADD_ONLY);
   });
 
   it('refuses to start on a domain it cannot read, rather than guess', () => {
     for (const bad of ['@radd.co.ke', '*.radd.co.ke', 'radd', 'radd..co.ke', 'https://radd.co.ke', 'radd.co.ke/x', 'ian@radd.co.ke', 'radd co.ke', '-radd.co.ke', ',', 'radd.co.ke;example.com']) {
-      expect(() => tenancyFromEnv({ AXYON_ALLOWED_EMAIL_DOMAINS: bad }), bad).toThrow(ConfigError);
+      for (const env of [{ AXYON_DEPLOYMENT: 'open', AXYON_ALLOWED_EMAIL_DOMAINS: bad }, { ...PRIVATE_ENV, AXYON_ALLOWED_EMAIL_DOMAINS: bad }]) {
+        expect(() => tenancyFromEnv(env), bad).toThrow(ConfigError);
+        expect(() => tenancyFromEnv(env), bad).toThrow(/^AXYON_ALLOWED_EMAIL_DOMAINS/);
+      }
     }
   });
 
   it('reads the owner address, and refuses one that could never sign in', () => {
-    const t = tenancyFromEnv({ AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke', AXYON_OWNER_EMAIL: ' Ian@RADD.co.ke. ' });
+    const t = tenancyFromEnv({ ...PRIVATE_ENV, AXYON_OWNER_EMAIL: ' Ian@RADD.co.ke. ' });
     expect(t).toEqual(RADD_PRIVATE);
     expect(describeTenancy(t)).toBe('Private deployment for ian@radd.co.ke: public sign-up closed, accounts limited to radd.co.ke.');
-    expect(tenancyFromEnv({ AXYON_OWNER_EMAIL: 'owner@example.org' })).toEqual({ allowedEmailDomains: null, ownerEmail: 'owner@example.org' });
     // An owner outside the allowed domains would be locked out from the first day.
-    expect(() => tenancyFromEnv({ AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke', AXYON_OWNER_EMAIL: 'ian@gmail.example' })).toThrow(/could not sign in/);
-    expect(() => tenancyFromEnv({ AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke', AXYON_OWNER_EMAIL: 'ian@mail.radd.co.ke' })).toThrow(ConfigError);
+    expect(() => tenancyFromEnv({ ...PRIVATE_ENV, AXYON_OWNER_EMAIL: 'ian@gmail.example' })).toThrow(/could not sign in/);
+    expect(() => tenancyFromEnv({ ...PRIVATE_ENV, AXYON_OWNER_EMAIL: 'ian@mail.radd.co.ke' })).toThrow(/could not sign in/);
     for (const bad of ['ian', 'ian@', '@radd.co.ke', 'ian@radd', 'ian@radd.co.ke, janice@radd.co.ke', 'a@b@radd.co.ke']) {
-      expect(() => tenancyFromEnv({ AXYON_OWNER_EMAIL: bad }), bad).toThrow(ConfigError);
+      expect(() => tenancyFromEnv({ ...PRIVATE_ENV, AXYON_OWNER_EMAIL: bad }), bad).toThrow(ConfigError);
+      expect(() => tenancyFromEnv({ ...PRIVATE_ENV, AXYON_OWNER_EMAIL: bad }), bad).toThrow('AXYON_OWNER_EMAIL is not an email address');
     }
   });
 
@@ -172,16 +265,18 @@ describe('with nothing set, the open platform behaves as before', () => {
   let pg: PGlite;
   let app: FastifyInstance;
   let deps: Deps;
-  const saved = { domains: process.env.AXYON_ALLOWED_EMAIL_DOMAINS, owner: process.env.AXYON_OWNER_EMAIL };
+  const saved = { kind: process.env.AXYON_DEPLOYMENT, domains: process.env.AXYON_ALLOWED_EMAIL_DOMAINS, owner: process.env.AXYON_OWNER_EMAIL };
 
   beforeAll(async () => {
-    // Built from the environment, as the server does, with neither setting present.
+    // Built from the environment, as development does, with none of the settings present.
+    delete process.env.AXYON_DEPLOYMENT;
     delete process.env.AXYON_ALLOWED_EMAIL_DOMAINS;
     delete process.env.AXYON_OWNER_EMAIL;
     pg = await freshDb();
     ({ app, deps } = await serve(pg));
   });
   afterAll(() => {
+    if (saved.kind !== undefined) process.env.AXYON_DEPLOYMENT = saved.kind;
     if (saved.domains !== undefined) process.env.AXYON_ALLOWED_EMAIL_DOMAINS = saved.domains;
     if (saved.owner !== undefined) process.env.AXYON_OWNER_EMAIL = saved.owner;
   });
@@ -223,6 +318,11 @@ describe('with nothing set, the open platform behaves as before', () => {
 
   it('has no set-up command to run', async () => {
     await expect(provisionCompany(deps, { companyName: 'X Ltd', ownerName: 'X', password: PASSWORD })).rejects.toMatchObject({ code: 'NOT_PRIVATE' });
+  });
+
+  it('holds no record of a private deployment, and starts', async () => {
+    expect(await count(pg, 'private_deployment')).toBe(0);
+    expect(await assertSettingsMatchDatabase(deps.db, deps.tenancy)).toEqual({ privateCompany: false });
   });
 });
 
@@ -483,6 +583,26 @@ describe('a private deployment: one company, set up from the server, never charg
     expect(await count(pg, 'sessions')).toBe(0);
   });
 
+  it('records in the database, with the company, that this deployment is private', async () => {
+    const { rows } = await pg.query(`select only_row, company_id from private_deployment`);
+    expect(rows).toEqual([{ only_row: true, company_id: companyId }]);
+    // The set-up that was refused earlier (bad name, bad PIN, weak password) recorded nothing: this is the only row.
+    expect(await assertSettingsMatchDatabase(deps.db, deps.tenancy)).toEqual({ privateCompany: true });
+  });
+
+  it('keeps sign-up closed on this database even when the API is started with the settings missing', async () => {
+    // Fable M-2: the API started against RADD's database without its settings (a slip, or a restore
+    // to a new host). The settings say open; the database says private, and the database wins.
+    for (const settings of [OPEN_PLATFORM, RADD_ONLY, { allowedEmailDomains: null, ownerEmail: null }]) {
+      const { app: mis } = await serve(pg, settings);
+      for (const email of everyone) expect(await new Client(mis).post('/v1/signup', signUpBody(email, { companyName: 'Rival Ltd' })), email).toEqual(closed);
+      // The same answer whatever was sent, as on a deployment whose settings are right.
+      expect(await new Client(mis).post('/v1/signup', {})).toEqual(closed);
+      expect(await new Client(mis).post('/v1/signup', { email: 'x', password: 'x' })).toEqual(closed);
+    }
+    for (const table of ['companies', 'users', 'workspaces', 'subscriptions']) expect(await count(pg, table), table).toBe(1);
+  });
+
   it('refuses a second company, whoever asks and however', async () => {
     await expect(provisionCompany(deps, { companyName: 'Rival Ltd', ownerName: 'Someone Else', password: OWNER_PASSWORD })).rejects.toMatchObject({ code: 'ALREADY_SET_UP', status: 409 });
     for (const email of everyone) expect(await new Client(app).post('/v1/signup', signUpBody(email, { companyName: 'Rival Ltd' })), email).toEqual(closed);
@@ -576,6 +696,40 @@ describe('a private deployment: one company, set up from the server, never charg
     expect(await count(other, 'users')).toBe(1);
   });
 
+  it('is refused by the database itself, in the same transaction, when the record appears after the API has looked', async () => {
+    const racy = await freshDb();
+    const { deps: setUp } = await serve(racy, RADD_PRIVATE);
+    const { deps: mis } = await serve(racy, OPEN_PLATFORM);
+    // An API with the settings missing looks for the record and finds none. Before its sign-up
+    // transaction begins, the set-up command creates the private company and records it.
+    let looked = false;
+    const db: Database = {
+      run: async (role, ctx, fn) => {
+        const result = await mis.db.run(role, ctx, fn);
+        if (!looked) {
+          looked = true;
+          await provisionCompany(setUp, { companyName: 'RADD Limited', ownerName: 'Ian Munywoki', password: OWNER_PASSWORD });
+        }
+        return result;
+      },
+    };
+    const late = buildApp({ ...mis, db });
+    await late.ready();
+    apps.push(late);
+    expect(await new Client(late).post('/v1/signup', signUpBody('stranger@elsewhere.example', { companyName: 'Rival Ltd' }))).toEqual(closed);
+    expect(looked).toBe(true);
+    // Nothing of the refused sign-up was kept: no workspace, subscription, person or password beside RADD's.
+    for (const table of ['companies', 'users', 'workspaces', 'subscriptions', 'user_credentials', 'private_deployment']) expect(await count(racy, table), table).toBe(1);
+    expect(await count(racy, 'users', `email = 'stranger@elsewhere.example'`)).toBe(0);
+  });
+
+  it('uses for the set-up the lock number the database uses for every company', () => {
+    // The two must be one number, or a set-up and a sign-up at the same moment would not wait for each other.
+    const migration = migrations().find((m) => m.name === '0010_private_deployment.sql')!.sql;
+    expect(migration).toContain(`pg_advisory_xact_lock_shared(${PROVISION_LOCK})`);
+    expect(migration).toContain(`pg_advisory_xact_lock(${PROVISION_LOCK})`);
+  });
+
   it('will not add its company to a database that already holds one', async () => {
     const used = await freshDb();
     const openApp = (await serve(used, OPEN_PLATFORM)).app;
@@ -583,6 +737,83 @@ describe('a private deployment: one company, set up from the server, never charg
     const { deps: d } = await serve(used, RADD_PRIVATE);
     await expect(provisionCompany(d, { companyName: 'RADD Limited', ownerName: 'Ian Munywoki', password: OWNER_PASSWORD })).rejects.toMatchObject({ code: 'ALREADY_SET_UP' });
     expect(await count(used, 'companies')).toBe(1);
+    // Nor is that database recorded as private: it stays the open platform it was.
+    expect(await count(used, 'private_deployment')).toBe(0);
+    expect((await new Client(openApp).post('/v1/signup', signUpBody('second@radd.co.ke'))).status).toBe(201);
+  });
+});
+
+// ------------------------------------- the settings against the database
+
+describe('before it serves anyone, the API checks its settings against the database', () => {
+  const OWNER_PASSWORD = 'Jacaranda blooms by October';
+  let fresh: PGlite; // migrations applied, nothing else
+  let privateDb: PGlite; // set up with npm run provision
+  let openDb: PGlite; // one company from sign-up
+
+  beforeAll(async () => {
+    fresh = await freshDb();
+    privateDb = await freshDb();
+    await provisionCompany((await serve(privateDb, RADD_PRIVATE)).deps, { companyName: 'RADD Limited', ownerName: 'Ian Munywoki', password: OWNER_PASSWORD });
+    openDb = await freshDb();
+    expect((await new Client((await serve(openDb, OPEN_PLATFORM)).app).post('/v1/signup', signUpBody('first@radd.co.ke'))).status).toBe(201);
+  });
+
+  const check = (pg: PGlite, tenancy: Tenancy) => assertSettingsMatchDatabase(pgliteDatabase(pg), tenancy);
+
+  it('starts when they agree', async () => {
+    expect(await check(privateDb, RADD_PRIVATE)).toEqual({ privateCompany: true });
+    // A private deployment not yet set up: it starts, closed to sign-up, and says the set-up is still to do.
+    expect(await check(fresh, RADD_PRIVATE)).toEqual({ privateCompany: false });
+    expect(await check(fresh, OPEN_PLATFORM)).toEqual({ privateCompany: false });
+    expect(await check(openDb, OPEN_PLATFORM)).toEqual({ privateCompany: false });
+    expect(await check(openDb, RADD_ONLY)).toEqual({ privateCompany: false });
+  });
+
+  it('stops when the database is private and the settings are not', async () => {
+    for (const settings of [OPEN_PLATFORM, RADD_ONLY]) {
+      await expect(check(privateDb, settings)).rejects.toThrow(ConfigError);
+      await expect(check(privateDb, settings)).rejects.toThrow('This database belongs to a private deployment');
+    }
+  });
+
+  it('stops when the settings name an owner other than the one in the database, without printing either', async () => {
+    const other: Tenancy = { allowedEmailDomains: ['radd.co.ke'], ownerEmail: 'janice@radd.co.ke' };
+    await expect(check(privateDb, other)).rejects.toThrow(ConfigError);
+    await expect(check(privateDb, other)).rejects.toThrow('AXYON_OWNER_EMAIL does not name the owner');
+    const message = await check(privateDb, other).then(() => '', (err: Error) => err.message);
+    expect(message).not.toMatch(/ian@|janice@/);
+  });
+
+  it('stops when the settings say private and the database holds a company that the set-up did not create', async () => {
+    await expect(check(openDb, RADD_PRIVATE)).rejects.toThrow(ConfigError);
+    await expect(check(openDb, RADD_PRIVATE)).rejects.toThrow('A private deployment needs a database of its own');
+  });
+
+  it('stops when the database has not had the migration that holds the record', async () => {
+    const old = new PGlite();
+    open.push(old);
+    for (const m of migrations().filter((m) => m.name < '0010')) await old.exec(m.sql);
+    for (const settings of [OPEN_PLATFORM, RADD_PRIVATE]) {
+      await expect(check(old, settings)).rejects.toThrow(ConfigError);
+      await expect(check(old, settings)).rejects.toThrow('missing the latest migrations');
+    }
+  });
+
+  it('passes on any other failure untouched, so the server stops without guessing', async () => {
+    const down: Database = { run: () => Promise.reject(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })) };
+    const failure = await assertSettingsMatchDatabase(down, RADD_PRIVATE).then(() => null, (err: Error) => err);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(ConfigError);
+  });
+
+  it('changes nothing in the database by looking', async () => {
+    for (const pg of [fresh, privateDb, openDb]) {
+      const before = [await count(pg, 'companies'), await count(pg, 'private_deployment'), await count(pg, 'audit_log')];
+      await check(pg, OPEN_PLATFORM).catch(() => undefined);
+      await check(pg, RADD_PRIVATE).catch(() => undefined);
+      expect([await count(pg, 'companies'), await count(pg, 'private_deployment'), await count(pg, 'audit_log')]).toEqual(before);
+    }
   });
 });
 
@@ -595,6 +826,7 @@ describe('the set-up command (npm run provision)', () => {
     const asked: { question: string; hidden: boolean }[] = [];
     const said: string[] = [];
     const io: ProvisionIo = {
+      interactive: true,
       ask: async (question, options) => {
         asked.push({ question, hidden: Boolean(options?.hidden) });
         return answers.shift() ?? '';
@@ -639,7 +871,73 @@ describe('the set-up command (npm run provision)', () => {
     const notPrivate = script([]);
     expect(await runProvision(notPrivate.io, openDeps)).toBe(1);
     expect(notPrivate.asked).toHaveLength(0);
-    expect(notPrivate.said.join('\n')).toContain('Set AXYON_OWNER_EMAIL');
+    expect(notPrivate.said.join('\n')).toContain('Set AXYON_DEPLOYMENT to private, with AXYON_OWNER_EMAIL and AXYON_ALLOWED_EMAIL_DOMAINS');
     expect(await count(pg, 'companies')).toBe(0);
+  });
+
+  it('refuses to run where nobody is typing, before it asks, reads or looks up anything', async () => {
+    // Fable L-3: `echo … | npm run provision` would leave the owner's password in a shell history.
+    const pg = await freshDb();
+    const { deps } = await serve(pg, RADD_PRIVATE);
+    const piped = script(['RADD Limited', '', 'Ian Munywoki', PASS, PASS]);
+    let lookedUp = 0;
+    const watched = { ...deps, db: { run: ((...args) => (lookedUp++, deps.db.run(...args))) as Database['run'] } };
+    expect(await runProvision({ ...piped.io, interactive: false }, watched)).toBe(1);
+    expect(piped.asked).toHaveLength(0);
+    expect(piped.said).toEqual([NOT_A_TERMINAL]);
+    expect(lookedUp).toBe(0);
+    for (const table of ['companies', 'users', 'user_credentials', 'private_deployment']) expect(await count(pg, table), table).toBe(0);
+    // The same answers typed at a terminal are accepted, so it was the pipe that was refused.
+    expect(await runProvision(script(['RADD Limited', '', 'Ian Munywoki', PASS, PASS]).io, deps)).toBe(0);
+  });
+
+  it('never reads a piped password: what was piped in stays unread', async () => {
+    const pg = await freshDb();
+    const { deps } = await serve(pg, RADD_PRIVATE);
+    const answers = `RADD Limited\n\nIan Munywoki\n${PASS}\n${PASS}\n`;
+    const pipe = new PassThrough(); // not a terminal, like `echo … |` or `< file`
+    pipe.write(answers);
+    const shown: string[] = [];
+    const io = terminalIo(pipe, new Writable({ write: (chunk, _encoding, done) => (shown.push(String(chunk)), done()) }));
+    expect(io.interactive).toBe(false);
+    expect(await runProvision(io, deps)).toBe(1);
+    expect(shown.join('')).toBe(`${NOT_A_TERMINAL}\n`);
+    // Asked directly, it still reads nothing, for a hidden question or a plain one.
+    await expect(io.ask('Password: ', { hidden: true })).rejects.toThrow(NOT_A_TERMINAL);
+    await expect(io.ask('Company name: ')).rejects.toThrow(NOT_A_TERMINAL);
+    io.close();
+    expect(pipe.readableLength).toBe(Buffer.byteLength(answers));
+    expect(shown.join('')).not.toContain(PASS);
+    expect(await count(pg, 'companies')).toBe(0);
+  });
+
+  it('at a terminal, shows what is typed for the plain questions and never the password', async () => {
+    // A stand-in for a terminal: it answers each question as it appears, as a person would.
+    const typed = ['RADD Limited', '', 'Ian Munywoki', PASS, PASS];
+    const keyboard = Object.assign(new PassThrough(), { isTTY: true });
+    const shown: string[] = [];
+    const screen = new Writable({
+      write(chunk, _encoding, done) {
+        const text = String(chunk);
+        shown.push(text);
+        if (text.endsWith(': ') && typed.length > 0) setImmediate(() => keyboard.write(`${typed.shift()}\r`));
+        done();
+      },
+    });
+    const pg = await freshDb();
+    const { deps } = await serve(pg, RADD_PRIVATE);
+    const io = terminalIo(keyboard, screen);
+    expect(io.interactive).toBe(true);
+    expect(await runProvision(io, deps)).toBe(0);
+    io.close();
+    const all = shown.join('');
+    // The owner's name is printed nowhere by the command itself, so seeing it proves that typing at
+    // a plain question is echoed. The password was typed the same way, twice, and is not there.
+    expect(all).toContain('Ian Munywoki');
+    expect(all).toContain('Done. RADD Limited is set up and will never be charged.');
+    expect(all).not.toContain(PASS);
+    expect(all).not.toContain('Flamingos');
+    expect(typed).toHaveLength(0);
+    expect(await count(pg, 'companies', `legal_name = 'RADD Limited'`)).toBe(1);
   });
 });

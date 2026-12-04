@@ -55,7 +55,8 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
         job().catch((err) => console.error('Background job failed:', err instanceof Error ? err.message : err));
       });
     },
-    tenancy: tenancyFromEnv(process.env),
+    // Read only when the caller has not already read it (the server reads it first, more strictly).
+    tenancy: overrides.tenancy ?? tenancyFromEnv(process.env),
     ...overrides,
   };
   return deps;

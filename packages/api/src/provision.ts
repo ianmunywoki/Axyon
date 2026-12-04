@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { createInterface } from 'node:readline';
-import { Writable } from 'node:stream';
 import pg from 'pg';
 import { pgDatabase, pgliteDatabase, type Database } from './db.js';
-import { runProvision, type ProvisionIo } from './provision-run.js';
+import { NOT_A_TERMINAL, runProvision, terminalIo } from './provision-run.js';
 import { DEFAULT_PARAMS } from './security/password.js';
 import { ConfigError, tenancyFromEnv, type Tenancy } from './tenancy.js';
 
@@ -14,12 +12,21 @@ import { ConfigError, tenancyFromEnv, type Tenancy } from './tenancy.js';
  *   npm run dev:provision    on your computer, against the development database in .axyon-dev/
  *                            (stop dev:api first: the local database allows one process)
  *
- * Needs AXYON_OWNER_EMAIL, and AXYON_ALLOWED_EMAIL_DOMAINS when accounts are limited, set exactly as
+ * Needs AXYON_DEPLOYMENT=private, AXYON_OWNER_EMAIL and AXYON_ALLOWED_EMAIL_DOMAINS, set exactly as
  * for the API. It asks for the company name, the KRA PIN, the owner's name and a password. Run it
- * yourself at a terminal: the password is typed at the prompt and is not shown.
+ * yourself at a terminal: the password is typed at the prompt and is not shown. Piped or redirected
+ * input is refused before anything is read or opened.
  *
  * It refuses to run twice: once the deployment has a company, nothing is changed.
  */
+
+// Before the settings, the database or anything else: this command reads a password, so it runs
+// only where a person types it. Nothing is read from a pipe, and nothing is opened or created.
+const io = terminalIo(process.stdin, process.stdout);
+if (!io.interactive) {
+  console.error(NOT_A_TERMINAL);
+  process.exit(1);
+}
 
 let tenancy: Tenancy;
 try {
@@ -28,31 +35,6 @@ try {
   if (!(err instanceof ConfigError)) throw err;
   console.error(err.message);
   process.exit(1);
-}
-
-/** Questions on the terminal. Typed passwords are not echoed. Piped input is read line by line. */
-function terminal(): ProvisionIo & { close(): void } {
-  let muted = false;
-  const output = new Writable({
-    write(chunk, _encoding, done) {
-      if (!muted) process.stdout.write(chunk);
-      done();
-    },
-  });
-  const rl = createInterface({ input: process.stdin, output, terminal: Boolean(process.stdin.isTTY) });
-  const lines = rl[Symbol.asyncIterator]();
-  return {
-    async ask(question, options) {
-      process.stdout.write(question);
-      muted = Boolean(options?.hidden);
-      const next = await lines.next();
-      muted = false;
-      if (options?.hidden) process.stdout.write('\n');
-      return next.done ? '' : next.value;
-    },
-    say: (line) => console.log(line),
-    close: () => rl.close(),
-  };
 }
 
 let db: Database;
@@ -72,7 +54,6 @@ if (process.argv.includes('--dev')) {
   close = () => pool.end();
 }
 
-const io = terminal();
 let code = 1;
 try {
   code = await runProvision(io, { db, now: () => new Date(), newId: randomUUID, passwordParams: DEFAULT_PARAMS, tenancy });
