@@ -250,9 +250,9 @@ Fable's after-the-fact review of `34d7183` (`docs/DELIVERY.md` section 9, approv
 - **L16.** "Owing you" opens with whoever owes most at the top.
 - **L17.** The sort comment now says what the code does; a hidden service row no longer flashes to full strength when it reappears after a sort. Design note: a drag across days in the Pay Calendar can't be done from the keyboard; the week buttons pick whole weeks, and that is accepted.
 - **Also closed**: "The bill list and a supplier's total for the year read today's date from the database clock" (4 Dec, Still to do). Both now use the API's clock in Kenya, so "this year" is right in the first hours of 1 January.
-- **Tests**: 275 before, 301 after (15 test files, now 17). The web app's own pure functions are now tested too (`packages/web/test`; the test set-up knows the web app's `@/` paths).
+- **Tests**: 26 new: 275 before and 301 after on the version reviewed (15 test files, now 17); 401 before and 427 after on `main` once pull request 11 had merged (19 files, now 21). The web app's own pure functions are now tested too (`packages/web/test`; the test set-up knows the web app's `@/` paths).
 - **Still to do**:
-  - L12, open: new recovery codes can still be lost by a one-key shortcut or the Back button. The sign-in area is being changed on another branch.
+  - L12, open: new recovery codes can still be lost by a one-key shortcut or the Back button. Left out while pull request 11 changed the sign-in area; it has merged, so these three go in a follow-up change.
   - L14, open: the client address is stored at any length in `sessions` and `user_audit_log`. Same reason.
   - L15, open: wrong codes are counted only between the owner's own sign-ins; answered by the "N wrong codes since you last signed in" notice already listed under the recovery codes entry. Same reason.
   - M2: the accountant to confirm five working days for withholding income tax (and withholding VAT); a list of Kenyan public holidays, so they move the date; recording the payment to KRA, so a date gone by can be shown as paid or late.
