@@ -1,6 +1,6 @@
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -117,7 +117,7 @@ run('deploy scripts', () => {
       // Every command the script runs goes through a wrapper that records its arguments.
       const wrap = join(root, 'wrap');
       mkdirSync(wrap, { recursive: true });
-      for (const tool of ['od', 'tr', 'head', 'base64', 'cp', 'chmod', 'mktemp', 'mv', 'mkdir', 'dirname', 'openssl', 'cat']) {
+      for (const tool of ['od', 'tr', 'head', 'base64', 'cp', 'chmod', 'mktemp', 'mv', 'mkdir', 'dirname', 'basename', 'realpath', 'stat', 'id', 'openssl', 'cat']) {
         writeFileSync(join(wrap, tool), `#!/bin/bash\nprintf '%s\\n' "${tool} $*" >> "${join(root, 'argv.log')}"\nexec ${which(tool)} "$@"\n`, { mode: 0o755 });
       }
       const envFile = join(root, 'gen', '.env');
@@ -206,6 +206,63 @@ run('deploy scripts', () => {
       expect(relative.status).not.toBe(0);
       expect(relative.stderr).toMatch(/BACKUP_SIGNING_KEY must be a full path/);
       expect(existsSync(join(dir, 'keys'))).toBe(false);
+    });
+
+    it('never changes the mode of a folder that was already there, and refuses a system folder (Fable N2)', () => {
+      const dir = join(root, 'gen-dir');
+      const shared = join(dir, 'shared');
+      mkdirSync(shared, { recursive: true, mode: 0o755 });
+      chmodSync(shared, 0o755);
+      const envFile = join(dir, '.env');
+      writeFileSync(envFile, readFileSync(join(deploy, '.env.example'), 'utf8'));
+      const gen = (key: string) =>
+        spawnSync(which('bash'), [join(deploy, 'gen-secrets.sh')], {
+          env: { PATH: process.env.PATH!, HOME: root, AXYON_ENV_FILE: envFile, BACKUP_SIGNING_KEY: key },
+          encoding: 'utf8',
+        });
+
+      const existing = gen(join(shared, 'signing.key'));
+      expect(existing.status, existing.stderr).toBe(0);
+      expect(statSync(shared).mode & 0o777).toBe(0o755);
+      expect(statSync(join(shared, 'signing.key')).mode & 0o777).toBe(0o600);
+
+      const made = gen(join(dir, 'new', 'deeper', 'signing.key'));
+      expect(made.status, made.stderr).toBe(0);
+      expect(statSync(join(dir, 'new', 'deeper')).mode & 0o777).toBe(0o700);
+      expect(statSync(join(dir, 'new')).mode & 0o777).toBe(0o700);
+
+      // System folders, however they are spelled. Run only where a mistake here can't write into
+      // them: not as root (Fable PR 18 I6).
+      if (process.getuid?.() !== 0) {
+        for (const key of ['/etc/axyon-backup.key', '/backup-signing.key', '/root/signing.key', '/var/signing.key', '//etc/k.key', '/etc/./k.key', '/tmp/../etc/k.key', '/var/tmp/k.key']) {
+          const refused = gen(key);
+          expect(refused.status, key).not.toBe(0);
+          expect(refused.stderr).toMatch(/a folder of its own/);
+        }
+      }
+
+      // A folder others can write to, or one owned by someone else: refused, nothing made in it.
+      const open = join(dir, 'open');
+      mkdirSync(open);
+      chmodSync(open, 0o777);
+      const loose = gen(join(open, 'signing.key'));
+      expect(loose.status).not.toBe(0);
+      expect(loose.stderr).toMatch(/can be written by others/);
+      expect(readdirSync(open)).toEqual([]);
+
+      // A link where the key goes: refused, nothing written through it.
+      const linked = join(dir, 'linked');
+      mkdirSync(linked, { mode: 0o700 });
+      symlinkSync(join(dir, 'elsewhere.key'), join(linked, 'signing.key'));
+      const viaLink = gen(join(linked, 'signing.key'));
+      expect(viaLink.status).not.toBe(0);
+      expect(viaLink.stderr).toMatch(/is a link/);
+      expect(existsSync(join(dir, 'elsewhere.key'))).toBe(false);
+
+      // Odd spellings of a good folder still land in it.
+      const odd = gen(`${shared}/./../shared//signing2.key`);
+      expect(odd.status, odd.stderr).toBe(0);
+      expect(existsSync(join(shared, 'signing2.key'))).toBe(true);
     });
   });
 
