@@ -93,7 +93,7 @@ done
 signing_key=${BACKUP_SIGNING_KEY:-}
 if [[ -z "$signing_key" ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
-    [[ "$line" == BACKUP_SIGNING_KEY=?* ]] && signing_key=${line#BACKUP_SIGNING_KEY=}
+    [[ "$line" == BACKUP_SIGNING_KEY=* ]] && signing_key=${line#BACKUP_SIGNING_KEY=}
   done <"$env_file"
   signing_key=${signing_key%$'\r'}
   signing_key=${signing_key#\"} && signing_key=${signing_key%\"}
@@ -101,9 +101,28 @@ if [[ -z "$signing_key" ]]; then
 fi
 signing_key=${signing_key:-/etc/axyon/backup-signing.key}
 [[ "$signing_key" == /* ]] || die "BACKUP_SIGNING_KEY must be a full path, starting with / (it is $signing_key)."
+# The folder as it really is (no //, /./, /../ or links), so the checks below can't be spelled around.
+key_dir=$(realpath -m -- "$(dirname -- "$signing_key")")
+signing_key="$key_dir/$(basename -- "$signing_key")"
+# A folder of its own: never directly in a system or shared folder.
+case "$key_dir" in
+  / | /etc | /root | /var | /var/lib | /var/backups | /var/tmp | /usr | /usr/local | /opt | /srv | /home | /tmp | /mnt | /media | /boot | /run | /dev | /dev/shm)
+    die "keep the backup signing key in a folder of its own (for example /etc/axyon), not directly in $key_dir." ;;
+esac
+# An existing folder must belong to whoever runs this (root on the server) and be writable by no
+# one else: in a folder others can write to, they could put a link where the key is about to go.
+if [[ -e "$key_dir" ]]; then
+  [[ -d "$key_dir" && -O "$key_dir" ]] || die "$key_dir must be a folder owned by $(id -un), for the backup signing key."
+  mode=$(stat -c '%a' -- "$key_dir")
+  (( (8#$mode & 8#022) == 0 )) || die "$key_dir can be written by others (mode $mode). Use a folder only its owner can write to, for example /etc/axyon."
+fi
+[[ ! -L "$signing_key" ]] || die "$signing_key is a link. The backup signing key must be a plain file."
 if [[ ! -e "$signing_key" ]]; then
-  mkdir -p "$(dirname "$signing_key")"
-  chmod 700 "$(dirname "$signing_key")"
+  # Only a folder made here is made root-only; one that was already there keeps its mode.
+  if [[ ! -d "$key_dir" ]]; then
+    mkdir -p "$key_dir"
+    chmod 700 "$key_dir"
+  fi
   openssl genpkey -algorithm ed25519 -out "$signing_key" 2>/dev/null
   chmod 600 "$signing_key"
   printf 'Made the backup signing key %s.\n' "$signing_key"

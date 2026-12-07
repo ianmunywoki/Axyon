@@ -410,6 +410,49 @@ describe('when the start-up checks run, and trusting forwarded addresses', () =>
     expect(environmentProblems({ ...good, DATABASE_URL: 'postgres://a:hunter2hunter2@db.example.com/axyon' }).join('\n')).toMatch(/db\.example\.com.*verify-full/);
   });
 
+  it('refuse an address that moves the host, or that the check cannot read (Fable N1)', () => {
+    // The driver connects to the query string's host, without TLS: the check must not judge "postgres" or 10.0.0.5.
+    for (const url of [
+      'postgres://a:b@postgres/axyon?host=db.example.com',
+      'postgres://a:b@10.0.0.5/axyon?host=db.example.com',
+      'postgres://a:b@postgres/axyon?%68ost=db.example.com',
+      'postgres://a:b@postgres/axyon?hostaddr=41.90.1.1',
+      'postgres://a:b@postgres/axyon?port=6543',
+      'postgres://a:b@db.example.com/axyon?sslmode=verify-full&host=db.example.com',
+    ]) {
+      expect(databaseTlsProblem('MIGRATION_DATABASE_URL', url), url).toMatch(/in its query string/);
+    }
+    // Forms the driver reads but URL can't, or with no host: refused, never waved through.
+    expect(databaseTlsProblem('MIGRATION_DATABASE_URL', 'postgres://a:b@/axyon?sslmode=disable')).toMatch(/not an address this check can read/);
+    expect(databaseTlsProblem('MIGRATION_DATABASE_URL', 'postgres:///axyon')).toMatch(/names no host/);
+    expect(databaseTlsProblem('MIGRATION_DATABASE_URL', '/var/run/postgresql axyon')).toMatch(/not an address this check can read/);
+    expect(databaseTlsProblem('MIGRATION_DATABASE_URL', 'socket:/var/run/postgresql?db=axyon')).toMatch(/must start with postgres/);
+    expect(databaseTlsProblem('MIGRATION_DATABASE_URL', 'db.example.com/axyon')).toMatch(/not an address this check can read/);
+    // The message never repeats the password.
+    expect(databaseTlsProblem('MIGRATION_DATABASE_URL', 'postgres://a:hunter2hunter2@postgres/axyon?host=db.example.com')).not.toContain('hunter2');
+    // Case matters to the driver: HOST= is ignored by it, so it moves nothing.
+    expect(databaseTlsProblem('DATABASE_URL', 'postgres://a:b@postgres/axyon?HOST=db.example.com')).toBeNull();
+  });
+
+  it('refuse a host written so the check would misjudge it, and never print a host that may be part of a password (Fable PR 18 I1-I3)', () => {
+    // The driver decodes %2E into a dot; the C library reads a bare number as an IPv4 address (8.8.8.8 here).
+    for (const url of ['postgres://a:b@db%2Eexample%2Ecom/axyon', 'postgres://a:b@134744072/axyon', 'postgres://a:b@0x08080808/axyon', 'postgres://a:b@[fd12::5%25eth0]/axyon']) {
+      expect(databaseTlsProblem('MIGRATION_DATABASE_URL', url), url).toMatch(/percent-encoded or as a bare number|not an address this check can read/);
+    }
+    // The shipped addresses still pass.
+    expect(databaseTlsProblem('DATABASE_URL', 'postgres://axyon_api:0123abcd@postgres:5432/axyon')).toBeNull();
+    // A password with an unencoded @ and a dot: the parser takes "secret.word" for the host. Not printed.
+    const odd = 'postgres://axyon_api:pa@secret.word/x@db/axyon';
+    expect(databaseTlsProblem('DATABASE_URL', odd) ?? '').not.toContain('secret');
+    expect(describeDatabaseUrl(odd)).not.toContain('secret');
+    expect(describeDatabaseUrl('postgres://axyon_api:x@postgres:5432/axyon')).toBe('database axyon on postgres:5432 as axyon_api');
+    // A wrong scheme is said once, not twice.
+    const once = environmentProblems({ ...good, DATABASE_URL: 'mysql://a:b@c/d' }).filter((p) => /must start with postgres/.test(p));
+    expect(once).toHaveLength(1);
+    // A moved host is caught on the API's own path too.
+    expect(environmentProblems({ ...good, DATABASE_URL: 'postgres://a:b@postgres/axyon?host=db.example.com' }).join('\n')).toMatch(/in its query string/);
+  });
+
   it('never repeat a public address that could not be read, or the sign-in details in one that could', () => {
     for (const AXYON_PUBLIC_URL of ['https://admin:s3cr3t-pass@', 'https://admin:s3cr3t-pass@axyon.radd.co.ke']) {
       const problems = environmentProblems({ ...good, AXYON_PUBLIC_URL }).join('\n');
