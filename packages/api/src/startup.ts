@@ -73,10 +73,13 @@ export function databaseTlsProblem(name: string, url: string): string | null {
   } catch {
     return null;
   }
-  if (!parsed.hostname || privateHost(parsed.hostname) || parsed.searchParams.get('sslmode') === 'verify-full') return null;
+  if (!parsed.hostname || privateHost(parsed.hostname)) return null;
+  // Exactly one sslmode, and it is verify-full: with two, which one the driver obeys is its choice, not ours.
+  const modes = parsed.searchParams.getAll('sslmode');
+  if (modes.length === 1 && modes[0] === 'verify-full') return null;
   return (
-    `${name} points at ${parsed.hostname}, which isn't on this machine or a private network, without sslmode=verify-full. ` +
-    'Add ?sslmode=verify-full (and sslrootcert=<CA file> if the provider’s CA is not a public one).'
+    `${name} points at ${parsed.hostname}, which isn't on this machine or a private network, without sslmode=verify-full (given once, and no other sslmode). ` +
+    'Use ?sslmode=verify-full (and sslrootcert=<CA file> if the provider’s CA is not a public one).'
   );
 }
 

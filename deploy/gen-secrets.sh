@@ -24,7 +24,6 @@ umask 077
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 env_file=${AXYON_ENV_FILE:-$here/.env}
 example="$here/.env.example"
-signing_key=${BACKUP_SIGNING_KEY:-/etc/axyon/backup-signing.key}
 
 die() {
   printf 'gen-secrets: %s\n' "$*" >&2
@@ -88,7 +87,20 @@ for key in AXYON_DEPLOYMENT AXYON_OWNER_EMAIL AXYON_ALLOWED_EMAIL_DOMAINS; do
   [[ -n "$filled" ]] || todo+=("$key")
 done
 
-# The backup signing key: on this server, never in the backup folder or any copy of it.
+# The backup signing key: on this server, never in the backup folder or any copy of it. Found the
+# way backup.sh finds it (the environment, then the last BACKUP_SIGNING_KEY= line in the env file,
+# then the usual place), so the key made here is the one every backup is signed with.
+signing_key=${BACKUP_SIGNING_KEY:-}
+if [[ -z "$signing_key" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" == BACKUP_SIGNING_KEY=?* ]] && signing_key=${line#BACKUP_SIGNING_KEY=}
+  done <"$env_file"
+  signing_key=${signing_key%$'\r'}
+  signing_key=${signing_key#\"} && signing_key=${signing_key%\"}
+  signing_key=${signing_key#\'} && signing_key=${signing_key%\'}
+fi
+signing_key=${signing_key:-/etc/axyon/backup-signing.key}
+[[ "$signing_key" == /* ]] || die "BACKUP_SIGNING_KEY must be a full path, starting with / (it is $signing_key)."
 if [[ ! -e "$signing_key" ]]; then
   mkdir -p "$(dirname "$signing_key")"
   chmod 700 "$(dirname "$signing_key")"

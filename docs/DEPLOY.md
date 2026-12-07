@@ -147,6 +147,20 @@ sudo ufw status verbose
 If the provider has its own firewall (a "security group"), set the same four rules there too, for IPv4 and IPv6.
 
 > **Docker and the firewall.** The edge binds 80 and 443 on the host itself, so these rules apply to it. A port that Docker *publishes* is opened by Docker around ufw: that is why no service in the compose file has a `ports:` line. Never add one (for example 5432 for Postgres).
+>
+> **The web server is reachable from this server itself.** Caddy runs on the host's network and reaches the web server at `172.30.20.10:3000` on the `axyon-edge` bridge. Any process on this server can reach that address too, and anything that does skips Caddy: it can set its own `X-Forwarded-For` (so it chooses the address its sign-in attempts are counted and audited under) and it skips the edge's `/v1/signup` refusal (the API and the database still refuse sign-up). So: run nothing else on this server, and give no one a shell on it who doesn't already have root.
+>
+> From **other** machines, nothing may reach `172.30.20.0/24`, even one on the provider's network that adds a route to it through this server. Docker Engine 28.0 and later drop that traffic themselves (older versions didn't always), so install **Docker Engine 28.0 or later** (step 3), never set `allow-direct-routing` in `/etc/docker/daemon.json`, `DOCKER_INSECURE_NO_IPTABLES_RAW`, or a network's `gateway_mode_ipv4=nat-unprotected`, and add this rule as well, so it doesn't depend on Docker's version. At the **end** of `/etc/ufw/after.rules` (`sudo nano /etc/ufw/after.rules`), after the last `COMMIT`:
+>
+> ```
+> # Axyon: new connections to the web server's bridge only from the bridge itself.
+> *filter
+> :DOCKER-USER - [0:0]
+> -A DOCKER-USER -d 172.30.20.0/24 ! -i axyon-edge -m conntrack --ctstate NEW -j DROP
+> COMMIT
+> ```
+>
+> then `sudo ufw reload` and, once Docker is running, `sudo iptables -S DOCKER-USER` shows the rule. Connections made from this server don't pass through `DOCKER-USER`, so Caddy is unaffected; replies to the web server's own outgoing connections aren't `NEW`, so they still arrive. Step 11 checks it from outside.
 
 Disk encryption at rest depends on the provider: ask for it, and note the answer in the go-live checklist.
 
@@ -155,7 +169,9 @@ Disk encryption at rest depends on the provider: ask for it, and note the answer
 Install Docker Engine and the Compose plugin from Docker's own repository, following the official guide for your system: <https://docs.docker.com/engine/install/ubuntu/> (or `/debian/`). Then:
 
 ```bash
-docker version && docker compose version      # Docker Compose v2
+docker version && docker compose version      # Docker Engine 28.0 or later, Docker Compose v2
+docker version --format '{{.Server.Version}}'  # must be 28.0 or later (see "Docker and the firewall", step 2)
+sudo iptables -S DOCKER-USER                   # the Axyon rule from step 2 is listed
 ```
 
 Don't add everyday users to the `docker` group: membership is the same as root.
@@ -324,6 +340,16 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST https://axyon.radd.co.ke/v1/sig
 nc -vz -w 5 <server IP> 8080; nc -vz -w 5 <server IP> 3000; nc -vz -w 5 <server IP> 5432   # all must fail
 ```
 
+**Check the web server can't be reached around Caddy.** From another machine at the same provider (on the server's private network, if it has one), add a route to the bridge through the server and try it:
+
+```bash
+sudo ip route add 172.30.20.0/24 via <server's address on that network>
+nc -vz -w 5 172.30.20.10 3000      # must fail (time out)
+sudo ip route del 172.30.20.0/24
+```
+
+If it connects, stop: check the Docker version and the rule in step 2.
+
 **Check the API sees your real address, over IPv4 and over IPv6** (the most important check on this page; see [Client addresses](#client-addresses)). From a computer that has both (a phone hotspot usually does), with a made-up header to prove it is ignored:
 
 ```bash
@@ -411,7 +437,7 @@ Whatever `NODE_ENV` says, the API refuses to start, and says why, if:
 Unless `NODE_ENV` is `development` or `test` (a typo, "staging" or no `NODE_ENV` at all gets the checks; the image sets `production`), it also refuses to start, and says why, if:
 
 - `AXYON_OWNER_EMAIL` or `AXYON_ALLOWED_EMAIL_DOMAINS` holds a stand-in (`<owner>@…`, `REPLACE_ME`) or a domain kept for examples and tests (`example.com`, `.test` …), which development allows (the set-up command refuses these too);
-- `DATABASE_URL` is missing or malformed, still holds a placeholder, or points at a database that isn't local or private without `sslmode=verify-full`; or `MIGRATION_DATABASE_URL` has been given to the API (only the migrate job may have the owner's password);
+- `DATABASE_URL` is missing or malformed, still holds a placeholder, or points at a database that isn't local or private without exactly one `sslmode`, set to `verify-full`; or `MIGRATION_DATABASE_URL` has been given to the API (only the migrate job may have the owner's password);
 - `AXYON_SECRET_KEY` is missing, isn't 32 bytes of base64, or doesn't look random;
 - `AXYON_PUBLIC_URL` isn't a bare `https://` address (no path, no sign-in details, no trailing slash, not localhost);
 - `AXYON_PAYMENTS_DEMO` is set at all (it is a development setting);
@@ -656,6 +682,7 @@ Tick each item, with the date and who checked it.
 - [ ] Server in Kenya (or the adviser has confirmed otherwise); disk encryption at rest confirmed with the provider.
 - [ ] SSH by key only; root login off; password login off; unattended security updates on; clock synchronised.
 - [ ] Firewall: only 22, 80 and 443 open, at the server and at the provider, for IPv4 and IPv6; ports 3000, 8080 and 5432 not reachable from outside (step 11).
+- [ ] Docker Engine 28.0 or later; the `DOCKER-USER` rule for `axyon-edge` in place; from another machine with a route to `172.30.20.0/24`, the web server doesn't answer (step 11). Nothing else runs on the server.
 - [ ] DNS `A` (and `AAAA`) for `axyon.radd.co.ke` points at the server; `CAA` allows only Let's Encrypt; certificate issued; http redirects to https; HSTS header present.
 - [ ] **Client addresses**: over IPv4 and over IPv6, the API log shows the tester's own address, never a forged or private one; no "private or missing client address" warning (step 11).
 

@@ -181,8 +181,12 @@ services:
     logging: *logging
 
 networks:
-  # Host (Caddy) ↔ web. Nothing is published on it.
+  # Host (Caddy) ↔ web. Nothing is published on it. The bridge has a fixed name so the firewall
+  # rule in docs/DEPLOY.md (step 2) can name it: nothing from outside this server reaches the web
+  # server, whichever Docker version is running.
   edge:
+    driver_opts:
+      com.docker.network.bridge.name: axyon-edge
     ipam:
       config:
         - subnet: 172.30.20.0/24

@@ -15,9 +15,10 @@ begin;
 alter table user_credentials
   add column password_version int not null default 1 check (password_version >= 1);
 
--- Sessions open today were signed in with version 1. No default afterwards: every new session must
--- say which version it belongs to.
+-- Sessions open today were signed in with version 1. The default stays: the code always says which
+-- version a new session belongs to, and an older build still running beside this schema (during a
+-- deploy, or after its code is rolled back) can keep signing people in as version 1, which is what
+-- every password has until it is first changed.
 alter table sessions add column password_version int not null default 1;
-alter table sessions alter column password_version drop default;
 
 commit;

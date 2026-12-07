@@ -396,7 +396,15 @@ describe('when the start-up checks run, and trusting forwarded addresses', () =>
     expect(databaseTlsProblem('DATABASE_URL', 'postgres://a:b@[fd12::5]:5432/axyon')).toBeNull();
     expect(databaseTlsProblem('DATABASE_URL', 'postgres://a:b@localhost/axyon')).toBeNull();
     expect(databaseTlsProblem('DATABASE_URL', 'postgres://a:b@db.example.com/axyon?sslmode=verify-full')).toBeNull();
-    for (const url of ['postgres://a:b@db.example.com/axyon', 'postgres://a:b@db.example.com/axyon?sslmode=require', 'postgres://a:b@41.90.1.1/axyon']) {
+    for (const url of [
+      'postgres://a:b@db.example.com/axyon',
+      'postgres://a:b@db.example.com/axyon?sslmode=require',
+      'postgres://a:b@41.90.1.1/axyon',
+      // Two sslmodes: whichever one the driver reads, the check can't promise it is verify-full.
+      'postgres://a:b@db.example.com/axyon?sslmode=verify-full&sslmode=disable',
+      'postgres://a:b@db.example.com/axyon?sslmode=disable&sslmode=verify-full',
+      'postgres://a:b@db.example.com/axyon?sslmode=verify-full&sslmode=verify-full',
+    ]) {
       expect(databaseTlsProblem('DATABASE_URL', url)).toMatch(/without sslmode=verify-full/);
     }
     expect(environmentProblems({ ...good, DATABASE_URL: 'postgres://a:hunter2hunter2@db.example.com/axyon' }).join('\n')).toMatch(/db\.example\.com.*verify-full/);

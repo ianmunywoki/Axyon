@@ -167,6 +167,46 @@ run('deploy scripts', () => {
       expect(readFileSync(envFile, 'utf8')).toBe(before);
       expect(statSync(envFile).mode & 0o777).toBe(0o600);
     });
+
+    it('makes the signing key where backup.sh will look for it: the environment first, then the env file', () => {
+      const dir = join(root, 'gen-key');
+      const envFile = join(dir, '.env');
+      const inFile = join(dir, 'from-env-file', 'signing.key');
+      mkdirSync(dir, { recursive: true });
+      // Two lines, the last one counts (as in backup.sh), with the quotes an editor might add.
+      writeFileSync(
+        envFile,
+        readFileSync(join(deploy, '.env.example'), 'utf8').replace(
+          /^BACKUP_SIGNING_KEY=.*$/m,
+          `BACKUP_SIGNING_KEY=${join(dir, 'ignored.key')}\nBACKUP_SIGNING_KEY="${inFile}"`,
+        ),
+      );
+      const gen = (extra: Record<string, string> = {}) =>
+        spawnSync(which('bash'), [join(deploy, 'gen-secrets.sh')], {
+          env: { PATH: process.env.PATH!, HOME: root, AXYON_ENV_FILE: envFile, ...extra },
+          encoding: 'utf8',
+        });
+
+      const fromFile = gen();
+      expect(fromFile.status, fromFile.stderr).toBe(0);
+      expect(statSync(inFile).mode & 0o777).toBe(0o600);
+      expect(existsSync(join(dir, 'ignored.key'))).toBe(false);
+      expect(existsSync('/etc/axyon/backup-signing.key') && statSync('/etc/axyon/backup-signing.key').mtimeMs > Date.now() - 60_000).toBe(false);
+      expect(fromFile.stdout).toContain(readFileSync(`${inFile}.pub`, 'utf8').trim());
+
+      // The environment wins over the file.
+      const fromEnv = join(dir, 'from-environment', 'signing.key');
+      const second = gen({ BACKUP_SIGNING_KEY: fromEnv });
+      expect(second.status, second.stderr).toBe(0);
+      expect(existsSync(fromEnv)).toBe(true);
+
+      // A relative path is refused, before any key is made.
+      writeFileSync(envFile, readFileSync(envFile, 'utf8').replace(/^BACKUP_SIGNING_KEY="[^"]*"$/m, 'BACKUP_SIGNING_KEY=keys/signing.key'));
+      const relative = gen();
+      expect(relative.status).not.toBe(0);
+      expect(relative.stderr).toMatch(/BACKUP_SIGNING_KEY must be a full path/);
+      expect(existsSync(join(dir, 'keys'))).toBe(false);
+    });
   });
 
   describe('rotate-db-password.sh', () => {
