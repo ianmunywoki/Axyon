@@ -35,6 +35,8 @@ export function describeDatabaseUrl(url: string): string {
     const u = new URL(url);
     const db = decodeURIComponent(u.pathname.replace(/^\//, '')) || '(default)';
     const user = decodeURIComponent(u.username) || '(default user)';
+    // With an unencoded @ in the password, part of the password can be read as the host: don't print it.
+    if (!singleAt(url)) return `database ${db} (host not shown: the address has more than one @) as ${user}`;
     return `database ${db} on ${u.hostname}${u.port ? `:${u.port}` : ''} as ${user}`;
   } catch {
     return 'the database (its address could not be read)';
@@ -52,6 +54,11 @@ export function secretKeyProblem(value: string | undefined): string | null {
   // Random bytes have about 30 different values in 32; a typed-in or repeated key has few.
   if (new Set(bytes).size < 16) return 'AXYON_SECRET_KEY does not look random. Generate a new one with deploy/gen-secrets.sh.';
   return null;
+}
+
+/** At most one @: with more, the parser may have taken part of a password for the host. */
+function singleAt(url: string): boolean {
+  return (url.match(/@/g) ?? []).length <= 1;
 }
 
 /** A host on the same machine or a private network (or a single-label name, as Docker gives services). */
@@ -85,12 +92,19 @@ export function databaseTlsProblem(name: string, url: string): string | null {
     return `${name} sets ${moved.join(' and ')} in its query string, which would move the connection away from the host checked here. Write the host and port only before the path: ${form}.`;
   }
   if (!parsed.hostname) return `${name} names no host. Write it as ${form}.`;
+  // The driver decodes %-escapes in the host, and the C library reads a bare number (decimal or 0x)
+  // as an IPv4 address: either would be judged a private single-label name here and resolve to a
+  // public host (Fable review of pull request 18, I1). Write host names and addresses plainly.
+  if (parsed.hostname.includes('%') || /^(0x[0-9a-f]+|\d+)$/i.test(parsed.hostname)) {
+    return `${name} writes its host percent-encoded or as a bare number, which this check can't judge. Write the host name or address plainly: ${form}.`;
+  }
   if (privateHost(parsed.hostname)) return null;
   // Exactly one sslmode, and it is verify-full: with two, which one the driver obeys is its choice, not ours.
   const modes = parsed.searchParams.getAll('sslmode');
   if (modes.length === 1 && modes[0] === 'verify-full') return null;
+  const where = singleAt(url) ? parsed.hostname : 'a host';
   return (
-    `${name} points at ${parsed.hostname}, which isn't on this machine or a private network, without sslmode=verify-full (given once, and no other sslmode). ` +
+    `${name} points at ${where}, which isn't on this machine or a private network, without sslmode=verify-full (given once, and no other sslmode). ` +
     'Use ?sslmode=verify-full (and sslrootcert=<CA file> if the provider’s CA is not a public one).'
   );
 }
@@ -138,7 +152,7 @@ export function checkEnvironment(env: NodeJS.ProcessEnv): EnvironmentCheck {
     } catch {
       problems.push('DATABASE_URL is not a valid address (postgres://user:password@host:5432/database).');
     }
-    if (parsed && !['postgres:', 'postgresql:'].includes(parsed.protocol)) problems.push('DATABASE_URL must start with postgres:// or postgresql://.');
+    // The scheme is checked by databaseTlsProblem below, for the migrate job too.
     if (parsed && !parsed.username) problems.push('DATABASE_URL names no user. It must connect as the API’s login role (axyon_api).');
     const tls = parsed ? databaseTlsProblem('DATABASE_URL', dbUrl) : null;
     if (tls) problems.push(tls);

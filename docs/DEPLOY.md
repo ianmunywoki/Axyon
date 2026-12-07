@@ -155,7 +155,7 @@ If the provider has its own firewall (a "security group"), set the same four rul
 > - install **Docker Engine 28.0 or later** (step 3);
 > - never give a network `gateway_mode_ipv4=nat-unprotected` (that is the setting that opens unpublished ports again);
 > - never set `allow-direct-routing` in `/etc/docker/daemon.json` or `DOCKER_INSECURE_NO_IPTABLES_RAW` for the Docker service (these concern published ports, of which there are none, but nothing here needs them);
-> - never set `"firewall-backend": "nftables"` in `/etc/docker/daemon.json`: with it, Docker has no `DOCKER-USER` chain and the rule below silently does nothing;
+> - never switch Docker to its nftables firewall (`"firewall-backend": "nftables"` in `/etc/docker/daemon.json` or `--firewall-backend` from Docker 29; the `DOCKER_FIREWALL_BACKEND` environment variable in Docker 28): with it, Docker has no `DOCKER-USER` chain and the rule below silently does nothing (step 10 catches it);
 >
 > and add this rule as well, so the protection doesn't rest on Docker alone. At the **end** of `/etc/ufw/after.rules` (`sudo nano /etc/ufw/after.rules`), after the last `COMMIT`:
 >
@@ -179,7 +179,7 @@ Install Docker Engine and the Compose plugin from Docker's own repository, follo
 ```bash
 docker version && docker compose version      # Docker Engine 28.0 or later, Docker Compose v2
 docker version --format '{{.Server.Version}}'  # must be 28.0 or later (see "Docker and the firewall", step 2)
-grep -s firewall-backend /etc/docker/daemon.json   # must print nothing (or "iptables")
+grep -s firewall-backend /etc/docker/daemon.json   # must print nothing (or "iptables"); step 10 is the real test
 ```
 
 Don't add everyday users to the `docker` group: membership is the same as root.
@@ -361,20 +361,25 @@ nc -vz -w 5 <server IP> 8080; nc -vz -w 5 <server IP> 3000; nc -vz -w 5 <server 
 
 **Check the web server can't be reached around Caddy.** From another machine at the same provider (on the server's private network, if it has one), add a route to the bridge through the server and try it:
 
+Two addresses are tried. Since Docker 28.0.2, Docker itself drops packets for a container's own address (`.10`) before they reach `DOCKER-USER`, so the Axyon rule is tested with an address in the same subnet that no container has (`.99`):
+
 ```bash
-# On the server: zero the rule's counters.
-sudo iptables -Z DOCKER-USER
+# On the server: zero both counters.
+sudo iptables -Z DOCKER-USER; sudo iptables -t raw -Z PREROUTING
 # On the other machine:
 sudo ip route add 172.30.20.0/24 via <server's address on that network>
 nc -vz -w 5 172.30.20.10 3000      # must fail (time out)
+nc -vz -w 5 172.30.20.99 3000      # must fail (time out): no container has .99
 sudo ip route del 172.30.20.0/24
-# On the server: the Axyon rule's packet count (first column) must be above 0.
-sudo iptables -L DOCKER-USER -v -n
+# On the server:
+sudo iptables -t raw -L PREROUTING -v -n | grep 172.30.20.10   # first column above 0: Docker's own rule dropped the first
+sudo iptables -L DOCKER-USER -v -n                             # the Axyon rule's first column above 0: it dropped the second
 ```
 
-- It connects: stop. Check the Docker version, `firewall-backend` and the rule in step 2.
-- It fails and the count is above 0: the rule dropped it. Done.
-- It fails and the count is 0: the packet never reached the server (many providers' networks carry only their own addresses), so this test proved nothing either way. Write that in the checklist; Docker's own rule (the version check in step 3) and the rule being in force (step 10) stand.
+- Either connects: stop. Check the Docker version, the firewall backend and the rule in step 2.
+- Both fail and both counts are above 0: Docker's rule and the Axyon rule each dropped theirs. Done.
+- Both fail and both counts are 0: the packets never reached the server (many providers' networks carry only their own addresses), so this test proved nothing either way. Write "not carried by the provider's network" in the checklist; Docker's own rule (the version check in step 3) and the Axyon rule being in force (step 10) stand.
+- Any other mix: stop and look again before going on (on Docker 28.0.0 or 28.0.1 the first count stays 0 and the Axyon rule drops both; upgrade).
 
 **Check the API sees your real address, over IPv4 and over IPv6** (the most important check on this page; see [Client addresses](#client-addresses)). From a computer that has both (a phone hotspot usually does), with a made-up header to prove it is ignored:
 
@@ -708,7 +713,7 @@ Tick each item, with the date and who checked it.
 - [ ] Server in Kenya (or the adviser has confirmed otherwise); disk encryption at rest confirmed with the provider.
 - [ ] SSH by key only; root login off; password login off; unattended security updates on; clock synchronised.
 - [ ] Firewall: only 22, 80 and 443 open, at the server and at the provider, for IPv4 and IPv6; ports 3000, 8080 and 5432 not reachable from outside (step 11).
-- [ ] Docker Engine 28.0 or later, no `firewall-backend` set; the `DOCKER-USER` rule for `axyon-edge` listed once and `FORWARD` jumping to it, after two `ufw reload`s (step 10). From another machine with a route to `172.30.20.0/24`, the web server doesn't answer, and the rule's counter shows it dropped the attempt, or "not carried by the provider's network" is written here (step 11). Nothing else runs on the server.
+- [ ] Docker Engine 28.0 or later, no `firewall-backend` set; the `DOCKER-USER` rule for `axyon-edge` listed once and `FORWARD` jumping to it, after two `ufw reload`s (step 10). From another machine with a route to `172.30.20.0/24`, neither `.10` nor `.99` answers, and Docker's raw-table counter and the Axyon rule's counter each show a drop, or "not carried by the provider's network" is written here (step 11). Nothing else runs on the server.
 - [ ] DNS `A` (and `AAAA`) for `axyon.radd.co.ke` points at the server; `CAA` allows only Let's Encrypt; certificate issued; http redirects to https; HSTS header present.
 - [ ] **Client addresses**: over IPv4 and over IPv6, the API log shows the tester's own address, never a forged or private one; no "private or missing client address" warning (step 11).
 

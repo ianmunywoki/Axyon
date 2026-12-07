@@ -434,6 +434,25 @@ describe('when the start-up checks run, and trusting forwarded addresses', () =>
     expect(databaseTlsProblem('DATABASE_URL', 'postgres://a:b@postgres/axyon?HOST=db.example.com')).toBeNull();
   });
 
+  it('refuse a host written so the check would misjudge it, and never print a host that may be part of a password (Fable PR 18 I1-I3)', () => {
+    // The driver decodes %2E into a dot; the C library reads a bare number as an IPv4 address (8.8.8.8 here).
+    for (const url of ['postgres://a:b@db%2Eexample%2Ecom/axyon', 'postgres://a:b@134744072/axyon', 'postgres://a:b@0x08080808/axyon', 'postgres://a:b@[fd12::5%25eth0]/axyon']) {
+      expect(databaseTlsProblem('MIGRATION_DATABASE_URL', url), url).toMatch(/percent-encoded or as a bare number|not an address this check can read/);
+    }
+    // The shipped addresses still pass.
+    expect(databaseTlsProblem('DATABASE_URL', 'postgres://axyon_api:0123abcd@postgres:5432/axyon')).toBeNull();
+    // A password with an unencoded @ and a dot: the parser takes "secret.word" for the host. Not printed.
+    const odd = 'postgres://axyon_api:pa@secret.word/x@db/axyon';
+    expect(databaseTlsProblem('DATABASE_URL', odd) ?? '').not.toContain('secret');
+    expect(describeDatabaseUrl(odd)).not.toContain('secret');
+    expect(describeDatabaseUrl('postgres://axyon_api:x@postgres:5432/axyon')).toBe('database axyon on postgres:5432 as axyon_api');
+    // A wrong scheme is said once, not twice.
+    const once = environmentProblems({ ...good, DATABASE_URL: 'mysql://a:b@c/d' }).filter((p) => /must start with postgres/.test(p));
+    expect(once).toHaveLength(1);
+    // A moved host is caught on the API's own path too.
+    expect(environmentProblems({ ...good, DATABASE_URL: 'postgres://a:b@postgres/axyon?host=db.example.com' }).join('\n')).toMatch(/in its query string/);
+  });
+
   it('never repeat a public address that could not be read, or the sign-in details in one that could', () => {
     for (const AXYON_PUBLIC_URL of ['https://admin:s3cr3t-pass@', 'https://admin:s3cr3t-pass@axyon.radd.co.ke']) {
       const problems = environmentProblems({ ...good, AXYON_PUBLIC_URL }).join('\n');
