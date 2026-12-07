@@ -150,17 +150,25 @@ If the provider has its own firewall (a "security group"), set the same four rul
 >
 > **The web server is reachable from this server itself.** Caddy runs on the host's network and reaches the web server at `172.30.20.10:3000` on the `axyon-edge` bridge. Any process on this server can reach that address too, and anything that does skips Caddy: it can set its own `X-Forwarded-For` (so it chooses the address its sign-in attempts are counted and audited under) and it skips the edge's `/v1/signup` refusal (the API and the database still refuse sign-up). So: run nothing else on this server, and give no one a shell on it who doesn't already have root.
 >
-> From **other** machines, nothing may reach `172.30.20.0/24`, even one on the provider's network that adds a route to it through this server. Docker Engine 28.0 and later drop that traffic themselves (older versions didn't always), so install **Docker Engine 28.0 or later** (step 3), never set `allow-direct-routing` in `/etc/docker/daemon.json`, `DOCKER_INSECURE_NO_IPTABLES_RAW`, or a network's `gateway_mode_ipv4=nat-unprotected`, and add this rule as well, so it doesn't depend on Docker's version. At the **end** of `/etc/ufw/after.rules` (`sudo nano /etc/ufw/after.rules`), after the last `COMMIT`:
+> From **other** machines, nothing may reach `172.30.20.0/24`, even one on the provider's network that adds a route to it through this server. Docker Engine 28.0 and later drop routed traffic to container ports that aren't published (older versions didn't always), so:
+>
+> - install **Docker Engine 28.0 or later** (step 3);
+> - never give a network `gateway_mode_ipv4=nat-unprotected` (that is the setting that opens unpublished ports again);
+> - never set `allow-direct-routing` in `/etc/docker/daemon.json` or `DOCKER_INSECURE_NO_IPTABLES_RAW` for the Docker service (these concern published ports, of which there are none, but nothing here needs them);
+> - never set `"firewall-backend": "nftables"` in `/etc/docker/daemon.json`: with it, Docker has no `DOCKER-USER` chain and the rule below silently does nothing;
+>
+> and add this rule as well, so the protection doesn't rest on Docker alone. At the **end** of `/etc/ufw/after.rules` (`sudo nano /etc/ufw/after.rules`), after the last `COMMIT`:
 >
 > ```
 > # Axyon: new connections to the web server's bridge only from the bridge itself.
+> # ufw empties DOCKER-USER and refills it from this block at every reload: any other DOCKER-USER rule belongs here too.
 > *filter
 > :DOCKER-USER - [0:0]
 > -A DOCKER-USER -d 172.30.20.0/24 ! -i axyon-edge -m conntrack --ctstate NEW -j DROP
 > COMMIT
 > ```
 >
-> then `sudo ufw reload` and, once Docker is running, `sudo iptables -S DOCKER-USER` shows the rule. Connections made from this server don't pass through `DOCKER-USER`, so Caddy is unaffected; replies to the web server's own outgoing connections aren't `NEW`, so they still arrive. Step 11 checks it from outside.
+> then `sudo ufw reload`. Connections made from this server don't pass through `DOCKER-USER`, so Caddy is unaffected; replies to the web server's own outgoing connections aren't `NEW`, so they still arrive. Step 10 checks the rule is in force, and step 11 checks it from outside.
 
 Disk encryption at rest depends on the provider: ask for it, and note the answer in the go-live checklist.
 
@@ -171,7 +179,7 @@ Install Docker Engine and the Compose plugin from Docker's own repository, follo
 ```bash
 docker version && docker compose version      # Docker Engine 28.0 or later, Docker Compose v2
 docker version --format '{{.Server.Version}}'  # must be 28.0 or later (see "Docker and the firewall", step 2)
-sudo iptables -S DOCKER-USER                   # the Axyon rule from step 2 is listed
+grep -s firewall-backend /etc/docker/daemon.json   # must print nothing (or "iptables")
 ```
 
 Don't add everyday users to the `docker` group: membership is the same as root.
@@ -308,6 +316,17 @@ If the API keeps restarting, it is refusing to start: `dc logs api` says why, in
 
 Until step 12 the deployment has no company, and the API says so in its log ("This private deployment has no company yet…"). Nobody can create one from the web meanwhile: sign-up is closed from the first start.
 
+With the stack running, check that the firewall rule from step 2 is **in force**, not just listed. Listing alone proves nothing: ufw creates the chain whether or not anything sends packets to it.
+
+```bash
+sudo iptables -S FORWARD | grep -- '-j DOCKER-USER'    # must print a line: Docker sends forwarded traffic through the chain
+sudo ufw reload && sudo ufw reload                     # twice, with Docker running: no error from ufw
+sudo iptables -S DOCKER-USER | grep -c axyon-edge      # must print 1: the rule is there exactly once
+sudo iptables -S FORWARD | grep -- '-j DOCKER-USER'    # still there after the reloads
+```
+
+If the first or last line prints nothing, stop: Docker isn't using the chain (check `firewall-backend` and the Docker version).
+
 ### 11. Check it
 
 From the server (`/health` and `/ready` are not reachable from outside, on purpose):
@@ -343,12 +362,19 @@ nc -vz -w 5 <server IP> 8080; nc -vz -w 5 <server IP> 3000; nc -vz -w 5 <server 
 **Check the web server can't be reached around Caddy.** From another machine at the same provider (on the server's private network, if it has one), add a route to the bridge through the server and try it:
 
 ```bash
+# On the server: zero the rule's counters.
+sudo iptables -Z DOCKER-USER
+# On the other machine:
 sudo ip route add 172.30.20.0/24 via <server's address on that network>
 nc -vz -w 5 172.30.20.10 3000      # must fail (time out)
 sudo ip route del 172.30.20.0/24
+# On the server: the Axyon rule's packet count (first column) must be above 0.
+sudo iptables -L DOCKER-USER -v -n
 ```
 
-If it connects, stop: check the Docker version and the rule in step 2.
+- It connects: stop. Check the Docker version, `firewall-backend` and the rule in step 2.
+- It fails and the count is above 0: the rule dropped it. Done.
+- It fails and the count is 0: the packet never reached the server (many providers' networks carry only their own addresses), so this test proved nothing either way. Write that in the checklist; Docker's own rule (the version check in step 3) and the rule being in force (step 10) stand.
 
 **Check the API sees your real address, over IPv4 and over IPv6** (the most important check on this page; see [Client addresses](#client-addresses)). From a computer that has both (a phone hotspot usually does), with a made-up header to prove it is ignored:
 
@@ -682,7 +708,7 @@ Tick each item, with the date and who checked it.
 - [ ] Server in Kenya (or the adviser has confirmed otherwise); disk encryption at rest confirmed with the provider.
 - [ ] SSH by key only; root login off; password login off; unattended security updates on; clock synchronised.
 - [ ] Firewall: only 22, 80 and 443 open, at the server and at the provider, for IPv4 and IPv6; ports 3000, 8080 and 5432 not reachable from outside (step 11).
-- [ ] Docker Engine 28.0 or later; the `DOCKER-USER` rule for `axyon-edge` in place; from another machine with a route to `172.30.20.0/24`, the web server doesn't answer (step 11). Nothing else runs on the server.
+- [ ] Docker Engine 28.0 or later, no `firewall-backend` set; the `DOCKER-USER` rule for `axyon-edge` listed once and `FORWARD` jumping to it, after two `ufw reload`s (step 10). From another machine with a route to `172.30.20.0/24`, the web server doesn't answer, and the rule's counter shows it dropped the attempt, or "not carried by the provider's network" is written here (step 11). Nothing else runs on the server.
 - [ ] DNS `A` (and `AAAA`) for `axyon.radd.co.ke` points at the server; `CAA` allows only Let's Encrypt; certificate issued; http redirects to https; HSTS header present.
 - [ ] **Client addresses**: over IPv4 and over IPv6, the API log shows the tester's own address, never a forged or private one; no "private or missing client address" warning (step 11).
 

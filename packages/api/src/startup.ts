@@ -65,15 +65,27 @@ function privateHost(hostname: string): boolean {
 /**
  * Across a network that isn't private, the password and every query need TLS with the server's
  * certificate checked (sslmode=verify-full): anything less can be read or redirected on the way.
+ *
+ * The host judged is the one written before the path, so an address must not move it elsewhere:
+ * the driver (pg-connection-string) lets `?host=` and `?port=` replace it, and reads forms URL
+ * can't (a socket path, an empty host). Anything this check can't judge is refused, not waved
+ * through (Fable review of pull request 11, N1).
  */
 export function databaseTlsProblem(name: string, url: string): string | null {
+  const form = 'postgres://user:password@host:5432/database';
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return null;
+    return `${name} is not an address this check can read. Write it as ${form}.`;
   }
-  if (!parsed.hostname || privateHost(parsed.hostname)) return null;
+  if (!['postgres:', 'postgresql:'].includes(parsed.protocol)) return `${name} must start with postgres:// or postgresql://.`;
+  const moved = ['host', 'hostaddr', 'port'].filter((key) => parsed.searchParams.has(key));
+  if (moved.length) {
+    return `${name} sets ${moved.join(' and ')} in its query string, which would move the connection away from the host checked here. Write the host and port only before the path: ${form}.`;
+  }
+  if (!parsed.hostname) return `${name} names no host. Write it as ${form}.`;
+  if (privateHost(parsed.hostname)) return null;
   // Exactly one sslmode, and it is verify-full: with two, which one the driver obeys is its choice, not ours.
   const modes = parsed.searchParams.getAll('sslmode');
   if (modes.length === 1 && modes[0] === 'verify-full') return null;

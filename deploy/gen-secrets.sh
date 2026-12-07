@@ -93,7 +93,7 @@ done
 signing_key=${BACKUP_SIGNING_KEY:-}
 if [[ -z "$signing_key" ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
-    [[ "$line" == BACKUP_SIGNING_KEY=?* ]] && signing_key=${line#BACKUP_SIGNING_KEY=}
+    [[ "$line" == BACKUP_SIGNING_KEY=* ]] && signing_key=${line#BACKUP_SIGNING_KEY=}
   done <"$env_file"
   signing_key=${signing_key%$'\r'}
   signing_key=${signing_key#\"} && signing_key=${signing_key%\"}
@@ -101,9 +101,18 @@ if [[ -z "$signing_key" ]]; then
 fi
 signing_key=${signing_key:-/etc/axyon/backup-signing.key}
 [[ "$signing_key" == /* ]] || die "BACKUP_SIGNING_KEY must be a full path, starting with / (it is $signing_key)."
+key_dir=$(dirname "$signing_key")
+# A folder of its own: the key's folder is made root-only, which must never happen to /etc or /.
+case "$key_dir" in
+  / | /etc | /root | /var | /var/lib | /var/backups | /usr | /usr/local | /opt | /srv | /home | /tmp | /mnt | /media | /boot | /run)
+    die "keep the backup signing key in a folder of its own (for example /etc/axyon), not directly in $key_dir." ;;
+esac
 if [[ ! -e "$signing_key" ]]; then
-  mkdir -p "$(dirname "$signing_key")"
-  chmod 700 "$(dirname "$signing_key")"
+  # Only a folder made here is made root-only; one that was already there keeps its mode.
+  if [[ ! -d "$key_dir" ]]; then
+    mkdir -p "$key_dir"
+    chmod 700 "$key_dir"
+  fi
   openssl genpkey -algorithm ed25519 -out "$signing_key" 2>/dev/null
   chmod 600 "$signing_key"
   printf 'Made the backup signing key %s.\n' "$signing_key"

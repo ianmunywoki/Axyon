@@ -1,6 +1,6 @@
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -206,6 +206,37 @@ run('deploy scripts', () => {
       expect(relative.status).not.toBe(0);
       expect(relative.stderr).toMatch(/BACKUP_SIGNING_KEY must be a full path/);
       expect(existsSync(join(dir, 'keys'))).toBe(false);
+    });
+
+    it('never changes the mode of a folder that was already there, and refuses a system folder (Fable N2)', () => {
+      const dir = join(root, 'gen-dir');
+      const shared = join(dir, 'shared');
+      mkdirSync(shared, { recursive: true, mode: 0o755 });
+      chmodSync(shared, 0o755);
+      const envFile = join(dir, '.env');
+      writeFileSync(envFile, readFileSync(join(deploy, '.env.example'), 'utf8'));
+      const gen = (key: string) =>
+        spawnSync(which('bash'), [join(deploy, 'gen-secrets.sh')], {
+          env: { PATH: process.env.PATH!, HOME: root, AXYON_ENV_FILE: envFile, BACKUP_SIGNING_KEY: key },
+          encoding: 'utf8',
+        });
+
+      const existing = gen(join(shared, 'signing.key'));
+      expect(existing.status, existing.stderr).toBe(0);
+      expect(statSync(shared).mode & 0o777).toBe(0o755);
+      expect(statSync(join(shared, 'signing.key')).mode & 0o777).toBe(0o600);
+
+      const made = gen(join(dir, 'new', 'deeper', 'signing.key'));
+      expect(made.status, made.stderr).toBe(0);
+      expect(statSync(join(dir, 'new', 'deeper')).mode & 0o777).toBe(0o700);
+      expect(statSync(join(dir, 'new')).mode & 0o777).toBe(0o700);
+
+      for (const key of ['/etc/axyon-backup.key', '/backup-signing.key', '/root/signing.key', '/var/signing.key']) {
+        const refused = gen(key);
+        expect(refused.status, key).not.toBe(0);
+        expect(refused.stderr).toMatch(/a folder of its own/);
+        expect(existsSync(key)).toBe(false);
+      }
     });
   });
 
