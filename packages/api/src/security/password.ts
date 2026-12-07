@@ -24,15 +24,35 @@ const KEY_LEN = 32;
 export const MIN_PASSWORD_LENGTH = 12;
 export const MAX_PASSWORD_LENGTH = 256;
 
-export function passwordProblem(password: string, email?: string): string | null {
-  if (typeof password !== 'string') return 'Enter a password';
-  if (password.length < MIN_PASSWORD_LENGTH) return `Use at least ${MIN_PASSWORD_LENGTH} characters`;
-  if (password.length > MAX_PASSWORD_LENGTH) return `Use at most ${MAX_PASSWORD_LENGTH} characters`;
-  if (new Set(password).size < 5) return 'Use a less repetitive password';
-  if (email && password.toLowerCase().includes(email.split('@')[0]!.toLowerCase())) {
-    return 'Do not include your email name in your password';
-  }
+/** Fewest different characters a password may have. */
+export const MIN_DISTINCT_CHARACTERS = 5;
+
+export type PasswordRule = 'missing' | 'too_short' | 'too_long' | 'repetitive' | 'has_email_name';
+
+/**
+ * Which password rule a password breaks, if any: the rules for signing up, joining a team and
+ * changing a password. The web app shows the same rules as people type (packages/web/lib/passwordRules.ts).
+ */
+export function brokenPasswordRule(password: unknown, email?: string): PasswordRule | null {
+  if (typeof password !== 'string') return 'missing';
+  if (password.length < MIN_PASSWORD_LENGTH) return 'too_short';
+  if (password.length > MAX_PASSWORD_LENGTH) return 'too_long';
+  if (new Set(password).size < MIN_DISTINCT_CHARACTERS) return 'repetitive';
+  if (email && password.toLowerCase().includes(email.split('@')[0]!.toLowerCase())) return 'has_email_name';
   return null;
+}
+
+const RULE_MESSAGES: Record<PasswordRule, string> = {
+  missing: 'Enter a password',
+  too_short: `Use at least ${MIN_PASSWORD_LENGTH} characters`,
+  too_long: `Use at most ${MAX_PASSWORD_LENGTH} characters`,
+  repetitive: 'Use a less repetitive password',
+  has_email_name: 'Do not include your email name in your password',
+};
+
+export function passwordProblem(password: string, email?: string): string | null {
+  const rule = brokenPasswordRule(password, email);
+  return rule ? RULE_MESSAGES[rule] : null;
 }
 
 export async function hashPassword(password: string, params: HashParams = DEFAULT_PARAMS): Promise<string> {

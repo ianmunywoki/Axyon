@@ -1,4 +1,5 @@
 import { Check } from 'lucide-react';
+import { AxyonLogo } from './AxyonLogo';
 
 /** Sign-in and sign-up layout: a quiet brand panel and one form. */
 export function AuthFrame({ children }: { children: React.ReactNode }) {
@@ -6,9 +7,8 @@ export function AuthFrame({ children }: { children: React.ReactNode }) {
     <div className="auth">
       <aside className="auth-panel">
         <div className="halftone" aria-hidden style={{ opacity: 0.35 }} />
-        <div className="wordmark" style={{ position: 'relative' }}>
-          <span className="wordmark-mark" aria-hidden />
-          Axyon
+        <div style={{ position: 'relative' }}>
+          <AxyonLogo tone="dark" height={30} />
         </div>
         <div className="stack" style={{ position: 'relative' }}>
           <p className="display">One platform. Complete operational control.</p>
@@ -20,7 +20,11 @@ export function AuthFrame({ children }: { children: React.ReactNode }) {
         </div>
         <p className="small muted">Axyon by RADD</p>
       </aside>
-      <main className="auth-main">{children}</main>
+      <main className="auth-main">
+        {/* On narrow screens the brand panel is hidden, so the logo sits above the form. */}
+        <AxyonLogo className="auth-mobile-logo" height={26} />
+        {children}
+      </main>
     </div>
   );
 }

@@ -2,6 +2,7 @@
 
 import { CircleCheck, Laptop, Smartphone } from 'lucide-react';
 import { useState } from 'react';
+import { PasswordCard } from '@/components/PasswordCard';
 import { RecoveryCodesCard } from '@/components/RecoveryCodesCard';
 import { useCompany } from '@/components/Shell';
 import { TwoStepCard } from '@/components/TwoStepCard';
@@ -39,6 +40,8 @@ export default function SecurityPage() {
         <h1 className="title" style={{ marginTop: 8 }}>Sign-in and security</h1>
         <p className="lead" style={{ marginTop: 8 }}>{me.email}</p>
       </header>
+      {/* Changing the password signs out every other device: reload the list below. */}
+      <PasswordCard email={me.email} onChanged={reload} />
       <TwoStepCard
         email={me.email}
         recentRecovery={recentRecovery}

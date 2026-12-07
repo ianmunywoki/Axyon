@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
 import { api, signInRedirect, type Look, type Me } from '@/lib/api';
 import { initials, lookVars } from '@/lib/brand';
+import { AxyonLogo } from './AxyonLogo';
 import { CommandBar, commandBarShortcut, openCommandBar } from './CommandBar';
 import { ThemeSwitch } from './ThemeSwitch';
 
@@ -155,9 +156,15 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
                 )}
                 <Link role="menuitem" href={`${base}/settings/security`}><ShieldCheck size={16} aria-hidden /> Sign-in and security</Link>
                 <button role="menuitem" onClick={signOut}><LogOut size={16} aria-hidden /> Sign out</button>
+                <div className="menu-axyon"><AxyonLogo kind="symbol" height={16} alt="" /> Axyon by RADD</div>
               </div>
             )}
           </div>
+          {/* The system's own signature: quiet under the company's logo and menu, full colour on hover. */}
+          <span className="rail-axyon" tabIndex={0} aria-label="Axyon by RADD">
+            <AxyonLogo kind="symbol" height={16} alt="" />
+            <span className="tip">Axyon · by RADD</span>
+          </span>
           </div>
         </nav>
         <BrandBackdrop look={look} companyId={companyId} />

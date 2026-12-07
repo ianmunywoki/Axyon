@@ -1,0 +1,12 @@
+# Tells a person that a unit failed (deploy/alert.sh). Used by OnFailure= in axyon-backup.service;
+# %i is the failed unit's name. Set ALERT_WEBHOOK_URL or ALERT_COMMAND in deploy/.env.
+[Unit]
+Description=Alert: %i failed
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/axyon
+ExecStart=/opt/axyon/deploy/alert.sh %i
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=full

@@ -1,0 +1,198 @@
+# Axyon production stack: an example for one server (a VPS in Kenya or a cloud VM). docs/DEPLOY.md
+# explains every step. From the repository root:
+#
+#   docker compose -f deploy/docker-compose.yml build
+#   docker compose -f deploy/docker-compose.yml up -d
+#
+# Settings and secrets come from deploy/.env (copied from deploy/.env.example, never committed).
+#
+#   internet ── 80, 443 ──▶ edge (Caddy)          on the host's own network: sees every visitor's real
+#                            │                    IPv4 or IPv6 address; automatic HTTPS, HSTS
+#                            │ to 172.30.20.10 on network "edge" (no published port)
+#                            ▼
+#                          web (Next.js :3000)    pages; passes /v1/* on to the API
+#                            │ network "backend"  internal: no way in or out except web ↔ api
+#                            ▼
+#                          api (Fastify :8080) ──▶ "outbound" (no ports): Paystack, Safaricom
+#                            │ network "db"       internal
+#                            ▼
+#                          postgres (:5432)       one-shot "migrate" job runs here first
+#
+# No container publishes a port: the edge binds 80 and 443 on the host itself, so the host firewall
+# applies to them. Never add a "ports:" line (for example 5432): Docker's published ports go round
+# the host firewall. The edge runs on the host's network so that Docker's address translation
+# (which, for IPv6 visitors, replaces their address with the bridge's) never sits in front of it:
+# sign-in limits and audit logs depend on the real address (docs/DEPLOY.md, "Client addresses").
+
+name: axyon
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+# The web server's fixed address on "backend". The API trusts X-Forwarded-For from this address
+# only (AXYON_TRUST_PROXY), and the edge overwrites that header, so it always holds the real client.
+x-web-address: &web-address 172.30.10.10
+# The web server's fixed address on "edge", where Caddy (on the host's network) reaches it.
+x-web-edge-address: &web-edge-address 172.30.20.10
+
+services:
+  postgres:
+    # Or a managed Postgres 17: remove this service and its volume, see docs/DEPLOY.md.
+    # Pinned by digest (confirmed 2 Dec 2026); Dependabot proposes updates (.github/dependabot.yml).
+    image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: axyon
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --data-checksums
+      # Read once, by postgres/bootstrap.sql, the first time the database is created.
+      AXYON_OWNER_DB_PASSWORD: ${AXYON_OWNER_DB_PASSWORD:?set AXYON_OWNER_DB_PASSWORD in deploy/.env}
+      AXYON_API_DB_PASSWORD: ${AXYON_API_DB_PASSWORD:?set AXYON_API_DB_PASSWORD in deploy/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/bootstrap.sql:/docker-entrypoint-initdb.d/10-axyon-bootstrap.sql:ro
+      - ./postgres/restore-role.sql:/docker-entrypoint-initdb.d/20-axyon-restore-role.sql:ro
+    networks: [db]
+    shm_size: 256mb
+    healthcheck:
+      # Over TCP: during first-time set-up the server listens on its socket only, so this stays
+      # "starting" until the roles exist.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U postgres -d axyon"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    logging: *logging
+
+  migrate:
+    # Same image as the API, other command. Runs to completion before the API starts.
+    image: axyon-api:${AXYON_VERSION:-local}
+    pull_policy: never
+    command: ["node", "packages/api/dist/migrate.js"]
+    environment:
+      NODE_ENV: production
+      # The schema owner. Only this job ever gets its password.
+      MIGRATION_DATABASE_URL: postgres://axyon_owner:${AXYON_OWNER_DB_PASSWORD:?set AXYON_OWNER_DB_PASSWORD in deploy/.env}@postgres:5432/axyon
+    networks: [db]
+    depends_on:
+      postgres: { condition: service_healthy }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    healthcheck: { disable: true }
+    restart: "no"
+    logging: *logging
+
+  api:
+    # Exactly one: sign-in and request limits are kept in this process's memory.
+    image: axyon-api:${AXYON_VERSION:-local}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: api
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://axyon_api:${AXYON_API_DB_PASSWORD:?set AXYON_API_DB_PASSWORD in deploy/.env}@postgres:5432/axyon
+      AXYON_SECRET_KEY: ${AXYON_SECRET_KEY:?set AXYON_SECRET_KEY in deploy/.env}
+      AXYON_PUBLIC_URL: https://${AXYON_DOMAIN:-axyon.radd.co.ke}
+      AXYON_TRUST_PROXY: *web-address
+      # AXYON_PAYMENTS_DEMO must never be set here: the API refuses to start if it is.
+    networks:
+      backend: {}
+      db: {}
+      outbound: {}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    restart: unless-stopped
+    logging: *logging
+
+  web:
+    image: axyon-web:${AXYON_VERSION:-local}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: web
+      args:
+        # Fixed into the image at build time (Next.js rewrites). Internal, not a secret.
+        AXYON_API_URL: http://api:8080
+    networks:
+      edge:
+        ipv4_address: *web-edge-address
+      backend:
+        ipv4_address: *web-address
+    depends_on:
+      api: { condition: service_healthy }
+    read_only: true
+    tmpfs:
+      - "/tmp:size=64m"
+      - "/app/packages/web/.next/cache:size=256m,uid=1000,gid=1000,mode=0700"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    restart: unless-stopped
+    logging: *logging
+
+  edge:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # The host's own network: Caddy binds 80 and 443 (TCP and UDP) itself and sees real addresses.
+    network_mode: host
+    environment:
+      AXYON_DOMAIN: ${AXYON_DOMAIN:-axyon.radd.co.ke}
+      AXYON_WEB_HOST: *web-edge-address
+      # Public sign-up is closed except from these addresses (space-separated; CIDR allowed). Set it
+      # only while the owner signs up (docs/DEPLOY.md, step 12). The default is a documentation-only
+      # address that no visitor has.
+      AXYON_SIGNUP_ALLOW_FROM: ${AXYON_SIGNUP_ALLOW_FROM:-192.0.2.1/32}
+    volumes:
+      # The folder, not the file, so an edited Caddyfile is seen when the edge restarts.
+      - ./caddy:/etc/caddy:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web: { condition: service_healthy }
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    logging: *logging
+
+networks:
+  # Host (Caddy) ↔ web. Nothing is published on it.
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.20.0/24
+          ip_range: 172.30.20.128/25
+  # web ↔ api only. Internal: no route out, and nothing outside can reach it.
+  backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+          # Addresses handed out automatically come from the top half, so the web server's
+          # fixed address (.10) can never be given to another container.
+          ip_range: 172.30.10.128/25
+  # api, migrate ↔ postgres. Internal.
+  db:
+    internal: true
+  # The API's way out to the payment providers. No ports are published on it.
+  outbound: {}
+
+volumes:
+  pgdata: {}
+  caddy_data: {}
+  caddy_config: {}

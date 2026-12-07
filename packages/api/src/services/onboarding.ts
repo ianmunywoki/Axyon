@@ -4,6 +4,7 @@ import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict } from '../errors.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
 import { canonicalEmail, emailAllowed } from '../tenancy.js';
+import { takePasswordCheckSlot } from '../security/throttle.js';
 import { SYSTEM_ROLES } from './permissions.js';
 
 export const PLANS = ['starter', 'growth', 'business', 'enterprise'] as const;
@@ -140,7 +141,14 @@ export async function signUp(deps: Deps, input: SignUpInput): Promise<{ companyI
   const problem = passwordProblem(input.password, email);
   if (problem) throw badRequest('WEAK_PASSWORD', problem);
 
-  const passwordHash = await hashPassword(input.password, deps.passwordParams);
+  // A slow, memory-hard hash: it takes one of the process's password-check slots like sign-in does.
+  const release = takePasswordCheckSlot(deps.signInThrottle);
+  let passwordHash: string;
+  try {
+    passwordHash = await hashPassword(input.password, deps.passwordParams);
+  } finally {
+    release();
+  }
   const ids = { workspace: deps.newId(), subscription: deps.newId(), company: deps.newId(), user: deps.newId() };
   const trialEnds = new Date(deps.now().getTime() + TRIAL_DAYS * 86_400_000).toISOString().slice(0, 10);
   const billingEmail = String(input.billingEmail ?? email).trim().toLowerCase();

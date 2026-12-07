@@ -12,3 +12,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # Base images are pinned by tag and digest: these propose updates to both.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: weekly

@@ -1,0 +1,431 @@
+import type { Database } from './db.js';
+import { loadMigrations, planMigrations, planProblems, readApplied, type MigrationFile, type Queryable } from './migrator.js';
+import { clientAddress, parseTrustProxy, type TrustProxy } from './security/client-address.js';
+
+/**
+ * Checks the API runs before it listens (server.ts) everywhere except development and tests. Each
+ * problem is one plain sentence that says what to change; the API refuses to start while there are
+ * any. Nothing here ever prints a secret.
+ */
+
+/** The roles the API's login role switches to, one per transaction (see db.ts). */
+export const API_ROLES = ['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public'] as const;
+
+/**
+ * Whether the start-up checks run: always, unless NODE_ENV says development or test. A typo, a
+ * "staging", or no NODE_ENV at all on a bare host gets the checks, not the shortcut.
+ */
+export function startupChecksApply(env: NodeJS.ProcessEnv): boolean {
+  return !['development', 'test'].includes(env.NODE_ENV ?? '');
+}
+
+/** The exact value that accepts a trust setting letting a client name its own address. */
+export const TRUST_PROXY_ACKNOWLEDGEMENT = 'yes';
+
+const PLACEHOLDER = /REPLACE[_-]?ME|CHANGE[_-]?ME/i;
+
+/** A value still holding a placeholder from deploy/.env.example. */
+export function placeholderProblem(name: string, value: string | undefined): string | null {
+  return value && PLACEHOLDER.test(value) ? `${name} still holds a placeholder. Put the real value in the env file.` : null;
+}
+
+/** "database axyon on postgres:5432 as axyon_api": never the password. */
+export function describeDatabaseUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    const db = decodeURIComponent(u.pathname.replace(/^\//, '')) || '(default)';
+    const user = decodeURIComponent(u.username) || '(default user)';
+    return `database ${db} on ${u.hostname}${u.port ? `:${u.port}` : ''} as ${user}`;
+  } catch {
+    return 'the database (its address could not be read)';
+  }
+}
+
+/** A 32-byte key, base64 (openssl rand -base64 32), that isn't an obvious stand-in. */
+export function secretKeyProblem(value: string | undefined): string | null {
+  if (!value) return 'AXYON_SECRET_KEY is not set. Generate it with deploy/gen-secrets.sh (docs/DEPLOY.md, step 5).';
+  if (!/^[A-Za-z0-9+/_-]{43}=?$/.test(value.trim())) {
+    return 'AXYON_SECRET_KEY must be 32 random bytes in base64 (44 characters). Generate it with deploy/gen-secrets.sh.';
+  }
+  const bytes = Buffer.from(value.trim(), 'base64');
+  if (bytes.length !== 32) return 'AXYON_SECRET_KEY must decode to exactly 32 bytes. Generate it with deploy/gen-secrets.sh.';
+  // Random bytes have about 30 different values in 32; a typed-in or repeated key has few.
+  if (new Set(bytes).size < 16) return 'AXYON_SECRET_KEY does not look random. Generate a new one with deploy/gen-secrets.sh.';
+  return null;
+}
+
+/** A host on the same machine or a private network (or a single-label name, as Docker gives services). */
+function privateHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (host === 'localhost' || !host.includes('.') && !host.includes(':')) return true;
+  const ip = clientAddress(host);
+  return ip.key !== 'not-an-address' && !ip.distinct;
+}
+
+/**
+ * Across a network that isn't private, the password and every query need TLS with the server's
+ * certificate checked (sslmode=verify-full): anything less can be read or redirected on the way.
+ */
+export function databaseTlsProblem(name: string, url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (!parsed.hostname || privateHost(parsed.hostname) || parsed.searchParams.get('sslmode') === 'verify-full') return null;
+  return (
+    `${name} points at ${parsed.hostname}, which isn't on this machine or a private network, without sslmode=verify-full. ` +
+    'Add ?sslmode=verify-full (and sslrootcert=<CA file> if the provider’s CA is not a public one).'
+  );
+}
+
+/**
+ * A trust setting under which a client that reaches the API's port can say which address it has:
+ * everyone (true), a number of hops, or a range covering a large part of the internet.
+ */
+function trustProxyRisk(trust: TrustProxy): string | null {
+  if (trust.kind === 'all') return 'AXYON_TRUST_PROXY=true believes X-Forwarded-For from anyone';
+  if (trust.kind === 'hops') return `AXYON_TRUST_PROXY=${trust.hops} believes X-Forwarded-For from whoever connects`;
+  if (trust.kind === 'addresses') {
+    // No private IPv4 block is larger than a /8, and no private IPv6 one than fc00::/7, so a shorter
+    // prefix (or a short one outside private space) reaches the public internet.
+    const broad = trust.list.filter((entry) => {
+      const [addr, bits] = entry.split('/');
+      if (bits === undefined || !addr) return false;
+      const n = Number(bits);
+      if (!addr.includes(':')) return n < 8;
+      return n < 7 || (n < 16 && clientAddress(addr).distinct);
+    });
+    if (broad.length) return `AXYON_TRUST_PROXY includes ${broad.join(', ')}, which believes X-Forwarded-For from a large part of the internet`;
+  }
+  return null;
+}
+
+export interface EnvironmentCheck {
+  problems: string[];
+  /** Accepted, but to be logged loudly at every start. */
+  warnings: string[];
+}
+
+/** Settings that must be right before the API may start. */
+export function checkEnvironment(env: NodeJS.ProcessEnv): EnvironmentCheck {
+  const problems: string[] = [];
+  const warnings: string[] = [];
+
+  const dbUrl = env.DATABASE_URL;
+  if (!dbUrl) {
+    problems.push('DATABASE_URL is not set. It must connect as the API’s own login role (axyon_api), see docs/DEPLOY.md.');
+  } else {
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(dbUrl);
+    } catch {
+      problems.push('DATABASE_URL is not a valid address (postgres://user:password@host:5432/database).');
+    }
+    if (parsed && !['postgres:', 'postgresql:'].includes(parsed.protocol)) problems.push('DATABASE_URL must start with postgres:// or postgresql://.');
+    if (parsed && !parsed.username) problems.push('DATABASE_URL names no user. It must connect as the API’s login role (axyon_api).');
+    const tls = parsed ? databaseTlsProblem('DATABASE_URL', dbUrl) : null;
+    if (tls) problems.push(tls);
+    const placeholder = placeholderProblem('DATABASE_URL', dbUrl);
+    if (placeholder) problems.push(placeholder);
+  }
+  // The owner's credentials belong to the migrate job only.
+  if (env.MIGRATION_DATABASE_URL) {
+    problems.push('MIGRATION_DATABASE_URL is set for the API. Give it only to the migrate job: the API must not hold the schema owner’s password.');
+  }
+
+  const keyProblem = secretKeyProblem(env.AXYON_SECRET_KEY);
+  if (keyProblem) problems.push(keyProblem);
+
+  const publicUrl = env.AXYON_PUBLIC_URL;
+  if (!publicUrl) {
+    problems.push('AXYON_PUBLIC_URL is not set. Set it to the public https address, for example https://axyon.radd.co.ke');
+  } else {
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(publicUrl);
+    } catch {
+      // Not repeated: whatever was typed might hold a password.
+      problems.push('AXYON_PUBLIC_URL is not a valid address. Set it to the public https address, for example https://axyon.radd.co.ke');
+    }
+    if (parsed) {
+      if (parsed.protocol !== 'https:') {
+        problems.push('AXYON_PUBLIC_URL must start with https:// (payment providers call it, and session cookies are Secure).');
+      } else if (parsed.origin !== publicUrl) {
+        problems.push(`AXYON_PUBLIC_URL must be just the address, with no path, query, sign-in details or trailing slash: ${parsed.origin}`);
+      } else if (['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) {
+        problems.push('AXYON_PUBLIC_URL must be the public address, not localhost.');
+      }
+    }
+  }
+
+  if (env.AXYON_PAYMENTS_DEMO !== undefined) {
+    problems.push('AXYON_PAYMENTS_DEMO is set. It is a development setting: remove it from the production environment.');
+  }
+
+  try {
+    const risk = trustProxyRisk(parseTrustProxy(env.AXYON_TRUST_PROXY));
+    if (risk && env.AXYON_TRUST_PROXY_ACKNOWLEDGED === TRUST_PROXY_ACKNOWLEDGEMENT) {
+      warnings.push(
+        `${risk}. Accepted because AXYON_TRUST_PROXY_ACKNOWLEDGED=${TRUST_PROXY_ACKNOWLEDGEMENT}: anyone who can reach the API’s port ` +
+          'directly can choose the address its sign-in attempts are counted under and recorded with.',
+      );
+    } else if (risk) {
+      problems.push(
+        `${risk}: anyone who can reach the API’s port directly could choose the address its sign-in attempts are counted under. ` +
+          'Set it to the web server’s address (the compose file does). If the port truly can be reached only through the proxy, ' +
+          `set AXYON_TRUST_PROXY_ACKNOWLEDGED=${TRUST_PROXY_ACKNOWLEDGEMENT} to accept it.`,
+      );
+    }
+  } catch (err) {
+    problems.push((err as Error).message);
+  }
+
+  if (env.PORT !== undefined && !(/^\d{1,5}$/.test(env.PORT) && Number(env.PORT) >= 1 && Number(env.PORT) <= 65535)) {
+    problems.push(`PORT "${env.PORT}" is not a port number (1 to 65535).`);
+  }
+  return { problems, warnings };
+}
+
+/** The refusals of checkEnvironment alone. */
+export function environmentProblems(env: NodeJS.ProcessEnv): string[] {
+  return checkEnvironment(env).problems;
+}
+
+// ---------------------------------------------------------------- client addresses
+
+/**
+ * Watches the client addresses of /v1 requests. A private or missing one means the edge isn't
+ * passing real client addresses on (docs/DEPLOY.md, "Client addresses"): sign-in limits can then
+ * count only per email, and audit logs show the wrong address. Says so at once, then at most once
+ * per `everyMs` with a count, so a broken layout is noticed rather than lived with.
+ */
+export function clientAddressWatch(warn: (message: string) => void, now: () => number = Date.now, everyMs = 15 * 60_000) {
+  let lastWarned = -Infinity;
+  let seen = 0;
+  let example = '';
+  return (ip: string | undefined, url: string): void => {
+    if (!url.startsWith('/v1/') || clientAddress(ip).distinct) return;
+    seen += 1;
+    example ||= ip || '(none)';
+    const t = now();
+    if (t - lastWarned < everyMs) return;
+    warn(
+      `${seen} request${seen === 1 ? '' : 's'} reached the API with a private or missing client address (for example ${example}). ` +
+        'The edge is not passing real client addresses on: sign-in limits can only count per email and audit logs show the wrong address. ' +
+        'See docs/DEPLOY.md, "Client addresses".',
+    );
+    lastWarned = t;
+    seen = 0;
+    example = '';
+  };
+}
+
+// ---------------------------------------------------------------- the database role
+
+interface RoleRow {
+  rolname: string;
+  rolsuper: boolean;
+  rolbypassrls: boolean;
+  rolcreaterole: boolean;
+  rolcreatedb: boolean;
+  rolreplication: boolean;
+}
+
+function powers(r: RoleRow): string[] {
+  return [
+    r.rolsuper && 'SUPERUSER',
+    r.rolbypassrls && 'BYPASSRLS',
+    r.rolcreaterole && 'CREATEROLE',
+    r.rolcreatedb && 'CREATEDB',
+    r.rolreplication && 'REPLICATION',
+  ].filter((p): p is string => Boolean(p));
+}
+
+/**
+ * The login role in DATABASE_URL must be an ordinary NOINHERIT role that can switch to the four API
+ * roles and to nothing else, with none of the powers that get round row-level security, and must own
+ * nothing. The same goes for the four roles themselves. Run on a plain connection (no role switched).
+ */
+export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
+  const problems: string[] = [];
+  const roles = [...API_ROLES];
+
+  const me = (await sql.query<RoleRow>(
+    `select rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication from pg_roles where rolname = current_user`,
+  )).rows[0];
+  if (!me) return ['Could not read the connected role from pg_roles.'];
+  const who = me.rolname;
+  if (me.rolsuper) {
+    return [
+      `DATABASE_URL connects as ${who}, a superuser, which ignores row-level security and every other check. ` +
+        'The API must use its own login role (axyon_api): NOSUPERUSER, NOINHERIT, a member of ' +
+        `${roles.join(', ')} and nothing else. See docs/DEPLOY.md.`,
+    ];
+  }
+  if (roles.includes(who as (typeof API_ROLES)[number])) {
+    return [`DATABASE_URL connects as ${who} itself. Use a separate login role (axyon_api) that is granted the four roles.`];
+  }
+  const own = powers(me);
+  if (own.length) problems.push(`The API’s login role ${who} has ${own.join(', ')}. It needs none: ALTER ROLE ${who} ${own.map((p) => `NO${p}`).join(' ')};`);
+
+  const members = (await sql.query<RoleRow & { name: string; present: boolean; member: boolean; inherits: boolean; rolcanlogin: boolean }>(
+    `select v.name, r.oid is not null as present,
+            coalesce(pg_has_role(current_user, r.oid, 'MEMBER'), false) as member,
+            coalesce(pg_has_role(current_user, r.oid, 'USAGE'), false) as inherits,
+            coalesce(r.rolsuper, false) as rolsuper, coalesce(r.rolbypassrls, false) as rolbypassrls,
+            coalesce(r.rolcreaterole, false) as rolcreaterole, coalesce(r.rolcreatedb, false) as rolcreatedb,
+            coalesce(r.rolreplication, false) as rolreplication, coalesce(r.rolcanlogin, false) as rolcanlogin,
+            v.name as rolname
+       from unnest($1::text[]) with ordinality as v(name, i)
+       left join pg_roles r on r.rolname = v.name
+      order by v.i`,
+    [roles],
+  )).rows;
+  for (const m of members) {
+    if (!m.present) {
+      problems.push(`Role ${m.name} does not exist. Create the roles and run the migrations first (docs/DEPLOY.md).`);
+      continue;
+    }
+    if (!m.member) problems.push(`${who} is not a member of ${m.name}: GRANT ${m.name} TO ${who};`);
+    else if (m.inherits) {
+      problems.push(
+        `${who} holds ${m.name}’s rights without switching role. The login role must be NOINHERIT: ` +
+          `ALTER ROLE ${who} NOINHERIT; then REVOKE ${m.name} FROM ${who}; GRANT ${m.name} TO ${who};`,
+      );
+    }
+    const p = powers(m);
+    if (p.length) problems.push(`Role ${m.name} has ${p.join(', ')}. It must have none: ALTER ROLE ${m.name} ${p.map((x) => `NO${x}`).join(' ')};`);
+    if (m.rolcanlogin) problems.push(`Role ${m.name} can log in. Only axyon_api may, then switch to it: ALTER ROLE ${m.name} NOLOGIN PASSWORD NULL;`);
+  }
+
+  // Any other role the login role or the four could switch to (an owner, an administrator, pg_*).
+  const reach = (await sql.query<{ subject: string; via: string }>(
+    `select s.rolname as subject, r.rolname as via
+       from pg_roles s
+       join pg_roles r on r.oid <> s.oid and pg_has_role(s.oid, r.oid, 'MEMBER')
+      where (s.rolname = current_user or s.rolname = any($1::text[]))
+        and not s.rolsuper
+        and not (s.rolname = current_user and r.rolname = any($1::text[]))
+      order by 1, 2`,
+    [roles],
+  )).rows;
+  for (const r of reach) {
+    if (r.via === 'pg_database_owner') {
+      // Implicit: whoever owns the database is a member, and can't be revoked.
+      problems.push(`${r.subject} owns the database. It must belong to an administrator: ALTER DATABASE <name> OWNER TO <administrator>;`);
+      continue;
+    }
+    problems.push(
+      r.subject === who
+        ? `${who} can switch to role ${r.via}, which the API never needs: REVOKE ${r.via} FROM ${who};`
+        : `Role ${r.subject} is a member of ${r.via}, so the API would get its rights: REVOKE ${r.via} FROM ${r.subject};`,
+    );
+  }
+
+  // (Owning the database shows up above, as being able to switch to pg_database_owner.)
+  const owned = (await sql.query<{ subject: string; what: string }>(
+    `select s.rolname as subject, o.what
+       from (select c.relowner as owner, 'tables' as what
+               from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'
+             union all
+             select p.proowner, 'functions' from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public'
+             union all
+             select n.nspowner, 'the public schema' from pg_namespace n where n.nspname = 'public') o
+       join pg_roles s on s.oid = o.owner
+      where s.rolname = current_user or s.rolname = any($1::text[])
+      group by s.rolname, o.what
+      order by 1, 2`,
+    [roles],
+  )).rows;
+  for (const o of owned) {
+    problems.push(
+      `${o.subject} owns ${o.what}. Everything belongs to the migration role (axyon_owner); ` +
+        'an owner gets round the database’s own checks, so the API must own nothing.',
+    );
+  }
+
+  // Everything in the schema belongs to one ordinary role. A table or SECURITY DEFINER function owned
+  // by a superuser or a BYPASSRLS role (a hand-run psql -f, a restore with --no-owner) would get round
+  // row-level security, whoever calls it.
+  const owners = (await sql.query<{ rolname: string; rolsuper: boolean; rolbypassrls: boolean; what: string }>(
+    `select r.rolname, r.rolsuper, r.rolbypassrls, string_agg(distinct o.what, ', ' order by o.what) as what
+       from (select c.relowner as owner, 'tables' as what
+               from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'
+             union all
+             select p.proowner, 'functions' from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public'
+             union all
+             select n.nspowner, 'the schema' from pg_namespace n where n.nspname = 'public') o
+       join pg_roles r on r.oid = o.owner
+      group by r.rolname, r.rolsuper, r.rolbypassrls
+      order by 1`,
+  )).rows;
+  for (const o of owners) {
+    if (o.rolsuper || o.rolbypassrls) {
+      problems.push(
+        `${o.rolname}, ${o.rolsuper ? 'a superuser' : 'a role with BYPASSRLS'}, owns ${o.what} in the public schema: its ` +
+          'SECURITY DEFINER functions would get round row-level security. Everything must belong to axyon_owner, an ordinary role: ' +
+          'rebuild the database with the migration runner (docs/DEPLOY.md), or change each owner by hand.',
+      );
+    }
+  }
+  if (owners.length > 1) {
+    problems.push(
+      `The public schema’s contents belong to ${owners.length} different roles (${owners.map((o) => `${o.rolname}: ${o.what}`).join('; ')}). ` +
+        'Everything must belong to one ordinary role, axyon_owner (bootstrap.sql hands it the schema; the migrations create the rest).',
+    );
+  }
+
+  // Rights given straight to the login role, or the right to create objects: neither is ever needed.
+  const direct = (await sql.query<{ n: number }>(
+    `select count(*)::int as n from (
+       select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace, aclexplode(c.relacl) a
+        where n.nspname = 'public' and a.grantee = (select oid from pg_roles where rolname = current_user)
+       union all
+       select p.oid from pg_proc p join pg_namespace n on n.oid = p.pronamespace, aclexplode(p.proacl) a
+        where n.nspname = 'public' and a.grantee = (select oid from pg_roles where rolname = current_user)) x`,
+  )).rows[0]?.n ?? 0;
+  if (direct > 0) {
+    problems.push(`${who} has ${direct} right${direct === 1 ? '' : 's'} on tables or functions granted to it directly. It must hold none of its own: revoke them.`);
+  }
+  const creators = (await sql.query<{ rolname: string }>(
+    `select r.rolname from pg_roles r
+      where (r.rolname = current_user or r.rolname = any($1::text[])) and has_schema_privilege(r.oid, 'public', 'CREATE')
+      order by 1`,
+    [roles],
+  )).rows;
+  for (const c of creators) {
+    problems.push(`${c.rolname} may create objects in the public schema: REVOKE CREATE ON SCHEMA public FROM ${c.rolname}, PUBLIC;`);
+  }
+  return problems;
+}
+
+// ---------------------------------------------------------------- the schema
+
+export interface SchemaState {
+  problems: string[];
+  notes: string[];
+  /** The newest migration applied, when known. */
+  newest: string | null;
+}
+
+/** Whether the database has exactly the migrations this build expects (read as axyon_auth). */
+export async function schemaState(db: Database, files: MigrationFile[] = loadMigrations()): Promise<SchemaState> {
+  let applied;
+  try {
+    applied = await db.run('axyon_auth', {}, (sql) => readApplied(sql));
+  } catch (err) {
+    return {
+      problems: [`Could not read which migrations are applied (${(err as Error).message}). Run the migrations first (docs/DEPLOY.md).`],
+      notes: [],
+      newest: null,
+    };
+  }
+  const plan = planMigrations(files, applied ?? []);
+  return {
+    problems: planProblems(plan, 'serve'),
+    notes: plan.unknown.length ? [`The database also has ${plan.unknown.join(', ')}, from a newer build (fine during a rollback).`] : [],
+    newest: plan.applied.map((a) => a.name).sort().at(-1) ?? null,
+  };
+}

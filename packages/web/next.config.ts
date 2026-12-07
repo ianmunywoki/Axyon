@@ -28,6 +28,9 @@ const securityHeaders = [
 
 const config: NextConfig = {
   poweredByHeader: false,
+  // The container image (Dockerfile) builds a self-contained server in .next/standalone. Only when it
+  // asks: `next dev`, local `next build` and `next start` stay exactly as they were.
+  ...(process.env.AXYON_WEB_STANDALONE === '1' ? { output: 'standalone' as const } : {}),
   // The browser talks to one origin; /v1 is passed to the API, so the session cookie stays SameSite=Strict.
   async rewrites() {
     return [{ source: '/v1/:path*', destination: `${api}/v1/:path*` }];

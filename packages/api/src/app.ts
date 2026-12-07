@@ -4,7 +4,7 @@ import { pgCode, type Sql } from './db.js';
 import type { Deps } from './deps.js';
 import { ApiError, unauthorised } from './errors.js';
 import { clientAddress, fastifyTrustProxy, parseTrustProxy } from './security/client-address.js';
-import { confirmAuthenticatorReplacement, listSessions, login, logout, myCompanies, recoveryCodeStatus, regenerateRecoveryCodes, resolveSession, signOutOthers, startAuthenticatorReplacement, startTotpEnrollment, verifyMfa, verifyRecoveryCode, type RequestMeta, type Session } from './services/auth.js';
+import { changePassword, confirmAuthenticatorReplacement, listSessions, login, logout, myCompanies, passwordStatus, recoveryCodeStatus, regenerateRecoveryCodes, resolveSession, signOutOthers, startAuthenticatorReplacement, startTotpEnrollment, verifyMfa, verifyRecoveryCode, type RequestMeta, type Session } from './services/auth.js';
 import { homeSummary } from './services/home.js';
 import { getBackground, getDetails, getLogo, getLook, removeBackground, removeLogo, setBackground, setLogo, updateDetails, updateLook } from './services/settings.js';
 import { getBrandControl, getLetterhead, letterheadImage, listMembers, removeLetterhead, saveLetterhead, setBrandManager } from './services/brand.js';
@@ -128,14 +128,18 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     const write = req.method !== 'GET';
     const m = /^\/v1\/public\/(documents|invitations)\/([^/?#]+)/.exec(req.url);
     const link = m ? `${m[1]}:${m[2]!.slice(0, 64)}` : 'none';
-    const ok = limiter.allow(`l:${link}:${write ? 'w' : 'r'}`, write ? 10 : 120) && limiter.allow(`a:${req.ip}`, 600);
+    // Per address counted as sign-in counts it (an IPv6 /64 is one). An address that can't tell
+    // clients apart (private, missing) gets no bucket: shared, one visitor could fill it for everyone.
+    const client = clientAddress(req.ip);
+    const ok = limiter.allow(`l:${link}:${write ? 'w' : 'r'}`, write ? 10 : 120) && (!client.distinct || limiter.allow(`a:${client.key}`, 600));
     if (!ok) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
   });
 
   // Webhooks come from the providers' servers: a loose cap per address, before anything else.
   app.addHook('onRequest', async (req) => {
     if (!req.url.startsWith('/v1/webhooks/')) return;
-    if (!limiter.allow(`h:${req.ip}`, 300)) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many requests');
+    const client = clientAddress(req.ip);
+    if (client.distinct && !limiter.allow(`h:${client.key}`, 300)) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many requests');
   });
   // M-Pesa prompts to one phone number, across every company on this server: a quick first check
   // in memory; the hour and day limits are counted in the database (payment_phone_recent).
@@ -196,6 +200,15 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   // ------------------------------------------------------------------ public
 
   app.get('/health', async () => ({ ok: true }));
+  // Ready: the database answers within 2 seconds, as the least-privileged role. Not under /v1, so
+  // the web server never passes it on: only the container's own health check reaches it.
+  app.get('/ready', async (_req, reply) => {
+    const ok = await Promise.race([
+      deps.db.run('axyon_public', {}, async (sql) => (await sql.query('select 1 as up')).rows.length === 1).catch(() => false),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 2000).unref()),
+    ]);
+    return reply.status(ok ? 200 : 503).send({ ok });
+  });
 
   // What the sign-in and sign-up pages should offer. Says nothing about any person or account.
   app.get('/v1/auth/options', async () => ({ signUp: deps.tenancy.ownerEmail ? 'closed' : 'open' }));
@@ -280,6 +293,20 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     const { token, recoveryCodes, createdAt, signedOutOthers } = await confirmAuthenticatorReplacement(deps, session, code, meta(req));
     setSessionCookie(reply, token);
     return { recoveryCodes, createdAt, signedOutOthers };
+  });
+
+  // Changing your password. The status says when it was set and whether a change needs an
+  // authenticator code too (it does once this session's second step is over 10 minutes old).
+  app.get('/v1/me/password', async (req) => passwordStatus(deps, fullSession(req)));
+
+  // The current password, plus a current authenticator code unless this session passed its second
+  // step in the last 10 minutes. Every other session ends; this one gets a new cookie.
+  app.post('/v1/me/password', async (req, reply) => {
+    const session = fullSession(req);
+    const body = (req.body ?? {}) as { currentPassword?: unknown; newPassword?: unknown; code?: unknown };
+    const { token, signedOutOthers } = await changePassword(deps, session, { currentPassword: body.currentPassword, newPassword: body.newPassword, code: body.code }, meta(req));
+    setSessionCookie(reply, token);
+    return { signedOutOthers };
   });
 
   app.get('/v1/companies/:companyId/access', async (req) =>

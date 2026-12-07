@@ -15,6 +15,7 @@
     "start": "node packages/api/dist/server.js",
     "provision": "node packages/api/dist/provision.js",
     "dev:provision": "tsc -b packages/api && node packages/api/dist/provision.js --dev",
+    "migrate": "node packages/api/dist/migrate.js",
     "dev:seed": "tsc -b packages/api && node packages/api/dist/seed.js"
   },
   "engines": {

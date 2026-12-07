@@ -35,11 +35,16 @@ npm run dev:web   # web app on http://localhost:3000
 
 Open http://localhost:3000, start a trial, scan the code with your authenticator app, and issue an invoice.
 
-To run the API against a real PostgreSQL: apply `packages/db/migrations/*.sql` in order, create a login role that is a member of `axyon_app`, `axyon_auth` and `axyon_provisioner`, then:
+To run the API against a real PostgreSQL: create the roles with `deploy/postgres/bootstrap.sql`, apply the migrations as the schema owner, then start the API as its own login role (`NOINHERIT`, a member of `axyon_app`, `axyon_auth`, `axyon_provisioner` and `axyon_public`):
 
 ```bash
-DATABASE_URL=postgres://... AXYON_SECRET_KEY=$(openssl rand -base64 32) AXYON_DEPLOYMENT=open npm start
+npm run build
+MIGRATION_DATABASE_URL=postgres://axyon_owner:...@host/axyon npm run migrate      # add -- --check to only check
+NODE_ENV=development DATABASE_URL=postgres://axyon_api:...@host/axyon AXYON_SECRET_KEY=$(openssl rand -base64 32) AXYON_DEPLOYMENT=open npm start
 ```
+
+(`NODE_ENV=development` skips the start-up checks and the Secure cookie flag, for plain http on your own computer. Anywhere else, leave it out: the checks run unless `NODE_ENV` is `development` or `test`.)
+
 
 ### Settings
 
@@ -55,6 +60,8 @@ The API reads its settings from the environment at start-up. Keep secrets in the
 | `AXYON_ALLOWED_EMAIL_DOMAINS` | Comma-separated email domains, for example `radd.co.ke`. Only addresses at exactly these domains can sign up, be invited, join or sign in. A sub-domain counts only if it is listed | Private: required. Open: any domain |
 | `AXYON_OWNER_EMAIL` | The owner of a private deployment's one company. The company is created for this address by `npm run provision`, with a subscription that is never charged | Private: required. Open: must not be set |
 | `PORT` | Port the API listens on | `8080` |
+
+Production adds a few more (`MIGRATION_DATABASE_URL` for the migrate job, `AXYON_TRUST_PROXY_ACKNOWLEDGED`, backup keys): `docs/DEPLOY.md` lists them all.
 
 The three deployment settings are read together, and anything that is not clearly one of the two kinds stops the API at start-up with a plain message. That covers a setting that is present but blank, `private` with the owner or the domains missing, an owner on a deployment marked `open`, either setting with `AXYON_DEPLOYMENT` missing, a domain with a typing slip, and an owner outside the allowed domains. It never falls back to open sign-up.
 
@@ -73,6 +80,10 @@ For an organization running Axyon for itself, as RADD does:
 A private deployment stays private. Making its database open again is a deliberate act by a database administrator, never a setting.
 
 To try it on your computer: stop `dev:api`, run `AXYON_DEV_DIR=.axyon-dev/private AXYON_DEPLOYMENT=private AXYON_OWNER_EMAIL=you@example.com AXYON_ALLOWED_EMAIL_DOMAINS=example.com npm run dev:provision`, then start `dev:api` with the same four settings. `AXYON_DEV_DIR` gives it a development database of its own, because one that already holds a company cannot become private.
+
+### Production
+
+`docs/DEPLOY.md` is the runbook: container images (`Dockerfile`), the production stack with HTTPS at the edge (`deploy/docker-compose.yml`), database roles, migrations, encrypted backups and the restore drill, updates and rollback, and the go-live checklist. Unless `NODE_ENV` is `development` or `test`, the API refuses to start, saying why, if its settings, its database role or the schema version are wrong. `deploy/gen-secrets.sh` makes every production secret without any of them reaching a command line.
 
 ## API (v1)
 

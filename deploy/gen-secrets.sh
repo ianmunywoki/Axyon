@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Axyon: make the server's secrets (docs/DEPLOY.md, step 5). Run once, as root, on the server:
+#
+#   sudo deploy/gen-secrets.sh
+#
+# - Creates deploy/.env from deploy/.env.example if there is none: mode 600, readable by root only.
+# - Fills POSTGRES_PASSWORD, AXYON_OWNER_DB_PASSWORD and AXYON_API_DB_PASSWORD (32 random bytes, hex)
+#   and AXYON_SECRET_KEY (32 random bytes, base64) wherever they are empty. A value already there is
+#   never changed: data sealed with AXYON_SECRET_KEY can't be opened with another one.
+# - Creates the backup signing key (Ed25519) if there is none, at BACKUP_SIGNING_KEY (default
+#   /etc/axyon/backup-signing.key, root only, outside the backup folder), and prints its public half
+#   to keep offline: restore.sh checks every backup's signature with it.
+#
+# No secret is ever an argument to a command, so none reaches sudo's log, the process list or shell
+# history: random bytes come from /dev/urandom through pipes, and the file is written with the
+# shell's own printf. Nothing secret is printed.
+#
+#   AXYON_ENV_FILE  where to write instead of deploy/.env (default: next to this script)
+set -Eeuo pipefail
+umask 077
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+env_file=${AXYON_ENV_FILE:-$here/.env}
+example="$here/.env.example"
+signing_key=${BACKUP_SIGNING_KEY:-/etc/axyon/backup-signing.key}
+
+die() {
+  printf 'gen-secrets: %s\n' "$*" >&2
+  exit 1
+}
+
+if [[ $EUID -ne 0 && -z "${AXYON_ENV_FILE:-}" ]]; then die "run it as root: sudo deploy/gen-secrets.sh"; fi
+[[ -r "$example" ]] || die "cannot read $example."
+
+hex32() { od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n'; }
+b64_32() { head -c 32 /dev/urandom | base64 -w 0; }
+
+if [[ ! -e "$env_file" ]]; then
+  cp "$example" "$env_file"
+  printf 'Created %s from .env.example.\n' "$env_file"
+fi
+chmod 600 "$env_file"
+
+made=()
+tmp=$(mktemp "$env_file.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+while IFS= read -r line || [[ -n "$line" ]]; do
+  value=''
+  case "$line" in
+    POSTGRES_PASSWORD= | AXYON_OWNER_DB_PASSWORD= | AXYON_API_DB_PASSWORD=) value=$(hex32) ;;
+    AXYON_SECRET_KEY=) value=$(b64_32) ;;
+  esac
+  if [[ -n "$value" ]]; then
+    # A random value always has this length; anything else means a tool failed.
+    want=64
+    [[ "$line" == AXYON_SECRET_KEY= ]] && want=44
+    [[ ${#value} -eq $want ]] || die "could not make ${line%=} (got ${#value} characters). Nothing was changed."
+    printf '%s%s\n' "$line" "$value" >>"$tmp"
+    made+=("${line%=}")
+  else
+    printf '%s\n' "$line" >>"$tmp"
+  fi
+done <"$env_file"
+chmod 600 "$tmp"
+mv -f "$tmp" "$env_file"
+trap - EXIT
+
+if ((${#made[@]})); then
+  printf 'Made: %s\n' "${made[*]}"
+else
+  printf 'Every secret already had a value; nothing was changed.\n'
+fi
+for key in POSTGRES_PASSWORD AXYON_OWNER_DB_PASSWORD AXYON_API_DB_PASSWORD AXYON_SECRET_KEY; do
+  while IFS= read -r line; do
+    [[ "$line" == "$key=" ]] && die "$key is still empty in $env_file (is its line missing or changed?)."
+  done <"$env_file"
+done
+
+# The backup signing key: on this server, never in the backup folder or any copy of it.
+if [[ ! -e "$signing_key" ]]; then
+  mkdir -p "$(dirname "$signing_key")"
+  chmod 700 "$(dirname "$signing_key")"
+  openssl genpkey -algorithm ed25519 -out "$signing_key" 2>/dev/null
+  chmod 600 "$signing_key"
+  printf 'Made the backup signing key %s.\n' "$signing_key"
+fi
+openssl pkey -in "$signing_key" -pubout -out "$signing_key.pub"
+chmod 644 "$signing_key.pub"
+
+cat <<EOF
+
+Next:
+  1. Copy AXYON_SECRET_KEY to the offline vault (it can't be replaced):
+       sudo grep '^AXYON_SECRET_KEY=' $env_file
+     then clear the screen.
+  2. Keep this public key offline too (restore.sh checks each backup's signature with it), saved
+     as axyon-backup-signing.pub:
+EOF
+cat "$signing_key.pub"
