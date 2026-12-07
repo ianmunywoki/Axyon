@@ -17,6 +17,8 @@ import {
   trialBalance,
   whtCertificateEntry,
   accountsForFramework,
+  addWorkingDays,
+  withholdingTaxDueDate,
   type Bill,
   type Invoice,
 } from '../src/index.js';
@@ -309,6 +311,24 @@ describe('rule packs and frameworks', () => {
     expect(rulesFor('2026-11-19').turnoverTax.rate).toBe(300);
     expect(rulesFor('2026-11-19').status).toBe('draft-unreviewed');
     expectCode(() => rulesFor('2025-12-31'), 'NO_RULE_PACK');
+  });
+
+  it('counts working days, skipping weekends', () => {
+    expect(addWorkingDays('2026-12-07', 5)).toBe('2026-12-14'); // Monday → the next Monday
+    expect(addWorkingDays('2026-12-04', 5)).toBe('2026-12-11'); // Friday → the next Friday
+    expect(addWorkingDays('2026-12-05', 5)).toBe('2026-12-11'); // Saturday → Friday
+    expect(addWorkingDays('2026-12-06', 5)).toBe('2026-12-11'); // Sunday → Friday
+    expect(addWorkingDays('2026-12-30', 5)).toBe('2027-01-06'); // across the year end
+    expect(addWorkingDays('2026-12-07', 0)).toBe('2026-12-07');
+    expectCode(() => addWorkingDays('7 Dec', 5), 'INVALID_DATE');
+  });
+
+  it('makes withholding tax due to KRA five working days after the payment, not on the 20th', () => {
+    expect(rulesFor('2026-12-02').withholdingIncomeTaxDueWorkingDays).toBe(5);
+    expect(withholdingTaxDueDate('2026-12-02')).toBe('2026-12-09');
+    expect(withholdingTaxDueDate('2026-03-27')).toBe('2026-04-03');
+    // Before the first rule pack: the first pack's rule.
+    expect(withholdingTaxDueDate('2025-12-31')).toBe('2026-01-07');
   });
 
   it('hides full-IFRS-only accounts under IFRS for SMEs', () => {

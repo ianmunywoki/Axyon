@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef } from 'react';
+import { useRoving } from '@/lib/roving';
 
 // Small helpers shared by the sales visuals (Lifelines, Decision Line): measuring text so
 // labels are fitted rather than clipped, and the keyboard list that mirrors the marks.
@@ -70,7 +71,8 @@ export interface KeyItem {
 
 /**
  * The marks as buttons, in the order they are drawn: hidden until a keyboard reaches them.
- * Arrow keys move along the list, Enter or Space picks, focus lights the mark like a hover.
+ * One Tab stop for the whole list; arrow keys, Home and End move along it, Enter or Space picks,
+ * focus lights the mark like a hover.
  */
 export function VizKeys({ label, items, onHover, onActivate }: {
   label: string;
@@ -79,19 +81,10 @@ export function VizKeys({ label, items, onHover, onActivate }: {
   onActivate: (id: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const move = (e: React.KeyboardEvent) => {
-    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
-    if (!step && e.key !== 'Home' && e.key !== 'End') return;
-    const buttons = Array.from(ref.current?.querySelectorAll('button') ?? []);
-    if (!buttons.length) return;
-    e.preventDefault();
-    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : Math.max(0, Math.min(buttons.length - 1, at + step));
-    buttons[next]?.focus();
-  };
+  const roving = useRoving(ref);
   if (!items.length) return null;
   return (
-    <div ref={ref} className="viz-keys" role="group" aria-label={label} onKeyDown={move}>
+    <div ref={ref} className="viz-keys" role="group" aria-label={label} {...roving}>
       {items.map((it) => (
         <button key={it.id} type="button" aria-pressed={it.pressed ?? undefined} onFocus={() => onHover(it.id)} onBlur={() => onHover(null)} onClick={() => onActivate(it.id)}>
           {it.text}

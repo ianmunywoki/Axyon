@@ -7,6 +7,8 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, Vi
 import { api, signInRedirect, type Look, type Me } from '@/lib/api';
 import { initials, lookVars } from '@/lib/brand';
 import { AxyonLogo } from './AxyonLogo';
+import { endSession, onSessionEnd } from '@/lib/session';
+import { watchWideTables } from '@/lib/wideTables';
 import { CommandBar, commandBarShortcut, openCommandBar } from './CommandBar';
 import { ThemeSwitch } from './ThemeSwitch';
 
@@ -61,6 +63,14 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
       .catch((err) => router.replace(signInRedirect(err) ?? '/sign-in'));
   }, [companyId, router]);
 
+  // A table wider than its card scrolls sideways instead of being cut off (globals.css, .table-wrap).
+  useEffect(() => watchWideTables(document.body), []);
+
+  // Signed out in another tab: this one is signed out too, so leave rather than show stale data.
+  useEffect(() => onSessionEnd((why, elsewhere) => {
+    if (why === 'signed-out' && elsewhere) window.location.replace('/sign-in');
+  }), []);
+
   useEffect(() => setMenu(false), [pathname]);
   useEffect(() => {
     if (!menu) return;
@@ -89,14 +99,12 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   ];
 
   async function signOut() {
-    // Unfinished drafts are kept on this device only; a shared computer should not keep them after sign-out.
-    try {
-      for (const k of Object.keys(localStorage)) if (k.startsWith('axyon.draft.') || k.startsWith('axyon.recent.')) localStorage.removeItem(k);
-    } catch {
-      /* storage blocked */
-    }
     await api('/v1/auth/logout', { method: 'POST', body: {} }).catch(() => undefined);
-    router.replace('/sign-in');
+    // Unfinished drafts and the command bar's recents are kept on this device only, and the command
+    // bar's lists in memory: a shared computer keeps none of it after sign-out, in any tab. Then a
+    // full page load, so nothing from this session stays in the tab's memory either.
+    endSession('signed-out');
+    window.location.replace('/sign-in');
   }
 
   return (

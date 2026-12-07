@@ -855,8 +855,11 @@ export interface ReportGlimpse {
   cash?: { amount: number };
   /** Money owed by age: what clients owe past the due date, and on how many invoices. */
   overdue?: { amount: number; invoices: number };
-  /** VAT summary: the next return, the month it covers and the estimate to pay. Negative is a credit. */
-  vat?: { month: string; dueDate: string; payable: number };
+  /**
+   * VAT summary: the next return, the month it covers and the estimate to pay. Negative is a credit.
+   * `soFar` while that month has not ended: the figure is still adding up.
+   */
+  vat?: { month: string; dueDate: string; payable: number; soFar: boolean };
   /** Withholding certificates still to collect, and the tax they release. */
   withholding?: { count: number; amount: number };
   /** Balance sheet: assets less liabilities, today. */
@@ -893,7 +896,7 @@ export async function reportGlimpse(sql: Sql, deps: Deps, actor: Actor): Promise
     const { rows: company } = await sql.query<{ vat_registered: boolean }>(`select vat_registered from companies`);
     // As on Home: shown for a company that files VAT, or one that has charged or paid some.
     if (company[0]?.vat_registered || row?.outputVat || row?.inputVat || row?.withheld) {
-      out.vat = { month, dueDate: vatDueDate(month), payable: row?.payable ?? 0 };
+      out.vat = { month, dueDate: vatDueDate(month), payable: row?.payable ?? 0, soFar: monthEnd >= asOf };
     }
 
     const wht = await whtCertificates(sql, actor);

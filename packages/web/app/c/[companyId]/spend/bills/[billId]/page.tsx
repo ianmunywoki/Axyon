@@ -6,6 +6,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
+import { withholdingTaxDueDate } from '@axyon/ledger';
 import { api, ApiError, type BillDetail } from '@/lib/api';
 import { whtLabel } from '@/lib/labels';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
@@ -90,7 +91,7 @@ function BillView() {
         </aside>
       </div>
 
-      {paying && <PayDialog bill={b} companyId={companyId} onClose={() => setPaying(false)} onPaid={(nb) => { setPaying(false); setData(nb); setNotice(`Payment recorded.${nb.wht ? ` ${formatMoney(nb.wht)} withholding tax is now owed to KRA; issue the supplier a certificate on iTax.` : ''}`); }} />}
+      {paying && <PayDialog bill={b} companyId={companyId} onClose={() => setPaying(false)} onPaid={(nb) => { setPaying(false); setData(nb); setNotice(`Payment recorded.${nb.wht ? ` ${formatMoney(nb.wht)} withholding tax is now owed to KRA, due by ${nb.payment ? formatDate(withholdingTaxDueDate(nb.payment.date)) : 'five working days after the payment'}; issue the supplier a certificate on iTax.` : ''}`); }} />}
     </main>
   );
 }

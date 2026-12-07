@@ -14,7 +14,7 @@ import { plural } from '@/components/viz/salesKit';
 import { PickChip } from '@/components/viz/VizFrame';
 import type { QuoteSummary } from '@/lib/api';
 import { QUOTE_RANK } from '@/lib/labels';
-import { type Pick, useLinked, useReducedMotion } from '@/lib/linked';
+import { type Pick, pickMatches, useCheckedPick, useLinked, useReducedMotion } from '@/lib/linked';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
@@ -53,6 +53,9 @@ export default function QuotesPage() {
   // Only picks this page knows (one quote, or a zone); anything else in the address is ignored.
   const pick = linked.pick && (linked.pick.kind === 'quote' || linked.pick.kind === 'zone') ? linked.pick : null;
   const reduce = useReducedMotion();
+  useCheckedPick(linked, !!all, (p) => pickMatches(p, ['quote', 'zone'], all ?? [], (k, x) => quoteInPick(x, k)));
+  // The list stops at the newest 500 quotes: past that, the figures say what they count.
+  const cut = !!all && all.length >= 500;
   const pickedHere = useRef(false);
 
   const open = (all ?? []).filter((x) => x.status === 'open');
@@ -110,6 +113,7 @@ export default function QuotesPage() {
           </>
         ) : '\u00a0'}
       </p>
+      {cut && <p className="small muted" role="note" style={{ marginTop: -8 }}>Counted from the newest 500 quotes; older ones aren’t included above or on the line below.</p>}
 
       {all && (
         <DecisionLine

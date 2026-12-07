@@ -44,7 +44,7 @@
 .pc-ask-back { fill: var(--surface-raised); stroke: var(--line); stroke-width: 1px; }
 .pc-svg .pc-ask-label { font-size: 11.5px; font-weight: 600; fill: var(--ink); }
 
-/* The 20th: withholding tax to KRA. */
+/* Withholding tax to KRA: five working days after each payment that kept some back. */
 .pc-pin { cursor: default; }
 .pc-pin-line { stroke: var(--warning-dot); stroke-width: 1.25px; opacity: 0.7; }
 .pc-pin-dot { fill: var(--warning-dot); }

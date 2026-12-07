@@ -183,6 +183,34 @@ describe('suppliers and bills', () => {
     expect(sum).toMatchObject({ unpaid: 1, owed: 11_600_000, whtThisMonth: 250_000 });
   });
 
+  it('gives one answer to "what do I owe suppliers": what they will be paid, after withholding tax', async () => {
+    const bill = await o.c.post(`${base}/bills`, {
+      supplierId: designer, billDate: '2026-11-12', supplierReference: 'KDS-78', lines: [{ description: 'Logo refresh', net: 10_000_000, vat: 'exempt' }],
+    });
+    expect(bill.body).toMatchObject({ gross: 10_000_000, wht: 500_000, toPay: 9_500_000 });
+    const sum = (await o.c.get(`${base}/bills/summary`)).body;
+    const suppliers = (await o.c.get(`${base}/suppliers`)).body as { id: string; owed: number; owedGross: number }[];
+    // Bills ("You owe suppliers") and Suppliers ("You owe") agree, and both name the gross apart.
+    expect(sum.owed).toBe(11_600_000 + 9_500_000);
+    expect(sum.owedGross).toBe(11_600_000 + 10_000_000);
+    expect(suppliers.reduce((t, s) => t + s.owed, 0)).toBe(sum.owed);
+    expect(suppliers.find((s) => s.id === designer)).toMatchObject({ owed: 9_500_000, owedGross: 10_000_000 });
+    expect(suppliers.find((s) => s.id === landlord)).toMatchObject({ owed: 11_600_000, owedGross: 11_600_000 });
+    expect((await o.c.get(`${base}/suppliers/${designer}`)).body).toMatchObject({ owed: 9_500_000, owedGross: 10_000_000 });
+  });
+
+  it('makes withholding tax due to KRA five working days after each payment, not on the 20th', async () => {
+    // Paid on Thursday 12 November: due Thursday 19 November, already gone by on the 26th. Axyon
+    // doesn't record paying KRA yet, so a date gone by is left out rather than called overdue.
+    const bill = (await o.c.get(`${base}/bills?status=unpaid`)).body.find((b: { supplierReference: string }) => b.supplierReference === 'KDS-78');
+    expect((await o.c.post(`${base}/bills/${bill.id}/payment`, { date: '2026-11-12', channel: 'bank' })).status).toBe(201);
+    const sum = (await o.c.get(`${base}/bills/summary`)).body;
+    // Paid on Friday 20 November: due on Friday 27 November (five working days), not 20 December.
+    expect(sum.whtUpcoming).toEqual([{ dueDate: '2026-11-27', amount: 250_000, payments: 1, paidOn: ['2026-11-20'] }]);
+    expect(sum).not.toHaveProperty('whtDueDate');
+    expect(sum.whtThisMonth).toBe(250_000 + 500_000);
+  });
+
   it('keeps one company’s suppliers and bills from another', async () => {
     const other = await onboard('owner@spend2.co.ke', 'Other Spend Ltd');
     expect((await other.c.get(`/v1/companies/${other.companyId}/suppliers/${designer}`)).status).toBe(404);

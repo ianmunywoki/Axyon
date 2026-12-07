@@ -9,12 +9,13 @@ import { useCompany } from '@/components/Shell';
 import { SalesTabs } from '@/components/SalesTabs';
 import { SortTh } from '@/components/SortTh';
 import { StatusChip } from '@/components/StatusChip';
-import { invoiceInPick, invoiceLit, invoicePickLabel, isUnpaid, lateDays, Lifelines } from '@/components/viz/Lifelines';
+import { INVOICE_PICKS, invoiceInPick, invoiceLit, invoicePickLabel, isUnpaid, lateDays, Lifelines } from '@/components/viz/Lifelines';
 import { PickChip } from '@/components/viz/VizFrame';
-import type { InvoiceSummary } from '@/lib/api';
+import { api, type InvoicesTotals, type InvoiceSummary } from '@/lib/api';
 import { invoiceStatusRank } from '@/lib/labels';
-import { type Pick, useLinked, useReducedMotion } from '@/lib/linked';
+import { type Pick, pickMatches, useCheckedPick, useLinked, useReducedMotion } from '@/lib/linked';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
+import { mergeById } from '@/lib/recents';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
 
@@ -27,6 +28,11 @@ const COLUMNS: Record<'number' | 'client' | 'issued' | 'due' | 'status' | 'amoun
   amount: { value: (i) => i.gross, first: 'desc' },
   owed: { value: (i) => i.outstanding, first: 'desc' },
 };
+
+/** The list request stops at this many invoices, newest first (the API's own limit). */
+const LIST_LIMIT = 500;
+/** Every unpaid invoice is loaded as well, oldest due date first, up to this many. */
+const OPEN_LIMIT = 5000;
 
 const FILTERS = [
   { value: '', label: 'All' },
@@ -50,22 +56,64 @@ function Invoices() {
   const { can } = useCompany();
   const [status, setStatus] = useState(params.get('status') === 'issued' ? 'open' : params.get('status') ?? '');
   const [q, setQ] = useState('');
-  // One request; filters, search and the summary all come from the same list, so they always agree.
-  const { data: all, error, loading } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?limit=500`);
+  // The list stops at the newest 500. So the headline comes from the server's totals over every
+  // invoice, and every unpaid invoice is loaded as well (oldest due first), so the visual and the
+  // Unpaid and Overdue filters never miss one. Older paid invoices are found by searching.
+  const { data: all, error, loading } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?limit=${LIST_LIMIT}`);
+  const { data: unpaidList } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?status=open&limit=${OPEN_LIMIT}`);
+  const { data: serverTotals, error: totalsError } = useApi<InvoicesTotals>(`/v1/companies/${companyId}/invoices/summary`);
   // The visual and the table share one hover and one pick (kept in the address as ?pick=).
   const linked = useLinked();
   const { hover, setHover, setPick } = linked;
   // Only picks this page knows (one invoice, or every overdue one); anything else in the address is ignored.
-  const pick = linked.pick && (linked.pick.kind === 'invoice' || linked.pick.kind === 'overdue') ? linked.pick : null;
+  const pick = linked.pick && (INVOICE_PICKS as readonly string[]).includes(linked.pick.kind) ? linked.pick : null;
   const reduce = useReducedMotion();
   const today = todayIso();
   const pickedHere = useRef(false);
 
-  const open = (all ?? []).filter(isUnpaid);
+  // Past the newest 500, what is typed in the search is also looked for on the server.
+  const cut = !!all && all.length >= LIST_LIMIT;
+  const typed = q.trim();
+  const [found, setFound] = useState<{ q: string; rows: InvoiceSummary[] } | null>(null);
+  useEffect(() => {
+    if (!cut || typed.length < 2) return setFound(null);
+    let live = true;
+    const t = setTimeout(() => {
+      api<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?q=${encodeURIComponent(typed)}&limit=${LIST_LIMIT}`)
+        .then((r) => { if (live) setFound({ q: typed, rows: r }); })
+        .catch(() => undefined);
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [cut, typed, companyId]);
+
+  // Everything loaded: the newest 500, every unpaid invoice, and (when searching) older matches.
+  const loaded = useMemo(() => {
+    if (!all) return undefined;
+    const base = mergeById(all, unpaidList ?? []);
+    return found && found.q === typed ? mergeById(base, found.rows) : base;
+  }, [all, unpaidList, found, typed]);
+  const open = unpaidList ?? (all ?? []).filter(isUnpaid);
   const overdue = open.filter((i) => lateDays(i, today) > 0);
+  // Should the totals fail to load, every unpaid invoice is still here to add up.
+  const totals: InvoicesTotals | undefined = serverTotals ?? (totalsError && unpaidList && all
+    ? {
+        invoices: all.length,
+        unpaid: open.length,
+        owed: open.reduce((t, i) => t + i.outstanding, 0),
+        overdueCount: overdue.length,
+        overdue: overdue.reduce((t, i) => t + i.outstanding, 0),
+      }
+    : undefined);
+  // Not listed: older invoices that are neither unpaid nor found by a search.
+  const notListed = serverTotals && all ? Math.max(0, serverTotals.invoices - mergeById(all, unpaidList ?? []).length) : 0;
+  useCheckedPick(linked, !!all && !!unpaidList, (p) => pickMatches(p, INVOICE_PICKS, loaded ?? [], (k, i) => invoiceInPick(i, k, today)));
+
   const data = useMemo(() => {
     // A pick from the visual narrows first; the filters and search then apply as usual.
-    let list = (all ?? []).filter((i) => invoiceInPick(i, pick, today));
+    let list = (loaded ?? []).filter((i) => invoiceInPick(i, pick, today));
     if (status === 'open') list = list.filter((i) => i.outstanding > 0 && i.status !== 'void');
     if (status === 'overdue') list = list.filter((i) => i.daysOverdue > 0);
     if (status === 'paid') list = list.filter((i) => i.status === 'paid');
@@ -73,7 +121,7 @@ function Invoices() {
     const needle = q.trim().toLowerCase();
     if (needle) list = list.filter((i) => [i.number, i.client, i.clientCode ?? ''].some((s) => s.toLowerCase().includes(needle)));
     return list;
-  }, [all, status, q, pick, today]);
+  }, [loaded, status, q, pick, today]);
   const { sorted, sort, toggle } = useSort('invoices', data, COLUMNS, { key: 'number', dir: 'desc' });
   const body = useRef<HTMLTableSectionElement>(null);
   useRowMotion(body, sorted.map((i) => i.id).join());
@@ -112,23 +160,25 @@ function Invoices() {
       </div>
 
       <p className="lead">
-        {all ? (
-          open.length === 0 ? 'Every invoice is paid.' : (
+        {totals ? (
+          totals.unpaid === 0 ? 'Every invoice is paid.' : (
             <>
-              Clients owe <b className="figure" style={{ color: 'var(--ink)' }}>{formatMoney(open.reduce((t, i) => t + i.outstanding, 0))}</b> on {open.length} invoice{open.length === 1 ? '' : 's'}
-              {overdue.length > 0 ? <>; <b className="figure" style={{ color: 'var(--critical)' }}>{formatMoney(overdue.reduce((t, i) => t + i.outstanding, 0))}</b> is overdue.</> : '.'}
+              Clients owe <b className="figure" style={{ color: 'var(--ink)' }}>{formatMoney(totals.owed)}</b> on {totals.unpaid} invoice{totals.unpaid === 1 ? '' : 's'}
+              {totals.overdueCount > 0 ? <>; <b className="figure" style={{ color: 'var(--critical)' }}>{formatMoney(totals.overdue)}</b> is overdue.</> : '.'}
             </>
           )
         ) : ' '}
       </p>
 
-      {all && (
+      {all && unpaidList && (
         <Lifelines
-          invoices={all}
+          invoices={unpaidList}
+          outOf={totals?.unpaid}
           today={today}
           base={base}
           linked={linked}
           onPick={choose}
+          canSend={can('invoices:create')}
           newHref={can('invoices:create') && all.length > 0 ? `${base}/new` : undefined}
         />
       )}
@@ -138,7 +188,7 @@ function Invoices() {
           {FILTERS.map((f) => (
             <button key={f.value} aria-pressed={status === f.value} onClick={() => setStatus(f.value)}>
               {f.label}
-              {f.value === 'overdue' && overdue.length > 0 && <span className="count">{overdue.length}</span>}
+              {f.value === 'overdue' && overdue.length > 0 && <span className="count">{totals?.overdueCount ?? overdue.length}</span>}
             </button>
           ))}
         </div>
@@ -150,7 +200,12 @@ function Invoices() {
 
       <ReviewPayments companyId={companyId} />
       <ErrorNote message={error} />
-      <PickChip pick={pick} label={invoicePickLabel(pick, all)} onClear={() => setPick(null)} />
+      <PickChip pick={pick} label={invoicePickLabel(pick, loaded)} onClear={() => setPick(null)} />
+      {notListed > 0 && (status === '' || status === 'paid') && !pick && (
+        <p className="small muted" role="note">
+          Showing the newest {LIST_LIMIT} invoices and every unpaid one. {notListed.toLocaleString('en-KE')} older paid invoice{notListed === 1 ? ' isn’t' : 's aren’t'} listed here: search by number or client to find {notListed === 1 ? 'it' : 'them'}.
+        </p>
+      )}
 
       {data.length === 0 && !loading ? (
         <div className="card empty">

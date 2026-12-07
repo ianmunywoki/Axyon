@@ -5,6 +5,7 @@ import {
   LedgerError,
   rulesFor,
   withholdingOnBill,
+  withholdingTaxDueDate,
   type Bill,
   type BillFlag,
   type Ledger,
@@ -171,23 +172,33 @@ async function supplierRecord(sql: Sql, id: string): Promise<Supplier> {
   return toSupplier(rows[0]);
 }
 
-export async function listSuppliers(sql: Sql, actor: Actor) {
+/**
+ * Suppliers with what is owed to each. `owed` is what will be paid to the supplier: unpaid bills
+ * less the withholding tax kept back for KRA, the same figure as "You owe suppliers" on the bills
+ * page. `owedGross` is the same bills before withholding. "This year" is the year in Kenya.
+ */
+export async function listSuppliers(sql: Sql, deps: Deps, actor: Actor) {
   assertCan(actor, 'bills', 'view');
-  const { rows } = await sql.query<SupplierRow & { owed: string; billed_year: string; bills: number }>(
+  const yearStart = `${kenyaDate(deps.now()).slice(0, 4)}-01-01`;
+  const { rows } = await sql.query<SupplierRow & { owed: string; owed_gross: string; billed_year: string; bills: number }>(
     `select ${SUPPLIER_COLUMNS},
-            coalesce((select sum(b.gross_minor) from bills b where b.supplier_id = s.id and b.status = 'unpaid'), 0)::text as owed,
-            coalesce((select sum(b.gross_minor) from bills b where b.supplier_id = s.id and b.bill_date >= date_trunc('year', now())), 0)::text as billed_year,
+            coalesce((select sum(b.gross_minor - b.wht_minor) from bills b where b.supplier_id = s.id and b.status = 'unpaid'), 0)::text as owed,
+            coalesce((select sum(b.gross_minor) from bills b where b.supplier_id = s.id and b.status = 'unpaid'), 0)::text as owed_gross,
+            coalesce((select sum(b.gross_minor) from bills b where b.supplier_id = s.id and b.bill_date >= $1::date), 0)::text as billed_year,
             (select count(*)::int from bills b where b.supplier_id = s.id) as bills
        from suppliers s where s.archived_at is null order by s.name`,
+    [yearStart],
   );
-  return rows.map((r) => ({ ...toSupplier(r), owed: Number(r.owed), billedThisYear: Number(r.billed_year), bills: r.bills }));
+  return rows.map((r) => ({ ...toSupplier(r), owed: Number(r.owed), owedGross: Number(r.owed_gross), billedThisYear: Number(r.billed_year), bills: r.bills }));
 }
 
-export async function getSupplier(sql: Sql, actor: Actor, id: string) {
+export async function getSupplier(sql: Sql, deps: Deps, actor: Actor, id: string) {
   assertCan(actor, 'bills', 'view');
   const s = await supplierRecord(sql, id);
-  const bills = await listBills(sql, actor, { supplierId: id });
-  return { ...s, bills, owed: bills.filter((b) => b.status === 'unpaid').reduce((t, b) => t + b.gross, 0) };
+  const bills = await listBills(sql, deps, actor, { supplierId: id });
+  const unpaid = bills.filter((b) => b.status === 'unpaid');
+  // As on the suppliers list: what will be paid to them, after withholding tax.
+  return { ...s, bills, owed: unpaid.reduce((t, b) => t + b.gross - b.wht, 0), owedGross: unpaid.reduce((t, b) => t + b.gross, 0) };
 }
 
 // ---------------------------------------------------------------------- bills
@@ -356,7 +367,7 @@ async function billRow(sql: Sql, id: string, forUpdate = false): Promise<BillRow
   return rows[0];
 }
 
-export async function listBills(sql: Sql, actor: Actor, opts: { supplierId?: string; status?: string } = {}) {
+export async function listBills(sql: Sql, deps: Deps, actor: Actor, opts: { supplierId?: string; status?: string } = {}) {
   assertCan(actor, 'bills', 'view');
   const { rows } = await sql.query<BillRow>(
     `select ${BILL_COLUMNS} from bills b
@@ -364,7 +375,8 @@ export async function listBills(sql: Sql, actor: Actor, opts: { supplierId?: str
       order by b.status = 'paid', b.due_date, b.number`,
     [opts.supplierId && isUuid(opts.supplierId) ? opts.supplierId : null, opts.status === 'unpaid' || opts.status === 'paid' ? opts.status : null],
   );
-  const today = (await sql.query<{ d: string }>(`select (now() at time zone 'Africa/Nairobi')::date::text as d`)).rows[0]!.d;
+  // Today in Kenya by the API's clock, like every other date the API works out.
+  const today = kenyaDate(deps.now());
   return rows.map((r) => toSummary(r, today));
 }
 
@@ -401,7 +413,8 @@ export async function getBill(sql: Sql, deps: Deps, actor: Actor, id: string) {
 
 /**
  * Record that a bill has been paid (the money moves in the bank or M-Pesa, not here). Paid in full:
- * the supplier gets the total less withholding tax, which is owed to KRA by the 20th of next month.
+ * the supplier gets the total less withholding tax, which is owed to KRA within five working days of
+ * the payment (see withholdingTaxDueDate).
  * Paying needs bills:approve, which only the owner has unless they give it to a role.
  */
 export async function payBill(sql: Sql, deps: Deps, actor: Actor, id: string, input: { date?: string; channel?: string; reference?: string | null }) {
@@ -437,12 +450,18 @@ export async function payBill(sql: Sql, deps: Deps, actor: Actor, id: string, in
   return getBill(sql, deps, actor, id);
 }
 
-/** What the company owes suppliers, and withholding tax collected from them that is due to KRA. */
+/**
+ * What the company owes suppliers (after the withholding tax it keeps back for KRA), and the
+ * withholding tax it has kept back that falls due to KRA from today on: five working days after
+ * each payment, grouped by due date. Axyon doesn't record paying KRA yet, so a due date that has
+ * passed is left out rather than shown as overdue.
+ */
 export async function spendSummary(sql: Sql, deps: Deps, actor: Actor) {
   assertCan(actor, 'bills', 'view');
   const today = kenyaDate(deps.now());
-  const { rows } = await sql.query<{ owed: string; overdue: string; due_week: string; count: number }>(
+  const { rows } = await sql.query<{ owed: string; owed_gross: string; overdue: string; due_week: string; count: number }>(
     `select coalesce(sum(gross_minor - wht_minor), 0)::text as owed,
+            coalesce(sum(gross_minor), 0)::text as owed_gross,
             coalesce(sum(gross_minor - wht_minor) filter (where due_date < $1::date), 0)::text as overdue,
             coalesce(sum(gross_minor - wht_minor) filter (where due_date between $1::date and $1::date + 7), 0)::text as due_week,
             count(*)::int as count
@@ -450,13 +469,37 @@ export async function spendSummary(sql: Sql, deps: Deps, actor: Actor) {
     [today],
   );
   const r = rows[0]!;
-  // Withholding tax kept back from suppliers: last month's is due to KRA by the 20th of this month.
-  const { rows: w } = await sql.query<{ due: string; running: string }>(
-    `select coalesce(sum(wht_minor) filter (where payment_date >= date_trunc('month', $1::date) - interval '1 month'
-                                             and payment_date < date_trunc('month', $1::date)), 0)::text as due,
-            coalesce(sum(wht_minor) filter (where payment_date >= date_trunc('month', $1::date)), 0)::text as running
-       from bill_payments`,
+  // Five working days are at most seven calendar days (more only if public holidays are counted,
+  // which they aren't yet), so payments from the last fortnight cover every date still to come.
+  const { rows: paid } = await sql.query<{ date: string; wht: string; n: number }>(
+    `select payment_date::text as date, sum(wht_minor)::text as wht, count(*)::int as n
+       from bill_payments where wht_minor > 0 and payment_date >= $1::date - 14 group by payment_date order by payment_date`,
     [today],
   );
-  return { owed: Number(r.owed), overdue: Number(r.overdue), dueThisWeek: Number(r.due_week), unpaid: r.count, whtDue: Number(w[0]!.due), whtDueDate: `${today.slice(0, 7)}-20`, whtThisMonth: Number(w[0]!.running) };
+  const due = new Map<string, { dueDate: string; amount: number; payments: number; paidOn: string[] }>();
+  for (const p of paid) {
+    const dueDate = withholdingTaxDueDate(p.date);
+    if (dueDate < today) continue;
+    const d = due.get(dueDate) ?? { dueDate, amount: 0, payments: 0, paidOn: [] };
+    d.amount += Number(p.wht);
+    d.payments += p.n;
+    d.paidOn.push(p.date);
+    due.set(dueDate, d);
+  }
+  const { rows: w } = await sql.query<{ running: string }>(
+    `select coalesce(sum(wht_minor), 0)::text as running from bill_payments where payment_date >= date_trunc('month', $1::date)`,
+    [today],
+  );
+  return {
+    owed: Number(r.owed),
+    /** The same bills before withholding tax. */
+    owedGross: Number(r.owed_gross),
+    overdue: Number(r.overdue),
+    dueThisWeek: Number(r.due_week),
+    unpaid: r.count,
+    /** Withholding tax kept back, by the date it is due to KRA, from today on. */
+    whtUpcoming: [...due.values()].sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
+    /** Withholding tax kept back from suppliers paid this month. */
+    whtThisMonth: Number(w[0]!.running),
+  };
 }

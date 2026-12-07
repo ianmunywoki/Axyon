@@ -187,7 +187,7 @@ export default function NewBillPage() {
             {calc && calc.wht > 0 && <div><dt>Withholding tax kept back</dt><dd className="figure">−{formatMoney(calc.wht)}</dd></div>}
             <div className="bill-pay"><dt>You’ll pay the supplier</dt><dd className="figure">{formatMoney((calc?.gross ?? 0) - (calc?.wht ?? 0))}</dd></div>
           </dl>
-          {calc && calc.wht > 0 && <p className="small muted">The {formatMoney(calc.wht)} goes to KRA by the 20th of the month after you pay, and you give the supplier a withholding certificate.</p>}
+          {calc && calc.wht > 0 && <p className="small muted">The {formatMoney(calc.wht)} goes to KRA within five working days of paying the supplier, and you give the supplier a withholding certificate.</p>}
           {dueDate && <p className="small muted">Due {formatDate(dueDate)}</p>}
           <button className="btn btn-primary btn-block" disabled={busy || !calc}>{busy ? 'Recording…' : 'Record bill'}</button>
         </aside>

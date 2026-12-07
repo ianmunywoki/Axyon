@@ -17,6 +17,9 @@ import { barPath, dayNum, fitText, type KeyItem, markAt, plural, textWidth, VizK
 export const OVERDUE_PICK: Pick = { kind: 'overdue', id: 'all', label: 'Overdue invoices' };
 const OVERDUE = 'overdue';
 
+/** The kinds of pick Lifelines makes. */
+export const INVOICE_PICKS = ['invoice', 'overdue'] as const;
+
 export const isUnpaid = (i: InvoiceSummary) => i.outstanding > 0 && i.status !== 'void';
 /** Days past due, counted to today in Kenya; 0 when not late or nothing is owed. */
 export const lateDays = (i: InvoiceSummary, today: string) => (isUnpaid(i) && i.dueDate < today ? dayNum(today) - dayNum(i.dueDate) : 0);
@@ -25,7 +28,7 @@ export function invoiceInPick(i: InvoiceSummary, pick: Pick | null, today: strin
   if (!pick) return true;
   if (pick.kind === 'invoice') return i.id === pick.id;
   if (pick.kind === 'overdue') return lateDays(i, today) > 0;
-  return true;
+  return false;
 }
 
 /** The chip's name for a pick, from the loaded invoices (the address carries only kind and id). */
@@ -60,9 +63,13 @@ const statusText = (l: Line, todayN: number) =>
 
 const d = (ms: number) => ({ '--d': `${ms}ms` }) as React.CSSProperties;
 
-export function Lifelines({ invoices, today, base, linked, onPick, newHref }: {
-  /** Every invoice loaded on the page; only the unpaid ones are drawn. */
+export function Lifelines({ invoices, outOf, today, base, linked, onPick, canSend, newHref }: {
+  /** Every unpaid invoice (other invoices passed in are left out), oldest due date first. */
   invoices: InvoiceSummary[];
+  /** How many invoices are unpaid in all, from the server: when more than were loaded, the visual says so. */
+  outOf?: number;
+  /** May send documents: the action for a late invoice is "Send reminder", otherwise "Open". */
+  canSend: boolean;
   /** Today in Kenya (ISO date). */
   today: string;
   /** `/c/<id>/invoices` */
@@ -123,11 +130,13 @@ export function Lifelines({ invoices, today, base, linked, onPick, newHref }: {
     const title = lead
       ? l.late ? `Most overdue: ${name}, ${when}` : `Due next: ${name}, ${when}`
       : l.late ? `${name} is ${when}` : `${name}: ${when}`;
-    const owed = l.paidShare > 0 ? `${formatMoney(l.inv.outstanding)} still owed of ${formatMoney(l.inv.gross)}` : `${formatMoney(l.inv.outstanding)} owed`;
+    const owed = l.paidShare > 0 ? `${formatMoney(l.inv.outstanding)} still owed of ${formatMoney(l.inv.gross)} (paid, credited or withheld)` : `${formatMoney(l.inv.outstanding)} owed`;
     return {
       title,
       detail: `${l.inv.number} · ${owed} · ${l.late ? 'was due' : 'due'} ${formatDate(l.inv.dueDate)}`,
-      action: { label: l.late ? 'Send reminder' : 'Open', href: `${base}/${l.inv.id}${l.late ? '?send=1' : ''}` } as ReadoutAction,
+      action: (l.late && canSend
+        ? { label: 'Send reminder', href: `${base}/${l.inv.id}?send=1` }
+        : { label: 'Open', href: `${base}/${l.inv.id}` }) as ReadoutAction,
     };
   };
   const overdueReadout = () => {
@@ -387,15 +396,24 @@ export function Lifelines({ invoices, today, base, linked, onPick, newHref }: {
     );
   }
 
+  // More unpaid invoices than could be loaded (thousands): say so, never pass a part off as all.
+  // The ones loaded are those due longest ago, so the most overdue are always here.
+  const partial = outOf !== undefined && outOf > lines.length;
+
   return (
     <VizFrame
       label="Unpaid invoices from issue date to due date, and how late each is"
-      total={lines.length ? <><b>{formatMoney(total)}</b> on {plural(lines.length, 'unpaid invoice')}</> : <>No unpaid invoices</>}
+      total={lines.length
+        ? partial
+          ? <><b>{formatMoney(total)}</b> on the {plural(lines.length, 'unpaid invoice')} due longest ago, of {outOf!.toLocaleString('en-KE')}</>
+          : <><b>{formatMoney(total)}</b> on {plural(lines.length, 'unpaid invoice')}</>
+        : <>No unpaid invoices</>}
       aside={lines.length ? (
         <span className="ll-key" aria-hidden>
           <span><i className="ll-sw ll-sw-term" />Credit term</span>
           {lateLines.length > 0 && <span><i className="ll-sw ll-sw-late" />Days late</span>}
-          {anyPaid && <span><i className="ll-sw ll-sw-paid" />Paid so far</span>}
+          {/* Payments, credit notes and tax the client withheld all count. */}
+          {anyPaid && <span><i className="ll-sw ll-sw-paid" />Settled so far</span>}
           {!small && (
             <span>
               <svg width="16" height="12" viewBox="0 0 16 12" aria-hidden><rect x="0" y="1" width="6" height="10" rx="2" className="ll-sw-svg" /><rect x="9" y="4" width="6" height="4" rx="1.5" className="ll-sw-svg" /></svg>

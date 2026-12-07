@@ -7,14 +7,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
-import { buildRhythm, clientInFocus, clientMatchesPick, clientPickLabel, Rhythm, RHYTHM_LIMIT } from '@/components/viz/Rhythm';
+import { buildRhythm, CLIENT_PICKS, clientInFocus, clientMatchesPick, clientPickLabel, Rhythm, rhythmColumnLabel, RHYTHM_LIMIT } from '@/components/viz/Rhythm';
 import { PickChip } from '@/components/viz/VizFrame';
 import type { ClientSummary, InvoiceSummary } from '@/lib/api';
 import { countryName } from '@/lib/labels';
-import { useLinked, useReducedMotion } from '@/lib/linked';
+import { pickMatches, useCheckedPick, useLinked, useReducedMotion } from '@/lib/linked';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+
+/** The clients list stops at this many, by name (the API's own limit). */
+const CLIENT_LIMIT = 500;
 
 /** A client row with what they were invoiced over the last 12 months (null until invoices load). */
 type Row = ClientSummary & { year: number | null };
@@ -34,16 +37,25 @@ export default function ClientsPage() {
   const { can } = useCompany();
   const [q, setQ] = useState('');
   const [view, setView] = useState<'all' | 'owing' | 'archived'>('all');
-  const { data, error, loading } = useApi<ClientSummary[]>(`/v1/companies/${companyId}/clients?archived=true&limit=500`);
+  const { data, error, loading } = useApi<ClientSummary[]>(`/v1/companies/${companyId}/clients?archived=true&limit=${CLIENT_LIMIT}`);
   // Same request as the Invoices page: the newest 500, enough for a year for most companies.
   const seesInvoices = can('invoices:view');
   const { data: invoices } = useApi<InvoiceSummary[]>(seesInvoices ? `/v1/companies/${companyId}/invoices?limit=${RHYTHM_LIMIT}` : null);
   const today = todayIso();
   const rhythm = useMemo(() => (invoices ? buildRhythm(invoices, today) : undefined), [invoices, today]);
   const linked = useLinked();
-  const { hover, setHover, pick, setPick } = linked;
+  const { hover, setHover, setPick } = linked;
+  // Only picks Rhythm makes (a month only when Rhythm is shown); anything else is ignored, then dropped.
+  const kinds: readonly string[] = seesInvoices ? CLIENT_PICKS : ['client'];
+  const pick = linked.pick && kinds.includes(linked.pick.kind) ? linked.pick : null;
   const reduce = useReducedMotion();
   const base = `/c/${companyId}/clients`;
+  useCheckedPick(linked, !!data && (!seesInvoices || !!rhythm), (p) => {
+    if (!pickMatches(p, kinds, data ?? [], (k, c) => clientMatchesPick(k, c.id, rhythm))) return false;
+    // A client picked by a link and since archived: show the archived list, where it is.
+    if (p.kind === 'client' && data?.find((c) => c.id === p.id)?.archived) setView('archived');
+    return true;
+  });
 
   const list = useMemo(() => {
     let l = (data ?? []).filter((c) => (view === 'archived' ? c.archived : !c.archived));
@@ -53,7 +65,12 @@ export default function ClientsPage() {
     if (needle) l = l.filter((c) => [c.name, c.code, c.kraPin ?? '', c.taxId ?? '', c.email ?? ''].some((s) => s.toLowerCase().includes(needle)));
     return l.map((c): Row => ({ ...c, year: rhythm ? rhythm.byKey.get(c.id)?.total ?? 0 : null }));
   }, [data, q, view, pick, rhythm]);
-  const { sorted, sort, toggle } = useSort('clients', list, COLUMNS, { key: 'name', dir: 'asc' });
+  const { sorted, sort, toggle, set: setSort } = useSort('clients', list, COLUMNS, { key: 'name', dir: 'asc' });
+  const show = (v: typeof view) => {
+    setView(v);
+    // "Owing you" opens with whoever owes most at the top.
+    if (v === 'owing') setSort({ key: 'owed', dir: 'desc' });
+  };
   const body = useRef<HTMLTableSectionElement>(null);
   useRowMotion(body, sorted.map((c) => c.id).join());
   useEffect(() => {
@@ -89,7 +106,7 @@ export default function ClientsPage() {
         <div className="viz-tools">
           <div className="segmented" role="group" aria-label="Show">
             {([['all', 'All'], ['owing', 'Owing you'], ['archived', 'Archived']] as const).map(([v, l]) => (
-              <button key={v} aria-pressed={view === v} onClick={() => setView(v)}>{l}</button>
+              <button key={v} aria-pressed={view === v} onClick={() => show(v)}>{l}</button>
             ))}
           </div>
           <PickChip pick={pick} label={clientPickLabel(pick, data)} onClear={() => setPick(null)} />
@@ -101,6 +118,9 @@ export default function ClientsPage() {
       </div>
 
       <ErrorNote message={error} />
+      {data && data.length >= CLIENT_LIMIT && (
+        <p className="small muted" role="note">Showing the first {CLIENT_LIMIT} clients by name, archived ones included; the totals above count only these. Search finds the rest.</p>
+      )}
 
       {list.length === 0 && !loading ? (
         <div className="card empty">
@@ -117,7 +137,7 @@ export default function ClientsPage() {
                 <SortTh k="code" sort={sort} onSort={toggle}>ID</SortTh>
                 <SortTh k="pin" sort={sort} onSort={toggle}>KRA PIN</SortTh>
                 <SortTh k="last" sort={sort} onSort={toggle}>Last invoice</SortTh>
-                {seesInvoices && <SortTh k="year" sort={sort} onSort={toggle} num>Last 12 months</SortTh>}
+                {seesInvoices && <SortTh k="year" sort={sort} onSort={toggle} num>{rhythmColumnLabel(rhythm)}</SortTh>}
                 <SortTh k="owed" sort={sort} onSort={toggle} num>Owes you</SortTh>
               </tr>
             </thead>

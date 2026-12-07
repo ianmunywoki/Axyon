@@ -2,7 +2,7 @@
 
 import {
   ArrowLeftRight, BarChart3, BookCheck, Building2, ChartColumn, Clock, CreditCard, FileBadge, FileImage, FilePen, FilePlus2,
-  FileSignature, FileText, House, Landmark, List, NotebookPen, Palette, Receipt, ReceiptText, Scale, Search, Settings, ShieldCheck,
+  FileSignature, FileText, House, Keyboard, Landmark, List, NotebookPen, Palette, Receipt, ReceiptText, Scale, Search, Settings, ShieldCheck,
   Stamp, Store, UserCog, UserPlus, Users, type LucideIcon,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -10,6 +10,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useCompany } from '@/components/Shell';
 import { api, type BillSummary, type ClientSummary, type InvoiceSummary, type QuoteSummary, type SupplierSummary } from '@/lib/api';
 import { formatMoney, todayIso } from '@/lib/money';
+import { addRecent, liveRecents, mergeById, parseRecents, type RecentRef, serializeRecents } from '@/lib/recents';
+import { onSessionEnd } from '@/lib/session';
 
 /* ------------------------------------------------------------------ public */
 
@@ -39,6 +41,15 @@ export function setCharacterShortcuts(on: boolean) {
   }
 }
 
+/** Whether the single-letter shortcuts are on for this device (on unless switched off). */
+export function characterShortcutsOn() {
+  try {
+    return localStorage.getItem(SHORTCUTS_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
 /* ------------------------------------------------------------------- model */
 
 type Kind = 'invoice' | 'quote' | 'bill' | 'client' | 'supplier';
@@ -62,7 +73,6 @@ interface Field {
 }
 interface Entry { kind: Kind; id: string; title: string; detail: Seg[]; fields: Field[]; date: string; href: string }
 interface Command { key: string; group: 'go' | 'create'; title: string; context: string; icon: LucideIcon; href: string; fields: Field[]; keys?: [string, string]; primary?: boolean }
-interface Recent { kind: Kind; id: string; label: string; detail: string; href: string }
 interface Row {
   key: string;
   icon: LucideIcon;
@@ -72,7 +82,8 @@ interface Row {
   detailHit?: { slot: number; ranges: Range[] };
   keys?: [string, string];
   href: string;
-  recent?: Recent;
+  /** Opening it adds it to "Recently opened" (kind and id only). */
+  recent?: RecentRef;
 }
 interface Group { id: string; label: string; rows: Row[] }
 
@@ -84,14 +95,14 @@ const SOURCES: Record<Source, { perm: string; kind: Kind; label: string; url: (c
   suppliers: { perm: 'bills:view', kind: 'supplier', label: 'Suppliers', url: (c) => `/v1/companies/${c}/suppliers` },
 };
 const SOURCE_ORDER: Source[] = ['invoices', 'quotes', 'bills', 'clients', 'suppliers'];
-const KIND_SOURCE: Record<Kind, Source> = { invoice: 'invoices', quote: 'quotes', bill: 'bills', client: 'clients', supplier: 'suppliers' };
 const KIND_ICON: Record<Kind, LucideIcon> = { invoice: FileText, quote: FileSignature, bill: ReceiptText, client: Building2, supplier: Store };
 const KIND_PATH: Record<Kind, string> = { invoice: 'invoices', quote: 'quotes', bill: 'spend/bills', client: 'clients', supplier: 'spend/suppliers' };
 const hrefFor = (companyId: string, kind: Kind, id: string) => `/c/${companyId}/${KIND_PATH[kind]}/${encodeURIComponent(id)}`;
 
 const PER_GROUP = 6;
 const RECENT_SHOWN = 5;
-const RECENT_KEPT = 8;
+/** The invoices list stops at this many (newest first); past it, a search also asks the server. */
+const INVOICE_CAP = 500;
 const STALE_MS = 5 * 60_000;
 const SEQUENCE_MS = 1200;
 
@@ -118,11 +129,14 @@ const GO: CommandDef[] = [
   { title: 'Journals', context: 'Reports', icon: NotebookPen, path: '/reports/journals', perm: 'journals:view', words: ['journal entries', 'manual journals', 'approvals', 'reports'] },
   { title: 'Settings', context: 'Company, people and security', icon: Settings, path: '/settings', words: ['preferences', 'settings'], primary: true },
   { title: 'Sign-in and security', context: 'Settings', icon: ShieldCheck, path: '/settings/security', words: ['password', '2-step', 'two-step', '2fa', 'mfa', 'sessions', 'settings'] },
-  { title: 'Company details and tax', context: 'Settings', icon: Landmark, path: '/settings/company', words: ['kra pin', 'vat registration', 'address', 'company', 'settings'] },
-  { title: 'Company look', context: 'Settings', icon: Palette, path: '/settings/look', words: ['brand', 'logo', 'colours', 'colors', 'theme', 'pattern', 'settings'] },
+  { title: 'Keyboard shortcuts', context: 'Settings', icon: Keyboard, path: '/settings/keyboard', words: ['shortcuts', 'keys', 'hotkeys', 'keyboard', 'settings'] },
+  // Settings pages that are there to change something are offered only to people who can change
+  // it. Anyone can still read them from Settings.
+  { title: 'Company details and tax', context: 'Settings', icon: Landmark, path: '/settings/company', perm: 'settings:edit', words: ['kra pin', 'vat registration', 'address', 'company', 'settings'] },
+  { title: 'Company look', context: 'Settings', icon: Palette, path: '/settings/look', perm: 'brand:edit', words: ['brand', 'logo', 'colours', 'colors', 'theme', 'pattern', 'settings'] },
   { title: 'People', context: 'Settings', icon: UserCog, path: '/settings/people', perm: 'users:view', words: ['team', 'users', 'members', 'invite', 'roles', 'settings'] },
-  { title: 'Letterhead', context: 'Settings', icon: FileImage, path: '/settings/letterhead', words: ['stationery', 'header', 'documents', 'settings'] },
-  { title: 'Online payments', context: 'Settings', icon: CreditCard, path: '/settings/payments', words: ['m-pesa', 'mpesa', 'paystack', 'payment links', 'settings'] },
+  { title: 'Letterhead', context: 'Settings', icon: FileImage, path: '/settings/letterhead', perm: 'brand:edit', words: ['stationery', 'header', 'documents', 'settings'] },
+  { title: 'Online payments', context: 'Settings', icon: CreditCard, path: '/settings/payments', perm: 'settings:edit', words: ['m-pesa', 'mpesa', 'paystack', 'payment links', 'settings'] },
 ];
 
 const CREATE: CommandDef[] = [
@@ -133,6 +147,11 @@ const CREATE: CommandDef[] = [
   { title: 'New supplier', context: 'Spend', icon: Store, path: '/spend/suppliers/new', perm: 'bills:create', words: ['add supplier', 'vendor'], keys: ['N', 'S'] },
   { title: 'New journal', context: 'Reports', icon: NotebookPen, path: '/reports/journals/new', perm: 'journals:create', words: ['journal entry', 'manual journal', 'adjustment'], keys: ['N', 'J'] },
 ];
+
+/** The one-key shortcuts, for Settings › Keyboard shortcuts: keys, what they open, and who may use them. */
+export const CHARACTER_SHORTCUTS: { keys: [string, string]; title: string; perm?: string }[] = [...GO, ...CREATE]
+  .filter((d): d is CommandDef & { keys: [string, string] } => !!d.keys)
+  .map((d) => ({ keys: d.keys, title: d.title, ...(d.perm ? { perm: d.perm } : {}) }));
 
 function buildCommands(companyId: string, can: (perm: string) => boolean): Command[] {
   const base = `/c/${companyId}`;
@@ -373,15 +392,35 @@ function shape(source: Source, rows: unknown, companyId: string, today: string):
  * One store per person and company, kept for the browser session. Nothing is shared between
  * companies (or between people on one computer): every read and write goes through this key.
  */
-interface Snapshot { entries: Partial<Record<Source, Entry[]>>; loading: Source[]; failed: Source[] }
-interface Store { snap: Snapshot; fetchedAt: number; listeners: Set<() => void> }
-const EMPTY: Snapshot = { entries: {}, loading: [], failed: [] };
+interface Snapshot {
+  entries: Partial<Record<Source, Entry[]>>;
+  loading: Source[];
+  failed: Source[];
+  /** Lists that stopped at their limit. */
+  cut: Source[];
+}
+interface Store { snap: Snapshot; fetchedAt: number; listeners: Set<() => void>; gen: number }
+const EMPTY: Snapshot = { entries: {}, loading: [], failed: [], cut: [] };
 const stores = new Map<string, Store>();
 
 function storeFor(key: string): Store {
   let s = stores.get(key);
-  if (!s) stores.set(key, (s = { snap: EMPTY, fetchedAt: 0, listeners: new Set() }));
+  if (!s) stores.set(key, (s = { snap: EMPTY, fetchedAt: 0, listeners: new Set(), gen: 0 }));
   return s;
+}
+
+// When the session ends (sign-out in any tab, or the API saying the session is gone), nothing
+// fetched for it stays in this tab's memory. A list still on its way is dropped when it lands.
+if (typeof window !== 'undefined') {
+  onSessionEnd(() => {
+    for (const [key, s] of stores) {
+      s.gen += 1;
+      s.snap = EMPTY;
+      s.fetchedAt = 0;
+      if (s.listeners.size) for (const l of s.listeners) l();
+      else stores.delete(key);
+    }
+  });
 }
 
 /** Fetch every list this person may see, in parallel; each one shows up as soon as it lands. */
@@ -392,49 +431,70 @@ function load(key: string, companyId: string, sources: Source[]) {
   if (want.length === 0) return;
   if (stale) s.fetchedAt = Date.now();
   const today = todayIso();
+  const gen = s.gen;
   const update = (fn: (snap: Snapshot) => Snapshot) => {
+    if (s.gen !== gen) return; // the session ended while this was on its way
     s.snap = fn(s.snap);
     for (const l of s.listeners) l();
   };
   update((snap) => ({ ...snap, loading: [...snap.loading, ...want], failed: snap.failed.filter((f) => !want.includes(f)) }));
   for (const src of want) {
     api<unknown>(SOURCES[src].url(companyId))
-      .then((rows) => update((snap) => ({ ...snap, entries: { ...snap.entries, [src]: shape(src, rows, companyId, today) }, loading: snap.loading.filter((l) => l !== src) })))
+      .then((rows) => update((snap) => ({
+        ...snap,
+        entries: { ...snap.entries, [src]: shape(src, rows, companyId, today) },
+        loading: snap.loading.filter((l) => l !== src),
+        cut: [...snap.cut.filter((c) => c !== src), ...(src === 'invoices' && Array.isArray(rows) && rows.length >= INVOICE_CAP ? [src] : [])],
+      })))
       .catch(() => update((snap) => ({ ...snap, loading: snap.loading.filter((l) => l !== src), failed: [...snap.failed, src] })));
   }
 }
 
 /* ---------------------------------------------------------------- recents */
 
-const KINDS: Kind[] = ['invoice', 'quote', 'bill', 'client', 'supplier'];
+// Kept per company on this computer as kind and id only (lib/recents.ts), and cleared when the
+// session ends in any way.
 const recentKey = (companyId: string) => `axyon.recent.${companyId}`;
 
-function readRecent(companyId: string, userId: string): Recent[] {
+function readRecent(companyId: string, userId: string): RecentRef[] {
   try {
-    const v = JSON.parse(localStorage.getItem(recentKey(companyId)) ?? 'null') as { by?: unknown; items?: unknown } | null;
-    // Written by someone else on this computer: not theirs to see.
-    if (!v || v.by !== userId || !Array.isArray(v.items)) return [];
-    return (v.items as Partial<Recent>[])
-      .filter((r): r is Recent => KINDS.includes(r.kind as Kind) && typeof r.id === 'string' && /^[\w-]{1,64}$/.test(r.id) && typeof r.label === 'string')
-      .map((r) => ({ ...r, detail: typeof r.detail === 'string' ? r.detail : '', href: hrefFor(companyId, r.kind, r.id) }))
-      .slice(0, RECENT_KEPT);
+    return parseRecents(localStorage.getItem(recentKey(companyId)), userId);
   } catch {
     return [];
   }
 }
 
-function pushRecent(companyId: string, userId: string, r: Recent) {
-  const items = [r, ...readRecent(companyId, userId).filter((x) => !(x.kind === r.kind && x.id === r.id))].slice(0, RECENT_KEPT);
+function pushRecent(companyId: string, userId: string, r: RecentRef) {
   try {
-    localStorage.setItem(recentKey(companyId), JSON.stringify({ by: userId, items }));
+    localStorage.setItem(recentKey(companyId), serializeRecents(userId, addRecent(readRecent(companyId, userId), r)));
   } catch {
     /* storage blocked or full */
   }
 }
 
-/* ---------------------------------------------------------------- results */
+/** Recents written before only ids were kept carried names, amounts and PINs: keep the ids only. */
+function stripOldRecents() {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith('axyon.recent.')) continue;
+      const raw = localStorage.getItem(key);
+      if (!raw || !raw.includes('"label"')) continue;
+      let by: unknown;
+      try {
+        by = (JSON.parse(raw) as { by?: unknown } | null)?.by;
+      } catch {
+        by = null;
+      }
+      if (typeof by === 'string') localStorage.setItem(key, serializeRecents(by, parseRecents(raw, by)));
+      else localStorage.removeItem(key);
+    }
+  } catch {
+    /* storage blocked */
+  }
+}
+if (typeof window !== 'undefined') stripOldRecents();
 
-const plain = (segs: Seg[]) => segs.map((s) => `${s.prefix ?? ''}${s.text}`).join(' · ');
+/* ---------------------------------------------------------------- results */
 
 function entryRow(e: Entry, hit: Hit | null, key = `${e.kind}:${e.id}`): Row {
   return {
@@ -445,7 +505,7 @@ function entryRow(e: Entry, hit: Hit | null, key = `${e.kind}:${e.id}`): Row {
     detail: e.detail,
     detailHit: hit && typeof hit.slot === 'number' ? { slot: hit.slot, ranges: hit.ranges } : undefined,
     href: e.href,
-    recent: { kind: e.kind, id: e.id, label: e.title, detail: plain(e.detail), href: e.href },
+    recent: { kind: e.kind, id: e.id },
   };
 }
 
@@ -461,20 +521,18 @@ function commandRow(c: Command, hit: Hit | null, hints: boolean): Row {
   };
 }
 
-function search(text: string, commands: Command[], snap: Snapshot, sources: Source[], recent: Recent[], hints: boolean): Group[] {
+function search(text: string, commands: Command[], snap: Snapshot, sources: Source[], recent: RecentRef[], hints: boolean): Group[] {
   const q = parseQuery(text);
   if (!q) {
     const groups: Group[] = [];
-    const rows: Row[] = [];
-    for (const r of recent) {
-      const src = KIND_SOURCE[r.kind];
-      if (!sources.includes(src)) continue; // no longer allowed to see this kind of thing
+    // Only kinds the person may still see, once their list has loaded and still holds the item:
+    // the words shown come from the server, never from storage.
+    const lists: Partial<Record<Kind, Entry[]>> = {};
+    for (const src of sources) {
       const list = snap.entries[src];
-      const live = list?.find((e) => e.kind === r.kind && e.id === r.id);
-      if (list && !live) continue; // deleted since
-      rows.push(live ? entryRow(live, null, `recent:${r.kind}:${r.id}`) : { key: `recent:${r.kind}:${r.id}`, icon: KIND_ICON[r.kind], title: r.label, detail: r.detail ? [{ text: r.detail }] : [], href: r.href, recent: r });
-      if (rows.length === RECENT_SHOWN) break;
+      if (list) lists[SOURCES[src].kind] = list;
     }
+    const rows = liveRecents(recent, lists, RECENT_SHOWN).map((e) => entryRow(e, null, `recent:${e.kind}:${e.id}`));
     if (rows.length) groups.push({ id: 'recent', label: 'Recently opened', rows });
     groups.push({ id: 'go', label: 'Go to', rows: commands.filter((c) => c.group === 'go' && c.primary).map((c) => commandRow(c, null, hints)) });
     const create = commands.filter((c) => c.group === 'create');
@@ -526,14 +584,6 @@ function isTyping(t: EventTarget | null) {
 
 const otherDialogOpen = (mine: HTMLDialogElement | null) => Array.from(document.querySelectorAll('dialog[open]')).some((d) => d !== mine);
 
-function characterShortcutsOn() {
-  try {
-    return localStorage.getItem(SHORTCUTS_KEY) !== 'off';
-  } catch {
-    return true;
-  }
-}
-
 /* -------------------------------------------------------------- component */
 
 /**
@@ -553,7 +603,10 @@ export function CommandBar() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeKey, setActiveKey] = useState<string | null>(null); // null follows the top result
-  const [recent, setRecent] = useState<Recent[]>([]);
+  const [recent, setRecent] = useState<RecentRef[]>([]);
+  // Invoices older than the newest 500, found by asking the server for what was typed.
+  const [older, setOlder] = useState<{ q: string; entries: Entry[] } | null>(null);
+  const [olderBusy, setOlderBusy] = useState(false);
   const [hints, setHints] = useState(true);
   const [mac, setMac] = useState(false);
 
@@ -566,7 +619,7 @@ export function CommandBar() {
   const snap = useSyncExternalStore(subscribe, () => storeFor(storeKey).snap, () => EMPTY);
 
   // `can` is rebuilt on every Shell render; memoise on what it answers instead.
-  const permKey = ['invoices:view', 'invoices:create', 'bills:view', 'bills:create', 'clients:view', 'clients:create', 'reports:view', 'journals:view', 'journals:create', 'users:view'].map((p) => (can(p) ? 1 : 0)).join('');
+  const permKey = ['invoices:view', 'invoices:create', 'bills:view', 'bills:create', 'clients:view', 'clients:create', 'reports:view', 'journals:view', 'journals:create', 'users:view', 'settings:edit', 'brand:edit'].map((p) => (can(p) ? 1 : 0)).join('');
   const commands = useMemo(() => buildCommands(companyId, can), [companyId, permKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const sources = useMemo(() => SOURCE_ORDER.filter((s) => can(SOURCES[s].perm)), [permKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -595,11 +648,48 @@ export function CommandBar() {
   useEffect(() => {
     hide();
     setQuery('');
+    setOlder(null);
   }, [storeKey, hide]);
+
+  // The session ended: close, and forget what was shown.
+  useEffect(() => onSessionEnd(() => {
+    hide();
+    setQuery('');
+    setRecent([]);
+    setOlder(null);
+  }), [hide]);
+
+  // The invoices list holds only the newest 500. Past that, what is typed is also looked for on the
+  // server, so an older invoice is still found (the newest 20 that match).
+  const invoicesCut = snap.cut.includes('invoices') && sources.includes('invoices');
+  const typed = query.trim();
+  useEffect(() => {
+    if (!open || !invoicesCut || typed.length < 2) {
+      setOlder(null);
+      setOlderBusy(false);
+      return;
+    }
+    let live = true;
+    setOlderBusy(true);
+    const t = setTimeout(() => {
+      api<unknown>(`/v1/companies/${companyId}/invoices?q=${encodeURIComponent(typed)}&limit=20`)
+        .then((rows) => { if (live) setOlder({ q: typed, entries: shape('invoices', rows, companyId, todayIso()) }); })
+        .catch(() => { if (live) setOlder(null); })
+        .finally(() => { if (live) setOlderBusy(false); });
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [open, invoicesCut, typed, companyId]);
+  const searched = useMemo(
+    () => (older && invoicesCut && older.q === typed ? { ...snap, entries: { ...snap.entries, invoices: mergeById(snap.entries.invoices ?? [], older.entries) } } : snap),
+    [snap, older, invoicesCut, typed],
+  );
 
   useEffect(() => setMac(isMac()), []);
 
-  const groups = useMemo(() => (open ? search(query, commands, snap, sources, recent, hints) : []), [open, query, commands, snap, sources, recent, hints]);
+  const groups = useMemo(() => (open ? search(query, commands, searched, sources, recent, hints) : []), [open, query, commands, searched, sources, recent, hints]);
   const rows = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
   const found = rows.findIndex((r) => r.key === activeKey);
   const active = found >= 0 ? found : 0;
@@ -619,7 +709,8 @@ export function CommandBar() {
     let lead: { key: string; at: number } | null = null;
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing) return;
-      const k = e.key.toLowerCase();
+      // Browser autofill sends key events with no key at all.
+      const k = (e.key ?? '').toLowerCase();
       const mod = onMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (k === 'k' && mod && !e.altKey && !e.shiftKey) {
         if (otherDialogOpen(dialog.current)) return;
@@ -716,7 +807,14 @@ export function CommandBar() {
     }
   }
 
-  const status = !query.trim() ? '' : rows.length === 0 ? (firstLoad ? 'Searching…' : 'No results') : rows.length === 1 ? '1 result' : `${rows.length} results`;
+  // Said aloud too: a partial search is announced, not only shown in the footer.
+  const failed = snap.failed.some((s) => sources.includes(s));
+  const partly = failed ? '. Some documents didn’t load, so this may not be everything.' : '';
+  const status = !query.trim()
+    ? (failed ? 'Some documents didn’t load.' : '')
+    : rows.length === 0
+      ? (firstLoad || olderBusy ? 'Searching…' : `No results${partly || '.'}`)
+      : `${rows.length === 1 ? '1 result' : `${rows.length} results`}${partly}`;
   let index = -1;
 
   return (
@@ -808,7 +906,7 @@ export function CommandBar() {
 
           {rows.length === 0 && (
             <div className="cmdk-empty">
-              {firstLoad ? (
+              {firstLoad || olderBusy ? (
                 <p>Looking through your documents…</p>
               ) : (
                 <>
@@ -825,10 +923,13 @@ export function CommandBar() {
             <span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd><kbd>↵</kbd> new tab</span>
             <span><kbd>esc</kbd> to close</span>
             <span className="cmdk-status">
-              {firstLoad ? (rows.length ? 'Loading documents…' : '') : snap.failed.some((s) => sources.includes(s)) ? 'Some documents didn’t load' : ''}
+              {firstLoad ? (rows.length ? 'Loading documents…' : '') : failed ? 'Some documents didn’t load' : hints ? 'Shortcuts: Settings › Keyboard' : ''}
             </span>
           </div>
-          <p id={`${uid}-help`} className="sr-only">Use the up and down arrows to move through results, Enter to open one, and Escape to close.</p>
+          <p id={`${uid}-help`} className="sr-only">
+            Use the up and down arrows to move through results, Enter to open one, and Escape to close.
+            {hints ? ' One-key shortcuts can be turned off in Settings, Keyboard shortcuts.' : ''}
+          </p>
           <div className="sr-only" role="status" aria-live="polite">{status}</div>
         </div>
       )}
