@@ -25,9 +25,11 @@ import {
   clientAddressWatch,
   databaseRoleProblems,
   databaseTlsProblem,
+  deploymentSettingsProblems,
   describeDatabaseUrl,
   environmentProblems,
   placeholderProblem,
+  reservedDomain,
   schemaState,
   secretKeyProblem,
   startupChecksApply,
@@ -309,6 +311,42 @@ describe('production settings', () => {
   ])('refuses %o', (change, message) => {
     const problems = environmentProblems({ ...good, ...change });
     expect(problems.join('\n')).toMatch(message);
+  });
+
+  describe('the deployment settings, beyond what tenancy.ts checks everywhere', () => {
+    const privateDeployment = { ...good, AXYON_DEPLOYMENT: 'private', AXYON_OWNER_EMAIL: 'owner@radd.co.ke', AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke' };
+
+    it('accepts a private deployment’s real settings, and leaves their absence to tenancy.ts', () => {
+      expect(checkEnvironment(privateDeployment)).toEqual({ problems: [], warnings: [] });
+      expect(checkEnvironment({ ...privateDeployment, AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke, radd.africa' })).toEqual({ problems: [], warnings: [] });
+      expect(deploymentSettingsProblems({})).toEqual([]);
+    });
+
+    it.each([
+      // Each of these is a well-formed address or domain list, so tenancy.ts lets it through.
+      [{ AXYON_OWNER_EMAIL: '<owner>@radd.co.ke' }, /^AXYON_OWNER_EMAIL still holds a placeholder/],
+      [{ AXYON_OWNER_EMAIL: 'REPLACE_ME@radd.co.ke' }, /^AXYON_OWNER_EMAIL still holds a placeholder/],
+      [{ AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke, change-me.radd.co.ke' }, /^AXYON_ALLOWED_EMAIL_DOMAINS still holds a placeholder/],
+      // README's own example for trying a private deployment on a computer.
+      [{ AXYON_OWNER_EMAIL: 'you@example.com', AXYON_ALLOWED_EMAIL_DOMAINS: 'example.com' }, /AXYON_OWNER_EMAIL is at a domain set aside for examples[\s\S]*AXYON_ALLOWED_EMAIL_DOMAINS lists example\.com/],
+      [{ AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke, mail.example.org' }, /lists mail\.example\.org, set aside/],
+      [{ AXYON_OWNER_EMAIL: 'owner@radd.test', AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.test' }, /domain set aside for examples/],
+    ])('refuses %o on a server', (change, message) => {
+      expect(checkEnvironment({ ...privateDeployment, ...change }).problems.join('\n')).toMatch(message);
+    });
+
+    it('never repeats the owner’s address', () => {
+      for (const owner of ['<ian>@radd.co.ke', 'ian.replace_me@radd.co.ke', 'ian@example.com']) {
+        const problems = deploymentSettingsProblems({ AXYON_OWNER_EMAIL: owner, AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke' }).join('\n');
+        expect(problems).toMatch(/AXYON_OWNER_EMAIL/);
+        expect(problems).not.toMatch(/ian/);
+      }
+    });
+
+    it('knows the reserved domains, and no real one', () => {
+      for (const d of ['example.com', 'EXAMPLE.org.', 'a.example.net', 'radd.example', 'radd.test', 'x.invalid', 'my.localhost']) expect(reservedDomain(d), d).toBe(true);
+      for (const d of ['radd.co.ke', 'radd.africa', 'example.co.ke', 'myexample.com', 'test.co.ke', 'examples.com']) expect(reservedDomain(d), d).toBe(false);
+    });
   });
 
   it('never repeats a secret in what it prints', () => {

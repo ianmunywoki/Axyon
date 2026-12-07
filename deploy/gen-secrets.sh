@@ -7,6 +7,8 @@
 # - Fills POSTGRES_PASSWORD, AXYON_OWNER_DB_PASSWORD and AXYON_API_DB_PASSWORD (32 random bytes, hex)
 #   and AXYON_SECRET_KEY (32 random bytes, base64) wherever they are empty. A value already there is
 #   never changed: data sealed with AXYON_SECRET_KEY can't be opened with another one.
+# - Leaves AXYON_DEPLOYMENT, AXYON_OWNER_EMAIL and AXYON_ALLOWED_EMAIL_DOMAINS as they are: they are
+#   not secrets, and they are the operator's to fill in (step 5). It says which are still empty.
 # - Creates the backup signing key (Ed25519) if there is none, at BACKUP_SIGNING_KEY (default
 #   /etc/axyon/backup-signing.key, root only, outside the backup folder), and prints its public half
 #   to keep offline: restore.sh checks every backup's signature with it.
@@ -76,6 +78,16 @@ for key in POSTGRES_PASSWORD AXYON_OWNER_DB_PASSWORD AXYON_API_DB_PASSWORD AXYON
   done <"$env_file"
 done
 
+# What kind of deployment this is, and whose: for a person to fill in, never made up here.
+todo=()
+for key in AXYON_DEPLOYMENT AXYON_OWNER_EMAIL AXYON_ALLOWED_EMAIL_DOMAINS; do
+  filled=''
+  while IFS= read -r line; do
+    [[ "$line" == "$key="?* ]] && filled=1
+  done <"$env_file"
+  [[ -n "$filled" ]] || todo+=("$key")
+done
+
 # The backup signing key: on this server, never in the backup folder or any copy of it.
 if [[ ! -e "$signing_key" ]]; then
   mkdir -p "$(dirname "$signing_key")"
@@ -97,3 +109,11 @@ Next:
      as axyon-backup-signing.pub:
 EOF
 cat "$signing_key.pub"
+if ((${#todo[@]})); then
+  cat <<EOF
+  3. Fill in yourself (not secrets; Docker Compose refuses to start until they are there), with
+       sudoedit $env_file
+     ${todo[*]}
+     docs/DEPLOY.md, step 5, says what each one is.
+EOF
+fi

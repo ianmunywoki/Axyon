@@ -68,7 +68,13 @@ jobs:
       - name: The API refuses to start without its production settings
         run: |
           set +e
+          # Nothing at all: the kind of deployment is read first, and is never assumed.
           out=$(docker run --rm axyon-api:ci 2>&1); code=$?
+          echo "$out"
+          test "$code" -eq 1 && echo "$out" | grep -q "AXYON_DEPLOYMENT is not set" || exit 1
+          # A private deployment's settings and nothing else: the production checks refuse it next.
+          out=$(docker run --rm -e AXYON_DEPLOYMENT=private -e AXYON_OWNER_EMAIL=owner@radd.co.ke \
+            -e AXYON_ALLOWED_EMAIL_DOMAINS=radd.co.ke axyon-api:ci 2>&1); code=$?
           echo "$out"
           test "$code" -eq 1 && echo "$out" | grep -q "DATABASE_URL is not set"
       - name: The migrate job refuses to run without its database

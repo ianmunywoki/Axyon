@@ -185,7 +185,50 @@ export function checkEnvironment(env: NodeJS.ProcessEnv): EnvironmentCheck {
   if (env.PORT !== undefined && !(/^\d{1,5}$/.test(env.PORT) && Number(env.PORT) >= 1 && Number(env.PORT) <= 65535)) {
     problems.push(`PORT "${env.PORT}" is not a port number (1 to 65535).`);
   }
+
+  problems.push(...deploymentSettingsProblems(env));
   return { problems, warnings };
+}
+
+// ---------------------------------------------------------------- the kind of deployment
+
+const RESERVED_DOMAINS = ['example.com', 'example.net', 'example.org'];
+const RESERVED_TOP_LEVEL = ['example', 'test', 'invalid', 'localhost'];
+
+/** A domain set aside for examples and tests (RFC 2606), where nobody has a mailbox. */
+export function reservedDomain(domain: string): boolean {
+  const d = domain.trim().toLowerCase().replace(/\.+$/, '');
+  return RESERVED_DOMAINS.some((r) => d === r || d.endsWith(`.${r}`)) || RESERVED_TOP_LEVEL.includes(d.slice(d.lastIndexOf('.') + 1));
+}
+
+/**
+ * AXYON_OWNER_EMAIL and AXYON_ALLOWED_EMAIL_DOMAINS as a server must not have them. Their form, and
+ * how they fit with AXYON_DEPLOYMENT, is tenancy.ts's to check: it runs first, everywhere, and stops
+ * the server on any slip. What it allows on purpose, for development and the tests, is an example
+ * domain (README's own example is you@example.com), and it cannot tell a stand-in left from a
+ * template (`<owner>@radd.co.ke`, `REPLACE_ME@…`) from an address. On a server either would make
+ * a deployment for an owner who does not exist, and `npm run provision` records that owner for
+ * good: it runs this check too. The owner's address is never repeated; a reserved domain is named,
+ * being only that.
+ */
+export function deploymentSettingsProblems(env: NodeJS.ProcessEnv): string[] {
+  const problems: string[] = [];
+  const owner = env.AXYON_OWNER_EMAIL?.trim();
+  const domains = env.AXYON_ALLOWED_EMAIL_DOMAINS;
+  for (const [name, value] of [['AXYON_OWNER_EMAIL', owner], ['AXYON_ALLOWED_EMAIL_DOMAINS', domains]] as const) {
+    if (value && (PLACEHOLDER.test(value) || /[<>]/.test(value))) problems.push(`${name} still holds a placeholder. Put the real value in the env file (docs/DEPLOY.md, step 5).`);
+  }
+  if (owner?.includes('@') && reservedDomain(owner.slice(owner.lastIndexOf('@') + 1))) {
+    problems.push('AXYON_OWNER_EMAIL is at a domain set aside for examples and tests, where nobody has a mailbox. Set the owner’s real address (docs/DEPLOY.md, step 5).');
+  }
+  const reserved = (domains ?? '').split(',').map((d) => d.trim()).filter((d) => d && reservedDomain(d));
+  if (reserved.length) {
+    problems.push(
+      `AXYON_ALLOWED_EMAIL_DOMAINS lists ${reserved.join(', ')}, set aside for examples and tests, where nobody has a mailbox. ` +
+        'List the organization’s own email domains (docs/DEPLOY.md, step 5).',
+    );
+  }
+  return problems;
 }
 
 /** The refusals of checkEnvironment alone. */

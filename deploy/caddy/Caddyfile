@@ -9,7 +9,8 @@
 #   X-Forwarded-For is set to the address that actually connected. The web server passes it on as
 #   is, and the API trusts it only from the web server (AXYON_TRUST_PROXY). Sign-in limits, rate
 #   limits and audit logs all depend on this.
-# - Public sign-up is closed, except from AXYON_SIGNUP_ALLOW_FROM while the owner signs up.
+# - Sign-up through the API (/v1/signup) is refused here as well, always: on a private deployment the
+#   company is created from the server, never from the web.
 # - No access log here: client links (/d/…, /join/…) and M-Pesa callbacks carry their secret in the
 #   address. The API logs /v1 requests itself, with those parts hidden.
 # - No admin endpoint: on the host's network it would be open to every process on the server. A
@@ -55,13 +56,16 @@
 		-Server
 	}
 
-	# Public sign-up: RADD's server has one owner, who signs up once (docs/DEPLOY.md, step 12). Closed
-	# to everyone else from the first start. Paths match case-insensitively, after decoding, with
-	# anything after them. Invitations (/join/…) are unaffected.
-	@signup {
-		path /signup* /v1/signup*
-		not remote_ip {$AXYON_SIGNUP_ALLOW_FROM}
-	}
+	# Sign-up through the API: never, for anyone. This is a private deployment (AXYON_DEPLOYMENT=private):
+	# its one company is created from the server by its owner (npm run provision, docs/DEPLOY.md
+	# step 12). The API refuses sign-up itself, and so does the database once that company exists.
+	# This is one more lock, which matters most before that company exists: should the API ever run
+	# with the wrong settings, nobody on the internet could create a company ahead of the owner.
+	# Nobody needs the address here, so it costs nothing. Paths match case-insensitively, after
+	# decoding, with anything after them.
+	# The /signup page is left to the web app, which asks the API and says that sign-up is closed,
+	# with a way to sign in (a bare 404 would be a dead end). Invitations (/join/…) are unaffected.
+	@signup path /v1/signup*
 	respond @signup "Not found" 404
 
 	reverse_proxy {$AXYON_WEB_HOST}:3000 {

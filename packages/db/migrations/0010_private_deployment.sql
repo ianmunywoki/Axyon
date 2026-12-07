@@ -20,8 +20,9 @@
 --
 -- A database that already holds a never-charged company and nothing else (set up with
 -- `npm run provision` before this migration) is recorded as private here. Run this migration as the
--- role that ran the earlier ones. If that role cannot read every company (forced row-level security,
--- no superuser), the migration stops rather than guess.
+-- role that ran the earlier ones, which owns the tables: axyon_owner through the migration runner
+-- (an ordinary role, held to row-level security like everyone else), or an administrator. Any other
+-- role cannot read every company, and the migration stops rather than guess.
 
 begin;
 
@@ -100,7 +101,16 @@ declare
   free_company uuid;
   free_companies int;
 begin
-  -- With row security off, a role that cannot read every row gets an error here instead of a
+  -- FORCE ROW LEVEL SECURITY holds the tables' owner to the policies, under which it sees no company.
+  -- The migration runner's owner is an ordinary role (no superuser, no BYPASSRLS), so for this look,
+  -- and for the record that may follow it, the owner is let past the policies of these two tables
+  -- only, and held to them again before the block ends. ALTER TABLE locks both tables until this
+  -- transaction ends, so no other session ever sees them without FORCE; if anything here fails, the
+  -- whole migration is rolled back, FORCE included. Only the tables' owner (or an administrator) can
+  -- do this: any other role stops here.
+  alter table companies no force row level security;
+  alter table subscriptions no force row level security;
+  -- With row security off, a role that still cannot read every row gets an error here instead of a
   -- short count, so this never records (or skips) a deployment on a partial view.
   perform set_config('row_security', 'off', true);
   select count(*) into all_companies from companies;
@@ -108,12 +118,16 @@ begin
     from companies c join subscriptions s on s.id = c.subscription_id where s.no_charge;
   perform set_config('row_security', 'on', true);
   if free_companies = 1 and all_companies = 1 then
+    -- Its check counts the companies as this role, so it runs before FORCE is back.
     insert into private_deployment (company_id) values (free_company);
   elsif free_companies > 0 then
     -- A never-charged company beside others: the state this migration exists to prevent. It is
     -- left unrecorded for a person to settle; the API will refuse to start as private on it.
     raise warning 'Axyon: % never-charged company(ies) among % companies; no private deployment was recorded', free_companies, all_companies;
   end if;
+  -- As migration 0001 left them.
+  alter table companies force row level security;
+  alter table subscriptions force row level security;
 end $$;
 
 commit;

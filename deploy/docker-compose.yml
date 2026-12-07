@@ -6,6 +6,11 @@
 #
 # Settings and secrets come from deploy/.env (copied from deploy/.env.example, never committed).
 #
+# This stack is a private deployment (AXYON_DEPLOYMENT=private): one company, owned by
+# AXYON_OWNER_EMAIL and created from the server by its owner. Public sign-up is closed by the API and
+# at the edge from the first start, and by the database too once that company exists. The open
+# platform needs its own set-up.
+#
 #   internet ── 80, 443 ──▶ edge (Caddy)          on the host's own network: sees every visitor's real
 #                            │                    IPv4 or IPv6 address; automatic HTTPS, HSTS
 #                            │ to 172.30.20.10 on network "edge" (no published port)
@@ -102,6 +107,13 @@ services:
       AXYON_SECRET_KEY: ${AXYON_SECRET_KEY:?set AXYON_SECRET_KEY in deploy/.env}
       AXYON_PUBLIC_URL: https://${AXYON_DOMAIN:-axyon.radd.co.ke}
       AXYON_TRUST_PROXY: *web-address
+      # A private deployment: one company, created from the server by its owner (npm run provision,
+      # docs/DEPLOY.md step 12); public sign-up closed. The API does not start without all three,
+      # and checks them against the database's own record before it serves anyone. The set-up
+      # command runs in this service's container, so it reads the same values.
+      AXYON_DEPLOYMENT: ${AXYON_DEPLOYMENT:?set AXYON_DEPLOYMENT in deploy/.env}
+      AXYON_OWNER_EMAIL: ${AXYON_OWNER_EMAIL:?set AXYON_OWNER_EMAIL in deploy/.env}
+      AXYON_ALLOWED_EMAIL_DOMAINS: ${AXYON_ALLOWED_EMAIL_DOMAINS:?set AXYON_ALLOWED_EMAIL_DOMAINS in deploy/.env}
       # AXYON_PAYMENTS_DEMO must never be set here: the API refuses to start if it is.
     networks:
       backend: {}
@@ -119,6 +131,8 @@ services:
     logging: *logging
 
   web:
+    # Needs none of the deployment settings: its pages ask the API whether sign-up is open
+    # (GET /v1/auth/options), and the API enforces it.
     image: axyon-web:${AXYON_VERSION:-local}
     build:
       context: ..
@@ -151,10 +165,6 @@ services:
     environment:
       AXYON_DOMAIN: ${AXYON_DOMAIN:-axyon.radd.co.ke}
       AXYON_WEB_HOST: *web-edge-address
-      # Public sign-up is closed except from these addresses (space-separated; CIDR allowed). Set it
-      # only while the owner signs up (docs/DEPLOY.md, step 12). The default is a documentation-only
-      # address that no visitor has.
-      AXYON_SIGNUP_ALLOW_FROM: ${AXYON_SIGNUP_ALLOW_FROM:-192.0.2.1/32}
     volumes:
       # The folder, not the file, so an edited Caddyfile is seen when the edge restarts.
       - ./caddy:/etc/caddy:ro

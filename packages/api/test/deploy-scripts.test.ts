@@ -145,11 +145,27 @@ run('deploy scripts', () => {
         expect(first.stdout + first.stderr).not.toContain(values[k]);
       }
 
+      // The kind of deployment is set; whose it is stays for a person to fill in, and the script says so.
+      expect(values.AXYON_DEPLOYMENT).toBe('private');
+      expect(values.AXYON_OWNER_EMAIL).toBe('');
+      expect(values.AXYON_ALLOWED_EMAIL_DOMAINS).toBe('');
+      expect(first.stdout).toMatch(/Fill in yourself[\s\S]*sudoedit[\s\S]*AXYON_OWNER_EMAIL AXYON_ALLOWED_EMAIL_DOMAINS\n/);
+      expect(first.stdout).not.toMatch(/AXYON_DEPLOYMENT/);
+
+      // Filled in by the operator: kept as written, and nothing left to ask for.
+      writeFileSync(
+        envFile,
+        readFileSync(envFile, 'utf8')
+          .replace(/^AXYON_OWNER_EMAIL=$/m, 'AXYON_OWNER_EMAIL=owner@radd.co.ke')
+          .replace(/^AXYON_ALLOWED_EMAIL_DOMAINS=$/m, 'AXYON_ALLOWED_EMAIL_DOMAINS=radd.co.ke'),
+      );
       const before = readFileSync(envFile, 'utf8');
       const second = gen();
       expect(second.status, second.stderr).toBe(0);
       expect(second.stdout).toMatch(/nothing was changed/);
+      expect(second.stdout).not.toMatch(/Fill in yourself/);
       expect(readFileSync(envFile, 'utf8')).toBe(before);
+      expect(statSync(envFile).mode & 0o777).toBe(0o600);
     });
   });
 
