@@ -1,0 +1,77 @@
+# Axyon edge (Caddy 2), deploy/caddy/Caddyfile. The only thing reachable from the internet.
+# docs/DEPLOY.md explains it.
+#
+# - Runs on the host's own network (deploy/docker-compose.yml), so {remote_host} is the visitor's real
+#   IPv4 or IPv6 address: no Docker address translation or proxy stands in front of it.
+# - HTTPS for the domain, certificates from Let's Encrypt, renewed automatically; http:// redirects.
+# - HSTS on every response.
+# - The client's address: whatever X-Forwarded-For or Forwarded a client sends is thrown away, and
+#   X-Forwarded-For is set to the address that actually connected. The web server passes it on as
+#   is, and the API trusts it only from the web server (AXYON_TRUST_PROXY). Sign-in limits, rate
+#   limits and audit logs all depend on this.
+# - Sign-up through the API (/v1/signup) is refused here as well, always: on a private deployment the
+#   company is created from the server, never from the web.
+# - No access log here: client links (/d/…, /join/…) and M-Pesa callbacks carry their secret in the
+#   address. The API logs /v1 requests itself, with those parts hidden.
+# - No admin endpoint: on the host's network it would be open to every process on the server. A
+#   change to this file takes effect when the edge restarts (docker compose … restart edge).
+#
+# If a CDN or load balancer is ever put in front of this, {remote_host} becomes its address: set
+# trusted_proxies for its ranges and use {client_ip} instead, or every client looks the same.
+
+{
+	admin off
+	servers {
+		timeouts {
+			# Slow-header attacks get 15 seconds; large letterhead uploads on a slow line get 5 minutes.
+			read_header 15s
+			read_body 5m
+			idle 2m
+		}
+	}
+}
+
+{$AXYON_DOMAIN:axyon.radd.co.ke} {
+	# A client doesn't get to say who it is or how it arrived.
+	request_header -Forwarded
+	request_header -X-Forwarded-For
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Port
+	request_header -X-Forwarded-Prefix
+	request_header -X-Forwarded-Server
+	request_header -X-Forwarded-Ssl
+	request_header -X-Real-IP
+	request_header -X-Client-IP
+	request_header -True-Client-IP
+	request_header -CF-Connecting-IP
+
+	# Above the API's largest body (a 12 MB letterhead upload).
+	request_body {
+		max_size 16MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		-Server
+	}
+
+	# Sign-up through the API: never, for anyone. This is a private deployment (AXYON_DEPLOYMENT=private):
+	# its one company is created from the server by its owner (npm run provision, docs/DEPLOY.md
+	# step 12). The API refuses sign-up itself, and so does the database once that company exists.
+	# This is one more lock, which matters most before that company exists: should the API ever run
+	# with the wrong settings, nobody on the internet could create a company ahead of the owner.
+	# Nobody needs the address here, so it costs nothing. Paths match case-insensitively, after
+	# decoding, with anything after them.
+	# The /signup page is left to the web app, which asks the API and says that sign-up is closed,
+	# with a way to sign in (a bare 404 would be a dead end). Invitations (/join/…) are unaffected.
+	@signup path /v1/signup*
+	respond @signup "Not found" 404
+
+	reverse_proxy {$AXYON_WEB_HOST}:3000 {
+		# The address that connected, replacing anything before it. (Caddy does this by default when
+		# no proxy is trusted; it is spelled out because the API's limits rely on it. Caddy may log
+		# that the line is unnecessary: that is expected.)
+		header_up X-Forwarded-For {remote_host}
+	}
+}

@@ -1,0 +1,48 @@
+# What the image build may see. Anything secret, local or bulky stays out of the build context
+# (and so out of every layer).
+
+# Secrets and local data
+.env
+.env.*
+**/.env
+**/.env.*
+.axyon-dev
+**/.axyon-dev
+deploy
+*.pem
+.npmrc
+**/.npmrc
+*.key
+*.age
+*.dump
+*.sql.gz
+backups
+
+# Version control and CI
+.git
+.github
+.gitignore
+.dockerignore
+Dockerfile
+
+# Dependencies and build output (rebuilt inside the image)
+**/node_modules
+**/dist
+**/.next
+**/*.tsbuildinfo
+packages/web/public/pdf.worker.min.mjs
+
+# Tests and tooling
+**/test
+**/*.test.ts
+vitest.config.ts
+coverage
+
+# Documents and editor files
+docs
+*.md
+**/*.md
+**/.DS_Store
+**/*.log
+.vscode
+.idea

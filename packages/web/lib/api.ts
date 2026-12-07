@@ -414,6 +414,20 @@ export interface RecoveryCodeStatus {
   createdAt: string | null;
 }
 
+/** GET /v1/me/password: when the password was set, and whether a change needs an authenticator code too. */
+export interface PasswordStatus {
+  setAt: string | null;
+  /** This session passed its second step over 10 minutes ago. */
+  codeNeeded: boolean;
+  /** Seconds until a code is needed (0 once it is). */
+  codeFreeForSeconds: number;
+}
+
+/** POST /v1/me/password: done. Every other session has ended; this one has a new cookie. */
+export interface PasswordChanged {
+  signedOutOthers: number;
+}
+
 // ------------------------------------------------------- documents, phase 3
 
 export interface TimelineEvent {

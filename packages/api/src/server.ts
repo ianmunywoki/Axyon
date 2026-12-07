@@ -6,13 +6,18 @@ import { defaultDeps } from './deps.js';
 import { parseTrustProxy, trustProxyWarning } from './security/client-address.js';
 import { SecretBox } from './security/crypto.js';
 import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
+import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDatabaseUrl, schemaState, startupChecksApply } from './startup.js';
 
 /**
  * Production entry point.
  *   DATABASE_URL        Postgres connection. Use a login role created NOINHERIT and granted axyon_app,
- *                       axyon_auth and axyon_provisioner, so it holds no rights until the API switches role.
- *                       Never the role that owns the tables.
+ *                       axyon_auth, axyon_provisioner and axyon_public, so it holds no rights until the
+ *                       API switches role. Never the role that owns the tables (that one is only for
+ *                       MIGRATION_DATABASE_URL, given to the migrate job alone). See docs/DEPLOY.md.
  *   AXYON_SECRET_KEY    32 random bytes, base64 (openssl rand -base64 32). Keep it in the host's secret store.
+ *   AXYON_PUBLIC_URL    The public https address people and payment providers reach Axyon on: payment
+ *                       return pages and M-Pesa callbacks are built on it. The only place the host name
+ *                       is set: nothing in the code names it.
  *   AXYON_TRUST_PROXY   Who may say which address a request came from (X-Forwarded-For). Sign-in limits and
  *                       audit logs depend on it. Supported layout: an edge that overwrites X-Forwarded-For →
  *                       the Next.js web server → this API, with this set to the web server's address
@@ -22,8 +27,6 @@ import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './te
  *                       every forwarded address: only if the edge replaces the header entirely.
  *                       Unset: none trusted, every request seems to come from the web server, and a warning
  *                       is logged at start-up. Anything else stops start-up with an error.
- *   AXYON_PUBLIC_URL    The https address people and payment providers reach Axyon on. The only place
- *                       the host name is set: nothing in the code names it.
  *   AXYON_DEPLOYMENT    Required: "private" (one company, public sign-up closed) or "open" (the platform).
  *                       The server does not start without it, so a missing or mistyped setting can
  *                       never open a private deployment.
@@ -32,9 +35,25 @@ import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './te
  *                       domains are then optional (see tenancy.ts and `npm run provision`).
  *   PORT                default 8080
  *
- * Before it listens, the server also checks its settings against the database's own record of a
- * private deployment (deployment.ts). If they disagree, or the database cannot be read, it stops.
+ * Before it listens, in this order, each saying why it stops:
+ *   1. The deployment settings (tenancy.ts), everywhere: anything that is not clearly one of the two
+ *      kinds stops it, and nothing falls back to open sign-up.
+ *   2. The start-up checks (startup.ts), below.
+ *   3. The settings against the database's own record of a private deployment (deployment.ts),
+ *      everywhere. If they disagree, or the database cannot be read, it stops.
+ *
+ * Unless NODE_ENV is development or test (a typo, "staging" or no NODE_ENV at all gets the checks), the
+ * API refuses to start, saying why, when: DATABASE_URL or AXYON_SECRET_KEY is missing or malformed, or
+ * the database is remote without sslmode=verify-full; AXYON_PUBLIC_URL isn't a bare https address;
+ * AXYON_PAYMENTS_DEMO is set; AXYON_TRUST_PROXY would let a client name its own address (true, a hop
+ * count, a huge range) without AXYON_TRUST_PROXY_ACKNOWLEDGED=yes; AXYON_OWNER_EMAIL or
+ * AXYON_ALLOWED_EMAIL_DOMAINS holds a stand-in or a domain kept for examples (example.com, .test …),
+ * which tenancy.ts allows for development and the tests; the database role is a superuser, has
+ * BYPASSRLS (or similar powers), inherits the API roles' rights, can switch to any other role, owns or
+ * may create anything, or holds rights of its own; anything in the schema belongs to another role, a
+ * superuser or a BYPASSRLS role; or the schema has migrations pending (or changed since applied).
  */
+// 1. The deployment settings.
 let tenancy: Tenancy;
 try {
   tenancy = tenancyFromEnv(process.env, { requireKind: true });
@@ -44,11 +63,50 @@ try {
   console.error(err.message);
   process.exit(1);
 }
+const checked = startupChecksApply(process.env);
+
+function refuseToStart(problems: string[]): never {
+  console.error(`Axyon API will not start (NODE_ENV=${process.env.NODE_ENV ?? 'unset'}):`);
+  for (const p of problems) console.error(`  - ${p}`);
+  console.error('See docs/DEPLOY.md.');
+  process.exit(1);
+}
+
+// 2. The start-up checks: the settings first, then (once connected) the database role and the schema.
+const warnings: string[] = [];
+if (checked) {
+  const env = checkEnvironment(process.env);
+  if (env.problems.length) refuseToStart(env.problems);
+  warnings.push(...env.warnings);
+}
+
 const trust = process.env.AXYON_TRUST_PROXY;
-// Read before the database is touched, as before: a missing or malformed key stops the server here.
+// Read before the database is touched: a missing or malformed key stops the server here.
 const box = SecretBox.fromBase64(process.env.AXYON_SECRET_KEY);
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 20 });
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 20, application_name: 'axyon-api' });
+// An idle connection that drops (database restart) must not take the process down with it.
+pool.on('error', (err) => console.error('Database connection lost:', err.message));
 const db = pgDatabase(pool);
+
+const notes: string[] = [];
+if (checked) {
+  const problems: string[] = [];
+  try {
+    problems.push(...(await databaseRoleProblems(pool)));
+    const schema = await schemaState(db);
+    problems.push(...schema.problems);
+    notes.push(...schema.notes);
+    if (!problems.length) notes.push(`Start-up checks passed: ${describeDatabaseUrl(process.env.DATABASE_URL!)}, schema at ${schema.newest ?? '(none)'}.`);
+  } catch (err) {
+    problems.push(`Could not check ${describeDatabaseUrl(process.env.DATABASE_URL!)}: ${(err as Error).message}`);
+  }
+  if (problems.length) {
+    await pool.end().catch(() => undefined);
+    refuseToStart(problems);
+  }
+}
+
+// 3. The settings against the database's own record.
 let privateCompany = false;
 try {
   ({ privateCompany } = await assertSettingsMatchDatabase(db, tenancy));
@@ -63,10 +121,20 @@ const deps = defaultDeps(db, box, {
   tenancy,
 });
 const app = buildApp(deps, { logger: true, ...(trust ? { trustProxy: trust } : {}) });
+// First, which rules are in force; then what the checks found.
+app.log.info(describeTenancy(tenancy));
+if (tenancy.ownerEmail && !privateCompany) {
+  app.log.info('This private deployment has no company yet. Its owner creates it with npm run provision, on the server at a terminal (docs/DEPLOY.md, step 12).');
+}
+for (const note of notes) app.log.info(note);
+for (const w of warnings) app.log.warn(`SECURITY WARNING: ${w}`);
 const warning = trustProxyWarning(parseTrustProxy(trust), process.env.NODE_ENV !== 'development');
 if (warning) app.log.warn(warning);
-app.log.info(describeTenancy(tenancy));
-if (tenancy.ownerEmail && !privateCompany) app.log.info('This private deployment has no company yet. Run npm run provision on the server.');
+if (checked) {
+  // Real client addresses are what sign-in limits and audit logs depend on: say so if they stop arriving.
+  const watch = clientAddressWatch((message) => app.log.warn(message));
+  app.addHook('onRequest', async (req) => watch(req.ip, req.url));
+}
 
 const port = Number(process.env.PORT ?? 8080);
 app.listen({ port, host: '0.0.0.0' }).catch((err) => {

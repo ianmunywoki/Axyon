@@ -1,0 +1,755 @@
+# Deploying Axyon
+
+The runbook for running Axyon in production at **https://axyon.radd.co.ke**. It works on any Linux server that runs Docker: a VPS in Kenya or a cloud VM. The hosting provider isn't chosen yet, so nothing here depends on one.
+
+Read it once end to end before the first deployment. Commands are run on the server from `/opt/axyon` unless it says otherwise. `dc` is short for `sudo docker compose -f deploy/docker-compose.yml` (set it up in step 4).
+
+**Contents:** [What runs where](#what-runs-where) · [First deployment](#first-deployment) · [Client addresses](#client-addresses) · [Database roles](#database-roles) · [Updates and rollback](#updates-and-rollback) · [Backups and the restore drill](#backups-and-the-restore-drill) · [Logs and monitoring](#logs-and-monitoring) · [In an incident](#in-an-incident) · [Payments go-live](#payments-go-live) · [Go-live checklist (Gate 1, A8 cutover)](#go-live-checklist-gate-1-a8-cutover) · [Reference](#reference)
+
+---
+
+## What runs where
+
+Five containers on one server, started by `deploy/docker-compose.yml`:
+
+```
+                 internet (IPv4 and IPv6)
+                    │  only ports 80 and 443 are open
+                    ▼
+  ┌──────────────────────────────────────────────────────────────────────┐
+  │ edge (Caddy)  on the host's own network: binds 80 and 443 itself and  │
+  │               sees every visitor's real address                      │
+  │               HTTPS certificates (Let's Encrypt), http → https, HSTS │
+  │               throws away any X-Forwarded-* / Forwarded a client     │
+  │               sends; sets X-Forwarded-For to the real address        │
+  │               refuses /v1/signup: the one company is made on the     │
+  │               server, by its owner (step 12)                         │
+  └──────────────────────────────────────────────────────────────────────┘
+                    │  to 172.30.20.10 on network "edge" (nothing published)
+                    ▼
+  ┌──────────────────────────────────────────────────────────────────────┐
+  │ web (Next.js, port 3000)  pages; passes /v1/* on to the API           │
+  │                           fixed address 172.30.10.10 on "backend"     │
+  └──────────────────────────────────────────────────────────────────────┘
+                    │  network "backend" (internal: no way in or out)
+                    ▼
+  ┌──────────────────────────────────────────────────────────────────────┐
+  │ api (Fastify, port 8080)  trusts X-Forwarded-For from 172.30.10.10    │
+  │                           only (AXYON_TRUST_PROXY)                    │──▶ network "outbound" (no
+  │                           GET /health: the process is up              │    ports): Paystack and
+  │                           GET /ready:  the database answers           │    Safaricom only
+  └──────────────────────────────────────────────────────────────────────┘
+                    │  network "db" (internal)
+                    ▼
+  ┌──────────────────────────────────────────────────────────────────────┐
+  │ postgres 17   data in the "pgdata" volume                             │
+  │ migrate       one-shot job: applies new migrations, then exits;       │
+  │               the API starts only after it succeeds                   │
+  └──────────────────────────────────────────────────────────────────────┘
+
+  On the host: deploy/backup.sh every night (systemd timer) → /var/backups/axyon,
+  encrypted to a public key (private key offline) and signed (verifying key offline);
+  a failed night alerts a person.
+```
+
+Why it is laid out this way:
+
+- **Only the edge can be reached from the internet.** No container publishes a port: Caddy binds 80 and 443 on the host, so the host firewall applies to them. The API and the database are on internal Docker networks. The API's address can't be typed into a browser.
+- **The client's address can't be faked, and it is the real one.** Sign-in limits, rate limits and audit logs count by client address. The edge sees the visitor's real IPv4 or IPv6 address and overwrites `X-Forwarded-For` with it; the web server passes it on unchanged; the API believes it only from the web server's fixed address. See [Client addresses](#client-addresses).
+- **Least privilege in the database.** The API logs in as `axyon_api`, which can do nothing until it switches to one of four narrow roles for each transaction, under row-level security. Only the one-shot migrate job has the schema owner's password. See [Database roles](#database-roles).
+- **A private deployment.** The API runs with `AXYON_DEPLOYMENT=private`: one company, RADD's own, never charged, owned by `AXYON_OWNER_EMAIL`, with accounts only at `AXYON_ALLOWED_EMAIL_DOMAINS`. Public sign-up is closed by the API from the first start, and the edge refuses `/v1/signup` too; once the company exists, the database itself refuses any other, for every role. The company is created from the server by its owner, typing at a terminal ([step 12](#12-the-company-and-its-owner)), never from the web: sign-up can't yet prove who controls an address, so whoever knew the owner's address could otherwise take the owner's seat first.
+- **The API refuses to start if it is set up wrongly.** It checks its settings, its database role and the schema version first, and its settings against the database's own record of the deployment, and says exactly what to fix (see [Start-up checks](#start-up-checks)).
+- **Exactly one API container.** Sign-in and request limits are kept in the API process's memory. Two API containers would each keep their own, doubling every limit, so don't scale the API out until the limits are shared.
+- **Containers are locked down:** read-only file systems, no Linux capabilities (the edge keeps only the right to use ports 80 and 443), no privilege gains, non-root users for the app, logs capped at 50 MB per container. Base images and CI actions are pinned to exact digests and commits.
+
+### Files
+
+| File | What it is |
+| --- | --- |
+| `Dockerfile` | Builds two images: `api` (also runs the migrate job) and `web`. Node 22 slim, pinned by tag and digest. |
+| `.dockerignore` | Keeps `.env` files, `.npmrc`, keys, `deploy/`, `.axyon-dev/`, `.git`, tests and `node_modules` out of every build. |
+| `deploy/docker-compose.yml` | The production stack. |
+| `deploy/.env.example` | Every setting. `deploy/gen-secrets.sh` turns it into `deploy/.env` (never committed). |
+| `deploy/gen-secrets.sh` | Makes `deploy/.env` and every secret in it, and the backup signing key, without any secret on a command line. |
+| `deploy/caddy/Caddyfile` | The edge. |
+| `deploy/postgres/bootstrap.sql`, `restore-role.sql` | Create the database roles. Run by themselves on the bundled Postgres's first start. |
+| `deploy/backup.sh`, `deploy/restore.sh` | Encrypted, signed backups; verified restores and the restore drill. |
+| `deploy/alert.sh`, `deploy/systemd/*` | The nightly backup timer, and an alert to a person when it fails. |
+| `deploy/rotate-db-password.sh` | A new password for `axyon_api` or `axyon_owner`, in Postgres and `.env` together. |
+| `packages/api/src/migrate.ts` | The migration runner (`npm run migrate`, or the `migrate` service). |
+| `packages/api/src/provision.ts` | The set-up command (`npm run provision`) that creates the deployment's one company and its owner's account, once (step 12). |
+
+---
+
+## First deployment
+
+What you need before you start:
+
+- **A server**: Ubuntu 24.04 LTS or Debian 12, 64-bit, at least 2 vCPUs, **4 GB RAM** (building the web image needs it; with 2 GB, add a swap file) and 40 GB of SSD. In Kenya if possible (see [Where backups are kept](#where-backups-are-kept)).
+- **SSH access** with a key, as a user that can use `sudo`.
+- **DNS control** for `radd.co.ke`.
+- **An offline machine** you trust (a laptop that stays with you) for the backup key and the offline copies.
+- About two hours.
+
+### 1. DNS
+
+Create an `A` record for `axyon.radd.co.ke` pointing at the server's public IPv4 address, and an `AAAA` record if the server has IPv6. Use a short TTL (300 seconds) until go-live is done. Add a `CAA` record so only Let's Encrypt may issue certificates for it:
+
+```
+axyon.radd.co.ke.  CAA  0 issue "letsencrypt.org"
+```
+
+Check from your own computer:
+
+```bash
+dig +short axyon.radd.co.ke A; dig +short axyon.radd.co.ke AAAA; dig +short axyon.radd.co.ke CAA
+```
+
+The certificate can't be issued until this answers with the server's address.
+
+### 2. Harden the server
+
+As your sudo user:
+
+```bash
+# Updates now, and security updates automatically from now on.
+sudo apt update && sudo apt -y full-upgrade
+sudo apt -y install unattended-upgrades age git ufw openssl curl
+sudo dpkg-reconfigure -plow unattended-upgrades
+
+# The clock must be right: two-step sign-in codes are based on time.
+timedatectl            # "System clock synchronized: yes" and "NTP service: active"
+```
+
+**SSH by key only.** First make sure your key works (`ssh -i ~/.ssh/id_ed25519 you@server`), then create `/etc/ssh/sshd_config.d/10-axyon.conf`:
+
+```
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+```
+
+and reload SSH with `sudo systemctl reload ssh`. Open a **second** SSH session to check you can still get in before closing the first.
+
+**Firewall: only SSH, HTTP and HTTPS.**
+
+```bash
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw allow 22/tcp          # better: sudo ufw allow from <your office IP> to any port 22 proto tcp
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw allow 443/udp         # HTTP/3
+sudo ufw enable
+sudo ufw status verbose
+```
+
+If the provider has its own firewall (a "security group"), set the same four rules there too, for IPv4 and IPv6.
+
+> **Docker and the firewall.** The edge binds 80 and 443 on the host itself, so these rules apply to it. A port that Docker *publishes* is opened by Docker around ufw: that is why no service in the compose file has a `ports:` line. Never add one (for example 5432 for Postgres).
+>
+> **The web server is reachable from this server itself.** Caddy runs on the host's network and reaches the web server at `172.30.20.10:3000` on the `axyon-edge` bridge. Any process on this server can reach that address too, and anything that does skips Caddy: it can set its own `X-Forwarded-For` (so it chooses the address its sign-in attempts are counted and audited under) and it skips the edge's `/v1/signup` refusal (the API and the database still refuse sign-up). So: run nothing else on this server, and give no one a shell on it who doesn't already have root.
+>
+> From **other** machines, nothing may reach `172.30.20.0/24`, even one on the provider's network that adds a route to it through this server. Docker Engine 28.0 and later drop that traffic themselves (older versions didn't always), so install **Docker Engine 28.0 or later** (step 3), never set `allow-direct-routing` in `/etc/docker/daemon.json`, `DOCKER_INSECURE_NO_IPTABLES_RAW`, or a network's `gateway_mode_ipv4=nat-unprotected`, and add this rule as well, so it doesn't depend on Docker's version. At the **end** of `/etc/ufw/after.rules` (`sudo nano /etc/ufw/after.rules`), after the last `COMMIT`:
+>
+> ```
+> # Axyon: new connections to the web server's bridge only from the bridge itself.
+> *filter
+> :DOCKER-USER - [0:0]
+> -A DOCKER-USER -d 172.30.20.0/24 ! -i axyon-edge -m conntrack --ctstate NEW -j DROP
+> COMMIT
+> ```
+>
+> then `sudo ufw reload` and, once Docker is running, `sudo iptables -S DOCKER-USER` shows the rule. Connections made from this server don't pass through `DOCKER-USER`, so Caddy is unaffected; replies to the web server's own outgoing connections aren't `NEW`, so they still arrive. Step 11 checks it from outside.
+
+Disk encryption at rest depends on the provider: ask for it, and note the answer in the go-live checklist.
+
+### 3. Install Docker
+
+Install Docker Engine and the Compose plugin from Docker's own repository, following the official guide for your system: <https://docs.docker.com/engine/install/ubuntu/> (or `/debian/`). Then:
+
+```bash
+docker version && docker compose version      # Docker Engine 28.0 or later, Docker Compose v2
+docker version --format '{{.Server.Version}}'  # must be 28.0 or later (see "Docker and the firewall", step 2)
+sudo iptables -S DOCKER-USER                   # the Axyon rule from step 2 is listed
+```
+
+Don't add everyday users to the `docker` group: membership is the same as root.
+
+### 4. Get the code
+
+```bash
+sudo git clone <repository address> /opt/axyon      # a read-only deploy key for a private repository
+cd /opt/axyon
+sudo git checkout <the commit or tag being released>
+alias dc='sudo docker compose -f deploy/docker-compose.yml'
+```
+
+(Put the `alias` line in your `~/.bashrc` to keep it.)
+
+### 5. Generate the secrets
+
+```bash
+sudo deploy/gen-secrets.sh
+```
+
+It creates `deploy/.env` (readable by root only), fills the three database passwords and `AXYON_SECRET_KEY` with fresh random values, and creates the **backup signing key** at `/etc/axyon/backup-signing.key`. It never changes a value that is already there, so running it again is safe.
+
+No secret ever appears on a command line: they are read from `/dev/urandom` through pipes and written by the shell itself, so none reaches sudo's log, the process list or your shell history. **Don't generate secrets any other way** (for example `sudo sed … $(openssl rand …)`: sudo would log every value). Check, now and before go-live, that the log holds none:
+
+```bash
+sudo journalctl _COMM=sudo | grep -c -E '[0-9a-f]{64}|[A-Za-z0-9+/]{43}='      # 0
+```
+
+Then, as the script says:
+
+- **Copy `AXYON_SECRET_KEY` into the offline vault** (step 6). It can't be replaced: it seals every person's two-step sign-in key, the payment provider keys and client links, and a restored database is useless without it.
+
+  ```bash
+  sudo grep '^AXYON_SECRET_KEY=' deploy/.env     # copy the value into the vault, then clear the screen
+  ```
+
+  Never change it on a running system, and never put it anywhere else (chat, email, a ticket, a document).
+- **Copy the signing key's public half** (printed by the script, `-----BEGIN PUBLIC KEY-----` …) into the vault as `axyon-backup-signing.pub`. Restores check every backup against it. It isn't secret, but the copy you check with must be one you trust, so keep it offline, not only on the server.
+
+Then fill in **whose deployment this is**. These aren't secrets, so the script leaves them to you, and lists the ones still empty:
+
+```bash
+sudoedit deploy/.env
+```
+
+- `AXYON_DEPLOYMENT=private` is already there. Leave it: this stack is built for a private deployment.
+- `AXYON_OWNER_EMAIL`: the owner's address, the one they will sign in with. For RADD: `ian@radd.co.ke`.
+- `AXYON_ALLOWED_EMAIL_DOMAINS`: the email domains whose people may hold an account, comma-separated. For RADD: `radd.co.ke`. They are matched exactly (a sub-domain only if it is listed), and the owner's domain must be one of them.
+
+Docker Compose refuses every command until both are filled in. The API checks all three at every start and stops, saying why, on a value it can't read, an owner outside the domains, an example domain such as `example.com`, or a stand-in such as `<owner>@…`. Get the address right now: in step 12 the company is created for it, for good.
+
+### 6. The backup key pair (offline)
+
+On the **offline machine**, not the server:
+
+```bash
+age-keygen -o axyon-backup.key        # prints "Public key: age1…"
+```
+
+- `axyon-backup.key` is the **private key**. It decrypts every backup. It never goes to the server. Keep two copies offline, for example in a password manager vault that Ian controls and on an encrypted USB stick in a safe, together with `AXYON_SECRET_KEY` and `axyon-backup-signing.pub`.
+- The **public key** (`age1…`) can only encrypt. Put it on the server:
+
+  ```bash
+  sudo sed -i "s|^BACKUP_AGE_RECIPIENT=.*|BACKUP_AGE_RECIPIENT=age1…|" deploy/.env      # a public key: fine on a command line
+  ```
+
+### 7. Build the images
+
+```bash
+sudo sed -i "s|^AXYON_VERSION=.*|AXYON_VERSION=$(git rev-parse --short HEAD)|" deploy/.env
+dc build          # 5 to 15 minutes the first time
+sudo docker image ls | grep axyon
+```
+
+This makes `axyon-api:<version>` and `axyon-web:<version>`. No secret goes into either image: they are given secrets only when they start.
+
+### 8. Start the database (this creates the roles)
+
+```bash
+dc up -d postgres
+dc ps                     # wait for postgres to show "healthy" (up to a minute the first time)
+dc logs postgres | grep -i -E "error|axyon-bootstrap|axyon-restore-role"
+```
+
+On its very first start (an empty `pgdata` volume), Postgres runs `deploy/postgres/bootstrap.sql` and `restore-role.sql`, which create `axyon_owner`, `axyon_api`, the four roles the API switches between and `axyon_restore`, with the passwords from `.env`. Check:
+
+```bash
+dc exec postgres psql -U postgres -d axyon -c '\du axyon*' -c '\drg axyon_api'
+```
+
+`\du` must show `axyon_api` with **No inheritance**, and `\drg` its membership of `axyon_app`, `axyon_auth`, `axyon_provisioner` and `axyon_public` (with "SET", without "INHERIT"). See [Database roles](#database-roles) for what each is, and for a managed Postgres.
+
+### 9. Run the migrations
+
+```bash
+dc run --rm migrate
+```
+
+It prints each migration as it applies it, for example:
+
+```
+Axyon migrations: database axyon on postgres:5432 as axyon_owner; 11 in this build.
+0 applied, 11 pending.
+Applied 0001_foundation.sql in 412 ms (sha256 3f1c0e9a6b2d…)
+…
+Done: applied 11 migrations. The schema is up to date.
+```
+
+To check without changing anything (exit code 1 if anything is pending or wrong):
+
+```bash
+dc run --rm migrate node packages/api/dist/migrate.js --check
+```
+
+How the runner behaves:
+
+- It connects as **`axyon_owner`** (`MIGRATION_DATABASE_URL`) and refuses a superuser or a role with `BYPASSRLS`. To a database that isn't local or private, it insists on `sslmode=verify-full`.
+- Each migration runs in **its own transaction**, together with the row that records it: it is applied completely or not at all.
+- A **Postgres advisory lock** makes two deploys take turns; the second finds nothing left to do. (The lock belongs to the connection: connect directly, not through PgBouncer in transaction mode.)
+- Each applied migration is recorded in `axyon_schema_migrations` with its **SHA-256** (the same as `sha256sum` gives). If a file that was already applied has changed, the runner stops and changes nothing: put the old file back and make the change in a new migration.
+- A migration waits at most 30 seconds for a table lock (`MIGRATION_LOCK_TIMEOUT_MS`) and is then rolled back, so it never stalls the running API. Run it again when things are quieter.
+
+### 10. Start everything
+
+```bash
+dc up -d
+dc ps            # postgres, api, web, edge "healthy" or "running"; migrate "exited (0)"
+```
+
+`up` always runs `migrate` first; the API starts only if it succeeds, and the web server only once the API is healthy. The edge then asks Let's Encrypt for the certificate; watch it with `dc logs -f edge`.
+
+If the API keeps restarting, it is refusing to start: `dc logs api` says why, in plain sentences, each with the fix.
+
+Until step 12 the deployment has no company, and the API says so in its log ("This private deployment has no company yet…"). Nobody can create one from the web meanwhile: sign-up is closed from the first start.
+
+### 11. Check it
+
+From the server (`/health` and `/ready` are not reachable from outside, on purpose):
+
+```bash
+dc exec api node -e "fetch('http://127.0.0.1:8080/health').then(r=>r.text()).then(console.log)"   # {"ok":true}
+dc exec api node -e "fetch('http://127.0.0.1:8080/ready').then(r=>r.text()).then(console.log)"    # {"ok":true}
+dc logs api | grep "Start-up checks passed"
+dc logs api | grep "Private deployment for"
+```
+
+The last line must read, with the address and domains from `deploy/.env`:
+
+```
+Private deployment for ian@radd.co.ke: public sign-up closed, accounts limited to radd.co.ke.
+```
+
+If it says "Open platform" instead, or names another address, stop: `deploy/.env` is wrong.
+
+`/health` means the process is up; `/ready` means the database answers within 2 seconds (it returns 503 `{"ok":false}` otherwise). The container health checks use `/ready` for the API and the sign-in page for the web server.
+
+From your own computer:
+
+```bash
+curl -sI http://axyon.radd.co.ke | head -3                    # 308 redirect to https://
+curl -sI https://axyon.radd.co.ke/sign-in | grep -i -E "^HTTP|strict-transport|content-security"
+curl -s -o /dev/null -w "%{http_code}\n" https://axyon.radd.co.ke/health          # 404: the API's own addresses aren't public
+curl -s https://axyon.radd.co.ke/v1/auth/options; echo                            # {"signUp":"closed"}: the API says sign-up is closed
+curl -s -o /dev/null -w "%{http_code}\n" -X POST https://axyon.radd.co.ke/v1/signup   # 404: the edge refuses sign-up too
+nc -vz -w 5 <server IP> 8080; nc -vz -w 5 <server IP> 3000; nc -vz -w 5 <server IP> 5432   # all must fail
+```
+
+**Check the web server can't be reached around Caddy.** From another machine at the same provider (on the server's private network, if it has one), add a route to the bridge through the server and try it:
+
+```bash
+sudo ip route add 172.30.20.0/24 via <server's address on that network>
+nc -vz -w 5 172.30.20.10 3000      # must fail (time out)
+sudo ip route del 172.30.20.0/24
+```
+
+If it connects, stop: check the Docker version and the rule in step 2.
+
+**Check the API sees your real address, over IPv4 and over IPv6** (the most important check on this page; see [Client addresses](#client-addresses)). From a computer that has both (a phone hotspot usually does), with a made-up header to prove it is ignored:
+
+```bash
+curl -4 -s -o /dev/null -H "X-Forwarded-For: 203.0.113.9" https://axyon.radd.co.ke/v1/me
+curl -6 -s -o /dev/null -H "X-Forwarded-For: 203.0.113.9" https://axyon.radd.co.ke/v1/me
+```
+
+then on the server `dc logs --since 2m api | grep '/v1/me'`. The `ip` in the two lines must be **your own** IPv4 address and **your own** IPv6 address (`curl -4 ifconfig.co` and `curl -6 ifconfig.co` show them). Never `203.0.113.9`, never `172.30.x.x` or another private address. Also: `dc logs api | grep "private or missing client address"` must find nothing. If either check fails, stop: the sign-in limits can't tell visitors apart.
+
+### 12. The company and its owner
+
+RADD's company and the owner account for **ian@radd.co.ke** are made by **Ian himself**, on the server, with the set-up command (`npm run provision`). It is never done from the web: public sign-up is closed to everyone, the owner included, from the first start.
+
+The image has no npm, so in the API's container the command is the one `npm run provision` runs, `node packages/api/dist/provision.js`. It runs with the API's own settings from `deploy/.env`. It reads the password only from a terminal, typed and not shown: anything piped or redirected into it is refused before it reads, opens or looks up anything, so the password is never left in a shell history, a script or a file.
+
+1. Ian connects to the server over SSH himself, from his own computer, and goes to the code:
+   ```bash
+   cd /opt/axyon
+   sudo docker compose -f deploy/docker-compose.yml run --rm --no-deps api node packages/api/dist/provision.js
+   ```
+   (`docker compose run` gives the command a terminal: don't add `-T`, and don't pipe or redirect anything into it. `--no-deps` leaves the running stack alone.)
+2. It first prints the rules in force. Check them before going on: `Private deployment for ian@radd.co.ke: public sign-up closed, accounts limited to radd.co.ke.` If the address is wrong, press Ctrl-C, correct `deploy/.env` and `dc up -d api`, and start again.
+3. It asks for the company name (`RADD Limited`), the KRA PIN, his name, and a password, twice. He types the password from his password manager (12 characters or more; a short sentence works well). Nothing he types for it is shown.
+4. "Done. RADD Limited is set up and will never be charged." In the same transaction it records in the database that this deployment is private: from now on the database refuses any further company, for every role, and the command refuses to run again.
+5. He opens https://axyon.radd.co.ke/sign-in, signs in, scans the code with his authenticator app and enters a code: two-step sign-in is now on.
+6. He is shown **10 recovery codes once**. He keeps them offline (printed in a safe, or in his password manager), not on the server and not in email.
+7. Restart the API, so that it checks its settings against the record just made (it refuses to start if they disagree), and check:
+   ```bash
+   dc restart api && sleep 20
+   dc logs --since 1m api | grep -E "Private deployment for|no company yet|will not start"
+   # Only the "Private deployment for ian@radd.co.ke: …" line: no "no company yet", no "will not start".
+   curl -s https://axyon.radd.co.ke/v1/auth/options; echo                         # {"signUp":"closed"}
+   ```
+
+Nobody else runs this command, or types, sees or keeps his password, his authenticator code or his recovery codes. **No AI agent ever runs it or holds his credentials**, not even briefly. There is no "turn two-step off" switch for anyone, administrators included.
+
+Invitations (`/join/…`) are how everyone else joins, so Ian brings people in from Settings › People. Only addresses at `AXYON_ALLOWED_EMAIL_DOMAINS` can be invited.
+
+### 13. Backups
+
+Set up the nightly backup and its alerts now, before any real data goes in: see [Backups and the restore drill](#backups-and-the-restore-drill).
+
+---
+
+## Client addresses
+
+Sign-in limits (wrong passwords per address and email, and per address), the limits on public links and webhooks, and every audit log depend on the API knowing each visitor's real address. **This is the tested layout**:
+
+1. **Caddy runs on the host's own network** (`network_mode: host`). Visitors connect straight to it, over IPv4 or IPv6, so `{remote_host}` is their real address. (With a published port instead, Docker translates addresses; for IPv6 visitors on an IPv4-only Docker network it substitutes the bridge's own address, so every IPv6 visitor would look the same.)
+2. Caddy deletes any `X-Forwarded-For`, `Forwarded`, `X-Real-IP` and similar header the visitor sent, and sets `X-Forwarded-For` to `{remote_host}`.
+3. Caddy proxies to the web server at its fixed address on the `edge` network, `172.30.20.10:3000`. Nothing is published.
+4. Next.js passes `X-Forwarded-For` on unchanged (it only adds the header when it is missing).
+5. The API trusts `X-Forwarded-For` only from the web server's fixed address on the `backend` network (`AXYON_TRUST_PROXY=172.30.10.10`), and counts an IPv6 address by its /64.
+
+What the API's tests prove for this layout (`packages/api/test/deploy.test.ts`, "client addresses in the deployed layout"): requests arrive from `172.30.10.10` carrying the visitor's IPv4 or IPv6 address; a stranger's wrong passwords for the owner's email hold back only the stranger; a stranger rotating addresses inside one IPv6 /64 and through many emails is one address, capped at 50; a public-link visitor's 600 requests a minute are theirs alone; and if the edge ever passes a private address instead, there is no shared per-address bucket for one visitor to fill for everyone, and the API logs a warning ("private or missing client address") at once and every 15 minutes.
+
+What only a real server can show is the first step, so step 11's `curl -4` and `curl -6` check is required at first deployment and after any change to the edge, the firewall, the provider's network or Docker. If a CDN or load balancer is ever put in front, its address replaces the visitor's: Caddy then needs `trusted_proxies` for its ranges and `{client_ip}`.
+
+The API refuses to start with a trust setting that would let a client choose its own address (`AXYON_TRUST_PROXY=true`, a number of hops, or a range reaching the public internet) unless `AXYON_TRUST_PROXY_ACKNOWLEDGED=yes` is also set, and then warns at every start. The compose file uses the safe form; don't change it.
+
+---
+
+## Database roles
+
+| Role | Login | What it is for | Who has the password |
+| --- | --- | --- | --- |
+| `postgres` | yes | Administrator (superuser) of the bundled Postgres. Backups and emergencies only. | `deploy/.env` (`POSTGRES_PASSWORD`) |
+| `axyon_owner` | yes | Owns the schema; runs migrations. An ordinary role: not a superuser, no `BYPASSRLS`, can't create roles or databases. | `deploy/.env`, given to the **migrate job only** |
+| `axyon_api` | yes | The API's login. `NOINHERIT`: holds no rights of its own until it switches role. | `deploy/.env`, given to the **API only** |
+| `axyon_app` | no | Everything a signed-in person does, inside one company, under row-level security. | — |
+| `axyon_auth` | no | Sign-in and sessions; the only role that can read password hashes. | — |
+| `axyon_provisioner` | no | Creates a workspace, subscription and company: here, only for the set-up command (step 12). The only role that may read or write the database's record of a private deployment. | — |
+| `axyon_public` | no | Client links: may only call a few narrow functions. | — |
+| `axyon_restore` | socket only | `restore.sh` restores as it: not a superuser, so a restored backup can't run programs or read server files. `BYPASSRLS` to read back the copy; a member of `axyon_owner`. No password: it can't sign in over the network. | — |
+
+`deploy/postgres/bootstrap.sql` and `restore-role.sql` make them. They contain no password and are safe to run again. The postgres container keeps the two login passwords in its environment after first start (it is the administrator anyway); `deploy/rotate-db-password.sh` changes them.
+
+### Start-up checks
+
+Whatever `NODE_ENV` says, the API refuses to start, and says why, if:
+
+- `AXYON_DEPLOYMENT` is missing, blank or neither `private` nor `open`; `private` lacks `AXYON_OWNER_EMAIL` or `AXYON_ALLOWED_EMAIL_DOMAINS`; either is blank or can't be read; or the owner's domain isn't one of the allowed ones. Nothing falls back to open sign-up.
+- its settings disagree with the database's own record (written by the set-up command in step 12): the database belongs to a private deployment and the settings don't say private, or name another owner; or the settings say private and the database holds a company the set-up command didn't make; or the database can't be read, or lacks migration 0010.
+
+Unless `NODE_ENV` is `development` or `test` (a typo, "staging" or no `NODE_ENV` at all gets the checks; the image sets `production`), it also refuses to start, and says why, if:
+
+- `AXYON_OWNER_EMAIL` or `AXYON_ALLOWED_EMAIL_DOMAINS` holds a stand-in (`<owner>@…`, `REPLACE_ME`) or a domain kept for examples and tests (`example.com`, `.test` …), which development allows (the set-up command refuses these too);
+- `DATABASE_URL` is missing or malformed, still holds a placeholder, or points at a database that isn't local or private without exactly one `sslmode`, set to `verify-full`; or `MIGRATION_DATABASE_URL` has been given to the API (only the migrate job may have the owner's password);
+- `AXYON_SECRET_KEY` is missing, isn't 32 bytes of base64, or doesn't look random;
+- `AXYON_PUBLIC_URL` isn't a bare `https://` address (no path, no sign-in details, no trailing slash, not localhost);
+- `AXYON_PAYMENTS_DEMO` is set at all (it is a development setting);
+- `AXYON_TRUST_PROXY` can't be read, or would let a client choose its own address without `AXYON_TRUST_PROXY_ACKNOWLEDGED=yes` ([Client addresses](#client-addresses)); or `PORT` can't be read;
+- the database login is a superuser; has `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`; inherits the four roles' rights (isn't `NOINHERIT`); is missing one of them; can switch to any other role (the owner, an administrator, `pg_read_all_data`…); owns the database, the schema, a table or a function; holds rights of its own; or may create objects in the schema; or if any of the four roles can log in or has been given more than it should;
+- anything in the schema belongs to a role other than one ordinary owner (for example a table made by hand as `postgres`, whose functions would get round row-level security);
+- the schema has migrations pending, or an applied migration has changed since.
+
+A schema *newer* than the build (after a rollback) is allowed, with a note in the log.
+
+### A managed Postgres instead
+
+To use a managed PostgreSQL 17 (in Kenya, if the provider has one):
+
+1. Remove the `postgres` service and the `pgdata` volume from `deploy/docker-compose.yml`, and the `depends_on: postgres` entries.
+2. Create a database called `axyon`. As its administrator, with psql 15 or later:
+   ```bash
+   psql "postgres://ADMIN@HOST:5432/axyon?sslmode=verify-full" -f deploy/postgres/bootstrap.sql
+   psql "postgres://ADMIN@HOST:5432/axyon?sslmode=verify-full" -c '\password axyon_owner' -c '\password axyon_api'
+   ```
+   `\password` sends only a hash: the password is never shown, logged or kept in history. Put the same passwords in `deploy/.env` with `sudoedit` (not on a command line). If the administrator isn't a superuser it may first need `GRANT axyon_owner TO <administrator>` (revoke it afterwards). `restore-role.sql` needs a superuser; without one, restore with the provider's own tools and run `restore.sh`'s checks by hand.
+3. Change the host in `DATABASE_URL` and `MIGRATION_DATABASE_URL` and add TLS: `…@HOST:5432/axyon?sslmode=verify-full` (plus `&sslrootcert=/run/ca.pem` if the provider's CA isn't a public one, mounting that file in both services). Both refuse to start without `verify-full` to a host that isn't private. Connect directly, not through a pooler in transaction mode.
+4. Allow connections only from the server's address.
+5. Backups: see `BACKUP_DATABASE_URL` in `deploy/backup.sh`, and keep the provider's own backups switched on.
+
+---
+
+## Updates and rollback
+
+### Updating
+
+```bash
+cd /opt/axyon
+sudo git fetch && sudo git checkout <new commit or tag>
+sudo sed -i "s|^AXYON_VERSION=.*|AXYON_VERSION=$(git rev-parse --short HEAD)|" deploy/.env
+dc build --pull                  # --pull also picks up Node and Debian security fixes
+sudo deploy/backup.sh --manual   # a fresh backup just before the schema changes (kept apart from the nightly ones)
+dc up -d                         # runs migrate, then replaces api and web
+dc ps && dc logs --since 5m api | grep -E "Private deployment for|Start-up checks|will not start|SECURITY WARNING"
+```
+
+The API and web server are replaced one after the other: expect a few seconds of errors during the switch. Rebuild with `--pull` at least monthly even without code changes, and merge Dependabot's base-image updates, to pick up security fixes.
+
+A change to `deploy/caddy/Caddyfile` takes effect with `dc restart edge` (the edge has no admin endpoint to reload through).
+
+### Rolling back
+
+The previous images are still on the server under their old tag:
+
+```bash
+sudo docker image ls axyon-api                     # find the previous tag
+sudo sed -i "s|^AXYON_VERSION=.*|AXYON_VERSION=<previous tag>|" deploy/.env
+dc up -d
+```
+
+The older build sees migrations it doesn't know, logs a note and runs anyway. That is safe **only because migrations are written to keep the previous version working**: they add tables, columns and functions; they don't rename or drop what the previous version uses (that waits for a later release). If a release ever breaks that rule, rolling back means restoring the backup taken just before the update, losing everything since: say so in the release notes before deploying it.
+
+Keep the last three versions' images; remove older ones with `sudo docker image rm axyon-api:<tag> axyon-web:<tag>`.
+
+---
+
+## Backups and the restore drill
+
+### What happens every night
+
+`deploy/backup.sh`, run by a systemd timer at 02:30 Nairobi time:
+
+1. reads the schema's state (migrations recorded, tables with forced row-level security);
+2. runs `pg_dump` in custom format inside the Postgres container, as the administrator, and streams it straight into `age`, encrypted to the **public** key `BACKUP_AGE_RECIPIENT`, hashing it on the way (nothing unencrypted touches the disk);
+3. writes a **manifest** (the file's size and SHA-256, the dump's SHA-256, the schema's state, the time) and **signs** it with the signing key in `/etc/axyon` (outside the backup folder);
+4. keeps the newest backup of each of the last **14 days** in `daily/` and of each of the last **8 ISO weeks** in `weekly/`, however many runs a day (manual runs, `--manual`, go to `manual/`, last 10 kept, and never push a night out);
+5. runs `BACKUP_AFTER_HOOK` (copy off the server), and removes old backups **only after it succeeds**;
+6. pings `BACKUP_PING_URL` (a dead man's switch), and writes `last-success`.
+
+Each backup is three files: `axyon-<UTC time>.dump.age`, `….manifest`, `….manifest.sig`. It stops with an error, keeping nothing half-written and removing nothing, if anything fails; systemd then runs `deploy/alert.sh`, which posts to `ALERT_WEBHOOK_URL` and/or runs `ALERT_COMMAND`, and the ping service raises its own alarm when the pings stop. The server can't read its own backups (only the offline private key can), and nobody who can only write to the backup folder or the off-site copy can make one that a restore accepts.
+
+### Install it
+
+```bash
+sudo install -d -m 700 /var/backups/axyon
+sudo deploy/backup.sh                                  # a first run by hand: it should say "Backup OK … signed"
+sudo cp deploy/systemd/axyon-backup.service deploy/systemd/axyon-backup.timer deploy/systemd/axyon-alert@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now axyon-backup.timer
+systemctl list-timers axyon-backup.timer
+journalctl -u axyon-backup.service --since yesterday   # each night's result
+```
+
+(The unit files assume `/opt/axyon`; change them if the code lives elsewhere.)
+
+**Alerts.** Set `ALERT_WEBHOOK_URL` (a chat webhook that takes `{"text": "…"}`) and/or `ALERT_COMMAND` in `deploy/.env`, and `BACKUP_PING_URL` to a check at a dead man's switch service (healthchecks.io or similar: it alerts when the nightly ping doesn't arrive, which also covers the server being down). Test both by breaking a backup on purpose:
+
+```bash
+sudo systemctl set-environment BACKUP_DIR=relative-path
+sudo systemctl start axyon-backup.service            # fails: "BACKUP_DIR must be an absolute path"
+sudo systemctl unset-environment BACKUP_DIR
+```
+
+The alert must reach a person, and the ping service must show a failure.
+
+### Off the server
+
+A backup that lives only on the server dies with it. Copy each one somewhere else with `BACKUP_AFTER_HOOK`: a small script that is given the new file's path. For example, with an S3-compatible object store and `rclone` set up for root:
+
+```bash
+#!/bin/sh
+# /usr/local/bin/axyon-offsite (chmod 700), named in BACKUP_AFTER_HOOK
+set -eu
+for f in "$1" "$1.manifest" "$1.manifest.sig"; do rclone copy "$f" offsite:axyon-backups/; done
+```
+
+Give the off-site store its own retention (for example 90 days, plus monthly copies for longer), and credentials that can add files but not delete or replace them (object lock, if the store has it).
+
+### Where backups are kept
+
+> **To confirm with RADD's tax adviser before go-live.** The VAT Act, section 43, requires records to be kept **in Kenya**. Backups contain those records. Until the adviser says otherwise, keep the server and every off-site copy with providers whose storage is in Kenya, and ask the adviser: (a) whether encrypted copies held outside Kenya are acceptable; (b) how long records must be kept (commonly five years for tax records). The live database keeps every posted entry for good (append-only); 14 daily and 8 weekly backups cover only about two months, so longer-term copies (for example one a month, kept for the full period) may be needed.
+
+### The restore drill
+
+A backup that has never been restored is a hope, not a backup. Do the drill **before go-live**, then **monthly**, and after any change to the database or the backup scripts. It takes about 20 minutes.
+
+Do it on the **offline machine or another computer with Docker**, never on the production server (the private key must not go there):
+
+```bash
+# 1. A copy of the code, one backup with its manifest and signature, and the two offline keys.
+git clone <repository address> axyon-drill && cd axyon-drill
+scp you@server:'/var/backups/axyon/daily/axyon-<timestamp>.dump.age*' .     # three files
+
+# 2. A throwaway Postgres from the same compose file (any passwords; nothing else starts). Compose
+#    wants every setting it names, so the deployment's own three are here too, as on the server.
+(umask 077; cat > deploy/.env <<EOF
+POSTGRES_PASSWORD=$(openssl rand -hex 16)
+AXYON_OWNER_DB_PASSWORD=$(openssl rand -hex 16)
+AXYON_API_DB_PASSWORD=$(openssl rand -hex 16)
+AXYON_SECRET_KEY=$(openssl rand -base64 32)
+AXYON_DEPLOYMENT=private
+AXYON_OWNER_EMAIL=ian@radd.co.ke
+AXYON_ALLOWED_EMAIL_DOMAINS=radd.co.ke
+EOF
+)
+docker compose -f deploy/docker-compose.yml up -d postgres
+
+# 3. Verify, restore and check.
+deploy/restore.sh --signer /path/to/axyon-backup-signing.pub --identity /path/to/axyon-backup.key axyon-<timestamp>.dump.age
+```
+
+`restore.sh` first checks the manifest's **signature** against the offline public key and the file's size and **SHA-256** against the manifest, and refuses before decrypting anything if either fails. Then it decrypts and restores into a new database `axyon_restore_check` in one transaction, **as `axyon_restore`, not as a superuser**, and checks the copy as that role: the migrations and the tables with forced row-level security match the manifest, everything belongs to `axyon_owner`, and **every journal entry balances**. It never writes over a database that has tables in it.
+
+Write the result in the drill log (date, backup file, how long the restore took, the counts, who did it, pass or fail). Then remove everything:
+
+```bash
+docker compose -f deploy/docker-compose.yml down -v && cd .. && rm -rf axyon-drill
+```
+
+A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault into the drill's `deploy/.env`, start the whole stack locally, and sign in as a test person, to prove the key and the data belong together. The owner's address and the domains must be the server's: the API checks them against the restored database's record of the deployment, and refuses to start if they differ.
+
+### Disaster recovery (a new server)
+
+1. Steps 1 to 8 of [First deployment](#first-deployment) on the new server, but in step 5 first put the **original `AXYON_SECRET_KEY`** from the vault into `deploy/.env`, then run `gen-secrets.sh` (it keeps a value that is already there):
+   ```bash
+   sudo install -m 600 deploy/.env.example deploy/.env
+   sudoedit deploy/.env                 # paste the original value after AXYON_SECRET_KEY=, and fill in
+                                        # AXYON_OWNER_EMAIL and AXYON_ALLOWED_EMAIL_DOMAINS as before
+   sudo deploy/gen-secrets.sh
+   ```
+   The owner's address must be the one the company was set up for: the API checks it against the restored database and refuses to start if it differs.
+2. Copy the backup's `.manifest` and `.manifest.sig` to the new server (they hold nothing secret), for example into `/root/`. On your offline machine, decrypt and stream the backup itself; the key stays with you, and the server holds what arrives encrypted to a one-off key in memory until it matches the signed manifest:
+   ```bash
+   age -d -i axyon-backup.key axyon-<timestamp>.dump.age | ssh you@new-server \
+     'cd /opt/axyon && sudo deploy/restore.sh --signer /root/axyon-backup-signing.pub --manifest /root/axyon-<timestamp>.dump.age.manifest --into axyon -'
+   ```
+   (Copy `axyon-backup-signing.pub` from the vault too. `sudo` can't ask for a password here, since the data is using the connection, so give your user a temporary `NOPASSWD` rule for `/opt/axyon/deploy/restore.sh` and remove it afterwards.)
+3. `dc up -d`: the migrate job finds everything already applied, and the API starts. Don't run the set-up command (step 12): the restored database already has its company and its record of the deployment, and the command would refuse anyway.
+4. Point DNS at the new server; check as in step 11; take a backup.
+
+---
+
+## Logs and monitoring
+
+**Logs.** `dc logs -f api` (or `web`, `edge`, `postgres`, `migrate`). Each container keeps at most 5 files of 10 MB. The API writes one JSON line per request with the client's address; it never writes cookies, session tokens or `Authorization` headers, and hides the secret part of client links, invitations and M-Pesa callback addresses. The edge keeps **no access log**, because those addresses carry their secret in the URL; the API's own log covers every `/v1` request. Those 50 MB roll over after a few hundred thousand requests, and they live only on the server: before go-live, ship container logs off the server (a log service or a second machine) so that an incident can still be investigated if the server is lost or tampered with.
+
+**What to watch** (an uptime service such as UptimeRobot or a self-hosted Uptime Kuma is enough to start):
+
+| Check | How | Alert when |
+| --- | --- | --- |
+| The site answers | `https://axyon.radd.co.ke/sign-in` from outside, every minute | not 200 for 3 minutes |
+| Certificate | the same check's certificate expiry | under 14 days (Caddy renews at 30) |
+| Containers healthy | `docker compose ps` on the server, or `docker inspect --format '{{.State.Health.Status}}' axyon-api-1` | anything not healthy |
+| Backups ran | `BACKUP_PING_URL` (dead man's switch) and `OnFailure` alerts | no ping for 26 hours, or any failure |
+| Disk | `df -h /var/lib/docker /var/backups` | above 80% |
+| Refused start-ups and warnings | `dc logs api \| grep -E "will not start\|SECURITY WARNING\|private or missing client address"` | any |
+
+Decide **who is called** when an alert fires, and write the name and number in the go-live checklist.
+
+Sign-in pauses and recovery-code use are in the per-person audit log (`user_audit_log`); company changes in `audit_log`.
+
+---
+
+## In an incident
+
+**End every session** (everyone must sign in again, with their second step):
+
+```bash
+dc exec postgres psql -U postgres -d axyon -c "update sessions set revoked_at = now() where revoked_at is null"
+```
+
+**Give a database login a new password** (Postgres and `deploy/.env` together, nothing on a command line):
+
+```bash
+sudo deploy/rotate-db-password.sh axyon_api && dc up -d --no-deps api
+sudo deploy/rotate-db-password.sh axyon_owner         # used by the next migrate run
+```
+
+**If `AXYON_SECRET_KEY` may have leaked**, every sealed value (authenticator keys, payment provider keys) must be treated as exposed: there is no re-sealing tool yet. Rotate the payment providers' keys at Paystack and Safaricom, and ask everyone to move two-step sign-in to a new authenticator (Settings › Sign-in and security).
+
+**If the backup signing key may have leaked**, make a new one (`sudo mv /etc/axyon/backup-signing.key /etc/axyon/backup-signing.key.old && sudo deploy/gen-secrets.sh`), keep its new public half offline, and treat backups made after the suspected leak as unverified.
+
+Keep a record: what happened, when, what was done, by whom.
+
+---
+
+## Payments go-live
+
+Online payments (Paystack, M-Pesa) need, before real money goes through:
+
+- [ ] **A public https address.** Paystack's webhooks and Safaricom's M-Pesa callbacks must reach `https://axyon.radd.co.ke`. `AXYON_PUBLIC_URL` is set from `AXYON_DOMAIN` in the compose file; the API refuses anything but a bare `https://` address.
+- [ ] **`AXYON_PAYMENTS_DEMO` unset.** It isn't in the compose file, and the API refuses to start if it is set.
+- [ ] **The edge overwrites `X-Forwarded-For` with the real address**, over IPv4 and IPv6 (step 11), and `AXYON_TRUST_PROXY` is the web server's address (it is, in the compose file).
+- [ ] **The API can reach out** to `api.paystack.co` and `api.safaricom.co.ke` over https (the `outbound` network). Check: `dc exec api node -e "fetch('https://api.paystack.co').then(r=>console.log(r.status))"`.
+- [ ] **Keys entered by the owner only**, in Settings › Online payments: Paystack secret key and webhook signing secret; Daraja consumer key and secret, shortcode and passkey. Keys are sealed with `AXYON_SECRET_KEY` and never shown again.
+- [ ] **Paystack webhook** set to the address shown on that page (`https://axyon.radd.co.ke/v1/webhooks/paystack/…`).
+- [ ] **Sandbox first**, then one small live payment of each kind (card and M-Pesa) end to end: paid, posted to the ledger, receipt shown, and nothing posted twice when the provider retries.
+- [ ] **Decide about payments still open after an hour.** There is no scheduled sweep yet: today they are re-checked when the client returns or the provider retries (`docs/DECISIONS.md`).
+
+---
+
+## Go-live checklist (Gate 1, A8 cutover)
+
+Tick each item, with the date and who checked it.
+
+**Server and network**
+- [ ] Server in Kenya (or the adviser has confirmed otherwise); disk encryption at rest confirmed with the provider.
+- [ ] SSH by key only; root login off; password login off; unattended security updates on; clock synchronised.
+- [ ] Firewall: only 22, 80 and 443 open, at the server and at the provider, for IPv4 and IPv6; ports 3000, 8080 and 5432 not reachable from outside (step 11).
+- [ ] Docker Engine 28.0 or later; the `DOCKER-USER` rule for `axyon-edge` in place; from another machine with a route to `172.30.20.0/24`, the web server doesn't answer (step 11). Nothing else runs on the server.
+- [ ] DNS `A` (and `AAAA`) for `axyon.radd.co.ke` points at the server; `CAA` allows only Let's Encrypt; certificate issued; http redirects to https; HSTS header present.
+- [ ] **Client addresses**: over IPv4 and over IPv6, the API log shows the tester's own address, never a forged or private one; no "private or missing client address" warning (step 11).
+
+**Application**
+- [ ] Images built from the release commit; `AXYON_VERSION` set to it. CI's `images` job (digest-pinned bases, image scan, no secrets in images) passed for that commit.
+- [ ] `deploy/.env` made by `gen-secrets.sh`: `chmod 600`, root-owned, not in git. **No secret in sudo's log** (`journalctl _COMM=sudo` check, step 5).
+- [ ] `AXYON_SECRET_KEY`, the age private key and the signing key's public half in the offline vault, in two places, and Ian knows where.
+- [ ] Migrations applied; `migrate --check` says up to date.
+- [ ] API log shows "Start-up checks passed" and no "SECURITY WARNING"; all containers healthy; `/ready` answers `{"ok":true}`.
+- [ ] **Private deployment**: the API's start-up log reads `Private deployment for ian@radd.co.ke: public sign-up closed, accounts limited to radd.co.ke.` (`dc logs api | grep "Private deployment for"`), and nothing says "no company yet" since the restart in step 12.
+- [ ] Sign-up is closed: `https://axyon.radd.co.ke/v1/auth/options` answers `{"signUp":"closed"}`, and `POST /v1/signup` answers 404 from the edge (step 11).
+- [ ] Ian ran the set-up command himself, at a terminal on the server, and created RADD's company (step 12); he signed in, set up two-step sign-in and stored his recovery codes offline. No agent or other person ran the command or has his credentials.
+
+**Data safety**
+- [ ] Nightly backup timer enabled; first backup taken and **signed**; `last-success` recent.
+- [ ] Alerts tested by breaking a backup on purpose: the `OnFailure` alert reached a person, and the dead man's switch showed the failure.
+- [ ] Off-site copy working (`BACKUP_AFTER_HOOK`, all three files), in Kenya unless the adviser has confirmed otherwise, with credentials that can't delete or replace.
+- [ ] Restore drill done on a separate machine: signature verified, restored as `axyon_restore`, schema matched the manifest, ledger balanced; written in the drill log.
+- [ ] Tax adviser asked about VAT Act s.43 (records in Kenya) and how long backups must be kept.
+
+**Payments** (if going live with online payments)
+- [ ] Every item in [Payments go-live](#payments-go-live).
+
+**Monitoring and response**
+- [ ] Uptime check, certificate expiry, backup ping, disk alerts set up.
+- [ ] Container logs shipped off the server.
+- [ ] Who is called when an alert fires, and their number: ____________________.
+- [ ] The people on call know [In an incident](#in-an-incident): ending every session, rotating database passwords.
+
+**Sign-off**
+- [ ] Independent security review passed.
+- [ ] Ian approves go-live.
+
+---
+
+## Reference
+
+### Settings
+
+| Setting | Where | Notes |
+| --- | --- | --- |
+| `AXYON_DOMAIN` | `.env` | `axyon.radd.co.ke`. Sets the certificate and `AXYON_PUBLIC_URL`. |
+| `AXYON_VERSION` | `.env` | Image tag: the git commit deployed. |
+| `POSTGRES_PASSWORD`, `AXYON_OWNER_DB_PASSWORD`, `AXYON_API_DB_PASSWORD` | `.env` | Made by `gen-secrets.sh`; changed by `rotate-db-password.sh`. |
+| `AXYON_SECRET_KEY` | `.env` | Made by `gen-secrets.sh`. Irreplaceable: keep offline too. |
+| `AXYON_DEPLOYMENT` | `.env` | `private`: this stack is a private deployment. The API does not start without it. |
+| `AXYON_OWNER_EMAIL` | `.env` | The owner's address (`ian@radd.co.ke`). Filled in by you (step 5), never by `gen-secrets.sh`. The company is created for it in step 12, for good. |
+| `AXYON_ALLOWED_EMAIL_DOMAINS` | `.env` | `radd.co.ke`: the only email domain whose people may hold an account. Filled in by you (step 5). |
+| `BACKUP_AGE_RECIPIENT` | `.env` | The age **public** key. |
+| `BACKUP_SIGNING_KEY` | `.env` | Default `/etc/axyon/backup-signing.key`. Never inside `BACKUP_DIR`. |
+| `BACKUP_DIR`, `BACKUP_KEEP_DAILY`, `BACKUP_KEEP_WEEKLY`, `BACKUP_KEEP_MANUAL`, `BACKUP_AFTER_HOOK`, `BACKUP_PING_URL` | `.env` | See `deploy/backup.sh`. |
+| `ALERT_WEBHOOK_URL`, `ALERT_COMMAND` | `.env` | See `deploy/alert.sh`. |
+| `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `AXYON_PUBLIC_URL`, `AXYON_TRUST_PROXY`, `NODE_ENV` | compose file | Built from the values above. |
+| `AXYON_TRUST_PROXY_ACKNOWLEDGED` | not set | Only `yes` accepts a trust setting that lets a client choose its address. Don't. |
+| `AXYON_API_URL` | build argument | `http://api:8080`. Next.js fixes it into the web image when it is built. |
+| `MIGRATION_LOCK_TIMEOUT_MS` | migrate job | Default 30000. |
+
+### Useful commands
+
+```bash
+dc ps                                              # what is running, and its health
+dc logs -f --since 10m api                         # follow the API's log
+dc run --rm migrate node packages/api/dist/migrate.js --check
+dc restart edge                                    # after changing the Caddyfile
+dc exec postgres psql -U postgres -d axyon         # an administrator's SQL prompt: careful
+dc restart api                                     # restart one service
+dc down                                            # stop everything (data stays in the volumes)
+```
+
+Never run `dc down -v` on the server: `-v` deletes the database volume.

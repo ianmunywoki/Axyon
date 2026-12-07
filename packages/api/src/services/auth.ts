@@ -1,9 +1,10 @@
 import type { Deps } from '../deps.js';
-import { ApiError, conflict, tooMany, unauthorised } from '../errors.js';
+import { ApiError, badRequest, conflict, tooMany, unauthorised } from '../errors.js';
 import { clientAddress, type ClientAddress } from '../security/client-address.js';
 import { newToken, tokenHash } from '../security/crypto.js';
-import { burnPasswordCheck, hashPassword, verifyPassword } from '../security/password.js';
+import { brokenPasswordRule, burnPasswordCheck, hashPassword, MAX_PASSWORD_LENGTH, MIN_DISTINCT_CHARACTERS, MIN_PASSWORD_LENGTH, verifyPassword, type PasswordRule } from '../security/password.js';
 import { newRecoveryCodes, normaliseRecoveryCode } from '../security/recovery.js';
+import { takePasswordCheckSlot, type Attempt } from '../security/throttle.js';
 import { newTotpSecret, otpauthUri, verifyTotp } from '../security/totp.js';
 import { canonicalEmail, emailAllowed } from '../tenancy.js';
 import type { Sql } from '../db.js';
@@ -20,6 +21,8 @@ export interface Session {
   /** How this session passed its second step (null before it has). */
   secondStep: SecondStepMethod | null;
   mfaPassedAt: string | null;
+  /** The password it was signed in with (user_credentials.password_version); a change makes it worthless. */
+  passwordVersion: number;
 }
 
 export interface RequestMeta {
@@ -38,16 +41,29 @@ const pendingContext = (userId: string) => `totp-pending:${userId}`;
 const PENDING_MS = 10 * 60 * 1000;
 const RECENT_RECOVERY_MS = 10 * 60 * 1000;
 
-/** A new session. `secondStep` null: only the password has been checked. */
-async function createSession(sql: Sql, deps: Deps, userId: string, secondStep: SecondStepMethod | null, meta: RequestMeta): Promise<string> {
+/**
+ * A new session, belonging to password version `passwordVersion` (read on the locked credentials
+ * row by the caller). `secondStep` null: only the password has been checked. `passedAt`: when the
+ * second step was passed, if not now (a session replaced without a new second step keeps its time).
+ */
+async function createSession(sql: Sql, deps: Deps, userId: string, passwordVersion: number, secondStep: SecondStepMethod | null, meta: RequestMeta, passedAt?: string): Promise<string> {
   const token = newToken();
   const now = deps.now();
   await sql.query(
-    `insert into sessions (token_hash, user_id, mfa_passed, second_step_method, mfa_passed_at, created_at, last_seen_at, expires_at, ip, user_agent)
-     values (decode($1, 'hex'), $2::uuid, $3, $4, case when $3 then $5::timestamptz end, $5::timestamptz, $5::timestamptz, $6::timestamptz, $7, $8)`,
-    [hex(tokenHash(token)), userId, secondStep !== null, secondStep, now.toISOString(), new Date(now.getTime() + deps.session.maxAgeMs).toISOString(), meta.ip ?? null, meta.userAgent?.slice(0, 300) ?? null],
+    `insert into sessions (token_hash, user_id, mfa_passed, second_step_method, mfa_passed_at, created_at, last_seen_at, expires_at, ip, user_agent, password_version)
+     values (decode($1, 'hex'), $2::uuid, $3, $4, case when $3 then coalesce($9::timestamptz, $5::timestamptz) end, $5::timestamptz, $5::timestamptz, $6::timestamptz, $7, $8, $10::int)`,
+    [hex(tokenHash(token)), userId, secondStep !== null, secondStep, now.toISOString(), new Date(now.getTime() + deps.session.maxAgeMs).toISOString(), meta.ip ?? null, meta.userAgent?.slice(0, 300) ?? null, passedAt ?? null, passwordVersion],
   );
   return token;
+}
+
+/**
+ * Refuse a session signed in with a password that has since been changed (Fable v6 M1), before it
+ * can count for anything, a wrong code included. resolveSession already refuses such sessions; this
+ * closes the moment between that look-up and the locked credentials row.
+ */
+function assertSamePassword(cred: { password_version: number }, session: Session): void {
+  if (cred.password_version !== session.passwordVersion) throw unauthorised('SIGNED_OUT', 'This sign-in has ended. Sign in again.');
 }
 
 const isLocked = (lockedUntil: Date | string | null, deps: Deps) => Boolean(lockedUntil && new Date(lockedUntil).getTime() > deps.now().getTime());
@@ -74,22 +90,30 @@ function assertNotLocked(lockedUntil: Date | string | null, deps: Deps): void {
  * address (see security/throttle.ts), which a stranger can't use to keep the owner out. Each attempt
  * is counted as it arrives, before the slow check, and a right password takes it back. A wrong
  * password gets the same answer, after the same work, whether the email is unknown, known or locked.
- * Only someone with the right password learns that the account is locked.
+ * Only someone with the right password learns that the account is locked; while it is, a right
+ * password keeps its attempt counted too, so it can't be used to run hashes without limit (Fable v6 L3).
  *
  * An address at an email domain this deployment does not accept is treated as an unknown email,
  * whether or not an account exists for it: the same count, the same lookup, the same slow check,
  * the same answer. Its password is never checked, so nothing can be learned about that account.
+ *
+ * The password is checked outside any transaction, so the last transaction makes sure it is still
+ * the account's password (Fable v6 M1): a change that landed meanwhile means this sign-in used a
+ * password the account no longer has. It gets the wrong-password answer and creates nothing.
  */
 export async function login(deps: Deps, email: string, password: string, meta: RequestMeta): Promise<{ token: string; mfaEnrolled: boolean }> {
   const normalised = canonicalEmail(deps.tenancy, email);
   const allowed = emailAllowed(deps.tenancy, normalised);
-  const attempt = deps.signInThrottle.begin(meta.client ?? clientAddress(meta.ip), normalised);
-  if (!attempt) throw tooMany('Too many sign-in attempts. Wait 15 minutes and try again.');
-
+  // A password-check slot first: a flood past the process's limit is refused before it is counted
+  // or remembered (Fable v6 L3, L4).
+  const release = takePasswordCheckSlot(deps.signInThrottle);
+  let attempt: Attempt | null = null;
   let row: { id: string; password_hash: string; totp_enabled: boolean } | undefined;
   let ok = false;
   let upgraded: string | null = null;
   try {
+    attempt = deps.signInThrottle.begin(meta.client ?? clientAddress(meta.ip), normalised);
+    if (!attempt) throw tooMany('Too many sign-in attempts. Wait 15 minutes and try again.');
     row = await deps.db.run('axyon_auth', {}, async (sql) => {
       const { rows } = await sql.query<{ id: string; password_hash: string; totp_enabled: boolean }>(
         `select u.id, c.password_hash, c.totp_enabled
@@ -107,43 +131,65 @@ export async function login(deps: Deps, email: string, password: string, meta: R
       if (ok && result.needsRehash) upgraded = await hashPassword(String(password), deps.passwordParams);
     }
   } catch (err) {
-    attempt.cancel();
+    attempt?.cancel();
     throw err;
+  } finally {
+    release();
   }
   // A wrong password (or an unknown or outside email) keeps its attempt counted.
   if (!row || !allowed || !ok) throw unauthorised('INVALID_CREDENTIALS', GENERIC);
-  attempt.passed();
   const user = row;
+  const counted = attempt!;
 
-  // The lock is read again on the locked row, after the slow password check: a lock set by wrong
-  // codes meanwhile still holds. Nothing here ever clears a lock or the count of wrong codes.
-  const outcome = await deps.db.run('axyon_auth', {}, async (sql) => {
-    const { rows } = await sql.query<{ locked_until: Date | null }>(`select locked_until from user_credentials where user_id = $1::uuid for update`, [user.id]);
-    const lockedUntil = rows[0]?.locked_until ?? null;
-    if (lockedUntil && isLocked(lockedUntil, deps)) return { locked: lockedUntil, token: null };
-    if (upgraded) await sql.query(`update user_credentials set password_hash = $2 where user_id = $1::uuid`, [user.id, upgraded]);
-    return { locked: null, token: await createSession(sql, deps, user.id, null, meta) };
-  });
-  if (outcome.token === null) throw lockedError(outcome.locked!, deps);
+  // On the locked row, after the slow password check: the hash must still be the one checked, and a
+  // lock set by wrong codes meanwhile still holds. Nothing here ever clears a lock or the count of
+  // wrong codes. A re-hash with today's settings is written only over the hash it replaces.
+  let outcome: { stale: true } | { locked: Date } | { token: string };
+  try {
+    outcome = await deps.db.run('axyon_auth', {}, async (sql) => {
+      const { rows } = await sql.query<{ password_hash: string; password_version: number; locked_until: Date | null }>(
+        `select password_hash, password_version, locked_until from user_credentials where user_id = $1::uuid for update`,
+        [user.id],
+      );
+      const cred = rows[0];
+      if (!cred || cred.password_hash !== user.password_hash) return { stale: true as const };
+      if (cred.locked_until && isLocked(cred.locked_until, deps)) return { locked: cred.locked_until };
+      if (upgraded) {
+        await sql.query(`update user_credentials set password_hash = $2 where user_id = $1::uuid and password_hash = $3`, [user.id, upgraded, user.password_hash]);
+      }
+      return { token: await createSession(sql, deps, user.id, cred.password_version, null, meta) };
+    });
+  } catch (err) {
+    counted.cancel();
+    throw err;
+  }
+  // Changed meanwhile: the password given is no longer this account's, so its attempt stays counted.
+  if ('stale' in outcome) throw unauthorised('INVALID_CREDENTIALS', GENERIC);
+  if ('locked' in outcome) throw lockedError(outcome.locked, deps);
+  counted.passed();
   return { token: outcome.token, mfaEnrolled: user.totp_enabled };
 }
 
-/** Look up the session behind a token. Expired, idle, revoked or unknown tokens all return null. */
+/**
+ * Look up the session behind a token. Expired, idle, revoked or unknown tokens all return null, and
+ * so does a session signed in with a password that has since been changed.
+ */
 export async function resolveSession(deps: Deps, token: string | undefined): Promise<Session | null> {
   if (!token || token.length < 32 || token.length > 128) return null;
   const now = deps.now();
   return deps.db.run('axyon_auth', {}, async (sql) => {
     const { rows } = await sql.query<{
       id: string; user_id: string; email: string; display_name: string; mfa_passed: boolean; totp_enabled: boolean;
-      second_step_method: SecondStepMethod | null; mfa_passed_at: Date | null;
+      second_step_method: SecondStepMethod | null; mfa_passed_at: Date | null; password_version: number;
     }>(
-      `select s.id, s.user_id, u.email, u.display_name, s.mfa_passed, coalesce(c.totp_enabled, false) as totp_enabled,
-              s.second_step_method, s.mfa_passed_at
+      `select s.id, s.user_id, u.email, u.display_name, s.mfa_passed, c.totp_enabled,
+              s.second_step_method, s.mfa_passed_at, s.password_version
          from sessions s
          join users u on u.id = s.user_id
-         left join user_credentials c on c.user_id = s.user_id
+         join user_credentials c on c.user_id = s.user_id
         where s.token_hash = decode($1, 'hex')
           and s.revoked_at is null
+          and s.password_version = c.password_version
           and s.expires_at > $2::timestamptz
           and s.last_seen_at > $3::timestamptz`,
       [hex(tokenHash(token)), now.toISOString(), new Date(now.getTime() - deps.session.idleMs).toISOString()],
@@ -156,6 +202,7 @@ export async function resolveSession(deps: Deps, token: string | undefined): Pro
     return {
       id: s.id, userId: s.user_id, email: s.email, displayName: s.display_name, mfaPassed: s.mfa_passed, mfaEnrolled: s.totp_enabled,
       secondStep: s.second_step_method, mfaPassedAt: s.mfa_passed_at ? new Date(s.mfa_passed_at).toISOString() : null,
+      passwordVersion: s.password_version,
     };
   });
 }
@@ -185,20 +232,24 @@ interface SecondStep {
   totp_pending_session_id: string | null;
   totp_pending_via: string | null;
   totp_pending_attempts: number;
+  password_version: number;
 }
 
 /**
  * A person's second-step state, locked for the rest of the transaction. Every code attempt (TOTP or
  * recovery, at sign-in or step-up) takes this lock first, so attempts for one person are checked and
- * counted one at a time and parallel guesses can't slip past the lockout.
+ * counted one at a time and parallel guesses can't slip past the lockout. A session signed in with a
+ * password that has since been changed is refused here, before anything is checked or counted.
  */
-async function lockSecondStep(sql: Sql, userId: string): Promise<SecondStep | undefined> {
+async function lockSecondStep(sql: Sql, session: Session): Promise<SecondStep | undefined> {
   const { rows } = await sql.query<SecondStep>(
     `select totp_secret, totp_enabled, totp_last_step::text as totp_last_step, locked_until, second_step_failures, lock_count,
-            totp_pending_secret, totp_pending_expires_at, totp_pending_session_id, totp_pending_via, totp_pending_attempts
+            totp_pending_secret, totp_pending_expires_at, totp_pending_session_id, totp_pending_via, totp_pending_attempts,
+            password_version
        from user_credentials where user_id = $1::uuid for update`,
-    [userId],
+    [session.userId],
   );
+  if (rows[0]) assertSamePassword(rows[0], session);
   return rows[0];
 }
 
@@ -279,10 +330,13 @@ async function endOtherSessions(sql: Sql, deps: Deps, session: Session): Promise
   return rows.length;
 }
 
-/** End the current session and issue a fully signed-in one, recording how the second step was passed. */
+/**
+ * End the current session and issue a fully signed-in one, recording how the second step was passed.
+ * Call inside lockSecondStep's transaction, which has checked the session's password is still current.
+ */
 async function passSecondStep(sql: Sql, deps: Deps, session: Session, method: SecondStepMethod, meta: RequestMeta): Promise<string> {
   await sql.query(`update sessions set revoked_at = $2::timestamptz where id = $1::uuid`, [session.id, deps.now().toISOString()]);
-  return createSession(sql, deps, session.userId, method, meta);
+  return createSession(sql, deps, session.userId, session.passwordVersion, method, meta);
 }
 
 export interface MfaResult {
@@ -298,7 +352,7 @@ export interface MfaResult {
  */
 export async function verifyMfa(deps: Deps, session: Session, code: string, meta: RequestMeta): Promise<MfaResult> {
   const result = await deps.db.run('axyon_auth', {}, async (sql) => {
-    const cred = await lockSecondStep(sql, session.userId);
+    const cred = await lockSecondStep(sql, session);
     if (!cred?.totp_secret) throw conflict('MFA_NOT_STARTED', 'Set up your authenticator app first');
     assertNotLocked(cred.locked_until, deps);
 
@@ -334,7 +388,7 @@ export async function verifyMfa(deps: Deps, session: Session, code: string, meta
 export async function verifyRecoveryCode(deps: Deps, session: Session, code: unknown, meta: RequestMeta): Promise<{ token: string; remaining: number; signedOutOthers: number }> {
   const normalised = normaliseRecoveryCode(code);
   const result = await deps.db.run('axyon_auth', {}, async (sql) => {
-    const cred = await lockSecondStep(sql, session.userId);
+    const cred = await lockSecondStep(sql, session);
     if (!cred?.totp_enabled) throw conflict('MFA_NOT_STARTED', 'Set up your authenticator app first');
     assertNotLocked(cred.locked_until, deps);
 
@@ -386,7 +440,7 @@ export async function recoveryCodeStatus(deps: Deps, session: Session): Promise<
  */
 export async function regenerateRecoveryCodes(deps: Deps, session: Session, code: unknown, meta: RequestMeta): Promise<{ codes: string[]; remaining: number; createdAt: string }> {
   const result = await deps.db.run('axyon_auth', {}, async (sql) => {
-    const cred = await lockSecondStep(sql, session.userId);
+    const cred = await lockSecondStep(sql, session);
     if (!cred?.totp_enabled) throw conflict('MFA_NOT_STARTED', 'Set up your authenticator app first');
     assertNotLocked(cred.locked_until, deps);
 
@@ -427,36 +481,31 @@ export async function startAuthenticatorReplacement(
   input: { password?: unknown; code?: unknown; recoveryCode?: unknown },
   meta: RequestMeta,
 ): Promise<{ secret: string; otpauthUri: string; expiresAt: string; via: ReplaceVia }> {
-  // The password first, so a wrong one never spends a recovery code. Wrong ones are limited per
-  // person, not per address: here the thing that could be stolen is the session, which can come from
-  // anywhere. A session that runs into the limit is ended.
-  const attempt = deps.signInThrottle.beginStepUp(session.userId, session.id);
-  if (!attempt) {
-    if (deps.signInThrottle.stepUpTriedBy(session.id)) throw await endForWrongPasswords(deps, session, meta);
-    throw tooMany('Too many wrong passwords for this account. Wait 15 minutes and try again.');
-  }
+  // Every way on is refused while sign-in is paused, so say so before any slow work (Fable v6 L3).
+  await refuseIfPaused(deps, session);
+  // The password first, so a wrong one never spends a recovery code.
+  const release = takePasswordCheckSlot(deps.signInThrottle);
+  let attempt: Attempt;
   let passwordOk = false;
   try {
-    const hash = await deps.db.run('axyon_auth', {}, async (sql) => {
-      const { rows } = await sql.query<{ password_hash: string }>(`select password_hash from user_credentials where user_id = $1::uuid`, [session.userId]);
-      return rows[0]?.password_hash;
-    });
-    passwordOk = Boolean(hash) && (await verifyPassword(String(input.password ?? ''), hash!, deps.passwordParams)).ok;
-  } catch (err) {
-    attempt.cancel();
-    throw err;
+    attempt = await beginPasswordRecheck(deps, session, meta);
+    try {
+      const stored = await storedPassword(deps, session.userId);
+      passwordOk = Boolean(stored) && (await verifyPassword(String(input.password ?? ''), stored!.hash, deps.passwordParams)).ok;
+    } catch (err) {
+      attempt.cancel();
+      throw err;
+    }
+  } finally {
+    release();
   }
-  if (!passwordOk) {
-    await deps.db.run('axyon_auth', {}, (sql) => auditUser(sql, deps, session.userId, 'mfa.authenticator_replace_refused', { reason: 'password' }, meta));
-    if (deps.signInThrottle.stepUpLimitReached(session.userId)) throw await endForWrongPasswords(deps, session, meta);
-    throw new ApiError(403, 'INVALID_PASSWORD', 'That password isn’t right. Try again.');
-  }
+  if (!passwordOk) await refusePasswordRecheck(deps, session, meta, 'mfa.authenticator_replace_refused', 'That password isn’t right. Try again.');
   attempt.passed();
 
   const hasCode = typeof input.code === 'string' && input.code.trim() !== '';
   const hasRecovery = typeof input.recoveryCode === 'string' && input.recoveryCode.trim() !== '';
   const result = await deps.db.run('axyon_auth', {}, async (sql) => {
-    const cred = await lockSecondStep(sql, session.userId);
+    const cred = await lockSecondStep(sql, session);
     if (!cred?.totp_enabled) throw conflict('MFA_NOT_STARTED', 'Set up your authenticator app first');
     assertNotLocked(cred.locked_until, deps);
 
@@ -501,6 +550,51 @@ export async function startAuthenticatorReplacement(
   return result;
 }
 
+/** The stored password hash, and which password (version) it is. */
+async function storedPassword(deps: Deps, userId: string): Promise<{ hash: string; version: number } | undefined> {
+  return deps.db.run('axyon_auth', {}, async (sql) => {
+    const { rows } = await sql.query<{ password_hash: string; password_version: number }>(
+      `select password_hash, password_version from user_credentials where user_id = $1::uuid`,
+      [userId],
+    );
+    return rows[0] ? { hash: rows[0].password_hash, version: rows[0].password_version } : undefined;
+  });
+}
+
+/**
+ * For a request that sign-in being paused would refuse anyway: answer "paused" before any slow
+ * password work (Fable v6 L3). Only for fully signed-in sessions, which can already see a pause
+ * (making new recovery codes says so), so it tells them nothing new; sign-in itself still answers
+ * "paused" only to the right password.
+ */
+async function refuseIfPaused(deps: Deps, session: Session): Promise<void> {
+  const lockedUntil = await deps.db.run('axyon_auth', {}, async (sql) => {
+    const { rows } = await sql.query<{ locked_until: Date | null }>(`select locked_until from user_credentials where user_id = $1::uuid`, [session.userId]);
+    return rows[0]?.locked_until ?? null;
+  });
+  assertNotLocked(lockedUntil, deps);
+}
+
+/**
+ * Count a password re-check by a signed-in person (moving to a new phone, changing the password)
+ * before the slow check. Wrong ones are limited per person, not per address: here the thing that
+ * could be stolen is the session, which can come from anywhere. At the limit, a session that made
+ * wrong guesses is ended; any other just waits. Never locks the account.
+ */
+async function beginPasswordRecheck(deps: Deps, session: Session, meta: RequestMeta): Promise<Attempt> {
+  const attempt = deps.signInThrottle.beginStepUp(session.userId, session.id);
+  if (attempt) return attempt;
+  if (deps.signInThrottle.stepUpTriedBy(session.id)) throw await endForWrongPasswords(deps, session, meta);
+  throw tooMany('Too many wrong passwords for this account. Wait 15 minutes and try again.');
+}
+
+/** A wrong password at a re-check: audit it (`{ reason: 'password' }`), and at the limit end this session. Its attempt stays counted. */
+async function refusePasswordRecheck(deps: Deps, session: Session, meta: RequestMeta, action: string, message: string): Promise<never> {
+  await deps.db.run('axyon_auth', {}, (sql) => auditUser(sql, deps, session.userId, action, { reason: 'password' }, meta));
+  if (deps.signInThrottle.stepUpLimitReached(session.userId)) throw await endForWrongPasswords(deps, session, meta);
+  throw new ApiError(403, 'INVALID_PASSWORD', message);
+}
+
 /** Too many wrong passwords at the re-check: end this session (audited once) and say so. */
 async function endForWrongPasswords(deps: Deps, session: Session, meta: RequestMeta): Promise<ApiError> {
   await deps.db.run('axyon_auth', {}, async (sql) => {
@@ -528,7 +622,7 @@ export async function confirmAuthenticatorReplacement(
   meta: RequestMeta,
 ): Promise<{ token: string; recoveryCodes: string[]; createdAt: string; signedOutOthers: number }> {
   const result = await deps.db.run('axyon_auth', {}, async (sql) => {
-    const cred = await lockSecondStep(sql, session.userId);
+    const cred = await lockSecondStep(sql, session);
     const pending = cred?.totp_pending_secret && cred.totp_pending_expires_at && new Date(cred.totp_pending_expires_at).getTime() > deps.now().getTime() && cred.totp_pending_session_id === session.id;
     if (!cred || !pending) {
       throw conflict('NO_NEW_PHONE_PENDING', 'This set-up has run out of time or was started somewhere else. Start again.');
@@ -562,6 +656,173 @@ export async function confirmAuthenticatorReplacement(
     if (result.refused === 'discarded') throw conflict('NO_NEW_PHONE_PENDING', 'Too many wrong codes from the new phone. Start again: your current set-up hasn’t changed.');
     throw new ApiError(403, 'INVALID_CODE', 'That code did not work. Enter the code the new phone shows now.');
   }
+  return result;
+}
+
+// ------------------------------------------------------ changing your password
+
+/** How long after passing its second step a session may change the password without another code. */
+const RECENT_SECOND_STEP_MS = 10 * 60 * 1000;
+
+/**
+ * How much longer this session may change the password without a code: until 10 minutes after it
+ * passed its second step, then 0. Worked out here, from the session's own record, never the browser's clock.
+ */
+function codeFreeMs(deps: Deps, session: Session): number {
+  if (!session.mfaPassed || !session.secondStep || !session.mfaPassedAt) return 0;
+  const age = deps.now().getTime() - Date.parse(session.mfaPassedAt);
+  return Math.min(RECENT_SECOND_STEP_MS, Math.max(0, RECENT_SECOND_STEP_MS - age));
+}
+
+export interface PasswordStatus {
+  /** When the password was last set: at sign-up, on joining, or by a change. */
+  setAt: string | null;
+  /** A change needs a current authenticator code as well. */
+  codeNeeded: boolean;
+  /** Seconds until it will (0 once it does). */
+  codeFreeForSeconds: number;
+}
+
+/**
+ * What Settings needs to offer a password change. Only this session's own timing and the date the
+ * password was set: nothing about the password, wrong attempts or a pause. Not audited.
+ */
+export async function passwordStatus(deps: Deps, session: Session): Promise<PasswordStatus> {
+  const setAt = await deps.db.run('axyon_auth', {}, async (sql) => {
+    const { rows } = await sql.query<{ password_set_at: Date | null }>(`select password_set_at from user_credentials where user_id = $1::uuid`, [session.userId]);
+    return rows[0]?.password_set_at ?? null;
+  });
+  const ms = codeFreeMs(deps, session);
+  return { setAt: setAt ? new Date(setAt).toISOString() : null, codeNeeded: ms === 0, codeFreeForSeconds: Math.ceil(ms / 1000) };
+}
+
+/** The sign-up rules, worded for someone choosing a new password. */
+function newPasswordMessage(rule: PasswordRule, email: string): string {
+  switch (rule) {
+    case 'missing':
+      return 'Choose a new password.';
+    case 'too_short':
+      return `Your new password needs at least ${MIN_PASSWORD_LENGTH} characters. A short sentence you’ll remember works well.`;
+    case 'too_long':
+      return `Your new password can be at most ${MAX_PASSWORD_LENGTH} characters.`;
+    case 'repetitive':
+      return `Your new password needs at least ${MIN_DISTINCT_CHARACTERS} different characters. A short sentence works well.`;
+    case 'has_email_name':
+      return `Leave “${email.split('@')[0]}” (the first part of your email address) out of your new password.`;
+  }
+}
+
+export type PasswordChangeVia = 'totp' | 'recent_second_step';
+
+/**
+ * Change the password of a fully signed-in person. Needs the current password, and a current
+ * authenticator code unless this session passed its second step in the last 10 minutes: someone who
+ * has just signed in needs no second code, and a stolen long-lived session alone can't do it.
+ *
+ * Wrong current passwords are limited per person like the re-check for a new phone (one budget for
+ * both), counted before the slow check, audited; at the limit the session that made them is ended.
+ * They never lock the account. A wrong code counts towards the second-step pause like any other.
+ *
+ * In one transaction: the new hash is stored, every other session of the person ends (half-signed-in
+ * ones too), this session gets a new cookie, and `password.changed` goes in the person's audit log.
+ * The pause for wrong codes is left as it is, except that a right code clears the count, as every
+ * passed second step does.
+ */
+export async function changePassword(
+  deps: Deps,
+  session: Session,
+  input: { currentPassword?: unknown; newPassword?: unknown; code?: unknown },
+  meta: RequestMeta,
+): Promise<{ token: string; signedOutOthers: number }> {
+  // Checked before anything slow or counted: none of it says anything about the current password.
+  const current = input.currentPassword;
+  const next = input.newPassword;
+  if (typeof current !== 'string' || current === '') throw badRequest('CURRENT_PASSWORD_REQUIRED', 'Enter your current password.');
+  if (typeof next !== 'string' || next === '') throw badRequest('WEAK_PASSWORD', newPasswordMessage('missing', session.email));
+  const rule = brokenPasswordRule(next, session.email);
+  if (rule) throw badRequest('WEAK_PASSWORD', newPasswordMessage(rule, session.email));
+  // Both were typed here. When the current one is right, this is exactly "the same as now" (scrypt reads both as NFKC).
+  if (next.normalize('NFKC') === current.normalize('NFKC')) throw badRequest('SAME_PASSWORD', 'That’s the password you have now. Choose a different one.');
+
+  // Decided once, as the request arrives, from this session's own record.
+  const hasCode = typeof input.code === 'string' && input.code.trim() !== '';
+  const kept = codeFreeMs(deps, session) > 0 ? { method: session.secondStep!, at: session.mfaPassedAt! } : null;
+  if (!hasCode && !kept) {
+    throw new ApiError(403, 'CODE_REQUIRED', 'Enter the 6-digit code from your authenticator app as well. It’s needed when you signed in more than 10 minutes ago.');
+  }
+
+  // With a code, a pause would refuse it anyway: say so before any slow work (Fable v6 L3).
+  if (hasCode) await refuseIfPaused(deps, session);
+
+  // The new hash is made whether or not the current password is right, so a wrong one is answered
+  // after about the same work as a right one. Both hashes run in one password-check slot.
+  const release = takePasswordCheckSlot(deps.signInThrottle);
+  let attempt: Attempt;
+  let ok = false;
+  let newHash: string;
+  try {
+    attempt = await beginPasswordRecheck(deps, session, meta);
+    try {
+      const stored = await storedPassword(deps, session.userId);
+      ok = Boolean(stored) && (await verifyPassword(current, stored!.hash, deps.passwordParams)).ok;
+      newHash = await hashPassword(next, deps.passwordParams);
+    } catch (err) {
+      attempt.cancel();
+      throw err;
+    }
+  } finally {
+    release();
+  }
+  if (!ok) await refusePasswordRecheck(deps, session, meta, 'password.change_refused', 'Your current password isn’t right. Try again.');
+  attempt.passed();
+
+  const result = await deps.db.run('axyon_auth', {}, async (sql) => {
+    // Refuses this session if the password changed since it signed in, including a change made by
+    // another request after this one checked the current password: then nothing changes here.
+    const cred = await lockSecondStep(sql, session);
+    if (!cred) throw unauthorised();
+    // This session ended meanwhile (signed out, or by a change from another session): change nothing.
+    const { rows: live } = await sql.query(`select id from sessions where id = $1::uuid and revoked_at is null for update`, [session.id]);
+    if (!live.length) throw unauthorised('SIGNED_OUT', 'You’ve been signed out here. Sign in again to carry on.');
+
+    let via: PasswordChangeVia = 'recent_second_step';
+    if (hasCode) {
+      // Like every code check: refused while sign-in is paused, counted when wrong, never accepted twice.
+      // Without a code (a second step passed in the last 10 minutes) no code is checked, so a pause
+      // doesn't stop the change: that is how someone gets rid of a person who knows their password
+      // and keeps pausing their sign-in.
+      assertNotLocked(cred.locked_until, deps);
+      const step = matchTotp(deps, session.userId, cred, input.code);
+      if (step === null) {
+        await refuseCode(sql, deps, session.userId, cred, meta, 'password.change_refused', { reason: 'code' });
+        return null;
+      }
+      await sql.query(`update user_credentials set totp_last_step = $2::bigint, ${CLEAR_FAILURES} where user_id = $1::uuid`, [session.userId, step.toString()]);
+      via = 'totp';
+    }
+    // A new password version: every session signed in with the old one is worthless from now on,
+    // including a sign-in whose password check is still in flight. A new phone staged by any
+    // session (all of them end here, this one is replaced) is dropped too.
+    const { rows: changed } = await sql.query<{ password_version: number }>(
+      `update user_credentials
+          set password_hash = $2, password_set_at = $3::timestamptz, password_version = password_version + 1, ${CLEAR_PENDING}
+        where user_id = $1::uuid
+       returning password_version`,
+      [session.userId, newHash, deps.now().toISOString()],
+    );
+    const version = changed[0]!.password_version;
+    const signedOutOthers = await endOtherSessions(sql, deps, session);
+    await auditUser(sql, deps, session.userId, 'password.changed', { signedOutOthers, via }, meta);
+    // A new cookie for this session. A code just entered counts as a second step passed now; without
+    // one the session keeps how and when it passed, so a change never stretches the 10 minutes.
+    await sql.query(`update sessions set revoked_at = $2::timestamptz where id = $1::uuid`, [session.id, deps.now().toISOString()]);
+    const token = kept && via === 'recent_second_step'
+      ? await createSession(sql, deps, session.userId, version, kept.method, meta, kept.at)
+      : await createSession(sql, deps, session.userId, version, 'totp', meta);
+    return { token, signedOutOthers };
+  });
+  // Thrown after the transaction, so the wrong code stays counted. 403: the session is fine.
+  if (!result) throw new ApiError(403, 'INVALID_CODE', 'That code did not work. Enter the code your authenticator app shows now. If you have just used one, wait for the next.');
   return result;
 }
 

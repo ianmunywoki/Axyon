@@ -92,6 +92,68 @@ describe('migration 0010: applying it', () => {
     expect(await count(one, 'private_deployment')).toBe(0);
   });
 
+  /**
+   * A database whose tables belong to an ordinary owner, as in production: the earlier migrations
+   * applied as axyon_owner (no superuser, no BYPASSRLS), which FORCE ROW LEVEL SECURITY holds to the
+   * policies like every other role. Companies are added by the administrator.
+   */
+  async function ownedDatabase(): Promise<PGlite> {
+    const db = new PGlite();
+    open.push(db);
+    await db.exec(`
+      create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
+      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin;
+      alter schema public owner to axyon_owner;
+    `);
+    await db.exec('set role axyon_owner');
+    for (const m of split().earlier) await db.exec(m.sql);
+    await db.exec('reset role');
+    return db;
+  }
+  const asOwner = async (db: PGlite, sql: string) => {
+    await db.exec('set role axyon_owner');
+    try {
+      await db.exec(sql);
+    } finally {
+      await db.exec('reset role');
+    }
+  };
+  const forced = async (db: PGlite) =>
+    (await db.query<{ t: string; f: boolean }>(`select relname as t, relforcerowsecurity as f from pg_class where relname in ('companies', 'subscriptions') order by 1`)).rows;
+
+  it('applies as the tables’ ordinary owner, as the migration runner does, and records a deployment set up before it', async () => {
+    const db = await ownedDatabase();
+    await db.exec(company(1, true));
+    // Held to the policies, the owner sees no company at all: a count under them would say 0.
+    await db.exec('set role axyon_owner');
+    expect(await count(db, 'companies')).toBe(0);
+    await db.exec('reset role');
+
+    await asOwner(db, split().migration.sql);
+    expect((await db.query(`select company_id from private_deployment`)).rows).toEqual([{ company_id: C(1) }]);
+    await expect(db.exec(company(2))).rejects.toMatchObject({ code: REFUSED });
+    // Both tables hold their owner to the policies again.
+    expect(await forced(db)).toEqual([{ t: 'companies', f: true }, { t: 'subscriptions', f: true }]);
+    await db.exec('set role axyon_owner');
+    expect(await count(db, 'companies')).toBe(0);
+    await db.exec('reset role');
+  });
+
+  it('as the owner, leaves an open platform unrecorded and an empty database open, with FORCE back on', async () => {
+    const several = await ownedDatabase();
+    await several.exec(company(1, true) + company(2));
+    await asOwner(several, split().migration.sql);
+    expect(await count(several, 'private_deployment')).toBe(0);
+    expect(await forced(several)).toEqual([{ t: 'companies', f: true }, { t: 'subscriptions', f: true }]);
+
+    const empty = await ownedDatabase();
+    await asOwner(empty, split().migration.sql);
+    expect(await count(empty, 'private_deployment')).toBe(0);
+    expect(await forced(empty)).toEqual([{ t: 'companies', f: true }, { t: 'subscriptions', f: true }]);
+    await empty.exec(company(1) + company(2));
+    expect(await count(empty, 'companies')).toBe(2);
+  });
+
   it('keeps code from before the migration working: sign-up as the provisioner, which never names the table', async () => {
     const db = await database(true);
     await db.transaction(async (tx) => {

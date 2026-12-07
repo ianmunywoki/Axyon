@@ -5,6 +5,7 @@ import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.j
 import { newToken, tokenHash } from '../security/crypto.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
 import { canonicalEmail, domainList, emailAllowed } from '../tenancy.js';
+import { takePasswordCheckSlot } from '../security/throttle.js';
 import { audit } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { EMAIL, isUuid, optionalText } from './validate.js';
@@ -196,7 +197,14 @@ export async function acceptAsNewUser(deps: Deps, token: string, input: { name?:
   const password = String(input.password ?? '');
   const problem = passwordProblem(password, inv.email);
   if (problem) throw badRequest('WEAK_PASSWORD', problem);
-  const hash = await hashPassword(password, deps.passwordParams);
+  // A slow, memory-hard hash: it takes one of the process's password-check slots like sign-in does.
+  const release = takePasswordCheckSlot(deps.signInThrottle);
+  let hash: string;
+  try {
+    hash = await hashPassword(password, deps.passwordParams);
+  } finally {
+    release();
+  }
   const userId = deps.newId();
   try {
     await deps.db.run('axyon_provisioner', {}, async (sql) => {

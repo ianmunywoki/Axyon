@@ -1,0 +1,8 @@
+# Migrations are recorded by the SHA-256 of their bytes: a checkout must never change their line endings.
+packages/db/migrations/*.sql text eol=lf
+# Read by Linux servers and containers.
+*.sh text eol=lf
+deploy/caddy/Caddyfile text eol=lf
+deploy/postgres/*.sql text eol=lf
+deploy/systemd/* text eol=lf
+Dockerfile text eol=lf

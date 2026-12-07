@@ -1,0 +1,12 @@
+# Runs deploy/backup.sh every night at 02:30 Nairobi time; a run missed while the server was off
+# happens when it comes back.
+[Unit]
+Description=Nightly Axyon database backup
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 Africa/Nairobi
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,21 @@
+# Axyon nightly backup (deploy/backup.sh). Install: docs/DEPLOY.md, "Backups".
+[Unit]
+Description=Axyon encrypted, signed database backup
+Wants=docker.service
+After=docker.service
+# A failed night reaches a person (deploy/alert.sh), not just the journal.
+OnFailure=axyon-alert@%n.service
+
+[Service]
+Type=oneshot
+# Assumes the repository is checked out at /opt/axyon; change the paths here and in
+# axyon-alert@.service if not.
+WorkingDirectory=/opt/axyon
+ExecStart=/opt/axyon/deploy/backup.sh
+# Private /tmp, no privilege gains, /usr /boot /etc read-only, files readable by root only.
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=full
+UMask=0077
+Nice=10
+IOSchedulingClass=idle

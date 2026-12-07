@@ -3,6 +3,7 @@ import pg from 'pg';
 import { pgDatabase, pgliteDatabase, type Database } from './db.js';
 import { NOT_A_TERMINAL, runProvision, terminalIo } from './provision-run.js';
 import { DEFAULT_PARAMS } from './security/password.js';
+import { deploymentSettingsProblems, startupChecksApply } from './startup.js';
 import { ConfigError, tenancyFromEnv, type Tenancy } from './tenancy.js';
 
 /**
@@ -11,6 +12,10 @@ import { ConfigError, tenancyFromEnv, type Tenancy } from './tenancy.js';
  *   npm run provision        on the server, against DATABASE_URL (the same login role as the API)
  *   npm run dev:provision    on your computer, against the development database in .axyon-dev/
  *                            (stop dev:api first: the local database allows one process)
+ *
+ * In the production stack the image has no npm, and the command runs in the API's container with the
+ * API's own settings: `docker compose -f deploy/docker-compose.yml run --rm --no-deps api node
+ * packages/api/dist/provision.js`, from a terminal, by the owner (docs/DEPLOY.md, step 12).
  *
  * Needs AXYON_DEPLOYMENT=private, AXYON_OWNER_EMAIL and AXYON_ALLOWED_EMAIL_DOMAINS, set exactly as
  * for the API. It asks for the company name, the KRA PIN, the owner's name and a password. Run it
@@ -37,9 +42,21 @@ try {
   process.exit(1);
 }
 
+const dev = process.argv.includes('--dev');
+// On a server, the same settings check as the API's start-up (startup.ts): the company is recorded
+// for this owner for good, so an example domain or a stand-in left in the env file stops it here.
+if (!dev && startupChecksApply(process.env)) {
+  const problems = deploymentSettingsProblems(process.env);
+  if (problems.length) {
+    for (const p of problems) console.error(p);
+    console.error('Nothing was changed.');
+    process.exit(1);
+  }
+}
+
 let db: Database;
 let close: () => Promise<void>;
-if (process.argv.includes('--dev')) {
+if (dev) {
   const { openDevDatabase } = await import('./dev-db.js');
   const dev = await openDevDatabase();
   db = pgliteDatabase(dev.pg);
