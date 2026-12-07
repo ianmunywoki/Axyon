@@ -15,7 +15,13 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   const base = `/c/${companyId}/settings`;
   const admin = can('settings:edit');
   const groups = [
-    { title: 'You', items: [{ href: `${base}/security`, label: 'Sign-in and security', meta: '2-step on' }] },
+    {
+      title: 'You',
+      items: [
+        { href: `${base}/security`, label: 'Sign-in and security', meta: '2-step on' },
+        { href: `${base}/keyboard`, label: 'Keyboard shortcuts', meta: '' },
+      ],
+    },
     {
       title: 'Company',
       items: [

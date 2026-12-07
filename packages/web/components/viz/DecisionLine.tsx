@@ -31,7 +31,7 @@ export function quoteInPick(q: QuoteSummary, pick: Pick | null) {
   if (!pick) return true;
   if (pick.kind === 'quote') return q.id === pick.id;
   if (pick.kind === 'zone') return zoneOf(q) === pick.id;
-  return true;
+  return false;
 }
 /** The chip's name for a pick, from the loaded quotes (the address carries only kind and id). */
 export function quotePickLabel(pick: Pick | null, quotes: QuoteSummary[] | undefined): string | null {

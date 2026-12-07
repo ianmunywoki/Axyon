@@ -9,7 +9,7 @@ import { homeSummary } from './services/home.js';
 import { getBackground, getDetails, getLogo, getLook, removeBackground, removeLogo, setBackground, setLogo, updateDetails, updateLook } from './services/settings.js';
 import { getBrandControl, getLetterhead, letterheadImage, listMembers, removeLetterhead, saveLetterhead, setBrandManager } from './services/brand.js';
 import { createCatalogueItem, createClient, getClient, listCatalogue, listClients, updateCatalogueItem, updateClient } from './services/clients.js';
-import { createCreditNote, createInvoice, getCreditNote, getInvoice, listInvoices, nextInvoiceNumber, recordReceipt } from './services/invoicing.js';
+import { createCreditNote, createInvoice, getCreditNote, getInvoice, invoiceSummary, listInvoices, nextInvoiceNumber, recordReceipt } from './services/invoicing.js';
 import { convertQuote, createQuote, getQuote, listQuotes, nextQuoteNumber, respondToQuote } from './services/quotes.js';
 import { getOrCreateLink, publicDocument, publicImage, publicRespondQuote, recordShared, revokeLink } from './services/sharing.js';
 import { acceptAsNewUser, acceptAsSignedIn, changeRole, invitationForJoin, invite, listTeam, removeMember, revokeInvitation } from './services/team.js';
@@ -70,6 +70,9 @@ export function rateLimiter(now: () => Date) {
 }
 
 const DOC_TYPES = new Set<DocType>(['invoice', 'quote', 'credit_note']);
+
+/** Report glimpses one person may ask for in a minute, per company. */
+export const GLIMPSE_PER_MINUTE = 20;
 
 const meta = (req: FastifyRequest): RequestMeta => ({ ip: req.ip, userAgent: req.headers['user-agent'], client: clientAddress(req.ip) });
 
@@ -428,6 +431,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     );
   });
 
+  // What clients owe over every invoice, for the page headline (the list itself stops at 500).
+  app.get('/v1/companies/:companyId/invoices/summary', async (req) => inCompany(req, (sql, actor) => invoiceSummary(sql, deps, actor)));
+
   app.get('/v1/companies/:companyId/invoices/next-number', async (req) => {
     const { issueDate } = req.query as { issueDate?: string };
     return inCompany(req, (sql, actor) => nextInvoiceNumber(sql, actor, issueDate ?? deps.now().toISOString().slice(0, 10)));
@@ -479,7 +485,18 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   });
 
   // One live figure per report for the Reports page; each only if the person could open that report.
-  app.get('/v1/companies/:companyId/reports/glimpse', async (req) => inCompany(req, (sql, actor) => reportGlimpse(sql, deps, actor)));
+  // It runs seven reports at once, so each person has a few a minute per company (the page asks once).
+  app.get('/v1/companies/:companyId/reports/glimpse', async (req) => {
+    const session = fullSession(req);
+    const { companyId } = req.params as { companyId: string };
+    // Keyed on the id as the database reads it (letter case doesn't matter there), so a re-spelled
+    // id can't start a fresh count (Fable review of pull request 19, N2). A non-id is refused by inCompany.
+    const key = UUID.test(companyId) ? companyId.toLowerCase() : 'not-an-id';
+    if (!limiter.allow(`g:${session.userId}:${key}`, GLIMPSE_PER_MINUTE)) {
+      throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
+    }
+    return inCompany(req, (sql, actor) => reportGlimpse(sql, deps, actor));
+  });
 
   app.post('/v1/companies/:companyId/reports/reviews', async (req) =>
     inCompany(req, (sql, actor) => reviewAccount(sql, actor, (req.body ?? {}) as Parameters<typeof reviewAccount>[2])),
@@ -523,7 +540,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   // ------------------------------------------------------------- money out
 
-  app.get('/v1/companies/:companyId/suppliers', async (req) => inCompany(req, (sql, actor) => listSuppliers(sql, actor)));
+  app.get('/v1/companies/:companyId/suppliers', async (req) => inCompany(req, (sql, actor) => listSuppliers(sql, deps, actor)));
 
   app.post('/v1/companies/:companyId/suppliers', async (req, reply) => {
     const s = await inCompany(req, (sql, actor) => createSupplier(sql, deps, actor, (req.body ?? {}) as Parameters<typeof createSupplier>[3]));
@@ -532,7 +549,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   app.get('/v1/companies/:companyId/suppliers/:supplierId', async (req) => {
     const { supplierId } = req.params as { supplierId: string };
-    return inCompany(req, (sql, actor) => getSupplier(sql, actor, supplierId));
+    return inCompany(req, (sql, actor) => getSupplier(sql, deps, actor, supplierId));
   });
 
   app.put('/v1/companies/:companyId/suppliers/:supplierId', async (req) => {
@@ -542,7 +559,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   app.get('/v1/companies/:companyId/bills', async (req) => {
     const q = req.query as Record<string, unknown>;
-    return inCompany(req, (sql, actor) => listBills(sql, actor, { status: queryText(q.status), supplierId: queryText(q.supplierId) } as { status?: string; supplierId?: string }));
+    return inCompany(req, (sql, actor) => listBills(sql, deps, actor, { status: queryText(q.status), supplierId: queryText(q.supplierId) } as { status?: string; supplierId?: string }));
   });
 
   app.get('/v1/companies/:companyId/bills/summary', async (req) => inCompany(req, (sql, actor) => spendSummary(sql, deps, actor)));

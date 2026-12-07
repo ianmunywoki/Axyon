@@ -183,6 +183,52 @@ describe('suppliers and bills', () => {
     expect(sum).toMatchObject({ unpaid: 1, owed: 11_600_000, whtThisMonth: 250_000 });
   });
 
+  it('gives one answer to "what do I owe suppliers": what they will be paid, after withholding tax', async () => {
+    const bill = await o.c.post(`${base}/bills`, {
+      supplierId: designer, billDate: '2026-11-12', supplierReference: 'KDS-78', lines: [{ description: 'Logo refresh', net: 10_000_000, vat: 'exempt' }],
+    });
+    expect(bill.body).toMatchObject({ gross: 10_000_000, wht: 500_000, toPay: 9_500_000 });
+    const sum = (await o.c.get(`${base}/bills/summary`)).body;
+    const suppliers = (await o.c.get(`${base}/suppliers`)).body as { id: string; owed: number; owedGross: number }[];
+    // Bills ("You owe suppliers") and Suppliers ("You owe") agree, and both name the gross apart.
+    expect(sum.owed).toBe(11_600_000 + 9_500_000);
+    expect(sum.owedGross).toBe(11_600_000 + 10_000_000);
+    expect(suppliers.reduce((t, s) => t + s.owed, 0)).toBe(sum.owed);
+    expect(suppliers.find((s) => s.id === designer)).toMatchObject({ owed: 9_500_000, owedGross: 10_000_000 });
+    expect(suppliers.find((s) => s.id === landlord)).toMatchObject({ owed: 11_600_000, owedGross: 11_600_000 });
+    expect((await o.c.get(`${base}/suppliers/${designer}`)).body).toMatchObject({ owed: 9_500_000, owedGross: 10_000_000 });
+  });
+
+  it('makes withholding tax due to KRA five working days after each payment, not on the 20th', async () => {
+    // Paid on Thursday 12 November: due Thursday 19 November, already gone by on the 26th. Axyon
+    // doesn't record paying KRA yet, so a date gone by is shown as "was due", not called overdue.
+    const bill = (await o.c.get(`${base}/bills?status=unpaid`)).body.find((b: { supplierReference: string }) => b.supplierReference === 'KDS-78');
+    expect((await o.c.post(`${base}/bills/${bill.id}/payment`, { date: '2026-11-12', channel: 'bank' })).status).toBe(201);
+    const sum = (await o.c.get(`${base}/bills/summary`)).body;
+    // Paid on Friday 20 November: due on Friday 27 November (five working days), not 20 December.
+    expect(sum.whtUpcoming).toEqual([{ dueDate: '2026-11-27', amount: 250_000, payments: 1, paidOn: ['2026-11-20'] }]);
+    expect(sum).not.toHaveProperty('whtDueDate');
+    expect(sum.whtThisMonth).toBe(250_000 + 500_000);
+    // The date gone by stays on show, as past, for two weeks (Fable PR 19, N1).
+    expect(sum.whtPast).toEqual([{ dueDate: '2026-11-19', amount: 500_000, payments: 1, paidOn: ['2026-11-12'] }]);
+  });
+
+  it('shows a payment entered late, whose date has long passed, until two weeks after it was entered', async () => {
+    // Paid on Monday 2 November (due Monday 9 November), but entered only today, 26 November.
+    const late = await o.c.post(`${base}/bills`, {
+      supplierId: designer, billDate: '2026-11-02', supplierReference: 'KDS-60', lines: [{ description: 'Brand audit', net: 1_000_000, vat: 'exempt' }],
+    });
+    expect(late.body.wht).toBe(50_000);
+    expect((await o.c.post(`${base}/bills/${late.body.id}/payment`, { date: '2026-11-02', channel: 'bank' })).status).toBe(201);
+    let sum = (await o.c.get(`${base}/bills/summary`)).body;
+    expect(sum.whtPast).toContainEqual({ dueDate: '2026-11-09', amount: 50_000, payments: 1, paidOn: ['2026-11-02'] });
+    // Entered on the day instead (more than two weeks ago, as its date is): no longer shown.
+    await pg.query(`update bill_payments set created_at = '2026-11-02T09:00:00Z' where bill_id = $1`, [late.body.id]);
+    sum = (await o.c.get(`${base}/bills/summary`)).body;
+    expect(sum.whtPast.map((w: { dueDate: string }) => w.dueDate)).not.toContain('2026-11-09');
+    expect(sum.whtPast.map((w: { dueDate: string }) => w.dueDate)).toContain('2026-11-19');
+  });
+
   it('keeps one company’s suppliers and bills from another', async () => {
     const other = await onboard('owner@spend2.co.ke', 'Other Spend Ltd');
     expect((await other.c.get(`/v1/companies/${other.companyId}/suppliers/${designer}`)).status).toBe(404);

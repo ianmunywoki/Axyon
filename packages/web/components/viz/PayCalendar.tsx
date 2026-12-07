@@ -6,12 +6,14 @@ import type { BillSummary, SpendSummary } from '@/lib/api';
 import type { Linked, Pick } from '@/lib/linked';
 import { stagger } from '@/lib/motion';
 import { addDaysIso, formatMoney } from '@/lib/money';
+import { useRoving } from '@/lib/roving';
 import { useWidth } from '@/lib/useWidth';
 
 // What must leave the bank, and when. The next five weeks as day columns; each unpaid bill is a
 // block on its due date, as tall as the money that will actually go out (the bill less any
 // withholding tax kept back for KRA). Overdue bills wait in a wide column at the left and bills
-// due further out in a column at the right, so the total always equals the table.
+// due further out in a column at the right, so the total always equals the table. Pins mark the
+// days withholding tax kept back from suppliers is due to KRA: five working days after each payment.
 
 const DAYS = 35;
 // Vertical layout in px: captions, the running-total band, the blocks, the day numbers.
@@ -27,7 +29,8 @@ type ColKind = 'overdue' | 'day' | 'later';
 interface Col { i: number; kind: ColKind; from: string; to: string; bills: BillSummary[]; total: number; cum: number; x: number; w: number }
 interface Block { b: BillSummary; col: number; x: number; y: number; w: number; h: number; n: number }
 interface Seg { kind: ColKind; from: string; to: string; x: number; w: number; full: string; fit: string }
-interface Pin { date: string; month: string; soFar: boolean; amount: number | null }
+/** Withholding tax due to KRA on one date, kept back from the payments made on `paidOn`. */
+interface Pin { date: string; amount: number; payments: number; paidOn: string[] }
 type Read = { title: React.ReactNode; detail?: React.ReactNode; action?: ReadoutAction | null };
 
 export const toPay = (b: BillSummary) => b.gross - b.wht;
@@ -37,7 +40,6 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 // Fixed abbreviations: the browser's en-GB gives "Sept", which is wider than a day column.
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const fmt = (iso: string, o: Intl.DateTimeFormatOptions) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { ...o, timeZone: 'UTC' });
 const dayNum = (iso: string) => Number(iso.slice(8, 10));
 const mon = (iso: string) => MON[Number(iso.slice(5, 7)) - 1] ?? '';
 const dm = (iso: string) => `${dayNum(iso)} ${mon(iso)}`;
@@ -63,11 +65,14 @@ function inRange(range: string, due: string) {
   return (!from || due >= from) && (!to || due <= to);
 }
 
+/** The kinds of pick the Pay Calendar makes. */
+export const BILL_PICKS = ['bill', 'due'] as const;
+
 /** Whether a bill belongs to a pick made in the Pay Calendar (one bill, or a range of due dates). */
 export function billMatchesPick(pick: Pick, b: BillSummary) {
   if (pick.kind === 'bill') return b.id === pick.id;
   if (pick.kind === 'due') return RANGE.test(pick.id) && b.status === 'unpaid' && inRange(pick.id, b.dueDate);
-  return true;
+  return false;
 }
 
 /** Whether a bill is in focus: hovered itself, or inside a hovered day or week. */
@@ -115,6 +120,7 @@ export function PayCalendar({ bills, summary, today, linked, onPick, onShow, bil
   const { hover, setHover, pick } = linked;
   const svg = useRef<SVGSVGElement>(null);
   const keys = useRef<HTMLDivElement>(null);
+  const roving = useRoving(keys);
   const [drag, setDrag] = useState<{ a: number; b: number; bill: string | null } | null>(null);
 
   const yesterday = addDaysIso(today, -1);
@@ -198,19 +204,14 @@ export function PayCalendar({ bills, summary, today, linked, onPick, onShow, bil
     return out;
   }, [cols, overdueCol, later, today, yesterday, laterFrom]);
 
-  // Withholding tax kept back from suppliers in a month is due to KRA by the 20th of the next.
-  const pins = useMemo(() => {
-    const out: Pin[] = [];
-    const [y, m] = [Number(today.slice(0, 4)), Number(today.slice(5, 7))];
-    for (let k = 0; k < 3; k++) {
-      const date = new Date(Date.UTC(y, m - 1 + k, 20)).toISOString().slice(0, 10);
-      if (date < today || date > lastDay) continue;
-      const month = new Date(Date.UTC(y, m - 2 + k, 1)).toISOString().slice(0, 10);
-      const soFar = month.slice(0, 7) === today.slice(0, 7);
-      out.push({ date, month, soFar, amount: !summary ? null : soFar ? summary.whtThisMonth : k === 0 ? summary.whtDue : null });
-    }
-    return out;
-  }, [today, lastDay, summary]);
+  // Withholding tax kept back from suppliers is due to KRA five working days after each payment
+  // (KRA's rule since the Finance Act 2023), worked out by the server. Only dates still to come.
+  const pins = useMemo<Pin[]>(
+    () => (summary?.whtUpcoming ?? [])
+      .filter((w) => w.dueDate >= today && w.dueDate <= lastDay)
+      .map((w) => ({ date: w.dueDate, amount: w.amount, payments: w.payments, paidOn: w.paidOn })),
+    [today, lastDay, summary],
+  );
 
   // Hovering a day asks "what must be paid by then": everything due up to it, overdue included.
   const cumRange = (c: Col) => (c.kind === 'later' ? `${laterFrom}..` : `..${c.to}`);
@@ -290,13 +291,12 @@ export function PayCalendar({ bills, summary, today, linked, onPick, onShow, bil
 
   function pinRead(date: string): Read {
     const p = pins.find((q) => q.date === date);
-    const month = p ? fmt(p.month, { month: 'long' }) : '';
-    const title = `Withholding tax to KRA by ${wdm(date)}`;
-    if (!p || p.amount === null) return { title, detail: `For tax kept back from suppliers paid in ${month}.`, action: null };
-    if (!p.amount) return { title, detail: p.soFar ? `Nothing kept back from suppliers in ${month} so far.` : `Nothing was kept back from suppliers paid in ${month}.`, action: null };
+    if (!p) return { title: `Withholding tax to KRA by ${wdm(date)}`, action: null };
+    const when = p.paidOn.map(wdm);
+    const paid = when.length === 1 ? when[0] : `${when.slice(0, -1).join(', ')} and ${when[when.length - 1]}`;
     return {
-      title: `Withholding tax to KRA · ${money(p.amount)}${p.soFar ? ' so far' : ''} by ${wdm(date)}`,
-      detail: p.soFar ? `Kept back from suppliers paid in ${month}. Bills you pay before the month ends add to it.` : `Kept back when you paid suppliers in ${month}.`,
+      title: `Withholding tax to KRA · ${money(p.amount)} by ${wdm(date)}`,
+      detail: `Kept back when you paid ${plural(p.payments, 'bill')} on ${paid}. KRA expects it within five working days of each payment.`,
       action: null,
     };
   }
@@ -374,16 +374,6 @@ export function PayCalendar({ bills, summary, today, linked, onPick, onShow, bil
     if (c && c.cum > 0) pickRange(cumRange(c));
   };
 
-  const onKeys = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const list = Array.from(keys.current?.querySelectorAll('button') ?? []);
-    const at = list.indexOf(document.activeElement as HTMLButtonElement);
-    if (at < 0) return;
-    const to = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : null;
-    if (to === null) return;
-    e.preventDefault();
-    list[Math.max(0, Math.min(list.length - 1, to))]?.focus();
-  };
-
   // ------------------------------------------------------------- drawing
 
   const ys = (v: number) => STEP_BOT - (total ? (v / total) * (STEP_BOT - STEP_TOP - 4) : 0);
@@ -401,10 +391,11 @@ export function PayCalendar({ bills, summary, today, linked, onPick, onShow, bil
   const selFirst = sel[0];
   const selLast = sel[sel.length - 1];
 
+  const emptyText = `No bills to pay.${nextPin ? ` Withholding tax of ${money(nextPin.amount)} is due to KRA by ${wdm(nextPin.date)}.` : ''}`;
   const sentence = !bills
     ? 'Bills to pay, by due date. Loading.'
     : unpaid.length === 0
-      ? `No bills to pay.${nextPin ? ` Withholding tax is due to KRA by ${wdm(nextPin.date)}.` : ''}`
+      ? emptyText
       : `${plural(unpaid.length, 'bill')} to pay, ${money(total)} in all, placed on their due dates over the next five weeks.${overdueCol.bills.length ? ` ${overdueCol.bills.length} ${overdueCol.bills.length === 1 ? 'is' : 'are'} overdue, ${money(overdueCol.total)}.` : ''}${nextPin ? ` Withholding tax is due to KRA by ${wdm(nextPin.date)}.` : ''}`;
 
   // Weekends as one band per Saturday–Sunday, so they read as calendar shading, not as empty bars.
@@ -420,11 +411,52 @@ export function PayCalendar({ bills, summary, today, linked, onPick, onShow, bil
   const weekMax = Math.max(1, ...segs.map((t) => sum(unpaid.filter((b) => inRange(`${t.from}..${t.to}`, b.dueDate)).map(toPay))));
 
   const stepDelay = `${Math.min(blocks.length, 12) * 18 + 140}ms`;
-  const pinLabel = (p: Pin) => `Withholding tax to KRA${p.amount ? ` · ${money(p.amount)}${p.soFar ? ' so far' : ''}` : ''}`;
-  const pinClash = pins.some((p) => { const c = cols[daysFrom(today, p.date) + 1]; return !!c && c.x + c.w / 2 < 150; });
+  const pinLabel = (p: Pin) => `Withholding tax to KRA · ${money(p.amount)}`;
+  const pinX = (p: Pin) => { const c = cols[daysFrom(today, p.date) + 1]; return c ? c.x + c.w / 2 : null; };
+  const pinClash = pins.some((p) => { const x = pinX(p); return x !== null && x < 150; });
+  // Pins can fall a few days apart. Pins close enough that a label would run over the next dot share
+  // one label, written after the last of them ("… on 2 dates"); each pin keeps its own dot, line,
+  // readout and place in the keyboard list.
+  const pinLabels = (() => {
+    const out: { key: string; x0: number; x1: number; text: string; amount: string; lx: number; right: boolean; lw: number }[] = [];
+    const placed = pins.map((p) => ({ p, x: pinX(p) })).filter((q): q is { p: Pin; x: number } => q.x !== null);
+    const when = (group: Pin[]) => {
+      if (group.length === 1) return '';
+      const [a, b] = [group[0]!.date, group[group.length - 1]!.date];
+      if (group.length > 2) return ` on ${group.length} dates from ${dm(a)}`;
+      return ` due ${a.slice(0, 7) === b.slice(0, 7) ? dayNum(a) : dm(a)} and ${dm(b)}`;
+    };
+    const textFor = (group: Pin[]) => ({
+      text: 'Withholding tax to KRA',
+      amount: ` · ${money(sum(group.map((q) => q.amount)))}${when(group)}`,
+    });
+    let end = -Infinity;
+    for (let i = 0; i < placed.length; ) {
+      const group = [placed[i]!];
+      let j = i + 1;
+      for (; j < placed.length; j++) {
+        const t = textFor([...group, placed[j]!].map((q) => q.p));
+        const lw = textWidth(t.text + t.amount, 11.5);
+        // The next dot would sit under this label: take it into the group.
+        if (placed[j]!.x <= group[group.length - 1]!.x + 9 + lw + 8 && placed[j]!.x - group[0]!.x < W / 2) group.push(placed[j]!);
+        else break;
+      }
+      i = j;
+      const t = textFor(group.map((q) => q.p));
+      const lw = textWidth(t.text + t.amount, 11.5);
+      const x0 = group[0]!.x;
+      const x1 = group[group.length - 1]!.x;
+      const right = x1 + 10 + lw <= W;
+      const from = right ? x0 - 8 : x0 - lw - 14;
+      if (from < end + 8) continue;
+      out.push({ key: group.map((q) => q.p.date).join(','), x0, x1, ...t, lx: right ? x1 + 9 : x0 - 9, right, lw });
+      end = right ? x1 + 9 + lw : x1 + 8;
+    }
+    return out;
+  })();
 
   const keyList = (
-    <div className="viz-keys" ref={keys} role="group" aria-label="Bills to pay, by due date" onKeyDown={onKeys}>
+    <div className="viz-keys" ref={keys} role="group" aria-label="Bills to pay, by due date" {...roving}>
       {blocks.map((k) => (
         <button key={k.b.id} type="button" aria-pressed={pick?.kind === 'bill' && pick.id === k.b.id}
           onFocus={() => setHover(k.b.id)} onBlur={() => setHover(null)} onClick={() => pickBill(k.b)}>
@@ -475,14 +507,15 @@ export function PayCalendar({ bills, summary, today, linked, onPick, onShow, bil
       <div ref={box} className="pc">
         {narrow ? (
           <div className="pc-list">
-            {bills && unpaid.length === 0 && <p className="pc-empty-note">No bills to pay. The 20th is your next tax date.</p>}
+            {bills && unpaid.length === 0 && <p className="pc-empty-note">{emptyText}</p>}
             {segs.map((s) => {
               const range = `${s.from}..${s.to}`;
               const list = unpaid.filter((b) => inRange(range, b.dueDate)).sort((p, q) => p.dueDate.localeCompare(q.dueDate) || toPay(q) - toPay(p));
               const max = weekMax;
               const barW = Math.max(60, W - 84 - 92 - 24);
               const tot = sum(list.map(toPay));
-              const pin = pins.find((p) => inRange(range, p.date) && s.kind === 'day');
+              const weekPins = s.kind === 'day' ? pins.filter((p) => inRange(range, p.date)) : [];
+              const pin = weekPins[0];
               let x = 0;
               return (
                 <div key={range} className="pc-wrow">
@@ -508,7 +541,9 @@ export function PayCalendar({ bills, summary, today, linked, onPick, onShow, bil
                   {pin && (
                     <span className="pc-wpin">
                       <svg width="8" height="8" aria-hidden><circle cx="4" cy="4" r="4" className="pc-pin-dot" /></svg>
-                      {dm(pin.date)} · {pinLabel(pin)}
+                      {weekPins.length === 1
+                        ? <>{dm(pin.date)} · {pinLabel(pin)}</>
+                        : <>From {dm(pin.date)} · Withholding tax to KRA · {money(sum(weekPins.map((p) => p.amount)))} on {weekPins.length} dates</>}
                     </span>
                   )}
                 </div>
@@ -578,21 +613,24 @@ export function PayCalendar({ bills, summary, today, linked, onPick, onShow, bil
                 </text>
               )}
 
+              {pinLabels.map((l) => {
+                const first = l.key.split(',')[0]!;
+                return (
+                  <g key={l.key} data-pin className="pc-pin" aria-hidden onPointerEnter={() => setHover(`kra:${first}`)} onPointerLeave={() => setHover(null)}>
+                    <rect x={l.right ? l.lx - 2 : l.lx - l.lw - 2} y={0} width={l.lw + 4} height={22} fill="transparent" />
+                    <text x={l.lx} y={LABEL_Y + 1} textAnchor={l.right ? 'start' : 'end'} className="pc-caption">
+                      {l.text}<tspan className="pc-strong">{l.amount}</tspan>
+                    </text>
+                  </g>
+                );
+              })}
               {pins.map((p) => {
-                const c = cols[daysFrom(today, p.date) + 1];
-                if (!c) return null;
-                const x = c.x + c.w / 2;
-                const label = pinLabel(p);
-                const lw = textWidth(label, 11.5);
-                const right = x + 10 + lw <= W;
-                const lx = right ? x + 9 : x - 9;
+                const x = pinX(p);
+                if (x === null) return null;
                 return (
                   <g key={p.date} data-pin className="pc-pin" onPointerEnter={() => setHover(`kra:${p.date}`)} onPointerLeave={() => setHover(null)}>
-                    <rect x={right ? x - 8 : x - lw - 14} y={0} width={lw + 22} height={22} fill="transparent" />
+                    <rect x={x - 8} y={0} width={16} height={22} fill="transparent" />
                     <circle cx={x} cy={9} r={4} className="pc-pin-dot" />
-                    <text x={lx} y={LABEL_Y + 1} textAnchor={right ? 'start' : 'end'} className="pc-caption">
-                      Withholding tax to KRA{p.amount ? <tspan className="pc-strong"> · {money(p.amount)}{p.soFar ? ' so far' : ''}</tspan> : null}
-                    </text>
                   </g>
                 );
               })}
@@ -608,7 +646,7 @@ export function PayCalendar({ bills, summary, today, linked, onPick, onShow, bil
               })}
 
               {bills && unpaid.length === 0 && (() => {
-                const msg = 'No bills to pay. The 20th is your next tax date.';
+                const msg = emptyText;
                 const mw = textWidth(msg, 13);
                 const pinX = pins[0] ? (cols[daysFrom(today, pins[0].date) + 1]?.x ?? 0) + (cols[1]?.w ?? 0) / 2 : Infinity;
                 // Beside the KRA pin, never across it.

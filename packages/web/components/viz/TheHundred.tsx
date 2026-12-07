@@ -5,10 +5,11 @@ import { type ReadoutAction, VizFrame } from '@/components/viz/VizFrame';
 import type { SupplierSummary } from '@/lib/api';
 import type { Linked, Pick } from '@/lib/linked';
 import { formatMoney } from '@/lib/money';
+import { useRoving } from '@/lib/roving';
 import { useWidth } from '@/lib/useWidth';
 
 // A hundred dots, each one per cent of what suppliers billed this year, grouped by supplier,
-// largest first. Hollow dots are the part still owed. "43 of every 100 shillings go to one
+// largest first. Hollow dots are the part of those bills still unpaid. "43 of every 100 shillings go to one
 // supplier" needs no chart literacy, and the dots reuse RADD's halftone as data.
 
 export interface HundredGroup {
@@ -17,7 +18,10 @@ export interface HundredGroup {
   ids: string[];
   name: string;
   billed: number;
+  /** What will be paid to them, after withholding tax: the same "you owe" as the bills page. */
   owed: number;
+  /** The same bills before withholding: the share of the year's (gross) spend still unpaid. */
+  owedGross: number;
   dots: number;
   hollow: number;
   start: number;
@@ -54,8 +58,13 @@ export function hundred(suppliers: SupplierSummary[]) {
   const big = spenders.filter((s) => s.billedThisYear * 100 >= total);
   const small = spenders.filter((s) => s.billedThisYear * 100 < total);
   const pool = small.length > 1;
-  const raw = [...(pool ? big : spenders).map((s) => ({ key: s.id, ids: [s.id], name: s.name, billed: s.billedThisYear, owed: s.owed, pooled: false }))];
-  if (pool) raw.push({ key: 'others', ids: small.map((s) => s.id), name: 'Others', billed: small.reduce((t, s) => t + s.billedThisYear, 0), owed: small.reduce((t, s) => t + s.owed, 0), pooled: true });
+  const raw = [...(pool ? big : spenders).map((s) => ({ key: s.id, ids: [s.id], name: s.name, billed: s.billedThisYear, owed: s.owed, owedGross: s.owedGross, pooled: false }))];
+  if (pool) {
+    raw.push({
+      key: 'others', ids: small.map((s) => s.id), name: 'Others', billed: small.reduce((t, s) => t + s.billedThisYear, 0),
+      owed: small.reduce((t, s) => t + s.owed, 0), owedGross: small.reduce((t, s) => t + s.owedGross, 0), pooled: true,
+    });
+  }
 
   const exact = raw.map((g) => (g.billed * 100) / total);
   const dots = exact.map(Math.floor);
@@ -71,8 +80,9 @@ export function hundred(suppliers: SupplierSummary[]) {
   let shade: 0 | 1 = 0;
   const groups: HundredGroup[] = raw.map((g, i) => {
     const d = dots[i]!;
-    // Hollow dots: the share of the year's spend still owed (capped, as `owed` can include older bills).
-    const out = { ...g, dots: d, hollow: Math.min(d, Math.round((g.owed * 100) / total)), start, shade };
+    // Hollow dots: the share of the year's spend still unpaid, before withholding like the spend
+    // itself (capped, as unpaid bills can be from an earlier year).
+    const out = { ...g, dots: d, hollow: Math.min(d, Math.round((g.owedGross * 100) / total)), start, shade };
     start += d;
     if (!g.pooled && d > 0) shade = shade ? 0 : 1;
     return out;
@@ -80,11 +90,14 @@ export function hundred(suppliers: SupplierSummary[]) {
   return { groups, total, spenders: spenders.length };
 }
 
+/** The kinds of pick The Hundred makes. */
+export const SUPPLIER_PICKS = ['supplier', 'suppliers'] as const;
+
 /** Whether a supplier is part of a pick made in The Hundred. */
 export function supplierMatchesPick(pick: Pick, id: string, groups: HundredGroup[]) {
   if (pick.kind === 'supplier') return pick.id === id;
   if (pick.kind === 'suppliers') return groups.find((g) => g.key === pick.id)?.ids.includes(id) ?? false;
-  return true;
+  return false;
 }
 
 /** The chip's words for the current pick, from the suppliers themselves (never from the address). */
@@ -116,6 +129,7 @@ export function TheHundred({ suppliers, linked, onPick, supplierHref, newBillHre
   const narrow = W < 720;
   const { hover, setHover, pick } = linked;
   const keys = useRef<HTMLDivElement>(null);
+  const roving = useRoving(keys);
   const { groups, total, spenders } = useMemo(() => hundred(suppliers ?? []), [suppliers]);
   const drawn = useMemo(() => groups.filter((g) => g.dots > 0), [groups]);
 
@@ -165,10 +179,10 @@ export function TheHundred({ suppliers, linked, onPick, supplierHref, newBillHre
   function read(g: HundredGroup): { title: React.ReactNode; detail: React.ReactNode; action: ReadoutAction | null } {
     return {
       title: g.pooled ? `Others · ${plural(g.ids.length, 'supplier')} under 1% each` : `${g.name} · ${g.dots} of every 100 shillings`,
-      detail: `${money(g.billed)} billed this year (${pct(g.billed)}) · ${g.owed ? `${money(g.owed)} still owed` : 'nothing owed'}`,
+      detail: `${money(g.billed)} billed this year (${pct(g.billed)}) · ${g.owed ? `you owe ${money(g.owed)}${g.owedGross > g.owed ? ' after withholding tax' : ''}` : 'nothing owed'}`,
       action: picked(g)
         ? g.pooled ? null : { label: 'Open supplier', href: supplierHref(g.key) }
-        : { label: 'See bills', onClick: () => choose(g) },
+        : { label: g.pooled ? 'Show these suppliers' : 'Show this supplier', onClick: () => choose(g) },
     };
   }
   const readout = !suppliers
@@ -179,21 +193,11 @@ export function TheHundred({ suppliers, linked, onPick, supplierHref, newBillHre
         ? read(drawn[0])
         : { title: 'No bills recorded this year', detail: 'Each dot will be one per cent of what you spend, grouped by supplier.', action: newBillHref ? { label: 'Record a bill', href: newBillHref } : null };
 
-  const onKeys = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const list = Array.from(keys.current?.querySelectorAll('button') ?? []);
-    const at = list.indexOf(document.activeElement as HTMLButtonElement);
-    if (at < 0) return;
-    const to = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : null;
-    if (to === null) return;
-    e.preventDefault();
-    list[Math.max(0, Math.min(list.length - 1, to))]?.focus();
-  };
-
   const sentence = !suppliers
     ? 'This year’s spend as 100 dots. Loading.'
     : !total
       ? 'No spend recorded this year: 100 empty dots.'
-      : `This year’s spend as 100 dots, one per cent each. ${drawn.slice(0, 5).map((g) => `${g.pooled ? 'Others' : g.name}, ${g.dots}`).join('; ')}. Hollow dots are still owed.`;
+      : `This year’s spend as 100 dots, one per cent each. ${drawn.slice(0, 5).map((g) => `${g.pooled ? 'Others' : g.name}, ${g.dots}`).join('; ')}. Hollow dots are still unpaid.`;
   const pooled = groups.find((g) => g.pooled);
 
   const legend = (
@@ -201,7 +205,7 @@ export function TheHundred({ suppliers, linked, onPick, supplierHref, newBillHre
       {total > 0 ? (
         <>
           <div><svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="5" className="hd-dot hd-s0" /></svg><span>Each dot is about <b className="figure">{money(Math.round(total / 10_000) * 100)}</b>, one per cent of this year’s spend.</span></div>
-          <div><svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="4.5" className="hd-dot hd-s0 hd-hollow" /></svg><span>Hollow dots are the share still owed.</span></div>
+          <div><svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="4.5" className="hd-dot hd-s0 hd-hollow" /></svg><span>Hollow dots are the share still unpaid.</span></div>
           {pooled && <div><svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="5" className="hd-dot hd-pool" /></svg><span>Others: {plural(pooled.ids.length, 'supplier')} under 1% each{pooled.dots === 0 ? ', too small to fill a dot' : ''}.</span></div>}
         </>
       ) : suppliers ? (
@@ -253,10 +257,10 @@ export function TheHundred({ suppliers, linked, onPick, supplierHref, newBillHre
           })}
         </svg>
         {legend}
-        <div className="viz-keys" ref={keys} role="group" aria-label="Suppliers by share of this year’s spend" onKeyDown={onKeys}>
+        <div className="viz-keys" ref={keys} role="group" aria-label="Suppliers by share of this year’s spend" {...roving}>
           {drawn.map((g) => (
             <button key={g.key} type="button" aria-pressed={picked(g)} onFocus={() => setHover(g.key)} onBlur={() => setHover(null)} onClick={() => choose(g)}>
-              {g.pooled ? `Others, ${plural(g.ids.length, 'supplier')}` : g.name}: {g.dots} of 100, {money(g.billed)}{g.owed ? `, ${money(g.owed)} still owed` : ''}
+              {g.pooled ? `Others, ${plural(g.ids.length, 'supplier')}` : g.name}: {g.dots} of 100, {money(g.billed)}{g.owed ? `, you owe ${money(g.owed)}` : ''}
             </button>
           ))}
         </div>

@@ -5,6 +5,7 @@ import { type ReadoutAction, VizFrame } from '@/components/viz/VizFrame';
 import type { ClientSummary, InvoiceSummary } from '@/lib/api';
 import type { Linked, Pick } from '@/lib/linked';
 import { formatMoney } from '@/lib/money';
+import { useRoving } from '@/lib/roving';
 import { useWidth } from '@/lib/useWidth';
 
 // Small multiples: one row per client (the eight largest over twelve months), one square per
@@ -100,11 +101,40 @@ export function clientInFocus(hover: string | null, clientId: string, data: Rhyt
   return hover.startsWith('m:') && !!data?.byKey.get(clientId)?.months[hover.slice(2)];
 }
 
+/** The kinds of pick Rhythm makes. */
+export const CLIENT_PICKS = ['client', 'month'] as const;
+
 /** Whether a client belongs to a pick made in Rhythm: the client itself, or a month they were invoiced in. */
 export function clientMatchesPick(pick: Pick, clientId: string, data: RhythmData | null | undefined) {
   if (pick.kind === 'client') return pick.id === clientId;
   if (pick.kind === 'month') return !data || !!data.byKey.get(clientId)?.months[pick.id];
-  return true;
+  return false;
+}
+
+/**
+ * The Clients table's heading for what each client was invoiced: "Last 12 months", or, when the
+ * invoices list was cut short and fewer months were counted, the month the count starts.
+ */
+export function rhythmColumnLabel(data: RhythmData | undefined): string {
+  return data?.cut && data.months[0] ? `Since ${monthYear(data.months[0])}` : 'Last 12 months';
+}
+
+/**
+ * What the visual's total includes that the Clients table (active clients) doesn't show: invoices
+ * to archived clients, and invoices with no client record. So the two totals can be told apart.
+ */
+export function rhythmBeyondTable(data: RhythmData | undefined, clients: ClientSummary[] | undefined) {
+  const out = { archived: 0, archivedTotal: 0, unlinkedTotal: 0 };
+  if (!data || !clients) return out;
+  const info = new Map(clients.map((c) => [c.id, c]));
+  for (const c of data.clients) {
+    const s = c.clientId ? info.get(c.clientId) : undefined;
+    if (s?.archived) {
+      out.archived += 1;
+      out.archivedTotal += c.total;
+    } else if (!s) out.unlinkedTotal += c.total;
+  }
+  return out;
 }
 
 /** The chip's words for the current pick, from the clients themselves (never from the address). */
@@ -132,7 +162,9 @@ export function Rhythm({ data, clients, today, linked, onPick, base, canCreate }
   const narrow = W < 720;
   const { hover, setHover, pick } = linked;
   const keys = useRef<HTMLDivElement>(null);
+  const roving = useRoving(keys);
   const info = useMemo(() => new Map((clients ?? []).map((c) => [c.id, c])), [clients]);
+  const beyond = useMemo(() => rhythmBeyondTable(data, clients), [data, clients]);
   const now = today.slice(0, 7);
   // Quiet: nothing invoiced this month or last.
   const quietBefore = shift(now, -1);
@@ -227,15 +259,6 @@ export function Rhythm({ data, clients, today, linked, onPick, base, canCreate }
           ? monthRead(pickedMonth)
           : defaultRead();
 
-  const onKeys = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const list = Array.from(keys.current?.querySelectorAll('button') ?? []);
-    const at = list.indexOf(document.activeElement as HTMLButtonElement);
-    if (at < 0) return;
-    const to = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : null;
-    if (to === null) return;
-    e.preventDefault();
-    list[Math.max(0, Math.min(list.length - 1, to))]?.focus();
-  };
   const setHoverTo = (next: string | null) => { if (next !== hover) setHover(next); };
 
   const sentence = !data
@@ -256,7 +279,14 @@ export function Rhythm({ data, clients, today, linked, onPick, base, canCreate }
   return (
     <VizFrame
       label="Rhythm: invoicing by client and month"
-      total={!data ? ' ' : data.total ? <><b className="figure">{money(data.total)}</b> invoiced to {plural(data.clients.length, 'client')} {fullYear ? 'in the last 12 months' : period}</> : 'Nothing invoiced in the last 12 months'}
+      total={!data ? ' ' : data.total ? (
+        <>
+          <b className="figure">{money(data.total)}</b> invoiced to {plural(data.clients.length, 'client')} {fullYear ? 'in the last 12 months' : period}
+          {/* The table below lists active clients: say what this total has that it doesn't. */}
+          {beyond.archivedTotal > 0 && <>, including <span className="figure">{money(beyond.archivedTotal)}</span> to {plural(beyond.archived, 'archived client')}</>}
+          {beyond.unlinkedTotal > 0 && <>{beyond.archivedTotal > 0 ? ' and' : ', including'} <span className="figure">{money(beyond.unlinkedTotal)}</span> on invoices with no client record</>}
+        </>
+      ) : 'Nothing invoiced in the last 12 months'}
       aside={rows.length ? (
         <>
           <span className="viz-key rh-scale" aria-hidden>Less<span className="rh-cell rh-l1" /><span className="rh-cell rh-l2" /><span className="rh-cell rh-l3" /><span className="rh-cell rh-l4" />More</span>
@@ -338,7 +368,7 @@ export function Rhythm({ data, clients, today, linked, onPick, base, canCreate }
         )}
         </div>
       </div>
-      <div className="viz-keys" ref={keys} role="group" aria-label="Clients by invoicing over the year" onKeyDown={onKeys}>
+      <div className="viz-keys" ref={keys} role="group" aria-label="Clients by invoicing over the year" {...roving}>
         {rows.map((r) => (
           <button key={r.c.key} type="button" aria-pressed={pick?.kind === 'client' && pick.id === r.c.clientId}
             onFocus={() => setHover(r.c.key)} onBlur={() => setHover(null)} onClick={() => pickClient(r)}>

@@ -1,5 +1,7 @@
 /** The browser's client for the Axyon API. Same origin, cookie session, JSON only. */
 
+import { endSession, endsSession } from './session';
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -27,7 +29,10 @@ export async function api<T>(path: string, init: { method?: 'GET' | 'POST' | 'PU
   const data = text ? JSON.parse(text) : undefined;
   if (!res.ok) {
     const err = data?.error ?? {};
-    throw new ApiError(res.status, err.code ?? 'ERROR', err.message ?? 'Something went wrong. Try again.');
+    const code = err.code ?? 'ERROR';
+    // The session is gone (ran out, ended elsewhere): what this browser keeps for it goes too.
+    if (endsSession(res.status, code)) endSession('ended');
+    throw new ApiError(res.status, code, err.message ?? 'Something went wrong. Try again.');
   }
   return data as T;
 }
@@ -46,6 +51,16 @@ export interface Me {
 }
 
 export type VatCode = 'standard' | 'reduced' | 'zero' | 'exempt';
+
+/** What clients owe over every invoice, from the server (the list itself is cut at 500). */
+export interface InvoicesTotals {
+  /** Every invoice, of any status. */
+  invoices: number;
+  unpaid: number;
+  owed: number;
+  overdueCount: number;
+  overdue: number;
+}
 
 export interface InvoiceSummary {
   id: string;
@@ -566,8 +581,8 @@ export interface ReportGlimpse {
   profit?: { from: string; to: string; amount: number };
   cash?: { amount: number };
   overdue?: { amount: number; invoices: number };
-  /** The next VAT return. Negative payable is a credit carried forward. */
-  vat?: { month: string; dueDate: string; payable: number };
+  /** The next VAT return. Negative payable is a credit carried forward. `soFar` while its month is not over. */
+  vat?: { month: string; dueDate: string; payable: number; soFar?: boolean };
   withholding?: { count: number; amount: number };
   netAssets?: { amount: number };
   /** Difference is debits less credits. */
@@ -594,7 +609,8 @@ export interface Supplier {
   notes: string | null;
   archived: boolean;
 }
-export interface SupplierSummary extends Supplier { owed: number; billedThisYear: number; bills: number }
+/** `owed` is what will be paid to the supplier, after withholding tax; `owedGross` is before it. */
+export interface SupplierSummary extends Supplier { owed: number; owedGross: number; billedThisYear: number; bills: number }
 
 export interface BillSummary {
   id: string;
@@ -625,5 +641,18 @@ export interface BillDetail extends BillSummary {
   notes: string | null;
   payment: { id: string; date: string; channel: 'bank' | 'mpesa'; reference: string | null; amount: number; wht: number; by: string } | null;
 }
-export interface SpendSummary { owed: number; overdue: number; dueThisWeek: number; unpaid: number; whtDue: number; whtDueDate: string; whtThisMonth: number }
+/** Withholding tax kept back from suppliers, due to KRA on one date (five working days after the payments). */
+export interface WhtDue { dueDate: string; amount: number; payments: number; paidOn: string[] }
+/** Amounts owed are after withholding tax: what will be paid to suppliers. */
+export interface SpendSummary {
+  owed: number;
+  owedGross: number;
+  overdue: number;
+  dueThisWeek: number;
+  unpaid: number;
+  whtUpcoming: WhtDue[];
+  /** Withholding tax whose date to KRA has passed (last two weeks, or entered late). Not known to be paid. */
+  whtPast: WhtDue[];
+  whtThisMonth: number;
+}
 export interface ChartAccount { code: string; name: string; type: string; control: boolean; contra: boolean }

@@ -236,12 +236,21 @@ export async function nextInvoiceNumber(sql: Sql, actor: Actor, issueDate: strin
   return { number: `INV-${year}-${String(rows[0]!.n + 1).padStart(4, '0')}` };
 }
 
+/** The most rows one list request returns; unpaid invoices (`status=open`) may return more. */
+export const INVOICE_LIST_LIMIT = 500;
+export const OPEN_INVOICE_LIMIT = 5000;
+
+/**
+ * Invoices, newest first. `status=open` is every unpaid invoice (issued or part paid), oldest due
+ * date first and with a higher limit, so the most overdue are never the ones left out.
+ */
 export async function listInvoices(sql: Sql, deps: Deps, actor: Actor, opts: { status?: string; clientId?: string; q?: string; limit?: number } = {}) {
   assertCan(actor, 'invoices', 'view');
-  const limit = Math.min(Math.max(Number(opts.limit) || 50, 1), 500);
+  const unpaid = opts.status === 'open';
+  const limit = Math.min(Math.max(Number(opts.limit) || 50, 1), unpaid ? OPEN_INVOICE_LIMIT : INVOICE_LIST_LIMIT);
   const today = kenyaDate(deps.now());
   const overdue = opts.status === 'overdue';
-  const status = overdue ? null : opts.status ?? null;
+  const status = overdue || unpaid ? null : opts.status ?? null;
   const q = opts.q?.trim() ? `%${opts.q.trim().toLowerCase().replace(/[%_\\]/g, (m) => `\\${m}`)}%` : null;
   const { rows } = await sql.query<{ id: string; number: string; client: string; client_id: string | null; client_code: string | null; issue_date: string; due_date: string; status: string; gross_minor: string; settled: string }>(
     `select i.id, i.number, i.client, i.client_id, i.client_details->>'code' as client_code, i.issue_date::text as issue_date, i.due_date::text as due_date,
@@ -252,8 +261,9 @@ export async function listInvoices(sql: Sql, deps: Deps, actor: Actor, opts: { s
         and (not $2::boolean or (i.status in ('issued', 'part_paid') and i.due_date < $3::date))
         and ($4::uuid is null or i.client_id = $4::uuid)
         and ($5::text is null or lower(i.number) like $5 or lower(i.client) like $5 or lower(coalesce(i.client_details->>'code', '')) like $5)
-      order by i.issue_date desc, i.number desc limit $6::int`,
-    [status, overdue, today, isUuid(opts.clientId) ? opts.clientId : null, q, limit],
+        and (not $7::boolean or i.status in ('issued', 'part_paid'))
+      order by case when $7::boolean then i.due_date end asc, i.issue_date desc, i.number desc limit $6::int`,
+    [status, overdue, today, isUuid(opts.clientId) ? opts.clientId : null, q, limit, unpaid],
   );
   return rows.map((r) => {
     const gross = Number(r.gross_minor);
@@ -272,6 +282,35 @@ export async function listInvoices(sql: Sql, deps: Deps, actor: Actor, opts: { s
       daysOverdue: outstanding > 0 && r.due_date < today ? Math.round((Date.parse(today) - Date.parse(r.due_date)) / 86_400_000) : 0,
     };
   });
+}
+
+/**
+ * What clients owe, over every invoice (never a cut list), for the Invoices page's headline. The
+ * same rule as the list: an invoice is owed while anything is left after payments, tax withheld
+ * and credit notes, unless it was voided; overdue once its due date has passed in Kenya.
+ */
+export async function invoiceSummary(sql: Sql, deps: Deps, actor: Actor) {
+  assertCan(actor, 'invoices', 'view');
+  const today = kenyaDate(deps.now());
+  const { rows } = await sql.query<{ invoices: number; unpaid: number; owed: string; overdue_count: number; overdue: string }>(
+    `with o as (
+       select i.due_date,
+              case when i.status = 'void' then 0
+                   else greatest(0, i.gross_minor - i.credited_minor
+                     - coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id), 0))
+              end as outstanding
+         from invoices i
+     )
+     select count(*)::int as invoices,
+            count(*) filter (where outstanding > 0)::int as unpaid,
+            coalesce(sum(outstanding), 0)::text as owed,
+            count(*) filter (where outstanding > 0 and due_date < $1::date)::int as overdue_count,
+            coalesce(sum(outstanding) filter (where due_date < $1::date), 0)::text as overdue
+       from o`,
+    [today],
+  );
+  const r = rows[0]!;
+  return { invoices: r.invoices, unpaid: r.unpaid, owed: Number(r.owed), overdueCount: r.overdue_count, overdue: Number(r.overdue) };
 }
 
 export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceId: string, input: ReceiptInput) {

@@ -126,7 +126,8 @@ describe('report glimpses', () => {
     expect(g.body.cash.amount).toBe(cf.closing);
     expect(g.body.overdue.amount).toBe(aged.total - aged.totals.current);
     const nov = vat.months.find((m: { month: string }) => m.month === '2026-11');
-    expect(g.body.vat).toEqual({ month: '2026-11', dueDate: nov.dueDate, payable: nov.payable });
+    // November has ended, so its figure is final, not "so far".
+    expect(g.body.vat).toEqual({ month: '2026-11', dueDate: nov.dueDate, payable: nov.payable, soFar: false });
     expect(g.body.withholding).toEqual({ count: wht.pendingCount, amount: wht.pendingTotal });
     expect(g.body.netAssets.amount).toBe(bs.totals.assets - bs.totals.liabilities);
     expect(g.body.trialBalance).toEqual({ balanced: tb.balanced, difference: tb.totals.closingDebit - tb.totals.closingCredit });
@@ -138,7 +139,7 @@ describe('report glimpses', () => {
       profit: { from: '2026-12-01', to: '2026-12-02', amount: 2_990_000 },
       cash: { amount: 61_090_000 },
       overdue: { amount: 2_320_000, invoices: 1 },
-      vat: { month: '2026-11', dueDate: '2026-12-20', payable: 800_000 },
+      vat: { month: '2026-11', dueDate: '2026-12-20', payable: 800_000, soFar: false },
       withholding: { count: 1, amount: 500_000 },
       netAssets: { amount: 69_990_000 },
       trialBalance: { balanced: true, difference: 0 },

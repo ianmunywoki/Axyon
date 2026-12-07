@@ -8,11 +8,11 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import { SpendTabs } from '@/components/SpendTabs';
-import { billInFocus, billMatchesPick, billPickLabel, PayCalendar, toPay } from '@/components/viz/PayCalendar';
+import { BILL_PICKS, billInFocus, billMatchesPick, billPickLabel, PayCalendar, toPay } from '@/components/viz/PayCalendar';
 import { PickChip } from '@/components/viz/VizFrame';
 import type { BillSummary, SpendSummary } from '@/lib/api';
 import { billStatusRank } from '@/lib/labels';
-import { type Pick, useLinked, useReducedMotion } from '@/lib/linked';
+import { type Pick, pickMatches, useCheckedPick, useLinked, useReducedMotion } from '@/lib/linked';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
@@ -44,9 +44,17 @@ export default function BillsPage() {
   const { data: all, error, loading } = useApi<BillSummary[]>(`/v1/companies/${companyId}/bills`);
   const { data: sum } = useApi<SpendSummary>(`/v1/companies/${companyId}/bills/summary`);
   const linked = useLinked();
-  const { hover, setHover, pick, setPick } = linked;
+  const { hover, setHover, setPick } = linked;
+  // Only picks the Pay Calendar makes; anything else in the address is ignored, then dropped.
+  const pick = linked.pick && (BILL_PICKS as readonly string[]).includes(linked.pick.kind) ? linked.pick : null;
   const reduce = useReducedMotion();
   const today = todayIso();
+  useCheckedPick(linked, !!all, (p) => {
+    if (!pickMatches(p, BILL_PICKS, all ?? [], billMatchesPick)) return false;
+    // A bill picked by a link and since paid: show it, rather than hide it behind "To pay".
+    if (p.kind === 'bill' && all?.find((b) => b.id === p.id)?.status === 'paid') setStatus('');
+    return true;
+  });
   const tools = useRef<HTMLDivElement>(null);
   const base = `/c/${companyId}/spend`;
 
@@ -95,10 +103,18 @@ export default function BillsPage() {
               You owe suppliers <b className="figure" style={{ color: 'var(--ink)' }}>{fig(sum.owed)}</b> on {sum.unpaid} bill{sum.unpaid === 1 ? '' : 's'}
               {sum.overdue > 0 && <>; <b className="figure" style={{ color: 'var(--critical)' }}>{fig(sum.overdue)}</b> is overdue</>}
               {sum.dueThisWeek > 0 ? <>{sum.overdue > 0 ? ' and' : ';'} <b className="figure" style={{ color: 'var(--ink)' }}>{fig(sum.dueThisWeek)}</b> falls due in the next 7 days.</> : '.'}
+              {sum.owedGross > sum.owed && <> That is what they will be paid: <span className="figure">{fig(sum.owedGross)}</span> billed, less <span className="figure">{fig(sum.owedGross - sum.owed)}</span> withholding tax you pay to KRA.</>}
             </>
           )
         ) : ' '}
       </p>
+
+      {sum && sum.whtPast.length > 0 && (
+        <div className="alert alert-warning" role="note">
+          <AlertTriangle size={16} aria-hidden />
+          <span>{whtPastText(sum.whtPast)}</span>
+        </div>
+      )}
 
       {!error && (
         <PayCalendar
@@ -185,4 +201,14 @@ export default function BillsPage() {
       )}
     </main>
   );
+}
+
+/**
+ * Withholding tax whose date to KRA has passed. Axyon doesn't record paying KRA yet, so it can't
+ * say paid or late: it says when it was due and asks for a check (Fable review of PR 19, N1).
+ */
+function whtPastText(past: SpendSummary['whtPast']): string {
+  const dates = past.map((w) => `${formatDate(w.dueDate)} (${formatMoney(w.amount)})`);
+  const list = dates.length === 1 ? dates[0] : `${dates.slice(0, -1).join(', ')} and ${dates[dates.length - 1]}`;
+  return `Withholding tax kept back from suppliers was due to KRA on ${list}. Axyon doesn't record payments to KRA yet: check on iTax that ${past.length === 1 ? 'it was' : 'each was'} paid.`;
 }

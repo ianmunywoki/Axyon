@@ -12,7 +12,10 @@ export type SortValue = string | number | boolean | null | undefined;
 export interface Column<T> {
   /** What to sort by. Dates as ISO text sort correctly as text. */
   value: (row: T) => SortValue;
-  /** Which way the first click sorts. Default: A to Z for text, largest first for numbers. */
+  /**
+   * Which way the first click sorts. Default: ascending (A to Z, smallest or earliest first), so
+   * every money, count and date column gives 'desc' to open largest or latest first.
+   */
   first?: SortDir;
 }
 export interface Sort<K extends string> {
@@ -45,10 +48,28 @@ export function sortRows<T>(rows: readonly T[], col: Column<T>, dir: SortDir): T
     .map((x) => x.row);
 }
 
+/**
+ * A sort choice kept in this tab's storage, if it is still one of this table's columns. Only the
+ * table's own columns count (never `constructor` or `toString`), so a stale or tampered value is
+ * ignored rather than breaking the table.
+ */
+export function restoreSort<K extends string>(raw: string | null, columns: Record<K, unknown>): Sort<K> | null {
+  if (!raw) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== 'object') return null;
+  const { key, dir } = v as { key?: unknown; dir?: unknown };
+  if (typeof key !== 'string' || !Object.hasOwn(columns, key) || (dir !== 'asc' && dir !== 'desc')) return null;
+  return { key: key as K, dir };
+}
+
 const read = (key: string) => {
   try {
-    const v = sessionStorage.getItem(key);
-    return v ? (JSON.parse(v) as { key: string; dir: SortDir }) : null;
+    return sessionStorage.getItem(key);
   } catch {
     return null;
   }
@@ -65,8 +86,16 @@ export function useSort<T, K extends string>(id: string, rows: readonly T[] | un
   const cols = useRef(columns);
   cols.current = columns;
   useEffect(() => {
-    const saved = read(storageKey);
-    if (saved && saved.key in cols.current && (saved.dir === 'asc' || saved.dir === 'desc')) setSort({ key: saved.key as K, dir: saved.dir });
+    const saved = restoreSort(read(storageKey), cols.current);
+    if (saved) setSort(saved);
+  }, [storageKey]);
+
+  const remember = useCallback((next: Sort<K>) => {
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      /* storage blocked: still sorts, just isn't remembered */
+    }
   }, [storageKey]);
 
   const toggle = useCallback((key: K) => {
@@ -75,17 +104,19 @@ export function useSort<T, K extends string>(id: string, rows: readonly T[] | un
       const next: Sort<K> = cur.key === key
         ? { key, dir: cur.dir === 'asc' ? 'desc' : 'asc' }
         : { key, dir: col.first ?? 'asc' };
-      try {
-        sessionStorage.setItem(storageKey, JSON.stringify(next));
-      } catch {
-        /* storage blocked: still sorts, just isn't remembered */
-      }
+      remember(next);
       return next;
     });
-  }, [storageKey]);
+  }, [remember]);
+
+  /** Sort by a column and direction the page chooses (a view that has a natural order). */
+  const set = useCallback((next: Sort<K>) => {
+    setSort(next);
+    remember(next);
+  }, [remember]);
 
   const sorted = useMemo(() => (rows ? sortRows(rows, columns[sort.key], sort.dir) : []), [rows, columns, sort]);
-  return { sorted, sort, toggle };
+  return { sorted, sort, toggle, set };
 }
 
 /**
@@ -110,7 +141,9 @@ export function useRowMotion(body: React.RefObject<HTMLElement | null>, order: s
         const after = now.get(r.dataset.key!)!;
         if (after > viewport + 200 || after < -200) continue;
         if (before === undefined) {
-          r.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+          // Fade in to the row's own opacity (a hidden service sits at 55%), never past it.
+          const to = getComputedStyle(r).opacity || '1';
+          r.animate([{ opacity: 0 }, { opacity: to }], { duration: 180, easing: 'ease-out' });
           continue;
         }
         const dy = before - after;

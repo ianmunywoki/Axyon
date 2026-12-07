@@ -48,7 +48,8 @@ export default function ReportsPage() {
     : null;
   const vat: Glimpse | null = g?.vat
     ? {
-        label: `Return due ${dayMonth(g.vat.dueDate)}`,
+        // A month not yet over is still adding up: say so, so it isn't read as the return itself.
+        label: g.vat.soFar ? `So far · return due ${dayMonth(g.vat.dueDate)}` : `Return due ${dayMonth(g.vat.dueDate)}`,
         figure: g.vat.payable > 0 ? <Kes cents={g.vat.payable} /> : g.vat.payable < 0 ? <Kes cents={-g.vat.payable} suffix=" credit" /> : 'Nothing to pay',
       }
     : null;

@@ -8,11 +8,11 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import { SpendTabs } from '@/components/SpendTabs';
-import { hundred, supplierMatchesPick, supplierPickLabel, TheHundred } from '@/components/viz/TheHundred';
+import { hundred, SUPPLIER_PICKS, supplierMatchesPick, supplierPickLabel, TheHundred } from '@/components/viz/TheHundred';
 import { PickChip } from '@/components/viz/VizFrame';
 import type { SupplierSummary } from '@/lib/api';
 import { whtLabel } from '@/lib/labels';
-import { useLinked, useReducedMotion } from '@/lib/linked';
+import { pickMatches, useCheckedPick, useLinked, useReducedMotion } from '@/lib/linked';
 import { formatMoney } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
@@ -33,9 +33,12 @@ export default function SuppliersPage() {
   const { can } = useCompany();
   const { data, error, loading } = useApi<SupplierSummary[]>(`/v1/companies/${companyId}/suppliers`);
   const linked = useLinked();
-  const { hover, setHover, pick, setPick } = linked;
+  const { hover, setHover, setPick } = linked;
+  // Only picks The Hundred makes; anything else in the address is ignored, then dropped.
+  const pick = linked.pick && (SUPPLIER_PICKS as readonly string[]).includes(linked.pick.kind) ? linked.pick : null;
   const reduce = useReducedMotion();
   const { groups } = useMemo(() => hundred(data ?? []), [data]);
+  useCheckedPick(linked, !!data, (p) => pickMatches(p, SUPPLIER_PICKS, data ?? [], (q, s) => supplierMatchesPick(q, s.id, groups)));
   const rows = useMemo(() => (pick ? (data ?? []).filter((s) => supplierMatchesPick(pick, s.id, groups)) : data), [data, pick, groups]);
   const { sorted, sort, toggle } = useSort('suppliers', rows, COLUMNS, { key: 'name', dir: 'asc' });
   const body = useRef<HTMLTableSectionElement>(null);
@@ -47,7 +50,9 @@ export default function SuppliersPage() {
   const base = `/c/${companyId}/spend/suppliers`;
   const newBill = can('bills:create') ? `/c/${companyId}/spend/bills/new` : null;
 
+  // "You owe" is what suppliers will be paid, after withholding tax: the same figure as on Bills.
   const owed = (data ?? []).reduce((t, s) => t + s.owed, 0);
+  const owedGross = (data ?? []).reduce((t, s) => t + s.owedGross, 0);
   const owing = (data ?? []).filter((s) => s.owed > 0).length;
   const top = groups.find((g) => !g.pooled && g.dots > 0);
   // Which group a hovered row belongs to, so a row in "Others" lights the pooled dots too.
@@ -67,6 +72,7 @@ export default function SuppliersPage() {
             {owed > 0
               ? <>You owe {owing} supplier{owing === 1 ? '' : 's'} <b className="figure" style={{ color: 'var(--ink)' }}>{fig(owed)}</b>.</>
               : 'You owe your suppliers nothing.'}
+            {owedGross > owed && <> That is what they will be paid: <span className="figure">{fig(owedGross)}</span> billed, less <span className="figure">{fig(owedGross - owed)}</span> withholding tax you pay to KRA.</>}
             {top && top.dots < 100 && <> Of every 100 shillings spent this year, <b className="figure" style={{ color: 'var(--ink)' }}>{top.dots}</b> went to {top.name}.</>}
             {top && top.dots === 100 && <> All of this year’s spend went to {top.name}.</>}
           </>
@@ -102,7 +108,10 @@ export default function SuppliersPage() {
                   <td className="mono small">{s.kraPin ?? <span style={{ color: 'var(--warning-ink)' }}>Missing</span>}</td>
                   <td className="small">{whtLabel(s.whtCategory)}</td>
                   <td className="num figure">{formatMoney(s.billedThisYear)}</td>
-                  <td className="num figure" style={{ fontWeight: s.owed ? 600 : undefined }}>{formatMoney(s.owed)}</td>
+                  <td className="num figure" style={{ fontWeight: s.owed ? 600 : undefined }}>
+                    {formatMoney(s.owed)}
+                    {s.owedGross > s.owed && <span className="small muted" style={{ display: 'block', fontWeight: 400 }}>{formatMoney(s.owedGross)} before withholding</span>}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -111,7 +120,12 @@ export default function SuppliersPage() {
                 <tr>
                   <td colSpan={3}>{sorted.length} supplier{sorted.length === 1 ? '' : 's'}</td>
                   <td className="num figure">{formatMoney(sorted.reduce((t, s) => t + s.billedThisYear, 0))}</td>
-                  <td className="num figure">{formatMoney(sorted.reduce((t, s) => t + s.owed, 0))}</td>
+                  <td className="num figure">
+                    {formatMoney(sorted.reduce((t, s) => t + s.owed, 0))}
+                    {sorted.some((s) => s.owedGross > s.owed) && (
+                      <span className="small muted" style={{ display: 'block', fontWeight: 400 }}>after withholding tax</span>
+                    )}
+                  </td>
                 </tr>
               </tfoot>
             )}
