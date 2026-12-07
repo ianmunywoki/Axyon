@@ -201,7 +201,7 @@ describe('suppliers and bills', () => {
 
   it('makes withholding tax due to KRA five working days after each payment, not on the 20th', async () => {
     // Paid on Thursday 12 November: due Thursday 19 November, already gone by on the 26th. Axyon
-    // doesn't record paying KRA yet, so a date gone by is left out rather than called overdue.
+    // doesn't record paying KRA yet, so a date gone by is shown as "was due", not called overdue.
     const bill = (await o.c.get(`${base}/bills?status=unpaid`)).body.find((b: { supplierReference: string }) => b.supplierReference === 'KDS-78');
     expect((await o.c.post(`${base}/bills/${bill.id}/payment`, { date: '2026-11-12', channel: 'bank' })).status).toBe(201);
     const sum = (await o.c.get(`${base}/bills/summary`)).body;
@@ -209,6 +209,24 @@ describe('suppliers and bills', () => {
     expect(sum.whtUpcoming).toEqual([{ dueDate: '2026-11-27', amount: 250_000, payments: 1, paidOn: ['2026-11-20'] }]);
     expect(sum).not.toHaveProperty('whtDueDate');
     expect(sum.whtThisMonth).toBe(250_000 + 500_000);
+    // The date gone by stays on show, as past, for two weeks (Fable PR 19, N1).
+    expect(sum.whtPast).toEqual([{ dueDate: '2026-11-19', amount: 500_000, payments: 1, paidOn: ['2026-11-12'] }]);
+  });
+
+  it('shows a payment entered late, whose date has long passed, until two weeks after it was entered', async () => {
+    // Paid on Monday 2 November (due Monday 9 November), but entered only today, 26 November.
+    const late = await o.c.post(`${base}/bills`, {
+      supplierId: designer, billDate: '2026-11-02', supplierReference: 'KDS-60', lines: [{ description: 'Brand audit', net: 1_000_000, vat: 'exempt' }],
+    });
+    expect(late.body.wht).toBe(50_000);
+    expect((await o.c.post(`${base}/bills/${late.body.id}/payment`, { date: '2026-11-02', channel: 'bank' })).status).toBe(201);
+    let sum = (await o.c.get(`${base}/bills/summary`)).body;
+    expect(sum.whtPast).toContainEqual({ dueDate: '2026-11-09', amount: 50_000, payments: 1, paidOn: ['2026-11-02'] });
+    // Entered on the day instead (more than two weeks ago, as its date is): no longer shown.
+    await pg.query(`update bill_payments set created_at = '2026-11-02T09:00:00Z' where bill_id = $1`, [late.body.id]);
+    sum = (await o.c.get(`${base}/bills/summary`)).body;
+    expect(sum.whtPast.map((w: { dueDate: string }) => w.dueDate)).not.toContain('2026-11-09');
+    expect(sum.whtPast.map((w: { dueDate: string }) => w.dueDate)).toContain('2026-11-19');
   });
 
   it('keeps one company’s suppliers and bills from another', async () => {

@@ -99,12 +99,15 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   ];
 
   async function signOut() {
-    await api('/v1/auth/logout', { method: 'POST', body: {} }).catch(() => undefined);
+    // Tell the server first, once more if that fails. If it still can't be reached, the session
+    // stays good on the server until it runs out, so the sign-in page says so (Fable PR 19, N5).
+    const logout = () => api('/v1/auth/logout', { method: 'POST', body: {} }).then(() => true, () => false);
+    const ended = (await logout()) || (await logout());
     // Unfinished drafts and the command bar's recents are kept on this device only, and the command
     // bar's lists in memory: a shared computer keeps none of it after sign-out, in any tab. Then a
     // full page load, so nothing from this session stays in the tab's memory either.
     endSession('signed-out');
-    window.location.replace('/sign-in');
+    window.location.replace(ended ? '/sign-in' : '/sign-in?signedOut=unconfirmed');
   }
 
   return (

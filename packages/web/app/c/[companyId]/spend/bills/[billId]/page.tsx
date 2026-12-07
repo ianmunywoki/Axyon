@@ -91,7 +91,7 @@ function BillView() {
         </aside>
       </div>
 
-      {paying && <PayDialog bill={b} companyId={companyId} onClose={() => setPaying(false)} onPaid={(nb) => { setPaying(false); setData(nb); setNotice(`Payment recorded.${nb.wht ? ` ${formatMoney(nb.wht)} withholding tax is now owed to KRA, due by ${nb.payment ? formatDate(withholdingTaxDueDate(nb.payment.date)) : 'five working days after the payment'}; issue the supplier a certificate on iTax.` : ''}`); }} />}
+      {paying && <PayDialog bill={b} companyId={companyId} onClose={() => setPaying(false)} onPaid={(nb) => { setPaying(false); setData(nb); setNotice(`Payment recorded.${nb.wht ? ` ${formatMoney(nb.wht)} withholding tax is now owed to KRA, ${whtWhen(nb.payment?.date)}; issue the supplier a certificate on iTax.` : ''}`); }} />}
     </main>
   );
 }
@@ -139,4 +139,11 @@ function PayDialog({ bill, companyId, onClose, onPaid }: { bill: BillDetail; com
       </form>
     </dialog>
   );
+}
+
+/** When the withholding tax on a payment is due to KRA, said as past when the payment was entered late. */
+function whtWhen(paymentDate: string | undefined): string {
+  if (!paymentDate) return 'due five working days after the payment';
+  const due = withholdingTaxDueDate(paymentDate);
+  return due < todayIso() ? `which was due by ${formatDate(due)}: pay it now` : `due by ${formatDate(due)}`;
 }

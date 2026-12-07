@@ -60,7 +60,7 @@ function Invoices() {
   // invoice, and every unpaid invoice is loaded as well (oldest due first), so the visual and the
   // Unpaid and Overdue filters never miss one. Older paid invoices are found by searching.
   const { data: all, error, loading } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?limit=${LIST_LIMIT}`);
-  const { data: unpaidList } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?status=open&limit=${OPEN_LIMIT}`);
+  const { data: unpaidList, error: unpaidError } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?status=open&limit=${OPEN_LIMIT}`);
   const { data: serverTotals, error: totalsError } = useApi<InvoicesTotals>(`/v1/companies/${companyId}/invoices/summary`);
   // The visual and the table share one hover and one pick (kept in the address as ?pick=).
   const linked = useLinked();
@@ -169,6 +169,9 @@ function Invoices() {
           )
         ) : ' '}
       </p>
+
+      {/* Said, not swallowed: without this list the chart is missing and the filters see only the newest invoices (Fable PR 19, N3). */}
+      {all && unpaidError && <ErrorNote message={`The unpaid invoices didn't load, so the chart is hidden and the Unpaid and Overdue filters look only at the newest ${LIST_LIMIT}. Reload the page to try again.`} />}
 
       {all && unpaidList && (
         <Lifelines

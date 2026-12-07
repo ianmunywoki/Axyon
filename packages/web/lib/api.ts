@@ -644,5 +644,15 @@ export interface BillDetail extends BillSummary {
 /** Withholding tax kept back from suppliers, due to KRA on one date (five working days after the payments). */
 export interface WhtDue { dueDate: string; amount: number; payments: number; paidOn: string[] }
 /** Amounts owed are after withholding tax: what will be paid to suppliers. */
-export interface SpendSummary { owed: number; owedGross: number; overdue: number; dueThisWeek: number; unpaid: number; whtUpcoming: WhtDue[]; whtThisMonth: number }
+export interface SpendSummary {
+  owed: number;
+  owedGross: number;
+  overdue: number;
+  dueThisWeek: number;
+  unpaid: number;
+  whtUpcoming: WhtDue[];
+  /** Withholding tax whose date to KRA has passed (last two weeks, or entered late). Not known to be paid. */
+  whtPast: WhtDue[];
+  whtThisMonth: number;
+}
 export interface ChartAccount { code: string; name: string; type: string; control: boolean; contra: boolean }

@@ -19,7 +19,8 @@ export function watchWideTables(root: HTMLElement): () => void {
     const wide = tableIsWide(table.offsetWidth, wrap.clientWidth);
     if (wide !== wrap.hasAttribute('data-wide')) wrap.toggleAttribute('data-wide', wide);
   };
-  const watched = new WeakSet<Element>();
+  // Held only while on the page: whatever has left it is let go at the next scan (Fable PR 19, N4).
+  const watched = new Set<Element>();
   const sizes = new ResizeObserver((entries) => {
     for (const e of entries) {
       const wrap = e.target.classList.contains('table-wrap') ? e.target : e.target.parentElement;
@@ -27,6 +28,12 @@ export function watchWideTables(root: HTMLElement): () => void {
     }
   });
   const scan = () => {
+    for (const el of watched) {
+      if (!el.isConnected) {
+        sizes.unobserve(el);
+        watched.delete(el);
+      }
+    }
     for (const wrap of root.querySelectorAll<HTMLElement>('.table-wrap')) {
       const table = wrap.querySelector(':scope > table');
       if (!watched.has(wrap)) {
@@ -54,5 +61,6 @@ export function watchWideTables(root: HTMLElement): () => void {
   return () => {
     changes.disconnect();
     sizes.disconnect();
+    watched.clear();
   };
 }

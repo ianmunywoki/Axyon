@@ -437,9 +437,10 @@ export async function payBill(sql: Sql, deps: Deps, actor: Actor, id: string, in
   const entryId = await postEntry(sql, deps, ledger, actor, billPaymentEntry(bill, { id: paymentId, date, from: channel, preparedBy: actor.userId }));
   try {
     await sql.query(
-      `insert into bill_payments (id, company_id, bill_id, payment_date, channel, reference, amount_minor, wht_minor, journal_entry_id, created_by)
-       values ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, $6, $7::bigint, $8::bigint, $9::uuid, $10::uuid)`,
-      [paymentId, actor.companyId, id, date, channel, reference, amount, wht, entryId, actor.userId],
+      // created_at on the API's clock, like every date this service compares it with (spendSummary).
+      `insert into bill_payments (id, company_id, bill_id, payment_date, channel, reference, amount_minor, wht_minor, journal_entry_id, created_by, created_at)
+       values ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, $6, $7::bigint, $8::bigint, $9::uuid, $10::uuid, $11::timestamptz)`,
+      [paymentId, actor.companyId, id, date, channel, reference, amount, wht, entryId, actor.userId, deps.now().toISOString()],
     );
   } catch (err) {
     if (pgCode(err) === '23505') throw conflict('DUPLICATE_REFERENCE', `Reference ${reference} is already used for another payment`);
@@ -450,15 +451,28 @@ export async function payBill(sql: Sql, deps: Deps, actor: Actor, id: string, in
   return getBill(sql, deps, actor, id);
 }
 
+/** How long withholding tax stays on show after its date, while paying KRA isn't recorded. */
+const PAST_WHT_DAYS = 14;
+
+interface WhtDue {
+  dueDate: string;
+  amount: number;
+  payments: number;
+  paidOn: string[];
+}
+
 /**
  * What the company owes suppliers (after the withholding tax it keeps back for KRA), and the
- * withholding tax it has kept back that falls due to KRA from today on: five working days after
- * each payment, grouped by due date. Axyon doesn't record paying KRA yet, so a due date that has
- * passed is left out rather than shown as overdue.
+ * withholding tax it has kept back, by the date it is due to KRA: five working days after each
+ * payment. Axyon doesn't record paying KRA yet, so a date that has passed can't be shown as paid
+ * or late; instead it stays, as "was due", for two weeks after its date, and so does any payment
+ * entered in the last two weeks whatever its date (a payment entered late is otherwise never
+ * shown: Fable review of pull request 19, N1).
  */
 export async function spendSummary(sql: Sql, deps: Deps, actor: Actor) {
   assertCan(actor, 'bills', 'view');
-  const today = kenyaDate(deps.now());
+  const now = deps.now();
+  const today = kenyaDate(now);
   const { rows } = await sql.query<{ owed: string; owed_gross: string; overdue: string; due_week: string; count: number }>(
     `select coalesce(sum(gross_minor - wht_minor), 0)::text as owed,
             coalesce(sum(gross_minor), 0)::text as owed_gross,
@@ -470,21 +484,28 @@ export async function spendSummary(sql: Sql, deps: Deps, actor: Actor) {
   );
   const r = rows[0]!;
   // Five working days are at most seven calendar days (more only if public holidays are counted,
-  // which they aren't yet), so payments from the last fortnight cover every date still to come.
-  const { rows: paid } = await sql.query<{ date: string; wht: string; n: number }>(
-    `select payment_date::text as date, sum(wht_minor)::text as wht, count(*)::int as n
-       from bill_payments where wht_minor > 0 and payment_date >= $1::date - 14 group by payment_date order by payment_date`,
-    [today],
+  // which they aren't yet). Due dates from two weeks ago on come from payments of the last three
+  // weeks; a payment entered in the last two weeks counts whatever date it carries.
+  const keepFrom = addDays(today, -PAST_WHT_DAYS);
+  const { rows: paid } = await sql.query<{ date: string; wht: string; n: number; entered: boolean }>(
+    `select payment_date::text as date, sum(wht_minor)::text as wht, count(*)::int as n,
+            bool_or(created_at >= $2::timestamptz) as entered
+       from bill_payments
+      where wht_minor > 0 and (payment_date >= $1::date - 7 or created_at >= $2::timestamptz)
+      group by payment_date order by payment_date`,
+    [keepFrom, new Date(now.getTime() - PAST_WHT_DAYS * 86_400_000).toISOString()],
   );
-  const due = new Map<string, { dueDate: string; amount: number; payments: number; paidOn: string[] }>();
+  const upcoming = new Map<string, WhtDue>();
+  const past = new Map<string, WhtDue>();
   for (const p of paid) {
     const dueDate = withholdingTaxDueDate(p.date);
-    if (dueDate < today) continue;
-    const d = due.get(dueDate) ?? { dueDate, amount: 0, payments: 0, paidOn: [] };
+    const into = dueDate >= today ? upcoming : dueDate >= keepFrom || p.entered ? past : null;
+    if (!into) continue;
+    const d = into.get(dueDate) ?? { dueDate, amount: 0, payments: 0, paidOn: [] };
     d.amount += Number(p.wht);
     d.payments += p.n;
     d.paidOn.push(p.date);
-    due.set(dueDate, d);
+    into.set(dueDate, d);
   }
   const { rows: w } = await sql.query<{ running: string }>(
     `select coalesce(sum(wht_minor), 0)::text as running from bill_payments where payment_date >= date_trunc('month', $1::date)`,
@@ -498,7 +519,12 @@ export async function spendSummary(sql: Sql, deps: Deps, actor: Actor) {
     dueThisWeek: Number(r.due_week),
     unpaid: r.count,
     /** Withholding tax kept back, by the date it is due to KRA, from today on. */
-    whtUpcoming: [...due.values()].sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
+    whtUpcoming: [...upcoming.values()].sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
+    /**
+     * Withholding tax whose date has passed: in the last two weeks, or from a payment entered in
+     * the last two weeks. Not known to be paid or late: Axyon doesn't record paying KRA yet.
+     */
+    whtPast: [...past.values()].sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
     /** Withholding tax kept back from suppliers paid this month. */
     whtThisMonth: Number(w[0]!.running),
   };

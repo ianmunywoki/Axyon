@@ -489,7 +489,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   app.get('/v1/companies/:companyId/reports/glimpse', async (req) => {
     const session = fullSession(req);
     const { companyId } = req.params as { companyId: string };
-    if (!limiter.allow(`g:${session.userId}:${companyId.slice(0, 36)}`, GLIMPSE_PER_MINUTE)) {
+    // Keyed on the id as the database reads it (letter case doesn't matter there), so a re-spelled
+    // id can't start a fresh count (Fable review of pull request 19, N2). A non-id is refused by inCompany.
+    const key = UUID.test(companyId) ? companyId.toLowerCase() : 'not-an-id';
+    if (!limiter.allow(`g:${session.userId}:${key}`, GLIMPSE_PER_MINUTE)) {
       throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
     }
     return inCompany(req, (sql, actor) => reportGlimpse(sql, deps, actor));

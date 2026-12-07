@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AuthFrame } from '@/components/AuthFrame';
 import { ErrorNote } from '@/components/ErrorNote';
 import { api, ApiError } from '@/lib/api';
@@ -13,6 +13,9 @@ export default function SignInPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { mode } = useSignUpMode();
+  // Set by sign-out when the server couldn't be told (read here, not with useSearchParams, so the page stays static).
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  useEffect(() => setUnconfirmed(new URLSearchParams(window.location.search).get('signedOut') === 'unconfirmed'), []);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -38,6 +41,11 @@ export default function SignInPage() {
           <h1 className="title">Sign in</h1>
           <p className="muted">Then confirm with your authenticator app.</p>
         </div>
+        {unconfirmed && (
+          <div className="alert alert-warning" role="status">
+            <span>Axyon couldn't be reached to end your session, so it stays open until an hour passes without use. On a shared computer, close the browser now.</span>
+          </div>
+        )}
         <ErrorNote message={error} />
         <div className="field">
           <label htmlFor="email">Work email</label>

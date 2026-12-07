@@ -149,6 +149,8 @@ describe('what clients owe, over every invoice', () => {
   });
 });
 
+const companyIdOf = (path: string) => path.split('/')[3]!;
+
 describe('report glimpses after the 20th', () => {
   let owner: Client;
   let accountant: Client;
@@ -176,6 +178,9 @@ describe('report glimpses after the 20th', () => {
     const over = await owner.get(`${base}/reports/glimpse`);
     expect(over.status).toBe(429);
     expect(over.body.error.code).toBe('TOO_MANY_REQUESTS');
+    // The same company spelled in capitals is the same count (Fable PR 19, N2).
+    const [prefix, id, rest] = [base.slice(0, base.indexOf(companyIdOf(base))), companyIdOf(base), base.slice(base.indexOf(companyIdOf(base)) + 36)];
+    expect((await owner.get(`${prefix}${id.toUpperCase()}${rest}/reports/glimpse`)).status).toBe(429);
     // Another person in the same company is not held back, and the reports themselves still open.
     expect((await accountant.get(`${base}/reports/glimpse`)).status).toBe(200);
     expect((await owner.get(`${base}/reports/aged-receivables`)).status).toBe(200);

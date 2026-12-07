@@ -109,6 +109,13 @@ export default function BillsPage() {
         ) : ' '}
       </p>
 
+      {sum && sum.whtPast.length > 0 && (
+        <div className="alert alert-warning" role="note">
+          <AlertTriangle size={16} aria-hidden />
+          <span>{whtPastText(sum.whtPast)}</span>
+        </div>
+      )}
+
       {!error && (
         <PayCalendar
           bills={all}
@@ -194,4 +201,14 @@ export default function BillsPage() {
       )}
     </main>
   );
+}
+
+/**
+ * Withholding tax whose date to KRA has passed. Axyon doesn't record paying KRA yet, so it can't
+ * say paid or late: it says when it was due and asks for a check (Fable review of PR 19, N1).
+ */
+function whtPastText(past: SpendSummary['whtPast']): string {
+  const dates = past.map((w) => `${formatDate(w.dueDate)} (${formatMoney(w.amount)})`);
+  const list = dates.length === 1 ? dates[0] : `${dates.slice(0, -1).join(', ')} and ${dates[dates.length - 1]}`;
+  return `Withholding tax kept back from suppliers was due to KRA on ${list}. Axyon doesn't record payments to KRA yet: check on iTax that ${past.length === 1 ? 'it was' : 'each was'} paid.`;
 }
