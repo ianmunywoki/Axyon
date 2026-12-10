@@ -1,6 +1,7 @@
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import type { Actor } from './permissions.js';
+import { crmFollowUpsDue } from './crm.js';
 
 /**
  * Everything the Home page shows, in one request, cut to what this person may see.
@@ -224,6 +225,10 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   const recent = events
     .filter((e) => (e.type.startsWith('invoice.') || e.type.startsWith('payment.') ? canInvoices : true))
     .map((e) => ({ type: e.type, at: new Date(e.occurred_at).toISOString(), subjectId: e.subject_id, ...e.payload }));
+
+  // Follow-ups on leads and deals due today or earlier, for the person they belong to.
+  const followUps = await crmFollowUpsDue(sql, actor, today);
+  if (followUps) attention.push(followUps);
 
   const setup = {
     logo: company.has_logo,

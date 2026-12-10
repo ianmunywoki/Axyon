@@ -92,6 +92,16 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boole
         href: `${base}/reports/withholding`,
       });
     }
+    if (a.kind === 'crm_followups') {
+      out.push({
+        id: 'crm_followups',
+        tone: a.tone,
+        title: a.overdue ? `${words[a.overdue] ?? a.overdue} follow-up${a.overdue === 1 ? '' : 's'} past their date` : `${words[a.count!] ?? a.count} follow-up${a.count === 1 ? '' : 's'} for today`,
+        detail: a.overdue && a.count! > a.overdue ? `And ${a.count! - a.overdue} for today, on your leads and deals` : 'On your leads and deals',
+        verb: 'See follow-ups',
+        href: `${base}/pipeline/leads?due=1`,
+      });
+    }
     if (a.kind === 'vat_return') {
       out.push({
         id: 'vat',

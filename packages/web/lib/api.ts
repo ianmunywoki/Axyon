@@ -356,10 +356,11 @@ export interface OpenInvoice {
 }
 
 export interface Attention {
-  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due';
+  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
+  /** Not sent for crm_followups. */
   amount: number;
   dueDate?: string;
   days?: number;

@@ -1,6 +1,6 @@
 'use client';
 
-import { BarChart3, Building2, Check, FileText, Home, LogOut, Receipt, Search, Settings, ShieldCheck, Users } from 'lucide-react';
+import { BarChart3, Building2, Check, FileText, Home, LogOut, Receipt, Search, Settings, ShieldCheck, SquareKanban, Users } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
@@ -95,6 +95,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
     { href: `${base}/invoices`, label: 'Sales', icon: FileText, show: can('invoices:view'), also: [`${base}/quotes`, `${base}/credit-notes`] },
     { href: `${base}/spend`, label: 'Spend', icon: Receipt, show: can('bills:view') },
     { href: `${base}/clients`, label: 'Clients', icon: Users, show: can('clients:view') },
+    { href: `${base}/pipeline`, label: 'Pipeline', icon: SquareKanban, show: can('crm:view') },
     { href: `${base}/reports`, label: 'Reports', icon: BarChart3, show: can('reports:view') },
   ];
 

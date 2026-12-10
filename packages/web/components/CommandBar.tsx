@@ -1,9 +1,9 @@
 'use client';
 
 import {
-  ArrowLeftRight, BarChart3, BookCheck, Building2, ChartColumn, Clock, CreditCard, FileBadge, FileImage, FilePen, FilePlus2,
+  ArrowLeftRight, BarChart3, BookCheck, Building2, ChartColumn, Clock, Contact, CreditCard, FileBadge, FileImage, FilePen, FilePlus2,
   FileSignature, FileText, House, Keyboard, Landmark, List, NotebookPen, Palette, Receipt, ReceiptText, Scale, Search, Settings, ShieldCheck,
-  Stamp, Store, UserCog, UserPlus, Users, type LucideIcon,
+  SquareKanban, Stamp, Store, UserCog, UserPlus, Users, type LucideIcon,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -118,6 +118,8 @@ const GO: CommandDef[] = [
   { title: 'Bills', context: 'Spend', icon: ReceiptText, path: '/spend', perm: 'bills:view', words: ['spend', 'expenses', 'payables', 'purchases', 'to pay'], keys: ['G', 'B'], primary: true },
   { title: 'Suppliers', context: 'Spend', icon: Store, path: '/spend/suppliers', perm: 'bills:view', words: ['vendors', 'spend'], keys: ['G', 'S'], primary: true },
   { title: 'Clients', context: 'Everyone you bill', icon: Users, path: '/clients', perm: 'clients:view', words: ['customers', 'contacts'], keys: ['G', 'C'], primary: true },
+  { title: 'Pipeline', context: 'Deals by stage', icon: SquareKanban, path: '/pipeline', perm: 'crm:view', words: ['crm', 'deals', 'opportunities', 'sales pipeline', 'forecast', 'won', 'lost'], keys: ['G', 'P'], primary: true },
+  { title: 'Leads', context: 'Pipeline', icon: Contact, path: '/pipeline/leads', perm: 'crm:view', words: ['crm', 'prospects', 'enquiries', 'contacts', 'follow-ups'] },
   { title: 'Reports', context: 'All reports', icon: BarChart3, path: '/reports', perm: 'reports:view', words: ['accounts', 'books'], keys: ['G', 'R'], primary: true },
   { title: 'Profit and loss', context: 'Reports', icon: ChartColumn, path: '/reports/profit-and-loss', perm: 'reports:view', words: ['p&l', 'pnl', 'income statement', 'profit', 'revenue', 'reports'] },
   { title: 'Balance sheet', context: 'Reports', icon: Scale, path: '/reports/balance-sheet', perm: 'reports:view', words: ['assets', 'liabilities', 'equity', 'net assets', 'reports'] },
@@ -143,6 +145,8 @@ const CREATE: CommandDef[] = [
   { title: 'New invoice', context: 'Sales', icon: FilePlus2, path: '/invoices/new', perm: 'invoices:create', words: ['create invoice', 'add invoice', 'bill a client', 'invoice'], keys: ['N', 'I'] },
   { title: 'New quote', context: 'Sales', icon: FilePen, path: '/quotes/new', perm: 'invoices:create', words: ['create quote', 'estimate', 'quotation', 'proposal'], keys: ['N', 'Q'] },
   { title: 'New client', context: 'Clients', icon: UserPlus, path: '/clients/new', perm: 'clients:create', words: ['add client', 'create client', 'customer'], keys: ['N', 'C'] },
+  { title: 'New lead', context: 'Pipeline', icon: Contact, path: '/pipeline/leads?new=1', perm: 'crm:create', words: ['add lead', 'prospect', 'enquiry', 'crm'], keys: ['N', 'L'] },
+  { title: 'New deal', context: 'Pipeline', icon: SquareKanban, path: '/pipeline?new=1', perm: 'crm:create', words: ['add deal', 'opportunity', 'crm'] },
   { title: 'Record a bill', context: 'Spend', icon: Receipt, path: '/spend/bills/new', perm: 'bills:create', words: ['new bill', 'add bill', 'enter bill', 'expense'], keys: ['N', 'B'] },
   { title: 'New supplier', context: 'Spend', icon: Store, path: '/spend/suppliers/new', perm: 'bills:create', words: ['add supplier', 'vendor'], keys: ['N', 'S'] },
   { title: 'New journal', context: 'Reports', icon: NotebookPen, path: '/reports/journals/new', perm: 'journals:create', words: ['journal entry', 'manual journal', 'adjustment'], keys: ['N', 'J'] },
