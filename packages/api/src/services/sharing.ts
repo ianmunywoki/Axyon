@@ -1,6 +1,7 @@
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, notFound } from '../errors.js';
+import { recordedAddress } from '../security/client-address.js';
 import { newToken, tokenHash } from '../security/crypto.js';
 import { audit, lockCompany } from './books.js';
 import { addEvent, type DocType } from './documents.js';
@@ -133,7 +134,7 @@ export async function publicRespondQuote(
   // Accepting commits the client: they confirm they may do so for their organisation.
   if (input.accept && input.authorised !== true) throw badRequest('AUTHORITY_REQUIRED', 'Confirm you are authorised to accept this quote');
   const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
-  const details = { role: text(input.role, 80), reason: input.accept ? null : text(input.reason, 500), authorised: input.accept ? true : null, ip: meta.ip ?? null, userAgent: meta.userAgent?.slice(0, 300) ?? null };
+  const details = { role: text(input.role, 80), reason: input.accept ? null : text(input.reason, 500), authorised: input.accept ? true : null, ip: recordedAddress(meta.ip), userAgent: meta.userAgent?.slice(0, 300) ?? null };
   const { rows } = await sql.query<{ result: string }>(`select public_respond_quote($1::bytea, $2, $3, $4::jsonb) as result`, [tokenHash(token), input.accept, name, JSON.stringify(details)]);
   const result = rows[0]!.result;
   if (result === 'not_found') throw notFound('Document');

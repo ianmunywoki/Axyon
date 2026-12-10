@@ -7,7 +7,8 @@ import { useEffect, useRef, useState } from 'react';
 import { CodeForm } from '@/components/CodeForm';
 import { ErrorNote } from '@/components/ErrorNote';
 import { NewPhoneFlow } from '@/components/NewPhoneFlow';
-import { api, ApiError, type Me, type RecoverySignInResult } from '@/lib/api';
+import { api, ApiError, type Me, type RecoverySignInResult, type SinceLastSignIn } from '@/lib/api';
+import { securityPage, wrongCodesSentence } from '@/lib/signInNotice';
 
 const MONO = "ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace";
 
@@ -16,8 +17,10 @@ export function VerifyStep() {
   const router = useRouter();
   const [mode, setMode] = useState<'app' | 'recovery'>('app');
   const [used, setUsed] = useState<RecoverySignInResult | null>(null);
+  const [since, setSince] = useState<SinceLastSignIn | null>(null);
 
   if (used) return <RecoveryUsed result={used} onContinue={() => router.replace('/')} />;
+  if (since) return <WrongCodesSince since={since} onContinue={() => router.replace('/')} />;
 
   const app = mode === 'app';
   return (
@@ -30,7 +33,7 @@ export function VerifyStep() {
             : 'Enter one of the recovery codes you saved when you set up two-step sign-in. Each code works once.'}
         </p>
       </div>
-      {app ? <CodeForm /> : <RecoveryCodeForm onSignedIn={setUsed} />}
+      {app ? <CodeForm onVerified={(r) => (r.sinceLastSignIn ? setSince(r.sinceLastSignIn) : router.replace('/'))} /> : <RecoveryCodeForm onSignedIn={setUsed} />}
       <p className="small muted">
         <button
           type="button"
@@ -43,6 +46,51 @@ export function VerifyStep() {
         {' · '}
         <Link href="/sign-in">Use a different account</Link>
       </p>
+    </div>
+  );
+}
+
+/** Go to Sign-in and security, where the password can be changed (no code needed for 10 minutes). */
+function useChangePassword() {
+  const router = useRouter();
+  return () => api<Me>('/v1/me').then((me) => router.replace(securityPage(me.companies)), () => router.replace('/'));
+}
+
+/** The warning itself: how many wrong codes, and what to do if they weren't yours. */
+function WrongCodesNote({ since }: { since: SinceLastSignIn }) {
+  return (
+    <div className="alert alert-warning" role="status">
+      <TriangleAlert size={16} aria-hidden />
+      <span>
+        {wrongCodesSentence(since)} If that wasn’t you, someone may know your password. Change it in Settings › Sign-in and security: that also signs out every other device.
+      </span>
+    </div>
+  );
+}
+
+/**
+ * After the authenticator code, when wrong codes were entered for this account since the last sign-in
+ * (review of 34d7183, L15): say so before going on, with changing the password as the way out.
+ */
+function WrongCodesSince({ since, onContinue }: { since: SinceLastSignIn; onContinue: () => void }) {
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const changePassword = useChangePassword();
+  useEffect(() => titleRef.current?.focus(), []);
+  return (
+    <div className="auth-form">
+      <div className="stack" style={{ gap: 'var(--space-1)' }}>
+        <h1 className="title" ref={titleRef} tabIndex={-1} style={{ outline: 'none' }}>
+          You’re signed in
+        </h1>
+        <p className="muted">Before you carry on, one thing to check.</p>
+      </div>
+      <WrongCodesNote since={since} />
+      <button type="button" className="btn btn-primary btn-block" onClick={() => void changePassword()}>
+        Change my password
+      </button>
+      <button type="button" className="btn btn-ghost btn-block" onClick={onContinue}>
+        It was me, continue to Axyon
+      </button>
     </div>
   );
 }
@@ -151,6 +199,7 @@ function RecoveryUsed({ result, onContinue }: { result: RecoverySignInResult; on
           {low ? 'Moving to a new phone gives you a fresh set.' : 'Each one works once.'}
         </span>
       </div>
+      {result.sinceLastSignIn && <WrongCodesNote since={result.sinceLastSignIn} />}
       <section className="soft-box stack" style={{ gap: 'var(--space-2)', padding: 16 }} aria-labelledby="next-step">
         <h2 id="next-step" style={{ fontWeight: 600, fontSize: 'inherit', margin: 0 }}>Next: move to your new phone</h2>
         <p className="small" style={{ color: 'var(--ink-soft)' }}>

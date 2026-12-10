@@ -12,6 +12,14 @@ import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './te
  *
  *   npm run dev:api      (then npm run dev:web in another terminal)
  */
+// Never on a server (Fable review of pull request 10, note): run there by mistake, behind a proxy that
+// forwards to this port, it would offer open sign-up on a throwaway database under the real address.
+// It never reads DATABASE_URL, so one being set means this is the wrong command. Checked first.
+if (process.env.NODE_ENV === 'production' || process.env.DATABASE_URL !== undefined) {
+  console.error('npm run dev:api is for development on your own computer, and NODE_ENV is production or DATABASE_URL is set here. On a server, use npm start (docs/DEPLOY.md). Nothing was started.');
+  process.exit(1);
+}
+
 // The same rules as the server, except that with none of the three settings present this is the
 // open platform. A blank or partial setting stops it here too.
 let tenancy: Tenancy;

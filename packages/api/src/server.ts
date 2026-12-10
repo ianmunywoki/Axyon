@@ -116,9 +116,18 @@ try {
   await pool.end().catch(() => undefined);
   process.exit(1);
 }
+// The database made private while this API runs with open settings (a sign-up finds it out): stop,
+// so that it is started again with the settings that match (deployment.ts then checks them).
+let stopping = false;
 const deps = defaultDeps(db, box, {
   session: { maxAgeMs: 12 * 3_600_000, idleMs: 3_600_000, secureCookie: process.env.NODE_ENV !== 'development' },
   tenancy,
+  settingsMismatch: (message) => {
+    if (stopping) return;
+    stopping = true;
+    app.log.error(message);
+    void app.close().then(() => pool.end()).catch(() => undefined).finally(() => process.exit(1));
+  },
 });
 const app = buildApp(deps, { logger: true, ...(trust ? { trustProxy: trust } : {}) });
 // First, which rules are in force; then what the checks found.

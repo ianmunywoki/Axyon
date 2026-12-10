@@ -2,6 +2,9 @@
 
 import { Check, Copy, Download } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { guardBack, holdPage } from '@/lib/leaveGuard';
+
+const LEAVE_QUESTION = 'Leave without saving your recovery codes? They can’t be shown again.';
 
 const MONO = "ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace";
 
@@ -54,8 +57,9 @@ export function RecoveryCodesPanel({
   // Move focus to the new content so a screen reader announces it.
   useEffect(() => titleRef.current?.focus(), []);
 
-  // The codes can't be shown again: ask before a reload, a closed tab or a link in the app loses
-  // them unsaved. Links are caught on the way down (capture), before Next's own link handling.
+  // The codes can't be shown again: ask before a reload, a closed tab, a link in the app, the Back
+  // button or the command bar loses them unsaved, and switch the one-key shortcuts off meanwhile
+  // (lib/leaveGuard.ts). Links are caught on the way down (capture), before Next's own link handling.
   useEffect(() => {
     if (saved) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -63,15 +67,20 @@ export function RecoveryCodesPanel({
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       const link = e.target instanceof Element ? e.target.closest('a[href]') : null;
       if (!(link instanceof HTMLAnchorElement) || link.hasAttribute('download') || link.target === '_blank') return;
-      if (window.confirm('Leave without saving your recovery codes? They can’t be shown again.')) return;
+      if (window.confirm(LEAVE_QUESTION)) return;
       e.preventDefault();
       e.stopPropagation();
     };
     window.addEventListener('beforeunload', warn);
     document.addEventListener('click', onLink, true);
+    const release = holdPage(LEAVE_QUESTION);
+    // Leaving by Back, once confirmed, may unload the page: don't ask a second time.
+    const releaseBack = guardBack(LEAVE_QUESTION, () => window.removeEventListener('beforeunload', warn));
     return () => {
       window.removeEventListener('beforeunload', warn);
       document.removeEventListener('click', onLink, true);
+      release();
+      releaseBack();
     };
   }, [saved]);
 

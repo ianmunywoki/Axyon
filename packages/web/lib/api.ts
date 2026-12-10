@@ -397,6 +397,14 @@ export interface SessionInfo {
 export interface MfaVerifyResult {
   next: 'done';
   recoveryCodes?: string[];
+  /** Only at sign-in, when there were any: wrong codes entered since this person last signed in. */
+  sinceLastSignIn?: SinceLastSignIn;
+}
+
+/** Wrong codes (authenticator or recovery) entered for the account since its last sign-in, and the pauses they caused. */
+export interface SinceLastSignIn {
+  wrongCodes: number;
+  pauses: number;
 }
 
 /** Sign-in with a recovery code instead of the authenticator. */
@@ -405,6 +413,7 @@ export interface RecoverySignInResult {
   recoveryCodesLeft: number;
   /** Other sessions ended by this sign-in. */
   signedOutOthers: number;
+  sinceLastSignIn?: SinceLastSignIn;
 }
 
 /** Moving to a new phone, step 1: the new key, staged until a code from it is confirmed. */

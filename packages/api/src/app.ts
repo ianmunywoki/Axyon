@@ -73,6 +73,35 @@ const DOC_TYPES = new Set<DocType>(['invoice', 'quote', 'credit_note']);
 
 /** Report glimpses one person may ask for in a minute, per company. */
 export const GLIMPSE_PER_MINUTE = 20;
+/** Reports one person may open in a minute, per company, every report together (the glimpse has its own count). */
+export const REPORTS_PER_MINUTE = 60;
+/** Images one person may upload in a minute, per company: logo, letterhead and background together. */
+export const UPLOADS_PER_MINUTE = 10;
+
+const COMPANY_ROUTE = '/v1/companies/:companyId';
+/** Every route that takes an image upload (a PUT with a large body). */
+export const UPLOAD_ROUTES: ReadonlySet<string> = new Set(['logo', 'letterhead', 'background'].map((s) => `${COMPANY_ROUTE}/settings/${s}`));
+
+/** The company id as the database reads it (letter case doesn't matter there), so a re-spelled id can't start a fresh count. */
+const companyKey = (companyId: string) => (UUID.test(companyId) ? companyId.toLowerCase() : 'not-an-id');
+
+/**
+ * Which per-person limit a request counts against, from the route it matched (never the address as
+ * typed): every upload, every report, and the glimpse on its own. Null for everything else.
+ */
+function personLimit(method: string, route: string | undefined): { family: string; limit: number; message: string } | null {
+  if (!route?.startsWith(`${COMPANY_ROUTE}/`)) return null;
+  if (method === 'PUT' && UPLOAD_ROUTES.has(route)) {
+    return { family: 'u', limit: UPLOADS_PER_MINUTE, message: 'That’s a lot of uploads in one minute. Wait a minute and try again.' };
+  }
+  // HEAD too: Fastify answers it by running the GET handler.
+  if ((method === 'GET' || method === 'HEAD') && route.startsWith(`${COMPANY_ROUTE}/reports/`)) {
+    return route === `${COMPANY_ROUTE}/reports/glimpse`
+      ? { family: 'g', limit: GLIMPSE_PER_MINUTE, message: 'Too many tries. Wait a minute and try again.' }
+      : { family: 'r', limit: REPORTS_PER_MINUTE, message: 'You’ve opened a lot of reports in the last minute. Wait a minute and try again.' };
+  }
+  return null;
+}
 
 const meta = (req: FastifyRequest): RequestMeta => ({ ip: req.ip, userAgent: req.headers['user-agent'], client: clientAddress(req.ip) });
 
@@ -151,6 +180,20 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   app.addHook('onRequest', async (req) => {
     req.session = await resolveSession(deps, tokenFrom(req));
+  });
+
+  // Uploads and reports are the costly requests a signed-in person can repeat (Gate 1, A3): each
+  // person has so many a minute in each company, so nobody can hold anyone else back. Counted before
+  // the body is read (a letterhead can be 12 MB) and before any work in the database. Someone not
+  // fully signed in is refused here, as the route itself would refuse them.
+  app.addHook('onRequest', async (req) => {
+    const rule = personLimit(req.method, req.routeOptions.url);
+    if (!rule) return;
+    const session = fullSession(req);
+    const { companyId } = req.params as { companyId: string };
+    if (!limiter.allow(`${rule.family}:${session.userId}:${companyKey(companyId)}`, rule.limit)) {
+      throw new ApiError(429, 'TOO_MANY_REQUESTS', rule.message);
+    }
   });
 
   // Cookies are SameSite=Strict. As a second guard, state-changing requests must be JSON, which a
@@ -239,10 +282,11 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   app.post('/v1/auth/mfa/verify', async (req, reply) => {
     if (!req.session) throw unauthorised();
     const { code } = (req.body ?? {}) as { code?: string };
-    const { token, recoveryCodes } = await verifyMfa(deps, req.session, code ?? '', meta(req));
+    const { token, recoveryCodes, sinceLastSignIn } = await verifyMfa(deps, req.session, code ?? '', meta(req));
     setSessionCookie(reply, token);
     // Only when this finished setup: the first recovery codes, in this response and never again.
-    return recoveryCodes ? { next: 'done', recoveryCodes } : { next: 'done' };
+    // Only at sign-in, when there were any: the wrong codes entered since the last one (review of 34d7183, L15).
+    return { next: 'done', ...(recoveryCodes ? { recoveryCodes } : {}), ...(sinceLastSignIn ? { sinceLastSignIn } : {}) };
   });
 
   // Instead of the authenticator code: one of the person's recovery codes, spent on use. Every other
@@ -250,9 +294,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   app.post('/v1/auth/mfa/recovery-code', async (req, reply) => {
     if (!req.session) throw unauthorised();
     const { code } = (req.body ?? {}) as { code?: unknown };
-    const { token, remaining, signedOutOthers } = await verifyRecoveryCode(deps, req.session, code, meta(req));
+    const { token, remaining, signedOutOthers, sinceLastSignIn } = await verifyRecoveryCode(deps, req.session, code, meta(req));
     setSessionCookie(reply, token);
-    return { next: 'done', recoveryCodesLeft: remaining, signedOutOthers };
+    return { next: 'done', recoveryCodesLeft: remaining, signedOutOthers, ...(sinceLastSignIn ? { sinceLastSignIn } : {}) };
   });
 
   app.post('/v1/auth/logout', async (req, reply) => {
@@ -485,18 +529,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   });
 
   // One live figure per report for the Reports page; each only if the person could open that report.
-  // It runs seven reports at once, so each person has a few a minute per company (the page asks once).
-  app.get('/v1/companies/:companyId/reports/glimpse', async (req) => {
-    const session = fullSession(req);
-    const { companyId } = req.params as { companyId: string };
-    // Keyed on the id as the database reads it (letter case doesn't matter there), so a re-spelled
-    // id can't start a fresh count (Fable review of pull request 19, N2). A non-id is refused by inCompany.
-    const key = UUID.test(companyId) ? companyId.toLowerCase() : 'not-an-id';
-    if (!limiter.allow(`g:${session.userId}:${key}`, GLIMPSE_PER_MINUTE)) {
-      throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
-    }
-    return inCompany(req, (sql, actor) => reportGlimpse(sql, deps, actor));
-  });
+  // It runs seven reports at once, so each person has a few a minute per company (the page asks
+  // once), counted apart from the other reports (see personLimit). The count is keyed on the id as
+  // the database reads it (Fable review of pull request 19, N2).
+  app.get('/v1/companies/:companyId/reports/glimpse', async (req) => inCompany(req, (sql, actor) => reportGlimpse(sql, deps, actor)));
 
   app.post('/v1/companies/:companyId/reports/reviews', async (req) =>
     inCompany(req, (sql, actor) => reviewAccount(sql, actor, (req.body ?? {}) as Parameters<typeof reviewAccount>[2])),
