@@ -165,6 +165,10 @@ describe('projects, tasks and time', () => {
     expect((await other.c.get(`${theirs}/projects`)).body.map((p: { name: string }) => p.name)).toEqual(['Theirs']);
     expect((await viewer.c.get(`${base}/projects`)).status).toBe(200);
     expect((await owner.c.get(`${base}/projects/not-an-id`)).status).toBe(404);
+    // Hourly rates are for people who edit projects or bill: not for a Viewer.
+    expect((await viewer.c.get(`${base}/projects/${tm.id}`)).body).toMatchObject({ rate: null, personRates: {} });
+    expect((await viewer.c.get(`${base}/projects`)).body.find((p: { id: string }) => p.id === tm.id)).toMatchObject({ rate: null, personRates: {} });
+    expect((await accountant.c.get(`${base}/projects/${tm.id}`)).body.rate).toBe(500_000);
   });
 
   it('lets anyone see and move along the tasks assigned to them, and nothing more', async () => {
@@ -235,7 +239,18 @@ describe('projects, tasks and time', () => {
     expect((await helper.c.post(`${base}/time`, { projectId: tm.id, date: '2026-12-08', hours: 1 })).status).toBe(201);
     expect((await helper.c.post(`${base}/time`, { projectId: fixed.id, date: '2026-12-08', hours: 1 })).body.error.code).toBe('INVALID_PROJECT');
     // A personal task is fine; a task in a project, or for someone else, is not.
-    expect((await helper.c.post(`${base}/tasks`, { title: 'Renew my permit', dueDate: '2026-12-11' })).status).toBe(201);
+    const personal = await helper.c.post(`${base}/tasks`, { title: 'Renew my permit', dueDate: '2026-12-11' });
+    expect(personal.status).toBe(201);
+    // Their own personal task: all of it can change, but it can't be moved into a project or given away.
+    expect((await helper.c.put(`${base}/tasks/${personal.body.id}`, { title: 'Renew my work permit', priority: 'high' })).body).toMatchObject({ title: 'Renew my work permit', priority: 'high' });
+    expect((await helper.c.put(`${base}/tasks/${personal.body.id}`, { projectId: tm.id })).status).toBe(403);
+    expect((await helper.c.put(`${base}/tasks/${personal.body.id}`, { assigneeId: owner.userId })).status).toBe(403);
+    await asApp(owner.companyId, helper.id, async (tx) => {
+      await expect(tx.query(`update tasks set project_id = $2 where id = $1`, [personal.body.id, tm.id])).rejects.toThrow(/status and checklist/);
+    });
+    await asApp(owner.companyId, helper.id, async (tx) => {
+      await expect(tx.query(`update tasks set assignee_id = $2 where id = $1`, [personal.body.id, owner.userId])).rejects.toThrow(/status and checklist/);
+    });
     expect((await helper.c.post(`${base}/tasks`, { title: 'Project work', projectId: tm.id })).status).toBe(403);
     expect((await helper.c.post(`${base}/tasks`, { title: 'For Ian', assigneeId: owner.userId })).status).toBe(403);
     await asApp(owner.companyId, helper.id, async (tx) => {

@@ -220,6 +220,10 @@ const toTotals = (r: TotalsRow) => ({
   overdueTasks: Number(r.overdue_tasks),
 });
 
+/** Hourly rates are for people who set them or bill with them. */
+const ratesFor = (actor: Actor) => <T extends Project>(p: T): T =>
+  actor.can('projects', 'edit') || actor.can('invoices', 'create') ? p : { ...p, rate: null, personRates: {} };
+
 export async function listProjects(sql: Sql, deps: Deps, actor: Actor) {
   assertCan(actor, 'projects', 'view');
   const { rows } = await sql.query<ProjectRow & TotalsRow>(
@@ -228,7 +232,7 @@ export async function listProjects(sql: Sql, deps: Deps, actor: Actor) {
       order by q.code desc limit 1000`,
     [kenyaDate(deps.now())],
   );
-  return rows.map((r) => ({ ...toProject(r), ...toTotals(r) }));
+  return rows.map((r) => ratesFor(actor)({ ...toProject(r), ...toTotals(r) }));
 }
 
 export async function getProject(sql: Sql, deps: Deps, actor: Actor, id: string) {
@@ -249,7 +253,7 @@ export async function getProject(sql: Sql, deps: Deps, actor: Actor, id: string)
       )
     : { rows: [] };
   return {
-    ...project,
+    ...ratesFor(actor)(project),
     ...toTotals(totals[0]!),
     tasks,
     time,
@@ -379,7 +383,8 @@ export async function createTask(sql: Sql, deps: Deps, actor: Actor, input: Task
 export async function updateTask(sql: Sql, actor: Actor, id: string, input: TaskInput) {
   const current = await taskRecord(sql, id);
   const i = input ?? {};
-  const full = actor.can('projects', 'edit') || current.createdBy === actor.userId;
+  const full = actor.can('projects', 'edit')
+    || (current.createdBy === actor.userId && (actor.can('projects', 'create') || (current.projectId === null && current.assigneeId === actor.userId)));
   if (!full && current.assigneeId !== actor.userId) throw forbidden('Your role does not allow you to edit tasks. Ask your company admin.');
   const reshape = (['title', 'description', 'projectId', 'assigneeId', 'dueDate', 'priority'] as const).filter((k) => i[k] !== undefined);
   if (!full && reshape.length) throw forbidden('You can change the status and checklist of a task assigned to you. Ask the project owner to change the rest.');
@@ -421,7 +426,8 @@ export async function getTask(sql: Sql, actor: Actor, id: string) {
        from task_comments c join users u on u.id = c.author_id where c.task_id = $1::uuid order by c.created_at, c.id`,
     [id],
   );
-  const full = actor.can('projects', 'edit') || task.createdBy === actor.userId;
+  const full = actor.can('projects', 'edit')
+    || (task.createdBy === actor.userId && (actor.can('projects', 'create') || (task.projectId === null && task.assigneeId === actor.userId)));
   return {
     ...task,
     canEdit: full,

@@ -139,10 +139,15 @@ create index time_entries_unbilled on time_entries (company_id, project_id) wher
 -- ------------------------------------------------------------ guards
 
 -- Someone working only on their own tasks may move them along (status, checklist), not reshape them.
+-- Whoever created a task may change it, within what they could create: a project task, or a personal one.
 create or replace function guard_task_update() returns trigger
 language plpgsql as $$
 begin
-  if is_schema_admin() or app_can('projects', 'edit') or old.created_by = app_user_id() then
+  if is_schema_admin() or app_can('projects', 'edit') then
+    return new;
+  end if;
+  if old.created_by = app_user_id()
+     and (app_can('projects', 'create') or (new.project_id is null and new.assignee_id = app_user_id())) then
     return new;
   end if;
   if new.title is distinct from old.title or new.description is distinct from old.description
@@ -234,7 +239,8 @@ create policy task_create on tasks for insert with check (
 );
 create policy task_update on tasks for update
   using (company_id = app_company_id() and (app_can('projects', 'edit') or assignee_id = app_user_id() or created_by = app_user_id()))
-  with check (company_id = app_company_id() and (app_can('projects', 'edit') or assignee_id = app_user_id() or created_by = app_user_id()));
+  with check (company_id = app_company_id() and (app_can('projects', 'edit') or assignee_id = app_user_id()
+                                                 or (created_by = app_user_id() and app_can('projects', 'create'))));
 
 alter table task_comments enable row level security;
 alter table task_comments force row level security;
