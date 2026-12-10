@@ -82,6 +82,19 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boole
         href: `${base}/spend`,
       });
     }
+    if (a.kind === 'my_tasks') {
+      const today = a.count! - (a.overdue ?? 0);
+      out.push({
+        id: 'my_tasks',
+        tone: a.tone,
+        title: a.overdue
+          ? `${words[a.overdue] ?? a.overdue} of your tasks ${a.overdue === 1 ? 'is' : 'are'} late`
+          : `${words[a.count!] ?? a.count} of your tasks ${a.count === 1 ? 'is' : 'are'} due today`,
+        detail: a.overdue && today > 0 ? `And ${today} due today` : 'Assigned to you',
+        verb: 'See my tasks',
+        href: `${base}/tasks`,
+      });
+    }
     if (a.kind === 'wht_certificates') {
       out.push({
         id: 'wht',
