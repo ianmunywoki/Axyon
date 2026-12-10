@@ -37,10 +37,11 @@ export function ProjectForm({ companyId, project, onSaved, onCancel }: {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const seeClients = can('clients:view');
   useEffect(() => {
-    if (can('clients:view')) api<ClientSummary[]>(`/v1/companies/${companyId}/clients?limit=500`).then(setClients).catch(() => undefined);
+    if (seeClients) api<ClientSummary[]>(`/v1/companies/${companyId}/clients?limit=500`).then(setClients).catch(() => undefined);
     api<ProjectOptions>(`/v1/companies/${companyId}/projects/options`).then((o) => setPeople(o.people)).catch(() => undefined);
-  }, [companyId, can]);
+  }, [companyId, seeClients]);
 
   const money = (s: string, label: string): number | null | false => {
     if (!s.trim()) return null;
