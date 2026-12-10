@@ -1,3 +1,4 @@
+import { payrollDueByDate } from './payroll.js';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import type { Actor } from './permissions.js';
@@ -39,6 +40,8 @@ export interface Deadline {
   days: number;
   title: string;
   kind: 'payroll_tax' | 'vat' | 'instalment_tax';
+  /** Still owed from approved pay runs on this date. Only sent to people who may see payroll. */
+  amount?: number;
 }
 
 /** Kenyan statutory dates in the next `horizon` days (December year end assumed for instalment tax). */
@@ -49,7 +52,7 @@ export function taxCalendar(today: string, vatRegistered: boolean, horizon = 45)
     const ym = m.slice(0, 7);
     const month = Number(ym.slice(5, 7));
     const candidates: Deadline[] = [
-      { date: `${ym}-09`, days: 0, title: 'PAYE, SHIF, NSSF and housing levy', kind: 'payroll_tax' },
+      { date: `${ym}-09`, days: 0, title: 'PAYE, SHIF, NSSF, housing levy and NITA', kind: 'payroll_tax' },
     ];
     if (vatRegistered) candidates.push({ date: `${ym}-20`, days: 0, title: 'VAT return and payment', kind: 'vat' });
     if ([4, 6, 9, 12].includes(month)) candidates.push({ date: `${ym}-20`, days: 0, title: 'Instalment tax', kind: 'instalment_tax' });
@@ -60,6 +63,12 @@ export function taxCalendar(today: string, vatRegistered: boolean, horizon = 45)
     m = nextMonthStart(m);
   }
   return out.sort((a, b) => a.days - b.days);
+}
+
+/** Put what approved pay runs still owe on the 9th it is due, for people who may see payroll. */
+async function calendarWithPayroll(sql: Sql, actor: Actor, calendar: Deadline[]): Promise<Deadline[]> {
+  const due = await payrollDueByDate(sql, actor);
+  return due.size === 0 ? calendar : calendar.map((d) => (d.kind === 'payroll_tax' && due.has(d.date) ? { ...d, amount: due.get(d.date)! } : d));
 }
 
 export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
@@ -242,7 +251,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     cash,
     flow,
     divisions,
-    calendar: taxCalendar(today, company.vat_registered),
+    calendar: await calendarWithPayroll(sql, actor, taxCalendar(today, company.vat_registered)),
     recent,
     setup,
   };

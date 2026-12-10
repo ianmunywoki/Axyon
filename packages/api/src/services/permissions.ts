@@ -1,7 +1,7 @@
 import type { Sql } from '../db.js';
 import { forbidden, notFound } from '../errors.js';
 
-export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills'] as const;
+export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills', 'hr', 'payroll'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -20,9 +20,18 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       ['reports', 'view'], ['reports', 'edit'], ['reports', 'export'],
       ['journals', 'view'], ['journals', 'create'],
       ['bills', 'view'], ['bills', 'create'], ['bills', 'edit'], ['bills', 'export'],
+      // To post and check the payroll journals. Not hr: the Accountant reads pay runs, never people records.
+      ['payroll', 'view'],
     ],
   },
   { name: 'Viewer', grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['reports', 'view'], ['bills', 'view']] },
+  // People records and leave, and preparing payroll. Approving a pay run stays with the Owner.
+  {
+    name: 'HR',
+    grants: [['hr', 'view'], ['hr', 'create'], ['hr', 'edit'], ['hr', 'approve'], ['payroll', 'view'], ['payroll', 'create']],
+  },
+  // No permissions: a seat for an employee who only sees their own record, payslips and leave.
+  { name: 'Employee', grants: [] },
 ];
 
 export interface Actor {

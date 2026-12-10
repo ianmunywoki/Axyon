@@ -138,4 +138,18 @@ export const ACCOUNTS = {
   outputVat: '2100',
   whtPayable: '2110',
   paymentProcessingFees: '6320',
+  // Payroll
+  staffAdvances: '1120',
+  accruedExpenses: '2010',
+  payePayable: '2120',
+  nssfPayable: '2125',
+  shifPayable: '2130',
+  housingLevyPayable: '2135',
+  nitaPayable: '2140',
+  helbPayable: '2145',
+  netSalariesPayable: '2150',
+  salaries: '6000',
+  employerNssf: '6010',
+  employerHousingLevy: '6015',
+  nitaLevy: '6020',
 } as const;
