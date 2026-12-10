@@ -1,5 +1,6 @@
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
+import { NOT_BROUGHT_FORWARD } from './books.js';
 import type { Actor } from './permissions.js';
 
 /**
@@ -127,9 +128,10 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
       );
     const cashToday = await bal(`a.statement_line = 'Cash and cash equivalents' and e.entry_date <= $1::date`, [today]);
     const whtPending = await bal(`a.code = '1145'`, []);
-    const outputVat = -(await bal(`a.code = '2100' and e.entry_date >= $1::date and e.entry_date < $2::date`, [thisMonth, nextMonth]));
-    const inputVat = await bal(`a.code = '1160' and e.entry_date >= $1::date and e.entry_date < $2::date`, [thisMonth, nextMonth]);
-    const vatWithheld = await bal(`a.code = '1150' and e.entry_date >= $1::date and e.entry_date < $2::date`, [thisMonth, nextMonth]);
+    // This month's VAT: balances brought forward from earlier records are not part of it.
+    const outputVat = -(await bal(`a.code = '2100' and e.entry_date >= $1::date and e.entry_date < $2::date and ${NOT_BROUGHT_FORWARD}`, [thisMonth, nextMonth]));
+    const inputVat = await bal(`a.code = '1160' and e.entry_date >= $1::date and e.entry_date < $2::date and ${NOT_BROUGHT_FORWARD}`, [thisMonth, nextMonth]);
+    const vatWithheld = await bal(`a.code = '1150' and e.entry_date >= $1::date and e.entry_date < $2::date and ${NOT_BROUGHT_FORWARD}`, [thisMonth, nextMonth]);
     const vatEstimate = Math.max(0, outputVat - inputVat - vatWithheld);
 
     if (whtPending > 0) {
@@ -186,7 +188,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
       ).rows[0]!.v,
     );
     const invoiced = Number(
-      (await sql.query<{ v: string }>(`select coalesce(sum(gross_minor), 0)::text as v from invoices where issue_date >= $1::date and issue_date < $2::date`, [thisMonth, nextMonth])).rows[0]!.v,
+      // Invoiced in Axyon: invoices brought in from earlier records are owed, but were sales of the old books.
+      (await sql.query<{ v: string }>(`select coalesce(sum(gross_minor), 0)::text as v from invoices where issue_date >= $1::date and issue_date < $2::date and import_batch_id is null`, [thisMonth, nextMonth])).rows[0]!.v,
     );
     // Quotes the client said yes to this month (accepted, or already invoiced).
     const quotesWon = Number(

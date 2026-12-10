@@ -16,7 +16,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { clientForInvoice } from './clients.js';
-import { activeLetterheadId, addEvent, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, timeline, type ClientOnDocument, type LineInput } from './documents.js';
+import { activeLetterheadId, addEvent, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, ruleDate, timeline, type ClientOnDocument, type LineInput } from './documents.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -52,7 +52,7 @@ export interface ReceiptInput {
 
 /** What the client is expected to withhold, so the company knows what will actually arrive. */
 export function expectedWithholding(net: number, vat: number, issueDate: string, client: Pick<ClientOnInvoice, 'withholdsIncomeTax' | 'withholdsVat'>) {
-  const pack = rulesFor(issueDate);
+  const pack = rulesFor(ruleDate(issueDate));
   const incomeTax = client.withholdsIncomeTax ? applyRate(net, pack.withholdingIncomeTax.professionalResident) : 0;
   const withheldVat = client.withholdsVat && vat > 0 ? applyRate(net, pack.withholdingVat) : 0;
   return { incomeTax, vat: withheldVat, receive: net + vat - incomeTax - withheldVat };
@@ -127,6 +127,7 @@ interface InvoiceRow {
   status: string;
   created_by: string;
   journal_entry_id: string;
+  import_batch_id: string | null;
 }
 
 async function invoiceRow(sql: Sql, id: string): Promise<InvoiceRow> {
@@ -134,7 +135,7 @@ async function invoiceRow(sql: Sql, id: string): Promise<InvoiceRow> {
   const { rows } = await sql.query<InvoiceRow>(
     `select id, number, issue_date::text as issue_date, due_date::text as due_date, client, client_id, client_details, issuer_details, po_number, terms_days, notes,
             letterhead_id, lines, net_minor::text as net_minor, vat_minor::text as vat_minor, gross_minor::text as gross_minor,
-            credited_minor::text as credited_minor, quote_id, status, created_by, journal_entry_id
+            credited_minor::text as credited_minor, quote_id, status, created_by, journal_entry_id, import_batch_id
        from invoices where id = $1::uuid`,
     [id],
   );
@@ -210,6 +211,8 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
     timeline: await timeline(sql, 'invoice', row.id),
     letterhead,
     journalEntryId: row.journal_entry_id,
+    /** Brought in from the company's earlier records (Settings › Bring in data), not issued in Axyon. */
+    imported: row.import_batch_id !== null,
     receipts: actor.can('payments', 'view')
       ? receipts.map((r) => ({
           id: r.id,
@@ -228,12 +231,7 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
 /** The number the next invoice dated `issueDate` will get, for the editor to show. */
 export async function nextInvoiceNumber(sql: Sql, actor: Actor, issueDate: string) {
   assertCan(actor, 'invoices', 'view');
-  const year = assertDate(issueDate, 'Issue date').slice(0, 4);
-  const { rows } = await sql.query<{ n: number }>(
-    `select coalesce(max(substring(number from '^INV-[0-9]{4}-([0-9]+)$')::int), 0)::int as n from invoices where number like $1`,
-    [`INV-${year}-%`],
-  );
-  return { number: `INV-${year}-${String(rows[0]!.n + 1).padStart(4, '0')}` };
+  return { number: await nextNumber(sql, 'invoices', 'INV', assertDate(issueDate, 'Issue date')) };
 }
 
 /** The most rows one list request returns; unpaid invoices (`status=open`) may return more. */
@@ -327,7 +325,8 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   if (row.status === 'credited') throw conflict('INVOICE_CREDITED', 'This invoice was cancelled with a credit note');
   if (date < row.issue_date) throw badRequest('INVALID_DATE', 'A payment cannot be dated before its invoice');
 
-  const invoice: Invoice = { id: row.id, number: row.number, date: row.issue_date, client: ledgerClient(row), lines: row.lines, preparedBy: row.created_by };
+  // The rule pack of the invoice's date (an invoice brought in from before Axyon's first pack uses the first).
+  const invoice: Invoice = { id: row.id, number: row.number, date: ruleDate(row.issue_date), client: ledgerClient(row), lines: row.lines, preparedBy: row.created_by };
   const gross = Number(row.gross_minor);
   const outstanding = gross - (await settledOn(sql, row.id));
   if (outstanding <= 0) throw conflict('ALREADY_PAID', `Invoice ${row.number} is already paid`);
@@ -410,7 +409,7 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
   if (input.full) {
     // All that is owed, spread over what each line still has; if part is paid, in proportion.
     const all = left.map((net, i) => ({ line: i, net })).filter((p) => p.net > 0);
-    const allGross = lineTotals(all.map((p) => ({ net: p.net, vat: invLines[p.line]!.vat })), row.issue_date).gross;
+    const allGross = lineTotals(all.map((p) => ({ net: p.net, vat: invLines[p.line]!.vat })), ruleDate(row.issue_date)).gross;
     if (outstanding >= allGross) picks = all;
     else {
       const share = outstanding / allGross;
@@ -438,16 +437,16 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
     const l = invLines[p.line]!;
     return { description: l.description.split('\n')[0]!, net: p.net, vat: l.vat, revenueAccount: l.revenueAccount, dimensions: l.dimensions ?? {}, sourceLine: p.line };
   });
-  let totals = lineTotals(lines, row.issue_date);
+  let totals = lineTotals(lines, ruleDate(row.issue_date));
   if (input.full && lines.length > 0) {
     // Part-paid: nudge the last line a cent at a time so the credit meets what is owed as closely as VAT rounding allows.
     const last = lines[lines.length - 1]!;
     for (let n = 0; n < 50 && totals.gross < outstanding && last.net < left[last.sourceLine]!; n++) {
       last.net += 1;
-      totals = lineTotals(lines, row.issue_date);
+      totals = lineTotals(lines, ruleDate(row.issue_date));
       if (totals.gross > outstanding) {
         last.net -= 1;
-        totals = lineTotals(lines, row.issue_date);
+        totals = lineTotals(lines, ruleDate(row.issue_date));
         break;
       }
     }
@@ -459,7 +458,7 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
   const id = deps.newId();
   const ledger = await ledgerFor(sql, actor.companyId);
   // VAT on a credit note follows the rate of the original invoice.
-  const entry = creditNoteEntry({ id, number, date, client: ledgerClient(row), invoiceId: row.id, lines, preparedBy: actor.userId }, rulesFor(row.issue_date));
+  const entry = creditNoteEntry({ id, number, date, client: ledgerClient(row), invoiceId: row.id, lines, preparedBy: actor.userId }, rulesFor(ruleDate(row.issue_date)));
   const entryId = await postEntry(sql, deps, ledger, actor, entry);
   await sql.query(
     `insert into credit_notes (id, company_id, number, issue_date, invoice_id, client_details, issuer_details, reason, lines, net_minor, vat_minor, gross_minor,

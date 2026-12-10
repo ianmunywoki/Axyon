@@ -4,7 +4,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { newToken, tokenHash } from '../security/crypto.js';
-import { addEvent } from './documents.js';
+import { addEvent, ruleDate } from './documents.js';
 import { ledgerFor, lockCompany, postEntry } from './books.js';
 import type { Actor } from './permissions.js';
 import { kenyaDate } from './validate.js';
@@ -792,7 +792,7 @@ async function settle(
       const owed = payable(inv) ? inv.outstanding : 0;
       const applied = Math.min(p.amount, owed);
       const excess = p.amount - applied;
-      const invoice: Invoice = { id: inv.id, number: inv.number, date: inv.issueDate, client: inv.clientCode, lines: inv.lines, preparedBy: inv.createdBy };
+      const invoice: Invoice = { id: inv.id, number: inv.number, date: ruleDate(inv.issueDate), client: inv.clientCode, lines: inv.lines, preparedBy: inv.createdBy };
       const match: ReceiptMatch = applied > 0 ? matchReceipt(applied, invoice, { outstanding: inv.outstanding }) : { kind: 'overpayment', withheldIncomeTax: 0, withheldVat: 0 };
       const actor: Actor = { userId: inv.ownerId, companyId, can: () => true, granted: [], isOwner: false, canBrand: false };
       const ledger = await ledgerFor(sql, companyId);

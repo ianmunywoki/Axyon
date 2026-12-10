@@ -45,7 +45,9 @@ export type SourceType =
   | 'payroll'
   | 'journal'
   | 'reversal'
-  | 'credit_note';
+  | 'credit_note'
+  /** Figures brought in from a company's earlier records: open invoices and opening balances. */
+  | 'opening';
 
 export interface Source {
   type: SourceType;

@@ -299,6 +299,21 @@ describe('online payments', () => {
     expect((await anon().post(`/v1/public/documents/${token}/pay/paystack`, {})).body.error.code).toBe('NOTHING_TO_PAY');
   });
 
+  it('takes an online payment for an unpaid invoice brought in from earlier records, even one older than the tax rules', async () => {
+    const code = (await o.c.get(`${base}/clients/${clientId}`)).body.client.code as string;
+    const csv = `client_cl_number,invoice_number,issue_date,due_date,amount_owed\n${code},OLD-2024-17,2024-03-01,2024-03-31,"5,000.00"\n`;
+    const p = await o.c.post(`${base}/imports/invoices/preview`, { csv });
+    expect(p.body.counts).toEqual({ add: 1, skip: 0, error: 0 });
+    expect((await o.c.post(`${base}/imports/invoices/confirm`, { csv, fileHash: p.body.fileHash, expected: { add: 1, skip: 0 } })).status).toBe(201);
+    const inv = (await o.c.get(`${base}/invoices?q=OLD-2024-17`)).body[0];
+    const token = await linkFor(inv.id);
+    expect((await anon().get(`/v1/public/documents/${token}/pay`)).body).toMatchObject({ amount: 500_000, paystack: true });
+    const ref = (await anon().post(`/v1/public/documents/${token}/pay/paystack`, {})).body.reference as string;
+    fake.paystack.set(ref, { status: 'success', reference: ref, amount: 500_000, currency: 'KES', id: 3, paidAt: '2026-11-26T07:10:00Z', channel: 'card', fees: 14_500, domain: 'test' });
+    expect((await anon().post(`/v1/public/documents/${token}/pay/paystack/verify`, { reference: ref })).body).toEqual({ status: 'succeeded' });
+    expect((await o.c.get(`${base}/invoices/${inv.id}`)).body).toMatchObject({ imported: true, status: 'paid', outstanding: 0 });
+  });
+
   it('refuses a checkout address that is not Paystack’s, and a reference from another invoice', async () => {
     const inv = await newInvoice(200_000);
     const token = await linkFor(inv.id);
