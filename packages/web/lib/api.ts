@@ -376,7 +376,7 @@ export interface HomeData {
   cash: { today: number; forecast: { date: string; balance: number }[]; basis: string } | null;
   flow: { month: string; quotesWon: number | null; invoiced: number; paid: number; owed: number; overdue: number } | null;
   divisions: { month: string; total: number; rows: { name: string; amount: number; lastMonth: number }[] } | null;
-  calendar: { date: string; days: number; title: string; kind: string }[];
+  calendar: { date: string; days: number; title: string; kind: string; amount?: number }[];
   recent: ({ type: string; at: string; subjectId: string } & Record<string, unknown>)[];
   setup: { logo: boolean; kraPin: boolean; firstInvoice: boolean; firstPayment: boolean; team: boolean };
 }

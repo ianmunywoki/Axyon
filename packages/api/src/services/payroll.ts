@@ -134,8 +134,11 @@ const LINE_COLUMNS = `id, employee_id, employee, basic_minor::text as basic_mino
   nita_minor::text as nita_minor, taxable_minor::text as taxable_minor, paye_minor::text as paye_minor, other_deductions_minor::text as other_deductions_minor,
   net_minor::text as net_minor, detail, period, pay_date::text as pay_date`;
 
+/** The ID number is kept on the line for the return files only: it is not sent with a run or a payslip. */
+const withoutId = ({ idNumber: _id, ...rest }: LineRow['employee']) => rest;
+
 const presentLine = (l: LineRow) => ({
-  id: l.id, employeeId: l.employee_id, employee: l.employee, basic: Number(l.basic_minor), gross: Number(l.gross_minor),
+  id: l.id, employeeId: l.employee_id, employee: withoutId(l.employee), basic: Number(l.basic_minor), gross: Number(l.gross_minor),
   nssf: Number(l.nssf_employee_minor), nssfEmployer: Number(l.nssf_employer_minor), shif: Number(l.shif_minor), housingLevy: Number(l.levy_employee_minor),
   housingLevyEmployer: Number(l.levy_employer_minor), nita: Number(l.nita_minor), taxablePay: Number(l.taxable_minor), paye: Number(l.paye_minor),
   otherDeductions: Number(l.other_deductions_minor), net: Number(l.net_minor), detail: l.detail,

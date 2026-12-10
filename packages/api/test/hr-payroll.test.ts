@@ -87,7 +87,7 @@ beforeAll(async () => {
   for (const m of migrations()) await pg.exec(m.sql);
   app = buildApp(defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { now: () => new Date(nowMs), passwordParams: FAST, later: () => undefined }));
   await app.ready();
-});
+}, 60_000);
 afterAll(async () => {
   await app.close();
   await pg.close();
@@ -156,7 +156,7 @@ describe('people and payroll', () => {
     viewer = await member(o.companyId, 'viewer@people.co.ke', 'Viewer');
     staff = await member(o.companyId, 'wanjiru@people.co.ke', 'Employee');
     hrLite = await member(o.companyId, 'records@people.co.ke', 'Records clerk', [['hr', 'view'], ['hr', 'create'], ['hr', 'edit']]);
-  });
+  }, 60_000);
 
   describe('employees', () => {
     it('HR adds an employee with pay, and gets the next employee number', async () => {
@@ -306,10 +306,18 @@ describe('people and payroll', () => {
       const linked = await hr.c.put(`${base}/people/employees/${wanjiru}/account`, { userId: staff.id });
       expect(linked.body.employee.account).toMatchObject({ userId: staff.id, email: 'wanjiru@people.co.ke' });
       expect((await hr.c.put(`${base}/people/employees/${otieno}/account`, { userId: staff.id })).status).toBe(409);
+      // Someone who can edit records but not see pay can't link an account: it would show them that person's salary.
+      expect((await hrLite.c.put(`${base}/people/employees/${otieno}/account`, { userId: hrLite.id })).status).toBe(403);
+      await expect(asApp(o.companyId, hrLite.id, (q) => q(`update employees set user_id = $1 where id = $2`, [hrLite.id, otieno]))).rejects.toThrow(/payroll view/);
+      await asApp(o.companyId, hrLite.id, async (q) => expect((await q(`select * from employee_pay`)).rows).toHaveLength(0));
+      expect((await hrLite.c.put(`${base}/people/employees/${otieno}/account`, { userId: null })).status).toBe(200); // unlinking shows nobody anything
       // HR is an employee too.
       const own = await hr.c.post(`${base}/people/employees`, person('Hana HR', { pay: { basicSalary: kes(80_000) } }));
       hrOwnRecord = own.body.employee.id;
       await hr.c.put(`${base}/people/employees/${hrOwnRecord}/account`, { userId: hr.id });
+      // Nobody sets their own pay, except the owner.
+      expect((await hr.c.put(`${base}/people/employees/${hrOwnRecord}/pay`, { basicSalary: kes(900_000) })).status).toBe(403);
+      expect((await o.c.put(`${base}/people/employees/${hrOwnRecord}/pay`, { basicSalary: kes(80_000) })).status).toBe(200);
     });
   });
 
@@ -330,6 +338,14 @@ describe('people and payroll', () => {
         expect((await q(`update employees set full_name = 'Promoted' returning id`)).rows).toHaveLength(0);
         expect((await q(`update employee_pay set basic_salary_minor = 99999999 returning employee_id`)).rows).toHaveLength(0);
       });
+    });
+
+    it('the Employee role opens nothing else: no sales, spend, clients, reports or team', async () => {
+      expect((await staff.c.get(`${base}/home`)).status).toBe(200);
+      expect((await staff.c.get(`${base}/access`)).body.permissions).toEqual([]);
+      for (const path of ['invoices', 'bills', 'clients', 'suppliers', 'reports/trial-balance', 'team', 'payroll/runs', 'people/employees', 'people/leave']) {
+        expect((await staff.c.get(`${base}/${path}`)).status).toBe(403);
+      }
     });
 
     it('someone with no employee record gets nothing', async () => {
@@ -429,7 +445,9 @@ describe('people and payroll', () => {
     });
 
     it('lets the Accountant read the run, and nobody outside payroll', async () => {
-      expect((await accountant.c.get(`${base}/payroll/runs/${run}`)).status).toBe(200);
+      const forBooks = await accountant.c.get(`${base}/payroll/runs/${run}`);
+      expect(forBooks.status).toBe(200);
+      expect(JSON.stringify(forBooks.body)).not.toContain('28123456'); // no ID numbers with a run: only in the return files
       expect((await accountant.c.get(`${base}/payroll/runs`)).body.runs).toHaveLength(1);
       for (const who of [viewer, staff, hrLite]) expect((await who.c.get(`${base}/payroll/runs/${run}`)).status).toBe(403);
       expect((await other.c.get(`/v1/companies/${other.companyId}/payroll/runs/${run}`)).status).toBe(404);
@@ -474,7 +492,7 @@ describe('people and payroll', () => {
     });
 
     it('recalculates a draft after someone’s pay is corrected', async () => {
-      await hr.c.put(`${base}/people/employees/${hrOwnRecord}/pay`, { basicSalary: kes(100_000) });
+      await o.c.put(`${base}/people/employees/${hrOwnRecord}/pay`, { basicSalary: kes(100_000) });
       expect((await accountant.c.post(`${base}/payroll/runs/${run}/recalculate`)).status).toBe(403);
       const again = await hr.c.post(`${base}/payroll/runs/${run}/recalculate`);
       expect(again.body.lines.find((l: { employeeId: string }) => l.employeeId === hrOwnRecord)).toMatchObject({ gross: kes(100_000), paye: kes(19_308.35) });

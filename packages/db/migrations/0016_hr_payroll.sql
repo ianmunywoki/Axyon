@@ -70,6 +70,19 @@ create table employees (
 create unique index employees_user on employees (company_id, user_id) where user_id is not null;
 create unique index employees_kra_pin on employees (company_id, kra_pin) where kra_pin is not null;
 
+-- Linking an account to an employee shows that account the employee's pay and payslips, so it needs payroll view:
+-- without this, someone who can edit records could link their own account to a colleague and read their salary.
+create or replace function employee_link_guard() returns trigger
+language plpgsql as $$
+begin
+  if new.user_id is not null and (tg_op = 'INSERT' or new.user_id is distinct from old.user_id)
+     and not app_can('payroll', 'view') and not is_schema_admin() then
+    raise exception 'Axyon: linking an account to an employee needs payroll view' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+create trigger employees_link_guard before insert or update of user_id on employees for each row execute function employee_link_guard();
+
 /** The signed-in person's own employee record in the current company, if they have one. */
 create or replace function app_is_own_employee(p_employee uuid) returns boolean
 language sql stable as $$

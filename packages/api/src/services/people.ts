@@ -282,6 +282,8 @@ export async function setEmployeePay(sql: Sql, deps: Deps, actor: Actor, id: str
   assertCan(actor, 'payroll', 'create');
   assertCan(actor, 'hr', 'view');
   const row = await employeeRow(sql, id);
+  // Nobody sets their own pay, except the owner, who has nobody above them.
+  if (row.user_id === actor.userId && !actor.isOwner) throw forbidden('You can’t change your own pay. Ask someone else who runs payroll, or the owner.');
   if (row.status === 'left') throw conflict('EMPLOYEE_LEFT', `${row.full_name} has left, so their pay can’t be changed`);
   const pay = cleanPay(input);
   await writePay(sql, actor, id, pay);
@@ -293,6 +295,9 @@ export async function setEmployeePay(sql: Sql, deps: Deps, actor: Actor, id: str
 /** Link an employee to the Axyon account they sign in with (or unlink), so they can see their own record. */
 export async function linkEmployeeAccount(sql: Sql, deps: Deps, actor: Actor, id: string, input: { userId?: string | null }) {
   assertCan(actor, 'hr', 'edit');
+  // The linked account sees this employee's pay and payslips. So only someone who may see pay can link one:
+  // otherwise linking your own account to a colleague's record would show you their salary. The database checks this too.
+  if (input?.userId) assertCan(actor, 'payroll', 'view');
   const row = await employeeRow(sql, id);
   const userId = input?.userId ?? null;
   if (userId !== null) {
