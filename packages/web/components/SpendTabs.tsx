@@ -1,16 +1,19 @@
 'use client';
 
-import { ReceiptText, Store } from 'lucide-react';
+import { Coins, ReceiptText, Store } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useCompany } from './Shell';
 
-/** Bills and the suppliers who send them: everything going out. */
+/** Bills, the suppliers who send them, and petty cash: everything going out. */
 export function SpendTabs({ companyId }: { companyId: string }) {
   const path = usePathname();
+  const { can } = useCompany();
   const base = `/c/${companyId}/spend`;
   const tabs = [
     { href: base, label: 'Bills', icon: ReceiptText, on: path === base || path.startsWith(`${base}/bills`) },
     { href: `${base}/suppliers`, label: 'Suppliers', icon: Store, on: path.startsWith(`${base}/suppliers`) },
+    ...(can('pettycash:view') ? [{ href: `${base}/petty-cash`, label: 'Petty cash', icon: Coins, on: path.startsWith(`${base}/petty-cash`) }] : []),
   ];
   return (
     <nav className="sales-tabs" aria-label="Spend">

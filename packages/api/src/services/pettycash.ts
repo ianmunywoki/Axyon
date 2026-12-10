@@ -11,7 +11,7 @@ import {
 } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
-import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
+import { ApiError, badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { imageSize } from './brand.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -282,6 +282,8 @@ export async function updateBox(sql: Sql, actor: Actor, id: string, input: { nam
 // --------------------------------------------------------------- receipts
 
 const MAX_RECEIPT = 2 * 1024 * 1024;
+/** Photos one person may have waiting, not yet on a voucher or claim, in a day. */
+export const MAX_LOOSE_RECEIPTS = 100;
 
 /**
  * A receipt photo. As for the background image, the browser re-draws it as a JPEG first (dropping
@@ -306,10 +308,19 @@ export async function uploadReceipt(sql: Sql, deps: Deps, actor: Actor, input: {
   if (!size || size.width < 100 || size.width > 4000 || size.height < 100 || size.height > 4000) {
     throw badRequest('INVALID_RECEIPT', 'The photo should be between 100 and 4,000 pixels each way');
   }
+  // Photos not yet on a voucher or claim are capped per person, so uploads can't fill the database.
+  const { rows: loose } = await sql.query<{ n: number }>(
+    `select count(*)::int as n from expense_receipts where uploaded_by = $1::uuid and not attached and created_at > $2::timestamptz`,
+    [actor.userId, new Date(deps.now().getTime() - 86_400_000).toISOString()],
+  );
+  if (loose[0]!.n >= MAX_LOOSE_RECEIPTS) {
+    throw new ApiError(429, 'TOO_MANY_REQUESTS', 'You have added a lot of photos today that aren’t on a voucher or claim yet. Use those first.');
+  }
   const id = deps.newId();
   await sql.query(
-    `insert into expense_receipts (id, company_id, kind, image, width, height, uploaded_by) values ($1::uuid, $2::uuid, $3, $4::bytea, $5::int, $6::int, $7::uuid)`,
-    [id, actor.companyId, kind, buf, size.width, size.height, actor.userId],
+    `insert into expense_receipts (id, company_id, kind, image, width, height, uploaded_by, created_at)
+     values ($1::uuid, $2::uuid, $3, $4::bytea, $5::int, $6::int, $7::uuid, $8::timestamptz)`,
+    [id, actor.companyId, kind, buf, size.width, size.height, actor.userId, deps.now().toISOString()],
   );
   return { id, width: size.width, height: size.height, bytes: buf.length };
 }

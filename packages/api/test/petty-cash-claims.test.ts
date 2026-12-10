@@ -7,6 +7,7 @@ import { buildApp, SESSION_COOKIE } from '../src/app.js';
 import { pgliteDatabase } from '../src/db.js';
 import { defaultDeps } from '../src/deps.js';
 import { RECEIPTS_PER_MINUTE } from '../src/routes/pettycash.js';
+import { MAX_LOOSE_RECEIPTS } from '../src/services/pettycash.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
@@ -636,5 +637,22 @@ describe('staff expense claims', () => {
     expect((await staff2.c.get(`${rc}/${up.body.id}`)).status).toBe(404);
     // Staff can't add a voucher receipt.
     expect((await staff.c.post(rc, { kind: 'voucher', dataUrl: jpeg() })).status).toBe(403);
+  });
+
+  it('caps photos a person has added but not yet used', async () => {
+    const rc = `/v1/companies/${o.companyId}/receipts`;
+    const img = Buffer.from(jpeg().split(',')[1]!, 'base64');
+    const loose = (hoursAgo: number) => pg.query(
+      `insert into expense_receipts (company_id, kind, image, width, height, uploaded_by, created_at)
+       select $1, 'claim', $2, 800, 1200, $3, $4 from generate_series(1, $5::int)`,
+      [o.companyId, img, staff2.id, new Date(nowMs - hoursAgo * 3_600_000).toISOString(), MAX_LOOSE_RECEIPTS],
+    );
+    // Older than a day: no longer counted.
+    await loose(25);
+    expect((await staff2.c.post(rc, { kind: 'claim', dataUrl: jpeg() })).status).toBe(201);
+    await loose(1);
+    expect((await staff2.c.post(rc, { kind: 'claim', dataUrl: jpeg() })).status).toBe(429);
+    // Others are not held back.
+    expect((await staff.c.post(rc, { kind: 'claim', dataUrl: jpeg() })).status).toBe(201);
   });
 });
