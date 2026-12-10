@@ -1,7 +1,7 @@
 import type { Sql } from '../db.js';
 import { forbidden, notFound } from '../errors.js';
 
-export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills'] as const;
+export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills', 'pettycash', 'claims'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -20,9 +20,14 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       ['reports', 'view'], ['reports', 'edit'], ['reports', 'export'],
       ['journals', 'view'], ['journals', 'create'],
       ['bills', 'view'], ['bills', 'create'], ['bills', 'edit'], ['bills', 'export'],
+      ['pettycash', 'view'], ['pettycash', 'create'], ['pettycash', 'edit'], ['pettycash', 'approve'],
+      ['claims', 'view'], ['claims', 'create'], ['claims', 'edit'], ['claims', 'approve'],
     ],
   },
-  { name: 'Viewer', grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['reports', 'view'], ['bills', 'view']] },
+  {
+    name: 'Viewer',
+    grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['reports', 'view'], ['bills', 'view'], ['pettycash', 'view'], ['claims', 'view']],
+  },
 ];
 
 export interface Actor {

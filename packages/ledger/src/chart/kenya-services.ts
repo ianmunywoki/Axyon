@@ -95,6 +95,7 @@ const ROWS: Row[] = [
   ['6300', 'Professional fees', 'expense', 'Administrative expenses'],
   ['6310', 'Bank charges', 'expense', 'Finance costs'],
   ['6320', 'Payment processing fees', 'expense', 'Administrative expenses'],
+  ['6330', 'Cash over and short', 'expense', 'Administrative expenses'],
   ['6400', 'Travel and accommodation', 'expense', 'Administrative expenses'],
   ['6410', 'Entertainment', 'expense', 'Administrative expenses'],
   ['6500', 'Repairs and maintenance', 'expense', 'Administrative expenses'],
@@ -128,6 +129,7 @@ export const ACCOUNTS = {
   bankKes: '1010',
   mpesa: '1020',
   paystackClearing: '1025',
+  pettyCash: '1030',
   receivables: '1100',
   whtRecoverableReceived: '1140',
   whtRecoverablePending: '1145',
@@ -138,4 +140,5 @@ export const ACCOUNTS = {
   outputVat: '2100',
   whtPayable: '2110',
   paymentProcessingFees: '6320',
+  cashOverShort: '6330',
 } as const;

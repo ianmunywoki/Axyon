@@ -123,7 +123,10 @@ export function profitAndLoss(
     for (const entry of ledger.journal) {
       if (entry.date < options.from || entry.date > options.to) continue;
       const t = entry.source.type;
-      if (t === 'invoice' || t === 'bill' || t === 'receipt' || t === 'bill_payment' || t === 'reversal') continue;
+      if (t === 'invoice' || t === 'bill' || t === 'receipt' || t === 'bill_payment') continue;
+      // A reversal of an invoice or bill is counted with its document above; any other reversal (a
+      // voided petty cash voucher) counts like the entry it reverses: in full, if it touches cash.
+      if (t === 'reversal' && (!entry.source.documentId || documents.has(entry.source.documentId))) continue;
       if (!entry.lines.some((l) => CASH_ACCOUNTS.has(l.account))) continue;
       for (const line of entry.lines) add(line, 1);
     }

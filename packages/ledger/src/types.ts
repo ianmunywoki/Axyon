@@ -45,7 +45,13 @@ export type SourceType =
   | 'payroll'
   | 'journal'
   | 'reversal'
-  | 'credit_note';
+  | 'credit_note'
+  /** Petty cash vouchers and cash count differences. */
+  | 'petty_cash'
+  /** Money moved between the company's own cash accounts (a petty cash top-up). */
+  | 'transfer'
+  /** Paying a staff member's approved expense claim. */
+  | 'expense_claim';
 
 export interface Source {
   type: SourceType;
