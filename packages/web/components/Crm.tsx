@@ -259,7 +259,17 @@ export function Activities({ companyId, on, items, canAdd, canEdit, people, meId
       )}
       {canAdd && (
         <form className="crm-act-form" onSubmit={add}>
-          <select className="input" aria-label="Kind" value={kind} onChange={(e) => setKind(e.target.value as Activity['kind'])}>
+          <select
+            className="input"
+            aria-label="Kind"
+            value={kind}
+            onChange={(e) => {
+              const k = e.target.value as Activity['kind'];
+              setKind(k);
+              // A follow-up is for a day; a call, meeting or note with no date is one already done.
+              setDue(k === 'follow_up' ? todayIso() : '');
+            }}
+          >
             {ACTIVITY_KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
           </select>
           <input className="input" aria-label="What about" maxLength={200} placeholder="What about?" value={subject} onChange={(e) => setSubject(e.target.value)} />
