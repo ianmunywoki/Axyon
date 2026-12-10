@@ -20,6 +20,7 @@ import { accountTransactions, agedReceivables, balanceSheet, cashFlow, listAccou
 import { queryText } from './services/validate.js';
 import { signUp } from './services/onboarding.js';
 import { loadActor, type Actor } from './services/permissions.js';
+import { registerProjectRoutes } from './routes/projects.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -622,6 +623,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     const { noteId } = req.params as { noteId: string };
     return inCompany(req, (sql, actor) => getCreditNote(sql, actor, noteId));
   });
+
+  registerProjectRoutes(app, deps, inCompany);
 
   // ----------------------------------------------------------------- sharing
 
