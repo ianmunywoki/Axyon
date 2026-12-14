@@ -21,7 +21,10 @@ export function DocTimeline({ events, base, kind }: { events: TimelineEvent[]; b
         const by = e.by ? <span className="muted"> · {e.by}</span> : null;
         switch (e.kind) {
           case 'issued':
-            text = <>{word} {kind === 'quote' ? 'created' : 'issued'}{by}</>;
+            // An unpaid invoice brought in from the company's earlier records (Settings › Bring in data).
+            text = d.broughtIn
+              ? <>Brought in from earlier records{d.issueDate ? <> (issued {String(d.issueDate)})</> : null}{by}</>
+              : <>{word} {kind === 'quote' ? 'created' : 'issued'}{by}</>;
             break;
           case 'shared':
             icon = e.channel === 'whatsapp' ? MessageCircle : e.channel === 'email' ? Mail : Send;

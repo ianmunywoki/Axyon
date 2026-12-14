@@ -19,6 +19,7 @@ import { getReceipt, listPayments, reversePayment } from './services/money-in.js
 import { createBill, createSupplier, getBill, getSupplier, listBills, listSuppliers, payBill, spendSummary, updateSupplier } from './services/bills.js';
 import { accountTransactions, agedReceivables, balanceSheet, cashFlow, listAccounts, recordCertificate, vatSummary, whtCertificates, decideJournal, listJournalRequests, lockPeriod, postJournal, profitAndLossReport, reportGlimpse, reviewAccount, trialBalance, unlockPeriod } from './services/reports.js';
 import { queryText } from './services/validate.js';
+import { assertCanImport, confirmImport, importStatus, importTemplate, kindFromPath, previewImport, reverseOpeningBalances, type ImportBody } from './services/imports.js';
 import { signUp } from './services/onboarding.js';
 import { loadActor, type Actor } from './services/permissions.js';
 
@@ -103,6 +104,11 @@ function personLimit(method: string, route: string | undefined): { family: strin
   }
   return null;
 }
+
+/** Settings › Bring in data: what one person may do in a minute, per company. Checking a file reads up to 2 MB. */
+export const IMPORT_PER_MINUTE = { check: 20, confirm: 6, reverse: 3, template: 30, status: 60 } as const;
+/** A 2 MB file sent as a JSON string: quotes and line breaks are escaped, so allow room for that. */
+const IMPORT_BODY_LIMIT = 5 * 1024 * 1024;
 
 const meta = (req: FastifyRequest): RequestMeta => ({ ip: req.ip, userAgent: req.headers['user-agent'], client: clientAddress(req.ip) });
 
@@ -225,6 +231,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
       return reply.status(403).send({ error: { code: 'FORBIDDEN', message: 'Your role does not allow this' } });
     }
     const status = (err as { statusCode?: number }).statusCode;
+    if (status === 413) {
+      return reply.status(413).send({ error: { code: 'TOO_LARGE', message: 'That is too large to send.' } });
+    }
     if (status && status >= 400 && status < 500) {
       return reply.status(status).send({ error: { code: 'BAD_REQUEST', message: 'The request could not be read' } });
     }
@@ -579,6 +588,50 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     const { requestId } = req.params as { requestId: string };
     return inCompany(req, (sql, actor) => decideJournal(sql, deps, actor, requestId, (req.body ?? {}) as Parameters<typeof decideJournal>[4]));
   });
+
+  // ------------------------------------------------------- bringing data in
+
+  // Limits per person and company, counted before anything is read (the body can be 2 MB), keyed on
+  // the company id as the database reads it, so a re-spelled id can't start a fresh count.
+  const importLimit = (what: keyof typeof IMPORT_PER_MINUTE) => async (req: FastifyRequest) => {
+    const session = fullSession(req);
+    const { companyId } = req.params as { companyId: string };
+    const key = UUID.test(companyId) ? companyId.toLowerCase() : 'not-an-id';
+    if (!limiter.allow(`imp:${what}:${session.userId}:${key}`, IMPORT_PER_MINUTE[what])) {
+      throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
+    }
+  };
+  const importKind = (req: FastifyRequest) => {
+    const kind = kindFromPath((req.params as { kind: string }).kind);
+    if (!kind) throw new ApiError(404, 'NOT_FOUND', 'No such endpoint');
+    return kind;
+  };
+
+  app.get('/v1/companies/:companyId/imports', { onRequest: importLimit('status') }, async (req) => inCompany(req, (sql, actor) => importStatus(sql, deps, actor)));
+
+  app.get('/v1/companies/:companyId/imports/templates/:kind', { onRequest: importLimit('template') }, async (req, reply) => {
+    const kind = importKind(req);
+    const t = await inCompany(req, async (_sql, actor) => {
+      assertCanImport(actor);
+      return importTemplate(kind);
+    });
+    return reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', `attachment; filename="${t.filename}"`).send(t.body);
+  });
+
+  app.post('/v1/companies/:companyId/imports/:kind/preview', { bodyLimit: IMPORT_BODY_LIMIT, onRequest: importLimit('check') }, async (req) => {
+    const kind = importKind(req);
+    return inCompany(req, (sql, actor) => previewImport(sql, deps, actor, kind, (req.body ?? {}) as ImportBody));
+  });
+
+  app.post('/v1/companies/:companyId/imports/:kind/confirm', { bodyLimit: IMPORT_BODY_LIMIT, onRequest: importLimit('confirm') }, async (req, reply) => {
+    const kind = importKind(req);
+    const result = await inCompany(req, (sql, actor) => confirmImport(sql, deps, actor, kind, (req.body ?? {}) as ImportBody));
+    return reply.status(201).send(result);
+  });
+
+  app.post('/v1/companies/:companyId/imports/opening-balances/reverse', { onRequest: importLimit('reverse') }, async (req) =>
+    inCompany(req, (sql, actor) => reverseOpeningBalances(sql, deps, actor, (req.body ?? {}) as { reason?: unknown })),
+  );
 
   // ------------------------------------------------------------ background
 

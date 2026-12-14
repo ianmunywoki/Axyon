@@ -2,7 +2,7 @@ import { Ledger, LedgerError, whtCertificateEntry, plSection, profitAndLoss, pro
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
-import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
+import { audit, ledgerFor, lockCompany, NOT_BROUGHT_FORWARD, postEntry } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
 
@@ -661,15 +661,17 @@ export async function vatSummary(sql: Sql, deps: Deps, actor: Actor, opts: { fro
   assertCan(actor, 'reports', 'view');
   const { from, to } = period(deps, opts.from, opts.to);
   const { rows: docs } = await sql.query<{ kind: string; issue_date: string; lines: { net: number; vat: string }[] }>(
-    `select 'invoice' as kind, issue_date::text as issue_date, lines from invoices where status <> 'void' and issue_date between $1::date and $2::date
+    // Invoices brought in from earlier records were sales of the old books, reported there: not this return.
+    `select 'invoice' as kind, issue_date::text as issue_date, lines from invoices where status <> 'void' and import_batch_id is null and issue_date between $1::date and $2::date
      union all
      select 'credit' as kind, issue_date::text as issue_date, lines from credit_notes where issue_date between $1::date and $2::date`,
     [from, to],
   );
   const { rows: ledgerRows } = await sql.query<{ month: string; account_code: string; amount: string }>(
+    // Balances brought forward from earlier records (and their reversal) are not VAT of the month they are dated in.
     `select to_char(e.entry_date, 'YYYY-MM') as month, l.account_code, sum(l.credit_minor - l.debit_minor)::text as amount
        from journal_lines l join journal_entries e on e.id = l.entry_id
-      where l.account_code in ('2100', '1150', '1160') and e.entry_date between $1::date and $2::date
+      where l.account_code in ('2100', '1150', '1160') and e.entry_date between $1::date and $2::date and ${NOT_BROUGHT_FORWARD}
       group by 1, 2`,
     [from, to],
   );

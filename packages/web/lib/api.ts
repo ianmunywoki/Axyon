@@ -228,6 +228,8 @@ export interface InvoiceDetail {
   expected: { incomeTax: number; vat: number; receive: number } | null;
   letterhead: LetterheadRef | null;
   journalEntryId: string;
+  /** Brought in from the company's earlier records (Settings › Bring in data), not issued in Axyon. */
+  imported?: boolean;
   receipts?: Receipt[];
 }
 
@@ -743,3 +745,36 @@ export interface SpendSummary {
   whtThisMonth: number;
 }
 export interface ChartAccount { code: string; name: string; type: string; control: boolean; contra: boolean }
+
+// ------------------------------------------------------- bringing data in
+
+export type ImportKind = 'clients' | 'invoices' | 'opening_balances' | 'numbering';
+
+/** One row of a checked file: what will happen to it, or the problem to fix first. */
+export interface ImportRow {
+  line: number;
+  status: 'add' | 'skip' | 'error';
+  values: Record<string, string | number | null>;
+  message: string | null;
+}
+
+/** POST …/imports/:kind/preview. Nothing has been written. */
+export interface ImportPreview {
+  kind: ImportKind;
+  fileHash: string;
+  rows: ImportRow[];
+  counts: { add: number; skip: number; error: number };
+  problems: string[];
+  notes: string[];
+  totals: Record<string, number>;
+  canConfirm: boolean;
+}
+
+export interface ImportStatus {
+  batches: { id: string; kind: ImportKind; at: string; by: string; rows: number; added: number; skipped: number; openingDate: string | null; reversedAt: string | null }[];
+  opening: { batchId: string; openingDate: string; at: string; by: string } | null;
+  importedInvoices: { count: number; total: number };
+  numbers: { document: 'invoice' | 'quote' | 'credit_note'; year: number; next: string }[];
+  lockedThrough: string | null;
+  can: Record<ImportKind, boolean>;
+}

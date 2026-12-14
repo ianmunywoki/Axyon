@@ -1,4 +1,4 @@
-import { applyRate, rulesFor, vatRate, type Account, type Ledger, type VatCode } from '@axyon/ledger';
+import { applyRate, KENYA_RULE_PACKS, rulesFor, vatRate, type Account, type Ledger, type VatCode } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import { badRequest } from '../errors.js';
 import type { Client } from './clients.js';
@@ -127,14 +127,58 @@ export async function activeLetterheadId(sql: Sql): Promise<string | null> {
   return rows[0]?.id ?? null;
 }
 
-/** Numbers restart each year: INV-2026-0001, QUO-2026-0001, CN-2026-0001, RCT-2026-0001. Call with the company lock held. */
-export async function nextNumber(sql: Sql, table: 'invoices' | 'quotes' | 'credit_notes' | 'receipts', prefix: 'INV' | 'QUO' | 'CN' | 'RCT', date: string): Promise<string> {
-  const year = date.slice(0, 4);
+export type NumberedDoc = 'invoice' | 'quote' | 'credit_note';
+export const NUMBERING: Record<NumberedDoc, { table: 'invoices' | 'quotes' | 'credit_notes'; prefix: 'INV' | 'QUO' | 'CN' }> = {
+  invoice: { table: 'invoices', prefix: 'INV' },
+  quote: { table: 'quotes', prefix: 'QUO' },
+  credit_note: { table: 'credit_notes', prefix: 'CN' },
+};
+
+/** The highest number Axyon has used for this kind of document in a year (0 if none). */
+export async function highestUsed(sql: Sql, doc: NumberedDoc, year: number): Promise<number> {
+  const { table, prefix } = NUMBERING[doc];
+  return highestIn(sql, table, prefix, year);
+}
+
+/** The highest number used in a table for a prefix and year (0 if none). */
+async function highestIn(sql: Sql, table: 'invoices' | 'quotes' | 'credit_notes' | 'receipts', prefix: 'INV' | 'QUO' | 'CN' | 'RCT', year: number): Promise<number> {
   const { rows } = await sql.query<{ n: number }>(
-    `select coalesce(max(substring(number from '^${prefix}-[0-9]{4}-([0-9]+)$')::int), 0)::int as n from ${table} where number like $1`,
+    `select coalesce(max(substring(number from '^${prefix}-[0-9]{4}-([0-9]{1,6})$')::int), 0)::int as n from ${table} where number like $1`,
     [`${prefix}-${year}-%`],
   );
-  return `${prefix}-${year}-${String(rows[0]!.n + 1).padStart(4, '0')}`;
+  return rows[0]!.n;
+}
+
+/** The last number counted as used: the highest Axyon issued, or a higher one brought in or set in Settings › Bring in data. */
+export async function lastUsedNumber(sql: Sql, doc: NumberedDoc, year: number): Promise<{ used: number; floor: number }> {
+  const used = await highestUsed(sql, doc, year);
+  const { rows } = await sql.query<{ last_used: number }>(`select last_used from document_number_floors where doc_type = $1 and year = $2::int`, [doc, year]);
+  return { used, floor: rows[0]?.last_used ?? 0 };
+}
+
+export const formatNumber = (doc: NumberedDoc, year: number, n: number) => `${NUMBERING[doc].prefix}-${year}-${String(n).padStart(4, '0')}`;
+
+/**
+ * Numbers restart each year: INV-2026-0001, QUO-2026-0001, CN-2026-0001, RCT-2026-0001. They continue past any
+ * number brought in from earlier records. Call with the company lock held.
+ */
+export async function nextNumber(sql: Sql, table: 'invoices' | 'quotes' | 'credit_notes' | 'receipts', prefix: 'INV' | 'QUO' | 'CN' | 'RCT', date: string): Promise<string> {
+  const year = Number(date.slice(0, 4));
+  // Receipts (Money in) are never brought in from earlier records, so they have no floor.
+  if (table === 'receipts') return `RCT-${year}-${String((await highestIn(sql, 'receipts', 'RCT', year)) + 1).padStart(4, '0')}`;
+  const doc = (Object.keys(NUMBERING) as NumberedDoc[]).find((k) => NUMBERING[k].table === table && NUMBERING[k].prefix === prefix)!;
+  const { used, floor } = await lastUsedNumber(sql, doc, year);
+  return formatNumber(doc, year, Math.max(used, floor) + 1);
+}
+
+/**
+ * The date whose rule pack applies to a document. An invoice brought in from earlier records can be
+ * older than Axyon's first rule pack: it uses the first pack, as withholdingTaxDueDate does for
+ * payments. Invoices made in Axyon can't be dated before the first pack, so for them nothing changes.
+ */
+export function ruleDate(date: string): string {
+  const first = [...KENYA_RULE_PACKS].map((p) => p.effectiveFrom).sort()[0]!;
+  return date < first ? first : date;
 }
 
 export type DocType = 'invoice' | 'quote' | 'credit_note';

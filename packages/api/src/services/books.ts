@@ -6,6 +6,10 @@ import type { Actor } from './permissions.js';
 
 // Shared by every service that writes to the books.
 
+/** SQL on journal_entries `e`: not a balance brought forward from earlier records, nor the reversal of one. */
+export const NOT_BROUGHT_FORWARD = `e.source_type <> 'opening'
+  and (e.reversal_of is null or not exists (select 1 from journal_entries o where o.id = e.reversal_of and o.source_type = 'opening'))`;
+
 /** One posting at a time per company, so sequence and document numbers never collide. */
 export async function lockCompany(sql: Sql, companyId: string): Promise<void> {
   await sql.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [companyId]);
@@ -24,15 +28,18 @@ export async function ledgerFor(sql: Sql, companyId: string): Promise<Ledger> {
   return ledger;
 }
 
-/** Validate with the ledger engine, then write the entry. The database checks balance and period again. */
-export async function postEntry(sql: Sql, deps: Deps, ledger: Ledger, actor: Actor, input: EntryInput, opts: { adjusting?: boolean; reversalOf?: string } = {}): Promise<string> {
-  let checked: { lines: PostedLine[]; source: { type: string; id: string; documentId?: string } };
+function checkEntry(ledger: Ledger, input: EntryInput): { lines: PostedLine[]; source: { type: string; id: string; documentId?: string } } {
   try {
-    checked = ledger.check(input);
+    return ledger.check(input);
   } catch (err) {
     if (err instanceof LedgerError) throw unprocessable(err.code, err.message);
     throw err;
   }
+}
+
+/** Validate with the ledger engine, then write the entry. The database checks balance and period again. */
+export async function postEntry(sql: Sql, deps: Deps, ledger: Ledger, actor: Actor, input: EntryInput, opts: { adjusting?: boolean; reversalOf?: string } = {}): Promise<string> {
+  const checked = checkEntry(ledger, input);
   const id = deps.newId();
   const { rows } = await sql.query<{ next: string }>(`select (coalesce(max(seq), 0) + 1)::text as next from journal_entries`);
   await sql.query(
@@ -50,6 +57,42 @@ export async function postEntry(sql: Sql, deps: Deps, ledger: Ledger, actor: Act
     );
   }
   return id;
+}
+
+/**
+ * Many entries at once (an import of up to 5,000 invoices): each is checked with the ledger engine
+ * exactly as postEntry does, then all are written in two statements. The database checks balance
+ * and period again for every one. Call with the company lock held.
+ */
+export async function postEntries(sql: Sql, deps: Deps, ledger: Ledger, actor: Actor, inputs: EntryInput[]): Promise<string[]> {
+  if (inputs.length === 0) return [];
+  const checked = inputs.map((input) => ({ input, ...checkEntry(ledger, input), id: deps.newId() }));
+  const { rows } = await sql.query<{ next: string }>(`select (coalesce(max(seq), 0) + 1)::text as next from journal_entries`);
+  const first = Number(rows[0]!.next);
+  const entries = checked.map((c, i) => ({
+    id: c.id, seq: first + i, entry_date: c.input.date, memo: c.input.memo, source_type: c.source.type, source_id: c.source.id,
+    document_id: c.source.documentId ?? null, prepared_by: c.input.preparedBy, approved_by: c.input.approvedBy ?? null,
+  }));
+  await sql.query(
+    `insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by, is_adjusting)
+     select x.id, $2::uuid, x.seq, x.entry_date, x.memo, x.source_type, x.source_id, x.document_id, x.prepared_by, x.approved_by, false
+       from jsonb_to_recordset($1::jsonb) as x(id uuid, seq bigint, entry_date date, memo text, source_type text, source_id text, document_id text, prepared_by uuid, approved_by uuid)
+      order by x.seq`,
+    [JSON.stringify(entries), actor.companyId],
+  );
+  const lines = checked.flatMap((c) => c.lines.map((l, n) => ({
+    entry_id: c.id, line_no: n + 1, account_code: l.account, debit_minor: l.debit, credit_minor: l.credit,
+    division: l.dimensions.division ?? null, client: l.dimensions.client ?? null, project: l.dimensions.project ?? null, service: l.dimensions.service ?? null,
+    person: l.dimensions.person ?? null, cost_centre: l.dimensions.costCentre ?? null, memo: l.memo ?? null,
+  })));
+  await sql.query(
+    `insert into journal_lines (entry_id, company_id, line_no, account_code, debit_minor, credit_minor, division, client, project, service, person, cost_centre, memo)
+     select x.entry_id, $2::uuid, x.line_no, x.account_code, x.debit_minor, x.credit_minor, x.division, x.client, x.project, x.service, x.person, x.cost_centre, x.memo
+       from jsonb_to_recordset($1::jsonb) as x(entry_id uuid, line_no int, account_code text, debit_minor bigint, credit_minor bigint, division text, client text,
+                                               project text, service text, person text, cost_centre text, memo text)`,
+    [JSON.stringify(lines), actor.companyId],
+  );
+  return checked.map((c) => c.id);
 }
 
 export async function audit(sql: Sql, actor: Actor, action: string, targetType: string, targetId: string, detail: Record<string, unknown>, event?: string) {

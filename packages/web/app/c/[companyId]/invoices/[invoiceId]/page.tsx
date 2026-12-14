@@ -99,6 +99,9 @@ function Invoice() {
               {[inv.expected.incomeTax && `${formatMoney(inv.expected.incomeTax)} income tax`, inv.expected.vat && `${formatMoney(inv.expected.vat)} VAT`].filter(Boolean).join(' and ')}.
             </p>
           )}
+          {inv.imported && (
+            <p className="small muted">Brought in from your earlier records: what the client still owed then. It is paid like any invoice, but it is not counted as a sale in Axyon.</p>
+          )}
           <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
             {open && inv.receipts !== undefined && can('payments:create') && (
               <button className="btn btn-primary" onClick={() => setPaying(true)}>
@@ -113,7 +116,7 @@ function Invoice() {
             <Link className="btn" href={`${base}/invoices/${inv.id}/print`} target="_blank" rel="noopener">
               <Printer size={16} aria-hidden /> PDF or print
             </Link>
-            {can('invoices:create') && (
+            {can('invoices:create') && !inv.imported && (
               <Link className="btn btn-ghost" href={`${base}/invoices/new?from=${inv.id}`}>
                 <Copy size={16} aria-hidden /> Duplicate
               </Link>

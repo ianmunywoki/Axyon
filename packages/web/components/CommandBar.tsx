@@ -1,7 +1,7 @@
 'use client';
 
 import {
-  ArrowLeftRight, BarChart3, BookCheck, Building2, ChartColumn, Clock, CreditCard, FileBadge, FileImage, FilePen, FilePlus2,
+  ArrowLeftRight, BarChart3, BookCheck, Building2, ChartColumn, Clock, CreditCard, FileBadge, FileImage, FilePen, FilePlus2, FileUp,
   FileSignature, FileText, House, Keyboard, Landmark, List, NotebookPen, Palette, Receipt, ReceiptText, Scale, Search, Settings, ShieldCheck,
   Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
@@ -139,6 +139,7 @@ const GO: CommandDef[] = [
   { title: 'People', context: 'Settings', icon: UserCog, path: '/settings/people', perm: 'users:view', words: ['team', 'users', 'members', 'invite', 'roles', 'settings'] },
   { title: 'Letterhead', context: 'Settings', icon: FileImage, path: '/settings/letterhead', perm: 'brand:edit', words: ['stationery', 'header', 'documents', 'settings'] },
   { title: 'Online payments', context: 'Settings', icon: CreditCard, path: '/settings/payments', perm: 'settings:edit', words: ['m-pesa', 'mpesa', 'paystack', 'payment links', 'settings'] },
+  { title: 'Bring in data', context: 'Settings', icon: FileUp, path: '/settings/import', perm: 'settings:edit', words: ['import', 'csv', 'opening balances', 'unpaid invoices', 'migrate', 'upload', 'next invoice number', 'settings'] },
 ];
 
 const CREATE: CommandDef[] = [
