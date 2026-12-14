@@ -436,7 +436,7 @@ export interface OpenInvoice {
 }
 
 export interface Attention {
-  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups';
+  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;

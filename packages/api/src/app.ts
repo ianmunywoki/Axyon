@@ -25,6 +25,7 @@ import { loadActor, type Actor } from './services/permissions.js';
 import { registerPettyCashRoutes } from './routes/pettycash.js';
 import { registerPeopleRoutes } from './routes/people.js';
 import { registerCrmRoutes } from './routes/crm.js';
+import { registerProjectRoutes } from './routes/projects.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -742,6 +743,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     const { noteId } = req.params as { noteId: string };
     return inCompany(req, (sql, actor) => getCreditNote(sql, actor, noteId));
   });
+
+  registerProjectRoutes(app, deps, inCompany);
 
   // ----------------------------------------------------------------- sharing
 

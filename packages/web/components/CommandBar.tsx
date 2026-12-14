@@ -5,6 +5,7 @@ import {
   FileSignature, FileText, House, Keyboard, Landmark, List, NotebookPen, Palette, Receipt, ReceiptText, Scale, Search, Settings, ShieldCheck,
   SquareKanban, Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
+import { CalendarClock, FolderKanban, ListChecks } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useCompany } from '@/components/Shell';
@@ -122,6 +123,9 @@ const GO: CommandDef[] = [
   { title: 'Clients', context: 'Everyone you bill', icon: Users, path: '/clients', perm: 'clients:view', words: ['customers', 'contacts'], keys: ['G', 'C'], primary: true },
   { title: 'Pipeline', context: 'Deals by stage', icon: SquareKanban, path: '/pipeline', perm: 'crm:view', words: ['crm', 'deals', 'opportunities', 'sales pipeline', 'forecast', 'won', 'lost'], keys: ['G', 'P'], primary: true },
   { title: 'Leads', context: 'Pipeline', icon: Contact, path: '/pipeline/leads', perm: 'crm:view', words: ['crm', 'prospects', 'enquiries', 'contacts', 'follow-ups'] },
+  { title: 'Projects', context: 'Tasks, time and budgets', icon: FolderKanban, path: '/projects', perm: 'projects:view', words: ['jobs', 'engagements', 'budget', 'work'], primary: true },
+  { title: 'My tasks', context: 'Projects', icon: ListChecks, path: '/tasks', words: ['to do', 'todo', 'to-do', 'due today', 'overdue', 'assigned'] },
+  { title: 'Timesheet', context: 'Projects', icon: CalendarClock, path: '/timesheet', words: ['time', 'hours', 'log time', 'week', 'time sheet'] },
   { title: 'Reports', context: 'All reports', icon: BarChart3, path: '/reports', perm: 'reports:view', words: ['accounts', 'books'], keys: ['G', 'R'], primary: true },
   { title: 'Profit and loss', context: 'Reports', icon: ChartColumn, path: '/reports/profit-and-loss', perm: 'reports:view', words: ['p&l', 'pnl', 'income statement', 'profit', 'revenue', 'reports'] },
   { title: 'Balance sheet', context: 'Reports', icon: Scale, path: '/reports/balance-sheet', perm: 'reports:view', words: ['assets', 'liabilities', 'equity', 'net assets', 'reports'] },
@@ -153,6 +157,7 @@ const CREATE: CommandDef[] = [
   { title: 'New deal', context: 'Pipeline', icon: SquareKanban, path: '/pipeline?new=1', perm: 'crm:create', words: ['add deal', 'opportunity', 'crm'] },
   { title: 'Record a bill', context: 'Spend', icon: Receipt, path: '/spend/bills/new', perm: 'bills:create', words: ['new bill', 'add bill', 'enter bill', 'expense'], keys: ['N', 'B'] },
   { title: 'New supplier', context: 'Spend', icon: Store, path: '/spend/suppliers/new', perm: 'bills:create', words: ['add supplier', 'vendor'], keys: ['N', 'S'] },
+  { title: 'New project', context: 'Projects', icon: FolderKanban, path: '/projects/new', perm: 'projects:create', words: ['add project', 'create project', 'job'] },
   { title: 'New journal', context: 'Reports', icon: NotebookPen, path: '/reports/journals/new', perm: 'journals:create', words: ['journal entry', 'manual journal', 'adjustment'], keys: ['N', 'J'] },
 ];
 

@@ -13,6 +13,7 @@ import { api, ApiError, signInRedirect, type CatalogueItem, type ClientSummary, 
 import { DIVISIONS, REVENUE_ACCOUNTS, TERMS, VAT_OPTIONS } from '@/lib/labels';
 import { addDaysIso, formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { useDocAssets } from '@/lib/useDocAssets';
+import { hours as fmtHours, type TimeBill } from '@/lib/projects';
 
 interface Line {
   key: number;
@@ -85,6 +86,9 @@ function Editor({ kind }: { kind: EditorKind }) {
   // A quote started from a won deal (?deal=): the client is the deal's and the quote is linked to it.
   const [deal, setDeal] = useState<{ id: string; title: string } | null>(null);
   const [showPreview, setShowPreview] = useState(false);
+  // An invoice for time from a project (?timeBill=): its draft holds the time until this is issued.
+  const [timeBill, setTimeBill] = useState<TimeBill | null>(null);
+  const timeBillId = isQuote ? null : params.get('timeBill');
   const ready = useRef(false);
 
   const dueDate = terms === 'custom' ? customDue : addDaysIso(issueDate, terms);
@@ -129,7 +133,26 @@ function Editor({ kind }: { kind: EditorKind }) {
         // Not kept as this device's draft: a quote for a deal is finished from the deal.
         return;
       }
-      if (from) {
+      if (timeBillId) {
+        const bill = await api<TimeBill>(`/v1/companies/${companyId}/time-bills/${encodeURIComponent(timeBillId)}`).catch(() => null);
+        if (!bill || bill.status !== 'draft') {
+          setError('This draft invoice is no longer there. Its time may already be on an invoice, or the draft was deleted.');
+        } else {
+          setTimeBill(bill);
+          const c = await loadClient(bill.clientId);
+          if (c) choose(c);
+          setLines(bill.lines.map((l) => ({
+            key: nextKey++,
+            description: l.description,
+            quantity: String(l.quantity),
+            rate: (l.rate / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+            vat: l.vat,
+            account: l.account,
+            division: l.division ?? '',
+            more: false,
+          })));
+        }
+      } else if (from) {
         const inv = await api<InvoiceDetail>(`/v1/companies/${companyId}/${params.get('fromQuote') ? 'quotes' : 'invoices'}/${from}`).catch(() => null);
         if (inv) {
           if (inv.clientDetails) setClient(await loadClient(inv.clientDetails.id));
@@ -173,7 +196,7 @@ function Editor({ kind }: { kind: EditorKind }) {
 
   // Keep an unfinished invoice on this device only, so a closed tab loses nothing. Cleared on issue and on sign-out.
   useEffect(() => {
-    if (!ready.current) return;
+    if (!ready.current || timeBillId) return;
     const t = setTimeout(() => {
       const empty = !client && lines.every((l) => !l.description && !l.rate);
       try {
@@ -292,7 +315,7 @@ function Editor({ kind }: { kind: EditorKind }) {
     setBusy(true);
     setError(null);
     try {
-      const created = await api<{ id: string }>(deal ? `/v1/companies/${companyId}/crm/deals/${deal.id}/quote` : `/v1/companies/${companyId}/${isQuote ? 'quotes' : 'invoices'}`, {
+      const created = await api<{ id: string }>(deal ? `/v1/companies/${companyId}/crm/deals/${deal.id}/quote` : timeBill ? `/v1/companies/${companyId}/time-bills/${timeBill.id}/invoice` : `/v1/companies/${companyId}/${isQuote ? 'quotes' : 'invoices'}`, {
         method: 'POST',
         body: {
           clientId: client!.id,
@@ -309,11 +332,12 @@ function Editor({ kind }: { kind: EditorKind }) {
             vat: l.vat,
             account: l.account,
             ...(l.division ? { division: l.division } : {}),
+            ...(timeBill ? { project: timeBill.projectCode } : {}),
           })),
         },
       });
       try {
-        localStorage.removeItem(draftKey(companyId, kind));
+        if (!timeBill) localStorage.removeItem(draftKey(companyId, kind));
       } catch {
         /* ignore */
       }
@@ -353,6 +377,24 @@ function Editor({ kind }: { kind: EditorKind }) {
           ) : null}
           {deal && client ? (
             <div className="input input-static" aria-label="Client">{client.name} <span className="code" style={{ marginLeft: 8 }}>{client.code}</span></div>
+          ) : timeBill ? (
+            <div className="card stack" style={{ gap: 6 }}>
+              <span className="small">
+                For <b>{client?.name ?? '…'}</b>, from <b className="figure">{fmtHours(timeBill.hours)}</b> hours on {timeBill.projectName} ({timeBill.projectCode}).
+                Issuing it marks that time as billed.
+              </span>
+              <span className="row small" style={{ gap: 12 }}>
+                <Link href={`/c/${companyId}/projects/${timeBill.projectId}`}>Back to the project</Link>
+                <button type="button" className="link-btn small" onClick={async () => {
+                  try {
+                    await api(`/v1/companies/${companyId}/time-bills/${timeBill.id}`, { method: 'DELETE' });
+                    router.push(`/c/${companyId}/projects/${timeBill.projectId}`);
+                  } catch (err) {
+                    setError(err instanceof ApiError ? err.message : 'The draft could not be deleted.');
+                  }
+                }}>Delete the draft and release the time</button>
+              </span>
+            </div>
           ) : (
             <ClientPicker companyId={companyId} value={client} onChange={choose} canCreate={can('clients:create')} />
           )}

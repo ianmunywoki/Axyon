@@ -250,6 +250,16 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     team: company.members > 1,
   };
 
+  // Everyone's own tasks, whatever their role: due today or overdue.
+  {
+    const { rows } = await sql.query<{ n: number; overdue: number }>(
+      `select count(*)::int as n, count(*) filter (where due_date < $1::date)::int as overdue
+         from tasks where assignee_id = $2::uuid and status <> 'done' and due_date <= $1::date`,
+      [today, actor.userId],
+    );
+    if (rows[0]!.n > 0) attention.push({ kind: 'my_tasks', tone: rows[0]!.overdue ? 'critical' : 'warning', count: rows[0]!.n, overdue: rows[0]!.overdue });
+  }
+
   return {
     today,
     company: company.legal_name,
