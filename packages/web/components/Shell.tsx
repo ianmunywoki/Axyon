@@ -1,6 +1,6 @@
 'use client';
 
-import { BarChart3, Building2, Check, FileText, HandCoins, Home, LogOut, Receipt, Search, Settings, ShieldCheck, Users } from 'lucide-react';
+import { BarChart3, Building2, Check, Contact, FileText, HandCoins, Home, LogOut, Receipt, Search, Settings, ShieldCheck, Users } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
@@ -52,13 +52,15 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   }, [companyId]);
 
   useEffect(() => {
-    Promise.all([api<Me>('/v1/me'), api<Look>(`/v1/companies/${companyId}/settings/look`), api<{ permissions: string[] }>(`/v1/companies/${companyId}/access`)])
-      .then(([m, l, a]) => {
+    Promise.all([api<Me>('/v1/me'), api<Look>(`/v1/companies/${companyId}/settings/look`), api<{ permissions: string[] }>(`/v1/companies/${companyId}/access`),
+      // Someone linked to an employee record sees People for their own record, whatever their role.
+      api<{ linked: boolean }>(`/v1/companies/${companyId}/people/me/linked`).catch(() => ({ linked: false }))])
+      .then(([m, l, a, own]) => {
         if (!m.companies.some((c) => c.id === companyId)) return router.replace('/');
         setMe(m);
         setLook(l);
         applyLook(l);
-        setPerms(new Set(a.permissions));
+        setPerms(new Set([...a.permissions, ...(own.linked ? ['people:me'] : [])]));
       })
       .catch((err) => router.replace(signInRedirect(err) ?? '/sign-in'));
   }, [companyId, router]);
@@ -95,6 +97,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
     { href: `${base}/invoices`, label: 'Sales', icon: FileText, show: can('invoices:view'), also: [`${base}/quotes`, `${base}/credit-notes`, `${base}/money-in`] },
     { href: `${base}/spend`, label: 'Spend', icon: Receipt, show: can('bills:view') },
     { href: `${base}/clients`, label: 'Clients', icon: Users, show: can('clients:view') },
+    { href: `${base}/people`, label: 'People', icon: Contact, show: can('hr:view') || can('payroll:view') || can('people:me') },
     { href: `${base}/reports`, label: 'Reports', icon: BarChart3, show: can('reports:view') },
   ];
 

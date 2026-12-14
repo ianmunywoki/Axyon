@@ -90,7 +90,8 @@ describe('sign-up and sign-in', () => {
               (select s.status from subscriptions s join companies c on c.subscription_id = s.id where c.id = $1) as status`,
       [res.body.companyId],
     );
-    expect(rows[0]).toMatchObject({ roles: 3, status: 'trialing' });
+    // Owner, Accountant, Viewer, and since HR and payroll: HR and Employee.
+    expect(rows[0]).toMatchObject({ roles: 5, status: 'trialing' });
     expect(rows[0]!.accounts).toBeGreaterThan(80);
   });
 

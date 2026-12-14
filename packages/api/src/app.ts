@@ -23,6 +23,7 @@ import { assertCanImport, confirmImport, importStatus, importTemplate, kindFromP
 import { signUp } from './services/onboarding.js';
 import { loadActor, type Actor } from './services/permissions.js';
 import { registerPettyCashRoutes } from './routes/pettycash.js';
+import { registerPeopleRoutes } from './routes/people.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -250,6 +251,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     if (!UUID.test(companyId)) throw new ApiError(404, 'NOT_FOUND', 'Company was not found');
     return deps.db.run('axyon_app', { companyId, userId: session.userId }, async (sql) => fn(sql, await loadActor(sql, companyId, session.userId)));
   }
+
+  // People and payroll (routes/people.ts).
+  registerPeopleRoutes(app, deps, inCompany, (key, limit) => limiter.allow(key, limit));
 
   /** For routes with large bodies: refuse before the body is read unless fully signed in. */
   const signedInFirst = { onRequest: async (req: FastifyRequest) => void fullSession(req) };

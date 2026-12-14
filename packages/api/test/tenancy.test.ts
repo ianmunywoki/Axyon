@@ -570,7 +570,7 @@ describe('a private deployment: one company, set up from the server, never charg
     );
     expect(rows).toEqual([{
       legal_name: 'RADD Limited', kra_pin: 'P051234567A', owner: 'ian@radd.co.ke', role: 'Owner',
-      plan: 'enterprise', status: 'active', trial_ends_at: null, no_charge: true, billing_email: 'ian@radd.co.ke', roles: 3, chart: true,
+      plan: 'enterprise', status: 'active', trial_ends_at: null, no_charge: true, billing_email: 'ian@radd.co.ke', roles: 5, chart: true,
     }]);
     const { rows: log } = await pg.query<{ detail: Record<string, unknown>; actor_id: string }>(`select detail, actor_id from audit_log where action = 'company.created'`);
     expect(log).toEqual([{ actor_id: ownerId, detail: { plan: 'enterprise', noCharge: true, provisioned: true } }]);

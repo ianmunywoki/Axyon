@@ -1,0 +1,37 @@
+/* People and payroll: the payslip, and a few small pieces. Colour means status only; the brand colour is one rule on the payslip. */
+
+.payslip { width: 210mm; max-width: calc(100vw - 48px); min-height: 297mm; background: #fff; color: #17171a; padding: 16mm 15mm; border-radius: 6px; box-shadow: var(--pop-shadow); display: flex; flex-direction: column; gap: 7mm; font-size: 12.5px; line-height: 18px; }
+.payslip .muted { color: #6b6b73; }
+.payslip-head { display: flex; justify-content: space-between; gap: 12mm; align-items: flex-start; padding-bottom: 6mm; border-bottom: 2px solid var(--slip-brand, #17171a); }
+.payslip-logo { max-height: 16mm; max-width: 60mm; display: block; margin-bottom: 2mm; }
+.payslip-company { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; }
+.payslip-title { font-size: 26px; line-height: 30px; font-weight: 650; letter-spacing: -0.02em; }
+.payslip-period { font-size: 15px; font-weight: 600; }
+.payslip-who { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4mm 8mm; margin: 0; }
+.payslip-who dt { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #6b6b73; }
+.payslip-who dd { margin: 0; font-weight: 550; font-variant-numeric: tabular-nums; }
+.payslip-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10mm; align-items: start; }
+.payslip-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.payslip-table th { text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #6b6b73; font-weight: 600; padding: 0 0 2mm; border-bottom: 1px solid #d9d9de; }
+.payslip-table td { padding: 1.6mm 0; border-bottom: 1px solid #ececf0; }
+.payslip-table .num { text-align: right; }
+.payslip-table tfoot td { font-weight: 650; border-bottom: 0; border-top: 1px solid #17171a; }
+.payslip-net { display: flex; justify-content: space-between; align-items: baseline; padding: 4mm 5mm; border-radius: 3mm; background: #f4f4f6; font-size: 14px; }
+.payslip-net b { font-size: 24px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.payslip-working h2 { font-size: 12.5px; font-weight: 650; margin-bottom: 2mm; }
+.payslip-working .payslip-table { max-width: 110mm; margin-bottom: 3mm; }
+.payslip-foot { margin-top: auto; padding-top: 4mm; border-top: 1px solid #d9d9de; display: grid; gap: 1mm; }
+.payslip-draft { padding: 2mm 4mm; border: 1px dashed #b45309; color: #b45309; border-radius: 2mm; font-weight: 600; text-align: center; }
+
+.pay-big { font-size: 44px; line-height: 48px; font-weight: 600; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px 24px; margin: 0; }
+.kv dt { font-size: 12px; color: var(--ink-muted); }
+.kv dd { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+
+@media print {
+  .payslip { box-shadow: none; border-radius: 0; width: auto; max-width: none; min-height: 0; padding: 0; }
+  @page { size: A4; margin: 14mm; }
+}
+@media (max-width: 720px) {
+  .payslip-cols, .payslip-who { grid-template-columns: 1fr; }
+}
