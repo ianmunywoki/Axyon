@@ -7,9 +7,10 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ClientPicker } from '@/components/ClientPicker';
 import { ErrorNote } from '@/components/ErrorNote';
+import { RepeatFields, repeatBody, repeatProblem, startRepeat, type Repeat } from '@/components/RepeatFields';
 import { InvoiceDocument, type DocData } from '@/components/InvoiceDocument';
 import { useCompany } from '@/components/Shell';
-import { api, ApiError, signInRedirect, type CatalogueItem, type ClientSummary, type InvoiceDetail } from '@/lib/api';
+import { api, ApiError, signInRedirect, type CatalogueItem, type ClientSummary, type InvoiceDetail, type RecurringDraft } from '@/lib/api';
 import { DIVISIONS, REVENUE_ACCOUNTS, TERMS, VAT_OPTIONS } from '@/lib/labels';
 import { addDaysIso, formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { useDocAssets } from '@/lib/useDocAssets';
@@ -84,6 +85,11 @@ function Editor({ kind }: { kind: EditorKind }) {
   const [restored, setRestored] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const ready = useRef(false);
+  // Invoices only: a draft made by a recurring schedule, to check and issue (?draft=), or a schedule
+  // being set up (?repeat=1, or the tick below) instead of a one-off invoice.
+  const recurringDraftId = isQuote ? null : params.get('draft');
+  const [repeat, setRepeat] = useState<Repeat | null>(!isQuote && !recurringDraftId && params.get('repeat') ? startRepeat(todayIso()) : null);
+  const keepLocal = !recurringDraftId && !repeat;
 
   const dueDate = terms === 'custom' ? customDue : addDaysIso(issueDate, terms);
   const update = (key: number, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -105,7 +111,28 @@ function Editor({ kind }: { kind: EditorKind }) {
       api<ClientSummary[]>(`/v1/companies/${companyId}/clients`).then((all) => all.find((c) => c.id === id) ?? null);
 
     (async () => {
-      if (from) {
+      if (recurringDraftId) {
+        const d = await api<RecurringDraft>(`/v1/companies/${companyId}/recurring-drafts/${recurringDraftId}`).catch(() => null);
+        if (!d) setError('This draft could not be found.');
+        else {
+          setClient(await loadClient(d.clientId));
+          setIssueDate(d.date);
+          setTerms(TERMS.some((t) => t.value === d.termsDays) ? d.termsDays : 'custom');
+          setCustomDue(addDaysIso(d.date, d.termsDays));
+          setPoNumber(d.poNumber ?? '');
+          setNotes(d.notes ?? '');
+          setLines(d.lines.map((l) => ({
+            key: nextKey++,
+            description: l.description,
+            quantity: String(l.quantity ?? 1),
+            rate: ((l.rate ?? l.net) / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+            vat: l.vat,
+            account: l.revenueAccount,
+            division: l.dimensions?.division ?? '',
+            more: false,
+          })));
+        }
+      } else if (from) {
         const inv = await api<InvoiceDetail>(`/v1/companies/${companyId}/${params.get('fromQuote') ? 'quotes' : 'invoices'}/${from}`).catch(() => null);
         if (inv) {
           if (inv.clientDetails) setClient(await loadClient(inv.clientDetails.id));
@@ -149,7 +176,7 @@ function Editor({ kind }: { kind: EditorKind }) {
 
   // Keep an unfinished invoice on this device only, so a closed tab loses nothing. Cleared on issue and on sign-out.
   useEffect(() => {
-    if (!ready.current) return;
+    if (!ready.current || !keepLocal) return;
     const t = setTimeout(() => {
       const empty = !client && lines.every((l) => !l.description && !l.rate);
       try {
@@ -163,7 +190,7 @@ function Editor({ kind }: { kind: EditorKind }) {
       }
     }, 400);
     return () => clearTimeout(t);
-  }, [companyId, client, issueDate, terms, customDue, poNumber, notes, lines]);
+  }, [companyId, client, issueDate, terms, customDue, poNumber, notes, lines, keepLocal]);
 
   function choose(c: ClientSummary | null) {
     setClient(c);
@@ -260,6 +287,7 @@ function Editor({ kind }: { kind: EditorKind }) {
       return false;
     }),
     terms === 'custom' && customDue < issueDate && (isQuote ? 'The quote cannot expire before its date.' : 'The due date is before the issue date.'),
+    repeat && repeatProblem(repeat),
   ].filter(Boolean) as string[];
 
   async function onSubmit(e: React.FormEvent) {
@@ -267,8 +295,32 @@ function Editor({ kind }: { kind: EditorKind }) {
     if (problems.length) return setError(problems[0]!);
     setBusy(true);
     setError(null);
+    const cleanLines = lines.map((l) => ({
+      description: l.description.trim(),
+      quantity: parseQty(l.quantity),
+      rate: parseMoney(l.rate),
+      vat: l.vat,
+      account: l.account,
+      ...(l.division ? { division: l.division } : {}),
+    }));
+    if (repeat) {
+      try {
+        const termsDays = terms === 'custom' ? Math.max(0, Math.round((Date.parse(customDue) - Date.parse(issueDate)) / 86_400_000)) : terms;
+        const s = await api<{ id: string }>(`/v1/companies/${companyId}/recurring-invoices`, {
+          method: 'POST',
+          body: { clientId: client!.id, termsDays, poNumber: poNumber.trim() || null, notes: notes.trim() || null, lines: cleanLines, ...repeatBody(repeat), ...(params.get('from') && !params.get('fromQuote') ? { fromInvoiceId: params.get('from') } : {}) },
+        });
+        router.push(`/c/${companyId}/recurring/${s.id}?saved=1`);
+      } catch (err) {
+        const to = signInRedirect(err);
+        if (to) return router.replace(to);
+        setError(err instanceof ApiError ? err.message : 'The schedule could not be saved.');
+        setBusy(false);
+      }
+      return;
+    }
     try {
-      const created = await api<{ id: string }>(`/v1/companies/${companyId}/${isQuote ? 'quotes' : 'invoices'}`, {
+      const created = await api<{ id: string }>(recurringDraftId ? `/v1/companies/${companyId}/recurring-drafts/${recurringDraftId}/issue` : `/v1/companies/${companyId}/${isQuote ? 'quotes' : 'invoices'}`, {
         method: 'POST',
         body: {
           clientId: client!.id,
@@ -278,18 +330,11 @@ function Editor({ kind }: { kind: EditorKind }) {
             : terms === 'custom' ? { dueDate: customDue } : { termsDays: terms }),
           poNumber: poNumber.trim() || null,
           notes: notes.trim() || null,
-          lines: lines.map((l) => ({
-            description: l.description.trim(),
-            quantity: parseQty(l.quantity),
-            rate: parseMoney(l.rate),
-            vat: l.vat,
-            account: l.account,
-            ...(l.division ? { division: l.division } : {}),
-          })),
+          lines: cleanLines,
         },
       });
       try {
-        localStorage.removeItem(draftKey(companyId, kind));
+        if (keepLocal) localStorage.removeItem(draftKey(companyId, kind));
       } catch {
         /* ignore */
       }
@@ -310,8 +355,8 @@ function Editor({ kind }: { kind: EditorKind }) {
         <div className="stack" style={{ gap: 4 }}>
           <Link href={listHref(companyId)} className="small">← {isQuote ? 'Quotes' : 'Invoices'}</Link>
           <div className="row-between">
-            <h1 className="title">New {word}</h1>
-            <span className="code" aria-live="polite">{number}</span>
+            <h1 className="title">{recurringDraftId ? 'Check and issue' : repeat ? 'Repeating invoice' : `New ${word}`}</h1>
+            {!repeat && <span className="code" aria-live="polite">{number}</span>}
           </div>
           {restored && (
             <div className="small muted row" style={{ gap: 8 }}>
@@ -322,16 +367,19 @@ function Editor({ kind }: { kind: EditorKind }) {
         </div>
 
         <ErrorNote message={error} />
+        {recurringDraftId && <p className="small muted" style={{ marginTop: -8 }}>Made by a repeating invoice. Check it, change anything that needs changing, then issue it.</p>}
 
         <section className="stack" style={{ gap: 14 }}>
           <ClientPicker companyId={companyId} value={client} onChange={choose} canCreate={can('clients:create')} />
         </section>
 
         <section className="editor-meta">
-          <div className="field">
-            <label htmlFor="issueDate">{isQuote ? 'Quote date' : 'Issue date'}</label>
-            <input id="issueDate" type="date" className="input" value={issueDate} required onChange={(e) => setIssueDate(e.target.value)} />
-          </div>
+          {!repeat && (
+            <div className="field">
+              <label htmlFor="issueDate">{isQuote ? 'Quote date' : 'Issue date'}</label>
+              <input id="issueDate" type="date" className="input" value={issueDate} required onChange={(e) => setIssueDate(e.target.value)} />
+            </div>
+          )}
           <div className="field">
             <label htmlFor="terms">{isQuote ? 'Valid for' : 'Terms'}</label>
             <select id="terms" className="select" value={String(terms)} onChange={(e) => setTerms(e.target.value === 'custom' ? 'custom' : Number(e.target.value))}>
@@ -339,19 +387,23 @@ function Editor({ kind }: { kind: EditorKind }) {
               <option value="custom">Pick a date</option>
             </select>
           </div>
-          <div className="field">
+          {!repeat && <div className="field">
             <label htmlFor="dueDate">{isQuote ? 'Valid until' : 'Due date'}</label>
             {terms === 'custom' ? (
               <input id="dueDate" type="date" className="input" value={customDue} min={issueDate} onChange={(e) => setCustomDue(e.target.value)} />
             ) : (
               <output id="dueDate" className="input input-static">{new Date(`${dueDate}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}</output>
             )}
-          </div>
+          </div>}
           <div className="field">
             <label htmlFor="po">Client PO / LPO</label>
             <input id="po" className="input" value={poNumber} onChange={(e) => setPoNumber(e.target.value)} maxLength={60} placeholder="Optional" />
           </div>
         </section>
+
+        {!isQuote && !recurringDraftId && can('invoices:create') && (
+          <RepeatFields value={repeat} onChange={setRepeat} today={todayIso()} />
+        )}
 
         <section className="stack" style={{ gap: 10 }} aria-labelledby="lines-h">
           <div className="row-between">
@@ -444,10 +496,10 @@ function Editor({ kind }: { kind: EditorKind }) {
         <div className="editor-actions">
           <button type="button" className="btn preview-toggle" onClick={() => setShowPreview((s) => !s)}>{showPreview ? 'Hide preview' : 'Preview'}</button>
           <Link className="btn" href={listHref(companyId)}>Cancel</Link>
-          <button className="btn btn-primary" disabled={busy || !calc} title={problems[0] ?? undefined}>{busy ? (isQuote ? 'Creating…' : 'Issuing…') : isQuote ? 'Create quote' : 'Issue invoice'}</button>
+          <button className="btn btn-primary" disabled={busy || !calc} title={problems[0] ?? undefined}>{busy ? (isQuote ? 'Creating…' : repeat ? 'Saving…' : 'Issuing…') : isQuote ? 'Create quote' : repeat ? 'Save schedule' : 'Issue invoice'}</button>
         </div>
         <p className="small muted" style={{ textAlign: 'right', marginTop: -10 }}>
-          {isQuote ? 'A quote doesn’t touch your books. Once the client accepts, turn it into an invoice in one step.' : 'Issuing posts it to your books. After that, corrections are made with a credit note, never by editing.'}
+          {isQuote ? 'A quote doesn’t touch your books. Once the client accepts, turn it into an invoice in one step.' : repeat ? 'Nothing is issued by itself. On each date a draft waits on Home for you to check and issue.' : 'Issuing posts it to your books. After that, corrections are made with a credit note, never by editing.'}
         </p>
       </form>
 

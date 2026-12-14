@@ -1,0 +1,18 @@
+/* Repeating invoices and the month-end close. A calm list with status marks: no tiles. */
+
+.repeat-box { border: 1px solid var(--line); border-radius: var(--radius-md, 12px); padding: 14px 16px; }
+
+.plain-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.plain-list > li { display: flex; gap: 14px; align-items: flex-start; padding: 14px 2px; border-bottom: 1px solid var(--line); }
+.plain-list .grow { flex: 1; min-width: 0; }
+.plain-list .side { text-align: right; white-space: nowrap; }
+
+/* A status mark: a small ring, filled when done. Colour only says status. */
+.mark { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; margin-top: 1px; border: 1.5px solid var(--line-strong, var(--line)); color: transparent; }
+.mark[data-state='done'] { background: var(--success); border-color: var(--success); color: var(--surface-raised, #fff); }
+.mark[data-state='skipped'] { border-style: dashed; border-color: var(--warning); color: var(--warning); }
+.mark[data-state='waiting'] { border-color: var(--warning); color: var(--warning); }
+
+.step-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: flex-end; }
+.step-actions .input { max-width: 220px; }
+.month-pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

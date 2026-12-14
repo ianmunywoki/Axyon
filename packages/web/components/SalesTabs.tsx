@@ -1,6 +1,6 @@
 'use client';
 
-import { FileSignature, FileText } from 'lucide-react';
+import { FileSignature, FileText, Repeat } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
@@ -11,6 +11,7 @@ export function SalesTabs({ companyId }: { companyId: string }) {
   const tabs = [
     { href: `${base}/quotes`, label: 'Quotes', icon: FileSignature },
     { href: `${base}/invoices`, label: 'Invoices', icon: FileText },
+    { href: `${base}/recurring`, label: 'Repeating', icon: Repeat },
   ];
   return (
     <nav className="sales-tabs" aria-label="Sales">

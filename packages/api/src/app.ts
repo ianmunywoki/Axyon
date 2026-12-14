@@ -20,6 +20,7 @@ import { accountTransactions, agedReceivables, balanceSheet, cashFlow, listAccou
 import { queryText } from './services/validate.js';
 import { signUp } from './services/onboarding.js';
 import { loadActor, type Actor } from './services/permissions.js';
+import { registerRecurringAndMonthEnd } from './routes/recurring-month-end.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -818,6 +819,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
       return reply.send({ ResultCode: 0, ResultDesc: 'Accepted' });
     });
   });
+
+  registerRecurringAndMonthEnd(app, deps, inCompany);
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.
   app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'No such endpoint' } }));

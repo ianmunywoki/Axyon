@@ -1,4 +1,5 @@
 import { buildApp } from './app.js';
+import { startRecurringScheduler } from './services/recurring.js';
 import { openDevDatabase } from './dev-db.js';
 import { pgliteDatabase } from './db.js';
 import { assertSettingsMatchDatabase } from './deployment.js';
@@ -49,3 +50,4 @@ const app = buildApp(deps, { logger: true });
 const port = Number(process.env.PORT ?? 8080);
 await app.listen({ port, host: '127.0.0.1' });
 console.log(`Axyon API (development) on http://127.0.0.1:${port}`);
+startRecurringScheduler(deps, { info: (m) => app.log.info(m), error: (m) => app.log.error(m) });
