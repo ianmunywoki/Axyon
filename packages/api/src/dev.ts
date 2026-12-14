@@ -5,6 +5,7 @@ import { assertSettingsMatchDatabase } from './deployment.js';
 import { defaultDeps } from './deps.js';
 import { demoProviders } from './payments/providers.js';
 import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
+import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
 
 /**
  * Local development server: the real API on an embedded PostgreSQL (PGlite) kept in .axyon-dev/,
@@ -15,8 +16,11 @@ import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './te
 // The same rules as the server, except that with none of the three settings present this is the
 // open platform. A blank or partial setting stops it here too.
 let tenancy: Tenancy;
+// Online payments stay on for the local demo unless AXYON_ONLINE_PAYMENTS=off.
+let onlinePayments: boolean;
 try {
   tenancy = tenancyFromEnv(process.env);
+  onlinePayments = onlinePaymentsFromEnv(process.env, true);
 } catch (err) {
   if (!(err instanceof ConfigError)) throw err;
   console.error(err.message);
@@ -41,9 +45,11 @@ const deps = defaultDeps(pgliteDatabase(pg), box, {
   session: { maxAgeMs: 12 * 3_600_000, idleMs: 3_600_000, secureCookie: false },
   publicUrl,
   tenancy,
+  onlinePayments,
   ...(demo ? { providers: demoProviders(publicUrl) } : {}),
 });
-if (demo) console.log('Online payments: local demo (set AXYON_PAYMENTS_DEMO=0 to use the Paystack and Safaricom sandboxes)');
+console.log(describeOnlinePayments(onlinePayments));
+if (demo && onlinePayments) console.log('Online payments: local demo (set AXYON_PAYMENTS_DEMO=0 to use the Paystack and Safaricom sandboxes)');
 console.log(describeTenancy(deps.tenancy));
 const app = buildApp(deps, { logger: true });
 const port = Number(process.env.PORT ?? 8080);

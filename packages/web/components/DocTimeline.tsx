@@ -1,6 +1,6 @@
 'use client';
 
-import { CircleCheck, CircleX, Eye, FileMinus, Link2Off, Mail, MessageCircle, Repeat, Send, Wallet } from 'lucide-react';
+import { CircleCheck, CircleX, Eye, FileMinus, Link2Off, Mail, MessageCircle, Repeat, Send, Undo2, Wallet } from 'lucide-react';
 import Link from 'next/link';
 import type { TimelineEvent } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
@@ -55,6 +55,10 @@ export function DocTimeline({ events, base, kind }: { events: TimelineEvent[]; b
           case 'part_paid':
             icon = Wallet;
             text = <>{e.kind === 'paid' ? 'Paid in full' : 'Part payment'}{d.amount ? <> · <span className="figure">{formatMoney(Number(d.amount))}</span></> : null}{by}</>;
+            break;
+          case 'payment_reversed':
+            icon = Undo2;
+            text = <>Payment{d.amount ? <> of <span className="figure">{formatMoney(Number(d.amount))}</span></> : null}{d.receiptId ? <> (<Link href={`${base}/money-in/${String(d.receiptId)}`} className="mono">{String(d.receipt ?? 'receipt')}</Link>)</> : null} reversed{d.reason ? <span className="muted">: “{String(d.reason)}”</span> : null}{by}</>;
             break;
           case 'link_revoked':
             icon = Link2Off;

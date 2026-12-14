@@ -25,7 +25,7 @@ export async function ledgerFor(sql: Sql, companyId: string): Promise<Ledger> {
 }
 
 /** Validate with the ledger engine, then write the entry. The database checks balance and period again. */
-export async function postEntry(sql: Sql, deps: Deps, ledger: Ledger, actor: Actor, input: EntryInput, opts: { adjusting?: boolean } = {}): Promise<string> {
+export async function postEntry(sql: Sql, deps: Deps, ledger: Ledger, actor: Actor, input: EntryInput, opts: { adjusting?: boolean; reversalOf?: string } = {}): Promise<string> {
   let checked: { lines: PostedLine[]; source: { type: string; id: string; documentId?: string } };
   try {
     checked = ledger.check(input);
@@ -36,9 +36,9 @@ export async function postEntry(sql: Sql, deps: Deps, ledger: Ledger, actor: Act
   const id = deps.newId();
   const { rows } = await sql.query<{ next: string }>(`select (coalesce(max(seq), 0) + 1)::text as next from journal_entries`);
   await sql.query(
-    `insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by, is_adjusting)
-     values ($1::uuid, $2::uuid, $3::bigint, $4::date, $5, $6, $7, $8, $9::uuid, $10::uuid, $11)`,
-    [id, actor.companyId, rows[0]!.next, input.date, input.memo, checked.source.type, checked.source.id, checked.source.documentId ?? null, input.preparedBy, input.approvedBy ?? null, opts.adjusting ?? false],
+    `insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by, is_adjusting, reversal_of)
+     values ($1::uuid, $2::uuid, $3::bigint, $4::date, $5, $6, $7, $8, $9::uuid, $10::uuid, $11, $12::uuid)`,
+    [id, actor.companyId, rows[0]!.next, input.date, input.memo, checked.source.type, checked.source.id, checked.source.documentId ?? null, input.preparedBy, input.approvedBy ?? null, opts.adjusting ?? false, opts.reversalOf ?? null],
   );
   let n = 0;
   for (const l of checked.lines) {

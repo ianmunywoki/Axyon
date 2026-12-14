@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
@@ -304,7 +304,7 @@ describe('reports: balance sheet, VAT and withholding certificates', () => {
     const client = (await o.c.post(`${base}/clients`, { name: 'Kijani Bank', kraPin: 'P051889210K', withholdsIncomeTax: true })).body.id;
     const inv = (await o.c.post(`${base}/invoices`, { clientId: client, issueDate: '2026-10-05', termsDays: 30, lines: [line('Security review', 10_000_000)] })).body;
     // Paid less 5% income tax.
-    await o.c.post(`${base}/invoices/${inv.id}/receipts`, { date: '2026-11-02', channel: 'bank', amount: 11_100_000, reference: 'FT2611KB' });
+    await o.c.post(`${base}/invoices/${inv.id}/receipts`, { date: '2026-11-02', channel: 'bank', amount: 11_100_000, reference: 'FT2611KB', requestKey: randomUUID() });
   });
 
   it('balances: what the company owns equals what it owes plus equity', async () => {

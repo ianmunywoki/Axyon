@@ -56,7 +56,7 @@ export interface ProfitAndLoss {
   byAccount: Map<string, Minor>;
 }
 
-const CASH_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030']);
+const CASH_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1035']);
 
 /**
  * One ledger, two views.
@@ -99,6 +99,16 @@ export function profitAndLoss(
       }
       if (s.type === 'reversal' && s.documentId && documents.has(s.documentId)) {
         documents.set(s.documentId, [...(documents.get(s.documentId) ?? []), entry]);
+      }
+      // A payment reversed (recorded by mistake) takes back what it settled, in the period of the
+      // reversal. It is the payment's mirror: receivables debited, or payables credited. A
+      // document's own reversal moves them the other way and settles nothing.
+      if (s.type === 'reversal' && s.documentId && entry.date >= options.from && entry.date <= options.to) {
+        const undone = entry.lines.reduce(
+          (a, l) => a + (l.account === ACCOUNTS.receivables ? l.debit : 0) + (l.account === ACCOUNTS.payables ? l.credit : 0),
+          0,
+        );
+        if (undone) settledInPeriod.set(s.documentId, (settledInPeriod.get(s.documentId) ?? 0) - undone);
       }
       if ((s.type === 'receipt' || s.type === 'bill_payment') && s.documentId) {
         if (entry.date < options.from || entry.date > options.to) continue;

@@ -7,6 +7,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** What some refusals add for the screen to act on (the payment already in the books, what is owed). */
+    readonly details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -32,7 +34,7 @@ export async function api<T>(path: string, init: { method?: 'GET' | 'POST' | 'PU
     const code = err.code ?? 'ERROR';
     // The session is gone (ran out, ended elsewhere): what this browser keeps for it goes too.
     if (endsSession(res.status, code)) endSession('ended');
-    throw new ApiError(res.status, code, err.message ?? 'Something went wrong. Try again.');
+    throw new ApiError(res.status, code, err.message ?? 'Something went wrong. Try again.', err.details && typeof err.details === 'object' ? err.details : undefined);
   }
   return data as T;
 }
@@ -71,10 +73,19 @@ export interface InvoiceSummary {
   issueDate: string;
   dueDate: string;
   status: 'issued' | 'part_paid' | 'paid' | 'void' | 'credited';
+  /** Before VAT, and the VAT: what the payment rule needs to recognise tax the client withheld. */
+  net: number;
+  vat: number;
   gross: number;
   outstanding: number;
+  /** What should arrive: after the client's withholding while nothing is paid yet, else what is left. */
+  expected: number;
   daysOverdue: number;
+  /** Unpaid list only, for people who may see payments: how this client paid last. */
+  lastChannel?: Channel | null;
 }
+
+export type Channel = 'mpesa' | 'bank' | 'wise' | 'paystack';
 
 export interface InvoiceLine {
   description: string;
@@ -88,13 +99,80 @@ export interface InvoiceLine {
 
 export interface Receipt {
   id: string;
+  number: string | null;
   date: string;
-  channel: 'bank' | 'mpesa' | 'paystack';
+  channel: Channel;
   reference: string | null;
   amount: number;
   withheldIncomeTax: number;
   withheldVat: number;
   match: string;
+  reversed: { at: string; reason: string | null } | null;
+}
+
+/** One line of Money in › Received. */
+export interface ReceivedItem {
+  id: string;
+  number: string | null;
+  date: string;
+  channel: Channel;
+  reference: string | null;
+  amount: number;
+  withheld: number;
+  match: string;
+  invoice: { id: string; number: string };
+  client: string;
+  clientCode: string | null;
+  clientId: string | null;
+  recordedBy: string | null;
+  online: boolean;
+  reversed: { at: string; by: string | null; reason: string | null } | null;
+}
+
+export interface ReceivedList {
+  items: ReceivedItem[];
+  total: number;
+  truncated: boolean;
+  /** What came in over the last 30 days, over every payment. */
+  last30: number;
+  asOf: string;
+}
+
+/** What the payment sheet's API answers. */
+export interface RecordedPayment {
+  receiptId: string;
+  number: string | null;
+  match: string;
+  withheldIncomeTax: number;
+  withheldVat: number;
+  replayed: boolean;
+  invoice: InvoiceDetail;
+}
+
+/** One payment's receipt. */
+export interface ReceiptDetail {
+  id: string;
+  number: string | null;
+  date: string;
+  channel: Channel;
+  reference: string | null;
+  amount: number;
+  withheldIncomeTax: number;
+  withheldVat: number;
+  match: string;
+  recordedAt: string;
+  recordedBy: string | null;
+  online: boolean;
+  invoice: { id: string; number: string; issueDate: string; dueDate: string; gross: number; status: string };
+  client: string;
+  clientDetails: ClientOnInvoice | null;
+  issuer: InvoiceDetail['issuer'];
+  letterhead: LetterheadRef | null;
+  balanceAfter: number | null;
+  reversed: { at: string; by: string | null; reason: string | null; entryId: string | null } | null;
+  journalEntryId: string;
+  reversible: { ok: true } | { ok: false; code: string; why: string };
+  canReverse: boolean;
 }
 
 export interface Margins {
@@ -446,7 +524,7 @@ export interface PasswordChanged {
 // ------------------------------------------------------- documents, phase 3
 
 export interface TimelineEvent {
-  kind: 'issued' | 'shared' | 'viewed' | 'accepted' | 'declined' | 'converted' | 'credited' | 'paid' | 'part_paid' | 'link_revoked';
+  kind: 'issued' | 'shared' | 'viewed' | 'accepted' | 'declined' | 'converted' | 'credited' | 'paid' | 'part_paid' | 'link_revoked' | 'payment_reversed';
   channel: 'email' | 'whatsapp' | 'link' | null;
   detail: Record<string, unknown>;
   at: string;

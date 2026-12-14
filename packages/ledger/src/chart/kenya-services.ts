@@ -16,6 +16,9 @@ const ROWS: Row[] = [
   ['1020', 'M-Pesa paybill and till', 'asset', 'Cash and cash equivalents'],
   ['1025', 'Paystack clearing', 'asset', 'Cash and cash equivalents'],
   ['1030', 'Petty cash', 'asset', 'Cash and cash equivalents'],
+  // Added 10 Dec 2026 for payments received through Wise (H-021). Which account Wise money belongs
+  // in is for the accountant to confirm before Wise is used.
+  ['1035', 'Wise', 'asset', 'Cash and cash equivalents'],
   ['1100', 'Trade receivables', 'asset', 'Trade and other receivables'],
   ['1105', 'Allowance for expected credit losses', 'asset', 'Trade and other receivables', true],
   ['1110', 'Unbilled revenue', 'asset', 'Trade and other receivables'],
@@ -128,6 +131,7 @@ export const ACCOUNTS = {
   bankKes: '1010',
   mpesa: '1020',
   paystackClearing: '1025',
+  wise: '1035',
   receivables: '1100',
   whtRecoverableReceived: '1140',
   whtRecoverablePending: '1145',

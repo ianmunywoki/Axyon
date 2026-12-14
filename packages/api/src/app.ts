@@ -14,7 +14,8 @@ import { convertQuote, createQuote, getQuote, listQuotes, nextQuoteNumber, respo
 import { getOrCreateLink, publicDocument, publicImage, publicRespondQuote, recordShared, revokeLink } from './services/sharing.js';
 import { acceptAsNewUser, acceptAsSignedIn, changeRole, invitationForJoin, invite, listTeam, removeMember, revokeInvitation } from './services/team.js';
 import type { DocType } from './services/documents.js';
-import { getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, updatePaystack, verifyPaystackReturn } from './services/payments.js';
+import { dismissReview, getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, updatePaystack, verifyPaystackReturn } from './services/payments.js';
+import { getReceipt, listPayments, reversePayment } from './services/money-in.js';
 import { createBill, createSupplier, getBill, getSupplier, listBills, listSuppliers, payBill, spendSummary, updateSupplier } from './services/bills.js';
 import { accountTransactions, agedReceivables, balanceSheet, cashFlow, listAccounts, recordCertificate, vatSummary, whtCertificates, decideJournal, listJournalRequests, lockPeriod, postJournal, profitAndLossReport, reportGlimpse, reviewAccount, trialBalance, unlockPeriod } from './services/reports.js';
 import { queryText } from './services/validate.js';
@@ -449,9 +450,30 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     return inCompany(req, (sql, actor) => getInvoice(sql, actor, invoiceId));
   });
 
+  // The payment sheet. The same submission sent again (same requestKey) answers 200 and records nothing.
   app.post('/v1/companies/:companyId/invoices/:invoiceId/receipts', async (req, reply) => {
     const { invoiceId } = req.params as { invoiceId: string };
     const result = await inCompany(req, (sql, actor) => recordReceipt(sql, deps, actor, invoiceId, req.body as Parameters<typeof recordReceipt>[4]));
+    return reply.status(result.replayed ? 200 : 201).send(result);
+  });
+
+  // ---------------------------------------------------------------- money in
+
+  // Every payment received, newest first, reversed ones marked.
+  app.get('/v1/companies/:companyId/payments', async (req) => {
+    const q = req.query as { limit?: unknown };
+    return inCompany(req, (sql, actor) => listPayments(sql, deps, actor, typeof q.limit === 'string' ? { limit: Number(q.limit) } : {}));
+  });
+
+  app.get('/v1/companies/:companyId/receipts/:receiptId', async (req) => {
+    const { receiptId } = req.params as { receiptId: string };
+    return inCompany(req, (sql, actor) => getReceipt(sql, actor, receiptId));
+  });
+
+  // Reverse a payment recorded by mistake: a reversing entry, never a deletion. Needs payments:edit.
+  app.post('/v1/companies/:companyId/receipts/:receiptId/reversal', async (req, reply) => {
+    const { receiptId } = req.params as { receiptId: string };
+    const result = await inCompany(req, (sql, actor) => reversePayment(sql, deps, actor, receiptId, (req.body ?? {}) as { reason?: unknown }));
     return reply.status(201).send(result);
   });
 
@@ -763,64 +785,77 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   app.get('/v1/companies/:companyId/payments/review', async (req) => inCompany(req, (sql, actor) => paymentsToReview(sql, actor)));
 
-  app.get('/v1/public/documents/:token/pay', async (req, reply) => {
-    const { token } = req.params as { token: string };
-    return publicHeaders(reply).send(await publicPayOptions(deps, token));
+  // Close one held for review with nothing to record. To record it, record the payment by hand with its code.
+  app.post('/v1/companies/:companyId/payments/review/:attemptId/dismiss', async (req) => {
+    const { attemptId } = req.params as { attemptId: string };
+    return inCompany(req, (sql, actor) => dismissReview(sql, actor, attemptId, (req.body ?? {}) as { reason?: unknown }));
   });
 
-  app.post('/v1/public/documents/:token/pay/paystack', async (req, reply) => {
-    const { token } = req.params as { token: string };
-    return publicHeaders(reply).send(await startPaystack(deps, token, (req.body ?? {}) as { email?: unknown }));
-  });
-
-  app.post('/v1/public/documents/:token/pay/paystack/verify', async (req, reply) => {
-    const { token } = req.params as { token: string };
-    return publicHeaders(reply).send(await verifyPaystackReturn(deps, token, (req.body as { reference?: unknown } | undefined)?.reference));
-  });
-
-  app.post('/v1/public/documents/:token/pay/mpesa', async (req, reply) => {
-    const { token } = req.params as { token: string };
-    return publicHeaders(reply).send(await startMpesa(deps, token, (req.body ?? {}) as { phone?: unknown }, allowPhone));
-  });
-
-  app.get('/v1/public/documents/:token/pay/mpesa/:reference', async (req, reply) => {
-    const { token, reference } = req.params as { token: string; reference: string };
-    return publicHeaders(reply).send(await mpesaStatus(deps, token, reference));
-  });
-
-  // Local demo checkout only (dev.ts). Never registered when real providers are in use.
-  if (deps.providers.demo) {
-    const demo = deps.providers.demo;
-    app.post('/v1/dev/pay-demo', async (req) => {
-      const reference = String((req.body as { reference?: unknown } | undefined)?.reference ?? '');
-      return { ok: demo.pay(reference) };
-    });
-  }
-
-  // Provider webhooks. Paystack's signature is over the exact bytes sent, so this scope keeps the raw body.
-  void app.register(async (hooks) => {
-    hooks.addContentTypeParser('application/json', { parseAs: 'buffer', bodyLimit: 64 * 1024 }, (_req, body, done) => done(null, body));
-    hooks.post('/v1/webhooks/paystack/:hookId', async (req, reply) => {
-      const { hookId } = req.params as { hookId: string };
-      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      const status = await paystackWebhook(deps, hookId, raw, req.headers as Record<string, string | string[] | undefined>);
-      return reply.status(status).send(status === 200 ? { ok: true } : { error: { code: 'REFUSED', message: 'Refused' } });
-    });
-    hooks.post('/v1/webhooks/mpesa/:callbackToken', async (req, reply) => {
-      const { callbackToken } = req.params as { callbackToken: string };
-      let body: unknown = null;
-      try {
-        body = Buffer.isBuffer(req.body) ? JSON.parse(req.body.toString('utf8')) : null;
-      } catch {
-        body = null;
-      }
-      await mpesaCallback(deps, callbackToken, body);
-      return reply.send({ ResultCode: 0, ResultDesc: 'Accepted' });
-    });
-  });
+  // While online payments are off on this deployment (AXYON_ONLINE_PAYMENTS), none of the routes
+  // below is served: the five public pay routes, the demo checkout and both webhooks answer the
+  // same 404 as any unknown address, and no payment code runs.
+  if (deps.onlinePayments) registerOnlinePayments();
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.
   app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'No such endpoint' } }));
 
   return app;
+
+  function registerOnlinePayments() {
+    app.get('/v1/public/documents/:token/pay', async (req, reply) => {
+      const { token } = req.params as { token: string };
+      return publicHeaders(reply).send(await publicPayOptions(deps, token));
+    });
+
+    app.post('/v1/public/documents/:token/pay/paystack', async (req, reply) => {
+      const { token } = req.params as { token: string };
+      return publicHeaders(reply).send(await startPaystack(deps, token, (req.body ?? {}) as { email?: unknown }));
+    });
+
+    app.post('/v1/public/documents/:token/pay/paystack/verify', async (req, reply) => {
+      const { token } = req.params as { token: string };
+      return publicHeaders(reply).send(await verifyPaystackReturn(deps, token, (req.body as { reference?: unknown } | undefined)?.reference));
+    });
+
+    app.post('/v1/public/documents/:token/pay/mpesa', async (req, reply) => {
+      const { token } = req.params as { token: string };
+      return publicHeaders(reply).send(await startMpesa(deps, token, (req.body ?? {}) as { phone?: unknown }, allowPhone));
+    });
+
+    app.get('/v1/public/documents/:token/pay/mpesa/:reference', async (req, reply) => {
+      const { token, reference } = req.params as { token: string; reference: string };
+      return publicHeaders(reply).send(await mpesaStatus(deps, token, reference));
+    });
+
+    // Local demo checkout only (dev.ts). Never registered when real providers are in use.
+    if (deps.providers.demo) {
+      const demo = deps.providers.demo;
+      app.post('/v1/dev/pay-demo', async (req) => {
+        const reference = String((req.body as { reference?: unknown } | undefined)?.reference ?? '');
+        return { ok: demo.pay(reference) };
+      });
+    }
+
+    // Provider webhooks. Paystack's signature is over the exact bytes sent, so this scope keeps the raw body.
+    void app.register(async (hooks) => {
+      hooks.addContentTypeParser('application/json', { parseAs: 'buffer', bodyLimit: 64 * 1024 }, (_req, body, done) => done(null, body));
+      hooks.post('/v1/webhooks/paystack/:hookId', async (req, reply) => {
+        const { hookId } = req.params as { hookId: string };
+        const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const status = await paystackWebhook(deps, hookId, raw, req.headers as Record<string, string | string[] | undefined>);
+        return reply.status(status).send(status === 200 ? { ok: true } : { error: { code: 'REFUSED', message: 'Refused' } });
+      });
+      hooks.post('/v1/webhooks/mpesa/:callbackToken', async (req, reply) => {
+        const { callbackToken } = req.params as { callbackToken: string };
+        let body: unknown = null;
+        try {
+          body = Buffer.isBuffer(req.body) ? JSON.parse(req.body.toString('utf8')) : null;
+        } catch {
+          body = null;
+        }
+        await mpesaCallback(deps, callbackToken, body);
+        return reply.send({ ResultCode: 0, ResultDesc: 'Accepted' });
+      });
+    });
+  }
 }

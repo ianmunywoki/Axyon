@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
@@ -168,7 +168,7 @@ describe('clients', () => {
     const twiga = (await c.get(`${base}/clients?q=twiga`)).body[0];
     expect(twiga).toMatchObject({ owed: 8_584_000, invoiceCount: 1, overdue: 0 });
     const invId = (await c.get(`${base}/invoices?clientId=${twiga.id}`)).body[0].id;
-    await c.post(`${base}/invoices/${invId}/receipts`, { date: '2026-11-26', channel: 'mpesa', amount: 4_000_000, reference: 'QFT77' });
+    await c.post(`${base}/invoices/${invId}/receipts`, { date: '2026-11-26', channel: 'mpesa', amount: 4_000_000, reference: 'QFT77', requestKey: randomUUID() });
     const detail = (await c.get(`${base}/clients/${twiga.id}`)).body;
     expect(detail.totals).toMatchObject({ invoiced: 8_584_000, received: 4_000_000, owed: 4_584_000 });
     expect(detail.payments[0]).toMatchObject({ invoiceNumber: 'INV-2026-0001', reference: 'QFT77' });
@@ -320,7 +320,7 @@ describe('reports', () => {
       lines: [{ account: '1010', debit: 50_000_000 }, { account: '3000', credit: 10_000_000 }, { account: '3100', credit: 40_000_000 }],
     })).status).toBe(201);
     invA = (await owner.post(`${base}/invoices`, { clientId: kilima.id, issueDate: '2026-10-05', lines: [{ description: 'Support', rate: 10_000_000, vat: 'standard', division: 'Managed Services' }] })).body.id;
-    await owner.post(`${base}/invoices/${invA}/receipts`, { date: '2026-11-03', channel: 'bank', amount: 11_100_000, reference: 'FT1' });
+    await owner.post(`${base}/invoices/${invA}/receipts`, { date: '2026-11-03', channel: 'bank', amount: 11_100_000, reference: 'FT1', requestKey: randomUUID() });
     await owner.post(`${base}/invoices`, { clientId: jua.id, issueDate: '2026-11-10', lines: [{ description: 'Website', rate: 5_000_000, vat: 'standard', account: '4010', division: 'Digital' }] });
     await owner.post(`${base}/invoices`, { clientId: jua.id, issueDate: '2026-08-01', dueDate: '2026-08-08', lines: [{ description: 'Old audit', rate: 1_000_000, vat: 'standard', division: 'Cybersecurity' }] });
     // Rent paid from the bank touches a control account, so it waits for the owner.
@@ -533,6 +533,6 @@ describe('hardening from the security review', () => {
     const client = (await owner.get(`${base}/clients?q=Snapshot`)).body[0];
     expect((await owner.post(`${base}/invoices`, { clientId: client.id, issueDate: '2027-06-01', lines: [{ description: 'x', rate: 100, vat: 'standard' }] })).body.error.code).toBe('INVALID_DATE');
     const inv = (await owner.get(`${base}/invoices?clientId=${client.id}`)).body[0];
-    expect((await owner.post(`${base}/invoices/${inv.id}/receipts`, { date: '2026-12-01', channel: 'bank', amount: 100 })).body.error.code).toBe('INVALID_DATE');
+    expect((await owner.post(`${base}/invoices/${inv.id}/receipts`, { date: '2026-12-01', channel: 'bank', amount: 100, reference: 'TCLI0535', requestKey: randomUUID() })).body.error.code).toBe('INVALID_DATE');
   });
 });

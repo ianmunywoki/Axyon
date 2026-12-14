@@ -291,7 +291,7 @@ function RecentLine({ e, base }: { e: HomeData['recent'][number]; base: string }
     const today = new Date();
     return d.toDateString() === today.toDateString() ? d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
   })();
-  const channel: Record<string, string> = { mpesa: 'M-Pesa', bank: 'bank transfer', paystack: 'Paystack' };
+  const channel: Record<string, string> = { mpesa: 'M-Pesa', bank: 'bank transfer', wise: 'Wise', paystack: 'Paystack' };
   let text: React.ReactNode = e.type;
   let href: string | null = null;
   if (e.type === 'invoice.issued') {
@@ -299,6 +299,11 @@ function RecentLine({ e, base }: { e: HomeData['recent'][number]; base: string }
     href = `${base}/invoices/${e.subjectId}`;
   } else if (e.type === 'payment.received') {
     text = <>{String(e.client ?? 'A client')} paid <span className="figure">{String(e.invoice)}</span> by {channel[String(e.channel)] ?? 'payment'} · <span className="figure">{shortKes(Number(e.amount))}</span></>;
+    // Payments recorded by hand are receipts with their own page; online ones name the invoice.
+    if (e.number) href = `${base}/money-in/${e.subjectId}`;
+  } else if (e.type === 'payment.reversed') {
+    text = <>Payment for <span className="figure">{String(e.invoice)}</span> reversed · <span className="figure">{shortKes(Number(e.amount))}</span></>;
+    href = `${base}/money-in/${e.subjectId}`;
   }
   const paid = e.type === 'payment.received';
   return (

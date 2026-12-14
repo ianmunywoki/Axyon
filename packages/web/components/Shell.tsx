@@ -92,7 +92,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
 
   const items = [
     { href: base, label: 'Home', icon: Home, exact: true, show: true },
-    { href: `${base}/invoices`, label: 'Sales', icon: FileText, show: can('invoices:view'), also: [`${base}/quotes`, `${base}/credit-notes`] },
+    { href: `${base}/invoices`, label: 'Sales', icon: FileText, show: can('invoices:view'), also: [`${base}/quotes`, `${base}/credit-notes`, `${base}/money-in`] },
     { href: `${base}/spend`, label: 'Spend', icon: Receipt, show: can('bills:view') },
     { href: `${base}/clients`, label: 'Clients', icon: Users, show: can('clients:view') },
     { href: `${base}/reports`, label: 'Reports', icon: BarChart3, show: can('reports:view') },
