@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -259,7 +260,7 @@ for (const p of plans) {
     if (c.withholdsVat && inv.vat > 0) amount -= applyRate(inv.net, pack.withholdingVat);
   }
   const reference = p.pay.channel === 'mpesa' ? `S${String(++mpesa).padStart(3, '0')}${p.client.slice(0, 3).toUpperCase()}${issueDate.slice(5, 7)}X` : `FT${issueDate.replace(/-/g, '').slice(2)}${p.client.slice(0, 2).toUpperCase()}`;
-  await asOwner((sql, a) => recordReceipt(sql, deps, a, inv.id, { date: payDate, channel: p.pay!.channel, amount, reference }));
+  await asOwner((sql, a) => recordReceipt(sql, deps, a, inv.id, { date: payDate, channel: p.pay!.channel, amount, reference, requestKey: randomUUID() }));
 }
 
 // --------------------------------------------------------- costs and journals
@@ -367,7 +368,7 @@ async function addSalesSamples(companyId: string): Promise<boolean> {
 
   // Withholding certificates: the older ones are in; the last two months still to collect.
   const waiting = await own(async (sql) => (await sql.query<{ id: string; receipt_date: string }>(
-    `select r.id, r.receipt_date::text as receipt_date from receipts r where r.withheld_income_tax_minor > 0 and r.receipt_date < $1::date order by r.receipt_date`,
+    `select r.id, r.receipt_date::text as receipt_date from receipts r where r.withheld_income_tax_minor > 0 and r.receipt_date < $1::date and r.reversed_at is null order by r.receipt_date`,
     [back(60)],
   )).rows);
   let n = 0;

@@ -6,7 +6,7 @@ import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
 
-const CASH_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030']);
+const CASH_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1035']);
 
 const monthStart = (date: string) => `${date.slice(0, 8)}01`;
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
@@ -183,7 +183,7 @@ async function trialBalanceNotes(sql: Sql, lines: TrialBalanceRow[], to: string,
   if (pending && pending.closing > 0) {
     const { rows } = await sql.query<{ id: string; number: string }>(
       `select distinct i.id, i.number from receipts r join invoices i on i.id = r.invoice_id
-        where r.withheld_income_tax_minor > 0 and r.receipt_date <= $1::date
+        where r.withheld_income_tax_minor > 0 and r.receipt_date <= $1::date and r.reversed_at is null
           and not exists (select 1 from wht_certificates w where w.receipt_id = r.id)
         order by i.number limit 8`,
       [to],
@@ -375,7 +375,7 @@ export async function agedReceivables(sql: Sql, deps: Deps, actor: Actor, opts: 
   const { rows } = await sql.query<{ id: string; number: string; client: string; client_id: string | null; code: string | null; due_date: string; gross_minor: string; settled: string }>(
     `select i.id, i.number, i.client, i.client_id, i.client_details->>'code' as code, i.due_date::text as due_date, i.gross_minor::text as gross_minor,
             (coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r
-                        where r.invoice_id = i.id and r.receipt_date <= $1::date), 0)
+                        where r.invoice_id = i.id and r.receipt_date <= $1::date and r.reversed_at is null), 0)
              + coalesce((select sum(c.gross_minor) from credit_notes c where c.invoice_id = i.id and c.issue_date <= $1::date), 0))::text as settled
        from invoices i
       where i.status <> 'void' and i.issue_date <= $1::date`,
@@ -422,7 +422,7 @@ export interface JournalInput {
  * Accounts that hold money or mirror documents. A manual journal touching them can hide a cash
  * shortfall or write off what a client owes, so it needs a second person unless the owner posts it.
  */
-export const CONTROL_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1100', '1140', '1145', '1150', '1160', '2000', '2100', '2105', '2110', '2115']);
+export const CONTROL_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1035', '1100', '1140', '1145', '1150', '1160', '2000', '2100', '2105', '2110', '2115']);
 /** Manual journals at or above this total need a second person, unless the owner posts them. KES 250,000. */
 export const JOURNAL_APPROVAL_LIMIT = 25_000_000;
 
@@ -712,7 +712,7 @@ export async function whtCertificates(sql: Sql, actor: Actor) {
             i.client_details->>'code' as code, w.certificate_number, w.certificate_date::text as certificate_date
        from receipts r join invoices i on i.id = r.invoice_id
        left join wht_certificates w on w.receipt_id = r.id
-      where r.withheld_income_tax_minor > 0
+      where r.withheld_income_tax_minor > 0 and r.reversed_at is null
       order by (w.receipt_id is null) desc, r.receipt_date desc`,
   );
   const items = rows.map((r) => ({
@@ -735,7 +735,7 @@ export async function recordCertificate(sql: Sql, deps: Deps, actor: Actor, rece
   const { rows } = await sql.query<{ wht: string; client: string; receipt_date: string; has: boolean }>(
     `select r.withheld_income_tax_minor::text as wht, coalesce(i.client_details->>'code', i.client) as client, r.receipt_date::text as receipt_date,
             exists (select 1 from wht_certificates w where w.receipt_id = r.id) as has
-       from receipts r join invoices i on i.id = r.invoice_id where r.id = $1::uuid`,
+       from receipts r join invoices i on i.id = r.invoice_id where r.id = $1::uuid and r.reversed_at is null`,
     [receiptId],
   );
   const r = rows[0];
@@ -789,7 +789,9 @@ export async function cashFlow(sql: Sql, deps: Deps, actor: Actor, opts: { from?
     [from],
   );
   const { rows } = await sql.query<{ month: string; source: string; v_in: string; v_out: string }>(
-    `select to_char(e.entry_date, 'YYYY-MM') as month, e.source_type as source,
+    `select to_char(e.entry_date, 'YYYY-MM') as month,
+            -- A reversal counts under what it reverses: a payment from a client taken back is still "clients".
+            coalesce((select o.source_type from journal_entries o where o.id = e.reversal_of), e.source_type) as source,
             coalesce(sum(greatest(l.debit_minor - l.credit_minor, 0)), 0)::text as v_in,
             coalesce(sum(greatest(l.credit_minor - l.debit_minor, 0)), 0)::text as v_out
        from journal_lines l join journal_entries e on e.id = l.entry_id join accounts a on a.code = l.account_code and a.company_id = l.company_id

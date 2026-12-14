@@ -8,6 +8,8 @@ import { api, ApiError } from '@/lib/api';
 import { useApi } from '@/lib/useApi';
 
 interface PaymentSettings {
+  /** Whether this deployment lets clients pay online at all (AXYON_ONLINE_PAYMENTS). */
+  available: boolean;
   canEdit: boolean;
   publicUrl?: string;
   reachable?: boolean;
@@ -28,7 +30,12 @@ export default function PaymentsSettingsPage() {
         <h1 className="title" style={{ marginTop: 8 }}>Online payments</h1>
         <p className="lead" style={{ marginTop: 8 }}>Clients pay from their invoice link, by M-Pesa or card. The money goes straight to your own Paystack or M-Pesa account; Axyon records it when the provider confirms it.</p>
       </div>
-      {!data.canEdit ? (
+      {!data.available ? (
+        <div className="soft-box row" style={{ gap: 10 }} role="note">
+          <Lock size={16} aria-hidden className="muted" />
+          <span>Online payments are switched off for this Axyon, so clients pay you directly, by the details on their invoice, and you record each payment in Money in. They come in their own phase; until then no keys can be saved here.</span>
+        </div>
+      ) : !data.canEdit ? (
         <div className="soft-box row" style={{ gap: 10 }}><Lock size={16} aria-hidden className="muted" /><span>Only the company owner can connect payment accounts. Paystack is {data.paystack.enabled ? 'on' : 'off'}; M-Pesa is {data.mpesa.enabled ? 'on' : 'off'}.</span></div>
       ) : (
         <>
@@ -37,7 +44,7 @@ export default function PaymentsSettingsPage() {
           )}
           <PaystackCard companyId={companyId} s={data} onSaved={setData} />
           <MpesaCard companyId={companyId} s={data} onSaved={setData} />
-          <p className="small muted">Keys are encrypted before they are stored and are never shown again; only their last four characters. Every change is in the audit log. Use test keys first: payments made with them are not real.</p>
+          <p className="small muted">Keys are encrypted before they are stored and are never shown again; only their last four characters. Every change is in the audit log. Test keys move no real money, but Axyon records their payments in your books like real ones: don’t switch them on for your live company.</p>
         </>
       )}
     </main>

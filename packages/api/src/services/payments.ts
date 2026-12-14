@@ -4,10 +4,10 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { newToken, tokenHash } from '../security/crypto.js';
-import { addEvent } from './documents.js';
-import { ledgerFor, lockCompany, postEntry } from './books.js';
-import type { Actor } from './permissions.js';
-import { kenyaDate } from './validate.js';
+import { addEvent, nextNumber } from './documents.js';
+import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
+import { assertCan, type Actor } from './permissions.js';
+import { isUuid, kenyaDate, optionalText } from './validate.js';
 
 // Clients paying an invoice online, from their document link: Paystack (cards, M-Pesa through
 // Paystack) or M-Pesa directly (an STK prompt on their phone). Each company connects its own
@@ -35,7 +35,9 @@ const MPESA_FINAL_CODES = new Set(['1', '17', '1019', '1025', '1032', '1037', '2
 // for the code, so the receipt carries the number the client and the bank statement show.
 const RECEIPT_WAIT_MS = 120_000;
 // A webhook already handled with one of these outcomes is not handled again when it is resent.
-const FINAL_OUTCOMES = new Set(['succeeded', 'needs_review', 'failed', 'expired', 'no matching payment']);
+const FINAL_OUTCOMES = new Set(['succeeded', 'needs_review', 'resolved', 'dismissed', 'failed', 'expired', 'no matching payment']);
+// An attempt a person has dealt with, or that was posted: nothing automatic changes it again.
+const SETTLED = new Set(['succeeded', 'needs_review', 'resolved', 'dismissed']);
 
 // Capitals and digits only (120 random bits), so the reference reads the same in Axyon, on the
 // receipt (stored in capitals) and in Paystack's dashboard.
@@ -72,22 +74,27 @@ async function settingsRow(sql: Sql): Promise<SettingsRow | null> {
   return rows[0] ?? null;
 }
 
-function assertOwner(actor: Actor) {
+function assertOwner(deps: Deps, actor: Actor) {
   if (!actor.isOwner) throw forbidden('Only the company owner can connect online payments');
+  // Checked second, so someone who isn't the owner learns nothing about this deployment's settings.
+  if (!deps.onlinePayments) throw conflict('ONLINE_PAYMENTS_OFF', 'Online payments are switched off for this Axyon, so no keys can be saved. Nothing was saved.');
 }
 
 export async function getPaymentSettings(sql: Sql, deps: Deps, actor: Actor) {
   const s = await settingsRow(sql);
+  // While online payments are off on this deployment, nothing is on, whatever was saved before.
+  const available = deps.onlinePayments;
   if (!actor.isOwner) {
-    return { canEdit: false, paystack: { enabled: !!s?.paystack_enabled }, mpesa: { enabled: !!s?.mpesa_enabled } };
+    return { available, canEdit: false, paystack: { enabled: available && !!s?.paystack_enabled }, mpesa: { enabled: available && !!s?.mpesa_enabled } };
   }
   const https = deps.publicUrl.startsWith('https://');
   return {
+    available,
     canEdit: true,
     publicUrl: deps.publicUrl,
     reachable: https,
     paystack: {
-      enabled: !!s?.paystack_enabled,
+      enabled: available && !!s?.paystack_enabled,
       live: !!s?.paystack_live,
       publicKey: s?.paystack_public_key ?? null,
       secretLast4: s?.paystack_secret_last4 ?? null,
@@ -95,7 +102,7 @@ export async function getPaymentSettings(sql: Sql, deps: Deps, actor: Actor) {
       webhookUrl: s ? `${deps.publicUrl}/v1/webhooks/paystack/${s.hook_id}` : null,
     },
     mpesa: {
-      enabled: !!s?.mpesa_enabled,
+      enabled: available && !!s?.mpesa_enabled,
       live: !!s?.mpesa_live,
       type: s?.mpesa_type ?? 'paybill',
       shortcode: s?.mpesa_shortcode ?? null,
@@ -121,7 +128,7 @@ async function auditSystem(sql: Sql, actorId: string | null, action: string, tar
 }
 
 export async function updatePaystack(sql: Sql, deps: Deps, actor: Actor, input: { enabled?: unknown; publicKey?: unknown; secretKey?: unknown; signingSecret?: unknown }) {
-  assertOwner(actor);
+  assertOwner(deps, actor);
   await lockCompany(sql, actor.companyId);
   await ensureRow(sql, actor);
   const cur = (await settingsRow(sql))!;
@@ -162,7 +169,7 @@ export async function updateMpesa(
   actor: Actor,
   input: { enabled?: unknown; live?: unknown; type?: unknown; shortcode?: unknown; till?: unknown; consumerKey?: unknown; consumerSecret?: unknown; passkey?: unknown },
 ) {
-  assertOwner(actor);
+  assertOwner(deps, actor);
   await lockCompany(sql, actor.companyId);
   await ensureRow(sql, actor);
   const cur = (await settingsRow(sql))!;
@@ -237,7 +244,7 @@ async function invoiceState(sql: Sql, invoiceId: string, forUpdate = false): Pro
   }>(
     `select i.id, i.number, i.issue_date::text as issue_date, i.status, i.client_id, i.client_details, i.client, i.lines, i.created_by,
             i.gross_minor::text as gross,
-            (i.credited_minor + coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id), 0))::text as settled,
+            (i.credited_minor + coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id and r.reversed_at is null), 0))::text as settled,
             (select owner_user_id from companies where id = i.company_id)::text as owner
        from invoices i where i.id = $1::uuid${forUpdate ? ' for update of i' : ''}`,
     [invoiceId],
@@ -373,7 +380,7 @@ export async function confirmPaystack(deps: Deps, companyId: string, attemptId: 
   });
   const a = ctx.a;
   if (!a || a.provider !== 'paystack') return 'unknown';
-  if (a.status === 'succeeded' || a.status === 'needs_review') return a.status;
+  if (SETTLED.has(a.status)) return a.status;
   if (!ctx.secret) return a.status;
   let tx;
   try {
@@ -405,7 +412,7 @@ export async function confirmPaystack(deps: Deps, companyId: string, attemptId: 
 async function review(deps: Deps, companyId: string, attemptId: string, detail: Record<string, unknown>) {
   await inCompany(deps, companyId, async (sql) => {
     await sql.query(
-      `update payment_attempts set status = 'needs_review', detail = detail || $2::jsonb, updated_at = now() where id = $1::uuid and status <> 'succeeded'`,
+      `update payment_attempts set status = 'needs_review', detail = detail || $2::jsonb, updated_at = now() where id = $1::uuid and status not in ('succeeded', 'resolved', 'dismissed')`,
       [attemptId, JSON.stringify(detail)],
     );
     await auditSystem(sql, null, 'payment.needs_review', 'payment_attempt', attemptId, detail);
@@ -653,7 +660,7 @@ async function queryMpesa(deps: Deps, companyId: string, attemptId: string, slot
   const a = ctx.a;
   if (!a) return null;
   if (!ctx.keys || !a.checkout_id) return a.status;
-  if (a.status === 'succeeded' || a.status === 'needs_review') return a.status;
+  if (SETTLED.has(a.status)) return a.status;
   // A failed prompt is asked about again only when M-Pesa's own callback said it was paid after all.
   const callbackPaid = a.detail.callbackResult === '0';
   if (a.status === 'failed' && !callbackPaid) return a.status;
@@ -781,10 +788,10 @@ async function settle(
       await lockCompany(sql, companyId);
       const a = (await sql.query<AttemptRow>(`select ${ATTEMPT} from payment_attempts where id = $1::uuid for update`, [attemptId])).rows[0];
       if (!a) return 'unknown';
-      if (a.status === 'succeeded' || a.status === 'needs_review') return a.status;
+      if (SETTLED.has(a.status)) return a.status;
       // The same M-Pesa code or Paystack reference already in the books (typed in by hand): it's one payment, not two.
       const { rows: seen } = await sql.query<{ n: number }>(
-        `select ((select count(*) from receipts where reference = $1) + (select count(*) from client_credits where reference = $1))::int as n`,
+        `select ((select count(*) from receipts where reference = $1 and reversed_at is null) + (select count(*) from client_credits where reference = $1))::int as n`,
         [p.reference.toUpperCase()],
       );
       if (seen[0]!.n > 0) throw Object.assign(new Error('already recorded'), { code: '23505' });
@@ -800,9 +807,9 @@ async function settle(
       const entryId = await postEntry(sql, deps, ledger, actor, receiptEntry({ id: receiptId, date: p.date, channel: p.channel, amount: p.amount, excess, preparedBy: inv.ownerId }, invoice, match));
       if (applied > 0) {
         await sql.query(
-          `insert into receipts (id, company_id, invoice_id, receipt_date, channel, reference, amount_minor, withheld_income_tax_minor, withheld_vat_minor, match_kind, journal_entry_id, created_by)
-           values ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, $6, $7::bigint, 0, 0, $8, $9::uuid, $10::uuid)`,
-          [receiptId, companyId, inv.id, p.date, p.channel, p.reference.toUpperCase(), applied, match.kind, entryId, inv.ownerId],
+          `insert into receipts (id, company_id, invoice_id, receipt_date, channel, reference, amount_minor, withheld_income_tax_minor, withheld_vat_minor, match_kind, journal_entry_id, created_by, number)
+           values ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, $6, $7::bigint, 0, 0, $8, $9::uuid, $10::uuid, $11)`,
+          [receiptId, companyId, inv.id, p.date, p.channel, p.reference.toUpperCase(), applied, match.kind, entryId, inv.ownerId, await nextNumber(sql, 'receipts', 'RCT', p.date)],
         );
         const remaining = inv.outstanding - applied;
         await sql.query(`update invoices set status = $2 where id = $1::uuid`, [inv.id, remaining <= 0 ? 'paid' : 'part_paid']);
@@ -841,9 +848,31 @@ async function settle(
 /** Online payments that need a person: amounts that didn't match, or a payment recorded twice. */
 export async function paymentsToReview(sql: Sql, actor: Actor) {
   if (!actor.can('payments', 'view')) throw forbidden('You can’t see payments');
-  const { rows } = await sql.query<{ id: string; provider: string; reference: string; amount: string; detail: Record<string, unknown>; updated_at: string; number: string; client: string; invoice_id: string }>(
-    `select a.id, a.provider, a.reference, a.amount_minor::text as amount, a.detail, a.updated_at::text as updated_at, i.number, i.client, i.id as invoice_id
+  const { rows } = await sql.query<{ id: string; provider: string; reference: string; code: string | null; amount: string; detail: Record<string, unknown>; updated_at: string; number: string; client: string; invoice_id: string }>(
+    `select a.id, a.provider, a.reference, a.provider_reference as code, a.amount_minor::text as amount, a.detail, a.updated_at::text as updated_at, i.number, i.client, i.id as invoice_id
        from payment_attempts a join invoices i on i.id = a.invoice_id where a.status = 'needs_review' order by a.updated_at desc`,
   );
-  return rows.map((r) => ({ id: r.id, provider: r.provider, reference: r.reference, amount: Number(r.amount), detail: r.detail, at: r.updated_at, invoice: { id: r.invoice_id, number: r.number }, client: r.client }));
+  // `code`: the M-Pesa code when Safaricom sent one; recording the payment by hand with it closes this.
+  return rows.map((r) => ({ id: r.id, provider: r.provider, reference: r.reference, code: r.code, amount: Number(r.amount), detail: r.detail, at: r.updated_at, invoice: { id: r.invoice_id, number: r.number }, client: r.client }));
+}
+
+/**
+ * Close an online payment held for review without recording it: the person checked the provider's
+ * account and found nothing to record (security review of 10 Dec 2026, M1). To record it instead,
+ * record the payment by hand with its code: that closes it too (invoicing.ts, recordReceipt).
+ */
+export async function dismissReview(sql: Sql, actor: Actor, attemptId: string, input: { reason?: unknown }) {
+  assertCan(actor, 'payments', 'create');
+  if (!isUuid(attemptId)) throw notFound('Payment to check');
+  const reason = optionalText(input?.reason, 500, 'Reason');
+  if (!reason || reason.length < 3) throw badRequest('REASON_REQUIRED', 'Say why there is nothing to record, for example “not in our M-Pesa statement”.');
+  const { rows } = await sql.query<{ id: string; status: string }>(`select id, status from payment_attempts where id = $1::uuid for update`, [attemptId]);
+  if (!rows[0]) throw notFound('Payment to check');
+  if (rows[0].status !== 'needs_review') throw conflict('NOT_WAITING', 'This payment has already been dealt with.');
+  await sql.query(
+    `update payment_attempts set status = 'dismissed', detail = detail || $2::jsonb, updated_at = now() where id = $1::uuid`,
+    [attemptId, JSON.stringify({ dismissed: reason, dismissedBy: actor.userId })],
+  );
+  await audit(sql, actor, 'payment.review_dismissed', 'payment_attempt', attemptId, { reason });
+  return { ok: true };
 }

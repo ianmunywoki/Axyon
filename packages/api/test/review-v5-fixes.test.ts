@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
@@ -104,8 +104,8 @@ describe('what clients owe, over every invoice', () => {
     await make('paid', '2026-10-01', '2026-10-31', 3_000_000); // 3,480,000, paid below
     await make('part', '2026-11-01', '2026-11-30', 4_000_000); // 4,640,000, half paid below
     await make('current', '2026-12-01', '2026-12-31', 5_000_000); // 5,800,000, not yet due
-    expect((await owner.post(`${base}/invoices/${ids.paid}/receipts`, { date: '2026-11-02', channel: 'bank', amount: 3_480_000, reference: 'FT1' })).status).toBe(201);
-    expect((await owner.post(`${base}/invoices/${ids.part}/receipts`, { date: '2026-12-02', channel: 'bank', amount: 2_320_000, reference: 'FT2' })).status).toBe(201);
+    expect((await owner.post(`${base}/invoices/${ids.paid}/receipts`, { date: '2026-11-02', channel: 'bank', amount: 3_480_000, reference: 'FT1', requestKey: randomUUID() })).status).toBe(201);
+    expect((await owner.post(`${base}/invoices/${ids.part}/receipts`, { date: '2026-12-02', channel: 'bank', amount: 2_320_000, reference: 'FT2', requestKey: randomUUID() })).status).toBe(201);
   });
 
   it('totals every invoice on the server, so a cut list never sets the headline', async () => {

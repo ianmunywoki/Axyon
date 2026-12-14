@@ -75,7 +75,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
       `select c.legal_name, c.vat_registered, c.kra_pin,
               exists (select 1 from company_branding b where b.logo is not null) as has_logo,
               (select count(*)::int from invoices) as invoices,
-              (select count(*)::int from receipts) as receipts,
+              (select count(*)::int from receipts where reversed_at is null) as receipts,
               (select count(*)::int from memberships where status = 'active') as members
          from companies c`,
     )
@@ -87,7 +87,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     const { rows } = await sql.query<{ id: string; number: string; client: string; due_date: string; status: string; outstanding: string }>(
       `select i.id, i.number, i.client, i.due_date::text as due_date, i.status,
               (i.gross_minor - i.credited_minor - coalesce(sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor), 0))::text as outstanding
-         from invoices i left join receipts r on r.invoice_id = i.id
+         from invoices i left join receipts r on r.invoice_id = i.id and r.reversed_at is null
         where i.status in ('issued', 'part_paid')
         group by i.id
         order by i.due_date, i.number`,
@@ -133,7 +133,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     const vatEstimate = Math.max(0, outputVat - inputVat - vatWithheld);
 
     if (whtPending > 0) {
-      const { rows } = await sql.query<{ n: number }>(`select count(distinct coalesce(i.client_id::text, i.client))::int as n from receipts r join invoices i on i.id = r.invoice_id where r.withheld_income_tax_minor > 0`);
+      const { rows } = await sql.query<{ n: number }>(`select count(distinct coalesce(i.client_id::text, i.client))::int as n from receipts r join invoices i on i.id = r.invoice_id where r.withheld_income_tax_minor > 0 and r.reversed_at is null`);
       attention.push({ kind: 'wht_certificates', tone: 'warning', count: rows[0]!.n, amount: whtPending });
     }
     if (actor.can('payments', 'view')) {
@@ -180,7 +180,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     const settled = Number(
       (
         await sql.query<{ v: string }>(
-          `select coalesce(sum(amount_minor + withheld_income_tax_minor + withheld_vat_minor), 0)::text as v from receipts where receipt_date >= $1::date and receipt_date < $2::date`,
+          `select coalesce(sum(amount_minor + withheld_income_tax_minor + withheld_vat_minor), 0)::text as v from receipts where receipt_date >= $1::date and receipt_date < $2::date and reversed_at is null`,
           [thisMonth, nextMonth],
         )
       ).rows[0]!.v,

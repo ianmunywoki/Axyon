@@ -1,16 +1,19 @@
 'use client';
 
-import { FileSignature, FileText } from 'lucide-react';
+import { FileSignature, FileText, Wallet } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useCompany } from './Shell';
 
-/** Quotes and invoices live together under Sales: one place for everything sent to clients. */
+/** Quotes, invoices and the money that comes in for them live together under Sales. */
 export function SalesTabs({ companyId }: { companyId: string }) {
   const path = usePathname();
+  const { can } = useCompany();
   const base = `/c/${companyId}`;
   const tabs = [
     { href: `${base}/quotes`, label: 'Quotes', icon: FileSignature },
     { href: `${base}/invoices`, label: 'Invoices', icon: FileText },
+    ...(can('payments:view') ? [{ href: `${base}/money-in`, label: 'Money in', icon: Wallet }] : []),
   ];
   return (
     <nav className="sales-tabs" aria-label="Sales">

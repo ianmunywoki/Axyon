@@ -22,6 +22,8 @@ export default function PublicDocumentPage() {
   const [doc, setDoc] = useState<PublicDoc | null>(null);
   const [missing, setMissing] = useState(false);
   const [answer, setAnswer] = useState<null | boolean>(null);
+  // Whether the client is offered a way to pay online here; off, the page shows only how to pay directly.
+  const [payOnline, setPayOnline] = useState(false);
   const counted = useRef(false);
   const root = useRef<HTMLDivElement>(null);
   const base = `/v1/public/documents/${encodeURIComponent(token)}`;
@@ -137,11 +139,11 @@ export default function PublicDocumentPage() {
           )}
           {quoteExpired && <p className="small muted" style={{ marginTop: 12 }}>This quote has expired. Ask {name} for an updated one.</p>}
 
-          {doc.type === 'invoice' && balance > 0 && <PayPanel base={base} token={token} onPaid={load} />}
+          {doc.type === 'invoice' && balance > 0 && <PayPanel base={base} token={token} onPaid={load} onOffered={setPayOnline} />}
 
           {doc.type === 'invoice' && balance > 0 && company.paymentInstructions && (
             <div className="public-pay">
-              <div className="small" style={{ fontWeight: 600 }}>Or pay directly</div>
+              <div className="small" style={{ fontWeight: 600 }}>{payOnline ? 'Or pay directly' : 'How to pay'}</div>
               <div style={{ whiteSpace: 'pre-line', fontSize: 14 }}>{company.paymentInstructions}</div>
               <div className="small muted">Reference: <span className="mono">{doc.number}</span></div>
               <p className="public-warn"><ShieldCheck size={14} aria-hidden /> {name}’s payment details never change by message. If these differ from earlier invoices, call {name} before paying.</p>

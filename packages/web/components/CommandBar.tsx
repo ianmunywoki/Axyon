@@ -3,7 +3,7 @@
 import {
   ArrowLeftRight, BarChart3, BookCheck, Building2, ChartColumn, Clock, CreditCard, FileBadge, FileImage, FilePen, FilePlus2,
   FileSignature, FileText, House, Keyboard, Landmark, List, NotebookPen, Palette, Receipt, ReceiptText, Scale, Search, Settings, ShieldCheck,
-  Stamp, Store, UserCog, UserPlus, Users, type LucideIcon,
+  Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -115,6 +115,7 @@ const GO: CommandDef[] = [
   { title: 'Home', context: 'Today at a glance', icon: House, path: '', words: ['dashboard', 'overview', 'start'], keys: ['G', 'H'], primary: true },
   { title: 'Invoices', context: 'Sales', icon: FileText, path: '/invoices', perm: 'invoices:view', words: ['sales', 'billing', 'receivables', 'unpaid', 'overdue'], keys: ['G', 'I'], primary: true },
   { title: 'Quotes', context: 'Sales', icon: FileSignature, path: '/quotes', perm: 'invoices:view', words: ['estimates', 'quotations', 'proposals', 'sales'], keys: ['G', 'Q'], primary: true },
+  { title: 'Money in', context: 'Sales', icon: Wallet, path: '/money-in', perm: 'payments:view', words: ['payments', 'received', 'receipts', 'paid', 'm-pesa', 'mpesa', 'bank', 'wise', 'sales'], keys: ['G', 'M'], primary: true },
   { title: 'Services list', context: 'Sales', icon: List, path: '/invoices/services', perm: 'invoices:view', words: ['catalogue', 'products', 'prices', 'items'] },
   { title: 'Bills', context: 'Spend', icon: ReceiptText, path: '/spend', perm: 'bills:view', words: ['spend', 'expenses', 'payables', 'purchases', 'to pay'], keys: ['G', 'B'], primary: true },
   { title: 'Suppliers', context: 'Spend', icon: Store, path: '/spend/suppliers', perm: 'bills:view', words: ['vendors', 'spend'], keys: ['G', 'S'], primary: true },
@@ -142,6 +143,7 @@ const GO: CommandDef[] = [
 
 const CREATE: CommandDef[] = [
   { title: 'New invoice', context: 'Sales', icon: FilePlus2, path: '/invoices/new', perm: 'invoices:create', words: ['create invoice', 'add invoice', 'bill a client', 'invoice'], keys: ['N', 'I'] },
+  { title: 'Record a payment', context: 'Sales · Money in', icon: Wallet, path: '/money-in?record=1', perm: 'payments:create', words: ['payment received', 'receive payment', 'client paid', 'm-pesa', 'mpesa', 'bank transfer', 'receipt', 'money in'], keys: ['N', 'P'] },
   { title: 'New quote', context: 'Sales', icon: FilePen, path: '/quotes/new', perm: 'invoices:create', words: ['create quote', 'estimate', 'quotation', 'proposal'], keys: ['N', 'Q'] },
   { title: 'New client', context: 'Clients', icon: UserPlus, path: '/clients/new', perm: 'clients:create', words: ['add client', 'create client', 'customer'], keys: ['N', 'C'] },
   { title: 'Record a bill', context: 'Spend', icon: Receipt, path: '/spend/bills/new', perm: 'bills:create', words: ['new bill', 'add bill', 'enter bill', 'expense'], keys: ['N', 'B'] },

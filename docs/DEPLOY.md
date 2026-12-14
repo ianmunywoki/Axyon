@@ -463,6 +463,7 @@ The API refuses to start with a trust setting that would let a client choose its
 Whatever `NODE_ENV` says, the API refuses to start, and says why, if:
 
 - `AXYON_DEPLOYMENT` is missing, blank or neither `private` nor `open`; `private` lacks `AXYON_OWNER_EMAIL` or `AXYON_ALLOWED_EMAIL_DOMAINS`; either is blank or can't be read; or the owner's domain isn't one of the allowed ones. Nothing falls back to open sign-up.
+- `AXYON_ONLINE_PAYMENTS` is anything other than `on`, `off` or unset (unset is off).
 - its settings disagree with the database's own record (written by the set-up command in step 12): the database belongs to a private deployment and the settings don't say private, or name another owner; or the settings say private and the database holds a company the set-up command didn't make; or the database can't be read, or lacks migration 0010.
 
 Unless `NODE_ENV` is `development` or `test` (a typo, "staging" or no `NODE_ENV` at all gets the checks; the image sets `production`), it also refuses to start, and says why, if:
@@ -695,6 +696,7 @@ Keep a record: what happened, when, what was done, by whom.
 Online payments (Paystack, M-Pesa) need, before real money goes through:
 
 - [ ] **A public https address.** Paystack's webhooks and Safaricom's M-Pesa callbacks must reach `https://axyon.radd.co.ke`. `AXYON_PUBLIC_URL` is set from `AXYON_DOMAIN` in the compose file; the API refuses anything but a bare `https://` address.
+- [ ] **`AXYON_ONLINE_PAYMENTS=on` in `deploy/.env`**, and the API restarted. Until then (and at Gate 1) it is `off`: the start-up log reads "Online payments: off", and `curl -s -o /dev/null -w '%{http_code}' -X POST https://axyon.radd.co.ke/v1/webhooks/paystack/x` answers 404.
 - [ ] **`AXYON_PAYMENTS_DEMO` unset.** It isn't in the compose file, and the API refuses to start if it is set.
 - [ ] **The edge overwrites `X-Forwarded-For` with the real address**, over IPv4 and IPv6 (step 11), and `AXYON_TRUST_PROXY` is the web server's address (it is, in the compose file).
 - [ ] **The API can reach out** to `api.paystack.co` and `api.safaricom.co.ke` over https (the `outbound` network). Check: `dc exec api node -e "fetch('https://api.paystack.co').then(r=>console.log(r.status))"`.
@@ -725,6 +727,7 @@ Tick each item, with the date and who checked it.
 - [ ] API log shows "Start-up checks passed" and no "SECURITY WARNING"; all containers healthy; `/ready` answers `{"ok":true}`.
 - [ ] **Private deployment**: the API's start-up log reads `Private deployment for ian@radd.co.ke: public sign-up closed, accounts limited to radd.co.ke.` (`dc logs api | grep "Private deployment for"`), and nothing says "no company yet" since the restart in step 12.
 - [ ] Sign-up is closed: `https://axyon.radd.co.ke/v1/auth/options` answers `{"signUp":"closed"}`, and `POST /v1/signup` answers 404 from the edge (step 11).
+- [ ] **Online payments off** (Gate 1): `deploy/.env` has `AXYON_ONLINE_PAYMENTS=off`; the API log reads "Online payments: off"; `POST https://axyon.radd.co.ke/v1/webhooks/paystack/x` and `GET …/v1/public/documents/x/pay` answer 404; Settings › Online payments says they are switched off.
 - [ ] Ian ran the set-up command himself, at a terminal on the server, and created RADD's company (step 12); he signed in, set up two-step sign-in and stored his recovery codes offline. No agent or other person ran the command or has his credentials.
 
 **Data safety**
@@ -760,6 +763,7 @@ Tick each item, with the date and who checked it.
 | `POSTGRES_PASSWORD`, `AXYON_OWNER_DB_PASSWORD`, `AXYON_API_DB_PASSWORD` | `.env` | Made by `gen-secrets.sh`; changed by `rotate-db-password.sh`. |
 | `AXYON_SECRET_KEY` | `.env` | Made by `gen-secrets.sh`. Irreplaceable: keep offline too. |
 | `AXYON_DEPLOYMENT` | `.env` | `private`: this stack is a private deployment. The API does not start without it. |
+| `AXYON_ONLINE_PAYMENTS` | `.env` | `off` (the default, and Gate 1's setting): clients pay by the details on their invoice and payments are recorded in Money in; the public pay routes and both webhooks are not served, and no provider keys can be saved. `on` only for the online-payments phase. Anything else stops the API. |
 | `AXYON_OWNER_EMAIL` | `.env` | The owner's address (`ian@radd.co.ke`). Filled in by you (step 5), never by `gen-secrets.sh`. The company is created for it in step 12, for good. |
 | `AXYON_ALLOWED_EMAIL_DOMAINS` | `.env` | `radd.co.ke`: the only email domain whose people may hold an account. Filled in by you (step 5). |
 | `BACKUP_AGE_RECIPIENT` | `.env` | The age **public** key. |

@@ -127,8 +127,8 @@ export async function activeLetterheadId(sql: Sql): Promise<string | null> {
   return rows[0]?.id ?? null;
 }
 
-/** Numbers restart each year: INV-2026-0001, QUO-2026-0001, CN-2026-0001. Call with the company lock held. */
-export async function nextNumber(sql: Sql, table: 'invoices' | 'quotes' | 'credit_notes', prefix: 'INV' | 'QUO' | 'CN', date: string): Promise<string> {
+/** Numbers restart each year: INV-2026-0001, QUO-2026-0001, CN-2026-0001, RCT-2026-0001. Call with the company lock held. */
+export async function nextNumber(sql: Sql, table: 'invoices' | 'quotes' | 'credit_notes' | 'receipts', prefix: 'INV' | 'QUO' | 'CN' | 'RCT', date: string): Promise<string> {
   const year = date.slice(0, 4);
   const { rows } = await sql.query<{ n: number }>(
     `select coalesce(max(substring(number from '^${prefix}-[0-9]{4}-([0-9]+)$')::int), 0)::int as n from ${table} where number like $1`,
@@ -138,7 +138,7 @@ export async function nextNumber(sql: Sql, table: 'invoices' | 'quotes' | 'credi
 }
 
 export type DocType = 'invoice' | 'quote' | 'credit_note';
-export type EventKind = 'issued' | 'shared' | 'viewed' | 'accepted' | 'declined' | 'converted' | 'credited' | 'paid' | 'part_paid' | 'link_revoked';
+export type EventKind = 'issued' | 'shared' | 'viewed' | 'accepted' | 'declined' | 'converted' | 'credited' | 'paid' | 'part_paid' | 'link_revoked' | 'payment_reversed';
 
 /** Add a line to a document's timeline. */
 export async function addEvent(sql: Sql, actor: Actor | null, docType: DocType, docId: string, kind: EventKind, opts: { channel?: 'email' | 'whatsapp' | 'link'; detail?: Record<string, unknown> } = {}) {
