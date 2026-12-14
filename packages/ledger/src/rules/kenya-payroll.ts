@@ -278,6 +278,49 @@ export function calculatePay(input: PayInput, pack: PayrollRulePack): PayResult 
   };
 }
 
+/* ------------------------------------------------------ part of a month */
+
+/** The days of a month someone is paid for, when they start, leave or end a contract in it. */
+export interface DaysPaid {
+  /** First and last day paid, both counted. */
+  from: string;
+  to: string;
+  worked: number;
+  inMonth: number;
+}
+
+const DAY_MS = 86_400_000;
+const dayNumber = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / DAY_MS;
+
+/**
+ * Calendar days paid in a month (`period` is YYYY-MM): from the later of the 1st and the start date,
+ * to the earlier of the month's last day and the last day of employment (the day they left, or the
+ * contract's end), both counted. Null when no day of the month is worked.
+ */
+export function daysPaidInMonth(period: string, startDate: string, lastDay: string | null): DaysPaid | null {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new LedgerError('INVALID_DATE', `Not a month: ${period}`);
+  const first = `${period}-01`;
+  const last = new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5, 7)), 0)).toISOString().slice(0, 10);
+  const from = startDate > first ? startDate : first;
+  const to = lastDay && lastDay < last ? lastDay : last;
+  if (to < from) return null;
+  return { from, to, worked: dayNumber(to) - dayNumber(from) + 1, inMonth: dayNumber(last) - dayNumber(first) + 1 };
+}
+
+/**
+ * A monthly amount (basic pay, a fixed allowance) for part of a month: days paid over days in the
+ * month, to the cent, half up. Worked out before tax, so PAYE, NSSF, SHIF and the levies follow the
+ * pay actually earned.
+ */
+export function proRate(amount: Minor, days: Pick<DaysPaid, 'worked' | 'inMonth'>): Minor {
+  nonNegative(amount, 'Amount');
+  if (!Number.isInteger(days.worked) || !Number.isInteger(days.inMonth) || days.inMonth < 28 || days.inMonth > 31 || days.worked < 0 || days.worked > days.inMonth) {
+    throw new LedgerError('INVALID_AMOUNT', `Not a part of a month: ${days.worked} of ${days.inMonth} days`);
+  }
+  if (days.worked === days.inMonth) return amount;
+  return Math.round((amount * days.worked) / days.inMonth);
+}
+
 /* ------------------------------------------------------------ due dates */
 
 export type PayrollLiability = 'paye' | 'shif' | 'nssf' | 'housing_levy' | 'nita';

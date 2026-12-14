@@ -409,12 +409,9 @@ describe('reports', () => {
     expect((await owner.post(`${base}/books/unlock`, { through: '2026-09-30', reason: 'Auditor adjustment for October' })).body).toEqual({ lockedThrough: '2026-09-30' });
   });
 
-  it('cannot yet remove a lock altogether: the request is refused and nothing changes (known gap, docs/DECISIONS.md, 4 Dec 2026)', async () => {
-    // Reopening with no date asks to remove the lock. The API then runs `delete from period_locks`,
-    // and migration 0001 gives the app role select, insert and update on that table, never delete.
-    // The database refuses, the transaction is rolled back, and the owner is told their role does
-    // not allow it, which is the wrong reason. This test records today's behaviour so that it changes
-    // only by decision: see "Still to do" in docs/DECISIONS.md for the proposed fix.
+  it('a lock is moved back, never removed: a reopen with no date is refused plainly and nothing changes', async () => {
+    // Reopening needs a date to reopen back to. The database gives the app no right to delete a lock
+    // (migration 0001), and the API now says so in plain words instead of "your role does not allow this".
     const companyId = base.split('/').pop()!;
     const lockRow = async () => (await pg.query(`select locked_through::text as through, locked_by, locked_at from period_locks where company_id = $1`, [companyId])).rows;
     const reopenings = async () => (await pg.query<{ n: number }>(`select count(*)::int as n from audit_log where company_id = $1 and action = 'books.reopened'`, [companyId])).rows[0]!.n;
@@ -424,8 +421,11 @@ describe('reports', () => {
 
     for (const body of [{ reason: 'Reopen everything' }, { through: null, reason: 'Reopen everything' }, { through: '', reason: 'Reopen everything' }]) {
       const res = await owner.post(`${base}/books/unlock`, body);
-      expect(res.status).toBe(403);
-      expect(res.body.error).toEqual({ code: 'FORBIDDEN', message: 'Your role does not allow this' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toEqual({
+        code: 'DATE_REQUIRED',
+        message: 'Choose the date to reopen the books back to. A lock is moved back, never removed: to reopen everything, choose a date before your first entry.',
+      });
     }
     // Nothing moved: the lock is as it was, and no reopening was written to the audit log.
     expect(await lockRow()).toEqual(before.lock);

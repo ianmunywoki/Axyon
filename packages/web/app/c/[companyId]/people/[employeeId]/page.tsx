@@ -106,8 +106,10 @@ export default function EmployeePage() {
           {e.account ? (
             <div className="row-between">
               <p>Linked to <b>{e.account.email}</b>. They see their own record, payslips and leave, and can ask for leave.</p>
-              <button className="btn" onClick={() => link(null)}>Unlink</button>
+              {data.can.link && <button className="btn" onClick={() => link(null)}>Unlink</button>}
             </div>
+          ) : !data.can.link ? (
+            <p className="muted">Not linked to a sign-in yet. Only the owner links someone’s sign-in, because it decides whose pay is their own.</p>
           ) : (
             <>
               <p className="muted">Link {e.name.split(' ')[0]} to their Axyon account so they can see their own record, payslips and leave. Invite them first from Settings › People, with the Employee role: that seat is free and shows nothing else.</p>

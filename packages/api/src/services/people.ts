@@ -171,7 +171,8 @@ export async function peopleOptions(sql: Sql, actor: Actor) {
     `select distinct d from (select division as d from employees union select division from catalogue_items union select default_division from clients) x where d is not null order by 1 limit 100`,
   );
   let members: { userId: string; name: string; email: string; role: string }[] = [];
-  if (actor.can('hr', 'edit')) {
+  // Only for linking an account, which only the owner does.
+  if (actor.isOwner && actor.can('hr', 'edit')) {
     const { rows } = await sql.query<{ id: string; name: string; email: string; role: string }>(
       `select u.id, u.display_name as name, u.email, r.name as role from memberships m join users u on u.id = m.user_id join roles r on r.id = m.role_id
         where m.status = 'active' and not u.is_agent and not exists (select 1 from employees e where e.user_id = u.id) order by u.display_name`,
@@ -207,7 +208,13 @@ export async function getEmployee(sql: Sql, deps: Deps, actor: Actor, id: string
     pay: canSeePay ? await getPay(sql, id) : null,
     payHidden: !canSeePay,
     leave: await leaveFor(sql, deps, row),
-    can: { edit: actor.can('hr', 'edit'), setPay: actor.can('payroll', 'create'), decideLeave: actor.can('hr', 'approve'), addLeave: actor.can('hr', 'create') },
+    can: {
+      edit: actor.can('hr', 'edit'),
+      // Nobody sets their own pay or links accounts but the owner (the database checks both again).
+      setPay: actor.can('payroll', 'create') && (row.user_id !== actor.userId || actor.isOwner),
+      link: actor.isOwner && actor.can('hr', 'edit'),
+      decideLeave: actor.can('hr', 'approve'), addLeave: actor.can('hr', 'create'),
+    },
   };
 }
 
@@ -292,11 +299,16 @@ export async function setEmployeePay(sql: Sql, deps: Deps, actor: Actor, id: str
   return getEmployee(sql, deps, actor, id);
 }
 
-/** Link an employee to the Axyon account they sign in with (or unlink), so they can see their own record. */
+/**
+ * Link an employee to the Axyon account they sign in with (or unlink), so they can see their own record.
+ * Owner only: the link decides whose pay and leave are "your own", which nobody but the owner may change
+ * or decide. If anyone else could unlink their own record, change their pay and link it again, that rule
+ * would mean nothing. The database checks this too.
+ */
 export async function linkEmployeeAccount(sql: Sql, deps: Deps, actor: Actor, id: string, input: { userId?: string | null }) {
   assertCan(actor, 'hr', 'edit');
-  // The linked account sees this employee's pay and payslips. So only someone who may see pay can link one:
-  // otherwise linking your own account to a colleague's record would show you their salary. The database checks this too.
+  if (!actor.isOwner) throw forbidden('Only the owner links or unlinks someone’s sign-in, because it decides whose pay is their own. Ask the owner.');
+  // The linked account sees this employee's pay and payslips, so linking also needs payroll view.
   if (input?.userId) assertCan(actor, 'payroll', 'view');
   const row = await employeeRow(sql, id);
   const userId = input?.userId ?? null;

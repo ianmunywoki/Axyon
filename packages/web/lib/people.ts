@@ -28,7 +28,7 @@ export interface EmployeeList {
 }
 export interface EmployeeDetail {
   employee: Employee; pay: EmployeePay | null; payHidden: boolean; leave: LeaveSummary;
-  can: { edit: boolean; setPay: boolean; decideLeave: boolean; addLeave: boolean };
+  can: { edit: boolean; setPay: boolean; link: boolean; decideLeave: boolean; addLeave: boolean };
 }
 export interface PeopleOptions { divisions: string[]; members: { userId: string; name: string; email: string; role: string }[]; leaveTypes: LeaveType[] }
 export interface MyRecord { employee: Employee; pay: EmployeePay | null; leave: LeaveSummary; payslips: { id: string; period: string; payDate: string; gross: number; net: number }[]; leaveTypes: LeaveType[] }
@@ -42,11 +42,13 @@ export interface PayLine {
     earnings: PayItem[]; deductions: { label: string; kind: string; amount: number }[];
     tax: { taxablePay: number; bands: { rate: number; onMinor: number; taxMinor: number }[]; before: number; personalRelief: number; insuranceRelief: number; paye: number; deductionsBeforeTax: number };
     employer: { nssf: number; housingLevy: number; nita: number };
+    /** The days of the month paid for: basic pay and allowances are for these days only. */
+    days?: { from: string; to: string; worked: number; inMonth: number };
   };
 }
 export interface PayTotals { employees: number; gross: number; paye: number; nssfEmployee: number; nssfEmployer: number; shif: number; housingLevyEmployee: number; housingLevyEmployer: number; nita: number; helb: number; advances: number; otherDeductions: number; netPay: number }
 export interface PayRunDetail {
-  run: { id: string; period: string; payDate: string; journalDate: string; status: 'draft' | 'approved' | 'cancelled'; preparedBy: string; approvedBy: string | null; approvedAt: string | null; selfApproved: boolean };
+  run: { id: string; period: string; payDate: string; journalDate: string; status: 'draft' | 'approved' | 'cancelled'; preparedBy: string; approvedBy: string | null; approvedAt: string | null; selfApproved: boolean; version: string };
   rulePack: RulePackNote; totals: PayTotals; lines: PayLine[];
   items: { id: string; employeeId: string; kind: 'overtime' | 'bonus' | 'deduction' | 'advance'; label: string; amount: number }[];
   skipped: { number: string; name: string; why: string }[]; notes: { number: string; name: string; note: string }[];

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
@@ -410,5 +410,45 @@ describe('month-end close', () => {
     expect((await B.c.get(mA)).status).toBe(404);
     expect((await B.c.put(`${mA}/steps/vat`, { state: 'done' })).status).toBe(404);
     expect((await B.c.post(`${mA}/close`)).status).toBe(404);
+  });
+});
+
+describe('month-end and reversed payments', () => {
+  it('a reversed payment leaves the invoice unpaid on the checklist, as in money owed by age, and no certificate is asked for', async () => {
+    const C = await onboard('owner@kurudi.example', 'Kurudi Ltd');
+    const base = `/v1/companies/${C.companyId}`;
+    const client = (await C.c.post(`${base}/clients`, { name: 'Mfano Logistics', kraPin: 'P051400011A', withholdsIncomeTax: true })).body.id;
+    // KES 116,000 dated 10 Nov; the client pays it on 20 Nov less 5% income tax withheld, then the payment is reversed.
+    const inv = (await C.c.post(`${base}/invoices`, { clientId: client, issueDate: '2026-11-10', lines: [{ ...line, rate: 10_000_000 }] })).body;
+    expect(inv.gross).toBe(11_600_000);
+    const paid = await C.c.post(`${base}/invoices/${inv.id}/receipts`, { date: '2026-11-20', channel: 'bank', amount: 11_100_000, reference: 'FT-NOV-1', requestKey: randomUUID() });
+    expect(paid.body).toMatchObject({ match: 'full_less_wht', withheldIncomeTax: 500_000 });
+    const before = Object.fromEntries((await C.c.get(`${base}/month-end/2026-11`)).body.steps.map((s: { key: string }) => [s.key, s]));
+    expect(before.unpaid_invoices.live).toMatchObject({ count: 0, amount: 0 });
+    expect(before.withholding.live).toEqual({ missing: 1, amount: 500_000 });
+    expect((await C.c.post(`${base}/receipts/${paid.body.receiptId}/reversal`, { reason: 'Amount typed wrongly' })).status).toBe(201);
+
+    const after = Object.fromEntries((await C.c.get(`${base}/month-end/2026-11`)).body.steps.map((s: { key: string }) => [s.key, s]));
+    const aged = (await C.c.get(`${base}/reports/aged-receivables?asOf=2026-11-30`)).body;
+    expect(aged.total).toBe(11_600_000);
+    expect(after.unpaid_invoices.live).toMatchObject({ count: 1, amount: aged.total });
+    // The reversed payment's withholding is not a certificate still to collect.
+    expect(after.withholding.live).toEqual({ missing: 0, amount: 0 });
+  });
+
+  it('the owner reopens the books back to a date; with no date the answer says so plainly', async () => {
+    const D = await onboard('owner@fungua.example', 'Fungua Ltd');
+    const base = `/v1/companies/${D.companyId}`;
+    expect((await D.c.post(`${base}/books/lock`, { through: '2026-11-30' })).status).toBe(200);
+    expect((await D.c.get(`${base}/month-end/2026-11`)).body.closed).toBe(true);
+    // Was "Your role does not allow this" from the database; now a plain answer, and nothing changes.
+    const all = await D.c.post(`${base}/books/unlock`, { reason: 'Auditor asked for a correction' });
+    expect(all.status).toBe(400);
+    expect(all.body.error.code).toBe('DATE_REQUIRED');
+    expect(all.body.error.message).toMatch(/choose a date before your first entry/);
+    expect((await D.c.get(`${base}/month-end/2026-11`)).body.closed).toBe(true);
+    // Reopening everything: back to a date before the first entry.
+    expect((await D.c.post(`${base}/books/unlock`, { through: '2025-12-31', reason: 'Auditor asked for a correction' })).body).toEqual({ lockedThrough: '2025-12-31' });
+    expect((await D.c.get(`${base}/month-end/2026-11`)).body.closed).toBe(false);
   });
 });

@@ -96,6 +96,11 @@ export function assertCanImport(actor: Actor, kind?: ImportKind): void {
   if (!actor.isOwner && !actor.can('settings', 'edit')) {
     throw forbidden('Only the company owner, or someone who can change company settings, can bring in data.');
   }
+  // Opening balances post any amount to any account (bank and VAT included) in one step, with no
+  // second person, so bringing them in and reversing them are the owner's alone.
+  if (kind === 'opening_balances' && !actor.isOwner) {
+    throw forbidden('Only the company owner can bring in or reverse opening balances.');
+  }
   if (kind) assertCan(actor, ...NEEDS[kind]);
 }
 
@@ -508,6 +513,12 @@ async function planOpening(sql: Sql, deps: Deps, actor: Actor, table: CsvTable, 
   for (const r of rows) {
     if (r.status === 'add' && r.values.account_code === ACCOUNTS.receivables) r.message = `Already in the books from the ${imported[0]!.n} unpaid invoices brought in.`;
   }
+  // Petty cash comes into the books here, but into no petty cash box: boxes start empty.
+  const petty = amounts.get(ACCOUNTS.pettyCash) ?? 0;
+  if (petty !== 0) {
+    for (const r of rows) if (r.status === 'add' && r.values.account_code === ACCOUNTS.pettyCash) r.message = 'In the books only: not in any petty cash box.';
+    notes.push(`Petty cash (1030) of ${kes(Math.abs(petty))} goes into the books but into no petty cash box, so the boxes will show nothing and refuse vouchers, and they won't add up to 1030. To use the boxes, add this amount to the bank (1010) here instead, then move it into a box with a top-up once the box is set up.`);
+  }
 
   // The journal: every balance except receivables, which the invoices already put there. Their
   // other side (Cr 3400) is cleared here, so opening balance equity ends as the balances say.
@@ -552,6 +563,8 @@ async function planOpening(sql: Sql, deps: Deps, actor: Actor, table: CsvTable, 
 // -------------------------------------------------------------- numbering
 
 const DOC_LABEL: Record<NumberedDoc, string> = { invoice: 'invoice', quote: 'quote', credit_note: 'credit note' };
+/** The highest next number that can be set. Numbers never go back, so a slip of the keyboard (999999) would last all year. */
+export const MAX_NEXT_NUMBER = 99_999;
 const PREFIX_DOC: Record<string, NumberedDoc> = { INV: 'invoice', QUO: 'quote', CN: 'credit_note' };
 
 async function planNumbering(sql: Sql, deps: Deps, actor: Actor, table: CsvTable): Promise<Plan> {
@@ -574,6 +587,9 @@ async function planNumbering(sql: Sql, deps: Deps, actor: Actor, table: CsvTable
     if (year < 1990 || year > thisYear + 1) fail(`The year must be from 1990 to ${thisYear + 1}.`);
     if (next < 1) fail('The number must be 1 or more.');
     const label = DOC_LABEL[doc];
+    if (next > MAX_NEXT_NUMBER) {
+      fail(`The next ${label} can be at most ${formatNumber(doc, year, MAX_NEXT_NUMBER)}. Check for a typing mistake: numbers only move forward and can't be taken back.`);
+    }
     const earlier = seen.get(`${doc}:${year}`);
     if (earlier !== undefined) fail(`The next ${label} for ${year} is also set on line ${earlier}.`);
     seen.set(`${doc}:${year}`, row.line);
@@ -737,7 +753,7 @@ export async function importStatus(sql: Sql, deps: Deps, actor: Actor) {
     importedInvoices: { count: inv[0]!.n, total: Number(inv[0]!.total) },
     numbers,
     lockedThrough: await lockedThrough(sql),
-    can: Object.fromEntries(IMPORT_KINDS.map((k) => [k, actor.can(...NEEDS[k])])) as Record<ImportKind, boolean>,
+    can: Object.fromEntries(IMPORT_KINDS.map((k) => [k, actor.can(...NEEDS[k]) && (k !== 'opening_balances' || actor.isOwner)])) as Record<ImportKind, boolean>,
   };
 }
 

@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import {
-  LedgerError, calculatePay, payrollDueDates, payrollEntry, payrollPaymentEntry, payrollRulesFor,
-  type PayResult, type PayrollPaymentKind, type PayrollRulePack, type PayrollTotals,
+  LedgerError, calculatePay, daysPaidInMonth, payrollDueDates, payrollEntry, payrollPaymentEntry, payrollRulesFor, proRate,
+  type DaysPaid, type PayResult, type PayrollPaymentKind, type PayrollRulePack, type PayrollTotals,
 } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
@@ -55,6 +56,8 @@ interface LineDetail {
   helb: number;
   advances: number;
   otherDeductions: number;
+  /** The days of the month paid for. Basic pay and allowances are for these days only (pro-rated before tax). */
+  days?: DaysPaid;
 }
 
 interface Worked {
@@ -65,12 +68,22 @@ interface Worked {
   net: number;
 }
 
-/** One employee's line: the rule pack's sums, then whatever else comes off their pay. */
+/**
+ * One employee's line: the rule pack's sums, then whatever else comes off their pay. Someone who
+ * started or left during the month is paid basic pay and fixed allowances for the calendar days they
+ * worked (`days`), before tax, so every statutory amount follows the pay actually earned. One-off
+ * items and recurring deductions are not pro-rated.
+ */
 export function workOutLine(
-  pay: { basic: number; allowances: PayItem[]; deductions: PayDeduction[]; personalRelief: boolean },
+  monthly: { basic: number; allowances: PayItem[]; deductions: PayDeduction[]; personalRelief: boolean },
   items: { kind: ItemKind; label: string; amount: number }[],
   pack: PayrollRulePack,
+  days?: DaysPaid,
 ): Worked {
+  const part = days && days.worked < days.inMonth ? days : null;
+  const pay = part
+    ? { ...monthly, basic: proRate(monthly.basic, part), allowances: monthly.allowances.map((a) => ({ label: a.label, amount: proRate(a.amount, part) })) }
+    : monthly;
   const extra = items.filter((i) => i.kind === 'overtime' || i.kind === 'bonus');
   const result = calculatePay(
     {
@@ -105,6 +118,7 @@ export function workOutLine(
     helb: of('helb'),
     advances: of('advance'),
     otherDeductions: of('other'),
+    ...(days ? { days } : {}),
   };
   return { basic: pay.basic, result, detail, other, net: result.netPay - other };
 }
@@ -163,15 +177,38 @@ function totalsOf(lines: LineRow[]): PayrollTotals & { employees: number } {
   };
 }
 
+/**
+ * A fingerprint of everything an approver checks on a run: each line's figures and working, the
+ * one-off items and the totals. The page sends back the one it showed, and approval is refused if
+ * the run has changed since (someone added an item or recalculated in between).
+ */
+function runVersion(run: Pick<RunRow, 'period' | 'pay_date' | 'rule_pack'>, lines: LineRow[], items: { id: string; employee_id: string; kind: string; amount_minor: string }[]): string {
+  const figures = [...lines].sort((a, b) => a.employee_id.localeCompare(b.employee_id)).map((l) => [
+    l.employee_id, l.basic_minor, l.gross_minor, l.nssf_employee_minor, l.nssf_employer_minor, l.shif_minor, l.levy_employee_minor, l.levy_employer_minor,
+    l.nita_minor, l.taxable_minor, l.paye_minor, l.other_deductions_minor, l.net_minor,
+    l.detail.earnings.map((e) => [e.label, e.amount]), l.detail.deductions.map((d) => [d.label, d.kind, d.amount]),
+    l.detail.days ? [l.detail.days.from, l.detail.days.to, l.detail.days.worked, l.detail.days.inMonth] : null,
+  ]);
+  const extras = [...items].sort((a, b) => a.id.localeCompare(b.id)).map((i) => [i.id, i.employee_id, i.kind, i.amount_minor]);
+  return createHash('sha256').update(JSON.stringify([run.period, run.pay_date, run.rule_pack, figures, extras, totalsOf(lines)])).digest('hex');
+}
+
+async function itemsOf(sql: Sql, runId: string) {
+  return (await sql.query<{ id: string; employee_id: string; kind: string; label: string; amount_minor: string }>(
+    `select id, employee_id, kind, label, amount_minor::text as amount_minor from pay_run_items where run_id = $1::uuid order by created_at, id`, [runId])).rows;
+}
+
 /** Who is paid in a month: started by its end, not left before it began, and with pay set. */
 async function payableEmployees(sql: Sql, period: string) {
   const { rows } = await sql.query<{
     id: string; employee_number: string; full_name: string; kra_pin: string | null; nssf_number: string | null; shif_number: string | null; id_number: string | null;
     job_title: string | null; division: string | null; pay_method: string | null; bank_name: string | null; bank_account: string | null; mpesa_phone: string | null;
-    start_date: string; basic: string | null; allowances: PayItem[] | null; deductions: PayDeduction[] | null; personal_relief: boolean | null;
+    start_date: string; end_date: string | null; left_on: string | null; status: string;
+    basic: string | null; allowances: PayItem[] | null; deductions: PayDeduction[] | null; personal_relief: boolean | null;
   }>(
     `select e.id, e.employee_number, e.full_name, e.kra_pin, e.nssf_number, e.shif_number, e.id_number, e.job_title, e.division, e.pay_method, e.bank_name,
-            e.bank_account, e.mpesa_phone, e.start_date::text as start_date, p.basic_salary_minor::text as basic, p.allowances, p.deductions, p.personal_relief
+            e.bank_account, e.mpesa_phone, e.start_date::text as start_date, e.end_date::text as end_date, e.left_on::text as left_on, e.status,
+            p.basic_salary_minor::text as basic, p.allowances, p.deductions, p.personal_relief
        from employees e left join employee_pay p on p.employee_id = e.id
       where e.start_date <= $2::date and (e.status <> 'left' or e.left_on >= $1::date) and (e.end_date is null or e.end_date >= $1::date)
       order by e.full_name`,
@@ -198,11 +235,18 @@ async function writeLines(sql: Sql, actor: Actor, run: { id: string; period: str
       skipped.push({ number: e.employee_number, name: e.full_name, why: 'No pay is set for them yet' });
       continue;
     }
-    if (e.start_date > periodStart(run.period)) notes.push({ number: e.employee_number, name: e.full_name, note: `Started on ${e.start_date}: a full month is worked out. Take off the days not worked with a one-off deduction if needed.` });
+    // The last day of employment: the day they left, or the end of a contract, whichever comes first.
+    const lastDay = [e.status === 'left' ? e.left_on : null, e.end_date].filter((d): d is string => Boolean(d)).sort()[0] ?? null;
+    const days = daysPaidInMonth(run.period, e.start_date, lastDay);
+    if (!days) continue;
+    if (days.worked < days.inMonth) {
+      const why = [days.from > periodStart(run.period) ? `started on ${days.from}` : null, days.to < periodEnd(run.period) ? `last day ${days.to}` : null].filter(Boolean).join(', ');
+      notes.push({ number: e.employee_number, name: e.full_name, note: `Part of the month (${why}): basic pay and allowances are for ${days.worked} of ${days.inMonth} days, before tax.` });
+    }
     if (!e.kra_pin) notes.push({ number: e.employee_number, name: e.full_name, note: 'No KRA PIN on record: the PAYE return needs one.' });
     if (onlyEmployee && e.id !== onlyEmployee) continue;
     const mine = items.filter((i) => i.employee_id === e.id).map((i) => ({ kind: i.kind, label: i.label, amount: Number(i.amount_minor) }));
-    const w = workOutLine({ basic: Number(e.basic), allowances: e.allowances ?? [], deductions: e.deductions ?? [], personalRelief: e.personal_relief ?? true }, mine, pack);
+    const w = workOutLine({ basic: Number(e.basic), allowances: e.allowances ?? [], deductions: e.deductions ?? [], personalRelief: e.personal_relief ?? true }, mine, pack, days);
     const snapshot = {
       number: e.employee_number, name: e.full_name, kraPin: e.kra_pin, nssfNumber: e.nssf_number, shifNumber: e.shif_number, idNumber: e.id_number,
       jobTitle: e.job_title, division: e.division, payMethod: e.pay_method,
@@ -287,8 +331,7 @@ export async function getPayRun(sql: Sql, deps: Deps, actor: Actor, id: string) 
   const r = await runRow(sql, id);
   const pack = rulePackFor(r.period);
   const lines = await linesOf(sql, id);
-  const { rows: items } = await sql.query<{ id: string; employee_id: string; kind: string; label: string; amount_minor: string }>(
-    `select id, employee_id, kind, label, amount_minor::text as amount_minor from pay_run_items where run_id = $1::uuid order by created_at`, [id]);
+  const items = await itemsOf(sql, id);
   const { rows: payments } = await sql.query<{ id: string; kind: PayrollPaymentKind; payment_date: string; channel: string; reference: string | null; amount_minor: string }>(
     `select id, kind, payment_date::text as payment_date, channel, reference, amount_minor::text as amount_minor from payroll_payments where run_id = $1::uuid order by payment_date, created_at`, [id]);
   const paid = new Map<string, number>();
@@ -302,6 +345,8 @@ export async function getPayRun(sql: Sql, deps: Deps, actor: Actor, id: string) 
     run: {
       id: r.id, period: r.period, payDate: r.pay_date, journalDate: periodEnd(r.period), status: r.status, preparedBy: r.prepared_by_name, approvedBy: r.approved_by_name,
       approvedAt: r.approved_at, selfApproved: r.self_approved, journalEntryId: r.journal_entry_id,
+      // Sent back when approving, so the approval covers exactly these figures.
+      version: runVersion(r, lines, items),
     },
     rulePack: rulePackNote(pack),
     totals: totalsOf(lines),
@@ -370,6 +415,13 @@ export async function recalculatePayRun(sql: Sql, deps: Deps, actor: Actor, id: 
   return getPayRun(sql, deps, actor, id);
 }
 
+/** Nobody changes their own pay, one-off items included, except the owner. The database checks this again. */
+async function assertNotOwnPay(sql: Sql, actor: Actor, employeeId: string) {
+  if (actor.isOwner) return;
+  const { rows } = await sql.query(`select 1 from employees where id = $1::uuid and user_id = $2::uuid`, [employeeId, actor.userId]);
+  if (rows[0]) throw forbidden('You can’t change your own pay, one-off items included. Ask someone else who runs payroll, or the owner.');
+}
+
 export async function addPayRunItem(sql: Sql, deps: Deps, actor: Actor, id: string, input: { employeeId?: string; kind?: string; label?: string; amount?: number }) {
   assertCan(actor, 'payroll', 'create');
   assertCan(actor, 'hr', 'view');
@@ -381,6 +433,7 @@ export async function addPayRunItem(sql: Sql, deps: Deps, actor: Actor, id: stri
   if (!isUuid(input?.employeeId)) throw badRequest('INVALID_ITEM', 'Choose the employee');
   const { rows } = await sql.query(`select 1 from pay_run_lines where run_id = $1::uuid and employee_id = $2::uuid`, [id, input.employeeId]);
   if (!rows[0]) throw badRequest('INVALID_ITEM', 'That employee is not in this pay run');
+  await assertNotOwnPay(sql, actor, input.employeeId);
   await sql.query(`insert into pay_run_items (company_id, run_id, employee_id, kind, label, amount_minor, created_by) values ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::bigint, $7::uuid)`,
     [actor.companyId, id, input.employeeId, kind, label, amount, actor.userId]);
   await writeLines(sql, actor, { id, period: r.period, payDate: r.pay_date }, rulePackFor(r.period), input.employeeId);
@@ -393,6 +446,9 @@ export async function removePayRunItem(sql: Sql, deps: Deps, actor: Actor, id: s
   assertCan(actor, 'hr', 'view');
   const r = await draftRun(sql, id);
   if (!isUuid(itemId)) throw notFound('That item');
+  const { rows: found } = await sql.query<{ employee_id: string }>(`select employee_id from pay_run_items where id = $1::uuid and run_id = $2::uuid`, [itemId, id]);
+  if (!found[0]) throw notFound('That item');
+  await assertNotOwnPay(sql, actor, found[0].employee_id);
   const { rows } = await sql.query<{ employee_id: string }>(`delete from pay_run_items where id = $1::uuid and run_id = $2::uuid returning employee_id`, [itemId, id]);
   if (!rows[0]) throw notFound('That item');
   await writeLines(sql, actor, { id, period: r.period, payDate: r.pay_date }, rulePackFor(r.period), rows[0].employee_id);
@@ -414,8 +470,9 @@ export async function cancelPayRun(sql: Sql, deps: Deps, actor: Actor, id: strin
  * company where the owner is the only person who can approve payroll; then the run records that
  * one person did both, and every page that shows the run says so.
  */
-export async function approvePayRun(sql: Sql, deps: Deps, actor: Actor, id: string) {
+export async function approvePayRun(sql: Sql, deps: Deps, actor: Actor, id: string, input: { version?: unknown } = {}) {
   if (!actor.can('payroll', 'approve')) throw forbidden('Only the owner approves a pay run, unless the owner has given that to another role.');
+  const seen = input?.version;
   await lockCompany(sql, actor.companyId);
   const r = await draftRun(sql, id);
   let selfApproved = false;
@@ -426,6 +483,14 @@ export async function approvePayRun(sql: Sql, deps: Deps, actor: Actor, id: stri
     selfApproved = true;
   }
   const lines = await linesOf(sql, id);
+  // The approval covers exactly the figures the approver checked. The run row is locked (draftRun), and
+  // every change to its lines or items locks it first, so nothing can slip in between this and posting.
+  if (typeof seen !== 'string' || !/^[0-9a-f]{64}$/.test(seen)) {
+    throw badRequest('INVALID_VERSION', 'Open the pay run and approve it from there, so Axyon knows which figures you checked.');
+  }
+  if (seen !== runVersion(r, lines, await itemsOf(sql, id))) {
+    throw conflict('RUN_CHANGED', 'This pay run changed since you opened it. Check it again, then approve.');
+  }
   if (lines.length === 0) throw unprocessable('NOBODY_TO_PAY', 'This pay run has nobody in it');
   const short = lines.find((l) => Number(l.net_minor) < 0);
   if (short) throw unprocessable('NEGATIVE_NET_PAY', `${short.employee.name}’s deductions are more than their pay this month. Lower a deduction before approving.`);

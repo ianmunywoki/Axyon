@@ -70,14 +70,27 @@ create table employees (
 create unique index employees_user on employees (company_id, user_id) where user_id is not null;
 create unique index employees_kra_pin on employees (company_id, kra_pin) where kra_pin is not null;
 
--- Linking an account to an employee shows that account the employee's pay and payslips, so it needs payroll view:
--- without this, someone who can edit records could link their own account to a colleague and read their salary.
+/** Is the signed-in person the one who registered the current company? Nobody is above them. */
+create or replace function app_is_company_owner() returns boolean
+language sql stable as $$
+  select exists (select 1 from companies c where c.id = app_company_id() and c.owner_user_id = app_user_id())
+$$;
+
+-- Linking an account to an employee shows that account the employee's pay and payslips, and the link is
+-- what "nobody sets their own pay" and "nobody decides their own leave" rest on: unlinking your own
+-- record, changing it and linking it again would get round both. So only the company owner links or
+-- unlinks an account, and linking also needs payroll view (the owner's role has it unless changed).
 create or replace function employee_link_guard() returns trigger
 language plpgsql as $$
 begin
-  if new.user_id is not null and (tg_op = 'INSERT' or new.user_id is distinct from old.user_id)
-     and not app_can('payroll', 'view') and not is_schema_admin() then
-    raise exception 'Axyon: linking an account to an employee needs payroll view' using errcode = '42501';
+  if ((tg_op = 'INSERT' and new.user_id is not null) or (tg_op = 'UPDATE' and new.user_id is distinct from old.user_id))
+     and not is_schema_admin() then
+    if not app_is_company_owner() then
+      raise exception 'Axyon: only the company owner links or unlinks an employee''s account' using errcode = '42501';
+    end if;
+    if new.user_id is not null and not app_can('payroll', 'view') then
+      raise exception 'Axyon: linking an account to an employee needs payroll view' using errcode = '42501';
+    end if;
   end if;
   return new;
 end $$;
@@ -263,6 +276,37 @@ create trigger pay_run_lines_guard before insert or update or delete on pay_run_
 create trigger pay_run_items_guard before insert or update or delete on pay_run_items for each row execute function pay_run_child_guard();
 create trigger payroll_payments_append_only before update or delete on payroll_payments for each row execute function forbid_change();
 
+-- ------------------------------------------- nobody changes their own pay
+
+-- "Nobody sets their own pay, and nobody decides their own leave, except the owner" holds here as well
+-- as in the API: an employee's pay, the one-off items on their line of a pay run (bonus, overtime,
+-- deductions, advances) and decisions on their leave are refused when that employee is linked to the
+-- person signed in, unless that person is the company owner. Only the owner links or unlinks an
+-- account (above), so nobody can step out of their own record to change it.
+create or replace function own_pay_guard() returns trigger
+language plpgsql as $$
+declare
+  e uuid := case when tg_op = 'DELETE' then old.employee_id else new.employee_id end;
+begin
+  if app_is_own_employee(e) and not app_is_company_owner() and not is_schema_admin() then
+    raise exception 'Axyon: nobody changes their own pay; someone else who runs payroll, or the owner, must' using errcode = '42501';
+  end if;
+  return case when tg_op = 'DELETE' then old else new end;
+end $$;
+create trigger employee_pay_not_own before insert or update on employee_pay for each row execute function own_pay_guard();
+create trigger pay_run_items_not_own before insert or update or delete on pay_run_items for each row execute function own_pay_guard();
+
+create or replace function own_leave_guard() returns trigger
+language plpgsql as $$
+begin
+  if new.status in ('approved', 'declined') and new.status is distinct from old.status
+     and app_is_own_employee(new.employee_id) and not app_is_company_owner() and not is_schema_admin() then
+    raise exception 'Axyon: nobody decides their own leave; someone else who approves leave, or the owner, must' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+create trigger leave_requests_not_own before update on leave_requests for each row execute function own_leave_guard();
+
 -- ------------------------------------------------------ row-level security
 
 do $$
@@ -313,8 +357,9 @@ create policy pay_run_lines_read on pay_run_lines for select using (
   company_id = app_company_id() and ((select app_can('payroll', 'view')) or (released and app_is_own_employee(employee_id))));
 create policy pay_run_lines_add on pay_run_lines for insert with check (
   company_id = app_company_id() and (select app_can('payroll', 'create')));
+-- The only column the app may update is `released`, set when a run is approved: so only an approver.
 create policy pay_run_lines_change on pay_run_lines for update
-  using (company_id = app_company_id() and ((select app_can('payroll', 'create')) or (select app_can('payroll', 'approve'))))
+  using (company_id = app_company_id() and (select app_can('payroll', 'approve')))
   with check (company_id = app_company_id());
 create policy pay_run_lines_remove on pay_run_lines for delete using (
   company_id = app_company_id() and (select app_can('payroll', 'create')));
@@ -347,23 +392,41 @@ grant delete on pay_run_lines, pay_run_items to axyon_app;
 -- New roles for existing companies. New companies get them at sign-up (SYSTEM_ROLES).
 --   HR: runs people records and leave, and prepares payroll. It can not approve a pay run.
 --   Employee: no permissions at all; a seat for someone who only sees their own record, payslips and leave.
-insert into roles (company_id, name, is_system)
-select c.id, n.name, true from companies c cross join (values ('HR'), ('Employee')) as n(name)
- where not exists (select 1 from roles r where r.company_id = c.id and r.name = n.name);
+-- A company that already has its own role called "HR" or "Employee" keeps it and gets no system one.
+--
+-- The migration runner's owner is an ordinary role, and FORCE ROW LEVEL SECURITY holds it to the
+-- policies, under which it sees no company (and these inserts would add nothing). So, as in 0010 and
+-- 0015, FORCE is lifted from exactly the three tables this block reads and writes, and put back before
+-- it ends. ALTER TABLE keeps them locked until the transaction ends, so no other session ever sees them
+-- without FORCE, and any failure rolls everything back, FORCE included.
+do $$
+begin
+  alter table companies no force row level security;
+  alter table roles no force row level security;
+  alter table role_permissions no force row level security;
 
-insert into role_permissions (company_id, role_id, module, action)
-select r.company_id, r.id, g.module, g.action
-  from roles r
-  join (values
-    ('Owner', 'hr', 'view'), ('Owner', 'hr', 'create'), ('Owner', 'hr', 'edit'), ('Owner', 'hr', 'approve'),
-    ('Owner', 'hr', 'export'), ('Owner', 'hr', 'delete'), ('Owner', 'hr', 'admin'),
-    ('Owner', 'payroll', 'view'), ('Owner', 'payroll', 'create'), ('Owner', 'payroll', 'edit'), ('Owner', 'payroll', 'approve'),
-    ('Owner', 'payroll', 'export'), ('Owner', 'payroll', 'delete'), ('Owner', 'payroll', 'admin'),
-    ('HR', 'hr', 'view'), ('HR', 'hr', 'create'), ('HR', 'hr', 'edit'), ('HR', 'hr', 'approve'),
-    ('HR', 'payroll', 'view'), ('HR', 'payroll', 'create'),
-    ('Accountant', 'payroll', 'view')
-  ) as g(role_name, module, action) on g.role_name = r.name
- where r.is_system
-   and not exists (select 1 from role_permissions p where p.role_id = r.id and p.module = g.module and p.action = g.action);
+  insert into roles (company_id, name, is_system)
+  select c.id, n.name, true from companies c cross join (values ('HR'), ('Employee')) as n(name)
+   where not exists (select 1 from roles r where r.company_id = c.id and r.name = n.name);
+
+  insert into role_permissions (company_id, role_id, module, action)
+  select r.company_id, r.id, g.module, g.action
+    from roles r
+    join (values
+      ('Owner', 'hr', 'view'), ('Owner', 'hr', 'create'), ('Owner', 'hr', 'edit'), ('Owner', 'hr', 'approve'),
+      ('Owner', 'hr', 'export'), ('Owner', 'hr', 'delete'), ('Owner', 'hr', 'admin'),
+      ('Owner', 'payroll', 'view'), ('Owner', 'payroll', 'create'), ('Owner', 'payroll', 'edit'), ('Owner', 'payroll', 'approve'),
+      ('Owner', 'payroll', 'export'), ('Owner', 'payroll', 'delete'), ('Owner', 'payroll', 'admin'),
+      ('HR', 'hr', 'view'), ('HR', 'hr', 'create'), ('HR', 'hr', 'edit'), ('HR', 'hr', 'approve'),
+      ('HR', 'payroll', 'view'), ('HR', 'payroll', 'create'),
+      ('Accountant', 'payroll', 'view')
+    ) as g(role_name, module, action) on g.role_name = r.name
+   where r.is_system
+     and not exists (select 1 from role_permissions p where p.role_id = r.id and p.module = g.module and p.action = g.action);
+
+  alter table companies force row level security;
+  alter table roles force row level security;
+  alter table role_permissions force row level security;
+end $$;
 
 commit;

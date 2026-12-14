@@ -5,6 +5,8 @@
 -- whatever their role ("self-service"). Everything else needs the `projects` permission;
 -- turning time into an invoice needs `invoices:create`.
 
+begin;
+
 -- What the signed-in person's role allows in the current company. Used by the policies below.
 create or replace function app_can(p_module text, p_action text) returns boolean
 language sql stable as $$
@@ -284,14 +286,32 @@ grant update (project_id, task_id, entry_date, hours, note, billable, time_bill_
 grant update (status, invoice_id) on time_bills to axyon_app;
 grant delete on time_entries, time_bills to axyon_app;
 
--- The `projects` permission for existing companies' standard roles. New companies get it at sign-up.
-insert into role_permissions (company_id, role_id, module, action)
-select r.company_id, r.id, g.module, g.action
-  from roles r
-  join (values
-    ('Owner', 'projects', 'view'), ('Owner', 'projects', 'create'), ('Owner', 'projects', 'edit'), ('Owner', 'projects', 'approve'),
-    ('Owner', 'projects', 'export'), ('Owner', 'projects', 'delete'), ('Owner', 'projects', 'admin'),
-    ('Accountant', 'projects', 'view'), ('Accountant', 'projects', 'create'),
-    ('Viewer', 'projects', 'view')
-  ) as g(role_name, module, action) on g.role_name = r.name
- where not exists (select 1 from role_permissions p where p.role_id = r.id and p.module = g.module and p.action = g.action);
+-- The `projects` permission for existing companies' standard roles (never a company's own role that
+-- happens to share a name). New companies get it at sign-up.
+--
+-- The migration runner's owner is an ordinary role, and FORCE ROW LEVEL SECURITY holds it to the
+-- policies, under which it sees no role (and this insert would add nothing). So, as in 0010 and 0015,
+-- FORCE is lifted from exactly the two tables this block reads and writes, and put back before it
+-- ends. ALTER TABLE keeps them locked until the transaction ends, so no other session ever sees them
+-- without FORCE, and any failure rolls everything back, FORCE included.
+do $$
+begin
+  alter table roles no force row level security;
+  alter table role_permissions no force row level security;
+
+  insert into role_permissions (company_id, role_id, module, action)
+  select r.company_id, r.id, g.module, g.action
+    from roles r
+    join (values
+      ('Owner', 'projects', 'view'), ('Owner', 'projects', 'create'), ('Owner', 'projects', 'edit'), ('Owner', 'projects', 'approve'),
+      ('Owner', 'projects', 'export'), ('Owner', 'projects', 'delete'), ('Owner', 'projects', 'admin'),
+      ('Accountant', 'projects', 'view'), ('Accountant', 'projects', 'create'),
+      ('Viewer', 'projects', 'view')
+    ) as g(role_name, module, action) on g.role_name = r.name and r.is_system
+   where not exists (select 1 from role_permissions p where p.role_id = r.id and p.module = g.module and p.action = g.action);
+
+  alter table roles force row level security;
+  alter table role_permissions force row level security;
+end $$;
+
+commit;

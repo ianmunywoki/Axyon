@@ -140,10 +140,13 @@ export async function highestUsed(sql: Sql, doc: NumberedDoc, year: number): Pro
   return highestIn(sql, table, prefix, year);
 }
 
-/** The highest number used in a table for a prefix and year (0 if none). */
+/**
+ * The highest number used in a table for a prefix and year (0 if none). Seven digits are read, so a
+ * year that reaches 999,999 carries on to 1,000,000 and beyond instead of handing out that number twice.
+ */
 async function highestIn(sql: Sql, table: 'invoices' | 'quotes' | 'credit_notes' | 'receipts', prefix: 'INV' | 'QUO' | 'CN' | 'RCT', year: number): Promise<number> {
   const { rows } = await sql.query<{ n: number }>(
-    `select coalesce(max(substring(number from '^${prefix}-[0-9]{4}-([0-9]{1,6})$')::int), 0)::int as n from ${table} where number like $1`,
+    `select coalesce(max(substring(number from '^${prefix}-[0-9]{4}-([0-9]{1,7})$')::int), 0)::int as n from ${table} where number like $1`,
     [`${prefix}-${year}-%`],
   );
   return rows[0]!.n;

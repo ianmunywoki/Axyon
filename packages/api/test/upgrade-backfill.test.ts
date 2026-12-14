@@ -1,0 +1,123 @@
+import { PGlite } from '@electric-sql/pglite';
+import { afterAll, describe, expect, it } from 'vitest';
+import { applyMigrations, loadMigrations, type MigrationClient } from '../src/migrator.js';
+import { SYSTEM_ROLES } from '../src/services/permissions.js';
+
+/**
+ * Upgrading a database that already holds companies, the way production is upgraded: migrations
+ * 0001 to 0011 (main) applied by the migration runner as an ordinary owner role (no superuser, no
+ * BYPASSRLS), companies made with main's three standard roles, then every later migration applied by
+ * the runner as that same owner. Every company must end with exactly the roles and grants a company
+ * made today gets (SYSTEM_ROLES), and every table must be held to its policies again (FORCE).
+ */
+
+const quiet = () => undefined;
+const asClient = (pg: PGlite): MigrationClient => ({ query: (t, p) => pg.query(t, p) as never, exec: (s) => pg.exec(s) });
+const MAIN_MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills'];
+const id = (block: number, n: number) => `00000000-0000-4000-8000-${String(block).padStart(4, '0')}${String(n).padStart(8, '0')}`;
+const W = (n: number) => id(1, n);
+const S = (n: number) => id(2, n);
+const U = (n: number) => id(3, n);
+const C = (n: number) => id(4, n);
+
+const open: PGlite[] = [];
+afterAll(async () => {
+  for (const db of open) await db.close();
+});
+
+async function as<T>(pg: PGlite, role: string, fn: () => Promise<T>): Promise<T> {
+  await pg.exec(`set role ${role}`);
+  try {
+    return await fn();
+  } finally {
+    await pg.exec('reset role');
+  }
+}
+
+/** A company as main made it: Owner, Accountant and Viewer, with main's grants. */
+function companyOnMain(n: number): string {
+  const grants = SYSTEM_ROLES.filter((r) => ['Owner', 'Accountant', 'Viewer'].includes(r.name)).flatMap((r) =>
+    r.grants.filter(([m]) => MAIN_MODULES.includes(m)).map(([m, a]) => `('${C(n)}', '${r.name}', '${m}', '${a}')`));
+  return `
+    insert into workspaces (id, name) values ('${W(n)}', 'Workspace ${n}');
+    insert into subscriptions (id, workspace_id, plan, status, billing_email) values ('${S(n)}', '${W(n)}', 'business', 'active', 'owner${n}@example.org');
+    insert into users (id, email, display_name) values ('${U(n)}', 'owner${n}@example.org', 'Owner ${n}');
+    insert into companies (id, workspace_id, subscription_id, legal_name, owner_user_id) values ('${C(n)}', '${W(n)}', '${S(n)}', 'Company ${n} Ltd', '${U(n)}');
+    insert into roles (company_id, name, is_system) values ('${C(n)}', 'Owner', true), ('${C(n)}', 'Accountant', true), ('${C(n)}', 'Viewer', true);
+    insert into role_permissions (company_id, role_id, module, action)
+      select g.company_id::uuid, r.id, g.module, g.action
+        from (values ${grants.join(', ')}) as g(company_id, role_name, module, action)
+        join roles r on r.company_id = g.company_id::uuid and r.name = g.role_name;
+    insert into memberships (company_id, user_id, role_id) select '${C(n)}', '${U(n)}', id from roles where company_id = '${C(n)}' and name = 'Owner';
+  `;
+}
+
+const expected = (names: string[]) =>
+  SYSTEM_ROLES.filter((r) => names.includes(r.name))
+    .flatMap((r) => r.grants.map(([m, a]) => `${r.name} ${m}:${a}`))
+    .sort();
+
+describe('upgrading a database that already holds companies', () => {
+  it('gives every company the roles and grants a new company gets, and leaves every table forced', async () => {
+    const pg = new PGlite();
+    open.push(pg);
+    await pg.exec(`
+      create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
+      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin;
+      alter schema public owner to axyon_owner;
+    `);
+    const files = loadMigrations();
+    const onMain = files.filter((f) => f.name < '0012');
+    expect(onMain.at(-1)!.name).toBe('0011_password_version.sql');
+    await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: onMain, log: quiet }));
+
+    // Two companies as main left them. The second already made its own role called "HR".
+    await pg.exec(companyOnMain(1) + companyOnMain(2));
+    await pg.exec(`
+      insert into roles (company_id, name, is_system) values ('${C(2)}', 'HR', false);
+      insert into role_permissions (company_id, role_id, module, action) select company_id, id, 'invoices', 'view' from roles where company_id = '${C(2)}' and name = 'HR';
+    `);
+
+    const result = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files, log: quiet }));
+    expect(result.applied).toEqual(files.filter((f) => f.name >= '0012').map((f) => f.name));
+
+    const grants = async (company: string, system: boolean) =>
+      (await pg.query<{ g: string }>(
+        `select r.name || ' ' || p.module || ':' || p.action as g from roles r join role_permissions p on p.role_id = r.id
+          where r.company_id = $1 and r.is_system = $2 order by 1`, [company, system])).rows.map((r) => r.g);
+    const roleNames = async (company: string) =>
+      (await pg.query<{ name: string; is_system: boolean }>(`select name, is_system from roles where company_id = $1 order by name`, [company])).rows;
+
+    // The first company: exactly SYSTEM_ROLES, every role and every grant.
+    expect(await grants(C(1), true)).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
+    expect((await roleNames(C(1))).map((r) => r.name)).toEqual(SYSTEM_ROLES.map((r) => r.name).sort());
+    // The second: the same, except that its own HR role is kept as it was and no system HR is made.
+    expect(await grants(C(2), true)).toEqual(expected(SYSTEM_ROLES.map((r) => r.name).filter((n) => n !== 'HR')));
+    expect((await roleNames(C(2))).find((r) => r.name === 'HR')).toEqual({ name: 'HR', is_system: false });
+    expect(await grants(C(2), false)).toEqual(['HR invoices:view']);
+
+    // The accounts the migrations add for existing companies.
+    const { rows: accounts } = await pg.query<{ company_id: string; code: string }>(
+      `select company_id, code from accounts where code in ('1035', '6330') order by company_id, code`);
+    expect(accounts).toEqual([
+      { company_id: C(1), code: '1035' }, { company_id: C(1), code: '6330' },
+      { company_id: C(2), code: '1035' }, { company_id: C(2), code: '6330' },
+    ]);
+
+    // Every table is held to its policies again, the owner included. private_deployment has no
+    // row-level security by design (see 0010: only the provisioner may touch it).
+    const { rows: loose } = await pg.query<{ t: string }>(
+      `select relname as t from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'public' and c.relkind = 'r' and c.relrowsecurity and not c.relforcerowsecurity order by 1`);
+    expect(loose.map((r) => r.t)).toEqual([]);
+    const { rows: noRls } = await pg.query<{ t: string }>(
+      `select relname as t from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity and relname <> 'axyon_schema_migrations' order by 1`);
+    expect(noRls.map((r) => r.t)).toEqual(['private_deployment']);
+    await as(pg, 'axyon_owner', async () => {
+      for (const t of ['companies', 'roles', 'role_permissions', 'accounts']) {
+        expect((await pg.query<{ n: number }>(`select count(*)::int as n from ${t}`)).rows[0]!.n, t).toBe(0);
+      }
+    });
+  }, 60_000);
+});

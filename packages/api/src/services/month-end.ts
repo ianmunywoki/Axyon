@@ -59,7 +59,7 @@ export async function monthEnd(sql: Sql, deps: Deps, actor: Actor, month: unknow
   const { rows: unpaid } = await sql.query<{ n: number; overdue: number; v: string }>(
     `select count(*)::int as n, count(*) filter (where x.due_date <= $1::date)::int as overdue, coalesce(sum(x.outstanding), 0)::text as v
        from (select i.due_date, i.gross_minor - i.credited_minor - coalesce(sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor), 0) as outstanding
-               from invoices i left join receipts r on r.invoice_id = i.id
+               from invoices i left join receipts r on r.invoice_id = i.id and r.reversed_at is null
               where i.status in ('issued', 'part_paid') and i.issue_date <= $1::date
               group by i.id) x
       where x.outstanding > 0`,
@@ -83,7 +83,7 @@ export async function monthEnd(sql: Sql, deps: Deps, actor: Actor, month: unknow
   const { rows: wht } = await sql.query<{ n: number; v: string }>(
     `select count(*)::int as n, coalesce(sum(r.withheld_income_tax_minor), 0)::text as v
        from receipts r left join wht_certificates w on w.receipt_id = r.id
-      where r.withheld_income_tax_minor > 0 and w.receipt_id is null and r.receipt_date between $1::date and $2::date`,
+      where r.withheld_income_tax_minor > 0 and w.receipt_id is null and r.reversed_at is null and r.receipt_date between $1::date and $2::date`,
     [from, to],
   );
 

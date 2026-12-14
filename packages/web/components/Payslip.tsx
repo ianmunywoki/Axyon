@@ -54,6 +54,7 @@ export function PayslipPage({ path, back }: { path: string; back: string }) {
           <div><dt>KRA PIN</dt><dd>{p.employee.kraPin ?? 'Not on record'}</dd></div>
           <div><dt>NSSF</dt><dd>{p.employee.nssfNumber ?? '–'}</dd></div>
           <div><dt>SHIF</dt><dd>{p.employee.shifNumber ?? '–'}</dd></div>
+          {p.detail.days && <div><dt>Days paid</dt><dd>{p.detail.days.worked} of {p.detail.days.inMonth}{p.detail.days.worked < p.detail.days.inMonth ? `, ${formatDate(p.detail.days.from)} to ${formatDate(p.detail.days.to)}` : ''}</dd></div>}
         </dl>
 
         <div className="payslip-cols">

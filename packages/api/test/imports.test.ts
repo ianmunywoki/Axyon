@@ -228,6 +228,25 @@ describe('bringing data in', () => {
       expect(await count('clients', o.companyId)).toBe(0);
     });
 
+    it('opening balances are the owner’s alone, even for someone whose role allows everything', async () => {
+      // A partner with the Owner role holds settings:edit and journals:create, but is not the company's owner.
+      const partner = await member(o.companyId, 'partner@imports.co.ke', 'Owner');
+      const TB = 'account_code,account_name,debit,credit\n1010,Bank,100.00,\n3000,Share capital,,100.00\n';
+      const r = await check(partner.c, base, 'opening-balances', TB, { openingDate: '2026-11-30' });
+      expect(r.status).toBe(403);
+      expect(r.body.error.message).toBe('Only the company owner can bring in or reverse opening balances.');
+      tick();
+      expect((await partner.c.post(`${base}/imports/opening-balances/confirm`, { csv: TB, openingDate: '2026-11-30', fileHash: 'a'.repeat(64), expected: { add: 2, skip: 0 } })).status).toBe(403);
+      tick();
+      expect((await partner.c.post(`${base}/imports/opening-balances/reverse`, { reason: 'Accountant sent new figures' })).status).toBe(403);
+      // The rest is still theirs to bring in, and the page knows which is not.
+      expect((await partner.c.get(`${base}/imports`)).body.can).toMatchObject({ clients: true, invoices: true, numbering: true, opening_balances: false });
+      expect((await check(partner.c, base, 'numbering', 'next_number\nINV-2027-0001\n')).status).toBe(200);
+      expect((await c.get(`${base}/imports`)).body.can.opening_balances).toBe(true);
+      expect((await pg.query(`select 1 from import_batches where company_id = $1`, [o.companyId])).rows).toHaveLength(0);
+      await pg.query(`update memberships set status = 'removed' where user_id = $1`, [partner.id]);
+    });
+
     it('refuses an unknown kind of import, a file over 2 MB and a body over the limit', async () => {
       expect((await check(c, base, 'suppliers', CLIENTS)).status).toBe(404);
       const big = await check(c, base, 'clients', `legal_name\n${'Twiga Fresh Ltd\n'.repeat(140_000)}`);
@@ -522,6 +541,16 @@ describe('bringing data in', () => {
       '3100,Retained earnings,,300000.00',
     ].join('\n');
 
+    it('says plainly that petty cash brought in this way is in no box', async () => {
+      const withPetty = TB.replace('1010,Equity Bank,250000.00,', '1010,Equity Bank,245000.00,\n1030,Petty cash,5000.00,');
+      const p = await check(c, base, 'opening-balances', withPetty, { openingDate: '2026-11-30' });
+      expect(p.status).toBe(200);
+      expect(p.body.rows.find((r: { values: { account_code: string } }) => r.values.account_code === '1030').message).toBe('In the books only: not in any petty cash box.');
+      expect(p.body.notes.join(' ')).toMatch(/Petty cash \(1030\) of KES 5,000\.00 goes into the books but into no petty cash box.*top-up/);
+      // Without petty cash, no such note.
+      expect((await check(c, base, 'opening-balances', TB, { openingDate: '2026-11-30' })).body.notes.join(' ')).not.toMatch(/petty cash box/);
+    });
+
     it('must balance, use accounts in the chart, and agree with the invoices brought in', async () => {
       const unbalanced = await check(c, base, 'opening-balances', TB.replace('250000.00', '250100.00'), { openingDate: '2026-11-30' });
       expect(unbalanced.body.problems).toEqual(['Debits come to KES 426,100.00 and credits to KES 426,000.00. They must be equal: the difference is KES 100.00.']);
@@ -663,6 +692,32 @@ describe('bringing data in', () => {
       await expect(pg.query(`update document_number_floors set last_used = 1 where company_id = $1 and doc_type = 'invoice' and year = 2027`, [o.companyId]))
         .rejects.toThrow(/only move forward/);
       await expect(pg.query(`delete from document_number_floors where company_id = $1`, [o.companyId])).rejects.toThrow(/not allowed/);
+    });
+  });
+
+  describe('numbers far ahead', () => {
+    it('refuses a next number past 99,999, which could never be taken back', async () => {
+      const p = await check(c, base, 'numbering', 'next_number\nINV-2027-999999\nQUO-2027-100000\nCN-2027-99999\n');
+      expect(p.body.rows.map((r: { status: string; message: string }) => [r.status, r.message])).toEqual([
+        ['error', "The next invoice can be at most INV-2027-99999. Check for a typing mistake: numbers only move forward and can't be taken back."],
+        ['error', "The next quote can be at most QUO-2027-99999. Check for a typing mistake: numbers only move forward and can't be taken back."],
+        ['add', 'The next credit note for 2027 becomes CN-2027-99999, instead of CN-2027-0001.'],
+      ]);
+      expect(p.body.canConfirm).toBe(false);
+    });
+
+    it('carries on past 999,999 instead of giving the same number twice', async () => {
+      const n = await onboard('owner@numbers.co.ke', 'Numbers Ltd');
+      const client = (await n.c.post(`${n.base}/clients`, { name: 'Twiga Fresh Ltd', kraPin: 'P051111131A' })).body.id;
+      // A year already at the top of six digits (as an imported invoice numbered that high would leave it).
+      await pg.query(`insert into document_number_floors (company_id, doc_type, year, last_used, updated_by) values ($1, 'quote', 2026, 999998, $2)`, [n.companyId, n.userId]);
+      const made: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        const q = await n.c.post(`${n.base}/quotes`, { clientId: client, issueDate: '2026-12-10', lines: [{ description: 'Audit', rate: 500_000, vat: 'standard' }] });
+        expect(q.status).toBe(201);
+        made.push(q.body.number);
+      }
+      expect(made).toEqual(['QUO-2026-999999', 'QUO-2026-1000000', 'QUO-2026-1000001']);
     });
   });
 

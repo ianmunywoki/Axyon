@@ -600,13 +600,17 @@ export async function unlockPeriod(sql: Sql, actor: Actor, input: { through?: st
   if (!actor.isOwner) throw forbidden('Only the company owner can reopen locked books.');
   const reason = optionalText(input?.reason, 300, 'Reason');
   if (!reason) throw badRequest('REASON_REQUIRED', 'Say why the books are being reopened');
-  const through = input.through ? assertDate(input.through, 'Lock date') : null;
+  // A lock is moved back, never removed: the database gives the app no right to delete it (0001), so a
+  // request with no date is answered here, plainly, instead of failing there as "your role does not allow this".
+  if (!input.through) {
+    throw badRequest('DATE_REQUIRED', 'Choose the date to reopen the books back to. A lock is moved back, never removed: to reopen everything, choose a date before your first entry.');
+  }
+  const through = assertDate(input.through, 'Lock date');
   await lockCompany(sql, actor.companyId);
   const { rows } = await sql.query<{ locked_through: string }>(`select locked_through::text as locked_through from period_locks`);
   if (!rows[0]) throw badRequest('NOT_LOCKED', 'The books are not locked');
-  if (through && through >= rows[0].locked_through) throw badRequest('INVALID_LOCK', 'To lock further, use Lock instead');
-  if (through) await sql.query(`update period_locks set locked_through = $1::date, locked_by = $2::uuid, locked_at = now()`, [through, actor.userId]);
-  else await sql.query(`delete from period_locks`);
+  if (through >= rows[0].locked_through) throw badRequest('INVALID_LOCK', 'To lock further, use Lock instead');
+  await sql.query(`update period_locks set locked_through = $1::date, locked_by = $2::uuid, locked_at = now()`, [through, actor.userId]);
   await audit(sql, actor, 'books.reopened', 'company', actor.companyId, { from: rows[0].locked_through, to: through, reason });
   return { lockedThrough: through };
 }

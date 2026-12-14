@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  KENYA_LEAVE_RULES, KENYA_PAYROLL_RULE_PACKS, Ledger, KENYA_SERVICES_CHART, annualLeaveAccrued, calculatePay, kes, leaveDays, nssfContribution,
-  payeOnTaxablePay, payrollDueDates, payrollEntry, payrollPaymentEntry, payrollRulesFor, shifContribution,
+  KENYA_LEAVE_RULES, KENYA_PAYROLL_RULE_PACKS, Ledger, KENYA_SERVICES_CHART, annualLeaveAccrued, calculatePay, daysPaidInMonth, kes, leaveDays, nssfContribution,
+  payeOnTaxablePay, payrollDueDates, payrollEntry, payrollPaymentEntry, payrollRulesFor, proRate, shifContribution,
 } from '../src/index.js';
 
 const pack = payrollRulesFor('2026-12-31');
@@ -300,5 +300,56 @@ describe('leave', () => {
     expect(leaveDays('2026-12-12', '2026-12-13', 'working')).toBe(0);
     expect(leaveDays('2026-12-01', '2027-02-28', 'calendar')).toBe(90);
     expect(() => leaveDays('2026-12-11', '2026-12-10', 'working')).toThrow(/end on or after/);
+  });
+});
+
+describe('part of a month', () => {
+  it('counts calendar days from the start date, or to the last day of employment, both counted', () => {
+    // November 2026 has 30 days.
+    expect(daysPaidInMonth('2026-11', '2026-11-15', null)).toEqual({ from: '2026-11-15', to: '2026-11-30', worked: 16, inMonth: 30 });
+    expect(daysPaidInMonth('2026-11', '2024-03-01', '2026-11-10')).toEqual({ from: '2026-11-01', to: '2026-11-10', worked: 10, inMonth: 30 });
+    expect(daysPaidInMonth('2026-11', '2026-11-05', '2026-11-20')).toMatchObject({ worked: 16 });
+  });
+
+  it('the edges of the month: the 1st and the last day are whole months, one day in is one day', () => {
+    expect(daysPaidInMonth('2026-11', '2026-11-01', null)).toMatchObject({ worked: 30, inMonth: 30 });
+    expect(daysPaidInMonth('2026-11', '2020-01-01', '2026-11-30')).toMatchObject({ worked: 30, inMonth: 30 });
+    expect(daysPaidInMonth('2026-11', '2020-01-01', '2027-03-31')).toMatchObject({ worked: 30 });
+    expect(daysPaidInMonth('2026-11', '2026-11-30', null)).toMatchObject({ from: '2026-11-30', to: '2026-11-30', worked: 1 });
+    expect(daysPaidInMonth('2026-11', '2020-01-01', '2026-11-01')).toMatchObject({ from: '2026-11-01', to: '2026-11-01', worked: 1 });
+    expect(daysPaidInMonth('2026-12', '2026-12-15', null)).toMatchObject({ worked: 17, inMonth: 31 });
+    expect(daysPaidInMonth('2026-02', '2026-02-15', null)).toMatchObject({ worked: 14, inMonth: 28 });
+    expect(daysPaidInMonth('2028-02', '2028-02-15', null)).toMatchObject({ worked: 15, inMonth: 29 });
+  });
+
+  it('no day of the month worked: nothing', () => {
+    expect(daysPaidInMonth('2026-11', '2026-12-01', null)).toBeNull();
+    expect(daysPaidInMonth('2026-11', '2020-01-01', '2026-10-31')).toBeNull();
+    expect(() => daysPaidInMonth('2026-13', '2026-11-01', null)).toThrow(/Not a month/);
+  });
+
+  it('pro-rates a monthly amount to the cent, half up; a whole month is left as it is', () => {
+    expect(proRate(kes(100_000), { worked: 16, inMonth: 30 })).toBe(kes(53_333.33));
+    expect(proRate(kes(100_000), { worked: 10, inMonth: 30 })).toBe(kes(33_333.33));
+    expect(proRate(kes(100_000), { worked: 17, inMonth: 31 })).toBe(kes(54_838.71));
+    expect(proRate(1, { worked: 15, inMonth: 30 })).toBe(1); // half a cent rounds up
+    expect(proRate(kes(123_456.78), { worked: 31, inMonth: 31 })).toBe(kes(123_456.78));
+    expect(proRate(kes(1_000), { worked: 0, inMonth: 30 })).toBe(0);
+    expect(() => proRate(kes(1_000), { worked: 31, inMonth: 30 })).toThrow(/part of a month/);
+    expect(() => proRate(kes(1_000), { worked: 5, inMonth: 40 })).toThrow(/part of a month/);
+    expect(() => proRate(-1, { worked: 5, inMonth: 30 })).toThrow();
+  });
+
+  it('pay pro-rated before tax lands on the band edges exactly', () => {
+    const pack = payrollRulesFor('2026-11-30');
+    // A starter on the 15th of November (16 of 30 days) whose pay for those days is 26,740.95: taxable pay is exactly 24,000, the top of the 10% band.
+    const starter = calculatePay({ basicMinor: proRate(kes(50_139.28), { worked: 16, inMonth: 30 }) }, pack);
+    expect(starter.gross).toBe(kes(26_740.95));
+    expect(starter.taxablePay).toBe(kes(24_000));
+    expect(starter.taxBands).toEqual([{ rate: 1000, onMinor: kes(24_000), taxMinor: kes(2_400) }]);
+    // A leaver on the 10th (10 of 30 days) whose pay is 36,025.62: taxable pay is exactly 32,333, the top of the 25% band.
+    const leaver = calculatePay({ basicMinor: proRate(kes(108_076.86), { worked: 10, inMonth: 30 }) }, pack);
+    expect(leaver.taxablePay).toBe(kes(32_333));
+    expect(leaver.taxBands.map((b) => b.rate)).toEqual([1000, 2500]);
   });
 });

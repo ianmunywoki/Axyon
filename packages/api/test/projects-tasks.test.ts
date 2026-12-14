@@ -229,6 +229,9 @@ describe('projects, tasks and time', () => {
     const options = await helper.c.get(`${base}/projects/options`);
     expect(options.body.projects.map((p: { id: string }) => p.id)).toEqual([tm.id]);
     expect(Object.keys(options.body.projects[0]).sort()).toEqual(['code', 'id', 'name', 'status']);
+    // Nor the names of everyone in the company: only their own.
+    expect(options.body.people.map((p: { id: string }) => p.id)).toEqual([helper.id]);
+    expect((await owner.c.get(`${base}/projects/options`)).body.people.length).toBeGreaterThan(1);
     await asApp(owner.companyId, helper.id, async (tx) => {
       expect((await tx.query(`select id from tasks`)).rows.map((r) => (r as { id: string }).id)).toEqual([helperTask]);
       expect((await tx.query(`select id from projects`)).rows).toHaveLength(1);

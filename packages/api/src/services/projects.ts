@@ -273,9 +273,12 @@ export async function projectOptions(sql: Sql, actor: Actor) {
   const { rows: projects } = await sql.query<{ id: string; code: string; name: string; status: string }>(
     `select id, code, name, status from projects where status in ('planned', 'active', 'on_hold') order by name limit 1000`,
   );
+  // Colleagues' names only for people who work with projects; anyone else picks only themselves.
+  const everyone = actor.can('projects', 'view') || actor.can('projects', 'create') || actor.can('projects', 'edit');
   const { rows: people } = await sql.query<{ id: string; name: string }>(
     `select u.id, u.display_name as name from memberships m join users u on u.id = m.user_id
-      where m.status = 'active' and not u.is_agent order by u.display_name`,
+      where m.status = 'active' and not u.is_agent and ($1::boolean or u.id = $2::uuid) order by u.display_name`,
+    [everyone, actor.userId],
   );
   return { projects, people, me: actor.userId };
 }

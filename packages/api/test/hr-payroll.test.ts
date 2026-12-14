@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
-import { kes, payrollRulesFor } from '@axyon/ledger';
+import { calculatePay, kes, payrollRulesFor } from '@axyon/ledger';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, SESSION_COOKIE } from '../src/app.js';
@@ -82,6 +82,11 @@ const person = (name: string, extra: Record<string, unknown> = {}) => ({ name, s
 const balanceOf = async (companyId: string, account: string) =>
   Number((await pg.query<{ v: string }>(`select coalesce(sum(credit_minor - debit_minor), 0)::text as v from journal_lines where company_id = $1 and account_code = $2`, [companyId, account])).rows[0]!.v);
 
+/** Approve a run as the approver does: with the version of the run as they opened it. */
+async function approve(who: Client, runPath: string, version?: string) {
+  return who.post(`${runPath}/approve`, { version: version ?? (await who.get(runPath)).body.run.version });
+}
+
 beforeAll(async () => {
   pg = new PGlite();
   for (const m of migrations()) await pg.exec(m.sql);
@@ -104,31 +109,58 @@ describe('roles for people and payroll', () => {
     expect(SYSTEM_ROLES.find((r) => r.name === 'Employee')!.grants).toEqual([]);
   });
 
-  it('the migration gives a company that already existed the same roles and permissions', async () => {
+  it('the migration gives a company that already existed the same roles and permissions, run as the runner’s ordinary owner', async () => {
+    // As production: an ordinary owner role (no superuser, no BYPASSRLS) applies the migrations, and
+    // every table is held to its policies (FORCE), under which that owner sees no company.
     const old = new PGlite();
-    const all = migrations();
-    for (const m of all.filter((x) => x.name < '0016')) await old.exec(m.sql);
     await old.exec(`
-      insert into workspaces (id, name) values ('00000000-0000-4000-8000-000000000001', 'W');
-      insert into users (id, email, display_name) values ('00000000-0000-4000-8000-000000000002', 'o@old.co.ke', 'O');
-    `).catch(() => undefined);
-    const cols = await old.query<{ column_name: string }>(`select column_name from information_schema.columns where table_name = 'companies' and is_nullable = 'NO' and column_default is null`);
-    // Only run when a company can be made with the columns we know; otherwise the grants are checked on new companies below.
-    if (cols.rows.map((c) => c.column_name).sort().join() === ['id', 'legal_name', 'owner_user_id', 'workspace_id'].sort().join()) {
+      create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
+      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin;
+      alter schema public owner to axyon_owner;
+    `);
+    const all = migrations();
+    const asOwner = async (sql: string) => {
+      await old.exec('set role axyon_owner');
+      try {
+        await old.exec(sql);
+      } finally {
+        await old.exec('reset role');
+      }
+    };
+    for (const m of all.filter((x) => x.name < '0016')) await asOwner(m.sql);
+    const C1 = '00000000-0000-4000-8000-000000000003';
+    const C2 = '00000000-0000-4000-8000-000000000013';
+    for (const [n, c] of [[1, C1], [2, C2]] as const) {
       await old.exec(`
-        insert into companies (id, workspace_id, legal_name, owner_user_id) values ('00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000001', 'Old Ltd', '00000000-0000-4000-8000-000000000002');
-        insert into roles (company_id, name, is_system) values ('00000000-0000-4000-8000-000000000003', 'Owner', true), ('00000000-0000-4000-8000-000000000003', 'Accountant', true), ('00000000-0000-4000-8000-000000000003', 'Viewer', true);
+        insert into workspaces (id, name) values ('00000000-0000-4000-8000-00000000010${n}', 'W${n}');
+        insert into subscriptions (id, workspace_id, plan, status, billing_email) values ('00000000-0000-4000-8000-00000000020${n}', '00000000-0000-4000-8000-00000000010${n}', 'business', 'active', 'o${n}@old.co.ke');
+        insert into users (id, email, display_name) values ('00000000-0000-4000-8000-00000000030${n}', 'o${n}@old.co.ke', 'O');
+        insert into companies (id, workspace_id, subscription_id, legal_name, owner_user_id)
+          values ('${c}', '00000000-0000-4000-8000-00000000010${n}', '00000000-0000-4000-8000-00000000020${n}', 'Old ${n} Ltd', '00000000-0000-4000-8000-00000000030${n}');
+        insert into roles (company_id, name, is_system) values ('${c}', 'Owner', true), ('${c}', 'Accountant', true), ('${c}', 'Viewer', true);
       `);
-      await old.exec(all.find((x) => x.name.startsWith('0016'))!.sql);
-      const { rows } = await old.query<{ name: string; g: string | null }>(
-        `select r.name, string_agg(p.module || ':' || p.action, ',' order by p.module, p.action) as g from roles r left join role_permissions p on p.role_id = r.id and p.module in ('hr', 'payroll') group by r.name`);
-      const by = Object.fromEntries(rows.map((r) => [r.name, r.g]));
-      expect(by.HR).toBe('hr:approve,hr:create,hr:edit,hr:view,payroll:create,payroll:view');
-      expect(by.Accountant).toBe('payroll:view');
-      expect(by.Viewer).toBeNull();
-      expect(by.Employee).toBeNull();
-      expect(by.Owner!.split(',')).toHaveLength(14);
     }
+    // The second company already made its own "Employee" role: it keeps it, and gets no system one.
+    await old.exec(`insert into roles (company_id, name, is_system) values ('${C2}', 'Employee', false)`);
+    await asOwner(all.find((x) => x.name.startsWith('0016'))!.sql);
+    const grantsOf = async (company: string) => {
+      const { rows } = await old.query<{ name: string; is_system: boolean; g: string | null }>(
+        `select r.name, r.is_system, string_agg(p.module || ':' || p.action, ',' order by p.module, p.action) as g
+           from roles r left join role_permissions p on p.role_id = r.id and p.module in ('hr', 'payroll') where r.company_id = $1 group by r.name, r.is_system`, [company]);
+      return Object.fromEntries(rows.map((r) => [r.name, { system: r.is_system, g: r.g }]));
+    };
+    for (const c of [C1, C2]) {
+      const by = await grantsOf(c);
+      expect(by.HR).toEqual({ system: true, g: 'hr:approve,hr:create,hr:edit,hr:view,payroll:create,payroll:view' });
+      expect(by.Accountant!.g).toBe('payroll:view');
+      expect(by.Viewer!.g).toBeNull();
+      expect(by.Owner!.g!.split(',')).toHaveLength(14);
+    }
+    expect((await grantsOf(C1)).Employee).toEqual({ system: true, g: null });
+    expect((await grantsOf(C2)).Employee).toEqual({ system: false, g: null });
+    const { rows: forced } = await old.query<{ t: string; f: boolean }>(
+      `select relname as t, relforcerowsecurity as f from pg_class where relname in ('companies', 'roles', 'role_permissions') order by 1`);
+    expect(forced.every((r) => r.f)).toBe(true);
     await old.close();
   });
 });
@@ -300,24 +332,52 @@ describe('people and payroll', () => {
       for (const secret of ['Wanjiru', '28123456', 'A012345678Z', '1100223344', String(kes(40_000))]) expect(text).not.toContain(secret);
     });
 
-    it('links an employee to the account they sign in with, once', async () => {
-      expect((await hr.c.put(`${base}/people/employees/${wanjiru}/account`, { userId: other.userId })).status).toBe(400); // not one of this company's people
-      expect((await hr.c.put(`${base}/people/employees/${wanjiru}/account`, { userId: 'nope' })).status).toBe(400);
-      const linked = await hr.c.put(`${base}/people/employees/${wanjiru}/account`, { userId: staff.id });
-      expect(linked.body.employee.account).toMatchObject({ userId: staff.id, email: 'wanjiru@people.co.ke' });
-      expect((await hr.c.put(`${base}/people/employees/${otieno}/account`, { userId: staff.id })).status).toBe(409);
-      // Someone who can edit records but not see pay can't link an account: it would show them that person's salary.
+    it('only the owner links an employee to the account they sign in with, once', async () => {
+      // The link decides whose pay and leave are "your own", so nobody but the owner links or unlinks one.
+      expect((await hr.c.put(`${base}/people/employees/${wanjiru}/account`, { userId: staff.id })).status).toBe(403);
       expect((await hrLite.c.put(`${base}/people/employees/${otieno}/account`, { userId: hrLite.id })).status).toBe(403);
-      await expect(asApp(o.companyId, hrLite.id, (q) => q(`update employees set user_id = $1 where id = $2`, [hrLite.id, otieno]))).rejects.toThrow(/payroll view/);
+      expect((await hr.c.get(`${base}/people/options`)).body.members).toEqual([]);
+      await expect(asApp(o.companyId, hr.id, (q) => q(`update employees set user_id = $1 where id = $2`, [staff.id, wanjiru]))).rejects.toThrow(/only the company owner/);
+      await expect(asApp(o.companyId, hrLite.id, (q) => q(`update employees set user_id = $1 where id = $2`, [hrLite.id, otieno]))).rejects.toThrow(/only the company owner/);
       await asApp(o.companyId, hrLite.id, async (q) => expect((await q(`select * from employee_pay`)).rows).toHaveLength(0));
-      expect((await hrLite.c.put(`${base}/people/employees/${otieno}/account`, { userId: null })).status).toBe(200); // unlinking shows nobody anything
-      // HR is an employee too.
+      expect((await o.c.put(`${base}/people/employees/${wanjiru}/account`, { userId: other.userId })).status).toBe(400); // not one of this company's people
+      expect((await o.c.put(`${base}/people/employees/${wanjiru}/account`, { userId: 'nope' })).status).toBe(400);
+      expect((await o.c.get(`${base}/people/options`)).body.members.length).toBeGreaterThan(0);
+      const linked = await o.c.put(`${base}/people/employees/${wanjiru}/account`, { userId: staff.id });
+      expect(linked.body.employee.account).toMatchObject({ userId: staff.id, email: 'wanjiru@people.co.ke' });
+      expect((await o.c.put(`${base}/people/employees/${otieno}/account`, { userId: staff.id })).status).toBe(409);
+      // Unlinking is the owner's too, in the API and in the database.
+      expect((await hr.c.put(`${base}/people/employees/${wanjiru}/account`, { userId: null })).status).toBe(403);
+      await expect(asApp(o.companyId, hr.id, (q) => q(`update employees set user_id = null where id = $1`, [wanjiru]))).rejects.toThrow(/only the company owner/);
+      // HR is an employee too. HR can't link their own record; the owner does.
       const own = await hr.c.post(`${base}/people/employees`, person('Hana HR', { pay: { basicSalary: kes(80_000) } }));
       hrOwnRecord = own.body.employee.id;
-      await hr.c.put(`${base}/people/employees/${hrOwnRecord}/account`, { userId: hr.id });
+      expect((await hr.c.put(`${base}/people/employees/${hrOwnRecord}/account`, { userId: hr.id })).status).toBe(403);
+      expect((await o.c.put(`${base}/people/employees/${hrOwnRecord}/account`, { userId: hr.id })).status).toBe(200);
+      expect((await hr.c.get(`${base}/people/employees/${hrOwnRecord}`)).body.can).toMatchObject({ edit: true, setPay: false, link: false });
+      expect((await hr.c.get(`${base}/people/employees/${wanjiru}`)).body.can).toMatchObject({ setPay: true, link: false });
+      expect((await o.c.get(`${base}/people/employees/${hrOwnRecord}`)).body.can).toMatchObject({ setPay: true, link: true });
       // Nobody sets their own pay, except the owner.
       expect((await hr.c.put(`${base}/people/employees/${hrOwnRecord}/pay`, { basicSalary: kes(900_000) })).status).toBe(403);
       expect((await o.c.put(`${base}/people/employees/${hrOwnRecord}/pay`, { basicSalary: kes(80_000) })).status).toBe(200);
+    });
+
+    it('nobody sets their own pay or deductions, even straight in the database; the owner can', async () => {
+      // HR's own pay row: no raise, no dropped deductions, no new row.
+      const refuse = (sql: string, params: unknown[]) => expect(asApp(o.companyId, hr.id, (q) => q(sql, params))).rejects.toThrow(/nobody changes their own pay/);
+      await refuse(`update employee_pay set basic_salary_minor = 90000000 where employee_id = $1`, [hrOwnRecord]);
+      await refuse(`update employee_pay set deductions = '[]'::jsonb where employee_id = $1`, [hrOwnRecord]);
+      await refuse(`insert into employee_pay (employee_id, company_id, basic_salary_minor, updated_by) values ($1, $2, 1, $3)
+                    on conflict (employee_id) do update set basic_salary_minor = excluded.basic_salary_minor`, [hrOwnRecord, o.companyId, hr.id]);
+      // Everyone else's pay is still HR's to set.
+      await asApp(o.companyId, hr.id, async (q) => {
+        expect((await q(`update employee_pay set personal_relief = true where employee_id = $1 returning employee_id`, [otieno])).rows).toHaveLength(1);
+      });
+      // The owner may change anyone's, the owner's own included.
+      await asApp(o.companyId, o.userId, async (q) => {
+        expect((await q(`update employee_pay set basic_salary_minor = basic_salary_minor where employee_id = $1 returning employee_id`, [hrOwnRecord])).rows).toHaveLength(1);
+      });
+      expect((await pg.query<{ v: string }>(`select basic_salary_minor::text as v from employee_pay where employee_id = $1`, [hrOwnRecord])).rows[0]!.v).toBe(String(kes(80_000)));
     });
   });
 
@@ -379,7 +439,7 @@ describe('people and payroll', () => {
       expect((await hr.c.post(`${base}/people/leave/${id}/decision`, { decision: 'maybe' })).status).toBe(400);
       expect((await other.c.post(`/v1/companies/${other.companyId}/people/leave/${id}/decision`, { decision: 'approve' })).status).toBe(404);
       // The database refuses an employee approving their own request, even past the API.
-      await expect(asApp(o.companyId, staff.id, (q) => q(`update leave_requests set status = 'approved', decided_by = $1, decided_at = now() where id = $2`, [staff.id, id]))).rejects.toThrow(/row-level security/);
+      await expect(asApp(o.companyId, staff.id, (q) => q(`update leave_requests set status = 'approved', decided_by = $1, decided_at = now() where id = $2`, [staff.id, id]))).rejects.toThrow(/nobody decides their own leave|row-level security/);
       const done = await hr.c.post(`${base}/people/leave/${id}/decision`, { decision: 'approve', note: 'Enjoy' });
       expect(done.body.status).toBe('approved');
       expect((await hr.c.post(`${base}/people/leave/${id}/decision`, { decision: 'decline' })).status).toBe(409);
@@ -390,6 +450,11 @@ describe('people and payroll', () => {
       // HR asks for their own leave: HR can't approve it, the owner can.
       const mine = await hr.c.post(`${base}/people/me/leave`, { type: 'annual', startDate: '2026-12-28', endDate: '2026-12-29' });
       expect((await hr.c.post(`${base}/people/leave/${mine.body.id}/decision`, { decision: 'approve' })).status).toBe(403);
+      // Nor straight in the database, and HR can't step out of their own record to do it (only the owner unlinks).
+      await expect(asApp(o.companyId, hr.id, (q) => q(`update leave_requests set status = 'approved', decided_by = $1, decided_at = now() where id = $2`, [hr.id, mine.body.id])))
+        .rejects.toThrow(/nobody decides their own leave/);
+      expect((await hr.c.put(`${base}/people/employees/${hrOwnRecord}/account`, { userId: null })).status).toBe(403);
+      // HR still withdraws their own waiting request like anyone else; here it stays for the owner to decide.
       expect((await o.c.post(`${base}/people/leave/${mine.body.id}/decision`, { decision: 'decline', note: 'Month end' })).body.status).toBe('declined');
     });
 
@@ -491,6 +556,54 @@ describe('people and payroll', () => {
       expect(back.body.lines.find((l: { employeeId: string }) => l.employeeId === wanjiru)).toMatchObject({ gross: kes(50_000), net: kes(39_029.15 - 5_000) });
     });
 
+    it('nobody adds or takes off one-off items on their own line, in the API or the database; the owner can', async () => {
+      const runPath = `${base}/payroll/runs/${run}`;
+      // A bonus on their own line.
+      expect((await hr.c.post(`${runPath}/items`, { employeeId: hrOwnRecord, kind: 'bonus', amount: kes(80_000) })).status).toBe(403);
+      await expect(asApp(o.companyId, hr.id, (q) => q(
+        `insert into pay_run_items (company_id, run_id, employee_id, kind, label, amount_minor, created_by) values ($1, $2, $3, 'bonus', 'Bonus', 8000000, $4)`,
+        [o.companyId, run, hrOwnRecord, hr.id]))).rejects.toThrow(/nobody changes their own pay/);
+      // A deduction on their own line, added by the owner: HR can't take it off.
+      const ded = await o.c.post(`${runPath}/items`, { employeeId: hrOwnRecord, kind: 'deduction', label: 'Sacco', amount: kes(1_000) });
+      expect(ded.status).toBe(201);
+      const itemId = ded.body.items.find((i: { employeeId: string }) => i.employeeId === hrOwnRecord).id;
+      expect((await hr.c.del(`${runPath}/items/${itemId}`)).status).toBe(403);
+      await expect(asApp(o.companyId, hr.id, (q) => q(`delete from pay_run_items where id = $1`, [itemId]))).rejects.toThrow(/nobody changes their own pay/);
+      expect((await pg.query(`select 1 from pay_run_items where id = $1`, [itemId])).rows).toHaveLength(1);
+      // The owner can.
+      expect((await o.c.del(`${runPath}/items/${itemId}`)).status).toBe(200);
+      expect((await hr.c.get(runPath)).body.items.some((i: { employeeId: string }) => i.employeeId === hrOwnRecord)).toBe(false);
+    });
+
+    it('approval covers exactly the figures the approver opened', async () => {
+      const runPath = `${base}/payroll/runs/${run}`;
+      const seen = (await o.c.get(runPath)).body;
+      expect(seen.run.version).toMatch(/^[0-9a-f]{64}$/);
+      expect((await hr.c.get(runPath)).body.run.version).toBe(seen.run.version); // the same run gives the same version to everyone
+      // HR adds an item after the owner opened the run: approving what the owner saw is refused.
+      const added = await hr.c.post(`${runPath}/items`, { employeeId: otieno, kind: 'overtime', amount: kes(2_500) });
+      expect(added.body.run.version).not.toBe(seen.run.version);
+      const stale = await approve(o.c, runPath, seen.run.version);
+      expect(stale.status).toBe(409);
+      expect(stale.body.error).toMatchObject({ code: 'RUN_CHANGED' });
+      expect(stale.body.error.message).toMatch(/changed since you opened it/);
+      // Recalculating also changes what is approved.
+      const before = (await o.c.get(runPath)).body.run.version;
+      await o.c.put(`${base}/people/employees/${otieno}/pay`, { basicSalary: kes(121_000), deductions: [{ label: 'HELB', kind: 'helb', amount: kes(3_000) }] });
+      await hr.c.post(`${runPath}/recalculate`);
+      expect((await approve(o.c, runPath, before)).body.error.code).toBe('RUN_CHANGED');
+      // No version, or a made-up one, is refused too.
+      expect((await o.c.post(`${runPath}/approve`)).body.error.code).toBe('INVALID_VERSION');
+      expect((await o.c.post(`${runPath}/approve`, { version: 'latest' })).body.error.code).toBe('INVALID_VERSION');
+      expect((await pg.query<{ status: string }>(`select status from pay_runs where id = $1`, [run])).rows[0]!.status).toBe('draft');
+      expect((await pg.query(`select 1 from journal_entries where company_id = $1 and source_type = 'payroll'`, [o.companyId])).rows).toHaveLength(0);
+      // Put things back as they were for the tests that follow.
+      await o.c.put(`${base}/people/employees/${otieno}/pay`, { basicSalary: kes(120_000), deductions: [{ label: 'HELB', kind: 'helb', amount: kes(3_000) }] });
+      const overtime = (await hr.c.get(runPath)).body.items.find((i: { kind: string }) => i.kind === 'overtime').id;
+      await hr.c.del(`${runPath}/items/${overtime}`);
+      await hr.c.post(`${runPath}/recalculate`);
+    });
+
     it('recalculates a draft after someone’s pay is corrected', async () => {
       await o.c.put(`${base}/people/employees/${hrOwnRecord}/pay`, { basicSalary: kes(100_000) });
       expect((await accountant.c.post(`${base}/payroll/runs/${run}/recalculate`)).status).toBe(403);
@@ -509,7 +622,7 @@ describe('people and payroll', () => {
 
     it('refuses to approve when someone’s deductions are more than their pay', async () => {
       const item = await hr.c.post(`${base}/payroll/runs/${run}/items`, { employeeId: wanjiru, kind: 'deduction', label: 'Laptop', amount: kes(60_000) });
-      const res = await o.c.post(`${base}/payroll/runs/${run}/approve`);
+      const res = await approve(o.c, `${base}/payroll/runs/${run}`);
       expect(res.status).toBe(422);
       expect(res.body.error.code).toBe('NEGATIVE_NET_PAY');
       await hr.c.del(`${base}/payroll/runs/${run}/items/${item.body.items.find((i: { kind: string }) => i.kind === 'deduction').id}`);
@@ -520,7 +633,7 @@ describe('people and payroll', () => {
       expect(before.body.can.approve).toBe(true);
       expect(before.body.can.approveNote).toBeNull();
       const t = before.body.totals;
-      const res = await o.c.post(`${base}/payroll/runs/${run}/approve`);
+      const res = await approve(o.c, `${base}/payroll/runs/${run}`, before.body.run.version);
       expect(res.status).toBe(200);
       expect(res.body.run).toMatchObject({ status: 'approved', selfApproved: false, preparedBy: 'hr', approvedBy: 'Ian Owner' });
       const { rows } = await pg.query<{ account_code: string; d: string; c: string }>(
@@ -584,7 +697,7 @@ describe('people and payroll', () => {
       await expect(asApp(o.companyId, o.userId, (q) => q(
         `update pay_runs set status = 'approved', approved_by = $1, approved_at = now(), journal_entry_id = (select journal_entry_id from pay_runs where status = 'approved' limit 1) where id = $2`,
         [o.userId, nov.body.run.id]))).rejects.toThrow();
-      const ok = await second.c.post(`${base}/payroll/runs/${nov.body.run.id}/approve`);
+      const ok = await approve(second.c, `${base}/payroll/runs/${nov.body.run.id}`);
       expect(ok.body.run).toMatchObject({ status: 'approved', selfApproved: false });
       await pg.query(`update memberships set status = 'removed' where user_id = $1`, [second.id]);
     });
@@ -595,7 +708,7 @@ describe('people and payroll', () => {
       expect(e.status).toBe(201);
       const r = await other.c.post(`${base2}/payroll/runs`, { period: '2026-12' });
       expect(r.body.can.approveNote).toMatch(/one person did both/);
-      const done = await other.c.post(`${base2}/payroll/runs/${r.body.run.id}/approve`);
+      const done = await approve(other.c, `${base2}/payroll/runs/${r.body.run.id}`, r.body.run.version);
       expect(done.body.run).toMatchObject({ status: 'approved', selfApproved: true });
       const audit = (await pg.query<{ detail: { selfApproved: boolean } }>(`select detail from audit_log where company_id = $1 and action = 'payroll.run_approved'`, [other.companyId])).rows[0]!;
       expect(audit.detail.selfApproved).toBe(true);
@@ -614,7 +727,7 @@ describe('people and payroll', () => {
       // A new run for a locked month is refused at once.
       expect((await locked.c.post(`${b}/payroll/runs`, { period: '2026-11' })).body.error.code).toBe('PERIOD_LOCKED');
       // A draft made before the lock can't be approved into it.
-      const res = await locked.c.post(`${b}/payroll/runs/${oct.body.run.id}/approve`);
+      const res = await approve(locked.c, `${b}/payroll/runs/${oct.body.run.id}`);
       expect(res.status).toBe(422);
       expect(res.body.error.code).toBe('PERIOD_LOCKED');
       expect((await pg.query<{ status: string }>(`select status from pay_runs where id = $1`, [oct.body.run.id])).rows[0]!.status).toBe('draft');
@@ -623,7 +736,7 @@ describe('people and payroll', () => {
       expect((await locked.c.post(`${b}/payroll/runs/${oct.body.run.id}/cancel`)).body.status).toBe('cancelled');
       // Payments into a locked period are refused too.
       const dec = await locked.c.post(`${b}/payroll/runs`, { period: '2026-12' });
-      await locked.c.post(`${b}/payroll/runs/${dec.body.run.id}/approve`);
+      expect((await approve(locked.c, `${b}/payroll/runs/${dec.body.run.id}`)).status).toBe(200);
       await locked.c.post(`${b}/books/lock`, { through: '2026-12-05' });
       const pay = await locked.c.post(`${b}/payroll/runs/${dec.body.run.id}/payments`, { kind: 'net_pay', date: '2026-12-04', channel: 'bank', amount: kes(100) });
       expect(pay.status).toBe(422);
@@ -759,6 +872,8 @@ describe('people and payroll', () => {
     });
 
     it('limits how many files one person takes in a minute', async () => {
+      // Someone not signed in is refused before the limit is counted, however often they try.
+      for (let i = 0; i < RETURNS_PER_MINUTE + 2; i++) expect((await new Client().get(`${base}/payroll/runs/${run}/returns/nssf`)).status).toBe(401);
       let last = 200;
       for (let i = 0; i < RETURNS_PER_MINUTE; i++) last = (await o.c.get(`${base}/payroll/runs/${run}/returns/nssf`)).status;
       expect(last).toBe(429);
@@ -770,6 +885,81 @@ describe('people and payroll', () => {
       expect(csvCell('Wanjiru, K')).toBe('"Wanjiru, K"');
       expect(csvCell(null)).toBe('');
       expect(csvCell(12.5)).toBe('12.5');
+    });
+  });
+
+  describe('part of a month', () => {
+    it('pays starters and leavers for the calendar days they worked, before tax, at the band edges; the payslip shows the days', async () => {
+      const p = await onboard('owner@partmonth.co.ke', 'Part Month Ltd');
+      const b = `/v1/companies/${p.companyId}`;
+      const add = async (name: string, extra: Record<string, unknown>) => {
+        const res = await p.c.post(`${b}/people/employees`, person(name, extra));
+        expect(res.status).toBe(201);
+        return res.body.employee.id as string;
+      };
+      // November 2026 has 30 days: a starter on the 15th is paid for 16 of them, a leaver on the 10th for 10.
+      await add('Starter Lower', { startDate: '2026-11-15', pay: { basicSalary: kes(15_000), allowances: [{ label: 'House allowance', amount: kes(1_875) }] } });
+      await add('Starter Band', { startDate: '2026-11-15', pay: { basicSalary: kes(50_139.28) } });
+      const upper = await add('Leaver Upper', { pay: { basicSalary: kes(300_000), allowances: [{ label: 'House allowance', amount: kes(24_000) }] } });
+      const band = await add('Leaver Band', { pay: { basicSalary: kes(108_076.86) } });
+      await add('Contract Ends', { contractType: 'fixed_term', endDate: '2026-11-20', pay: { basicSalary: kes(30_000) } });
+      await add('Whole Month', { pay: { basicSalary: kes(50_000) } });
+      for (const [id, name] of [[upper, 'Leaver Upper'], [band, 'Leaver Band']] as const) {
+        expect((await p.c.put(`${b}/people/employees/${id}`, person(name, { status: 'left', leftOn: '2026-11-10', leftReason: 'Resigned' }))).status).toBe(200);
+      }
+      const res = await p.c.post(`${b}/payroll/runs`, { period: '2026-11' });
+      expect(res.status).toBe(201);
+      const pack = payrollRulesFor('2026-11-30');
+      const by = Object.fromEntries(res.body.lines.map((l: { employee: { name: string } }) => [l.employee.name, l]));
+      /** The line must be exactly the rule pack's sums on the pay for the days worked. */
+      const worked = (name: string, basic: number, allowances: number, days: { from: string; to: string; worked: number }) => {
+        const r = calculatePay({ basicMinor: basic, allowancesMinor: allowances }, pack);
+        expect(by[name], name).toMatchObject({
+          basic, gross: r.gross, nssf: r.nssf.employee, nssfEmployer: r.nssf.employer, shif: r.shif, housingLevy: r.housingLevy.employee,
+          housingLevyEmployer: r.housingLevy.employer, taxablePay: r.taxablePay, paye: r.paye, otherDeductions: 0, net: r.netPay,
+        });
+        expect(by[name].detail.days, name).toEqual({ ...days, inMonth: 30 });
+        return r;
+      };
+      // At the NSSF lower earnings limit: 8,000 + 1,000 = 9,000 for 16 days. A full month (16,875) would have paid Tier II too.
+      const lower = worked('Starter Lower', kes(8_000), kes(1_000), { from: '2026-11-15', to: '2026-11-30', worked: 16 });
+      expect(lower.gross).toBe(kes(9_000));
+      expect(lower.nssf).toMatchObject({ tier1: kes(540), tier2: 0 });
+      expect(by['Starter Lower'].detail.earnings).toEqual([{ label: 'Basic salary', amount: kes(8_000) }, { label: 'House allowance', amount: kes(1_000) }]);
+      expect(calculatePay({ basicMinor: kes(15_000), allowancesMinor: kes(1_875) }, pack).nssf.tier2).toBeGreaterThan(0);
+      // At the top of the 10% band: taxable pay exactly 24,000, so the relief wipes out the tax.
+      const top10 = worked('Starter Band', kes(26_740.95), 0, { from: '2026-11-15', to: '2026-11-30', worked: 16 });
+      expect(top10.taxablePay).toBe(kes(24_000));
+      expect(top10.taxBands).toEqual([{ rate: 1000, onMinor: kes(24_000), taxMinor: kes(2_400) }]);
+      expect(by['Starter Band'].paye).toBe(0);
+      // At the NSSF upper earnings limit: 100,000 + 8,000 = 108,000 for 10 days.
+      const upperLine = worked('Leaver Upper', kes(100_000), kes(8_000), { from: '2026-11-01', to: '2026-11-10', worked: 10 });
+      expect(upperLine.nssf).toMatchObject({ tier1: kes(540), tier2: kes(5_940) });
+      // At the top of the 25% band: taxable pay exactly 32,333; nothing at 30%.
+      const top25 = worked('Leaver Band', kes(36_025.62), 0, { from: '2026-11-01', to: '2026-11-10', worked: 10 });
+      expect(top25.taxablePay).toBe(kes(32_333));
+      expect(top25.taxBands.map((x) => [x.rate, x.onMinor])).toEqual([[1000, kes(24_000)], [2500, kes(8_333)]]);
+      // A fixed-term contract that ends on the 20th, and someone paid for the whole month.
+      worked('Contract Ends', kes(20_000), 0, { from: '2026-11-01', to: '2026-11-20', worked: 20 });
+      worked('Whole Month', kes(50_000), 0, { from: '2026-11-01', to: '2026-11-30', worked: 30 });
+      // The run says why, and no longer suggests taking days off after tax.
+      const notes = res.body.notes.map((n: { name: string; note: string }) => `${n.name}: ${n.note}`).join('\n');
+      expect(notes).toMatch(/Starter Lower: Part of the month \(started on 2026-11-15\): basic pay and allowances are for 16 of 30 days, before tax/);
+      expect(notes).toMatch(/Leaver Upper: Part of the month \(last day 2026-11-10\): basic pay and allowances are for 10 of 30 days/);
+      expect(notes).not.toMatch(/one-off deduction|full month/);
+      expect(notes).not.toMatch(/Whole Month: Part/);
+      // Approved: salaries are what was earned, and nothing is owed on to anyone as "other deductions".
+      const done = await approve(p.c, `${b}/payroll/runs/${res.body.run.id}`, res.body.run.version);
+      expect(done.status).toBe(200);
+      const { rows } = await pg.query<{ account_code: string; v: string }>(
+        `select l.account_code, sum(l.debit_minor - l.credit_minor)::text as v from journal_lines l where l.entry_id = $1 group by 1`, [done.body.run.journalEntryId]);
+      const acct = Object.fromEntries(rows.map((r) => [r.account_code, Number(r.v)]));
+      expect(acct['6000']).toBe(kes(9_000 + 26_740.95 + 108_000 + 36_025.62 + 20_000 + 50_000));
+      expect(acct['2010']).toBeUndefined();
+      // The payslip shows the days paid.
+      const slip = await p.c.get(`${b}/payroll/runs/${res.body.run.id}/payslips/${by['Starter Lower'].id}`);
+      expect(slip.body.detail.days).toEqual({ from: '2026-11-15', to: '2026-11-30', worked: 16, inMonth: 30 });
+      expect(slip.body).toMatchObject({ basic: kes(8_000), gross: kes(9_000) });
     });
   });
 

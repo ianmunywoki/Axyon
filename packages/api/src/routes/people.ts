@@ -61,16 +61,17 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: Deps, inCompany
   app.post(`${base}/payroll/runs/:runId/items`, async (req, reply) =>
     reply.status(201).send(await inCompany(req, (sql, actor) => addPayRunItem(sql, deps, actor, param(req, 'runId'), body(req)))));
   app.delete(`${base}/payroll/runs/:runId/items/:itemId`, async (req) => inCompany(req, (sql, actor) => removePayRunItem(sql, deps, actor, param(req, 'runId'), param(req, 'itemId'))));
-  app.post(`${base}/payroll/runs/:runId/approve`, async (req) => inCompany(req, (sql, actor) => approvePayRun(sql, deps, actor, param(req, 'runId'))));
+  app.post(`${base}/payroll/runs/:runId/approve`, async (req) => inCompany(req, (sql, actor) => approvePayRun(sql, deps, actor, param(req, 'runId'), body(req))));
   app.post(`${base}/payroll/runs/:runId/cancel`, async (req) => inCompany(req, (sql, actor) => cancelPayRun(sql, deps, actor, param(req, 'runId'))));
   app.post(`${base}/payroll/runs/:runId/payments`, async (req, reply) =>
     reply.status(201).send(await inCompany(req, (sql, actor) => recordPayrollPayment(sql, deps, actor, param(req, 'runId'), body(req)))));
   app.get(`${base}/payroll/runs/:runId/payslips/:lineId`, async (req) => inCompany(req, (sql, actor) => getPayslip(sql, actor, param(req, 'runId'), param(req, 'lineId'))));
 
   // A file of everyone's pay and ID numbers: a few a minute for each person, and each one is written to the audit log.
-  app.get(`${base}/payroll/runs/:runId/returns/:kind`, async (req) => {
-    const key = `${req.session?.userId ?? 'none'}:${param(req, 'companyId').toLowerCase().slice(0, 36)}`;
-    if (!allow(`pr:${key}`, RETURNS_PER_MINUTE)) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
-    return inCompany(req, (sql, actor) => payrollReturn(sql, actor, param(req, 'runId'), param(req, 'kind')));
-  });
+  // Counted once sign-in and membership are checked (inside inCompany), per person and company, so a
+  // caller who is not signed in can't add limiter keys.
+  app.get(`${base}/payroll/runs/:runId/returns/:kind`, async (req) => inCompany(req, (sql, actor) => {
+    if (!allow(`pr:${actor.userId}:${actor.companyId}`, RETURNS_PER_MINUTE)) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
+    return payrollReturn(sql, actor, param(req, 'runId'), param(req, 'kind'));
+  }));
 }

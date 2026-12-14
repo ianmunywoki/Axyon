@@ -21,7 +21,7 @@ export default function PayRunPage() {
   const router = useRouter();
   const { can } = useCompany();
   const base = `/v1/companies/${companyId}/payroll/runs/${runId}`;
-  const { data, error, setData } = useApi<PayRunDetail>(base);
+  const { data, error, setData, reload } = useApi<PayRunDetail>(base);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<'approve' | 'cancel' | null>(null);
@@ -109,7 +109,7 @@ export default function PayRunPage() {
           <tbody>
             {data.lines.map((l) => (
               <tr key={l.id}>
-                <td>{l.employee.name}<span className="code" style={{ display: 'block' }}>{l.employee.number}{!l.employee.kraPin && <span style={{ color: 'var(--warning-ink)' }}> · no KRA PIN</span>}</span></td>
+                <td>{l.employee.name}<span className="code" style={{ display: 'block' }}>{l.employee.number}{l.detail.days && l.detail.days.worked < l.detail.days.inMonth && ` · ${l.detail.days.worked} of ${l.detail.days.inMonth} days`}{!l.employee.kraPin && <span style={{ color: 'var(--warning-ink)' }}> · no KRA PIN</span>}</span></td>
                 <td className="num figure">{formatMoney(l.gross)}</td>
                 <td className="num figure">{formatMoney(l.paye)}</td>
                 <td className="num figure">{formatMoney(l.nssf)}</td>
@@ -224,7 +224,11 @@ export default function PayRunPage() {
       {confirm === 'approve' && (
         <ConfirmDialog title={`Approve payroll for ${monthName(run.period)}?`} confirm="Approve and post"
           body={<>This posts {fig(t.gross + employerCost)} of staff costs to the books, dated {formatDate(run.journalDate)}, and lets each person see their payslip. It can’t be changed afterwards.{!data.rulePack.reviewed && ' The tax figures are still a draft, not reviewed by an accountant.'}</>}
-          onCancel={() => setConfirm(null)} onConfirm={async () => { await call('/approve', 'POST'); setConfirm(null); }} />
+          onCancel={() => setConfirm(null)} onConfirm={async () => {
+            // The approval covers exactly the figures on this page. If the run changed since, the API refuses and the page shows the new figures.
+            if (!(await call('/approve', 'POST', { version: run.version }))) reload();
+            setConfirm(null);
+          }} />
       )}
       {confirm === 'cancel' && (
         <ConfirmDialog danger title="Cancel this pay run?" confirm="Cancel the run" body="The draft is dropped and nothing is posted. You can create the month again."
