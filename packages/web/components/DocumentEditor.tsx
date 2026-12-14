@@ -82,6 +82,8 @@ function Editor({ kind }: { kind: EditorKind }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [restored, setRestored] = useState(false);
+  // A quote started from a won deal (?deal=): the client is the deal's and the quote is linked to it.
+  const [deal, setDeal] = useState<{ id: string; title: string } | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   const ready = useRef(false);
 
@@ -104,7 +106,29 @@ function Editor({ kind }: { kind: EditorKind }) {
     const loadClient = (id: string) =>
       api<ClientSummary[]>(`/v1/companies/${companyId}/clients`).then((all) => all.find((c) => c.id === id) ?? null);
 
+    const fromDeal = isQuote ? params.get('deal') : null;
     (async () => {
+      if (fromDeal) {
+        const d = await api<{ dealId: string; clientId: string; lines: { description: string; quantity: number; rate: number; vat: VatCode; division?: string }[] }>(
+          `/v1/companies/${companyId}/crm/deals/${encodeURIComponent(fromDeal)}/quote-draft`,
+        ).catch((err) => {
+          setError(err instanceof ApiError ? err.message : 'The deal could not be loaded.');
+          return null;
+        });
+        if (d) {
+          setDeal({ id: d.dealId, title: d.lines[0]?.description ?? '' });
+          setClient(await loadClient(d.clientId));
+          setLines(d.lines.map((l) => ({
+            ...blankLine(l.division ?? ''),
+            description: l.description,
+            quantity: String(l.quantity),
+            rate: (l.rate / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+            vat: l.vat,
+          })));
+        }
+        // Not kept as this device's draft: a quote for a deal is finished from the deal.
+        return;
+      }
       if (from) {
         const inv = await api<InvoiceDetail>(`/v1/companies/${companyId}/${params.get('fromQuote') ? 'quotes' : 'invoices'}/${from}`).catch(() => null);
         if (inv) {
@@ -268,7 +292,7 @@ function Editor({ kind }: { kind: EditorKind }) {
     setBusy(true);
     setError(null);
     try {
-      const created = await api<{ id: string }>(`/v1/companies/${companyId}/${isQuote ? 'quotes' : 'invoices'}`, {
+      const created = await api<{ id: string }>(deal ? `/v1/companies/${companyId}/crm/deals/${deal.id}/quote` : `/v1/companies/${companyId}/${isQuote ? 'quotes' : 'invoices'}`, {
         method: 'POST',
         body: {
           clientId: client!.id,
@@ -324,7 +348,14 @@ function Editor({ kind }: { kind: EditorKind }) {
         <ErrorNote message={error} />
 
         <section className="stack" style={{ gap: 14 }}>
-          <ClientPicker companyId={companyId} value={client} onChange={choose} canCreate={can('clients:create')} />
+          {deal ? (
+            <p className="small muted">For the won deal “{deal.title}”: the quote goes to the deal’s client and stays linked to the deal.</p>
+          ) : null}
+          {deal && client ? (
+            <div className="input input-static" aria-label="Client">{client.name} <span className="code" style={{ marginLeft: 8 }}>{client.code}</span></div>
+          ) : (
+            <ClientPicker companyId={companyId} value={client} onChange={choose} canCreate={can('clients:create')} />
+          )}
         </section>
 
         <section className="editor-meta">

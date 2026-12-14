@@ -1,7 +1,7 @@
 import type { Sql } from '../db.js';
 import { forbidden, notFound } from '../errors.js';
 
-export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills', 'pettycash', 'claims', 'hr', 'payroll'] as const;
+export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills', 'pettycash', 'claims', 'hr', 'payroll', 'crm'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -24,11 +24,12 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       ['claims', 'view'], ['claims', 'create'], ['claims', 'edit'], ['claims', 'approve'],
       // To post and check the payroll journals. Not hr: the Accountant reads pay runs, never people records.
       ['payroll', 'view'],
+      ['crm', 'view'],
     ],
   },
   {
     name: 'Viewer',
-    grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['reports', 'view'], ['bills', 'view'], ['pettycash', 'view'], ['claims', 'view']],
+    grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['reports', 'view'], ['bills', 'view'], ['pettycash', 'view'], ['claims', 'view'], ['crm', 'view']],
   },
   // People records and leave, and preparing payroll. Approving a pay run stays with the Owner.
   {
@@ -37,6 +38,8 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
   },
   // No permissions: a seat for an employee who only sees their own record, payslips and leave.
   { name: 'Employee', grants: [] },
+  // Leads, deals and follow-ups, and turning a qualified lead into a client. No invoices, money or books.
+  { name: 'Sales', grants: [['crm', 'view'], ['crm', 'create'], ['crm', 'edit'], ['clients', 'view'], ['clients', 'create']] },
 ];
 
 export interface Actor {
