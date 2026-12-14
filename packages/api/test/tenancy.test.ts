@@ -12,6 +12,7 @@ import { NOT_A_TERMINAL, runProvision, terminalIo, type ProvisionIo } from '../s
 import { SecretBox } from '../src/security/crypto.js';
 import { totp } from '../src/security/totp.js';
 import { PROVISION_LOCK, provisionCompany } from '../src/services/onboarding.js';
+import { SYSTEM_ROLES } from '../src/services/permissions.js';
 import { canonicalEmail, ConfigError, describeTenancy, emailAllowed, emailDomain, OPEN_PLATFORM, tenancyFromEnv, type Tenancy } from '../src/tenancy.js';
 
 // Who may hold an account on a deployment, and the private deployment that runs one company
@@ -570,7 +571,7 @@ describe('a private deployment: one company, set up from the server, never charg
     );
     expect(rows).toEqual([{
       legal_name: 'RADD Limited', kra_pin: 'P051234567A', owner: 'ian@radd.co.ke', role: 'Owner',
-      plan: 'enterprise', status: 'active', trial_ends_at: null, no_charge: true, billing_email: 'ian@radd.co.ke', roles: 3, chart: true,
+      plan: 'enterprise', status: 'active', trial_ends_at: null, no_charge: true, billing_email: 'ian@radd.co.ke', roles: SYSTEM_ROLES.length, chart: true,
     }]);
     const { rows: log } = await pg.query<{ detail: Record<string, unknown>; actor_id: string }>(`select detail, actor_id from audit_log where action = 'company.created'`);
     expect(log).toEqual([{ actor_id: ownerId, detail: { plan: 'enterprise', noCharge: true, provisioned: true } }]);

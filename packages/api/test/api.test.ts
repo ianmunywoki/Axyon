@@ -9,6 +9,7 @@ import { defaultDeps } from '../src/deps.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
+import { SYSTEM_ROLES } from '../src/services/permissions.js';
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 let nowMs = Date.parse('2026-11-19T08:00:00Z');
@@ -90,7 +91,8 @@ describe('sign-up and sign-in', () => {
               (select s.status from subscriptions s join companies c on c.subscription_id = s.id where c.id = $1) as status`,
       [res.body.companyId],
     );
-    expect(rows[0]).toMatchObject({ roles: 3, status: 'trialing' });
+    // Every system role (Owner, Accountant, Viewer, Sales and any added since).
+    expect(rows[0]).toMatchObject({ roles: SYSTEM_ROLES.length, status: 'trialing' });
     expect(rows[0]!.accounts).toBeGreaterThan(80);
   });
 
