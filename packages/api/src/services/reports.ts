@@ -808,7 +808,7 @@ export async function cashFlow(sql: Sql, deps: Deps, actor: Actor, opts: { from?
       where ${CASH} group by a.code, a.name order by a.code`,
     [to],
   );
-  const LABEL: Record<string, string> = { receipt: 'clients', bill_payment: 'suppliers', settlement: 'transfers', payroll: 'payroll' };
+  const LABEL: Record<string, string> = { receipt: 'clients', bill_payment: 'suppliers', settlement: 'transfers', transfer: 'transfers', payroll: 'payroll' };
   const months = new Map<string, { month: string; clients: number; suppliers: number; payroll: number; transfers: number; other: number; in: number; out: number }>();
   for (let m = from.slice(0, 7); m <= to.slice(0, 7); ) {
     months.set(m, { month: m, clients: 0, suppliers: 0, payroll: 0, transfers: 0, other: 0, in: 0, out: 0 });

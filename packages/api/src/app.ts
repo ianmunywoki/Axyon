@@ -22,6 +22,7 @@ import { queryText } from './services/validate.js';
 import { assertCanImport, confirmImport, importStatus, importTemplate, kindFromPath, previewImport, reverseOpeningBalances, type ImportBody } from './services/imports.js';
 import { signUp } from './services/onboarding.js';
 import { loadActor, type Actor } from './services/permissions.js';
+import { registerPettyCashRoutes } from './routes/pettycash.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -690,6 +691,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     const bill = await inCompany(req, (sql, actor) => payBill(sql, deps, actor, billId, (req.body ?? {}) as Parameters<typeof payBill>[4]));
     return reply.status(201).send(bill);
   });
+
+  registerPettyCashRoutes(app, deps, { inCompany, fullSession, rateLimiter });
 
   // ------------------------------------------------------------------ quotes
 

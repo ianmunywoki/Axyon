@@ -1,6 +1,6 @@
 'use client';
 
-import { BarChart3, Building2, Check, FileText, Home, LogOut, Receipt, Search, Settings, ShieldCheck, Users } from 'lucide-react';
+import { BarChart3, Building2, Check, FileText, HandCoins, Home, LogOut, Receipt, Search, Settings, ShieldCheck, Users } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
@@ -165,6 +165,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
                     <div style={{ height: 1, background: 'var(--line)', margin: '6px 4px' }} />
                   </>
                 )}
+                <Link role="menuitem" href={`${base}/claims`}><HandCoins size={16} aria-hidden /> My claims</Link>
                 <Link role="menuitem" href={`${base}/settings/security`}><ShieldCheck size={16} aria-hidden /> Sign-in and security</Link>
                 <button role="menuitem" onClick={signOut}><LogOut size={16} aria-hidden /> Sign out</button>
                 <div className="menu-axyon"><AxyonLogo kind="symbol" height={16} alt="" /> Axyon by RADD</div>
