@@ -778,6 +778,8 @@ export interface ImportStatus {
   numbers: { document: 'invoice' | 'quote' | 'credit_note'; year: number; next: string }[];
   lockedThrough: string | null;
   can: Record<ImportKind, boolean>;
+}
+
 // ------------------------------------------------- recurring invoices, month end
 
 export interface RecurringSchedule {
