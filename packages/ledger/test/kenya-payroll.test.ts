@@ -113,6 +113,16 @@ describe('a month’s pay, worked through', () => {
     expect(r.netPay).toBe(kes(net));
   });
 
+  // Cross-check 6, a second publisher: PaybillKE, "KRA tax rates 2026" (https://paybillke.com/guides/kra-tax-rates-2026,
+  // 25 Oct 2026, read 10 Dec 2026). Gross 100,000: NSSF 6,000, SHIF 2,750, housing levy 1,500, taxable pay 89,750,
+  // tax 21,708 less 2,400 relief = PAYE 19,308, net pay 70,442. It rounds to the shilling; Axyon keeps the cents.
+  it('gross 100,000 matches a second published example, to the shilling', () => {
+    const r = pay(100_000);
+    expect(Math.round(r.taxBeforeRelief / 100)).toBe(21_708);
+    expect(Math.round(r.paye / 100)).toBe(19_308);
+    expect(Math.round(r.netPay / 100)).toBe(70_442);
+  });
+
   it('nothing paid, nothing deducted', () => {
     const r = pay(0);
     expect([r.gross, r.shif, r.nssf.employee, r.paye, r.nita, r.netPay, r.employerCost]).toEqual([0, 0, 0, 0, 0, 0, 0]);
