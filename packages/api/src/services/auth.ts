@@ -1,6 +1,6 @@
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, tooMany, unauthorised } from '../errors.js';
-import { clientAddress, type ClientAddress } from '../security/client-address.js';
+import { clientAddress, recordedAddress, type ClientAddress } from '../security/client-address.js';
 import { newToken, tokenHash } from '../security/crypto.js';
 import { brokenPasswordRule, burnPasswordCheck, hashPassword, MAX_PASSWORD_LENGTH, MIN_DISTINCT_CHARACTERS, MIN_PASSWORD_LENGTH, verifyPassword, type PasswordRule } from '../security/password.js';
 import { newRecoveryCodes, normaliseRecoveryCode } from '../security/recovery.js';
@@ -52,7 +52,7 @@ async function createSession(sql: Sql, deps: Deps, userId: string, passwordVersi
   await sql.query(
     `insert into sessions (token_hash, user_id, mfa_passed, second_step_method, mfa_passed_at, created_at, last_seen_at, expires_at, ip, user_agent, password_version)
      values (decode($1, 'hex'), $2::uuid, $3, $4, case when $3 then coalesce($9::timestamptz, $5::timestamptz) end, $5::timestamptz, $5::timestamptz, $6::timestamptz, $7, $8, $10::int)`,
-    [hex(tokenHash(token)), userId, secondStep !== null, secondStep, now.toISOString(), new Date(now.getTime() + deps.session.maxAgeMs).toISOString(), meta.ip ?? null, meta.userAgent?.slice(0, 300) ?? null, passedAt ?? null, passwordVersion],
+    [hex(tokenHash(token)), userId, secondStep !== null, secondStep, now.toISOString(), new Date(now.getTime() + deps.session.maxAgeMs).toISOString(), recordedAddress(meta.ip), meta.userAgent?.slice(0, 300) ?? null, passedAt ?? null, passwordVersion],
   );
   return token;
 }
@@ -304,7 +304,7 @@ async function spendRecoveryCode(sql: Sql, deps: Deps, userId: string, normalise
 async function auditUser(sql: Sql, deps: Deps, userId: string, action: string, detail: Record<string, unknown>, meta: RequestMeta): Promise<void> {
   await sql.query(
     `insert into user_audit_log (user_id, action, detail, ip, user_agent, at) values ($1::uuid, $2, $3::jsonb, $4, $5, $6::timestamptz)`,
-    [userId, action, JSON.stringify(detail), meta.ip ?? null, meta.userAgent?.slice(0, 300) ?? null, deps.now().toISOString()],
+    [userId, action, JSON.stringify(detail), recordedAddress(meta.ip), meta.userAgent?.slice(0, 300) ?? null, deps.now().toISOString()],
   );
 }
 
@@ -343,6 +343,42 @@ export interface MfaResult {
   token: string;
   /** Only when this code finished setting up the authenticator: the first recovery codes, to show once. */
   recoveryCodes?: string[];
+  /** Only at sign-in, and only when there were any: wrong codes entered since the person last signed in. */
+  sinceLastSignIn?: SinceLastSignIn;
+}
+
+/** What happened to the person's sign-in between their last sign-in and this one. */
+export interface SinceLastSignIn {
+  /** Wrong codes of any kind (authenticator or recovery, at sign-in or at an extra check). */
+  wrongCodes: number;
+  /** How many times they paused sign-in. */
+  pauses: number;
+}
+
+/** Entries in the person's audit log that are a wrong code, counted towards the pause (refuseCode). */
+const WRONG_CODE = `(l.action in ('mfa.code_refused', 'mfa.recovery_code_refused', 'recovery_codes.regenerate_refused')
+  or (l.action in ('mfa.authenticator_replace_refused', 'password.change_refused') and l.detail->>'reason' in ('code', 'recovery_code')))`;
+
+/**
+ * Wrong codes entered for this person after their last sign-in and before this one began (when its
+ * password was accepted), and the pauses they caused (review of 34d7183, L15). A passed second step
+ * starts the count of wrong codes in a row again, so someone who has the password could make 4
+ * guesses between each of the owner's sign-ins without ever causing a pause; this is how the owner
+ * hears of them. Read from the person's own audit log, so nothing new is stored. Wrong codes typed
+ * during this sign-in, the person's own slips, are not counted.
+ */
+async function sinceLastSignIn(sql: Sql, session: Session): Promise<SinceLastSignIn | undefined> {
+  const { rows } = await sql.query<{ wrong: number; pauses: number }>(
+    `with this as (select created_at as began from sessions where id = $2::uuid),
+          last as (select max(s.mfa_passed_at) as at from sessions s, this where s.user_id = $1::uuid and s.mfa_passed_at < this.began)
+     select count(*) filter (where ${WRONG_CODE})::int as wrong,
+            count(*) filter (where l.action = 'account.locked')::int as pauses
+       from user_audit_log l, this, last
+      where l.user_id = $1::uuid and l.at < this.began and (last.at is null or l.at > last.at)`,
+    [session.userId, session.id],
+  );
+  const r = rows[0];
+  return r && r.wrong > 0 ? { wrongCodes: r.wrong, pauses: r.pauses } : undefined;
 }
 
 /**
@@ -371,8 +407,10 @@ export async function verifyMfa(deps: Deps, session: Session, code: string, meta
       await auditUser(sql, deps, session.userId, 'mfa.enabled', { method: 'totp' }, meta);
       await auditUser(sql, deps, session.userId, 'recovery_codes.created', { count: recoveryCodes.length, reason: 'mfa_setup' }, meta);
     }
+    // At sign-in (not at set-up, which has no sign-in before it): any wrong codes since the last one.
+    const since = recoveryCodes ? undefined : await sinceLastSignIn(sql, session);
     const token = await passSecondStep(sql, deps, session, 'totp', meta);
-    return recoveryCodes ? { token, recoveryCodes } : { token };
+    return { token, ...(recoveryCodes ? { recoveryCodes } : {}), ...(since ? { sinceLastSignIn: since } : {}) };
   });
   // Thrown after the transaction, so the failed attempt stays counted.
   if (!result) throw unauthorised('INVALID_CODE', 'That code did not work. Check your authenticator app and try again.');
@@ -385,7 +423,7 @@ export async function verifyMfa(deps: Deps, session: Session, code: string, meta
  * lockout as wrong authenticator codes. Someone using a recovery code has usually lost a device, so
  * every other session ends: the lost phone's included.
  */
-export async function verifyRecoveryCode(deps: Deps, session: Session, code: unknown, meta: RequestMeta): Promise<{ token: string; remaining: number; signedOutOthers: number }> {
+export async function verifyRecoveryCode(deps: Deps, session: Session, code: unknown, meta: RequestMeta): Promise<{ token: string; remaining: number; signedOutOthers: number; sinceLastSignIn?: SinceLastSignIn }> {
   const normalised = normaliseRecoveryCode(code);
   const result = await deps.db.run('axyon_auth', {}, async (sql) => {
     const cred = await lockSecondStep(sql, session);
@@ -400,7 +438,8 @@ export async function verifyRecoveryCode(deps: Deps, session: Session, code: unk
     await sql.query(`update user_credentials set ${CLEAR_FAILURES} where user_id = $1::uuid`, [session.userId]);
     const signedOutOthers = await endOtherSessions(sql, deps, session);
     await auditUser(sql, deps, session.userId, 'mfa.recovery_code_used', { remaining, signedOutOthers }, meta);
-    return { token: await passSecondStep(sql, deps, session, 'recovery_code', meta), remaining, signedOutOthers };
+    const since = await sinceLastSignIn(sql, session);
+    return { token: await passSecondStep(sql, deps, session, 'recovery_code', meta), remaining, signedOutOthers, ...(since ? { sinceLastSignIn: since } : {}) };
   });
   if (!result) throw unauthorised('INVALID_RECOVERY_CODE', 'That recovery code did not work. Check it and try again. Each code works only once.');
   return result;

@@ -10,7 +10,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useCompany } from '@/components/Shell';
 import { api, type BillSummary, type ClientSummary, type InvoiceSummary, type QuoteSummary, type SupplierSummary } from '@/lib/api';
 import { formatMoney, todayIso } from '@/lib/money';
-import { addRecent, liveRecents, mergeById, parseRecents, type RecentRef, serializeRecents } from '@/lib/recents';
+import { confirmLeave, pageHeld } from '@/lib/leaveGuard';
+import { addRecent, liveRecents, mergeById, parseRecents, type RecentRef, serializeRecents, stripOldRecents } from '@/lib/recents';
 import { onSessionEnd } from '@/lib/session';
 
 /* ------------------------------------------------------------------ public */
@@ -472,27 +473,14 @@ function pushRecent(companyId: string, userId: string, r: RecentRef) {
   }
 }
 
-/** Recents written before only ids were kept carried names, amounts and PINs: keep the ids only. */
-function stripOldRecents() {
+// Recents written before only ids were kept carried names, amounts and PINs: keep the ids only.
+if (typeof window !== 'undefined') {
   try {
-    for (const key of Object.keys(localStorage)) {
-      if (!key.startsWith('axyon.recent.')) continue;
-      const raw = localStorage.getItem(key);
-      if (!raw || !raw.includes('"label"')) continue;
-      let by: unknown;
-      try {
-        by = (JSON.parse(raw) as { by?: unknown } | null)?.by;
-      } catch {
-        by = null;
-      }
-      if (typeof by === 'string') localStorage.setItem(key, serializeRecents(by, parseRecents(raw, by)));
-      else localStorage.removeItem(key);
-    }
+    stripOldRecents(localStorage);
   } catch {
     /* storage blocked */
   }
 }
-if (typeof window !== 'undefined') stripOldRecents();
 
 /* ---------------------------------------------------------------- results */
 
@@ -719,7 +707,8 @@ export function CommandBar() {
         else show();
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey || dialog.current?.open || isTyping(e.target) || otherDialogOpen(dialog.current) || !characterShortcutsOn()) {
+      // Off while the page holds something that leaving would lose (new recovery codes not yet saved).
+      if (e.metaKey || e.ctrlKey || e.altKey || dialog.current?.open || isTyping(e.target) || otherDialogOpen(dialog.current) || !characterShortcutsOn() || pageHeld()) {
         lead = null;
         return;
       }
@@ -775,6 +764,8 @@ export function CommandBar() {
       window.open(row.href, '_blank', 'noopener');
       return;
     }
+    // Asked first when leaving would lose something (new recovery codes not yet saved).
+    if (!confirmLeave()) return;
     hide();
     router.push(row.href);
   }

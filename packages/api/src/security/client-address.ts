@@ -127,6 +127,19 @@ export interface ClientAddress {
   distinct: boolean;
 }
 
+/**
+ * The client address as it may be stored (sessions, the person's audit log, a client's answer to a
+ * quote): an IPv4 or IPv6 address in its plain form, at most 45 characters, or null. Behind a trusted
+ * proxy the address comes from X-Forwarded-For and need not be an address at all; if the edge failed
+ * to overwrite it, a caller could otherwise write kilobytes of text into a log that is never trimmed
+ * (review of 34d7183, L14).
+ */
+export function recordedAddress(ip: string | undefined | null): string | null {
+  if (!ip || ip.length > 100) return null;
+  const address = plain(ip);
+  return isIP(address) && address.length <= 45 ? address : null;
+}
+
 export function clientAddress(ip: string | undefined): ClientAddress {
   const address = plain(ip ?? '');
   const family = isIP(address);

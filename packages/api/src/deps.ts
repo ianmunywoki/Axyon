@@ -35,6 +35,13 @@ export interface Deps {
   later: (job: () => Promise<void>) => void;
   /** Which email domains may hold an account here, and whether the deployment is private to one company. */
   tenancy: Tenancy;
+  /**
+   * Called when a request finds that the settings no longer match the database: it was made a
+   * private deployment (npm run provision) while this API ran with open settings. The server logs it
+   * and stops, so that it is restarted with the right settings; elsewhere it is only logged. The
+   * message names no address.
+   */
+  settingsMismatch: (message: string) => void;
 }
 
 export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Deps> = {}): Deps {
@@ -57,6 +64,7 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     },
     // Read only when the caller has not already read it (the server reads it first, more strictly).
     tenancy: overrides.tenancy ?? tenancyFromEnv(process.env),
+    settingsMismatch: (message) => console.error(message),
     ...overrides,
   };
   return deps;
