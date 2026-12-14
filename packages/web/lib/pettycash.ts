@@ -152,8 +152,8 @@ export async function toReceiptJpeg(f: File): Promise<string> {
 /** Send a receipt photo; the answer is its id, to attach to a voucher or claim line. */
 export async function uploadReceipt(companyId: string, kind: 'voucher' | 'claim', f: File): Promise<string> {
   const dataUrl = await toReceiptJpeg(f);
-  const r = await api<{ id: string }>(`/v1/companies/${companyId}/receipts`, { method: 'POST', body: { kind, dataUrl } });
+  const r = await api<{ id: string }>(`/v1/companies/${companyId}/receipt-photos`, { method: 'POST', body: { kind, dataUrl } });
   return r.id;
 }
 
-export const receiptUrl = (companyId: string, id: string) => `/v1/companies/${companyId}/receipts/${id}`;
+export const receiptUrl = (companyId: string, id: string) => `/v1/companies/${companyId}/receipt-photos/${id}`;

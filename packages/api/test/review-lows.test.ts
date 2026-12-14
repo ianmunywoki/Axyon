@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
@@ -304,7 +304,7 @@ describe('money owed and kept back, case by case', () => {
     expect((await owner.post(`${base}/invoices/${fullyCredited}/credit-notes`, { date: '2026-11-15', reason: 'Raised in error', full: true })).status).toBe(201);
     // Paid less 5% income tax that the client kept back for KRA: settled in full.
     const withheld = await invoice(withholds, 10_000_000, '2026-11-30');
-    const paid = await owner.post(`${base}/invoices/${withheld}/receipts`, { date: '2026-11-20', channel: 'bank', amount: 11_100_000, reference: 'FT-WHT' });
+    const paid = await owner.post(`${base}/invoices/${withheld}/receipts`, { date: '2026-11-20', channel: 'bank', amount: 11_100_000, reference: 'FT-WHT' , requestKey: randomUUID() });
     expect(paid.status).toBe(201);
     expect(paid.body.withheldIncomeTax).toBe(500_000);
     // Void: nothing owed, whatever its total. (Axyon has no way to void yet; older data may hold one.)

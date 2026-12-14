@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
@@ -451,13 +451,13 @@ describe('bringing data in', () => {
       const id = (n: string) => invoices.find((i) => i.number === n)!.id;
       tick();
       // The client paid less 5% withholding tax on the amount before VAT: recognised as paid in full.
-      const paid = await c.post(`${base}/invoices/${id('INV-2026-0040')}/receipts`, { date: '2026-12-10', channel: 'bank', amount: 11_100_000, reference: 'EQ-445' });
+      const paid = await c.post(`${base}/invoices/${id('INV-2026-0040')}/receipts`, { date: '2026-12-10', channel: 'bank', amount: 11_100_000, reference: 'EQ-445' , requestKey: randomUUID() });
       expect(paid.status).toBe(201);
       expect(paid.body).toMatchObject({ match: 'full_less_wht', withheldIncomeTax: 500_000, invoice: { status: 'paid', outstanding: 0 } });
       // From before Axyon's first tax rule pack: paid in two parts.
-      const part = await c.post(`${base}/invoices/${id('OLD/2019/7')}/receipts`, { date: '2026-12-09', channel: 'mpesa', amount: 400_000, reference: 'SKA1' });
+      const part = await c.post(`${base}/invoices/${id('OLD/2019/7')}/receipts`, { date: '2026-12-09', channel: 'mpesa', amount: 400_000, reference: 'SKA1' , requestKey: randomUUID() });
       expect(part.body).toMatchObject({ match: 'partial', invoice: { status: 'part_paid', outstanding: 600_000 } });
-      expect((await c.post(`${base}/invoices/${id('OLD/2019/7')}/receipts`, { date: '2026-12-10', channel: 'mpesa', amount: 600_000, reference: 'SKA2' })).body.invoice.status).toBe('paid');
+      expect((await c.post(`${base}/invoices/${id('OLD/2019/7')}/receipts`, { date: '2026-12-10', channel: 'mpesa', amount: 600_000, reference: 'SKA2' , requestKey: randomUUID() })).body.invoice.status).toBe('paid');
       // And cancelled with a credit note like any other.
       const note = await c.post(`${base}/invoices/${id('RADD-INV-2026-007')}/credit-notes`, { date: '2026-12-10', reason: 'Disputed by the client', full: true });
       expect(note.status).toBe(201);

@@ -382,7 +382,7 @@ describe('petty cash', () => {
   });
 
   it('takes receipt photos as JPEGs only, within limits, and attaches each once', async () => {
-    const rc = `/v1/companies/${o.companyId}/receipts`;
+    const rc = `/v1/companies/${o.companyId}/receipt-photos`;
     expect((await viewer.c.post(rc, { kind: 'voucher', dataUrl: jpeg() })).status).toBe(403);
     expect((await acc.c.post(rc, { kind: 'other', dataUrl: jpeg() })).body.error.code).toBe('INVALID_RECEIPT');
     const png = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...Array(200).fill(0)]).toString('base64')}`;
@@ -404,12 +404,12 @@ describe('petty cash', () => {
     expect(img.headers['content-type']).toBe('image/jpeg');
     expect(img.headers['x-content-type-options']).toBe('nosniff');
     expect((await staff.c.get(`${rc}/${up.body.id}`)).status).toBe(404);
-    expect((await other.c.get(`/v1/companies/${other.companyId}/receipts/${up.body.id}`)).status).toBe(404);
+    expect((await other.c.get(`/v1/companies/${other.companyId}/receipt-photos/${up.body.id}`)).status).toBe(404);
   });
 
   it('limits receipt uploads per session', async () => {
     const c = (await member(o.companyId, 'busy@cash.co.ke', 'Accountant')).c;
-    const rc = `/v1/companies/${o.companyId}/receipts`;
+    const rc = `/v1/companies/${o.companyId}/receipt-photos`;
     for (let i = 0; i < RECEIPTS_PER_MINUTE; i++) expect((await c.post(rc, { kind: 'voucher', dataUrl: jpeg() })).status).toBe(201);
     expect((await c.post(rc, { kind: 'voucher', dataUrl: jpeg() })).status).toBe(429);
     // Others carry on; a minute later this session can too.
@@ -421,7 +421,7 @@ describe('petty cash', () => {
 
   it('refuses an upload before reading it from someone not signed in', async () => {
     const anon = new Client();
-    expect((await anon.post(`/v1/companies/${o.companyId}/receipts`, { kind: 'voucher', dataUrl: jpeg() })).status).toBe(401);
+    expect((await anon.post(`/v1/companies/${o.companyId}/receipt-photos`, { kind: 'voucher', dataUrl: jpeg() })).status).toBe(401);
   });
 
   it('archives a box only once it is empty, and then takes nothing more', async () => {
@@ -627,7 +627,7 @@ describe('staff expense claims', () => {
   });
 
   it('shows claim receipts to the claimant and to approvers, not to other staff', async () => {
-    const rc = `/v1/companies/${o.companyId}/receipts`;
+    const rc = `/v1/companies/${o.companyId}/receipt-photos`;
     const up = await staff.c.post(rc, { kind: 'claim', dataUrl: jpeg() });
     expect(up.status).toBe(201);
     const c = await staff.c.post(base, { lines: [{ date: '2026-12-07', description: 'Taxi', account: '6400', amount: 80_000, receiptId: up.body.id }] });
@@ -640,7 +640,7 @@ describe('staff expense claims', () => {
   });
 
   it('caps photos a person has added but not yet used', async () => {
-    const rc = `/v1/companies/${o.companyId}/receipts`;
+    const rc = `/v1/companies/${o.companyId}/receipt-photos`;
     const img = Buffer.from(jpeg().split(',')[1]!, 'base64');
     const loose = (hoursAgo: number) => pg.query(
       `insert into expense_receipts (company_id, kind, image, width, height, uploaded_by, created_at)

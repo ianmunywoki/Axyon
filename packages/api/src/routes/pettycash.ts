@@ -59,7 +59,7 @@ export function registerPettyCashRoutes(app: FastifyInstance, deps: Deps, h: Rou
 
   // A receipt photo, re-drawn as a JPEG of at most 2 MB by the browser. Refused before the body is
   // read unless fully signed in, and limited per session.
-  app.post(`${base}/receipts`, {
+  app.post(`${base}/receipt-photos`, {
     bodyLimit: 3 * 1024 * 1024,
     onRequest: async (req) => {
       const session = h.fullSession(req);
@@ -69,7 +69,7 @@ export function registerPettyCashRoutes(app: FastifyInstance, deps: Deps, h: Rou
     },
   }, async (req, reply) => created(reply, await inCompany(req, (sql, actor) => uploadReceipt(sql, deps, actor, body(req)))));
 
-  app.get(`${base}/receipts/:receiptId`, async (req, reply) => {
+  app.get(`${base}/receipt-photos/:receiptId`, async (req, reply) => {
     const img = await inCompany(req, (sql, actor) => getReceipt(sql, actor, param(req, 'receiptId')));
     // Only ever an image: the bytes were checked to be a JPEG on upload, and nosniff is set for every answer.
     return reply.header('content-type', 'image/jpeg').header('content-disposition', 'inline').header('cache-control', 'private, no-store').send(img);
