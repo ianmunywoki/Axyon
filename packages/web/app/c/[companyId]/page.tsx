@@ -95,6 +95,16 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boole
         href: `${base}/tasks`,
       });
     }
+    if (a.kind === 'recurring_drafts') {
+      out.push({
+        id: 'recurring_drafts',
+        tone: 'warning',
+        title: `${words[a.count!] ?? a.count} repeating invoice${a.count === 1 ? '' : 's'} ready to check`,
+        detail: `KES ${amount(a.amount)} in drafts · nothing is issued until you say so`,
+        verb: 'Check',
+        href: `${base}/recurring`,
+      });
+    }
     if (a.kind === 'wht_certificates') {
       out.push({
         id: 'wht',

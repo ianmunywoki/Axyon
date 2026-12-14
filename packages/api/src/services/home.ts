@@ -4,6 +4,7 @@ import type { Deps } from '../deps.js';
 import { NOT_BROUGHT_FORWARD } from './books.js';
 import type { Actor } from './permissions.js';
 import { crmFollowUpsDue } from './crm.js';
+import { readyDraftsSummary } from './recurring.js';
 
 /**
  * Everything the Home page shows, in one request, cut to what this person may see.
@@ -114,6 +115,10 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
 
     if (overdue.length) {
       attention.push({ kind: 'overdue', tone: 'critical', count: overdue.length, amount: sum(overdue), invoices: overdue.slice(0, 5).map((i) => ({ id: i.id, number: i.number, client: i.client, days: -i.daysToDue, outstanding: i.outstanding })) });
+    }
+    if (actor.can('invoices', 'create')) {
+      const drafts = await readyDraftsSummary(sql);
+      if (drafts.count > 0) attention.push({ kind: 'recurring_drafts', tone: 'warning', count: drafts.count, amount: drafts.amount });
     }
     const dueSoon = open.filter((i) => i.daysToDue >= 0 && i.daysToDue <= 3);
     if (dueSoon.length) {

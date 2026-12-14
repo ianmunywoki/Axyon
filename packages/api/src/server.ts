@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { buildApp } from './app.js';
+import { startRecurringScheduler } from './services/recurring.js';
 import { pgDatabase } from './db.js';
 import { assertSettingsMatchDatabase } from './deployment.js';
 import { defaultDeps } from './deps.js';
@@ -159,9 +160,13 @@ app.listen({ port, host: '0.0.0.0' }).catch((err) => {
   app.log.error(err);
   process.exit(1);
 });
+// Recurring invoices: drafts on their dates, with a catch-up pass now for any missed while stopped.
+// Safe with several instances (see services/recurring.ts).
+const stopRecurring = startRecurringScheduler(deps, { info: (m) => app.log.info(m), error: (m) => app.log.error(m) });
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
+    stopRecurring();
     void app.close().then(() => pool.end()).then(() => process.exit(0));
   });
 }

@@ -1,0 +1,495 @@
+import type { Sql } from '../db.js';
+import type { Deps } from '../deps.js';
+import { badRequest, conflict, notFound } from '../errors.js';
+import { ledgerFor, audit, lockCompany } from './books.js';
+import { clientForInvoice } from './clients.js';
+import { cleanLines, lineTotals, type CleanLine } from './documents.js';
+import { createInvoice, type CreateInvoiceInput } from './invoicing.js';
+import { assertCan, type Actor } from './permissions.js';
+import { addDays, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
+
+// Recurring invoices (migration 0019). A schedule makes a draft on each of its dates; a person checks
+// the draft and issues it as an ordinary invoice. Axyon never issues one by itself: an issued invoice
+// carries VAT and goes to eTIMS, so that stays a person's action.
+//
+// Drafts are made by a small scheduler inside the API process (startRecurringScheduler), which also
+// catches up on dates missed while the API was down. It is safe with several API instances: one draft
+// per schedule and date is a unique key in the database, each schedule row is locked while its drafts
+// are made, and each company is taken by one instance at a time (an advisory lock).
+
+export const FREQUENCIES = ['monthly', 'quarterly', 'yearly'] as const;
+export type Frequency = (typeof FREQUENCIES)[number];
+const STEP_MONTHS: Record<Frequency, number> = { monthly: 1, quarterly: 3, yearly: 12 };
+
+/** Most drafts one schedule makes in one run, so a long outage cannot turn into an unbounded loop. */
+export const MAX_CATCH_UP = 60;
+/** How often the scheduler looks for dates that have come. */
+export const SCHEDULER_EVERY_MS = 15 * 60_000;
+
+export interface DayRule {
+  /** 1 to 31; in a shorter month, its last day. Null with lastDay. */
+  day: number | null;
+  lastDay: boolean;
+}
+
+// ------------------------------------------------------------------ dates
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const daysIn = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+function dateIn(y: number, m: number, rule: DayRule): string {
+  const last = daysIn(y, m);
+  const d = rule.lastDay ? last : Math.min(rule.day ?? 1, last);
+  return `${y}-${pad(m)}-${pad(d)}`;
+}
+
+function addMonths(date: string, n: number): [number, number] {
+  const t = Number(date.slice(0, 4)) * 12 + (Number(date.slice(5, 7)) - 1) + n;
+  return [Math.floor(t / 12), (t % 12) + 1];
+}
+
+/** The first date on or after `start`: in the start month if the day has not passed, else one step on. */
+export function firstDate(start: string, rule: DayRule, frequency: Frequency): string {
+  const [y, m] = addMonths(start, 0);
+  const d = dateIn(y, m, rule);
+  if (d >= start) return d;
+  const [y2, m2] = addMonths(start, STEP_MONTHS[frequency]);
+  return dateIn(y2, m2, rule);
+}
+
+/** The date after `date`. The day comes from the rule each time, so 31 Jan, 28 Feb, 31 Mar for day 31. */
+export function nextDate(date: string, rule: DayRule, frequency: Frequency): string {
+  const [y, m] = addMonths(date, STEP_MONTHS[frequency]);
+  return dateIn(y, m, rule);
+}
+
+// ------------------------------------------------------------- schedules
+
+export interface ScheduleInput {
+  clientId?: unknown;
+  lines?: unknown;
+  termsDays?: unknown;
+  poNumber?: unknown;
+  notes?: unknown;
+  frequency?: unknown;
+  /** 1 to 31. Leave out with lastDay. */
+  dayOfMonth?: unknown;
+  lastDay?: unknown;
+  startDate?: unknown;
+  /** One of these, or neither (until ended). */
+  endDate?: unknown;
+  times?: unknown;
+  /** The invoice this schedule repeats, if made from one. */
+  fromInvoiceId?: unknown;
+}
+
+interface ScheduleRow {
+  id: string;
+  client_id: string;
+  client_name: string;
+  lines: CleanLine[];
+  terms_days: number;
+  po_number: string | null;
+  notes: string | null;
+  frequency: Frequency;
+  day_of_month: number | null;
+  last_day: boolean;
+  start_date: string;
+  end_date: string | null;
+  max_count: number | null;
+  next_date: string | null;
+  made_count: number;
+  status: 'active' | 'paused' | 'ended';
+  source_invoice_id: string | null;
+  created_at: string;
+  creator: string | null;
+  ready: number;
+}
+
+const SCHEDULE_COLUMNS = `r.id, r.client_id, c.name as client_name, r.lines, r.terms_days, r.po_number, r.notes, r.frequency, r.day_of_month, r.last_day,
+  r.start_date::text as start_date, r.end_date::text as end_date, r.max_count, r.next_date::text as next_date, r.made_count, r.status,
+  r.source_invoice_id, r.created_at::text as created_at, u.display_name as creator,
+  (select count(*)::int from recurring_invoice_drafts d where d.schedule_id = r.id and d.status = 'ready') as ready`;
+const SCHEDULE_FROM = `from recurring_invoices r join clients c on c.id = r.client_id left join users u on u.id = r.created_by`;
+
+function scheduleView(r: ScheduleRow, today: string) {
+  const totals = lineTotals(r.lines, r.next_date ?? today);
+  return {
+    id: r.id,
+    clientId: r.client_id,
+    client: r.client_name,
+    frequency: r.frequency,
+    dayOfMonth: r.day_of_month,
+    lastDay: r.last_day,
+    startDate: r.start_date,
+    endDate: r.end_date,
+    times: r.max_count,
+    nextDate: r.next_date,
+    made: r.made_count,
+    status: r.status,
+    ready: r.ready,
+    termsDays: r.terms_days,
+    poNumber: r.po_number,
+    notes: r.notes,
+    lines: r.lines,
+    net: totals.net,
+    vat: totals.vat,
+    gross: totals.gross,
+    fromInvoiceId: r.source_invoice_id,
+    createdBy: r.creator,
+    createdAt: r.created_at,
+  };
+}
+
+function dayRuleFrom(input: ScheduleInput): DayRule {
+  if (input.lastDay === true) {
+    if (input.dayOfMonth !== undefined && input.dayOfMonth !== null) throw badRequest('INVALID_DAY', 'Choose a day of the month or the last day, not both');
+    return { day: null, lastDay: true };
+  }
+  if (input.lastDay !== undefined && input.lastDay !== false) throw badRequest('INVALID_FIELD', 'Last day must be true or false');
+  const d = input.dayOfMonth;
+  if (typeof d !== 'number' || !Number.isInteger(d) || d < 1 || d > 31) throw badRequest('INVALID_DAY', 'Choose a day of the month from 1 to 31, or the last day');
+  return { day: d, lastDay: false };
+}
+
+/** Make a schedule. Drafts for any date already come (today included) are made straight away. */
+export async function createSchedule(sql: Sql, deps: Deps, actor: Actor, input: ScheduleInput) {
+  assertCan(actor, 'invoices', 'create');
+  if (!input || typeof input !== 'object') throw badRequest('INVALID_FIELD', 'Send the schedule');
+  const client = await clientForInvoice(sql, input.clientId);
+  const ledger = await ledgerFor(sql, actor.companyId);
+  const lines = cleanLines(ledger, input.lines);
+  const termsDays = input.termsDays ?? client.paymentTermsDays;
+  if (typeof termsDays !== 'number' || !Number.isInteger(termsDays) || termsDays < 0 || termsDays > 365) {
+    throw badRequest('INVALID_TERMS', 'Payment terms are between 0 and 365 days');
+  }
+  const poNumber = optionalText(input.poNumber, 60, 'Purchase order number');
+  const notes = optionalText(input.notes, 1000, 'Note');
+  if (!FREQUENCIES.includes(input.frequency as Frequency)) throw badRequest('INVALID_FREQUENCY', 'Choose monthly, quarterly or yearly');
+  const frequency = input.frequency as Frequency;
+  const rule = dayRuleFrom(input);
+
+  const today = kenyaDate(deps.now());
+  const startDate = assertDate(input.startDate, 'Start date');
+  if (startDate < addDays(today, -31)) throw badRequest('INVALID_DATE', 'The start date can be at most a month ago');
+  if (startDate > addDays(today, 731)) throw badRequest('INVALID_DATE', 'The start date can be at most two years ahead');
+
+  const hasEnd = input.endDate !== undefined && input.endDate !== null && input.endDate !== '';
+  const hasTimes = input.times !== undefined && input.times !== null;
+  if (hasEnd && hasTimes) throw badRequest('INVALID_END', 'Choose an end date or a number of times, not both');
+  const endDate = hasEnd ? assertDate(input.endDate, 'End date') : null;
+  let times: number | null = null;
+  if (hasTimes) {
+    if (typeof input.times !== 'number' || !Number.isInteger(input.times) || input.times < 1 || input.times > 1000) {
+      throw badRequest('INVALID_TIMES', 'The number of times is between 1 and 1,000');
+    }
+    times = input.times;
+  }
+  const first = firstDate(startDate, rule, frequency);
+  if (endDate && endDate < first) throw badRequest('INVALID_END', `The end date is before the first invoice date, ${first}`);
+
+  let fromInvoiceId: string | null = null;
+  if (input.fromInvoiceId !== undefined && input.fromInvoiceId !== null) {
+    if (!isUuid(input.fromInvoiceId)) throw notFound('Invoice');
+    const { rows } = await sql.query<{ id: string }>(`select id from invoices where id = $1::uuid`, [input.fromInvoiceId]);
+    if (!rows[0]) throw notFound('Invoice');
+    fromInvoiceId = rows[0].id;
+  }
+
+  const id = deps.newId();
+  await sql.query(
+    `insert into recurring_invoices (id, company_id, client_id, lines, terms_days, po_number, notes, frequency, day_of_month, last_day,
+                                     start_date, end_date, max_count, next_date, source_invoice_id, created_by)
+     values ($1::uuid, $2::uuid, $3::uuid, $4::jsonb, $5::int, $6, $7, $8, $9::smallint, $10, $11::date, $12::date, $13::int, $14::date, $15::uuid, $16::uuid)`,
+    [id, actor.companyId, client.id, JSON.stringify(lines), termsDays, poNumber, notes, frequency, rule.day, rule.lastDay,
+      startDate, endDate, times, first, fromInvoiceId, actor.userId],
+  );
+  await audit(sql, actor, 'recurring.created', 'recurring_invoice', id, { client: client.name, frequency, first, endDate, times, fromInvoiceId });
+  await makeDueDrafts(sql, today, id);
+  return getSchedule(sql, deps, actor, id);
+}
+
+async function scheduleRow(sql: Sql, id: string): Promise<ScheduleRow> {
+  if (!isUuid(id)) throw notFound('Recurring invoice');
+  const { rows } = await sql.query<ScheduleRow>(`select ${SCHEDULE_COLUMNS} ${SCHEDULE_FROM} where r.id = $1::uuid`, [id]);
+  if (!rows[0]) throw notFound('Recurring invoice');
+  return rows[0];
+}
+
+export async function listSchedules(sql: Sql, deps: Deps, actor: Actor) {
+  assertCan(actor, 'invoices', 'view');
+  const today = kenyaDate(deps.now());
+  const { rows } = await sql.query<ScheduleRow>(
+    `select ${SCHEDULE_COLUMNS} ${SCHEDULE_FROM}
+      order by (r.status = 'ended'), r.next_date nulls last, c.name limit 500`,
+  );
+  return rows.map((r) => scheduleView(r, today));
+}
+
+/** One schedule and its history: every draft it made, and the invoice each became. */
+export async function getSchedule(sql: Sql, deps: Deps, actor: Actor, id: string) {
+  assertCan(actor, 'invoices', 'view');
+  const r = await scheduleRow(sql, id);
+  const { rows } = await sql.query<{ id: string; run_date: string; status: string; invoice_id: string | null; number: string | null; made_at: string; decider: string | null; decided_at: string | null }>(
+    `select d.id, d.run_date::text as run_date, d.status, d.invoice_id, i.number, d.made_at::text as made_at, u.display_name as decider, d.decided_at::text as decided_at
+       from recurring_invoice_drafts d left join invoices i on i.id = d.invoice_id left join users u on u.id = d.decided_by
+      where d.schedule_id = $1::uuid order by d.run_date desc limit 500`,
+    [r.id],
+  );
+  return {
+    ...scheduleView(r, kenyaDate(deps.now())),
+    history: rows.map((d) => ({ id: d.id, date: d.run_date, status: d.status, invoiceId: d.invoice_id, invoiceNumber: d.number, madeAt: d.made_at, decidedBy: d.decider, decidedAt: d.decided_at })),
+  };
+}
+
+async function lockedSchedule(sql: Sql, id: string) {
+  if (!isUuid(id)) throw notFound('Recurring invoice');
+  const { rows } = await sql.query<{ id: string; status: string; next_date: string | null; frequency: Frequency; day_of_month: number | null; last_day: boolean; end_date: string | null; max_count: number | null; made_count: number }>(
+    `select id, status, next_date::text as next_date, frequency, day_of_month, last_day, end_date::text as end_date, max_count, made_count
+       from recurring_invoices where id = $1::uuid for update`,
+    [id],
+  );
+  if (!rows[0]) throw notFound('Recurring invoice');
+  return rows[0];
+}
+
+/** Stop making drafts until resumed. Drafts already made stay. */
+export async function pauseSchedule(sql: Sql, deps: Deps, actor: Actor, id: string) {
+  assertCan(actor, 'invoices', 'edit');
+  const r = await lockedSchedule(sql, id);
+  if (r.status !== 'active') throw conflict('NOT_ACTIVE', r.status === 'paused' ? 'This schedule is already paused' : 'This schedule has ended');
+  await sql.query(`update recurring_invoices set status = 'paused', updated_at = now() where id = $1::uuid`, [r.id]);
+  await audit(sql, actor, 'recurring.paused', 'recurring_invoice', r.id, {});
+  return getSchedule(sql, deps, actor, r.id);
+}
+
+/** Start again from the next date still to come: dates passed while paused are not made. */
+export async function resumeSchedule(sql: Sql, deps: Deps, actor: Actor, id: string) {
+  assertCan(actor, 'invoices', 'edit');
+  const r = await lockedSchedule(sql, id);
+  if (r.status !== 'paused') throw conflict('NOT_PAUSED', r.status === 'active' ? 'This schedule is already running' : 'This schedule has ended');
+  const today = kenyaDate(deps.now());
+  const rule = { day: r.day_of_month, lastDay: r.last_day };
+  let next = r.next_date!;
+  for (let i = 0; next < today && i < 10_000; i++) next = nextDate(next, rule, r.frequency);
+  const finished = (r.end_date !== null && next > r.end_date) || (r.max_count !== null && r.made_count >= r.max_count);
+  await sql.query(
+    `update recurring_invoices set status = $2, next_date = $3::date, updated_at = now(), ended_at = case when $2 = 'ended' then now() else null end where id = $1::uuid`,
+    [r.id, finished ? 'ended' : 'active', finished ? null : next],
+  );
+  await audit(sql, actor, 'recurring.resumed', 'recurring_invoice', r.id, { next: finished ? null : next });
+  if (!finished) await makeDueDrafts(sql, today, r.id);
+  return getSchedule(sql, deps, actor, r.id);
+}
+
+/** End for good. Drafts already made stay, to issue or skip. */
+export async function endSchedule(sql: Sql, deps: Deps, actor: Actor, id: string) {
+  assertCan(actor, 'invoices', 'edit');
+  const r = await lockedSchedule(sql, id);
+  if (r.status === 'ended') throw conflict('ALREADY_ENDED', 'This schedule has already ended');
+  await sql.query(
+    `update recurring_invoices set status = 'ended', next_date = null, ended_by = $2::uuid, ended_at = now(), updated_at = now() where id = $1::uuid`,
+    [r.id, actor.userId],
+  );
+  await audit(sql, actor, 'recurring.ended', 'recurring_invoice', r.id, {});
+  return getSchedule(sql, deps, actor, r.id);
+}
+
+// ------------------------------------------------------------ the drafts
+
+/**
+ * Make the drafts that are due by `today`, in the current company (row-level security set), for every
+ * active schedule or just one. Each schedule row is locked first, so a second run waits and then finds
+ * nothing left; the unique key (schedule, date) is the last word if anything still overlaps. Returns
+ * how many drafts were made.
+ */
+export async function makeDueDrafts(sql: Sql, today: string, scheduleId?: string): Promise<number> {
+  const { rows } = await sql.query<{ id: string; client_id: string; lines: unknown; terms_days: number; po_number: string | null; notes: string | null; frequency: Frequency; day_of_month: number | null; last_day: boolean; end_date: string | null; max_count: number | null; made_count: number; next_date: string }>(
+    `select id, client_id, lines, terms_days, po_number, notes, frequency, day_of_month, last_day, end_date::text as end_date, max_count, made_count, next_date::text as next_date
+       from recurring_invoices
+      where status = 'active' and next_date <= $1::date and ($2::uuid is null or id = $2::uuid)
+      order by next_date, id
+      for update`,
+    [today, scheduleId ?? null],
+  );
+  let made = 0;
+  for (const r of rows) {
+    const rule = { day: r.day_of_month, lastDay: r.last_day };
+    let next = r.next_date;
+    let count = r.made_count;
+    for (let i = 0; i < MAX_CATCH_UP && next <= today; i++) {
+      if (r.end_date !== null && next > r.end_date) break;
+      if (r.max_count !== null && count >= r.max_count) break;
+      const ins = await sql.query<{ id: string }>(
+        `insert into recurring_invoice_drafts (company_id, schedule_id, run_date, client_id, lines, terms_days, po_number, notes)
+         values (app_company_id(), $1::uuid, $2::date, $3::uuid, $4::jsonb, $5::int, $6, $7)
+         on conflict (company_id, schedule_id, run_date) do nothing
+         returning id`,
+        [r.id, next, r.client_id, JSON.stringify(r.lines), r.terms_days, r.po_number, r.notes],
+      );
+      count += 1;
+      if (ins.rows[0]) {
+        made += 1;
+        await sql.query(
+          `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail)
+           values (app_company_id(), null, 'recurring.draft_made', 'recurring_invoice', $1, $2::jsonb)`,
+          [r.id, JSON.stringify({ date: next, draftId: ins.rows[0].id })],
+        );
+      }
+      next = nextDate(next, rule, r.frequency);
+    }
+    const { rows: c } = await sql.query<{ n: number }>(`select count(*)::int as n from recurring_invoice_drafts where schedule_id = $1::uuid`, [r.id]);
+    const total = c[0]!.n;
+    const finished = (r.end_date !== null && next > r.end_date) || (r.max_count !== null && total >= r.max_count);
+    await sql.query(
+      `update recurring_invoices
+          set next_date = $2::date, made_count = $3::int, updated_at = now(),
+              status = case when $4 then 'ended' else status end, ended_at = case when $4 then now() else ended_at end
+        where id = $1::uuid`,
+      [r.id, finished ? null : next, total, finished],
+    );
+  }
+  return made;
+}
+
+interface DraftRow {
+  id: string;
+  schedule_id: string;
+  run_date: string;
+  client_id: string;
+  client_name: string;
+  lines: CleanLine[];
+  terms_days: number;
+  po_number: string | null;
+  notes: string | null;
+  status: string;
+  invoice_id: string | null;
+  frequency: Frequency;
+}
+
+const DRAFT_SELECT = `select d.id, d.schedule_id, d.run_date::text as run_date, d.client_id, c.name as client_name, d.lines, d.terms_days, d.po_number, d.notes,
+       d.status, d.invoice_id, r.frequency
+  from recurring_invoice_drafts d join clients c on c.id = d.client_id join recurring_invoices r on r.id = d.schedule_id`;
+
+function draftView(d: DraftRow) {
+  const t = lineTotals(d.lines, d.run_date);
+  return {
+    id: d.id, scheduleId: d.schedule_id, date: d.run_date, clientId: d.client_id, client: d.client_name, frequency: d.frequency,
+    lines: d.lines, termsDays: d.terms_days, poNumber: d.po_number, notes: d.notes, status: d.status, invoiceId: d.invoice_id,
+    net: t.net, vat: t.vat, gross: t.gross,
+  };
+}
+
+/** Drafts waiting for someone to check and issue them, oldest first. */
+export async function listReadyDrafts(sql: Sql, actor: Actor) {
+  assertCan(actor, 'invoices', 'view');
+  const { rows } = await sql.query<DraftRow>(`${DRAFT_SELECT} where d.status = 'ready' order by d.run_date, c.name limit 500`);
+  return rows.map(draftView);
+}
+
+export async function getDraft(sql: Sql, actor: Actor, id: string) {
+  assertCan(actor, 'invoices', 'view');
+  if (!isUuid(id)) throw notFound('Draft');
+  const { rows } = await sql.query<DraftRow>(`${DRAFT_SELECT} where d.id = $1::uuid`, [id]);
+  if (!rows[0]) throw notFound('Draft');
+  return draftView(rows[0]);
+}
+
+async function readyDraft(sql: Sql, id: string) {
+  if (!isUuid(id)) throw notFound('Draft');
+  const { rows } = await sql.query<{ id: string; schedule_id: string; run_date: string; status: string }>(
+    `select id, schedule_id, run_date::text as run_date, status from recurring_invoice_drafts where id = $1::uuid for update`,
+    [id],
+  );
+  if (!rows[0]) throw notFound('Draft');
+  if (rows[0].status !== 'ready') throw conflict('DRAFT_DONE', rows[0].status === 'issued' ? 'This draft has already been issued' : 'This draft was skipped');
+  return rows[0];
+}
+
+/**
+ * Issue a draft as an invoice: the person sends the invoice as checked in the editor (the same body
+ * as a new invoice). The invoice is made exactly as any other, and the draft is marked issued.
+ */
+export async function issueDraft(sql: Sql, deps: Deps, actor: Actor, id: string, input: CreateInvoiceInput) {
+  assertCan(actor, 'invoices', 'create');
+  await lockCompany(sql, actor.companyId);
+  const d = await readyDraft(sql, id);
+  const invoice = await createInvoice(sql, deps, actor, input);
+  await sql.query(
+    `update recurring_invoice_drafts set status = 'issued', invoice_id = $2::uuid, decided_by = $3::uuid, decided_at = now() where id = $1::uuid`,
+    [d.id, invoice.id, actor.userId],
+  );
+  await audit(sql, actor, 'recurring.draft_issued', 'recurring_invoice', d.schedule_id, { date: d.run_date, draftId: d.id, invoice: invoice.number });
+  return invoice;
+}
+
+/** Leave a draft unissued (this time only). The schedule carries on. */
+export async function skipDraft(sql: Sql, actor: Actor, id: string) {
+  assertCan(actor, 'invoices', 'edit');
+  const d = await readyDraft(sql, id);
+  await sql.query(`update recurring_invoice_drafts set status = 'skipped', decided_by = $2::uuid, decided_at = now() where id = $1::uuid`, [d.id, actor.userId]);
+  await audit(sql, actor, 'recurring.draft_skipped', 'recurring_invoice', d.schedule_id, { date: d.run_date, draftId: d.id });
+  return { id: d.id, status: 'skipped' };
+}
+
+/** For Home's Needs attention: drafts ready to check, and what they come to. */
+export async function readyDraftsSummary(sql: Sql): Promise<{ count: number; amount: number }> {
+  const { rows } = await sql.query<{ lines: CleanLine[]; run_date: string }>(
+    `select lines, run_date::text as run_date from recurring_invoice_drafts where status = 'ready' limit 500`,
+  );
+  return { count: rows.length, amount: rows.reduce((t, r) => t + lineTotals(r.lines, r.run_date).gross, 0) };
+}
+
+// ------------------------------------------------------------- scheduler
+
+/**
+ * One pass over every company: find which have a date come (the only question asked across companies,
+ * answering with company ids alone), then make each company's drafts in its own transaction and its
+ * own row-level-security context. A company another instance is already working on is left to it.
+ */
+export async function runDueRecurring(deps: Deps, onError?: (companyId: string, err: unknown) => void): Promise<{ companies: number; drafts: number }> {
+  const today = kenyaDate(deps.now());
+  const ids = await deps.db.run('axyon_app', {}, async (sql) =>
+    (await sql.query<{ company_id: string }>(`select company_id from recurring_due_companies($1::date)`, [today])).rows.map((r) => r.company_id),
+  );
+  let drafts = 0;
+  let companies = 0;
+  for (const companyId of ids) {
+    try {
+      const made = await deps.db.run('axyon_app', { companyId }, async (sql) => {
+        const { rows } = await sql.query<{ ok: boolean }>(`select pg_try_advisory_xact_lock(hashtextextended('recurring:' || $1::text, 0)) as ok`, [companyId]);
+        if (!rows[0]?.ok) return null;
+        return makeDueDrafts(sql, today);
+      });
+      if (made !== null) {
+        companies += 1;
+        drafts += made;
+      }
+    } catch (err) {
+      onError?.(companyId, err);
+    }
+  }
+  return { companies, drafts };
+}
+
+/** Start the scheduler: a catch-up pass now, then one every 15 minutes. Returns a function that stops it. */
+export function startRecurringScheduler(deps: Deps, log: { info: (m: string) => void; error: (m: string) => void }, everyMs = SCHEDULER_EVERY_MS): () => void {
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      // Only the error's name: a database error can carry details that do not belong in the logs.
+      const r = await runDueRecurring(deps, (companyId, err) => log.error(`Recurring invoices: company ${companyId} failed (${err instanceof Error ? err.name : 'error'})`));
+      if (r.drafts > 0) log.info(`Recurring invoices: ${r.drafts} draft${r.drafts === 1 ? '' : 's'} made for ${r.companies} compan${r.companies === 1 ? 'y' : 'ies'}`);
+    } catch (err) {
+      log.error(`Recurring invoices: the run failed (${err instanceof Error ? err.name : 'error'})`);
+    } finally {
+      running = false;
+    }
+  };
+  void tick();
+  const timer = setInterval(() => void tick(), everyMs);
+  timer.unref();
+  return () => clearInterval(timer);
+}

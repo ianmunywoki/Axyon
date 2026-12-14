@@ -436,7 +436,7 @@ export interface OpenInvoice {
 }
 
 export interface Attention {
-  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks';
+  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
@@ -778,4 +778,79 @@ export interface ImportStatus {
   numbers: { document: 'invoice' | 'quote' | 'credit_note'; year: number; next: string }[];
   lockedThrough: string | null;
   can: Record<ImportKind, boolean>;
+// ------------------------------------------------- recurring invoices, month end
+
+export interface RecurringSchedule {
+  id: string;
+  clientId: string;
+  client: string;
+  frequency: 'monthly' | 'quarterly' | 'yearly';
+  dayOfMonth: number | null;
+  lastDay: boolean;
+  startDate: string;
+  endDate: string | null;
+  times: number | null;
+  nextDate: string | null;
+  made: number;
+  status: 'active' | 'paused' | 'ended';
+  /** Drafts made and waiting to be checked. */
+  ready: number;
+  termsDays: number;
+  poNumber: string | null;
+  notes: string | null;
+  lines: InvoiceLine[];
+  net: number;
+  vat: number;
+  gross: number;
+  fromInvoiceId: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  history?: { id: string; date: string; status: 'ready' | 'issued' | 'skipped'; invoiceId: string | null; invoiceNumber: string | null; madeAt: string; decidedBy: string | null; decidedAt: string | null }[];
+}
+
+export interface RecurringDraft {
+  id: string;
+  scheduleId: string;
+  date: string;
+  clientId: string;
+  client: string;
+  frequency: RecurringSchedule['frequency'];
+  lines: InvoiceLine[];
+  termsDays: number;
+  poNumber: string | null;
+  notes: string | null;
+  status: 'ready' | 'issued' | 'skipped';
+  invoiceId: string | null;
+  net: number;
+  vat: number;
+  gross: number;
+}
+
+export type MonthEndStepKey = 'unpaid_invoices' | 'bills_entered' | 'bank_mpesa' | 'petty_cash' | 'payroll' | 'journals' | 'vat' | 'withholding';
+
+export interface MonthEndStep {
+  key: MonthEndStepKey;
+  state: 'done' | 'skipped' | 'open';
+  /** Done by the books themselves (nothing left waiting). */
+  auto: boolean;
+  live: Record<string, unknown> | null;
+  by: string | null;
+  at: string | null;
+  note: string | null;
+  figures: { bank?: number; mpesa?: number } | null;
+}
+
+export interface MonthEnd {
+  month: string;
+  from: string;
+  to: string;
+  today: string;
+  closed: boolean;
+  lockedThrough: string | null;
+  monthOver: boolean;
+  open: number;
+  steps: MonthEndStep[];
+  canTick: boolean;
+  canClose: boolean;
+  canReopen: boolean;
 }

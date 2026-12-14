@@ -1,6 +1,6 @@
 'use client';
 
-import { CircleCheck, Copy, FileMinus, Printer, Send, Wallet } from 'lucide-react';
+import { CircleCheck, Copy, FileMinus, Printer, Repeat, Send, Wallet } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
@@ -119,6 +119,11 @@ function Invoice() {
             {can('invoices:create') && !inv.imported && (
               <Link className="btn btn-ghost" href={`${base}/invoices/new?from=${inv.id}`}>
                 <Copy size={16} aria-hidden /> Duplicate
+              </Link>
+            )}
+            {can('invoices:create') && (
+              <Link className="btn btn-ghost" href={`${base}/invoices/new?from=${inv.id}&repeat=1`}>
+                <Repeat size={16} aria-hidden /> Repeat
               </Link>
             )}
             {open && can('invoices:edit') && (
