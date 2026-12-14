@@ -77,6 +77,22 @@ async function expectModules(pg: PGlite, companyId: string, owner: Owner) {
     expect(kinds).toEqual(expect.arrayContaining(['net_pay', 'paye', 'nssf', 'shif', 'housing_levy', 'nita']));
   }
   expect(await n(pg, `from pay_run_lines where company_id = $1 and released and employee_id = (select id from employees where user_id = $2)`, companyId, [owner.id])).toBe(2);
+  // Salaries counted once: in October and November the payroll costs are the pay run's posting and
+  // nothing else. The seed's older journal is reversed ("Replaced by the pay run"), and its other
+  // running costs (marketing, KES 25,000 a month) are still there.
+  for (const [period, from, to] of [['2026-10', '2026-10-01', '2026-10-31'], ['2026-11', '2026-11-01', '2026-11-30']] as const) {
+    const sum = async (where: string, params: unknown[], account = `in ('6000', '6010', '6015', '6020')`) => Number((await one<{ v: string }>(pg,
+      `select coalesce(sum(l.debit_minor - l.credit_minor), 0)::text as v from journal_lines l join journal_entries e on e.id = l.entry_id
+        where e.company_id = $1 and l.account_code ${account} and ${where}`, companyId, params))[0]!.v);
+    const run = (await one<{ entry: string; gross: string }>(pg, `select journal_entry_id as entry, totals->>'gross' as gross from pay_runs where company_id = $1 and period = $2`, companyId, [period]))[0]!;
+    expect(await sum(`e.entry_date between $2::date and $3::date`, [from, to])).toBe(await sum(`e.id = $2::uuid`, [run.entry]));
+    expect(await sum(`e.entry_date between $2::date and $3::date`, [from, to], `= '6000'`)).toBe(Number(run.gross));
+    expect(await n(pg, `from journal_entries r join journal_entries o on o.id = r.reversal_of
+      where r.company_id = $1 and o.memo like 'Salaries and running costs, %' and r.memo like '%Replaced by the pay run' and r.entry_date between $2::date and $3::date`, companyId, [from, to])).toBe(1);
+    expect(await sum(`e.entry_date between $2::date and $3::date`, [from, to], `= '6200'`)).toBe(2_500_000);
+  }
+  // Months without a posted pay run keep their journal as it was.
+  expect(await n(pg, `from journal_entries r join journal_entries o on o.id = r.reversal_of where r.company_id = $1 and o.memo like 'Salaries and running costs, %'`, companyId)).toBe(2);
 
   // Pipeline: fourteen leads in every status, twelve deals on every stage, follow-ups due today and overdue.
   expect(await n(pg, `from crm_leads where company_id = $1`, companyId)).toBe(14);

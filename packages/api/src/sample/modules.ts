@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { payrollRulesFor } from '@axyon/ledger';
 import type { Sql } from '../db.js';
+import { audit, ledgerFor } from '../services/books.js';
 import { createClaim, decideClaim, payClaim } from '../services/claims.js';
 import { convertLead, createActivity, createDeal, createDealQuote, createLead, dealQuoteDraft, listStages, moveDeal, updateLead } from '../services/crm.js';
 import { recordReceipt } from '../services/invoicing.js';
@@ -8,11 +9,11 @@ import { monthEnd, setStep } from '../services/month-end.js';
 import { reversePayment } from '../services/money-in.js';
 import { createEmployee, decideLeave, linkEmployeeAccount, requestLeaveFor, requestMyLeave, updateEmployee, type EmployeeInput } from '../services/people.js';
 import { addPayRunItem, approvePayRun, createPayRun, recordPayrollPayment } from '../services/payroll.js';
-import type { Actor } from '../services/permissions.js';
-import { countCash, createBox, createVoucher, decideCount, decideVoucher, getBox, getPolicy, topUp } from '../services/pettycash.js';
+import { assertCan, type Actor } from '../services/permissions.js';
+import { countCash, createBox, createVoucher, decideCount, decideVoucher, getBox, getPolicy, postReversal, topUp } from '../services/pettycash.js';
 import { addComment, billTime, createProject, createTask, createTime, updateProject, type TaskInput } from '../services/projects.js';
 import { createSchedule } from '../services/recurring.js';
-import { lockPeriod, unlockPeriod } from '../services/reports.js';
+import { lockPeriod, postJournal, unlockPeriod } from '../services/reports.js';
 import { addDays } from '../services/validate.js';
 import {
   actIn, bankRef, clientPicker, clientsOf, countFor, datesFrom, ensureStaff, expectedPayment, lockedThrough, mpesaCode, openDates, type SeedContext,
@@ -153,12 +154,14 @@ async function addPeople(ctx: SeedContext): Promise<boolean> {
   };
   const paid = [d.month(-2), d.month(-1)].filter(hasPack);
   // The books are locked through two months ago in the sample company: open them back to the start of
-  // the first month paid, post its payroll, and lock them again to the same day. Both are audited.
+  // the first month paid, replace its hand-booked salaries and post its payroll, and lock them again to
+  // the same day. Both are audited.
   const lock = await lockedThrough(ctx);
   const reopen = paid[0] && lock && lock >= d.monthStart(paid[0]) ? addDays(d.monthStart(paid[0]), -1) : null;
   if (reopen) await own((sql, a) => unlockPeriod(sql, a, { through: reopen, reason: 'Adding sample payroll for the months already locked (development seed)' }));
   const PAID_REF: Record<string, string> = { net_pay: 'Salaries', paye: 'PAYE', nssf: 'NSSF', shif: 'SHIF', housing_levy: 'Housing levy', nita: 'NITA', helb: 'HELB' };
   for (const period of paid) {
+    await replaceSalaryJournals(ctx, period);
     const draft = await hrDo((sql, a) => createPayRun(sql, deps, a, { period }));
     const run = await own((sql, a) => approvePayRun(sql, deps, a, draft.run.id, { version: draft.run.version }));
     for (const o of run.owed) {
@@ -177,6 +180,62 @@ async function addPeople(ctx: SeedContext): Promise<boolean> {
     await hrDo((sql, a) => addPayRunItem(sql, deps, a, draft.run.id, { employeeId: id.wairimu!, kind: 'advance', label: 'Salary advance taken back', amount: 1_000_000 }));
   }
   return true;
+}
+
+/** Accounts a pay run posts its cost to: salaries, employer NSSF, employer housing levy, NITA. */
+const PAYROLL_COSTS = new Set(['6000', '6010', '6015', '6020']);
+const SALARY_JOURNAL = 'Salaries and running costs, ';
+
+/**
+ * The sample company's older months booked salaries by hand, in one journal with the running costs
+ * ("Salaries and running costs, <month>"). Before a pay run posts such a month, that journal is
+ * reversed (a reversing entry linked to it, on its own date, "Replaced by the pay run") and its other
+ * running costs are posted again without the salaries, so salaries are counted once: by the pay run.
+ * Only the seed's own journals are touched, never one a person posted.
+ */
+async function replaceSalaryJournals(ctx: SeedContext, period: string): Promise<void> {
+  const { deps, owner } = ctx;
+  const d = datesFrom(ctx.today);
+  const own = <T>(fn: Fn<T>) => actIn(ctx)(owner.id, fn);
+  const { rows: journals } = await ctx.pg.query<{ id: string; entry_date: string; memo: string }>(
+    `select e.id, e.entry_date::text as entry_date, e.memo from journal_entries e
+      where e.company_id = $1::uuid and e.source_type = 'journal' and e.memo like $2 and e.entry_date between $3::date and $4::date
+        and exists (select 1 from journal_lines l where l.entry_id = e.id and l.account_code = '6000' and l.debit_minor > 0)
+        and not exists (select 1 from journal_entries r where r.reversal_of = e.id)
+      order by e.entry_date, e.seq`,
+    [ctx.companyId, `${SALARY_JOURNAL}%`, d.monthStart(period), d.monthEnd(period)],
+  );
+  for (const j of journals) {
+    const { rows: lines } = await ctx.pg.query<{ account: string; debit: string; credit: string; division: string | null }>(
+      `select account_code as account, debit_minor::text as debit, credit_minor::text as credit, division from journal_lines where entry_id = $1::uuid order by line_no`,
+      [j.id],
+    );
+    // What was paid out for salaries comes off the bank line; everything else is posted again as it was.
+    let salaries = lines.filter((l) => PAYROLL_COSTS.has(l.account)).reduce((t, l) => t + Number(l.debit) - Number(l.credit), 0);
+    const kept = lines.filter((l) => !PAYROLL_COSTS.has(l.account)).map((l) => {
+      let credit = Number(l.credit);
+      if (l.account === '1010' && salaries > 0 && credit > 0) {
+        const less = Math.min(credit, salaries);
+        credit -= less;
+        salaries -= less;
+      }
+      return { account: l.account, debit: Number(l.debit), credit, division: l.division };
+    }).filter((l) => l.debit > 0 || l.credit > 0);
+    // Not the shape the seed wrote (salaries not paid from the bank): left as it is.
+    if (salaries !== 0) continue;
+    const reason = 'Replaced by the pay run';
+    await own(async (sql, a) => {
+      assertCan(a, 'journals', 'create');
+      const reversal = await postReversal(sql, deps, await ledgerFor(sql, a.companyId), a, j.id, j.entry_date, reason);
+      await audit(sql, a, 'journal.reversed', 'journal_entry', j.id, { reversal, date: j.entry_date, memo: j.memo, reason });
+    });
+    if (!kept.some((l) => l.account !== '1010')) continue;
+    await own((sql, a) => postJournal(sql, deps, a, {
+      date: j.entry_date,
+      memo: `${j.memo.replace(SALARY_JOURNAL, 'Running costs, ')} (salaries now from the pay run)`,
+      lines: kept.map((l) => ({ account: l.account, ...(l.debit ? { debit: l.debit } : { credit: l.credit }), ...(l.division ? { division: l.division } : {}) })),
+    }));
+  }
 }
 
 // ----------------------------------------------------------------- pipeline
