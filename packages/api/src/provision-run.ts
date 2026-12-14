@@ -27,20 +27,34 @@ export const NOT_A_TERMINAL =
  * The real terminal. Typed passwords are not echoed. When `input` is not a terminal nothing is read
  * from it at all, so whatever was piped in stays unread: `interactive` is false, and every question
  * is refused.
+ *
+ * What is typed is shown only while a plain question is waiting for its answer, and hidden again the
+ * moment that answer's line ends. Anything typed or pasted ahead, before its own question is asked,
+ * is never shown: pasting all the answers at once at the first question would otherwise put the
+ * password on the screen (Fable review of pull request 10, L2).
  */
 export function terminalIo(input: NodeJS.ReadableStream & { isTTY?: boolean }, out: NodeJS.WritableStream): ProvisionIo & { close(): void } {
   const interactive = input.isTTY === true;
-  let muted = false;
+  let shown = false;
+  // Lines finished by readline, and lines handed out as answers: more of the first means typed ahead.
+  let received = 0;
+  let used = 0;
   let rl: Interface | undefined;
   let lines: AsyncIterator<string> | undefined;
   if (interactive) {
     const output = new Writable({
       write(chunk, _encoding, done) {
-        if (!muted) out.write(chunk);
+        if (shown) out.write(chunk);
         done();
       },
     });
     rl = createInterface({ input, output, terminal: true });
+    // Readline finishes a line (and writes its line break) before it reads on: from here, nothing
+    // more is shown until the next plain question.
+    rl.on('line', () => {
+      received += 1;
+      shown = false;
+    });
     lines = rl[Symbol.asyncIterator]();
   }
   return {
@@ -48,10 +62,14 @@ export function terminalIo(input: NodeJS.ReadableStream & { isTTY?: boolean }, o
     async ask(question, options) {
       if (!lines) throw new Error(NOT_A_TERMINAL);
       out.write(question);
-      muted = Boolean(options?.hidden);
+      // An answer already typed ahead was not shown, and is not shown now.
+      const echoed = !options?.hidden && received <= used;
+      shown = echoed;
       const next = await lines.next();
-      muted = false;
-      if (options?.hidden) out.write('\n');
+      used += 1;
+      shown = false;
+      // A shown answer ended its own line; otherwise move to the next line here.
+      if (!echoed) out.write('\n');
       return next.done ? '' : next.value;
     },
     say: (line) => void out.write(`${line}\n`),

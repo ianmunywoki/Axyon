@@ -9,7 +9,7 @@ This repository has no branch protection, so these steps hold only when every se
 ## 1. Approved scope, then a branch
 
 - Build only a scope Ian has approved (standing rules, section 3: the scope, the UI options and the security plan are proposed, Ian approves, and building starts only after he says to build). No approval, no branch.
-- Fixing a review finding on a scope Ian has approved is part of that scope (standing rules, section 3, step 3). Anything new, and anything that changes who may do what, needs its own approval.
+- Fixing a review finding on a scope Ian has approved is part of that scope (standing rules, section 3, step 3). This is the build agents' reading of that step, for Ian to confirm: he has not said it himself, and he can say otherwise. Anything new, and anything that changes who may do what, needs its own approval.
 - Clone `ianmunywoki/Axyon` and branch from the latest `main`.
 - One part of the work, one branch, one pull request. Name the branch `axyon/<phase>-<part>`, for example `axyon/gate1-recovery-codes`.
 - Never push straight to `main`. Never force-push. Never change repository settings.

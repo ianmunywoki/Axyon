@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
@@ -97,7 +97,7 @@ describe('report glimpses', () => {
 
     // Paid in November less 5% income tax: one certificate to collect.
     const paid = (await owner.post(`${base}/invoices`, { clientId: kilima, issueDate: '2026-10-05', dueDate: '2026-11-04', lines: [line('Support', 10_000_000)] })).body.id;
-    expect((await owner.post(`${base}/invoices/${paid}/receipts`, { date: '2026-11-03', channel: 'bank', amount: 11_100_000, reference: 'FT1' })).status).toBe(201);
+    expect((await owner.post(`${base}/invoices/${paid}/receipts`, { date: '2026-11-03', channel: 'bank', amount: 11_100_000, reference: 'FT1', requestKey: randomUUID() })).status).toBe(201);
     // Due 19 November and unpaid: overdue on 2 December.
     expect((await owner.post(`${base}/invoices`, { clientId: jua, issueDate: '2026-10-20', dueDate: '2026-11-19', lines: [line('Panels audit', 2_000_000)] })).status).toBe(201);
     // November sales: the VAT due on 20 December. Not yet due.

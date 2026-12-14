@@ -1,11 +1,13 @@
 import pg from 'pg';
 import { buildApp } from './app.js';
+import { startRecurringScheduler } from './services/recurring.js';
 import { pgDatabase } from './db.js';
 import { assertSettingsMatchDatabase } from './deployment.js';
 import { defaultDeps } from './deps.js';
 import { parseTrustProxy, trustProxyWarning } from './security/client-address.js';
 import { SecretBox } from './security/crypto.js';
 import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
+import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
 import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDatabaseUrl, schemaState, startupChecksApply } from './startup.js';
 
 /**
@@ -33,6 +35,10 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDat
  *   AXYON_ALLOWED_EMAIL_DOMAINS, AXYON_OWNER_EMAIL
  *                       Both required when private; the owner must be unset when open, and the
  *                       domains are then optional (see tenancy.ts and `npm run provision`).
+ *   AXYON_ONLINE_PAYMENTS
+ *                       "on" lets clients pay online (Paystack, the M-Pesa prompt). Unset or "off": the public
+ *                       pay routes and both webhooks are not served, and provider keys can't be saved.
+ *                       Anything else stops start-up (online-payments.ts).
  *   PORT                default 8080
  *
  * Before it listens, in this order, each saying why it stops:
@@ -55,8 +61,10 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDat
  */
 // 1. The deployment settings.
 let tenancy: Tenancy;
+let onlinePayments: boolean;
 try {
   tenancy = tenancyFromEnv(process.env, { requireKind: true });
+  onlinePayments = onlinePaymentsFromEnv(process.env);
 } catch (err) {
   // A setting that is missing, blank, partial or unreadable stops the server: it never falls back to open sign-up.
   if (!(err instanceof ConfigError)) throw err;
@@ -116,13 +124,24 @@ try {
   await pool.end().catch(() => undefined);
   process.exit(1);
 }
+// The database made private while this API runs with open settings (a sign-up finds it out): stop,
+// so that it is started again with the settings that match (deployment.ts then checks them).
+let stopping = false;
 const deps = defaultDeps(db, box, {
   session: { maxAgeMs: 12 * 3_600_000, idleMs: 3_600_000, secureCookie: process.env.NODE_ENV !== 'development' },
   tenancy,
+  settingsMismatch: (message) => {
+    if (stopping) return;
+    stopping = true;
+    app.log.error(message);
+    void app.close().then(() => pool.end()).catch(() => undefined).finally(() => process.exit(1));
+  },
+  onlinePayments,
 });
 const app = buildApp(deps, { logger: true, ...(trust ? { trustProxy: trust } : {}) });
 // First, which rules are in force; then what the checks found.
 app.log.info(describeTenancy(tenancy));
+app.log.info(describeOnlinePayments(onlinePayments));
 if (tenancy.ownerEmail && !privateCompany) {
   app.log.info('This private deployment has no company yet. Its owner creates it with npm run provision, on the server at a terminal (docs/DEPLOY.md, step 12).');
 }
@@ -141,9 +160,13 @@ app.listen({ port, host: '0.0.0.0' }).catch((err) => {
   app.log.error(err);
   process.exit(1);
 });
+// Recurring invoices: drafts on their dates, with a catch-up pass now for any missed while stopped.
+// Safe with several instances (see services/recurring.ts).
+const stopRecurring = startRecurringScheduler(deps, { info: (m) => app.log.info(m), error: (m) => app.log.error(m) });
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
+    stopRecurring();
     void app.close().then(() => pool.end()).then(() => process.exit(0));
   });
 }

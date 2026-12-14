@@ -4,14 +4,16 @@ import { FileText, List, Plus, Search } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ErrorNote } from '@/components/ErrorNote';
+import { PaymentSheet, sheetInvoiceFrom, usePaystackOn, type SheetInvoice } from '@/components/PaymentSheet';
 import { useCompany } from '@/components/Shell';
 import { SalesTabs } from '@/components/SalesTabs';
 import { SortTh } from '@/components/SortTh';
 import { StatusChip } from '@/components/StatusChip';
 import { INVOICE_PICKS, invoiceInPick, invoiceLit, invoicePickLabel, isUnpaid, lateDays, Lifelines } from '@/components/viz/Lifelines';
 import { PickChip } from '@/components/viz/VizFrame';
-import { api, type InvoicesTotals, type InvoiceSummary } from '@/lib/api';
+import { api, ApiError, type InvoiceDetail, type InvoicesTotals, type InvoiceSummary } from '@/lib/api';
 import { invoiceStatusRank } from '@/lib/labels';
 import { type Pick, pickMatches, useCheckedPick, useLinked, useReducedMotion } from '@/lib/linked';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
@@ -278,20 +280,78 @@ function Invoices() {
 /** Online payments that arrived but didn't match, or were already recorded: nothing was posted for them. */
 function ReviewPayments({ companyId }: { companyId: string }) {
   const { can } = useCompany();
-  const { data } = useApi<{ id: string; provider: string; reference: string; amount: number; detail: Record<string, unknown>; invoice: { id: string; number: string }; client: string }[]>(
+  const { data, reload } = useApi<{ id: string; provider: string; reference: string; code: string | null; amount: number; detail: Record<string, unknown>; invoice: { id: string; number: string }; client: string }[]>(
     can('payments:view') ? `/v1/companies/${companyId}/payments/review` : null,
   );
+  const paystack = usePaystackOn(companyId, can('payments:create'));
+  const [recording, setRecording] = useState<{ invoice: SheetInvoice; amount: number; code: string | null; provider: string } | null>(null);
+  const [dismissing, setDismissing] = useState<string | null>(null);
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState<string | null>(null);
   if (!data || data.length === 0) return null;
+  const record = async (p: (typeof data)[number]) => {
+    setError(null);
+    try {
+      const inv = await api<InvoiceDetail>(`/v1/companies/${companyId}/invoices/${p.invoice.id}`);
+      if (inv.outstanding <= 0) return setError(`${inv.number} is already paid in full. If the money is not in your account, choose “Nothing to record”.`);
+      setRecording({ invoice: sheetInvoiceFrom(inv), amount: Math.min(p.amount, inv.outstanding), code: p.code, provider: p.provider });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'The invoice could not be opened.');
+    }
+  };
   return (
     <section className="alert alert-critical" role="note" style={{ display: 'grid', gap: 8, color: 'var(--ink)' }}>
       <b>Online payments to check</b>
+      <ErrorNote message={error} />
       {data.map((p) => (
         <div key={p.id} className="row small" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <span className="mono">{p.provider === 'mpesa' ? 'M-Pesa' : 'Paystack'} {p.reference}</span>
+          <span className="mono">{p.provider === 'mpesa' ? 'M-Pesa' : 'Paystack'} {p.code ?? p.reference}</span>
           <span>· {p.client} · <Link href={`/c/${companyId}/invoices/${p.invoice.id}`} className="mono">{p.invoice.number}</Link></span>
-          <span className="muted">· {String(p.detail.reason ?? (p.detail.paystack ? 'amount or currency differed from what was asked' : 'needs a look'))}. Nothing was posted; check it in your {p.provider === 'mpesa' ? 'M-Pesa' : 'Paystack'} account, then record it by hand if it’s real.</span>
+          <span className="muted">· {String(p.detail.reason ?? (p.detail.paystack ? 'amount or currency differed from what was asked' : 'needs a look'))}. Nothing was posted; check it in your {p.provider === 'mpesa' ? 'M-Pesa' : 'Paystack'} account.</span>
+          {can('payments:create') && (
+            <span className="row" style={{ gap: 6 }}>
+              <button className="btn btn-sm" onClick={() => void record(p)}>Record it</button>
+              <button className="btn btn-sm btn-ghost" onClick={() => { setReason(''); setDismissing(p.id); }}>Nothing to record</button>
+            </span>
+          )}
         </div>
       ))}
+      {recording && (
+        <PaymentSheet
+          companyId={companyId}
+          invoice={recording.invoice}
+          initial={{ amount: recording.amount, ...(recording.code ? { reference: recording.code } : {}), channel: recording.provider === 'mpesa' ? 'mpesa' : 'paystack' }}
+          paystack={paystack}
+          onClose={() => setRecording(null)}
+          onRecorded={() => reload()}
+        />
+      )}
+      {dismissing && (
+        <ConfirmDialog
+          title="Nothing to record?"
+          body={
+            <>
+              Use this when the money is not in your {data.find((x) => x.id === dismissing)?.provider === 'mpesa' ? 'M-Pesa' : 'Paystack'} account. It leaves this list and nothing is posted.{' '}
+              <label className="field" style={{ marginTop: 10 }}>
+                <span className="label">Why</span>
+                <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Not in our M-Pesa statement" />
+              </label>
+            </>
+          }
+          confirm="Close it"
+          onCancel={() => setDismissing(null)}
+          onConfirm={async () => {
+            try {
+              await api(`/v1/companies/${companyId}/payments/review/${dismissing}/dismiss`, { method: 'POST', body: { reason: reason.trim() } });
+              setDismissing(null);
+              reload();
+            } catch (err) {
+              setError(err instanceof ApiError ? err.message : 'It could not be closed.');
+              setDismissing(null);
+            }
+          }}
+        />
+      )}
     </section>
   );
 }

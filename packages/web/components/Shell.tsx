@@ -1,6 +1,6 @@
 'use client';
 
-import { BarChart3, Building2, Check, FileText, Home, LogOut, Receipt, Search, Settings, ShieldCheck, Users } from 'lucide-react';
+import { BarChart3, Building2, Check, Contact, FileText, FolderKanban, HandCoins, Home, LogOut, Receipt, Search, Settings, ShieldCheck, SquareKanban, Users } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
@@ -52,13 +52,15 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   }, [companyId]);
 
   useEffect(() => {
-    Promise.all([api<Me>('/v1/me'), api<Look>(`/v1/companies/${companyId}/settings/look`), api<{ permissions: string[] }>(`/v1/companies/${companyId}/access`)])
-      .then(([m, l, a]) => {
+    Promise.all([api<Me>('/v1/me'), api<Look>(`/v1/companies/${companyId}/settings/look`), api<{ permissions: string[] }>(`/v1/companies/${companyId}/access`),
+      // Someone linked to an employee record sees People for their own record, whatever their role.
+      api<{ linked: boolean }>(`/v1/companies/${companyId}/people/me/linked`).catch(() => ({ linked: false }))])
+      .then(([m, l, a, own]) => {
         if (!m.companies.some((c) => c.id === companyId)) return router.replace('/');
         setMe(m);
         setLook(l);
         applyLook(l);
-        setPerms(new Set(a.permissions));
+        setPerms(new Set([...a.permissions, ...(own.linked ? ['people:me'] : [])]));
       })
       .catch((err) => router.replace(signInRedirect(err) ?? '/sign-in'));
   }, [companyId, router]);
@@ -92,9 +94,12 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
 
   const items = [
     { href: base, label: 'Home', icon: Home, exact: true, show: true },
-    { href: `${base}/invoices`, label: 'Sales', icon: FileText, show: can('invoices:view'), also: [`${base}/quotes`, `${base}/credit-notes`] },
+    { href: `${base}/invoices`, label: 'Sales', icon: FileText, show: can('invoices:view'), also: [`${base}/quotes`, `${base}/credit-notes`, `${base}/money-in`] },
     { href: `${base}/spend`, label: 'Spend', icon: Receipt, show: can('bills:view') },
     { href: `${base}/clients`, label: 'Clients', icon: Users, show: can('clients:view') },
+    { href: `${base}/people`, label: 'People', icon: Contact, show: can('hr:view') || can('payroll:view') || can('people:me') },
+    { href: `${base}/pipeline`, label: 'Pipeline', icon: SquareKanban, show: can('crm:view') },
+    { href: `${base}/projects`, label: 'Projects', icon: FolderKanban, show: can('projects:view'), also: [`${base}/tasks`, `${base}/timesheet`] },
     { href: `${base}/reports`, label: 'Reports', icon: BarChart3, show: can('reports:view') },
   ];
 
@@ -165,6 +170,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
                     <div style={{ height: 1, background: 'var(--line)', margin: '6px 4px' }} />
                   </>
                 )}
+                <Link role="menuitem" href={`${base}/claims`}><HandCoins size={16} aria-hidden /> My claims</Link>
                 <Link role="menuitem" href={`${base}/settings/security`}><ShieldCheck size={16} aria-hidden /> Sign-in and security</Link>
                 <button role="menuitem" onClick={signOut}><LogOut size={16} aria-hidden /> Sign out</button>
                 <div className="menu-axyon"><AxyonLogo kind="symbol" height={16} alt="" /> Axyon by RADD</div>

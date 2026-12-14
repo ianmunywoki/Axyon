@@ -7,6 +7,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** What some refusals add for the screen to act on (the payment already in the books, what is owed). */
+    readonly details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -32,7 +34,7 @@ export async function api<T>(path: string, init: { method?: 'GET' | 'POST' | 'PU
     const code = err.code ?? 'ERROR';
     // The session is gone (ran out, ended elsewhere): what this browser keeps for it goes too.
     if (endsSession(res.status, code)) endSession('ended');
-    throw new ApiError(res.status, code, err.message ?? 'Something went wrong. Try again.');
+    throw new ApiError(res.status, code, err.message ?? 'Something went wrong. Try again.', err.details && typeof err.details === 'object' ? err.details : undefined);
   }
   return data as T;
 }
@@ -71,10 +73,19 @@ export interface InvoiceSummary {
   issueDate: string;
   dueDate: string;
   status: 'issued' | 'part_paid' | 'paid' | 'void' | 'credited';
+  /** Before VAT, and the VAT: what the payment rule needs to recognise tax the client withheld. */
+  net: number;
+  vat: number;
   gross: number;
   outstanding: number;
+  /** What should arrive: after the client's withholding while nothing is paid yet, else what is left. */
+  expected: number;
   daysOverdue: number;
+  /** Unpaid list only, for people who may see payments: how this client paid last. */
+  lastChannel?: Channel | null;
 }
+
+export type Channel = 'mpesa' | 'bank' | 'wise' | 'paystack';
 
 export interface InvoiceLine {
   description: string;
@@ -88,13 +99,80 @@ export interface InvoiceLine {
 
 export interface Receipt {
   id: string;
+  number: string | null;
   date: string;
-  channel: 'bank' | 'mpesa' | 'paystack';
+  channel: Channel;
   reference: string | null;
   amount: number;
   withheldIncomeTax: number;
   withheldVat: number;
   match: string;
+  reversed: { at: string; reason: string | null } | null;
+}
+
+/** One line of Money in › Received. */
+export interface ReceivedItem {
+  id: string;
+  number: string | null;
+  date: string;
+  channel: Channel;
+  reference: string | null;
+  amount: number;
+  withheld: number;
+  match: string;
+  invoice: { id: string; number: string };
+  client: string;
+  clientCode: string | null;
+  clientId: string | null;
+  recordedBy: string | null;
+  online: boolean;
+  reversed: { at: string; by: string | null; reason: string | null } | null;
+}
+
+export interface ReceivedList {
+  items: ReceivedItem[];
+  total: number;
+  truncated: boolean;
+  /** What came in over the last 30 days, over every payment. */
+  last30: number;
+  asOf: string;
+}
+
+/** What the payment sheet's API answers. */
+export interface RecordedPayment {
+  receiptId: string;
+  number: string | null;
+  match: string;
+  withheldIncomeTax: number;
+  withheldVat: number;
+  replayed: boolean;
+  invoice: InvoiceDetail;
+}
+
+/** One payment's receipt. */
+export interface ReceiptDetail {
+  id: string;
+  number: string | null;
+  date: string;
+  channel: Channel;
+  reference: string | null;
+  amount: number;
+  withheldIncomeTax: number;
+  withheldVat: number;
+  match: string;
+  recordedAt: string;
+  recordedBy: string | null;
+  online: boolean;
+  invoice: { id: string; number: string; issueDate: string; dueDate: string; gross: number; status: string };
+  client: string;
+  clientDetails: ClientOnInvoice | null;
+  issuer: InvoiceDetail['issuer'];
+  letterhead: LetterheadRef | null;
+  balanceAfter: number | null;
+  reversed: { at: string; by: string | null; reason: string | null; entryId: string | null } | null;
+  journalEntryId: string;
+  reversible: { ok: true } | { ok: false; code: string; why: string };
+  canReverse: boolean;
 }
 
 export interface Margins {
@@ -150,6 +228,8 @@ export interface InvoiceDetail {
   expected: { incomeTax: number; vat: number; receive: number } | null;
   letterhead: LetterheadRef | null;
   journalEntryId: string;
+  /** Brought in from the company's earlier records (Settings › Bring in data), not issued in Axyon. */
+  imported?: boolean;
   receipts?: Receipt[];
 }
 
@@ -356,10 +436,11 @@ export interface OpenInvoice {
 }
 
 export interface Attention {
-  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due';
+  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
+  /** Not sent for crm_followups. */
   amount: number;
   dueDate?: string;
   days?: number;
@@ -376,7 +457,7 @@ export interface HomeData {
   cash: { today: number; forecast: { date: string; balance: number }[]; basis: string } | null;
   flow: { month: string; quotesWon: number | null; invoiced: number; paid: number; owed: number; overdue: number } | null;
   divisions: { month: string; total: number; rows: { name: string; amount: number; lastMonth: number }[] } | null;
-  calendar: { date: string; days: number; title: string; kind: string }[];
+  calendar: { date: string; days: number; title: string; kind: string; amount?: number }[];
   recent: ({ type: string; at: string; subjectId: string } & Record<string, unknown>)[];
   setup: { logo: boolean; kraPin: boolean; firstInvoice: boolean; firstPayment: boolean; team: boolean };
 }
@@ -397,6 +478,14 @@ export interface SessionInfo {
 export interface MfaVerifyResult {
   next: 'done';
   recoveryCodes?: string[];
+  /** Only at sign-in, when there were any: wrong codes entered since this person last signed in. */
+  sinceLastSignIn?: SinceLastSignIn;
+}
+
+/** Wrong codes (authenticator or recovery) entered for the account since its last sign-in, and the pauses they caused. */
+export interface SinceLastSignIn {
+  wrongCodes: number;
+  pauses: number;
 }
 
 /** Sign-in with a recovery code instead of the authenticator. */
@@ -405,6 +494,7 @@ export interface RecoverySignInResult {
   recoveryCodesLeft: number;
   /** Other sessions ended by this sign-in. */
   signedOutOthers: number;
+  sinceLastSignIn?: SinceLastSignIn;
 }
 
 /** Moving to a new phone, step 1: the new key, staged until a code from it is confirmed. */
@@ -446,7 +536,7 @@ export interface PasswordChanged {
 // ------------------------------------------------------- documents, phase 3
 
 export interface TimelineEvent {
-  kind: 'issued' | 'shared' | 'viewed' | 'accepted' | 'declined' | 'converted' | 'credited' | 'paid' | 'part_paid' | 'link_revoked';
+  kind: 'issued' | 'shared' | 'viewed' | 'accepted' | 'declined' | 'converted' | 'credited' | 'paid' | 'part_paid' | 'link_revoked' | 'payment_reversed';
   channel: 'email' | 'whatsapp' | 'link' | null;
   detail: Record<string, unknown>;
   at: string;
@@ -656,3 +746,113 @@ export interface SpendSummary {
   whtThisMonth: number;
 }
 export interface ChartAccount { code: string; name: string; type: string; control: boolean; contra: boolean }
+
+// ------------------------------------------------------- bringing data in
+
+export type ImportKind = 'clients' | 'invoices' | 'opening_balances' | 'numbering';
+
+/** One row of a checked file: what will happen to it, or the problem to fix first. */
+export interface ImportRow {
+  line: number;
+  status: 'add' | 'skip' | 'error';
+  values: Record<string, string | number | null>;
+  message: string | null;
+}
+
+/** POST …/imports/:kind/preview. Nothing has been written. */
+export interface ImportPreview {
+  kind: ImportKind;
+  fileHash: string;
+  rows: ImportRow[];
+  counts: { add: number; skip: number; error: number };
+  problems: string[];
+  notes: string[];
+  totals: Record<string, number>;
+  canConfirm: boolean;
+}
+
+export interface ImportStatus {
+  batches: { id: string; kind: ImportKind; at: string; by: string; rows: number; added: number; skipped: number; openingDate: string | null; reversedAt: string | null }[];
+  opening: { batchId: string; openingDate: string; at: string; by: string } | null;
+  importedInvoices: { count: number; total: number };
+  numbers: { document: 'invoice' | 'quote' | 'credit_note'; year: number; next: string }[];
+  lockedThrough: string | null;
+  can: Record<ImportKind, boolean>;
+}
+
+// ------------------------------------------------- recurring invoices, month end
+
+export interface RecurringSchedule {
+  id: string;
+  clientId: string;
+  client: string;
+  frequency: 'monthly' | 'quarterly' | 'yearly';
+  dayOfMonth: number | null;
+  lastDay: boolean;
+  startDate: string;
+  endDate: string | null;
+  times: number | null;
+  nextDate: string | null;
+  made: number;
+  status: 'active' | 'paused' | 'ended';
+  /** Drafts made and waiting to be checked. */
+  ready: number;
+  termsDays: number;
+  poNumber: string | null;
+  notes: string | null;
+  lines: InvoiceLine[];
+  net: number;
+  vat: number;
+  gross: number;
+  fromInvoiceId: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  history?: { id: string; date: string; status: 'ready' | 'issued' | 'skipped'; invoiceId: string | null; invoiceNumber: string | null; madeAt: string; decidedBy: string | null; decidedAt: string | null }[];
+}
+
+export interface RecurringDraft {
+  id: string;
+  scheduleId: string;
+  date: string;
+  clientId: string;
+  client: string;
+  frequency: RecurringSchedule['frequency'];
+  lines: InvoiceLine[];
+  termsDays: number;
+  poNumber: string | null;
+  notes: string | null;
+  status: 'ready' | 'issued' | 'skipped';
+  invoiceId: string | null;
+  net: number;
+  vat: number;
+  gross: number;
+}
+
+export type MonthEndStepKey = 'unpaid_invoices' | 'bills_entered' | 'bank_mpesa' | 'petty_cash' | 'payroll' | 'journals' | 'vat' | 'withholding';
+
+export interface MonthEndStep {
+  key: MonthEndStepKey;
+  state: 'done' | 'skipped' | 'open';
+  /** Done by the books themselves (nothing left waiting). */
+  auto: boolean;
+  live: Record<string, unknown> | null;
+  by: string | null;
+  at: string | null;
+  note: string | null;
+  figures: { bank?: number; mpesa?: number } | null;
+}
+
+export interface MonthEnd {
+  month: string;
+  from: string;
+  to: string;
+  today: string;
+  closed: boolean;
+  lockedThrough: string | null;
+  monthOver: boolean;
+  open: number;
+  steps: MonthEndStep[];
+  canTick: boolean;
+  canClose: boolean;
+  canReopen: boolean;
+}

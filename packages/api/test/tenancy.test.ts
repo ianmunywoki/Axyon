@@ -12,6 +12,7 @@ import { NOT_A_TERMINAL, runProvision, terminalIo, type ProvisionIo } from '../s
 import { SecretBox } from '../src/security/crypto.js';
 import { totp } from '../src/security/totp.js';
 import { PROVISION_LOCK, provisionCompany } from '../src/services/onboarding.js';
+import { SYSTEM_ROLES } from '../src/services/permissions.js';
 import { canonicalEmail, ConfigError, describeTenancy, emailAllowed, emailDomain, OPEN_PLATFORM, tenancyFromEnv, type Tenancy } from '../src/tenancy.js';
 
 // Who may hold an account on a deployment, and the private deployment that runs one company
@@ -570,7 +571,7 @@ describe('a private deployment: one company, set up from the server, never charg
     );
     expect(rows).toEqual([{
       legal_name: 'RADD Limited', kra_pin: 'P051234567A', owner: 'ian@radd.co.ke', role: 'Owner',
-      plan: 'enterprise', status: 'active', trial_ends_at: null, no_charge: true, billing_email: 'ian@radd.co.ke', roles: 3, chart: true,
+      plan: 'enterprise', status: 'active', trial_ends_at: null, no_charge: true, billing_email: 'ian@radd.co.ke', roles: SYSTEM_ROLES.length, chart: true,
     }]);
     const { rows: log } = await pg.query<{ detail: Record<string, unknown>; actor_id: string }>(`select detail, actor_id from audit_log where action = 'company.created'`);
     expect(log).toEqual([{ actor_id: ownerId, detail: { plan: 'enterprise', noCharge: true, provisioned: true } }]);
@@ -938,6 +939,62 @@ describe('the set-up command (npm run provision)', () => {
     expect(all).not.toContain(PASS);
     expect(all).not.toContain('Flamingos');
     expect(typed).toHaveLength(0);
+    expect(await count(pg, 'companies', `legal_name = 'RADD Limited'`)).toBe(1);
+  });
+
+  it('never shows the password when every answer is pasted at once, at the first question', async () => {
+    // Fable review of pull request 10, L2: a paste at "Company name" used to echo the password twice.
+    const keyboard = Object.assign(new PassThrough(), { isTTY: true });
+    const shown: string[] = [];
+    let pasted = false;
+    const screen = new Writable({
+      write(chunk, _encoding, done) {
+        const text = String(chunk);
+        shown.push(text);
+        if (text === 'Company name: ' && !pasted) {
+          pasted = true;
+          setImmediate(() => keyboard.write(`RADD Limited\r\rIan Munywoki\r${PASS}\r${PASS}\r`));
+        }
+        done();
+      },
+    });
+    const pg = await freshDb();
+    const { deps } = await serve(pg, RADD_PRIVATE);
+    const io = terminalIo(keyboard, screen);
+    expect(await runProvision(io, deps)).toBe(0);
+    io.close();
+    const all = shown.join('');
+    expect(all).not.toContain(PASS);
+    for (const word of PASS.split(' ').filter((w) => w.length > 3)) expect(all).not.toContain(word);
+    // The answer to the question that was waiting is shown; the rest, typed ahead, are not.
+    expect(all).toContain('RADD Limited');
+    expect(all).not.toContain('Ian Munywoki');
+    expect(all).toContain('Done. RADD Limited is set up and will never be charged.');
+    expect(await count(pg, 'companies', `legal_name = 'RADD Limited'`)).toBe(1);
+  });
+
+  it('never shows a password typed ahead of its question', async () => {
+    // The plain answers are typed at their questions; both passwords before they are asked.
+    const keyboard = Object.assign(new PassThrough(), { isTTY: true });
+    const shown: string[] = [];
+    const screen = new Writable({
+      write(chunk, _encoding, done) {
+        const text = String(chunk);
+        shown.push(text);
+        if (text === 'Company name: ') setImmediate(() => keyboard.write('RADD Limited\r'));
+        if (text.startsWith('KRA PIN')) setImmediate(() => keyboard.write('\r'));
+        if (text.startsWith('Owner’s full name')) setImmediate(() => keyboard.write(`Ian Munywoki\r${PASS}\r${PASS}\r`));
+        done();
+      },
+    });
+    const pg = await freshDb();
+    const { deps } = await serve(pg, RADD_PRIVATE);
+    const io = terminalIo(keyboard, screen);
+    expect(await runProvision(io, deps)).toBe(0);
+    io.close();
+    const all = shown.join('');
+    expect(all).toContain('Ian Munywoki');
+    expect(all).not.toContain(PASS);
     expect(await count(pg, 'companies', `legal_name = 'RADD Limited'`)).toBe(1);
   });
 });

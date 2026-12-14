@@ -68,3 +68,27 @@ export function mergeById<T extends { id: string }>(a: readonly T[], b: readonly
   const seen = new Set(a.map((x) => x.id));
   return [...a, ...b.filter((x) => !seen.has(x.id))];
 }
+
+/** The part of the browser's storage that stripOldRecents uses; its stored items are its own keys. */
+export type RecentsStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+/**
+ * Recents written before only ids were kept carried names, amounts and KRA PINs. Rewrite each such
+ * entry with kind and id only, for the person who wrote it, or remove it when it can't be read.
+ * Entries already in the new shape are left alone. May throw when storage is blocked.
+ */
+export function stripOldRecents(storage: RecentsStorage): void {
+  for (const key of Object.keys(storage)) {
+    if (!key.startsWith('axyon.recent.')) continue;
+    const raw = storage.getItem(key);
+    if (!raw || !raw.includes('"label"')) continue;
+    let by: unknown;
+    try {
+      by = (JSON.parse(raw) as { by?: unknown } | null)?.by;
+    } catch {
+      by = null;
+    }
+    if (typeof by === 'string') storage.setItem(key, serializeRecents(by, parseRecents(raw, by)));
+    else storage.removeItem(key);
+  }
+}

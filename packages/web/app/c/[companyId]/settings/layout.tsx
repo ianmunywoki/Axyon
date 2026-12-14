@@ -28,6 +28,8 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
         { href: `${base}/company`, label: 'Company details and tax', meta: '' },
         { href: `${base}/look`, label: 'Company look', meta: '' },
         ...(can('users:view') ? [{ href: `${base}/people`, label: 'People', meta: '' }] : []),
+        // Clients, unpaid invoices and opening balances from earlier records: owner and settings admins only.
+        ...(admin ? [{ href: `${base}/import`, label: 'Bring in data', meta: '' }] : []),
       ],
     },
     { title: 'Documents', items: [{ href: `${base}/letterhead`, label: 'Letterhead', meta: '' }] },

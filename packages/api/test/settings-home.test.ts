@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
@@ -199,7 +199,7 @@ describe('home', () => {
     const a = (await issue({ clientId: savannah, issueDate: '2026-10-20', dueDate: '2026-11-07', lines: [{ description: 'Support', net: 5_000_000, vat: 'standard', division: 'Managed Services' }] })).body;
     const b = (await issue({ clientId: twiga, issueDate: '2026-11-10', dueDate: '2026-11-21', lines: [{ description: 'Website', net: 3_000_000, vat: 'standard', account: '4010', division: 'Digital' }] })).body;
     await issue({ clientId: tausi, issueDate: '2026-11-12', lines: [{ description: 'Security review', net: 2_000_000, vat: 'standard', division: 'Cybersecurity' }] });
-    await c.post(`${base}/invoices/${b.id}/receipts`, { date: '2026-11-15', channel: 'mpesa', amount: 1_000_000, reference: 'QFT1' });
+    await c.post(`${base}/invoices/${b.id}/receipts`, { date: '2026-11-15', channel: 'mpesa', amount: 1_000_000, reference: 'QFT1', requestKey: randomUUID() });
 
     const h = (await c.get(`${base}/home`)).body;
     expect(h.today).toBe('2026-11-19');

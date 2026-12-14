@@ -104,6 +104,15 @@ const PRIVATE_DEPLOYMENT = 'P0010';
 const signUpClosed = () =>
   new ApiError(403, 'SIGNUP_CLOSED', 'Sign-up is closed here. This Axyon is private to one company. If you work there, ask its owner for an invitation, then sign in.');
 
+/**
+ * Said, and the server stopped, when sign-up finds the database recorded as private while this API's
+ * settings say open (Fable review of pull request 10, L4): the database was made private after this
+ * API started. Sign-up is refused either way; but until a restart this API would still say sign-up is
+ * open and would not limit email domains, so it stops and must be started again with the right settings.
+ */
+export const SETTINGS_OUT_OF_DATE =
+  'This database became a private deployment (npm run provision) after this API started with open settings. Stopping: start it again with AXYON_DEPLOYMENT set to private, and AXYON_OWNER_EMAIL and AXYON_ALLOWED_EMAIL_DOMAINS as they were when the company was set up.';
+
 /** True when this database is recorded as a private deployment's own (migrations/0010). Runs as axyon_provisioner. */
 async function recordedAsPrivate(sql: Sql): Promise<boolean> {
   return (await sql.query(`select 1 from private_deployment`)).rows.length > 0;
@@ -124,7 +133,10 @@ export async function signUp(deps: Deps, input: SignUpInput): Promise<{ companyI
   if (deps.tenancy.ownerEmail) throw signUpClosed();
   // The database's own record, whatever the settings say. Read before anything that was sent, so
   // the answer is the same for everyone here too.
-  if (await deps.db.run('axyon_provisioner', {}, recordedAsPrivate)) throw signUpClosed();
+  if (await deps.db.run('axyon_provisioner', {}, recordedAsPrivate)) {
+    deps.settingsMismatch(SETTINGS_OUT_OF_DATE);
+    throw signUpClosed();
+  }
   const email = canonicalEmail(deps.tenancy, input.email);
   const companyName = String(input.companyName ?? '').trim();
   const ownerName = String(input.ownerName ?? '').trim();
@@ -160,7 +172,10 @@ export async function signUp(deps: Deps, input: SignUpInput): Promise<{ companyI
   } catch (err) {
     // The database refused the company in this same transaction: a private deployment was recorded
     // after the check above. Nothing of the sign-up is kept.
-    if (pgCode(err) === PRIVATE_DEPLOYMENT) throw signUpClosed();
+    if (pgCode(err) === PRIVATE_DEPLOYMENT) {
+      deps.settingsMismatch(SETTINGS_OUT_OF_DATE);
+      throw signUpClosed();
+    }
     if (pgCode(err) === '23505') throw conflict('EMAIL_TAKEN', 'An account with this email already exists. Sign in instead.');
     throw err;
   }

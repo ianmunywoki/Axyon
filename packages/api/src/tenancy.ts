@@ -85,13 +85,19 @@ export function domainList(tenancy: Tenancy): string {
 const SETTINGS = ['AXYON_DEPLOYMENT', 'AXYON_ALLOWED_EMAIL_DOMAINS', 'AXYON_OWNER_EMAIL'] as const;
 const KINDS = 'Set AXYON_DEPLOYMENT to private (one company, public sign-up closed) or to open (the platform, public sign-up).';
 
+const ORDINAL = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'];
+
 function domainsFrom(raw: string): string[] {
   const seen = new Set<string>();
+  let n = 0;
   for (const part of raw.split(',')) {
     if (!part.trim()) continue;
+    n += 1;
     const domain = normaliseDomain(part);
     if (!isDomain(domain)) {
-      throw new ConfigError(`AXYON_ALLOWED_EMAIL_DOMAINS: "${part.trim()}" is not an email domain. Write the domains only, separated by commas, for example: radd.co.ke`);
+      // Which entry, never what it holds: whatever was written there by mistake stays out of the logs.
+      const which = ORDINAL[n - 1] ? `The ${ORDINAL[n - 1]} entry` : `Entry ${n}`;
+      throw new ConfigError(`AXYON_ALLOWED_EMAIL_DOMAINS: ${which} is not an email domain. Write the domains only, separated by commas, for example: radd.co.ke`);
     }
     seen.add(domain);
   }
@@ -148,7 +154,8 @@ export function tenancyFromEnv(env: Record<string, string | undefined>, options:
     const allowedEmailDomains = domainsFrom(rawDomains!);
     const owner = ownerFrom(rawOwner!);
     if (!allowedEmailDomains.includes(owner.domain)) {
-      throw new ConfigError(`AXYON_OWNER_EMAIL is at ${owner.domain}, which AXYON_ALLOWED_EMAIL_DOMAINS does not list. The owner could not sign in. Add the domain or correct the address.`);
+      // The domain is not repeated: what the settings hold stays out of the logs.
+      throw new ConfigError('AXYON_OWNER_EMAIL is at a domain that AXYON_ALLOWED_EMAIL_DOMAINS does not list. The owner could not sign in. Add the domain or correct the address.');
     }
     return Object.freeze({ allowedEmailDomains: Object.freeze(allowedEmailDomains), ownerEmail: owner.email });
   }

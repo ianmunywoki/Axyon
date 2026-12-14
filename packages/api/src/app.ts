@@ -14,12 +14,19 @@ import { convertQuote, createQuote, getQuote, listQuotes, nextQuoteNumber, respo
 import { getOrCreateLink, publicDocument, publicImage, publicRespondQuote, recordShared, revokeLink } from './services/sharing.js';
 import { acceptAsNewUser, acceptAsSignedIn, changeRole, invitationForJoin, invite, listTeam, removeMember, revokeInvitation } from './services/team.js';
 import type { DocType } from './services/documents.js';
-import { getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, updatePaystack, verifyPaystackReturn } from './services/payments.js';
+import { dismissReview, getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, updatePaystack, verifyPaystackReturn } from './services/payments.js';
+import { getReceipt, listPayments, reversePayment } from './services/money-in.js';
 import { createBill, createSupplier, getBill, getSupplier, listBills, listSuppliers, payBill, spendSummary, updateSupplier } from './services/bills.js';
 import { accountTransactions, agedReceivables, balanceSheet, cashFlow, listAccounts, recordCertificate, vatSummary, whtCertificates, decideJournal, listJournalRequests, lockPeriod, postJournal, profitAndLossReport, reportGlimpse, reviewAccount, trialBalance, unlockPeriod } from './services/reports.js';
 import { queryText } from './services/validate.js';
+import { assertCanImport, confirmImport, importStatus, importTemplate, kindFromPath, previewImport, reverseOpeningBalances, type ImportBody } from './services/imports.js';
 import { signUp } from './services/onboarding.js';
 import { loadActor, type Actor } from './services/permissions.js';
+import { registerPettyCashRoutes } from './routes/pettycash.js';
+import { registerPeopleRoutes } from './routes/people.js';
+import { registerCrmRoutes } from './routes/crm.js';
+import { registerProjectRoutes } from './routes/projects.js';
+import { registerRecurringAndMonthEnd } from './routes/recurring-month-end.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -73,6 +80,40 @@ const DOC_TYPES = new Set<DocType>(['invoice', 'quote', 'credit_note']);
 
 /** Report glimpses one person may ask for in a minute, per company. */
 export const GLIMPSE_PER_MINUTE = 20;
+/** Reports one person may open in a minute, per company, every report together (the glimpse has its own count). */
+export const REPORTS_PER_MINUTE = 60;
+/** Images one person may upload in a minute, per company: logo, letterhead and background together. */
+export const UPLOADS_PER_MINUTE = 10;
+
+const COMPANY_ROUTE = '/v1/companies/:companyId';
+/** Every route that takes an image upload (a PUT with a large body). */
+export const UPLOAD_ROUTES: ReadonlySet<string> = new Set(['logo', 'letterhead', 'background'].map((s) => `${COMPANY_ROUTE}/settings/${s}`));
+
+/** The company id as the database reads it (letter case doesn't matter there), so a re-spelled id can't start a fresh count. */
+const companyKey = (companyId: string) => (UUID.test(companyId) ? companyId.toLowerCase() : 'not-an-id');
+
+/**
+ * Which per-person limit a request counts against, from the route it matched (never the address as
+ * typed): every upload, every report, and the glimpse on its own. Null for everything else.
+ */
+function personLimit(method: string, route: string | undefined): { family: string; limit: number; message: string } | null {
+  if (!route?.startsWith(`${COMPANY_ROUTE}/`)) return null;
+  if (method === 'PUT' && UPLOAD_ROUTES.has(route)) {
+    return { family: 'u', limit: UPLOADS_PER_MINUTE, message: 'That’s a lot of uploads in one minute. Wait a minute and try again.' };
+  }
+  // HEAD too: Fastify answers it by running the GET handler.
+  if ((method === 'GET' || method === 'HEAD') && route.startsWith(`${COMPANY_ROUTE}/reports/`)) {
+    return route === `${COMPANY_ROUTE}/reports/glimpse`
+      ? { family: 'g', limit: GLIMPSE_PER_MINUTE, message: 'Too many tries. Wait a minute and try again.' }
+      : { family: 'r', limit: REPORTS_PER_MINUTE, message: 'You’ve opened a lot of reports in the last minute. Wait a minute and try again.' };
+  }
+  return null;
+}
+
+/** Settings › Bring in data: what one person may do in a minute, per company. Checking a file reads up to 2 MB. */
+export const IMPORT_PER_MINUTE = { check: 20, confirm: 6, reverse: 3, template: 30, status: 60 } as const;
+/** A 2 MB file sent as a JSON string: quotes and line breaks are escaped, so allow room for that. */
+const IMPORT_BODY_LIMIT = 5 * 1024 * 1024;
 
 const meta = (req: FastifyRequest): RequestMeta => ({ ip: req.ip, userAgent: req.headers['user-agent'], client: clientAddress(req.ip) });
 
@@ -153,6 +194,20 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     req.session = await resolveSession(deps, tokenFrom(req));
   });
 
+  // Uploads and reports are the costly requests a signed-in person can repeat (Gate 1, A3): each
+  // person has so many a minute in each company, so nobody can hold anyone else back. Counted before
+  // the body is read (a letterhead can be 12 MB) and before any work in the database. Someone not
+  // fully signed in is refused here, as the route itself would refuse them.
+  app.addHook('onRequest', async (req) => {
+    const rule = personLimit(req.method, req.routeOptions.url);
+    if (!rule) return;
+    const session = fullSession(req);
+    const { companyId } = req.params as { companyId: string };
+    if (!limiter.allow(`${rule.family}:${session.userId}:${companyKey(companyId)}`, rule.limit)) {
+      throw new ApiError(429, 'TOO_MANY_REQUESTS', rule.message);
+    }
+  });
+
   // Cookies are SameSite=Strict. As a second guard, state-changing requests must be JSON, which a
   // cross-site HTML form cannot send without a CORS preflight.
   app.addHook('preValidation', async (req) => {
@@ -181,6 +236,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
       return reply.status(403).send({ error: { code: 'FORBIDDEN', message: 'Your role does not allow this' } });
     }
     const status = (err as { statusCode?: number }).statusCode;
+    if (status === 413) {
+      return reply.status(413).send({ error: { code: 'TOO_LARGE', message: 'That is too large to send.' } });
+    }
     if (status && status >= 400 && status < 500) {
       return reply.status(status).send({ error: { code: 'BAD_REQUEST', message: 'The request could not be read' } });
     }
@@ -196,6 +254,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     if (!UUID.test(companyId)) throw new ApiError(404, 'NOT_FOUND', 'Company was not found');
     return deps.db.run('axyon_app', { companyId, userId: session.userId }, async (sql) => fn(sql, await loadActor(sql, companyId, session.userId)));
   }
+
+  // People and payroll (routes/people.ts).
+  registerPeopleRoutes(app, deps, inCompany, (key, limit) => limiter.allow(key, limit));
 
   /** For routes with large bodies: refuse before the body is read unless fully signed in. */
   const signedInFirst = { onRequest: async (req: FastifyRequest) => void fullSession(req) };
@@ -239,10 +300,11 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   app.post('/v1/auth/mfa/verify', async (req, reply) => {
     if (!req.session) throw unauthorised();
     const { code } = (req.body ?? {}) as { code?: string };
-    const { token, recoveryCodes } = await verifyMfa(deps, req.session, code ?? '', meta(req));
+    const { token, recoveryCodes, sinceLastSignIn } = await verifyMfa(deps, req.session, code ?? '', meta(req));
     setSessionCookie(reply, token);
     // Only when this finished setup: the first recovery codes, in this response and never again.
-    return recoveryCodes ? { next: 'done', recoveryCodes } : { next: 'done' };
+    // Only at sign-in, when there were any: the wrong codes entered since the last one (review of 34d7183, L15).
+    return { next: 'done', ...(recoveryCodes ? { recoveryCodes } : {}), ...(sinceLastSignIn ? { sinceLastSignIn } : {}) };
   });
 
   // Instead of the authenticator code: one of the person's recovery codes, spent on use. Every other
@@ -250,9 +312,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   app.post('/v1/auth/mfa/recovery-code', async (req, reply) => {
     if (!req.session) throw unauthorised();
     const { code } = (req.body ?? {}) as { code?: unknown };
-    const { token, remaining, signedOutOthers } = await verifyRecoveryCode(deps, req.session, code, meta(req));
+    const { token, remaining, signedOutOthers, sinceLastSignIn } = await verifyRecoveryCode(deps, req.session, code, meta(req));
     setSessionCookie(reply, token);
-    return { next: 'done', recoveryCodesLeft: remaining, signedOutOthers };
+    return { next: 'done', recoveryCodesLeft: remaining, signedOutOthers, ...(sinceLastSignIn ? { sinceLastSignIn } : {}) };
   });
 
   app.post('/v1/auth/logout', async (req, reply) => {
@@ -449,9 +511,30 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     return inCompany(req, (sql, actor) => getInvoice(sql, actor, invoiceId));
   });
 
+  // The payment sheet. The same submission sent again (same requestKey) answers 200 and records nothing.
   app.post('/v1/companies/:companyId/invoices/:invoiceId/receipts', async (req, reply) => {
     const { invoiceId } = req.params as { invoiceId: string };
     const result = await inCompany(req, (sql, actor) => recordReceipt(sql, deps, actor, invoiceId, req.body as Parameters<typeof recordReceipt>[4]));
+    return reply.status(result.replayed ? 200 : 201).send(result);
+  });
+
+  // ---------------------------------------------------------------- money in
+
+  // Every payment received, newest first, reversed ones marked.
+  app.get('/v1/companies/:companyId/payments', async (req) => {
+    const q = req.query as { limit?: unknown };
+    return inCompany(req, (sql, actor) => listPayments(sql, deps, actor, typeof q.limit === 'string' ? { limit: Number(q.limit) } : {}));
+  });
+
+  app.get('/v1/companies/:companyId/receipts/:receiptId', async (req) => {
+    const { receiptId } = req.params as { receiptId: string };
+    return inCompany(req, (sql, actor) => getReceipt(sql, actor, receiptId));
+  });
+
+  // Reverse a payment recorded by mistake: a reversing entry, never a deletion. Needs payments:edit.
+  app.post('/v1/companies/:companyId/receipts/:receiptId/reversal', async (req, reply) => {
+    const { receiptId } = req.params as { receiptId: string };
+    const result = await inCompany(req, (sql, actor) => reversePayment(sql, deps, actor, receiptId, (req.body ?? {}) as { reason?: unknown }));
     return reply.status(201).send(result);
   });
 
@@ -485,18 +568,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   });
 
   // One live figure per report for the Reports page; each only if the person could open that report.
-  // It runs seven reports at once, so each person has a few a minute per company (the page asks once).
-  app.get('/v1/companies/:companyId/reports/glimpse', async (req) => {
-    const session = fullSession(req);
-    const { companyId } = req.params as { companyId: string };
-    // Keyed on the id as the database reads it (letter case doesn't matter there), so a re-spelled
-    // id can't start a fresh count (Fable review of pull request 19, N2). A non-id is refused by inCompany.
-    const key = UUID.test(companyId) ? companyId.toLowerCase() : 'not-an-id';
-    if (!limiter.allow(`g:${session.userId}:${key}`, GLIMPSE_PER_MINUTE)) {
-      throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
-    }
-    return inCompany(req, (sql, actor) => reportGlimpse(sql, deps, actor));
-  });
+  // It runs seven reports at once, so each person has a few a minute per company (the page asks
+  // once), counted apart from the other reports (see personLimit). The count is keyed on the id as
+  // the database reads it (Fable review of pull request 19, N2).
+  app.get('/v1/companies/:companyId/reports/glimpse', async (req) => inCompany(req, (sql, actor) => reportGlimpse(sql, deps, actor)));
 
   app.post('/v1/companies/:companyId/reports/reviews', async (req) =>
     inCompany(req, (sql, actor) => reviewAccount(sql, actor, (req.body ?? {}) as Parameters<typeof reviewAccount>[2])),
@@ -521,6 +596,50 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     const { requestId } = req.params as { requestId: string };
     return inCompany(req, (sql, actor) => decideJournal(sql, deps, actor, requestId, (req.body ?? {}) as Parameters<typeof decideJournal>[4]));
   });
+
+  // ------------------------------------------------------- bringing data in
+
+  // Limits per person and company, counted before anything is read (the body can be 2 MB), keyed on
+  // the company id as the database reads it, so a re-spelled id can't start a fresh count.
+  const importLimit = (what: keyof typeof IMPORT_PER_MINUTE) => async (req: FastifyRequest) => {
+    const session = fullSession(req);
+    const { companyId } = req.params as { companyId: string };
+    const key = UUID.test(companyId) ? companyId.toLowerCase() : 'not-an-id';
+    if (!limiter.allow(`imp:${what}:${session.userId}:${key}`, IMPORT_PER_MINUTE[what])) {
+      throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
+    }
+  };
+  const importKind = (req: FastifyRequest) => {
+    const kind = kindFromPath((req.params as { kind: string }).kind);
+    if (!kind) throw new ApiError(404, 'NOT_FOUND', 'No such endpoint');
+    return kind;
+  };
+
+  app.get('/v1/companies/:companyId/imports', { onRequest: importLimit('status') }, async (req) => inCompany(req, (sql, actor) => importStatus(sql, deps, actor)));
+
+  app.get('/v1/companies/:companyId/imports/templates/:kind', { onRequest: importLimit('template') }, async (req, reply) => {
+    const kind = importKind(req);
+    const t = await inCompany(req, async (_sql, actor) => {
+      assertCanImport(actor);
+      return importTemplate(kind);
+    });
+    return reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', `attachment; filename="${t.filename}"`).send(t.body);
+  });
+
+  app.post('/v1/companies/:companyId/imports/:kind/preview', { bodyLimit: IMPORT_BODY_LIMIT, onRequest: importLimit('check') }, async (req) => {
+    const kind = importKind(req);
+    return inCompany(req, (sql, actor) => previewImport(sql, deps, actor, kind, (req.body ?? {}) as ImportBody));
+  });
+
+  app.post('/v1/companies/:companyId/imports/:kind/confirm', { bodyLimit: IMPORT_BODY_LIMIT, onRequest: importLimit('confirm') }, async (req, reply) => {
+    const kind = importKind(req);
+    const result = await inCompany(req, (sql, actor) => confirmImport(sql, deps, actor, kind, (req.body ?? {}) as ImportBody));
+    return reply.status(201).send(result);
+  });
+
+  app.post('/v1/companies/:companyId/imports/opening-balances/reverse', { onRequest: importLimit('reverse') }, async (req) =>
+    inCompany(req, (sql, actor) => reverseOpeningBalances(sql, deps, actor, (req.body ?? {}) as { reason?: unknown })),
+  );
 
   // ------------------------------------------------------------ background
 
@@ -580,6 +699,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     return reply.status(201).send(bill);
   });
 
+  registerPettyCashRoutes(app, deps, { inCompany, fullSession, rateLimiter });
+  registerCrmRoutes(app, deps, { inCompany });
+
   // ------------------------------------------------------------------ quotes
 
   app.get('/v1/companies/:companyId/quotes', async (req) => inCompany(req, (sql, actor) => listQuotes(sql, deps, actor)));
@@ -622,6 +744,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     const { noteId } = req.params as { noteId: string };
     return inCompany(req, (sql, actor) => getCreditNote(sql, actor, noteId));
   });
+
+  registerProjectRoutes(app, deps, inCompany);
 
   // ----------------------------------------------------------------- sharing
 
@@ -763,64 +887,79 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   app.get('/v1/companies/:companyId/payments/review', async (req) => inCompany(req, (sql, actor) => paymentsToReview(sql, actor)));
 
-  app.get('/v1/public/documents/:token/pay', async (req, reply) => {
-    const { token } = req.params as { token: string };
-    return publicHeaders(reply).send(await publicPayOptions(deps, token));
+  // Close one held for review with nothing to record. To record it, record the payment by hand with its code.
+  app.post('/v1/companies/:companyId/payments/review/:attemptId/dismiss', async (req) => {
+    const { attemptId } = req.params as { attemptId: string };
+    return inCompany(req, (sql, actor) => dismissReview(sql, actor, attemptId, (req.body ?? {}) as { reason?: unknown }));
   });
 
-  app.post('/v1/public/documents/:token/pay/paystack', async (req, reply) => {
-    const { token } = req.params as { token: string };
-    return publicHeaders(reply).send(await startPaystack(deps, token, (req.body ?? {}) as { email?: unknown }));
-  });
+  // While online payments are off on this deployment (AXYON_ONLINE_PAYMENTS), none of the routes
+  // below is served: the five public pay routes, the demo checkout and both webhooks answer the
+  // same 404 as any unknown address, and no payment code runs.
+  if (deps.onlinePayments) registerOnlinePayments();
 
-  app.post('/v1/public/documents/:token/pay/paystack/verify', async (req, reply) => {
-    const { token } = req.params as { token: string };
-    return publicHeaders(reply).send(await verifyPaystackReturn(deps, token, (req.body as { reference?: unknown } | undefined)?.reference));
-  });
-
-  app.post('/v1/public/documents/:token/pay/mpesa', async (req, reply) => {
-    const { token } = req.params as { token: string };
-    return publicHeaders(reply).send(await startMpesa(deps, token, (req.body ?? {}) as { phone?: unknown }, allowPhone));
-  });
-
-  app.get('/v1/public/documents/:token/pay/mpesa/:reference', async (req, reply) => {
-    const { token, reference } = req.params as { token: string; reference: string };
-    return publicHeaders(reply).send(await mpesaStatus(deps, token, reference));
-  });
-
-  // Local demo checkout only (dev.ts). Never registered when real providers are in use.
-  if (deps.providers.demo) {
-    const demo = deps.providers.demo;
-    app.post('/v1/dev/pay-demo', async (req) => {
-      const reference = String((req.body as { reference?: unknown } | undefined)?.reference ?? '');
-      return { ok: demo.pay(reference) };
-    });
-  }
-
-  // Provider webhooks. Paystack's signature is over the exact bytes sent, so this scope keeps the raw body.
-  void app.register(async (hooks) => {
-    hooks.addContentTypeParser('application/json', { parseAs: 'buffer', bodyLimit: 64 * 1024 }, (_req, body, done) => done(null, body));
-    hooks.post('/v1/webhooks/paystack/:hookId', async (req, reply) => {
-      const { hookId } = req.params as { hookId: string };
-      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      const status = await paystackWebhook(deps, hookId, raw, req.headers as Record<string, string | string[] | undefined>);
-      return reply.status(status).send(status === 200 ? { ok: true } : { error: { code: 'REFUSED', message: 'Refused' } });
-    });
-    hooks.post('/v1/webhooks/mpesa/:callbackToken', async (req, reply) => {
-      const { callbackToken } = req.params as { callbackToken: string };
-      let body: unknown = null;
-      try {
-        body = Buffer.isBuffer(req.body) ? JSON.parse(req.body.toString('utf8')) : null;
-      } catch {
-        body = null;
-      }
-      await mpesaCallback(deps, callbackToken, body);
-      return reply.send({ ResultCode: 0, ResultDesc: 'Accepted' });
-    });
-  });
+  registerRecurringAndMonthEnd(app, deps, inCompany);
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.
   app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'No such endpoint' } }));
 
   return app;
+
+  function registerOnlinePayments() {
+    app.get('/v1/public/documents/:token/pay', async (req, reply) => {
+      const { token } = req.params as { token: string };
+      return publicHeaders(reply).send(await publicPayOptions(deps, token));
+    });
+
+    app.post('/v1/public/documents/:token/pay/paystack', async (req, reply) => {
+      const { token } = req.params as { token: string };
+      return publicHeaders(reply).send(await startPaystack(deps, token, (req.body ?? {}) as { email?: unknown }));
+    });
+
+    app.post('/v1/public/documents/:token/pay/paystack/verify', async (req, reply) => {
+      const { token } = req.params as { token: string };
+      return publicHeaders(reply).send(await verifyPaystackReturn(deps, token, (req.body as { reference?: unknown } | undefined)?.reference));
+    });
+
+    app.post('/v1/public/documents/:token/pay/mpesa', async (req, reply) => {
+      const { token } = req.params as { token: string };
+      return publicHeaders(reply).send(await startMpesa(deps, token, (req.body ?? {}) as { phone?: unknown }, allowPhone));
+    });
+
+    app.get('/v1/public/documents/:token/pay/mpesa/:reference', async (req, reply) => {
+      const { token, reference } = req.params as { token: string; reference: string };
+      return publicHeaders(reply).send(await mpesaStatus(deps, token, reference));
+    });
+
+    // Local demo checkout only (dev.ts). Never registered when real providers are in use.
+    if (deps.providers.demo) {
+      const demo = deps.providers.demo;
+      app.post('/v1/dev/pay-demo', async (req) => {
+        const reference = String((req.body as { reference?: unknown } | undefined)?.reference ?? '');
+        return { ok: demo.pay(reference) };
+      });
+    }
+
+    // Provider webhooks. Paystack's signature is over the exact bytes sent, so this scope keeps the raw body.
+    void app.register(async (hooks) => {
+      hooks.addContentTypeParser('application/json', { parseAs: 'buffer', bodyLimit: 64 * 1024 }, (_req, body, done) => done(null, body));
+      hooks.post('/v1/webhooks/paystack/:hookId', async (req, reply) => {
+        const { hookId } = req.params as { hookId: string };
+        const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const status = await paystackWebhook(deps, hookId, raw, req.headers as Record<string, string | string[] | undefined>);
+        return reply.status(status).send(status === 200 ? { ok: true } : { error: { code: 'REFUSED', message: 'Refused' } });
+      });
+      hooks.post('/v1/webhooks/mpesa/:callbackToken', async (req, reply) => {
+        const { callbackToken } = req.params as { callbackToken: string };
+        let body: unknown = null;
+        try {
+          body = Buffer.isBuffer(req.body) ? JSON.parse(req.body.toString('utf8')) : null;
+        } catch {
+          body = null;
+        }
+        await mpesaCallback(deps, callbackToken, body);
+        return reply.send({ ResultCode: 0, ResultDesc: 'Accepted' });
+      });
+    });
+  }
 }

@@ -637,6 +637,7 @@ dialog.dialog::backdrop { background: rgba(10, 10, 12, 0.35); backdrop-filter: b
 .doc-totals div { display: flex; justify-content: space-between; gap: 6mm; }
 .doc-grand { font-weight: 650; font-size: 11pt; border-top: 0.35mm solid #0a0a0c; padding-top: 1.6mm; margin-top: 0.6mm; }
 .doc-pageno { margin-top: auto; text-align: right; font-size: 7.5pt; color: #8a8d95; padding-top: 2mm; }
+.doc-reversed { margin-bottom: 5mm; padding: 2.5mm 3.5mm; border: 0.4mm solid #b42318; border-radius: 2mm; color: #b42318; font-weight: 600; }
 .doc-footer { position: absolute; left: 16mm; right: 16mm; bottom: 9mm; border-top: 0.5mm solid; padding-top: 2mm; font-size: 7.5pt; color: #5a5d66; text-align: center; }
 
 @media print {
@@ -1052,3 +1053,45 @@ button.pl-line:disabled { cursor: default; }
 .rail-axyon:hover .tip, .rail-axyon:focus-visible .tip { opacity: 1; }
 .menu-axyon { display: flex; align-items: center; gap: 8px; margin: 6px 4px 0; padding: 10px 6px 4px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-muted); }
 @media (max-width: 900px) { .rail-axyon { display: none; } }
+
+/* ------------------------------------------------------------ money in */
+
+/* The payment sheet: field edges in the muted ink, 3:1 or more against white (WCAG 2.2, 1.4.11). */
+dialog.sheet .input { border-color: var(--ink-muted); }
+.input-prefix { position: relative; }
+.input-prefix > span { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--ink-muted); pointer-events: none; }
+.input-prefix .input { padding-left: 48px; font-size: 17px; font-weight: 600; }
+fieldset.choices { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset.choices legend { padding: 0; margin-bottom: 6px; }
+.choice-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.choice { position: relative; display: inline-flex; }
+.choice input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.choice span { display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border-radius: var(--radius-full); border: 1px solid var(--ink-muted); font-size: 13px; font-weight: 500; color: var(--ink-soft); }
+.choice input:checked + span { background: var(--axis); border-color: transparent; color: var(--on-axis); font-weight: 600; }
+.choice input:focus-visible + span { outline: 2px solid var(--axis); outline-offset: 2px; }
+@media (max-width: 600px) {
+  /* On a phone the sheet rises from the bottom, its Record button always in view. */
+  dialog.sheet { margin: auto 0 0; width: 100vw; max-width: 100vw; max-height: 92vh; border-radius: 22px 22px 0 0; }
+  dialog.sheet .sheet-grid { grid-template-columns: 1fr; }
+  dialog.sheet .sheet-actions { position: sticky; bottom: -26px; background: var(--surface-raised); padding: 12px 0 4px; }
+  dialog.sheet .sheet-actions .btn { flex: 1; }
+}
+
+.arrived { display: grid; gap: 12px; }
+.arrived-field { display: flex; gap: 8px; align-items: stretch; flex-wrap: wrap; }
+.arrived-field .combo-input { flex: 1 1 280px; }
+.arrived-field .input { border-color: var(--ink-muted); min-height: 44px; }
+.suggestions { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.suggestion { width: 100%; display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 10px; align-items: center; text-align: left; padding: 9px 12px; border-radius: 12px; border: 0; background: none; font: inherit; color: var(--ink); cursor: pointer; min-height: 44px; }
+.suggestion:hover, .suggestion:focus-visible { background: var(--surface); }
+.suggestion:focus-visible { outline: 2px solid var(--axis); outline-offset: -2px; }
+.suggestion .ring { width: 12px; height: 12px; border-radius: 99px; border: 2px solid var(--ink-muted); }
+.suggestion .ring.late { border-color: var(--critical); }
+.received-day td { background: var(--surface); font-size: 12px; font-weight: 600; color: var(--ink-soft); height: 34px; }
+tr.reversed td { color: var(--ink-muted); }
+tr.reversed td.num .figure { text-decoration: line-through; }
+.receipt-banner { border-left: 3px solid var(--critical); }
+.facts { display: grid; grid-template-columns: minmax(120px, auto) 1fr; gap: 8px 16px; margin: 0; font-size: 14px; }
+.facts div { display: contents; }
+.facts dt { color: var(--ink-muted); }
+.facts dd { margin: 0; }

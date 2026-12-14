@@ -11,7 +11,7 @@ interface Options { amount: number; paystack: boolean; mpesa: boolean; mpesaAmou
  * Pay now, on the client's invoice page: an M-Pesa prompt to their phone, or Paystack's checkout.
  * Nothing here decides a payment happened: the server confirms it with the provider.
  */
-export function PayPanel({ base, token, onPaid }: { base: string; token: string; onPaid: () => void }) {
+export function PayPanel({ base, token, onPaid, onOffered }: { base: string; token: string; onPaid: () => void; onOffered?: (offered: boolean) => void }) {
   const [opts, setOpts] = useState<Options | null>(null);
   const [mode, setMode] = useState<null | 'mpesa' | 'card'>(null);
   const [phone, setPhone] = useState('');
@@ -21,7 +21,8 @@ export function PayPanel({ base, token, onPaid }: { base: string; token: string;
   const polling = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    api<Options>(`${base}/pay`).then(setOpts).catch(() => setOpts(null));
+    // While online payments are off on this deployment the address isn't served: nothing is offered.
+    api<Options>(`${base}/pay`).then((o) => { setOpts(o); onOffered?.(o.amount > 0 && (o.paystack || o.mpesa)); }).catch(() => { setOpts(null); onOffered?.(false); });
     return () => { if (polling.current) clearTimeout(polling.current); };
   }, [base]);
 

@@ -107,37 +107,54 @@ export function matchReceipt(
   invoice: Invoice,
   options: { whtRate?: number; outstanding?: Minor } = {},
 ): ReceiptMatch {
-  assertMinor(amount);
   const pack = rulesFor(invoice.date);
   const totals = invoiceTotals(invoice, pack);
-  const outstanding = options.outstanding ?? totals.gross;
-  const wht = applyRate(totals.net, options.whtRate ?? pack.withholdingIncomeTax.professionalResident);
-  const whvat = totals.vat > 0 ? applyRate(totals.net, pack.withholdingVat) : 0;
+  return matchPayment(amount, { date: invoice.date, net: totals.net, vat: totals.vat, outstanding: options.outstanding ?? totals.gross }, options);
+}
+
+/**
+ * The same rule as matchReceipt, from an invoice's totals rather than its lines: what the screens
+ * hold for an unpaid invoice (its date, amount before VAT, VAT and what is still owed). The
+ * payment sheet uses it to say what will happen before anything is saved, and Money in uses it to
+ * find the invoices a payment could be for.
+ */
+export function matchPayment(
+  amount: Minor,
+  invoice: { date: string; net: Minor; vat: Minor; outstanding: Minor },
+  options: { whtRate?: number } = {},
+): ReceiptMatch {
+  assertMinor(amount);
+  const pack = rulesFor(invoice.date);
+  const gross = invoice.net + invoice.vat;
+  const outstanding = invoice.outstanding;
+  const wht = applyRate(invoice.net, options.whtRate ?? pack.withholdingIncomeTax.professionalResident);
+  const whvat = invoice.vat > 0 ? applyRate(invoice.net, pack.withholdingVat) : 0;
   const tolerance = 100; // KES 1 for rounding by the payer
 
   const near = (target: Minor) => Math.abs(amount - target) <= tolerance;
-  if (outstanding !== totals.gross) {
+  if (outstanding !== gross) {
     if (near(outstanding)) return { kind: 'full', withheldIncomeTax: 0, withheldVat: 0 };
     return amount > outstanding
       ? { kind: 'overpayment', withheldIncomeTax: 0, withheldVat: 0 }
       : { kind: 'partial', withheldIncomeTax: 0, withheldVat: 0 };
   }
-  if (near(totals.gross)) return { kind: 'full', withheldIncomeTax: 0, withheldVat: 0 };
-  if (near(totals.gross - wht)) return { kind: 'full_less_wht', withheldIncomeTax: wht, withheldVat: 0 };
-  if (whvat && near(totals.gross - wht - whvat)) {
+  if (near(gross)) return { kind: 'full', withheldIncomeTax: 0, withheldVat: 0 };
+  if (near(gross - wht)) return { kind: 'full_less_wht', withheldIncomeTax: wht, withheldVat: 0 };
+  if (whvat && near(gross - wht - whvat)) {
     return { kind: 'full_less_wht_and_whvat', withheldIncomeTax: wht, withheldVat: whvat };
   }
-  if (whvat && near(totals.gross - whvat)) return { kind: 'full_less_whvat', withheldIncomeTax: 0, withheldVat: whvat };
-  if (amount > totals.gross) return { kind: 'overpayment', withheldIncomeTax: 0, withheldVat: 0 };
+  if (whvat && near(gross - whvat)) return { kind: 'full_less_whvat', withheldIncomeTax: 0, withheldVat: whvat };
+  if (amount > gross) return { kind: 'overpayment', withheldIncomeTax: 0, withheldVat: 0 };
   return { kind: 'partial', withheldIncomeTax: 0, withheldVat: 0 };
 }
 
-export type Channel = 'bank' | 'mpesa' | 'paystack';
+export type Channel = 'bank' | 'mpesa' | 'paystack' | 'wise';
 
 const CHANNEL_ACCOUNT: Record<Channel, string> = {
   bank: ACCOUNTS.bankKes,
   mpesa: ACCOUNTS.mpesa,
   paystack: ACCOUNTS.paystackClearing,
+  wise: ACCOUNTS.wise,
 };
 
 export interface Receipt {

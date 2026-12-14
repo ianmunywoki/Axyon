@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useCompany } from '@/components/Shell';
 import type { Attention, HomeData, OpenInvoice } from '@/lib/api';
-import { formatDate } from '@/lib/money';
+import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { useMedia, useWidth } from '@/lib/useWidth';
 
@@ -82,6 +82,29 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boole
         href: `${base}/spend`,
       });
     }
+    if (a.kind === 'my_tasks') {
+      const today = a.count! - (a.overdue ?? 0);
+      out.push({
+        id: 'my_tasks',
+        tone: a.tone,
+        title: a.overdue
+          ? `${words[a.overdue] ?? a.overdue} of your tasks ${a.overdue === 1 ? 'is' : 'are'} late`
+          : `${words[a.count!] ?? a.count} of your tasks ${a.count === 1 ? 'is' : 'are'} due today`,
+        detail: a.overdue && today > 0 ? `And ${today} due today` : 'Assigned to you',
+        verb: 'See my tasks',
+        href: `${base}/tasks`,
+      });
+    }
+    if (a.kind === 'recurring_drafts') {
+      out.push({
+        id: 'recurring_drafts',
+        tone: 'warning',
+        title: `${words[a.count!] ?? a.count} repeating invoice${a.count === 1 ? '' : 's'} ready to check`,
+        detail: `KES ${amount(a.amount)} in drafts · nothing is issued until you say so`,
+        verb: 'Check',
+        href: `${base}/recurring`,
+      });
+    }
     if (a.kind === 'wht_certificates') {
       out.push({
         id: 'wht',
@@ -90,6 +113,16 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boole
         detail: `KES ${amount(a.amount)} of tax credits waiting · claim them on iTax once received`,
         verb: 'Track certificates',
         href: `${base}/reports/withholding`,
+      });
+    }
+    if (a.kind === 'crm_followups') {
+      out.push({
+        id: 'crm_followups',
+        tone: a.tone,
+        title: a.overdue ? `${words[a.overdue] ?? a.overdue} follow-up${a.overdue === 1 ? '' : 's'} past their date` : `${words[a.count!] ?? a.count} follow-up${a.count === 1 ? '' : 's'} for today`,
+        detail: a.overdue && a.count! > a.overdue ? `And ${a.count! - a.overdue} for today, on your leads and deals` : 'On your leads and deals',
+        verb: 'See follow-ups',
+        href: `${base}/pipeline/leads?due=1`,
       });
     }
     if (a.kind === 'vat_return') {
@@ -291,7 +324,7 @@ function RecentLine({ e, base }: { e: HomeData['recent'][number]; base: string }
     const today = new Date();
     return d.toDateString() === today.toDateString() ? d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
   })();
-  const channel: Record<string, string> = { mpesa: 'M-Pesa', bank: 'bank transfer', paystack: 'Paystack' };
+  const channel: Record<string, string> = { mpesa: 'M-Pesa', bank: 'bank transfer', wise: 'Wise', paystack: 'Paystack' };
   let text: React.ReactNode = e.type;
   let href: string | null = null;
   if (e.type === 'invoice.issued') {
@@ -299,6 +332,11 @@ function RecentLine({ e, base }: { e: HomeData['recent'][number]; base: string }
     href = `${base}/invoices/${e.subjectId}`;
   } else if (e.type === 'payment.received') {
     text = <>{String(e.client ?? 'A client')} paid <span className="figure">{String(e.invoice)}</span> by {channel[String(e.channel)] ?? 'payment'} · <span className="figure">{shortKes(Number(e.amount))}</span></>;
+    // Payments recorded by hand are receipts with their own page; online ones name the invoice.
+    if (e.number) href = `${base}/money-in/${e.subjectId}`;
+  } else if (e.type === 'payment.reversed') {
+    text = <>Payment for <span className="figure">{String(e.invoice)}</span> reversed · <span className="figure">{shortKes(Number(e.amount))}</span></>;
+    href = `${base}/money-in/${e.subjectId}`;
   }
   const paid = e.type === 'payment.received';
   return (
@@ -314,10 +352,12 @@ function Calendar({ items }: { items: HomeData['calendar'] }) {
   const [box, W] = useWidth<HTMLDivElement>(700);
   const span = 45;
   const x = (d: number) => 14 + (Math.min(d, span) / span) * (W - 40);
-  const byDate = new Map<string, { date: string; days: number; titles: string[] }>();
+  const byDate = new Map<string, { date: string; days: number; titles: string[]; amount?: number }>();
   for (const i of items) {
     const e = byDate.get(i.date) ?? { date: i.date, days: i.days, titles: [] };
-    e.titles.push(i.kind === 'vat' ? 'VAT' : i.kind === 'instalment_tax' ? (e.titles.length ? 'instalment tax' : 'Instalment tax') : 'PAYE, SHIF, NSSF, levy');
+    e.titles.push(i.kind === 'vat' ? 'VAT' : i.kind === 'instalment_tax' ? (e.titles.length ? 'instalment tax' : 'Instalment tax') : 'PAYE, SHIF, NSSF, levies');
+    // What approved pay runs still owe on that day (only sent to people who may see payroll).
+    if (i.amount) e.amount = (e.amount ?? 0) + i.amount;
     byDate.set(i.date, e);
   }
   const marks = [...byDate.values()];
@@ -331,7 +371,7 @@ function Calendar({ items }: { items: HomeData['calendar'] }) {
         <g key={m.date}>
           <circle cx={x(m.days)} cy="48" r="5" fill="var(--surface-raised)" stroke={m.days <= 3 ? 'var(--critical)' : 'var(--warning-dot)'} strokeWidth="2" />
           <text x={x(m.days)} y={i % 2 ? 80 : 28} textAnchor={x(m.days) > W - 120 ? 'end' : 'middle'} fontSize="12" fontWeight="600" fill="var(--ink)">{m.titles.join(' and ')}</text>
-          <text x={x(m.days)} y={i % 2 ? 94 : 80} textAnchor={x(m.days) > W - 120 ? 'end' : 'middle'} fontSize="11.5" fill="var(--ink-muted)">{formatDate(m.date).replace(/ \d{4}$/, '')} · {m.days === 0 ? 'today' : m.days === 1 ? 'tomorrow' : `${m.days} days`}</text>
+          <text x={x(m.days)} y={i % 2 ? 94 : 80} textAnchor={x(m.days) > W - 120 ? 'end' : 'middle'} fontSize="11.5" fill="var(--ink-muted)">{formatDate(m.date).replace(/ \d{4}$/, '')} · {m.days === 0 ? 'today' : m.days === 1 ? 'tomorrow' : `${m.days} days`}{m.amount ? ` · ${formatMoney(m.amount).replace(/\.00$/, '')} to pay` : ''}</text>
         </g>
       ))}
     </svg>

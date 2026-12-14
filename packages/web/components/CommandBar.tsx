@@ -1,16 +1,18 @@
 'use client';
 
 import {
-  ArrowLeftRight, BarChart3, BookCheck, Building2, ChartColumn, Clock, CreditCard, FileBadge, FileImage, FilePen, FilePlus2,
+  ArrowLeftRight, BarChart3, BookCheck, Building2, ChartColumn, Clock, Contact, CreditCard, FileBadge, FileImage, FilePen, FilePlus2, FileUp,
   FileSignature, FileText, House, Keyboard, Landmark, List, NotebookPen, Palette, Receipt, ReceiptText, Scale, Search, Settings, ShieldCheck,
-  Stamp, Store, UserCog, UserPlus, Users, type LucideIcon,
+  SquareKanban, Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
+import { CalendarClock, FolderKanban, ListChecks } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useCompany } from '@/components/Shell';
 import { api, type BillSummary, type ClientSummary, type InvoiceSummary, type QuoteSummary, type SupplierSummary } from '@/lib/api';
 import { formatMoney, todayIso } from '@/lib/money';
-import { addRecent, liveRecents, mergeById, parseRecents, type RecentRef, serializeRecents } from '@/lib/recents';
+import { confirmLeave, pageHeld } from '@/lib/leaveGuard';
+import { addRecent, liveRecents, mergeById, parseRecents, type RecentRef, serializeRecents, stripOldRecents } from '@/lib/recents';
 import { onSessionEnd } from '@/lib/session';
 
 /* ------------------------------------------------------------------ public */
@@ -114,10 +116,16 @@ const GO: CommandDef[] = [
   { title: 'Home', context: 'Today at a glance', icon: House, path: '', words: ['dashboard', 'overview', 'start'], keys: ['G', 'H'], primary: true },
   { title: 'Invoices', context: 'Sales', icon: FileText, path: '/invoices', perm: 'invoices:view', words: ['sales', 'billing', 'receivables', 'unpaid', 'overdue'], keys: ['G', 'I'], primary: true },
   { title: 'Quotes', context: 'Sales', icon: FileSignature, path: '/quotes', perm: 'invoices:view', words: ['estimates', 'quotations', 'proposals', 'sales'], keys: ['G', 'Q'], primary: true },
+  { title: 'Money in', context: 'Sales', icon: Wallet, path: '/money-in', perm: 'payments:view', words: ['payments', 'received', 'receipts', 'paid', 'm-pesa', 'mpesa', 'bank', 'wise', 'sales'], keys: ['G', 'M'], primary: true },
   { title: 'Services list', context: 'Sales', icon: List, path: '/invoices/services', perm: 'invoices:view', words: ['catalogue', 'products', 'prices', 'items'] },
   { title: 'Bills', context: 'Spend', icon: ReceiptText, path: '/spend', perm: 'bills:view', words: ['spend', 'expenses', 'payables', 'purchases', 'to pay'], keys: ['G', 'B'], primary: true },
   { title: 'Suppliers', context: 'Spend', icon: Store, path: '/spend/suppliers', perm: 'bills:view', words: ['vendors', 'spend'], keys: ['G', 'S'], primary: true },
   { title: 'Clients', context: 'Everyone you bill', icon: Users, path: '/clients', perm: 'clients:view', words: ['customers', 'contacts'], keys: ['G', 'C'], primary: true },
+  { title: 'Pipeline', context: 'Deals by stage', icon: SquareKanban, path: '/pipeline', perm: 'crm:view', words: ['crm', 'deals', 'opportunities', 'sales pipeline', 'forecast', 'won', 'lost'], keys: ['G', 'P'], primary: true },
+  { title: 'Leads', context: 'Pipeline', icon: Contact, path: '/pipeline/leads', perm: 'crm:view', words: ['crm', 'prospects', 'enquiries', 'contacts', 'follow-ups'] },
+  { title: 'Projects', context: 'Tasks, time and budgets', icon: FolderKanban, path: '/projects', perm: 'projects:view', words: ['jobs', 'engagements', 'budget', 'work'], primary: true },
+  { title: 'My tasks', context: 'Projects', icon: ListChecks, path: '/tasks', words: ['to do', 'todo', 'to-do', 'due today', 'overdue', 'assigned'] },
+  { title: 'Timesheet', context: 'Projects', icon: CalendarClock, path: '/timesheet', words: ['time', 'hours', 'log time', 'week', 'time sheet'] },
   { title: 'Reports', context: 'All reports', icon: BarChart3, path: '/reports', perm: 'reports:view', words: ['accounts', 'books'], keys: ['G', 'R'], primary: true },
   { title: 'Profit and loss', context: 'Reports', icon: ChartColumn, path: '/reports/profit-and-loss', perm: 'reports:view', words: ['p&l', 'pnl', 'income statement', 'profit', 'revenue', 'reports'] },
   { title: 'Balance sheet', context: 'Reports', icon: Scale, path: '/reports/balance-sheet', perm: 'reports:view', words: ['assets', 'liabilities', 'equity', 'net assets', 'reports'] },
@@ -137,14 +145,19 @@ const GO: CommandDef[] = [
   { title: 'People', context: 'Settings', icon: UserCog, path: '/settings/people', perm: 'users:view', words: ['team', 'users', 'members', 'invite', 'roles', 'settings'] },
   { title: 'Letterhead', context: 'Settings', icon: FileImage, path: '/settings/letterhead', perm: 'brand:edit', words: ['stationery', 'header', 'documents', 'settings'] },
   { title: 'Online payments', context: 'Settings', icon: CreditCard, path: '/settings/payments', perm: 'settings:edit', words: ['m-pesa', 'mpesa', 'paystack', 'payment links', 'settings'] },
+  { title: 'Bring in data', context: 'Settings', icon: FileUp, path: '/settings/import', perm: 'settings:edit', words: ['import', 'csv', 'opening balances', 'unpaid invoices', 'migrate', 'upload', 'next invoice number', 'settings'] },
 ];
 
 const CREATE: CommandDef[] = [
   { title: 'New invoice', context: 'Sales', icon: FilePlus2, path: '/invoices/new', perm: 'invoices:create', words: ['create invoice', 'add invoice', 'bill a client', 'invoice'], keys: ['N', 'I'] },
+  { title: 'Record a payment', context: 'Sales · Money in', icon: Wallet, path: '/money-in?record=1', perm: 'payments:create', words: ['payment received', 'receive payment', 'client paid', 'm-pesa', 'mpesa', 'bank transfer', 'receipt', 'money in'], keys: ['N', 'P'] },
   { title: 'New quote', context: 'Sales', icon: FilePen, path: '/quotes/new', perm: 'invoices:create', words: ['create quote', 'estimate', 'quotation', 'proposal'], keys: ['N', 'Q'] },
   { title: 'New client', context: 'Clients', icon: UserPlus, path: '/clients/new', perm: 'clients:create', words: ['add client', 'create client', 'customer'], keys: ['N', 'C'] },
+  { title: 'New lead', context: 'Pipeline', icon: Contact, path: '/pipeline/leads?new=1', perm: 'crm:create', words: ['add lead', 'prospect', 'enquiry', 'crm'], keys: ['N', 'L'] },
+  { title: 'New deal', context: 'Pipeline', icon: SquareKanban, path: '/pipeline?new=1', perm: 'crm:create', words: ['add deal', 'opportunity', 'crm'] },
   { title: 'Record a bill', context: 'Spend', icon: Receipt, path: '/spend/bills/new', perm: 'bills:create', words: ['new bill', 'add bill', 'enter bill', 'expense'], keys: ['N', 'B'] },
   { title: 'New supplier', context: 'Spend', icon: Store, path: '/spend/suppliers/new', perm: 'bills:create', words: ['add supplier', 'vendor'], keys: ['N', 'S'] },
+  { title: 'New project', context: 'Projects', icon: FolderKanban, path: '/projects/new', perm: 'projects:create', words: ['add project', 'create project', 'job'] },
   { title: 'New journal', context: 'Reports', icon: NotebookPen, path: '/reports/journals/new', perm: 'journals:create', words: ['journal entry', 'manual journal', 'adjustment'], keys: ['N', 'J'] },
 ];
 
@@ -472,27 +485,14 @@ function pushRecent(companyId: string, userId: string, r: RecentRef) {
   }
 }
 
-/** Recents written before only ids were kept carried names, amounts and PINs: keep the ids only. */
-function stripOldRecents() {
+// Recents written before only ids were kept carried names, amounts and PINs: keep the ids only.
+if (typeof window !== 'undefined') {
   try {
-    for (const key of Object.keys(localStorage)) {
-      if (!key.startsWith('axyon.recent.')) continue;
-      const raw = localStorage.getItem(key);
-      if (!raw || !raw.includes('"label"')) continue;
-      let by: unknown;
-      try {
-        by = (JSON.parse(raw) as { by?: unknown } | null)?.by;
-      } catch {
-        by = null;
-      }
-      if (typeof by === 'string') localStorage.setItem(key, serializeRecents(by, parseRecents(raw, by)));
-      else localStorage.removeItem(key);
-    }
+    stripOldRecents(localStorage);
   } catch {
     /* storage blocked */
   }
 }
-if (typeof window !== 'undefined') stripOldRecents();
 
 /* ---------------------------------------------------------------- results */
 
@@ -719,7 +719,8 @@ export function CommandBar() {
         else show();
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey || dialog.current?.open || isTyping(e.target) || otherDialogOpen(dialog.current) || !characterShortcutsOn()) {
+      // Off while the page holds something that leaving would lose (new recovery codes not yet saved).
+      if (e.metaKey || e.ctrlKey || e.altKey || dialog.current?.open || isTyping(e.target) || otherDialogOpen(dialog.current) || !characterShortcutsOn() || pageHeld()) {
         lead = null;
         return;
       }
@@ -775,6 +776,8 @@ export function CommandBar() {
       window.open(row.href, '_blank', 'noopener');
       return;
     }
+    // Asked first when leaving would lose something (new recovery codes not yet saved).
+    if (!confirmLeave()) return;
     hide();
     router.push(row.href);
   }

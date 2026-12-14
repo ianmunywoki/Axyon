@@ -114,6 +114,9 @@ services:
       AXYON_DEPLOYMENT: ${AXYON_DEPLOYMENT:?set AXYON_DEPLOYMENT in deploy/.env}
       AXYON_OWNER_EMAIL: ${AXYON_OWNER_EMAIL:?set AXYON_OWNER_EMAIL in deploy/.env}
       AXYON_ALLOWED_EMAIL_DOMAINS: ${AXYON_ALLOWED_EMAIL_DOMAINS:?set AXYON_ALLOWED_EMAIL_DOMAINS in deploy/.env}
+      # Clients paying online (Paystack, the M-Pesa prompt): off unless deploy/.env says on. While
+      # off, the public pay routes and both webhooks are not served and no provider keys can be saved.
+      AXYON_ONLINE_PAYMENTS: ${AXYON_ONLINE_PAYMENTS:-off}
       # AXYON_PAYMENTS_DEMO must never be set here: the API refuses to start if it is.
     networks:
       backend: {}

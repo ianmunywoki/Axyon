@@ -29,12 +29,25 @@ export interface Deps {
   signInThrottle: SignInThrottle;
   /** Paystack and M-Pesa. Tests pass fakes. */
   providers: PaymentProviders;
+  /**
+   * Whether clients may pay online here (Paystack, the M-Pesa prompt). Off unless the server is
+   * started with AXYON_ONLINE_PAYMENTS=on (online-payments.ts). While off, the public pay routes,
+   * both webhooks and the demo checkout are not served at all, and no provider keys can be saved.
+   */
+  onlinePayments: boolean;
   /** The address clients and providers reach Axyon on (for payment return pages and M-Pesa callbacks). */
   publicUrl: string;
   /** Work started after a reply has gone (webhook processing). Tests wait on it. */
   later: (job: () => Promise<void>) => void;
   /** Which email domains may hold an account here, and whether the deployment is private to one company. */
   tenancy: Tenancy;
+  /**
+   * Called when a request finds that the settings no longer match the database: it was made a
+   * private deployment (npm run provision) while this API ran with open settings. The server logs it
+   * and stops, so that it is restarted with the right settings; elsewhere it is only logged. The
+   * message names no address.
+   */
+  settingsMismatch: (message: string) => void;
 }
 
 export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Deps> = {}): Deps {
@@ -49,6 +62,7 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     // Follows deps.now, including a clock that tests override.
     signInThrottle: signInThrottle(() => deps.now()),
     providers: realProviders(),
+    onlinePayments: false,
     publicUrl: process.env.AXYON_PUBLIC_URL ?? 'http://localhost:3000',
     later: (job) => {
       setImmediate(() => {
@@ -57,6 +71,7 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     },
     // Read only when the caller has not already read it (the server reads it first, more strictly).
     tenancy: overrides.tenancy ?? tenancyFromEnv(process.env),
+    settingsMismatch: (message) => console.error(message),
     ...overrides,
   };
   return deps;

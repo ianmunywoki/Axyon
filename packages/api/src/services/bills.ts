@@ -487,9 +487,13 @@ export async function spendSummary(sql: Sql, deps: Deps, actor: Actor) {
   // which they aren't yet). Due dates from two weeks ago on come from payments of the last three
   // weeks; a payment entered in the last two weeks counts whatever date it carries.
   const keepFrom = addDays(today, -PAST_WHT_DAYS);
-  const { rows: paid } = await sql.query<{ date: string; wht: string; n: number; entered: boolean }>(
+  // Per payment, not per date (delta review of pull requests 18 and 19, L-A): of the payments dated
+  // on one day, those entered late are counted apart, so an old payment never rides along with a
+  // late one of the same date once its own date has dropped off.
+  const { rows: paid } = await sql.query<{ date: string; wht: string; n: number; late_wht: string; late_n: number }>(
     `select payment_date::text as date, sum(wht_minor)::text as wht, count(*)::int as n,
-            bool_or(created_at >= $2::timestamptz) as entered
+            coalesce(sum(wht_minor) filter (where created_at >= $2::timestamptz), 0)::text as late_wht,
+            count(*) filter (where created_at >= $2::timestamptz)::int as late_n
        from bill_payments
       where wht_minor > 0 and (payment_date >= $1::date - 7 or created_at >= $2::timestamptz)
       group by payment_date order by payment_date`,
@@ -499,11 +503,15 @@ export async function spendSummary(sql: Sql, deps: Deps, actor: Actor) {
   const past = new Map<string, WhtDue>();
   for (const p of paid) {
     const dueDate = withholdingTaxDueDate(p.date);
-    const into = dueDate >= today ? upcoming : dueDate >= keepFrom || p.entered ? past : null;
-    if (!into) continue;
+    // Due from two weeks ago on: every payment of that date. Before that: only those entered late.
+    const recent = dueDate >= keepFrom;
+    const amount = recent ? Number(p.wht) : Number(p.late_wht);
+    const payments = recent ? p.n : p.late_n;
+    if (payments === 0) continue;
+    const into = dueDate >= today ? upcoming : past;
     const d = into.get(dueDate) ?? { dueDate, amount: 0, payments: 0, paidOn: [] };
-    d.amount += Number(p.wht);
-    d.payments += p.n;
+    d.amount += amount;
+    d.payments += payments;
     d.paidOn.push(p.date);
     into.set(dueDate, d);
   }

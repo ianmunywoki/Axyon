@@ -1,6 +1,10 @@
+import { payrollDueByDate } from './payroll.js';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
+import { NOT_BROUGHT_FORWARD } from './books.js';
 import type { Actor } from './permissions.js';
+import { crmFollowUpsDue } from './crm.js';
+import { readyDraftsSummary } from './recurring.js';
 
 /**
  * Everything the Home page shows, in one request, cut to what this person may see.
@@ -39,6 +43,8 @@ export interface Deadline {
   days: number;
   title: string;
   kind: 'payroll_tax' | 'vat' | 'instalment_tax';
+  /** Still owed from approved pay runs on this date. Only sent to people who may see payroll. */
+  amount?: number;
 }
 
 /** Kenyan statutory dates in the next `horizon` days (December year end assumed for instalment tax). */
@@ -49,7 +55,7 @@ export function taxCalendar(today: string, vatRegistered: boolean, horizon = 45)
     const ym = m.slice(0, 7);
     const month = Number(ym.slice(5, 7));
     const candidates: Deadline[] = [
-      { date: `${ym}-09`, days: 0, title: 'PAYE, SHIF, NSSF and housing levy', kind: 'payroll_tax' },
+      { date: `${ym}-09`, days: 0, title: 'PAYE, SHIF, NSSF, housing levy and NITA', kind: 'payroll_tax' },
     ];
     if (vatRegistered) candidates.push({ date: `${ym}-20`, days: 0, title: 'VAT return and payment', kind: 'vat' });
     if ([4, 6, 9, 12].includes(month)) candidates.push({ date: `${ym}-20`, days: 0, title: 'Instalment tax', kind: 'instalment_tax' });
@@ -60,6 +66,12 @@ export function taxCalendar(today: string, vatRegistered: boolean, horizon = 45)
     m = nextMonthStart(m);
   }
   return out.sort((a, b) => a.days - b.days);
+}
+
+/** Put what approved pay runs still owe on the 9th it is due, for people who may see payroll. */
+async function calendarWithPayroll(sql: Sql, actor: Actor, calendar: Deadline[]): Promise<Deadline[]> {
+  const due = await payrollDueByDate(sql, actor);
+  return due.size === 0 ? calendar : calendar.map((d) => (d.kind === 'payroll_tax' && due.has(d.date) ? { ...d, amount: due.get(d.date)! } : d));
 }
 
 export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
@@ -75,7 +87,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
       `select c.legal_name, c.vat_registered, c.kra_pin,
               exists (select 1 from company_branding b where b.logo is not null) as has_logo,
               (select count(*)::int from invoices) as invoices,
-              (select count(*)::int from receipts) as receipts,
+              (select count(*)::int from receipts where reversed_at is null) as receipts,
               (select count(*)::int from memberships where status = 'active') as members
          from companies c`,
     )
@@ -87,7 +99,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     const { rows } = await sql.query<{ id: string; number: string; client: string; due_date: string; status: string; outstanding: string }>(
       `select i.id, i.number, i.client, i.due_date::text as due_date, i.status,
               (i.gross_minor - i.credited_minor - coalesce(sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor), 0))::text as outstanding
-         from invoices i left join receipts r on r.invoice_id = i.id
+         from invoices i left join receipts r on r.invoice_id = i.id and r.reversed_at is null
         where i.status in ('issued', 'part_paid')
         group by i.id
         order by i.due_date, i.number`,
@@ -103,6 +115,10 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
 
     if (overdue.length) {
       attention.push({ kind: 'overdue', tone: 'critical', count: overdue.length, amount: sum(overdue), invoices: overdue.slice(0, 5).map((i) => ({ id: i.id, number: i.number, client: i.client, days: -i.daysToDue, outstanding: i.outstanding })) });
+    }
+    if (actor.can('invoices', 'create')) {
+      const drafts = await readyDraftsSummary(sql);
+      if (drafts.count > 0) attention.push({ kind: 'recurring_drafts', tone: 'warning', count: drafts.count, amount: drafts.amount });
     }
     const dueSoon = open.filter((i) => i.daysToDue >= 0 && i.daysToDue <= 3);
     if (dueSoon.length) {
@@ -127,13 +143,14 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
       );
     const cashToday = await bal(`a.statement_line = 'Cash and cash equivalents' and e.entry_date <= $1::date`, [today]);
     const whtPending = await bal(`a.code = '1145'`, []);
-    const outputVat = -(await bal(`a.code = '2100' and e.entry_date >= $1::date and e.entry_date < $2::date`, [thisMonth, nextMonth]));
-    const inputVat = await bal(`a.code = '1160' and e.entry_date >= $1::date and e.entry_date < $2::date`, [thisMonth, nextMonth]);
-    const vatWithheld = await bal(`a.code = '1150' and e.entry_date >= $1::date and e.entry_date < $2::date`, [thisMonth, nextMonth]);
+    // This month's VAT: balances brought forward from earlier records are not part of it.
+    const outputVat = -(await bal(`a.code = '2100' and e.entry_date >= $1::date and e.entry_date < $2::date and ${NOT_BROUGHT_FORWARD}`, [thisMonth, nextMonth]));
+    const inputVat = await bal(`a.code = '1160' and e.entry_date >= $1::date and e.entry_date < $2::date and ${NOT_BROUGHT_FORWARD}`, [thisMonth, nextMonth]);
+    const vatWithheld = await bal(`a.code = '1150' and e.entry_date >= $1::date and e.entry_date < $2::date and ${NOT_BROUGHT_FORWARD}`, [thisMonth, nextMonth]);
     const vatEstimate = Math.max(0, outputVat - inputVat - vatWithheld);
 
     if (whtPending > 0) {
-      const { rows } = await sql.query<{ n: number }>(`select count(distinct coalesce(i.client_id::text, i.client))::int as n from receipts r join invoices i on i.id = r.invoice_id where r.withheld_income_tax_minor > 0`);
+      const { rows } = await sql.query<{ n: number }>(`select count(distinct coalesce(i.client_id::text, i.client))::int as n from receipts r join invoices i on i.id = r.invoice_id where r.withheld_income_tax_minor > 0 and r.reversed_at is null`);
       attention.push({ kind: 'wht_certificates', tone: 'warning', count: rows[0]!.n, amount: whtPending });
     }
     if (actor.can('payments', 'view')) {
@@ -180,13 +197,14 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     const settled = Number(
       (
         await sql.query<{ v: string }>(
-          `select coalesce(sum(amount_minor + withheld_income_tax_minor + withheld_vat_minor), 0)::text as v from receipts where receipt_date >= $1::date and receipt_date < $2::date`,
+          `select coalesce(sum(amount_minor + withheld_income_tax_minor + withheld_vat_minor), 0)::text as v from receipts where receipt_date >= $1::date and receipt_date < $2::date and reversed_at is null`,
           [thisMonth, nextMonth],
         )
       ).rows[0]!.v,
     );
     const invoiced = Number(
-      (await sql.query<{ v: string }>(`select coalesce(sum(gross_minor), 0)::text as v from invoices where issue_date >= $1::date and issue_date < $2::date`, [thisMonth, nextMonth])).rows[0]!.v,
+      // Invoiced in Axyon: invoices brought in from earlier records are owed, but were sales of the old books.
+      (await sql.query<{ v: string }>(`select coalesce(sum(gross_minor), 0)::text as v from invoices where issue_date >= $1::date and issue_date < $2::date and import_batch_id is null`, [thisMonth, nextMonth])).rows[0]!.v,
     );
     // Quotes the client said yes to this month (accepted, or already invoiced).
     const quotesWon = Number(
@@ -225,6 +243,10 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     .filter((e) => (e.type.startsWith('invoice.') || e.type.startsWith('payment.') ? canInvoices : true))
     .map((e) => ({ type: e.type, at: new Date(e.occurred_at).toISOString(), subjectId: e.subject_id, ...e.payload }));
 
+  // Follow-ups on leads and deals due today or earlier, for the person they belong to.
+  const followUps = await crmFollowUpsDue(sql, actor, today);
+  if (followUps) attention.push(followUps);
+
   const setup = {
     logo: company.has_logo,
     kraPin: Boolean(company.kra_pin),
@@ -232,6 +254,16 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     firstPayment: company.receipts > 0,
     team: company.members > 1,
   };
+
+  // Everyone's own tasks, whatever their role: due today or overdue.
+  {
+    const { rows } = await sql.query<{ n: number; overdue: number }>(
+      `select count(*)::int as n, count(*) filter (where due_date < $1::date)::int as overdue
+         from tasks where assignee_id = $2::uuid and status <> 'done' and due_date <= $1::date`,
+      [today, actor.userId],
+    );
+    if (rows[0]!.n > 0) attention.push({ kind: 'my_tasks', tone: rows[0]!.overdue ? 'critical' : 'warning', count: rows[0]!.n, overdue: rows[0]!.overdue });
+  }
 
   return {
     today,
@@ -242,7 +274,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     cash,
     flow,
     divisions,
-    calendar: taxCalendar(today, company.vat_registered),
+    calendar: await calendarWithPayroll(sql, actor, taxCalendar(today, company.vat_registered)),
     recent,
     setup,
   };

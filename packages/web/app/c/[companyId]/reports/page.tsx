@@ -1,6 +1,6 @@
 'use client';
 
-import { Banknote, BookCheck, Certificate, ChartColumn, Hourglass, Landmark, NotebookPen, Scale, type LucideIcon } from 'lucide-react';
+import { Banknote, BookCheck, CalendarCheck, Certificate, ChartColumn, Hourglass, Landmark, NotebookPen, Scale, type LucideIcon } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
@@ -84,6 +84,7 @@ export default function ReportsPage() {
       tiles: [
         { title: 'Balance sheet', about: 'What the company owns and owes on any date, and what is left for its owners.', href: `${base}/balance-sheet`, icon: Scale, glimpse: netAssets },
         { title: 'Trial balance', about: 'Every account’s balance for the month. Review each one, then lock the books.', href: `${base}/trial-balance`, icon: BookCheck, glimpse: trial },
+        { title: 'Month-end close', about: 'A checklist for the month, step by step, then close it so nothing more can be posted.', href: `${base}/month-end`, icon: CalendarCheck, glimpse: null },
         ...(canJournals ? [{ title: 'Journals', about: 'Post manual adjustments, and approve the ones waiting on a second person.', href: `${base}/journals`, icon: NotebookPen, glimpse: journals }] : []),
       ],
     },

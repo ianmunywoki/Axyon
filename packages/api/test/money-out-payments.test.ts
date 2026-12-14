@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
@@ -112,6 +112,7 @@ beforeAll(async () => {
   for (const m of migrations()) await pg.exec(m.sql);
   app = buildApp(defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), {
     now: () => new Date(nowMs), passwordParams: FAST, providers: fake.providers, publicUrl: 'https://axyon.example.test',
+    onlinePayments: true,
     later: (job) => { jobs.push(job); },
   }));
   await app.ready();
@@ -265,7 +266,7 @@ describe('online payments', () => {
     expect(JSON.stringify(ok.body)).not.toContain(SK);
     const { rows } = await pg.query<{ s: string }>(`select paystack_secret_sealed as s from payment_settings where company_id = $1`, [o.companyId]);
     expect(rows[0]!.s).not.toContain('sk_test');
-    expect((await acc.c.get(`${base}/settings/payments`)).body).toEqual({ canEdit: false, paystack: { enabled: true }, mpesa: { enabled: false } });
+    expect((await acc.c.get(`${base}/settings/payments`)).body).toEqual({ available: true, canEdit: false, paystack: { enabled: true }, mpesa: { enabled: false } });
     const m = await o.c.put(`${base}/settings/payments/mpesa`, { enabled: true, type: 'paybill', shortcode: '174379', consumerKey: 'consumerKey123', consumerSecret: 'consumerSecret123', passkey: 'passkey-sandbox-123' }); // gitleaks:allow (made-up test key)
     expect(m.body.mpesa).toMatchObject({ enabled: true, live: false, shortcode: '174379', keyLast4: 'y123' });
   });
@@ -297,6 +298,21 @@ describe('online payments', () => {
     expect(after.timeline.map((e: { kind: string }) => e.kind)).toContain('paid');
     // Nothing left to pay now.
     expect((await anon().post(`/v1/public/documents/${token}/pay/paystack`, {})).body.error.code).toBe('NOTHING_TO_PAY');
+  });
+
+  it('takes an online payment for an unpaid invoice brought in from earlier records, even one older than the tax rules', async () => {
+    const code = (await o.c.get(`${base}/clients/${clientId}`)).body.client.code as string;
+    const csv = `client_cl_number,invoice_number,issue_date,due_date,amount_owed\n${code},OLD-2024-17,2024-03-01,2024-03-31,"5,000.00"\n`;
+    const p = await o.c.post(`${base}/imports/invoices/preview`, { csv });
+    expect(p.body.counts).toEqual({ add: 1, skip: 0, error: 0 });
+    expect((await o.c.post(`${base}/imports/invoices/confirm`, { csv, fileHash: p.body.fileHash, expected: { add: 1, skip: 0 } })).status).toBe(201);
+    const inv = (await o.c.get(`${base}/invoices?q=OLD-2024-17`)).body[0];
+    const token = await linkFor(inv.id);
+    expect((await anon().get(`/v1/public/documents/${token}/pay`)).body).toMatchObject({ amount: 500_000, paystack: true });
+    const ref = (await anon().post(`/v1/public/documents/${token}/pay/paystack`, {})).body.reference as string;
+    fake.paystack.set(ref, { status: 'success', reference: ref, amount: 500_000, currency: 'KES', id: 3, paidAt: '2026-11-26T07:10:00Z', channel: 'card', fees: 14_500, domain: 'test' });
+    expect((await anon().post(`/v1/public/documents/${token}/pay/paystack/verify`, { reference: ref })).body).toEqual({ status: 'succeeded' });
+    expect((await o.c.get(`${base}/invoices/${inv.id}`)).body).toMatchObject({ imported: true, status: 'paid', outstanding: 0 });
   });
 
   it('refuses a checkout address that is not Paystack’s, and a reference from another invoice', async () => {
@@ -391,7 +407,7 @@ describe('online payments', () => {
     nowMs += 120_000;
     await anon().post(`/v1/public/documents/${token}/pay/mpesa`, { phone: '0722000111' });
     const second = fake.stk.at(-1)!;
-    await o.c.post(`${base}/invoices/${inv.id}/receipts`, { date: '2026-11-26', channel: 'mpesa', amount: 464_000, reference: 'SKM4DUP001' });
+    await o.c.post(`${base}/invoices/${inv.id}/receipts`, { date: '2026-11-26', channel: 'mpesa', amount: 464_000, reference: 'SKM4DUP001', requestKey: randomUUID() });
     fake.query = '0';
     await app.inject({ method: 'POST', url: new URL(second.callbackUrl).pathname, payload: { Body: { stkCallback: { CheckoutRequestID: second.checkoutId, ResultCode: 0, CallbackMetadata: { Item: [{ Name: 'Amount', Value: 4640 }, { Name: 'MpesaReceiptNumber', Value: 'SKM4DUP001' }] } } } } });
     await flush();
@@ -408,7 +424,7 @@ describe('online payments', () => {
     const inv = await newInvoice(300_000);
     const token = await linkFor(inv.id);
     const ref = (await anon().post(`/v1/public/documents/${token}/pay/paystack`, {})).body.reference as string;
-    await o.c.post(`${base}/invoices/${inv.id}/receipts`, { date: '2026-11-26', channel: 'bank', amount: 348_000, reference: 'FT-LATE-1' });
+    await o.c.post(`${base}/invoices/${inv.id}/receipts`, { date: '2026-11-26', channel: 'bank', amount: 348_000, reference: 'FT-LATE-1', requestKey: randomUUID() });
     fake.paystack.set(ref, { status: 'success', reference: ref, amount: 348_000, currency: 'KES', id: 99, paidAt: null, channel: 'card', fees: 10, domain: 'test' });
     expect((await anon().post(`/v1/public/documents/${token}/pay/paystack/verify`, { reference: ref })).body.status).toBe('succeeded');
     const { rows } = await pg.query<{ amount_minor: string }>(`select amount_minor::text from client_credits where company_id = $1 and channel = 'paystack'`, [o.companyId]);
@@ -486,7 +502,7 @@ describe('online payments', () => {
     expect(after.receipts[0].reference).toBe('SKQ1RST001');
     // The same code typed in by hand later, on any invoice and under any channel, is refused.
     const other = await newInvoice(90_000);
-    const dup = await o.c.post(`${base}/invoices/${other.id}/receipts`, { date: '2026-11-26', channel: 'bank', amount: 104_400, reference: 'skq1rst001' });
+    const dup = await o.c.post(`${base}/invoices/${other.id}/receipts`, { date: '2026-11-26', channel: 'bank', amount: 104_400, reference: 'skq1rst001', requestKey: randomUUID() });
     expect(dup.status).toBe(409);
     expect(dup.body.error.code).toBe('DUPLICATE_PAYMENT');
   });
@@ -510,7 +526,7 @@ describe('online payments', () => {
     expect((await o.c.get(`${base}/invoices/${inv.id}`)).body.receipts).toHaveLength(1);
     expect((await attempt(push.checkoutId)).provider_reference).toBe('SKLATE0001');
     const other = await newInvoice(80_000);
-    expect((await o.c.post(`${base}/invoices/${other.id}/receipts`, { date: '2026-11-26', channel: 'mpesa', amount: 92_800, reference: 'SKLATE0001' })).body.error.code).toBe('DUPLICATE_PAYMENT');
+    expect((await o.c.post(`${base}/invoices/${other.id}/receipts`, { date: '2026-11-26', channel: 'mpesa', amount: 92_800, reference: 'SKLATE0001', requestKey: randomUUID() })).body.error.code).toBe('DUPLICATE_PAYMENT');
   });
 
   it('handles a resent Paystack webhook again until it reaches a final answer, and keeps no payer details', async () => {
@@ -607,7 +623,7 @@ describe('cash flow', () => {
     const base = `/v1/companies/${o.companyId}`;
     const client = (await o.c.post(`${base}/clients`, { name: 'Jua Solar', kraPin: 'P051889300K' })).body.id;
     const inv = (await o.c.post(`${base}/invoices`, { clientId: client, issueDate: '2026-10-10', termsDays: 30, lines: [line('Design', 1_000_000)] })).body;
-    await o.c.post(`${base}/invoices/${inv.id}/receipts`, { date: '2026-10-20', channel: 'bank', amount: 1_160_000, reference: 'FT-JUA' });
+    await o.c.post(`${base}/invoices/${inv.id}/receipts`, { date: '2026-10-20', channel: 'bank', amount: 1_160_000, reference: 'FT-JUA', requestKey: randomUUID() });
     const sup = (await o.c.post(`${base}/suppliers`, { name: 'Safaricom', kraPin: 'P051112299K', defaultAccount: '6120' })).body.id;
     const bill = (await o.c.post(`${base}/bills`, { supplierId: sup, billDate: '2026-11-02', etimsInvoiceNumber: 'ETIMS0001', lines: [{ description: 'Fibre', net: 500_000, vat: 'standard' }] })).body;
     await o.c.post(`${base}/bills/${bill.id}/payment`, { date: '2026-11-05', channel: 'mpesa', reference: 'SKP1AAAA01' });
