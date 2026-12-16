@@ -4,6 +4,7 @@ import { fileUrl, formatSize, fromHref, fromText, viewable } from '../lib/attach
 describe('attachments: how files read and where they link', () => {
   it('writes sizes the way people read them', () => {
     expect(formatSize(512)).toBe('512 bytes');
+    expect(formatSize(1005)).toBe('1 KB');
     expect(formatSize(1024)).toBe('1 KB');
     expect(formatSize(840 * 1024)).toBe('840 KB');
     expect(formatSize(3.4 * 1024 * 1024)).toBe('3.4 MB');

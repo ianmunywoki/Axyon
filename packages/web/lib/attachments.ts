@@ -76,8 +76,8 @@ export const fileUrl = (companyId: string, id: string, inline = false) =>
 export const viewable = (f: Pick<Attachment, 'kind'>) => f.kind === 'image' || f.kind === 'pdf';
 
 export function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`;
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes < 1000) return `${bytes} bytes`;
+  if (bytes < 1000 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   const mb = bytes / (1024 * 1024);
   return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
 }
@@ -203,7 +203,7 @@ export async function prepareFile(file: File, pasted = false): Promise<{ blob: B
     const base = pasted ? `Screenshot ${stamp()}` : (file.name.replace(/\.[A-Za-z0-9]{1,8}$/, '') || 'Picture');
     return { blob, name: `${base}.${out}`, kind: 'image' };
   }
-  if (ext && EXT_KIND[ext] === 'image') throw new FileProblem('This picture couldn’t be read. Save it as PNG or JPEG and try again.');
+  if (ext && EXT_KIND[ext] === 'image') throw new FileProblem(`That file’s name ends in .${ext}, but it isn’t a picture, so it can’t be added.`);
   const kind = EXT_KIND[ext];
   if (!kind) throw new FileProblem('That kind of file can’t be added. Add pictures, PDFs, Word, Excel, PowerPoint, CSV or text files, or emails (.eml, .msg).');
   if (file.size === 0) throw new FileProblem('That file is empty.');

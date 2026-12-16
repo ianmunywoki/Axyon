@@ -139,7 +139,7 @@ export default function TaskPage() {
         </div>
         <form className="composer" onSubmit={addComment}>
           <AttachZone onFiles={drafts.add} label="Drop files to add them to your comment">
-            <textarea className="textarea" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} maxLength={2000} placeholder="Write a comment, or paste a screenshot" aria-label="Comment" />
+            <textarea className="input textarea" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} maxLength={2000} placeholder="Write a comment, or paste a screenshot" aria-label="Comment" />
           </AttachZone>
           <UploadList uploads={drafts} />
           <div className="composer-actions">

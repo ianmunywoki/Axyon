@@ -123,13 +123,13 @@
 
 /* A comment box with its files and buttons. */
 .composer { display: grid; gap: 8px; }
+.composer .attach-zone > textarea { display: block; width: 100%; }
 .composer-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
 
 /* ------------------------------------------------------------- table */
 
 .files-table .file-name-cell { display: flex; align-items: center; gap: 8px; height: 48px; min-width: 0; }
-.files-table .file-name { max-width: 340px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; padding: 0; font-weight: 500; }
-.files-table a.file-name { color: var(--ink); }
+.files-table .file-name { max-width: 340px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; padding: 0; font-weight: 500; color: var(--axis); }
 .files-table .file-from { max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ------------------------------------------------------------ viewer */
