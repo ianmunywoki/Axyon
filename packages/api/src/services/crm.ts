@@ -393,17 +393,22 @@ type DealRow = {
   id: string; title: string; lead_id: string | null; lead_name: string | null; client_id: string | null; client_code: string | null; client_name: string | null;
   value_minor: string; expected_close: string | null; owner_id: string; owner_name: string; division: string | null; stage_id: string;
   lost_reason: string | null; closed_at: string | null; quote_id: string | null; quote_number: string | null; notes: string | null; created_at: string; updated_at: string;
+  project_id: string | null; project_code: string | null; project_name: string | null;
 };
 const DEAL_SQL = `
   select d.id, d.title, d.lead_id, coalesce(l.company_name, l.person_name) as lead_name, d.client_id, c.code as client_code, c.name as client_name,
          d.value_minor::text as value_minor, d.expected_close::text as expected_close, d.owner_id, u.display_name as owner_name, d.division,
          d.stage_id, d.lost_reason, d.closed_at::text as closed_at, d.quote_id, q.number as quote_number, d.notes,
-         d.created_at::text as created_at, d.updated_at::text as updated_at
+         d.created_at::text as created_at, d.updated_at::text as updated_at,
+         pj.id as project_id, pj.code as project_code, pj.name as project_name
     from crm_deals d
     join users u on u.id = d.owner_id
     left join crm_leads l on l.id = d.lead_id
     left join clients c on c.id = d.client_id
-    left join quotes q on q.id = d.quote_id`;
+    left join quotes q on q.id = d.quote_id
+    -- The project started from a won deal (migration 0021). Row-level security shows it only to
+    -- people who may see that project.
+    left join projects pj on pj.deal_id = d.id`;
 
 async function dealRows(sql: Sql, deps: Deps, actor: Actor, where: string, params: unknown[]) {
   const all = await stages(sql, deps, actor, true);
@@ -429,6 +434,7 @@ async function dealRows(sql: Sql, deps: Deps, actor: Actor, where: string, param
       lostReason: r.lost_reason,
       closedAt: r.closed_at,
       quote: r.quote_id ? { id: r.quote_id, number: r.quote_number } : null,
+      project: r.project_id ? { id: r.project_id, code: r.project_code, name: r.project_name } : null,
       notes: r.notes,
       createdAt: r.created_at,
       updatedAt: r.updated_at,

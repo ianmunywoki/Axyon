@@ -3,6 +3,7 @@
 import { Coins, ReceiptText, Store } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { canOpen } from '@/lib/access';
 import { useCompany } from './Shell';
 
 /** Bills, the suppliers who send them, and petty cash: everything going out. */
@@ -11,10 +12,10 @@ export function SpendTabs({ companyId }: { companyId: string }) {
   const { can } = useCompany();
   const base = `/c/${companyId}/spend`;
   const tabs = [
-    { href: base, label: 'Bills', icon: ReceiptText, on: path === base || path.startsWith(`${base}/bills`) },
-    { href: `${base}/suppliers`, label: 'Suppliers', icon: Store, on: path.startsWith(`${base}/suppliers`) },
-    ...(can('pettycash:view') ? [{ href: `${base}/petty-cash`, label: 'Petty cash', icon: Coins, on: path.startsWith(`${base}/petty-cash`) }] : []),
-  ];
+    { href: base, label: 'Bills', icon: ReceiptText, on: path === base || path.startsWith(`${base}/bills`), show: canOpen('bills', can) },
+    { href: `${base}/suppliers`, label: 'Suppliers', icon: Store, on: path.startsWith(`${base}/suppliers`), show: canOpen('suppliers', can) },
+    { href: `${base}/petty-cash`, label: 'Petty cash', icon: Coins, on: path.startsWith(`${base}/petty-cash`), show: canOpen('pettyCash', can) },
+  ].filter((t) => t.show);
   return (
     <nav className="sales-tabs" aria-label="Spend">
       {tabs.map((t) => {

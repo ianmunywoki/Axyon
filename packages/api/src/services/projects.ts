@@ -154,8 +154,12 @@ async function projectRecord(sql: Sql, id: string): Promise<Project> {
   return toProject(rows[0]);
 }
 
-/** Codes are PRJ-YY-NNNN: YY the year the project was set up, NNNN counting from 0001 each year. */
-export async function createProject(sql: Sql, deps: Deps, actor: Actor, input: ProjectInput) {
+/**
+ * Codes are PRJ-YY-NNNN: YY the year the project was set up, NNNN counting from 0001 each year.
+ * `from.dealId` is set only by startProjectFromDeal (services/connections.ts), never from a request body:
+ * the link is written once, here, and has no update right (migration 0021).
+ */
+export async function createProject(sql: Sql, deps: Deps, actor: Actor, input: ProjectInput, from: { dealId?: string } = {}) {
   assertCan(actor, 'projects', 'create');
   const p = await cleanProject(sql, { ownerId: actor.userId, ...(input ?? {}) });
   const year = Number(kenyaDate(deps.now()).slice(0, 4));
@@ -167,12 +171,12 @@ export async function createProject(sql: Sql, deps: Deps, actor: Actor, input: P
   const id = deps.newId();
   await sql.query(
     `insert into projects (id, company_id, code, year, seq, name, client_id, division, owner_id, start_date, end_date, status, budget_minor,
-                           billing_type, rate_minor, person_rates, description, created_by)
-     values ($1::uuid, $2::uuid, $3, $4::int, $5::int, $6, $7::uuid, $8, $9::uuid, $10::date, $11::date, $12, $13::bigint, $14, $15::bigint, $16::jsonb, $17, $18::uuid)`,
+                           billing_type, rate_minor, person_rates, description, created_by, deal_id)
+     values ($1::uuid, $2::uuid, $3, $4::int, $5::int, $6, $7::uuid, $8, $9::uuid, $10::date, $11::date, $12, $13::bigint, $14, $15::bigint, $16::jsonb, $17, $18::uuid, $19::uuid)`,
     [id, actor.companyId, code, year, seq, p.name, p.clientId, p.division, p.ownerId, p.startDate, p.endDate, p.status, p.budget,
-      p.billingType, p.rate, JSON.stringify(p.personRates), p.description, actor.userId],
+      p.billingType, p.rate, JSON.stringify(p.personRates), p.description, actor.userId, from.dealId ?? null],
   );
-  await audit(sql, actor, 'project.created', 'project', id, { code, name: p.name });
+  await audit(sql, actor, 'project.created', 'project', id, { code, name: p.name, ...(from.dealId ? { dealId: from.dealId } : {}) });
   return projectRecord(sql, id);
 }
 

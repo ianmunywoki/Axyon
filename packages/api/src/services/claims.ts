@@ -39,6 +39,9 @@ const toClaim = (r: ClaimRow, actor: Actor) => ({
   claimant: r.claimant,
   claimantId: r.claimant_id,
   mine: r.claimant_id === actor.userId,
+  // Whether this person may approve or turn it down: never their own, unless they are the company's
+  // owner (holding the Owner role is not enough). The page shows the buttons from this.
+  canDecide: actor.can('claims', 'approve') && (r.claimant_id !== actor.userId || actor.isOwner),
   title: r.title,
   lines: r.lines,
   total: Number(r.total),

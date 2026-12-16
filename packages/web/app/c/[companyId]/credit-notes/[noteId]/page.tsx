@@ -4,6 +4,7 @@ import { FileMinus, Printer, Send } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { DocTimeline } from '@/components/DocTimeline';
 import { ErrorNote } from '@/components/ErrorNote';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
@@ -31,7 +32,7 @@ export default function CreditNotePage() {
     <main className="invoice-view">
       <div className="invoice-side stack" style={{ gap: 22 }}>
         <div className="stack" style={{ gap: 4 }}>
-          <Link href={`${base}/invoices/${n.invoice.id}`} className="small">← Invoice {n.invoice.number}</Link>
+          <BackLink fallback={{ href: `${base}/invoices/${n.invoice.id}`, label: `Invoice ${n.invoice.number}` }} name={n.number} />
           <div className="row" style={{ flexWrap: 'wrap' }}>
             <h1 className="title" style={{ fontSize: 26, lineHeight: '32px' }}>{n.number}</h1>
             <span className="chip tone-critical"><FileMinus size={13} aria-hidden /> Credit note</span>

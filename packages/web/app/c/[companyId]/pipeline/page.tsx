@@ -13,6 +13,8 @@ import { monthLabel, outcomeTone, type Deal, type Person, type Pipeline, type St
 import { formatDate, formatMoney } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { ClientFilterChip } from '@/components/Connected';
+import { useClientFilter } from '@/lib/clientFilter';
 
 const COLUMNS: Record<'title' | 'with' | 'stage' | 'owner' | 'close' | 'value' | 'weighted', Column<Deal & { stagePos: number }>> = {
   title: { value: (d) => d.title },
@@ -52,7 +54,10 @@ function PipelineView() {
   const base = `/c/${companyId}/pipeline`;
 
   const stages = useMemo(() => data?.stages ?? [], [data]);
-  const deals = useMemo(() => (data?.deals ?? []).filter((d) => !month || (closeMonth(d) === month && d.stage.outcome === 'open')), [data, month]);
+  // From a client's page: only that client's deals (?client=), on the board, the table and the visual.
+  const clientFilter = useClientFilter(data?.deals, (d) => d.client?.id, (d) => d.client?.name);
+  const clientDeals = useMemo(() => clientFilter.rows ?? [], [clientFilter.rows]);
+  const deals = useMemo(() => clientDeals.filter((d) => !month || (closeMonth(d) === month && d.stage.outcome === 'open')), [clientDeals, month]);
   const rows = useMemo(() => deals.map((d) => ({ ...d, stagePos: stages.find((s) => s.id === d.stage.id)?.position ?? 0 })), [deals, stages]);
   const { sorted, sort, toggle } = useSort('deals', rows, COLUMNS, { key: 'close', dir: 'asc' });
   const body = useRef<HTMLTableSectionElement>(null);
@@ -73,7 +78,13 @@ function PipelineView() {
     reload();
   }
 
-  const open = data?.open;
+  // The totals count every deal in the company, unless the page shows one client's.
+  const open = clientFilter.clientId
+    ? (() => {
+        const o = clientDeals.filter((d) => d.stage.outcome === 'open');
+        return { count: o.length, value: o.reduce((t, d) => t + d.value, 0), weighted: o.reduce((t, d) => t + d.weighted, 0) };
+      })()
+    : data?.open;
 
   return (
     <main className="page">
@@ -96,7 +107,8 @@ function PipelineView() {
       </p>
 
       {data?.cut && <p className="small muted" role="note" style={{ marginTop: -8 }}>The board and the table show the first 2,000 deals by expected close; the totals above and on each stage count every deal.</p>}
-      {data && <CloseMonths deals={data.deals} month={month} onPick={setMonth} />}
+      <ClientFilterChip filter={clientFilter} />
+      {data && <CloseMonths deals={clientDeals} month={month} onPick={setMonth} />}
 
       <div className="row-between">
         <div className="segmented" role="group" aria-label="Show the pipeline as">
@@ -122,7 +134,7 @@ function PipelineView() {
           {can('crm:create') && <button className="btn btn-primary" onClick={() => setAdding(true)}>New deal</button>}
         </div>
       ) : view === 'board' ? (
-        <Board stages={stages} deals={deals} totals={month ? null : data?.totals ?? null} canEdit={canEdit} base={base} onMove={move} onAnnounce={setAnnounce} />
+        <Board stages={stages} deals={deals} totals={month || clientFilter.clientId ? null : data?.totals ?? null} canEdit={canEdit} base={base} onMove={move} onAnnounce={setAnnounce} />
       ) : (
         <div className="table-wrap">
           <table className="table" aria-busy={loading}>

@@ -32,14 +32,19 @@ export async function listTeam(sql: Sql, actor: Actor) {
       where i.accepted_at is null and i.revoked_at is null and i.expires_at > now()
       order by i.created_at desc`,
   );
-  const { rows: roles } = await sql.query<{ id: string; name: string }>(`select id, name from roles order by is_system desc, name`);
+  const { rows: roles } = await sql.query<{ id: string; name: string; is_system: boolean }>(`select id, name, is_system from roles order by is_system desc, name`);
+  // What each role may do, so the page can say it in words before anyone is given it. Only grants over
+  // all records count (as in loadActor).
+  const { rows: grants } = await sql.query<{ role_id: string; module: string; action: string }>(
+    `select role_id, module, action from role_permissions where scope = 'all' order by module, action`,
+  );
   return {
     members: members.map((m) => ({
       id: m.id, name: m.name, email: m.email, role: m.role, roleId: m.role_id, status: m.status, joined: m.joined,
       isOwner: m.is_owner, isBrandManager: m.is_brand_manager, isYou: m.id === actor.userId,
     })),
     invitations: invites.map((i) => ({ id: i.id, email: i.email, role: i.role, createdAt: i.created_at, expiresAt: i.expires_at, by: i.by })),
-    roles,
+    roles: roles.map((r) => ({ id: r.id, name: r.name, isSystem: r.is_system, grants: grants.filter((g) => g.role_id === r.id).map((g) => `${g.module}:${g.action}`) })),
     canInvite: actor.can('users', 'create'),
     canManage: actor.can('users', 'edit'),
   };

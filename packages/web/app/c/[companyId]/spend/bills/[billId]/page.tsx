@@ -4,6 +4,7 @@ import { AlertTriangle, BadgeCheck, CircleCheck, Wallet, X } from 'lucide-react'
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { withholdingTaxDueDate } from '@axyon/ledger';
@@ -35,7 +36,7 @@ function BillView() {
   return (
     <main className="page page-narrow">
       <div className="stack" style={{ gap: 4 }}>
-        <Link href={base} className="small">← Bills</Link>
+        <BackLink fallback={{ href: base, label: 'Bills' }} name={b.number} />
         <div className="row" style={{ flexWrap: 'wrap' }}>
           <h1 className="title" style={{ fontSize: 28 }}>{b.supplier}</h1>
           {b.status === 'paid' ? <span className="chip tone-success"><span className="dot" />Paid</span> : b.overdue ? <span className="chip tone-critical"><span className="dot" />Overdue</span> : <span className="chip"><span className="dot" />To pay</span>}

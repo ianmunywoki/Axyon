@@ -16,7 +16,7 @@ export default function LeavePage() {
   const { companyId } = useParams<{ companyId: string }>();
   const { can } = useCompany();
   const base = `/v1/companies/${companyId}/people/leave`;
-  const { data, error, loading, reload } = useApi<{ requests: LeaveRequest[]; can: { decide: boolean; add: boolean }; leaveTypes: LeaveType[] }>(base);
+  const { data, error, loading, reload } = useApi<{ requests: (LeaveRequest & { canDecide: boolean })[]; can: { decide: boolean; add: boolean }; leaveTypes: LeaveType[] }>(base);
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const waiting = data?.requests.filter((r) => r.status === 'pending') ?? [];
@@ -55,12 +55,13 @@ export default function LeavePage() {
                   <td className="num figure">{r.days}</td>
                   <td><Mark tone={LEAVE_STATUS[r.status].tone}>{LEAVE_STATUS[r.status].label}</Mark>{r.decidedBy && <span className="small muted" style={{ display: 'block' }}>by {r.decidedBy}</span>}</td>
                   <td className="num">
-                    {r.status === 'pending' && data.can.decide && (
+                    {r.status === 'pending' && r.canDecide && (
                       <span className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
                         <button className="btn" disabled={busy === r.id} onClick={() => decide(r.id, 'decline')}>Decline</button>
                         <button className="btn btn-primary" disabled={busy === r.id} onClick={() => decide(r.id, 'approve')}>Approve</button>
                       </span>
                     )}
+                    {r.status === 'pending' && !r.canDecide && data.can.decide && <span className="small muted">Someone else decides your own</span>}
                   </td>
                 </tr>
               ))}

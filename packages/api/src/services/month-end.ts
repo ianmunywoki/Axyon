@@ -1,6 +1,6 @@
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
-import { badRequest, conflict, unprocessable } from '../errors.js';
+import { badRequest, conflict, forbidden, unprocessable } from '../errors.js';
 import { audit, lockCompany } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { lockPeriod, unlockPeriod } from './reports.js';
@@ -227,6 +227,8 @@ export async function closeMonth(sql: Sql, deps: Deps, actor: Actor, month: unkn
  */
 export async function reopenMonth(sql: Sql, deps: Deps, actor: Actor, month: unknown, input: { reason?: unknown }) {
   assertCan(actor, 'reports', 'approve');
+  // Reopening books is the owner's alone (standing rules): refused before anything is read or checked.
+  if (!actor.isOwner) throw forbidden('Only the company owner can reopen a closed month.');
   const { from, to, month: ym } = monthRange(month);
   const reason = optionalText(input?.reason, 300, 'Reason');
   if (!reason || reason.length < 3) throw badRequest('REASON_REQUIRED', 'Say why the month is being reopened');

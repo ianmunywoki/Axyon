@@ -4,19 +4,13 @@ import { Check, Copy, Crown, Mail, Palette, UserPlus, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ErrorNote } from '@/components/ErrorNote';
+import { RolePanel, roleLine } from '@/components/RolePanel';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type TeamData } from '@/lib/api';
 import { initials } from '@/lib/brand';
 import { formatDate } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 
-const ROLE_HINT: Record<string, string> = {
-  Owner: 'Everything, including the books lock and payment details',
-  Admin: 'Runs the company day to day, settings included',
-  Accountant: 'Books, reports, journals and payments',
-  Sales: 'Clients, quotes and invoices',
-  Viewer: 'Can look, can’t change anything',
-};
 
 export default function PeoplePage() {
   const { companyId, companyName } = useCompany();
@@ -24,6 +18,8 @@ export default function PeoplePage() {
   const [inviting, setInviting] = useState(false);
   const [removing, setRemoving] = useState<TeamData['members'][number] | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  // A role change waits for a second look at what the new role can do.
+  const [changing, setChanging] = useState<{ member: TeamData['members'][number]; roleId: string } | null>(null);
   const base = `/v1/companies/${companyId}/team`;
 
   if (error) return <main className="page page-narrow"><ErrorNote message={error} /></main>;
@@ -77,7 +73,7 @@ export default function PeoplePage() {
             </div>
             {m.status === 'active' && (
               t.canManage && !m.isOwner && !m.isYou ? (
-                <select className="select select-sm" aria-label={`Role for ${m.name}`} value={m.roleId} onChange={(e) => changeRole(m.id, e.target.value)} style={{ width: 150 }}>
+                <select className="select select-sm" aria-label={`Role for ${m.name}`} value={m.roleId} onChange={(e) => setChanging({ member: m, roleId: e.target.value })} style={{ width: 150 }}>
                   {t.roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                 </select>
               ) : (
@@ -109,8 +105,32 @@ export default function PeoplePage() {
         </section>
       )}
 
+      <section className="stack" style={{ gap: 10 }} aria-labelledby="roles-h">
+        <h2 className="heading" id="roles-h">What each role can do</h2>
+        <div className="stack" style={{ gap: 8 }}>
+          {t.roles.map((r) => (
+            <details key={r.id} className="card" style={{ padding: '12px 16px' }}>
+              <summary style={{ cursor: 'pointer' }}><b>{r.name}</b> <span className="small muted">· {roleLine(r)}</span></summary>
+              <div style={{ marginTop: 10 }}><RolePanel role={r} /></div>
+            </details>
+          ))}
+        </div>
+      </section>
+
       <p className="small muted">The owner can’t be removed, and nobody can give a role that can do more than their own. Removing someone closes {companyName} to them at once; their other companies are not affected.</p>
 
+      {changing && (
+        <RoleChangeDialog
+          name={changing.member.name}
+          from={changing.member.role}
+          role={t.roles.find((r) => r.id === changing.roleId)!}
+          onCancel={() => setChanging(null)}
+          onConfirm={async () => {
+            await changeRole(changing.member.id, changing.roleId);
+            setChanging(null);
+          }}
+        />
+      )}
       {inviting && <InviteDialog companyId={companyId} companyName={companyName} roles={t.roles} onClose={() => { setInviting(false); reload(); }} />}
       {removing && (
         <ConfirmDialog
@@ -185,18 +205,39 @@ function InviteDialog({ companyId, companyName, roles, onClose }: { companyId: s
               <div className="stack" style={{ gap: 6 }}>
                 {roles.map((r) => (
                   <button key={r.id} type="button" className="option" aria-pressed={roleId === r.id} onClick={() => setRoleId(r.id)}>
-                    <span style={{ flex: 1 }}><b>{r.name}</b>{ROLE_HINT[r.name] && <span className="small muted" style={{ display: 'block' }}>{ROLE_HINT[r.name]}</span>}</span>
+                    <span style={{ flex: 1 }}><b>{r.name}</b><span className="small muted" style={{ display: 'block' }}>{roleLine(r)}</span></span>
                     {roleId === r.id && <Check size={16} aria-hidden />}
                   </button>
                 ))}
               </div>
             </div>
+            {roles.find((r) => r.id === roleId) && <RolePanel role={roles.find((r) => r.id === roleId)!} />}
             <div className="row" style={{ justifyContent: 'flex-end' }}>
               <button type="button" className="btn" onClick={onClose}>Cancel</button>
               <button className="btn btn-primary" disabled={busy}>{busy ? 'Making link…' : 'Make invitation link'}</button>
             </div>
           </form>
         )}
+      </div>
+    </dialog>
+  );
+}
+
+/** Changing someone's role: what the new role can do, before it takes effect. */
+function RoleChangeDialog({ name, from, role, onCancel, onConfirm }: { name: string; from: string; role: TeamData['roles'][number]; onCancel: () => void; onConfirm: () => Promise<void> }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => ref.current?.showModal(), []);
+  return (
+    <dialog className="dialog" ref={ref} onClose={onCancel} aria-labelledby="rc-t">
+      <div className="dialog-body">
+        <h2 className="heading" id="rc-t">Make {name} {/^([aeiou]|hr\b)/i.test(role.name) ? 'an' : 'a'} {role.name}?</h2>
+        <p className="small muted" style={{ margin: 0 }}>Now: {from}. The change applies from their next click.</p>
+        <RolePanel role={role} />
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <button className="btn" onClick={onCancel}>Cancel</button>
+          <button className="btn btn-primary" disabled={busy} onClick={async () => { setBusy(true); await onConfirm(); setBusy(false); }}>{busy ? 'Changing…' : 'Change role'}</button>
+        </div>
       </div>
     </dialog>
   );

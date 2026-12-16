@@ -4,6 +4,7 @@ import { CircleCheck, Copy, FileMinus, Printer, Repeat, Send, Wallet } from 'luc
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { CreditNoteDialog } from '@/components/CreditNoteDialog';
 import { DocTimeline } from '@/components/DocTimeline';
 import { ErrorNote } from '@/components/ErrorNote';
@@ -55,7 +56,7 @@ function Invoice() {
     <main className="invoice-view">
       <div className="invoice-side stack" style={{ gap: 22 }}>
         <div className="stack" style={{ gap: 4 }}>
-          <Link href={`${base}/invoices`} className="small">← Sales · Invoices</Link>
+          <BackLink fallback={{ href: `${base}/invoices`, label: 'Sales · Invoices' }} name={inv.number} />
           <div className="row" style={{ flexWrap: 'wrap' }}>
             <h1 className="title" style={{ fontSize: 26, lineHeight: '32px' }}>{inv.number}</h1>
             <StatusChip status={inv.status} />

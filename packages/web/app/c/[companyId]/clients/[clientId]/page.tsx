@@ -2,27 +2,19 @@
 
 import { Archive, CircleCheck, Pencil, Plus } from 'lucide-react';
 import Link from 'next/link';
-import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useRef, useState } from 'react';
+import { useParams, useSearchParams } from 'next/navigation';
+import { Suspense, useState } from 'react';
 import { ClientForm } from '@/components/ClientForm';
+import { BackLink, LinkedCard, LinkedRow } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
-import { SortTh } from '@/components/SortTh';
-import { StatusChip } from '@/components/StatusChip';
+import { canOpen } from '@/lib/access';
 import { api, type ClientDetail } from '@/lib/api';
-import { CHANNELS, countryName, invoiceStatusRank, termsLabel } from '@/lib/labels';
+import { type ClientConnections, forClient } from '@/lib/connections';
+import { CHANNELS, countryName, QUOTE_STATUS, STATUS, termsLabel } from '@/lib/labels';
 import { formatDate, formatMoney } from '@/lib/money';
-import { type Column, useRowMotion, useSort } from '@/lib/sort';
+import { PROJECT_STATUS } from '@/lib/projects';
 import { useApi } from '@/lib/useApi';
-
-const COLUMNS: Record<'number' | 'issued' | 'due' | 'status' | 'amount' | 'owed', Column<ClientDetail['invoices'][number]>> = {
-  number: { value: (i) => i.number },
-  issued: { value: (i) => i.issueDate, first: 'desc' },
-  due: { value: (i) => i.dueDate, first: 'desc' },
-  status: { value: (i) => invoiceStatusRank(i.status, i.overdue) },
-  amount: { value: (i) => i.gross, first: 'desc' },
-  owed: { value: (i) => i.outstanding, first: 'desc' },
-};
 
 export default function ClientPage() {
   return (
@@ -35,16 +27,15 @@ export default function ClientPage() {
 function ClientView() {
   const { companyId, clientId } = useParams<{ companyId: string; clientId: string }>();
   const params = useSearchParams();
-  const router = useRouter();
   const { can } = useCompany();
   const { data, error, reload } = useApi<ClientDetail>(`/v1/companies/${companyId}/clients/${clientId}`);
+  // Everything joined to this client in the other modules, each part only if this person may see it.
+  const linked = useApi<ClientConnections>(`/v1/companies/${companyId}/clients/${clientId}/connections`);
   const [editing, setEditing] = useState(false);
   const base = `/c/${companyId}`;
-  const { sorted, sort, toggle } = useSort('client-invoices', data?.invoices, COLUMNS, { key: 'number', dir: 'desc' });
-  const body = useRef<HTMLTableSectionElement>(null);
-  useRowMotion(body, sorted.map((i) => i.id).join());
+  const back = <BackLink fallback={{ href: `${base}/clients`, label: 'Clients' }} name={data?.client.name} />;
 
-  if (error) return <main className="page"><ErrorNote message={error} /></main>;
+  if (error) return <main className="page">{back}<ErrorNote message={error} /></main>;
   if (!data) return <main className="page muted" aria-busy>Loading…</main>;
   const { client: c, totals } = data;
   const since = new Date().getFullYear() - c.joinedYear;
@@ -55,9 +46,9 @@ function ClientView() {
   }
 
   return (
-    <main className="page page-narrow">
+    <main className="page page-narrow" style={{ maxWidth: 1080 }}>
       <div className="stack" style={{ gap: 4 }}>
-        <Link href={`${base}/clients`} className="small">← Clients</Link>
+        {back}
         <div className="row-between">
           <div className="row" style={{ gap: 14 }}>
             <div className="client-avatar" style={{ width: 52, height: 52, fontSize: 16, borderRadius: 16 }} aria-hidden>{c.name.slice(0, 2).toUpperCase()}</div>
@@ -94,7 +85,8 @@ function ClientView() {
         </div>
       ) : (
         <>
-          <section className="client-stats">
+          {/* Money owed and paid: only for people who may see invoices (others would see zeros). */}
+          {can('invoices:view') && <section className="client-stats">
             <div>
               <div className="small muted">Owes you</div>
               <div className="big-figure" style={{ color: totals.overdue > 0 ? 'var(--critical)' : undefined }}><span className="cur">KES</span>{formatMoney(totals.owed).replace('KES ', '')}</div>
@@ -111,7 +103,7 @@ function ClientView() {
                 {(totals.withheld ?? 0) > 0 && <div className="small muted">+ {formatMoney(totals.withheld!)} tax withheld</div>}
               </div>
             )}
-          </section>
+          </section>}
 
           <section className="card client-facts">
             <Fact label={c.country === 'KE' ? 'KRA PIN' : 'Tax number'} value={c.kraPin ?? c.taxId} mono />
@@ -128,59 +120,8 @@ function ClientView() {
         </>
       )}
 
-      <section className="stack" style={{ gap: 10 }}>
-        <h2 className="heading">Invoices</h2>
-        {data.invoices.length === 0 ? (
-          <p className="muted">No invoices yet.</p>
-        ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <SortTh k="number" sort={sort} onSort={toggle}>Number</SortTh>
-                  <SortTh k="issued" sort={sort} onSort={toggle}>Issued</SortTh>
-                  <SortTh k="due" sort={sort} onSort={toggle}>Due</SortTh>
-                  <SortTh k="status" sort={sort} onSort={toggle}>Status</SortTh>
-                  <SortTh k="amount" sort={sort} onSort={toggle} num>Amount</SortTh>
-                  <SortTh k="owed" sort={sort} onSort={toggle} num>Still owed</SortTh>
-                </tr>
-              </thead>
-              <tbody ref={body}>
-                {sorted.map((i) => (
-                  <tr key={i.id} data-key={i.id} className="link" onClick={() => router.push(`${base}/invoices/${i.id}`)}>
-                    <td className="mono"><Link href={`${base}/invoices/${i.id}`}>{i.number}</Link></td>
-                    <td>{formatDate(i.issueDate)}</td>
-                    <td style={i.overdue ? { color: 'var(--critical)' } : undefined}>{formatDate(i.dueDate)}</td>
-                    <td><StatusChip status={i.status} /></td>
-                    <td className="num figure">{formatMoney(i.gross)}</td>
-                    <td className="num figure">{i.outstanding ? formatMoney(i.outstanding) : <span className="muted">–</span>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {data.payments && data.payments.length > 0 && (
-        <section className="stack" style={{ gap: 10 }}>
-          <h2 className="heading">Payments</h2>
-          <ol className="timeline">
-            {data.payments.map((p) => (
-              <li key={p.id}>
-                <span className="timeline-dot" aria-hidden />
-                <div>
-                  <div><b className="figure">{formatMoney(p.amount)}</b> by {CHANNELS[p.channel as keyof typeof CHANNELS]} for <Link href={`${base}/invoices/${p.invoiceId}`}>{p.invoiceNumber}</Link> <span className="muted">· {formatDate(p.date)}</span></div>
-                  <div className="small muted">
-                    {p.reference ? <span className="mono">{p.reference}</span> : 'No reference'}
-                    {p.withheldIncomeTax + p.withheldVat > 0 && ` · ${formatMoney(p.withheldIncomeTax + p.withheldVat)} tax withheld`}
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ol>
-        </section>
-      )}
+      <ErrorNote message={linked.error} />
+      {linked.data && <ClientLinks c={linked.data} clientId={c.id} name={c.name} base={base} />}
     </main>
   );
 }
@@ -191,5 +132,146 @@ function Fact({ label, value, mono, wide }: { label: string; value: string | nul
       <div className="small muted">{label}</div>
       <div className={mono ? 'mono' : undefined} style={{ marginTop: 2, whiteSpace: 'pre-line' }}>{value || <span className="muted">–</span>}</div>
     </div>
+  );
+}
+
+const kes = (cents: number) => formatMoney(cents).replace(/\.00$/, '');
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const ACTIVITY: Record<string, string> = { call: 'Call', meeting: 'Meeting', note: 'Note', follow_up: 'Follow-up' };
+const FREQUENCY: Record<string, string> = { monthly: 'Every month', quarterly: 'Every quarter', yearly: 'Every year' };
+const SCHEDULE_STATUS: Record<string, { label: string; tone: string }> = {
+  active: { label: 'Active', tone: 'success' }, paused: { label: 'Paused', tone: 'warning' }, ended: { label: 'Ended', tone: 'neutral' },
+};
+
+/**
+ * The client's records in every other module, in the order work happens: deals, quotes, projects,
+ * invoices, money in, repeating invoices, then calls and follow-ups. A card shows only when this person
+ * may see that module; each links to the full list, filtered to this client.
+ */
+function ClientLinks({ c, clientId, name, base }: { c: ClientConnections; clientId: string; name: string; base: string }) {
+  const { can } = useCompany();
+  const more = (key: Parameters<typeof canOpen>[0], path: string, label: string, n: number) =>
+    n > 0 && canOpen(key, can) ? { href: forClient(`${base}${path}`, clientId), label } : null;
+  return (
+    <section className="stack" aria-label={`Everything with ${name}`}>
+      <h2 className="heading">With {name}</h2>
+      <div className="linked-grid">
+        {c.deals && (
+          <LinkedCard
+            id="cl-open-deals"
+            title="Open deals"
+            summary={c.deals.open.count ? `${plural(c.deals.open.count, 'deal')} worth ${kes(c.deals.open.value)}` : undefined}
+            empty="No open deals."
+            more={more('pipeline', '/pipeline', `All deals with ${name}`, c.deals.open.count + c.deals.won.count)}
+          >
+            {c.deals.open.items.map((d) => (
+              <LinkedRow key={d.id} href={`${base}/pipeline/deals/${d.id}`} title={d.title}
+                meta={`${d.stage} · ${d.expectedClose ? `closes ${formatDate(d.expectedClose)}` : 'no close date'}`} right={kes(d.value)} />
+            ))}
+          </LinkedCard>
+        )}
+        {c.deals && (
+          <LinkedCard
+            id="cl-won-deals"
+            title="Won deals"
+            summary={c.deals.won.count ? `${plural(c.deals.won.count, 'deal')} worth ${kes(c.deals.won.value)}` : undefined}
+            empty="No deals won yet."
+            more={more('pipeline', '/pipeline', `All deals with ${name}`, c.deals.won.count > c.deals.won.items.length ? c.deals.won.count : 0)}
+          >
+            {c.deals.won.items.map((d) => (
+              <LinkedRow key={d.id} href={`${base}/pipeline/deals/${d.id}`} title={d.title}
+                meta={d.closedAt ? `Won ${formatDate(d.closedAt.slice(0, 10))}` : 'Won'} right={kes(d.value)} status={{ label: 'Won', tone: 'success' }} />
+            ))}
+          </LinkedCard>
+        )}
+        {c.quotes && (
+          <LinkedCard
+            id="cl-quotes"
+            title="Quotes"
+            summary={c.quotes.count ? `${plural(c.quotes.count, 'quote')}${c.quotes.open ? `, ${c.quotes.open} waiting for an answer` : ''}` : undefined}
+            empty="No quotes yet."
+            more={more('quotes', '/quotes', `All ${plural(c.quotes.count, 'quote')}`, c.quotes.count)}
+          >
+            {c.quotes.items.map((q) => {
+              const st = QUOTE_STATUS[q.status] ?? { label: q.status, tone: 'neutral' };
+              return <LinkedRow key={q.id} href={`${base}/quotes/${q.id}`} title={<span className="mono">{q.number}</span>} meta={formatDate(q.issueDate)} right={kes(q.gross)} status={st} />;
+            })}
+          </LinkedCard>
+        )}
+        {c.projects && (
+          <LinkedCard
+            id="cl-projects"
+            title="Projects"
+            summary={c.projects.count ? `${plural(c.projects.count, 'project')}, ${c.projects.open} open` : undefined}
+            empty="No projects yet."
+            more={more('projects', '/projects', `All ${plural(c.projects.count, 'project')}`, c.projects.count)}
+          >
+            {c.projects.items.map((p) => {
+              const st = PROJECT_STATUS[p.status as keyof typeof PROJECT_STATUS] ?? { label: p.status, tone: 'neutral' };
+              return <LinkedRow key={p.id} href={`${base}/projects/${p.id}`} title={p.name} meta={<span className="code">{p.code}</span>} status={st} />;
+            })}
+          </LinkedCard>
+        )}
+        {c.invoices && (
+          <LinkedCard
+            id="cl-invoices"
+            title="Invoices"
+            summary={c.invoices.count ? <>{plural(c.invoices.count, 'invoice')}{c.invoices.owed > 0 && <>, {kes(c.invoices.owed)} owed{c.invoices.overdue > 0 && <span className="tone-critical"> ({kes(c.invoices.overdue)} overdue)</span>}</>}</> : undefined}
+            empty="No invoices yet."
+            more={more('invoices', '/invoices', `All ${plural(c.invoices.count, 'invoice')}`, c.invoices.count)}
+          >
+            {c.invoices.items.map((i) => {
+              const st = i.overdue ? { label: 'Overdue', tone: 'critical' } : STATUS[i.status] ?? { label: i.status, tone: 'neutral' };
+              return <LinkedRow key={i.id} href={`${base}/invoices/${i.id}`} title={<span className="mono">{i.number}</span>}
+                meta={i.outstanding > 0 ? `${kes(i.outstanding)} still owed · due ${formatDate(i.dueDate)}` : `Issued ${formatDate(i.issueDate)}`} right={kes(i.gross)} status={st} />;
+            })}
+          </LinkedCard>
+        )}
+        {c.payments && (
+          <LinkedCard
+            id="cl-payments"
+            title="Money in"
+            summary={c.payments.count ? `${plural(c.payments.count, 'payment')}, ${kes(c.payments.total)} in all` : undefined}
+            empty="No payments yet."
+            more={more('moneyIn', '/money-in', `All ${plural(c.payments.count, 'payment')}`, c.payments.count)}
+          >
+            {c.payments.items.map((p) => (
+              <LinkedRow key={p.id} href={`${base}/money-in/${p.id}`} title={`${CHANNELS[p.channel as keyof typeof CHANNELS] ?? p.channel} · ${formatDate(p.date)}`}
+                meta={<>For <span className="mono">{p.invoiceNumber}</span>{p.number && <> · receipt <span className="mono">{p.number}</span></>}</>} right={kes(p.amount)} />
+            ))}
+          </LinkedCard>
+        )}
+        {c.recurring && (
+          <LinkedCard
+            id="cl-recurring"
+            title="Repeating invoices"
+            summary={c.recurring.count ? `${plural(c.recurring.count, 'schedule')}, ${c.recurring.active} active` : undefined}
+            empty="Nothing repeats for this client."
+            more={more('recurring', '/recurring', 'All repeating invoices', c.recurring.count)}
+          >
+            {c.recurring.items.map((r) => (
+              <LinkedRow key={r.id} href={`${base}/recurring/${r.id}`} title={FREQUENCY[r.frequency] ?? r.frequency}
+                meta={r.status === 'active' && r.nextDate ? `Next ${formatDate(r.nextDate)}` : `${plural(r.made, 'draft')} made`} status={SCHEDULE_STATUS[r.status] ?? null} />
+            ))}
+          </LinkedCard>
+        )}
+        {c.activity && (
+          <LinkedCard
+            id="cl-activity"
+            title="Calls and follow-ups"
+            summary={c.activity.count ? `${plural(c.activity.count, 'entry', 'entries')}${c.activity.open ? `, ${c.activity.open} to do` : ''}` : undefined}
+            empty="No calls, meetings or follow-ups yet."
+            more={more('pipeline', '/pipeline', `See ${name} on the pipeline`, c.activity.count)}
+          >
+            {c.activity.items.map((a) => (
+              <LinkedRow key={a.id} href={a.dealId ? `${base}/pipeline/deals/${a.dealId}` : a.leadId ? `${base}/pipeline/leads/${a.leadId}` : null}
+                title={a.subject}
+                meta={`${ACTIVITY[a.kind] ?? a.kind}${a.on ? ` on ${a.on}` : ''} · ${a.owner}`}
+                status={a.done ? { label: 'Done', tone: 'success' } : a.late ? { label: `Late, ${formatDate(a.dueDate!)}`, tone: 'critical' } : a.dueDate ? { label: formatDate(a.dueDate), tone: 'warning' } : null} />
+            ))}
+          </LinkedCard>
+        )}
+      </div>
+    </section>
   );
 }

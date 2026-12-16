@@ -153,18 +153,6 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
       const { rows } = await sql.query<{ n: number }>(`select count(distinct coalesce(i.client_id::text, i.client))::int as n from receipts r join invoices i on i.id = r.invoice_id where r.withheld_income_tax_minor > 0 and r.reversed_at is null`);
       attention.push({ kind: 'wht_certificates', tone: 'warning', count: rows[0]!.n, amount: whtPending });
     }
-    if (actor.can('payments', 'view')) {
-      const { rows } = await sql.query<{ n: number; v: string }>(`select count(*)::int as n, coalesce(sum(amount_minor), 0)::text as v from payment_attempts where status = 'needs_review'`);
-      if (rows[0]!.n > 0) attention.unshift({ kind: 'payments_review', tone: 'critical', count: rows[0]!.n, amount: Number(rows[0]!.v) });
-    }
-    if (actor.can('bills', 'view')) {
-      const { rows } = await sql.query<{ n: number; v: string; overdue: number }>(
-        `select count(*)::int as n, coalesce(sum(gross_minor - wht_minor), 0)::text as v, count(*) filter (where due_date < $1::date)::int as overdue
-           from bills where status = 'unpaid' and due_date <= $1::date + 7`,
-        [today],
-      );
-      if (rows[0]!.n > 0) attention.push({ kind: 'bills_due', tone: rows[0]!.overdue ? 'critical' : 'warning', count: rows[0]!.n, overdue: rows[0]!.overdue, amount: Number(rows[0]!.v) });
-    }
     if (company.vat_registered || vatEstimate > 0) {
       const due = `${nextMonth.slice(0, 7)}-20`;
       attention.push({ kind: 'vat_return', tone: 'warning', amount: vatEstimate, dueDate: due, days: daysBetween(today, due), month: thisMonth.slice(0, 7) });
@@ -265,12 +253,15 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     if (rows[0]!.n > 0) attention.push({ kind: 'my_tasks', tone: rows[0]!.overdue ? 'critical' : 'warning', count: rows[0]!.n, overdue: rows[0]!.overdue });
   }
 
+  // From every other module, each only for the people its permission names.
+  attention.push(...(await moduleAttention(sql, actor, today)));
+
   return {
     today,
     company: company.legal_name,
     canEditSettings: actor.can('settings', 'edit'),
     receivables,
-    attention,
+    attention: orderAttention(attention),
     cash,
     flow,
     divisions,
@@ -278,4 +269,116 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     recent,
     setup,
   };
+}
+
+/**
+ * The order Needs attention reads in: anything red first, then amber; within each, money that is
+ * late or unexplained, then your own late work, then what waits for your decision, then what is coming.
+ */
+export const ATTENTION_ORDER = [
+  'payments_review', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
+  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting',
+  'due_soon', 'quotes_accepted', 'recurring_drafts', 'claims_to_pay', 'vat_return', 'wht_certificates',
+] as const;
+
+/** One item per kind (the first wins), red before amber, then in ATTENTION_ORDER. */
+export function orderAttention<T extends Record<string, unknown>>(items: T[]): T[] {
+  const seen = new Set<unknown>();
+  const rank = (k: unknown) => {
+    const i = (ATTENTION_ORDER as readonly unknown[]).indexOf(k);
+    return i === -1 ? ATTENTION_ORDER.length : i;
+  };
+  return items
+    .filter((a) => (seen.has(a.kind) ? false : (seen.add(a.kind), true)))
+    .map((a, i) => ({ a, i }))
+    .sort((x, y) => Number(x.a.tone !== 'critical') - Number(y.a.tone !== 'critical') || rank(x.a.kind) - rank(y.a.kind) || x.i - y.i)
+    .map((x) => x.a);
+}
+
+/**
+ * Needs attention from the modules beyond sales and the books: what waits for this person's decision
+ * (never their own, which someone else decides), and money due out or in. Every count runs under the
+ * company's row-level security as well as the permission named here.
+ */
+async function moduleAttention(sql: Sql, actor: Actor, today: string): Promise<Record<string, unknown>[]> {
+  const out: Record<string, unknown>[] = [];
+  const one = async (text: string, params: unknown[]) => {
+    const { rows } = await sql.query<{ n: number; v: string | null }>(text, params);
+    return { n: Number(rows[0]?.n ?? 0), v: Number(rows[0]?.v ?? 0) };
+  };
+
+  // Online payments that arrived but didn't match (Money in).
+  if (actor.can('payments', 'view')) {
+    const r = await one(`select count(*)::int as n, coalesce(sum(amount_minor), 0)::text as v from payment_attempts where status = 'needs_review'`, []);
+    if (r.n > 0) out.push({ kind: 'payments_review', tone: 'critical', count: r.n, amount: r.v });
+  }
+
+  // Supplier bills due within a week, or overdue (Spend).
+  if (actor.can('bills', 'view')) {
+    const { rows } = await sql.query<{ n: number; v: string; overdue: number }>(
+      `select count(*)::int as n, coalesce(sum(gross_minor - wht_minor), 0)::text as v, count(*) filter (where due_date < $1::date)::int as overdue
+         from bills where status = 'unpaid' and due_date <= $1::date + 7`,
+      [today],
+    );
+    if (rows[0]!.n > 0) out.push({ kind: 'bills_due', tone: rows[0]!.overdue ? 'critical' : 'warning', count: rows[0]!.n, overdue: rows[0]!.overdue, amount: Number(rows[0]!.v) });
+  }
+
+  // Quotes the client accepted that aren't invoiced yet (Sales).
+  if (actor.can('invoices', 'create')) {
+    const r = await one(`select count(*)::int as n, coalesce(sum(gross_minor), 0)::text as v from quotes where status = 'accepted'`, []);
+    if (r.n > 0) out.push({ kind: 'quotes_accepted', tone: 'warning', count: r.n, amount: r.v });
+  }
+
+  // A pay run whose pay date is three days away or past, still a draft (People › Payroll).
+  if (actor.can('payroll', 'approve')) {
+    const { rows } = await sql.query<{ period: string; pay_date: string }>(
+      `select period, pay_date::text as pay_date from pay_runs
+        where status = 'draft' and pay_date <= $1::date + 3 and (prepared_by <> $2::uuid or $3::boolean)
+        order by period limit 1`,
+      [today, actor.userId, actor.isOwner],
+    );
+    if (rows[0]) out.push({ kind: 'pay_run_waiting', tone: rows[0].pay_date < today ? 'critical' : 'warning', count: 1, month: rows[0].period, payDate: rows[0].pay_date });
+  }
+
+  // Claims waiting for a decision, and approved claims still to pay (Claims). Never your own to decide.
+  if (actor.can('claims', 'approve')) {
+    const waiting = await one(
+      `select count(*)::int as n, coalesce(sum(total_minor), 0)::text as v from expense_claims where status = 'submitted' and (claimant_id <> $1::uuid or $2::boolean)`,
+      [actor.userId, actor.isOwner],
+    );
+    if (waiting.n > 0) out.push({ kind: 'claims_waiting', tone: 'warning', count: waiting.n, amount: waiting.v });
+    const toPay = await one(`select count(*)::int as n, coalesce(sum(total_minor), 0)::text as v from expense_claims where status = 'approved'`, []);
+    if (toPay.n > 0) out.push({ kind: 'claims_to_pay', tone: 'warning', count: toPay.n, amount: toPay.v });
+  }
+
+  // Petty cash vouchers over the limit and cash counts with a difference, waiting for someone else.
+  if (actor.can('pettycash', 'approve')) {
+    const r = await one(
+      `select (select count(*) from petty_cash_vouchers where status = 'awaiting_approval' and created_by <> $1::uuid)::int
+            + (select count(*) from petty_cash_counts where status = 'awaiting_approval' and created_by <> $1::uuid)::int as n,
+              null::text as v`,
+      [actor.userId],
+    );
+    if (r.n > 0) out.push({ kind: 'petty_cash_waiting', tone: 'warning', count: r.n });
+  }
+
+  // Leave requests waiting (People › Leave). Never your own, unless you are the owner.
+  if (actor.can('hr', 'approve')) {
+    const r = await one(
+      `select count(*)::int as n, null::text as v from leave_requests l join employees e on e.id = l.employee_id
+        where l.status = 'pending' and (e.user_id is distinct from $1::uuid or $2::boolean)`,
+      [actor.userId, actor.isOwner],
+    );
+    if (r.n > 0) out.push({ kind: 'leave_waiting', tone: 'warning', count: r.n });
+  }
+
+  // Journals waiting for a second person (Reports › Journals).
+  if (actor.can('journals', 'approve')) {
+    const r = await one(
+      `select count(*)::int as n, coalesce(sum(total_minor), 0)::text as v from journal_requests where status = 'pending' and prepared_by <> $1::uuid`,
+      [actor.userId],
+    );
+    if (r.n > 0) out.push({ kind: 'journals_waiting', tone: 'warning', count: r.n, amount: r.v });
+  }
+  return out;
 }

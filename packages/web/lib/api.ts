@@ -436,7 +436,8 @@ export interface OpenInvoice {
 }
 
 export interface Attention {
-  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts';
+  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts'
+    | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
@@ -445,6 +446,8 @@ export interface Attention {
   dueDate?: string;
   days?: number;
   month?: string;
+  /** pay_run_waiting: the run's pay date. */
+  payDate?: string;
   invoices?: { id: string; number: string; client: string; days: number; outstanding: number }[];
 }
 
@@ -635,7 +638,8 @@ export interface PublicDoc {
 export interface TeamData {
   members: { id: string; name: string; email: string; role: string; roleId: string; status: string; joined: string; isOwner: boolean; isBrandManager: boolean; isYou: boolean }[];
   invitations: { id: string; email: string; role: string; createdAt: string; expiresAt: string; by: string }[];
-  roles: { id: string; name: string }[];
+  /** grants: "module:action", for the role's plain-English description (lib/access.ts describeRole). */
+  roles: { id: string; name: string; isSystem: boolean; grants: string[] }[];
   canInvite: boolean;
   canManage: boolean;
 }

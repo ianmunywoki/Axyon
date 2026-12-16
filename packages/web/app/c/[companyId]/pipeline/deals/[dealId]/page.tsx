@@ -1,9 +1,10 @@
 'use client';
 
-import { FilePen } from 'lucide-react';
+import { FilePen, FolderKanban } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { Activities, LostReasonDialog } from '@/components/Crm';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
@@ -25,7 +26,8 @@ export default function DealPage() {
   const canEdit = can('crm:edit');
   const base = `/c/${companyId}`;
 
-  if (!data) return <main className="page page-narrow"><Link href={`${base}/pipeline`} className="small">← Pipeline</Link><ErrorNote message={error} />{!error && <p className="muted">Loading…</p>}</main>;
+  const back = <BackLink fallback={{ href: `${base}/pipeline`, label: 'Pipeline' }} name={data?.deal.title} />;
+  if (!data) return <main className="page page-narrow">{back}<ErrorNote message={error} />{!error && <p className="muted">Loading…</p>}</main>;
   const d = data.deal;
 
   async function move(stage: Stage, lostReason?: string) {
@@ -41,11 +43,13 @@ export default function DealPage() {
 
   const live = (stages ?? []).filter((s) => !s.archived);
   const canQuote = d.stage.outcome === 'won' && !d.quote && can('invoices:create') && canEdit;
+  // A won deal starts a project, filled with its client, value (as the budget) and division.
+  const canStartProject = d.stage.outcome === 'won' && !d.project && !!d.client && can('projects:create');
 
   return (
     <main className="page page-narrow">
       <div className="stack" style={{ gap: 4 }}>
-        <Link href={`${base}/pipeline`} className="small">← Pipeline</Link>
+        {back}
         <div className="row-between">
           <h1 className="title">{d.title}</h1>
           <span className={`chip tone-${outcomeTone(d.stage.outcome)}`}><span className="dot" aria-hidden />{d.stage.name}</span>
@@ -58,7 +62,8 @@ export default function DealPage() {
       <section className="card stack">
         <dl className="crm-facts">
           <div><dt>With</dt><dd>
-            {d.client ? <Link href={`${base}/clients/${d.client.id}`}>{d.client.name}</Link> : d.lead ? <Link href={`${base}/pipeline/leads/${d.lead.id}`}>{d.lead.name}</Link> : '—'}
+            {/* A link only where this person may open the client; the name either way. */}
+            {d.client ? (can('clients:view') ? <Link href={`${base}/clients/${d.client.id}`}>{d.client.name}</Link> : d.client.name) : d.lead ? <Link href={`${base}/pipeline/leads/${d.lead.id}`}>{d.lead.name}</Link> : '—'}
             {d.client?.code && <span className="code" style={{ display: 'block' }}>{d.client.code}</span>}
             {d.client && d.lead && <Link className="small" style={{ display: 'block' }} href={`${base}/pipeline/leads/${d.lead.id}`}>From lead {d.lead.name}</Link>}
           </dd></div>
@@ -67,7 +72,8 @@ export default function DealPage() {
           <div><dt>Expected to close</dt><dd>{d.expectedClose ? formatDate(d.expectedClose) : 'Not set'}</dd></div>
           <div><dt>Looked after by</dt><dd>{d.owner}</dd></div>
           <div><dt>Division</dt><dd>{d.division ?? '—'}</dd></div>
-          {d.quote && <div><dt>Quote</dt><dd><Link href={`${base}/quotes/${d.quote.id}`}>{d.quote.number}</Link></dd></div>}
+          {d.quote && <div><dt>Quote</dt><dd>{can('invoices:view') ? <Link href={`${base}/quotes/${d.quote.id}`}>{d.quote.number}</Link> : 'Started'}</dd></div>}
+          {d.project && <div><dt>Project</dt><dd>{can('projects:view') ? <Link href={`${base}/projects/${d.project.id}`}>{d.project.name}</Link> : d.project.name}<span className="code" style={{ display: 'block' }}>{d.project.code}</span></dd></div>}
         </dl>
         {d.notes && <p style={{ whiteSpace: 'pre-wrap' }}>{d.notes}</p>}
         {canEdit && !editing && <div><button className="btn btn-sm" onClick={() => setEditing(true)}>Edit details</button></div>}
@@ -84,6 +90,13 @@ export default function DealPage() {
               </button>
             ))}
           </div>
+        </section>
+      )}
+
+      {canStartProject && (
+        <section className="card row-between">
+          <p>Won. Start the project for {d.client!.name}, with this deal’s value as its budget.</p>
+          <Link className="btn btn-primary" href={`${base}/projects/new?deal=${d.id}`}><FolderKanban size={18} aria-hidden /> Start a project</Link>
         </section>
       )}
 

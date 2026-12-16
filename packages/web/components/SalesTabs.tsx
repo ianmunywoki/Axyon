@@ -3,6 +3,7 @@
 import { FileSignature, FileText, Repeat, Wallet } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { canOpen } from '@/lib/access';
 import { useCompany } from './Shell';
 
 /** Quotes, invoices and the money that comes in for them live together under Sales. */
@@ -11,11 +12,11 @@ export function SalesTabs({ companyId }: { companyId: string }) {
   const { can } = useCompany();
   const base = `/c/${companyId}`;
   const tabs = [
-    { href: `${base}/quotes`, label: 'Quotes', icon: FileSignature },
-    { href: `${base}/invoices`, label: 'Invoices', icon: FileText },
-    ...(can('payments:view') ? [{ href: `${base}/money-in`, label: 'Money in', icon: Wallet }] : []),
-    { href: `${base}/recurring`, label: 'Repeating', icon: Repeat },
-  ];
+    { href: `${base}/quotes`, label: 'Quotes', icon: FileSignature, show: canOpen('quotes', can) },
+    { href: `${base}/invoices`, label: 'Invoices', icon: FileText, show: canOpen('invoices', can) },
+    { href: `${base}/money-in`, label: 'Money in', icon: Wallet, show: canOpen('moneyIn', can) },
+    { href: `${base}/recurring`, label: 'Repeating', icon: Repeat, show: canOpen('recurring', can) },
+  ].filter((t) => t.show);
   return (
     <nav className="sales-tabs" aria-label="Sales">
       {tabs.map((t) => {

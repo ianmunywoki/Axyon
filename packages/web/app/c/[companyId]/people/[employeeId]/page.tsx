@@ -3,13 +3,18 @@
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
+import { BackLink, LinkedCard, LinkedRow } from '@/components/Connected';
 import { EmployeeForm } from '@/components/EmployeeForm';
 import { ErrorNote } from '@/components/ErrorNote';
 import { LeaveForm, LeavePanel } from '@/components/LeavePanel';
 import { PayForm } from '@/components/PayForm';
 import { Mark, PeopleTabs } from '@/components/PeopleTabs';
 import { useCompany } from '@/components/Shell';
+import { canOpen } from '@/lib/access';
 import { api, ApiError } from '@/lib/api';
+import type { EmployeeConnections } from '@/lib/connections';
+import { CLAIM_STATUS, type ClaimStatus } from '@/lib/pettycash';
+import { hours, TASK_STATUS, type TaskStatus } from '@/lib/projects';
 import { formatDate, formatMoney } from '@/lib/money';
 import { CONTRACTS, EMPLOYEE_STATUS, type EmployeeDetail, type PeopleOptions } from '@/lib/people';
 import { useApi } from '@/lib/useApi';
@@ -21,9 +26,12 @@ export default function EmployeePage() {
   const api0 = `/v1/companies/${companyId}/people`;
   const { data, error, setData, reload } = useApi<EmployeeDetail>(`${api0}/employees/${employeeId}`);
   const { data: options, reload: reloadOptions } = useApi<PeopleOptions>(`${api0}/options`);
+  // Their tasks, time and claims, through their linked sign-in: each only with the permission for it.
+  const linked = useApi<EmployeeConnections>(`${api0}/employees/${employeeId}/connections`);
   const [mode, setMode] = useState<'view' | 'edit' | 'pay' | 'leave'>('view');
   const [linkError, setLinkError] = useState<string | null>(null);
-  if (error) return <main className="page"><ErrorNote message={error} /></main>;
+  const back = <BackLink fallback={{ href: `/c/${companyId}/people`, label: 'People' }} name={data?.employee.name} />;
+  if (error) return <main className="page">{back}<ErrorNote message={error} /></main>;
   if (!data) return <main className="page muted" aria-busy>Loading…</main>;
   const e = data.employee;
   const pay = data.pay;
@@ -34,6 +42,7 @@ export default function EmployeePage() {
     try {
       setData(await api<EmployeeDetail>(`${api0}/employees/${employeeId}/account`, { method: 'PUT', body: { userId } }));
       reloadOptions();
+      linked.reload();
     } catch (err) {
       setLinkError(err instanceof ApiError ? err.message : 'Could not change the account.');
     }
@@ -43,7 +52,7 @@ export default function EmployeePage() {
     <main className="page page-narrow" style={{ maxWidth: 960 }}>
       <PeopleTabs companyId={companyId} linked={can('people:me')} />
       <div className="stack" style={{ gap: 4 }}>
-        <Link href={`/c/${companyId}/people`} className="small">← People</Link>
+        {back}
         <div className="row-between">
           <h1 className="title">{e.name}</h1>
           <Mark tone={EMPLOYEE_STATUS[e.status].tone}>{EMPLOYEE_STATUS[e.status].label}</Mark>
@@ -99,13 +108,16 @@ export default function EmployeePage() {
         {data.can.decideLeave && data.leave.requests.some((r) => r.status === 'pending') && <p className="small"><Link href={`/c/${companyId}/people/leave`}>Approve or decline waiting requests →</Link></p>}
       </section>
 
+      {linked.data && <EmployeeLinks c={linked.data} companyId={companyId} firstName={e.name.split(' ')[0]!} />}
+
       {data.can.edit && (
         <section className="card stack">
           <h2 className="heading">Their own sign-in</h2>
           <ErrorNote message={linkError} />
           {e.account ? (
             <div className="row-between">
-              <p>Linked to <b>{e.account.email}</b>. They see their own record, payslips and leave, and can ask for leave.</p>
+              <p>Linked to <b>{e.account.email}</b>{linked.data?.account && <> ({linked.data.account.role}{linked.data.account.active ? '' : ', removed from the company'})</>}. They see their own record, payslips and leave, and can ask for leave.
+                {linked.data?.account && can('users:view') && <> <Link href={`/c/${companyId}/settings/people`}>See their sign-in in Settings › People</Link></>}</p>
               {data.can.link && <button className="btn" onClick={() => link(null)}>Unlink</button>}
             </div>
           ) : !data.can.link ? (
@@ -126,5 +138,57 @@ export default function EmployeePage() {
         </section>
       )}
     </main>
+  );
+}
+
+const monthWords = (ym: string) => new Date(`${ym}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' });
+
+/**
+ * What this person is doing across the company, through their linked sign-in: open tasks and time
+ * this month (with projects:view), recent claims (with claims:view). Nothing shows without a link.
+ */
+function EmployeeLinks({ c, companyId, firstName }: { c: EmployeeConnections; companyId: string; firstName: string }) {
+  const { can } = useCompany();
+  const base = `/c/${companyId}`;
+  if (!c.linked) {
+    if (!c.tasks && !c.claims && !c.time) return null;
+    return <p className="small muted">Link {firstName} to their sign-in to see their tasks, time and claims here.</p>;
+  }
+  if (!c.tasks && !c.time && !c.claims) return null;
+  return (
+    <section className="linked-grid" aria-label={`${firstName}’s work`}>
+      {c.tasks && (
+        <LinkedCard id="em-tasks" title="Open tasks"
+          summary={c.tasks.count ? `${c.tasks.count} open${c.tasks.late ? `, ${c.tasks.late} late` : ''}` : undefined}
+          empty={`${firstName} has no open tasks.`}>
+          {c.tasks.items.map((t) => (
+            <LinkedRow key={t.id} href={`${base}/tasks/${t.id}`} title={t.title}
+              meta={`${t.projectCode ?? 'Personal'}${t.dueDate ? ` · due ${formatDate(t.dueDate)}` : ''}`}
+              status={t.late ? { label: 'Late', tone: 'critical' } : TASK_STATUS[t.status as TaskStatus] ?? null} />
+          ))}
+        </LinkedCard>
+      )}
+      {c.time && (
+        <LinkedCard id="em-time" title={`Time in ${monthWords(c.time.month)}`}
+          summary={c.time.hours ? `${hours(c.time.hours)} hours, ${hours(c.time.billable)} billable` : undefined}
+          empty="No time logged this month."
+          more={c.time.hours > 0 && canOpen('timesheet', can) ? { href: `${base}/timesheet?person=${encodeURIComponent(c.time.userId)}`, label: 'Their timesheet' } : null}>
+          {c.time.byProject.map((x) => (
+            <LinkedRow key={x.projectId} href={`${base}/projects/${x.projectId}`} title={x.name} meta={<span className="code">{x.code}</span>} right={hours(x.hours)} />
+          ))}
+        </LinkedCard>
+      )}
+      {c.claims && (
+        <LinkedCard id="em-claims" title="Recent claims"
+          summary={c.claims.count ? `${c.claims.count} in all${c.claims.open ? `, ${c.claims.open} not paid yet` : ''}` : undefined}
+          empty={`${firstName} hasn’t claimed anything.`}
+          more={c.claims.count > 0 ? { href: `${base}/claims?scope=all`, label: 'Everyone’s claims' } : null}>
+          {c.claims.items.map((x) => (
+            <LinkedRow key={x.id} title={x.title} meta={<><span className="mono">{x.number}</span> · {formatDate(x.date)}</>} right={formatMoney(x.total).replace(/\.00$/, '')}
+              status={CLAIM_STATUS[x.status as ClaimStatus] ?? null} />
+          ))}
+        </LinkedCard>
+      )}
+    </section>
   );
 }

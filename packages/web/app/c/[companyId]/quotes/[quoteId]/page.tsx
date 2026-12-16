@@ -4,6 +4,7 @@ import { CircleCheck, CircleX, Copy, Printer, Repeat, Send, Stamp } from 'lucide
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { DocTimeline } from '@/components/DocTimeline';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ErrorNote } from '@/components/ErrorNote';
@@ -54,7 +55,7 @@ function Quote() {
     <main className="invoice-view">
       <div className="invoice-side stack" style={{ gap: 22 }}>
         <div className="stack" style={{ gap: 4 }}>
-          <Link href={`${base}/quotes`} className="small">← Sales · Quotes</Link>
+          <BackLink fallback={{ href: `${base}/quotes`, label: 'Sales · Quotes' }} name={q.number} />
           <div className="row" style={{ flexWrap: 'wrap' }}>
             <h1 className="title" style={{ fontSize: 26, lineHeight: '32px' }}>{q.number}</h1>
             <StatusChip status={q.status} quote />

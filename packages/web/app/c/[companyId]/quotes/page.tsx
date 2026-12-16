@@ -18,6 +18,9 @@ import { type Pick, pickMatches, useCheckedPick, useLinked, useReducedMotion } f
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { ClientFilterChip } from '@/components/Connected';
+import { useClientFilter } from '@/lib/clientFilter';
+
 
 const COLUMNS: Record<'number' | 'client' | 'date' | 'expiry' | 'status' | 'amount', Column<QuoteSummary>> = {
   number: { value: (x) => x.number },
@@ -44,7 +47,10 @@ export default function QuotesPage() {
   const { can } = useCompany();
   const [status, setStatus] = useState('');
   const [q, setQ] = useState('');
-  const { data: all, error, loading } = useApi<QuoteSummary[]>(`/v1/companies/${companyId}/quotes`);
+  const { data: loadedAll, error, loading } = useApi<QuoteSummary[]>(`/v1/companies/${companyId}/quotes`);
+  // From a client's page: only that client's quotes (?client=), in the visual and the table alike.
+  const clientFilter = useClientFilter(loadedAll, (x) => x.clientId, (x) => x.client);
+  const all = clientFilter.rows;
   const base = `/c/${companyId}/quotes`;
   const today = todayIso();
   // The visual and the table share one hover and one pick (kept in the address as ?pick=).
@@ -100,6 +106,7 @@ export default function QuotesPage() {
           <Link className="btn btn-primary" href={`${base}/new`}><Plus size={18} aria-hidden /> New quote</Link>
         )}
       </div>
+      <ClientFilterChip filter={clientFilter} />
 
       <p className="lead">
         {all && all.length > 0 ? (

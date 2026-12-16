@@ -13,6 +13,8 @@ import { formatDate, formatMoney } from '@/lib/money';
 import { BILLING, hours, PROJECT_RANK, PROJECT_STATUS, type ProjectSummary } from '@/lib/projects';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { ClientFilterChip } from '@/components/Connected';
+import { useClientFilter } from '@/lib/clientFilter';
 
 type Key = 'name' | 'client' | 'owner' | 'status' | 'ends' | 'hours' | 'budget' | 'tasks';
 const used = (p: ProjectSummary) => (p.budget ? p.timeValue / p.budget : null);
@@ -31,7 +33,10 @@ export default function ProjectsPage() {
   const { companyId } = useParams<{ companyId: string }>();
   const router = useRouter();
   const { can } = useCompany();
-  const { data, error, loading } = useApi<ProjectSummary[]>(`/v1/companies/${companyId}/projects`);
+  const { data: loaded, error, loading } = useApi<ProjectSummary[]>(`/v1/companies/${companyId}/projects`);
+  // From a client's page: only that client's projects (?client=).
+  const clientFilter = useClientFilter(loaded, (p) => p.clientId, (p) => p.clientName);
+  const data = clientFilter.rows;
   const { sorted, sort, toggle } = useSort('projects', data, COLUMNS, { key: 'status', dir: 'asc' });
   const body = useRef<HTMLTableSectionElement>(null);
   useRowMotion(body, sorted.map((p) => p.id).join());
@@ -48,6 +53,7 @@ export default function ProjectsPage() {
         <h1 className="title">Projects</h1>
         {can('projects:create') && <Link className="btn btn-primary" href={`${base}/new`}><Plus size={18} aria-hidden /> New project</Link>}
       </div>
+      <ClientFilterChip filter={clientFilter} />
       <p className="lead">
         {data && data.length > 0 ? (
           <>

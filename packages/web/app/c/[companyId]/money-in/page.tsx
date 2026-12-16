@@ -16,6 +16,8 @@ import { isUnpaid, kes, likelyNext, suggest, type OpenInvoice, type Suggestion }
 import { rovingTarget } from '@/lib/roving';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { ClientFilterChip } from '@/components/Connected';
+import { useClientFilter } from '@/lib/clientFilter';
 
 const COLUMNS: Record<'date' | 'client' | 'invoice' | 'channel' | 'reference' | 'by' | 'amount', Column<ReceivedItem>> = {
   date: { value: (r) => r.date, first: 'desc' },
@@ -52,7 +54,14 @@ function MoneyIn() {
   const params = useSearchParams();
   const { can } = useCompany();
   const canRecord = can('payments:create') && can('invoices:view');
-  const { data: list, error, loading, reload } = useApi<ReceivedList>(`/v1/companies/${companyId}/payments`);
+  const { data: loadedList, error, loading, reload } = useApi<ReceivedList>(`/v1/companies/${companyId}/payments`);
+  // From a client's page: only that client's payments (?client=).
+  const clientFilter = useClientFilter(loadedList?.items, (r) => r.clientId, (r) => r.client);
+  const list = useMemo(
+    () => (loadedList && clientFilter.clientId ? { ...loadedList, items: clientFilter.rows ?? [], total: clientFilter.rows?.length ?? 0, truncated: false } : loadedList),
+    [loadedList, clientFilter.clientId, clientFilter.rows],
+  );
+  const clientTotal = (list?.items ?? []).filter((r) => !r.reversed).reduce((t, r) => t + r.amount, 0);
   const { data: unpaid, reload: reloadUnpaid } = useApi<InvoiceSummary[]>(can('invoices:view') ? `/v1/companies/${companyId}/invoices?status=open&limit=5000` : null);
   const { data: totals, reload: reloadTotals } = useApi<InvoicesTotals>(can('invoices:view') ? `/v1/companies/${companyId}/invoices/summary` : null);
   const paystack = usePaystackOn(companyId, canRecord);
@@ -86,8 +95,11 @@ function MoneyIn() {
     <main className="page page-narrow">
       <SalesTabs companyId={companyId} />
       <h1 className="title">Money in</h1>
+      <ClientFilterChip filter={clientFilter} />
       <p className="lead">
-        {list ? (
+        {list && clientFilter.clientId ? (
+          <><b className="figure" style={{ color: 'var(--ink)' }}>{kes(clientTotal)}</b> received from {clientFilter.name ?? 'this client'}{loadedList?.truncated ? ' in the newest payments' : ''}.</>
+        ) : list ? (
           <>
             <b className="figure" style={{ color: 'var(--ink)' }}>{kes(list.last30)}</b> came in over the last 30 days.
             {totals && (totals.owed > 0 ? (

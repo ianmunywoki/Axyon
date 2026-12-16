@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import '@/app/projects.css';
+import { BackLink } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
 import { Chip } from '@/components/ProjectTabs';
 import { api, ApiError } from '@/lib/api';
@@ -45,14 +46,14 @@ export default function TaskPage() {
     }
   }
 
-  if (error) return <main className="page page-narrow"><Link href={`/c/${companyId}/tasks`} className="small">← My tasks</Link><ErrorNote message={error} /></main>;
+  if (error) return <main className="page page-narrow"><BackLink fallback={{ href: `/c/${companyId}/tasks`, label: 'My tasks' }} /><ErrorNote message={error} /></main>;
   if (!t) return <main className="page muted">Loading…</main>;
   const back = t.projectId ? { href: `/c/${companyId}/projects/${t.projectId}`, label: t.projectName } : { href: `/c/${companyId}/tasks`, label: 'My tasks' };
 
   return (
     <main className="page page-narrow">
       <div className="stack" style={{ gap: 4 }}>
-        <Link href={back.href} className="small">← {back.label}</Link>
+        <BackLink fallback={{ href: back.href, label: back.label ?? 'My tasks' }} name={t.title} />
         <div className="row-between">
           <h1 className="title">{t.title}</h1>
           {t.canEdit && !editing && <button className="btn btn-ghost" onClick={() => setEditing(true)}>Edit</button>}

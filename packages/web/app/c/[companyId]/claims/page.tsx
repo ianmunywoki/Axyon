@@ -39,6 +39,14 @@ export default function ClaimsPage() {
   const body = useRef<HTMLTableSectionElement>(null);
   useRowMotion(body, sorted.map((c) => c.id).join());
 
+  // From Home or the command bar: ?scope=waiting opens the claims waiting, ?new=1 a new claim.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('new') === '1') setAdding(true);
+    const s = q.get('scope');
+    if ((s === 'waiting' && approver) || (s === 'all' && seesAll)) setScope(s);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   const done = (message: string) => {
     setOpen(null);
     setAdding(false);
@@ -259,7 +267,7 @@ function ClaimView({ companyId, claimId, onClose, onDone }: { companyId: string;
           {c.status === 'paid' && c.paidFrom && <p className="small muted" style={{ margin: 0 }}>Paid {c.paidOn && formatDate(c.paidOn)} from {c.paidFrom === 'petty_cash' ? c.box : PAID_FROM[c.paidFrom]}{c.reference && ` (${c.reference})`}.</p>}
 
           {approver && c.status === 'submitted' && mode === null && (
-            c.mine && !can('claims:admin')
+            !c.canDecide
               ? <p className="small muted" style={{ margin: 0 }}>Someone else approves your own claim.</p>
               : <div className="row" style={{ justifyContent: 'flex-end' }}>
                   <button type="button" className="btn" onClick={() => setMode('reject')}>Turn down</button>
