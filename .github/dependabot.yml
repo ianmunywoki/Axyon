@@ -8,6 +8,14 @@ updates:
     groups:
       dev-dependencies:
         dependency-type: development
+    ignore:
+      # The test database must run the same PostgreSQL major as production (17). PGlite 0.4 and later
+      # embed a newer PostgreSQL (0.6.1 runs 19.0). Lift this when production moves (docs/DECISIONS.md, 17 Dec 2026).
+      - dependency-name: "@electric-sql/pglite"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # TypeScript 7 (the native compiler) is a separate, tested move, not a weekly bump.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -21,3 +29,9 @@ updates:
     directory: /deploy
     schedule:
       interval: weekly
+    ignore:
+      # PostgreSQL majors move by plan, after the new major's first minor releases and with a tested
+      # dump and restore, not by weekly bump (19.0 came out on 19 Nov 2026; production stays on 17,
+      # supported to November 2029). Minor and digest updates still come weekly.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]

@@ -844,3 +844,27 @@ One round of fixes on branch `axyon/release2-fixes` (from `bdf3261`), after Fabl
   - I5: CSV files download as sent. Neutralise formula cells (`=`, `+`, `-`, `@`) or warn before opening.
   - I6: removing every file of a files-only comment leaves an empty comment. Hide it, or show "files removed".
   - I7: project connections send the client's id, name and code without `clients:view`. Send the name only.
+
+## 2026-12-17 · Library updates, to common practice
+
+Ian, 17 Dec 2026 (AP-014): "For the libraries, updates to what's best according to industry best practices and standards." One pull request instead of eight from Dependabot.
+
+- **Taken**:
+  - **Small updates**: Next.js 16.4.6 → 16.5.0, lucide-react 1.81 → 1.88, the Inter font 5.3.0 → 5.3.1, Vitest 5.1.1 → 5.1.2.
+  - **GitHub's own build tools**: actions/checkout v4 → v7.0.1 and actions/setup-node v4 → v7.2.0, still pinned to full commit hashes.
+  - **Node.js 22 → 26**, in the images, in CI and in @types/node.
+    - Node 26 became Active LTS on 28 October 2026, with support to April 2029.
+    - Node 22 is in maintenance until April 2027.
+    - Common practice is to run production on Active LTS.
+    - The Mac copy already runs Node 26.
+- **Held, with a rule in `.github/dependabot.yml`**:
+  - **PostgreSQL 17 → 19 (Dependabot pull request 12).**
+    - 19.0 came out on 19 November 2026. Common practice is to wait for the first minor releases, and to move a major by plan, with a tested dump and restore.
+    - 19 also drops MD5 passwords and RADIUS.
+    - 17 is supported to November 2029.
+    - Plan the move with the hosting choice.
+  - **PGlite 0.3.7 → 0.6.1 (in Dependabot's development group, pull request 9).**
+    - 0.6.1 embeds PostgreSQL 19.0, so the tests would no longer run the same major as production.
+    - Move it with production.
+  - **TypeScript 5.9 → 7.0 (also in 9).** The native compiler is a separate, tested move.
+- **Still to do**: plan the PostgreSQL move (17 → 18 or 19) with hosting; then lift the two holds.
