@@ -366,7 +366,7 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce, stuck
                       </span>
                       {d.stage.outcome === 'open' && (
                         <span className={`crm-card-age${goneCold(d, stuckDays) ? ' crm-card-cold' : ''}`}>
-                          {plural(d.daysInStage, 'day')} here{d.nextDue === null && ' · No next step'}
+                          {d.daysInStage ? `${plural(d.daysInStage, 'day')} here` : 'Here since today'}{d.nextDue === null && ' · No next step'}
                         </span>
                       )}
                       {d.stage.outcome === 'lost' && d.lostReason && <span className="small muted">{d.lostReason}</span>}

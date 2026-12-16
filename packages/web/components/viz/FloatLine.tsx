@@ -7,7 +7,6 @@ import { CountTo } from '@/components/viz/CountTo';
 import { type ReadoutAction, VizFrame } from '@/components/viz/VizFrame';
 import type { Linked, Pick } from '@/lib/linked';
 import type { BoxDetail, Movement, Voucher } from '@/lib/pettycash';
-import { stagger } from '@/lib/motion';
 import { useWidth } from '@/lib/useWidth';
 import { useEntrance } from '@/lib/viz/entrance';
 import { layoutFloatLine, spentOver } from '@/lib/viz/floatLine';
@@ -65,8 +64,9 @@ export function FloatLine({ box, today, linked, onPick, onShowVoucher, topUp }: 
   );
   const byId = useMemo(() => new Map(box.movements.map((m) => [m.id, m])), [box.movements]);
   const voucherOf = (m: Movement) => (m.kind === 'voucher' || m.kind === 'void' ? box.vouchers.find((v) => v.id === m.sourceId) ?? null : null);
-  const { first, fresh } = useEntrance(true, l.marks.map((m) => m.id), box.id);
-  const firstBox = useRef(box.id);
+  // The first load draws the line, then its marks; later, only what is new. Another box cross-fades.
+  const { enter, swapped } = useEntrance(box.id, ['line', ...l.marks.map((m) => m.id), ...l.ticks.map((t) => `t:${t.id}`), ...(l.waiting ? ['wait'] : [])]);
+  const first = enter('line');
 
   // A new movement at the end: only the new step draws on.
   const prev = useRef<{ box: string; ids: string[]; points: number; growFrom: number | null }>({ box: box.id, ids: box.movements.map((m) => m.id), points: l.points.length, growFrom: null });
@@ -171,7 +171,6 @@ export function FloatLine({ box, today, linked, onPick, onShowVoucher, topUp }: 
       <DayBand from={l.from} to={l.to} today={today} x0={l.x0} x1={l.x1} y0={l.y0} y1={l.y1} labels="ends" labelY={H - 4}
         onDayHover={(d) => setHover(d ? `day:${d}` : null)} onDayPick={pickDay} hotDay={hoverDay} pickedDay={pick?.kind === 'day' ? pick.id : null} />
       <line className="fl-float" x1={l.x0} x2={W - 4} y1={l.floatY} y2={l.floatY} />
-      <text className="fl-float-label" x={l.x0 + 2} y={l.floatY - 5}>{floatLabel}</text>
       <line className="fl-zero" x1={l.x0} x2={l.x1} y1={l.zeroY + 0.5} y2={l.zeroY + 0.5} />
       {box.movements.length === 0 ? (
         <text className="fl-empty" x={(l.x0 + l.x1) / 2} y={(l.floatY + l.zeroY) / 2 + 4} textAnchor="middle">No cash has moved yet. Top up the box to start.</text>
@@ -182,15 +181,16 @@ export function FloatLine({ box, today, linked, onPick, onShowVoucher, topUp }: 
         </>
       )}
       {l.ticks.map((t, i) => (
-        <g key={t.id} className={first ? 'viz-enter-fade' : undefined} style={{ '--d': `${lineDone + Math.min(i, 12) * 18}ms` } as React.CSSProperties}>
+        <g key={t.id} className={enter(`t:${t.id}`) ? 'viz-enter-fade' : undefined} style={{ '--d': `${lineDone + Math.min(i, 12) * 18}ms` } as React.CSSProperties}>
           <line className="fl-tick" x1={t.x} x2={t.x} y1={l.zeroY - 6} y2={l.zeroY} />
         </g>
       ))}
       {l.marks.map((mk, i) => {
         const m = byId.get(mk.id)!;
-        const enter = first || fresh(mk.id);
+        // A movement just added pops in as its step finishes drawing; on the first load, after the line.
+        const added = prev.current.growFrom !== null && i === l.marks.length - 1;
         return (
-          <g key={mk.id} className={enter ? 'viz-enter-pop' : undefined} style={{ '--d': first ? `${lineDone + Math.min(i, 12) * 18}ms` : stagger(0) } as React.CSSProperties}>
+          <g key={mk.id} className={enter(mk.id) ? 'viz-enter-pop' : undefined} style={{ '--d': added ? '240ms' : `${lineDone + Math.min(i, 12) * 18}ms` } as React.CSSProperties}>
             <g className={`viz-mark fl-mark fl-${m.kind}${m.kind === 'count' && m.amount !== 0 ? ' fl-diff' : ''}`} data-hot={lit?.(m) || undefined}
               data-picked={(pick?.kind === 'move' && pick.id === m.id) || undefined}
               onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(`m:${m.id}`); }} onPointerLeave={() => setHover(null)}
@@ -202,7 +202,7 @@ export function FloatLine({ box, today, linked, onPick, onShowVoucher, topUp }: 
         );
       })}
       {l.waiting && (
-        <g className={first ? 'viz-enter-fade' : undefined} style={{ '--d': `${lineDone + Math.min(l.marks.length, 12) * 18 + 120}ms` } as React.CSSProperties}>
+        <g className={enter('wait') ? 'viz-enter-fade' : undefined} style={{ '--d': `${lineDone + Math.min(l.marks.length, 12) * 18 + 120}ms` } as React.CSSProperties}>
           <g className="viz-mark fl-wait" data-hot={hover === 'wait' || undefined}
             onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover('wait'); }} onPointerLeave={() => setHover(null)}
             onClick={() => (waiting.length === 1 ? onShowVoucher(waiting[0]!) : undefined)}>
@@ -217,6 +217,8 @@ export function FloatLine({ box, today, linked, onPick, onShowVoucher, topUp }: 
           </g>
         </g>
       )}
+      {/* Last, so the line never runs over it. */}
+      <text className="fl-float-label" x={l.x0 + 2} y={l.floatY - 5}>{floatLabel}</text>
     </svg>
   );
 
@@ -235,7 +237,7 @@ export function FloatLine({ box, today, linked, onPick, onShowVoucher, topUp }: 
     >
       <div ref={frame} className="fl">
         {/* Another box: the plot cross-fades rather than drawing again. */}
-        <div key={box.id} className={box.id !== firstBox.current ? 'viz-swap' : undefined}>{svg}</div>
+        <div key={box.id} className={swapped ? 'viz-swap' : undefined}>{svg}</div>
       </div>
       <VizKeys label={`Movements in ${box.name}, newest first`} items={keys} onHover={setHover} onActivate={activate} />
     </VizFrame>

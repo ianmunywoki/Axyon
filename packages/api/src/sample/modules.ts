@@ -527,14 +527,26 @@ async function addClaims(ctx: SeedContext): Promise<boolean> {
   await decide(owner.id, meetup.id, true);
   await act(accountant, (sql, a) => payClaim(sql, deps, a, meetup.id, { date: open(d.back(18)), channel: 'bank', reference: bankRef(deps) }));
 
-  const cartridges = await claim(hr, 'Printer cartridges for the office', [[6, 'Two black cartridges, Text Book Centre', '6500', 320_000]]);
+  // Approved a while ago and still not paid: the claim that has waited longest for its money.
+  const cartridges = await claim(hr, 'Printer cartridges for the office', [[17, 'Two black cartridges, Text Book Centre', '6500', 320_000]]);
   await decide(accountant, cartridges.id, true);
 
-  await claim(kevin, 'Mobile data for weekend remote support', [[2, 'Safaricom data bundle', '6120', 100_000]]);
-  await claim(mercy, 'Taxi home after the late incident call', [[1, 'Bolt, Upper Hill to Rongai', '5040', 180_000]]);
+  const data = await claim(kevin, 'Mobile data for weekend remote support', [[2, 'Safaricom data bundle', '6120', 100_000]]);
+  const taxi = await claim(mercy, 'Taxi home after the late incident call', [[1, 'Bolt, Upper Hill to Rongai', '5040', 180_000]]);
 
   const phone = await claim(accountant, 'Phone screen repair', [[9, 'Screen replaced at a Moi Avenue shop', '6500', 650_000]]);
   await decide(owner.id, phone.id, false, 'A personal phone: the company doesn’t cover repairs. Ask about the phone allowance instead.');
+
+  // Every claim above was sent today. Each was really sent the day after its last expense, so the
+  // claims page shows how long people have waited for their money.
+  const sent = (id: string, days: number) =>
+    ctx.pg.query(`update expense_claims set created_at = $3::timestamptz where id = $1::uuid and company_id = $2::uuid`, [id, ctx.companyId, `${d.back(days)}T17:00:00+03:00`]);
+  await sent(visit.id, 19);
+  await sent(meetup.id, 23);
+  await sent(cartridges.id, 16);
+  await sent(data.id, 1);
+  await sent(taxi.id, 0);
+  await sent(phone.id, 8);
   return true;
 }
 

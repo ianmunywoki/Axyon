@@ -66,7 +66,7 @@ export function WaitingLine({ claims, today, linked, onPick, onOpen }: {
     }),
     [live, byId, today, W, gutter, laneH, blockH, rowGap, narrow],
   );
-  const { first, fresh } = useEntrance(live.length > 0, l.blocks.map((b) => b.id));
+  const { enter } = useEntrance('claims', live.length ? l.blocks.map((b) => b.id) : null);
 
   // A claim paid (or turned down) fades out where it was, rather than vanishing.
   const [ghosts, setGhosts] = useState<WaitingBlock[]>([]);
@@ -135,6 +135,12 @@ export function WaitingLine({ claims, today, linked, onPick, onOpen }: {
 
   if (!live.length && !ghosts.length) return null;
 
+  // With a pick, the total line is what the table under it shows.
+  const pickedClaims = pick && (pick.kind === 'claim' || pick.kind === 'lane') ? live.filter((c) => claimMatchesPick(pick, c)) : null;
+  const shown = pickedClaims
+    ? { count: pickedClaims.length, total: pickedClaims.reduce((t, c) => t + c.total, 0), oldest: Math.max(0, ...pickedClaims.map(daysOf)) }
+    : { count: live.length, total: l.total, oldest: l.oldest };
+
   const keys: KeyItem[] = [...l.blocks].sort((a, b) => b.days - a.days).map((b) => {
     const c = byId.get(b.id)!;
     return { id: b.id, text: `${c.claimant}, ${kes(c.total)}, ${plural(b.days, 'day')}, ${c.status === 'submitted' ? 'to approve' : 'to pay'}`, pressed: isPicked('claim', c.id) };
@@ -146,10 +152,10 @@ export function WaitingLine({ claims, today, linked, onPick, onOpen }: {
   const blockEl = (b: WaitingBlock, i: number, ghost = false) => {
     const c = byId.get(b.id);
     const name = c ? `${firstName(c)} · ${wholeKes(c.total)} · ${plural(b.days, 'day')}` : '';
-    const enter = !ghost && (first || fresh(b.id));
+    const on = !ghost && enter(b.id);
     const pad = Math.max(0, (28 - b.h) / 2);
     return (
-      <g key={b.id} className={ghost ? 'wl-leave' : enter ? 'wl-enter' : undefined}
+      <g key={b.id} className={ghost ? 'wl-leave' : on ? 'wl-enter' : undefined}
         style={{ '--d': stagger(i), '--from': `${-(b.x - l.x0)}px` } as React.CSSProperties}>
         <g className="viz-move" style={{ transform: `translate(${b.x}px, ${b.y}px)` }}>
           <g className={`viz-mark wl-block${b.slow ? ' wl-slow' : ''}`} data-id={b.id} data-hot={lit?.(b.id) || undefined} data-picked={isPicked('claim', b.id) || undefined}
@@ -169,7 +175,7 @@ export function WaitingLine({ claims, today, linked, onPick, onOpen }: {
   return (
     <VizFrame
       label="Waiting Line: claims waiting, by days since they were sent"
-      total={<><CountTo value={live.length} format={(n) => plural(n, 'claim')} className="" /> waiting · <b><CountTo value={l.total} format={kes} /></b>{live.length > 0 && <> · oldest <CountTo value={l.oldest} format={(n) => plural(n, 'day')} className="" /></>}</>}
+      total={<><CountTo value={shown.count} format={(n) => plural(n, 'claim')} className="" /> waiting · <b><CountTo value={shown.total} format={kes} /></b>{shown.count > 0 && <> · oldest <CountTo value={shown.oldest} format={(n) => plural(n, 'day')} className="" /></>}</>}
       readout={readout}
     >
       <div ref={box} className="wl">
@@ -187,10 +193,11 @@ export function WaitingLine({ claims, today, linked, onPick, onOpen }: {
           {l.ticks.map((t) => (
             <g key={t.days}>
               <line className={t.slow ? 'wl-tick wl-tick-slow' : 'wl-tick'} x1={t.x} x2={t.x} y1={4} y2={l.lanes[1]!.base} />
-              <text className={t.slow ? 'wl-tick-label wl-tick-slow' : 'wl-tick-label'} x={t.x} y={H - 3} textAnchor="middle">{t.label}</text>
+              <text className={t.slow ? 'wl-tick-label wl-tick-slow' : 'wl-tick-label'} x={t.x > l.x1 - 24 ? l.x1 : t.x} y={H - 3} textAnchor={t.x > l.x1 - 24 ? 'end' : 'middle'}>{t.label}</text>
             </g>
           ))}
-          <text className="wl-tick-label" x={l.x0} y={H - 3}>Sent today</text>
+          {/* Where the days start, when there is room beside the first tick. */}
+          {(l.ticks[0]?.x ?? Infinity) - l.x0 >= 90 && <text className="wl-tick-label" x={l.x0} y={H - 3}>Sent today</text>}
           {l.blocks.map((b, i) => blockEl(b, i))}
           {ghosts.map((b, i) => blockEl(b, i, true))}
           {l.pooled.map((p) => (

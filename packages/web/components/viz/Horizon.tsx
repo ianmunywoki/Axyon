@@ -88,7 +88,8 @@ export function Horizon({ deals, stages, open, today, stuckDays, linked, onPick,
     })), { today, width: W, top: TOP, height: PLOT }),
     [live, rank, stuckDays, today, W],
   );
-  const { first, fresh } = useEntrance(live.length > 0, l.blocks.map((b) => b.id));
+  // Every block drops in on the first load; after that only a deal that is new here.
+  const { enter } = useEntrance('pipeline', live.length ? [...l.blocks.map((b) => b.id), ...l.pooled.map((p) => `pool:${p.column}`)] : null);
 
   const matches = (d: Deal) => !!pick && dealMatchesPick(pick, d, today, stuckDays);
   const hoverKey = hover?.startsWith('month:') ? hover.slice(6) : null;
@@ -229,22 +230,24 @@ export function Horizon({ deals, stages, open, today, stuckDays, linked, onPick,
 
   const blockEl = (b: HorizonBlock) => {
     const d = byId.get(b.id)!;
-    const name = b.h >= 28 ? fitText(d.with, b.w - (b.cold ? 13 : 10), 11, 500) : null;
-    // The name sits in the empty (hope) part when there is room, else on the solid part.
-    const onSolid = b.h - b.fill < 17;
+    // The name sits in the empty (hope) part when there is room for it, else on the solid part.
+    const hope = b.h - b.fill;
+    const onSolid = hope < 19;
+    const name = b.h >= 28 && (!onSolid || b.fill >= 19) ? fitText(d.with, b.w - (b.cold ? 13 : 10), 11, 500) : null;
+    const nameY = onSolid ? hope + 14 : 14;
     const col = l.columns.find((c) => c.key === b.column)!;
-    const enter = first || fresh(b.id);
+    const on = enter(b.id);
     return (
-      <g key={b.id} className={enter ? 'viz-enter-drop' : undefined} style={{ '--d': stagger(col.index) } as React.CSSProperties}>
+      <g key={b.id} className={on ? 'viz-enter-drop' : undefined} style={{ '--d': stagger(col.index) } as React.CSSProperties}>
         <g className="viz-move" style={{ transform: `translate(${b.x}px, ${b.y}px)` }}>
           <g className={`viz-mark hz-block${b.past ? ' hz-past' : ''}`} data-id={b.id} data-hot={lit?.(b.id) || undefined} data-picked={isPicked('deal', b.id) || undefined}>
             <rect className="hz-bg" width={b.w} height={b.h} rx={4} />
-            <g className={enter ? 'viz-enter-y' : undefined} style={{ '--d': `${200 + Math.min(col.index, 12) * 18}ms` } as React.CSSProperties}>
+            <g className={on ? 'viz-enter-y' : undefined} style={{ '--d': `${200 + Math.min(col.index, 12) * 18}ms` } as React.CSSProperties}>
               <path className="hz-fill" d={fillPath(b.w, b.h, 4)} style={{ transform: `scaleY(${b.h ? b.fill / b.h : 0})` }} />
             </g>
             <rect className="hz-outline" x={0.75} y={0.75} width={Math.max(0, b.w - 1.5)} height={Math.max(0, b.h - 1.5)} rx={3.5} />
             {b.cold && <rect className="hz-cold" x={0} y={0} width={3} height={b.h} rx={1.5} />}
-            {name && <text className={onSolid ? 'hz-name hz-name-on' : 'hz-name'} x={b.cold ? 9 : 6} y={15}>{name}</text>}
+            {name && <text className={onSolid ? 'hz-name hz-name-on' : 'hz-name'} x={b.cold ? 9 : 6} y={nameY}>{name}</text>}
           </g>
         </g>
       </g>
@@ -256,7 +259,7 @@ export function Horizon({ deals, stages, open, today, stuckDays, linked, onPick,
     const id = `pool:${p.column}`;
     const text = p.h >= 14 ? fitText(`+${p.count} more · ${compactKes(p.value)}`, p.w - 8, 11) ?? fitText(`+${p.count}`, p.w - 4, 11, 400, 2) : null;
     return (
-      <g key={id} className={first ? 'viz-enter-drop' : undefined} style={{ '--d': stagger(col.index) } as React.CSSProperties}>
+      <g key={id} className={enter(id) ? 'viz-enter-drop' : undefined} style={{ '--d': stagger(col.index) } as React.CSSProperties}>
         <g className="viz-mark hz-pool" data-id={id} data-hot={(lit && p.ids.some((x) => lit(x))) || undefined}>
           <rect x={p.x + 0.75} y={p.y + 0.75} width={Math.max(0, p.w - 1.5)} height={Math.max(0, p.h - 1.5)} rx={3.5} />
           {text && <text x={p.x + p.w / 2} y={p.y + Math.min(p.h / 2 + 4, 15)} textAnchor="middle">{text}</text>}

@@ -92,16 +92,17 @@ export function Arrivals({ list, linked, onPick, receiptHref }: {
 
   const { mode, items } = useMemo(() => arrivalItems(list), [list]);
   const l = useMemo(() => layoutArrivals(items, { from, to, x0: 0, x1: W, top: TOP, height: PLOT }), [items, from, to, W]);
-  const weeks = useMemo(() => arrivalWeeks(items, from, to, Math.max(60, W - 92 - 84)), [items, from, to, W]);
+  const weeks = useMemo(() => arrivalWeeks(items, from, to, Math.max(60, W - 104 - 84)), [items, from, to, W]);
   const receipts = useMemo(() => new Map(list.items.map((r) => [r.id, r])), [list.items]);
   const itemOf = useMemo(() => new Map(items.map((it) => [it.id, it])), [items]);
-  const { first, fresh } = useEntrance(true, l.blocks.map((b) => b.id));
+  // Blocks drop in by date on the first load; after that only a payment just recorded.
+  const { enter, swapped } = useEntrance(from, [...l.blocks.map((b) => b.id), ...l.pooled.map((p) => `pool:${p.date}`)]);
   const reversed = mode === 'receipt' ? list.items.filter((r) => r.reversed && r.date >= from && r.date <= to).length : 0;
 
   const hoverDay = hover?.startsWith('day:') ? hover.slice(4) : null;
   const hoverWeek = hover?.startsWith('week:') ? hover.slice(5) : null;
   const hoverChannel = hover?.startsWith('channel:') ? hover.slice(8) : null;
-  const inPick = (b: ArrivalBlock) => {
+  const inPick = (b: { id: string; date: string; channel: Channel }) => {
     if (!pick) return false;
     if (pick.kind === 'receipt') return b.id === pick.id;
     if (pick.kind === 'day') return b.date === pick.id;
@@ -127,6 +128,18 @@ export function Arrivals({ list, linked, onPick, receiptHref }: {
     const it = itemOf.get(id);
     if (it) pickDay(it.date);
   };
+
+  // With a pick, the total line is what the table under it shows (inside the 30 days, reversed ones left out).
+  const shownTotal = pick && (ARRIVAL_PICKS as readonly string[]).includes(pick.kind)
+    ? (() => {
+        if (pick.kind === 'receipt') {
+          const r = receipts.get(pick.id);
+          return { amount: r && !r.reversed ? r.amount : 0, count: r && !r.reversed ? 1 : 0 };
+        }
+        const mine = items.filter((it) => it.date >= from && it.date <= to && inPick(it));
+        return { amount: mine.reduce((t, it) => t + it.amount, 0), count: mine.reduce((t, it) => t + it.count, 0) };
+      })()
+    : null;
 
   // ------------------------------------------------------------- readout
 
@@ -205,9 +218,8 @@ export function Arrivals({ list, linked, onPick, receiptHref }: {
   };
 
   const blocksEl = l.blocks.map((b) => {
-    const enter = first || fresh(b.id);
     return (
-      <g key={b.id} className={enter ? 'viz-enter-drop' : undefined} style={{ '--d': stagger(first ? l.days.findIndex((d) => d.date === b.date) : 0) } as React.CSSProperties}>
+      <g key={b.id} className={enter(b.id) ? 'viz-enter-drop' : undefined} style={{ '--d': stagger(l.days.findIndex((d) => d.date === b.date)) } as React.CSSProperties}>
         <rect className={`viz-mark ar-block ${tintClass(b.channel)}`} data-id={b.id} data-hot={lit?.(b) || undefined} data-picked={isPicked('receipt', b.id) || undefined}
           x={b.x + (CHANNEL_TINT[b.channel] === 'hollow' ? 0.75 : 0)} y={b.y + (CHANNEL_TINT[b.channel] === 'hollow' ? 0.75 : 0)}
           width={Math.max(1, b.w - (CHANNEL_TINT[b.channel] === 'hollow' ? 1.5 : 0))} height={Math.max(1, b.h - (CHANNEL_TINT[b.channel] === 'hollow' ? 1.5 : 0))}
@@ -227,7 +239,7 @@ export function Arrivals({ list, linked, onPick, receiptHref }: {
       {l.count === 0 && <text className="ar-empty" x={W / 2} y={TOP + PLOT / 2} textAnchor="middle">Nothing has come in during the last 30 days.</text>}
       {blocksEl}
       {l.pooled.map((p) => (
-        <g key={`pool-${p.date}`} className={first ? 'viz-enter-drop' : undefined} style={{ '--d': stagger(l.days.findIndex((d) => d.date === p.date)) } as React.CSSProperties}>
+        <g key={`pool-${p.date}`} className={enter(`pool:${p.date}`) ? 'viz-enter-drop' : undefined} style={{ '--d': stagger(l.days.findIndex((d) => d.date === p.date)) } as React.CSSProperties}>
           <rect className="viz-mark ar-pool" data-hot={(lit && p.ids.some((id) => { const b = l.blocks.find((k) => k.id === id); return b ? lit(b) : false; })) || undefined}
             x={p.x + 0.75} y={p.y + 0.75} width={Math.max(1, p.w - 1.5)} height={Math.max(1, p.h - 1.5)} rx={Math.min(3, p.w / 2)}
             onClick={() => pickDay(p.date)} />
@@ -240,14 +252,14 @@ export function Arrivals({ list, linked, onPick, receiptHref }: {
     <ul className="ar-weeks" aria-label={sentence}>
       {l.count === 0 && <li className="ar-empty-note">Nothing has come in during the last 30 days.</li>}
       {l.count > 0 && weeks.map((w) => {
-        const barW = Math.max(60, W - 92 - 84);
+        const barW = Math.max(60, W - 104 - 84);
         return (
           <li key={w.monday}>
             <button type="button" className="ar-week" aria-pressed={isPicked('week', w.monday)} disabled={!w.count}
               data-hot={hoverWeek === w.monday || undefined}
               aria-label={`${dateSpan(w.from, w.to)}: ${w.count ? `${plural(w.count, 'payment')}, ${kes(w.total)}` : 'nothing came in'}`}
               onClick={() => pickWeek(w.monday)}>
-              <span className="ar-week-label">{fitText(dateSpan(w.from, w.to), 88, 13) ?? shortDate(w.from)}</span>
+              <span className="ar-week-label">{fitText(dateSpan(w.from, w.to), 100, 13, 500) ?? shortDate(w.from)}</span>
               <svg width={barW} height={14} aria-hidden className="ar-week-bar">
                 {w.parts.length ? w.parts.map((p) => (
                   <rect key={p.channel} className={tintClass(p.channel)} x={p.x + (CHANNEL_TINT[p.channel] === 'hollow' ? 0.75 : 0)} y={1.75}
@@ -265,7 +277,11 @@ export function Arrivals({ list, linked, onPick, receiptHref }: {
   return (
     <VizFrame
       label="Arrivals: payments received each day for 30 days, by method"
-      total={<><b><CountTo value={list.last30} format={kes} /></b> came in over 30 days on <CountTo value={l.count} format={(n) => plural(n, 'payment')} className="" />{reversed > 0 && <span className="muted"> · {plural(reversed, 'reversed payment')} not shown</span>}</>}
+      total={shownTotal ? (
+        <><b><CountTo value={shownTotal.amount} format={kes} /></b> came in on <CountTo value={shownTotal.count} format={(n) => plural(n, 'payment')} className="" /> · of <span className="figure">{kes(list.last30)}</span> over 30 days</>
+      ) : (
+        <><b><CountTo value={list.last30} format={kes} /></b> came in over 30 days on <CountTo value={l.count} format={(n) => plural(n, 'payment')} className="" />{reversed > 0 && <span className="muted"> · {plural(reversed, 'reversed payment')} not shown</span>}</>
+      )}
       aside={l.byChannel.length ? l.byChannel.map((c) => (
         <button key={c.channel} type="button" className="viz-aside-pick ar-channel" aria-pressed={isPicked('channel', c.channel)}
           onClick={() => pickChannel(c.channel)} onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(`channel:${c.channel}`); }} onPointerLeave={() => setHover(null)}
@@ -275,7 +291,10 @@ export function Arrivals({ list, linked, onPick, receiptHref }: {
       )) : null}
       readout={readout}
     >
-      <div ref={box} className="ar">{narrow ? list5 : wide}</div>
+      <div ref={box} className="ar">
+        {/* A new day moves the 30 days on: the picture cross-fades rather than dropping in again. */}
+        <div key={from} className={swapped ? 'viz-swap' : undefined}>{narrow ? list5 : wide}</div>
+      </div>
       {mode === 'day' && <p className="small muted">The list below shows the newest payments only, so each block here is a day’s total by one way of paying.</p>}
       <VizKeys label="Days with money in, newest first" items={keys} onHover={setHover} onActivate={(id) => pickDay(id.slice(4))} />
     </VizFrame>

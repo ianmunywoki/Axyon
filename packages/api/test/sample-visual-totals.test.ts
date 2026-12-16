@@ -103,6 +103,9 @@ describe('the round-2 visuals on the sample company', () => {
     expect(l.count).toBe(claims.length);
     expect(l.total).toBe(sum(claims.map((c) => c.total)));
     expect(l.lanes.map((x) => x.count)).toEqual([2, 1]);
+    // The approved claim not yet paid has waited past two weeks.
+    expect(l.oldest).toBe(16);
+    expect(l.blocks.filter((b) => b.slow).map((b) => b.lane)).toEqual(['approved']);
   });
 
   it('The close rail: last month’s close, part done', async () => {
