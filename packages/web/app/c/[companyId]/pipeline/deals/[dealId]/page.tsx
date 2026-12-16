@@ -6,8 +6,10 @@ import { useParams } from 'next/navigation';
 import { useState } from 'react';
 import { Activities, LostReasonDialog } from '@/components/Crm';
 import { ErrorNote } from '@/components/ErrorNote';
+import { FilesSection } from '@/components/FilesSection';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError } from '@/lib/api';
+import type { AttachmentList } from '@/lib/attachments';
 import { outcomeTone, type Activity, type Deal, type Person, type Stage } from '@/lib/crm';
 import { DIVISIONS } from '@/lib/labels';
 import { formatDate, formatMoney, parseMoney } from '@/lib/money';
@@ -19,6 +21,8 @@ export default function DealPage() {
   const { data, error, reload } = useApi<{ deal: Deal; activities: Activity[] }>(`/v1/companies/${companyId}/crm/deals/${dealId}`);
   const { data: stages } = useApi<Stage[]>(`/v1/companies/${companyId}/crm/stages`);
   const { data: people } = useApi<Person[]>(`/v1/companies/${companyId}/crm/people`);
+  // Files on the deal and its notes.
+  const { data: files, reload: reloadFiles } = useApi<AttachmentList>(`/v1/companies/${companyId}/attachments?on=deal&id=${dealId}`);
   const [losing, setLosing] = useState<Stage | null>(null);
   const [editing, setEditing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -115,8 +119,11 @@ export default function DealPage() {
           people={people}
           meId={me.id}
           onChange={reload}
+          files={{ list: files, reload: reloadFiles }}
         />
       )}
+
+      <FilesSection companyId={companyId} on={{ on: 'deal', id: d.id }} list={files} onChange={reloadFiles} here="this deal" />
 
       {losing && (
         <LostReasonDialog

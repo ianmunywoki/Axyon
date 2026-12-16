@@ -39,7 +39,8 @@ interface Row {
 
 const SELECT = `
   select a.id, a.name, a.kind, a.mime, a.size_bytes, a.width, a.height, a.draft, a.project_id, a.task_id, a.lead_id, a.deal_id,
-         a.comment_id, a.activity_id, a.uploaded_by, u.display_name as uploader, a.created_at::text as created_at,
+         a.comment_id, a.activity_id, a.uploaded_by, u.display_name as uploader,
+         to_char(a.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as created_at,
          t.title as task_title, t.created_by as task_created_by, t.project_id as task_project_id, t.assignee_id as task_assignee_id,
          p.name as project_name, p.code as project_code,
          coalesce(l.company_name, l.person_name) as lead_name, d.title as deal_title, ac.subject as activity_subject,

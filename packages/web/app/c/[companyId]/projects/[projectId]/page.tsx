@@ -7,11 +7,13 @@ import { useMemo, useRef, useState } from 'react';
 import '@/app/projects.css';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ErrorNote } from '@/components/ErrorNote';
+import { FilesSection } from '@/components/FilesSection';
 import { ProjectForm } from '@/components/ProjectForm';
 import { Chip } from '@/components/ProjectTabs';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import { api, ApiError } from '@/lib/api';
+import type { AttachmentList } from '@/lib/attachments';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import {
   BILLING, hours, PRIORITY, PRIORITY_RANK, PROJECT_STATUS, TASK_RANK, TASK_STATUS,
@@ -42,6 +44,8 @@ export default function ProjectPage() {
   const router = useRouter();
   const { can } = useCompany();
   const { data: p, error, reload } = useApi<ProjectDetail>(`/v1/companies/${companyId}/projects/${projectId}`);
+  // Every file on the project, its tasks and their comments.
+  const { data: files, reload: reloadFiles } = useApi<AttachmentList>(`/v1/companies/${companyId}/attachments?on=project&id=${projectId}`);
   const [editing, setEditing] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const today = todayIso();
@@ -106,6 +110,7 @@ export default function ProjectPage() {
 
       <ErrorNote message={problem} />
       <TasksSection companyId={companyId} project={p} today={today} onChange={reload} />
+      <FilesSection companyId={companyId} on={{ on: 'project', id: p.id }} list={files} onChange={reloadFiles} here="this project" />
       <TimeSection companyId={companyId} project={p} onChange={reload} onProblem={setProblem}
         onDraft={(id) => router.push(`/c/${companyId}/invoices/new?timeBill=${id}`)} />
       {p.canBill && p.bills.length > 0 && <BillsSection companyId={companyId} project={p} onChange={reload} onProblem={setProblem} />}

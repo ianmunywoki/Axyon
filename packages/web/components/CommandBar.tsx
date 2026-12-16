@@ -6,10 +6,12 @@ import {
   SquareKanban, Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
 import { CalendarClock, FolderKanban, ListChecks } from 'lucide-react';
+import { File as FileGeneric, FileSpreadsheet, Mail, Presentation } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useCompany } from '@/components/Shell';
 import { api, type BillSummary, type ClientSummary, type InvoiceSummary, type QuoteSummary, type SupplierSummary } from '@/lib/api';
+import { fromHref, fromText, type FileKind, type FoundFile } from '@/lib/attachments';
 import { formatMoney, todayIso } from '@/lib/money';
 import { confirmLeave, pageHeld } from '@/lib/leaveGuard';
 import { addRecent, liveRecents, mergeById, parseRecents, type RecentRef, serializeRecents, stripOldRecents } from '@/lib/recents';
@@ -566,6 +568,24 @@ function search(text: string, commands: Command[], snap: Snapshot, sources: Sour
   return ranked.sort((a, b) => b.best - a.best || a.order - b.order).map((r) => r.group);
 }
 
+/* ----------------------------------------------------------------- files */
+
+const FILE_ICON: Record<FileKind, LucideIcon> = {
+  image: FileImage, pdf: FileText, word: FileText, excel: FileSpreadsheet, powerpoint: Presentation, csv: FileSpreadsheet, text: FileGeneric, email: Mail,
+};
+
+/** Files whose name holds what was typed (found on the server), each opening the page it hangs on. */
+function filesGroup(companyId: string, files: FoundFile[], typed: string): Group | null {
+  const q = typed.toLowerCase();
+  const rows = files.flatMap((f): Row[] => {
+    const href = fromHref(companyId, f.from);
+    if (!href) return [];
+    const at = f.name.toLowerCase().indexOf(q);
+    return [{ key: `file:${f.id}`, icon: FILE_ICON[f.kind] ?? FileGeneric, title: f.name, titleRanges: at >= 0 ? [[at, at + q.length]] : undefined, detail: [{ text: fromText(f.from) }], href }];
+  });
+  return rows.length ? { id: 'files', label: 'Files', rows } : null;
+}
+
 /* ------------------------------------------------------------- the browser */
 
 function isMac() {
@@ -687,9 +707,33 @@ export function CommandBar() {
     [snap, older, invoicesCut, typed],
   );
 
+  // Files are found by name on the server: only those this person can see, newest first.
+  const [fileHits, setFileHits] = useState<{ q: string; files: FoundFile[] } | null>(null);
+  useEffect(() => {
+    if (!open || typed.length < 2) {
+      setFileHits(null);
+      return;
+    }
+    let live = true;
+    const t = setTimeout(() => {
+      api<FoundFile[]>(`/v1/companies/${companyId}/attachments/search?q=${encodeURIComponent(typed)}`)
+        .then((files) => { if (live) setFileHits({ q: typed, files }); })
+        .catch(() => { if (live) setFileHits(null); });
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [open, typed, companyId]);
+
   useEffect(() => setMac(isMac()), []);
 
-  const groups = useMemo(() => (open ? search(query, commands, searched, sources, recent, hints) : []), [open, query, commands, searched, sources, recent, hints]);
+  const groups = useMemo(() => {
+    if (!open) return [];
+    const list = search(query, commands, searched, sources, recent, hints);
+    const files = fileHits && fileHits.q === typed ? filesGroup(companyId, fileHits.files, typed) : null;
+    return files ? [...list, files] : list;
+  }, [open, query, commands, searched, sources, recent, hints, fileHits, typed, companyId]);
   const rows = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
   const found = rows.findIndex((r) => r.key === activeKey);
   const active = found >= 0 ? found : 0;
