@@ -109,7 +109,7 @@ export function Pace({ projects, tasks, today, linked, onPick, base, tableProjec
       {t.drawn === t.underWay
         ? <><CountTo value={t.underWay} /> {t.underWay === 1 ? 'project' : 'projects'} under way</>
         : <><CountTo value={t.drawn} /> {t.drawn === 1 ? 'project' : 'projects'}, <CountTo value={t.underWay} /> under way</>}
-      {' · '}<CountTo value={t.budgeted} format={fig} /> budgeted · <CountTo value={t.used} format={fig} /> used
+      {' · '}<CountTo value={t.budgeted} format={fig} step={100} /> budgeted · <CountTo value={t.used} format={fig} step={100} /> used
       {t.cancelled > 0 && <> ({plural(t.cancelled, 'cancelled')} not drawn)</>}
     </>
   );
@@ -172,7 +172,17 @@ export function Pace({ projects, tasks, today, linked, onPick, base, tableProjec
                 <path className={`${burnCls} viz-change${enter ? ' viz-enter-x' : ''}`} d={barPath(r.trackX, y, r.burnW, r.thick, rad, r.burnW >= r.trackW - 0.5 ? rad : 0)} style={d(200 + Math.min(i, 12) * 18)} />
               )}
               {r.late && <line className={`pc-late viz-late${enter ? ' viz-enter-x' : ''}`} x1={r.late.x} x2={r.late.x + r.late.w} y1={r.cy} y2={r.cy} style={d(400 + Math.min(i, 12) * 18)} />}
-              <text className={`pc-label${enter ? ' viz-enter-fade' : ''}`} x={r.labelX} y={r.cy + 4} style={d(140 + Math.min(i, 12) * 18)}>
+            </g>
+          );
+        })}
+        <TodayLine from={L.from} to={L.to} today={today} x0={L.x0} x1={L.x1} y0={L.plotTop} y1={bandBottom} />
+        {/* Labels last, with a halo, so the Today line never runs through the words. */}
+        {L.rows.map((r, i) => {
+          const p = r.project;
+          const enter = entrance.enter(p.id);
+          return (
+            <g key={p.id} className="viz-mark pc-label-g" data-id={keyOf('project', p.id)} data-hot={lit(p) ? '' : undefined}>
+              <text className={`pc-label pc-halo${enter ? ' viz-enter-fade' : ''}`} x={r.labelX} y={r.cy + 4} style={d(140 + Math.min(i, 12) * 18)}>
                 {r.name && <tspan className="pc-name">{r.name}</tspan>}
                 {r.rest && <tspan>{r.rest}</tspan>}
                 {r.lateText && <tspan className="pc-late-text"> · {r.lateText}</tspan>}
@@ -186,7 +196,6 @@ export function Pace({ projects, tasks, today, linked, onPick, base, tableProjec
             <text x={L.x0 + 4} y={L.more.y + 18}>{L.more.collapse ? 'Show the first ten only' : `+ ${plural(L.more.hidden, 'more project')}`}</text>
           </g>
         )}
-        <TodayLine from={L.from} to={L.to} today={today} x0={L.x0} x1={L.x1} y0={L.plotTop} y1={bandBottom} />
       </svg>
     );
   } else if (narrow) {
@@ -212,7 +221,7 @@ export function Pace({ projects, tasks, today, linked, onPick, base, tableProjec
             <g key={p.id} className="viz-mark pc-row" data-id={keyOf('project', p.id)} data-hot={on ? '' : undefined} data-picked={ownPick?.kind === 'project' && ownPick.id === p.id ? '' : undefined}>
               <rect className="pc-hit" x={0} y={y} width={W} height={RH - 4} rx={8} />
               <text className="pc-label" x={2} y={y + 16}><tspan className="pc-name">{name}</tspan></text>
-              <text className={`pc-label${hasLateTasks(p) || isOver(p) ? ' pc-late-text' : ''}`} x={W - 2} y={y + 16} textAnchor="end">{rightFit}</text>
+              <text className={`pc-label${isOver(p) ? ' pc-late-text' : ''}`} x={W - 2} y={y + 16} textAnchor="end">{rightFit}</text>
               <path className={p.status === 'planned' ? 'pc-track pc-planned' : 'pc-track'} d={barPath(2, y + 26, tw, 6, 3, 3)} />
               {bw > 0.5 && <path className={isOver(p) ? 'pc-burn viz-late' : p.status === 'done' ? 'pc-burn pc-done' : 'pc-burn'} d={barPath(2, y + 26, bw, 6, 3, bw >= tw - 0.5 ? 3 : 0)} />}
               {gone !== null && <rect className="pc-notch" x={2 + gone * tw - 1} y={y + 22} width={2} height={14} />}

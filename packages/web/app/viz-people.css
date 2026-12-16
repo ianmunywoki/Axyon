@@ -65,3 +65,5 @@
 .ps-total-aside { font-size: 13px; color: var(--ink-muted); }
 .ps-gross-lead { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 2 2; }
 .ps-label-gross { fill: var(--ink); }
+/* A picked column is ringed, not outlined part by part (and its words are never stroked). */
+.viz-svg .ps-col[data-picked] { stroke: none; }

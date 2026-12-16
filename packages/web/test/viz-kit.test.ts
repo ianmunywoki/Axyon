@@ -184,5 +184,8 @@ describe('viz kit: short figures and counting', () => {
     expect(mid).toBeGreaterThan(150); // eased out: most of the way by half time
     expect(Number.isInteger(countAt(0, 7, 0.33))).toBe(true);
     expect(countAt(500, 300, 1)).toBe(300);
+    // Money counts in whole shillings on the way, and lands on the exact cents.
+    expect(countAt(85_126_040, 81_966_000, 0.4, 100) % 100).toBe(0);
+    expect(countAt(85_126_040, 81_966_055, 1, 100)).toBe(81_966_055);
   });
 });

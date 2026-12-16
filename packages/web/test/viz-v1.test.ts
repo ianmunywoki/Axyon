@@ -187,8 +187,9 @@ describe('Pay Stack', () => {
   });
 
   it('chooses round ticks and spreads labels apart', () => {
-    expect(niceTicks(95_130_000)).toEqual([50_000_000, 100_000_000, 150_000_000]);
-    expect(niceTicks(900)).toEqual([500, 1000, 1500]);
+    expect(niceTicks(95_130_000)).toEqual([40_000_000, 80_000_000, 120_000_000]);
+    expect(niceTicks(900)).toEqual([300, 600, 900]);
+    expect(niceTicks(87_126_000)).toEqual([30_000_000, 60_000_000, 90_000_000]);
     expect(niceTicks(0)).toEqual([]);
     expect(spreadLabels([100, 104, 106], 16, 0, 300)).toEqual([100, 116, 132]);
     expect(spreadLabels([290, 295], 16, 0, 300)).toEqual([284, 300]);
@@ -292,7 +293,7 @@ describe('Load', () => {
     for (const r of L.rows) {
       expect(r.blocks).toHaveLength(LD_MAX_BLOCKS);
       expect(r.overflow).toBe(60);
-      expect(Math.max(...r.blocks.map((b) => b.x))).toBeLessThanOrEqual(900 - 220);
+      expect(Math.max(...r.blocks.map((b) => b.x))).toBeLessThanOrEqual(900 - 232);
     }
     const narrow = loadLayout(rows.slice(0, 1), 390, true);
     expect(narrow.size).toBe(12);

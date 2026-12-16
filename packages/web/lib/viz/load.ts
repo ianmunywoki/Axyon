@@ -70,7 +70,7 @@ export function loadLayout(rows: readonly LdRow[], width: number, narrow: boolea
   const size = narrow ? 12 : 14;
   const step = size + 3;
   const left = narrow ? 2 : 150;
-  const labelW = narrow ? 0 : 220;
+  const labelW = narrow ? 0 : 232;
   const area = Math.max(step, width - left - labelW - (narrow ? 4 : 12));
   const perLine = Math.max(1, Math.floor((area + 3) / step));
   const out: LdRowLayout[] = [];

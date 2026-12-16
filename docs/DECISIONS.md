@@ -592,3 +592,23 @@ One round of fixes on branch `axyon/release-fixes` (from `398352b`), after Fable
   - Medium: the old salary journals were matched on a memo prefix; now only the seed's exact memo ("Salaries and running costs, October 2026") is reversed.
   - Medium: sample staff and leads had realistic KRA PINs, phone numbers, ID and bank account numbers that could belong to real people. They are now plainly made up (PINs like A000000001Z, phones +254 700 000 001 upwards, IDs 0000xxxx, accounts 0000 0000 xxxx).
   - Low (left): a wrong `AXYON_SEED_COMPANY` still creates the development folder and applies pending migrations before it stops. Harmless in development.
+
+## 2026-12-17 · Visuals, part V1: Roll Call, Pay Stack, Pace and Load
+
+Fable's round-2 visuals spec (`visuals_round2.md`), Part V1, with the shared kit both parts use. No migration. Branch `axyon/visuals-v1`.
+
+- **Shared kit (first commit, `83c96be`, pushed for Part V2)**: `lib/viz/time.ts` (UTC day maths, `dayScale`, `weekRows`, `bandTicks`), `components/viz/DayBand.tsx` (weekends, ticks, Today line, day hit columns; also `TodayLine` to draw over marks), `lib/viz/stack.ts` (`stackBlocks`: gaps, a minimum, pooling the smallest past `max`, when too thin, or to fit the room), `lib/viz/format.ts` (`compactKes`, and salesKit's helpers passed on), `lib/viz/pick.ts` (`usePickFilter`), `components/viz/CountTo.tsx`, and shared classes appended to `app/viz.css`. Added later, without changing any of those signatures: `lib/viz/entrance.ts` (`useEntrance`: entrance on the first load only, then only for marks added in the same view; a new range cross-fades), `keyOf`/`parseKey` in `pick.ts`, and an optional `step` on `CountTo` (money counts in whole shillings and lands on the exact cents; a timer lands it even when a hidden tab runs no frames).
+- **Roll Call** (`/people`, and `/people/leave` in leave mode): six weeks from this Monday, one row per person by division, approved leave solid, waiting leave dashed, pins for a start or a fixed-term contract's end, a count of people away (approved) on days with two or more. Earlier and Later move four weeks. Picks: employee, division, day and week on People; leave, employee and week on Leave. No pay data passes through it.
+- **Pay Stack** (`/people/payroll`, only with `payroll:view`): a column per run, oldest left, latest 12: to staff, taken from pay, employer adds; draft runs faint inside a dashed outline. Pick `run:<id>`. The page no longer asks for pay runs without `payroll:view`.
+- **Pace** (top of `/projects`): plan, share of budget used, over budget in red, a red tail to Today when past its end and still open; planned dashed, on hold outlined, done green, cancelled counted not drawn, no dates last. **Load** (under the table): open project tasks by person, late first. Picks: project, over budget, with late tasks, person.
+- **API**: `GET /people/leave` takes `from` and `to` (both or neither, at most 190 days; `hr:view` as before). Each run in `GET /payroll/runs` carries `parts` from its stored totals (`payroll:view` as before). New `GET /time/by-person?from&to` (`projects:view`, at most 92 days, under `time_read`).
+- **Tables**: People, Leave and Payroll now sort by column, like every other table; each filters by the visual's pick before sorting, and its rows light the marks.
+- **For Ian**:
+  - The Leave table keeps every request (one waiting for March must still be decidable), so only the visual asks for the six weeks. Its total line says so: "6 requests in these six weeks, of 7 · 2 waiting".
+  - "Away" means approved leave everywhere (the count lane, "away this week"); waiting leave is drawn dashed and named as waiting.
+  - Past 14 rows the extra row reads "+ 61 more, 16 with leave", as some hidden people may have no leave.
+  - Pay Stack's labels describe the newest column, headed by its month ("December, draft"); the total line stays on the latest approved run, or the run picked.
+  - Pace's total line reads "6 projects, 4 under way" when some drawn projects are planned or done.
+- **Tests**: 739 before; after, 17 kit tests and 25 layout tests (web), 10 API tests (each addition with its refusals: role, signed out, another company, bad input; an `hr:view`-only role sees leave and people with no pay figure and is refused pay runs), and 3 on the sample company (every run's parts make its gross with nothing left over; each total line equals its table).
+- **Not verified**: the pages in the running app. The four visuals were checked in headless Chrome from a throwaway bundle with made-up data (wide, 390 wide, dark, picked, one run, reduced motion), not with the API. Screen readers were not tried.
+- **Still to do**: nothing planned for V1.

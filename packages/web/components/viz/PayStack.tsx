@@ -72,7 +72,7 @@ export function PayStack({ runs, linked, onPick, runHref }: {
   const head = headlineRun(runs, ownPick?.id ?? null);
   const change = head ? changeFromBefore(runs, head) : null;
   const total = head
-    ? <>Payroll cost <CountTo value={runCost(head)} format={(c) => fig(c)} /> in {month(head.period)}{head.status === 'draft' ? ' (draft)' : ''} · <CountTo value={head.employees} /> {head.employees === 1 ? 'person' : 'people'}</>
+    ? <>Payroll cost <CountTo value={runCost(head)} format={(c) => fig(c)} step={100} /> in {month(head.period)}{head.status === 'draft' ? ' (draft)' : ''} · <CountTo value={head.employees} /> {head.employees === 1 ? 'person' : 'people'}</>
     : <>No pay run is approved yet</>;
   const aside = change
     ? <span className="ps-total-aside">{Math.round(Math.abs(change.share) * 100) === 0 ? `The same as ${month(change.period)}` : `${Math.round(Math.abs(change.share) * 100)}% ${change.share > 0 ? 'more' : 'less'} than ${month(change.period)}`}</span>
@@ -165,7 +165,7 @@ export function PayStack({ runs, linked, onPick, runHref }: {
         </g>
         {/* Direct labels for the latest column's groups, with gross pay */}
         <g aria-hidden>
-          <text className="ps-label-head" x={L.labelX} y={L.plotTop + 4}>{month(last.run.period)}{last.run.status === 'draft' ? ', draft' : ''}</text>
+          <text className="ps-label-head" x={L.labelX} y={Math.max(L.plotTop + 4, Math.min(...labelYs) - 20)}>{month(last.run.period)}{last.run.status === 'draft' ? ', draft' : ''}</text>
           {items.map((it, k) => {
             const y = labelYs[k]!;
             return (

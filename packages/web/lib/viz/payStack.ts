@@ -90,12 +90,12 @@ export function changeFromBefore(runs: readonly PsRun[], r: PsRun): { share: num
   return { share: runCost(r) / runCost(before) - 1, period: before.period };
 }
 
-/** Three round ticks covering `max`: 1, 2, 2.5 or 5 times a power of ten apart. */
+/** Three round ticks covering `max`, as close above it as a round step allows. */
 export function niceTicks(max: number, n = 3): number[] {
   if (!(max > 0)) return [];
   const raw = max / n;
   const mag = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((s) => s >= raw) ?? 10 * mag;
+  const step = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((k) => k * mag).find((s) => s >= raw - 1e-9) ?? 10 * mag;
   return Array.from({ length: n }, (_, i) => Math.round(step * (i + 1)));
 }
 

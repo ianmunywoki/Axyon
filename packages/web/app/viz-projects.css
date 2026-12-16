@@ -45,3 +45,8 @@
 @media (max-width: 720px) {
   .ld-card { padding: 16px 18px; }
 }
+.pc-halo { paint-order: stroke; stroke: var(--surface-raised); stroke-width: 4px; stroke-linejoin: round; }
+.pc-halo tspan { paint-order: stroke; stroke: var(--surface-raised); stroke-width: 4px; stroke-linejoin: round; }
+/* A picked row outlines its plan only (and its words are never stroked). */
+.viz-svg .pc-row[data-picked] { stroke: none; }
+.viz-svg .pc-row[data-picked] .pc-track { stroke: var(--ink); stroke-width: 1.5px; }
