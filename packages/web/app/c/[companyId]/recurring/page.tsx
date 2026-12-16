@@ -13,6 +13,8 @@ import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { repeatingSummary } from '@/lib/viz/closeRail';
 import { shortDate } from '@/lib/viz/time';
+import { ClientFilterChip } from '@/components/Connected';
+import { rowsForClient, useClientFilter } from '@/lib/clientFilter';
 import '../../../recurring-month-end.css';
 
 const STATUS = { active: 'Running', paused: 'Paused', ended: 'Ended' } as const;
@@ -25,6 +27,9 @@ export default function RecurringPage() {
   const drafts = useApi<RecurringDraft[]>(`/v1/companies/${companyId}/recurring-drafts`);
   const schedules = useApi<RecurringSchedule[]>(`/v1/companies/${companyId}/recurring-invoices`);
   const [problem, setProblem] = useState<string | null>(null);
+  // From a client's page: only that client's schedules and drafts (?client=).
+  const clientFilter = useClientFilter(schedules.data, (s) => s.clientId, (s) => s.client);
+  const list = clientFilter.rows;
 
   async function skip(d: RecurringDraft) {
     setProblem(null);
@@ -36,9 +41,10 @@ export default function RecurringPage() {
     }
   }
 
-  const ready = drafts.data ?? [];
+  const ready = rowsForClient(drafts.data ?? [], clientFilter.clientId, (d) => d.clientId);
   // What the running schedules bill in a month, worked out here: monthly × 1, quarterly ÷ 3, yearly ÷ 12.
-  const sum = repeatingSummary(schedules.data ?? []);
+  // From a client's page, that client's schedules only.
+  const sum = repeatingSummary(list ?? []);
   const whole = (c: number) => formatMoney(c).replace(/\.00$/, '');
   return (
     <main className="page page-narrow">
@@ -49,6 +55,7 @@ export default function RecurringPage() {
           <Link className="btn btn-primary" href={`${base}/invoices/new?repeat=1`}><Plus size={18} aria-hidden /> New repeating invoice</Link>
         )}
       </div>
+      <ClientFilterChip filter={clientFilter} />
       {sum.count > 0 ? (
         <>
           <p className="lead">
@@ -89,10 +96,10 @@ export default function RecurringPage() {
 
       <section className="stack" style={{ gap: 10 }} aria-labelledby="all-h">
         <h2 className="heading" id="all-h">Schedules</h2>
-        {schedules.data && schedules.data.length === 0 && <p className="muted">No repeating invoices yet. Open any invoice and choose Repeat, or start a new one.</p>}
-        {schedules.data && schedules.data.length > 0 && (
+        {list && list.length === 0 && <p className="muted">No repeating invoices yet. Open any invoice and choose Repeat, or start a new one.</p>}
+        {list && list.length > 0 && (
           <ul className="plain-list">
-            {schedules.data.map((s) => (
+            {list.map((s) => (
               <li key={s.id}>
                 <span className="mark" data-state={s.status === 'active' ? 'done' : s.status === 'paused' ? 'waiting' : undefined} aria-hidden />
                 <div className="grow">

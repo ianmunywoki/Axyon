@@ -86,6 +86,8 @@ export interface Claim {
   claimant: string;
   claimantId: string;
   mine: boolean;
+  /** This person may approve or turn it down (never their own, unless they are the company's owner). */
+  canDecide: boolean;
   title: string;
   lines: ClaimLine[];
   total: number;

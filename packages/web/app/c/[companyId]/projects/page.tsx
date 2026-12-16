@@ -20,6 +20,8 @@ import { useApi } from '@/lib/useApi';
 import { NOBODY, PACE_PICKS, projectMatches } from '@/lib/viz/pace';
 import { parseKey, usePickFilter } from '@/lib/viz/pick';
 import { addDays, mondayOf } from '@/lib/viz/time';
+import { ClientFilterChip } from '@/components/Connected';
+import { useClientFilter } from '@/lib/clientFilter';
 
 type Key = 'name' | 'client' | 'owner' | 'status' | 'ends' | 'hours' | 'budget' | 'tasks';
 const used = (p: ProjectSummary) => (p.budget ? p.timeValue / p.budget : null);
@@ -38,7 +40,10 @@ export default function ProjectsPage() {
   const { companyId } = useParams<{ companyId: string }>();
   const router = useRouter();
   const { can } = useCompany();
-  const { data, error, loading } = useApi<ProjectSummary[]>(`/v1/companies/${companyId}/projects`);
+  const { data: loaded, error, loading } = useApi<ProjectSummary[]>(`/v1/companies/${companyId}/projects`);
+  // From a client's page: only that client's projects (?client=), in Pace, Load and the table alike.
+  const clientFilter = useClientFilter(loaded, (p) => p.clientId, (p) => p.clientName);
+  const data = clientFilter.rows;
   const today = todayIso();
   const seesAll = can('projects:view');
   // Everyone's open tasks (projects:view), and this week's hours by person, for Load.
@@ -47,7 +52,10 @@ export default function ProjectsPage() {
   const { data: byPerson } = useApi<{ userId: string; name: string; hours: number; billableHours: number }[]>(
     seesAll ? `/v1/companies/${companyId}/time/by-person?from=${monday}&to=${addDays(monday, 6)}` : null,
   );
-  const tasks = useMemo(() => (openTasks ?? []).filter((t) => t.projectId !== null), [openTasks]);
+  const tasks = useMemo(() => {
+    const shown = clientFilter.clientId && data ? new Set(data.map((p) => p.id)) : null;
+    return (openTasks ?? []).filter((t) => t.projectId !== null && (!shown || shown.has(t.projectId)));
+  }, [openTasks, data, clientFilter.clientId]);
   const hoursBy = useMemo(() => new Map((byPerson ?? []).map((r) => [r.userId, r.hours])), [byPerson]);
   const linked = useLinked();
   const { hover, setHover, setPick } = linked;
@@ -66,7 +74,7 @@ export default function ProjectsPage() {
       }
       return null;
     },
-    ready: !seesAll || !!openTasks,
+    ready: (!seesAll || !!openTasks) && clientFilter.ready,
     depends: tasks,
   });
   const { sorted, sort, toggle } = useSort('projects', picked, COLUMNS, { key: 'status', dir: 'asc' });
@@ -91,6 +99,7 @@ export default function ProjectsPage() {
         <h1 className="title">Projects</h1>
         {can('projects:create') && <Link className="btn btn-primary" href={`${base}/new`}><Plus size={18} aria-hidden /> New project</Link>}
       </div>
+      <ClientFilterChip filter={clientFilter} />
       <p className="lead">
         {data && data.length > 0 ? (
           <>

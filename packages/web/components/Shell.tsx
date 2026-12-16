@@ -4,9 +4,11 @@ import { BarChart3, Building2, Check, Contact, FileText, FolderKanban, HandCoins
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
+import { railItems, type RailKey } from '@/lib/access';
 import { api, signInRedirect, type Look, type Me } from '@/lib/api';
 import { initials, lookVars } from '@/lib/brand';
 import { DOCK_FOCUS_PEAK, dockTargets, fitPeak, labelOpacity, restHeight, restOffsets, type DockAnchor } from '@/lib/dock';
+import { visit } from '@/lib/trail';
 import { AxyonLogo } from './AxyonLogo';
 import { AxyonMark } from './AxyonMark';
 import { endSession, onSessionEnd } from '@/lib/session';
@@ -25,6 +27,10 @@ interface CompanyCtx {
   refreshLook: () => Promise<void>;
   logoUrl: string | null;
 }
+
+const RAIL_ICONS: Record<RailKey, typeof Home> = {
+  home: Home, sales: FileText, spend: Receipt, clients: Users, people: Contact, pipeline: SquareKanban, projects: FolderKanban, reports: BarChart3,
+};
 
 const Ctx = createContext<CompanyCtx | null>(null);
 export function useCompany(): CompanyCtx {
@@ -77,6 +83,8 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   }), []);
 
   useEffect(() => setMenu(false), [pathname]);
+  // The way back for detail pages (lib/trail.ts).
+  useEffect(() => visit(pathname), [pathname]);
   useEffect(() => {
     if (!menu) return;
     const close = (e: MouseEvent) => menuRef.current && !menuRef.current.contains(e.target as Node) && setMenu(false);
@@ -95,16 +103,16 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   const can = (p: string) => perms.has(p) || perms.has(`${p.split(':')[0]}:admin`);
   const logoUrl = look.hasLogo ? `/v1/companies/${companyId}/logo?v=${look.logoVersion ?? ''}` : null;
 
-  const items = [
-    { href: base, label: 'Home', icon: Home, exact: true, show: true },
-    { href: `${base}/invoices`, label: 'Sales', icon: FileText, show: can('invoices:view'), also: [`${base}/quotes`, `${base}/credit-notes`, `${base}/money-in`] },
-    { href: `${base}/spend`, label: 'Spend', icon: Receipt, show: can('bills:view') },
-    { href: `${base}/clients`, label: 'Clients', icon: Users, show: can('clients:view') },
-    { href: `${base}/people`, label: 'People', icon: Contact, show: can('hr:view') || can('payroll:view') || can('people:me') },
-    { href: `${base}/pipeline`, label: 'Pipeline', icon: SquareKanban, show: can('crm:view') },
-    { href: `${base}/projects`, label: 'Projects', icon: FolderKanban, show: can('projects:view'), also: [`${base}/tasks`, `${base}/timesheet`] },
-    { href: `${base}/reports`, label: 'Reports', icon: BarChart3, show: can('reports:view') },
-  ];
+  // Who sees which item, and where it goes, is decided in lib/access.ts (checked against the API by
+  // the access matrix test). Each item lands on the first page under it this person may open.
+  const items = railItems(can).map((i) => ({
+    href: `${base}${i.path}`,
+    label: i.label,
+    icon: RAIL_ICONS[i.key],
+    exact: i.exact,
+    show: true,
+    also: i.also.map((p) => `${base}${p}`),
+  }));
 
   async function signOut() {
     // Tell the server first, once more if that fails. If it still can't be reached, the session

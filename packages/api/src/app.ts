@@ -27,6 +27,7 @@ import { registerPeopleRoutes } from './routes/people.js';
 import { registerCrmRoutes } from './routes/crm.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerRecurringAndMonthEnd } from './routes/recurring-month-end.js';
+import { registerConnectionRoutes } from './routes/connections.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -899,6 +900,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   if (deps.onlinePayments) registerOnlinePayments();
 
   registerRecurringAndMonthEnd(app, deps, inCompany);
+  registerConnectionRoutes(app, deps, inCompany);
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.
   app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'No such endpoint' } }));

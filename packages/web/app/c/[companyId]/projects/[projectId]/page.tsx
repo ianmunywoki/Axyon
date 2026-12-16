@@ -6,12 +6,16 @@ import { useParams, useRouter } from 'next/navigation';
 import { useMemo, useRef, useState } from 'react';
 import '@/app/projects.css';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { BackLink, LinkedCard, LinkedRow } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
 import { ProjectForm } from '@/components/ProjectForm';
 import { Chip } from '@/components/ProjectTabs';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
+import { canOpen } from '@/lib/access';
 import { api, ApiError } from '@/lib/api';
+import { forClient, type ProjectConnections } from '@/lib/connections';
+import { CHANNELS, STATUS } from '@/lib/labels';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import {
   BILLING, hours, PRIORITY, PRIORITY_RANK, PROJECT_STATUS, TASK_RANK, TASK_STATUS,
@@ -43,19 +47,26 @@ export default function ProjectPage() {
   const router = useRouter();
   const { can } = useCompany();
   const { data: p, error, reload } = useApi<ProjectDetail>(`/v1/companies/${companyId}/projects/${projectId}`);
+  // The client, the deal it came from, its invoices and payments: each only if this person may see it.
+  const linked = useApi<ProjectConnections>(`/v1/companies/${companyId}/projects/${projectId}/connections`);
   const [editing, setEditing] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const today = todayIso();
 
-  if (error) return <main className="page"><Link href={`/c/${companyId}/projects`} className="small">← Projects</Link><ErrorNote message={error} /></main>;
+  const back = <BackLink fallback={{ href: `/c/${companyId}/projects`, label: 'Projects' }} name={p?.name} />;
+  if (error) return <main className="page">{back}<ErrorNote message={error} /></main>;
   if (!p) return <PageSkeleton />;
+  const refresh = () => {
+    reload();
+    linked.reload();
+  };
 
   const share = p.budget ? p.timeValue / p.budget : null;
 
   return (
     <main className="page">
       <div className="stack" style={{ gap: 4 }}>
-        <Link href={`/c/${companyId}/projects`} className="small">← Projects</Link>
+        {back}
         <div className="row-between">
           <h1 className="title">{p.name}</h1>
           {can('projects:edit') && !editing && <button className="btn btn-ghost" onClick={() => setEditing(true)}><Pencil size={16} aria-hidden /> Edit</button>}
@@ -73,7 +84,8 @@ export default function ProjectPage() {
       ) : (
         <>
           <div className="project-facts">
-            <span>Client <b>{p.clientName ?? 'Internal'}</b></span>
+            <span>Client <b>{p.clientId && can('clients:view') ? <Link href={`/c/${companyId}/clients/${p.clientId}`}>{p.clientName}</Link> : p.clientName ?? 'Internal'}</b></span>
+            {linked.data?.deal && <span>From deal <b><Link href={`/c/${companyId}/pipeline/deals/${linked.data.deal.id}`}>{linked.data.deal.title}</Link></b></span>}
             <span>Owner <b>{p.ownerName}</b></span>
             {p.division && <span>Division <b>{p.division}</b></span>}
             <span>Dates <b>{p.startDate ? formatDate(p.startDate) : 'Not set'} to {p.endDate ? formatDate(p.endDate) : 'not set'}</b></span>
@@ -105,11 +117,13 @@ export default function ProjectPage() {
         {p.someTimeUnrated && <p className="small muted" style={{ margin: 0 }}>Some time has no hourly rate, so it isn’t counted against the budget. Set rates in Edit.</p>}
       </section>
 
+      {linked.data && <ProjectLinks c={linked.data} companyId={companyId} projectName={p.name} />}
+
       <ErrorNote message={problem} />
-      <TasksSection companyId={companyId} project={p} today={today} onChange={reload} />
-      <TimeSection companyId={companyId} project={p} onChange={reload} onProblem={setProblem}
+      <TasksSection companyId={companyId} project={p} today={today} onChange={refresh} />
+      <TimeSection companyId={companyId} project={p} onChange={refresh} onProblem={setProblem}
         onDraft={(id) => router.push(`/c/${companyId}/invoices/new?timeBill=${id}`)} />
-      {p.canBill && p.bills.length > 0 && <BillsSection companyId={companyId} project={p} onChange={reload} onProblem={setProblem} />}
+      {p.canBill && p.bills.length > 0 && <BillsSection companyId={companyId} project={p} onChange={refresh} onProblem={setProblem} />}
     </main>
   );
 }
@@ -213,6 +227,7 @@ function TimeSection({ companyId, project, onChange, onProblem, onDraft }: {
   const body = useRef<HTMLTableSectionElement>(null);
   useRowMotion(body, sorted.map((e) => e.id).join());
   const billing = project.canBill && project.billingType === 'time_and_materials';
+  const canSeeInvoices = useCompany().can('invoices:view');
   const billable = useMemo(() => project.time.filter((e) => e.billable && !e.billing), [project.time]);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [groupBy, setGroupBy] = useState<'task' | 'person'>('task');
@@ -285,7 +300,7 @@ function TimeSection({ companyId, project, onChange, onProblem, onDraft }: {
                   <td className="small">{e.userName}</td>
                   <td className="small">{e.taskTitle ?? <span className="muted">No task</span>}{e.note && <span className="muted" style={{ display: 'block' }}>{e.note}</span>}</td>
                   <td className="small">
-                    {e.billing === 'invoiced' ? <Link href={`/c/${companyId}/invoices/${e.invoiceId}`}>{e.invoiceNumber}</Link>
+                    {e.billing === 'invoiced' ? (canSeeInvoices ? <Link href={`/c/${companyId}/invoices/${e.invoiceId}`}>{e.invoiceNumber}</Link> : 'Invoiced')
                       : e.billing === 'draft' ? 'On a draft invoice'
                       : e.billable ? 'Billable' : <span className="muted">Not billable</span>}
                   </td>
@@ -356,6 +371,58 @@ function BillsSection({ companyId, project, onChange, onProblem }: {
         />
       )}
       <p className="small muted">{project.code}: time on an issued invoice stays with it. Correct an issued invoice with a credit note.</p>
+    </section>
+  );
+}
+
+const kesShort = (c: number) => formatMoney(c).replace(/\.00$/, '');
+
+/** Where the project meets the other modules: its client's money, the deal it came from, and its time. */
+function ProjectLinks({ c, companyId, projectName }: { c: ProjectConnections; companyId: string; projectName: string }) {
+  const { can } = useCompany();
+  const base = `/c/${companyId}`;
+  const t = c.time;
+  const billable = t.unbilled + t.onDraft + t.invoiced;
+  return (
+    <section className="linked-grid" aria-label={`Linked to ${projectName}`}>
+      <LinkedCard id="pj-time" title="Time billed" summary={`${hours(t.hours)} hours logged`} empty="No time logged yet.">
+        {t.hours > 0 && [
+          <LinkedRow key="inv" title="Invoiced" right={hours(t.invoiced)} />,
+          t.onDraft > 0 ? <LinkedRow key="draft" title="On a draft invoice" right={hours(t.onDraft)} /> : null,
+          <LinkedRow key="unb" title="Billable, not billed yet" right={hours(t.unbilled)} status={t.unbilled > 0 && billable > 0 ? { label: `${Math.round((t.unbilled / billable) * 100)}% of billable`, tone: 'warning' } : null} />,
+          t.notBillable > 0 ? <LinkedRow key="nb" title="Not billable" right={hours(t.notBillable)} /> : null,
+        ]}
+      </LinkedCard>
+      {c.invoices && (
+        <LinkedCard
+          id="pj-invoices"
+          title="Invoices"
+          summary={c.invoices.count ? `${kesShort(c.invoices.invoiced)} invoiced${c.invoices.owed > 0 ? `, ${kesShort(c.invoices.owed)} still owed` : ', all paid'}` : undefined}
+          empty="No invoices yet. Invoices from this project’s time, or from its deal’s quote, show here."
+          more={c.client && c.invoices.count > 0 && canOpen('invoices', can) ? { href: forClient(`${base}/invoices`, c.client.id), label: `Every invoice for ${c.client.name ?? 'the client'}` } : null}
+        >
+          {c.invoices.items.slice(0, 5).map((i) => (
+            <LinkedRow key={i.id} href={`${base}/invoices/${i.id}`} title={<span className="mono">{i.number}</span>}
+              meta={`${i.source === 'time' ? 'From time' : 'From the deal’s quote'} · ${formatDate(i.issueDate)}`} right={kesShort(i.gross)}
+              status={i.overdue ? { label: 'Overdue', tone: 'critical' } : STATUS[i.status] ?? null} />
+          ))}
+        </LinkedCard>
+      )}
+      {c.payments && (
+        <LinkedCard id="pj-payments" title="Money in" summary={c.payments.count ? `${kesShort(c.payments.total)} received` : undefined} empty="Nothing received yet.">
+          {c.payments.items.slice(0, 5).map((x) => (
+            <LinkedRow key={x.id} href={`${base}/money-in/${x.id}`} title={`${CHANNELS[x.channel as keyof typeof CHANNELS] ?? x.channel} · ${formatDate(x.date)}`}
+              meta={<>For <span className="mono">{x.invoiceNumber}</span></>} right={kesShort(x.amount)} />
+          ))}
+        </LinkedCard>
+      )}
+      {c.deal && (
+        <LinkedCard id="pj-deal" title="The deal it came from">
+          <LinkedRow href={`${base}/pipeline/deals/${c.deal.id}`} title={c.deal.title}
+            meta={c.deal.closedAt && c.deal.outcome === 'won' ? `Won ${formatDate(c.deal.closedAt.slice(0, 10))}` : c.deal.stage} right={kesShort(c.deal.value)}
+            status={{ label: c.deal.stage, tone: c.deal.outcome === 'won' ? 'success' : c.deal.outcome === 'lost' ? 'critical' : 'neutral' }} />
+        </LinkedCard>
+      )}
     </section>
   );
 }

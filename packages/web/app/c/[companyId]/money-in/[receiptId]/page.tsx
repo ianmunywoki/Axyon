@@ -4,6 +4,7 @@ import { CircleCheck, Printer, Undo2 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
 import { useCompany } from '@/components/Shell';
@@ -37,7 +38,7 @@ export default function ReceiptPage() {
     <main className="invoice-view">
       <div className="invoice-side stack" style={{ gap: 22 }}>
         <div className="stack" style={{ gap: 4 }}>
-          <Link href={`${base}/money-in`} className="small">← Sales · Money in</Link>
+          <BackLink fallback={{ href: `${base}/money-in`, label: 'Sales · Money in' }} name={r.number ?? 'Payment'} />
           <div className="row" style={{ flexWrap: 'wrap' }}>
             <h1 className="title" style={{ fontSize: 26, lineHeight: '32px' }}>{r.number ?? 'Payment'}</h1>
             {r.reversed

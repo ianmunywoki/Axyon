@@ -4,6 +4,7 @@ import { Download, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ErrorNote } from '@/components/ErrorNote';
 import { DraftRulesNote, Mark, PeopleTabs } from '@/components/PeopleTabs';
@@ -81,7 +82,7 @@ export default function PayRunPage() {
     <main className="page page-narrow">
       <PeopleTabs companyId={companyId} linked={can('people:me')} />
       <div className="stack" style={{ gap: 4 }}>
-        <Link href={`/c/${companyId}/people/payroll`} className="small">← Payroll</Link>
+        <BackLink fallback={{ href: `/c/${companyId}/people/payroll`, label: 'Payroll' }} name={`${monthName(run.period)} payroll`} />
         <div className="row-between">
           <h1 className="title">{monthName(run.period)}</h1>
           {run.status === 'draft' ? <Mark tone="warning">Draft</Mark> : run.status === 'cancelled' ? <Mark tone="neutral">Cancelled</Mark> : stillToPay > 0 ? <Mark tone="axis">Approved</Mark> : <Mark tone="success">Paid</Mark>}

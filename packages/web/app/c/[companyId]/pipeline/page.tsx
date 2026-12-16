@@ -22,6 +22,8 @@ import { useApi } from '@/lib/useApi';
 import { bucketOf, DEAL_PICKS, dealMatchesPick, dealPickLabel } from '@/lib/viz/horizon';
 import { plural } from '@/lib/viz/format';
 import { usePickFilter } from '@/lib/viz/pick';
+import { ClientFilterChip } from '@/components/Connected';
+import { useClientFilter } from '@/lib/clientFilter';
 
 const COLUMNS: Record<'title' | 'with' | 'stage' | 'owner' | 'close' | 'value' | 'weighted', Column<Deal & { stagePos: number }>> = {
   title: { value: (d) => d.title },
@@ -62,11 +64,16 @@ function PipelineView() {
   const today = data?.today ?? '';
   const stuckDays = data?.stuckDays ?? 30;
   const stages = useMemo(() => data?.stages ?? [], [data]);
+  // From a client's page: only that client's deals (?client=), on Horizon, the board and the table.
+  // The pick then works within them.
+  const clientFilter = useClientFilter(data?.deals, (d) => d.client?.id, (d) => d.client?.name);
+  const clientDeals = useMemo(() => clientFilter.rows ?? [], [clientFilter.rows]);
   const picked = usePickFilter(linked, {
     kinds: DEAL_PICKS,
-    rows: data?.deals,
+    rows: clientFilter.rows,
     matches: (p, d) => dealMatchesPick(p, d, today, stuckDays),
     label: (p) => dealPickLabel(p, { deal: (id) => data?.deals.find((d) => d.id === id)?.title ?? null, stage: (id) => stages.find((s) => s.id === id)?.name ?? null }, today),
+    ready: clientFilter.ready,
     depends: `${today}|${stuckDays}`,
   });
   const pick = picked.pick;
@@ -93,7 +100,13 @@ function PipelineView() {
     reload();
   }
 
-  const open = data?.open;
+  // The totals count every deal in the company, unless the page shows one client's.
+  const open = clientFilter.clientId
+    ? (() => {
+        const o = clientDeals.filter((d) => d.stage.outcome === 'open');
+        return { count: o.length, value: o.reduce((t, d) => t + d.value, 0), weighted: o.reduce((t, d) => t + d.weighted, 0) };
+      })()
+    : data?.open;
 
   return (
     <main className="page">
@@ -116,8 +129,9 @@ function PipelineView() {
       </p>
 
       {data?.cut && <p className="small muted" role="note" style={{ marginTop: -8 }}>The board and the table show the first 2,000 deals by expected close; the totals above and on each stage count every deal.</p>}
-      {data && (
-        <Horizon deals={data.deals} stages={stages} open={data.open} today={today} stuckDays={stuckDays} linked={linked} onPick={setPick} dealHref={(id) => `${base}/deals/${id}`} />
+      <ClientFilterChip filter={clientFilter} />
+      {data && open && (
+        <Horizon deals={clientDeals} stages={stages} open={open} today={today} stuckDays={stuckDays} linked={linked} onPick={setPick} dealHref={(id) => `${base}/deals/${id}`} />
       )}
 
       <div className="row-between">
@@ -143,7 +157,7 @@ function PipelineView() {
           {can('crm:create') && <button className="btn btn-primary" onClick={() => setAdding(true)}>New deal</button>}
         </div>
       ) : view === 'board' ? (
-        <Board stages={stages} deals={deals} totals={pick ? null : data?.totals ?? null} canEdit={canEdit} base={base} onMove={move} onAnnounce={setAnnounce}
+        <Board stages={stages} deals={deals} totals={pick || clientFilter.clientId ? null : data?.totals ?? null} canEdit={canEdit} base={base} onMove={move} onAnnounce={setAnnounce}
           stuckDays={stuckDays} hot={hot} onHover={setHover} pick={pick} onPickStage={(s) => setPick({ kind: 'stage', id: s.id, label: `Deals in ${s.name}` })} />
       ) : (
         <div className="table-wrap">

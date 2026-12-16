@@ -4,6 +4,7 @@ import { CircleAlert, Plus, UserCheck } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { Activities, LeadStatusChip, Modal, NewDealDialog } from '@/components/Crm';
 import { ErrorNote } from '@/components/ErrorNote';
 import { LeadForm } from '@/components/LeadForm';
@@ -31,7 +32,7 @@ export default function LeadPage() {
   const base = `/c/${companyId}`;
   const canEdit = can('crm:edit');
 
-  if (!data) return <main className="page page-narrow"><Link href={`${base}/pipeline/leads`} className="small">← Leads</Link><ErrorNote message={error} />{!error && <CardSkeleton />}</main>;
+  if (!data) return <main className="page page-narrow"><BackLink fallback={{ href: `${base}/pipeline/leads`, label: 'Leads' }} /><ErrorNote message={error} />{!error && <CardSkeleton />}</main>;
   const l = data.lead;
 
   async function setStatus(status: Lead['status'], disqualifiedReason?: string) {
@@ -47,7 +48,7 @@ export default function LeadPage() {
   return (
     <main className="page page-narrow">
       <div className="stack" style={{ gap: 4 }}>
-        <Link href={`${base}/pipeline/leads`} className="small">← Leads</Link>
+        <BackLink fallback={{ href: `${base}/pipeline/leads`, label: 'Leads' }} name={l.name} />
         <div className="row-between">
           <h1 className="title">{l.name}</h1>
           <LeadStatusChip status={l.status} />

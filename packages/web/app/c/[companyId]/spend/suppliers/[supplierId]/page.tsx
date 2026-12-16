@@ -4,6 +4,7 @@ import { Pencil, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
@@ -40,7 +41,7 @@ export default function SupplierPage() {
   return (
     <main className="page page-narrow">
       <div className="stack" style={{ gap: 4 }}>
-        <Link href={`${base}/suppliers`} className="small">← Suppliers</Link>
+        <BackLink fallback={{ href: `${base}/suppliers`, label: 'Suppliers' }} name={s.name} />
         <div className="row-between">
           <h1 className="title">{s.name}</h1>
           <div className="row" style={{ gap: 8 }}>

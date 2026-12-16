@@ -25,6 +25,8 @@ export interface RcLeave {
   endDate: string;
   days: number;
   status: 'pending' | 'approved' | 'declined' | 'cancelled';
+  /** Sent with each request by the leave list: false on your own (someone else decides it). */
+  canDecide?: boolean;
 }
 
 /** Six weeks from a Monday. */

@@ -10,24 +10,32 @@ import { BILLING, PROJECT_STATUS, type BillingType, type Project, type ProjectOp
 
 const cents = (v: number | null | undefined) => (v == null ? '' : (v / 100).toLocaleString('en-KE', { maximumFractionDigits: 2 }));
 
-/** Add or change a project. Rates show only for time and materials, where they price the time billed. */
-export function ProjectForm({ companyId, project, onSaved, onCancel }: {
+/** A won deal a new project starts from (lib/crm.ts Deal, the parts the form needs). */
+export interface DealStart { id: string; title: string; client: { id: string; name: string | null }; value: number; division: string | null }
+
+/**
+ * Add or change a project. Rates show only for time and materials, where they price the time billed.
+ * Started from a won deal, it is filled with the deal's title, client, value (as the budget) and
+ * division; the client stays the deal's, and the project keeps the deal it came from.
+ */
+export function ProjectForm({ companyId, project, fromDeal, onSaved, onCancel }: {
   companyId: string;
   project?: Project;
+  fromDeal?: DealStart;
   onSaved: (p: Project) => void;
   onCancel?: () => void;
 }) {
   const { can, me } = useCompany();
   const [clients, setClients] = useState<ClientSummary[]>([]);
   const [people, setPeople] = useState<ProjectOptions['people']>([]);
-  const [name, setName] = useState(project?.name ?? '');
-  const [clientId, setClientId] = useState(project?.clientId ?? '');
-  const [division, setDivision] = useState(project?.division ?? '');
+  const [name, setName] = useState(project?.name ?? fromDeal?.title ?? '');
+  const [clientId, setClientId] = useState(project?.clientId ?? fromDeal?.client.id ?? '');
+  const [division, setDivision] = useState(project?.division ?? fromDeal?.division ?? '');
   const [ownerId, setOwnerId] = useState(project?.ownerId ?? me.id);
   const [startDate, setStartDate] = useState(project?.startDate ?? '');
   const [endDate, setEndDate] = useState(project?.endDate ?? '');
   const [status, setStatus] = useState<ProjectStatus>(project?.status ?? 'planned');
-  const [budget, setBudget] = useState(cents(project?.budget));
+  const [budget, setBudget] = useState(cents(project?.budget ?? fromDeal?.value));
   const [billingType, setBillingType] = useState<BillingType>(project?.billingType ?? 'fixed_price');
   const [rate, setRate] = useState(cents(project?.rate));
   const [personRates, setPersonRates] = useState<Record<string, string>>(
@@ -74,7 +82,10 @@ export function ProjectForm({ companyId, project, onSaved, onCancel }: {
     try {
       const saved = project
         ? await api<Project>(`/v1/companies/${companyId}/projects/${project.id}`, { method: 'PUT', body })
-        : await api<Project>(`/v1/companies/${companyId}/projects`, { method: 'POST', body });
+        : fromDeal
+          // The server always uses the deal's client, whatever is sent.
+          ? await api<Project>(`/v1/companies/${companyId}/crm/deals/${fromDeal.id}/project`, { method: 'POST', body: { ...body, clientId: undefined } })
+          : await api<Project>(`/v1/companies/${companyId}/projects`, { method: 'POST', body });
       onSaved(saved);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'The project could not be saved.');
@@ -89,13 +100,17 @@ export function ProjectForm({ companyId, project, onSaved, onCancel }: {
         <input className="input" value={name} onChange={(e) => setName(e.target.value)} required maxLength={200} autoFocus={!project} />
       </label>
       <div className="grid-2">
-        <label className="field"><span className="label">Client <span className="muted">(optional)</span></span>
+        {fromDeal ? (
+          <div className="field"><span className="label">Client</span>
+            <p style={{ margin: '8px 0 0' }}><b>{fromDeal.client.name}</b> <span className="small muted">· from the deal</span></p>
+          </div>
+        ) : <label className="field"><span className="label">Client <span className="muted">(optional)</span></span>
           <select className="select" value={clientId} onChange={(e) => setClientId(e.target.value)}>
             <option value="">No client: internal work</option>
             {project?.clientId && !clients.some((c) => c.id === project.clientId) && <option value={project.clientId}>{project.clientName}</option>}
             {clients.filter((c) => !c.archived || c.id === project?.clientId).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
-        </label>
+        </label>}
         <label className="field"><span className="label">Division</span>
           <select className="select" value={division} onChange={(e) => setDivision(e.target.value)}>
             <option value="">None</option>

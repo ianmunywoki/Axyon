@@ -668,3 +668,92 @@ Ian's review of 17 Dec ("the stages button doesn't have a background, so it look
   - Loading outlines pulse gently. The design rules say nothing repeats except the spinner; this treats the outline as a loading sign like the spinner.
   - A DOM test library (happy-dom) would let the rail checks above run in CI. Not added: it is a new dependency.
 - **Still to do**: a sliding highlight inside the segmented switches (today the chosen option's surface fades across); motion for the remaining detail pages' own lists (a project's tasks, a pay run's lines) when they change in place; a band or halo choice for titles, per Ian.
+
+## 2026-12-17 · Connected modules, and the access matrix
+
+Ian, 17 Dec 2026 (UI round 2): "The modules should work seamlessly where they have correlated information ... checking also on access control, on whose viewer roles are what, and making sure that everything is in tip-top shape." Branch `axyon/connect-and-access`, migration `0021_connections.sql`.
+
+### What was built
+
+- **Client page**: short lists, each with a link to the full list filtered to that client: open deals and won deals (Pipeline), quotes, projects, invoices, payments received (Money in), repeating invoices, and calls and follow-ups. One request (`GET /clients/:id/connections`) sends each part only to someone whose role may see that module, and leaves the part out (not empty) otherwise. The full sortable invoice table on the client page is replaced by the short list and a link to Invoices filtered to the client. "Owes you" and "Invoiced to date" show only with `invoices:view` (others saw zeros).
+- **Lists filtered to one client** (`?client=<id>`): Invoices (asked of the server, so the 500 limit never hides one), Quotes, Money in, Repeating, Projects, Pipeline. A chip says "Only <client>" with a way back to everyone. Only the id comes from the address; the name comes from the page's own rows. The filter applies before the page's visual, so the visual and the table always agree.
+- **Won deal to project**: "Start a project" on a won deal opens the project form filled with the deal's title, client, value (as the budget) and division (`POST /crm/deals/:id/project`). The client is always the deal's, whatever is sent; the budget and division can be changed in the form. One project per deal. The link is `projects.deal_id` (0021): written in the same insert as the project, no update right on it, a composite foreign key keeps it in the company. The deal shows its project (to people who may see projects; row-level security hides it from the rest), and the project shows its deal (to people with `crm:view`). Needs `projects:create` and `crm:view` (Owner and Accountant by default).
+- **Project page**: the client (a link with `clients:view`), the deal it came from, its invoices (from its time, and the invoice its deal's quote became) and payments on them (each with its permission), and its time: invoiced, on a draft, billable not billed, not billable. Invoice numbers in the time table link only with `invoices:view`.
+- **Employee page**: through the person's linked sign-in, their open tasks and time this month (with `projects:view`), recent claims (with `claims:view` or `claims:approve`), and their Axyon sign-in's role, with a link to Settings › People (with `users:view`). HR, by default, sees none of these: they are other modules.
+- **Home's Needs attention** now draws on every module: online payments to check, overdue invoices, supplier bills due, your late tasks and follow-ups, a pay run waiting for approval near its pay date, claims waiting, petty cash waiting, leave waiting, journals waiting, invoices due soon, accepted quotes to invoice, repeating drafts, claims to pay, VAT and withholding certificates. Never your own to decide (claims, leave, journals, petty cash), except the owner's where the rules allow. One item per kind; red first, then a fixed order (`ATTENTION_ORDER` in `home.ts`). Wording follows one pattern ("Two of your follow-ups are late", "Two supplier bills are overdue"). Two items (online payments to check, bills due) reached only people with `reports:view`; they now reach anyone with `payments:view` or `bills:view`. "Issue your first invoice" shows only to people who can.
+- **Command bar** searches clients, invoices, quotes, deals, leads, projects, tasks, people (with `hr:view`), bills and suppliers. A list is fetched only when the person may open it (`SEARCH_SOURCES` in `lib/access.ts`); tasks are everyone's own unless they see projects. New pages to go to: People, Leave, Payroll, My record, Petty cash, Claims, Repeating invoices, Month-end close; new: New employee, New claim. Each offered exactly when its page opens.
+- **Back links**: every detail page has one. It goes to the record you came from when you came from one ("← Pwani Hotels" on an invoice opened from that client) and to its own list otherwise. Kept in memory in the tab only (`lib/trail.ts`), never in storage, and dropped when the session ends.
+- **Rail**: from `lib/access.ts`. Each item goes to the first page under it the person may open: an Employee's People is "My record", an Accountant's is Payroll; a petty-cash-only role gets Spend; everyone has "My tasks" (labelled Projects for people who see projects). The Sales and Spend tabs show only the pages the person may open.
+- **Settings › People**: each role in plain English ("What each role can do"), made from the role's own grants, so a company's own role is described too. Choosing a role when inviting, or changing someone's role, shows "What <role> can do" first; a role change now waits for "Change role". `ROLE_SUMMARY` holds one line per standard role. Grants that nothing checks yet (`RESERVED_GRANTS`: invoices, bills and reports export; claims create and edit) are left out of the words.
+
+### The access matrix
+
+Every route family, page and action, by role. "—": refused by the API (403) and not shown in the web. "Own": the person's own records only, whatever their role. Partner: holds the Owner role but is not the company's owner. A company's own role gets exactly its grants, through the same checks (`assertCan` in the API, `app_can()` in the database). `packages/api/test/access-matrix.test.ts` checks every cell against the running API (one read and one write at least per module: 165 requests for each person), every page and rail item against the request it makes, and every command-bar search against the API, for all eight people (the six standard roles, a partner, and a company's own role).
+
+| Area (pages · API) | Owner | Accountant | Viewer | HR | Employee | Sales |
+|---|---|---|---|---|---|---|
+| Home, own access, company details, look, letterhead, online-payment status (read) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Sales: quotes, invoices, credit notes, repeating, services, sharing · `/invoices` `/quotes` `/credit-notes` `/recurring-*` `/catalogue` `/documents` | All | View, make, credit, pause | View | — | — | — |
+| Money in · `/payments` `/receipts` `/payments/review` | All | View, record | View | — | — | — |
+| Clients · `/clients` | All | View, add, change | View | — | — | View, add |
+| Client's connections · `/clients/:id/connections` | All parts | All parts | All parts | — | — | Deals, activity |
+| Spend: bills, suppliers · `/bills` `/suppliers` | All, pay | View, record, change | View | — | — | — |
+| Petty cash · `/petty-cash` | All, set limit | View, write, change, approve (not own) | View | — | — | — |
+| Claims · `/claims` | Own; everyone's; decide (own too); pay | Own; everyone's; decide (not own); pay | Own; everyone's | Own | Own | Own |
+| People: records, leave · `/people/employees` `/people/leave` | All; link sign-ins (owner alone) | — | — | View, add, change, decide leave (not own) | Own record (once linked) | Own record (once linked) |
+| Payroll · `/payroll/runs` | All: approve, pay, return files | View | — | View, prepare, set pay (not own) | Own payslips | Own payslips |
+| Employee's connections · `/people/employees/:id/connections` | All parts | — | — | Linked or not | — | — |
+| Pipeline · `/crm/*` | All, stages | View | View | — | — | View, add, move, convert |
+| Won deal to quote · `/crm/deals/:id/quote` | ✓ | — | — | — | — | — |
+| Won deal to project · `/crm/deals/:id/project` | ✓ | ✓ | — | — | — | — |
+| Projects · `/projects` `/projects/:id/connections` | All | View, add | View | — | — | — |
+| Tasks and time · `/tasks` `/time` `/timesheet` | All, anyone's | All seen; add; own time | All seen; own | Own | Own | Own |
+| Billing time · `/projects/:id/time-bills` `/time-bills` | ✓ | ✓ | — | — | — | — |
+| Reports, month-end · `/reports/*` `/month-end/*` | All; close; reopen (owner alone) | View, tick | View | — | — | — |
+| Books lock · `/books/lock` `/books/unlock` | Lock; reopen (owner alone) | — | — | — | — | — |
+| Journals · `/journals` | All, approve (not own) | View, post (over KES 250,000 or a control account waits) | — | — | — | — |
+| Company settings, bring in data · `/settings/company` (write) `/imports` | ✓ (opening balances owner alone) | — | — | — | — | — |
+| Brand, letterhead, background, online payments (write) | Owner alone (or brand manager for brand) | — | — | — | — | — |
+| Team · `/team` `/members` | All | — | — | — | — | — |
+
+A partner (Owner role, not the company's owner) has every Owner cell except those marked "owner alone": brand and online-payment details, reopening books or a month, opening balances, linking sign-ins, and deciding their own claim.
+
+### Mismatches found and fixed
+
+1. A partner reopening a month got 400 ("say why") before the 403 for not being the owner: the owner check now comes first (`reopenMonth`).
+2. Claims: the page showed Approve and Turn down on a partner's own claim (it took `claims:admin` to mean "the owner"); the API refused. Each claim now carries `canDecide` from the API.
+3. Leave: HR saw Approve and Decline on their own request, on the leave list and their own employee page; the API refused. Each request now carries `canDecide`, and the employee page's link follows it.
+4. Settings › People's role hints were wrong: "Sales: clients, quotes and invoices" (Sales makes neither), an "Admin" role that doesn't exist, nothing for HR or Employee. Replaced with descriptions made from each role's grants.
+5. Home showed "Issue your first invoice" to people who can't make invoices, and gave online payments to check and supplier bills due only to people with `reports:view`.
+6. The deal page linked to the client and the quote for people who can't open them (Sales and the quote: a 403). The project page linked invoices for people without `invoices:view`. Each is now a link only with the permission, the name either way.
+7. The client page showed "Owes you KES 0" to roles that can't see invoices.
+8. Rail and tabs: "My tasks" and "Timesheet" had no rail item without `projects:view` (review L11); a role with petty cash but not bills had no way to Spend; the Sales and Spend tabs assumed the permissions the rail used to require.
+9. Command bar: People, Leave, Payroll, My record, Petty cash, Claims, Repeating invoices and Month-end were not offered (review L11, and the recurring entry of 10 Dec). Its memo of permissions covered 12 of them, so commands for the newer modules could go stale.
+10. A grant scoped to "own", "team" or "division" (`role_permissions.scope`) counted as a grant over everything, in the API and in the database, though nothing enforces scopes. Such a grant now counts for nothing (fail closed): `loadActor` and `app_can()` (0021) read `scope = 'all'` only. No standard role changes: all their grants are `all`.
+
+### For Ian
+
+- Sales can't start a project from a won deal (no `projects:create`). Recommended: keep; give Sales `projects:create` if they set up delivery.
+- One project per deal, as one quote per deal. Recommended: keep.
+- A deal that started a project can still be moved out of Won (a deal with a quote can't). Recommended: keep; the project shows the deal's current stage.
+- CRM shows a linked client's name and code, and that a quote was started, to `crm:view` alone (review L7). Names stay; links now need the permission. Recommended: keep.
+- The project's client name shows to `projects:view` without `clients:view`. Recommended: keep (it is the project's own fact).
+- The Accountant holds grants nothing checks (invoices, bills and reports export; claims create and edit). Recommended: leave them until exports are built; the words leave them out.
+- The employee page shows tasks, time and claims only to roles with those modules; HR, by default, sees only that a sign-in is linked. Recommended: keep (claims and project time are not HR's).
+- Viewers see everyone's claims (10 Dec, still open).
+
+### Tests
+
+739 before (main, `0c03e64`). New: `api/test/access-matrix.test.ts` (6: grants per role and fail-closed scope, every route by role, every page and rail item by role, rail labels, self-service scopes, command-bar searches by role), `api/test/connections.test.ts` (6: won deal to project with every refusal and the database's own checks, a project's money and time by role, a client's connections by role, an employee's by role, Home's attention from every module by role, ordering and de-duplication), `web/test/access.test.ts` (8: role words for every grant, Sales, HR and Accountant, rail and searches, the trail, the client filter). Every existing test still passes.
+
+### Not verified here
+
+- The pages were type-checked and built, not looked at in a browser (no dev server on this shared machine): the client page's cards, the role panel and dialog, the filtered lists, the back links.
+- The matrix runs on PGlite with the real migrations, not PostgreSQL 17.
+
+### Still to do
+
+- Choosing a project on any invoice (today a project's invoices are those from its time and from its deal's quote).
+- A role editor in Settings, now that roles can be described from their grants; record scopes ("own deals only") before any scope other than `all` is used.
+- `masked_fields` (0001) is still unused.
+- The pipeline writes its default stages on first read (review L8); the command bar now reads the pipeline for anyone with `crm:view`.

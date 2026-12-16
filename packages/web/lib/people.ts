@@ -19,6 +19,8 @@ export interface LeaveBalance { type: string; name: string; unit: 'working' | 'c
 export interface LeaveRequest {
   id: string; employeeId: string; employee: string; employeeNumber: string; type: string; typeName: string; startDate: string; endDate: string; days: number;
   reason: string | null; status: 'pending' | 'approved' | 'declined' | 'cancelled'; decidedBy: string | null; decidedAt: string | null; decisionNote: string | null;
+  /** From the leave list only: false on the viewer's own request, which someone else decides. */
+  canDecide?: boolean;
 }
 export interface LeaveSummary { year: string; balances: LeaveBalance[]; requests: LeaveRequest[] }
 

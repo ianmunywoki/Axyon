@@ -27,6 +27,8 @@ export interface Deal {
   lostReason: string | null;
   closedAt: string | null;
   quote: { id: string; number: string | null } | null;
+  /** The project started from this won deal, if this person may see it. */
+  project: { id: string; code: string; name: string } | null;
   notes: string | null;
   createdAt: string;
   updatedAt: string;

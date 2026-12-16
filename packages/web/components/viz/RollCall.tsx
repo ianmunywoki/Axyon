@@ -116,7 +116,7 @@ export function RollCall({ mode, employees, leave, from, to, today, shift, onShi
 
   // ------------------------------------------------------------ readout
   const decideAction = (l: RcLeave): ReadoutAction | null => {
-    if (l.status === 'pending' && canDecide) {
+    if (l.status === 'pending' && canDecide && l.canDecide !== false) {
       return mode === 'leave'
         ? { label: 'Decide', onClick: () => onPick({ kind: 'leave', id: l.id, label: `${l.employee}, ${dateSpan(l.startDate, l.endDate)}` }) }
         : { label: 'Decide', href: `${base}/leave?pick=leave:${l.id}` };
@@ -142,7 +142,7 @@ export function RollCall({ mode, employees, leave, from, to, today, shift, onShi
   const waitingAll = drawn.filter((l) => l.status === 'pending');
   const idleReadout = () => {
     const away = drawn.filter((l) => l.status === 'approved' && l.startDate <= addDays(mondayOf(today), 6) && l.endDate >= mondayOf(today));
-    const decide: ReadoutAction | null = waitingAll.length && canDecide && mode === 'people' ? { label: 'Decide leave', href: `${base}/leave` } : null;
+    const decide: ReadoutAction | null = waitingAll.some((l) => l.canDecide !== false) && canDecide && mode === 'people' ? { label: 'Decide leave', href: `${base}/leave` } : null;
     const next = drawn.filter((l) => l.startDate > addDays(mondayOf(today), 6)).sort((a, b) => a.startDate.localeCompare(b.startDate))[0];
     const nextText = next ? `Next: ${next.employee}, ${dateSpan(next.startDate, next.endDate)}${next.status === 'pending' ? ' (waiting)' : ''}` : undefined;
     if (shift !== 0) {

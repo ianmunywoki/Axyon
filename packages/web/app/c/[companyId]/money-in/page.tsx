@@ -21,6 +21,8 @@ import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
 import { usePickFilter } from '@/lib/viz/pick';
 import { CardSkeleton, PageSkeleton } from '@/components/Skeleton';
+import { ClientFilterChip } from '@/components/Connected';
+import { useClientFilter } from '@/lib/clientFilter';
 
 const COLUMNS: Record<'date' | 'client' | 'invoice' | 'channel' | 'reference' | 'by' | 'amount', Column<ReceivedItem>> = {
   date: { value: (r) => r.date, first: 'desc' },
@@ -57,7 +59,19 @@ function MoneyIn() {
   const params = useSearchParams();
   const { can } = useCompany();
   const canRecord = can('payments:create') && can('invoices:view');
-  const { data: list, error, loading, reload } = useApi<ReceivedList>(`/v1/companies/${companyId}/payments`);
+  const { data: loadedList, error, loading, reload } = useApi<ReceivedList>(`/v1/companies/${companyId}/payments`);
+  // From a client's page: only that client's payments (?client=).
+  const clientFilter = useClientFilter(loadedList?.items, (r) => r.clientId, (r) => r.client);
+  // Arrivals draws from this list, so for one client its 30-day figure is that client's too, and
+  // `truncated: false` makes it draw the client's own payments rather than the company's day totals.
+  const list = useMemo(() => {
+    if (!loadedList || !clientFilter.clientId) return loadedList;
+    const items = clientFilter.rows ?? [];
+    const { from, to } = loadedList.arrivals;
+    const last30 = items.filter((r) => !r.reversed && r.date >= from && r.date <= to).reduce((t, r) => t + r.amount, 0);
+    return { ...loadedList, items, total: items.length, truncated: false, last30 };
+  }, [loadedList, clientFilter.clientId, clientFilter.rows]);
+  const clientTotal = (list?.items ?? []).filter((r) => !r.reversed).reduce((t, r) => t + r.amount, 0);
   const { data: unpaid, reload: reloadUnpaid } = useApi<InvoiceSummary[]>(can('invoices:view') ? `/v1/companies/${companyId}/invoices?status=open&limit=5000` : null);
   const { data: totals, reload: reloadTotals } = useApi<InvoicesTotals>(can('invoices:view') ? `/v1/companies/${companyId}/invoices/summary` : null);
   const paystack = usePaystackOn(companyId, canRecord);
@@ -93,8 +107,11 @@ function MoneyIn() {
     <main className="page page-narrow">
       <SalesTabs companyId={companyId} />
       <h1 className="title">Money in</h1>
+      <ClientFilterChip filter={clientFilter} />
       <p className="lead">
-        {list ? (
+        {list && clientFilter.clientId ? (
+          <><b className="figure" style={{ color: 'var(--ink)' }}>{kes(clientTotal)}</b> received from {clientFilter.name ?? 'this client'}{loadedList?.truncated ? ' in the newest payments' : ''}.</>
+        ) : list ? (
           <>
             <b className="figure" style={{ color: 'var(--ink)' }}>{kes(list.last30)}</b> came in over the last 30 days.
             {totals && (totals.owed > 0 ? (
