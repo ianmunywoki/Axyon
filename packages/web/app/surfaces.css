@@ -76,7 +76,9 @@
 .note-info,
 .alert:not(.alert-critical, .alert-success, .alert-warning),
 .join-company,
-.seal:not(.seal-on) {
+.seal:not(.seal-on),
+.client-card,
+.input-static {
   background: var(--ctl-well);
   -webkit-backdrop-filter: var(--ctl-blur);
   backdrop-filter: var(--ctl-blur);
@@ -87,6 +89,12 @@
   -webkit-backdrop-filter: var(--bare-blur);
   backdrop-filter: var(--bare-blur);
 }
+.client-link:hover { background: color-mix(in srgb, var(--ink) 7%, var(--ctl-under)); }
+.repeat-box {
+  background: var(--ctl-fill);
+  -webkit-backdrop-filter: var(--ctl-blur);
+  backdrop-filter: var(--ctl-blur);
+}
 .ask-chip {
   background: var(--ctl-fill);
   -webkit-backdrop-filter: var(--ctl-blur);
@@ -96,8 +104,10 @@
 /* Coloured notes: their tint over a solid base (the dark tints are see-through on their own). */
 .alert-critical, .note-critical, .tag-critical { background: linear-gradient(var(--critical-soft), var(--critical-soft)) var(--ctl-under); }
 .alert-success, .tag-success { background: linear-gradient(var(--success-soft), var(--success-soft)) var(--ctl-under); }
-.alert-warning, .note-warning, .tag-warning { background: linear-gradient(var(--warning-soft), var(--warning-soft)) var(--ctl-under); }
-.alert-critical, .alert-success, .alert-warning, .note-critical, .note-warning {
+.alert-warning, .note-warning, .tag-warning, .receive, .seal-on { background: linear-gradient(var(--warning-soft), var(--warning-soft)) var(--ctl-under); }
+.stamp { background: linear-gradient(var(--success-soft), var(--success-soft)) var(--ctl-under); }
+.stamp.stamp-no { background: linear-gradient(var(--critical-soft), var(--critical-soft)) var(--ctl-under); }
+.alert-critical, .alert-success, .alert-warning, .note-critical, .note-warning, .receive, .stamp, .seal-on {
   -webkit-backdrop-filter: var(--ctl-blur);
   backdrop-filter: var(--ctl-blur);
 }

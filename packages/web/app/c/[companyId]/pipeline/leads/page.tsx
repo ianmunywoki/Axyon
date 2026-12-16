@@ -121,6 +121,7 @@ function Leads() {
           <p className="heading">{status || q ? 'Nothing matches' : 'No leads yet'}</p>
           {!status && !q && <p className="muted">Add the people and companies you are talking to. A qualified lead becomes a client in one step.</p>}
           {!status && !q && can('crm:create') && <button className="btn btn-primary" onClick={() => setAdding(true)}>New lead</button>}
+          {(status || q) && <button type="button" className="btn" onClick={() => { setStatus(''); setQ(''); }}>Show every lead</button>}
         </div>
       ) : (
         <div className="table-wrap">

@@ -153,6 +153,8 @@ export default function BillsPage() {
           <ReceiptText size={24} aria-hidden className="muted" />
           <p className="heading">{status === 'unpaid' && !q && !pick ? 'Nothing to pay' : 'Nothing matches'}</p>
           {status === 'unpaid' && !q && !pick && <p className="muted">Record supplier invoices as they arrive, so you can see what you owe and claim the VAT.</p>}
+          {status === 'unpaid' && !q && !pick && can('bills:create') && <Link className="btn btn-primary" href={`${base}/bills/new`}>Record a bill</Link>}
+          {(q || pick || status !== 'unpaid') && <button type="button" className="btn" onClick={() => { setQ(''); setPick(null); setStatus('unpaid'); }}>Show bills to pay</button>}
         </div>
       ) : (
         <div className="table-wrap">

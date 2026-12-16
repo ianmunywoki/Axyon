@@ -66,7 +66,9 @@ dialog.dialog[open]::backdrop { animation: fade-in var(--t-base) var(--ease-out)
   border-radius: 6px;
   background: color-mix(in srgb, var(--ink) 8%, var(--ctl-under, transparent));
 }
-.sk-page, .sk-solo, .sk-col, .rail-skeleton .sk { animation: sk-in var(--t-base) var(--ease-out) 150ms both, sk-pulse 1.4s ease-in-out 400ms infinite alternate; }
+/* The outline fades in as a whole; only its bars pulse, so cards and columns stay solid on a busy background. */
+.sk-page, .sk-solo, .sk-col { animation: sk-in var(--t-base) var(--ease-out) 150ms both; }
+.sk-page .sk, .sk-solo .sk, .sk-col .sk, .rail-skeleton .sk { animation: sk-pulse 1.4s ease-in-out 400ms infinite alternate; }
 @keyframes sk-in { from { opacity: 0; } }
 @keyframes sk-pulse { to { opacity: 0.55; } }
 .sk-head { display: grid; gap: 14px; }

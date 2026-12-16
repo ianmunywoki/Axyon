@@ -6,7 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
 import { api, signInRedirect, type Look, type Me } from '@/lib/api';
 import { initials, lookVars } from '@/lib/brand';
-import { DOCK_FOCUS_PEAK, DOCK_PEAK, dockTargets, labelOpacity, restOffsets, type DockAnchor } from '@/lib/dock';
+import { DOCK_FOCUS_PEAK, dockTargets, fitPeak, labelOpacity, restHeight, restOffsets, type DockAnchor } from '@/lib/dock';
 import { AxyonLogo } from './AxyonLogo';
 import { AxyonMark } from './AxyonMark';
 import { endSession, onSessionEnd } from '@/lib/session';
@@ -219,6 +219,7 @@ function RailDock({ children, path, anchor = 'centre' }: { children: React.React
   const ref = useRef<HTMLDivElement>(null);
   const pill = useRef<HTMLSpanElement>(null);
   const on = useRef(false);
+  const peak = useRef(0);
   const state = useRef({ target: [] as number[], now: [] as number[], near: -1, frame: 0 });
 
   const items = () => Array.from(ref.current?.querySelectorAll<HTMLElement>('.dock-item') ?? []);
@@ -256,9 +257,9 @@ function RailDock({ children, path, anchor = 'centre' }: { children: React.React
   }, [placePill]);
 
   /** Aim at a pointer `pointer` px from the group's anchor (its centre, or its bottom edge); null to rest. */
-  const aim = useCallback((pointer: number | null, peak = DOCK_PEAK) => {
+  const aim = useCallback((pointer: number | null, focus = false) => {
     const st = state.current;
-    const { scales, near } = dockTargets(pointer, restOffsets(items().length, anchor), peak);
+    const { scales, near } = dockTargets(pointer, restOffsets(items().length, anchor), focus ? Math.min(peak.current, DOCK_FOCUS_PEAK) : peak.current);
     st.target = scales;
     st.near = near;
     if (!st.frame) st.frame = requestAnimationFrame(tick);
@@ -268,19 +269,25 @@ function RailDock({ children, path, anchor = 'centre' }: { children: React.React
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
     const mouse = window.matchMedia('(min-width: 901px) and (min-height: 700px) and (hover: hover) and (pointer: fine)');
     const update = () => {
-      on.current = !calm.matches && mouse.matches;
+      const rail = ref.current?.closest<HTMLElement>('.rail');
+      peak.current = rail ? fitPeak(railFree(rail)) : 0;
+      on.current = !calm.matches && mouse.matches && peak.current > 0;
       ref.current?.toggleAttribute('data-dock', on.current);
       if (!on.current) aim(null);
+    };
+    const resize = () => {
+      update();
+      placePill();
     };
     update();
     calm.addEventListener('change', update);
     mouse.addEventListener('change', update);
-    window.addEventListener('resize', placePill);
+    window.addEventListener('resize', resize);
     const st = state.current;
     return () => {
       calm.removeEventListener('change', update);
       mouse.removeEventListener('change', update);
-      window.removeEventListener('resize', placePill);
+      window.removeEventListener('resize', resize);
       cancelAnimationFrame(st.frame);
     };
   }, [aim, placePill]);
@@ -311,7 +318,7 @@ function RailDock({ children, path, anchor = 'centre' }: { children: React.React
       onFocus={(e) => {
         if (!on.current || inMenu(e.target) || !e.target.matches(':focus-visible')) return;
         const at = offsetOf(e.target);
-        if (at !== null) aim(at, DOCK_FOCUS_PEAK);
+        if (at !== null) aim(at, true);
       }}
       onBlur={() => on.current && aim(null)}
       onKeyDown={(e) => {
@@ -327,6 +334,22 @@ function RailDock({ children, path, anchor = 'centre' }: { children: React.React
       {children}
     </div>
   );
+}
+
+/** Space (px) the rail has to spare with every icon at rest: what its icons may grow into. */
+function railFree(rail: HTMLElement): number {
+  const px = (v: string) => parseFloat(v) || 0;
+  const cs = getComputedStyle(rail);
+  const kids = Array.from(rail.children) as HTMLElement[];
+  let used = px(cs.paddingTop) + px(cs.paddingBottom) + Math.max(0, kids.length - 1) * px(cs.rowGap);
+  for (const kid of kids) {
+    const k = getComputedStyle(kid);
+    used += kid.getBoundingClientRect().height + px(k.marginTop) + px(k.marginBottom);
+    // A group that is growing right now counts at its resting height.
+    const docks = kid.matches('.rail-dock') ? [kid] : Array.from(kid.querySelectorAll<HTMLElement>('.rail-dock'));
+    for (const d of docks) used -= d.getBoundingClientRect().height - restHeight(d.querySelectorAll('.dock-item').length);
+  }
+  return rail.clientHeight - used;
 }
 
 /** "⌘K" on a Mac, "Ctrl K" elsewhere: worked out in the browser, after the first render. */

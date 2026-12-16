@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { AxyonMark } from '../components/AxyonMark';
-import { DOCK_PEAK, DOCK_PITCH, DOCK_RANGE, dockScale, dockTargets, labelOpacity, restOffsets } from '../lib/dock';
+import { DOCK_PEAK, DOCK_PITCH, DOCK_RANGE, dockScale, dockTargets, fitPeak, labelOpacity, restHeight, restOffsets } from '../lib/dock';
 import { dialogKey, trapTab } from '../lib/focusTrap';
 import { easeOut, leftKeys, tween } from '../lib/motion';
 import { regroupMine, type MyTasks, type Task } from '../lib/projects';
@@ -38,6 +38,20 @@ describe('the rail: Dock magnification', () => {
     expect(over.scales[3]).toBeCloseTo(1.45, 5);
     expect(over.scales[0]).toBe(1); // 156px away: out of range
     expect(dockTargets(null, offsets)).toEqual({ scales: [1, 1, 1, 1], near: -1 });
+  });
+
+  it('grows less on a short screen, and not at all when the mark at the foot would be pushed off', () => {
+    expect(restHeight(4)).toBe(204);
+    expect(restHeight(0)).toBe(0);
+    expect(fitPeak(200)).toBe(DOCK_PEAK);
+    expect(fitPeak(76)).toBe(DOCK_PEAK);
+    const tight = fitPeak(56);
+    expect(tight).toBeGreaterThan(0.18);
+    expect(tight).toBeLessThan(DOCK_PEAK);
+    // What it may grow by (about 2.3 icon heights × peak, plus the name) fits the room it has.
+    expect(48 * 2.3 * tight + 16).toBeLessThanOrEqual(56);
+    expect(fitPeak(36)).toBe(0);
+    expect(fitPeak(-10)).toBe(0);
   });
 
   it("an icon's name shows only once it has grown", () => {

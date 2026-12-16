@@ -219,6 +219,7 @@ function Invoices() {
           <p className="heading">{status || q || pick ? 'Nothing matches' : 'No invoices yet'}</p>
           {!status && !q && !pick && <p className="muted">Issue your first invoice. Axyon works out the VAT and posts it to your books.</p>}
           {!status && !q && !pick && can('invoices:create') && <Link className="btn btn-primary" href={`${base}/new`}>New invoice</Link>}
+          {(status || q || pick) && <button type="button" className="btn" onClick={() => { setStatus(''); setQ(''); setPick(null); }}>Show every invoice</button>}
         </div>
       ) : (
         <div className="table-wrap">

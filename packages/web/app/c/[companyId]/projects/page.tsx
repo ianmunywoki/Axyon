@@ -63,6 +63,7 @@ export default function ProjectsPage() {
           <FolderKanban size={24} aria-hidden className="muted" />
           <p className="heading">No projects yet</p>
           <p className="muted">Set up a project to keep its tasks, time and budget in one place.</p>
+          {can('projects:create') && <Link className="btn btn-primary" href={`${base}/new`}>New project</Link>}
         </div>
       ) : (
         <div className="table-wrap">
@@ -119,7 +120,7 @@ export default function ProjectsPage() {
           </table>
         </div>
       )}
-      <p className="small muted">Budget used is the time logged, at the project’s hourly rates, against its budget.</p>
+      {data && data.length > 0 && <p className="small muted">Budget used is the time logged, at the project’s hourly rates, against its budget.</p>}
     </main>
   );
 }

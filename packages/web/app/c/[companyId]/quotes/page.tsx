@@ -151,6 +151,7 @@ export default function QuotesPage() {
           <p className="heading">{status || q || pick ? 'Nothing matches' : 'No quotes yet'}</p>
           {!status && !q && !pick && <p className="muted">Send a quote first; when the client accepts, it becomes an invoice in one step.</p>}
           {!status && !q && !pick && can('invoices:create') && <Link className="btn btn-primary" href={`${base}/new`}>New quote</Link>}
+          {(status || q || pick) && <button type="button" className="btn" onClick={() => { setStatus(''); setQ(''); setPick(null); }}>Show every quote</button>}
         </div>
       ) : (
         <div className="table-wrap">

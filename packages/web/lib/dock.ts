@@ -49,3 +49,17 @@ export function dockTargets(pointer: number | null, offsets: number[], peak = DO
 export function labelOpacity(s: number): number {
   return Math.min(1, Math.max(0, (s - 1.15) / 0.15));
 }
+
+/** Height of a group of `count` icons at rest. */
+export const restHeight = (count: number, pitch = DOCK_PITCH) => (count > 0 ? count * pitch - 4 : 0);
+
+/**
+ * How far icons may grow when the rail has `free` px to spare at rest. Growing pushes the group's
+ * neighbours apart (by up to about 2.3 icon heights × peak, plus the name), so on a short screen the
+ * icons grow less, and below about 40px to spare not at all (the side tooltips remain), so the
+ * Axyon mark at the foot is never pushed off the screen.
+ */
+export function fitPeak(free: number, peak = DOCK_PEAK): number {
+  const room = (free - 20) / (48 * 2.3);
+  return room < 0.18 ? 0 : Math.min(peak, room);
+}
