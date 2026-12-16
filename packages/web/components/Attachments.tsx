@@ -89,6 +89,11 @@ export function useFileUploads(companyId: string, target: { on: ParentType; id: 
       handles.current.set(key, handle);
       const a = await handle.done;
       handles.current.delete(key);
+      if (!current.current.some((i) => i.key === key)) {
+        // Taken out just as it finished: don't leave it waiting on the server.
+        if (opts.draft) void api(`/v1/companies/${companyId}/attachments/${a.id}`, { method: 'DELETE' }).catch(() => undefined);
+        return;
+      }
       patch(key, { state: 'done', progress: 1, id: a.id, name: a.name, size: a.size, kind: a.kind });
       setAnnounce(`${a.name} added.`);
       onUploaded.current?.(a);
@@ -167,6 +172,19 @@ export function AttachZone({ onFiles, disabled, children, label = 'Drop files to
 }) {
   const [over, setOver] = useState(false);
   const depth = useRef(0);
+  // A file dropped just outside the box would otherwise open in the tab, leaving the page.
+  useEffect(() => {
+    if (disabled) return;
+    const guard = (e: DragEvent) => {
+      if (Array.from(e.dataTransfer?.types ?? []).includes('Files')) e.preventDefault();
+    };
+    window.addEventListener('dragover', guard);
+    window.addEventListener('drop', guard);
+    return () => {
+      window.removeEventListener('dragover', guard);
+      window.removeEventListener('drop', guard);
+    };
+  }, [disabled]);
   if (disabled) return <>{children}</>;
   return (
     <div
