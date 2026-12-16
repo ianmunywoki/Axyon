@@ -29,7 +29,7 @@ dialog.dialog[open]::backdrop { animation: fade-in var(--t-base) var(--ease-out)
 
 /* Switches: the chosen option's surface fades across instead of jumping. */
 .segmented button, .sales-tabs a {
-  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), transform var(--t-press) var(--ease);
 }
 .segmented button:active, .sales-tabs a:active { transform: scale(0.97); }
 
@@ -43,9 +43,6 @@ dialog.dialog[open]::backdrop { animation: fade-in var(--t-base) var(--ease-out)
 .flip-ghost { position: fixed; z-index: 2; pointer-events: none; overflow: hidden; }
 .flip-ghost td { background: var(--surface-raised); }
 .flip-ghost > li { list-style: none; }
-
-/* A status that changes lands, so the eye catches it (key the chip by its status). */
-.status-land { animation: land var(--t-base) var(--ease-pop); }
 
 /* Ticking a step crosses it out from left to right; unticking takes the line back. */
 .strike {

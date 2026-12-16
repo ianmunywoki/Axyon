@@ -122,3 +122,4 @@
   .crm-card-up { transform: none; }
   .crm-col-slot .crm-cards::after { animation: none; }
 }
+.crm-acts li.done .strike { background-size: 100% 1px; } /* crossed out from left to right (motion.css) */
