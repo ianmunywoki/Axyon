@@ -126,6 +126,14 @@ function fullSession(req: FastifyRequest): Session {
   return req.session;
 }
 
+const ROUTE_LISTS = new WeakMap<FastifyInstance, { method: string; url: string }[]>();
+/**
+ * Every route an app answers, as registered: method (HEAD, which Fastify adds to each GET, left out)
+ * and pattern. The access matrix test checks each company route against its table, so a route added
+ * without a row (and so perhaps without a permission check) fails the build.
+ */
+export const registeredRoutes = (app: FastifyInstance): readonly { method: string; url: string }[] => ROUTE_LISTS.get(app) ?? [];
+
 /**
  * `trustProxy` is the text of AXYON_TRUST_PROXY (see security/client-address.ts): unset for none, the
  * web server's address (the supported layout), a number of proxies, or true. Anything else that isn't
@@ -146,6 +154,12 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     bodyLimit: 256 * 1024,
     // Only trust X-Forwarded-For from the proxy in front, never from anyone.
     trustProxy: fastifyTrustProxy(trust),
+  });
+
+  const routes: { method: string; url: string }[] = [];
+  ROUTE_LISTS.set(app, routes);
+  app.addHook('onRoute', (r) => {
+    for (const method of [r.method].flat()) if (method !== 'HEAD') routes.push({ method, url: r.url });
   });
 
   app.register(cookie);

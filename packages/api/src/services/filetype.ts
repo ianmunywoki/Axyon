@@ -96,16 +96,59 @@ function pngIsWhole(buf: Buffer): boolean {
 /**
  * Markup that could run if a picture were ever read as a page: a picture never holds it. Only long or
  * specific patterns, so the random-looking bytes of a real photo don't match by chance.
+ *
+ * One pass over the bytes that never backtracks (security review of UI round 2, M2: the old single
+ * pattern looked up to 200 bytes ahead from every `<img `, so a picture stuffed with them held the
+ * server for a second). Every pattern here is fixed text. A tag that may carry an event handler
+ * (`<svg `, `<img `, `<body `) is followed by one bounded look at its attributes, and a picture with
+ * more of those tags than any real one could hold by chance is refused outright.
  */
-const MARKUP = /<script|<iframe|<object|<embed[\s>/]|<!doctype\s+html|<html[\s>]|<(?:svg|img|body)[\s/][^>]{0,200}\bon[a-z]+\s*=|javascript:/i;
+const MARKUP = /<(?:script|iframe|object|embed[\s>/]|!doctype\s|html[\s>]|(svg|img|body)[\s/])|javascript:/gi;
+/** How far past such a tag its attributes are looked at (up to the tag's end). */
+const TAG_ATTRIBUTES = 256;
+/** Such tags a picture may hold before it is refused. Random bytes hold one in about 1 in 800 photos of 10 MB; never 17. */
+const MAX_TAGS = 16;
+/** An event handler among those attributes: `onload=`, `ONERROR =`. Linear in the (bounded) text it is given. */
+const HANDLER = /(?:^|[^a-z0-9_])on[a-z]+\s*=/i;
+
+/** The bytes are read a megabyte at a time, each piece overlapping the next by more than any pattern and its look ahead. */
+const SCAN_STEP = 1024 * 1024;
+const SCAN_OVERLAP = 512;
+
+/**
+ * Whether a picture's bytes hold markup that could run if they were ever read as a page. Linear in
+ * the size, and it stops at the first sign: the review's crafted 10 MB picture is refused within its
+ * first megabyte.
+ */
+export function hasMarkup(buf: Buffer): boolean {
+  const find = new RegExp(MARKUP.source, MARKUP.flags);
+  let tags = 0;
+  for (let at = 0; at < buf.length; at += SCAN_STEP) {
+    const text = buf.toString('latin1', at, Math.min(buf.length, at + SCAN_STEP + SCAN_OVERLAP));
+    find.lastIndex = 0;
+    for (let m = find.exec(text); m; m = find.exec(text)) {
+      if (!m[1]) return true;
+      // Counted once: a tag in the overlap belongs to the next piece.
+      if (m.index < SCAN_STEP && ++tags > MAX_TAGS) return true;
+      const after = text.slice(find.lastIndex, find.lastIndex + TAG_ATTRIBUTES);
+      const end = after.indexOf('>');
+      if (HANDLER.test(end === -1 ? after : after.slice(0, end))) return true;
+    }
+  }
+  return false;
+}
+
+/** The longest side of a picture, in pixels. The browser redraws every picture at 4,000 at most. */
+export const MAX_PICTURE_SIDE = 4096;
 
 function picture(buf: Buffer, type: 'image/png' | 'image/jpeg'): FileType {
   const whole = type === 'image/png' ? pngIsWhole(buf) : buf.length > 4 && buf[buf.length - 2] === 0xff && buf[buf.length - 1] === 0xd9;
   if (!whole) throw refuse('FILE_NOT_VALID', 'That picture looks damaged or has something hidden in it. Take the screenshot or photo again.');
-  if (MARKUP.test(buf.toString('latin1'))) throw refuse('FILE_NOT_VALID', 'That picture has something hidden in it, so it can’t be added.');
+  if (hasMarkup(buf)) throw refuse('FILE_NOT_VALID', 'That picture has something hidden in it, so it can’t be added.');
   const size = imageSize(buf, type);
-  if (!size || size.width < 1 || size.height < 1 || size.width > 10000 || size.height > 10000 || size.width * size.height > 50_000_000) {
-    throw refuse('FILE_NOT_VALID', 'That picture is too large to show. Keep it under 10,000 pixels each way.');
+  // Colleagues' browsers draw every picture in a thread: a huge one could use up their memory (review L6).
+  if (!size || size.width < 1 || size.height < 1 || size.width > MAX_PICTURE_SIDE || size.height > MAX_PICTURE_SIDE) {
+    throw refuse('FILE_NOT_VALID', 'That picture is too large to show. Keep it under 4,096 pixels each way.');
   }
   return type === 'image/png'
     ? { kind: 'image', mime: 'image/png', ext: 'png', ...size }
@@ -159,11 +202,13 @@ function zipNames(buf: Buffer): string[] | null {
 }
 
 const MACROS = 'This file has macros, which can carry harmful code, so it can’t be added. Save it as a normal .docx, .xlsx or .pptx and add that.';
+const ACTIVE = 'This file has controls or programs built into it, which can carry harmful code, so it can’t be added. Remove them, or save it as a PDF, and add that.';
 
 function office(names: string[]): FileType {
   const has = (n: string) => names.includes(n);
   if (!has('[Content_Types].xml')) throw notAllowed();
-  if (names.some((n) => /(^|\/)vbaProject\.bin$/i.test(n) || /(^|\/)vbaData\.xml$/i.test(n))) throw refuse('FILE_HAS_MACROS', MACROS);
+  if (names.some((n) => /(^|\/)vbaProject\.bin$/i.test(n) || /(^|\/)vbaData\.xml$/i.test(n) || /^xl\/macrosheets\//i.test(n))) throw refuse('FILE_HAS_MACROS', MACROS);
+  if (names.some((n) => /(^|\/)activeX\//i.test(n) || /(^|\/)embeddings\/[^/]*\.bin$/i.test(n))) throw refuse('FILE_HAS_MACROS', ACTIVE);
   if (has('word/document.xml')) return { kind: 'word', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', ext: 'docx' };
   if (has('xl/workbook.xml')) return { kind: 'excel', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ext: 'xlsx' };
   if (has('ppt/presentation.xml')) return { kind: 'powerpoint', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', ext: 'pptx' };

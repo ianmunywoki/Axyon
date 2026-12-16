@@ -16,8 +16,14 @@ export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_FILES_PER_POST = 5;
 /** Files one person may have added for comments or notes they haven't posted yet. */
 export const MAX_WAITING_FILES = 20;
-/** Space for files, per company: what is shown, drafts, and files removed in the last 30 days. */
+/** Space for files, per company: what is shown, drafts, and files removed in the last 30 days (unless the owner frees them). */
 export const COMPANY_FILE_SPACE = 2 * 1024 * 1024 * 1024;
+/**
+ * What one person may add in any 24 hours, whatever then happens to the files (security review of UI
+ * round 2, M1): nobody can fill the company's space in minutes, or keep it full by adding and removing.
+ */
+export const PERSON_FILES_PER_DAY = 250 * 1024 * 1024;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type ParentType = 'project' | 'task' | 'lead' | 'deal';
 const PARENTS: readonly ParentType[] = ['project', 'task', 'lead', 'deal'];
@@ -25,6 +31,7 @@ const COLUMN: Record<ParentType, string> = { project: 'project_id', task: 'task_
 const LABEL: Record<ParentType, string> = { project: 'Project', task: 'Task', lead: 'Lead', deal: 'Deal' };
 
 const gb = (n: number) => `${Math.round(n / 1024 ** 3)} GB`;
+const mb = (n: number) => `${Math.round(n / 1024 ** 2)} MB`;
 
 // ------------------------------------------------------------------ shapes
 
@@ -96,15 +103,18 @@ export type Attachment = ReturnType<ReturnType<typeof shape>>;
 /**
  * The record a file goes on, if this person can see it, and whether they may add files to it:
  * whoever may comment on it or edit it. A task: anyone who sees it (they may comment). A project:
- * projects:edit. A lead or deal: crm:create, the right to add a note to it.
+ * projects:edit. A lead or deal: crm:create, the right to add a note to it. When `adding`, someone
+ * without that right is refused before the record is even looked for.
  */
-async function parentFor(sql: Sql, actor: Actor, type: unknown, id: unknown): Promise<{ type: ParentType; id: string; canAdd: boolean }> {
+async function parentFor(sql: Sql, actor: Actor, type: unknown, id: unknown, adding = false): Promise<{ type: ParentType; id: string; canAdd: boolean }> {
   if (typeof type !== 'string' || !(PARENTS as readonly string[]).includes(type)) {
     throw badRequest('INVALID_PARENT', 'Say what the file is for: a project, task, lead or deal');
   }
   const t = type as ParentType;
   if (t === 'project') assertCan(actor, 'projects', 'view');
   if (t === 'lead' || t === 'deal') assertCan(actor, 'crm', 'view');
+  if (adding && t === 'project' && !actor.can('projects', 'edit')) throw forbidden('Your role does not allow adding files to projects. Add them to a task instead.');
+  if (adding && (t === 'lead' || t === 'deal') && !actor.can('crm', 'create')) throw forbidden('Your role does not allow adding files here.');
   if (!isUuid(id)) throw notFound(LABEL[t]);
   const table = { project: 'projects', task: 'tasks', lead: 'crm_leads', deal: 'crm_deals' }[t];
   const { rows } = await sql.query(`select 1 from ${table} where id = $1::uuid`, [id]);
@@ -141,7 +151,7 @@ export const tooLarge = () => new ApiError(413, 'FILE_TOO_LARGE', 'That file is 
 /** Add one file to a record, or as a draft for a comment or note about to be posted. */
 export async function uploadAttachment(sql: Sql, deps: Deps, actor: Actor, input: UploadInput) {
   const i = input ?? {};
-  const parent = await parentFor(sql, actor, i.on, i.id);
+  const parent = await parentFor(sql, actor, i.on, i.id, true);
   if (!parent.canAdd) throw forbidden(parent.type === 'project' ? 'Your role does not allow adding files to projects. Add them to a task instead.' : 'Your role does not allow adding files here.');
   if (i.draft !== undefined && typeof i.draft !== 'boolean') throw badRequest('INVALID_FILE', 'Draft must be true or false');
   const draft = i.draft === true;
@@ -165,9 +175,15 @@ export async function uploadAttachment(sql: Sql, deps: Deps, actor: Actor, input
       throw badRequest('TOO_MANY_FILES', `You have ${MAX_WAITING_FILES} files waiting to be posted. Post those comments or notes, or remove the files, first.`);
     }
   }
+  // This person's share first: everything they added in the last 24 hours, removed files included.
+  const since = new Date(deps.now().getTime() - DAY_MS).toISOString();
+  const { rows: mine } = await sql.query<{ added: string }>(`select attachment_bytes_added_since($1::timestamptz)::text as added`, [since]);
+  if (Number(mine[0]!.added) + buf.length > PERSON_FILES_PER_DAY) {
+    throw new ApiError(422, 'FILE_SHARE_USED', `You’ve added ${mb(PERSON_FILES_PER_DAY)} of files in the last 24 hours, the most one person can add in a day. Try again tomorrow.`);
+  }
   const { rows: used } = await sql.query<{ used: string }>(`select attachment_bytes_used()::text as used`);
   if (Number(used[0]!.used) + buf.length > COMPANY_FILE_SPACE) {
-    throw new ApiError(422, 'FILE_SPACE_FULL', `Your company’s ${gb(COMPANY_FILE_SPACE)} of space for files is full. Remove files you no longer need: removed files free their space after 30 days.`);
+    throw new ApiError(422, 'FILE_SPACE_FULL', `Your company’s ${gb(COMPANY_FILE_SPACE)} of space for files is full. Remove files you no longer need, and ask the company owner to free the space they held (Settings › Company details).`);
   }
 
   const id = deps.newId();
@@ -288,4 +304,66 @@ export async function removeAttachment(sql: Sql, actor: Actor, id: string) {
   if (!rows[0]) throw notFound('File');
   await audit(sql, actor, 'attachment.removed', 'attachment', id, { name: file.name, kind: file.kind, on: file.from.type, draft: file.draft });
   return { id, removed: true };
+}
+
+// ------------------------------------------------------- space for files
+
+const countOf = (v: string | number | null | undefined) => Number(v ?? 0);
+
+/**
+ * How the company's space for files is used, and by whom: for the owner alone. Per person, the bytes
+ * in files shown, waiting for a comment or note, and removed but still counted, and what they added
+ * in the last 24 hours. `canFree` is what freeing would give back: removed files still counted, and
+ * files waiting more than a day.
+ */
+export async function fileSpace(sql: Sql, deps: Deps, actor: Actor) {
+  if (!actor.isOwner) throw forbidden('Only the company owner can see who uses the space for files.');
+  const dayAgo = new Date(deps.now().getTime() - DAY_MS).toISOString();
+  const { rows } = await sql.query<{ user_id: string; name: string | null; shown: string; waiting: string; stale: string; removed: string; added_recently: string }>(
+    `select s.user_id, u.display_name as name, s.shown::text, s.waiting::text, s.waiting_stale::text as stale, s.removed::text, s.added_recently::text
+       from attachment_space_by_person($1::timestamptz) s
+       left join users u on u.id = s.user_id`,
+    [dayAgo],
+  );
+  const { rows: used } = await sql.query<{ used: string }>(`select attachment_bytes_used()::text as used`);
+  const people = rows
+    .map((r) => ({
+      id: r.user_id,
+      name: r.name ?? 'Someone who has left',
+      shown: countOf(r.shown),
+      waiting: countOf(r.waiting),
+      removed: countOf(r.removed),
+      addedToday: countOf(r.added_recently),
+    }))
+    .filter((p) => p.shown + p.waiting + p.removed + p.addedToday > 0)
+    .sort((a, b) => b.shown + b.waiting + b.removed - (a.shown + a.waiting + a.removed) || a.name.localeCompare(b.name));
+  return {
+    allowance: COMPANY_FILE_SPACE,
+    used: countOf(used[0]?.used),
+    perPersonPerDay: PERSON_FILES_PER_DAY,
+    canFree: rows.reduce((n, r) => n + countOf(r.removed) + countOf(r.stale), 0),
+    people,
+  };
+}
+
+/**
+ * Free the space held by removed files and by files waiting more than a day for a comment or note
+ * that was never posted: for the owner alone, and recorded in the audit trail. Their bytes are deleted
+ * from the database for good; who added and removed each file stays, with who freed it and when.
+ */
+export async function freeFileSpace(sql: Sql, deps: Deps, actor: Actor) {
+  if (!actor.isOwner) throw forbidden('Only the company owner can free the space for files.');
+  // The same lock as uploads, so an upload's count never sees half of it.
+  await sql.query(`select pg_advisory_xact_lock(hashtext('attachments:' || $1::text))`, [actor.companyId]);
+  const dayAgo = new Date(deps.now().getTime() - DAY_MS).toISOString();
+  const { rows } = await sql.query<{ removed_files: number; waiting_files: number; bytes: string; counted_bytes: string }>(
+    `select removed_files, waiting_files, bytes::text, counted_bytes::text from free_attachment_space($1::timestamptz)`,
+    [dayAgo],
+  );
+  const r = rows[0]!;
+  const result = { removedFiles: Number(r.removed_files), waitingFiles: Number(r.waiting_files), freed: countOf(r.counted_bytes), deleted: countOf(r.bytes) };
+  if (result.removedFiles + result.waitingFiles > 0) {
+    await audit(sql, actor, 'attachment.space_freed', 'company', actor.companyId, result);
+  }
+  return result;
 }

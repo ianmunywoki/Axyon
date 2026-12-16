@@ -7,12 +7,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp, SESSION_COOKIE } from '../src/app.js';
 import { pgliteDatabase } from '../src/db.js';
 import { defaultDeps } from '../src/deps.js';
-import { ATTACHMENTS_PER_MINUTE, UPLOAD_BODY_LIMIT } from '../src/routes/attachments.js';
+import { ATTACHMENTS_PER_MINUTE, COMPANY_ATTACHMENTS_PER_MINUTE, FILE_READS_PER_MINUTE, UPLOAD_BODY_LIMIT } from '../src/routes/attachments.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
-import { COMPANY_FILE_SPACE, MAX_FILE_BYTES } from '../src/services/attachments.js';
-import { cleanName, dispositionName, identifyFile } from '../src/services/filetype.js';
+import { COMPANY_FILE_SPACE, MAX_FILE_BYTES, PERSON_FILES_PER_DAY } from '../src/services/attachments.js';
+import { cleanName, dispositionName, hasMarkup, identifyFile, MAX_PICTURE_SIDE } from '../src/services/filetype.js';
 
 // Files on tasks, comments, projects, leads, deals and notes (migration 0020): what is accepted, every
 // refusal, who sees and adds what (API and row-level security), the download headers, removing, and the
@@ -53,7 +53,7 @@ async function onboard(email: string, companyName: string) {
   return { c, companyId: signup.body.companyId as string, userId: signup.body.userId as string };
 }
 
-async function member(companyId: string, email: string, role: 'Accountant' | 'Viewer' | 'Employee' | 'Sales') {
+async function member(companyId: string, email: string, role: 'Accountant' | 'Viewer' | 'Employee' | 'Sales' | 'Owner') {
   const { rows } = await pg.query<{ id: string }>(`insert into users (email, display_name) values ($1, $2) returning id`, [email, email.split('@')[0]]);
   const id = rows[0]!.id;
   await pg.query(`insert into user_credentials (user_id, password_hash) values ($1, $2)`, [id, await hashPassword('Team password 2026!', FAST)]);
@@ -62,7 +62,15 @@ async function member(companyId: string, email: string, role: 'Accountant' | 'Vi
   await c.post('/v1/auth/login', { email, password: 'Team password 2026!' });
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.post('/v1/auth/mfa/verify', { code: totp(setup.body.secret, clock) });
-  return { c, id };
+  return { c, id, secret: setup.body.secret as string };
+}
+
+/** The same person signed in a second time (the next authenticator code: a code is never taken twice). */
+async function secondSession(email: string, secret: string) {
+  const c = new Client();
+  await c.post('/v1/auth/login', { email, password: 'Team password 2026!' });
+  expect((await c.post('/v1/auth/mfa/verify', { code: totp(secret, clock + 30_000) })).status).toBe(200);
+  return c;
 }
 
 /** Run SQL as the app role, as one person in one company: what row-level security lets through. */
@@ -209,6 +217,82 @@ describe('what a file is, from its bytes', () => {
     expect(code(zip([['readme.txt', 'hi']]), 'archive.docx')).toBe('FILE_TYPE_NOT_ALLOWED');
     // A picture that doesn't end where it says.
     expect(code(png().subarray(0, 40), 'cut.png')).toBe('FILE_NOT_VALID');
+  });
+
+  it('checks a picture for markup in one pass: a 10 MB picture stuffed with tags is refused at once (review M2)', () => {
+    const TEN_MB = MAX_FILE_BYTES;
+    const time = (f: () => unknown) => {
+      const t = performance.now();
+      const r = f();
+      return [performance.now() - t, r] as const;
+    };
+    // The review's crafted body: `<img ` over and over, in a PNG text chunk and as a bare JPEG.
+    const stuffed = (n: number) => Buffer.alloc(n, '<img ');
+    const pngOf = (body: Buffer) => {
+      const head = png(4, 3, [chunk('tEXt', Buffer.alloc(0))]);
+      return png(4, 3, [chunk('tEXt', body.subarray(0, TEN_MB - head.length))]);
+    };
+    const crafted = pngOf(stuffed(TEN_MB));
+    expect(crafted.length).toBe(TEN_MB);
+    const craftedJpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), stuffed(TEN_MB - 5), Buffer.from([0xff, 0xd9])]);
+    // Other shapes that cost the most to scan: every byte '<', and tags with long attributes and no '>'.
+    const lt = pngOf(Buffer.alloc(TEN_MB, '<'));
+    const attrs = pngOf(Buffer.alloc(TEN_MB, '<img onxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx '));
+    const random = pngOf(randomBytes(TEN_MB));
+    identifyFile(png(), 'warm-up.png');
+    for (const [name, buf, outcome] of [['crafted', crafted, 'FILE_NOT_VALID'], ['crafted jpeg', craftedJpeg, 'FILE_NOT_VALID'], ['all <', lt, 'accepted'],
+      ['long attributes', attrs, 'FILE_NOT_VALID'], ['random', random, 'accepted']] as const) {
+      const [ms, result] = time(() => code(buf, name === 'crafted jpeg' ? 'photo.jpg' : 'shot.png'));
+      expect(result, name).toBe(outcome);
+      // A few milliseconds on a developer's machine; generous here for a busy CI runner.
+      expect(ms, name).toBeLessThan(100);
+    }
+
+    // Still caught, however written.
+    const markup = (s: string) => hasMarkup(Buffer.from(`\x89PNG junk ${s} more junk`, 'latin1'));
+    for (const s of ['<IMG  ONerror  =alert(1)>', '<svg/onload=alert(1)>', `<body ${'x'.repeat(200)} onload=go()>`, '<SCRIPT>', '<iframe src=x>',
+      '<object data=x>', '<embed src=x>', '<!DOCTYPE html>', '<html>', 'JavaScript:alert(1)', '<img/src=x\tonerror\n=1>']) {
+      expect(markup(s), s).toBe(true);
+    }
+    // Not markup: a tag with no handler, a handler-like word inside another word, a handler past the tag's end or too far on.
+    for (const s of ['<img src=x>', '<img dataonion=1>', '<img src=x> onload=1', `<img ${'x'.repeat(300)} onload=1>`, '<imgonload=1>', 'on load=']) {
+      expect(markup(s), s).toBe(false);
+    }
+    // Sixteen harmless tags pass; a seventeenth is more than any real picture holds by chance.
+    expect(hasMarkup(Buffer.from('<img a>'.repeat(16)))).toBe(false);
+    expect(hasMarkup(Buffer.from('<img a>'.repeat(17)))).toBe(true);
+    // Read a megabyte at a time: a pattern, or a tag and its handler, across the join is still found,
+    // and a tag in the overlap is counted once.
+    const MB = 1024 * 1024;
+    const across = (s: string, at: number) => {
+      const b = Buffer.alloc(3 * MB, 'x');
+      b.write(s, at, 'latin1');
+      return hasMarkup(b);
+    };
+    expect(across('<script>', MB - 3)).toBe(true);
+    expect(across('javascript:', 2 * MB - 5)).toBe(true);
+    expect(across(`<img ${'x'.repeat(240)} onload=1>`, MB - 10)).toBe(true);
+    expect(across(`<img ${'x'.repeat(240)} onload=1>`, MB - 300)).toBe(true);
+    const sixteen = Buffer.alloc(2 * MB, 'x');
+    for (let n = 0; n < 16; n++) sixteen.write('<img a>', MB + 8 * n - 64, 'latin1');
+    expect(hasMarkup(sixteen)).toBe(false);
+  });
+
+  it('refuses pictures over 4,096 pixels a side, which would use up colleagues’ browsers (review L6)', () => {
+    expect(identifyFile(png(MAX_PICTURE_SIDE, 2), 'wide.png')).toMatchObject({ width: 4096, height: 2 });
+    expect(code(png(MAX_PICTURE_SIDE + 1, 2), 'wider.png')).toBe('FILE_NOT_VALID');
+    expect(code(jpeg(2, MAX_PICTURE_SIDE + 1), 'tall.jpg')).toBe('FILE_NOT_VALID');
+    expect(() => identifyFile(png(10_000, 2), 'old limit.png')).toThrow(/4,096 pixels/);
+  });
+
+  it('refuses Excel macro sheets, ActiveX controls and embedded programs in Office files (review L2)', () => {
+    const base = [['[Content_Types].xml', '<Types/>']] as [string, string][];
+    expect(code(zip([...base, ['xl/workbook.xml', '<w/>'], ['xl/macrosheets/sheet1.xml', '<xm:macrosheet/>']]), 'rates.xlsx')).toBe('FILE_HAS_MACROS');
+    expect(code(zip([...base, ['word/document.xml', '<w/>'], ['word/activeX/activeX1.xml', '<ax/>']]), 'form.docx')).toBe('FILE_HAS_MACROS');
+    expect(code(zip([...base, ['ppt/presentation.xml', '<p/>'], ['ppt/embeddings/oleObject1.bin', 'x']]), 'deck.pptx')).toBe('FILE_HAS_MACROS');
+    expect(() => identifyFile(zip([...base, ['word/document.xml', '<w/>'], ['word/activeX/activeX1.bin', 'x']]), 'form.docx')).toThrow(/controls or programs/);
+    // An embedded workbook or picture is ordinary content.
+    expect(code(zip([...base, ['word/document.xml', '<w/>'], ['word/embeddings/Microsoft_Excel_Worksheet.xlsx', 'x'], ['word/media/image1.png', 'x']]), 'report.docx')).toBe('accepted');
   });
 
   it('cleans names: no path, no control or direction-changing characters, the right extension', () => {
@@ -587,12 +671,12 @@ describe('attachments', () => {
   it('stops at the company’s space for files, counting files removed in the last 30 days', async () => {
     const theirs = `/v1/companies/${other.companyId}`;
     const task = (await other.c.post(`${theirs}/tasks`, { title: 'Their task' })).body.id;
-    // Fill the space with records of large files (no bytes needed to count them).
+    // Fill the space with records of large files added over the autumn (no bytes needed to count them).
     const each = MAX_FILE_BYTES;
     const n = Math.floor(COMPANY_FILE_SPACE / each) + 1;
     await pg.query(
-      `insert into attachments (id, company_id, task_id, name, kind, mime, size_bytes, sha256, uploaded_by, deleted_at, deleted_by)
-       select gen_random_uuid(), $1, $2, 'filler.txt', 'text', 'text/plain', $3, decode(repeat('00', 32), 'hex'), $4,
+      `insert into attachments (id, company_id, task_id, name, kind, mime, size_bytes, sha256, uploaded_by, created_at, deleted_at, deleted_by)
+       select gen_random_uuid(), $1, $2, 'filler.txt', 'text', 'text/plain', $3, decode(repeat('00', 32), 'hex'), $4, '2026-10-01T00:00:00Z',
               case when g <= 2 then now() - interval '5 days' end, case when g <= 2 then $4::uuid end
          from generate_series(1, $5::int) g`,
       [other.companyId, task, each, other.userId, n],
@@ -608,6 +692,204 @@ describe('attachments', () => {
     // The count is the caller's own company only.
     const used = await asApp(owner.companyId, owner.userId, async (tx) => Number((await tx.query<{ u: string }>(`select attachment_bytes_used()::text as u`)).rows[0]!.u));
     expect(used).toBeLessThan(100 * 1024 * 1024);
+  });
+
+  // ------------------------------------------- security review of UI round 2
+
+  it('counts uploads per person in each company, every session together (review M2)', async () => {
+    const busy = await member(owner.companyId, 'busy.two@radd.co.ke', 'Viewer');
+    const again = await secondSession('busy.two@radd.co.ke', busy.secret);
+    // Fifteen from each session: thirty in all, this person's minute.
+    for (let n = 0; n < ATTACHMENTS_PER_MINUTE / 2; n++) {
+      expect((await busy.c.post(`${base}/attachments`, {})).status).toBe(400);
+      expect((await again.post(`${base}/attachments`, {})).status).toBe(400);
+    }
+    // The thirty-first waits, from either session: signing in again starts no fresh count.
+    expect((await again.post(`${base}/attachments`, file('task', ownerTask, 'late.txt', Buffer.from('hi')))).status).toBe(429);
+    expect((await busy.c.post(`${base}/attachments`, file('task', ownerTask, 'late.txt', Buffer.from('hi')))).status).toBe(429);
+    // The same person has another company's own count there, and someone else here isn't held back.
+    const theirs = `/v1/companies/${other.companyId}`;
+    await pg.query(`insert into memberships (company_id, user_id, role_id) select $1, $2, id from roles where company_id = $1 and name = 'Viewer'`, [other.companyId, busy.id]);
+    const shared = (await other.c.post(`${theirs}/tasks`, { title: 'Shared with a visitor' })).body.id;
+    expect((await again.post(`${theirs}/attachments`, file('task', shared, 'there.txt', Buffer.from('hi')))).status).toBe(201);
+    expect((await viewer.c.post(`${base}/attachments`, file('task', ownerTask, 'fine.txt', Buffer.from('hi')))).status).toBe(201);
+    // A minute later the person carries on.
+    clock += 61_000;
+    expect((await busy.c.post(`${base}/attachments`, file('task', ownerTask, 'next minute.txt', Buffer.from('hi')))).status).toBe(201);
+  });
+
+  it('reads no upload from outside the company, and counts the company’s minute only for its members (review M2)', async () => {
+    const post = (cookie: string | undefined, url: string, payload: string) =>
+      app.inject({ method: 'POST', url, headers: { cookie: `${SESSION_COOKIE}=${cookie}`, 'content-type': 'application/json' }, payload });
+    // Someone not in the company is told it isn't there before the body is read: even a body that
+    // isn't JSON gets "not found". A member's broken body is read, and refused as unreadable.
+    expect((await post(other.c.cookie, `${base}/attachments`, '{not json')).statusCode).toBe(404);
+    expect((await post(owner.c.cookie, `${base}/attachments`, '{not json')).statusCode).toBe(400);
+    // Outsiders can't use up the company's minute: their own limit stops them, and nothing of theirs counts here.
+    for (let n = 0; n < ATTACHMENTS_PER_MINUTE + 5; n++) expect([404, 429]).toContain((await other.c.post(`${base}/attachments`, {})).status);
+    // Members together: four people at their own limit fill the company's minute (the owner's broken body counted).
+    let sent = 1;
+    for (const c of [owner.c, accountant.c, viewer.c, sales.c]) {
+      for (let n = c === owner.c ? 1 : 0; n < ATTACHMENTS_PER_MINUTE; n++, sent++) expect((await c.post(`${base}/attachments`, {})).status).toBe(400);
+    }
+    expect(sent).toBe(COMPANY_ATTACHMENTS_PER_MINUTE);
+    // A fifth person, who has added nothing, waits for the minute.
+    const fifth = await employee.c.post(`${base}/attachments`, file('task', myTask, 'wait.txt', Buffer.from('hi')));
+    expect(fifth.status).toBe(429);
+    expect(fifth.body.error.message).toMatch(/^Your company has added a lot of files/);
+    // Another company carries on (the outsider above has used their own minute, so a colleague of theirs).
+    const theirs = `/v1/companies/${other.companyId}`;
+    const colleague = await member(other.companyId, 'staff@other.co.ke', 'Viewer');
+    const task = (await other.c.post(`${theirs}/tasks`, { title: 'Their own' })).body.id;
+    expect((await colleague.c.post(`${theirs}/attachments`, file('task', task, 'ours.txt', Buffer.from('hi')))).status).toBe(201);
+  });
+
+  it('counts opening files per person in each company too (review L9)', async () => {
+    const reader = await member(owner.companyId, 'reader@radd.co.ke', 'Viewer');
+    const again = await secondSession('reader@radd.co.ke', reader.secret);
+    const X = '00000000-0000-4000-8000-000000000000';
+    for (let n = 0; n < FILE_READS_PER_MINUTE / 2; n++) {
+      expect((await reader.c.get(`${base}/attachments/${X}/file`)).status).toBe(404);
+      expect((await again.get(`${base}/attachments/${X}/file`)).status).toBe(404);
+    }
+    expect((await again.get(`${base}/attachments/${X}/file`)).status).toBe(429);
+    expect((await viewer.c.get(`${base}/attachments/${X}/file`)).status).toBe(404);
+  });
+
+  it('holds each person to 250 MB of files a day, an Employee on a task of their own too (review M1)', async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    // An Employee with no grants makes a task of their own and adds a file to it.
+    const task = await employee.c.post(`${base}/tasks`, { title: 'My expenses' });
+    expect(task.status).toBe(201);
+    const add = (name: string, buf: Buffer, extra: object = {}) => employee.c.post(`${base}/attachments`, file('task', task.body.id, name, buf, extra));
+    const first = await add('fuel.txt', Buffer.from('fuel 2,000'));
+    expect(first.status).toBe(201);
+    // Fill their day up to ten bytes short, with records of large files added an hour ago.
+    const added = await asApp(owner.companyId, employee.id, async (tx) =>
+      Number((await tx.query<{ n: string }>(`select attachment_bytes_added_since($1::timestamptz)::text as n`, [new Date(clock - DAY).toISOString()])).rows[0]!.n));
+    expect(added).toBeGreaterThanOrEqual(10);
+    const sizes: number[] = [];
+    for (let left = PERSON_FILES_PER_DAY - added - 10; left > 0; left -= MAX_FILE_BYTES) sizes.push(Math.min(left, MAX_FILE_BYTES));
+    await pg.query(
+      `insert into attachments (id, company_id, task_id, name, kind, mime, size_bytes, sha256, uploaded_by, created_at)
+       select gen_random_uuid(), $1, $2, 'site video.pdf', 'pdf', 'application/pdf', s, decode(repeat('00', 32), 'hex'), $3, $4 from unnest($5::int[]) s`,
+      [owner.companyId, task.body.id, employee.id, new Date(clock - 60 * 60 * 1000).toISOString(), sizes],
+    );
+    // Ten bytes more fit exactly; one more doesn't, posted or waiting for a comment.
+    expect((await add('ten.txt', Buffer.from('0123456789'))).status).toBe(201);
+    const over = await add('one more.txt', Buffer.from('x'));
+    expect(over.status).toBe(422);
+    expect(over.body.error).toMatchObject({ code: 'FILE_SHARE_USED', message: expect.stringContaining('250 MB of files in the last 24 hours') });
+    expect((await add('draft.txt', Buffer.from('x'), { draft: true })).body.error.code).toBe('FILE_SHARE_USED');
+    // The company's space is far from full: everyone else adds files as before.
+    expect((await owner.c.post(`${base}/attachments`, file('task', ownerTask, 'still fine.txt', Buffer.from('hi')))).status).toBe(201);
+    expect((await viewer.c.post(`${base}/attachments`, file('task', ownerTask, 'me too.txt', Buffer.from('hi')))).status).toBe(201);
+    // Removing what they added gives nothing back that day.
+    expect((await employee.c.del(`${base}/attachments/${first.body.id}`)).status).toBe(200);
+    await pg.query(`update attachments set deleted_at = now(), deleted_by = uploaded_by where uploaded_by = $1 and name = 'site video.pdf'`, [employee.id]);
+    expect((await add('one more.txt', Buffer.from('x'))).body.error.code).toBe('FILE_SHARE_USED');
+    // A day on, their share is back.
+    await pg.query(`update attachments set created_at = created_at - interval '25 hours' where uploaded_by = $1`, [employee.id]);
+    expect((await add('next day.txt', Buffer.from('x'))).status).toBe(201);
+  });
+
+  it('shows the owner who holds the space, and lets the owner alone free what removed and long-waiting files hold (review M1)', async () => {
+    const third = await onboard('owner@third.co.ke', 'Third Limited');
+    const tb = `/v1/companies/${third.companyId}`;
+    const staff = await member(third.companyId, 'staff@third.co.ke', 'Employee');
+    const partner = await member(third.companyId, 'partner@third.co.ke', 'Owner');
+    const task = (await staff.c.post(`${tb}/tasks`, { title: 'Site photos' })).body.id;
+    const ownTask = (await third.c.post(`${tb}/tasks`, { title: 'Owner’s own' })).body.id;
+    const add = (name: string, text: string, extra: object = {}) => staff.c.post(`${tb}/attachments`, file('task', task, name, Buffer.from(text), extra));
+    const shown = (await add('shown.txt', 'kept')).body.id;
+    const oldDraft = (await add('old draft.txt', 'never posted', { draft: true })).body.id;
+    const newDraft = (await add('new draft.txt', 'later', { draft: true })).body.id;
+    const gone = (await add('gone.txt', 'mistake')).body.id;
+    expect((await staff.c.del(`${tb}/attachments/${gone}`)).status).toBe(200);
+    await pg.query(`update attachments set created_at = created_at - interval '2 days' where id = $1`, [oldDraft]);
+    // The staff member also filled the space by adding and removing large files over recent weeks,
+    // and removed one long ago whose bytes are still kept.
+    const n = Math.floor(COMPANY_FILE_SPACE / MAX_FILE_BYTES) + 1;
+    await pg.query(
+      `insert into attachments (id, company_id, task_id, name, kind, mime, size_bytes, sha256, uploaded_by, created_at, deleted_at, deleted_by)
+       select gen_random_uuid(), $1, $2, 'filler.pdf', 'pdf', 'application/pdf', $3, decode(repeat('00', 32), 'hex'), $4, '2026-11-20T08:00:00Z', now() - interval '5 days', $4
+         from generate_series(1, $5::int)`,
+      [third.companyId, task, MAX_FILE_BYTES, staff.id, n],
+    );
+    const ancient = '00000000-0000-4000-8000-0000000a0c1e';
+    await pg.query(
+      `insert into attachments (id, company_id, task_id, name, kind, mime, size_bytes, sha256, uploaded_by, created_at, deleted_at, deleted_by)
+       values ($1, $2, $3, 'ancient.txt', 'text', 'text/plain', 3, decode(repeat('00', 32), 'hex'), $4, '2026-09-01T08:00:00Z', now() - interval '40 days', $4)`,
+      [ancient, third.companyId, task, staff.id],
+    );
+    await pg.query(`insert into attachment_blobs (attachment_id, company_id, bytes) values ($1, $2, 'old')`, [ancient, third.companyId]);
+    // Everyone is refused now, the owner included, and told who can help.
+    const full = await third.c.post(`${tb}/attachments`, file('task', ownTask, 'board pack.pdf', pdf()));
+    expect(full.body.error).toMatchObject({ code: 'FILE_SPACE_FULL', message: expect.stringContaining('ask the company owner to free the space') });
+
+    // Only the owner who registered the company sees who holds it, or frees it: not the Employee,
+    // and not a partner with the Owner role. The database says the same, whoever asks it directly.
+    for (const c of [staff.c, partner.c]) {
+      expect((await c.get(`${tb}/attachments/space`)).status).toBe(403);
+      expect((await c.post(`${tb}/attachments/space/free`)).status).toBe(403);
+    }
+    await expect(asApp(third.companyId, partner.id, (tx) => tx.query(`select * from free_attachment_space(now())`))).rejects.toThrow(/owner/);
+    await expect(asApp(third.companyId, staff.id, (tx) => tx.query(`select * from attachment_space_by_person(now())`))).rejects.toThrow(/owner/);
+    // Not across companies either: our owner, their company.
+    expect((await owner.c.get(`${tb}/attachments/space`)).status).toBe(404);
+
+    const removed = n * MAX_FILE_BYTES + 'mistake'.length;
+    const space = await third.c.get(`${tb}/attachments/space`);
+    expect(space.status).toBe(200);
+    expect(space.body).toMatchObject({ allowance: COMPANY_FILE_SPACE, perPersonPerDay: PERSON_FILES_PER_DAY, canFree: removed + 'never posted'.length });
+    expect(space.body.used).toBeGreaterThan(COMPANY_FILE_SPACE);
+    expect(space.body.people).toEqual([{
+      id: staff.id, name: 'staff', shown: 4, waiting: 'never posted'.length + 'later'.length, removed, addedToday: 'kept'.length + 'later'.length + 'mistake'.length,
+    }]);
+
+    const freed = await third.c.post(`${tb}/attachments/space/free`);
+    expect(freed.status).toBe(200);
+    expect(freed.body).toEqual({ removedFiles: n + 2, waitingFiles: 1, freed: removed + 'never posted'.length, deleted: removed + 'never posted'.length + 3 });
+    const { rows: trail } = await pg.query<{ actor_id: string; detail: object }>(`select actor_id, detail from audit_log where action = 'attachment.space_freed' and company_id = $1`, [third.companyId]);
+    expect(trail).toEqual([{ actor_id: third.userId, detail: freed.body }]);
+    // The space is back: the owner's file goes in.
+    expect((await third.c.post(`${tb}/attachments`, file('task', ownTask, 'board pack.pdf', pdf()))).status).toBe(201);
+
+    // The freed files' bytes are gone from the database; their rows stay, with who freed them. The
+    // long-waiting draft is now removed, in the owner's name. Files shown and the recent draft are untouched.
+    const { rows } = await pg.query<{ id: string; freed_by: string | null; deleted_by: string | null; has_bytes: boolean }>(
+      `select a.id, a.space_freed_by as freed_by, a.deleted_by, exists (select 1 from attachment_blobs b where b.attachment_id = a.id) as has_bytes
+         from attachments a where a.id = any($1::uuid[])`,
+      [[shown, oldDraft, newDraft, gone, ancient]],
+    );
+    const by = Object.fromEntries(rows.map((r) => [r.id, r]));
+    expect(by[gone]).toMatchObject({ freed_by: third.userId, deleted_by: staff.id, has_bytes: false });
+    expect(by[ancient]).toMatchObject({ freed_by: third.userId, has_bytes: false });
+    expect(by[oldDraft]).toMatchObject({ freed_by: third.userId, deleted_by: third.userId, has_bytes: false });
+    expect(by[shown]).toMatchObject({ freed_by: null, deleted_by: null, has_bytes: true });
+    expect(by[newDraft]).toMatchObject({ freed_by: null, deleted_by: null, has_bytes: true });
+    expect((await staff.c.get(`${tb}/attachments?on=task&id=${task}`)).body.drafts.map((d: { id: string }) => d.id)).toEqual([newDraft]);
+    expect((await pg.query<{ n: number }>(`select count(*)::int as n from attachment_blobs b join attachments a on a.id = b.attachment_id where a.space_freed_at is not null`)).rows[0]!.n).toBe(0);
+
+    // Nothing more to free: nothing changes, and nothing is written to the audit trail.
+    expect((await third.c.post(`${tb}/attachments/space/free`)).body).toEqual({ removedFiles: 0, waitingFiles: 0, freed: 0, deleted: 0 });
+    expect((await pg.query<{ n: number }>(`select count(*)::int as n from audit_log where action = 'attachment.space_freed' and company_id = $1`, [third.companyId])).rows[0]!.n).toBe(1);
+    // Nobody marks space freed, or deletes bytes, by any other way.
+    await expect(asApp(third.companyId, third.userId, (tx) => tx.query(`update attachments set space_freed_at = now(), space_freed_by = $1 where id = $2`, [third.userId, shown]))).rejects.toThrow(/permission denied/);
+    await expect(asApp(third.companyId, third.userId, (tx) => tx.query(`delete from attachment_blobs where attachment_id = $1`, [shown]))).rejects.toThrow(/permission denied/);
+  });
+
+  it('posts a draft only onto the poster’s own comment or note, in the database too (review L3)', async () => {
+    const theirComment = (await owner.c.post(`${base}/tasks/${myTask}/comments`, { body: 'Over to you, Kevin.' })).body.comments.at(-1).id;
+    const draft = (await employee.c.post(`${base}/attachments`, file('task', myTask, 'mine.txt', Buffer.from('mine'), { draft: true }))).body.id;
+    await expect(asApp(owner.companyId, employee.id, (tx) => tx.query(`update attachments set draft = false, comment_id = $1 where id = $2`, [theirComment, draft])))
+      .rejects.toThrow(/your own comment or note/);
+    const note = (await sales.c.post(`${base}/crm/activities`, { kind: 'note', subject: 'Called Lilian', dealId })).body.id;
+    const ownerDraft = (await owner.c.post(`${base}/attachments`, file('deal', dealId, 'brief.txt', Buffer.from('brief'), { draft: true }))).body.id;
+    await expect(asApp(owner.companyId, owner.userId, (tx) => tx.query(`update attachments set draft = false, activity_id = $1 where id = $2`, [note, ownerDraft])))
+      .rejects.toThrow(/your own comment or note/);
+    // Their own comment takes it, as the page does.
+    expect((await employee.c.post(`${base}/tasks/${myTask}/comments`, { body: 'Done.', attachmentIds: [draft] })).status).toBe(201);
   });
 
   it('gives grants to the app role only, with row-level security forced', async () => {

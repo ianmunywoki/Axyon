@@ -3,7 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildApp, SESSION_COOKIE } from '../src/app.js';
+import { buildApp, registeredRoutes, SESSION_COOKIE } from '../src/app.js';
 import { pgliteDatabase } from '../src/db.js';
 import { defaultDeps } from '../src/deps.js';
 import { SecretBox } from '../src/security/crypto.js';
@@ -12,7 +12,8 @@ import { totp } from '../src/security/totp.js';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
 import { allows, type Can, PAGES, type PageKey, railItems, SEARCH_SOURCES, searchSources, type SearchSource } from '@/lib/access';
 
-// The access matrix: every role against every route family, page, rail item and command-bar search.
+// The access matrix: every role against every company route (a route the app registers without a row
+// here fails the coverage test), page, rail item and command-bar search.
 // Expectations come from SYSTEM_ROLES (the API's source of truth) and the web's lib/access.ts, never
 // from what the server happens to answer, so a change on either side that lets the two drift fails
 // here. The same table is written out in docs/DECISIONS.md (17 Dec 2026).
@@ -23,6 +24,8 @@ const nowMs = Date.parse('2026-12-17T08:00:00Z');
 const X = '00000000-0000-4000-8000-000000000000';
 let pg: PGlite;
 let app: FastifyInstance;
+/** The route each request of the coverage check reached, by the row number it carried. */
+const reached = new Map<string, string>();
 
 class Client {
   cookie?: string;
@@ -80,6 +83,11 @@ beforeAll(async () => {
   pg = new PGlite();
   for (const m of migrations()) await pg.exec(m.sql);
   app = buildApp(defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { now: () => new Date(nowMs), passwordParams: FAST }));
+  // Which registered route a request reached, whatever it answered (onSend runs for refusals too).
+  app.addHook('onSend', async (req) => {
+    const row = req.headers['x-matrix-row'];
+    if (typeof row === 'string') reached.set(row, `${req.method} ${req.routeOptions.url ?? '(no route)'}`);
+  });
   await app.ready();
 });
 afterAll(async () => {
@@ -152,7 +160,7 @@ describe('the access matrix', () => {
   });
 
   // ---------------------------------------------------------------- API
-  // One read and one write (at least) for every module, and every route family. Writes carry an empty
+  // Every company route the app registers, at least once. Writes carry an empty
   // body or an id that doesn't exist, so an allowed call stops at 400 or 404 and changes nothing;
   // a refused one must stop at 403 first, before anything is looked up or checked.
   const ROUTES: [string, string, ApiRule, unknown?][] = [
@@ -244,6 +252,40 @@ describe('the access matrix', () => {
     ['GET', '/imports', (r) => r.isOwner || has(r, 'settings:edit')],
     ['POST', '/imports/clients/preview', (r) => (r.isOwner || has(r, 'settings:edit')) && has(r, 'clients:create'), {}],
     ['POST', '/imports/opening-balances/reverse', 'owner', {}],
+    ['GET', '/imports/templates/clients', (r) => r.isOwner || has(r, 'settings:edit')],
+    ['POST', '/imports/clients/confirm', (r) => (r.isOwner || has(r, 'settings:edit')) && has(r, 'clients:create'), {}],
+
+    // Added after the security review of UI round 2 (M3): every route the table missed.
+    // Your own record, leave and payslips, through the link: someone not linked gets 404, never 403.
+    ['GET', '/people/me', 'member'], ['POST', '/people/me/leave', 'member', {}], ['POST', `/people/me/leave/${X}/cancel`, 'member'],
+    ['GET', `/people/me/payslips/${X}`, 'member'],
+    ['DELETE', `/payroll/runs/${X}/items/${X}`, { all: ['payroll:create', 'hr:view'] }],
+    // The brand's pictures: changed by the owner (or their brand manager), shown to everyone.
+    ['PUT', '/settings/logo', 'owner', {}], ['PUT', '/settings/letterhead', 'owner', {}], ['PUT', '/settings/background', 'owner', {}],
+    ['DELETE', '/settings/background', 'owner'], ['PUT', '/settings/payments/mpesa', 'owner', {}],
+    ['GET', '/logo', 'member'], ['GET', '/background', 'member'], ['GET', `/letterheads/${X}/first`, 'member'],
+    // Receipt photos: for a claim, anyone (their own claim); for a petty-cash voucher, pettycash:create.
+    ['POST', '/receipt-photos', 'member', { kind: 'claim' }], ['POST', '/receipt-photos', 'pettycash:create', { kind: 'voucher' }],
+    ['GET', `/receipt-photos/${X}`, 'member'], ['GET', `/claims/${X}`, 'member'],
+    ['PUT', `/crm/stages/${X}`, 'crm:admin', {}], ['GET', '/crm/leads/duplicates?email=a@b.co', 'crm:view'],
+    ['GET', '/quotes/next-number', 'invoices:view'], ['POST', `/documents/invoice/${X}/shared`, 'invoices:create', { channel: 'email' }],
+    ['POST', `/recurring-invoices/${X}/resume`, 'invoices:edit'], ['POST', `/recurring-invoices/${X}/end`, 'invoices:edit'],
+    ['GET', `/recurring-drafts/${X}`, 'invoices:view'],
+    // Tasks and time are everyone's own: whether a task or entry is yours is known only once it is found.
+    ['GET', `/tasks/${X}`, 'member'], ['PUT', `/tasks/${X}`, 'member', {}], ['POST', `/tasks/${X}/comments`, 'member', { body: 'Hi' }],
+    ['PUT', `/time/${X}`, 'member', {}], ['DELETE', `/time/${X}`, 'member'],
+    ['GET', '/time/by-person?from=2026-12-01&to=2026-12-07', 'projects:view'],
+    // Files follow their record: a task's for whoever sees it; a project's with projects:view (adding,
+    // projects:edit); a lead's or deal's with crm:view (adding, crm:create). Search, opening and
+    // removing find the file first, so they are everyone's (and 404 when it isn't theirs to see).
+    ['POST', '/attachments', 'member', { on: 'task', id: X, name: 'a.txt', data: 'aGk=' }],
+    ['POST', '/attachments', { all: ['projects:view', 'projects:edit'] }, { on: 'project', id: X, name: 'a.txt', data: 'aGk=' }],
+    ['POST', '/attachments', { all: ['crm:view', 'crm:create'] }, { on: 'deal', id: X, name: 'a.txt', data: 'aGk=' }],
+    ['GET', `/attachments?on=task&id=${X}`, 'member'], ['GET', `/attachments?on=project&id=${X}`, 'projects:view'],
+    ['GET', `/attachments?on=lead&id=${X}`, 'crm:view'], ['GET', `/attachments?on=deal&id=${X}`, 'crm:view'],
+    ['GET', '/attachments/search?q=scope', 'member'], ['GET', `/attachments/${X}/file`, 'member'], ['DELETE', `/attachments/${X}`, 'member'],
+    // The company's space for files: the owner who registered it, alone (review M1).
+    ['GET', '/attachments/space', 'owner'], ['POST', '/attachments/space/free', 'owner'],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
@@ -258,6 +300,39 @@ describe('the access matrix', () => {
       }
     }
     expect(wrong).toEqual([]);
+  });
+
+  /**
+   * Company routes left out of the table above, each with the reason. Nothing else may be left out:
+   * a new route without a row (and so, perhaps, without a permission check) fails the next test.
+   */
+  const EXEMPT: Record<string, string> = {};
+
+  it('covers every company route the app registers, or says why not', async () => {
+    const company = '/v1/companies/:companyId/';
+    // Where each row lands: asked without signing in, so nothing runs past the first check.
+    const covered = new Map<string, string>();
+    const strays: string[] = [];
+    for (const [n, [method, path]] of ROUTES.entries()) {
+      await app.inject({ method: method as 'GET', url: `${base}${path}`, headers: { 'x-matrix-row': String(n) } });
+      const route = reached.get(String(n)) ?? '(no answer)';
+      if (!route.startsWith(`${method} ${company}`)) strays.push(`${method} ${path} reaches ${route}`);
+      else covered.set(route, `${method} ${path}`);
+    }
+    expect(strays, 'rows that reach no company route').toEqual([]);
+
+    const all = registeredRoutes(app).filter((r) => r.url.startsWith(company)).map((r) => `${r.method} ${r.url}`);
+    expect(all.length).toBeGreaterThan(150);
+    const exempt = Object.keys(EXEMPT).map((k) => k.replace(' /', ` ${company}`));
+    const missing = all.filter((r) => !covered.has(r) && !exempt.includes(r));
+    expect(missing, 'company routes with no row in ROUTES and no exemption').toEqual([]);
+    // An exemption names a real route, one the table doesn't already cover, and says why.
+    for (const [k, why] of Object.entries(EXEMPT)) {
+      const r = k.replace(' /', ` ${company}`);
+      expect(all, k).toContain(r);
+      expect(covered.has(r), `${k} is exempt and also in ROUTES`).toBe(false);
+      expect(why.length, k).toBeGreaterThan(20);
+    }
   });
 
   // ---------------------------------------------------------------- web
