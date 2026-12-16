@@ -1,0 +1,83 @@
+/* viz-pipeline: Horizon (open deals by the month they should close) and the board's stage bars and
+   card age. Owned by components/viz/Horizon.tsx and the pipeline page. Colour means status only:
+   --axis money, --critical past its date, --warning-dot waiting on a person (a deal gone cold),
+   --success won. */
+
+.hz { contain: inline-size; display: grid; gap: 10px; }
+.hz-svg { touch-action: pan-y; }
+.hz-svg text { font-size: 11px; fill: var(--ink-muted); }
+
+/* Columns: a quiet hit area each, lit when hovered or picked. */
+.hz-col-hit { fill: transparent; transition: fill var(--t-fast) var(--ease); }
+.hz-col-live { cursor: pointer; }
+.hz-col[data-on] .hz-col-hit { fill: var(--surface); }
+.hz-svg .hz-weighted { font-size: 12px; font-weight: 600; fill: var(--ink); }
+.hz-svg .hz-of { font-size: 11px; fill: var(--ink-muted); }
+.hz-svg .hz-label { font-size: 11.5px; fill: var(--ink-muted); }
+.hz-svg .hz-col[data-on] .hz-label { fill: var(--ink); font-weight: 600; }
+.hz-svg .hz-label-late, .hz-label-late { fill: var(--critical); color: var(--critical); font-weight: 600; }
+.hz-base { stroke: var(--line-strong); stroke-width: 1; shape-rendering: crispEdges; }
+
+/* A deal: its value is the outline, the weighted part the solid rising from the bottom. */
+.hz-block { cursor: pointer; }
+.hz-bg { fill: var(--surface-raised); }
+.hz-fill { fill: var(--axis); transform-box: fill-box; transform-origin: center bottom; transition: transform var(--t-base) var(--ease-out); }
+.hz-outline { fill: none; stroke: var(--axis); stroke-width: 1.5px; }
+.hz-past .hz-fill { fill: var(--critical); }
+.hz-past .hz-outline { stroke: var(--critical); }
+.hz-cold { fill: var(--warning-dot); }
+.hz-svg .hz-name { font-size: 11px; font-weight: 500; fill: var(--ink); pointer-events: none; }
+.hz-svg .hz-name-on { fill: var(--on-axis); }
+.hz-svg .hz-block[data-picked] { stroke: none; }
+.hz-svg .hz-block[data-picked] .hz-outline { stroke: var(--ink); stroke-width: 2px; }
+
+/* The smallest deals of a busy month, pooled: hollow, in muted ink. */
+.hz-pool { cursor: pointer; }
+.hz-pool rect { fill: var(--surface-raised); stroke: var(--ink-muted); stroke-width: 1.5px; }
+.hz-svg .hz-pool text { font-size: 11px; fill: var(--ink-muted); pointer-events: none; }
+
+.hz-key .viz-key svg { overflow: visible; }
+
+/* Narrow: one row per column, each a button that picks its month. */
+.hz-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.hz-row {
+  font: inherit; width: 100%; min-height: 36px; border: 0; border-radius: var(--radius-sm); background: none; color: inherit; cursor: pointer; text-align: left;
+  display: grid; grid-template-columns: 84px max-content minmax(0, 1fr); align-items: center; column-gap: 8px; padding: 6px 8px;
+  transition: background-color var(--t-fast) var(--ease);
+}
+.hz-row:disabled { cursor: default; color: var(--ink-muted); }
+.hz-row:not(:disabled):hover, .hz-row[aria-pressed='true'], .hz-row[data-hot] { background: var(--surface); }
+.hz-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.hz-row-label { font-size: 13px; font-weight: 500; }
+.hz-row-bar { display: block; overflow: visible; }
+.hz-row-value { fill: var(--surface-raised); stroke: var(--axis); stroke-width: 1.5px; }
+.hz-row-weighted { fill: var(--axis); }
+.hz-row-value.hz-past { stroke: var(--critical); }
+.hz-row-weighted.hz-past { fill: var(--critical); }
+.hz-row-figure { text-align: right; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.hz-row-cold { grid-column: 2 / -1; font-size: 12px; color: var(--warning); }
+
+/* ------------------------------------------------------------------ the board */
+
+/* A stage's name picks that stage in Horizon and the table. */
+.crm-col-pick { font: inherit; color: inherit; background: none; border: 0; padding: 2px 6px; margin: -2px -6px; border-radius: var(--radius-sm); cursor: pointer; text-align: left; }
+.crm-col-pick:hover { background: var(--surface-raised); }
+.crm-col-pick[aria-pressed='true'] { background: var(--axis-soft); box-shadow: inset 0 0 0 1px var(--axis); }
+.crm-col-pick:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+/* Under each stage's name: its value against the largest stage's, the solid part weighted. */
+.crm-stagebar { display: block; height: 6px; margin: 4px 0 2px; border-radius: var(--radius-full); background: var(--line); overflow: hidden; }
+.crm-stagebar-value { display: block; height: 100%; border-radius: inherit; transform-origin: left center; background: color-mix(in srgb, var(--axis) 30%, var(--surface-raised)); }
+.crm-stagebar-weighted { display: block; height: 100%; border-radius: inherit; transform-origin: left center; background: var(--axis); }
+.crm-stagebar-won .crm-stagebar-value, .crm-stagebar-won .crm-stagebar-weighted { background: var(--success); }
+.crm-stagebar-lost .crm-stagebar-value { background: color-mix(in srgb, var(--ink-muted) 25%, transparent); }
+.crm-stagebar-lost .crm-stagebar-weighted { background: transparent; }
+
+/* How long a card has sat in its stage; amber words once it has gone cold. */
+.crm-card-age { font-size: 12px; color: var(--ink-muted); }
+.crm-card-cold { color: var(--warning); font-weight: 500; }
+.crm-card[data-hot] { outline-color: color-mix(in srgb, var(--axis) 55%, transparent); }
+
+@media (prefers-reduced-motion: reduce) {
+  .hz-fill, .hz-col-hit, .hz-row { transition: none; }
+}

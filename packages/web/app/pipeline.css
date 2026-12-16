@@ -1,4 +1,4 @@
-/* Pipeline: the board, the close-month strip, activities and the stage editor.
+/* Pipeline: the board, activities and the stage editor (Horizon and the stage bars: viz-pipeline.css).
    Colour means status only: green won, red lost or late, amber today. Data in the action colour. */
 
 .crm-board {
@@ -45,29 +45,6 @@
 .crm-card-moves { display: flex; justify-content: space-between; margin: 0 -6px; }
 .crm-card-moves .btn-icon { min-height: 28px; width: 28px; }
 
-.crm-months ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-.crm-months button {
-  font: inherit;
-  width: 100%;
-  border: 0;
-  background: none;
-  color: inherit;
-  display: grid;
-  grid-template-columns: 90px minmax(0, 1fr) 150px 64px;
-  gap: var(--space-3);
-  align-items: center;
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  text-align: left;
-}
-.crm-months button:hover,
-.crm-months button[aria-pressed='true'] { background: var(--surface); }
-.crm-month-label { font-size: 13px; font-weight: 500; }
-.crm-month-bar { height: 10px; border-radius: var(--radius-full); background: var(--surface); overflow: hidden; }
-.crm-month-bar span { display: block; height: 100%; background: var(--axis); border-radius: inherit; }
-.crm-month-value { text-align: right; font-size: 13px; }
-
 .crm-acts { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .crm-acts li { display: flex; gap: var(--space-3); align-items: flex-start; font-size: 14px; }
 .crm-acts li.done .crm-act-body { color: var(--ink-muted); }
@@ -97,8 +74,6 @@
 
 @media (max-width: 900px) {
   .crm-act-form { grid-template-columns: 1fr 1fr; }
-  .crm-months button { grid-template-columns: 70px minmax(0, 1fr) 120px; }
-  .crm-months button .small { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .crm-card, .crm-col { transition: none; }

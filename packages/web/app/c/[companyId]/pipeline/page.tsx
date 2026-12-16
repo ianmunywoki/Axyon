@@ -1,6 +1,6 @@
 'use client';
 
-import { ChevronLeft, ChevronRight, Contact, Plus, Settings2, SquareKanban, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Contact, Plus, Settings2, SquareKanban } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useMemo, useRef, useState } from 'react';
@@ -8,11 +8,17 @@ import { LostReasonDialog, NewDealDialog } from '@/components/Crm';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
+import { Horizon } from '@/components/viz/Horizon';
+import { PickChip } from '@/components/viz/VizFrame';
 import { api, ApiError } from '@/lib/api';
-import { monthLabel, outcomeTone, type Deal, type Person, type Pipeline, type Stage } from '@/lib/crm';
+import { goneCold, outcomeTone, type Deal, type Person, type Pipeline, type Stage } from '@/lib/crm';
+import { type Pick, useLinked } from '@/lib/linked';
 import { formatDate, formatMoney } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { bucketOf, DEAL_PICKS, dealMatchesPick, dealPickLabel } from '@/lib/viz/horizon';
+import { plural } from '@/lib/viz/format';
+import { usePickFilter } from '@/lib/viz/pick';
 
 const COLUMNS: Record<'title' | 'with' | 'stage' | 'owner' | 'close' | 'value' | 'weighted', Column<Deal & { stagePos: number }>> = {
   title: { value: (d) => d.title },
@@ -23,9 +29,6 @@ const COLUMNS: Record<'title' | 'with' | 'stage' | 'owner' | 'close' | 'value' |
   value: { value: (d) => d.value, first: 'desc' },
   weighted: { value: (d) => d.weighted, first: 'desc' },
 };
-
-const NO_DATE = 'none';
-const closeMonth = (d: Deal) => d.expectedClose?.slice(0, 7) ?? NO_DATE;
 
 export default function PipelinePage() {
   return (
@@ -46,14 +49,28 @@ function PipelineView() {
   const [adding, setAdding] = useState(params.get('new') === '1');
   const [losing, setLosing] = useState<{ deal: Deal; stage: Stage } | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
-  const [month, setMonth] = useState<string | null>(null);
   const [announce, setAnnounce] = useState('');
   const canEdit = can('crm:edit');
   const base = `/c/${companyId}/pipeline`;
 
+  // One pick joins Horizon, the board and the table: a deal, a close month, a stage, or gone cold.
+  const linked = useLinked();
+  const { hover, setHover, setPick } = linked;
+  const today = data?.today ?? '';
+  const stuckDays = data?.stuckDays ?? 30;
   const stages = useMemo(() => data?.stages ?? [], [data]);
-  const deals = useMemo(() => (data?.deals ?? []).filter((d) => !month || (closeMonth(d) === month && d.stage.outcome === 'open')), [data, month]);
+  const picked = usePickFilter(linked, {
+    kinds: DEAL_PICKS,
+    rows: data?.deals,
+    matches: (p, d) => dealMatchesPick(p, d, today, stuckDays),
+    label: (p) => dealPickLabel(p, { deal: (id) => data?.deals.find((d) => d.id === id)?.title ?? null, stage: (id) => stages.find((s) => s.id === id)?.name ?? null }, today),
+    depends: `${today}|${stuckDays}`,
+  });
+  const pick = picked.pick;
+  const deals = useMemo(() => picked.rows ?? [], [picked.rows]);
   const rows = useMemo(() => deals.map((d) => ({ ...d, stagePos: stages.find((s) => s.id === d.stage.id)?.position ?? 0 })), [deals, stages]);
+  /** Whether a deal is in focus: hovered itself (a card, a row, a block), or in a hovered Horizon column. */
+  const hot = (d: Deal) => !!hover && (hover === d.id || (hover.startsWith('month:') && d.stage.outcome === 'open' && bucketOf(d.expectedClose, today) === hover.slice(6)));
   const { sorted, sort, toggle } = useSort('deals', rows, COLUMNS, { key: 'close', dir: 'asc' });
   const body = useRef<HTMLTableSectionElement>(null);
   useRowMotion(body, sorted.map((x) => x.id).join());
@@ -96,19 +113,18 @@ function PipelineView() {
       </p>
 
       {data?.cut && <p className="small muted" role="note" style={{ marginTop: -8 }}>The board and the table show the first 2,000 deals by expected close; the totals above and on each stage count every deal.</p>}
-      {data && <CloseMonths deals={data.deals} month={month} onPick={setMonth} />}
+      {data && (
+        <Horizon deals={data.deals} stages={stages} open={data.open} today={today} stuckDays={stuckDays} linked={linked} onPick={setPick} dealHref={(id) => `${base}/deals/${id}`} />
+      )}
 
       <div className="row-between">
-        <div className="segmented" role="group" aria-label="Show the pipeline as">
-          <button aria-pressed={view === 'board'} onClick={() => setView('board')}>Board</button>
-          <button aria-pressed={view === 'table'} onClick={() => setView('table')}>Table</button>
+        <div className="viz-tools">
+          <div className="segmented" role="group" aria-label="Show the pipeline as">
+            <button aria-pressed={view === 'board'} onClick={() => setView('board')}>Board</button>
+            <button aria-pressed={view === 'table'} onClick={() => setView('table')}>Table</button>
+          </div>
+          <PickChip pick={pick} label={picked.chipLabel} onClear={() => setPick(null)} />
         </div>
-        {month && (
-          <span className="chip">
-            Showing: open deals closing {month === NO_DATE ? 'with no date' : `in ${monthLabel(month)}`}
-            <button type="button" className="link-btn small" aria-label="Show every deal" onClick={() => setMonth(null)} style={{ padding: 0 }}><X size={14} aria-hidden /></button>
-          </span>
-        )}
       </div>
 
       <ErrorNote message={error ?? moveError} />
@@ -122,7 +138,8 @@ function PipelineView() {
           {can('crm:create') && <button className="btn btn-primary" onClick={() => setAdding(true)}>New deal</button>}
         </div>
       ) : view === 'board' ? (
-        <Board stages={stages} deals={deals} totals={month ? null : data?.totals ?? null} canEdit={canEdit} base={base} onMove={move} onAnnounce={setAnnounce} />
+        <Board stages={stages} deals={deals} totals={pick ? null : data?.totals ?? null} canEdit={canEdit} base={base} onMove={move} onAnnounce={setAnnounce}
+          stuckDays={stuckDays} hot={hot} onHover={setHover} pick={pick} onPickStage={(s) => setPick({ kind: 'stage', id: s.id, label: `Deals in ${s.name}` })} />
       ) : (
         <div className="table-wrap">
           <table className="table" aria-busy={loading}>
@@ -139,7 +156,8 @@ function PipelineView() {
             </thead>
             <tbody ref={body}>
               {sorted.map((d) => (
-                <tr key={d.id} data-key={d.id} className="link" onClick={() => router.push(`${base}/deals/${d.id}`)}>
+                <tr key={d.id} data-key={d.id} className="link" data-hot={hot(d) || undefined} onClick={() => router.push(`${base}/deals/${d.id}`)}
+                  onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(d.id); }} onPointerLeave={() => setHover(null)}>
                   <td><Link href={`${base}/deals/${d.id}`}>{d.title}</Link></td>
                   <td>{d.with}{d.client?.code && <span className="code" style={{ display: 'block' }}>{d.client.code}</span>}</td>
                   <td>
@@ -200,7 +218,7 @@ function PipelineView() {
  * dragging, by its arrow buttons, or from the keyboard: Space picks it up, the arrows choose a
  * stage, Space or Enter puts it down, Escape cancels. Enter on a card that isn't picked up opens it.
  */
-function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
+function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce, stuckDays, hot, onHover, pick, onPickStage }: {
   stages: Stage[];
   deals: Deal[];
   /** Every deal's totals from the server; null when the board shows a pick, whose totals are its own. */
@@ -209,6 +227,13 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
   base: string;
   onMove: (deal: Deal, stage: Stage) => void;
   onAnnounce: (s: string) => void;
+  stuckDays: number;
+  /** Whether a card is in focus (hovered here, in Horizon or in the table). */
+  hot: (d: Deal) => boolean;
+  onHover: (id: string | null) => void;
+  pick: Pick | null;
+  /** Show only one open stage's deals, in Horizon and the table too. */
+  onPickStage: (s: Stage) => void;
 }) {
   const router = useRouter();
   const [lifted, setLifted] = useState<{ id: string; target: number } | null>(null);
@@ -246,15 +271,25 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
     }
   };
 
+  // Each stage's value and weighted value, for the bars under the names: on one scale, the largest stage's value.
+  const figures = stages.map((s) => {
+    const inStage = deals.filter((d) => d.stage.id === s.id);
+    const t = totals?.find((x) => x.stageId === s.id);
+    return {
+      count: t ? t.count : inStage.length,
+      value: t ? t.value : inStage.reduce((sum, d) => sum + d.value, 0),
+      weighted: t ? t.weighted : inStage.reduce((sum, d) => sum + d.weighted, 0),
+    };
+  });
+  const largest = Math.max(1, ...figures.map((f) => f.value));
+
   return (
     <div className="crm-board" role="list" aria-label="Deals by stage">
       {stages.map((s, i) => {
         const inStage = deals.filter((d) => d.stage.id === s.id);
-        const t = totals?.find((x) => x.stageId === s.id);
-        const count = t ? t.count : inStage.length;
-        const value = t ? t.value : inStage.reduce((sum, d) => sum + d.value, 0);
-        const weighted = t ? t.weighted : inStage.reduce((sum, d) => sum + d.weighted, 0);
+        const { count, value, weighted } = figures[i]!;
         const target = lifted && lifted.target === i;
+        const stagePicked = pick?.kind === 'stage' && pick.id === s.id;
         return (
           <section
             key={s.id}
@@ -278,9 +313,17 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
             <header className="crm-col-head">
               <h2 id={`st-${s.id}`} className="crm-col-name">
                 {s.outcome !== 'open' && <span className={`dot crm-dot tone-${outcomeTone(s.outcome)}`} aria-hidden />}
-                {s.name}
-                {s.outcome === 'open' && <span className="code"> · {s.probability}%</span>}
+                {s.outcome === 'open' ? (
+                  <button type="button" className="crm-col-pick" aria-pressed={stagePicked} title={stagePicked ? 'Show every stage again' : `Show only ${s.name} in Horizon and the table`} onClick={() => onPickStage(s)}>
+                    {s.name}<span className="code"> · {s.probability}%</span>
+                  </button>
+                ) : s.name}
               </h2>
+              <span className={`crm-stagebar crm-stagebar-${s.outcome}`} aria-hidden>
+                <span className="crm-stagebar-value viz-move" style={{ transform: `scaleX(${value / largest})` }}>
+                  <span className="crm-stagebar-weighted viz-move" style={{ transform: `scaleX(${value ? weighted / value : 0})` }} />
+                </span>
+              </span>
               <p className="small muted">
                 {count} · <span className="figure">{formatMoney(value)}</span>
                 {s.outcome === 'open' && value > 0 && <> · weighted <span className="figure">{formatMoney(weighted)}</span></>}
@@ -295,9 +338,12 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
                   <li key={d.id}>
                     <article
                       className={`crm-card${up ? ' crm-card-up' : ''}`}
+                      data-hot={hot(d) || undefined}
+                      onPointerEnter={(e) => { if (e.pointerType !== 'touch') onHover(d.id); }}
+                      onPointerLeave={() => onHover(null)}
                       tabIndex={0}
                       aria-roledescription="deal"
-                      aria-label={`${d.title}, ${d.with}, ${formatMoney(d.value)}${d.expectedClose ? `, closing ${formatDate(d.expectedClose)}` : ''}`}
+                      aria-label={`${d.title}, ${d.with}, ${formatMoney(d.value)}${d.expectedClose ? `, closing ${formatDate(d.expectedClose)}` : ''}${d.stage.outcome === 'open' ? `, ${plural(d.daysInStage, 'day')} in this stage${d.nextDue === null ? ', no next step' : ''}${goneCold(d, stuckDays) ? ', gone cold' : ''}` : ''}`}
                       aria-describedby={canEdit ? 'crm-board-help' : undefined}
                       draggable={canEdit}
                       onDragStart={(e) => {
@@ -318,6 +364,11 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
                         <span className="figure">{formatMoney(d.value)}</span>
                         <span className="small muted">{d.expectedClose ? formatDate(d.expectedClose) : 'No date'}</span>
                       </span>
+                      {d.stage.outcome === 'open' && (
+                        <span className={`crm-card-age${goneCold(d, stuckDays) ? ' crm-card-cold' : ''}`}>
+                          {plural(d.daysInStage, 'day')} here{d.nextDue === null && ' · No next step'}
+                        </span>
+                      )}
                       {d.stage.outcome === 'lost' && d.lostReason && <span className="small muted">{d.lostReason}</span>}
                       {d.quote && <span className="small muted">Quote {d.quote.number}</span>}
                       {canEdit && (
@@ -344,44 +395,5 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
       })}
       <p id="crm-board-help" className="sr-only">Space picks the deal up; the left and right arrows choose a stage; Space puts it down; Escape cancels. Enter opens the deal. Each deal also has buttons to move it back or on, and its page can move it to any stage.</p>
     </div>
-  );
-}
-
-/**
- * Open deals by the month they are expected to close: one bar per month, its length the value.
- * Picking a month shows only those deals on the board and in the table, whose totals then match it.
- */
-function CloseMonths({ deals, month, onPick }: { deals: Deal[]; month: string | null; onPick: (m: string | null) => void }) {
-  const open = deals.filter((d) => d.stage.outcome === 'open');
-  if (open.length === 0) return null;
-  const by = new Map<string, { value: number; count: number }>();
-  for (const d of open) {
-    const k = closeMonth(d);
-    const e = by.get(k) ?? { value: 0, count: 0 };
-    e.value += d.value;
-    e.count += 1;
-    by.set(k, e);
-  }
-  const months = [...by.keys()].sort((a, b) => (a === NO_DATE ? 1 : b === NO_DATE ? -1 : a.localeCompare(b)));
-  const max = Math.max(1, ...[...by.values()].map((v) => v.value));
-  return (
-    <section className="card crm-months" aria-labelledby="crm-months-h">
-      <h2 className="heading" id="crm-months-h">When open deals are expected to close</h2>
-      <ul>
-        {months.map((m) => {
-          const v = by.get(m)!;
-          return (
-            <li key={m}>
-              <button type="button" aria-pressed={month === m} onClick={() => onPick(month === m ? null : m)}>
-                <span className="crm-month-label">{m === NO_DATE ? 'No date' : monthLabel(m)}</span>
-                <span className="crm-month-bar" aria-hidden><span style={{ width: `${Math.max(2, (v.value / max) * 100)}%` }} /></span>
-                <span className="figure crm-month-value">{formatMoney(v.value)}</span>
-                <span className="small muted">{v.count} deal{v.count === 1 ? '' : 's'}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
   );
 }

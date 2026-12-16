@@ -7,11 +7,15 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import { SpendTabs } from '@/components/SpendTabs';
+import { FLOAT_PICKS, FloatLine, movementMatchesPick, voucherMatchesPick } from '@/components/viz/FloatLine';
+import { PickChip } from '@/components/viz/VizFrame';
 import { api, ApiError } from '@/lib/api';
+import { useLinked } from '@/lib/linked';
 import { formatDate, formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { type BoxDetail, type CashCount, type Movement, type PettyBox, receiptUrl, uploadReceipt, type Voucher, VOUCHER_STATUS } from '@/lib/pettycash';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { usePickFilter } from '@/lib/viz/pick';
 
 const VOUCHER_COLS: Record<'number' | 'date' | 'payee' | 'what' | 'amount' | 'status', Column<Voucher>> = {
   number: { value: (v) => v.number, first: 'desc' },
@@ -46,8 +50,41 @@ export default function PettyCashPage() {
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const vouchers = useSort('petty-vouchers', box?.vouchers, VOUCHER_COLS, { key: 'date', dir: 'desc' });
-  const moves = useSort('petty-moves', box?.movements, MOVE_COLS, { key: 'date', dir: 'desc' });
+  // The Float Line and the two tables share one pick: a movement, or a day.
+  const linked = useLinked();
+  const { hover, setHover, setPick } = linked;
+  const picked = usePickFilter(linked, {
+    kinds: FLOAT_PICKS,
+    rows: box?.movements,
+    matches: movementMatchesPick,
+    label: (p) => (p.kind === 'move' ? box?.movements.find((m) => m.id === p.id)?.memo ?? null : p.kind === 'day' ? formatDate(p.id) : null),
+    depends: box?.id,
+  });
+  const pick = picked.pick;
+  const shownVouchers = useMemo(
+    () => (box && pick ? box.vouchers.filter((v) => voucherMatchesPick(pick, v, box.movements)) : box?.vouchers),
+    [box, pick],
+  );
+  // Another box: a movement or day picked in the last one means nothing here.
+  const lastBox = useRef<string | null>(null);
+  useEffect(() => {
+    if (!box) return;
+    if (lastBox.current && lastBox.current !== box.id && linked.pick) setPick(null);
+    lastBox.current = box.id;
+  }, [box, linked.pick, setPick]);
+  /** Whether a movement is in focus: hovered (a mark, a row) or on a hovered day. */
+  const moveHot = (m: Movement) => hover === `m:${m.id}` || hover === `day:${m.date}`;
+  const voucherHot = (v: Voucher) =>
+    (v.status === 'awaiting_approval' && hover === 'wait') || hover === `day:${v.date}` || !!box?.movements.some((m) => m.sourceId === v.id && m.kind === 'voucher' && hover === `m:${m.id}`);
+  const hoverVoucher = (v: Voucher | null) => {
+    if (!v) return setHover(null);
+    if (v.status === 'awaiting_approval') return setHover('wait');
+    const m = box?.movements.find((x) => x.sourceId === v.id && x.kind === 'voucher');
+    setHover(m ? `m:${m.id}` : null);
+  };
+
+  const vouchers = useSort('petty-vouchers', shownVouchers, VOUCHER_COLS, { key: 'date', dir: 'desc' });
+  const moves = useSort('petty-moves', picked.rows, MOVE_COLS, { key: 'date', dir: 'desc' });
   const vBody = useRef<HTMLTableSectionElement>(null);
   const mBody = useRef<HTMLTableSectionElement>(null);
   useRowMotion(vBody, vouchers.sorted.map((v) => v.id).join());
@@ -132,6 +169,9 @@ export default function PettyCashPage() {
           </p>
           <p className="small muted">Vouchers above {formatMoney(box.approvalThreshold)} need someone else’s approval.{boxes.length === 1 && can('pettycash:create') && <> <button className="link-btn" onClick={() => setSheet('box')}>Add another box</button></>}</p>
 
+          <FloatLine box={box} today={todayIso()} linked={linked} onPick={setPick} onShowVoucher={(v) => setSheet({ voucher: v })}
+            topUp={can('pettycash:create') ? () => setSheet('topup') : null} />
+
           {(waiting.length > 0 || countsWaiting.length > 0) && (
             <section className="card stack" aria-labelledby="pc-wait">
               <h2 className="heading" id="pc-wait" style={{ fontSize: 15 }}>Waiting for approval</h2>
@@ -154,7 +194,10 @@ export default function PettyCashPage() {
             </section>
           )}
 
-          <h2 className="heading" style={{ fontSize: 15 }}>Vouchers</h2>
+          <div className="row-between">
+            <h2 className="heading" style={{ fontSize: 15 }}>Vouchers</h2>
+            <PickChip pick={pick} label={picked.chipLabel} onClear={() => setPick(null)} />
+          </div>
           {box.vouchers.length === 0 ? (
             <div className="card empty"><p className="muted">No money paid out of {box.name} yet.</p></div>
           ) : (
@@ -172,7 +215,8 @@ export default function PettyCashPage() {
                 </thead>
                 <tbody ref={vBody}>
                   {vouchers.sorted.map((v) => (
-                    <tr key={v.id} data-key={v.id} className="link" onClick={() => setSheet({ voucher: v })}>
+                    <tr key={v.id} data-key={v.id} className="link" onClick={() => setSheet({ voucher: v })} data-hot={voucherHot(v) || undefined}
+                      onPointerEnter={(e) => { if (e.pointerType !== 'touch') hoverVoucher(v); }} onPointerLeave={() => hoverVoucher(null)}>
                       <td className="mono small"><button className="link-btn" onClick={(e) => { e.stopPropagation(); setSheet({ voucher: v }); }}>{v.number}</button></td>
                       <td className="small">{formatDate(v.date)}</td>
                       <td>{v.payee}</td>
@@ -210,7 +254,8 @@ export default function PettyCashPage() {
                 </thead>
                 <tbody ref={mBody}>
                   {moves.sorted.map((m) => (
-                    <tr key={m.id} data-key={m.id}>
+                    <tr key={m.id} data-key={m.id} data-hot={moveHot(m) || undefined}
+                      onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(`m:${m.id}`); }} onPointerLeave={() => setHover(null)}>
                       <td className="small">{formatDate(m.date)}</td>
                       <td>{m.memo}</td>
                       <td className="num figure">{m.amount > 0 ? formatMoney(m.amount) : ''}</td>
