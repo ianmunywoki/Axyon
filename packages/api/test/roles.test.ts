@@ -176,7 +176,10 @@ describe('roles', () => {
     expect((await owner.post(`${base}/roles`, { name: 'owner' })).body.error.code).toBe('INVALID_NAME');
     expect((await owner.post(`${base}/roles`, { name: 'x' })).body.error.code).toBe('INVALID_NAME');
     expect((await owner.post(`${base}/roles`, { name: '<b>Boss</b>' })).body.error.code).toBe('INVALID_NAME');
-    expect((await owner.post(`${base}/roles`, { name: 'Viewer' })).status).toBe(409);
+    // Standard names, look-alikes and invisible characters are refused (review of PR 38, L2).
+    for (const name of ['Viewer', 'accountant', '\u039fwner', 'Owner\u200b', 'Pay\u200broll', 'Caf\u00e9 staff']) {
+      expect((await owner.post(`${base}/roles`, { name })).body.error.code, JSON.stringify(name)).toBe('INVALID_NAME');
+    }
     expect((await accountant.c.post(`${base}/roles`, { name: 'Office manager' })).status).toBe(403);
 
     const made = await owner.post(`${base}/roles`, { name: 'Office  manager', copyFrom: await roleId('Purchases') });
@@ -185,6 +188,8 @@ describe('roles', () => {
     expect((await owner.post(`${base}/roles`, { name: 'Copy owner', copyFrom: await roleId('Owner') })).status).toBe(400);
     const renamed = await owner.put(`${base}/roles/${made.body.id}`, { name: 'Office admin', grants: ['bills:view', 'bills:create', 'pettycash:view', 'pettycash:create'] });
     expect(renamed.body).toMatchObject({ name: 'Office admin', grants: ['bills:create', 'bills:view', 'pettycash:create', 'pettycash:view'] });
+    // One name per company, whatever the case.
+    expect((await owner.post(`${base}/roles`, { name: 'office ADMIN' })).status).toBe(409);
     // Custom roles have no recommended setting.
     expect((await owner.post(`${base}/roles/${made.body.id}/reset`)).body.error.code).toBe('NOT_STANDARD');
 
@@ -229,6 +234,18 @@ describe('roles', () => {
     // What the owner may do, the database allows.
     expect(await refused(ownerId, add, [companyId, viewerRole])).toBe('');
     await owner.post(`${base}/roles/${viewerRole}/reset`);
+
+    // Who holds a role is guarded too (review of PR 38, M1): nobody takes the Owner role for
+    // themselves, removes the owner, adds a membership, or gives a role beyond their own.
+    const accRole = await roleId('Accountant');
+    expect(await refused(accountant.id, `update memberships set role_id = $1 where user_id = $2`, [ownerRole, accountant.id])).toBe('42501');
+    expect(await refused(partner.id, `update memberships set status = 'removed' where user_id = $1`, [ownerId])).toBe('42501');
+    expect(await refused(partner.id, `insert into memberships (company_id, user_id, role_id) values ($1, $2, $3)`, [companyId, partner.id, accRole])).toBe('42501');
+    expect(await refused(accountant.id, `update memberships set role_id = $1 where user_id = $2`, [accRole, viewer.id])).toBe('42501');
+    // The partner holds users:edit and every grant, but only the company's owner gives the Owner role.
+    expect(await refused(partner.id, `update memberships set role_id = $1 where user_id = $2`, [ownerRole, viewer.id])).toBe('42501');
+    expect(await refused(partner.id, `update memberships set role_id = $1 where user_id = $2`, [accRole, viewer.id])).toBe('');
+    expect(await refused(ownerId, `update memberships set role_id = $1 where user_id = $2`, [await roleId('Viewer'), viewer.id])).toBe('');
   });
 
   it('asks the owner to review access every 90 days once there is a team, and records the review', async () => {
@@ -291,6 +308,13 @@ describe('separation of duties on bills, and the daily share of space for files'
     // Someone else pays theirs; the owner may pay their own.
     expect((await owner.post(`${base}/bills/${theirs.id}/payment`, { date: '2026-11-20', channel: 'bank' })).status).toBe(201);
     expect((await owner.post(`${base}/bills/${mine.id}/payment`, { date: '2026-11-20', channel: 'bank' })).status).toBe(201);
+    // The database says the same (review of PR 38, L5).
+    const fourth = (await books.c.post(`${base}/bills`, bill('WT-4'))).body;
+    const err = await asApp(companyId, books.id, (q) => q(
+      `insert into bill_payments (id, company_id, bill_id, payment_date, channel, amount_minor, wht_minor, journal_entry_id, created_by)
+       select gen_random_uuid(), $1, $2, '2026-11-20', 'bank', 1, 0, journal_entry_id, $3 from bill_payments limit 1`, [companyId, fourth.id, books.id]))
+      .then(() => '', (e: { code?: string }) => e.code ?? 'error');
+    expect(err).toBe('42501');
   });
 
   it('lets the owner alone set each person’s daily share, within 10 MB and the company’s space', async () => {
@@ -388,6 +412,9 @@ describe('approval limits: proposed by one person, co-signed by another', () => 
   });
 
   it('lets the owner change it alone only while nobody else can co-sign, and says so', async () => {
+    // An AI agent holding the Owner role can't sign in, so it doesn't count as a co-signer (review L3).
+    const { rows: agent } = await pg.query<{ id: string }>(`insert into users (email, display_name, is_agent) values ('bea@limits.co.ke', 'Bea', true) returning id`);
+    await pg.query(`insert into memberships (company_id, user_id, role_id) select $1, $2, id from roles where company_id = $1 and name = 'Owner'`, [companyId, agent[0]!.id]);
     const alone = await owner.post(`${base}/approval-limits/journal/changes`, { amount: 40_000_000, reason: 'Back down a little' });
     expect(alone.body.pending).toEqual([]);
     expect(alone.body.history[0]).toMatchObject({ status: 'applied', soleSigner: true, decidedBy: 'Ian Owner' });

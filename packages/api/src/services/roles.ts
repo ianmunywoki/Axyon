@@ -115,11 +115,16 @@ const AREA: Record<Module, string> = {
   settings: 'Settings', users: 'Team', controls: 'Approval limits',
 };
 
+/** Plain Latin letters, digits, spaces and simple punctuation: no look-alike or invisible characters (review of PR 38, L2). */
+const ROLE_NAME = /^[A-Za-z0-9][A-Za-z0-9 .,'&()/-]*$/;
+const STANDARD_NAMES = new Set(SYSTEM_ROLES.map((r) => r.name.toLowerCase()));
+
 function cleanName(input: unknown): string {
-  const name = typeof input === 'string' ? input.trim().replace(/\s+/g, ' ') : '';
+  const name = typeof input === 'string' ? input.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
   if (name.length < 2 || name.length > NAME_MAX) throw badRequest('INVALID_NAME', `Give the role a name of 2 to ${NAME_MAX} characters`);
-  if (/[<>]/.test(name) || /[\u0000-\u001f\u007f]/.test(name)) throw badRequest('INVALID_NAME', 'Use letters, numbers and simple punctuation in the name');
+  if (!ROLE_NAME.test(name)) throw badRequest('INVALID_NAME', 'Use letters, numbers, spaces and simple punctuation in the name');
   if (name.toLowerCase() === 'owner') throw badRequest('INVALID_NAME', 'There is only one Owner role');
+  if (STANDARD_NAMES.has(name.toLowerCase())) throw badRequest('INVALID_NAME', 'That is the name of a standard role. Choose another.');
   return name;
 }
 

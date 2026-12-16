@@ -6,7 +6,7 @@ import { newToken, tokenHash } from '../security/crypto.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
 import { canonicalEmail, domainList, emailAllowed } from '../tenancy.js';
 import { takePasswordCheckSlot } from '../security/throttle.js';
-import { audit } from './books.js';
+import { audit, lockCompany } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { EMAIL, isUuid, optionalText } from './validate.js';
 
@@ -53,6 +53,7 @@ export async function listTeam(sql: Sql, actor: Actor) {
 /** Invite someone by email with a role. Returns the one-time join token: show it once, then only its hash remains. */
 export async function invite(sql: Sql, deps: Deps, actor: Actor, input: { email?: string; roleId?: string }) {
   assertCan(actor, 'users', 'create');
+  await lockCompany(sql, actor.companyId);
   const email = canonicalEmail(deps.tenancy, input?.email);
   if (!EMAIL.test(email) || email.length > 200) throw badRequest('INVALID_EMAIL', 'Enter a valid email address');
   // Checked before anything is looked up. The inviter is signed in, so the domains can be named.
@@ -102,6 +103,11 @@ async function assertRoleWithinReach(sql: Sql, actor: Actor, roleId: string) {
   if (beyond.length) throw forbidden('That role can do things your role cannot. Ask the owner to give it.');
 }
 
+/** Open invitations someone sent stop working when they leave or their role changes. */
+async function revokeInvitationsBy(sql: Sql, userId: string) {
+  await sql.query(`update invitations set revoked_at = now() where invited_by = $1::uuid and accepted_at is null and revoked_at is null`, [userId]);
+}
+
 async function memberRow(sql: Sql, userId: string) {
   if (!isUuid(userId)) throw notFound('Person');
   const { rows } = await sql.query<{ role: string; role_id: string; status: string; is_owner: boolean }>(
@@ -115,6 +121,8 @@ async function memberRow(sql: Sql, userId: string) {
 
 export async function changeRole(sql: Sql, actor: Actor, userId: string, input: { roleId?: string }) {
   assertCan(actor, 'users', 'edit');
+  // One role change at a time, and none while the owner edits or removes a role (review of PR 38, L7).
+  await lockCompany(sql, actor.companyId);
   const m = await memberRow(sql, userId);
   if (m.is_owner) throw forbidden('The owner’s role cannot be changed.');
   if (userId === actor.userId) throw forbidden('You cannot change your own role.');
@@ -126,6 +134,8 @@ export async function changeRole(sql: Sql, actor: Actor, userId: string, input: 
   // Nor change someone who can do more than you.
   await assertRoleWithinReach(sql, actor, m.role_id);
   await sql.query(`update memberships set role_id = $2::uuid where user_id = $1::uuid`, [userId, input.roleId]);
+  // Invitations they sent may give more than their new role can (review of PR 38, L4).
+  await revokeInvitationsBy(sql, userId);
   await audit(sql, actor, 'team.role_changed', 'user', userId, { from: m.role, to: role[0].name });
   return { ok: true };
 }
@@ -133,6 +143,7 @@ export async function changeRole(sql: Sql, actor: Actor, userId: string, input: 
 /** Take someone out of the company. Their sign-in still works for other companies; this one is closed to them at once. */
 export async function removeMember(sql: Sql, actor: Actor, userId: string) {
   assertCan(actor, 'users', 'delete');
+  await lockCompany(sql, actor.companyId);
   const m = await memberRow(sql, userId);
   if (m.is_owner) throw forbidden('The owner cannot be removed.');
   if (userId === actor.userId) throw forbidden('You cannot remove yourself.');
@@ -140,6 +151,7 @@ export async function removeMember(sql: Sql, actor: Actor, userId: string) {
   await assertRoleWithinReach(sql, actor, m.role_id);
   if (m.status !== 'active') throw conflict('NOT_ACTIVE', 'This person has already left');
   await sql.query(`update memberships set status = 'removed' where user_id = $1::uuid`, [userId]);
+  await revokeInvitationsBy(sql, userId);
   await audit(sql, actor, 'team.removed', 'user', userId, { role: m.role });
   return { ok: true };
 }

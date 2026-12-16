@@ -955,6 +955,28 @@ Ian, 17 Dec 2026 (Approvals AP-013): "align with what is considered as best indu
   - The petty cash approval limit still changes with one person (the owner). Put it through the same co-signing.
   - Approval amounts per role (`approval_limit_minor`) are still unused.
 
+- **Security review** (Fable, one round, `168d179`): Critical 0, High 1, Medium 1, Low 9, Info 8. Fixed in this pull request:
+  - **H1**: 0024 created a temporary table, but production gives the migration owner no TEMP right (`deploy/postgres/bootstrap.sql`), so it would have stopped there. It now uses an array of `role:module:action` strings.
+  - **M1**: the database now guards who holds a role (`memberships_guard`).
+    - The app can no longer add a membership; joining runs as the provisioner.
+    - An update changes only a role or a removal, never the owner's membership or one's own.
+    - It needs `users:edit` or `users:delete`, and stays within the actor's reach.
+    - The Owner role is given or taken by the company's owner alone.
+  - **L1**: a stale limit change can now be declined.
+  - **L2**: role names are plain Latin letters, digits and simple punctuation after NFKC, so no look-alikes or invisible characters. They can't be a standard role's name, and they are unique whatever the case (`roles_name_folded`).
+  - **L3**: AI agents don't count as co-signers.
+  - **L4**: someone's open invitations are revoked when they are removed or their role changes.
+  - **L5**: the database refuses a bill payment by whoever recorded the bill (`bill_payments_duties`), the owner excepted, and pins the payment to the person recording it.
+  - **L6**: the provisioner may add roles only to a company with nobody in it yet.
+  - **L7**: invitations, role changes and removals take the company lock.
+  - **L9**: a limit change's id is pinned too, and `file_space_policy.updated_by` must be the person writing.
+- **Left as is** (review L8 and I1 to I8):
+  - Bodyless state changes rely on SameSite=Strict and unguessable ids, as elsewhere.
+  - The database guards read `app.user_id`. They stop application bugs, not someone with free SQL as `axyon_app`.
+  - The owner can take `controls:approve` from everyone else and then change a limit alone. Every step is audited, and the owner is exempt from the journal limit anyway (I2).
+  - Reserved grants come alive when exports are enforced; decide then (I5).
+  - A delegated people manager can't give the standard Accountant role, because of its reserved grants. This fails closed (I8).
+
 ## 2026-12-17 · Library updates, to common practice
 
 Ian, 17 Dec 2026 (AP-014): "For the libraries, updates to what's best according to industry best practices and standards." One pull request instead of eight from Dependabot.

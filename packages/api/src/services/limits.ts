@@ -51,12 +51,12 @@ function changeOut(r: ChangeRow, actor: Actor) {
   };
 }
 
-/** Who else may co-sign: active members, other than `userId`, whose role holds controls:approve. */
+/** Who else may co-sign: active people (AI agents can't sign in), other than `userId`, whose role holds controls:approve. */
 async function otherCosigners(sql: Sql, userId: string): Promise<number> {
   const { rows } = await sql.query<{ n: number }>(
     `select count(distinct m.user_id)::int as n
-       from memberships m join role_permissions rp on rp.role_id = m.role_id and rp.scope = 'all'
-      where m.status = 'active' and m.user_id <> $1::uuid and rp.module = 'controls' and rp.action in ('approve', 'admin')`,
+       from memberships m join role_permissions rp on rp.role_id = m.role_id and rp.scope = 'all' join users u on u.id = m.user_id
+      where m.status = 'active' and m.user_id <> $1::uuid and not u.is_agent and rp.module = 'controls' and rp.action in ('approve', 'admin')`,
     [userId],
   );
   return rows[0]!.n;
@@ -134,8 +134,11 @@ export async function decideLimitChange(sql: Sql, actor: Actor, id: string, inpu
   const c = await changeFor(sql, id);
   if (c.status !== 'pending') throw conflict('ALREADY_DECIDED', 'This change has already been decided');
   if (c.proposed_by === actor.userId) throw forbidden('You proposed this change, so someone else must co-sign it.');
-  // The limit may have moved since (it can't while a change waits, but check rather than trust).
-  if ((await approvalLimit(sql, c.key)) !== Number(c.from_minor)) throw conflict('LIMIT_MOVED', 'The limit has changed since this was proposed. Ask for a fresh proposal.');
+  // Co-signing applies the change to the limit it was proposed against; declining always works
+  // (review of PR 38, L1). The limit can't move while a change waits, but check rather than trust.
+  if (input.approve && (await approvalLimit(sql, c.key)) !== Number(c.from_minor)) {
+    throw conflict('LIMIT_MOVED', 'The limit has changed since this was proposed. Decline it and ask for a fresh proposal.');
+  }
   const status = input.approve ? 'applied' : 'declined';
   await sql.query(
     `update approval_limit_changes set status = $2, decided_by = $3::uuid, decided_at = now(), decision_note = $4 where id = $1::uuid`,
