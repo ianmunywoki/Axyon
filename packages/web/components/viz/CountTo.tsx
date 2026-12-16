@@ -1,0 +1,52 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { useReducedMotion } from '@/lib/linked';
+
+/** How long a figure takes to count from its old value to its new one. */
+export const COUNT_MS = 320;
+
+/** Where a count is at `t` (0 to 1) of the way from `from` to `to`, eased out and whole. */
+export function countAt(from: number, to: number, t: number): number {
+  const k = Math.max(0, Math.min(1, t));
+  const eased = 1 - (1 - k) ** 3;
+  return Math.round(from + (to - from) * eased);
+}
+
+/**
+ * A figure in a total line. On the first render it shows its value as it is; when the value
+ * changes in front of the person (a pick, an approval) it counts from the old figure to the new
+ * one in 320ms. With reduced motion it jumps. Tabular figures, so the line does not jiggle.
+ */
+export function CountTo({ value, format = (n) => n.toLocaleString('en-KE'), className = 'figure' }: {
+  value: number;
+  format?: (n: number) => string;
+  className?: string;
+}) {
+  const reduce = useReducedMotion();
+  const [shown, setShown] = useState(value);
+  // What is on screen now: a change mid-count carries on from there.
+  const now = useRef(value);
+  const frame = useRef(0);
+
+  useEffect(() => {
+    const from = now.current;
+    cancelAnimationFrame(frame.current);
+    if (from === value || reduce || typeof requestAnimationFrame === 'undefined') {
+      now.current = value;
+      setShown(value);
+      return;
+    }
+    const start = performance.now();
+    const step = (at: number) => {
+      const t = (at - start) / COUNT_MS;
+      now.current = countAt(from, value, t);
+      setShown(now.current);
+      if (t < 1) frame.current = requestAnimationFrame(step);
+    };
+    frame.current = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame.current);
+  }, [value, reduce]);
+
+  return <span className={className}>{format(shown)}</span>;
+}
