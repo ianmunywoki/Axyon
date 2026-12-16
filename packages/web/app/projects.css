@@ -17,15 +17,18 @@
 .task-list { display: grid; gap: 2px; }
 .task-row { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 12px; }
 .task-row:hover { background: var(--surface); }
+.task-row { transition: background var(--t-fast) var(--ease); }
 .task-row .task-title { font-weight: 500; color: var(--ink); }
 .task-row .task-meta { font-size: 12.5px; color: var(--ink-muted); }
-.task-row.done .task-title { color: var(--ink-muted); text-decoration: line-through; }
+.task-row.done .task-title { color: var(--ink-muted); background-size: 100% 1px; } /* crossed out by .strike (motion.css) */
+.task-row.is-fresh.done .task-title { animation: strike-in var(--t-slow) var(--ease-out); }
+@keyframes strike-in { from { background-size: 0 1px; color: var(--ink); } }
 .task-status { font-size: 13px; padding: 4px 8px; height: auto; }
 .task-group-title { font-size: 13px; font-weight: 600; color: var(--ink-soft); margin: 14px 0 4px; }
 
 .checklist { display: grid; gap: 6px; }
 .checklist label { display: flex; gap: 10px; align-items: center; }
-.checklist .done { color: var(--ink-muted); text-decoration: line-through; }
+.checklist .done { color: var(--ink-muted); } /* crossed out by .strike (motion.css) */
 
 .comments { display: grid; gap: 12px; }
 .comment { display: grid; gap: 2px; }
@@ -39,4 +42,4 @@
 .timesheet td.empty-day { color: var(--ink-faint, var(--ink-muted)); }
 
 .inline-form { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); align-items: end; }
-.bill-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 12px 14px; border-radius: 14px; background: var(--surface); }
+.bill-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 12px 14px; border-radius: 14px; background: var(--ctl-well, var(--surface)); -webkit-backdrop-filter: var(--ctl-blur, none); backdrop-filter: var(--ctl-blur, none); }

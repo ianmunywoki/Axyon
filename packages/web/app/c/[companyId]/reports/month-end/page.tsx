@@ -12,6 +12,7 @@ import { useRoving } from '@/lib/roving';
 import { useApi } from '@/lib/useApi';
 import { railSummary } from '@/lib/viz/closeRail';
 import '../../../../recurring-month-end.css';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const monthName = (ym: string) => new Date(`${ym}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const lastMonth = (today: string) => {
@@ -46,7 +47,7 @@ const TITLE: Record<MonthEndStepKey, string> = {
 
 export default function MonthEndPage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <MonthEndChecklist />
     </Suspense>
   );

@@ -11,10 +11,11 @@ import { api, ApiError, type BillDetail } from '@/lib/api';
 import { whtLabel } from '@/lib/labels';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
 
 export default function BillPage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <BillView />
     </Suspense>
   );
@@ -30,7 +31,7 @@ function BillView() {
   const base = `/c/${companyId}/spend`;
 
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!b) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!b) return <PageSkeleton />;
 
   return (
     <main className="page page-narrow">

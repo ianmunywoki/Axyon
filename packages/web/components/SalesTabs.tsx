@@ -17,7 +17,7 @@ export function SalesTabs({ companyId }: { companyId: string }) {
     { href: `${base}/recurring`, label: 'Repeating', icon: Repeat },
   ];
   return (
-    <nav className="sales-tabs" aria-label="Sales">
+    <nav className="sales-tabs" aria-label="Sales" style={{ '--tab-vt': 'tab-sales' } as React.CSSProperties}>
       {tabs.map((t) => {
         const Icon = t.icon;
         const on = path === t.href || path.startsWith(`${t.href}/`);

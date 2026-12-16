@@ -6,6 +6,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type BrandControl, type CompanyDetails } from '@/lib/api';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const FRAMEWORKS: Record<string, string> = {
   ifrs_sme: 'IFRS for SMEs',
@@ -26,7 +27,7 @@ export default function CompanyDetailsPage() {
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => setDraft(data ?? null), [data]);
-  if (!draft) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!draft) return <PageSkeleton />;
 
   const f = (k: keyof CompanyDetails) => ({
     value: (draft[k] as string | null) ?? '',

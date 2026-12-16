@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { api, ApiError } from '@/lib/api';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
 
 interface PaymentSettings {
   /** Whether this deployment lets clients pay online at all (AXYON_ONLINE_PAYMENTS). */
@@ -22,7 +23,7 @@ export default function PaymentsSettingsPage() {
   const { companyId } = useParams<{ companyId: string }>();
   const { data, error, setData } = useApi<PaymentSettings>(`/v1/companies/${companyId}/settings/payments`);
   if (error) return <main className="page page-narrow"><ErrorNote message={error} /></main>;
-  if (!data) return <main className="page page-narrow muted" aria-busy>Loading…</main>;
+  if (!data) return <PageSkeleton narrow />;
   return (
     <main className="page page-narrow" style={{ maxWidth: 860 }}>
       <div>

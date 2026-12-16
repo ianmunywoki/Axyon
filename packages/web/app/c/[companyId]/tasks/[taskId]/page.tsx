@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import '@/app/projects.css';
 import { ErrorNote } from '@/components/ErrorNote';
 import { Chip } from '@/components/ProjectTabs';
+import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
 import { formatDate } from '@/lib/money';
 import { PRIORITY, TASK_STATUS, type Priority, type ProjectOptions, type Task, type TaskStatus } from '@/lib/projects';
@@ -22,14 +23,17 @@ export default function TaskPage() {
   const [newItem, setNewItem] = useState('');
   const [editing, setEditing] = useState(false);
 
-  async function save(body: object) {
+  /** Save a change. `shown` is the task as it will look, put on screen at once (a tick, a status). */
+  async function save(body: object, shown?: Detail) {
     setProblem(null);
+    if (shown) setData(shown);
     try {
       await api(path, { method: 'PUT', body });
       setData(await api<Detail>(path));
       return true;
     } catch (err) {
       setProblem(err instanceof ApiError ? err.message : 'The task could not be changed.');
+      if (shown) setData(await api<Detail>(path).catch(() => t));
       return false;
     }
   }
@@ -46,7 +50,7 @@ export default function TaskPage() {
   }
 
   if (error) return <main className="page page-narrow"><Link href={`/c/${companyId}/tasks`} className="small">← My tasks</Link><ErrorNote message={error} /></main>;
-  if (!t) return <main className="page muted">Loading…</main>;
+  if (!t) return <PageSkeleton narrow />;
   const back = t.projectId ? { href: `/c/${companyId}/projects/${t.projectId}`, label: t.projectName } : { href: `/c/${companyId}/tasks`, label: 'My tasks' };
 
   return (
@@ -58,7 +62,7 @@ export default function TaskPage() {
           {t.canEdit && !editing && <button className="btn btn-ghost" onClick={() => setEditing(true)}>Edit</button>}
         </div>
         <div className="project-facts">
-          <Chip {...TASK_STATUS[t.status]} />
+          <Chip key={t.status} {...TASK_STATUS[t.status]} />
           <span>Who <b>{t.assigneeName ?? 'Nobody yet'}</b></span>
           <span>Due <b>{t.dueDate ? formatDate(t.dueDate) : 'No date'}</b></span>
           <span>Priority <b>{PRIORITY[t.priority]}</b></span>
@@ -72,7 +76,7 @@ export default function TaskPage() {
 
       {t.canMove && (
         <label className="field" style={{ maxWidth: 240 }}><span className="label">Status</span>
-          <select className="select" value={t.status} onChange={(e) => save({ status: e.target.value as TaskStatus })}>
+          <select className="select" value={t.status} onChange={(e) => { const status = e.target.value as TaskStatus; void save({ status }, { ...t, status }); }}>
             {(Object.keys(TASK_STATUS) as TaskStatus[]).map((s) => <option key={s} value={s}>{TASK_STATUS[s].label}</option>)}
           </select>
         </label>
@@ -85,8 +89,11 @@ export default function TaskPage() {
           {t.checklist.map((c, i) => (
             <label key={i}>
               <input type="checkbox" checked={c.done} disabled={!t.canMove}
-                onChange={() => save({ checklist: t.checklist.map((x, j) => (j === i ? { ...x, done: !x.done } : x)) })} />
-              <span className={c.done ? 'done' : undefined}>{c.text}</span>
+                onChange={() => {
+                  const checklist = t.checklist.map((x, j) => (j === i ? { ...x, done: !x.done } : x));
+                  void save({ checklist }, { ...t, checklist });
+                }} />
+              <span className={`strike${c.done ? ' done' : ''}`}>{c.text}</span>
               {t.canMove && <button type="button" className="link-btn small" onClick={() => save({ checklist: t.checklist.filter((_, j) => j !== i) })} aria-label={`Remove “${c.text}”`}>Remove</button>}
             </label>
           ))}

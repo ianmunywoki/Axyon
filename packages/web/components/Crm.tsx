@@ -196,6 +196,10 @@ export function Activities({ companyId, on, items, canAdd, canEdit, people, meId
   const [owner, setOwner] = useState(meId);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // A tick shows at once; the list from the server then takes over.
+  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  useEffect(() => setTicked({}), [items]);
+  const isDone = (a: Activity) => ticked[a.id] ?? a.done;
   const today = todayIso();
 
   async function add(e: React.FormEvent) {
@@ -215,10 +219,13 @@ export function Activities({ companyId, on, items, canAdd, canEdit, people, meId
   }
 
   async function tick(a: Activity) {
+    const done = !isDone(a);
+    setTicked((t) => ({ ...t, [a.id]: done }));
     try {
-      await api(`/v1/companies/${companyId}/crm/activities/${a.id}`, { method: 'PUT', body: { done: !a.done } });
+      await api(`/v1/companies/${companyId}/crm/activities/${a.id}`, { method: 'PUT', body: { done } });
       onChange();
     } catch (err) {
+      setTicked(({ [a.id]: _undo, ...rest }) => rest);
       setError(message(err, 'It could not be changed.'));
     }
   }
@@ -232,22 +239,23 @@ export function Activities({ companyId, on, items, canAdd, canEdit, people, meId
       ) : (
         <ul className="crm-acts">
           {items.map((a) => {
-            const late = !a.done && a.dueDate !== null && a.dueDate < today;
-            const isToday = !a.done && a.dueDate === today;
+            const done = isDone(a);
+            const late = !done && a.dueDate !== null && a.dueDate < today;
+            const isToday = !done && a.dueDate === today;
             return (
-              <li key={a.id} className={a.done ? 'done' : undefined}>
+              <li key={a.id} className={done ? 'done' : undefined}>
                 {canEdit ? (
-                  <button type="button" className="crm-tick" aria-pressed={a.done} aria-label={a.done ? `Mark “${a.subject}” not done` : `Mark “${a.subject}” done`} onClick={() => tick(a)}>
-                    {a.done ? <Check size={14} aria-hidden /> : <CircleDot size={14} aria-hidden />}
+                  <button type="button" className="crm-tick" aria-pressed={done} aria-label={done ? `Mark “${a.subject}” not done` : `Mark “${a.subject}” done`} onClick={() => tick(a)}>
+                    {done ? <Check size={14} aria-hidden /> : <CircleDot size={14} aria-hidden />}
                   </button>
                 ) : (
-                  <span className="crm-tick" aria-hidden>{a.done ? <Check size={14} /> : <CircleDot size={14} />}</span>
+                  <span className="crm-tick" aria-hidden>{done ? <Check size={14} /> : <CircleDot size={14} />}</span>
                 )}
                 <span className="crm-act-body">
-                  <b>{activityLabel(a.kind)}</b> · {a.subject}
+                  <b>{activityLabel(a.kind)}</b> · <span className="strike">{a.subject}</span>
                   <span className="small muted" style={{ display: 'block' }}>
                     {a.owner}
-                    {a.dueDate && <> · {a.done ? 'was due' : 'due'} {formatDate(a.dueDate)}</>}
+                    {a.dueDate && <> · {done ? 'was due' : 'due'} {formatDate(a.dueDate)}</>}
                     {late && <span className="chip tone-critical" style={{ marginLeft: 8, height: 20 }}><span className="dot" aria-hidden />Late</span>}
                     {isToday && <span className="chip tone-warning" style={{ marginLeft: 8, height: 20 }}><span className="dot" aria-hidden />Today</span>}
                   </span>

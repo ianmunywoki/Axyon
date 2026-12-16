@@ -20,6 +20,7 @@ import { rovingTarget } from '@/lib/roving';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
 import { usePickFilter } from '@/lib/viz/pick';
+import { CardSkeleton, PageSkeleton } from '@/components/Skeleton';
 
 const COLUMNS: Record<'date' | 'client' | 'invoice' | 'channel' | 'reference' | 'by' | 'amount', Column<ReceivedItem>> = {
   date: { value: (r) => r.date, first: 'desc' },
@@ -39,7 +40,7 @@ const dayLabel = (iso: string, today: string) => {
 
 export default function MoneyInPage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <MoneyIn />
     </Suspense>
   );
@@ -337,7 +338,7 @@ function Received({ list, loading, error, today, base, canCreateInvoice, linked 
           </table>
         </div>
       ) : (
-        <p className="muted" aria-busy>Loading…</p>
+        <CardSkeleton />
       )}
     </section>
   );

@@ -15,6 +15,7 @@ import { DIVISIONS, REVENUE_ACCOUNTS, TERMS, VAT_OPTIONS } from '@/lib/labels';
 import { addDaysIso, formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { useDocAssets } from '@/lib/useDocAssets';
 import { hours as fmtHours, type TimeBill } from '@/lib/projects';
+import { PageSkeleton } from '@/components/Skeleton';
 
 interface Line {
   key: number;
@@ -56,7 +57,7 @@ const VALIDITY = [
 /** The invoice and quote editor: the same lines, VAT and live preview; a quote has a validity instead of terms. */
 export function DocumentEditor({ kind }: { kind: EditorKind }) {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <Editor kind={kind} />
     </Suspense>
   );

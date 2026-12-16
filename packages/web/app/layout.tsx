@@ -7,6 +7,9 @@ import './viz-sales.css';
 import './viz-spend.css';
 import './reports-hub.css';
 import './command.css';
+// Last, so they win: surfaces for controls over the page background, and motion that explains change.
+import './surfaces.css';
+import './motion.css';
 
 export const metadata: Metadata = {
   title: { default: 'Axyon', template: '%s · Axyon' },

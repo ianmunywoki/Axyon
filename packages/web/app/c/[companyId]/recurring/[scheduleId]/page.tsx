@@ -11,13 +11,14 @@ import { api, ApiError, type RecurringSchedule } from '@/lib/api';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import '../../../../recurring-month-end.css';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const STATUS = { active: 'Running', paused: 'Paused', ended: 'Ended' } as const;
 const DRAFT = { ready: 'Ready to check', issued: 'Issued', skipped: 'Skipped' } as const;
 
 export default function SchedulePage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <Schedule />
     </Suspense>
   );

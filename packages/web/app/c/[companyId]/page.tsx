@@ -3,7 +3,9 @@
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
+import { PageSkeleton } from '@/components/Skeleton';
 import type { Attention, HomeData, OpenInvoice } from '@/lib/api';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
@@ -172,8 +174,8 @@ export default function HomePage() {
   }, [h]);
 
   const todos = useMemo(() => (h ? buildTodos(h, base, can('settings:edit'), can('brand:edit')) : []), [h, base, can]);
-  if (error) return <main className="page"><p className="muted">{error}</p></main>;
-  if (!h) return <main className="page muted" aria-busy>Loading your day…</main>;
+  if (error) return <main className="page"><ErrorNote message={error} /></main>;
+  if (!h) return <PageSkeleton />;
 
   const open = todos.filter((t) => !snoozed[t.id]);
   const hour = new Date(Date.now() + 3 * 3_600_000).getUTCHours();

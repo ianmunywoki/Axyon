@@ -12,6 +12,7 @@ import { api, ApiError } from '@/lib/api';
 import { addDaysIso, formatDate, todayIso } from '@/lib/money';
 import { hours, parseHours, type ProjectOptions, type Task, type TimeEntry } from '@/lib/projects';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
 
 interface Week {
   userId: string;
@@ -26,7 +27,7 @@ interface Week {
 const dayName = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', timeZone: 'UTC' });
 
 export default function TimesheetPage() {
-  return <Suspense fallback={<main className="page muted">Loading…</main>}><Timesheet /></Suspense>;
+  return <Suspense fallback={<PageSkeleton />}><Timesheet /></Suspense>;
 }
 
 /** One person's week, Monday to Sunday, and a quick way to log time. */

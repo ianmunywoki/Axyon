@@ -141,3 +141,25 @@ export function parseHours(s: string): number | null {
   const v = Number(s.replace(',', '.').trim());
   return Number.isFinite(v) && v > 0 && v <= 24 && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? v : null;
 }
+
+/** "My tasks": your open tasks by when they are due, and what you finished this week. */
+export interface MyTasks { today: string; overdue: Task[]; dueToday: Task[]; later: Task[]; recentlyDone: Task[] }
+
+/**
+ * My tasks after one task's status changes, shown at once while the server confirms it: the task
+ * moves to the group it now belongs in (first in that group), by the same rules as the server.
+ * An unknown id leaves the list as it was.
+ */
+export function regroupMine(mine: MyTasks, id: string, status: TaskStatus): MyTasks {
+  const all = [...mine.overdue, ...mine.dueToday, ...mine.later, ...mine.recentlyDone];
+  const task = all.find((t) => t.id === id);
+  if (!task) return mine;
+  const moved = { ...task, status };
+  const without = (list: Task[]) => list.filter((t) => t.id !== id);
+  const next: MyTasks = { today: mine.today, overdue: without(mine.overdue), dueToday: without(mine.dueToday), later: without(mine.later), recentlyDone: without(mine.recentlyDone) };
+  const group: keyof Omit<MyTasks, 'today'> = status === 'done' ? 'recentlyDone'
+    : moved.dueDate && moved.dueDate < mine.today ? 'overdue'
+      : moved.dueDate === mine.today ? 'dueToday' : 'later';
+  next[group] = [moved, ...next[group]];
+  return next;
+}

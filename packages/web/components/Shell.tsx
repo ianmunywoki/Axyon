@@ -6,10 +6,13 @@ import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
 import { api, signInRedirect, type Look, type Me } from '@/lib/api';
 import { initials, lookVars } from '@/lib/brand';
+import { DOCK_FOCUS_PEAK, dockTargets, fitPeak, labelOpacity, restHeight, restOffsets, type DockAnchor } from '@/lib/dock';
 import { AxyonLogo } from './AxyonLogo';
+import { AxyonMark } from './AxyonMark';
 import { endSession, onSessionEnd } from '@/lib/session';
 import { watchWideTables } from '@/lib/wideTables';
 import { CommandBar, commandBarShortcut, openCommandBar } from './CommandBar';
+import { PageSkeleton } from './Skeleton';
 import { ThemeSwitch } from './ThemeSwitch';
 
 interface CompanyCtx {
@@ -86,7 +89,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
     };
   }, [menu]);
 
-  if (!me || !look) return <div className="page muted" aria-busy>Loading…</div>;
+  if (!me || !look) return <ShellSkeleton />;
   const company = me.companies.find((c) => c.id === companyId)!;
   const base = `/c/${companyId}`;
   const can = (p: string) => perms.has(p) || perms.has(`${p.split(':')[0]}:admin`);
@@ -117,7 +120,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
 
   return (
     <Ctx.Provider value={{ me, companyId, companyName: company.legalName, look, permissions: perms, can, refreshLook, logoUrl }}>
-      <div className="shell">
+      <div className="shell" data-backdrop={hasBackdrop(look) ? look.pattern : undefined}>
         <nav className="rail" aria-label="Main">
           {logoUrl ? (
             <img className="rail-logo" src={logoUrl} alt={company.legalName} />
@@ -138,50 +141,54 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
               );
             })}
           </RailDock>
+          {/* Search, appearance, settings and your account grow like the menu above; Axyon's mark under them never does. */}
           <div className="rail-foot">
-          <button className="rail-item rail-button" aria-label="Search and go to" aria-keyshortcuts="Meta+K Control+K" onClick={openCommandBar}>
-            <Search size={20} strokeWidth={1.7} aria-hidden />
-            <span className="tip">Search and go to · <SearchKeys /></span>
-          </button>
-          <ThemeSwitch />
-          <Link href={`${base}/settings`} className="rail-item" aria-label="Settings" aria-current={pathname.startsWith(`${base}/settings`) ? 'page' : undefined}>
-            <Settings size={20} strokeWidth={1.7} aria-hidden />
-            <span className="tip">Settings</span>
-          </Link>
-          <div ref={menuRef} style={{ position: 'relative' }}>
-            <button className="avatar" aria-label="Your account" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
-              {initials(me.name)}
-            </button>
-            {menu && (
-              <div className="menu" role="menu">
-                <div style={{ padding: '8px 10px 10px' }}>
-                  <div style={{ fontWeight: 600 }}>{me.name}</div>
-                  <div className="small muted">{me.email}</div>
-                </div>
-                {me.companies.length > 1 && (
-                  <>
-                    <div className="small muted" style={{ padding: '8px 10px 2px' }}>Companies</div>
-                    {me.companies.map((co) => (
-                      <Link key={co.id} role="menuitem" href={`/c/${co.id}`}>
-                        <Building2 size={16} aria-hidden /> <span style={{ flex: 1 }}>{co.legalName}</span>
-                        {co.id === companyId && <Check size={15} aria-hidden />}
-                      </Link>
-                    ))}
-                    <div style={{ height: 1, background: 'var(--line)', margin: '6px 4px' }} />
-                  </>
+            <RailDock path={pathname} anchor="end">
+              <button className="rail-item rail-button dock-item" aria-label="Search and go to" aria-keyshortcuts="Meta+K Control+K" onClick={openCommandBar}>
+                <span className="dock-icon"><Search size={20} strokeWidth={1.7} aria-hidden /></span>
+                <span className="dock-label" aria-hidden>Search</span>
+                <span className="tip">Search and go to · <SearchKeys /></span>
+              </button>
+              <ThemeSwitch />
+              <Link href={`${base}/settings`} className="rail-item dock-item" aria-label="Settings" aria-current={pathname.startsWith(`${base}/settings`) ? 'page' : undefined}>
+                <span className="dock-icon"><Settings size={20} strokeWidth={1.7} aria-hidden /></span>
+                <span className="dock-label" aria-hidden>Settings</span>
+                <span className="tip">Settings</span>
+              </Link>
+              <div ref={menuRef} className="dock-slot">
+                <button className="rail-item rail-button dock-item dock-avatar" aria-label="Your account" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
+                  <span className="dock-icon"><span className="avatar" aria-hidden>{initials(me.name)}</span></span>
+                  <span className="dock-label" aria-hidden>Account</span>
+                  {!menu && <span className="tip">{me.name}</span>}
+                </button>
+                {menu && (
+                  <div className="menu" role="menu">
+                    <div style={{ padding: '8px 10px 10px' }}>
+                      <div style={{ fontWeight: 600 }}>{me.name}</div>
+                      <div className="small muted">{me.email}</div>
+                    </div>
+                    {me.companies.length > 1 && (
+                      <>
+                        <div className="small muted" style={{ padding: '8px 10px 2px' }}>Companies</div>
+                        {me.companies.map((co) => (
+                          <Link key={co.id} role="menuitem" href={`/c/${co.id}`}>
+                            <Building2 size={16} aria-hidden /> <span style={{ flex: 1 }}>{co.legalName}</span>
+                            {co.id === companyId && <Check size={15} aria-hidden />}
+                          </Link>
+                        ))}
+                        <div style={{ height: 1, background: 'var(--line)', margin: '6px 4px' }} />
+                      </>
+                    )}
+                    <Link role="menuitem" href={`${base}/claims`}><HandCoins size={16} aria-hidden /> My claims</Link>
+                    <Link role="menuitem" href={`${base}/settings/security`}><ShieldCheck size={16} aria-hidden /> Sign-in and security</Link>
+                    <button role="menuitem" onClick={signOut}><LogOut size={16} aria-hidden /> Sign out</button>
+                    <div className="menu-axyon"><AxyonLogo kind="symbol" height={16} alt="" /> Axyon by RADD</div>
+                  </div>
                 )}
-                <Link role="menuitem" href={`${base}/claims`}><HandCoins size={16} aria-hidden /> My claims</Link>
-                <Link role="menuitem" href={`${base}/settings/security`}><ShieldCheck size={16} aria-hidden /> Sign-in and security</Link>
-                <button role="menuitem" onClick={signOut}><LogOut size={16} aria-hidden /> Sign out</button>
-                <div className="menu-axyon"><AxyonLogo kind="symbol" height={16} alt="" /> Axyon by RADD</div>
               </div>
-            )}
-          </div>
-          {/* The system's own signature: quiet under the company's logo and menu, full colour on hover. */}
-          <span className="rail-axyon" tabIndex={0} aria-label="Axyon by RADD">
-            <AxyonLogo kind="symbol" height={16} alt="" />
-            <span className="tip">Axyon · by RADD</span>
-          </span>
+            </RailDock>
+            {/* The system's own signature: quiet under the company's logo and menu, full colour on hover. */}
+            <AxyonMark shortcutsHref={`${base}/settings/keyboard`} />
           </div>
         </nav>
         <BrandBackdrop look={look} companyId={companyId} />
@@ -199,21 +206,23 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
 }
 
 /**
- * The main menu, centred on the screen in the rail. With a mouse, icons near the pointer grow
- * like the macOS Dock: 1 + 0.45 x cos^2 of the distance (out to 120px) from each icon's resting
- * centre, so the menu never chases the pointer. Each frame eases 28% of the way to its target,
- * written straight to the elements (no re-render). The nearest icon shows its name underneath;
- * a small pill on the rail's edge marks the page you're on. Keyboard focus grows the focused
- * icon and Up/Down move between them. Off for touch, narrow screens and reduced motion, where
- * the plain tooltip remains.
+ * A group of rail icons that grows like the macOS Dock under a mouse: 1 + 0.45 x cos^2 of the
+ * distance (out to 120px) from each icon's resting centre (lib/dock.ts), so the menu never chases
+ * the pointer. The main menu sits in the middle of the rail and grows from its centre; the group at
+ * the foot grows upwards from its bottom edge, over Axyon's mark, which stays still. Each frame eases
+ * 28% of the way to its target, written straight to the elements (no re-render). The nearest icon
+ * shows its name underneath; a small pill on the rail's edge marks the page you're on. Keyboard focus
+ * grows the focused icon and Up/Down move between them. Off for touch, narrow or short screens and
+ * reduced motion, where the plain tooltip remains.
  */
-function RailDock({ children, path }: { children: React.ReactNode; path: string }) {
+function RailDock({ children, path, anchor = 'centre' }: { children: React.ReactNode; path: string; anchor?: DockAnchor }) {
   const ref = useRef<HTMLDivElement>(null);
   const pill = useRef<HTMLSpanElement>(null);
   const on = useRef(false);
+  const peak = useRef(0);
   const state = useRef({ target: [] as number[], now: [] as number[], near: -1, frame: 0 });
-  const PITCH = 52; // resting slot (48) + gap (4)
-  const RANGE = 120;
+
+  const items = () => Array.from(ref.current?.querySelectorAll<HTMLElement>('.dock-item') ?? []);
 
   const placePill = useCallback(() => {
     const box = ref.current;
@@ -230,19 +239,16 @@ function RailDock({ children, path }: { children: React.ReactNode; path: string 
   }, []);
 
   const tick = useCallback(() => {
-    const box = ref.current;
     const st = state.current;
-    if (!box) return;
-    const els = Array.from(box.querySelectorAll<HTMLElement>('.dock-item'));
     let moving = false;
-    els.forEach((el, i) => {
+    items().forEach((el, i) => {
       const target = st.target[i] ?? 1;
       const cur = st.now[i] ?? 1;
       const next = Math.abs(target - cur) < 0.002 ? target : cur + (target - cur) * 0.28;
       if (next !== target) moving = true;
       st.now[i] = next;
       el.style.setProperty('--s', next.toFixed(4));
-      const label = i === st.near ? Math.min(1, Math.max(0, (next - 1.15) / 0.15)) : 0;
+      const label = i === st.near ? labelOpacity(next) : 0;
       el.style.setProperty('--l', label.toFixed(3));
       el.toggleAttribute('data-near', i === st.near && label > 0.05);
     });
@@ -250,82 +256,100 @@ function RailDock({ children, path }: { children: React.ReactNode; path: string 
     st.frame = moving ? requestAnimationFrame(tick) : 0;
   }, [placePill]);
 
-  const aim = useCallback((pointer: number | null, peak = 0.45) => {
-    const box = ref.current;
-    if (!box) return;
-    const n = box.querySelectorAll('.dock-item').length;
-    const mid = (n - 1) / 2;
+  /** Aim at a pointer `pointer` px from the group's anchor (its centre, or its bottom edge); null to rest. */
+  const aim = useCallback((pointer: number | null, focus = false) => {
     const st = state.current;
-    let best = -1;
-    let bestScale = 1;
-    for (let i = 0; i < n; i++) {
-      let sc = 1;
-      if (pointer !== null) {
-        const d = Math.min(Math.abs(pointer - (i - mid) * PITCH), RANGE);
-        sc = 1 + peak * Math.cos((d / RANGE) * (Math.PI / 2)) ** 2;
-      }
-      st.target[i] = sc;
-      if (sc > bestScale) {
-        bestScale = sc;
-        best = i;
-      }
-    }
-    st.near = best;
+    const { scales, near } = dockTargets(pointer, restOffsets(items().length, anchor), focus ? Math.min(peak.current, DOCK_FOCUS_PEAK) : peak.current);
+    st.target = scales;
+    st.near = near;
     if (!st.frame) st.frame = requestAnimationFrame(tick);
-  }, [tick]);
+  }, [anchor, tick]);
 
   useEffect(() => {
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const mouse = window.matchMedia('(min-width: 901px) and (hover: hover) and (pointer: fine)');
+    const mouse = window.matchMedia('(min-width: 901px) and (min-height: 700px) and (hover: hover) and (pointer: fine)');
     const update = () => {
-      on.current = !calm.matches && mouse.matches;
+      const rail = ref.current?.closest<HTMLElement>('.rail');
+      peak.current = rail ? fitPeak(railFree(rail)) : 0;
+      on.current = !calm.matches && mouse.matches && peak.current > 0;
       ref.current?.toggleAttribute('data-dock', on.current);
+      if (!on.current) aim(null);
+    };
+    const resize = () => {
+      update();
+      placePill();
     };
     update();
     calm.addEventListener('change', update);
     mouse.addEventListener('change', update);
-    window.addEventListener('resize', placePill);
+    window.addEventListener('resize', resize);
+    const st = state.current;
     return () => {
       calm.removeEventListener('change', update);
       mouse.removeEventListener('change', update);
-      window.removeEventListener('resize', placePill);
-      cancelAnimationFrame(state.current.frame);
+      window.removeEventListener('resize', resize);
+      cancelAnimationFrame(st.frame);
     };
-  }, [placePill]);
+  }, [aim, placePill]);
   // The pill slides to the new page's icon.
   useEffect(() => placePill(), [path, placePill]);
 
-  const offsetOf = (el: Element) => {
-    const box = ref.current!;
-    const items = Array.from(box.querySelectorAll('.dock-item'));
-    const i = items.indexOf(el.closest('.dock-item')!);
-    return (i - (items.length - 1) / 2) * PITCH;
+  const anchorY = () => {
+    const r = ref.current!.getBoundingClientRect();
+    return anchor === 'centre' ? r.top + r.height / 2 : r.bottom;
   };
+  const offsetOf = (el: Element) => {
+    const all = items();
+    const i = all.indexOf(el.closest('.dock-item') as HTMLElement);
+    return i < 0 ? null : restOffsets(all.length, anchor)[i]!;
+  };
+  // A menu opened from an icon (appearance, your account) belongs to the group but is not part of the Dock.
+  const inMenu = (t: EventTarget) => t instanceof Element && !!t.closest('.menu');
   return (
     <div
       ref={ref}
-      className="rail-dock"
+      className={`rail-dock rail-dock-${anchor}`}
       onPointerMove={(e) => {
         if (!on.current || e.pointerType !== 'mouse') return;
-        const r = ref.current!.getBoundingClientRect();
-        aim(e.clientY - (r.top + r.height / 2));
+        if (inMenu(e.target)) return aim(null);
+        aim(e.clientY - anchorY());
       }}
       onPointerLeave={() => on.current && aim(null)}
-      onFocus={(e) => on.current && e.target.matches(':focus-visible') && aim(offsetOf(e.target), 0.25)}
+      onFocus={(e) => {
+        if (!on.current || inMenu(e.target) || !e.target.matches(':focus-visible')) return;
+        const at = offsetOf(e.target);
+        if (at !== null) aim(at, true);
+      }}
       onBlur={() => on.current && aim(null)}
       onKeyDown={(e) => {
-        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-        const items = Array.from(ref.current!.querySelectorAll<HTMLElement>('.dock-item'));
-        const i = items.indexOf(document.activeElement as HTMLElement);
+        if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || inMenu(e.target)) return;
+        const all = items();
+        const i = all.indexOf(document.activeElement as HTMLElement);
         if (i < 0) return;
         e.preventDefault();
-        items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]!.focus();
+        all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]!.focus();
       }}
     >
       <span ref={pill} className="rail-pill" aria-hidden />
       {children}
     </div>
   );
+}
+
+/** Space (px) the rail has to spare with every icon at rest: what its icons may grow into. */
+function railFree(rail: HTMLElement): number {
+  const px = (v: string) => parseFloat(v) || 0;
+  const cs = getComputedStyle(rail);
+  const kids = Array.from(rail.children) as HTMLElement[];
+  let used = px(cs.paddingTop) + px(cs.paddingBottom) + Math.max(0, kids.length - 1) * px(cs.rowGap);
+  for (const kid of kids) {
+    const k = getComputedStyle(kid);
+    used += kid.getBoundingClientRect().height + px(k.marginTop) + px(k.marginBottom);
+    // A group that is growing right now counts at its resting height.
+    const docks = kid.matches('.rail-dock') ? [kid] : Array.from(kid.querySelectorAll<HTMLElement>('.rail-dock'));
+    for (const d of docks) used -= d.getBoundingClientRect().height - restHeight(d.querySelectorAll('.dock-item').length);
+  }
+  return rail.clientHeight - used;
 }
 
 /** "⌘K" on a Mac, "Ctrl K" elsewhere: worked out in the browser, after the first render. */
@@ -335,10 +359,25 @@ function SearchKeys() {
   return <>{keys}</>;
 }
 
+/** Whether the company's pattern or picture shows behind the pages (controls and words then get surfaces). */
+const hasBackdrop = (look: Look) => look.pattern !== 'none' && (look.pattern !== 'image' || look.hasBackground);
+
 /** The company's pattern or picture, faint behind the top of every page. Never printed. */
 function BrandBackdrop({ look, companyId }: { look: Look; companyId: string }) {
-  if (look.pattern === 'none' || (look.pattern === 'image' && !look.hasBackground)) return null;
+  if (!hasBackdrop(look)) return null;
   const style: React.CSSProperties = { opacity: look.patternStrength / 100 };
   if (look.pattern === 'image') style.backgroundImage = `url("/v1/companies/${companyId}/background?v=${encodeURIComponent(look.backgroundVersion ?? '')}")`;
   return <div className={`brand-backdrop ${look.pattern}`} style={style} aria-hidden />;
+}
+
+/** While the company and your access load: the rail and a page in outline, not a blank screen. */
+function ShellSkeleton() {
+  return (
+    <div className="shell">
+      <div className="rail rail-skeleton" aria-hidden>
+        <span className="sk sk-logo" />
+      </div>
+      <div className="shell-main"><PageSkeleton /></div>
+    </div>
+  );
 }

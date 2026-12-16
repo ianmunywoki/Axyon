@@ -19,6 +19,7 @@ import {
 } from '@/lib/projects';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const kes = (c: number) => formatMoney(c).replace(/\.00$/, '');
 
@@ -47,7 +48,7 @@ export default function ProjectPage() {
   const today = todayIso();
 
   if (error) return <main className="page"><Link href={`/c/${companyId}/projects`} className="small">← Projects</Link><ErrorNote message={error} /></main>;
-  if (!p) return <main className="page muted">Loading…</main>;
+  if (!p) return <PageSkeleton />;
 
   const share = p.budget ? p.timeValue / p.budget : null;
 

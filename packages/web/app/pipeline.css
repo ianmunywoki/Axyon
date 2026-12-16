@@ -4,14 +4,19 @@
 .crm-board {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(220px, 1fr);
+  grid-auto-columns: minmax(190px, 1fr); /* six stages fit a 1440 laptop screen without scrolling */
   gap: var(--space-3);
   overflow-x: auto;
   padding-bottom: var(--space-2);
   align-items: start;
 }
+/* Columns sit straight on the page: a frosted track of their own (surfaces.css), so the stage names
+   and totals read on any background. The column a card would land in lights up, with a slot. */
 .crm-col {
-  background: var(--surface);
+  background: var(--ctl-well, var(--surface));
+  -webkit-backdrop-filter: var(--ctl-blur, none);
+  backdrop-filter: var(--ctl-blur, none);
+  box-shadow: inset 0 0 0 1px var(--ctl-line, transparent);
   border-radius: var(--radius-lg);
   padding: 14px 12px;
   display: grid;
@@ -19,9 +24,19 @@
   min-height: 160px;
   align-content: start;
   outline: 2px solid transparent;
-  transition: outline-color var(--t-fast) var(--ease);
+  outline-offset: -1px;
+  transition: outline-color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
 }
-.crm-col-over { outline-color: var(--axis); }
+.crm-col-over { outline-color: var(--axis); background: color-mix(in srgb, var(--axis) 8%, var(--surface-raised)); }
+.crm-col-slot .crm-cards::after {
+  content: '';
+  height: 52px;
+  border-radius: var(--radius-md);
+  border: 1.5px dashed color-mix(in srgb, var(--axis) 60%, transparent);
+  background: color-mix(in srgb, var(--axis) 6%, transparent);
+  animation: slot-in var(--t-fast) var(--ease-out);
+}
+@keyframes slot-in { from { opacity: 0; transform: scaleY(0.6); } }
 .crm-col-head { display: grid; gap: 2px; padding: 0 4px; }
 .crm-col-name { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .crm-dot.tone-success { background: var(--success); }
@@ -39,7 +54,9 @@
   transition: transform var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
 }
 .crm-card:focus-visible { outline-color: var(--focus); }
-.crm-card-up { transform: translateY(-2px); box-shadow: var(--pop-shadow); outline-color: var(--axis); }
+.crm-card-up { transform: translateY(-2px) rotate(-0.6deg); box-shadow: var(--pop-shadow); outline-color: var(--axis); }
+.crm-card-dragging { opacity: 0.45; box-shadow: none; }
+.crm-card:active { cursor: grabbing; }
 .crm-card-title { font-weight: 600; font-size: 14px; color: var(--ink); }
 .crm-card-foot { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); }
 .crm-card-moves { display: flex; justify-content: space-between; margin: 0 -6px; }
@@ -78,4 +95,6 @@
 @media (prefers-reduced-motion: reduce) {
   .crm-card, .crm-col { transition: none; }
   .crm-card-up { transform: none; }
+  .crm-col-slot .crm-cards::after { animation: none; }
 }
+.crm-acts li.done .strike { background-size: 100% 1px; } /* crossed out from left to right (motion.css) */

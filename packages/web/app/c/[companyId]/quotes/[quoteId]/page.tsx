@@ -16,13 +16,14 @@ import { issuedAs } from '@/lib/issued';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { useDocAssets } from '@/lib/useDocAssets';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 const stamp = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' });
 
 export default function QuotePage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <Quote />
     </Suspense>
   );
@@ -43,7 +44,7 @@ function Quote() {
   const base = `/c/${companyId}`;
 
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!q) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!q) return <PageSkeleton />;
   const today = todayIso();
   const left = daysBetween(today, q.expiryDate);
   const canAct = can('invoices:edit');

@@ -127,6 +127,8 @@ export default function ClientsPage() {
           <Users size={24} aria-hidden className="muted" />
           <p className="heading">{q || view !== 'all' || pick ? 'Nothing matches' : 'Add your first client'}</p>
           {!q && view === 'all' && !pick && <p className="muted">Each client gets an ID with the year they joined, like CL-26-0001, and their KRA PIN goes on every invoice.</p>}
+          {!q && view === 'all' && !pick && can('clients:create') && <Link className="btn btn-primary" href={`${base}/new`}>New client</Link>}
+          {(q || view !== 'all' || pick) && <button type="button" className="btn" onClick={() => { setQ(''); setView('all'); setPick(null); }}>Show every client</button>}
         </div>
       ) : (
         <div className="table-wrap">

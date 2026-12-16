@@ -23,7 +23,7 @@ export function setTheme(theme: Theme) {
   else document.documentElement.setAttribute('data-theme', theme);
 }
 
-/** The quick light / dark switch in the side rail, just above Settings. */
+/** The quick light / dark switch in the side rail, just above Settings (one of the rail's Dock icons). */
 export function ThemeSwitch() {
   const [theme, setState] = useState<Theme>('system');
   const [open, setOpen] = useState(false);
@@ -45,9 +45,10 @@ export function ThemeSwitch() {
   const current = OPTIONS.find((o) => o.value === theme)!;
   const Icon = current.icon;
   return (
-    <div ref={ref} style={{ position: 'relative' }}>
-      <button className="rail-item rail-button" aria-label={`Appearance: ${current.label}`} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <Icon size={20} strokeWidth={1.7} aria-hidden />
+    <div ref={ref} className="dock-slot">
+      <button className="rail-item rail-button dock-item" aria-label={`Appearance: ${current.label}`} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <span className="dock-icon"><Icon size={20} strokeWidth={1.7} aria-hidden /></span>
+        <span className="dock-label" aria-hidden>Appearance</span>
         {!open && <span className="tip">Appearance</span>}
       </button>
       {open && (

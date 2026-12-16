@@ -13,6 +13,7 @@ import { LEAD_STATUS, outcomeTone, sourceLabel, type Activity, type Deal, type D
 import { COUNTRIES } from '@/lib/labels';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
+import { CardSkeleton } from '@/components/Skeleton';
 
 interface LeadDetail { lead: Lead; deals: Deal[]; activities: Activity[]; duplicates: Duplicate[] }
 
@@ -30,7 +31,7 @@ export default function LeadPage() {
   const base = `/c/${companyId}`;
   const canEdit = can('crm:edit');
 
-  if (!data) return <main className="page page-narrow"><Link href={`${base}/pipeline/leads`} className="small">← Leads</Link><ErrorNote message={error} />{!error && <p className="muted">Loading…</p>}</main>;
+  if (!data) return <main className="page page-narrow"><Link href={`${base}/pipeline/leads`} className="small">← Leads</Link><ErrorNote message={error} />{!error && <CardSkeleton />}</main>;
   const l = data.lead;
 
   async function setStatus(status: Lead['status'], disqualifiedReason?: string) {

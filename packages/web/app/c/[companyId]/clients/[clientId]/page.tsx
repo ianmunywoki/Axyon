@@ -14,6 +14,7 @@ import { CHANNELS, countryName, invoiceStatusRank, termsLabel } from '@/lib/labe
 import { formatDate, formatMoney } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const COLUMNS: Record<'number' | 'issued' | 'due' | 'status' | 'amount' | 'owed', Column<ClientDetail['invoices'][number]>> = {
   number: { value: (i) => i.number },
@@ -26,7 +27,7 @@ const COLUMNS: Record<'number' | 'issued' | 'due' | 'status' | 'amount' | 'owed'
 
 export default function ClientPage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <ClientView />
     </Suspense>
   );
@@ -45,7 +46,7 @@ function ClientView() {
   useRowMotion(body, sorted.map((i) => i.id).join());
 
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!data) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!data) return <PageSkeleton />;
   const { client: c, totals } = data;
   const since = new Date().getFullYear() - c.joinedYear;
 

@@ -18,7 +18,7 @@ export function PeopleTabs({ companyId, linked }: { companyId: string; linked?: 
   ].filter((t) => t.show);
   if (tabs.length < 2) return null;
   return (
-    <nav className="sales-tabs no-print" aria-label="People">
+    <nav className="sales-tabs no-print" aria-label="People" style={{ '--tab-vt': 'tab-people' } as React.CSSProperties}>
       {tabs.map((t) => {
         const Icon = t.icon;
         return (
