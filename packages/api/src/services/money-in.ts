@@ -18,7 +18,8 @@ const day = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en
 
 /**
  * Every payment received, newest first, reversed ones included (marked, and left out of the
- * totals). `last30` is what came in over the last 30 days, counted over every payment, never a cut list.
+ * totals). `last30` is what came in over the last 30 days, counted over every payment, never a cut list;
+ * `arrivals` is the same 30 days (from..to, both counted) by day and method, for the Arrivals picture.
  */
 export async function listPayments(sql: Sql, deps: Deps, actor: Actor, opts: { limit?: number } = {}) {
   assertCan(actor, 'payments', 'view');
@@ -48,6 +49,13 @@ export async function listPayments(sql: Sql, deps: Deps, actor: Actor, opts: { l
     `select count(*)::int as n, coalesce(sum(amount_minor) filter (where reversed_at is null and receipt_date > $1::date), 0)::text as last30 from receipts`,
     [addDays(today, -30)],
   );
+  // The same 30 days by day and method, over every payment (never the cut list), so a picture of
+  // them adds up to last30 whatever the list holds.
+  const { rows: days } = await sql.query<{ date: string; channel: string; amount: string; n: number }>(
+    `select receipt_date::text as date, channel, sum(amount_minor)::text as amount, count(*)::int as n from receipts
+      where reversed_at is null and receipt_date > $1::date group by 1, 2 order by 1, 2`,
+    [addDays(today, -30)],
+  );
   return {
     items: rows.map((r) => ({
       id: r.id,
@@ -71,6 +79,11 @@ export async function listPayments(sql: Sql, deps: Deps, actor: Actor, opts: { l
     truncated,
     last30: Number(sums[0]!.last30),
     asOf: today,
+    arrivals: {
+      from: addDays(today, -29),
+      to: today,
+      byDay: days.map((d) => ({ date: d.date, channel: d.channel, amount: Number(d.amount), count: d.n })),
+    },
   };
 }
 

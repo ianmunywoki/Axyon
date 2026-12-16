@@ -298,7 +298,7 @@ async function addPipeline(ctx: SeedContext): Promise<boolean> {
     ...(x.lead ? { leadId: lead[x.lead] } : { clientId: x.client }),
   }));
   await deal({ title: 'Parcel tracking portal for three branches', lead: 'savanna', value: 1_800_000, close: d.ahead(110), stage: 0, division: 'Technology' });
-  await deal({ title: 'Showroom website and car listings', lead: 'ngong', value: 450_000, close: d.ahead(85), stage: 0, division: 'Digital' });
+  const ngong = await deal({ title: 'Showroom website and car listings', lead: 'ngong', value: 450_000, close: d.ahead(85), stage: 0, division: 'Digital' });
   await deal({ title: 'Managed IT for 40 staff, 12 months', lead: 'lamu', value: 1_260_000, close: d.ahead(60), stage: 1, division: 'Managed Services' });
   const elimu = await deal({ title: 'Student data protection review', lead: 'elimu', value: 650_000, close: d.ahead(45), stage: 1, division: 'Cybersecurity' });
   const tembo = await deal({ title: 'Stock automation with M-Pesa reconciliation', lead: 'tembo', value: 2_400_000, close: d.ahead(30), stage: 2, division: 'Automation & AI' });
@@ -335,6 +335,21 @@ async function addPipeline(ctx: SeedContext): Promise<boolean> {
   await activity({ kind: 'follow_up', subject: 'Chase the signed scope', dealId: elimu.id, dueDate: d.back(3) });
   await activity({ kind: 'follow_up', subject: 'Follow up on the site visit', leadId: lead.lamu, dueDate: d.back(1) });
   await activity({ kind: 'meeting', subject: 'Agree the test window with Peter Kamau', dealId: nyota.id, dueDate: d.ahead(4) });
+
+  // Every deal above was made today. So that the pipeline shows deal age, some have sat in their
+  // stage for weeks (two with no next step, so gone cold), and one is past its expected close.
+  const since = async (id: string, days: number) => {
+    const at = `${d.back(days)}T09:00:00+03:00`;
+    await ctx.pg.query(
+      `update crm_deals set stage_since = $3::timestamptz, created_at = least(created_at, $3::timestamptz) where id = $1::uuid and company_id = $2::uuid`,
+      [id, ctx.companyId, at],
+    );
+  };
+  await since(ngong.id, 52);
+  await since(tembo.id, 41);
+  await since(jamii.id, 34);
+  await since(elimu.id, 12);
+  await ctx.pg.query(`update crm_deals set expected_close = $3::date where id = $1::uuid and company_id = $2::uuid`, [nyota.id, ctx.companyId, d.back(6)]);
   return true;
 }
 
