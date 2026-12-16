@@ -7,9 +7,11 @@ import { useState } from 'react';
 import { BackLink } from '@/components/Connected';
 import { Activities, LeadStatusChip, Modal, NewDealDialog } from '@/components/Crm';
 import { ErrorNote } from '@/components/ErrorNote';
+import { FilesSection } from '@/components/FilesSection';
 import { LeadForm } from '@/components/LeadForm';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError } from '@/lib/api';
+import type { AttachmentList } from '@/lib/attachments';
 import { LEAD_STATUS, outcomeTone, sourceLabel, type Activity, type Deal, type Duplicate, type Lead, type Person, type Stage } from '@/lib/crm';
 import { COUNTRIES } from '@/lib/labels';
 import { formatDate, formatMoney } from '@/lib/money';
@@ -24,6 +26,8 @@ export default function LeadPage() {
   const { data, error, reload } = useApi<LeadDetail>(`/v1/companies/${companyId}/crm/leads/${leadId}`);
   const { data: people } = useApi<Person[]>(`/v1/companies/${companyId}/crm/people`);
   const { data: stages } = useApi<Stage[]>(`/v1/companies/${companyId}/crm/stages`);
+  // Files on the lead, its notes, and its deals.
+  const { data: files, reload: reloadFiles } = useApi<AttachmentList>(`/v1/companies/${companyId}/attachments?on=lead&id=${leadId}`);
   const [editing, setEditing] = useState(false);
   const [disqualifying, setDisqualifying] = useState(false);
   const [converting, setConverting] = useState(false);
@@ -140,8 +144,9 @@ export default function LeadPage() {
       </section>
 
       {people && (
-        <Activities companyId={companyId} on={{ leadId: l.id }} items={data.activities} canAdd={can('crm:create')} canEdit={canEdit} people={people} meId={me.id} onChange={reload} />
+        <Activities companyId={companyId} on={{ leadId: l.id }} items={data.activities} canAdd={can('crm:create')} canEdit={canEdit} people={people} meId={me.id} onChange={reload} files={{ list: files, reload: reloadFiles }} />
       )}
+      <FilesSection companyId={companyId} on={{ on: 'lead', id: l.id }} list={files} onChange={reloadFiles} here="this lead" />
 
       {editing && people && (
         <LeadForm companyId={companyId} people={people} meId={me.id} lead={l} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); }} />

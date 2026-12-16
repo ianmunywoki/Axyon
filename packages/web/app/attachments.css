@@ -1,0 +1,193 @@
+/* Files on comments, notes and records. Calm: motion only for the drop highlight and upload progress. */
+
+/* ----------------------------------------------------------- drop zone */
+
+.attach-zone { position: relative; border-radius: var(--radius-lg); }
+.attach-zone::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: calc(var(--radius-lg) + 4px);
+  border: 2px dashed transparent;
+  pointer-events: none;
+  transition: border-color var(--t-fast) var(--ease-out), background-color var(--t-fast) var(--ease-out);
+}
+.attach-zone[data-over]::after {
+  border-color: var(--action);
+  background-color: color-mix(in srgb, var(--action) 6%, transparent);
+}
+.attach-zone-hint {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--surface-raised) 88%, transparent);
+  color: var(--axis);
+  font-weight: 600;
+  font-size: 14px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+.attach-zone[data-over] .attach-zone-hint { opacity: 1; }
+
+/* -------------------------------------------------- files being added */
+
+.upload-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.upload-item {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 6px 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+.upload-item[data-state='failed'] { border-color: color-mix(in srgb, var(--critical) 45%, transparent); background: var(--critical-soft); }
+.upload-thumb {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  color: var(--ink-muted);
+}
+.upload-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.upload-body { display: grid; gap: 3px; min-width: 0; }
+.upload-name { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.upload-meta { font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+.upload-error { font-size: 12px; line-height: 16px; color: var(--critical); }
+.upload-bar { display: block; height: 3px; border-radius: 99px; background: var(--surface); overflow: hidden; }
+.upload-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--action);
+  transform-origin: left center;
+  transition: transform var(--t-base) var(--ease-out);
+}
+.upload-remove {
+  width: 28px;
+  height: 28px;
+  border-radius: 99px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.upload-remove:hover { background: var(--surface); color: var(--ink); }
+.spin { animation: file-spin 0.9s linear infinite; }
+@keyframes file-spin { to { transform: rotate(360deg); } }
+
+/* ---------------------------------------------------------- posted */
+
+.file-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; margin-top: 6px; }
+.file-thumbs { display: flex; flex-wrap: wrap; gap: 8px; flex-basis: 100%; }
+.file-thumb {
+  width: 120px;
+  height: 90px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface);
+  cursor: zoom-in;
+}
+.file-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.file-thumb:hover { border-color: var(--line-strong); }
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-full);
+  background: var(--surface-raised);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.file-chip:hover { border-color: var(--ink-muted); text-decoration: none; }
+.file-chip-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+.file-chip-size { color: var(--ink-muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.file-icon { flex: none; color: var(--ink-soft); }
+
+/* A comment box with its files and buttons. */
+.composer { display: grid; gap: 8px; }
+.composer .attach-zone > textarea { display: block; width: 100%; }
+.composer-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+
+/* ------------------------------------------------------------- table */
+
+.files-table .file-name-cell { display: flex; align-items: center; gap: 8px; height: 48px; min-width: 0; }
+.files-table .file-name { max-width: 340px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; padding: 0; font-weight: 500; color: var(--axis); }
+.files-table .file-from { max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ------------------------------------------------------------ viewer */
+
+dialog.file-viewer {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: rgba(10, 10, 12, 0.92);
+  color: var(--ink);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+dialog.file-viewer:not([open]) { display: none; }
+dialog.file-viewer::backdrop { background: transparent; }
+.file-viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--line);
+}
+.file-viewer-title { flex: 1; min-width: 0; display: grid; gap: 1px; font-size: 13px; }
+.file-viewer-title b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.file-viewer-title .muted { font-size: 12px; }
+.file-viewer-stage { position: relative; display: grid; place-items: center; min-height: 0; padding: 16px 72px; }
+.file-viewer-img { max-width: 100%; max-height: calc(100vh - 100px); object-fit: contain; border-radius: 6px; background: #fff; }
+.file-viewer-step {
+  position: absolute;
+  top: 50%;
+  translate: 0 -50%;
+  width: 44px;
+  height: 44px;
+  border-radius: 99px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.file-viewer-step.prev { left: 14px; }
+.file-viewer-step.next { right: 14px; }
+.file-viewer-pdf { width: min(920px, 100%); height: 100%; overflow: auto; display: grid; align-content: start; justify-items: center; gap: 12px; color: #e8e8ec; }
+.file-viewer-pdf .muted { color: #c4c7ce; }
+.file-viewer-pages { width: 100%; display: grid; gap: 12px; justify-items: center; }
+.file-viewer-pages canvas { max-width: 100%; height: auto; border-radius: 4px; box-shadow: 0 2px 14px rgba(0, 0, 0, 0.4); background: #fff; }
+@media (max-width: 720px) {
+  .file-viewer-stage { padding: 12px; }
+  .file-viewer-step { top: auto; bottom: 14px; translate: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attach-zone::after, .attach-zone-hint, .upload-bar > span { transition: none; }
+  .spin { animation: none; }
+}

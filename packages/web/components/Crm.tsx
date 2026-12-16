@@ -1,10 +1,13 @@
 'use client';
 
 import { Check, CircleDot } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AttachButton, AttachZone, FileChips, UploadList, useFileUploads } from '@/components/Attachments';
 import { ClientPicker } from '@/components/ClientPicker';
 import { ErrorNote } from '@/components/ErrorNote';
 import { api, ApiError, type ClientSummary } from '@/lib/api';
+import { viewable, type Attachment, type AttachmentList } from '@/lib/attachments';
+import { FileViewer } from '@/components/FileViewer';
 import { ACTIVITY_KINDS, activityLabel, LEAD_STATUS, type Activity, type Deal, type Lead, type LeadSummary, type Person, type Stage } from '@/lib/crm';
 import { DIVISIONS } from '@/lib/labels';
 import { formatDate, parseMoney, todayIso } from '@/lib/money';
@@ -180,7 +183,7 @@ export function NewDealDialog({ companyId, stages, people, meId, lead, onClose, 
 }
 
 /** Calls, meetings, notes and follow-ups on one lead or deal, with a short form to add one. */
-export function Activities({ companyId, on, items, canAdd, canEdit, people, meId, onChange }: {
+export function Activities({ companyId, on, items, canAdd, canEdit, people, meId, onChange, files }: {
   companyId: string;
   on: { leadId: string } | { dealId: string };
   items: Activity[];
@@ -189,7 +192,22 @@ export function Activities({ companyId, on, items, canAdd, canEdit, people, meId
   people: Person[];
   meId: string;
   onChange: () => void;
+  /** The record's files, to show each note's own and to add files to a new one. */
+  files?: { list: AttachmentList | undefined; reload: () => void };
 }) {
+  // Files for the note being written: added as drafts, posted with it.
+  const target = 'dealId' in on ? { on: 'deal' as const, id: on.dealId } : { on: 'lead' as const, id: on.leadId };
+  const drafts = useFileUploads(companyId, target, { draft: true, existing: files?.list?.drafts });
+  const [viewing, setViewing] = useState<{ files: Attachment[]; index: number } | null>(null);
+  const byActivity = useMemo(() => {
+    const m = new Map<string, Attachment[]>();
+    for (const f of [...(files?.list?.files ?? [])].reverse()) if (f.activityId) m.set(f.activityId, [...(m.get(f.activityId) ?? []), f]);
+    return m;
+  }, [files?.list]);
+  const openFile = (a: Activity) => (f: Attachment) => {
+    const list = (byActivity.get(a.id) ?? []).filter(viewable);
+    setViewing({ files: list, index: Math.max(0, list.findIndex((x) => x.id === f.id)) });
+  };
   const [kind, setKind] = useState<Activity['kind']>('follow_up');
   const [subject, setSubject] = useState('');
   const [due, setDue] = useState(todayIso());
@@ -208,9 +226,11 @@ export function Activities({ companyId, on, items, canAdd, canEdit, people, meId
     setBusy(true);
     setError(null);
     try {
-      await api(`/v1/companies/${companyId}/crm/activities`, { method: 'POST', body: { kind, subject: subject.trim(), dueDate: due || null, ownerId: owner, ...on } });
+      await api(`/v1/companies/${companyId}/crm/activities`, { method: 'POST', body: { kind, subject: subject.trim(), dueDate: due || null, ownerId: owner, ...on, ...(drafts.ids.length ? { attachmentIds: drafts.ids } : {}) } });
       setSubject('');
+      drafts.clear();
       onChange();
+      files?.reload();
     } catch (err) {
       setError(message(err, 'It could not be added.'));
     } finally {
@@ -259,6 +279,7 @@ export function Activities({ companyId, on, items, canAdd, canEdit, people, meId
                     {late && <span className="chip tone-critical" style={{ marginLeft: 8, height: 20 }}><span className="dot" aria-hidden />Late</span>}
                     {isToday && <span className="chip tone-warning" style={{ marginLeft: 8, height: 20 }}><span className="dot" aria-hidden />Today</span>}
                   </span>
+                  <FileChips companyId={companyId} files={byActivity.get(a.id) ?? []} onOpen={openFile(a)} />
                 </span>
               </li>
             );
@@ -266,6 +287,7 @@ export function Activities({ companyId, on, items, canAdd, canEdit, people, meId
         </ul>
       )}
       {canAdd && (
+        <AttachZone onFiles={drafts.add} disabled={!files} label="Drop files to add them to this note">
         <form className="crm-act-form" onSubmit={add}>
           <select
             className="input"
@@ -285,9 +307,13 @@ export function Activities({ companyId, on, items, canAdd, canEdit, people, meId
           <select className="input" aria-label="Who" value={owner} onChange={(e) => setOwner(e.target.value)}>
             {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
-          <button className="btn" disabled={busy}>{busy ? 'Adding…' : 'Add'}</button>
+          {files && <AttachButton onFiles={(f) => drafts.add(f)} label="Files" compact />}
+          <button className="btn" disabled={busy || drafts.busy}>{busy ? 'Adding…' : drafts.busy ? 'Adding files…' : 'Add'}</button>
         </form>
+        {files && <UploadList uploads={drafts} />}
+        </AttachZone>
       )}
+      {viewing && <FileViewer companyId={companyId} files={viewing.files} index={viewing.index} onIndex={(index) => setViewing({ ...viewing, index })} onClose={() => setViewing(null)} />}
     </section>
   );
 }

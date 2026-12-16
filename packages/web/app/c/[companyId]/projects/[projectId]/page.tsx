@@ -8,12 +8,14 @@ import '@/app/projects.css';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { BackLink, LinkedCard, LinkedRow } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
+import { FilesSection } from '@/components/FilesSection';
 import { ProjectForm } from '@/components/ProjectForm';
 import { Chip } from '@/components/ProjectTabs';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import { canOpen } from '@/lib/access';
 import { api, ApiError } from '@/lib/api';
+import type { AttachmentList } from '@/lib/attachments';
 import { forClient, type ProjectConnections } from '@/lib/connections';
 import { CHANNELS, STATUS } from '@/lib/labels';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
@@ -49,6 +51,8 @@ export default function ProjectPage() {
   const { data: p, error, reload } = useApi<ProjectDetail>(`/v1/companies/${companyId}/projects/${projectId}`);
   // The client, the deal it came from, its invoices and payments: each only if this person may see it.
   const linked = useApi<ProjectConnections>(`/v1/companies/${companyId}/projects/${projectId}/connections`);
+  // Every file on the project, its tasks and their comments.
+  const { data: files, reload: reloadFiles } = useApi<AttachmentList>(`/v1/companies/${companyId}/attachments?on=project&id=${projectId}`);
   const [editing, setEditing] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const today = todayIso();
@@ -121,6 +125,7 @@ export default function ProjectPage() {
 
       <ErrorNote message={problem} />
       <TasksSection companyId={companyId} project={p} today={today} onChange={refresh} />
+      <FilesSection companyId={companyId} on={{ on: 'project', id: p.id }} list={files} onChange={reloadFiles} here="this project" />
       <TimeSection companyId={companyId} project={p} onChange={refresh} onProblem={setProblem}
         onDraft={(id) => router.push(`/c/${companyId}/invoices/new?timeBill=${id}`)} />
       {p.canBill && p.bills.length > 0 && <BillsSection companyId={companyId} project={p} onChange={refresh} onProblem={setProblem} />}

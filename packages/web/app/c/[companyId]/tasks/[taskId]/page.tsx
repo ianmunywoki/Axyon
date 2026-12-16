@@ -2,13 +2,17 @@
 
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import '@/app/projects.css';
 import { BackLink } from '@/components/Connected';
+import { AttachButton, AttachZone, FileChips, UploadList, useFileUploads } from '@/components/Attachments';
 import { ErrorNote } from '@/components/ErrorNote';
+import { FilesSection } from '@/components/FilesSection';
+import { FileViewer } from '@/components/FileViewer';
 import { Chip } from '@/components/ProjectTabs';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
+import { viewable, type Attachment, type AttachmentList } from '@/lib/attachments';
 import { formatDate } from '@/lib/money';
 import { PRIORITY, TASK_STATUS, type Priority, type ProjectOptions, type Task, type TaskStatus } from '@/lib/projects';
 import { useApi } from '@/lib/useApi';
@@ -23,6 +27,22 @@ export default function TaskPage() {
   const [comment, setComment] = useState('');
   const [newItem, setNewItem] = useState('');
   const [editing, setEditing] = useState(false);
+  // Files: on the task and its comments. A comment's files are added as drafts and posted with it.
+  const { data: files, reload: reloadFiles } = useApi<AttachmentList>(`/v1/companies/${companyId}/attachments?on=task&id=${taskId}`);
+  const drafts = useFileUploads(companyId, { on: 'task', id: taskId }, { draft: true, existing: files?.drafts });
+  const [viewing, setViewing] = useState<{ files: Attachment[]; index: number } | null>(null);
+  const byComment = useMemo(() => {
+    const m = new Map<string, Attachment[]>();
+    for (const f of [...(files?.files ?? [])].reverse()) if (f.commentId) m.set(f.commentId, [...(m.get(f.commentId) ?? []), f]);
+    return m;
+  }, [files]);
+
+  // Arriving from a file's "From" link: bring its comment into view once the thread is there.
+  const loaded = Boolean(t && files);
+  useEffect(() => {
+    const id = loaded ? window.location.hash.slice(1) : '';
+    if (id) document.getElementById(id)?.scrollIntoView({ block: 'center' });
+  }, [loaded]);
 
   /** Save a change. `shown` is the task as it will look, put on screen at once (a tick, a status). */
   async function save(body: object, shown?: Detail) {
@@ -42,9 +62,12 @@ export default function TaskPage() {
   async function addComment(e: React.FormEvent) {
     e.preventDefault();
     setProblem(null);
+    if (!comment.trim() && drafts.ids.length === 0) return setProblem('Write a comment or add a file first.');
     try {
-      setData(await api<Detail>(`${path}/comments`, { method: 'POST', body: { body: comment } }));
+      setData(await api<Detail>(`${path}/comments`, { method: 'POST', body: { body: comment, attachmentIds: drafts.ids } }));
       setComment('');
+      drafts.clear();
+      reloadFiles();
     } catch (err) {
       setProblem(err instanceof ApiError ? err.message : 'The comment could not be added.');
     }
@@ -53,6 +76,9 @@ export default function TaskPage() {
   if (error) return <main className="page page-narrow"><BackLink fallback={{ href: `/c/${companyId}/tasks`, label: 'My tasks' }} /><ErrorNote message={error} /></main>;
   if (!t) return <PageSkeleton narrow />;
   const back = t.projectId ? { href: `/c/${companyId}/projects/${t.projectId}`, label: t.projectName } : { href: `/c/${companyId}/tasks`, label: 'My tasks' };
+  // The viewer moves through the thread's pictures and PDFs in the order they were posted.
+  const thread = t.comments.flatMap((c) => (byComment.get(c.id) ?? []).filter(viewable));
+  const open = (f: Attachment) => setViewing({ files: thread, index: Math.max(0, thread.findIndex((x) => x.id === f.id)) });
 
   return (
     <main className="page page-narrow">
@@ -112,17 +138,27 @@ export default function TaskPage() {
         <div className="comments">
           {t.comments.length === 0 && <p className="small muted" style={{ margin: 0 }}>No comments yet.</p>}
           {t.comments.map((c) => (
-            <div key={c.id} className="comment">
+            <div key={c.id} id={`comment-${c.id}`} className="comment">
               <span className="who">{c.authorName}<span className="when">{new Date(c.createdAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span></span>
-              <p>{c.body}</p>
+              {c.body && <p>{c.body}</p>}
+              <FileChips companyId={companyId} files={byComment.get(c.id) ?? []} onOpen={open} />
             </div>
           ))}
         </div>
-        <form className="stack" style={{ gap: 8 }} onSubmit={addComment}>
-          <textarea className="textarea" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} maxLength={2000} required placeholder="Write a comment" aria-label="Comment" />
-          <div><button className="btn btn-primary btn-sm">Comment</button></div>
+        <form className="composer" onSubmit={addComment}>
+          <AttachZone onFiles={drafts.add} label="Drop files to add them to your comment">
+            <textarea className="input textarea" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} maxLength={2000} placeholder="Write a comment, or paste a screenshot" aria-label="Comment" />
+          </AttachZone>
+          <UploadList uploads={drafts} />
+          <div className="composer-actions">
+            <AttachButton onFiles={(f) => drafts.add(f)} compact />
+            <button className="btn btn-primary btn-sm" disabled={drafts.busy}>{drafts.busy ? 'Adding files…' : 'Comment'}</button>
+          </div>
         </form>
       </section>
+
+      <FilesSection companyId={companyId} on={{ on: 'task', id: taskId }} list={files} onChange={reloadFiles} here="this task" />
+      {viewing && <FileViewer companyId={companyId} files={viewing.files} index={viewing.index} onIndex={(index) => setViewing({ ...viewing, index })} onClose={() => setViewing(null)} />}
     </main>
   );
 }

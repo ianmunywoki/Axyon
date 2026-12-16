@@ -138,6 +138,12 @@ async function expectModules(pg: PGlite, companyId: string, owner: Owner) {
   expect(await n(pg, `from month_end_steps where company_id = $1 and state = 'skipped' and length(note) > 10`, companyId)).toBe(1);
   // The payroll months were reopened and locked again to the same day; November stays open.
   expect((await one<{ d: string }>(pg, `select locked_through::text as d from period_locks where company_id = $1`, companyId))[0]!.d).toBe('2026-10-31');
+
+  // Files, drawn or written by the seed: a screenshot on a task comment, a PDF on a deal's note, a CSV on a project.
+  const files = `from attachments a join attachment_blobs b on b.attachment_id = a.id where a.company_id = $1 and not a.draft and a.deleted_at is null`;
+  expect(await n(pg, `${files} and a.kind = 'image' and a.comment_id is not null and a.width = 360`, companyId)).toBe(1);
+  expect(await n(pg, `${files} and a.kind = 'pdf' and a.activity_id is not null and a.deal_id is not null`, companyId)).toBe(1);
+  expect(await n(pg, `${files} and a.kind = 'csv' and a.project_id is not null`, companyId)).toBe(1);
 }
 
 describe('sample data (npm run dev:seed)', () => {
@@ -146,7 +152,7 @@ describe('sample data (npm run dev:seed)', () => {
     const { pg, owner, deps } = await database();
     const first = await seedSample(pg, deps);
     expect(first.kind).toBe('created');
-    expect(first.added).toHaveLength(10);
+    expect(first.added).toHaveLength(11);
     const { rows } = await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME]);
     const companyId = rows[0]!.id;
     await expectModules(pg, companyId, owner);
@@ -177,7 +183,7 @@ describe('sample data (npm run dev:seed)', () => {
 
     const first = await seedSample(pg, deps, { company: 'RADD ltd' });
     expect(first.kind).toBe('topped-up');
-    expect(first.added).toHaveLength(9);
+    expect(first.added).toHaveLength(10);
     expect(first.added.at(-1)).toMatch(/recent invoices/);
     await expectModules(pg, made.companyId, owner);
     // Never a new company: the sample company was not made.
