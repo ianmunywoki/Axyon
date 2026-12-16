@@ -15,6 +15,7 @@ import { addComment, billTime, createProject, createTask, createTime, updateProj
 import { createSchedule } from '../services/recurring.js';
 import { lockPeriod, postJournal, unlockPeriod } from '../services/reports.js';
 import { addDays } from '../services/validate.js';
+import { addAttachmentSamples } from './attachments.js';
 import {
   actIn, bankRef, clientPicker, clientsOf, countFor, datesFrom, ensureStaff, expectedPayment, lockedThrough, mpesaCode, openDates, type SeedContext,
 } from './kit.js';
@@ -33,6 +34,7 @@ export async function addModuleSamples(ctx: SeedContext): Promise<string[]> {
   if (await addMoneyIn(ctx)) added.push('payments received, one of them reversed');
   if (await addRecurring(ctx)) added.push('repeating invoices');
   if (await addMonthEnd(ctx)) added.push('last month’s month-end checklist, part done');
+  if (await addAttachmentSamples(ctx)) added.push('files on a task comment, a deal note and a project');
   return added;
 }
 

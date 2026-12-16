@@ -1,6 +1,7 @@
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, notFound } from '../errors.js';
+import { postDrafts } from './attachments.js';
 import { audit, lockCompany } from './books.js';
 import { createClient, type ClientInput } from './clients.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -697,7 +698,9 @@ export async function createActivity(sql: Sql, deps: Deps, actor: Actor, input: 
      values ($1::uuid, $2::uuid, $3, $4, $5, $6::date, case when $7::boolean then now() end, $8::uuid, $9::uuid, $10::uuid, $11::uuid)`,
     [id, actor.companyId, kind, subject, optionalText(b.notes, 2000, 'Notes'), dueDate, done, hasLead ? target : null, hasDeal ? target : null, ownerId, actor.userId],
   );
-  await audit(sql, actor, 'crm.activity_added', 'crm_activity', id, { kind, on: hasLead ? 'lead' : 'deal', target });
+  // Files added as drafts while writing it (see attachments.ts) go onto it in the same transaction.
+  const files = await postDrafts(sql, actor, b.attachmentIds, { leadId: hasLead ? target : null, dealId: hasDeal ? target : null, activityId: id });
+  await audit(sql, actor, 'crm.activity_added', 'crm_activity', id, { kind, on: hasLead ? 'lead' : 'deal', target, ...(files ? { files } : {}) });
   return (await activityRows(sql, `a.id = $1::uuid`, [id]))[0]!;
 }
 

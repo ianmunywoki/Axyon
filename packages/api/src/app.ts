@@ -27,6 +27,7 @@ import { registerPeopleRoutes } from './routes/people.js';
 import { registerCrmRoutes } from './routes/crm.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerRecurringAndMonthEnd } from './routes/recurring-month-end.js';
+import { registerAttachmentRoutes } from './routes/attachments.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -223,7 +224,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     reply.header('x-content-type-options', 'nosniff');
     reply.header('x-frame-options', 'DENY');
     reply.header('referrer-policy', 'no-referrer');
-    reply.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+    // A route may set a stricter policy of its own (a file download adds a sandbox).
+    if (!reply.hasHeader('content-security-policy')) reply.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
     reply.header('strict-transport-security', 'max-age=63072000; includeSubDomains');
   });
 
@@ -701,6 +703,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   registerPettyCashRoutes(app, deps, { inCompany, fullSession, rateLimiter });
   registerCrmRoutes(app, deps, { inCompany });
+  registerAttachmentRoutes(app, deps, { inCompany, fullSession, rateLimiter });
 
   // ------------------------------------------------------------------ quotes
 

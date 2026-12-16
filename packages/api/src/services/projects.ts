@@ -1,6 +1,7 @@
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
+import { fileIds, postDrafts } from './attachments.js';
 import { audit, lockCompany } from './books.js';
 import { createInvoice, type CreateInvoiceInput } from './invoicing.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -439,14 +440,17 @@ export async function getTask(sql: Sql, actor: Actor, id: string) {
   };
 }
 
-export async function addComment(sql: Sql, deps: Deps, actor: Actor, taskId: string, input: { body?: unknown }) {
+/** A comment: words, files (added first as drafts, see attachments.ts), or both. */
+export async function addComment(sql: Sql, deps: Deps, actor: Actor, taskId: string, input: { body?: unknown; attachmentIds?: unknown }) {
   await taskRecord(sql, taskId);
   const body = String(input?.body ?? '').trim();
-  if (!body) throw badRequest('INVALID_COMMENT', 'Write a comment first');
+  const files = fileIds(input?.attachmentIds);
+  if (!body && files.length === 0) throw badRequest('INVALID_COMMENT', 'Write a comment or add a file first');
   if (body.length > 2000) throw badRequest('INVALID_COMMENT', 'Keep a comment under 2,000 characters');
   const id = deps.newId();
   await sql.query(`insert into task_comments (id, company_id, task_id, author_id, body) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5)`,
     [id, actor.companyId, taskId, actor.userId, body]);
+  await postDrafts(sql, actor, files, { taskId, commentId: id });
   return getTask(sql, actor, taskId);
 }
 
