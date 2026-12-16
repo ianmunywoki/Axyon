@@ -367,13 +367,32 @@ async function leaveFor(sql: Sql, deps: Deps, employee: Pick<EmployeeRow, 'id' |
   return { year, balances, requests: rows.map(presentLeave) };
 }
 
-export async function listLeave(sql: Sql, actor: Actor, status?: string) {
+/** The most days the leave list covers in one request, from `from` to `to` (the people visual shows six weeks). */
+export const LEAVE_WINDOW_DAYS = 190;
+
+/**
+ * Leave requests, waiting ones first. With `from` and `to` (both, ISO dates), only the requests
+ * that touch those days: what the people visual draws, without the whole history.
+ */
+export async function listLeave(sql: Sql, actor: Actor, status?: string, window: { from?: string; to?: string } = {}) {
   assertCan(actor, 'hr', 'view');
   const filter = status && ['pending', 'approved', 'declined', 'cancelled'].includes(status) ? status : null;
+  let from: string | null = null;
+  let to: string | null = null;
+  if (window.from !== undefined || window.to !== undefined) {
+    from = assertDate(window.from, 'From');
+    to = assertDate(window.to, 'To');
+    if (to < from) throw badRequest('INVALID_DATE', 'To must be on or after From');
+    if (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) > (LEAVE_WINDOW_DAYS - 1) * 86_400_000) {
+      throw badRequest('INVALID_DATE', `Show at most ${LEAVE_WINDOW_DAYS} days of leave at a time`);
+    }
+  }
   const { rows } = await sql.query<LeaveRow>(
     `select ${LEAVE_COLUMNS} from leave_requests l join employees e on e.id = l.employee_id
-      where ($1::text is null or l.status = $1) order by (l.status = 'pending') desc, l.start_date desc limit 500`,
-    [filter],
+      where ($1::text is null or l.status = $1)
+        and ($2::date is null or l.end_date >= $2::date) and ($3::date is null or l.start_date <= $3::date)
+      order by (l.status = 'pending') desc, l.start_date desc limit 500`,
+    [filter, from, to],
   );
   return { requests: rows.map(presentLeave), can: { decide: actor.can('hr', 'approve'), add: actor.can('hr', 'create') }, leaveTypes: KENYA_LEAVE_RULES };
 }

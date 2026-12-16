@@ -39,7 +39,10 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: Deps, inCompany
   app.put(`${base}/people/employees/:employeeId/account`, async (req) => inCompany(req, (sql, actor) => linkEmployeeAccount(sql, deps, actor, param(req, 'employeeId'), body(req))));
 
   // -------------------------------------------------------------- leave
-  app.get(`${base}/people/leave`, async (req) => inCompany(req, (sql, actor) => listLeave(sql, actor, queryText((req.query as { status?: unknown }).status))));
+  app.get(`${base}/people/leave`, async (req) => {
+    const q = req.query as { status?: unknown; from?: unknown; to?: unknown };
+    return inCompany(req, (sql, actor) => listLeave(sql, actor, queryText(q.status), { from: queryText(q.from), to: queryText(q.to) }));
+  });
   app.post(`${base}/people/leave`, async (req, reply) =>
     reply.status(201).send(await inCompany(req, (sql, actor) => requestLeaveFor(sql, deps, actor, body(req)))));
   app.post(`${base}/people/leave/:leaveId/decision`, async (req) => inCompany(req, (sql, actor) => decideLeave(sql, deps, actor, param(req, 'leaveId'), body(req))));

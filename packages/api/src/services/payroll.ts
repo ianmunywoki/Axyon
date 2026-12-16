@@ -296,6 +296,18 @@ async function otherApprovers(sql: Sql, actor: Actor): Promise<number> {
   return rows[0]!.n;
 }
 
+/**
+ * Where a run's money goes, for the Pay Stack: net pay to staff; what is taken from pay for KRA,
+ * the funds and others; and what the employer adds on top. Read from the run's stored totals.
+ */
+export function runParts(t: Partial<PayrollTotals>) {
+  return {
+    netPay: t.netPay ?? 0, paye: t.paye ?? 0, nssf: t.nssfEmployee ?? 0, shif: t.shif ?? 0, housingLevy: t.housingLevyEmployee ?? 0,
+    helb: t.helb ?? 0, advances: t.advances ?? 0, otherDeductions: t.otherDeductions ?? 0,
+    employer: { nssf: t.nssfEmployer ?? 0, housingLevy: t.housingLevyEmployer ?? 0, nita: t.nita ?? 0 },
+  };
+}
+
 export async function listPayRuns(sql: Sql, deps: Deps, actor: Actor) {
   assertCan(actor, 'payroll', 'view');
   const today = kenyaDate(deps.now());
@@ -320,6 +332,7 @@ export async function listPayRuns(sql: Sql, deps: Deps, actor: Actor) {
         id: r.id, period: r.period, payDate: r.pay_date, status: r.status, employees: r.totals.employees ?? 0, gross: r.totals.gross ?? 0, netPay: r.totals.netPay ?? 0,
         employerCost: (r.totals.nssfEmployer ?? 0) + (r.totals.housingLevyEmployer ?? 0) + (r.totals.nita ?? 0),
         stillToPay: owed.reduce((t, o) => t + o.left, 0), statutoryDue: due.paye,
+        parts: runParts(r.totals),
       };
     }),
     can: { create: actor.can('payroll', 'create') && actor.can('hr', 'view'), approve: actor.can('payroll', 'approve') },

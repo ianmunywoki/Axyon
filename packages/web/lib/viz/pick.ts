@@ -38,3 +38,13 @@ export function usePickFilter<T>(linked: Linked, opts: {
   }, [rows, kind, id, opts.depends]);
   return { rows: filtered, chipLabel: pick ? label(pick) : null, pick };
 }
+
+/** A hover or pick key, "kind:id", as the visuals and tables share it through `linked.hover`. */
+export const keyOf = (kind: string, id: string) => `${kind}:${id}`;
+
+/** "employee:4f…" → { kind: 'employee', id: '4f…' }; null for anything else. */
+export function parseKey(key: string | null | undefined): { kind: string; id: string } | null {
+  if (!key) return null;
+  const at = key.indexOf(':');
+  return at > 0 ? { kind: key.slice(0, at), id: key.slice(at + 1) } : null;
+}

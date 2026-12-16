@@ -1,0 +1,47 @@
+/* Projects visuals: Pace (plan, time gone, budget used) and Load (who is carrying what).
+   Colour means status only: --axis money and open work, --critical over budget and late,
+   --success done, --warning-dot on hold. */
+
+/* ---- Pace ---- */
+.pc-box { position: relative; min-width: 0; }
+.pc-aside { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.pc-hit { fill: transparent; }
+.pc-track { fill: color-mix(in srgb, var(--axis) 18%, var(--surface-raised)); }
+.pc-planned { fill: none; stroke: var(--line-strong); stroke-width: 1.25px; stroke-dasharray: 4 3; }
+.pc-hold { stroke: var(--warning-dot); stroke-width: 1.5px; }
+.pc-burn { fill: var(--axis); }
+.pc-burn.viz-late { fill: var(--critical); }
+.pc-done { fill: var(--success); }
+.pc-late { stroke-width: 4px; stroke-linecap: round; }
+.pc-label { font-size: 12px; fill: var(--ink-soft); }
+.pc-name { fill: var(--ink); font-weight: 600; }
+.pc-late-text { fill: var(--critical); }
+.pc-group { font-size: 12px; fill: var(--ink-muted); }
+.pc-notch { fill: var(--ink); }
+.pc-more { cursor: pointer; }
+.pc-more text { font-size: 12px; font-weight: 600; fill: var(--axis); }
+.pc-more:hover .pc-hit { fill: var(--surface); }
+.pc-row[data-picked] .pc-track { stroke: var(--ink); stroke-width: 1.5px; }
+.pc-key { margin: -4px 0 0; }
+
+/* ---- Load ---- */
+.ld-card { display: grid; gap: 10px; padding: 20px 24px; min-width: 0; contain: inline-size; }
+.ld-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; }
+.ld-title { font-size: 16px; margin: 0; }
+.ld-box { position: relative; min-width: 0; }
+.ld-hit { fill: transparent; }
+.ld-name text { font-size: 12px; font-weight: 500; fill: var(--ink); }
+.ld-name .ld-nobody { fill: var(--ink-muted); font-style: italic; }
+.ld-name[data-hot] text { font-weight: 600; }
+.ld-block { stroke-width: 0; }
+.ld-late { fill: var(--critical); background: var(--critical); }
+.ld-soon { fill: var(--axis); background: var(--axis); }
+.ld-later { fill: color-mix(in srgb, var(--axis) 55%, var(--surface-raised)); background: color-mix(in srgb, var(--axis) 55%, var(--surface-raised)); }
+.ld-none { fill: var(--surface-raised); stroke: var(--line-strong); stroke-width: 1.5px; background: var(--surface-raised); box-shadow: inset 0 0 0 1.5px var(--line-strong); }
+.ld-sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.ld-label { font-size: 12px; fill: var(--ink-soft); }
+.ld-late-text { fill: var(--critical); }
+.ld-over { font-size: 12px; font-weight: 600; fill: var(--ink-muted); }
+@media (max-width: 720px) {
+  .ld-card { padding: 16px 18px; }
+}

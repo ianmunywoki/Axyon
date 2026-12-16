@@ -1,0 +1,67 @@
+/* People visuals: Roll Call (People and Leave) and Pay Stack (Payroll). Colour means status only:
+   --axis approved leave and money, --warning-dot waiting on a person (pending leave, a draft run). */
+
+/* ---- Roll Call ---- */
+.rc-box { position: relative; min-width: 0; }
+.rc-shift { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.rc-divisions { margin: -6px 0 0; }
+.rc-hit { fill: transparent; }
+.rc-band { fill: transparent; transition: fill var(--t-fast, 120ms) var(--ease); }
+.rc-row[data-hot] .rc-band { fill: var(--surface); }
+.rc-name text { font-size: 12px; font-weight: 500; fill: var(--ink); }
+.rc-division text { font-size: 12px; fill: var(--ink-muted); }
+.rc-division[data-hot] text { fill: var(--ink); font-weight: 600; }
+.rc-more { cursor: pointer; }
+.rc-more text { font-size: 12px; font-weight: 600; fill: var(--axis); }
+.rc-more:hover .rc-hit { fill: var(--surface); }
+.rc-count { font-size: 11px; font-weight: 600; fill: var(--ink); }
+.rc-empty { font-size: 12px; fill: var(--ink-muted); }
+.rc-approved { fill: var(--axis); stroke: transparent; stroke-width: 1.5px; }
+.rc-bar.viz-waiting { stroke-width: 1.5px; }
+.rc-bar[data-picked] { stroke: var(--ink); stroke-dasharray: none; }
+.rc-pin text { font-size: 11px; fill: var(--ink-muted); paint-order: stroke; stroke: var(--surface-raised); stroke-width: 3px; stroke-linejoin: round; }
+.rc-pin-ends line { stroke: var(--warning-dot); stroke-width: 2px; }
+.rc-pin-starts circle { fill: var(--surface-raised); stroke: var(--axis); stroke-width: 1.5px; }
+
+/* Narrow: six week rows as buttons, names as words. */
+.rc-weeks { display: grid; gap: 6px; }
+.rc-week { display: grid; gap: 4px; text-align: left; font: inherit; color: var(--ink-soft); background: var(--surface-raised); border: 1px solid var(--line); border-radius: var(--radius-md); padding: 10px 12px; min-height: 44px; cursor: pointer; transition: background var(--t-fast, 120ms) var(--ease), border-color var(--t-fast, 120ms) var(--ease); }
+.rc-week b { color: var(--ink); font-weight: 600; }
+.rc-week[data-hot] { background: var(--surface); }
+.rc-week[aria-pressed='true'] { border-color: var(--axis); background: var(--axis-soft); }
+.rc-week:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.rc-week-head { font-size: 14px; }
+.rc-week-names { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--ink); }
+.rc-week-name { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---- Pay Stack ---- */
+.ps-box { position: relative; min-width: 0; }
+.ps-grid { stroke: var(--line); stroke-width: 1; }
+.ps-tick { font-size: 11px; fill: var(--ink-muted); }
+.ps-month { font-size: 12px; fill: var(--ink-soft); }
+.ps-month-draft { font-size: 11px; fill: var(--warning); font-weight: 600; }
+.ps-hit { fill: transparent; }
+.ps-staff { fill: var(--axis); }
+.ps-taken { fill: color-mix(in srgb, var(--axis) 55%, var(--surface-raised)); }
+.ps-employer { fill: var(--surface-raised); stroke: var(--axis); stroke-width: 1.5px; }
+.ps-hairline { stroke: var(--surface-raised); stroke-width: 1px; }
+.ps-col { transition: opacity var(--t-base, 180ms) var(--ease-out); }
+.ps-col[data-draft] .ps-fills { opacity: 0.45; }
+.ps-fills { transition: opacity var(--t-base, 180ms) var(--ease-out); }
+.ps-draft-outline { fill: none; stroke: var(--warning-dot); stroke-width: 1.5px; stroke-dasharray: 4 3; opacity: 0; transition: opacity var(--t-base, 180ms) var(--ease-out); }
+.ps-col[data-draft] .ps-draft-outline { opacity: 1; }
+.ps-col[data-picked] .ps-col-ring { stroke: var(--ink); stroke-width: 1.5px; fill: none; }
+.ps-col-ring { fill: none; stroke: transparent; }
+.ps-seg[data-group-hot] { stroke: var(--ink); stroke-width: 1.5px; }
+.ps-gross line { stroke: var(--ink); stroke-width: 1.5px; }
+.ps-gross text { font-size: 11px; font-weight: 600; fill: var(--ink); }
+.ps-label { font-size: 12px; fill: var(--ink-soft); }
+.ps-label tspan.ps-fig { fill: var(--ink); font-weight: 600; }
+.ps-label-head { font-size: 12px; font-weight: 600; fill: var(--ink); }
+.ps-part { font-size: 11px; fill: var(--ink-muted); }
+.ps-leader { stroke: var(--line-strong); stroke-width: 1; }
+.ps-row-label { font-size: 12px; fill: var(--ink); }
+.ps-row-fig { font-size: 12px; font-weight: 600; fill: var(--ink); }
+.ps-total-aside { font-size: 13px; color: var(--ink-muted); }
+.ps-gross-lead { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 2 2; }
+.ps-label-gross { fill: var(--ink); }
