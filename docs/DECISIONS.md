@@ -587,3 +587,8 @@ One round of fixes on branch `axyon/release-fixes` (from `398352b`), after Fable
   - With `AXYON_SEED_COMPANY` set, the sample's own quotes and suppliers aren't added (recent activity brings quotes and bills instead, and finds suppliers by KRA PIN or name before adding one).
 - **Not verified here**: run against Ian's own local database (not available here; the test builds a company the way the 8 December seed did); the pages looked at in a browser.
 - **Still to do**: nothing for the seed itself. The CRM entry of 10 Dec listed "Sample data in `npm run dev:seed`"; it is done.
+- **Independent check of this change** (`8b65839`: Critical 0, High 1, Medium 2, Low 1), fixed before merge:
+  - High: reopening the locked books for the sample payroll had no `finally`, so a failure part-way would leave them unlocked, and a rerun skips that step. The relock now always runs.
+  - Medium: the old salary journals were matched on a memo prefix; now only the seed's exact memo ("Salaries and running costs, October 2026") is reversed.
+  - Medium: sample staff and leads had realistic KRA PINs, phone numbers, ID and bank account numbers that could belong to real people. They are now plainly made up (PINs like A000000001Z, phones +254 700 000 001 upwards, IDs 0000xxxx, accounts 0000 0000 xxxx).
+  - Low (left): a wrong `AXYON_SEED_COMPANY` still creates the development folder and applies pending migrations before it stops. Harmless in development.

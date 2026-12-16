@@ -66,51 +66,51 @@ async function addPeople(ctx: SeedContext): Promise<boolean> {
   const staff: Record<string, EmployeeInput> = {
     ian: {
       name: owner.name, jobTitle: 'Managing Director', startDate: '2019-03-01', contractType: 'permanent', email: owner.email,
-      kraPin: 'A004418905K', nssfNumber: '2008451137', shifNumber: '4881093702', payMethod: 'bank', bankName: 'KCB Bank', bankBranch: 'Upper Hill', bankAccount: '1102441890',
+      kraPin: 'A000000001K', nssfNumber: '2008451137', shifNumber: '4881093702', payMethod: 'bank', bankName: 'KCB Bank', bankBranch: 'Upper Hill', bankAccount: '0000 0000 0001',
       pay: pay(380_000, [['House allowance', 50_000], ['Airtime', 5_000]]),
     },
     njeri: {
-      name: 'Njeri Kamau', jobTitle: 'HR and Administration Officer', startDate: '2021-06-01', contractType: 'permanent', idNumber: '28456193', dateOfBirth: '1990-04-17',
-      phone: '+254 722 581 304', email: 'njeri.kamau@sample.axyon.test', nextOfKin: kin('Joseph Kamau', '+254 733 402 118', 'Husband'),
-      kraPin: 'A006284519N', nssfNumber: '2011847265', shifNumber: '4902117384', payMethod: 'bank', bankName: 'Equity Bank', bankBranch: 'Westlands', bankAccount: '0250 1847 2653',
+      name: 'Njeri Kamau', jobTitle: 'HR and Administration Officer', startDate: '2021-06-01', contractType: 'permanent', idNumber: '00000001', dateOfBirth: '1990-04-17',
+      phone: '+254 700 000 001', email: 'njeri.kamau@sample.axyon.test', nextOfKin: kin('Joseph Kamau', '+254 700 000 002', 'Husband'),
+      kraPin: 'A000000002N', nssfNumber: '2011847265', shifNumber: '4902117384', payMethod: 'bank', bankName: 'Equity Bank', bankBranch: 'Westlands', bankAccount: '0000 0000 0002',
       pay: pay(115_000, [['House allowance', 15_000], ['Transport', 5_000]]),
     },
     kevin: {
-      name: 'Kevin Ochieng', jobTitle: 'Service Desk Engineer', division: 'Managed Services', startDate: '2022-09-05', contractType: 'permanent', idNumber: '33918246', dateOfBirth: '1997-11-02',
-      phone: '+254 712 640 975', email: 'kevin.ochieng@sample.axyon.test', nextOfKin: kin('Pamela Achieng', '+254 711 230 584', 'Mother'),
-      kraPin: 'A009314762Q', nssfNumber: '2019473826', shifNumber: '4917738215', payMethod: 'mpesa', mpesaPhone: '+254 712 640 975',
+      name: 'Kevin Ochieng', jobTitle: 'Service Desk Engineer', division: 'Managed Services', startDate: '2022-09-05', contractType: 'permanent', idNumber: '00000002', dateOfBirth: '1997-11-02',
+      phone: '+254 700 000 003', email: 'kevin.ochieng@sample.axyon.test', nextOfKin: kin('Pamela Achieng', '+254 700 000 004', 'Mother'),
+      kraPin: 'A000000003Q', nssfNumber: '2019473826', shifNumber: '4917738215', payMethod: 'mpesa', mpesaPhone: '+254 700 000 003',
       pay: pay(72_000, [['Transport', 6_000]], [['HELB loan repayment', 2_500, 'helb']]),
     },
     mercy: {
-      name: 'Mercy Chebet', jobTitle: 'Cybersecurity Analyst', division: 'Cybersecurity', startDate: '2023-02-13', contractType: 'permanent', idNumber: '31274859', dateOfBirth: '1995-08-21',
-      phone: '+254 725 118 640', email: 'mercy.chebet@sample.axyon.test', nextOfKin: kin('Kiprono Chebet', '+254 720 994 371', 'Brother'),
-      kraPin: 'A008127466M', nssfNumber: '2016628493', shifNumber: '4925501863', payMethod: 'bank', bankName: 'NCBA Bank', bankBranch: 'Upper Hill', bankAccount: '6018 3349 21',
+      name: 'Mercy Chebet', jobTitle: 'Cybersecurity Analyst', division: 'Cybersecurity', startDate: '2023-02-13', contractType: 'permanent', idNumber: '00000003', dateOfBirth: '1995-08-21',
+      phone: '+254 700 000 005', email: 'mercy.chebet@sample.axyon.test', nextOfKin: kin('Kiprono Chebet', '+254 700 000 006', 'Brother'),
+      kraPin: 'A000000004M', nssfNumber: '2016628493', shifNumber: '4925501863', payMethod: 'bank', bankName: 'NCBA Bank', bankBranch: 'Upper Hill', bankAccount: '0000 0000 0003',
       pay: pay(165_000, [['Airtime', 3_000]]),
     },
     collins: {
-      name: 'Collins Kiprotich', jobTitle: 'Automation Engineer', division: 'Automation & AI', startDate: '2022-01-10', contractType: 'permanent', idNumber: '30561427', dateOfBirth: '1993-02-09',
-      phone: '+254 710 336 852', nextOfKin: kin('Faithful Jerop', '+254 722 671 049', 'Wife'),
-      kraPin: 'A007753104P', nssfNumber: '2014482657', shifNumber: '4908862475', payMethod: 'bank', bankName: 'KCB Bank', bankBranch: 'Moi Avenue', bankAccount: '1187 3360 52',
+      name: 'Collins Kiprotich', jobTitle: 'Automation Engineer', division: 'Automation & AI', startDate: '2022-01-10', contractType: 'permanent', idNumber: '00000004', dateOfBirth: '1993-02-09',
+      phone: '+254 700 000 007', nextOfKin: kin('Faithful Jerop', '+254 700 000 008', 'Wife'),
+      kraPin: 'A000000005P', nssfNumber: '2014482657', shifNumber: '4908862475', payMethod: 'bank', bankName: 'KCB Bank', bankBranch: 'Moi Avenue', bankAccount: '0000 0000 0004',
       pay: pay(210_000, [['House allowance', 20_000]]),
     },
     wairimu: {
       name: 'Wairimu Njoroge', jobTitle: 'Digital Designer', division: 'Digital', startDate: d.monthStart(d.month(-5)), contractType: 'fixed_term',
-      endDate: addDays(d.monthStart(d.month(7)), -1), idNumber: '36602915', dateOfBirth: '1999-05-30', phone: '+254 745 207 319',
-      nextOfKin: kin('Ann Njoroge', '+254 722 845 006', 'Mother'),
-      kraPin: 'A011846203R', nssfNumber: '2027719054', shifNumber: '4933370128', payMethod: 'mpesa', mpesaPhone: '+254 745 207 319',
+      endDate: addDays(d.monthStart(d.month(7)), -1), idNumber: '00000005', dateOfBirth: '1999-05-30', phone: '+254 700 000 009',
+      nextOfKin: kin('Ann Njoroge', '+254 700 000 010', 'Mother'),
+      kraPin: 'A000000006R', nssfNumber: '2027719054', shifNumber: '4933370128', payMethod: 'mpesa', mpesaPhone: '+254 700 000 009',
       pay: pay(88_000),
     },
     samuel: {
       // Joined this month, part-way through: this month's pay run pays him for the days since.
       name: 'Samuel Mutua', jobTitle: 'Systems Engineer', division: 'Technology', startDate: d.min(d.weekdayOn(`${thisMonth}-09`), today), contractType: 'permanent',
-      idNumber: '34087152', dateOfBirth: '1996-12-14', phone: '+254 708 519 233', nextOfKin: kin('Esther Mwende', '+254 712 004 657', 'Sister'),
-      kraPin: 'A009870315T', nssfNumber: '2021366748', shifNumber: '4940018256', payMethod: 'bank', bankName: 'Co-operative Bank', bankBranch: 'Ngong Road', bankAccount: '0113 6074 1982 00',
+      idNumber: '00000006', dateOfBirth: '1996-12-14', phone: '+254 700 000 011', nextOfKin: kin('Esther Mwende', '+254 700 000 012', 'Sister'),
+      kraPin: 'A000000007T', nssfNumber: '2021366748', shifNumber: '4940018256', payMethod: 'bank', bankName: 'Co-operative Bank', bankBranch: 'Ngong Road', bankAccount: '0000 0000 0005',
       pay: pay(140_000, [['Transport', 6_000]]),
     },
     brenda: {
-      name: 'Brenda Atieno', jobTitle: 'Junior Web Developer', division: 'Digital', startDate: '2024-01-08', contractType: 'permanent', idNumber: '37715208', dateOfBirth: '2000-07-03',
-      phone: '+254 769 402 815', nextOfKin: kin('George Otieno', '+254 733 512 870', 'Father'),
-      kraPin: 'A012205867U', nssfNumber: '2030148876', shifNumber: '4951124407', payMethod: 'mpesa', mpesaPhone: '+254 769 402 815',
+      name: 'Brenda Atieno', jobTitle: 'Junior Web Developer', division: 'Digital', startDate: '2024-01-08', contractType: 'permanent', idNumber: '00000007', dateOfBirth: '2000-07-03',
+      phone: '+254 700 000 013', nextOfKin: kin('George Otieno', '+254 700 000 014', 'Father'),
+      kraPin: 'A000000008U', nssfNumber: '2030148876', shifNumber: '4951124407', payMethod: 'mpesa', mpesaPhone: '+254 700 000 013',
       pay: pay(48_000),
     },
   };
@@ -159,18 +159,23 @@ async function addPeople(ctx: SeedContext): Promise<boolean> {
   const lock = await lockedThrough(ctx);
   const reopen = paid[0] && lock && lock >= d.monthStart(paid[0]) ? addDays(d.monthStart(paid[0]), -1) : null;
   if (reopen) await own((sql, a) => unlockPeriod(sql, a, { through: reopen, reason: 'Adding sample payroll for the months already locked (development seed)' }));
-  const PAID_REF: Record<string, string> = { net_pay: 'Salaries', paye: 'PAYE', nssf: 'NSSF', shif: 'SHIF', housing_levy: 'Housing levy', nita: 'NITA', helb: 'HELB' };
-  for (const period of paid) {
-    await replaceSalaryJournals(ctx, period);
-    const draft = await hrDo((sql, a) => createPayRun(sql, deps, a, { period }));
-    const run = await own((sql, a) => approvePayRun(sql, deps, a, draft.run.id, { version: draft.run.version }));
-    for (const o of run.owed) {
-      const due = addDays(d.monthEnd(period), 9);
-      const date = o.kind === 'net_pay' ? run.run.payDate : d.min(due, today);
-      await own((sql, a) => recordPayrollPayment(sql, deps, a, run.run.id, { kind: o.kind, date, channel: 'bank', reference: `${PAID_REF[o.kind]} ${bankRef(deps)}`, amount: o.left }));
+  // Whatever happens below, the books are locked again to the same day (a rerun skips this module,
+  // so it could never put the lock back).
+  try {
+    const PAID_REF: Record<string, string> = { net_pay: 'Salaries', paye: 'PAYE', nssf: 'NSSF', shif: 'SHIF', housing_levy: 'Housing levy', nita: 'NITA', helb: 'HELB' };
+    for (const period of paid) {
+      await replaceSalaryJournals(ctx, period);
+      const draft = await hrDo((sql, a) => createPayRun(sql, deps, a, { period }));
+      const run = await own((sql, a) => approvePayRun(sql, deps, a, draft.run.id, { version: draft.run.version }));
+      for (const o of run.owed) {
+        const due = addDays(d.monthEnd(period), 9);
+        const date = o.kind === 'net_pay' ? run.run.payDate : d.min(due, today);
+        await own((sql, a) => recordPayrollPayment(sql, deps, a, run.run.id, { kind: o.kind, date, channel: 'bank', reference: `${PAID_REF[o.kind]} ${bankRef(deps)}`, amount: o.left }));
+      }
     }
+  } finally {
+    if (reopen) await own((sql, a) => lockPeriod(sql, deps, a, { through: lock! }));
   }
-  if (reopen) await own((sql, a) => lockPeriod(sql, deps, a, { through: lock! }));
 
   // This month's run, still a draft, with one-off items added by HR.
   if (hasPack(thisMonth)) {
@@ -199,11 +204,12 @@ async function replaceSalaryJournals(ctx: SeedContext, period: string): Promise<
   const own = <T>(fn: Fn<T>) => actIn(ctx)(owner.id, fn);
   const { rows: journals } = await ctx.pg.query<{ id: string; entry_date: string; memo: string }>(
     `select e.id, e.entry_date::text as entry_date, e.memo from journal_entries e
-      where e.company_id = $1::uuid and e.source_type = 'journal' and e.memo like $2 and e.entry_date between $3::date and $4::date
+      where e.company_id = $1::uuid and e.source_type = 'journal' and e.memo ~ $2 and e.entry_date between $3::date and $4::date
         and exists (select 1 from journal_lines l where l.entry_id = e.id and l.account_code = '6000' and l.debit_minor > 0)
         and not exists (select 1 from journal_entries r where r.reversal_of = e.id)
       order by e.entry_date, e.seq`,
-    [ctx.companyId, `${SALARY_JOURNAL}%`, d.monthStart(period), d.monthEnd(period)],
+    // The seed's exact memo ("Salaries and running costs, March 2026"), not any memo that starts the same way.
+    [ctx.companyId, `^${SALARY_JOURNAL}[A-Z][a-z]+ [0-9]{4}$`, d.monthStart(period), d.monthEnd(period)],
   );
   for (const j of journals) {
     const { rows: lines } = await ctx.pg.query<{ account: string; debit: string; credit: string; division: string | null }>(
@@ -260,20 +266,20 @@ async function addPipeline(ctx: SeedContext): Promise<boolean> {
 
   type L = { company: string; person: string; email: string; phone: string; source: string; status: string; division: string; notes?: string; reason?: string };
   const leads: Record<string, L> = {
-    savanna: { company: 'Savanna Courier Services', person: 'Peter Wekesa', email: 'peter@savannacourier.example', phone: '+254 722 310 418', source: 'referral', status: 'new', division: 'Technology', notes: 'Referred by Grace at Kilima Logistics.' },
-    mvuli: { company: 'Mvuli Insurance Agency', person: 'Lucy Nduta', email: 'lucy@mvuli.example', phone: '+254 733 829 104', source: 'website', status: 'new', division: 'Cybersecurity' },
-    ngong: { company: 'Ngong Road Motors', person: 'James Karanja', email: 'james@ngongroadmotors.example', phone: '+254 711 562 093', source: 'linkedin', status: 'new', division: 'Digital' },
-    kahawa: { company: 'Kahawa Roasters Ltd', person: 'Joseph Mwangi', email: 'joseph@kahawaroasters.example', phone: '+254 720 145 386', source: 'linkedin', status: 'contacted', division: 'Digital' },
-    ruiru: { company: 'Ruiru Plastics Ltd', person: 'Anne Wangari', email: 'anne@ruiruplastics.example', phone: '+254 724 903 517', source: 'event', status: 'contacted', division: 'Automation & AI', notes: 'Met at the Kenya Manufacturers expo.' },
-    lamu: { company: 'Lamu Bay Resort', person: 'Hassan Omar', email: 'hassan@lamubay.example', phone: '+254 715 280 641', source: 'referral', status: 'contacted', division: 'Managed Services' },
-    mara: { company: 'Mara Safari Camps', person: 'Naserian Sankale', email: 'naserian@marasafaricamps.example', phone: '+254 726 774 230', source: 'event', status: 'contacted', division: 'Digital' },
-    elimu: { company: 'Elimu Bora Academy', person: 'Rose Kerubo', email: 'rose@elimubora.example', phone: '+254 729 615 802', source: 'website', status: 'qualified', division: 'Cybersecurity' },
-    nuru: { company: 'Nuru Pharmacy Ltd', person: 'Paul Kibet', email: 'paul@nurupharmacy.example', phone: '+254 721 448 960', source: 'referral', status: 'qualified', division: 'Automation & AI', notes: 'Six branches in Nakuru and Eldoret.' },
-    tembo: { company: 'Tembo Hardware Supplies', person: 'Ali Juma', email: 'ali@tembohardware.example', phone: '+254 718 337 205', source: 'event', status: 'qualified', division: 'Automation & AI' },
-    kisima: { company: 'Kisima Water Engineers', person: 'Lilian Chepkoech', email: 'lilian@kisimawater.example', phone: '+254 723 591 448', source: 'linkedin', status: 'qualified', division: 'Technology' },
-    jamii: { company: 'Jamii Sacco', person: 'Moses Otieno', email: 'moses@jamiisacco.example', phone: '+254 714 806 732', source: 'referral', status: 'qualified', division: 'Cybersecurity' },
-    bahari: { company: 'Bahari Fish Exporters', person: 'Salim Mwinyi', email: 'salim@baharifish.example', phone: '+254 731 220 954', source: 'other', status: 'disqualified', division: 'Managed Services', reason: 'Wants hardware only, which we don’t sell' },
-    upande: { company: 'Upande Media', person: 'Kelvin Muriuki', email: 'kelvin@upandemedia.example', phone: '+254 706 418 377', source: 'website', status: 'disqualified', division: 'Digital', reason: 'A student project with no budget' },
+    savanna: { company: 'Savanna Courier Services', person: 'Peter Wekesa', email: 'peter@savannacourier.example', phone: '+254 700 000 015', source: 'referral', status: 'new', division: 'Technology', notes: 'Referred by Grace at Kilima Logistics.' },
+    mvuli: { company: 'Mvuli Insurance Agency', person: 'Lucy Nduta', email: 'lucy@mvuli.example', phone: '+254 700 000 016', source: 'website', status: 'new', division: 'Cybersecurity' },
+    ngong: { company: 'Ngong Road Motors', person: 'James Karanja', email: 'james@ngongroadmotors.example', phone: '+254 700 000 017', source: 'linkedin', status: 'new', division: 'Digital' },
+    kahawa: { company: 'Kahawa Roasters Ltd', person: 'Joseph Mwangi', email: 'joseph@kahawaroasters.example', phone: '+254 700 000 018', source: 'linkedin', status: 'contacted', division: 'Digital' },
+    ruiru: { company: 'Ruiru Plastics Ltd', person: 'Anne Wangari', email: 'anne@ruiruplastics.example', phone: '+254 700 000 019', source: 'event', status: 'contacted', division: 'Automation & AI', notes: 'Met at the Kenya Manufacturers expo.' },
+    lamu: { company: 'Lamu Bay Resort', person: 'Hassan Omar', email: 'hassan@lamubay.example', phone: '+254 700 000 020', source: 'referral', status: 'contacted', division: 'Managed Services' },
+    mara: { company: 'Mara Safari Camps', person: 'Naserian Sankale', email: 'naserian@marasafaricamps.example', phone: '+254 700 000 021', source: 'event', status: 'contacted', division: 'Digital' },
+    elimu: { company: 'Elimu Bora Academy', person: 'Rose Kerubo', email: 'rose@elimubora.example', phone: '+254 700 000 022', source: 'website', status: 'qualified', division: 'Cybersecurity' },
+    nuru: { company: 'Nuru Pharmacy Ltd', person: 'Paul Kibet', email: 'paul@nurupharmacy.example', phone: '+254 700 000 023', source: 'referral', status: 'qualified', division: 'Automation & AI', notes: 'Six branches in Nakuru and Eldoret.' },
+    tembo: { company: 'Tembo Hardware Supplies', person: 'Ali Juma', email: 'ali@tembohardware.example', phone: '+254 700 000 024', source: 'event', status: 'qualified', division: 'Automation & AI' },
+    kisima: { company: 'Kisima Water Engineers', person: 'Lilian Chepkoech', email: 'lilian@kisimawater.example', phone: '+254 700 000 025', source: 'linkedin', status: 'qualified', division: 'Technology' },
+    jamii: { company: 'Jamii Sacco', person: 'Moses Otieno', email: 'moses@jamiisacco.example', phone: '+254 700 000 026', source: 'referral', status: 'qualified', division: 'Cybersecurity' },
+    bahari: { company: 'Bahari Fish Exporters', person: 'Salim Mwinyi', email: 'salim@baharifish.example', phone: '+254 700 000 027', source: 'other', status: 'disqualified', division: 'Managed Services', reason: 'Wants hardware only, which we don’t sell' },
+    upande: { company: 'Upande Media', person: 'Kelvin Muriuki', email: 'kelvin@upandemedia.example', phone: '+254 700 000 028', source: 'website', status: 'disqualified', division: 'Digital', reason: 'A student project with no budget' },
   };
   const lead: Record<string, string> = {};
   for (const [key, l] of Object.entries(leads)) {
@@ -304,7 +310,7 @@ async function addPipeline(ctx: SeedContext): Promise<boolean> {
   const nuru = await deal({ title: 'Branch stock and prescription automation', lead: 'nuru', value: 2_750_000, close: d.back(4), stage: 3, division: 'Automation & AI' });
   const { rows: pins } = await ctx.pg.query<{ kra_pin: string }>(`select kra_pin from clients where company_id = $1::uuid and kra_pin is not null`, [ctx.companyId]);
   const used = new Set(pins.map((p) => p.kra_pin));
-  const kraPin = ['P052611407K', 'P052611408L', 'P052611409M', 'P052611410N'].find((p) => !used.has(p))!;
+  const kraPin = ['P000000009K', 'P000000010L', 'P000000011M', 'P000000012N'].find((p) => !used.has(p))!;
   await own((sql, a) => convertLead(sql, deps, a, lead.nuru!, { kraPin, paymentTermsDays: 30, withholdsIncomeTax: true, address: 'Kenyatta Avenue, Nakuru' }));
   await own((sql, a) => moveDeal(sql, deps, a, nuru.id, { stageId: won.id }));
   const draft = await own((sql, a) => dealQuoteDraft(sql, deps, a, nuru.id));
@@ -463,7 +469,7 @@ async function addPettyCash(ctx: SeedContext): Promise<boolean> {
   await voucher(1, 'Naivas Supermarket', 'Tea, milk and sugar for the office', '6040', 185_000);
   await voucher(3, 'Bolt', 'Taxi to Kilima Logistics, Mombasa Road', '5040', 120_000);
   await voucher(6, 'Safaricom', 'Airtime for the service desk phone', '6120', 100_000);
-  await voucher(8, 'Java House, Westlands', 'Lunch meeting with Nuru Pharmacy', '6410', 464_000, { vat: 64_000, etimsInvoiceNumber: 'KRAMW0112260008841', supplierPin: 'P051457896Q' });
+  await voucher(8, 'Java House, Westlands', 'Lunch meeting with Nuru Pharmacy', '6410', 464_000, { vat: 64_000, etimsInvoiceNumber: 'KRAMW0112260008841', supplierPin: 'P000000013Q' });
   const plumber = await voucher(11, 'Mama Lucy Plumbing Works', 'Fix the kitchen sink and replace the tap', '6500', Math.max(650_000, approvalThreshold + 150_000));
   if (plumber.status === 'awaiting_approval') await own((sql, a) => decideVoucher(sql, deps, a, plumber.id, { approve: true }));
   const refill = (await own((sql, a) => getBox(sql, a, box.id))).toTopUp;
