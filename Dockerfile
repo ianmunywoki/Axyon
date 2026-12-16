@@ -6,13 +6,13 @@
 # No secret is ever passed to a build or stored in a layer: every secret is given to the running
 # container by deploy/.env. The one build argument, AXYON_API_URL, is an internal address.
 #
-# Base image: Node.js 22 on Debian 12 (bookworm), slim, pinned to an exact release AND its digest
-# (the multi-platform index, confirmed with `docker buildx imagetools inspect` on 2 Dec 2026). Both
+# Base image: Node.js 26 (Active LTS to April 2029) on Debian 12 (bookworm), slim, pinned to an exact release AND its digest
+# (the multi-platform index; tag and digest from Dependabot, pull request 13, moved to Node 26 on 17 Dec 2026). Both
 # FROM lines name it; Dependabot (.github/dependabot.yml) proposes updates to tag and digest together.
 # Rebuild with --pull after each bump to pick up Debian security fixes.
 
 # ------------------------------------------------------------------ shared base
-FROM node:22.23.4-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d AS base
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS base
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
     NPM_CONFIG_FUND=false \
     NPM_CONFIG_AUDIT=false \
@@ -65,7 +65,7 @@ RUN npx tsc -b packages/ledger \
 RUN node -e "const m=require('./packages/web/.next/routes-manifest.json');const r=m.rewrites;const all=Array.isArray(r)?r:[...(r.beforeFiles||[]),...(r.afterFiles||[]),...(r.fallback||[])];if(!all.some(x=>String(x.destination).startsWith(process.env.AXYON_API_URL+'/v1/'))){console.error('The /v1 rewrite to '+process.env.AXYON_API_URL+' is missing from the build');process.exit(1)}"
 
 # ------------------------------------------------------------------ shared run-time base
-FROM node:22.23.4-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d AS runtime
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS runtime
 # Package managers aren't needed to run the apps: fewer tools for an intruder, fewer scanner findings.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \

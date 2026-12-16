@@ -66,7 +66,7 @@ Why it is laid out this way:
 
 | File | What it is |
 | --- | --- |
-| `Dockerfile` | Builds two images: `api` (also runs the migrate job) and `web`. Node 22 slim, pinned by tag and digest. |
+| `Dockerfile` | Builds two images: `api` (also runs the migrate job) and `web`. Node 26 slim (Active LTS), pinned by tag and digest. |
 | `.dockerignore` | Keeps `.env` files, `.npmrc`, keys, `deploy/`, `.axyon-dev/`, `.git`, tests and `node_modules` out of every build. |
 | `deploy/docker-compose.yml` | The production stack. |
 | `deploy/.env.example` | Every setting. `deploy/gen-secrets.sh` turns it into `deploy/.env` (never committed). |
