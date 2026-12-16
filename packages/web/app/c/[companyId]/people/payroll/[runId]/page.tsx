@@ -13,6 +13,7 @@ import { formatDate, formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { ITEM_KINDS, monthName, type PayRunDetail } from '@/lib/people';
 import { useApi } from '@/lib/useApi';
 import '@/app/people.css';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const fig = (c: number) => formatMoney(c).replace(/\.00$/, '');
 
@@ -29,7 +30,7 @@ export default function PayRunPage() {
   const [payment, setPayment] = useState({ kind: '', date: todayIso(), channel: 'bank', reference: '', amount: '' });
 
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!data) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!data) return <PageSkeleton />;
   const { run, totals: t } = data;
   const employerCost = t.nssfEmployer + t.housingLevyEmployer + t.nita;
   const stillToPay = data.owed.reduce((s, o) => s + o.left, 0);

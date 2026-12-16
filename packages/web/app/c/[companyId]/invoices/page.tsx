@@ -20,6 +20,7 @@ import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { mergeById } from '@/lib/recents';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const COLUMNS: Record<'number' | 'client' | 'issued' | 'due' | 'status' | 'amount' | 'owed', Column<InvoiceSummary>> = {
   number: { value: (i) => i.number },
@@ -45,7 +46,7 @@ const FILTERS = [
 
 export default function InvoicesPage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <Invoices />
     </Suspense>
   );

@@ -1,4 +1,8 @@
+import { readFileSync } from 'node:fs';
 import type { NextConfig } from 'next';
+
+// Shown in the app's "About Axyon" popover (lib/version.ts): this package's own version.
+const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
 
 const api = process.env.AXYON_API_URL ?? 'http://127.0.0.1:8080';
 
@@ -28,6 +32,7 @@ const securityHeaders = [
 
 const config: NextConfig = {
   poweredByHeader: false,
+  env: { AXYON_VERSION: version },
   // The container image (Dockerfile) builds a self-contained server in .next/standalone. Only when it
   // asks: `next dev`, local `next build` and `next start` stay exactly as they were.
   ...(process.env.AXYON_WEB_STANDALONE === '1' ? { output: 'standalone' as const } : {}),

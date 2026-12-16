@@ -4,13 +4,16 @@ import { ChevronLeft, ChevronRight, Contact, Plus, Settings2, SquareKanban, X } 
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useMemo, useRef, useState } from 'react';
+import { CountUp } from '@/components/CountUp';
 import { LostReasonDialog, NewDealDialog } from '@/components/Crm';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
+import { BoardSkeleton, PageSkeleton } from '@/components/Skeleton';
 import { SortTh } from '@/components/SortTh';
 import { api, ApiError } from '@/lib/api';
 import { monthLabel, outcomeTone, type Deal, type Person, type Pipeline, type Stage } from '@/lib/crm';
 import { formatDate, formatMoney } from '@/lib/money';
+import { useFlip } from '@/lib/motion';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
 
@@ -29,7 +32,7 @@ const closeMonth = (d: Deal) => d.expectedClose?.slice(0, 7) ?? NO_DATE;
 
 export default function PipelinePage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <PipelineView />
     </Suspense>
   );
@@ -81,7 +84,7 @@ function PipelineView() {
         <h1 className="title">Pipeline</h1>
         <div className="row">
           <Link className="btn" href={`${base}/leads`}><Contact size={18} aria-hidden /> Leads</Link>
-          {can('crm:admin') && <Link className="btn btn-ghost" href={`${base}/stages`}><Settings2 size={18} aria-hidden /> Stages</Link>}
+          {can('crm:admin') && <Link className="btn btn-ghost" href={`${base}/stages`}><Settings2 size={18} aria-hidden /> Edit stages</Link>}
           {can('crm:create') && <button className="btn btn-primary" onClick={() => setAdding(true)}><Plus size={18} aria-hidden /> New deal</button>}
         </div>
       </div>
@@ -89,8 +92,8 @@ function PipelineView() {
       <p className="lead">
         {open && open.count > 0 ? (
           <>
-            {open.count} open deal{open.count === 1 ? '' : 's'} worth <b className="figure" style={{ color: 'var(--ink)' }}>{formatMoney(open.value)}</b>.
-            {' '}Weighted by each stage’s chance of winning, that is <b className="figure" style={{ color: 'var(--ink)' }}>{formatMoney(open.weighted)}</b>.
+            {open.count} open deal{open.count === 1 ? '' : 's'} worth <b className="figure" style={{ color: 'var(--ink)' }}><CountUp value={open.value} format={formatMoney} /></b>.
+            {' '}Weighted by each stage’s chance of winning, that is <b className="figure" style={{ color: 'var(--ink)' }}><CountUp value={open.weighted} format={formatMoney} /></b>.
           </>
         ) : data ? 'No open deals yet.' : ' '}
       </p>
@@ -104,17 +107,19 @@ function PipelineView() {
           <button aria-pressed={view === 'table'} onClick={() => setView('table')}>Table</button>
         </div>
         {month && (
-          <span className="chip">
-            Showing: open deals closing {month === NO_DATE ? 'with no date' : `in ${monthLabel(month)}`}
-            <button type="button" className="link-btn small" aria-label="Show every deal" onClick={() => setMonth(null)} style={{ padding: 0 }}><X size={14} aria-hidden /></button>
-          </span>
+          <div className="pick-chip chip-land" role="status">
+            <span className="muted">Showing:</span> <b>open deals closing {month === NO_DATE ? 'with no date' : `in ${monthLabel(month)}`}</b>
+            <button type="button" aria-label="Show every deal again" onClick={() => setMonth(null)}><X size={14} aria-hidden /></button>
+          </div>
         )}
       </div>
 
       <ErrorNote message={error ?? moveError} />
       <p className="sr-only" aria-live="polite">{announce}</p>
 
-      {data && data.deals.length === 0 && !loading ? (
+      {!data && loading ? (
+        view === 'board' ? <BoardSkeleton /> : <div className="table-wrap"><table className="table" aria-busy="true"><tbody /></table></div>
+      ) : data && data.deals.length === 0 && !loading ? (
         <div className="card empty">
           <SquareKanban size={24} aria-hidden className="muted" />
           <p className="heading">No deals yet</p>
@@ -213,7 +218,13 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
   const router = useRouter();
   const [lifted, setLifted] = useState<{ id: string; target: number } | null>(null);
   const [over, setOver] = useState<string | null>(null);
+  const [dragId, setDragId] = useState<string | null>(null);
   const dragging = useRef<string | null>(null);
+  // Cards slide to their new stage (moved by the buttons, the keyboard or the server's answer); one
+  // dropped with the mouse settles where it landed instead.
+  const board = useRef<HTMLDivElement>(null);
+  const landed = useRef<string | null>(null);
+  useFlip(board, deals.map((d) => `${d.id}:${d.stage.id}`).join(), { land: landed });
 
   const key = (e: React.KeyboardEvent, d: Deal, at: number) => {
     if (e.target !== e.currentTarget) return; // a key on the card's own buttons
@@ -247,7 +258,7 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
   };
 
   return (
-    <div className="crm-board" role="list" aria-label="Deals by stage">
+    <div ref={board} className={`crm-board${dragId ? ' is-dragging' : ''}`} role="list" aria-label="Deals by stage">
       {stages.map((s, i) => {
         const inStage = deals.filter((d) => d.stage.id === s.id);
         const t = totals?.find((x) => x.stageId === s.id);
@@ -255,23 +266,32 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
         const value = t ? t.value : inStage.reduce((sum, d) => sum + d.value, 0);
         const weighted = t ? t.weighted : inStage.reduce((sum, d) => sum + d.weighted, 0);
         const target = lifted && lifted.target === i;
+        // The card on the move (dragged, or picked up with the keyboard) and whether it would land here.
+        const moving = deals.find((d) => d.id === (dragId ?? lifted?.id));
+        const slot = !!moving && moving.stage.id !== s.id && (over === s.id || !!target);
         return (
           <section
             key={s.id}
             role="listitem"
             aria-labelledby={`st-${s.id}`}
-            className={`crm-col${over === s.id || target ? ' crm-col-over' : ''}`}
+            className={`crm-col${over === s.id || target ? ' crm-col-over' : ''}${slot ? ' crm-col-slot' : ''}`}
             onDragOver={(e) => {
               if (!canEdit || !dragging.current) return;
               e.preventDefault();
               setOver(s.id);
             }}
-            onDragLeave={() => setOver((o) => (o === s.id ? null : o))}
+            onDragLeave={(e) => {
+              // Moving over a card inside the column is not leaving it.
+              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+              setOver((o) => (o === s.id ? null : o));
+            }}
             onDrop={(e) => {
               e.preventDefault();
               setOver(null);
               const d = deals.find((x) => x.id === dragging.current);
               dragging.current = null;
+              setDragId(null);
+              if (d && d.stage.id !== s.id) landed.current = d.id;
               if (d) onMove(d, s);
             }}
           >
@@ -282,8 +302,8 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
                 {s.outcome === 'open' && <span className="code"> · {s.probability}%</span>}
               </h2>
               <p className="small muted">
-                {count} · <span className="figure">{formatMoney(value)}</span>
-                {s.outcome === 'open' && value > 0 && <> · weighted <span className="figure">{formatMoney(weighted)}</span></>}
+                <CountUp value={count} format={String} /> · <CountUp className="figure" value={value} format={formatMoney} />
+                {s.outcome === 'open' && value > 0 && <> · weighted <CountUp className="figure" value={weighted} format={formatMoney} /></>}
               </p>
             </header>
             <ul className="crm-cards">
@@ -292,9 +312,9 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
                 const prev = stages[i - 1];
                 const next = stages[i + 1];
                 return (
-                  <li key={d.id}>
+                  <li key={d.id} data-key={d.id}>
                     <article
-                      className={`crm-card${up ? ' crm-card-up' : ''}`}
+                      className={`crm-card${up ? ' crm-card-up' : ''}${dragId === d.id ? ' crm-card-dragging' : ''}`}
                       tabIndex={0}
                       aria-roledescription="deal"
                       aria-label={`${d.title}, ${d.with}, ${formatMoney(d.value)}${d.expectedClose ? `, closing ${formatDate(d.expectedClose)}` : ''}`}
@@ -302,11 +322,13 @@ function Board({ stages, deals, totals, canEdit, base, onMove, onAnnounce }: {
                       draggable={canEdit}
                       onDragStart={(e) => {
                         dragging.current = d.id;
+                        setDragId(d.id);
                         e.dataTransfer.effectAllowed = 'move';
                         e.dataTransfer.setData('text/plain', d.title);
                       }}
                       onDragEnd={() => {
                         dragging.current = null;
+                        setDragId(null);
                         setOver(null);
                       }}
                       onKeyDown={(e) => key(e, d, i)}

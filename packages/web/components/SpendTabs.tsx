@@ -16,7 +16,7 @@ export function SpendTabs({ companyId }: { companyId: string }) {
     ...(can('pettycash:view') ? [{ href: `${base}/petty-cash`, label: 'Petty cash', icon: Coins, on: path.startsWith(`${base}/petty-cash`) }] : []),
   ];
   return (
-    <nav className="sales-tabs" aria-label="Spend">
+    <nav className="sales-tabs" aria-label="Spend" style={{ '--tab-vt': 'tab-spend' } as React.CSSProperties}>
       {tabs.map((t) => {
         const Icon = t.icon;
         return (

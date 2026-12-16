@@ -11,6 +11,7 @@ import { api, ApiError, type JournalRequest } from '@/lib/api';
 import { amt, shortDate } from '@/lib/periods';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const COLUMNS: Record<'journal' | 'preparedBy' | 'decision' | 'amount', Column<JournalRequest>> = {
   journal: { value: (j) => j.date, first: 'desc' },
@@ -24,7 +25,7 @@ const REASON = { control_account: 'Touches bank, receivables, payables or tax ac
 /** Manual journals waiting for a second person, and the ones already decided. */
 export default function JournalsPage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <Journals />
     </Suspense>
   );

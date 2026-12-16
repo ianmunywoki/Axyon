@@ -1,0 +1,102 @@
+/*
+ * Motion that explains a change (design direction, section E). Tokens are in globals.css:
+ * --t-press 80ms, --t-fast 120ms, --t-base 180ms, --t-slow 240ms, --t-draw 420ms; --ease-out for
+ * arrivals, --ease-in-out for things moving on screen. UI motion stays under 250ms; only charts draw
+ * longer. Keyframes are written `from` only, so the resting style is the final state, and the global
+ * reduced-motion rule in globals.css turns every one of them off. Nothing here delays a click.
+ */
+
+/* Dialogs and sheets open by rising a little and fading in; their backdrop fades. */
+dialog.dialog[open] { animation: dialog-in var(--t-base) var(--ease-out); }
+dialog.dialog[open]::backdrop { animation: fade-in var(--t-base) var(--ease-out); }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
+@keyframes fade-in { from { opacity: 0; } }
+@media (max-width: 600px) {
+  dialog.sheet[open] { animation: sheet-in var(--t-slow) var(--ease-out); }
+  @keyframes sheet-in { from { transform: translateY(32px); opacity: 0.4; } }
+}
+
+/* Menus and pickers open from where they were asked for. */
+.menu { animation: menu-in var(--t-base) var(--ease-out); transform-origin: 0 100%; }
+.combo-list { animation: list-in var(--t-fast) var(--ease-out); transform-origin: 50% 0; }
+@keyframes menu-in { from { opacity: 0; transform: translateX(-4px) scale(0.97); } }
+@keyframes list-in { from { opacity: 0; transform: translateY(-4px); } }
+@media (max-width: 900px) { .menu { transform-origin: 100% 0; } }
+
+/* Notices (saved, failed, needs a look) arrive instead of popping in. */
+.alert, .note { animation: notice-in var(--t-base) var(--ease-out); }
+@keyframes notice-in { from { opacity: 0; transform: translateY(-4px); } }
+
+/* Switches: the chosen option's surface fades across instead of jumping. */
+.segmented button, .sales-tabs a {
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+.segmented button:active, .sales-tabs a:active { transform: scale(0.97); }
+
+/* Tabs that are pages (Sales, Spend, People, Projects): the chosen tab slides to the new one while
+   the page changes (a named part of the page transition in Shell). One name per tab bar. */
+.sales-tabs a[aria-current='page'] { view-transition-name: var(--tab-vt, none); view-transition-class: tab; }
+::view-transition-group(*.tab) { animation-duration: var(--t-slow); animation-timing-function: var(--ease-in-out); }
+::view-transition-old(*.tab), ::view-transition-new(*.tab) { animation-duration: var(--t-slow); }
+
+/* A row that leaves a list fades where it was while the rest close up (useFlip in lib/motion.ts). */
+.flip-ghost { position: fixed; z-index: 2; pointer-events: none; overflow: hidden; }
+.flip-ghost td { background: var(--surface-raised); }
+.flip-ghost > li { list-style: none; }
+
+/* A status that changes lands, so the eye catches it (key the chip by its status). */
+.status-land { animation: land var(--t-base) var(--ease-pop); }
+
+/* Ticking a step crosses it out from left to right; unticking takes the line back. */
+.strike {
+  background: linear-gradient(currentColor, currentColor) no-repeat 0 55% / 0 1px;
+  transition: background-size var(--t-slow) var(--ease-out), color var(--t-slow) var(--ease);
+}
+.strike.done, .done > .strike { background-size: 100% 1px; color: var(--ink-muted); }
+.checklist input, .task-row input[type='checkbox'], .crm-tick, .review-btn, .mark { transition: transform var(--t-press) var(--ease), background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.checklist input:active, .task-row input[type='checkbox']:active, .crm-tick:active, .review-btn:active { transform: scale(0.86); }
+
+/* ------------------------------------------------------------ loading outlines */
+
+/* Shown only after a moment, so a quick load shows nothing; then a slow, quiet pulse (a loading
+   indicator, like the spinner: the one kind of motion allowed to repeat). */
+.sk {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ink) 8%, var(--ctl-under, transparent));
+}
+.sk-page, .sk-solo, .sk-col, .rail-skeleton .sk { animation: sk-in var(--t-base) var(--ease-out) 150ms both, sk-pulse 1.4s ease-in-out 400ms infinite alternate; }
+@keyframes sk-in { from { opacity: 0; } }
+@keyframes sk-pulse { to { opacity: 0.55; } }
+.sk-head { display: grid; gap: 14px; }
+.sk-title { height: 30px; width: min(320px, 60%); border-radius: 10px; }
+.sk-line { width: min(520px, 80%); }
+.sk-card { display: grid; gap: 0; padding: 8px 22px; }
+.sk-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; height: 48px; border-bottom: 1px solid var(--line); }
+.sk-row:last-child { border-bottom: 0; }
+.sk-end { width: 14%; }
+.sk-block { height: 76px; border-radius: var(--radius-md); }
+.sk-col { min-height: 220px; }
+.sk-logo { width: 44px; height: 44px; border-radius: 11px; }
+.rail-skeleton { align-content: start; }
+
+/* A table still loading draws outline rows under its headings instead of standing empty. */
+.table-wrap:has(> .table[aria-busy='true'] > tbody:empty)::after {
+  content: '';
+  display: block;
+  height: 240px;
+  margin: 0 16px;
+  background: linear-gradient(to right,
+    color-mix(in srgb, var(--ink) 8%, transparent) 0 22%, transparent 22% 30%,
+    color-mix(in srgb, var(--ink) 8%, transparent) 30% 52%, transparent 52% 82%,
+    color-mix(in srgb, var(--ink) 8%, transparent) 82% 100%);
+  -webkit-mask: repeating-linear-gradient(to bottom, transparent 0 18px, #000 18px 30px, transparent 30px 48px);
+  mask: repeating-linear-gradient(to bottom, transparent 0 18px, #000 18px 30px, transparent 30px 48px);
+  animation: sk-in var(--t-base) var(--ease-out) 150ms both, sk-pulse 1.4s ease-in-out 400ms infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .strike { transition: none; }
+  .sales-tabs a[aria-current='page'] { view-transition-name: none; }
+}

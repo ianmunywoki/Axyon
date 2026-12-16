@@ -15,6 +15,7 @@ import { kes } from '@/lib/moneyIn';
 import { useApi } from '@/lib/useApi';
 import { useDocAssets } from '@/lib/useDocAssets';
 import { receiptDoc } from './receiptDoc';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' });
 
@@ -29,7 +30,7 @@ export default function ReceiptPage() {
   const base = `/c/${companyId}`;
 
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!r) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!r) return <PageSkeleton />;
   const withheld = r.withheldIncomeTax + r.withheldVat;
 
   return (

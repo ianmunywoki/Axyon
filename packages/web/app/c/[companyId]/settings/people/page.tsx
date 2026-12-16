@@ -9,6 +9,7 @@ import { api, ApiError, type TeamData } from '@/lib/api';
 import { initials } from '@/lib/brand';
 import { formatDate } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const ROLE_HINT: Record<string, string> = {
   Owner: 'Everything, including the books lock and payment details',
@@ -27,7 +28,7 @@ export default function PeoplePage() {
   const base = `/v1/companies/${companyId}/team`;
 
   if (error) return <main className="page page-narrow"><ErrorNote message={error} /></main>;
-  if (!t) return <main className="page page-narrow muted" aria-busy>Loading…</main>;
+  if (!t) return <PageSkeleton narrow />;
   const active = t.members.filter((m) => m.status === 'active');
 
   async function changeRole(userId: string, roleId: string) {

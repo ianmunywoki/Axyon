@@ -18,13 +18,14 @@ import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { issuedAs } from '@/lib/issued';
 import { useDocAssets } from '@/lib/useDocAssets';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const vatLabel = (v: string) => VAT_OPTIONS.find((o) => o.value === v)?.label ?? v;
 const accountLabel = (a: string) => REVENUE_ACCOUNTS.find((o) => o.value === a)?.label ?? a;
 
 export default function InvoicePage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <Invoice />
     </Suspense>
   );
@@ -45,7 +46,7 @@ function Invoice() {
   const base = `/c/${companyId}`;
 
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!inv) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!inv) return <PageSkeleton />;
   const open = inv.status === 'issued' || inv.status === 'part_paid';
   const late = open && inv.dueDate < todayIso();
   const paid = inv.gross - inv.credited - inv.outstanding;

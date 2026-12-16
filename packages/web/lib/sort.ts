@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useFlip } from './motion';
 
 // The standard for every data table: click a column title to sort by it, click again to turn
 // the order round. Text sorts A to Z first; amounts and dates sort largest or latest first.
@@ -121,36 +122,10 @@ export function useSort<T, K extends string>(id: string, rows: readonly T[] | un
 
 /**
  * When rows change places, slide each from where it was to where it is now (FLIP), so the eye
- * can follow a row through a re-sort or a filter. Rows need a `data-key`. Off when the person
- * asks for reduced motion, and only for rows on screen.
+ * can follow a row through a re-sort or a filter; new rows fade in and rows that leave fade out
+ * where they were (lib/motion.ts, useFlip). Rows need a `data-key`. Off when the person asks for
+ * reduced motion, and only for rows on screen.
  */
 export function useRowMotion(body: React.RefObject<HTMLElement | null>, order: string) {
-  const last = useRef(new Map<string, number>());
-  useLayoutEffect(() => {
-    const el = body.current;
-    if (!el) return;
-    const rows = Array.from(el.querySelectorAll<HTMLElement>('[data-key]'));
-    const now = new Map<string, number>();
-    for (const r of rows) now.set(r.dataset.key!, r.getBoundingClientRect().top);
-    const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (!reduce && last.current.size) {
-      const viewport = window.innerHeight;
-      let moved = 0;
-      for (const r of rows) {
-        const before = last.current.get(r.dataset.key!);
-        const after = now.get(r.dataset.key!)!;
-        if (after > viewport + 200 || after < -200) continue;
-        if (before === undefined) {
-          // Fade in to the row's own opacity (a hidden service sits at 55%), never past it.
-          const to = getComputedStyle(r).opacity || '1';
-          r.animate([{ opacity: 0 }, { opacity: to }], { duration: 180, easing: 'ease-out' });
-          continue;
-        }
-        const dy = before - after;
-        if (Math.abs(dy) < 1 || moved++ > 60) continue;
-        r.animate([{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0)' }], { duration: 320, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });
-      }
-    }
-    last.current = now;
-  }, [body, order]);
+  useFlip(body, order);
 }

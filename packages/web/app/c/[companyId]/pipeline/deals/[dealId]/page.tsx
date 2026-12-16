@@ -12,6 +12,7 @@ import { outcomeTone, type Activity, type Deal, type Person, type Stage } from '
 import { DIVISIONS } from '@/lib/labels';
 import { formatDate, formatMoney, parseMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
+import { CardSkeleton } from '@/components/Skeleton';
 
 export default function DealPage() {
   const { companyId, dealId } = useParams<{ companyId: string; dealId: string }>();
@@ -25,7 +26,7 @@ export default function DealPage() {
   const canEdit = can('crm:edit');
   const base = `/c/${companyId}`;
 
-  if (!data) return <main className="page page-narrow"><Link href={`${base}/pipeline`} className="small">← Pipeline</Link><ErrorNote message={error} />{!error && <p className="muted">Loading…</p>}</main>;
+  if (!data) return <main className="page page-narrow"><Link href={`${base}/pipeline`} className="small">← Pipeline</Link><ErrorNote message={error} />{!error && <CardSkeleton />}</main>;
   const d = data.deal;
 
   async function move(stage: Stage, lostReason?: string) {

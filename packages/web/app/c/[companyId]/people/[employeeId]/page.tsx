@@ -14,6 +14,7 @@ import { formatDate, formatMoney } from '@/lib/money';
 import { CONTRACTS, EMPLOYEE_STATUS, type EmployeeDetail, type PeopleOptions } from '@/lib/people';
 import { useApi } from '@/lib/useApi';
 import '@/app/people.css';
+import { PageSkeleton } from '@/components/Skeleton';
 
 export default function EmployeePage() {
   const { companyId, employeeId } = useParams<{ companyId: string; employeeId: string }>();
@@ -24,7 +25,7 @@ export default function EmployeePage() {
   const [mode, setMode] = useState<'view' | 'edit' | 'pay' | 'leave'>('view');
   const [linkError, setLinkError] = useState<string | null>(null);
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!data) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!data) return <PageSkeleton />;
   const e = data.employee;
   const pay = data.pay;
   const gross = pay ? pay.basicSalary + pay.allowances.reduce((t, a) => t + a.amount, 0) : 0;

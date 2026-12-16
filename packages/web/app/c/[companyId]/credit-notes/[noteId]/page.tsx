@@ -14,6 +14,7 @@ import { issuedAs } from '@/lib/issued';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { useDocAssets } from '@/lib/useDocAssets';
+import { PageSkeleton } from '@/components/Skeleton';
 
 export default function CreditNotePage() {
   const { companyId, noteId } = useParams<{ companyId: string; noteId: string }>();
@@ -24,7 +25,7 @@ export default function CreditNotePage() {
   const base = `/c/${companyId}`;
 
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!n) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!n) return <PageSkeleton />;
   const c = n.clientDetails;
 
   return (

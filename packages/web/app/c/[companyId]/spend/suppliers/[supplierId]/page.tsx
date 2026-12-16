@@ -13,6 +13,7 @@ import { billStatusRank, whtLabel } from '@/lib/labels';
 import { formatDate, formatMoney } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const COLUMNS: Record<'number' | 'reference' | 'dated' | 'due' | 'status' | 'amount', Column<BillSummary>> = {
   number: { value: (b) => b.number },
@@ -35,7 +36,7 @@ export default function SupplierPage() {
   const body = useRef<HTMLTableSectionElement>(null);
   useRowMotion(body, sorted.map((b) => b.id).join());
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!s) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!s) return <PageSkeleton />;
   return (
     <main className="page page-narrow">
       <div className="stack" style={{ gap: 4 }}>
