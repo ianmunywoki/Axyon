@@ -1,0 +1,199 @@
+// Who sees what in the web app, in one place: every page's rule, the rail, the command bar's
+// searches, and the plain-English words for each role. The API enforces the same rules on its own
+// (services/permissions.ts and row-level security); packages/api/test/access-matrix.test.ts checks
+// that every page shown here loads for exactly the roles the API lets in, so the two can't drift.
+
+/** "module:action". `brand:edit` is the owner and their brand manager; `people:me` is a person linked to their own employee record. */
+export type Can = (perm: string) => boolean;
+/** A permission, or a test of several. No rule: anyone in the company. */
+export type Rule = string | ((can: Can) => boolean);
+
+export const allows = (rule: Rule | undefined, can: Can) => (rule === undefined ? true : typeof rule === 'string' ? can(rule) : rule(can));
+
+/** Every page in a company, by key: its address under /c/<company> and who may open it. */
+export const PAGES = {
+  home: { path: '' },
+  invoices: { path: '/invoices', perm: 'invoices:view' },
+  newInvoice: { path: '/invoices/new', perm: 'invoices:create' },
+  services: { path: '/invoices/services', perm: 'invoices:view' },
+  quotes: { path: '/quotes', perm: 'invoices:view' },
+  newQuote: { path: '/quotes/new', perm: 'invoices:create' },
+  moneyIn: { path: '/money-in', perm: 'payments:view' },
+  recurring: { path: '/recurring', perm: 'invoices:view' },
+  bills: { path: '/spend', perm: 'bills:view' },
+  newBill: { path: '/spend/bills/new', perm: 'bills:create' },
+  suppliers: { path: '/spend/suppliers', perm: 'bills:view' },
+  newSupplier: { path: '/spend/suppliers/new', perm: 'bills:create' },
+  pettyCash: { path: '/spend/petty-cash', perm: 'pettycash:view' },
+  claims: { path: '/claims' },
+  clients: { path: '/clients', perm: 'clients:view' },
+  newClient: { path: '/clients/new', perm: 'clients:create' },
+  employees: { path: '/people', perm: 'hr:view' },
+  newEmployee: { path: '/people/new', perm: 'hr:create' },
+  leave: { path: '/people/leave', perm: 'hr:view' },
+  payroll: { path: '/people/payroll', perm: 'payroll:view' },
+  myRecord: { path: '/people/me', perm: 'people:me' },
+  pipeline: { path: '/pipeline', perm: 'crm:view' },
+  leads: { path: '/pipeline/leads', perm: 'crm:view' },
+  stages: { path: '/pipeline/stages', perm: 'crm:admin' },
+  projects: { path: '/projects', perm: 'projects:view' },
+  newProject: { path: '/projects/new', perm: 'projects:create' },
+  tasks: { path: '/tasks' },
+  timesheet: { path: '/timesheet' },
+  reports: { path: '/reports', perm: 'reports:view' },
+  profitAndLoss: { path: '/reports/profit-and-loss', perm: 'reports:view' },
+  balanceSheet: { path: '/reports/balance-sheet', perm: 'reports:view' },
+  cashFlow: { path: '/reports/cash-flow', perm: 'reports:view' },
+  agedReceivables: { path: '/reports/aged-receivables', perm: 'reports:view' },
+  vat: { path: '/reports/vat', perm: 'reports:view' },
+  withholding: { path: '/reports/withholding', perm: 'reports:view' },
+  trialBalance: { path: '/reports/trial-balance', perm: 'reports:view' },
+  monthEnd: { path: '/reports/month-end', perm: 'reports:view' },
+  journals: { path: '/reports/journals', perm: 'journals:view' },
+  newJournal: { path: '/reports/journals/new', perm: 'journals:create' },
+  settingsSecurity: { path: '/settings/security' },
+  settingsKeyboard: { path: '/settings/keyboard' },
+  settingsCompany: { path: '/settings/company' },
+  settingsLook: { path: '/settings/look' },
+  settingsTeam: { path: '/settings/people', perm: 'users:view' },
+  settingsImport: { path: '/settings/import', perm: 'settings:edit' },
+  settingsLetterhead: { path: '/settings/letterhead' },
+  settingsPayments: { path: '/settings/payments' },
+} satisfies Record<string, { path: string; perm?: Rule }>;
+
+export type PageKey = keyof typeof PAGES;
+export const pageRule = (key: PageKey): Rule | undefined => (PAGES[key] as { perm?: Rule }).perm;
+export const canOpen = (key: PageKey, can: Can) => allows(pageRule(key), can);
+
+/** The main menu. Each item goes to the first page under it this person may open, and shows only if there is one. */
+export const RAIL = [
+  { key: 'home', label: 'Home', pages: ['home'], exact: true },
+  { key: 'sales', label: 'Sales', pages: ['invoices', 'moneyIn'], also: ['/quotes', '/credit-notes', '/money-in', '/recurring'] },
+  { key: 'spend', label: 'Spend', pages: ['bills', 'pettyCash'], also: ['/spend'] },
+  { key: 'clients', label: 'Clients', pages: ['clients'] },
+  { key: 'people', label: 'People', pages: ['employees', 'payroll', 'myRecord'] },
+  { key: 'pipeline', label: 'Pipeline', pages: ['pipeline'] },
+  // Everyone has their own tasks and time; people who see projects land on the projects list.
+  { key: 'projects', label: 'Projects', pages: ['projects', 'tasks'], also: ['/tasks', '/timesheet'], labelWithout: { projects: 'My tasks' } },
+  { key: 'reports', label: 'Reports', pages: ['reports'] },
+] as const satisfies readonly { key: string; label: string; pages: readonly PageKey[]; exact?: boolean; also?: readonly string[]; labelWithout?: Partial<Record<PageKey, string>> }[];
+
+export type RailKey = (typeof RAIL)[number]['key'];
+
+/** The rail for this person: label, address (relative to the company) and the paths it stays lit for. */
+export function railItems(can: Can): { key: RailKey; label: string; path: string; exact: boolean; also: string[] }[] {
+  const out: { key: RailKey; label: string; path: string; exact: boolean; also: string[] }[] = [];
+  for (const item of RAIL) {
+    const first = item.pages.find((p) => canOpen(p, can));
+    if (!first) continue;
+    const without = 'labelWithout' in item ? (item.labelWithout as Partial<Record<PageKey, string>>) : {};
+    const missing = item.pages.find((p) => !canOpen(p, can) && without[p]);
+    out.push({
+      key: item.key,
+      label: missing ? without[missing]! : item.label,
+      path: PAGES[first].path,
+      exact: 'exact' in item ? Boolean(item.exact) : false,
+      also: 'also' in item ? [...item.also] : [],
+    });
+  }
+  return out;
+}
+
+/**
+ * What the command bar searches, and who may search it: each is a list the API already cuts to the
+ * person (tasks: their own, unless they see projects). A list the person may not open is never fetched.
+ */
+export const SEARCH_SOURCES = {
+  invoices: { perm: 'invoices:view', label: 'Invoices', api: '/invoices?limit=500' },
+  quotes: { perm: 'invoices:view', label: 'Quotes', api: '/quotes' },
+  deals: { perm: 'crm:view', label: 'Deals', api: '/crm/pipeline' },
+  leads: { perm: 'crm:view', label: 'Leads', api: '/crm/leads' },
+  projects: { perm: 'projects:view', label: 'Projects', api: '/projects' },
+  tasks: { perm: undefined, label: 'Tasks', api: '/tasks?open=true' },
+  bills: { perm: 'bills:view', label: 'Bills', api: '/bills' },
+  clients: { perm: 'clients:view', label: 'Clients', api: '/clients?archived=true&limit=500' },
+  people: { perm: 'hr:view', label: 'People', api: '/people/employees' },
+  suppliers: { perm: 'bills:view', label: 'Suppliers', api: '/suppliers' },
+} as const satisfies Record<string, { perm: string | undefined; label: string; api: string }>;
+
+export type SearchSource = keyof typeof SEARCH_SOURCES;
+export const SEARCH_ORDER = Object.keys(SEARCH_SOURCES) as SearchSource[];
+export const searchSources = (can: Can): SearchSource[] => SEARCH_ORDER.filter((s) => allows(SEARCH_SOURCES[s].perm, can));
+
+// ----------------------------------------------------------- role words
+
+/** What each permission lets someone do, in the words a business owner uses. `admin` covers every action of its module. */
+const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'create' | 'edit' | 'approve' | 'export' | 'delete' | 'admin', string>> }> = {
+  invoices: { area: 'Sales', actions: { view: 'See quotes, invoices and repeating invoices', create: 'Make quotes and invoices, and send them', edit: 'Credit invoices, record a client’s answer, and pause or end repeating invoices' } },
+  payments: { area: 'Money in', actions: { view: 'See money received', create: 'Record payments from clients', edit: 'Reverse a payment recorded by mistake' } },
+  clients: { area: 'Clients', actions: { view: 'See clients', create: 'Add clients', edit: 'Change and archive clients' } },
+  bills: { area: 'Spend', actions: { view: 'See bills and suppliers', create: 'Record bills and add suppliers', edit: 'Change suppliers', approve: 'Record paying a bill' } },
+  pettycash: { area: 'Petty cash', actions: { view: 'See petty cash', create: 'Write vouchers, top up and count cash', edit: 'Change boxes and void vouchers', approve: 'Approve vouchers and counts someone else made', admin: 'Set the petty cash approval limit' } },
+  claims: { area: 'Everyone’s claims', actions: { view: 'See everyone’s expense claims', approve: 'Approve and pay expense claims' } },
+  crm: { area: 'Pipeline', actions: { view: 'See leads, deals and follow-ups', create: 'Add leads, deals and follow-ups', edit: 'Move deals and turn leads into clients', admin: 'Change the pipeline’s stages' } },
+  projects: { area: 'Projects', actions: { view: 'See every project, task and timesheet', create: 'Add projects and give out tasks', edit: 'Change projects, and anyone’s tasks and time' } },
+  hr: { area: 'People', actions: { view: 'See employee records and leave', create: 'Add employees and record leave', edit: 'Change employee records', approve: 'Approve or decline leave' } },
+  payroll: { area: 'Payroll', actions: { view: 'See pay runs and salaries', create: 'Prepare pay runs and set pay', approve: 'Approve pay runs and record paying them', export: 'Download the PAYE, SHIF and NSSF files' } },
+  reports: { area: 'Reports', actions: { view: 'Open the reports and the month-end checklist', edit: 'Tick off accounts and month-end steps', approve: 'Lock the books and close a month' } },
+  journals: { area: 'Journals', actions: { view: 'See journals', create: 'Post journals', approve: 'Approve a journal someone else posted' } },
+  settings: { area: 'Company settings', actions: { edit: 'Change company details, and bring in data' } },
+  users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
+};
+const ACTION_ORDER = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
+
+/**
+ * Grants a standard role holds that nothing checks yet: no export of sales, bills or reports is built,
+ * anyone may claim expenses, and a claim is never edited. Left out of a role's description, so the
+ * page never promises what Axyon can't do (or suggests a role is needed for what everyone may do).
+ */
+export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'];
+
+/** Everyone has these, whatever their role. */
+export const EVERYONE_CAN = [
+  'See and move along their own tasks, and log their own time',
+  'Claim expenses and follow their own claims',
+  'See their own employee record, payslips and leave, once the owner links it',
+];
+
+/** Kept for the company's owner alone, whoever else holds the Owner role. */
+export const OWNER_ALONE = [
+  'Change the brand (or appoint a brand manager to)',
+  'Set up online payments',
+  'Reopen locked books, and bring in opening balances',
+  'Link an employee’s sign-in to their record',
+];
+
+/** One line for each standard role, shown wherever a role is chosen. */
+export const ROLE_SUMMARY: Record<string, string> = {
+  Owner: 'Everything. A few things stay with the company’s owner alone.',
+  Accountant: 'Sales, money in, spend, the books and reports. Reads payroll, never people’s records.',
+  Viewer: 'Looks at sales, clients, spend, pipeline and projects. Changes none of it.',
+  HR: 'Employee records and leave, and preparing payroll. Approving pay stays with the owner.',
+  Employee: 'Only their own record, payslips, leave, tasks, time and claims. A free seat.',
+  Sales: 'Leads, deals and follow-ups, and adding clients. No invoices, money or books.',
+};
+
+/**
+ * What a role can do, from its grants ("module:action"), in plain words: one line per thing it can
+ * do, the areas it can't see at all, and whether it holds everything. Unknown modules are ignored.
+ */
+export function describeRole(grants: readonly string[]): { all: boolean; can: string[]; cannotSee: string[] } {
+  const held = new Map<string, Set<string>>();
+  for (const g of grants) {
+    const [m, a] = g.split(':');
+    if (!m || !a || !WORDS[m]) continue;
+    if (!held.has(m)) held.set(m, new Set());
+    held.get(m)!.add(a);
+  }
+  const all = Object.keys(WORDS).every((m) => held.get(m)?.has('admin'));
+  const can: string[] = [];
+  const cannotSee: string[] = [];
+  for (const [m, w] of Object.entries(WORDS)) {
+    const actions = held.get(m);
+    const admin = actions?.has('admin') ?? false;
+    const lines = ACTION_ORDER.filter((a) => w.actions[a] && (admin || actions?.has(a))).map((a) => w.actions[a]!);
+    if (lines.length) can.push(...lines);
+    else if (m !== 'settings' && m !== 'users') cannotSee.push(w.area);
+  }
+  return { all, can, cannotSee };
+}

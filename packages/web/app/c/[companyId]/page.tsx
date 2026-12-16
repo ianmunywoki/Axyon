@@ -3,7 +3,9 @@
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
+import { PageSkeleton } from '@/components/Skeleton';
 import type { Attention, HomeData, OpenInvoice } from '@/lib/api';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
@@ -36,8 +38,19 @@ interface Todo {
   ai?: boolean;
 }
 
-function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boolean): Todo[] {
+/** "Two claims", "One leave request": a count in words up to nine, then digits. */
+const counted = (n: number, one: string, many = `${one}s`) => `${words[n] ?? n} ${n === 1 ? one : many}`;
+const isAre = (n: number) => (n === 1 ? 'is' : 'are');
+
+/**
+ * Needs attention, from every module, in the order the API sends it (red first, then by what is most
+ * pressing; one item per kind). Wording follows one pattern: the title says what and how many, the
+ * detail says how much or what else, and the button says what you'll do ("See …", "Check", "Approve").
+ */
+function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): Todo[] {
   const out: Todo[] = [];
+  const canEdit = can('settings:edit');
+  const canBrand = can('brand:edit');
   const monthName = (ym: string) => new Date(`${ym}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' });
   for (const a of h.attention as Attention[]) {
     if (a.kind === 'overdue') {
@@ -76,8 +89,10 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boole
       out.push({
         id: 'bills_due',
         tone: a.tone,
-        title: a.overdue ? `${words[a.overdue] ?? a.overdue} supplier bill${a.overdue === 1 ? '' : 's'} overdue` : `${words[a.count!] ?? a.count} bill${a.count === 1 ? '' : 's'} due this week`,
-        detail: `KES ${amount(a.amount)} to pay suppliers, after withholding tax`,
+        title: a.overdue ? `${counted(a.overdue, 'supplier bill')} ${isAre(a.overdue)} overdue` : `${counted(a.count!, 'supplier bill')} due this week`,
+        detail: a.overdue && a.count! > a.overdue
+          ? `And ${a.count! - a.overdue} due this week · KES ${amount(a.amount)} to pay, after withholding tax`
+          : `KES ${amount(a.amount)} to pay, after withholding tax`,
         verb: 'See bills',
         href: `${base}/spend`,
       });
@@ -88,8 +103,8 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boole
         id: 'my_tasks',
         tone: a.tone,
         title: a.overdue
-          ? `${words[a.overdue] ?? a.overdue} of your tasks ${a.overdue === 1 ? 'is' : 'are'} late`
-          : `${words[a.count!] ?? a.count} of your tasks ${a.count === 1 ? 'is' : 'are'} due today`,
+          ? `${words[a.overdue] ?? a.overdue} of your tasks ${isAre(a.overdue)} late`
+          : `${words[a.count!] ?? a.count} of your tasks ${isAre(a.count!)} due today`,
         detail: a.overdue && today > 0 ? `And ${today} due today` : 'Assigned to you',
         verb: 'See my tasks',
         href: `${base}/tasks`,
@@ -119,10 +134,82 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boole
       out.push({
         id: 'crm_followups',
         tone: a.tone,
-        title: a.overdue ? `${words[a.overdue] ?? a.overdue} follow-up${a.overdue === 1 ? '' : 's'} past their date` : `${words[a.count!] ?? a.count} follow-up${a.count === 1 ? '' : 's'} for today`,
+        title: a.overdue
+          ? `${words[a.overdue] ?? a.overdue} of your follow-ups ${isAre(a.overdue)} late`
+          : `${words[a.count!] ?? a.count} of your follow-ups ${isAre(a.count!)} due today`,
         detail: a.overdue && a.count! > a.overdue ? `And ${a.count! - a.overdue} for today, on your leads and deals` : 'On your leads and deals',
         verb: 'See follow-ups',
         href: `${base}/pipeline/leads?due=1`,
+      });
+    }
+    if (a.kind === 'quotes_accepted') {
+      out.push({
+        id: 'quotes_accepted',
+        tone: 'warning',
+        title: `${counted(a.count!, 'accepted quote')} to invoice`,
+        detail: `KES ${amount(a.amount)} the client said yes to · turn each into an invoice`,
+        verb: 'See quotes',
+        href: `${base}/quotes`,
+      });
+    }
+    if (a.kind === 'pay_run_waiting') {
+      out.push({
+        id: 'pay_run_waiting',
+        tone: a.tone,
+        title: `${monthName(a.month!)} payroll is waiting for your approval`,
+        detail: `Pay date ${formatDate(a.payDate!).replace(/ \d{4}$/, '')} · nothing is paid or posted until you approve`,
+        verb: 'Check',
+        href: `${base}/people/payroll`,
+      });
+    }
+    if (a.kind === 'claims_waiting') {
+      out.push({
+        id: 'claims_waiting',
+        tone: 'warning',
+        title: `${counted(a.count!, 'expense claim')} waiting for approval`,
+        detail: `KES ${amount(a.amount)} claimed by your team`,
+        verb: 'Check',
+        href: `${base}/claims?scope=waiting`,
+      });
+    }
+    if (a.kind === 'claims_to_pay') {
+      out.push({
+        id: 'claims_to_pay',
+        tone: 'warning',
+        title: `${counted(a.count!, 'approved claim')} to pay`,
+        detail: `KES ${amount(a.amount)} owed to your team`,
+        verb: 'See claims',
+        href: `${base}/claims?scope=waiting`,
+      });
+    }
+    if (a.kind === 'petty_cash_waiting') {
+      out.push({
+        id: 'petty_cash_waiting',
+        tone: 'warning',
+        title: `${counted(a.count!, 'petty cash item')} waiting for approval`,
+        detail: 'Vouchers over the limit or cash counts that didn’t match · nothing posts until approved',
+        verb: 'Check',
+        href: `${base}/spend/petty-cash`,
+      });
+    }
+    if (a.kind === 'leave_waiting') {
+      out.push({
+        id: 'leave_waiting',
+        tone: 'warning',
+        title: `${counted(a.count!, 'leave request')} waiting for a decision`,
+        detail: 'Approve or decline before the dates come',
+        verb: 'See leave',
+        href: `${base}/people/leave`,
+      });
+    }
+    if (a.kind === 'journals_waiting') {
+      out.push({
+        id: 'journals_waiting',
+        tone: 'warning',
+        title: `${counted(a.count!, 'journal')} waiting for approval`,
+        detail: `KES ${amount(a.amount)} · posted by someone else, so a second person checks it`,
+        verb: 'Check',
+        href: `${base}/reports/journals`,
       });
     }
     if (a.kind === 'vat_return') {
@@ -138,7 +225,7 @@ function buildTodos(h: HomeData, base: string, canEdit: boolean, canBrand: boole
   }
   if (canBrand && !h.setup.logo) out.push({ id: 'setup-look', tone: 'action', title: 'Add your logo and brand colours', detail: 'Axyon, your invoices and your sign-in page will carry them', verb: 'Set up', href: `${base}/settings/look` });
   if (canEdit && !h.setup.kraPin) out.push({ id: 'setup-pin', tone: 'action', title: 'Add your KRA PIN and VAT status', detail: 'Printed on every invoice, and needed for eTIMS later', verb: 'Add', href: `${base}/settings/company` });
-  if (!h.setup.firstInvoice) out.push({ id: 'setup-invoice', tone: 'action', title: 'Issue your first invoice', detail: 'Axyon works out the VAT and posts it to your books', verb: 'New invoice', href: `${base}/invoices/new` });
+  if (!h.setup.firstInvoice && can('invoices:create')) out.push({ id: 'setup-invoice', tone: 'action', title: 'Issue your first invoice', detail: 'Axyon works out the VAT and posts it to your books', verb: 'New invoice', href: `${base}/invoices/new` });
   return out;
 }
 
@@ -171,9 +258,9 @@ export default function HomePage() {
     if (h) setSnoozed(loadSnoozed(h.today));
   }, [h]);
 
-  const todos = useMemo(() => (h ? buildTodos(h, base, can('settings:edit'), can('brand:edit')) : []), [h, base, can]);
-  if (error) return <main className="page"><p className="muted">{error}</p></main>;
-  if (!h) return <main className="page muted" aria-busy>Loading your day…</main>;
+  const todos = useMemo(() => (h ? buildTodos(h, base, can) : []), [h, base, can]);
+  if (error) return <main className="page"><ErrorNote message={error} /></main>;
+  if (!h) return <PageSkeleton />;
 
   const open = todos.filter((t) => !snoozed[t.id]);
   const hour = new Date(Date.now() + 3 * 3_600_000).getUTCHours();
@@ -216,7 +303,7 @@ export default function HomePage() {
           </div>
           <div className="card" style={{ padding: '6px 22px', borderRadius: 22 }}>
             {todos.length === 0 && (
-              <div className="todo"><span className="muted">Nothing needs you right now. New invoices, payments and tax dates will show up here.</span></div>
+              <div className="todo"><span className="muted">Nothing needs you right now. Late payments, approvals, your tasks and tax dates show up here.</span></div>
             )}
             {todos.map((t) =>
               snoozed[t.id] ? (

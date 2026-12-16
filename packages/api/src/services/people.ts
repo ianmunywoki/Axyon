@@ -213,7 +213,8 @@ export async function getEmployee(sql: Sql, deps: Deps, actor: Actor, id: string
       // Nobody sets their own pay or links accounts but the owner (the database checks both again).
       setPay: actor.can('payroll', 'create') && (row.user_id !== actor.userId || actor.isOwner),
       link: actor.isOwner && actor.can('hr', 'edit'),
-      decideLeave: actor.can('hr', 'approve'), addLeave: actor.can('hr', 'create'),
+      // Their own leave is someone else's to decide, unless they are the owner.
+      decideLeave: actor.can('hr', 'approve') && (row.user_id !== actor.userId || actor.isOwner), addLeave: actor.can('hr', 'create'),
     },
   };
 }
@@ -338,10 +339,11 @@ const ruleFor = (code: unknown): LeaveRule => {
 interface LeaveRow {
   id: string; employee_id: string; employee_name: string; employee_number: string; leave_type: string; start_date: string; end_date: string;
   days: string; reason: string | null; status: string; requested_by: string; decided_by_name: string | null; decided_at: string | null; decision_note: string | null; created_at: string;
+  employee_user_id: string | null;
 }
 const LEAVE_COLUMNS = `l.id, l.employee_id, e.full_name as employee_name, e.employee_number, l.leave_type, l.start_date::text as start_date, l.end_date::text as end_date,
   l.days::text as days, l.reason, l.status, l.requested_by, (select u.display_name from users u where u.id = l.decided_by) as decided_by_name,
-  l.decided_at::text as decided_at, l.decision_note, l.created_at::text as created_at`;
+  l.decided_at::text as decided_at, l.decision_note, l.created_at::text as created_at, e.user_id as employee_user_id`;
 const presentLeave = (r: LeaveRow) => ({
   id: r.id, employeeId: r.employee_id, employee: r.employee_name, employeeNumber: r.employee_number, type: r.leave_type,
   typeName: KENYA_LEAVE_RULES.find((x) => x.code === r.leave_type)?.name ?? r.leave_type, startDate: r.start_date, endDate: r.end_date,
@@ -367,15 +369,41 @@ async function leaveFor(sql: Sql, deps: Deps, employee: Pick<EmployeeRow, 'id' |
   return { year, balances, requests: rows.map(presentLeave) };
 }
 
-export async function listLeave(sql: Sql, actor: Actor, status?: string) {
+/** The most days the leave list covers in one request, from `from` to `to` (the people visual shows six weeks). */
+export const LEAVE_WINDOW_DAYS = 190;
+
+/**
+ * Leave requests, waiting ones first. With `from` and `to` (both, ISO dates), only the requests
+ * that touch those days: what the people visual draws, without the whole history.
+ */
+export async function listLeave(sql: Sql, actor: Actor, status?: string, window: { from?: string; to?: string } = {}) {
   assertCan(actor, 'hr', 'view');
   const filter = status && ['pending', 'approved', 'declined', 'cancelled'].includes(status) ? status : null;
+  let from: string | null = null;
+  let to: string | null = null;
+  if (window.from !== undefined || window.to !== undefined) {
+    from = assertDate(window.from, 'From');
+    to = assertDate(window.to, 'To');
+    if (to < from) throw badRequest('INVALID_DATE', 'To must be on or after From');
+    if (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) > (LEAVE_WINDOW_DAYS - 1) * 86_400_000) {
+      throw badRequest('INVALID_DATE', `Show at most ${LEAVE_WINDOW_DAYS} days of leave at a time`);
+    }
+  }
   const { rows } = await sql.query<LeaveRow>(
     `select ${LEAVE_COLUMNS} from leave_requests l join employees e on e.id = l.employee_id
-      where ($1::text is null or l.status = $1) order by (l.status = 'pending') desc, l.start_date desc limit 500`,
-    [filter],
+      where ($1::text is null or l.status = $1)
+        and ($2::date is null or l.end_date >= $2::date) and ($3::date is null or l.start_date <= $3::date)
+      order by (l.status = 'pending') desc, l.start_date desc limit 500`,
+    [filter, from, to],
   );
-  return { requests: rows.map(presentLeave), can: { decide: actor.can('hr', 'approve'), add: actor.can('hr', 'create') }, leaveTypes: KENYA_LEAVE_RULES };
+  // Nobody decides their own leave but the owner (decideLeave and the database): the page shows the
+  // buttons only where this person may use them.
+  const decides = (r: LeaveRow) => actor.can('hr', 'approve') && (r.employee_user_id !== actor.userId || actor.isOwner);
+  return {
+    requests: rows.map((r) => ({ ...presentLeave(r), canDecide: decides(r) })),
+    can: { decide: actor.can('hr', 'approve'), add: actor.can('hr', 'create') },
+    leaveTypes: KENYA_LEAVE_RULES,
+  };
 }
 
 async function addLeave(sql: Sql, deps: Deps, actor: Actor, employee: EmployeeRow, input: { type?: string; startDate?: string; endDate?: string; reason?: string | null }) {

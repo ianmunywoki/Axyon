@@ -16,7 +16,7 @@ export function ProjectTabs({ companyId }: { companyId: string }) {
     { href: `${base}/timesheet`, label: 'Timesheet', icon: CalendarClock, on: path.startsWith(`${base}/timesheet`) },
   ];
   return (
-    <nav className="sales-tabs" aria-label="Projects">
+    <nav className="sales-tabs" aria-label="Projects" style={{ '--tab-vt': 'tab-projects' } as React.CSSProperties}>
       {tabs.map((t) => {
         const Icon = t.icon;
         return (

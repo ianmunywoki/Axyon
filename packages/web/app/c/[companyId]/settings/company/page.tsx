@@ -3,9 +3,11 @@
 import { CircleCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
+import { FileSpaceCard } from '@/components/FileSpaceCard';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type BrandControl, type CompanyDetails } from '@/lib/api';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const FRAMEWORKS: Record<string, string> = {
   ifrs_sme: 'IFRS for SMEs',
@@ -26,7 +28,7 @@ export default function CompanyDetailsPage() {
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => setDraft(data ?? null), [data]);
-  if (!draft) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!draft) return <PageSkeleton />;
 
   const f = (k: keyof CompanyDetails) => ({
     value: (draft[k] as string | null) ?? '',
@@ -117,6 +119,7 @@ export default function CompanyDetailsPage() {
           <p className="small muted">Only your company’s owners and admins can change these details.</p>
         )}
       </form>
+      {isOwner && <FileSpaceCard companyId={companyId} />}
     </main>
   );
 }

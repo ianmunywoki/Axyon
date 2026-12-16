@@ -14,6 +14,7 @@ import { activityLabel, LEAD_RANK, sourceLabel, type Activity, type LeadSummary,
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const COLUMNS: Record<'name' | 'source' | 'status' | 'owner' | 'open' | 'next' | 'added', Column<LeadSummary>> = {
   name: { value: (l) => l.name },
@@ -35,7 +36,7 @@ const FILTERS = [
 
 export default function LeadsPage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <Leads />
     </Suspense>
   );
@@ -120,6 +121,7 @@ function Leads() {
           <p className="heading">{status || q ? 'Nothing matches' : 'No leads yet'}</p>
           {!status && !q && <p className="muted">Add the people and companies you are talking to. A qualified lead becomes a client in one step.</p>}
           {!status && !q && can('crm:create') && <button className="btn btn-primary" onClick={() => setAdding(true)}>New lead</button>}
+          {(status || q) && <button type="button" className="btn" onClick={() => { setStatus(''); setQ(''); }}>Show every lead</button>}
         </div>
       ) : (
         <div className="table-wrap">

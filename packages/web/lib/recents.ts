@@ -5,7 +5,7 @@
  * under the person's current permissions, and never from storage.
  */
 
-export const RECENT_KINDS = ['invoice', 'quote', 'bill', 'client', 'supplier'] as const;
+export const RECENT_KINDS = ['invoice', 'quote', 'bill', 'client', 'supplier', 'deal', 'lead', 'project', 'task', 'person'] as const;
 export type RecentKind = (typeof RECENT_KINDS)[number];
 export interface RecentRef { kind: RecentKind; id: string }
 

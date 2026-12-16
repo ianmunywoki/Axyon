@@ -59,10 +59,13 @@ export interface Actor {
  * Someone who is not an active member gets "not found", so company IDs cannot be probed.
  */
 export async function loadActor(sql: Sql, companyId: string, userId: string): Promise<Actor> {
+  // Only grants over all records count. A grant scoped to a person's own records, their team or
+  // their division is not enforced anywhere yet, so it counts for nothing rather than for everything
+  // (fail closed). app_can() in the database reads grants the same way (migration 0021).
   const { rows } = await sql.query<{ module: string | null; action: string | null }>(
     `select rp.module, rp.action
        from memberships m
-       left join role_permissions rp on rp.role_id = m.role_id
+       left join role_permissions rp on rp.role_id = m.role_id and rp.scope = 'all'
       where m.user_id = $1::uuid and m.status = 'active'`,
     [userId],
   );

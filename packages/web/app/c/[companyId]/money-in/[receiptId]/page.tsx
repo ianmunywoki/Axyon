@@ -4,6 +4,7 @@ import { CircleCheck, Printer, Undo2 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
 import { useCompany } from '@/components/Shell';
@@ -15,6 +16,7 @@ import { kes } from '@/lib/moneyIn';
 import { useApi } from '@/lib/useApi';
 import { useDocAssets } from '@/lib/useDocAssets';
 import { receiptDoc } from './receiptDoc';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' });
 
@@ -29,14 +31,14 @@ export default function ReceiptPage() {
   const base = `/c/${companyId}`;
 
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!r) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!r) return <PageSkeleton />;
   const withheld = r.withheldIncomeTax + r.withheldVat;
 
   return (
     <main className="invoice-view">
       <div className="invoice-side stack" style={{ gap: 22 }}>
         <div className="stack" style={{ gap: 4 }}>
-          <Link href={`${base}/money-in`} className="small">← Sales · Money in</Link>
+          <BackLink fallback={{ href: `${base}/money-in`, label: 'Sales · Money in' }} name={r.number ?? 'Payment'} />
           <div className="row" style={{ flexWrap: 'wrap' }}>
             <h1 className="title" style={{ fontSize: 26, lineHeight: '32px' }}>{r.number ?? 'Payment'}</h1>
             {r.reversed

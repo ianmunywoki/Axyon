@@ -27,13 +27,22 @@ export interface Deal {
   lostReason: string | null;
   closedAt: string | null;
   quote: { id: string; number: string | null } | null;
+  /** The project started from this won deal, if this person may see it. */
+  project: { id: string; code: string; name: string } | null;
   notes: string | null;
   createdAt: string;
   updatedAt: string;
+  /** When it reached its stage, and how many days ago that was (Kenyan days). */
+  stageSince: string;
+  daysInStage: number;
+  /** The earliest follow-up still to do on it, or null when it has no next step. */
+  nextDue: string | null;
 }
 
 export interface Pipeline {
   today: string;
+  /** An open deal this long in one stage with no next step has gone cold. */
+  stuckDays: number;
   stages: Stage[];
   deals: Deal[];
   /** True when the list stopped at 2,000 deals; the totals still count every one. */
@@ -124,5 +133,6 @@ export const activityLabel = (v: string) => ACTIVITY_KINDS.find((k) => k.value =
 
 export const outcomeTone = (o: Outcome) => (o === 'won' ? 'success' : o === 'lost' ? 'critical' : 'neutral');
 
-/** "Dec 2026" for a YYYY-MM month. */
-export const monthLabel = (ym: string) => new Date(`${ym}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+/** An open deal that has sat in its stage for `stuckDays` or more with no follow-up to do. */
+export const goneCold = (d: Pick<Deal, 'daysInStage' | 'nextDue' | 'stage'>, stuckDays: number) =>
+  d.stage.outcome === 'open' && d.daysInStage >= stuckDays && d.nextDue === null;

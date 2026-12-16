@@ -1,6 +1,7 @@
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
+import { fileIds, postDrafts } from './attachments.js';
 import { audit, lockCompany } from './books.js';
 import { createInvoice, type CreateInvoiceInput } from './invoicing.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -154,8 +155,12 @@ async function projectRecord(sql: Sql, id: string): Promise<Project> {
   return toProject(rows[0]);
 }
 
-/** Codes are PRJ-YY-NNNN: YY the year the project was set up, NNNN counting from 0001 each year. */
-export async function createProject(sql: Sql, deps: Deps, actor: Actor, input: ProjectInput) {
+/**
+ * Codes are PRJ-YY-NNNN: YY the year the project was set up, NNNN counting from 0001 each year.
+ * `from.dealId` is set only by startProjectFromDeal (services/connections.ts), never from a request body:
+ * the link is written once, here, and has no update right (migration 0021).
+ */
+export async function createProject(sql: Sql, deps: Deps, actor: Actor, input: ProjectInput, from: { dealId?: string } = {}) {
   assertCan(actor, 'projects', 'create');
   const p = await cleanProject(sql, { ownerId: actor.userId, ...(input ?? {}) });
   const year = Number(kenyaDate(deps.now()).slice(0, 4));
@@ -167,12 +172,12 @@ export async function createProject(sql: Sql, deps: Deps, actor: Actor, input: P
   const id = deps.newId();
   await sql.query(
     `insert into projects (id, company_id, code, year, seq, name, client_id, division, owner_id, start_date, end_date, status, budget_minor,
-                           billing_type, rate_minor, person_rates, description, created_by)
-     values ($1::uuid, $2::uuid, $3, $4::int, $5::int, $6, $7::uuid, $8, $9::uuid, $10::date, $11::date, $12, $13::bigint, $14, $15::bigint, $16::jsonb, $17, $18::uuid)`,
+                           billing_type, rate_minor, person_rates, description, created_by, deal_id)
+     values ($1::uuid, $2::uuid, $3, $4::int, $5::int, $6, $7::uuid, $8, $9::uuid, $10::date, $11::date, $12, $13::bigint, $14, $15::bigint, $16::jsonb, $17, $18::uuid, $19::uuid)`,
     [id, actor.companyId, code, year, seq, p.name, p.clientId, p.division, p.ownerId, p.startDate, p.endDate, p.status, p.budget,
-      p.billingType, p.rate, JSON.stringify(p.personRates), p.description, actor.userId],
+      p.billingType, p.rate, JSON.stringify(p.personRates), p.description, actor.userId, from.dealId ?? null],
   );
-  await audit(sql, actor, 'project.created', 'project', id, { code, name: p.name });
+  await audit(sql, actor, 'project.created', 'project', id, { code, name: p.name, ...(from.dealId ? { dealId: from.dealId } : {}) });
   return projectRecord(sql, id);
 }
 
@@ -439,14 +444,17 @@ export async function getTask(sql: Sql, actor: Actor, id: string) {
   };
 }
 
-export async function addComment(sql: Sql, deps: Deps, actor: Actor, taskId: string, input: { body?: unknown }) {
+/** A comment: words, files (added first as drafts, see attachments.ts), or both. */
+export async function addComment(sql: Sql, deps: Deps, actor: Actor, taskId: string, input: { body?: unknown; attachmentIds?: unknown }) {
   await taskRecord(sql, taskId);
   const body = String(input?.body ?? '').trim();
-  if (!body) throw badRequest('INVALID_COMMENT', 'Write a comment first');
+  const files = fileIds(input?.attachmentIds);
+  if (!body && files.length === 0) throw badRequest('INVALID_COMMENT', 'Write a comment or add a file first');
   if (body.length > 2000) throw badRequest('INVALID_COMMENT', 'Keep a comment under 2,000 characters');
   const id = deps.newId();
   await sql.query(`insert into task_comments (id, company_id, task_id, author_id, body) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5)`,
     [id, actor.companyId, taskId, actor.userId, body]);
+  await postDrafts(sql, actor, files, { taskId, commentId: id });
   return getTask(sql, actor, taskId);
 }
 
@@ -631,6 +639,31 @@ export async function timesheet(sql: Sql, deps: Deps, actor: Actor, opts: { week
     total: Math.round(dayTotals.reduce((s, h) => s + h, 0) * 100) / 100,
     entries,
   };
+}
+
+/** The most days `timeByPerson` adds up in one request. */
+export const TIME_BY_PERSON_DAYS = 92;
+
+/**
+ * Hours logged by each person between two dates (both included): who is carrying what, for the
+ * projects page. Needs projects:view; row-level security keeps it to this company.
+ */
+export async function timeByPerson(sql: Sql, actor: Actor, opts: { from?: string; to?: string }) {
+  assertCan(actor, 'projects', 'view');
+  const from = assertDate(opts.from, 'From');
+  const to = assertDate(opts.to, 'To');
+  if (to < from) throw badRequest('INVALID_DATE', 'To must be on or after From');
+  if (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) > (TIME_BY_PERSON_DAYS - 1) * 86_400_000) {
+    throw badRequest('INVALID_DATE', `Add up at most ${TIME_BY_PERSON_DAYS} days of time at once`);
+  }
+  const { rows } = await sql.query<{ user_id: string; name: string; hours: string; billable_hours: string }>(
+    `select te.user_id, u.display_name as name, sum(te.hours)::text as hours, coalesce(sum(te.hours) filter (where te.billable), 0)::text as billable_hours
+       from time_entries te join users u on u.id = te.user_id
+      where te.entry_date between $1::date and $2::date
+      group by 1, 2 order by 3 desc, 2`,
+    [from, to],
+  );
+  return rows.map((r) => ({ userId: r.user_id, name: r.name, hours: Number(r.hours), billableHours: Number(r.billable_hours) }));
 }
 
 // -------------------------------------------------------- billing time

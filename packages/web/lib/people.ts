@@ -19,6 +19,8 @@ export interface LeaveBalance { type: string; name: string; unit: 'working' | 'c
 export interface LeaveRequest {
   id: string; employeeId: string; employee: string; employeeNumber: string; type: string; typeName: string; startDate: string; endDate: string; days: number;
   reason: string | null; status: 'pending' | 'approved' | 'declined' | 'cancelled'; decidedBy: string | null; decidedAt: string | null; decisionNote: string | null;
+  /** From the leave list only: false on the viewer's own request, which someone else decides. */
+  canDecide?: boolean;
 }
 export interface LeaveSummary { year: string; balances: LeaveBalance[]; requests: LeaveRequest[] }
 
@@ -56,9 +58,14 @@ export interface PayRunDetail {
   payments: { id: string; kind: string; name: string; date: string; channel: 'bank' | 'mpesa'; reference: string | null; amount: number }[];
   can: { change: boolean; approve: boolean; approveNote: string | null; pay: boolean; export: boolean };
 }
+/** Where a run's money goes: net pay, what is taken from pay, and what the employer adds (Pay Stack). */
+export interface PayParts {
+  netPay: number; paye: number; nssf: number; shif: number; housingLevy: number; helb: number; advances: number; otherDeductions: number;
+  employer: { nssf: number; housingLevy: number; nita: number };
+}
 export interface PayRunList {
   today: string; suggestedPeriod: string; rulePack: RulePackNote | null;
-  runs: { id: string; period: string; payDate: string; status: 'draft' | 'approved'; employees: number; gross: number; netPay: number; employerCost: number; stillToPay: number; statutoryDue: string }[];
+  runs: { id: string; period: string; payDate: string; status: 'draft' | 'approved'; employees: number; gross: number; netPay: number; employerCost: number; stillToPay: number; statutoryDue: string; parts: PayParts }[];
   can: { create: boolean; approve: boolean };
 }
 export interface PayslipData extends PayLine {

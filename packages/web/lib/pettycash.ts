@@ -56,6 +56,8 @@ export interface Movement {
   date: string;
   kind: 'topup' | 'voucher' | 'void' | 'count' | 'claim';
   memo: string;
+  /** The voucher, top-up, count or claim it came from. */
+  sourceId: string;
   amount: number;
   balance: number;
 }
@@ -84,6 +86,8 @@ export interface Claim {
   claimant: string;
   claimantId: string;
   mine: boolean;
+  /** This person may approve or turn it down (never their own, unless they are the company's owner). */
+  canDecide: boolean;
   title: string;
   lines: ClaimLine[];
   total: number;

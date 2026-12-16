@@ -1,0 +1,456 @@
+import { randomBytes } from 'node:crypto';
+import { PGlite } from '@electric-sql/pglite';
+import { migrations } from '@axyon/db';
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp, registeredRoutes, SESSION_COOKIE } from '../src/app.js';
+import { pgliteDatabase } from '../src/db.js';
+import { defaultDeps } from '../src/deps.js';
+import { SecretBox } from '../src/security/crypto.js';
+import { hashPassword } from '../src/security/password.js';
+import { totp } from '../src/security/totp.js';
+import { SYSTEM_ROLES } from '../src/services/permissions.js';
+import { allows, type Can, PAGES, type PageKey, railItems, SEARCH_SOURCES, searchSources, type SearchSource } from '@/lib/access';
+
+// The access matrix: every role against every company route (a route the app registers without a row
+// here fails the coverage test), page, rail item and command-bar search.
+// Expectations come from SYSTEM_ROLES (the API's source of truth) and the web's lib/access.ts, never
+// from what the server happens to answer, so a change on either side that lets the two drift fails
+// here. The same table is written out in docs/DECISIONS.md (17 Dec 2026).
+
+const FAST = { N: 2 ** 10, r: 8, p: 1 };
+const nowMs = Date.parse('2026-12-17T08:00:00Z');
+/** An id that exists nowhere: an allowed request gets 404 or 400 for it, never 403. */
+const X = '00000000-0000-4000-8000-000000000000';
+let pg: PGlite;
+let app: FastifyInstance;
+/** The route each request of the coverage check reached, by the row number it carried. */
+const reached = new Map<string, string>();
+
+class Client {
+  cookie?: string;
+  async req(method: string, url: string, body?: unknown) {
+    const res = await app.inject({
+      method: method as 'GET',
+      url,
+      ...(body !== undefined ? { payload: body as object } : {}),
+      headers: this.cookie ? { cookie: `${SESSION_COOKIE}=${this.cookie}` } : {},
+    });
+    const set = res.cookies.find((c) => c.name === SESSION_COOKIE);
+    if (set) this.cookie = set.value || undefined;
+    let parsed: unknown;
+    try {
+      parsed = res.body ? res.json() : undefined;
+    } catch {
+      parsed = res.body;
+    }
+    return { status: res.statusCode, body: parsed as any }; // eslint-disable-line @typescript-eslint/no-explicit-any
+  }
+}
+
+async function signIn(c: Client, email: string, password: string) {
+  await c.req('POST', '/v1/auth/login', { email, password });
+  const setup = await c.req('POST', '/v1/auth/mfa/setup', {});
+  await c.req('POST', '/v1/auth/mfa/verify', { code: totp(setup.body.secret, nowMs) });
+}
+
+async function member(companyId: string, email: string, roleName: string) {
+  const { rows } = await pg.query<{ id: string }>(`insert into users (email, display_name) values ($1, $2) returning id`, [email, email.split('@')[0]]);
+  const id = rows[0]!.id;
+  await pg.query(`insert into user_credentials (user_id, password_hash) values ($1, $2)`, [id, await hashPassword('Team password 2026!', FAST)]);
+  await pg.query(`insert into memberships (company_id, user_id, role_id) select $1, $2, id from roles where company_id = $1 and name = $3`, [companyId, id, roleName]);
+  const c = new Client();
+  await signIn(c, email, 'Team password 2026!');
+  return { c, id };
+}
+
+/** A rule as the API reads it. `owner`: the person who registered the company, whatever their role. */
+type ApiRule = 'member' | 'owner' | string | { all: string[] } | { any: string[] } | ((r: Role) => boolean);
+interface Role { name: string; grants: Set<string>; isOwner: boolean; linked: boolean; c: Client; id: string }
+const has = (r: Role, p: string) => r.grants.has(p) || r.grants.has(`${p.split(':')[0]}:admin`);
+function expected(rule: ApiRule, r: Role): boolean {
+  if (rule === 'member') return true;
+  if (rule === 'owner') return r.isOwner;
+  if (typeof rule === 'function') return rule(r);
+  if (typeof rule === 'string') return has(r, rule);
+  if ('all' in rule) return rule.all.every((p) => has(r, p));
+  return rule.any.some((p) => has(r, p));
+}
+/** What the web's `can` answers for this person, as Shell builds it. */
+const webCan = (r: Role): Can => (p) => (p === 'brand:edit' ? r.isOwner : p === 'people:me' ? r.linked : has(r, p));
+
+beforeAll(async () => {
+  pg = new PGlite();
+  for (const m of migrations()) await pg.exec(m.sql);
+  app = buildApp(defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { now: () => new Date(nowMs), passwordParams: FAST }));
+  // Which registered route a request reached, whatever it answered (onSend runs for refusals too).
+  app.addHook('onSend', async (req) => {
+    const row = req.headers['x-matrix-row'];
+    if (typeof row === 'string') reached.set(row, `${req.method} ${req.routeOptions.url ?? '(no route)'}`);
+  });
+  await app.ready();
+});
+afterAll(async () => {
+  await app.close();
+  await pg.close();
+});
+
+describe('the access matrix', () => {
+  const roles: Role[] = [];
+  let base: string;
+  let companyId: string;
+  const grantsOf = (name: string) => new Set(SYSTEM_ROLES.find((r) => r.name === name)!.grants.map(([m, a]) => `${m}:${a}`));
+  // A company's own role, as a company admin would set one up in the database today: projects and a
+  // look at clients and the pipeline. One grant is scoped to "own" records, which nothing enforces
+  // yet: it must count for nothing (fail closed), not for everything.
+  const CUSTOM = ['projects:view', 'projects:create', 'projects:edit', 'clients:view', 'crm:view'];
+
+  beforeAll(async () => {
+    const owner = new Client();
+    const signup = await owner.req('POST', '/v1/signup', { companyName: 'RADD Limited', plan: 'business', ownerName: 'Ian Owner', email: 'ian@radd.co.ke', password: 'Nairobi rains in November' });
+    companyId = signup.body.companyId;
+    base = `/v1/companies/${companyId}`;
+    await signIn(owner, 'ian@radd.co.ke', 'Nairobi rains in November');
+    roles.push({ name: 'Owner', grants: grantsOf('Owner'), isOwner: true, linked: false, c: owner, id: signup.body.userId });
+
+    await pg.query(`insert into roles (company_id, name) values ($1, 'Project lead')`, [companyId]);
+    for (const g of CUSTOM) {
+      const [m, a] = g.split(':');
+      await pg.query(`insert into role_permissions (company_id, role_id, module, action) select $1, id, $2, $3 from roles where company_id = $1 and name = 'Project lead'`, [companyId, m, a]);
+    }
+    await pg.query(`insert into role_permissions (company_id, role_id, module, action, scope) select $1, id, 'invoices', 'view', 'own' from roles where company_id = $1 and name = 'Project lead'`, [companyId]);
+
+    const people: [string, string, Set<string>][] = [
+      ['Partner', 'Owner', grantsOf('Owner')],
+      ['Accountant', 'Accountant', grantsOf('Accountant')],
+      ['Viewer', 'Viewer', grantsOf('Viewer')],
+      ['HR', 'HR', grantsOf('HR')],
+      ['Employee', 'Employee', grantsOf('Employee')],
+      ['Sales', 'Sales', grantsOf('Sales')],
+      ['Project lead', 'Project lead', new Set(CUSTOM)],
+    ];
+    for (const [name, role, grants] of people) {
+      const m = await member(companyId, `${name.toLowerCase().replace(' ', '.')}@radd.co.ke`, role);
+      roles.push({ name, grants, isOwner: false, linked: false, c: m.c, id: m.id });
+    }
+    // The Employee's sign-in is linked to their record, so they have "My record".
+    const emp = await owner.req('POST', `${base}/people/employees`, { name: 'Mercy Chebet', startDate: '2026-01-05', kraPin: 'A000000009Z' });
+    expect(emp.status).toBe(201);
+    const employee = roles.find((r) => r.name === 'Employee')!;
+    expect((await owner.req('PUT', `${base}/people/employees/${emp.body.employee.id}/account`, { userId: employee.id })).status).toBe(200);
+    employee.linked = true;
+  });
+
+  it('gives each role exactly its grants, and counts a grant scoped to "own" for nothing', async () => {
+    for (const r of roles) {
+      const res = await r.c.req('GET', `${base}/access`);
+      expect(res.status, r.name).toBe(200);
+      const got = new Set<string>(res.body.permissions.filter((p: string) => p !== 'brand:edit'));
+      expect([...got].sort(), r.name).toEqual([...r.grants].sort());
+    }
+    // The database's own check agrees: the "own"-scoped invoices:view lets no invoice through.
+    const lead = roles.find((r) => r.name === 'Project lead')!;
+    expect((await lead.c.req('GET', `${base}/invoices`)).status).toBe(403);
+    const can = await pg.transaction(async (tx) => {
+      await tx.query(`set local role axyon_app`);
+      await tx.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [companyId, lead.id]);
+      return (await tx.query<{ v: boolean; p: boolean }>(`select app_can('invoices', 'view') as v, app_can('projects', 'view') as p`)).rows[0]!;
+    });
+    expect(can).toEqual({ v: false, p: true });
+  });
+
+  // ---------------------------------------------------------------- API
+  // Every company route the app registers, at least once. Writes carry an empty
+  // body or an id that doesn't exist, so an allowed call stops at 400 or 404 and changes nothing;
+  // a refused one must stop at 403 first, before anything is looked up or checked.
+  const ROUTES: [string, string, ApiRule, unknown?][] = [
+    // Everyone: Home, their own access, the company's look and details (read only).
+    ['GET', '/home', 'member'], ['GET', '/access', 'member'], ['GET', '/settings/look', 'member'], ['GET', '/settings/company', 'member'],
+    ['GET', '/settings/brand', 'member'], ['GET', '/settings/letterhead', 'member'], ['GET', '/settings/payments', 'member'], ['GET', '/reports/glimpse', 'member'],
+    // Settings and brand.
+    ['PUT', '/settings/company', 'settings:edit', { legalName: '' }],
+    ['PUT', '/settings/look', 'owner', { primaryColor: 'not a colour' }],
+    ['DELETE', '/settings/logo', 'owner'],
+    ['PUT', '/settings/brand', 'owner', { brandManagerId: X }],
+    ['DELETE', '/settings/letterhead', 'owner'],
+    ['PUT', '/settings/payments/paystack', 'owner', { enabled: 'maybe' }],
+    ['GET', '/members', { any: ['users:view'] }],
+    // Team.
+    ['GET', '/team', 'users:view'], ['POST', '/team/invitations', 'users:create', {}], ['DELETE', `/team/invitations/${X}`, 'users:create'],
+    ['PUT', `/team/members/${X}`, 'users:edit', {}], ['DELETE', `/team/members/${X}`, 'users:delete'],
+    // Clients and the services list.
+    ['GET', '/clients', 'clients:view'], ['GET', `/clients/${X}`, 'clients:view'], ['GET', `/clients/${X}/connections`, 'clients:view'],
+    ['POST', '/clients', 'clients:create', {}], ['PUT', `/clients/${X}`, 'clients:edit', {}],
+    ['GET', '/catalogue', 'invoices:view'], ['POST', '/catalogue', 'invoices:edit', {}], ['PUT', `/catalogue/${X}`, 'invoices:edit', {}],
+    // Sales: invoices, quotes, credit notes, sharing, repeating invoices.
+    ['GET', '/invoices', 'invoices:view'], ['GET', '/invoices/summary', 'invoices:view'], ['GET', '/invoices/next-number', 'invoices:view'],
+    ['GET', `/invoices/${X}`, 'invoices:view'], ['POST', '/invoices', 'invoices:create', {}],
+    ['POST', `/invoices/${X}/credit-notes`, 'invoices:edit', {}], ['GET', `/credit-notes/${X}`, 'invoices:view'],
+    ['GET', '/quotes', 'invoices:view'], ['GET', `/quotes/${X}`, 'invoices:view'], ['POST', '/quotes', 'invoices:create', {}],
+    ['POST', `/quotes/${X}/response`, 'invoices:edit', {}], ['POST', `/quotes/${X}/convert`, 'invoices:create', {}],
+    ['POST', `/documents/invoice/${X}/link`, 'invoices:create'], ['DELETE', `/documents/invoice/${X}/link`, 'invoices:edit'],
+    ['GET', '/recurring-invoices', 'invoices:view'], ['GET', `/recurring-invoices/${X}`, 'invoices:view'], ['POST', '/recurring-invoices', 'invoices:create', {}],
+    ['POST', `/recurring-invoices/${X}/pause`, 'invoices:edit'], ['GET', '/recurring-drafts', 'invoices:view'], ['POST', `/recurring-drafts/${X}/skip`, 'invoices:edit'],
+    ['POST', `/recurring-drafts/${X}/issue`, 'invoices:create', {}],
+    // Money in.
+    ['GET', '/payments', 'payments:view'], ['GET', `/receipts/${X}`, 'payments:view'], ['POST', `/invoices/${X}/receipts`, 'payments:create', {}],
+    ['POST', `/receipts/${X}/reversal`, 'payments:edit', {}], ['POST', `/receipts/${X}/certificate`, 'payments:create', {}],
+    ['GET', '/payments/review', 'payments:view'], ['POST', `/payments/review/${X}/dismiss`, 'payments:create', {}],
+    // Spend: suppliers and bills.
+    ['GET', '/suppliers', 'bills:view'], ['GET', `/suppliers/${X}`, 'bills:view'], ['POST', '/suppliers', 'bills:create', {}], ['PUT', `/suppliers/${X}`, 'bills:edit', {}],
+    ['GET', '/bills', 'bills:view'], ['GET', '/bills/summary', 'bills:view'], ['GET', `/bills/${X}`, 'bills:view'], ['POST', '/bills', 'bills:create', {}],
+    ['POST', `/bills/${X}/payment`, 'bills:approve', {}],
+    // Petty cash.
+    ['GET', '/petty-cash', 'pettycash:view'], ['GET', '/petty-cash/custodians', 'pettycash:view'], ['GET', `/petty-cash/boxes/${X}`, 'pettycash:view'],
+    ['PUT', '/petty-cash/policy', 'pettycash:admin', {}], ['POST', '/petty-cash/boxes', 'pettycash:create', {}], ['PUT', `/petty-cash/boxes/${X}`, 'pettycash:edit', {}],
+    ['POST', `/petty-cash/boxes/${X}/vouchers`, 'pettycash:create', {}], ['POST', `/petty-cash/boxes/${X}/top-ups`, 'pettycash:create', {}],
+    ['POST', `/petty-cash/boxes/${X}/counts`, 'pettycash:create', {}], ['POST', `/petty-cash/vouchers/${X}/decision`, 'pettycash:approve', {}],
+    ['POST', `/petty-cash/vouchers/${X}/void`, 'pettycash:edit', {}], ['POST', `/petty-cash/counts/${X}/decision`, 'pettycash:approve', {}],
+    // Claims: your own for everyone; everyone's with claims:view; deciding and paying with claims:approve.
+    ['GET', '/claims', 'member'], ['GET', '/claims/accounts', 'member'], ['POST', '/claims', 'member', {}],
+    ['GET', '/claims?scope=all', { any: ['claims:view', 'claims:approve'] }], ['GET', '/claims?scope=waiting', 'claims:approve'],
+    ['POST', `/claims/${X}/decision`, 'claims:approve', {}], ['POST', `/claims/${X}/payment`, 'claims:approve', {}],
+    // People and leave.
+    ['GET', '/people/employees', 'hr:view'], ['GET', '/people/options', 'hr:view'], ['GET', `/people/employees/${X}`, 'hr:view'],
+    ['GET', `/people/employees/${X}/connections`, 'hr:view'],
+    ['POST', '/people/employees', 'hr:create', {}], ['PUT', `/people/employees/${X}`, 'hr:edit', {}],
+    ['PUT', `/people/employees/${X}/pay`, { all: ['payroll:create', 'hr:view'] }, {}], ['PUT', `/people/employees/${X}/account`, 'owner', {}],
+    ['GET', '/people/leave', 'hr:view'], ['POST', '/people/leave', 'hr:create', {}], ['POST', `/people/leave/${X}/decision`, 'hr:approve', {}],
+    ['GET', '/people/me/linked', 'member'],
+    // Payroll.
+    ['GET', '/payroll/runs', 'payroll:view'], ['GET', `/payroll/runs/${X}`, 'payroll:view'], ['POST', '/payroll/runs', { all: ['payroll:create', 'hr:view'] }, {}],
+    ['POST', `/payroll/runs/${X}/recalculate`, { all: ['payroll:create', 'hr:view'] }], ['POST', `/payroll/runs/${X}/items`, { all: ['payroll:create', 'hr:view'] }, {}],
+    ['POST', `/payroll/runs/${X}/cancel`, 'payroll:create'], ['POST', `/payroll/runs/${X}/approve`, 'payroll:approve', {}],
+    ['POST', `/payroll/runs/${X}/payments`, 'payroll:approve', {}], ['GET', `/payroll/runs/${X}/payslips/${X}`, 'payroll:view'],
+    ['GET', `/payroll/runs/${X}/returns/paye`, 'payroll:export'],
+    // Pipeline.
+    ['GET', '/crm/people', 'crm:view'], ['GET', '/crm/stages', 'crm:view'], ['GET', '/crm/pipeline', 'crm:view'], ['GET', '/crm/leads', 'crm:view'],
+    ['GET', `/crm/leads/${X}`, 'crm:view'], ['GET', `/crm/deals/${X}`, 'crm:view'], ['GET', '/crm/activities/due', 'crm:view'],
+    ['POST', '/crm/stages', 'crm:admin', {}], ['PUT', '/crm/stages/order', 'crm:admin', {}],
+    ['POST', '/crm/leads', 'crm:create', {}], ['PUT', `/crm/leads/${X}`, 'crm:edit', {}], ['POST', `/crm/leads/${X}/convert`, { all: ['crm:edit', 'clients:create'] }, {}],
+    ['POST', '/crm/deals', 'crm:create', {}], ['PUT', `/crm/deals/${X}`, 'crm:edit', {}], ['POST', `/crm/deals/${X}/move`, 'crm:edit', {}],
+    ['GET', `/crm/deals/${X}/quote-draft`, { all: ['crm:edit', 'invoices:create'] }], ['POST', `/crm/deals/${X}/quote`, { all: ['crm:edit', 'invoices:create'] }, {}],
+    ['POST', `/crm/deals/${X}/project`, { all: ['projects:create', 'crm:view'] }, {}],
+    ['POST', '/crm/activities', 'crm:create', {}], ['PUT', `/crm/activities/${X}`, 'crm:edit', {}],
+    // Projects; tasks and time are everyone's own.
+    ['GET', '/projects', 'projects:view'], ['GET', `/projects/${X}`, 'projects:view'], ['GET', `/projects/${X}/connections`, 'projects:view'],
+    ['POST', '/projects', 'projects:create', {}], ['PUT', `/projects/${X}`, 'projects:edit', {}],
+    ['POST', `/projects/${X}/time-bills`, { all: ['invoices:create', 'projects:view'] }, {}],
+    ['GET', '/projects/options', 'member'], ['GET', '/tasks', 'member'], ['GET', '/tasks/mine', 'member'], ['POST', '/tasks', 'member', {}],
+    ['GET', '/timesheet', 'member'], ['GET', `/timesheet?userId=${X}`, 'projects:view'], ['POST', '/time', 'member', {}],
+    ['GET', `/time-bills/${X}`, 'invoices:create'], ['DELETE', `/time-bills/${X}`, 'invoices:create'], ['POST', `/time-bills/${X}/invoice`, 'invoices:create', {}],
+    // Reports, the books and journals.
+    ['GET', '/reports/trial-balance', 'reports:view'], ['GET', '/reports/profit-and-loss', 'reports:view'], ['GET', '/reports/balance-sheet', 'reports:view'],
+    ['GET', '/reports/cash-flow', 'reports:view'], ['GET', '/reports/aged-receivables', 'reports:view'], ['GET', '/reports/vat', 'reports:view'],
+    ['GET', '/reports/withholding', 'reports:view'], ['GET', '/reports/accounts/1010', 'reports:view'],
+    ['GET', '/accounts', { any: ['journals:view', 'reports:view', 'bills:view'] }],
+    ['POST', '/reports/reviews', 'reports:edit', {}], ['POST', '/books/lock', 'reports:approve', {}], ['POST', '/books/unlock', 'owner', {}],
+    ['GET', '/journals/requests', 'journals:view'], ['POST', '/journals', 'journals:create', {}], ['POST', `/journals/requests/${X}/decision`, 'journals:approve', {}],
+    ['GET', '/month-end/2026-11', 'reports:view'], ['PUT', '/month-end/2026-11/steps/vat', 'reports:edit', {}], ['DELETE', '/month-end/2026-11/steps/vat', 'reports:edit'],
+    ['POST', '/month-end/2026-11/close', 'reports:approve'], ['POST', '/month-end/2026-11/reopen', 'owner', {}],
+    // Bringing data in: the owner or company-settings admins; opening balances the owner alone.
+    ['GET', '/imports', (r) => r.isOwner || has(r, 'settings:edit')],
+    ['POST', '/imports/clients/preview', (r) => (r.isOwner || has(r, 'settings:edit')) && has(r, 'clients:create'), {}],
+    ['POST', '/imports/opening-balances/reverse', 'owner', {}],
+    ['GET', '/imports/templates/clients', (r) => r.isOwner || has(r, 'settings:edit')],
+    ['POST', '/imports/clients/confirm', (r) => (r.isOwner || has(r, 'settings:edit')) && has(r, 'clients:create'), {}],
+
+    // Added after the security review of UI round 2 (M3): every route the table missed.
+    // Your own record, leave and payslips, through the link: someone not linked gets 404, never 403.
+    ['GET', '/people/me', 'member'], ['POST', '/people/me/leave', 'member', {}], ['POST', `/people/me/leave/${X}/cancel`, 'member'],
+    ['GET', `/people/me/payslips/${X}`, 'member'],
+    ['DELETE', `/payroll/runs/${X}/items/${X}`, { all: ['payroll:create', 'hr:view'] }],
+    // The brand's pictures: changed by the owner (or their brand manager), shown to everyone.
+    ['PUT', '/settings/logo', 'owner', {}], ['PUT', '/settings/letterhead', 'owner', {}], ['PUT', '/settings/background', 'owner', {}],
+    ['DELETE', '/settings/background', 'owner'], ['PUT', '/settings/payments/mpesa', 'owner', {}],
+    ['GET', '/logo', 'member'], ['GET', '/background', 'member'], ['GET', `/letterheads/${X}/first`, 'member'],
+    // Receipt photos: for a claim, anyone (their own claim); for a petty-cash voucher, pettycash:create.
+    ['POST', '/receipt-photos', 'member', { kind: 'claim' }], ['POST', '/receipt-photos', 'pettycash:create', { kind: 'voucher' }],
+    ['GET', `/receipt-photos/${X}`, 'member'], ['GET', `/claims/${X}`, 'member'],
+    ['PUT', `/crm/stages/${X}`, 'crm:admin', {}], ['GET', '/crm/leads/duplicates?email=a@b.co', 'crm:view'],
+    ['GET', '/quotes/next-number', 'invoices:view'], ['POST', `/documents/invoice/${X}/shared`, 'invoices:create', { channel: 'email' }],
+    ['POST', `/recurring-invoices/${X}/resume`, 'invoices:edit'], ['POST', `/recurring-invoices/${X}/end`, 'invoices:edit'],
+    ['GET', `/recurring-drafts/${X}`, 'invoices:view'],
+    // Tasks and time are everyone's own: whether a task or entry is yours is known only once it is found.
+    ['GET', `/tasks/${X}`, 'member'], ['PUT', `/tasks/${X}`, 'member', {}], ['POST', `/tasks/${X}/comments`, 'member', { body: 'Hi' }],
+    ['PUT', `/time/${X}`, 'member', {}], ['DELETE', `/time/${X}`, 'member'],
+    ['GET', '/time/by-person?from=2026-12-01&to=2026-12-07', 'projects:view'],
+    // Files follow their record: a task's for whoever sees it; a project's with projects:view (adding,
+    // projects:edit); a lead's or deal's with crm:view (adding, crm:create). Search, opening and
+    // removing find the file first, so they are everyone's (and 404 when it isn't theirs to see).
+    ['POST', '/attachments', 'member', { on: 'task', id: X, name: 'a.txt', data: 'aGk=' }],
+    ['POST', '/attachments', { all: ['projects:view', 'projects:edit'] }, { on: 'project', id: X, name: 'a.txt', data: 'aGk=' }],
+    ['POST', '/attachments', { all: ['crm:view', 'crm:create'] }, { on: 'deal', id: X, name: 'a.txt', data: 'aGk=' }],
+    ['GET', `/attachments?on=task&id=${X}`, 'member'], ['GET', `/attachments?on=project&id=${X}`, 'projects:view'],
+    ['GET', `/attachments?on=lead&id=${X}`, 'crm:view'], ['GET', `/attachments?on=deal&id=${X}`, 'crm:view'],
+    ['GET', '/attachments/search?q=scope', 'member'], ['GET', `/attachments/${X}/file`, 'member'], ['DELETE', `/attachments/${X}`, 'member'],
+    // The company's space for files: the owner who registered it, alone (review M1).
+    ['GET', '/attachments/space', 'owner'], ['POST', '/attachments/space/free', 'owner'],
+  ];
+
+  it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
+    const wrong: string[] = [];
+    for (const r of roles) {
+      for (const [method, path, rule, body] of ROUTES) {
+        const res = await r.c.req(method, `${base}${path}`, body);
+        const allowed = expected(rule, r);
+        if (allowed ? res.status === 403 || res.status === 401 || res.status >= 500 : res.status !== 403) {
+          wrong.push(`${r.name} ${method} ${path}: ${res.status} (expected ${allowed ? 'allowed' : '403'}) ${allowed ? '' : JSON.stringify(res.body?.error?.code ?? '')}`);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  /**
+   * Company routes left out of the table above, each with the reason. Nothing else may be left out:
+   * a new route without a row (and so, perhaps, without a permission check) fails the next test.
+   */
+  const EXEMPT: Record<string, string> = {};
+
+  it('covers every company route the app registers, or says why not', async () => {
+    const company = '/v1/companies/:companyId/';
+    // Where each row lands: asked without signing in, so nothing runs past the first check.
+    const covered = new Map<string, string>();
+    const strays: string[] = [];
+    for (const [n, [method, path]] of ROUTES.entries()) {
+      await app.inject({ method: method as 'GET', url: `${base}${path}`, headers: { 'x-matrix-row': String(n) } });
+      const route = reached.get(String(n)) ?? '(no answer)';
+      if (!route.startsWith(`${method} ${company}`)) strays.push(`${method} ${path} reaches ${route}`);
+      else covered.set(route, `${method} ${path}`);
+    }
+    expect(strays, 'rows that reach no company route').toEqual([]);
+
+    const all = registeredRoutes(app).filter((r) => r.url.startsWith(company)).map((r) => `${r.method} ${r.url}`);
+    expect(all.length).toBeGreaterThan(150);
+    const exempt = Object.keys(EXEMPT).map((k) => k.replace(' /', ` ${company}`));
+    const missing = all.filter((r) => !covered.has(r) && !exempt.includes(r));
+    expect(missing, 'company routes with no row in ROUTES and no exemption').toEqual([]);
+    // An exemption names a real route, one the table doesn't already cover, and says why.
+    for (const [k, why] of Object.entries(EXEMPT)) {
+      const r = k.replace(' /', ` ${company}`);
+      expect(all, k).toContain(r);
+      expect(covered.has(r), `${k} is exempt and also in ROUTES`).toBe(false);
+      expect(why.length, k).toBeGreaterThan(20);
+    }
+  });
+
+  // ---------------------------------------------------------------- web
+  /** The request each page makes to load (or, for a "new" page, to save). */
+  const PAGE_API: Record<PageKey, [string, string, unknown?] | null> = {
+    home: ['GET', '/home'], invoices: ['GET', '/invoices'], newInvoice: ['POST', '/invoices', {}], services: ['GET', '/catalogue'],
+    quotes: ['GET', '/quotes'], newQuote: ['POST', '/quotes', {}], moneyIn: ['GET', '/payments'], recurring: ['GET', '/recurring-invoices'],
+    bills: ['GET', '/bills'], newBill: ['POST', '/bills', {}], suppliers: ['GET', '/suppliers'], newSupplier: ['POST', '/suppliers', {}],
+    pettyCash: ['GET', '/petty-cash'], claims: ['GET', '/claims'], clients: ['GET', '/clients'], newClient: ['POST', '/clients', {}],
+    employees: ['GET', '/people/employees'], newEmployee: ['POST', '/people/employees', {}], leave: ['GET', '/people/leave'],
+    payroll: ['GET', '/payroll/runs'], myRecord: ['GET', '/people/me'], pipeline: ['GET', '/crm/pipeline'], leads: ['GET', '/crm/leads'],
+    stages: ['PUT', '/crm/stages/order', {}], projects: ['GET', '/projects'], newProject: ['POST', '/projects', {}], tasks: ['GET', '/tasks'],
+    timesheet: ['GET', '/timesheet'], reports: ['GET', '/reports/trial-balance'], profitAndLoss: ['GET', '/reports/profit-and-loss'],
+    balanceSheet: ['GET', '/reports/balance-sheet'], cashFlow: ['GET', '/reports/cash-flow'], agedReceivables: ['GET', '/reports/aged-receivables'],
+    vat: ['GET', '/reports/vat'], withholding: ['GET', '/reports/withholding'], trialBalance: ['GET', '/reports/trial-balance'],
+    monthEnd: ['GET', '/month-end/2026-11'], journals: ['GET', '/journals/requests'], newJournal: ['POST', '/journals', {}],
+    settingsSecurity: null, settingsKeyboard: null, settingsCompany: ['GET', '/settings/company'], settingsLook: ['GET', '/settings/look'],
+    settingsTeam: ['GET', '/team'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
+    settingsPayments: ['GET', '/settings/payments'],
+  };
+  const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
+
+  it('shows each page (and each rail item) to exactly the roles whose requests it can make', async () => {
+    const wrong: string[] = [];
+    for (const r of roles) {
+      const can = webCan(r);
+      for (const key of Object.keys(PAGES) as PageKey[]) {
+        const call = PAGE_API[key];
+        const shown = allows((PAGES[key] as { perm?: string }).perm, can);
+        if (!call) {
+          if (!shown) wrong.push(`${r.name}: ${key} is hidden but needs nothing`);
+          continue;
+        }
+        const res = await r.c.req(call[0], `${base}${call[1]}`, call[2]);
+        if (shown !== opens(res.status)) wrong.push(`${r.name} ${key}: shown=${shown}, API ${res.status}`);
+      }
+      // Every rail item lands on a page this person may open; Home and their own work are always there.
+      const rail = railItems(can);
+      for (const item of rail) {
+        const key = (Object.keys(PAGES) as PageKey[]).find((k) => PAGES[k].path === item.path)!;
+        if (!allows((PAGES[key] as { perm?: string }).perm, can)) wrong.push(`${r.name}: rail ${item.label} goes to ${item.path}, which is closed`);
+      }
+      expect(rail.map((i) => i.key), r.name).toEqual(expect.arrayContaining(['home', 'projects']));
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it('labels the rail by what each role has', () => {
+    const rail = (name: string) => railItems(webCan(roles.find((r) => r.name === name)!)).map((i) => `${i.label} ${i.path}`);
+    expect(rail('Employee')).toEqual(['Home ', 'People /people/me', 'My tasks /tasks']);
+    expect(rail('Sales')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'My tasks /tasks']);
+    expect(rail('HR')).toEqual(['Home ', 'People /people', 'My tasks /tasks']);
+    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Clients /clients', 'People /people/payroll', 'Pipeline /pipeline', 'Projects /projects', 'Reports /reports']);
+    expect(rail('Project lead')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'Projects /projects']);
+  });
+
+  it('holds every self-service scope: your own claims, tasks, time, record and payslips, and nobody else’s', async () => {
+    const who = (name: string) => roles.find((r) => r.name === name)!;
+    const owner = who('Owner');
+    const emp = who('Employee');
+    const sales = who('Sales');
+    const refused = (status: number) => status === 403 || status === 404;
+    // Claims: each makes one; each sees only their own, and can't open the other's or list everyone's.
+    const mine = await emp.c.req('POST', `${base}/claims`, { title: 'Bus fare', lines: [{ date: '2026-12-16', description: 'Bus', account: '6400', amount: 300_00 }] });
+    const theirs = await sales.c.req('POST', `${base}/claims`, { title: 'Client lunch', lines: [{ date: '2026-12-16', description: 'Lunch', account: '6400', amount: 2_000_00 }] });
+    expect([mine.status, theirs.status]).toEqual([201, 201]);
+    expect((await emp.c.req('GET', `${base}/claims`)).body.map((c: { id: string }) => c.id)).toEqual([mine.body.id]);
+    expect(refused((await emp.c.req('GET', `${base}/claims/${theirs.body.id}`)).status)).toBe(true);
+    expect((await emp.c.req('GET', `${base}/claims/${mine.body.id}`)).status).toBe(200);
+    expect((await emp.c.req('GET', `${base}/claims?scope=all`)).status).toBe(403);
+    expect((await emp.c.req('POST', `${base}/claims/${mine.body.id}/decision`, { approve: true })).status).toBe(403);
+
+    // Tasks and time: each sees and moves along their own; nobody else's, and no one else's week.
+    const project = (await owner.c.req('POST', `${base}/projects`, { name: 'Office fit-out', status: 'active' })).body;
+    const empTask = (await owner.c.req('POST', `${base}/tasks`, { title: 'Order chairs', projectId: project.id, assigneeId: emp.id })).body;
+    const salesTask = (await owner.c.req('POST', `${base}/tasks`, { title: 'Call the landlord', projectId: project.id, assigneeId: sales.id })).body;
+    expect((await emp.c.req('GET', `${base}/tasks`)).body.map((t: { id: string }) => t.id)).toEqual([empTask.id]);
+    expect(refused((await emp.c.req('GET', `${base}/tasks/${salesTask.id}`)).status)).toBe(true);
+    expect((await emp.c.req('PUT', `${base}/tasks/${empTask.id}`, { status: 'in_progress' })).status).toBe(200);
+    expect((await emp.c.req('PUT', `${base}/tasks/${empTask.id}`, { title: 'Order sofas' })).status).toBe(403);
+    expect(refused((await emp.c.req('PUT', `${base}/tasks/${salesTask.id}`, { status: 'done' })).status)).toBe(true);
+    const empTime = await emp.c.req('POST', `${base}/time`, { projectId: project.id, taskId: empTask.id, date: '2026-12-16', hours: 2 });
+    const salesTime = await sales.c.req('POST', `${base}/time`, { projectId: project.id, taskId: salesTask.id, date: '2026-12-16', hours: 1 });
+    expect([empTime.status, salesTime.status]).toEqual([201, 201]);
+    expect((await emp.c.req('POST', `${base}/time`, { projectId: project.id, date: '2026-12-16', hours: 1, userId: sales.id })).status).toBe(403);
+    expect(refused((await emp.c.req('DELETE', `${base}/time/${salesTime.body.id}`)).status)).toBe(true);
+    expect((await emp.c.req('GET', `${base}/timesheet?userId=${sales.id}`)).status).toBe(403);
+    const week = (await emp.c.req('GET', `${base}/timesheet`)).body;
+    expect(JSON.stringify(week)).not.toContain(salesTime.body.id);
+
+    // Their own record and payslips: through the link only; never another employee's.
+    const me = await emp.c.req('GET', `${base}/people/me`);
+    expect(me.status).toBe(200);
+    expect(me.body.employee.name).toBe('Mercy Chebet');
+    expect((await emp.c.req('GET', `${base}/people/employees/${me.body.employee.id}`)).status).toBe(403);
+    expect(refused((await emp.c.req('GET', `${base}/people/me/payslips/${X}`)).status)).toBe(true);
+    // Someone not linked has no record of their own to open.
+    expect(refused((await sales.c.req('GET', `${base}/people/me`)).status)).toBe(true);
+    expect((await sales.c.req('GET', `${base}/people/me/linked`)).body).toEqual({ linked: false });
+  });
+
+  it('lets the command bar search only lists the person may open, and each of those loads', async () => {
+    const wrong: string[] = [];
+    for (const r of roles) {
+      const can = webCan(r);
+      const mine = searchSources(can);
+      for (const s of Object.keys(SEARCH_SOURCES) as SearchSource[]) {
+        const res = await r.c.req('GET', `${base}${SEARCH_SOURCES[s].api}`);
+        const searched = mine.includes(s);
+        if (searched && res.status !== 200) wrong.push(`${r.name} searches ${s}, which answers ${res.status}`);
+        if (!searched && res.status !== 403) wrong.push(`${r.name} doesn't search ${s}, but could (${res.status})`);
+      }
+    }
+    expect(wrong).toEqual([]);
+    const names = (name: string) => searchSources(webCan(roles.find((r) => r.name === name)!));
+    expect(names('Employee')).toEqual(['tasks']);
+    expect(names('HR')).toEqual(['tasks', 'people']);
+    expect(names('Sales')).toEqual(['deals', 'leads', 'tasks', 'clients']);
+    expect(names('Owner')).toEqual(['invoices', 'quotes', 'deals', 'leads', 'projects', 'tasks', 'bills', 'clients', 'people', 'suppliers']);
+  });
+});

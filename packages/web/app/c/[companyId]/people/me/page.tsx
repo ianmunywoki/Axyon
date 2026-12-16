@@ -11,6 +11,7 @@ import { formatDate, formatMoney } from '@/lib/money';
 import { CONTRACTS, monthName, type MyRecord } from '@/lib/people';
 import { useApi } from '@/lib/useApi';
 import '@/app/people.css';
+import { PageSkeleton } from '@/components/Skeleton';
 
 /** Self-service: a person's own record, payslips and leave. Nothing about anyone else. */
 export default function MyRecordPage() {
@@ -29,7 +30,7 @@ export default function MyRecordPage() {
     );
   }
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!data) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!data) return <PageSkeleton />;
   const e = data.employee;
   const annual = data.leave.balances.find((b) => b.type === 'annual');
   const last = data.payslips[0];

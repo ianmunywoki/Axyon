@@ -15,6 +15,7 @@ import { addComment, billTime, createProject, createTask, createTime, updateProj
 import { createSchedule } from '../services/recurring.js';
 import { lockPeriod, postJournal, unlockPeriod } from '../services/reports.js';
 import { addDays } from '../services/validate.js';
+import { addAttachmentSamples } from './attachments.js';
 import {
   actIn, bankRef, clientPicker, clientsOf, countFor, datesFrom, ensureStaff, expectedPayment, lockedThrough, mpesaCode, openDates, type SeedContext,
 } from './kit.js';
@@ -33,6 +34,7 @@ export async function addModuleSamples(ctx: SeedContext): Promise<string[]> {
   if (await addMoneyIn(ctx)) added.push('payments received, one of them reversed');
   if (await addRecurring(ctx)) added.push('repeating invoices');
   if (await addMonthEnd(ctx)) added.push('last month’s month-end checklist, part done');
+  if (await addAttachmentSamples(ctx)) added.push('files on a task comment, a deal note and a project');
   return added;
 }
 
@@ -298,7 +300,7 @@ async function addPipeline(ctx: SeedContext): Promise<boolean> {
     ...(x.lead ? { leadId: lead[x.lead] } : { clientId: x.client }),
   }));
   await deal({ title: 'Parcel tracking portal for three branches', lead: 'savanna', value: 1_800_000, close: d.ahead(110), stage: 0, division: 'Technology' });
-  await deal({ title: 'Showroom website and car listings', lead: 'ngong', value: 450_000, close: d.ahead(85), stage: 0, division: 'Digital' });
+  const ngong = await deal({ title: 'Showroom website and car listings', lead: 'ngong', value: 450_000, close: d.ahead(85), stage: 0, division: 'Digital' });
   await deal({ title: 'Managed IT for 40 staff, 12 months', lead: 'lamu', value: 1_260_000, close: d.ahead(60), stage: 1, division: 'Managed Services' });
   const elimu = await deal({ title: 'Student data protection review', lead: 'elimu', value: 650_000, close: d.ahead(45), stage: 1, division: 'Cybersecurity' });
   const tembo = await deal({ title: 'Stock automation with M-Pesa reconciliation', lead: 'tembo', value: 2_400_000, close: d.ahead(30), stage: 2, division: 'Automation & AI' });
@@ -335,6 +337,21 @@ async function addPipeline(ctx: SeedContext): Promise<boolean> {
   await activity({ kind: 'follow_up', subject: 'Chase the signed scope', dealId: elimu.id, dueDate: d.back(3) });
   await activity({ kind: 'follow_up', subject: 'Follow up on the site visit', leadId: lead.lamu, dueDate: d.back(1) });
   await activity({ kind: 'meeting', subject: 'Agree the test window with Peter Kamau', dealId: nyota.id, dueDate: d.ahead(4) });
+
+  // Every deal above was made today. So that the pipeline shows deal age, some have sat in their
+  // stage for weeks (two with no next step, so gone cold), and one is past its expected close.
+  const since = async (id: string, days: number) => {
+    const at = `${d.back(days)}T09:00:00+03:00`;
+    await ctx.pg.query(
+      `update crm_deals set stage_since = $3::timestamptz, created_at = least(created_at, $3::timestamptz) where id = $1::uuid and company_id = $2::uuid`,
+      [id, ctx.companyId, at],
+    );
+  };
+  await since(ngong.id, 52);
+  await since(tembo.id, 41);
+  await since(jamii.id, 34);
+  await since(elimu.id, 12);
+  await ctx.pg.query(`update crm_deals set expected_close = $3::date where id = $1::uuid and company_id = $2::uuid`, [nyota.id, ctx.companyId, d.back(6)]);
   return true;
 }
 
@@ -512,14 +529,26 @@ async function addClaims(ctx: SeedContext): Promise<boolean> {
   await decide(owner.id, meetup.id, true);
   await act(accountant, (sql, a) => payClaim(sql, deps, a, meetup.id, { date: open(d.back(18)), channel: 'bank', reference: bankRef(deps) }));
 
-  const cartridges = await claim(hr, 'Printer cartridges for the office', [[6, 'Two black cartridges, Text Book Centre', '6500', 320_000]]);
+  // Approved a while ago and still not paid: the claim that has waited longest for its money.
+  const cartridges = await claim(hr, 'Printer cartridges for the office', [[17, 'Two black cartridges, Text Book Centre', '6500', 320_000]]);
   await decide(accountant, cartridges.id, true);
 
-  await claim(kevin, 'Mobile data for weekend remote support', [[2, 'Safaricom data bundle', '6120', 100_000]]);
-  await claim(mercy, 'Taxi home after the late incident call', [[1, 'Bolt, Upper Hill to Rongai', '5040', 180_000]]);
+  const data = await claim(kevin, 'Mobile data for weekend remote support', [[2, 'Safaricom data bundle', '6120', 100_000]]);
+  const taxi = await claim(mercy, 'Taxi home after the late incident call', [[1, 'Bolt, Upper Hill to Rongai', '5040', 180_000]]);
 
   const phone = await claim(accountant, 'Phone screen repair', [[9, 'Screen replaced at a Moi Avenue shop', '6500', 650_000]]);
   await decide(owner.id, phone.id, false, 'A personal phone: the company doesn’t cover repairs. Ask about the phone allowance instead.');
+
+  // Every claim above was sent today. Each was really sent the day after its last expense, so the
+  // claims page shows how long people have waited for their money.
+  const sent = (id: string, days: number) =>
+    ctx.pg.query(`update expense_claims set created_at = $3::timestamptz where id = $1::uuid and company_id = $2::uuid`, [id, ctx.companyId, `${d.back(days)}T17:00:00+03:00`]);
+  await sent(visit.id, 19);
+  await sent(meetup.id, 23);
+  await sent(cartridges.id, 16);
+  await sent(data.id, 1);
+  await sent(taxi.id, 0);
+  await sent(phone.id, 8);
   return true;
 }
 

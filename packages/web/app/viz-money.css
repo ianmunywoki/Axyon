@@ -1,0 +1,105 @@
+/* viz-money: Float Line (petty cash), Waiting Line (claims) and Arrivals (money in). Owned by
+   components/viz/FloatLine.tsx, WaitingLine.tsx and Arrivals.tsx and the pages that show them.
+   Colour means status only: --axis money, --critical waited too long, --warning-dot waiting on a
+   person (a voucher to approve, a count that found a difference). Ways of paying use the tint
+   ladder of one hue: solid, 55%, hollow. */
+
+/* ---------------------------------------------------------------- Float Line */
+
+.fl { contain: inline-size; }
+.fl-svg { touch-action: pan-y; }
+.fl-svg text { font-size: 11px; fill: var(--ink-muted); }
+.fl-float { stroke: var(--ink-muted); stroke-width: 1; stroke-dasharray: 4 4; }
+.fl-svg .fl-float-label { font-size: 11px; fill: var(--ink-muted); paint-order: stroke; stroke: var(--surface-raised); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
+.fl-zero { stroke: var(--line-strong); stroke-width: 1; shape-rendering: crispEdges; }
+.fl-area { fill: color-mix(in srgb, var(--axis) 8%, transparent); pointer-events: none; }
+.fl-line { fill: none; stroke: var(--axis); stroke-width: 2px; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+.fl-svg .fl-empty { font-size: 13px; fill: var(--ink-soft); }
+
+.fl-mark { cursor: pointer; }
+.fl-hit { fill: transparent; }
+.fl-dot { fill: var(--axis); stroke: var(--surface-raised); stroke-width: 1.5px; }
+.fl-topup .fl-dot { fill: var(--surface-raised); stroke: var(--axis); stroke-width: 1.5px; }
+.fl-void .fl-dot { fill: var(--ink-muted); }
+.fl-count .fl-dot { fill: var(--ink-muted); }
+.fl-diff .fl-dot { fill: var(--warning-dot); }
+.fl-svg .fl-mark[data-picked] { stroke: none; }
+.fl-svg .fl-mark[data-picked] .fl-dot { stroke: var(--ink); stroke-width: 2px; }
+.fl-tick { stroke: var(--ink-muted); stroke-width: 1.5px; }
+
+/* Vouchers waiting for approval: a dashed drop from the balance to what it would leave. */
+.fl-wait { cursor: pointer; }
+.fl-wait-hit { stroke: transparent; stroke-width: 18px; }
+.fl-wait-line { fill: none; stroke: var(--warning-dot); stroke-width: 1.5px; stroke-dasharray: 3 3; }
+.fl-wait-dot { fill: var(--surface-raised); stroke: var(--warning-dot); stroke-width: 1.5px; }
+.fl-svg .fl-wait-label { font-size: 11px; fill: var(--ink-soft); paint-order: stroke; stroke: var(--surface-raised); stroke-width: 3px; stroke-linejoin: round; }
+
+.fl-key-out { fill: var(--axis); }
+.fl-key-in { fill: var(--surface-raised); stroke: var(--axis); stroke-width: 1.5px; }
+
+/* A new movement: only its step draws on. */
+@keyframes fl-grow { from { stroke-dashoffset: 1; } }
+.step-grow { stroke-dasharray: 1; animation: fl-grow var(--t-slow, 240ms) var(--ease-out) both; }
+
+/* -------------------------------------------------------------- Waiting Line */
+
+.wl { contain: inline-size; display: grid; gap: 4px; }
+.wl-svg { touch-action: pan-y; }
+.wl-svg text { font-size: 11px; fill: var(--ink-muted); }
+.wl-lane { cursor: pointer; }
+.wl-lane-hit { fill: transparent; transition: fill var(--t-fast) var(--ease); }
+.wl-lane[data-on] .wl-lane-hit { fill: var(--surface); }
+.wl-svg .wl-lane-name { font-size: 12px; font-weight: 500; fill: var(--ink-soft); }
+.wl-lane-base { stroke: var(--line-strong); stroke-width: 1; shape-rendering: crispEdges; }
+.wl-tick { stroke: var(--line); stroke-width: 1; }
+.wl-tick.wl-tick-slow { stroke: var(--critical); stroke-dasharray: 2 3; opacity: 0.6; }
+.wl-svg .wl-tick-label.wl-tick-slow { fill: var(--critical); }
+.wl-block { cursor: pointer; }
+.wl-hit { fill: transparent; }
+.wl-rect { fill: var(--axis); }
+.wl-slow .wl-rect { fill: var(--critical); }
+.wl-svg .wl-block[data-picked] { stroke: none; }
+.wl-svg .wl-block[data-picked] .wl-rect { stroke: var(--ink); stroke-width: 2px; }
+.wl-svg .wl-label { font-size: 11px; fill: var(--ink-soft); pointer-events: none; }
+.wl-svg .wl-more { font-size: 11px; fill: var(--ink-muted); cursor: pointer; }
+.wl-note { margin: 0; font-size: 12px; color: var(--ink-muted); }
+
+/* A claim waiting slides in from "sent today" to its age; a paid one fades out where it was. */
+@keyframes wl-slide { from { transform: translateX(var(--from, 0px)); opacity: 0; } }
+.wl-enter { animation: wl-slide var(--t-draw, 420ms) var(--ease-out) both; animation-delay: var(--d, 0ms); }
+@keyframes wl-leave { from { opacity: 1; } }
+.wl-leave { opacity: 0; pointer-events: none; animation: wl-leave var(--t-base, 180ms) var(--ease-out) both; }
+
+/* ------------------------------------------------------------------ Arrivals */
+
+.ar { contain: inline-size; }
+.ar-svg { touch-action: pan-y; }
+.ar-svg text { font-size: 11px; fill: var(--ink-muted); }
+.ar-base { stroke: var(--line-strong); stroke-width: 1; shape-rendering: crispEdges; }
+.ar-block { cursor: pointer; }
+.ar-solid { fill: var(--axis); }
+.ar-pool { fill: var(--surface-raised); stroke: var(--ink-muted); stroke-width: 1.5px; cursor: pointer; }
+.ar-svg .ar-block[data-picked] { stroke: var(--ink); stroke-width: 2px; }
+.ar-svg .ar-empty { font-size: 13px; fill: var(--ink-soft); }
+.ar-channel { display: inline-flex; align-items: center; gap: 6px; }
+.ar-channel .figure { color: var(--ink); }
+
+/* Narrow: the weeks, newest first, each a button that picks its week. */
+.ar-weeks { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.ar-week {
+  font: inherit; width: 100%; min-height: 36px; border: 0; border-radius: var(--radius-sm); background: none; color: inherit; cursor: pointer; text-align: left;
+  display: grid; grid-template-columns: 104px max-content minmax(0, 1fr); align-items: center; column-gap: 8px; padding: 6px 8px;
+  transition: background-color var(--t-fast) var(--ease);
+}
+.ar-week:disabled { cursor: default; color: var(--ink-muted); }
+.ar-week:not(:disabled):hover, .ar-week[aria-pressed='true'], .ar-week[data-hot] { background: var(--surface); }
+.ar-week:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ar-week-label { font-size: 13px; font-weight: 500; }
+.ar-week-bar { display: block; overflow: visible; }
+.ar-week-total { text-align: right; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ar-empty-note { font-size: 13px; color: var(--ink-soft); padding: 8px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .step-grow, .wl-enter, .wl-leave { animation: none !important; }
+  .wl-lane-hit, .ar-week { transition: none; }
+}

@@ -20,6 +20,9 @@ import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { mergeById } from '@/lib/recents';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { PageSkeleton } from '@/components/Skeleton';
+import { ClientFilterChip } from '@/components/Connected';
+import { useClientParam } from '@/lib/clientFilter';
 
 const COLUMNS: Record<'number' | 'client' | 'issued' | 'due' | 'status' | 'amount' | 'owed', Column<InvoiceSummary>> = {
   number: { value: (i) => i.number },
@@ -45,7 +48,7 @@ const FILTERS = [
 
 export default function InvoicesPage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <Invoices />
     </Suspense>
   );
@@ -61,9 +64,14 @@ function Invoices() {
   // The list stops at the newest 500. So the headline comes from the server's totals over every
   // invoice, and every unpaid invoice is loaded as well (oldest due first), so the visual and the
   // Unpaid and Overdue filters never miss one. Older paid invoices are found by searching.
-  const { data: all, error, loading } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?limit=${LIST_LIMIT}`);
-  const { data: unpaidList, error: unpaidError } = useApi<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?status=open&limit=${OPEN_LIMIT}`);
-  const { data: serverTotals, error: totalsError } = useApi<InvoicesTotals>(`/v1/companies/${companyId}/invoices/summary`);
+  // From a client's page (?client=): that client's invoices, asked of the server, so none is left out
+  // by the 500 limit. The headline then adds up that client's invoices instead of the company's.
+  const clientParam = useClientParam();
+  const forClient = clientParam.clientId ? `&clientId=${clientParam.clientId}` : '';
+  const { data: all, error, loading } = useApi<InvoiceSummary[]>(clientParam.ready ? `/v1/companies/${companyId}/invoices?limit=${LIST_LIMIT}${forClient}` : null);
+  const { data: unpaidList, error: unpaidError } = useApi<InvoiceSummary[]>(clientParam.ready ? `/v1/companies/${companyId}/invoices?status=open&limit=${OPEN_LIMIT}${forClient}` : null);
+  const { data: serverTotals, error: totalsError } = useApi<InvoicesTotals>(clientParam.ready && !clientParam.clientId ? `/v1/companies/${companyId}/invoices/summary` : null);
+  const clientFilter = { ...clientParam, name: clientParam.clientId ? all?.find((i) => i.clientId?.toLowerCase() === clientParam.clientId)?.client ?? null : null };
   // The visual and the table share one hover and one pick (kept in the address as ?pick=).
   const linked = useLinked();
   const { hover, setHover, setPick } = linked;
@@ -81,7 +89,7 @@ function Invoices() {
     if (!cut || typed.length < 2) return setFound(null);
     let live = true;
     const t = setTimeout(() => {
-      api<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?q=${encodeURIComponent(typed)}&limit=${LIST_LIMIT}`)
+      api<InvoiceSummary[]>(`/v1/companies/${companyId}/invoices?q=${encodeURIComponent(typed)}&limit=${LIST_LIMIT}${forClient}`)
         .then((r) => { if (live) setFound({ q: typed, rows: r }); })
         .catch(() => undefined);
     }, 250);
@@ -89,7 +97,7 @@ function Invoices() {
       live = false;
       clearTimeout(t);
     };
-  }, [cut, typed, companyId]);
+  }, [cut, typed, companyId, forClient]);
 
   // Everything loaded: the newest 500, every unpaid invoice, and (when searching) older matches.
   const loaded = useMemo(() => {
@@ -100,7 +108,7 @@ function Invoices() {
   const open = unpaidList ?? (all ?? []).filter(isUnpaid);
   const overdue = open.filter((i) => lateDays(i, today) > 0);
   // Should the totals fail to load, every unpaid invoice is still here to add up.
-  const totals: InvoicesTotals | undefined = serverTotals ?? (totalsError && unpaidList && all
+  const totals: InvoicesTotals | undefined = serverTotals ?? ((totalsError || clientParam.clientId) && unpaidList && all
     ? {
         invoices: all.length,
         unpaid: open.length,
@@ -160,6 +168,7 @@ function Invoices() {
           )}
         </div>
       </div>
+      <ClientFilterChip filter={clientFilter} />
 
       <p className="lead">
         {totals ? (
@@ -218,6 +227,7 @@ function Invoices() {
           <p className="heading">{status || q || pick ? 'Nothing matches' : 'No invoices yet'}</p>
           {!status && !q && !pick && <p className="muted">Issue your first invoice. Axyon works out the VAT and posts it to your books.</p>}
           {!status && !q && !pick && can('invoices:create') && <Link className="btn btn-primary" href={`${base}/new`}>New invoice</Link>}
+          {(status || q || pick) && <button type="button" className="btn" onClick={() => { setStatus(''); setQ(''); setPick(null); }}>Show every invoice</button>}
         </div>
       ) : (
         <div className="table-wrap">

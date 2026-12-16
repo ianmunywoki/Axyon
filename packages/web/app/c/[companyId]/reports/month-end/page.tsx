@@ -3,12 +3,16 @@
 import { Check, Lock, LockOpen, Undo2 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useState } from 'react';
+import { Suspense, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { api, ApiError, type MonthEnd, type MonthEndStep, type MonthEndStepKey } from '@/lib/api';
+import { useReducedMotion } from '@/lib/linked';
 import { formatDate, formatMoney, parseMoney, todayIso } from '@/lib/money';
+import { useRoving } from '@/lib/roving';
 import { useApi } from '@/lib/useApi';
+import { railSummary } from '@/lib/viz/closeRail';
 import '../../../../recurring-month-end.css';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const monthName = (ym: string) => new Date(`${ym}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const lastMonth = (today: string) => {
@@ -43,7 +47,7 @@ const TITLE: Record<MonthEndStepKey, string> = {
 
 export default function MonthEndPage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <MonthEndChecklist />
     </Suspense>
   );
@@ -98,6 +102,8 @@ function MonthEndChecklist() {
         <p className="lead" style={{ marginTop: 6 }}>Go through each step for {monthName(month)}. Once every step is ticked, or skipped with a reason, close the month: nothing more can then be posted on or before its last day.</p>
       </div>
       <ErrorNote message={error ?? problem} />
+
+      {m && <CloseRail m={m} />}
 
       {m && (
         <>
@@ -183,7 +189,7 @@ function StepRow({ step: s, m, busy, link, onSet, onClear }: {
   if (s.key === 'payroll') facts = 'Check that this month’s payroll, PAYE and statutory deductions are in the books.';
 
   return (
-    <li>
+    <li id={`step-${s.key}`} tabIndex={-1} className="step-row">
       <span className="mark" data-state={s.state === 'open' ? undefined : s.state} aria-hidden>{s.state === 'done' && <Check size={13} strokeWidth={2.5} />}</span>
       <div className="grow">
         <b>{TITLE[s.key]}</b>
@@ -233,5 +239,37 @@ function StepRow({ step: s, m, busy, link, onSet, onClear }: {
         )}
       </div>
     </li>
+  );
+}
+
+/**
+ * How far through the close the month is: one segment per step, in step order, filled green when
+ * done, grey when skipped, an empty outline while open. Each segment is a button that brings its
+ * step into view; the rail is one Tab stop, and the arrow keys move along it.
+ */
+function CloseRail({ m }: { m: MonthEnd }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const roving = useRoving(ref);
+  const reduce = useReducedMotion();
+  const firstMonth = useRef(m.month);
+  const go = (key: MonthEndStepKey) => {
+    const row = document.getElementById(`step-${key}`);
+    if (!row) return;
+    row.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
+    row.focus({ preventScroll: true });
+  };
+  const words = (st: MonthEndStep['state']) => (m.closed ? 'done, the month is closed' : st);
+  return (
+    <div key={m.month} className={`close-rail${m.month !== firstMonth.current ? ' viz-swap' : ''}`}>
+      <span className="close-rail-text">{m.closed ? `Closed · ${railSummary(m.steps)}` : railSummary(m.steps)}</span>
+      <div ref={ref} className="close-rail-steps" role="group" aria-label={`Steps for ${monthName(m.month)}: ${railSummary(m.steps)}`} {...roving}>
+        {m.steps.map((s) => (
+          <button key={s.key} type="button" className="close-rail-seg" data-state={m.closed ? 'done' : s.state}
+            aria-label={`${TITLE[s.key]}: ${words(s.state)}`} title={TITLE[s.key]} onClick={() => go(s.key)}>
+            <span className="close-rail-bar" aria-hidden><span className="close-rail-fill" /></span>
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }

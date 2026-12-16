@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { SYSTEM_ROLES } from '../../api/src/services/permissions';
+import { describeRole, railItems, RESERVED_GRANTS, ROLE_SUMMARY, searchSources } from '@/lib/access';
+import { clientParam, rowsForClient } from '@/lib/clientFilter';
+import { currentTrail, resetTrail, visit } from '@/lib/trail';
+
+const grants = (name: string) => SYSTEM_ROLES.find((r) => r.name === name)!.grants.map(([m, a]) => `${m}:${a}`);
+const can = (list: string[]) => (p: string) => list.includes(p) || list.includes(`${p.split(':')[0]}:admin`);
+
+describe('role words (Settings › People)', () => {
+  it('has a one-line summary for every standard role', () => {
+    for (const r of SYSTEM_ROLES) expect(ROLE_SUMMARY[r.name], r.name).toBeTruthy();
+  });
+
+  it('describes every permission a standard role holds, and nothing it doesn’t', () => {
+    for (const r of SYSTEM_ROLES.filter((x) => x.name !== 'Owner')) {
+      // Each grant has its words, or is one nothing uses yet (and so promises nothing).
+      for (const [m, a] of r.grants) expect(describeRole([`${m}:${a}`]).can, `${r.name} ${m}:${a}`).toHaveLength(RESERVED_GRANTS.includes(`${m}:${a}`) ? 0 : 1);
+    }
+    expect(describeRole(grants('Owner'))).toMatchObject({ all: true, cannotSee: [] });
+  });
+
+  it('says what Sales can and can’t do in plain words', () => {
+    const d = describeRole(grants('Sales'));
+    expect(d.all).toBe(false);
+    expect(d.can).toEqual(['See clients', 'Add clients', 'See leads, deals and follow-ups', 'Add leads, deals and follow-ups', 'Move deals and turn leads into clients']);
+    expect(d.can.join(' ')).not.toMatch(/invoice|quote|payment|journal/i);
+    expect(d.cannotSee).toEqual(expect.arrayContaining(['Sales', 'Money in', 'Spend', 'Payroll', 'People', 'Reports']));
+  });
+
+  it('keeps HR off the money, and the Accountant off people’s records', () => {
+    expect(describeRole(grants('HR')).can).toEqual([
+      'See employee records and leave', 'Add employees and record leave', 'Change employee records', 'Approve or decline leave',
+      'See pay runs and salaries', 'Prepare pay runs and set pay',
+    ]);
+    const acc = describeRole(grants('Accountant'));
+    expect(acc.cannotSee).toContain('People');
+    expect(acc.can).toContain('See pay runs and salaries');
+    expect(acc.can).not.toContain('Approve pay runs and record paying them');
+  });
+
+  it('gives the Employee seat nothing in the company’s records, and ignores modules it doesn’t know', () => {
+    expect(describeRole(grants('Employee'))).toMatchObject({ all: false, can: [] });
+    expect(describeRole(['rockets:launch', 'nonsense', 'projects:view']).can).toEqual(['See every project, task and timesheet']);
+  });
+});
+
+describe('the rail and the command bar, by role', () => {
+  it('always has Home and your own work; the rest only with the permission', () => {
+    expect(railItems(can([])).map((i) => [i.label, i.path])).toEqual([['Home', ''], ['My tasks', '/tasks']]);
+    expect(railItems(can(['pettycash:view'])).map((i) => i.path)).toEqual(['', '/spend/petty-cash', '/tasks']);
+    expect(railItems(can(['payments:view'])).map((i) => i.path)).toEqual(['', '/money-in', '/tasks']);
+    expect(searchSources(can([]))).toEqual(['tasks']);
+    expect(searchSources(can(['hr:view']))).toEqual(['tasks', 'people']);
+  });
+});
+
+describe('the way back (lib/trail)', () => {
+  it('keeps the pages visited, names the ones that name themselves, and cuts back on return', () => {
+    resetTrail();
+    visit('/c/1/clients');
+    visit('/c/1/clients/a');
+    visit('/c/1/invoices/x');
+    expect(currentTrail().map((s) => s.path)).toEqual(['/c/1/clients', '/c/1/clients/a', '/c/1/invoices/x']);
+    visit('/c/1/clients/a');
+    expect(currentTrail().map((s) => s.path)).toEqual(['/c/1/clients', '/c/1/clients/a']);
+    for (let i = 0; i < 20; i++) visit(`/c/1/p/${i}`);
+    expect(currentTrail()).toHaveLength(12);
+    resetTrail();
+  });
+});
+
+describe('a list filtered to one client', () => {
+  it('takes only an id from the address, and filters by it', () => {
+    const id = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+    expect(clientParam(`?client=${id.toUpperCase()}`)).toBe(id);
+    expect(clientParam('?client=<script>')).toBeNull();
+    expect(clientParam('?client=')).toBeNull();
+    expect(clientParam('')).toBeNull();
+    const rows = [{ c: id }, { c: 'other' }, { c: null }];
+    expect(rowsForClient(rows, id, (r) => r.c)).toEqual([{ c: id }]);
+    expect(rowsForClient(rows, null, (r) => r.c)).toHaveLength(3);
+  });
+});

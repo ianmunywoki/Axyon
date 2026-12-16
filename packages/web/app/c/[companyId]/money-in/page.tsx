@@ -9,13 +9,20 @@ import { PaymentSheet, usePaystackOn, type SheetInvoice } from '@/components/Pay
 import { SalesTabs } from '@/components/SalesTabs';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
+import { ARRIVAL_PICKS, Arrivals, receivedInFocus, receivedMatchesPick, receivedPickLabel } from '@/components/viz/Arrivals';
+import { PickChip } from '@/components/viz/VizFrame';
 import type { InvoicesTotals, InvoiceSummary, ReceivedItem, ReceivedList } from '@/lib/api';
 import { CHANNEL_SHORT } from '@/lib/labels';
+import { type Linked, useLinked } from '@/lib/linked';
 import { formatDate, todayIso } from '@/lib/money';
 import { isUnpaid, kes, likelyNext, suggest, type OpenInvoice, type Suggestion } from '@/lib/moneyIn';
 import { rovingTarget } from '@/lib/roving';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { usePickFilter } from '@/lib/viz/pick';
+import { CardSkeleton, PageSkeleton } from '@/components/Skeleton';
+import { ClientFilterChip } from '@/components/Connected';
+import { useClientFilter } from '@/lib/clientFilter';
 
 const COLUMNS: Record<'date' | 'client' | 'invoice' | 'channel' | 'reference' | 'by' | 'amount', Column<ReceivedItem>> = {
   date: { value: (r) => r.date, first: 'desc' },
@@ -35,7 +42,7 @@ const dayLabel = (iso: string, today: string) => {
 
 export default function MoneyInPage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <MoneyIn />
     </Suspense>
   );
@@ -43,8 +50,8 @@ export default function MoneyInPage() {
 
 /**
  * Money in (H-021, Option B, part 1): one sentence on what came in and what is still to come, one
- * field for what arrived, and every payment received, by day. The Arrivals picture, pasting an
- * M-Pesa message and "To confirm" follow after go-live.
+ * field for what arrived, the Arrivals picture of the last 30 days, and every payment received, by
+ * day. Pasting an M-Pesa message and "To confirm" follow after go-live.
  */
 function MoneyIn() {
   const { companyId } = useParams<{ companyId: string }>();
@@ -52,7 +59,19 @@ function MoneyIn() {
   const params = useSearchParams();
   const { can } = useCompany();
   const canRecord = can('payments:create') && can('invoices:view');
-  const { data: list, error, loading, reload } = useApi<ReceivedList>(`/v1/companies/${companyId}/payments`);
+  const { data: loadedList, error, loading, reload } = useApi<ReceivedList>(`/v1/companies/${companyId}/payments`);
+  // From a client's page: only that client's payments (?client=).
+  const clientFilter = useClientFilter(loadedList?.items, (r) => r.clientId, (r) => r.client);
+  // Arrivals draws from this list, so for one client its 30-day figure is that client's too, and
+  // `truncated: false` makes it draw the client's own payments rather than the company's day totals.
+  const list = useMemo(() => {
+    if (!loadedList || !clientFilter.clientId) return loadedList;
+    const items = clientFilter.rows ?? [];
+    const { from, to } = loadedList.arrivals;
+    const last30 = items.filter((r) => !r.reversed && r.date >= from && r.date <= to).reduce((t, r) => t + r.amount, 0);
+    return { ...loadedList, items, total: items.length, truncated: false, last30 };
+  }, [loadedList, clientFilter.clientId, clientFilter.rows]);
+  const clientTotal = (list?.items ?? []).filter((r) => !r.reversed).reduce((t, r) => t + r.amount, 0);
   const { data: unpaid, reload: reloadUnpaid } = useApi<InvoiceSummary[]>(can('invoices:view') ? `/v1/companies/${companyId}/invoices?status=open&limit=5000` : null);
   const { data: totals, reload: reloadTotals } = useApi<InvoicesTotals>(can('invoices:view') ? `/v1/companies/${companyId}/invoices/summary` : null);
   const paystack = usePaystackOn(companyId, canRecord);
@@ -61,6 +80,8 @@ function MoneyIn() {
   const field = useRef<HTMLInputElement>(null);
   const today = todayIso();
   const base = `/c/${companyId}`;
+  // Arrivals and the Received table share one pick: a payment, a day, a week or a way of paying.
+  const linked = useLinked();
 
   // "Record a payment" from the command bar (N then P) lands here, ready to type.
   useEffect(() => {
@@ -86,8 +107,11 @@ function MoneyIn() {
     <main className="page page-narrow">
       <SalesTabs companyId={companyId} />
       <h1 className="title">Money in</h1>
+      <ClientFilterChip filter={clientFilter} />
       <p className="lead">
-        {list ? (
+        {list && clientFilter.clientId ? (
+          <><b className="figure" style={{ color: 'var(--ink)' }}>{kes(clientTotal)}</b> received from {clientFilter.name ?? 'this client'}{loadedList?.truncated ? ' in the newest payments' : ''}.</>
+        ) : list ? (
           <>
             <b className="figure" style={{ color: 'var(--ink)' }}>{kes(list.last30)}</b> came in over the last 30 days.
             {totals && (totals.owed > 0 ? (
@@ -166,7 +190,9 @@ function MoneyIn() {
         </section>
       )}
 
-      <Received list={list} loading={loading} error={error} today={today} base={base} canCreateInvoice={can('invoices:create')} />
+      {list && <Arrivals list={list} linked={linked} onPick={linked.setPick} receiptHref={(id) => `${base}/money-in/${id}`} />}
+
+      <Received list={list} loading={loading} error={error} today={today} base={base} canCreateInvoice={can('invoices:create')} linked={linked} />
 
       {sheet && (
         <PaymentSheet
@@ -223,14 +249,24 @@ function Suggestions({ id, items, today, onPick }: { id?: string; items: Suggest
 }
 
 /** Every payment received, by day: sortable like every table, reversed ones kept and marked. */
-function Received({ list, loading, error, today, base, canCreateInvoice }: { list: ReceivedList | undefined; loading: boolean; error: string | null; today: string; base: string; canCreateInvoice: boolean }) {
+function Received({ list, loading, error, today, base, canCreateInvoice, linked }: { list: ReceivedList | undefined; loading: boolean; error: string | null; today: string; base: string; canCreateInvoice: boolean; linked: Linked }) {
   const router = useRouter();
   const [q, setQ] = useState('');
+  const { hover, setHover, setPick } = linked;
+  const from = list?.arrivals.from ?? '';
+  const to = list?.arrivals.to ?? '';
+  const picked = usePickFilter(linked, {
+    kinds: ARRIVAL_PICKS,
+    rows: list?.items,
+    matches: (p, r) => receivedMatchesPick(p, r, from, to),
+    label: (p) => receivedPickLabel(p, list),
+    depends: `${from}|${to}`,
+  });
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const items = list?.items ?? [];
+    const items = picked.rows ?? [];
     return needle ? items.filter((r) => [r.client, r.invoice.number, r.reference ?? '', r.number ?? '', r.clientCode ?? ''].some((s) => s.toLowerCase().includes(needle))) : items;
-  }, [list, q]);
+  }, [picked.rows, q]);
   const { sorted, sort, toggle } = useSort('money-in', rows, COLUMNS, { key: 'date', dir: 'desc' });
   const body = useRef<HTMLTableSectionElement>(null);
   useRowMotion(body, sorted.map((r) => r.id).join());
@@ -240,7 +276,10 @@ function Received({ list, loading, error, today, base, canCreateInvoice }: { lis
   return (
     <section className="stack" style={{ gap: 12 }} aria-labelledby="received-h">
       <div className="row-between">
-        <h2 className="heading" id="received-h">Received</h2>
+        <div className="viz-tools">
+          <h2 className="heading" id="received-h">Received</h2>
+          <PickChip pick={picked.pick} label={picked.chipLabel} onClear={() => setPick(null)} />
+        </div>
         {list && list.items.length > 0 && (
           <div className="combo-input search">
             <Search size={16} aria-hidden className="muted" />
@@ -258,7 +297,7 @@ function Received({ list, loading, error, today, base, canCreateInvoice }: { lis
           {canCreateInvoice && <Link className="btn" href={`${base}/invoices/new`}><Plus size={16} aria-hidden /> New invoice</Link>}
         </div>
       ) : list && sorted.length === 0 ? (
-        <p className="muted">Nothing matches “{q.trim()}”.</p>
+        <p className="muted">{q.trim() ? <>Nothing matches “{q.trim()}”.</> : 'No payments here.'}</p>
       ) : list ? (
         <div className="table-wrap">
           <table className="table" aria-busy={loading}>
@@ -282,7 +321,9 @@ function Received({ list, loading, error, today, base, canCreateInvoice }: { lis
                       <td colSpan={7}>{dayLabel(r.date, today)}</td>
                     </tr>
                   ),
-                  <tr key={r.id} data-key={r.id} className={`link${r.reversed ? ' reversed' : ''}`} onClick={() => router.push(`${base}/money-in/${r.id}`)}>
+                  <tr key={r.id} data-key={r.id} className={`link${r.reversed ? ' reversed' : ''}`} onClick={() => router.push(`${base}/money-in/${r.id}`)}
+                    data-hot={receivedInFocus(hover, r, from, to) || undefined}
+                    onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(r.id); }} onPointerLeave={() => setHover(null)}>
                     <td>{formatDate(r.date)}</td>
                     <td>
                       {r.client}
@@ -314,7 +355,7 @@ function Received({ list, loading, error, today, base, canCreateInvoice }: { lis
           </table>
         </div>
       ) : (
-        <p className="muted" aria-busy>Loading…</p>
+        <CardSkeleton />
       )}
     </section>
   );

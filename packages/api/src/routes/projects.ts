@@ -4,7 +4,7 @@ import type { Deps } from '../deps.js';
 import type { Actor } from '../services/permissions.js';
 import {
   addComment, billTime, createProject, createTask, createTime, deleteTime, deleteTimeBill, getProject, getTask, getTimeBill, invoiceTimeBill,
-  listProjects, listTasks, myTasks, projectOptions, timesheet, updateProject, updateTask, updateTime,
+  listProjects, listTasks, myTasks, projectOptions, timeByPerson, timesheet, updateProject, updateTask, updateTime,
   type ProjectInput, type TaskInput, type TimeInput,
 } from '../services/projects.js';
 import { queryText } from '../services/validate.js';
@@ -49,6 +49,10 @@ export function registerProjectRoutes(app: FastifyInstance, deps: Deps, inCompan
   app.get(`${base}/timesheet`, async (req) => {
     const q = req.query as Record<string, unknown>;
     return inCompany(req, (sql, actor) => timesheet(sql, deps, actor, { week: queryText(q.week), userId: queryText(q.userId) }));
+  });
+  app.get(`${base}/time/by-person`, async (req) => {
+    const q = req.query as Record<string, unknown>;
+    return inCompany(req, (sql, actor) => timeByPerson(sql, actor, { from: queryText(q.from), to: queryText(q.to) }));
   });
   app.post(`${base}/time`, async (req, reply) => {
     const entry = await inCompany(req, (sql, actor) => createTime(sql, deps, actor, body<TimeInput>(req)));

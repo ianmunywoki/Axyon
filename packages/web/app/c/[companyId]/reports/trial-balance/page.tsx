@@ -9,6 +9,7 @@ import { useCompany } from '@/components/Shell';
 import { api, ApiError, type AccountTransactions, type TrialBalance, type TrialBalanceRow } from '@/lib/api';
 import { PRESETS, amt, downloadCsv, presetRange, previousRange, shortDate, type Preset } from '@/lib/periods';
 import { useApi } from '@/lib/useApi';
+import { CardSkeleton } from '@/components/Skeleton';
 
 type View = 'simple' | 'working' | 'adjusted';
 
@@ -291,7 +292,7 @@ function AccountDrawer({ companyId, row, from, to, onClose }: { companyId: strin
         </div>
         <div className="drawer-body">
           <ErrorNote message={error} />
-          {!data ? <p className="muted" style={{ padding: 12 }}>Loading…</p> : (
+          {!data ? <CardSkeleton rows={6} /> : (
             <table className="table">
               <thead><tr><th>Date</th><th>What</th><th className="num">In / out</th><th className="num">Balance</th></tr></thead>
               <tbody>

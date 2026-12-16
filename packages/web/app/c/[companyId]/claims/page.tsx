@@ -2,11 +2,14 @@
 
 import { HandCoins, Plus, Trash2, X } from 'lucide-react';
 import { useParams } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
+import { PickChip } from '@/components/viz/VizFrame';
+import { CLAIM_PICKS, claimMatchesPick, claimPickLabel, WaitingLine } from '@/components/viz/WaitingLine';
 import { api, ApiError } from '@/lib/api';
+import { type Pick, pickMatches, useCheckedPick, useLinked } from '@/lib/linked';
 import { formatDate, formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { type Claim, CLAIM_STATUS, PAID_FROM, type PettyBox, receiptUrl, uploadReceipt } from '@/lib/pettycash';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
@@ -35,9 +38,36 @@ export default function ClaimsPage() {
   const [open, setOpen] = useState<Claim | null>(null);
   const [adding, setAdding] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const { sorted, sort, toggle } = useSort(`claims-${scope}`, data, COLS, { key: 'date', dir: 'desc' });
+
+  // The Waiting Line and the table share one pick: a claim, or a lane (to approve, to pay). A pick
+  // always shows the waiting list; choosing another list lets it go.
+  const linked = useLinked();
+  const { hover, setHover, setPick } = linked;
+  const pick = linked.pick && (CLAIM_PICKS as readonly string[]).includes(linked.pick.kind) ? linked.pick : null;
+  useCheckedPick(linked, !approver || waiting.data !== undefined || !!waiting.error, (p) => approver && pickMatches(p, CLAIM_PICKS, waiting.data ?? [], claimMatchesPick));
+  useEffect(() => {
+    if (pick && approver && scope !== 'waiting') setScope('waiting');
+  }, [pick, approver, scope]);
+  const pickFromLine = (p: Pick | null) => {
+    if (p) setScope('waiting');
+    setPick(p);
+  };
+  const chooseScope = (next: Scope) => {
+    if (next !== 'waiting' && linked.pick) setPick(null);
+    setScope(next);
+  };
+  const rows = useMemo(() => (pick && data ? data.filter((c) => claimMatchesPick(pick, c)) : data), [pick, data]);
+  const { sorted, sort, toggle } = useSort(`claims-${scope}`, rows, COLS, { key: 'date', dir: 'desc' });
   const body = useRef<HTMLTableSectionElement>(null);
   useRowMotion(body, sorted.map((c) => c.id).join());
+
+  // From Home or the command bar: ?scope=waiting opens the claims waiting, ?new=1 a new claim.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('new') === '1') setAdding(true);
+    const s = q.get('scope');
+    if ((s === 'waiting' && approver) || (s === 'all' && seesAll)) setScope(s);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const done = (message: string) => {
     setOpen(null);
@@ -57,9 +87,9 @@ export default function ClaimsPage() {
       </div>
       {seesAll && (
         <div className="segmented" role="group" aria-label="Which claims">
-          <button type="button" aria-pressed={scope === 'mine'} onClick={() => setScope('mine')}>Mine</button>
-          {approver && <button type="button" aria-pressed={scope === 'waiting'} onClick={() => setScope('waiting')}>Waiting for approval {toApprove > 0 && <span className="count">{toApprove}</span>}</button>}
-          <button type="button" aria-pressed={scope === 'all'} onClick={() => setScope('all')}>Everyone</button>
+          <button type="button" aria-pressed={scope === 'mine'} onClick={() => chooseScope('mine')}>Mine</button>
+          {approver && <button type="button" aria-pressed={scope === 'waiting'} onClick={() => chooseScope('waiting')}>Waiting for approval {toApprove > 0 && <span className="count">{toApprove}</span>}</button>}
+          <button type="button" aria-pressed={scope === 'all'} onClick={() => chooseScope('all')}>Everyone</button>
         </div>
       )}
       <p className="lead">
@@ -67,8 +97,12 @@ export default function ClaimsPage() {
           ? owedToMe > 0 ? <>The company owes you <b className="figure" style={{ color: 'var(--ink)' }}>{formatMoney(owedToMe)}</b> on claims not yet paid.</> : 'Claim back what you paid for the company. Add a photo of each receipt.'
           : scope === 'waiting' ? 'Approve or turn down each claim, then pay the approved ones.' : 'Every claim in the company.'}
       </p>
+      {approver && waiting.data && !waiting.error && (
+        <WaitingLine claims={waiting.data} today={todayIso()} linked={linked} onPick={pickFromLine} onOpen={setOpen} />
+      )}
       <ErrorNote message={error} />
       {note && <div className="alert alert-success" role="status"><span>{note}</span></div>}
+      {pick && <PickChip pick={pick} label={claimPickLabel(pick, waiting.data)} onClear={() => setPick(null)} />}
 
       {data && data.length === 0 && !loading ? (
         <div className="card empty"><HandCoins size={24} aria-hidden className="muted" /><p className="heading">{scope === 'waiting' ? 'Nothing waiting' : 'No claims yet'}</p>{scope === 'mine' && <p className="muted">Paid for a taxi, lunch with a client or printing yourself? Claim it back here.</p>}</div>
@@ -87,7 +121,8 @@ export default function ClaimsPage() {
             </thead>
             <tbody ref={body}>
               {sorted.map((c) => (
-                <tr key={c.id} data-key={c.id} className="link" onClick={() => setOpen(c)}>
+                <tr key={c.id} data-key={c.id} className="link" onClick={() => setOpen(c)} data-hot={hover === c.id || hover === `lane:${c.status}` || undefined}
+                  onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(c.id); }} onPointerLeave={() => setHover(null)}>
                   <td className="mono small"><button className="link-btn" onClick={(e) => { e.stopPropagation(); setOpen(c); }}>{c.number}</button></td>
                   <td className="small">{formatDate(c.submittedAt.slice(0, 10))}</td>
                   {scope !== 'mine' && <td>{c.claimant}</td>}
@@ -259,7 +294,7 @@ function ClaimView({ companyId, claimId, onClose, onDone }: { companyId: string;
           {c.status === 'paid' && c.paidFrom && <p className="small muted" style={{ margin: 0 }}>Paid {c.paidOn && formatDate(c.paidOn)} from {c.paidFrom === 'petty_cash' ? c.box : PAID_FROM[c.paidFrom]}{c.reference && ` (${c.reference})`}.</p>}
 
           {approver && c.status === 'submitted' && mode === null && (
-            c.mine && !can('claims:admin')
+            !c.canDecide
               ? <p className="small muted" style={{ margin: 0 }}>Someone else approves your own claim.</p>
               : <div className="row" style={{ justifyContent: 'flex-end' }}>
                   <button type="button" className="btn" onClick={() => setMode('reject')}>Turn down</button>

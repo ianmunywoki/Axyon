@@ -4,6 +4,7 @@ import { CircleCheck, CircleX, Copy, Printer, Repeat, Send, Stamp } from 'lucide
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { DocTimeline } from '@/components/DocTimeline';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ErrorNote } from '@/components/ErrorNote';
@@ -16,13 +17,14 @@ import { issuedAs } from '@/lib/issued';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { useDocAssets } from '@/lib/useDocAssets';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 const stamp = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' });
 
 export default function QuotePage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <Quote />
     </Suspense>
   );
@@ -43,7 +45,7 @@ function Quote() {
   const base = `/c/${companyId}`;
 
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!q) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!q) return <PageSkeleton />;
   const today = todayIso();
   const left = daysBetween(today, q.expiryDate);
   const canAct = can('invoices:edit');
@@ -54,7 +56,7 @@ function Quote() {
     <main className="invoice-view">
       <div className="invoice-side stack" style={{ gap: 22 }}>
         <div className="stack" style={{ gap: 4 }}>
-          <Link href={`${base}/quotes`} className="small">← Sales · Quotes</Link>
+          <BackLink fallback={{ href: `${base}/quotes`, label: 'Sales · Quotes' }} name={q.number} />
           <div className="row" style={{ flexWrap: 'wrap' }}>
             <h1 className="title" style={{ fontSize: 26, lineHeight: '32px' }}>{q.number}</h1>
             <StatusChip status={q.status} quote />

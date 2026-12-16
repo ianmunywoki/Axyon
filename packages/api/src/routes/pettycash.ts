@@ -11,7 +11,7 @@ import {
 } from '../services/pettycash.js';
 import { queryText } from '../services/validate.js';
 
-/** Receipt photos one signed-in session may upload in a minute. */
+/** Receipt photos one person may upload in a minute in one company, every session of theirs together. */
 export const RECEIPTS_PER_MINUTE = 20;
 
 export interface RouteHelpers {
@@ -63,7 +63,9 @@ export function registerPettyCashRoutes(app: FastifyInstance, deps: Deps, h: Rou
     bodyLimit: 3 * 1024 * 1024,
     onRequest: async (req) => {
       const session = h.fullSession(req);
-      if (!limiter.allow(`receipt:${session.id}`, RECEIPTS_PER_MINUTE)) {
+      // Per session and per person in this company, as attachments count (review of UI round 2, M2).
+      const company = /^[0-9a-f-]{36}$/i.test(param(req, 'companyId')) ? param(req, 'companyId').toLowerCase() : 'not-an-id';
+      if (!limiter.allow(`receipt:${session.id}`, RECEIPTS_PER_MINUTE) || !limiter.allow(`receipt:p:${session.userId}:${company}`, RECEIPTS_PER_MINUTE)) {
         throw new ApiError(429, 'TOO_MANY_REQUESTS', 'That is a lot of photos at once. Wait a minute and try again.');
       }
     },

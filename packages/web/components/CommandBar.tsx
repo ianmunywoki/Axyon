@@ -5,11 +5,16 @@ import {
   FileSignature, FileText, House, Keyboard, Landmark, List, NotebookPen, Palette, Receipt, ReceiptText, Scale, Search, Settings, ShieldCheck,
   SquareKanban, Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
-import { CalendarClock, FolderKanban, ListChecks } from 'lucide-react';
+import { CalendarClock, CalendarDays, Coins, FolderKanban, HandCoins, ListChecks, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
+import { File as FileGeneric, FileSpreadsheet, Mail, Presentation } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useCompany } from '@/components/Shell';
+import { PAGES, pageRule, type PageKey, SEARCH_ORDER, SEARCH_SOURCES, searchSources, type SearchSource } from '@/lib/access';
 import { api, type BillSummary, type ClientSummary, type InvoiceSummary, type QuoteSummary, type SupplierSummary } from '@/lib/api';
+import type { Deal, LeadSummary } from '@/lib/crm';
+import type { Project, Task } from '@/lib/projects';
+import { fromHref, fromText, type FileKind, type FoundFile } from '@/lib/attachments';
 import { formatMoney, todayIso } from '@/lib/money';
 import { confirmLeave, pageHeld } from '@/lib/leaveGuard';
 import { addRecent, liveRecents, mergeById, parseRecents, type RecentRef, serializeRecents, stripOldRecents } from '@/lib/recents';
@@ -54,8 +59,8 @@ export function characterShortcutsOn() {
 
 /* ------------------------------------------------------------------- model */
 
-type Kind = 'invoice' | 'quote' | 'bill' | 'client' | 'supplier';
-type Source = 'invoices' | 'quotes' | 'bills' | 'clients' | 'suppliers';
+type Kind = 'invoice' | 'quote' | 'bill' | 'client' | 'supplier' | 'deal' | 'lead' | 'project' | 'task' | 'person';
+type Source = SearchSource;
 type Tone = 'critical' | 'success' | 'warning';
 type Range = [number, number];
 type Slot = 'title' | number | null; // where a match is shown: the main text, a detail segment, or nowhere (keywords)
@@ -89,16 +94,23 @@ interface Row {
 }
 interface Group { id: string; label: string; rows: Row[] }
 
-const SOURCES: Record<Source, { perm: string; kind: Kind; label: string; url: (companyId: string) => string }> = {
-  invoices: { perm: 'invoices:view', kind: 'invoice', label: 'Invoices', url: (c) => `/v1/companies/${c}/invoices?limit=500` },
-  quotes: { perm: 'invoices:view', kind: 'quote', label: 'Quotes', url: (c) => `/v1/companies/${c}/quotes` },
-  bills: { perm: 'bills:view', kind: 'bill', label: 'Bills', url: (c) => `/v1/companies/${c}/bills` },
-  clients: { perm: 'clients:view', kind: 'client', label: 'Clients', url: (c) => `/v1/companies/${c}/clients?archived=true&limit=500` },
-  suppliers: { perm: 'bills:view', kind: 'supplier', label: 'Suppliers', url: (c) => `/v1/companies/${c}/suppliers` },
+// What is searched, and who may search it, is decided in lib/access.ts (checked against the API by
+// the access matrix test): a list the person may not open is never fetched.
+const SOURCE_KIND: Record<Source, Kind> = {
+  invoices: 'invoice', quotes: 'quote', bills: 'bill', clients: 'client', suppliers: 'supplier', deals: 'deal', leads: 'lead', projects: 'project', tasks: 'task', people: 'person',
 };
-const SOURCE_ORDER: Source[] = ['invoices', 'quotes', 'bills', 'clients', 'suppliers'];
-const KIND_ICON: Record<Kind, LucideIcon> = { invoice: FileText, quote: FileSignature, bill: ReceiptText, client: Building2, supplier: Store };
-const KIND_PATH: Record<Kind, string> = { invoice: 'invoices', quote: 'quotes', bill: 'spend/bills', client: 'clients', supplier: 'spend/suppliers' };
+const SOURCES = Object.fromEntries(SEARCH_ORDER.map((s) => [s, {
+  kind: SOURCE_KIND[s],
+  label: SEARCH_SOURCES[s].label,
+  url: (c: string) => `/v1/companies/${c}${SEARCH_SOURCES[s].api}`,
+}])) as Record<Source, { kind: Kind; label: string; url: (companyId: string) => string }>;
+const SOURCE_ORDER: Source[] = SEARCH_ORDER;
+const KIND_ICON: Record<Kind, LucideIcon> = {
+  invoice: FileText, quote: FileSignature, bill: ReceiptText, client: Building2, supplier: Store, deal: SquareKanban, lead: Contact, project: FolderKanban, task: ListChecks, person: UserRound,
+};
+const KIND_PATH: Record<Kind, string> = {
+  invoice: 'invoices', quote: 'quotes', bill: 'spend/bills', client: 'clients', supplier: 'spend/suppliers', deal: 'pipeline/deals', lead: 'pipeline/leads', project: 'projects', task: 'tasks', person: 'people',
+};
 const hrefFor = (companyId: string, kind: Kind, id: string) => `/c/${companyId}/${KIND_PATH[kind]}/${encodeURIComponent(id)}`;
 
 const PER_GROUP = 6;
@@ -110,7 +122,10 @@ const SEQUENCE_MS = 1200;
 
 /* ------------------------------------------------------------ the commands */
 
-interface CommandDef { title: string; context: string; icon: LucideIcon; path: string; perm?: string; words?: string[]; keys?: [string, string]; primary?: boolean }
+interface CommandDef { title: string; context: string; icon: LucideIcon; path: string; perm?: string | ((can: (perm: string) => boolean) => boolean); words?: string[]; keys?: [string, string]; primary?: boolean }
+
+/** A page's address and its rule, from lib/access.ts, so a command is offered exactly when the page opens. */
+const page = (key: PageKey, query = '') => ({ path: `${PAGES[key].path}${query}`, perm: pageRule(key) });
 
 const GO: CommandDef[] = [
   { title: 'Home', context: 'Today at a glance', icon: House, path: '', words: ['dashboard', 'overview', 'start'], keys: ['G', 'H'], primary: true },
@@ -120,7 +135,14 @@ const GO: CommandDef[] = [
   { title: 'Services list', context: 'Sales', icon: List, path: '/invoices/services', perm: 'invoices:view', words: ['catalogue', 'products', 'prices', 'items'] },
   { title: 'Bills', context: 'Spend', icon: ReceiptText, path: '/spend', perm: 'bills:view', words: ['spend', 'expenses', 'payables', 'purchases', 'to pay'], keys: ['G', 'B'], primary: true },
   { title: 'Suppliers', context: 'Spend', icon: Store, path: '/spend/suppliers', perm: 'bills:view', words: ['vendors', 'spend'], keys: ['G', 'S'], primary: true },
+  { title: 'Repeating invoices', context: 'Sales', icon: Repeat, ...page('recurring'), words: ['recurring', 'repeat', 'subscriptions', 'monthly', 'retainer', 'sales'] },
+  { title: 'Petty cash', context: 'Spend', icon: Coins, ...page('pettyCash'), words: ['cash box', 'vouchers', 'float', 'top up', 'count', 'spend'] },
   { title: 'Clients', context: 'Everyone you bill', icon: Users, path: '/clients', perm: 'clients:view', words: ['customers', 'contacts'], keys: ['G', 'C'], primary: true },
+  { title: 'People', context: 'Employees', icon: Contact, ...page('employees'), words: ['employees', 'staff', 'hr', 'team', 'records'], primary: true },
+  { title: 'Leave', context: 'People', icon: CalendarDays, ...page('leave'), words: ['holiday', 'annual leave', 'sick leave', 'time off', 'absence', 'hr'] },
+  { title: 'Payroll', context: 'People', icon: Coins, ...page('payroll'), words: ['pay runs', 'salaries', 'wages', 'paye', 'shif', 'nssf', 'payslips', 'housing levy'] },
+  { title: 'My record', context: 'People', icon: UserRound, ...page('myRecord'), words: ['my payslips', 'my leave', 'payslip', 'my details', 'me'] },
+  { title: 'Claims', context: 'Expense claims', icon: HandCoins, ...page('claims'), words: ['my claims', 'expenses', 'reimbursement', 'refund', 'receipts'] },
   { title: 'Pipeline', context: 'Deals by stage', icon: SquareKanban, path: '/pipeline', perm: 'crm:view', words: ['crm', 'deals', 'opportunities', 'sales pipeline', 'forecast', 'won', 'lost'], keys: ['G', 'P'], primary: true },
   { title: 'Leads', context: 'Pipeline', icon: Contact, path: '/pipeline/leads', perm: 'crm:view', words: ['crm', 'prospects', 'enquiries', 'contacts', 'follow-ups'] },
   { title: 'Projects', context: 'Tasks, time and budgets', icon: FolderKanban, path: '/projects', perm: 'projects:view', words: ['jobs', 'engagements', 'budget', 'work'], primary: true },
@@ -135,6 +157,7 @@ const GO: CommandDef[] = [
   { title: 'Withholding certificates', context: 'Reports · Tax', icon: FileBadge, path: '/reports/withholding', perm: 'reports:view', words: ['wht', 'withholding tax', 'tax', 'kra', 'certificates', 'reports'] },
   { title: 'Trial balance', context: 'Reports', icon: BookCheck, path: '/reports/trial-balance', perm: 'reports:view', words: ['tb', 'ledger', 'accounts', 'lock the month', 'reports'] },
   { title: 'Journals', context: 'Reports', icon: NotebookPen, path: '/reports/journals', perm: 'journals:view', words: ['journal entries', 'manual journals', 'approvals', 'reports'] },
+  { title: 'Month-end close', context: 'Reports', icon: BookCheck, ...page('monthEnd'), words: ['close the month', 'month end', 'checklist', 'lock', 'reports'] },
   { title: 'Settings', context: 'Company, people and security', icon: Settings, path: '/settings', words: ['preferences', 'settings'], primary: true },
   { title: 'Sign-in and security', context: 'Settings', icon: ShieldCheck, path: '/settings/security', words: ['password', '2-step', 'two-step', '2fa', 'mfa', 'sessions', 'settings'] },
   { title: 'Keyboard shortcuts', context: 'Settings', icon: Keyboard, path: '/settings/keyboard', words: ['shortcuts', 'keys', 'hotkeys', 'keyboard', 'settings'] },
@@ -158,13 +181,15 @@ const CREATE: CommandDef[] = [
   { title: 'Record a bill', context: 'Spend', icon: Receipt, path: '/spend/bills/new', perm: 'bills:create', words: ['new bill', 'add bill', 'enter bill', 'expense'], keys: ['N', 'B'] },
   { title: 'New supplier', context: 'Spend', icon: Store, path: '/spend/suppliers/new', perm: 'bills:create', words: ['add supplier', 'vendor'], keys: ['N', 'S'] },
   { title: 'New project', context: 'Projects', icon: FolderKanban, path: '/projects/new', perm: 'projects:create', words: ['add project', 'create project', 'job'] },
+  { title: 'New employee', context: 'People', icon: UserRoundPlus, ...page('newEmployee'), words: ['add employee', 'hire', 'new staff', 'onboard'] },
+  { title: 'New claim', context: 'Expense claims', icon: HandCoins, ...page('claims', '?new=1'), words: ['claim expenses', 'expense claim', 'reimburse', 'receipt'] },
   { title: 'New journal', context: 'Reports', icon: NotebookPen, path: '/reports/journals/new', perm: 'journals:create', words: ['journal entry', 'manual journal', 'adjustment'], keys: ['N', 'J'] },
 ];
 
 /** The one-key shortcuts, for Settings › Keyboard shortcuts: keys, what they open, and who may use them. */
 export const CHARACTER_SHORTCUTS: { keys: [string, string]; title: string; perm?: string }[] = [...GO, ...CREATE]
   .filter((d): d is CommandDef & { keys: [string, string] } => !!d.keys)
-  .map((d) => ({ keys: d.keys, title: d.title, ...(d.perm ? { perm: d.perm } : {}) }));
+  .map((d) => ({ keys: d.keys, title: d.title, ...(typeof d.perm === 'string' ? { perm: d.perm } : {}) }));
 
 function buildCommands(companyId: string, can: (perm: string) => boolean): Command[] {
   const base = `/c/${companyId}`;
@@ -179,7 +204,8 @@ function buildCommands(companyId: string, can: (perm: string) => boolean): Comma
     primary: d.primary,
     fields: [field(d.title, 'name', 1, 'title', true), ...(d.words ?? []).map((w) => field(w, 'name', 0.82, null))],
   });
-  return [...GO.filter((d) => !d.perm || can(d.perm)).map(make('go')), ...CREATE.filter((d) => !d.perm || can(d.perm)).map(make('create'))];
+  const ok = (d: CommandDef) => !d.perm || (typeof d.perm === 'string' ? can(d.perm) : d.perm(can));
+  return [...GO.filter(ok).map(make('go')), ...CREATE.filter(ok).map(make('create'))];
 }
 
 /* -------------------------------------------------------------- the search */
@@ -350,8 +376,12 @@ function billStatus(b: BillSummary, today: string): Seg {
   return { text: `Due ${shortDate(b.dueDate, today)}` };
 }
 
+const LEAD_STATUS: Record<string, string> = { new: 'New lead', contacted: 'Contacted', qualified: 'Qualified', disqualified: 'Disqualified' };
+const PROJECT_STATUS_WORDS: Record<string, string> = { planned: 'Planned', active: 'Active', on_hold: 'On hold', done: 'Done', cancelled: 'Cancelled' };
+
 function shape(source: Source, rows: unknown, companyId: string, today: string): Entry[] {
-  if (!Array.isArray(rows)) return [];
+  // Two lists come wrapped in an object (deals with their stages, people with what the viewer may do).
+  if (!Array.isArray(rows) && !(rows && typeof rows === 'object' && (source === 'deals' || source === 'people'))) return [];
   const kind = SOURCES[source].kind;
   const href = (id: string) => hrefFor(companyId, kind, id);
   /** Add a detail segment and return its index, so a match in it can be emphasised. */
@@ -388,6 +418,48 @@ function shape(source: Source, rows: unknown, companyId: string, today: string):
         if (c.archived) detail.push({ text: 'Archived' });
         return { kind, id: c.id, title: c.name, date: c.lastInvoiceDate ?? c.createdAt?.slice(0, 10) ?? '', href: href(c.id), detail, fields };
       });
+    case 'deals': {
+      const list = (rows as unknown as { deals?: Deal[] }).deals ?? [];
+      return list.map((d) => ({
+        kind, id: d.id, title: d.title, date: d.expectedClose ?? d.createdAt.slice(0, 10), href: href(d.id),
+        detail: [{ text: d.with }, { text: formatMoney(d.value) }, { text: d.stage.name, ...(d.stage.outcome === 'won' ? { tone: 'success' as const } : {}) }],
+        fields: [field(d.title, 'name', 1, 'title'), field(d.with, 'name', 0.92, 0)],
+      }));
+    }
+    case 'leads':
+      return (rows as LeadSummary[]).map((l) => {
+        const detail: Seg[] = [{ text: LEAD_STATUS[l.status] ?? l.status }];
+        const fields = [field(l.name, 'name', 1, 'title')];
+        for (const other of [l.personName, l.companyName]) if (other && other !== l.name) fields.push(field(other, 'name', 0.9, null));
+        if (l.client?.name) detail.push({ text: `Client ${l.client.name}` });
+        return { kind, id: l.id, title: l.name, date: l.createdAt.slice(0, 10), href: href(l.id), detail, fields };
+      });
+    case 'projects':
+      return (rows as Project[]).map((p) => {
+        const detail: Seg[] = [{ text: p.code }];
+        const fields = [field(p.name, 'name', 1, 'title'), field(p.code, 'code', 1, 0)];
+        if (p.clientName) fields.push(field(p.clientName, 'name', 0.9, add(detail, { text: p.clientName })));
+        detail.push({ text: PROJECT_STATUS_WORDS[p.status] ?? p.status });
+        return { kind, id: p.id, title: p.name, date: p.startDate ?? '', href: href(p.id), detail, fields };
+      });
+    case 'tasks':
+      return (rows as Task[]).map((t) => {
+        const detail: Seg[] = [{ text: t.projectCode ?? 'Personal' }];
+        const fields = [field(t.title, 'name', 1, 'title')];
+        if (t.projectCode) fields.push(field(t.projectCode, 'code', 0.9, 0));
+        if (t.dueDate) detail.push(t.dueDate < today ? { text: `Late, due ${shortDate(t.dueDate, today)}`, tone: 'critical' } : { text: `Due ${shortDate(t.dueDate, today)}` });
+        if (t.assigneeName) detail.push({ text: t.assigneeName });
+        return { kind, id: t.id, title: t.title, date: t.dueDate ?? '', href: href(t.id), detail, fields };
+      });
+    case 'people': {
+      const list = (rows as unknown as { employees?: { id: string; number: string; name: string; jobTitle: string | null; status: string }[] }).employees ?? [];
+      return list.map((e) => {
+        const detail: Seg[] = [{ text: e.number }];
+        if (e.jobTitle) detail.push({ text: e.jobTitle });
+        if (e.status === 'left') detail.push({ text: 'Left' });
+        return { kind, id: e.id, title: e.name, date: '', href: href(e.id), detail, fields: [field(e.name, 'name', 1, 'title'), field(e.number, 'code', 1, 0)] };
+      });
+    }
     case 'suppliers':
       return (rows as SupplierSummary[]).map((s) => {
         const detail: Seg[] = [{ text: s.code }];
@@ -566,6 +638,24 @@ function search(text: string, commands: Command[], snap: Snapshot, sources: Sour
   return ranked.sort((a, b) => b.best - a.best || a.order - b.order).map((r) => r.group);
 }
 
+/* ----------------------------------------------------------------- files */
+
+const FILE_ICON: Record<FileKind, LucideIcon> = {
+  image: FileImage, pdf: FileText, word: FileText, excel: FileSpreadsheet, powerpoint: Presentation, csv: FileSpreadsheet, text: FileGeneric, email: Mail,
+};
+
+/** Files whose name holds what was typed (found on the server), each opening the page it hangs on. */
+function filesGroup(companyId: string, files: FoundFile[], typed: string): Group | null {
+  const q = typed.toLowerCase();
+  const rows = files.flatMap((f): Row[] => {
+    const href = fromHref(companyId, f.from);
+    if (!href) return [];
+    const at = f.name.toLowerCase().indexOf(q);
+    return [{ key: `file:${f.id}`, icon: FILE_ICON[f.kind] ?? FileGeneric, title: f.name, titleRanges: at >= 0 ? [[at, at + q.length]] : undefined, detail: [{ text: fromText(f.from) }], href }];
+  });
+  return rows.length ? { id: 'files', label: 'Files', rows } : null;
+}
+
 /* ------------------------------------------------------------- the browser */
 
 function isMac() {
@@ -592,7 +682,7 @@ const otherDialogOpen = (mine: HTMLDialogElement | null) => Array.from(document.
  * Mount once inside the company Shell.
  */
 export function CommandBar() {
-  const { companyId, can, me } = useCompany();
+  const { companyId, can, me, permissions } = useCompany();
   const router = useRouter();
   const uid = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -619,9 +709,10 @@ export function CommandBar() {
   const snap = useSyncExternalStore(subscribe, () => storeFor(storeKey).snap, () => EMPTY);
 
   // `can` is rebuilt on every Shell render; memoise on what it answers instead.
-  const permKey = ['invoices:view', 'invoices:create', 'bills:view', 'bills:create', 'clients:view', 'clients:create', 'reports:view', 'journals:view', 'journals:create', 'users:view', 'settings:edit', 'brand:edit'].map((p) => (can(p) ? 1 : 0)).join('');
+  // Every permission this person holds: when any changes, so do the commands and the searches.
+  const permKey = [...permissions].sort().join(' ');
   const commands = useMemo(() => buildCommands(companyId, can), [companyId, permKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const sources = useMemo(() => SOURCE_ORDER.filter((s) => can(SOURCES[s].perm)), [permKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sources = useMemo(() => searchSources(can), [permKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const show = useCallback(() => {
     if (dialog.current?.open) return;
@@ -687,9 +778,33 @@ export function CommandBar() {
     [snap, older, invoicesCut, typed],
   );
 
+  // Files are found by name on the server: only those this person can see, newest first.
+  const [fileHits, setFileHits] = useState<{ q: string; files: FoundFile[] } | null>(null);
+  useEffect(() => {
+    if (!open || typed.length < 2) {
+      setFileHits(null);
+      return;
+    }
+    let live = true;
+    const t = setTimeout(() => {
+      api<FoundFile[]>(`/v1/companies/${companyId}/attachments/search?q=${encodeURIComponent(typed)}`)
+        .then((files) => { if (live) setFileHits({ q: typed, files }); })
+        .catch(() => { if (live) setFileHits(null); });
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [open, typed, companyId]);
+
   useEffect(() => setMac(isMac()), []);
 
-  const groups = useMemo(() => (open ? search(query, commands, searched, sources, recent, hints) : []), [open, query, commands, searched, sources, recent, hints]);
+  const groups = useMemo(() => {
+    if (!open) return [];
+    const list = search(query, commands, searched, sources, recent, hints);
+    const files = fileHits && fileHits.q === typed ? filesGroup(companyId, fileHits.files, typed) : null;
+    return files ? [...list, files] : list;
+  }, [open, query, commands, searched, sources, recent, hints, fileHits, typed, companyId]);
   const rows = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
   const found = rows.findIndex((r) => r.key === activeKey);
   const active = found >= 0 ? found : 0;
@@ -843,9 +958,9 @@ export function CommandBar() {
               aria-controls={listId}
               aria-autocomplete="list"
               aria-activedescendant={rows.length ? optionId(active) : undefined}
-              aria-label="Go to a page, or find a document or client"
+              aria-label="Go to a page, or find a record"
               aria-describedby={`${uid}-help`}
-              placeholder="Go to a page, or find an invoice, client or bill…"
+              placeholder="Go to a page, or find a client, invoice, deal, project or task…"
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="off"

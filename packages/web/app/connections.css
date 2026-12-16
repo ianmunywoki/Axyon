@@ -1,0 +1,86 @@
+/* Records joined across modules (components/Connected.tsx): short lists on a record's own page. */
+
+.linked-grid {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  align-items: start;
+}
+
+.linked-card {
+  display: grid;
+  gap: 10px;
+  padding: 18px 20px 16px;
+  /* A new card settles into place once; no motion for people who asked for less (globals.css). */
+  animation: linked-in var(--t-base) var(--ease-out) both;
+}
+@keyframes linked-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.linked-head { display: grid; gap: 2px; }
+.linked-title { font-size: 16px; line-height: 22px; margin: 0; }
+.linked-summary { margin: 0; }
+.linked-empty { margin: 0; }
+
+.linked-list { list-style: none; margin: 0 -8px; padding: 0; display: grid; gap: 2px; }
+.linked-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  color: var(--ink);
+  transition: background var(--t-fast, 120ms) var(--ease-out);
+}
+a.linked-row:hover { background: var(--surface); text-decoration: none; }
+a.linked-row:focus-visible { outline-offset: 0; }
+.linked-row-plain { cursor: default; }
+.linked-main { display: grid; flex: 1; min-width: 0; }
+.linked-name { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.linked-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.linked-right { font-size: 14px; white-space: nowrap; }
+
+.linked-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-self: start;
+  font-weight: 500;
+}
+
+.back-link { display: inline-flex; align-items: center; gap: 4px; }
+
+/* A list filtered to one client, from that client's page. */
+.client-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  justify-self: start;
+  padding: 4px 6px 4px 12px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  font-size: 13px;
+}
+.client-filter button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+.client-filter button:hover { background: var(--line); }
+
+/* The "What this role can do" panel in Settings › People. */
+.role-panel { display: grid; gap: 8px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface-raised); }
+.role-panel h3 { font-size: 14px; margin: 0; }
+.role-panel ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: 13px; }
+.role-panel p { margin: 0; }

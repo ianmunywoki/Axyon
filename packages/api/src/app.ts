@@ -27,6 +27,8 @@ import { registerPeopleRoutes } from './routes/people.js';
 import { registerCrmRoutes } from './routes/crm.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerRecurringAndMonthEnd } from './routes/recurring-month-end.js';
+import { registerConnectionRoutes } from './routes/connections.js';
+import { registerAttachmentRoutes } from './routes/attachments.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -124,6 +126,14 @@ function fullSession(req: FastifyRequest): Session {
   return req.session;
 }
 
+const ROUTE_LISTS = new WeakMap<FastifyInstance, { method: string; url: string }[]>();
+/**
+ * Every route an app answers, as registered: method (HEAD, which Fastify adds to each GET, left out)
+ * and pattern. The access matrix test checks each company route against its table, so a route added
+ * without a row (and so perhaps without a permission check) fails the build.
+ */
+export const registeredRoutes = (app: FastifyInstance): readonly { method: string; url: string }[] => ROUTE_LISTS.get(app) ?? [];
+
 /**
  * `trustProxy` is the text of AXYON_TRUST_PROXY (see security/client-address.ts): unset for none, the
  * web server's address (the supported layout), a number of proxies, or true. Anything else that isn't
@@ -144,6 +154,12 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     bodyLimit: 256 * 1024,
     // Only trust X-Forwarded-For from the proxy in front, never from anyone.
     trustProxy: fastifyTrustProxy(trust),
+  });
+
+  const routes: { method: string; url: string }[] = [];
+  ROUTE_LISTS.set(app, routes);
+  app.addHook('onRoute', (r) => {
+    for (const method of [r.method].flat()) if (method !== 'HEAD') routes.push({ method, url: r.url });
   });
 
   app.register(cookie);
@@ -223,7 +239,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     reply.header('x-content-type-options', 'nosniff');
     reply.header('x-frame-options', 'DENY');
     reply.header('referrer-policy', 'no-referrer');
-    reply.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+    // A route may set a stricter policy of its own (a file download adds a sandbox).
+    if (!reply.hasHeader('content-security-policy')) reply.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
     reply.header('strict-transport-security', 'max-age=63072000; includeSubDomains');
   });
 
@@ -701,6 +718,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   registerPettyCashRoutes(app, deps, { inCompany, fullSession, rateLimiter });
   registerCrmRoutes(app, deps, { inCompany });
+  registerAttachmentRoutes(app, deps, { inCompany, fullSession, rateLimiter });
 
   // ------------------------------------------------------------------ quotes
 
@@ -899,6 +917,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   if (deps.onlinePayments) registerOnlinePayments();
 
   registerRecurringAndMonthEnd(app, deps, inCompany);
+  registerConnectionRoutes(app, deps, inCompany);
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.
   app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'No such endpoint' } }));

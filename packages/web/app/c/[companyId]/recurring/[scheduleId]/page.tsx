@@ -4,6 +4,7 @@ import { CircleCheck, Pause, Play, Square } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
 import { describeRepeat } from '@/components/RepeatFields';
 import { useCompany } from '@/components/Shell';
@@ -11,13 +12,14 @@ import { api, ApiError, type RecurringSchedule } from '@/lib/api';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import '../../../../recurring-month-end.css';
+import { PageSkeleton } from '@/components/Skeleton';
 
 const STATUS = { active: 'Running', paused: 'Paused', ended: 'Ended' } as const;
 const DRAFT = { ready: 'Ready to check', issued: 'Issued', skipped: 'Skipped' } as const;
 
 export default function SchedulePage() {
   return (
-    <Suspense fallback={<main className="page muted">Loading…</main>}>
+    <Suspense fallback={<PageSkeleton />}>
       <Schedule />
     </Suspense>
   );
@@ -49,7 +51,7 @@ function Schedule() {
   return (
     <main className="page page-narrow">
       <div className="stack" style={{ gap: 4 }}>
-        <Link href={`${base}/recurring`} className="small">← Repeating invoices</Link>
+        <BackLink fallback={{ href: `${base}/recurring`, label: 'Repeating invoices' }} name={s ? `Repeating · ${s.client}` : null} />
         <div className="row-between">
           <h1 className="title">{s?.client ?? ' '}</h1>
           {s && can('invoices:edit') && s.status !== 'ended' && (

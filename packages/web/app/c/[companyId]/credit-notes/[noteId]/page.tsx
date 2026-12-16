@@ -4,6 +4,7 @@ import { FileMinus, Printer, Send } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
+import { BackLink } from '@/components/Connected';
 import { DocTimeline } from '@/components/DocTimeline';
 import { ErrorNote } from '@/components/ErrorNote';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
@@ -14,6 +15,7 @@ import { issuedAs } from '@/lib/issued';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { useDocAssets } from '@/lib/useDocAssets';
+import { PageSkeleton } from '@/components/Skeleton';
 
 export default function CreditNotePage() {
   const { companyId, noteId } = useParams<{ companyId: string; noteId: string }>();
@@ -24,14 +26,14 @@ export default function CreditNotePage() {
   const base = `/c/${companyId}`;
 
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
-  if (!n) return <main className="page muted" aria-busy>Loading…</main>;
+  if (!n) return <PageSkeleton />;
   const c = n.clientDetails;
 
   return (
     <main className="invoice-view">
       <div className="invoice-side stack" style={{ gap: 22 }}>
         <div className="stack" style={{ gap: 4 }}>
-          <Link href={`${base}/invoices/${n.invoice.id}`} className="small">← Invoice {n.invoice.number}</Link>
+          <BackLink fallback={{ href: `${base}/invoices/${n.invoice.id}`, label: `Invoice ${n.invoice.number}` }} name={n.number} />
           <div className="row" style={{ flexWrap: 'wrap' }}>
             <h1 className="title" style={{ fontSize: 26, lineHeight: '32px' }}>{n.number}</h1>
             <span className="chip tone-critical"><FileMinus size={13} aria-hidden /> Credit note</span>
