@@ -3,16 +3,23 @@
 import { FolderKanban, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import '@/app/projects.css';
 import { ErrorNote } from '@/components/ErrorNote';
 import { Chip, ProjectTabs } from '@/components/ProjectTabs';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
-import { formatDate, formatMoney } from '@/lib/money';
-import { BILLING, hours, PROJECT_RANK, PROJECT_STATUS, type ProjectSummary } from '@/lib/projects';
+import { Load } from '@/components/viz/Load';
+import { LATE_PICK, OVER_PICK, Pace } from '@/components/viz/Pace';
+import { PickChip } from '@/components/viz/VizFrame';
+import { useLinked, useReducedMotion } from '@/lib/linked';
+import { formatDate, formatMoney, todayIso } from '@/lib/money';
+import { BILLING, hours, PROJECT_RANK, PROJECT_STATUS, type ProjectSummary, type Task } from '@/lib/projects';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
+import { NOBODY, PACE_PICKS, projectMatches } from '@/lib/viz/pace';
+import { parseKey, usePickFilter } from '@/lib/viz/pick';
+import { addDays, mondayOf } from '@/lib/viz/time';
 
 type Key = 'name' | 'client' | 'owner' | 'status' | 'ends' | 'hours' | 'budget' | 'tasks';
 const used = (p: ProjectSummary) => (p.budget ? p.timeValue / p.budget : null);
@@ -32,10 +39,46 @@ export default function ProjectsPage() {
   const router = useRouter();
   const { can } = useCompany();
   const { data, error, loading } = useApi<ProjectSummary[]>(`/v1/companies/${companyId}/projects`);
-  const { sorted, sort, toggle } = useSort('projects', data, COLUMNS, { key: 'status', dir: 'asc' });
+  const today = todayIso();
+  const seesAll = can('projects:view');
+  // Everyone's open tasks (projects:view), and this week's hours by person, for Load.
+  const { data: openTasks } = useApi<Task[]>(seesAll ? `/v1/companies/${companyId}/tasks?open=true` : null);
+  const monday = mondayOf(today);
+  const { data: byPerson } = useApi<{ userId: string; name: string; hours: number; billableHours: number }[]>(
+    seesAll ? `/v1/companies/${companyId}/time/by-person?from=${monday}&to=${addDays(monday, 6)}` : null,
+  );
+  const tasks = useMemo(() => (openTasks ?? []).filter((t) => t.projectId !== null), [openTasks]);
+  const hoursBy = useMemo(() => new Map((byPerson ?? []).map((r) => [r.userId, r.hours])), [byPerson]);
+  const linked = useLinked();
+  const { hover, setHover, setPick } = linked;
+  const reduce = useReducedMotion();
+  const { rows: picked, chipLabel, pick } = usePickFilter(linked, {
+    kinds: PACE_PICKS,
+    rows: data,
+    matches: (p, row) => projectMatches(p, row, tasks),
+    label: (p) => {
+      if (p.kind === 'project') return data?.find((x) => x.id === p.id)?.name ?? null;
+      if (p.kind === 'state') return p.id === 'over' ? OVER_PICK.label : p.id === 'late' ? LATE_PICK.label : null;
+      if (p.kind === 'person') {
+        if (p.id === NOBODY) return 'Tasks nobody has yet';
+        const who = tasks.find((t) => t.assigneeId === p.id)?.assigneeName;
+        return who ? `${who}’s projects` : null;
+      }
+      return null;
+    },
+    ready: !seesAll || !!openTasks,
+    depends: tasks,
+  });
+  const { sorted, sort, toggle } = useSort('projects', picked, COLUMNS, { key: 'status', dir: 'asc' });
   const body = useRef<HTMLTableSectionElement>(null);
   useRowMotion(body, sorted.map((p) => p.id).join());
+  useEffect(() => {
+    if (!pick) return;
+    body.current?.querySelector('tr')?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+  }, [pick, reduce]);
   const base = `/c/${companyId}/projects`;
+  const hk = parseKey(hover);
+  const lit = (p: ProjectSummary) => !!hk && projectMatches(hk, p, tasks);
 
   const active = (data ?? []).filter((p) => p.status === 'active').length;
   const late = (data ?? []).filter((p) => p.overdueTasks > 0 && p.status !== 'done' && p.status !== 'cancelled').length;
@@ -57,7 +100,11 @@ export default function ProjectsPage() {
           </>
         ) : ' '}
       </p>
+      {data && data.length > 0 && (
+        <Pace projects={data} tasks={tasks} today={today} linked={linked} onPick={setPick} base={base} tableProjects={picked ?? []} />
+      )}
       <ErrorNote message={error} />
+      <PickChip pick={pick} label={chipLabel} onClear={() => setPick(null)} />
       {data && data.length === 0 && !loading ? (
         <div className="card empty">
           <FolderKanban size={24} aria-hidden className="muted" />
@@ -83,7 +130,9 @@ export default function ProjectsPage() {
               {sorted.map((p) => {
                 const share = used(p);
                 return (
-                  <tr key={p.id} data-key={p.id} className="link" onClick={() => router.push(`${base}/${p.id}`)}>
+                  <tr key={p.id} data-key={p.id} className="link" data-hot={lit(p) || undefined}
+                    onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(`project:${p.id}`); }} onPointerLeave={() => setHover(null)}
+                    onClick={() => router.push(`${base}/${p.id}`)}>
                     <td><Link href={`${base}/${p.id}`}>{p.name}</Link><span className="code" style={{ display: 'block' }}>{p.code} · {BILLING[p.billingType]}</span></td>
                     <td className="small">{p.clientName ?? <span className="muted">Internal</span>}</td>
                     <td className="small">{p.ownerName}</td>
@@ -120,6 +169,9 @@ export default function ProjectsPage() {
         </div>
       )}
       <p className="small muted">Budget used is the time logged, at the project’s hourly rates, against its budget.</p>
+      {data && data.length > 0 && tasks.length > 0 && (
+        <Load tasks={tasks} hoursBy={hoursBy} projects={data} today={today} linked={linked} onPick={setPick} taskHref={(id) => `/c/${companyId}/tasks/${id}`} />
+      )}
     </main>
   );
 }

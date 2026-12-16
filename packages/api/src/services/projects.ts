@@ -633,6 +633,31 @@ export async function timesheet(sql: Sql, deps: Deps, actor: Actor, opts: { week
   };
 }
 
+/** The most days `timeByPerson` adds up in one request. */
+export const TIME_BY_PERSON_DAYS = 92;
+
+/**
+ * Hours logged by each person between two dates (both included): who is carrying what, for the
+ * projects page. Needs projects:view; row-level security keeps it to this company.
+ */
+export async function timeByPerson(sql: Sql, actor: Actor, opts: { from?: string; to?: string }) {
+  assertCan(actor, 'projects', 'view');
+  const from = assertDate(opts.from, 'From');
+  const to = assertDate(opts.to, 'To');
+  if (to < from) throw badRequest('INVALID_DATE', 'To must be on or after From');
+  if (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) > (TIME_BY_PERSON_DAYS - 1) * 86_400_000) {
+    throw badRequest('INVALID_DATE', `Add up at most ${TIME_BY_PERSON_DAYS} days of time at once`);
+  }
+  const { rows } = await sql.query<{ user_id: string; name: string; hours: string; billable_hours: string }>(
+    `select te.user_id, u.display_name as name, sum(te.hours)::text as hours, coalesce(sum(te.hours) filter (where te.billable), 0)::text as billable_hours
+       from time_entries te join users u on u.id = te.user_id
+      where te.entry_date between $1::date and $2::date
+      group by 1, 2 order by 3 desc, 2`,
+    [from, to],
+  );
+  return rows.map((r) => ({ userId: r.user_id, name: r.name, hours: Number(r.hours), billableHours: Number(r.billable_hours) }));
+}
+
 // -------------------------------------------------------- billing time
 
 interface BillLine { description: string; quantity: number; rate: number; vat: 'standard'; account: string; division?: string; project?: string }
