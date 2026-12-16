@@ -136,6 +136,8 @@ export interface ReceivedList {
   /** What came in over the last 30 days, over every payment. */
   last30: number;
   asOf: string;
+  /** The same 30 days (from..to, both counted) by day and method, over every payment, reversed ones left out. */
+  arrivals: { from: string; to: string; byDay: { date: string; channel: ReceivedItem['channel']; amount: number; count: number }[] };
 }
 
 /** What the payment sheet's API answers. */

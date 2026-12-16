@@ -56,6 +56,8 @@ export interface Movement {
   date: string;
   kind: 'topup' | 'voucher' | 'void' | 'count' | 'claim';
   memo: string;
+  /** The voucher, top-up, count or claim it came from. */
+  sourceId: string;
   amount: number;
   balance: number;
 }

@@ -16,3 +16,25 @@
 .step-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: flex-end; }
 .step-actions .input { max-width: 220px; }
 .month-pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* The close rail: how far through the month's close, one segment per step in step order. Green
+   done, grey skipped, an empty outline while open. Each segment is a button with a 28px hit area. */
+.close-rail { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 14px; }
+.close-rail-text { font-size: 13px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.close-rail-steps { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; }
+.close-rail-seg { display: flex; align-items: center; min-height: 28px; padding: 0; border: 0; background: none; cursor: pointer; border-radius: 6px; }
+.close-rail-seg:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.close-rail-bar { position: relative; display: block; width: 100%; height: 10px; border-radius: 5px; box-shadow: inset 0 0 0 1.5px var(--line-strong); background: var(--surface-raised); overflow: hidden; }
+.close-rail-fill { position: absolute; inset: 0; border-radius: inherit; transform: scaleX(0); transform-origin: left center; transition: transform var(--t-base) var(--ease-out), background-color var(--t-base) var(--ease-out); }
+.close-rail-seg[data-state='done'] .close-rail-fill { transform: scaleX(1); background: var(--success); }
+.close-rail-seg[data-state='skipped'] .close-rail-fill { transform: scaleX(1); background: var(--line-strong); }
+.close-rail-seg:hover .close-rail-bar { box-shadow: inset 0 0 0 1.5px var(--ink-muted); }
+.step-row { scroll-margin: 80px; }
+.step-row:focus { outline: none; }
+.step-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+@media (max-width: 720px) {
+  .close-rail { grid-template-columns: 1fr; gap: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .close-rail-fill { transition: none; }
+}

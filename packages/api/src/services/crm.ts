@@ -28,6 +28,11 @@ export const DEFAULT_STAGES: { name: string; probability: number; outcome: 'open
 
 const MAX_STAGES = 20;
 
+/** An open deal this many days in one stage, with no follow-up still to do, has gone cold. */
+export const STUCK_DAYS = 30;
+
+const dayNumber = (iso: string) => Math.round(Date.parse(`${iso}T00:00:00Z`) / 86_400_000);
+
 type Body = Record<string, unknown>;
 const obj = (v: unknown): Body => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Body) : {});
 
@@ -393,12 +398,14 @@ type DealRow = {
   id: string; title: string; lead_id: string | null; lead_name: string | null; client_id: string | null; client_code: string | null; client_name: string | null;
   value_minor: string; expected_close: string | null; owner_id: string; owner_name: string; division: string | null; stage_id: string;
   lost_reason: string | null; closed_at: string | null; quote_id: string | null; quote_number: string | null; notes: string | null; created_at: string; updated_at: string;
+  stage_since: string; next_due: string | null;
 };
 const DEAL_SQL = `
   select d.id, d.title, d.lead_id, coalesce(l.company_name, l.person_name) as lead_name, d.client_id, c.code as client_code, c.name as client_name,
          d.value_minor::text as value_minor, d.expected_close::text as expected_close, d.owner_id, u.display_name as owner_name, d.division,
          d.stage_id, d.lost_reason, d.closed_at::text as closed_at, d.quote_id, q.number as quote_number, d.notes,
-         d.created_at::text as created_at, d.updated_at::text as updated_at
+         d.created_at::text as created_at, d.updated_at::text as updated_at, to_json(d.stage_since)#>>'{}' as stage_since,
+         (select min(a.due_date) from crm_activities a where a.deal_id = d.id and a.done_at is null and a.due_date is not null)::text as next_due
     from crm_deals d
     join users u on u.id = d.owner_id
     left join crm_leads l on l.id = d.lead_id
@@ -409,6 +416,7 @@ async function dealRows(sql: Sql, deps: Deps, actor: Actor, where: string, param
   const all = await stages(sql, deps, actor, true);
   const byId = new Map(all.map((s) => [s.id, s]));
   const { rows } = await sql.query<DealRow>(`${DEAL_SQL} where ${where} order by d.expected_close nulls last, d.created_at limit 2000`, params);
+  const today = dayNumber(kenyaDate(deps.now()));
   const deals = rows.map((r) => {
     const s = byId.get(r.stage_id)!;
     const value = Number(r.value_minor);
@@ -432,6 +440,11 @@ async function dealRows(sql: Sql, deps: Deps, actor: Actor, where: string, param
       notes: r.notes,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
+      // When it reached this stage, and how many days ago that was, counted in Kenyan days.
+      stageSince: r.stage_since,
+      daysInStage: Math.max(0, today - dayNumber(kenyaDate(new Date(r.stage_since)))),
+      // The earliest follow-up still to do on it, if any.
+      nextDue: r.next_due,
     };
   });
   return { stages: all, deals };
@@ -456,6 +469,7 @@ export async function pipeline(sql: Sql, deps: Deps, actor: Actor) {
   const openTotals = totals.filter((t) => live.find((s) => s.id === t.stageId)?.outcome === 'open');
   return {
     today: kenyaDate(deps.now()),
+    stuckDays: STUCK_DAYS,
     stages: live,
     deals,
     cut: deals.length >= 2000,
@@ -585,7 +599,8 @@ export async function moveDeal(sql: Sql, deps: Deps, actor: Actor, id: string, i
   if (stage.id === current.stage.id && lostReason === current.lostReason) return current;
   await sql.query(
     `update crm_deals set stage_id = $2::uuid, lost_reason = $3,
-            closed_at = case when $4::text = 'open' then null when $5::boolean then closed_at else now() end, updated_at = now()
+            closed_at = case when $4::text = 'open' then null when $5::boolean then closed_at else now() end, updated_at = now(),
+            stage_since = case when stage_id = $2::uuid then stage_since else now() end
       where id = $1::uuid`,
     [id, stage.id, lostReason, stage.outcome, stage.outcome === current.stage.outcome],
   );

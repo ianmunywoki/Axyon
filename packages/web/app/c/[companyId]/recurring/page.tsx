@@ -11,6 +11,8 @@ import { useCompany } from '@/components/Shell';
 import { api, ApiError, type RecurringDraft, type RecurringSchedule } from '@/lib/api';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
+import { repeatingSummary } from '@/lib/viz/closeRail';
+import { shortDate } from '@/lib/viz/time';
 import '../../../recurring-month-end.css';
 
 const STATUS = { active: 'Running', paused: 'Paused', ended: 'Ended' } as const;
@@ -35,6 +37,9 @@ export default function RecurringPage() {
   }
 
   const ready = drafts.data ?? [];
+  // What the running schedules bill in a month, worked out here: monthly × 1, quarterly ÷ 3, yearly ÷ 12.
+  const sum = repeatingSummary(schedules.data ?? []);
+  const whole = (c: number) => formatMoney(c).replace(/\.00$/, '');
   return (
     <main className="page page-narrow">
       <SalesTabs companyId={companyId} />
@@ -44,7 +49,17 @@ export default function RecurringPage() {
           <Link className="btn btn-primary" href={`${base}/invoices/new?repeat=1`}><Plus size={18} aria-hidden /> New repeating invoice</Link>
         )}
       </div>
-      <p className="lead">On each date Axyon prepares a draft. You check it and issue it: nothing goes to a client, or to KRA, by itself.</p>
+      {sum.count > 0 ? (
+        <>
+          <p className="lead">
+            {sum.count} schedule{sum.count === 1 ? '' : 's'} bill about <b className="figure" style={{ color: 'var(--ink)' }}>{whole(sum.monthly)}</b> a month.
+            {sum.next && <> Next: {sum.next.client} on {shortDate(sum.next.nextDate!)}, <span className="figure">{whole(sum.next.gross)}</span>.</>}
+          </p>
+          <p className="small muted" style={{ marginTop: -8 }}>On each date Axyon prepares a draft. You check it and issue it: nothing goes to a client, or to KRA, by itself.</p>
+        </>
+      ) : (
+        <p className="lead">On each date Axyon prepares a draft. You check it and issue it: nothing goes to a client, or to KRA, by itself.</p>
+      )}
       <ErrorNote message={drafts.error ?? schedules.error ?? problem} />
 
       <section className="stack" style={{ gap: 10 }} aria-labelledby="ready-h">
