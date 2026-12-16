@@ -149,7 +149,9 @@ describe('report glimpses', () => {
 
   it('leaves out what a role cannot open', async () => {
     const all = (await owner.get(`${base}/reports/glimpse`)).body;
-    // A Viewer sees reports but not journals.
+    // A Viewer the owner has kept off journals (the standard Viewer reads them since 17 Dec 2026)
+    // sees reports but not journals.
+    await pg.query(`delete from role_permissions where company_id = $1 and module = 'journals' and role_id = (select id from roles where company_id = $1 and name = 'Viewer')`, [companyId]);
     const v = await viewer.get(`${base}/reports/glimpse`);
     expect(v.status).toBe(200);
     expect(v.body).not.toHaveProperty('journals');

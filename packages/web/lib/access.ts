@@ -3,7 +3,7 @@
 // (services/permissions.ts and row-level security); packages/api/test/access-matrix.test.ts checks
 // that every page shown here loads for exactly the roles the API lets in, so the two can't drift.
 
-/** "module:action". `brand:edit` is the owner and their brand manager; `people:me` is a person linked to their own employee record. */
+/** "module:action". `brand:edit` is the owner and their brand manager; `roles:edit` the owner alone; `people:me` is a person linked to their own employee record. */
 export type Can = (perm: string) => boolean;
 /** A permission, or a test of several. No rule: anyone in the company. */
 export type Rule = string | ((can: Can) => boolean);
@@ -56,6 +56,8 @@ export const PAGES = {
   settingsCompany: { path: '/settings/company' },
   settingsLook: { path: '/settings/look' },
   settingsTeam: { path: '/settings/people', perm: 'users:view' },
+  settingsRoles: { path: '/settings/roles', perm: 'roles:edit' },
+  settingsLimits: { path: '/settings/limits', perm: (can) => can('controls:edit') || can('controls:approve') || can('journals:view') || can('journals:create') },
   settingsImport: { path: '/settings/import', perm: 'settings:edit' },
   settingsLetterhead: { path: '/settings/letterhead' },
   settingsPayments: { path: '/settings/payments' },
@@ -138,6 +140,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   journals: { area: 'Journals', actions: { view: 'See journals', create: 'Post journals', approve: 'Approve a journal someone else posted' } },
   settings: { area: 'Company settings', actions: { edit: 'Change company details, and bring in data' } },
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
+  controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
 };
 const ACTION_ORDER = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 
@@ -157,6 +160,7 @@ export const EVERYONE_CAN = [
 
 /** Kept for the company's owner alone, whoever else holds the Owner role. */
 export const OWNER_ALONE = [
+  'Change what each role can do',
   'Change the brand (or appoint a brand manager to)',
   'Set up online payments',
   'Reopen locked books, and bring in opening balances',
@@ -166,12 +170,29 @@ export const OWNER_ALONE = [
 /** One line for each standard role, shown wherever a role is chosen. */
 export const ROLE_SUMMARY: Record<string, string> = {
   Owner: 'Everything. A few things stay with the company’s owner alone.',
-  Accountant: 'Sales, money in, spend, the books and reports. Reads payroll, never people’s records.',
-  Viewer: 'Looks at sales, clients, spend, pipeline and projects. Changes none of it.',
+  Accountant: 'The books: sales, money in, spend, petty cash, claims, journals and month-end, and proposing limit changes. Not people’s pay.',
+  Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant.',
+  Purchases: 'Recording supplier bills and adding suppliers. Paying them stays with the owner.',
   HR: 'Employee records and leave, and preparing payroll. Approving pay stays with the owner.',
-  Employee: 'Only their own record, payslips, leave, tasks, time and claims. A free seat.',
+  'Project manager': 'Projects, tasks and everyone’s time, and starting a project from a won deal. No money.',
   Sales: 'Leads, deals and follow-ups, and adding clients. No invoices, money or books.',
+  Viewer: 'Reads the books, for an auditor or adviser. Changes nothing; no pipeline, people or pay.',
+  Employee: 'Only their own record, payslips, leave, tasks, time and claims. A free seat.',
 };
+
+/** The order the standard roles are listed in. */
+export const ROLE_ORDER = ['Owner', 'Accountant', 'Billing', 'Purchases', 'HR', 'Project manager', 'Sales', 'Viewer', 'Employee'];
+
+/** The areas and actions the owner can give a role, in the order the role editor shows them, with their words. */
+export function grantChoices(editable: Record<string, readonly string[]>): { module: string; area: string; actions: { grant: string; action: string; words: string }[] }[] {
+  return Object.entries(WORDS)
+    .filter(([m]) => editable[m]?.length)
+    .map(([m, w]) => ({
+      module: m,
+      area: w.area,
+      actions: ACTION_ORDER.filter((a) => editable[m]!.includes(a) && w.actions[a]).map((a) => ({ grant: `${m}:${a}`, action: a, words: w.actions[a]! })),
+    }));
+}
 
 /**
  * What a role can do, from its grants ("module:action"), in plain words: one line per thing it can
@@ -193,7 +214,7 @@ export function describeRole(grants: readonly string[]): { all: boolean; can: st
     const admin = actions?.has('admin') ?? false;
     const lines = ACTION_ORDER.filter((a) => w.actions[a] && (admin || actions?.has(a))).map((a) => w.actions[a]!);
     if (lines.length) can.push(...lines);
-    else if (m !== 'settings' && m !== 'users') cannotSee.push(w.area);
+    else if (m !== 'settings' && m !== 'users' && m !== 'controls') cannotSee.push(w.area);
   }
   return { all, can, cannotSee };
 }

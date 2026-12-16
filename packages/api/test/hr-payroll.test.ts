@@ -104,7 +104,8 @@ describe('roles for people and payroll', () => {
     expect(grants('Owner')).toHaveLength(14);
     expect(grants('HR')).toEqual(['hr:approve', 'hr:create', 'hr:edit', 'hr:view', 'payroll:create', 'payroll:view']);
     expect(SYSTEM_ROLES.find((r) => r.name === 'HR')!.grants).toHaveLength(6);
-    expect(grants('Accountant')).toEqual(['payroll:view']);
+    // Since 17 Dec 2026 the Accountant doesn't see pay by default (minimisation); the owner can give it.
+    expect(grants('Accountant')).toEqual([]);
     expect(grants('Viewer')).toEqual([]);
     expect(SYSTEM_ROLES.find((r) => r.name === 'Employee')!.grants).toEqual([]);
   });
@@ -185,6 +186,9 @@ describe('people and payroll', () => {
     base = `/v1/companies/${o.companyId}`;
     hr = await member(o.companyId, 'hr@people.co.ke', 'HR');
     accountant = await member(o.companyId, 'books@people.co.ke', 'Accountant');
+    // The owner gives this company's Accountant payroll view in Settings › Roles, as a company whose
+    // accountant files the PAYE return would: the reading below rests on that one grant.
+    await pg.query(`insert into role_permissions (company_id, role_id, module, action) select $1, id, 'payroll', 'view' from roles where company_id = $1 and name = 'Accountant'`, [o.companyId]);
     viewer = await member(o.companyId, 'viewer@people.co.ke', 'Viewer');
     staff = await member(o.companyId, 'wanjiru@people.co.ke', 'Employee');
     hrLite = await member(o.companyId, 'records@people.co.ke', 'Records clerk', [['hr', 'view'], ['hr', 'create'], ['hr', 'edit']]);

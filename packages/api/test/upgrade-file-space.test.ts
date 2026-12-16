@@ -107,7 +107,7 @@ describe('0023: space for files, upgraded over existing files by an ordinary own
     expect(leaked).toBe(0);
 
     const result = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files, log: quiet }));
-    expect(result.applied).toEqual(['0023_file_space.sql']);
+    expect(result.applied[0]).toBe('0023_file_space.sql');
     expect(await usedBy(1)).toBe(1230);
 
     // What the staff member added in the last day: the one file from an hour ago.

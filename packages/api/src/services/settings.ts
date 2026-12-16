@@ -49,6 +49,8 @@ export interface Look {
   pattern: 'none' | 'dots' | 'image';
   /** How strongly the pattern or image shows, 5 to 60. */
   patternStrength: number;
+  /** The dots in Axyon's own blue (the default), or in the company's primary colour. */
+  patternTone: 'axyon' | 'brand';
   hasBackground: boolean;
   backgroundVersion: string | null;
   documentFooter: string | null;
@@ -65,8 +67,10 @@ const DEFAULT_LOOK = {
   neutral_color: '#E7E3DA',
   action_source: 'secondary',
   warmth: 30,
-  pattern: 'none',
+  // Axyon's dots, in Axyon's blue, until a company picks its own background (Ian, 17 Dec 2026).
+  pattern: 'dots',
   pattern_strength: 22,
+  pattern_tone: 'axyon',
   has_background: false,
   background_version: null,
   document_footer: null,
@@ -78,6 +82,7 @@ const DEFAULT_LOOK = {
 type LookRow = typeof DEFAULT_LOOK & {
   action_source: Look['actionSource'];
   pattern: Look['pattern'];
+  pattern_tone: Look['patternTone'];
   document_footer: string | null;
   document_style: Look['documentStyle'];
   logo_version: string | null;
@@ -96,6 +101,7 @@ function toLook(r: LookRow): Look {
     warmth: r.warmth,
     pattern: r.pattern,
     patternStrength: r.pattern_strength,
+    patternTone: r.pattern_tone,
     hasBackground: r.has_background,
     backgroundVersion: r.background_version,
     documentFooter: r.document_footer,
@@ -108,7 +114,7 @@ function toLook(r: LookRow): Look {
 /** Every member can read the look: the app needs it to draw itself in the company's brand. */
 export async function getLook(sql: Sql): Promise<Look> {
   const { rows } = await sql.query<LookRow>(
-    `select primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, pattern_strength, document_footer,
+    `select primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, pattern_strength, pattern_tone, document_footer,
             document_style, logo is not null as has_logo, extract(epoch from logo_updated_at)::bigint::text as logo_version,
             background is not null as has_background, extract(epoch from background_updated_at)::bigint::text as background_version
        from company_branding`,
@@ -125,6 +131,7 @@ export interface LookInput {
   warmth?: number;
   pattern?: string;
   patternStrength?: number;
+  patternTone?: string;
   documentFooter?: string | null;
   documentStyle?: string;
 }
@@ -147,6 +154,7 @@ export async function updateLook(sql: Sql, actor: Actor, input: LookInput): Prom
     warmth: input.warmth ?? current.warmth,
     pattern: input.pattern ?? current.pattern,
     strength: input.patternStrength ?? current.patternStrength,
+    tone: input.patternTone ?? current.patternTone,
     footer: input.documentFooter === undefined ? current.documentFooter : input.documentFooter ? String(input.documentFooter).trim() : null,
     style: input.documentStyle ?? current.documentStyle,
   };
@@ -160,16 +168,17 @@ export async function updateLook(sql: Sql, actor: Actor, input: LookInput): Prom
   if (!['none', 'dots', 'image'].includes(next.pattern)) throw badRequest('INVALID_PATTERN', 'The background is none, dots or your image');
   if (next.pattern === 'image' && !current.hasBackground) throw badRequest('NO_BACKGROUND', 'Upload a background image first');
   if (!Number.isInteger(next.strength) || next.strength < 5 || next.strength > 60) throw badRequest('INVALID_STRENGTH', 'Strength goes from 5 to 60');
+  if (!['axyon', 'brand'].includes(next.tone)) throw badRequest('INVALID_PATTERN_TONE', 'The dots are in Axyon’s blue or your primary colour');
   if (next.footer && next.footer.length > 200) throw badRequest('INVALID_FOOTER', 'Keep the footer under 200 characters');
 
   await sql.query(
-    `insert into company_branding (company_id, primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, document_footer, document_style, pattern_strength, updated_at, updated_by)
-     values ($1::uuid, $2, $3, $4, $5, $6, $7::int, $8, $9, $11, $12::int, now(), $10::uuid)
+    `insert into company_branding (company_id, primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, document_footer, document_style, pattern_strength, pattern_tone, updated_at, updated_by)
+     values ($1::uuid, $2, $3, $4, $5, $6, $7::int, $8, $9, $11, $12::int, $13, now(), $10::uuid)
      on conflict (company_id) do update set primary_color = excluded.primary_color, secondary_color = excluded.secondary_color,
        ink_color = excluded.ink_color, neutral_color = excluded.neutral_color, action_source = excluded.action_source,
        warmth = excluded.warmth, pattern = excluded.pattern, document_footer = excluded.document_footer, pattern_strength = excluded.pattern_strength,
-       document_style = excluded.document_style, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-    [actor.companyId, next.primary, next.secondary, next.ink, next.neutral, next.source, next.warmth, next.pattern, next.footer, actor.userId, next.style, next.strength],
+       pattern_tone = excluded.pattern_tone, document_style = excluded.document_style, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+    [actor.companyId, next.primary, next.secondary, next.ink, next.neutral, next.source, next.warmth, next.pattern, next.footer, actor.userId, next.style, next.strength, next.tone],
   );
   await audit(sql, actor, 'company.look_updated', { primary: next.primary, secondary: next.secondary, action: next.source, documents: next.style });
   return getLook(sql);

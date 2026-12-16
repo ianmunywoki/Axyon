@@ -226,7 +226,7 @@ interface BillRow {
   id: string; number: string; supplier_id: string; supplier_details: SupplierSnapshot; supplier_reference: string | null;
   etims_invoice_number: string | null; etims_exclusion: string | null; bill_date: string; due_date: string;
   lines: StoredBillLine[]; net_minor: string; vat_minor: string; gross_minor: string; vat_claimed: boolean; wht_category: WhtCategory;
-  wht_minor: string; flags: BillFlag[]; notes: string | null; status: 'unpaid' | 'paid'; created_at: string;
+  wht_minor: string; flags: BillFlag[]; notes: string | null; status: 'unpaid' | 'paid'; created_at: string; created_by: string;
 }
 interface StoredBillLine { description: string; net: number; vat: VatCode; expenseAccount: string; dimensions: { division?: string } }
 interface SupplierSnapshot { id: string; code: string; name: string; kraPin: string | null; country: string; resident: boolean }
@@ -234,7 +234,7 @@ interface SupplierSnapshot { id: string; code: string; name: string; kraPin: str
 const BILL_COLUMNS = `b.id, b.number, b.supplier_id, b.supplier_details, b.supplier_reference, b.etims_invoice_number, b.etims_exclusion,
   b.bill_date::text as bill_date, b.due_date::text as due_date, b.lines, b.net_minor::text as net_minor, b.vat_minor::text as vat_minor,
   b.gross_minor::text as gross_minor, b.vat_claimed, b.wht_category, b.wht_minor::text as wht_minor, b.flags, b.notes, b.status,
-  b.created_at::text as created_at`;
+  b.created_at::text as created_at, b.created_by`;
 
 function asBill(r: BillRow, preparedBy = ''): Bill {
   return {
@@ -396,6 +396,9 @@ export async function getBill(sql: Sql, deps: Deps, actor: Actor, id: string) {
   const today = kenyaDate(deps.now());
   return {
     ...toSummary(r, today),
+    // Paying needs bills:approve, and never on a bill you recorded yourself (owner excepted).
+    canPay: r.status !== 'paid' && actor.can('bills', 'approve') && (r.created_by !== actor.userId || actor.isOwner),
+    recordedByYou: r.created_by === actor.userId,
     supplierDetails: r.supplier_details,
     etimsInvoiceNumber: r.etims_invoice_number,
     etimsExclusion: r.etims_exclusion,
@@ -428,6 +431,11 @@ export async function payBill(sql: Sql, deps: Deps, actor: Actor, id: string, in
   await lockCompany(sql, actor.companyId);
   const r = await billRow(sql, id, true);
   if (r.status === 'paid') throw conflict('ALREADY_PAID', `${r.number} is already paid`);
+  // Separation of duties: whoever recorded a bill doesn't record paying it (the owner excepted, as
+  // with journals and vouchers). Recording, approving and paying a supplier stay with different people.
+  if (r.created_by === actor.userId && !actor.isOwner) {
+    throw forbidden('You recorded this bill, so someone else must record paying it.');
+  }
   if (date < r.bill_date) throw badRequest('INVALID_DATE', 'The payment can’t be before the bill date');
   const ledger = await ledgerFor(sql, actor.companyId);
   const bill = asBill(r, actor.userId);

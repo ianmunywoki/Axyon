@@ -82,6 +82,9 @@ beforeAll(async () => {
   sales = await member(A.companyId, 'sales@crm-a.test', 'Sales');
   accountant = await member(A.companyId, 'accounts@crm-a.test', 'Accountant');
   viewer = await member(A.companyId, 'viewer@crm-a.test', 'Viewer');
+  // This company's owner lets its Accountant and Viewer read the pipeline (Settings › Roles). Neither
+  // standard role reads it by default since 17 Dec 2026; the Project manager does.
+  await pg.query(`insert into role_permissions (company_id, role_id, module, action) select $1, id, 'crm', 'view' from roles where company_id = $1 and name in ('Accountant', 'Viewer')`, [A.companyId]);
   // A custom role with no permissions at all.
   await pg.query(`insert into roles (company_id, name) values ($1, 'Visitor')`, [A.companyId]);
   nobody = await member(A.companyId, 'nobody@crm-a.test', 'Visitor');

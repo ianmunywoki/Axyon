@@ -405,6 +405,8 @@ export interface Look {
   warmth: number;
   pattern: 'none' | 'dots' | 'image';
   patternStrength: number;
+  /** The dots in Axyon's blue (default) or the company's primary colour. */
+  patternTone: 'axyon' | 'brand';
   hasBackground: boolean;
   backgroundVersion: string | null;
   documentFooter: string | null;
@@ -439,7 +441,8 @@ export interface OpenInvoice {
 
 export interface Attention {
   kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts'
-    | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting';
+    | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
+    | 'roles_review' | 'limit_change_waiting';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
@@ -450,6 +453,8 @@ export interface Attention {
   month?: string;
   /** pay_run_waiting: the run's pay date. */
   payDate?: string;
+  /** roles_review: when the owner last reviewed who can do what, if ever. */
+  lastAt?: string | null;
   invoices?: { id: string; number: string; client: string; days: number; outstanding: number }[];
 }
 
@@ -646,6 +651,41 @@ export interface TeamData {
   canManage: boolean;
 }
 
+export interface RoleConflict { id: string; level: 'stopped' | 'watch' | 'privileged'; words: string }
+export interface RoleRecord {
+  id: string;
+  name: string;
+  isSystem: boolean;
+  /** The Owner role: always everything. */
+  locked: boolean;
+  members: number;
+  invited: number;
+  grants: string[];
+  conflicts: RoleConflict[];
+  /** A standard role the owner has changed from the recommended setting. */
+  changed: boolean;
+}
+export interface RolesData {
+  roles: RoleRecord[];
+  editable: Record<string, string[]>;
+  conflictRules: (RoleConflict & { needs: string[] })[];
+  lastReview: { at: string; by: string } | null;
+  reviewEveryDays: number;
+}
+
+export interface LimitChange {
+  id: string; key: 'journal'; from: number; to: number; reason: string; status: 'pending' | 'applied' | 'declined' | 'withdrawn';
+  soleSigner: boolean; proposedBy: string; proposedAt: string; decidedBy: string | null; decidedAt: string | null; note: string | null;
+  mine: boolean; canDecide: boolean; canWithdraw: boolean;
+}
+export interface LimitsData {
+  limits: { key: 'journal'; amount: number; recommended: number }[];
+  pending: LimitChange[];
+  history: LimitChange[];
+  canPropose: boolean;
+  canCosign: boolean;
+}
+
 export interface BalanceSheetData {
   asOf: string;
   assets: BsGroup[];
@@ -726,6 +766,9 @@ export interface BillSummary {
   flagged: boolean;
 }
 export interface BillDetail extends BillSummary {
+  /** Paying needs payment approval, and never on a bill you recorded (the owner excepted). */
+  canPay: boolean;
+  recordedByYou: boolean;
   supplierDetails: { id: string; code: string; name: string; kraPin: string | null; country: string; resident: boolean };
   etimsInvoiceNumber: string | null;
   etimsExclusion: string | null;

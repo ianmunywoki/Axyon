@@ -6,7 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, type LimitsData } from '@/lib/api';
 import { DIVISIONS } from '@/lib/labels';
 import { initials } from '@/lib/brand';
 import { formatMoney, parseMoney, todayIso } from '@/lib/money';
@@ -14,7 +14,8 @@ import { useApi } from '@/lib/useApi';
 
 // Same rules as the server (services/reports.ts): these need a second person unless the owner posts.
 const CONTROL = new Set(['1010', '1015', '1020', '1025', '1030', '1100', '1140', '1145', '1150', '1160', '2000', '2100', '2105', '2110', '2115']);
-const LIMIT = 25_000_000;
+/** Axyon's starting journal limit, used until the company's own has loaded (Settings › Approval limits). */
+const DEFAULT_LIMIT = 25_000_000;
 
 interface Row { key: number; account: string; debit: string; credit: string; division: string }
 let k = 1;
@@ -26,6 +27,8 @@ export default function NewJournalPage() {
   const router = useRouter();
   const { me } = useCompany();
   const { data: chart } = useApi<{ code: string; name: string; type: string; control: boolean }[]>(`/v1/companies/${companyId}/accounts`);
+  const { data: limits } = useApi<LimitsData>(`/v1/companies/${companyId}/approval-limits`);
+  const LIMIT = limits?.limits.find((l) => l.key === 'journal')?.amount ?? DEFAULT_LIMIT;
   const [date, setDate] = useState(todayIso());
   const [memo, setMemo] = useState('');
   const [rows, setRows] = useState<Row[]>([blank(), blank()]);
@@ -125,7 +128,7 @@ export default function NewJournalPage() {
           <div className="seal-sig"><span className={`person-avatar ${needsApproval ? 'seal-empty' : 'seal-skip'}`}>?</span><span><b>Approved</b><span className="small muted">{needsApproval ? 'A second person' : 'Not needed'}</span></span></div>
           <p className="small" style={{ flex: 1, minWidth: 220, margin: 0, color: 'var(--ink-soft)' }}>
             {needsApproval
-              ? <>This journal {control ? 'touches bank, receivables, payables or tax accounts (marked ●)' : ''}{control && big ? ' and ' : ''}{big ? 'is KES 250,000 or more' : ''}, so it waits for a second person before it reaches the books, unless you are the owner.</>
+              ? <>This journal {control ? 'touches bank, receivables, payables or tax accounts (marked ●)' : ''}{control && big ? ' and ' : ''}{big ? `is ${formatMoney(LIMIT).replace(/\.00$/, '')} or more` : ''}, so it waits for a second person before it reaches the books, unless you are the owner.</>
               : 'Posts straight to the books when you save it.'}
           </p>
         </div>

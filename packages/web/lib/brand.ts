@@ -24,10 +24,14 @@ export function readableShade(hex: string): string {
 }
 
 /** The CSS variables the whole app reads. */
-export function lookVars(look: { actionColor: string; primaryColor: string; neutralColor: string; warmth: number }): Record<string, string> {
+/** Axyon's own blue: the logo's colour, and the dots behind every page unless a company picks its own. */
+export const AXYON_BLUE = '#2D4BD8';
+
+export function lookVars(look: { actionColor: string; primaryColor: string; neutralColor: string; warmth: number; patternTone?: 'axyon' | 'brand' }): Record<string, string> {
   return {
     '--action': look.actionColor,
     '--brand': look.primaryColor,
+    '--dots': look.patternTone === 'brand' ? look.primaryColor : AXYON_BLUE,
     '--neutral': look.neutralColor,
     '--warmth-pct': `${Math.round(look.warmth * 0.3)}%`,
   };

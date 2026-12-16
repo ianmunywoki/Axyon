@@ -96,14 +96,29 @@ describe('projects, tasks and time', () => {
     base = `/v1/companies/${owner.companyId}`;
     accountant = await member(owner.companyId, 'faith@radd.co.ke', 'Accountant');
     viewer = await member(owner.companyId, 'wanja@radd.co.ke', 'Viewer');
+
+    // This company's owner has set its Accountant and Viewer as they were before 17 Dec 2026
+    // (Settings › Roles), so these tests keep testing the module, not the defaults
+    // (test/roles.test.ts and test/access-matrix.test.ts test the defaults).
+    await pg.query(
+      `insert into role_permissions (company_id, role_id, module, action)
+       select $1, r.id, g.module, g.action from roles r
+         join (values ('Accountant', 'crm', 'view'), ('Accountant', 'projects', 'create'), ('Accountant', 'payroll', 'view'),
+                      ('Viewer', 'crm', 'view'), ('Viewer', 'projects', 'view')) as g(role_name, module, action) on g.role_name = r.name
+        where r.company_id = $1
+          and not exists (select 1 from role_permissions p where p.role_id = r.id and p.module = g.module and p.action = g.action)`,
+      [owner.companyId],
+    );
     clientId = (await owner.c.post(`${base}/clients`, { name: 'Pwani Hotels', kraPin: 'P051889203K' })).body.id;
   });
 
-  it('gives Owner every projects permission, Accountant view and create, Viewer view', async () => {
+  it('gives Owner every projects permission, the Project manager view, create and edit, the Accountant view', async () => {
     const grants = (name: string) => SYSTEM_ROLES.find((r) => r.name === name)!.grants.filter(([m]) => m === 'projects').map(([, a]) => a).sort();
     expect(grants('Owner')).toEqual(['admin', 'approve', 'create', 'delete', 'edit', 'export', 'view']);
-    expect(grants('Accountant')).toEqual(['create', 'view']);
-    expect(grants('Viewer')).toEqual(['view']);
+    expect(grants('Project manager')).toEqual(['create', 'edit', 'view']);
+    expect(grants('Accountant')).toEqual(['view']);
+    expect(grants('Viewer')).toEqual([]);
+    // This company's Accountant also starts projects (set by its owner above).
     expect((await accountant.c.get(`${base}/access`)).body.permissions).toEqual(expect.arrayContaining(['projects:view', 'projects:create']));
     expect((await accountant.c.get(`${base}/access`)).body.permissions).not.toContain('projects:edit');
   });

@@ -1,0 +1,32 @@
+/* Settings › Roles: the overview grid, the role rows and the editor. */
+.roles-grid { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12.5px; }
+.roles-grid th, .roles-grid td { padding: 7px 8px; text-align: center; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.roles-grid th:first-child, .roles-grid td:first-child { text-align: left; position: sticky; left: 0; background: var(--surface-raised); z-index: 1; }
+.roles-grid thead th { font-weight: 600; color: var(--ink-soft); font-size: 12px; vertical-align: bottom; }
+.roles-grid tbody tr { transition: background var(--t-fast, 120ms) var(--ease-out, ease); }
+.roles-grid tbody tr:hover { background: var(--surface); }
+.roles-grid .lvl { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-soft); }
+.roles-grid .lvl::before { content: ''; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid currentColor; }
+.roles-grid .lvl-sees { color: var(--ink-muted); }
+.roles-grid .lvl-works::before { background: currentColor; }
+.roles-grid .lvl-decides { color: var(--ink); font-weight: 600; }
+.roles-grid .lvl-decides::before { background: currentColor; box-shadow: 0 0 0 2px var(--surface-raised), 0 0 0 3.5px currentColor; }
+.roles-grid .none { color: var(--ink-faint, var(--ink-muted)); }
+.roles-key { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--ink-muted); }
+
+.role-row { display: flex; gap: 14px; align-items: center; padding: 12px 16px; }
+.role-row + .role-row { border-top: 1px solid var(--line); }
+.role-row .grow { flex: 1; min-width: 0; }
+.role-row .holders { width: 96px; text-align: right; }
+
+.role-editor { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px 22px; }
+.role-editor fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 7px; align-content: start; }
+.role-editor legend { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+.role-duties { display: grid; gap: 6px; }
+.role-duties li { font-size: 12.5px; }
+.role-duties ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.role-dialog { width: min(860px, calc(100vw - 32px)); }
+.role-dialog .dialog-body { max-height: min(80vh, 760px); overflow: auto; }
+@media (prefers-reduced-motion: reduce) {
+  .roles-grid tbody tr { transition: none; }
+}

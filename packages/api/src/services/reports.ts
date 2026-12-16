@@ -3,6 +3,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, ledgerFor, lockCompany, NOT_BROUGHT_FORWARD, postEntry } from './books.js';
+import { approvalLimit, DEFAULT_LIMITS } from './limits.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
 
@@ -423,8 +424,8 @@ export interface JournalInput {
  * shortfall or write off what a client owes, so it needs a second person unless the owner posts it.
  */
 export const CONTROL_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1035', '1100', '1140', '1145', '1150', '1160', '2000', '2100', '2105', '2110', '2115']);
-/** Manual journals at or above this total need a second person, unless the owner posts them. KES 250,000. */
-export const JOURNAL_APPROVAL_LIMIT = 25_000_000;
+/** Axyon's starting journal limit (KES 250,000); each company's own is in services/limits.ts. */
+export const JOURNAL_APPROVAL_LIMIT = DEFAULT_LIMITS.journal;
 
 function cleanJournal(input: JournalInput, today: string) {
   const date = assertDate(input?.date, 'Date');
@@ -471,7 +472,8 @@ export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: Jou
     throw err;
   }
   const touchesControl = j.lines.some((l) => CONTROL_ACCOUNTS.has(l.account));
-  const reason = !actor.isOwner && touchesControl ? 'control_account' : !actor.isOwner && j.total >= JOURNAL_APPROVAL_LIMIT ? 'over_limit' : null;
+  const limit = await approvalLimit(sql, 'journal');
+  const reason = !actor.isOwner && touchesControl ? 'control_account' : !actor.isOwner && j.total >= limit ? 'over_limit' : null;
   if (reason) {
     const id = deps.newId();
     await sql.query(
