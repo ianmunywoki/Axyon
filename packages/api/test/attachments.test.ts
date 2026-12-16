@@ -338,6 +338,21 @@ describe('attachments', () => {
     base = `/v1/companies/${owner.companyId}`;
     accountant = await member(owner.companyId, 'faith@radd.co.ke', 'Accountant');
     viewer = await member(owner.companyId, 'wanja@radd.co.ke', 'Viewer');
+
+    // This company's owner has set its Accountant and Viewer as they were before 17 Dec 2026
+    // (Settings › Roles), so these tests keep testing the module, not the defaults
+    // (test/roles.test.ts and test/access-matrix.test.ts test the defaults).
+    await pg.query(
+      `insert into role_permissions (company_id, role_id, module, action)
+       select $1, r.id, g.module, g.action from roles r
+         join (values ('Accountant', 'crm', 'view'), ('Accountant', 'projects', 'create'), ('Accountant', 'payroll', 'view'),
+                      ('Viewer', 'crm', 'view'), ('Viewer', 'projects', 'view')) as g(role_name, module, action) on g.role_name = r.name
+        where r.company_id = $1
+          and not exists (select 1 from role_permissions p where p.role_id = r.id and p.module = g.module and p.action = g.action)`,
+      [owner.companyId],
+    );
+    // The other company's owner has set theirs the same way.
+    await pg.query(`insert into role_permissions (company_id, role_id, module, action) select $1, id, 'projects', 'view' from roles where company_id = $1 and name = 'Viewer'`, [other.companyId]);
     employee = await member(owner.companyId, 'kevin@radd.co.ke', 'Employee');
     sales = await member(owner.companyId, 'grant@radd.co.ke', 'Sales');
     projectId = (await owner.c.post(`${base}/projects`, { name: 'Fleet tracking', status: 'active' })).body.id;

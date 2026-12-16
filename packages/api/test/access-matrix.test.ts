@@ -77,7 +77,7 @@ function expected(rule: ApiRule, r: Role): boolean {
   return rule.any.some((p) => has(r, p));
 }
 /** What the web's `can` answers for this person, as Shell builds it. */
-const webCan = (r: Role): Can => (p) => (p === 'brand:edit' ? r.isOwner : p === 'people:me' ? r.linked : has(r, p));
+const webCan = (r: Role): Can => (p) => (p === 'brand:edit' || p === 'roles:edit' ? r.isOwner : p === 'people:me' ? r.linked : has(r, p));
 
 beforeAll(async () => {
   pg = new PGlite();
@@ -127,6 +127,9 @@ describe('the access matrix', () => {
       ['HR', 'HR', grantsOf('HR')],
       ['Employee', 'Employee', grantsOf('Employee')],
       ['Sales', 'Sales', grantsOf('Sales')],
+      ['Billing', 'Billing', grantsOf('Billing')],
+      ['Purchases', 'Purchases', grantsOf('Purchases')],
+      ['Project manager', 'Project manager', grantsOf('Project manager')],
       ['Project lead', 'Project lead', new Set(CUSTOM)],
     ];
     for (const [name, role, grants] of people) {
@@ -145,7 +148,9 @@ describe('the access matrix', () => {
     for (const r of roles) {
       const res = await r.c.req('GET', `${base}/access`);
       expect(res.status, r.name).toBe(200);
-      const got = new Set<string>(res.body.permissions.filter((p: string) => p !== 'brand:edit'));
+      const got = new Set<string>(res.body.permissions.filter((p: string) => p !== 'brand:edit' && p !== 'roles:edit'));
+      // Changing roles: the company's owner alone, not everyone holding the Owner role.
+      expect(res.body.permissions.includes('roles:edit'), r.name).toBe(r.isOwner);
       expect([...got].sort(), r.name).toEqual([...r.grants].sort());
     }
     // The database's own check agrees: the "own"-scoped invoices:view lets no invoice through.
@@ -286,6 +291,14 @@ describe('the access matrix', () => {
     ['GET', '/attachments/search?q=scope', 'member'], ['GET', `/attachments/${X}/file`, 'member'], ['DELETE', `/attachments/${X}`, 'member'],
     // The company's space for files: the owner who registered it, alone (review M1).
     ['GET', '/attachments/space', 'owner'], ['POST', '/attachments/space/free', 'owner'],
+    ['PUT', '/attachments/space/daily-share', 'owner', {}],
+    // Roles: the company's owner alone (Ian's direction, 17 Dec 2026), not a partner holding the Owner role.
+    ['GET', '/roles', 'owner'], ['POST', '/roles', 'owner', {}], ['POST', '/roles/review', 'owner', {}],
+    ['PUT', `/roles/${X}`, 'owner', {}], ['POST', `/roles/${X}/reset`, 'owner'], ['DELETE', `/roles/${X}`, 'owner'],
+    // Approval limits: proposed with controls:edit, co-signed with controls:approve, seen by whoever works with journals.
+    ['GET', '/approval-limits', { any: ['controls:edit', 'controls:approve', 'journals:view', 'journals:create'] }],
+    ['POST', '/approval-limits/journal/changes', 'controls:edit', {}], ['POST', `/approval-limits/changes/${X}/decision`, 'controls:approve', {}],
+    ['POST', `/approval-limits/changes/${X}/withdraw`, 'member'],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
@@ -350,7 +363,7 @@ describe('the access matrix', () => {
     vat: ['GET', '/reports/vat'], withholding: ['GET', '/reports/withholding'], trialBalance: ['GET', '/reports/trial-balance'],
     monthEnd: ['GET', '/month-end/2026-11'], journals: ['GET', '/journals/requests'], newJournal: ['POST', '/journals', {}],
     settingsSecurity: null, settingsKeyboard: null, settingsCompany: ['GET', '/settings/company'], settingsLook: ['GET', '/settings/look'],
-    settingsTeam: ['GET', '/team'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
+    settingsTeam: ['GET', '/team'], settingsRoles: ['GET', '/roles'], settingsLimits: ['GET', '/approval-limits'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
     settingsPayments: ['GET', '/settings/payments'],
   };
   const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
@@ -385,7 +398,12 @@ describe('the access matrix', () => {
     expect(rail('Employee')).toEqual(['Home ', 'People /people/me', 'My tasks /tasks']);
     expect(rail('Sales')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'My tasks /tasks']);
     expect(rail('HR')).toEqual(['Home ', 'People /people', 'My tasks /tasks']);
-    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Clients /clients', 'People /people/payroll', 'Pipeline /pipeline', 'Projects /projects', 'Reports /reports']);
+    // No pay, people or pipeline for the Accountant (Kenya Data Protection Act minimisation; 17 Dec 2026).
+    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Clients /clients', 'Projects /projects', 'Reports /reports']);
+    expect(rail('Billing')).toEqual(['Home ', 'Sales /invoices', 'Clients /clients', 'Projects /projects']);
+    expect(rail('Purchases')).toEqual(['Home ', 'Spend /spend', 'My tasks /tasks']);
+    expect(rail('Project manager')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'Projects /projects']);
+    expect(rail('Viewer')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Clients /clients', 'My tasks /tasks', 'Reports /reports']);
     expect(rail('Project lead')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'Projects /projects']);
   });
 

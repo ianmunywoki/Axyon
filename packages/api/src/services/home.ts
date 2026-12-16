@@ -4,6 +4,8 @@ import type { Deps } from '../deps.js';
 import { NOT_BROUGHT_FORWARD } from './books.js';
 import type { Actor } from './permissions.js';
 import { crmFollowUpsDue } from './crm.js';
+import { rolesReviewDue } from './roles.js';
+import { limitChangesWaiting } from './limits.js';
 import { readyDraftsSummary } from './recurring.js';
 
 /**
@@ -255,6 +257,12 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
 
   // From every other module, each only for the people its permission names.
   attention.push(...(await moduleAttention(sql, actor, today)));
+  // The owner looks over who can do what at least every 90 days (an access review).
+  const review = await rolesReviewDue(sql, deps, actor);
+  if (review) attention.push({ kind: 'roles_review', tone: 'warning', lastAt: review.lastAt });
+  // A change to an approval limit waiting for this person's co-signature.
+  const limitChanges = await limitChangesWaiting(sql, actor);
+  if (limitChanges > 0) attention.push({ kind: 'limit_change_waiting', tone: 'warning', count: limitChanges });
 
   return {
     today,
@@ -277,8 +285,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
  */
 export const ATTENTION_ORDER = [
   'payments_review', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
-  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting',
-  'due_soon', 'quotes_accepted', 'recurring_drafts', 'claims_to_pay', 'vat_return', 'wht_certificates',
+  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting',
+  'due_soon', 'quotes_accepted', 'recurring_drafts', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
 ] as const;
 
 /** One item per kind (the first wins), red before amber, then in ATTENTION_ORDER. */

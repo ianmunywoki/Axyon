@@ -23,6 +23,14 @@ export const COMPANY_FILE_SPACE = 2 * 1024 * 1024 * 1024;
  * round 2, M1): nobody can fill the company's space in minutes, or keep it full by adding and removing.
  */
 export const PERSON_FILES_PER_DAY = 250 * 1024 * 1024;
+/** The owner may set the daily share anywhere from 10 MB to the whole company space (Settings › Company details). */
+export const PERSON_FILES_PER_DAY_MIN = 10 * 1024 * 1024;
+
+/** This company's daily share per person: the owner's setting, or 250 MB. */
+async function personDailyShare(sql: Sql): Promise<number> {
+  const { rows } = await sql.query<{ b: string }>(`select person_daily_bytes::text as b from file_space_policy`);
+  return rows[0] ? Number(rows[0].b) : PERSON_FILES_PER_DAY;
+}
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type ParentType = 'project' | 'task' | 'lead' | 'deal';
@@ -178,8 +186,9 @@ export async function uploadAttachment(sql: Sql, deps: Deps, actor: Actor, input
   // This person's share first: everything they added in the last 24 hours, removed files included.
   const since = new Date(deps.now().getTime() - DAY_MS).toISOString();
   const { rows: mine } = await sql.query<{ added: string }>(`select attachment_bytes_added_since($1::timestamptz)::text as added`, [since]);
-  if (Number(mine[0]!.added) + buf.length > PERSON_FILES_PER_DAY) {
-    throw new ApiError(422, 'FILE_SHARE_USED', `You’ve added ${mb(PERSON_FILES_PER_DAY)} of files in the last 24 hours, the most one person can add in a day. Try again tomorrow.`);
+  const share = await personDailyShare(sql);
+  if (Number(mine[0]!.added) + buf.length > share) {
+    throw new ApiError(422, 'FILE_SHARE_USED', `You’ve added ${mb(share)} of files in the last 24 hours, the most one person can add in a day. Try again tomorrow.`);
   }
   const { rows: used } = await sql.query<{ used: string }>(`select attachment_bytes_used()::text as used`);
   if (Number(used[0]!.used) + buf.length > COMPANY_FILE_SPACE) {
@@ -340,10 +349,28 @@ export async function fileSpace(sql: Sql, deps: Deps, actor: Actor) {
   return {
     allowance: COMPANY_FILE_SPACE,
     used: countOf(used[0]?.used),
-    perPersonPerDay: PERSON_FILES_PER_DAY,
+    perPersonPerDay: await personDailyShare(sql),
+    perPersonPerDayLimits: { min: PERSON_FILES_PER_DAY_MIN, max: COMPANY_FILE_SPACE, recommended: PERSON_FILES_PER_DAY },
     canFree: rows.reduce((n, r) => n + countOf(r.removed) + countOf(r.stale), 0),
     people,
   };
+}
+
+/** The owner sets how much one person may add in 24 hours: 10 MB up to the company's whole space. */
+export async function setPersonDailyShare(sql: Sql, deps: Deps, actor: Actor, input: { bytes?: unknown }) {
+  if (!actor.isOwner) throw forbidden('Only the company owner can change how much each person may add.');
+  const bytes = input?.bytes;
+  if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < PERSON_FILES_PER_DAY_MIN || bytes > COMPANY_FILE_SPACE) {
+    throw badRequest('INVALID_LIMIT', `Choose between ${mb(PERSON_FILES_PER_DAY_MIN)} and ${gb(COMPANY_FILE_SPACE)} a day`);
+  }
+  const before = await personDailyShare(sql);
+  await sql.query(
+    `insert into file_space_policy (company_id, person_daily_bytes, updated_by, updated_at) values ($1::uuid, $2::bigint, $3::uuid, $4::timestamptz)
+     on conflict (company_id) do update set person_daily_bytes = excluded.person_daily_bytes, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    [actor.companyId, bytes, actor.userId, deps.now().toISOString()],
+  );
+  if (before !== bytes) await audit(sql, actor, 'attachment.daily_share_changed', 'company', actor.companyId, { from: before, to: bytes });
+  return fileSpace(sql, deps, actor);
 }
 
 /**

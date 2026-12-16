@@ -75,6 +75,9 @@ beforeAll(async () => {
   A = await onboard('owner@visuals-a.test', 'Visuals A Ltd');
   B = await onboard('owner@visuals-b.test', 'Visuals B Ltd');
   viewer = await member(A.companyId, 'viewer@visuals-a.test', 'Viewer');
+  // This company's owner lets its Viewer read the pipeline too (Settings › Roles); the standard
+  // Viewer reads only the books since 17 Dec 2026.
+  await pg.query(`insert into role_permissions (company_id, role_id, module, action) select $1, id, 'crm', 'view' from roles where company_id = $1 and name = 'Viewer'`, [A.companyId]);
   sales = await member(A.companyId, 'sales@visuals-a.test', 'Sales');
   employee = await member(A.companyId, 'staff@visuals-a.test', 'Employee');
 }, 120_000);

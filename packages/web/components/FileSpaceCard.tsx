@@ -12,11 +12,14 @@ interface FileSpace {
   allowance: number;
   used: number;
   perPersonPerDay: number;
+  perPersonPerDayLimits: { min: number; max: number; recommended: number };
   canFree: number;
   people: { id: string; name: string; shown: number; waiting: number; removed: number; addedToday: number }[];
 }
 interface Freed { removedFiles: number; waitingFiles: number; freed: number; deleted: number }
 
+/** The daily shares on offer, in MB; the owner's current one is added if it isn't among them. */
+const SHARES_MB = [10, 25, 50, 100, 250, 500, 1024, 2048];
 const size = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1).replace(/\.0$/, '')} GB` : n === 0 ? 'nothing' : formatSize(n));
 
 /**
@@ -28,6 +31,7 @@ export function FileSpaceCard({ companyId }: { companyId: string }) {
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   if (!data) return loadError ? <ErrorNote message={loadError} /> : null;
   const share = Math.min(1, data.used / data.allowance);
   const nearlyFull = share >= 0.9;
@@ -46,6 +50,25 @@ export function FileSpaceCard({ companyId }: { companyId: string }) {
     }
   }
 
+  async function setShare(bytes: number) {
+    setError(null);
+    setDone(null);
+    setSaving(true);
+    try {
+      await api(`/v1/companies/${companyId}/attachments/space/daily-share`, { method: 'PUT', body: { bytes } });
+      setDone(`Each person can now add up to ${size(bytes)} of files a day.`);
+      reload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not change the daily share. Try again.');
+    } finally {
+      setSaving(false);
+    }
+  }
+  const limits = data.perPersonPerDayLimits;
+  const shares = [...new Set([...SHARES_MB.map((mb) => mb * 1024 * 1024), data.perPersonPerDay])]
+    .filter((b) => b >= limits.min && b <= limits.max)
+    .sort((a, b) => a - b);
+
   return (
     <section className="card stack" aria-labelledby="fs" style={{ gap: 12, maxWidth: 760, marginTop: 18 }}>
       <div>
@@ -57,6 +80,13 @@ export function FileSpaceCard({ companyId }: { companyId: string }) {
       <div role="img" aria-label={`${Math.round(share * 100)}% of the space used`} style={{ height: 8, borderRadius: 4, background: 'var(--line)', overflow: 'hidden' }}>
         <div style={{ width: `${share * 100}%`, height: '100%', background: nearlyFull ? 'var(--warning-dot)' : 'var(--axis)', transition: 'width 300ms ease' }} />
       </div>
+      <label className="row" style={{ gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span className="small">Each person may add up to</span>
+        <select className="select select-sm" style={{ width: 120 }} value={data.perPersonPerDay} disabled={saving} onChange={(e) => setShare(Number(e.target.value))} aria-label="Most one person may add in a day">
+          {shares.map((b) => <option key={b} value={b}>{size(b)}{b === limits.recommended ? ' (usual)' : ''}</option>)}
+        </select>
+        <span className="small muted">of files in 24 hours. Lower stops one person filling the space; higher suits teams that share large files.</span>
+      </label>
       {data.people.length > 0 && (
         <div className="table-wrap">
           <table className="table">

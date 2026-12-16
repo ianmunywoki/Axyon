@@ -20,7 +20,7 @@ const COLUMNS: Record<'journal' | 'preparedBy' | 'decision' | 'amount', Column<J
   amount: { value: (j) => j.total, first: 'desc' },
 };
 
-const REASON = { control_account: 'Touches bank, receivables, payables or tax accounts', over_limit: 'KES 250,000 or more' } as const;
+const REASON = { control_account: 'Touches bank, receivables, payables or tax accounts', over_limit: 'At or over the approval limit' } as const;
 
 /** Manual journals waiting for a second person, and the ones already decided. */
 export default function JournalsPage() {

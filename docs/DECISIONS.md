@@ -845,6 +845,138 @@ One round of fixes on branch `axyon/release2-fixes` (from `bdf3261`), after Fabl
   - I6: removing every file of a files-only comment leaves an empty comment. Hide it, or show "files removed".
   - I7: project connections send the client's id, name and code without `clients:view`. Send the name only.
 
+## 2026-12-17 · Roles set to common practice, edited by the owner
+
+Ian, 17 Dec 2026 (Approvals AP-013): "align with what is considered as best industry practices for such softwares… figure out how each role should be aligned to what views and restrict it to that. This can be edited by the owner of the system, the super administrator."
+
+- **What the defaults rest on**:
+  - **Least privilege**: each role gets only what its job needs. Sources: NIST SP 800-53 AC-6; ISO 27001:2022 A.5.15, A.5.18 and A.8.3; CIS Controls v8 6.8; SOC 2 CC6.3.
+  - **Separation of duties**: whoever records something doesn't approve or pay it. Sources: NIST AC-5; ISO A.5.3; SOC 2 CC6.3; usual accounts-payable and payroll controls.
+  - **Privileged access stays with the owner**: roles, people and settings (ISO A.8.2).
+  - **Minimisation for people's data**: Kenya Data Protection Act 2019, and the Data Protection (General) Regulations 2021.
+  - **Role shapes**: as the common products split them.
+    - Xero: Sales, Purchases, Viewer and Payroll admin.
+    - QuickBooks Online: accounts receivable and accounts payable managers, reports-only, and custom roles.
+    - Odoo: Billing, Bookkeeper, Accountant and Read-only.
+    - BambooHR: Payroll admin (non-approver), and finance seeing workforce totals rather than salaries.
+- **The standard roles** (`SYSTEM_ROLES`; "Sees / Works / Decides" on the Roles page):
+  - **Owner**: everything, always. Can't be changed, by the app or the database.
+  - **Accountant**: has the books, meaning sales, clients, money in, spend, petty cash, claims (approves and pays), journals, reports and month-end ticks. Sees projects, to bill time.
+    - No longer has: payroll (see), pipeline (see) and starting projects.
+    - Not given: paying bills, reversing money in, approving journals, closing or locking a month, people and pay, team and settings.
+  - **Billing** (new): quotes and invoices, adding clients, seeing money in, billing a project's time.
+    - Not given: crediting invoices or recording money in. Those stay with the Accountant, so one person can't take a payment and write the invoice off.
+  - **Purchases** (new): records bills and adds suppliers. Not given: paying.
+  - **HR**: people records and leave, and preparing payroll. Approving pay stays with the owner. Unchanged.
+  - **Project manager** (new): projects, tasks and everyone's time; sees clients and the pipeline, to start a project from a won deal. No money.
+  - **Sales**: leads, deals, follow-ups and adding clients. Unchanged. Sales still can't start projects; delivery does.
+  - **Viewer**: reads the books (sales, clients, money in, spend, petty cash, claims, journals, reports), for an auditor or adviser.
+    - No longer sees: pipeline and projects.
+    - Now sees: journals.
+  - **Employee**: nothing beyond their own record, payslips, leave, tasks, time and claims. Unchanged.
+- **Settings › Roles** (`/settings/roles`; `services/roles.ts`; `routes/roles.ts`). For the person who registered the company only, not a partner holding the Owner role.
+  - **Who can do what**: a grid of areas against roles, marking each as sees, works or decides. Then one row per role, with what it is, who holds it and how many duties to watch.
+  - **Editing**: tick boxes worded as actions. Ticking any action in an area also ticks "see" for it; unticking "see" clears the area. The API refuses an action without "see". Only grants Axyon checks are offered (`EDITABLE_GRANTS`). `admin` appears only for the petty cash limit and the pipeline's stages.
+  - **Grants nothing checks yet** (`RESERVED_GRANTS`) are kept as they were when the owner edits a role.
+  - **Duties a role joins** show as boxes are ticked (`DUTY_CONFLICTS`):
+    - **Guarded**: Axyon refuses the second step on the same record.
+    - **Watch**: nothing stops it record by record.
+    - **Privileged**: team and settings.
+    - The default Accountant shows one of each kind except Privileged: vouchers are Guarded; crediting invoices while recording money in is Watch.
+  - **Standard roles** keep their names and stay. "Reset to recommended" puts the defaults back.
+  - **The owner's own roles**: they start empty or from another role (not Owner), and can be renamed. A role can be deleted only if nobody ever held it or was invited with it. Otherwise it stays on their record, and unticking everything does the same job.
+  - **Audit**: every change records what was added and removed (`role.created`, `role.changed`, `role.renamed`, `role.reset`, `role.deleted`). Changes apply on the holder's next request.
+- **Access review** (ISO A.5.18, SOC 2 CC6.3, CIS 6.8):
+  - "Mark as reviewed" records `roles.reviewed` with each role and its holder count, after the owner confirms.
+  - Home asks the owner to review every 90 days, once the company has a second member.
+- **The database too** (migration 0024):
+  - The triggers `roles_owner_only` and `role_permissions_owner_only` refuse anyone but the company's owner adding, changing or removing a role or a grant through the app.
+  - They refuse everyone changing the Owner role or its grants, adding a standard role, renaming one, deleting one, or naming a role "Owner".
+  - Migrations, and the provisioner creating a company, pass.
+  - The app gets `delete` on both tables.
+- **Separation of duties on bills** (new): whoever recorded a bill can't record paying it, unless they are the owner, as with journals and vouchers. The bill page says so instead of offering the button.
+- **Approval limits, co-signed** (Ian, 17 Dec 2026, AP-014: "the 250,000 is okay if it doesn't touch bank… any other tenant can adjust this… only be changed by maybe the CFO or the accountant, and the change should be noted and co-signed"). `services/limits.ts`, Settings › Approval limits.
+  - **The journal limit**:
+    - starts at KES 250,000;
+    - control accounts always need a second person, whatever the amount;
+    - each company can change the amount.
+  - **A change is two people's work**:
+    - someone with the new `controls:edit` (the Accountant and the owner by default) proposes an amount with a reason;
+    - someone else with `controls:approve` (the owner by default) co-signs or declines it;
+    - the proposer may withdraw it;
+    - one change waits at a time.
+  - **Nobody co-signs their own.** Where the company's owner is the only person who can co-sign, the owner's change applies at once. It is recorded as made by one signer, and the Changes table shows it.
+  - **Notices and audit**:
+    - Home tells co-signers a change is waiting (`limit_change_waiting`);
+    - every step is in the audit log (`limit.change_proposed`, `applied`, `declined`, `withdrawn`);
+    - the new journal page and the journals list use the company's own limit.
+  - **The database too** (0024, `guard_limit_change` and `guard_approval_limit`):
+    - a limit is written only in the same transaction as a co-signed change, by the person who co-signed it;
+    - a change is proposed only by someone allowed, as themselves;
+    - it is decided once, by someone else allowed to co-sign, and never rewritten;
+    - a one-signer change only by the owner when nobody else can co-sign.
+  - **Range**: KES 0 (every journal waits) to KES 100 million.
+- **Axyon's dots by default** (Ian, AP-014):
+  - A company that hasn't chosen a background gets Axyon's dots, in Axyon's blue (#2D4BD8, the logo's colour).
+  - Company look adds "Dot colour": Axyon blue (default) or the company's primary colour.
+  - Companies with a saved look keep their choice of background. If they use dots, the dots turn Axyon blue until they pick their own colour.
+  - Words on photos keep the soft glow (Ian: "I think we can keep the soft glow").
+- **Space for files**:
+  - The owner sets each person's daily share, from 10 MB up to the company's 2 GB; it is 250 MB when unset (Settings › Company details › Space for files).
+  - Stored in `file_space_policy` with row-level security: everyone reads it, only the owner writes it. Changes are audited.
+  - The company's 2 GB stays fixed: it is what hosting costs.
+- **Migration 0024**:
+  - Adds Billing, Purchases and Project manager to every company. A company's own role with the same name is kept, and no standard one is made.
+  - Sets every standard role but Owner to exactly the defaults (`upgrade-backfill.test.ts` checks this against `SYSTEM_ROLES`).
+  - Forward-safe: code from before 0024 never deletes roles or grants.
+  - Rollback: revert the code. Leaving 0024 applied is harmless, because the old code only reads the roles.
+- **For Ian**:
+  - The Accountant no longer sees payroll or the pipeline. Give "See pay runs and salaries" back on the Roles page if your accountant files PAYE returns. "Download the PAYE, SHIF and NSSF files" is the export.
+  - Partners holding the Owner role can't change roles; only the person who registered the company can.
+  - Custom roles can't be named after a standard one.
+- **Tests**: 901 before; see the pull request for after. New: `roles.test.ts`, covering:
+  - the defaults, and owner-only access to the Roles page;
+  - a change applying at once, and its audit;
+  - refused grants and names;
+  - reserved grants being kept;
+  - custom roles, and deleting one with or without history;
+  - the database guard, called directly as the app's role;
+  - the review reminder;
+  - the duty pairs;
+  - the bill rule;
+  - the daily share;
+  - approval limits: proposing, withdrawing, declining and co-signing, journals following the new limit, the one-signer case, and the database guard.
+  - Also: the access matrix covers the three new roles and the eleven new routes, and checks that `roles:edit` reaches the company's owner alone.
+- **Not verified here**:
+  - The Roles page was type-checked, built and opened on localhost, not tested with a screen reader.
+  - Everything ran on PGlite, not PostgreSQL 17.
+- **Still to do**:
+  - Scoped grants ("own", "team") are still not enforced, and count for nothing.
+  - The petty cash approval limit still changes with one person (the owner). Put it through the same co-signing.
+  - Approval amounts per role (`approval_limit_minor`) are still unused.
+
+- **Security review** (Fable, one round, `168d179`): Critical 0, High 1, Medium 1, Low 9, Info 8. Fixed in this pull request:
+  - **H1**: 0024 created a temporary table, but production gives the migration owner no TEMP right (`deploy/postgres/bootstrap.sql`), so it would have stopped there. It now uses an array of `role:module:action` strings.
+  - **M1**: the database now guards who holds a role (`memberships_guard`).
+    - The app can no longer add a membership; joining runs as the provisioner.
+    - An update changes only a role or a removal, never the owner's membership or one's own.
+    - It needs `users:edit` or `users:delete`, and stays within the actor's reach.
+    - The Owner role is given or taken by the company's owner alone.
+  - **L1**: a stale limit change can now be declined.
+  - **L2**: role names are plain Latin letters, digits and simple punctuation after NFKC, so no look-alikes or invisible characters. They can't be a standard role's name, and they are unique whatever the case (`roles_name_folded`).
+  - **L3**: AI agents don't count as co-signers.
+  - **L4**: someone's open invitations are revoked when they are removed or their role changes.
+  - **L5**: the database refuses a bill payment by whoever recorded the bill (`bill_payments_duties`), the owner excepted, and pins the payment to the person recording it.
+  - **L6**: the provisioner may add roles only to a company with nobody in it yet.
+  - **L7**: invitations, role changes and removals take the company lock.
+  - **L9**: a limit change's id is pinned too, and `file_space_policy.updated_by` must be the person writing.
+- **Left as is** (review L8 and I1 to I8):
+  - Bodyless state changes rely on SameSite=Strict and unguessable ids, as elsewhere.
+  - The database guards read `app.user_id`. They stop application bugs, not someone with free SQL as `axyon_app`.
+  - The owner can take `controls:approve` from everyone else and then change a limit alone. Every step is audited, and the owner is exempt from the journal limit anyway (I2).
+  - Reserved grants come alive when exports are enforced; decide then (I5).
+  - A delegated people manager can't give the standard Accountant role, because of its reserved grants. This fails closed (I8).
+
 ## 2026-12-17 · Library updates, to common practice
 
 Ian, 17 Dec 2026 (AP-014): "For the libraries, updates to what's best according to industry best practices and standards." One pull request instead of eight from Dependabot.

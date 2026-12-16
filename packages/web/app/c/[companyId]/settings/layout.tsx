@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCompany } from '@/components/Shell';
+import { canOpen } from '@/lib/access';
 
 /**
  * Settings, grouped the way people look for them. Only sections that work today are listed;
@@ -28,6 +29,8 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
         { href: `${base}/company`, label: 'Company details and tax', meta: '' },
         { href: `${base}/look`, label: 'Company look', meta: '' },
         ...(can('users:view') ? [{ href: `${base}/people`, label: 'People', meta: '' }] : []),
+        ...(can('roles:edit') ? [{ href: `${base}/roles`, label: 'Roles', meta: '' }] : []),
+        ...(canOpen('settingsLimits', can) ? [{ href: `${base}/limits`, label: 'Approval limits', meta: '' }] : []),
         // Clients, unpaid invoices and opening balances from earlier records: owner and settings admins only.
         ...(admin ? [{ href: `${base}/import`, label: 'Bring in data', meta: '' }] : []),
       ],

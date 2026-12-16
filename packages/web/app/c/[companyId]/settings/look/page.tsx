@@ -6,7 +6,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { BrandControlCard } from '@/components/BrandControlCard';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type Look } from '@/lib/api';
-import { contrastOnWhite, initials, readableShade } from '@/lib/brand';
+import { AXYON_BLUE, contrastOnWhite, initials, readableShade } from '@/lib/brand';
 
 type ColorKey = 'primaryColor' | 'secondaryColor' | 'inkColor' | 'neutralColor';
 const SWATCHES: { key: ColorKey; label: string; hint: string }[] = [
@@ -46,7 +46,7 @@ export default function CompanyLookPage() {
         method: 'PUT',
         body: {
           primaryColor: draft.primaryColor, secondaryColor: draft.secondaryColor, inkColor: draft.inkColor, neutralColor: draft.neutralColor,
-          actionSource: draft.actionSource, warmth: draft.warmth, pattern: draft.pattern, patternStrength: draft.patternStrength, documentFooter: draft.documentFooter ?? '',
+          actionSource: draft.actionSource, warmth: draft.warmth, pattern: draft.pattern, patternStrength: draft.patternStrength, patternTone: draft.patternTone, documentFooter: draft.documentFooter ?? '',
         },
       });
       await refreshLook();
@@ -114,9 +114,11 @@ export default function CompanyLookPage() {
     }
   }
 
+  const dotsColor = draft.patternTone === 'brand' ? draft.primaryColor : AXYON_BLUE;
   const previewVars = {
     '--action': action,
     '--brand': draft.primaryColor,
+    '--dots': dotsColor,
     '--neutral': draft.neutralColor,
     '--warmth-pct': `${Math.round(draft.warmth * 0.3)}%`,
   } as React.CSSProperties;
@@ -194,7 +196,7 @@ export default function CompanyLookPage() {
             <div className="seg-cards" role="radiogroup" aria-label="Background">
               {([
                 { k: 'none', label: 'Plain', icon: Slash },
-                { k: 'dots', label: 'Brand dots', icon: Grip },
+                { k: 'dots', label: 'Dots', icon: Grip },
                 { k: 'image', label: 'Your picture', icon: Images },
               ] as const).map((o) => {
                 const Icon = o.icon;
@@ -211,6 +213,16 @@ export default function CompanyLookPage() {
               })}
             </div>
             <input ref={bgFile} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void uploadBackground(f); }} />
+            {draft.pattern === 'dots' && (
+              <div className="field">
+                <span className="label">Dot colour</span>
+                <div className="segmented" role="group" aria-label="Dot colour">
+                  {([['axyon', 'Axyon blue'], ['brand', 'Your primary colour']] as const).map(([k, label]) => (
+                    <button key={k} type="button" aria-pressed={draft.patternTone === k} onClick={() => set({ patternTone: k })}>{label}</button>
+                  ))}
+                </div>
+              </div>
+            )}
             {draft.pattern !== 'none' && (
               <label className="field">
                 <span className="label row-between"><span>Strength</span><span className="figure muted">{draft.patternStrength}%</span></span>
@@ -277,7 +289,7 @@ export default function CompanyLookPage() {
               </div>
             </section>
             <section aria-label="Sign-in preview" style={{ gridColumn: 'span 5', minWidth: 0, borderRadius: 16, overflow: 'hidden', background: draft.inkColor, color: '#fff', position: 'relative', minHeight: 300, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: 22 }}>
-              {draft.pattern === 'dots' && <div aria-hidden style={{ position: 'absolute', inset: 0, backgroundImage: `radial-gradient(circle, ${draft.primaryColor} 1.2px, transparent 1.6px)`, backgroundSize: '10px 10px', opacity: 0.45, WebkitMaskImage: 'linear-gradient(160deg, #000, transparent 65%)', maskImage: 'linear-gradient(160deg, #000, transparent 65%)' }} />}
+              {draft.pattern === 'dots' && <div aria-hidden style={{ position: 'absolute', inset: 0, backgroundImage: `radial-gradient(circle, ${dotsColor} 1.2px, transparent 1.6px)`, backgroundSize: '10px 10px', opacity: 0.45, WebkitMaskImage: 'linear-gradient(160deg, #000, transparent 65%)', maskImage: 'linear-gradient(160deg, #000, transparent 65%)' }} />}
               <div style={{ position: 'relative', width: 48, height: 48, borderRadius: 12, overflow: 'hidden' }}>{logo}</div>
               <div style={{ position: 'relative' }}>
                 <div style={{ fontSize: 20, lineHeight: '26px', fontWeight: 600 }}>Sign in to {companyName.replace(/ (Ltd|Limited)\.?$/i, '')}</div>

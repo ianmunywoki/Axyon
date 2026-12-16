@@ -33,10 +33,11 @@ describe('role words (Settings › People)', () => {
       'See employee records and leave', 'Add employees and record leave', 'Change employee records', 'Approve or decline leave',
       'See pay runs and salaries', 'Prepare pay runs and set pay',
     ]);
+    // Since 17 Dec 2026 the Accountant sees neither people's records nor their pay (minimisation).
     const acc = describeRole(grants('Accountant'));
-    expect(acc.cannotSee).toContain('People');
-    expect(acc.can).toContain('See pay runs and salaries');
-    expect(acc.can).not.toContain('Approve pay runs and record paying them');
+    expect(acc.cannotSee).toEqual(expect.arrayContaining(['People', 'Payroll', 'Pipeline']));
+    expect(acc.can).not.toContain('See pay runs and salaries');
+    expect(acc.can).not.toContain('Record paying a bill');
   });
 
   it('gives the Employee seat nothing in the company’s records, and ignores modules it doesn’t know', () => {

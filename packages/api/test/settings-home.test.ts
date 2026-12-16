@@ -85,8 +85,15 @@ describe('company look and details', () => {
 
   it('starts with the Axyon defaults and no logo', async () => {
     const look = (await owner.get(`${base()}/settings/look`)).body;
-    expect(look).toMatchObject({ actionColor: '#2D4BD8', hasLogo: false, pattern: 'none' });
+    // Axyon's dots in Axyon's blue until a company picks its own background (17 Dec 2026).
+    expect(look).toMatchObject({ actionColor: '#2D4BD8', hasLogo: false, pattern: 'dots', patternTone: 'axyon' });
     expect((await owner.get(`${base()}/logo`)).status).toBe(404);
+  });
+
+  it('puts the dots in Axyon blue or the company’s own colour, nothing else', async () => {
+    expect((await owner.put(`${base()}/settings/look`, { patternTone: 'neon' })).body.error.code).toBe('INVALID_PATTERN_TONE');
+    expect((await owner.put(`${base()}/settings/look`, { patternTone: 'brand' })).body.patternTone).toBe('brand');
+    expect((await owner.put(`${base()}/settings/look`, { patternTone: 'axyon' })).body).toMatchObject({ patternTone: 'axyon', pattern: 'dots' });
   });
 
   it('saves RADD colours and keeps the button colour readable', async () => {

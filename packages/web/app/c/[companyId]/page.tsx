@@ -202,6 +202,26 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/people/leave`,
       });
     }
+    if (a.kind === 'limit_change_waiting') {
+      out.push({
+        id: 'limit_change_waiting',
+        tone: 'warning',
+        title: `${counted(a.count!, 'approval limit change')} waiting for your co-signature`,
+        detail: 'Proposed by someone else · it takes effect only once a second person agrees',
+        verb: 'Review',
+        href: `${base}/settings/limits`,
+      });
+    }
+    if (a.kind === 'roles_review') {
+      out.push({
+        id: 'roles_review',
+        tone: 'warning',
+        title: 'Review who can do what',
+        detail: a.lastAt ? `Last reviewed ${formatDate(a.lastAt.slice(0, 10))} · look over each role and who holds it every 90 days` : 'Not reviewed yet · look over each role and who holds it every 90 days',
+        verb: 'Review',
+        href: `${base}/settings/roles`,
+      });
+    }
     if (a.kind === 'journals_waiting') {
       out.push({
         id: 'journals_waiting',

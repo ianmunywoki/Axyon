@@ -430,7 +430,7 @@ table.table { width: 100%; border-collapse: collapse; }
 /* The company's pattern or picture behind the top of every page (Settings › Company look). */
 .brand-backdrop { position: fixed; top: 0; left: 76px; right: 0; height: 480px; pointer-events: none; z-index: 0; }
 .brand-backdrop.dots {
-  background-image: radial-gradient(circle, var(--brand) 1.3px, transparent 1.7px);
+  background-image: radial-gradient(circle, var(--dots, var(--brand)) 1.3px, transparent 1.7px);
   background-size: 11px 11px;
   -webkit-mask-image: radial-gradient(ellipse 55% 90% at 90% 0%, #000 18%, transparent 74%);
   mask-image: radial-gradient(ellipse 55% 90% at 90% 0%, #000 18%, transparent 74%);
@@ -855,7 +855,7 @@ dialog.dialog-wide { width: min(620px, calc(100vw - 32px)); }
 .seg-card:hover { transform: translateY(-1px); }
 .seg-card[aria-checked='true'] { border-color: var(--action); box-shadow: 0 0 0 3px color-mix(in srgb, var(--action) 18%, transparent); }
 .seg-thumb { height: 54px; border-radius: 9px; background: var(--surface); display: flex; align-items: center; justify-content: center; color: var(--ink-muted); background-size: cover; background-position: center; }
-.seg-thumb.dots { background-image: radial-gradient(circle, var(--brand) 1.2px, transparent 1.6px); background-size: 8px 8px; }
+.seg-thumb.dots { background-image: radial-gradient(circle, var(--dots, var(--brand)) 1.2px, transparent 1.6px); background-size: 8px 8px; }
 
 /* ------------------------------------------------------- wide home */
 

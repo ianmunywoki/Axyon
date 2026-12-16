@@ -85,8 +85,10 @@ function BillView() {
               <Wallet size={16} aria-hidden />
               <span>Paid {formatDate(b.payment.date)} by {b.payment.channel === 'mpesa' ? 'M-Pesa' : 'bank'}{b.payment.reference ? <> · <span className="mono">{b.payment.reference}</span></> : null}<span className="muted"> · recorded by {b.payment.by}</span></span>
             </div>
-          ) : can('bills:approve') ? (
+          ) : b.canPay ? (
             <button className="btn btn-primary btn-block" onClick={() => setPaying(true)}><Wallet size={16} aria-hidden /> Record payment</button>
+          ) : can('bills:approve') && b.recordedByYou ? (
+            <p className="small muted">You recorded this bill, so someone else records paying it.</p>
           ) : (
             <p className="small muted">Paying bills needs payment approval rights. Ask the owner.</p>
           )}

@@ -3,7 +3,7 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError } from '../errors.js';
 import type { Session } from '../services/auth.js';
-import { fileSpace, freeFileSpace, listAttachments, MAX_FILE_BYTES, readAttachment, removeAttachment, searchAttachments, tooLarge, uploadAttachment, type UploadInput } from '../services/attachments.js';
+import { fileSpace, freeFileSpace, setPersonDailyShare, listAttachments, MAX_FILE_BYTES, readAttachment, removeAttachment, searchAttachments, tooLarge, uploadAttachment, type UploadInput } from '../services/attachments.js';
 import { dispositionName } from '../services/filetype.js';
 import type { Actor } from '../services/permissions.js';
 import { queryText } from '../services/validate.js';
@@ -73,6 +73,7 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: Deps, h: At
   // The company's space for files: who uses it, and freeing what removed and long-waiting files hold. The owner alone.
   app.get(`${base}/space`, async (req) => inCompany(req, (sql, actor) => fileSpace(sql, deps, actor)));
   app.post(`${base}/space/free`, async (req) => inCompany(req, (sql, actor) => freeFileSpace(sql, deps, actor)));
+  app.put(`${base}/space/daily-share`, async (req) => inCompany(req, (sql, actor) => setPersonDailyShare(sql, deps, actor, (req.body ?? {}) as { bytes?: unknown })));
 
   app.get(`${base}/:attachmentId/file`, {
     onRequest: async (req) => {
