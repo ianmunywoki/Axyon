@@ -35,8 +35,8 @@ export type DotSpacing = keyof typeof DOT_SPACINGS;
 
 /** The CSS variables that draw the dots at a size and spacing. Anything unknown falls back to medium and normal. */
 export function dotVars(size?: string, spacing?: string): Record<string, string> {
-  const s = DOT_SIZES[(size && size in DOT_SIZES ? size : 'medium') as DotSize];
-  const gap = DOT_SPACINGS[(spacing && spacing in DOT_SPACINGS ? spacing : 'normal') as DotSpacing];
+  const s = DOT_SIZES[(size && Object.hasOwn(DOT_SIZES, size) ? size : 'medium') as DotSize];
+  const gap = DOT_SPACINGS[(spacing && Object.hasOwn(DOT_SPACINGS, spacing) ? spacing : 'normal') as DotSpacing];
   return { '--dot-r': `${s.r}px`, '--dot-fade': `${s.fade}px`, '--dot-gap': `${gap}px` };
 }
 

@@ -1000,3 +1000,87 @@ Ian, 17 Dec 2026 (AP-014): "For the libraries, updates to what's best according 
     - Move it with production.
   - **TypeScript 5.9 → 7.0 (also in 9).** The native compiler is a separate, tested move.
 - **Still to do**: plan the PostgreSQL move (17 → 18 or 19) with hosting; then lift the two holds.
+
+## 2026-12-17 · Payroll rules from official sources, and Company look polish
+
+Ian, 17 Dec 2026 (Approvals AP-015): build everything waiting; Axyon's payroll follows official sources until a CPA reviews it. On Company look: the save button "should be at the bottom so that after you've done reviewing everything, it can be easily seen that you're saving", and the dots "should also be customizable". Branch `axyon/payroll-rules`, migration `0025_payroll_rules.sql`. The research is `payroll_rules_2026-12.md` (17 Dec 2026, 13 gaps, D1 to D13).
+
+### Payroll: what changed
+
+The rule pack is now **`KE-PAYROLL-2026.03`** (`packages/ledger/src/rules/kenya-payroll.ts`), still `draft-unreviewed`. It replaces 2026.02 for the same months (February 2026 to January 2027): the law and the rates are the same; what changed is how Axyon handles the special cases. An approved run keeps the figures and the pack id it was approved with. A draft worked out again moves to 2026.03.
+
+- **D2, non-residents.** A person's pay says whether they are resident in Kenya for tax (default: resident). Only residents get personal relief and insurance relief.
+- **D1, a second job.** A person's pay says whether this is their main job or a second one (default: main). A second job gets no personal relief and is taxed at **35% of all taxable pay**. This is marked in the pack as "per KRA P10 template, accountant to confirm": the rate is what KRA's own P10 workbook applies to a "Secondary Employee", not a figure read in the Income Tax Act. The pay form, the pay run's notes and the payslip all say so. A person saved before with "no personal relief here" (which meant a second job) becomes a second job in the migration, so their PAYE goes up from the banded amount to 35%.
+- **D5, disability.** A person's pay holds KRA's exemption certificate: its number and the day it runs out. With a valid certificate the first **KES 150,000** of the month's taxable pay is not taxed, taken off after the other deductions, as KRA's workbook does. The amount is confirmed from two official sources (below). A certificate counts for a month only if it is valid to the month's last day; one that has run out gives no exemption, and the pay run says so by name.
+- **D6, post-retirement medical fund and mortgage interest.** Optional monthly amounts, deducted before tax up to **KES 15,000** and **KES 30,000**. They only lower the tax; Axyon does not take them from pay. A note field says which documents were seen; the employer keeps the documents.
+- **D10, contracted-out NSSF Tier II.** A company setting on the Payroll page ("Where NSSF Tier II goes"). When on, each pay run owes Tier II (the employee's and the employer's) to the company's pension scheme on its own line (new account 2127, new payment kind), and NSSF's return file shows Tier I only. The setting changes where statutory money is sent, so **only the company's owner changes it**, in the API and in the database; everyone who sees payroll sees it. A change reaches a draft run when it is worked out again, and changes what the approver signs.
+- **D3, the housing levy's due date.** The ninth working day of the following month, counting neither weekends nor Kenyan public holidays (14 Jan 2027 for December; 11 Feb for January). The pay run's "What this run owes", Home's calendar (the levy now has its own mark, with what is still owed on it) and the Payroll page all use it. PAYE, SHIF, NSSF and NITA stay on the 9th.
+- **Public holidays** (`packages/ledger/src/rules/kenya-holidays.ts`): 2026 and 2027, each day with its basis (named in the Act, gazetted, or the Monday after a holiday on a Sunday). **Only certain days are counted.** The 2027 Idd days and the 2027 election day are listed as pending and not counted until gazetted: counting fewer holidays can only make a due date earlier, never later. For a year the list doesn't cover, Home shows the levy on the 9th (always early enough) and a pay run is refused anyway (no rule pack).
+- **D11, rounding.** The housing levy return's total is rounded **up** to whole shillings; nobody's own amount changes. The run owes the rounded total, the journal posts it, and the employer bears the difference (under one shilling, to the employer's housing levy expense). A new "Housing levy" file follows sheet M of KRA's workbook and ends on the rounded total.
+- **The P10 file** now carries each person's residential status, type of employee, disability (with the certificate number and the exemption), post-retirement medical fund and mortgage interest. Still marked "to verify".
+
+### Sources (each checked 17 Dec 2026)
+
+- KRA, *Step by Step Guide for the Simplified PAYE Return*. https://www.kra.go.ke/images/publications/STEP-BY-STEP-GUIDE-FOR-THE-SIMPLIFIED-PAYE-RETURN.pdf Read in full by the builder: personal relief "for the resident primary employees"; PRMF "up to Kshs. 15,000 per month"; mortgage interest "up to a maximum of Kshs. 30,000"; the fields of the return's employee sheet.
+- KRA, *P10 return template* v26.0.9 (Excel workbook). https://www.kra.go.ke/images/publications/P10_Return_XLSM-26.0.9-Updated.xlsm Read by the builder: the macro `getTotalTaxPayble` (secondary employee, 35% from July 2023); sheet C (disability exemption 150,000, taken off after the other deductions); sheet M (housing levy total = ROUNDUP).
+- KRA public notice, 11 Mar 2024, *Income Tax Exemption for Persons with Disability*. https://www.kra.go.ke/news-center/public-notices/2095-income-tax-exemption-for-persons-with-disability Read by the builder: the first KES 1,800,000 a year (150,000 a month); employers "should effect the tax exemption in the payroll".
+- KRA public notice, 19 Dec 2024, *Amendments to PAYE Computation Pursuant to the Tax Laws (Amendment) Act, 2024*; KRA public notice, 6 Oct 2025, *Guidance on Employer Obligations in Applying Income Tax Deductions, Reliefs and Exemptions*; KRA public notice, 21 Mar 2024, *Collection of Affordable Housing Levy* (ninth working day); NSSF, *Notice to Employers: Year 4 (2026)*; *NSSF Act No. 45 of 2013*, s.21 (contracting out). Read for the research of 17 Dec, not again by the builder. Links are in the rule pack's source list.
+- Public holidays: *Public Holidays Act* (Cap. 110), Kenya Law, version of 26 Apr 2024, https://new.kenyalaw.org/akn/ke/act/1912/21/eng@2024-04-26 (**not read**: the site answered without a page); WageIndicator Kenya, *Annual leave and holidays*, https://wageindicator.org/en-ke/work-in-kenya/labour-law/annual-leave-and-holidays (the days, the Sunday rule); Business Radar Kenya, *Kenya public holidays 2026 and 2027* (the dates; Gazette Notices 3955 of 18 Mar 2026 and 7653 of 25 May 2026, as it reports them); The Standard, 25 May 2026 (Idd-ul-Adha on 27 May) and March 2026 (Idd-ul-Fitr on 20 March); Citizen Digital, April 2024 (Mazingira Day). Links are in `kenya-holidays.ts`.
+
+### Company look
+
+- **Save.** "Save look" moved from the top right to a bar at the end of the form, with "Undo changes" beside it and what saving said in the same bar. While there are unsaved changes the bar stays at the bottom of the window (frosted; no motion with reduced motion). It is shown only to the owner or the brand manager.
+- **Dots.** Dot size (small, medium, large) and dot spacing (tight, normal, airy), beside the dot colour, shown at once in the live preview. Stored in `company_branding` (`pattern_dot_size`, `pattern_spacing`, each with a check; defaults medium and normal are the look of 0024) and fed to the CSS through variables. Owner or brand manager only, like the rest of the look: the API, and the existing database trigger.
+
+### Security
+
+- No new module and no change to any role. One new route pair, `GET/PUT /payroll/settings`: read with `payroll:view`, written by the company's owner alone (403 before the body is read), both in `inCompany`, both in the access matrix.
+- `payroll_settings`: row-level security enabled and forced; every member of the company reads, only the owner writes and only as themself; no delete; granted to `axyon_app` only.
+- A disability certificate is health data. It lives on `employee_pay`, which only `payroll:view` and the employee themself can read (0016). The audit log says that someone's tax details changed, never what to.
+- Nothing the client sends reaches CSS: size and spacing are one of three words, checked in the API and the database, and mapped to figures in the web.
+
+### Migration 0025
+
+New columns with defaults on `employee_pay` and `company_branding`; a wider check on `payroll_payments.kind`; the `payroll_settings` table; account 2127 for every company; column grants. Forward-safe: code from before it never writes or reads the new columns. `personal_relief` is kept in step for that older code. Rollback: revert the code and leave 0025 applied.
+
+### Tests
+
+918 before. New: `ledger/test/kenya-payroll-rules.test.ts` (each rule, the journal, the holidays, the dates around them), `api/test/payroll-rules.test.ts` (a person's tax details and every refusal; the settings by role, other company and the database as `axyon_app`; one pay run that uses every rule through to the journal, what it owes, the P10, NSSF and housing levy files and Home; the look; 0025 applied by an ordinary owner over existing pay), `web/test/payroll-rules.test.ts`. The count after is in the pull request.
+
+### For Ian
+
+- **A second job now pays 35% flat.** Anyone you had marked "not their main job" moves from banded tax without relief to 35% of taxable pay. Nobody at RADD is marked so today unless you set it. An accountant should confirm the rule.
+- **Insurance relief for a second job** is still given to residents (the brief names residence only). No screen collects insurance premiums yet, so nothing changes in practice.
+- **A certificate that runs out mid-month gives no exemption that month.** The stricter reading; the pay run names the person so the renewed certificate can be recorded first.
+- **Only the owner sets where NSSF Tier II goes.** Say if the Accountant or HR should too.
+- **Unconfirmed holidays are not counted**, so a levy date may show a day early in March, May and August 2027 until the gazette notices are added. Paying on the day shown is never late.
+- **The rounding of the housing levy** (under a shilling a month) is the company's cost, not taken from anyone's pay.
+
+### Not verified
+
+- The Public Holidays Act's own text, and the Kenya Gazette notices for 2026 (news and summaries only).
+- Whether the mortgage limit of KES 30,000 is a month's (the guide doesn't say; the notice of 19 Dec 2024 and the research read it so).
+- Where the simplified P10 sheet puts the exemption certificate number and the exemption amount (the older workbook's sheet C has them); the newer simplified workbook was not found.
+- When contracted-out Tier II is due to the scheme (shown as "as your scheme's rules say"), and what NSSF's return should show for it.
+- Whether a due date on a weekend moves (9 Jan 2027 is a Saturday). Axyon shows the 9th.
+- The pages were type-checked and built, not opened in a browser (no dev server on the shared machine): the save bar, the dot controls, the pay form's tax section, the settings card.
+- Everything ran on PGlite, not PostgreSQL 17.
+
+### Still to do
+
+Not fixed in this part, with the research's confidence and the question for the accountant:
+
+- **D4, pension limit** (medium). PwC lists 30% of pensionable income beside KES 30,000; KRA's guide gives only KES 30,000. *Does Income Tax Act s.22A still carry a 30% limit, and should Axyon apply the lower of the two?*
+- **D7, non-cash benefits, meals, per diem** (high). Not handled. *Which benefits do our clients give, and are the KES 5,000 rules (benefits taxed in full above it; meals exempt up to it) and KES 10,000 a day for per diem applied as KRA's guide describes?*
+- **D8, gratuity** (high). Not handled. *How should the two exemptions (a contract of three years or more with gratuity up to 31% of emoluments; KES 360,000 a year into a registered scheme) be applied month by month?*
+- **D9, NSSF base** (medium). The Act's "wages" leaves out fluctuating emoluments; Axyon uses all gross pay, overtime and bonus included. *Should NSSF be worked out on fixed pay only?*
+- **D12, HELB becoming TEFA** (medium, news). No due date or liability type. *What is HELB's deadline today, and when does the Tertiary Education, Placement and Funding Act 2026 start?*
+- **D13, minimum wage** (medium, news). Not checked against LN 108 of 2026. *Which wage order and area apply to each client, so Axyon can warn?*
+
+Also:
+
+- An accountant's review of the whole pack, the second-job rule first. The pack's `openQuestions` lists what to ask, including whether non-residents and second jobs still deduct pension before tax (KRA's older workbook allows it only to resident primary employees).
+- Add the 2027 Idd days and election day when gazetted, and 2028's holidays with the next rule pack. NSSF Year 5 (from 1 Feb 2027) needs a new pack: February is refused until then.
+- Leave still counts public holidays as working days (`leaveDays`); the list now exists to fix it.
+- A screen for insurance premiums and other pension contributions (the rule pack already handles both).
+- The look page drops unsaved changes when a logo or picture is uploaded (as before this change).
