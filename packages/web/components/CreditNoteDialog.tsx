@@ -4,6 +4,7 @@ import { applyRate, rulesFor, vatRate } from '@axyon/ledger';
 import { FileMinus, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, type CreditNoteDetail, type InvoiceDetail } from '@/lib/api';
+import { CREDIT_REASONS } from '@/lib/etims';
 import { formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { ErrorNote } from './ErrorNote';
 
@@ -25,6 +26,9 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
   const [date, setDate] = useState(todayIso());
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // When the invoice went to KRA through eTIMS, the credit note goes too, with KRA's reason for it.
+  const viaEtims = !!invoice.etims?.submission && invoice.etims.submission.mode === invoice.etims.mode;
+  const [etimsReason, setEtimsReason] = useState('');
 
   useEffect(() => {
     const d = ref.current;
@@ -64,13 +68,14 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (reason.trim().length < 3) return setError('Say why the invoice is being credited. It is printed on the credit note.');
+    if (viaEtims && !etimsReason) return setError('Choose KRA’s reason for the credit note. It goes to eTIMS with it.');
     if (!effect.ok) return setError(mode === 'lines' ? 'Enter amounts before VAT, no more than each line and in total no more than what is owed.' : 'Nothing is owed on this invoice.');
     setBusy(true);
     setError(null);
     try {
       const body = mode === 'full'
-        ? { date, reason: reason.trim(), full: true }
-        : { date, reason: reason.trim(), lines: amounts.map((a, i) => ({ line: i, net: parseMoney(a) })).filter((l) => l.net) };
+        ? { date, reason: reason.trim(), full: true, ...(viaEtims ? { etimsReason } : {}) }
+        : { date, reason: reason.trim(), lines: amounts.map((a, i) => ({ line: i, net: parseMoney(a) })).filter((l) => l.net), ...(viaEtims ? { etimsReason } : {}) };
       const note = await api<CreditNoteDetail>(`/v1/companies/${companyId}/invoices/${invoice.id}/credit-notes`, { method: 'POST', body });
       onIssued(note);
     } catch (err) {
@@ -116,6 +121,15 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
             <input className="input" type="date" value={date} min={invoice.issueDate} max={todayIso()} onChange={(e) => setDate(e.target.value)} required />
           </label>
         </div>
+        {viaEtims && (
+          <label className="field">
+            <span className="label">KRA’s reason (this credit note goes to eTIMS with its invoice)</span>
+            <select className="select" value={etimsReason} onChange={(e) => setEtimsReason(e.target.value)} required>
+              <option value="">Choose…</option>
+              {CREDIT_REASONS.map((r) => <option key={r.code} value={r.code}>{r.name}</option>)}
+            </select>
+          </label>
+        )}
         <div className="soft-box" style={{ fontSize: 13 }}>
           Owed goes from <b className="figure">{formatMoney(invoice.outstanding)}</b> to <b className="figure">{formatMoney(Math.max(0, invoice.outstanding - effect.gross))}</b>
           {effect.vat > 0 && <> · output VAT falls by about <span className="figure">{formatMoney(effect.vat)}</span></>}

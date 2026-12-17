@@ -212,6 +212,16 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/settings/limits`,
       });
     }
+    if (a.kind === 'etims_waiting') {
+      out.push({
+        id: 'etims_waiting',
+        tone: a.tone,
+        title: a.failed ? `${counted(a.failed, 'document')} couldn’t reach KRA` : `${counted(a.count!, 'document')} waiting to go to KRA`,
+        detail: `${a.failed && a.count! > a.failed ? `And ${a.count! - a.failed} waiting · ` : ''}eTIMS · ${a.sentToday ? `${a.sentToday} sent today` : 'none sent today'}`,
+        verb: a.failed ? 'See why' : 'Send now',
+        href: `${base}/invoices/etims`,
+      });
+    }
     if (a.kind === 'roles_review') {
       out.push({
         id: 'roles_review',

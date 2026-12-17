@@ -1,5 +1,6 @@
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
+import { catalogueKra } from './etims.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { audit, lockCompany } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -335,6 +336,8 @@ export interface CatalogueItemInput {
 }
 
 type ItemRow = { id: string; name: string; description: string | null; unit: string | null; unit_price_minor: string; vat: string; revenue_account: string; division: string | null; active: boolean };
+/** KRA's codes on an item, for eTIMS (services/etims.ts sets them). */
+type ItemKraRow = { etims_item_class: string | null; etims_item_type: string | null; etims_pkg_unit: string | null; etims_qty_unit: string | null; etims_tax_type: string | null; etims_origin: string | null; etims_item_code: string | null };
 
 const toItem = (r: ItemRow) => ({
   id: r.id,
@@ -350,12 +353,13 @@ const toItem = (r: ItemRow) => ({
 
 export async function listCatalogue(sql: Sql, actor: Actor, opts: { all?: boolean } = {}) {
   assertCan(actor, 'invoices', 'view');
-  const { rows } = await sql.query<ItemRow>(
-    `select id, name, description, unit, unit_price_minor::text as unit_price_minor, vat, revenue_account, division, active
+  const { rows } = await sql.query<ItemRow & ItemKraRow>(
+    `select id, name, description, unit, unit_price_minor::text as unit_price_minor, vat, revenue_account, division, active,
+            etims_item_class, etims_item_type, etims_pkg_unit, etims_qty_unit, etims_tax_type, etims_origin, etims_item_code
        from catalogue_items where active or $1::boolean order by lower(name)`,
     [Boolean(opts.all)],
   );
-  return rows.map(toItem);
+  return rows.map((r) => ({ ...toItem(r), kra: catalogueKra(r) }));
 }
 
 async function cleanItem(sql: Sql, input: CatalogueItemInput, current?: ReturnType<typeof toItem>) {

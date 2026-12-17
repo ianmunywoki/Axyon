@@ -299,6 +299,16 @@ describe('the access matrix', () => {
     ['GET', '/approval-limits', { any: ['controls:edit', 'controls:approve', 'journals:view', 'journals:create'] }],
     ['POST', '/approval-limits/journal/changes', 'controls:edit', {}], ['POST', `/approval-limits/changes/${X}/decision`, 'controls:approve', {}],
     ['POST', `/approval-limits/changes/${X}/withdraw`, 'member'],
+    // eTIMS: the connection is the company owner's alone. KRA's lists, the queue and what KRA returned are seen
+    // with the invoices; codes on services are kept with invoices:edit; sending and the manual number need invoices:create.
+    ['GET', '/settings/etims', 'owner'], ['PUT', '/settings/etims', 'owner', { mode: 'unknown' }], ['PUT', '/settings/etims/key', 'owner', {}],
+    ['POST', '/settings/etims/initialise', 'owner', {}], ['POST', '/settings/etims/test', 'owner', {}],
+    ['GET', '/etims/codes', 'invoices:view'], ['GET', '/etims/item-classes?q=software', 'invoices:view'],
+    ['POST', '/etims/codes/refresh', (r) => r.isOwner || has(r, 'invoices:edit')],
+    ['PUT', `/catalogue/${X}/etims`, 'invoices:edit', {}], ['POST', `/catalogue/${X}/etims/register`, 'invoices:edit'],
+    ['GET', '/etims/submissions', 'invoices:view'], ['POST', '/etims/send', 'invoices:create'], ['POST', `/etims/submissions/${X}/retry`, 'invoices:create'],
+    ['PUT', `/invoices/${X}/etims-number`, 'invoices:create', {}], ['PUT', `/invoices/${X}/etims-rate`, 'invoices:create', {}],
+    ['PUT', `/credit-notes/${X}/etims-number`, 'invoices:edit', {}],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
@@ -364,7 +374,7 @@ describe('the access matrix', () => {
     monthEnd: ['GET', '/month-end/2026-11'], journals: ['GET', '/journals/requests'], newJournal: ['POST', '/journals', {}],
     settingsSecurity: null, settingsKeyboard: null, settingsCompany: ['GET', '/settings/company'], settingsLook: ['GET', '/settings/look'],
     settingsTeam: ['GET', '/team'], settingsRoles: ['GET', '/roles'], settingsLimits: ['GET', '/approval-limits'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
-    settingsPayments: ['GET', '/settings/payments'],
+    settingsPayments: ['GET', '/settings/payments'], settingsEtims: ['GET', '/settings/etims'], etimsQueue: ['GET', '/etims/submissions'],
   };
   const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
 

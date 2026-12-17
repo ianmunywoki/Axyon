@@ -1000,3 +1000,72 @@ Ian, 17 Dec 2026 (AP-014): "For the libraries, updates to what's best according 
     - Move it with production.
   - **TypeScript 5.9 → 7.0 (also in 9).** The native compiler is a separate, tested move.
 - **Still to do**: plan the PostgreSQL move (17 → 18 or 19) with hosting; then lift the two holds.
+
+## 2026-12-17 · eTIMS connector (KRA OSCU), ready for each company's details
+
+Ian, 17 Dec 2026 (Approvals AP-015): "get the eTIMS connector and everything so that when I'm ready, I just put in the information and continue." Branch `axyon/etims`, migration 0026. Built against a mock OSCU server only: **no call was made to any KRA address, from a test or from the build session.**
+
+- **What it is.** Axyon talks to KRA's eTIMS through the Online Sales Control Unit (OSCU), system to system. Each company connects its own device. It is **Off by default**; nothing changes for a company until its owner turns it on.
+- **Settings › eTIMS (KRA)**, for the person who registered the company only (not a partner holding the Owner role), like online payments:
+  - Mode: Off, Sandbox or Production. A mode can be turned on only once its device is set up with the PIN, branch and serial number saved.
+  - KRA PIN, branch ID (00 is the head office) and device serial number.
+  - **Initialise device** asks KRA for the device's communication key. KRA gives it once; after that it answers "already initialised". So the owner can also **type in a key** from an earlier initialisation, with the control unit (SCU) ID.
+  - **Test connection** makes one small lookup with the saved key and says what KRA answered.
+  - KRA's addresses are editable, but only to https addresses on `kra.go.ke` (checked in the API, again in the database, and again before each call). Redirects are refused. So the key can go nowhere else.
+- **The communication key**: sealed with SecretBox (AES-256-GCM, bound to the company and the mode) before it reaches the database; never sent to a browser, never in the audit log; opened only at the moment of a call. The database column takes sealed values only, and only the owner can write it.
+- **KRA's codes on what a company sells.**
+  - Each service in the services list can carry KRA's item classification, product type (service by default), packaging unit, quantity unit, tax type and country of origin, and gets a KRA item code (origin, type, units, then seven digits, as OSCU 4.19 says).
+  - One shape for stock items later: `KraItemCodes`, `cleanKraItemCodes` and `nextKraItemCode` in `services/etims.ts`, and the same seven columns (`etims_item_class`, `etims_item_type`, `etims_pkg_unit`, `etims_qty_unit`, `etims_tax_type`, `etims_origin`, `etims_item_code`). The seven digits come from one counter per company (`etims_item_seq`), whatever kind of item.
+  - KRA's code lists and item classifications are fetched and kept per company, with **Fetch from KRA**. Until then the lists printed in KRA's specification are used, and a classification code is typed by hand.
+  - Invoice lines don't point at a service, so a line is matched to a service by its name. A line that matches none goes under the company's **default KRA item** (set by the owner). With no default, the invoice waits, saying which line needs codes.
+- **Issuing.** While eTIMS is on, issuing an invoice or a credit note queues one row in `etims_submissions` in the same transaction as the document. If the row can't be written, the document isn't issued.
+  - **One sale, one submission**: unique in the database. The sender claims a row for two minutes, calls KRA outside any transaction, then records the answer. Two senders never take the same row, and a submission KRA accepted is never sent again or changed.
+  - **What KRA returns** is stored and shown on the invoice, on the client's link and on the PDF printed from either: receipt number, internal data, receipt signature, date and time, the SCU ID, and a QR code to KRA's receipt page.
+  - **Failures stay queued**, with the reason in plain words. Trouble on KRA's side (no answer, a server error, an unreadable answer) is tried again after 1, 5, 15 and 60 minutes, then 6 and 24 hours. Anything a person must fix (a refused detail, missing codes, a missing rate) waits for them.
+  - **Home** shows the owner and the Accountant how many documents haven't reached KRA, and how many went today. Sales › eTIMS lists them all.
+  - **Send now** and **Retry** need `invoices:create`. Anyone who sees an invoice sees its eTIMS details.
+  - **Credit notes** go through eTIMS only when their invoice did, in the same mode (KRA: a credit note is raised in the solution that issued the invoice). KRA's reason code is then required, and the credit note waits until the sale has reached KRA.
+  - **Other currencies**: KRA takes Kenya shillings. An invoice in another currency is reported at the rate recorded on it, entered by a person as their own or as the Central Bank's for the day. Axyon never works a rate out; without one the invoice waits. Axyon issues only in KES today, so this is ready for when it doesn't.
+  - **Sandbox and Production are kept apart**: each has its own key, its own numbers and its own address. A document queued in one mode is never sent in the other.
+- **The sender for the background worker**: `runEtimsSender(deps)` sends what is due for every company; `sendEtimsQueue(deps, companyId)` for one. Nothing starts it from here: the worker (G2-02) registers it.
+- **Manual mode stays.** Nothing existed for sales (only supplier bills carried an eTIMS number). Now an invoice or credit note can carry the number KRA's portal gave it, printed on the document, while eTIMS is off or for a document that didn't go through the connection.
+- **Choices where KRA's documents are unclear**, all in one place in `services/etims-oscu.ts`:
+  - **Addresses.** The specification gives `…/etims-api/` after the host; the Step-by-Step Guide leaves it out. The specification's is the default.
+  - **Where the PIN, branch and key travel.** The specification lists them as request fields but leaves the key out of its samples, and has an error "There is no Header information". Axyon sends all three as headers, and the PIN and branch in the body too.
+  - **The QR code's address** is not in KRA's published OSCU documents. The default is the receipt page integrators use (`…/common/link/etims/receipt/indexEtimsReceiptData?Data=` then PIN, branch and signature). It is editable.
+  - **Amounts include VAT**, as in KRA's sample: a line's taxable amount is its total with VAT. Quantity and unit price are sent only when they multiply back to the line exactly; otherwise one unit at the line's total.
+  - **Tax types**: standard B, reduced E, zero-rated C, exempt A; D (non-VAT) for every line when the company isn't VAT-registered. A VAT charge by a company that isn't registered is refused, not sent.
+  - **Fixed values**: sale type N (normal), payment type 02 (credit), status 02 (approved), for sales and credit notes alike.
+  - **People are not named to KRA**: the registration fields say "Axyon".
+  - **Lists are fetched whole** each time, not only what changed since the last fetch.
+- **Sources** (all read 17 Dec 2026):
+  - KRA, "Online Sales Control Unit (OSCU) Requirements & Communication Protocols", version 2.0, April 2023: https://www.kra.go.ke/images/publications/OSCU_Specification_Document_v2.0.pdf (initialisation 3.3.1, code lists 3.3.2, items 3.3.3, sales 3.3.6, codes 4.1 to 4.19).
+  - KRA, "eTIMS OSCU and VSCU Step-by-Step Guide", version 1.1, April 2023: https://www.kra.go.ke/images/publications/OSCU_VSCU_Step-by-Step_Guide-on-how-to-sign-up.pdf
+  - KRA, "System to System Integration": https://www.kra.go.ke/business/etims-electronic-tax-invoice-management-system/learn-about-etims/etims-system-to-system-integration
+  - The research note of 17 Dec 2026 (H-024 section 2) for the law: Tax Procedures Act s.23A, VAT Act ss.16 and 42, and KRA's guidance on foreign currency.
+- **The database too** (migration 0026): every new table has row-level security enabled and forced, with the company policy.
+  - Settings and devices: written by the company's owner alone; never deleted.
+  - Submissions: queued only in the mode eTIMS is in, by the person issuing, with the right to; a credit note only with its sale; no delete; a sent row never changes, and can't be marked sent without what KRA returned.
+  - The number from the portal and the rate: only by someone who issues (or credits) invoices, in their own name, and not once KRA has the document.
+  - KRA's lists: refreshed by the owner or someone with `invoices:edit`.
+  - `etims_companies_due()` gives the worker company ids only.
+- **Rollback**: turn eTIMS off in the settings (nothing more is sent), or revert the code. Migration 0026 can stay applied: older code reads none of it, and `public_document` only returns one more key.
+- **For Ian**:
+  - To go live you need KRA's approval for OSCU on RADD's PIN, the device serial number, and RADD's VAT status on Company details. Then: save the details, Initialise device, Test connection, Fetch from KRA, add KRA codes to the services, try Sandbox, then turn on Production.
+  - **Certification**: KRA certifies a system before it may issue in production, and a system issuing for other companies needs third-party certification (research note). The connector doesn't change that.
+  - Billing can press Send now (they issue invoices), but only the owner and the Accountant see the count on Home.
+  - Sandbox invoices are marked "test, not a tax invoice" on the document.
+- **Not verified here**:
+  - **Nothing was run against KRA's sandbox.** Every request and answer follows the published specification and a mock written from it. The first sandbox run may show differences, above all in the choices listed above.
+  - The QR code's address, and whether KRA's page opens for it.
+  - How KRA answers a second try of a sale it already has. Axyon treats "overlapped data" (994) and 921 as "check the portal", and never sends a second sale.
+  - The pages were type-checked and built, not opened in a browser. Everything ran on PGlite, not PostgreSQL 17.
+- **Still to do**:
+  - A sandbox run with RADD's details, then KRA's certification.
+  - The background worker calling `runEtimsSender` (G2-02 registers it).
+  - When KRA has a sale but Axyon lost the answer, the receipt details can't be fetched (the published specification has no lookup for sales): the owner checks the portal. Decide then how to record them.
+  - The catch-all item uses item numbers 9999901 to 9999905, kept aside from the counter.
+  - Stock items (W1-D) take the same KRA fields; stock movements and purchases to KRA (OSCU 3.3.7 and 3.3.8) are not built.
+  - The buyer's mobile number is not sent (clients' phones aren't on the invoice).
+  - A link from an invoice line to its service, instead of matching by name.
+  - Invoices in other currencies: only the rate and the reporting are built.
