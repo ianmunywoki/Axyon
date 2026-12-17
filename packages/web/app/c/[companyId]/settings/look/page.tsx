@@ -6,7 +6,8 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { BrandControlCard } from '@/components/BrandControlCard';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type Look } from '@/lib/api';
-import { AXYON_BLUE, contrastOnWhite, initials, readableShade } from '@/lib/brand';
+import { AXYON_BLUE, contrastOnWhite, dotVars, initials, readableShade } from '@/lib/brand';
+import '@/app/look.css';
 
 type ColorKey = 'primaryColor' | 'secondaryColor' | 'inkColor' | 'neutralColor';
 const SWATCHES: { key: ColorKey; label: string; hint: string }[] = [
@@ -16,6 +17,8 @@ const SWATCHES: { key: ColorKey; label: string; hint: string }[] = [
   { key: 'neutralColor', label: 'Neutral', hint: 'Background warmth' },
 ];
 const SOURCE_KEY = { primary: 'primaryColor', secondary: 'secondaryColor', ink: 'inkColor' } as const;
+const DOT_SIZE_CHOICES = [['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']] as const;
+const DOT_SPACING_CHOICES = [['tight', 'Tight'], ['normal', 'Normal'], ['airy', 'Airy']] as const;
 
 export default function CompanyLookPage() {
   const { companyId, companyName, look, refreshLook, can, logoUrl } = useCompany();
@@ -25,6 +28,8 @@ export default function CompanyLookPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  // What saving the look said, shown in the save bar at the bottom, where the button is.
+  const [saveNote, setSaveNote] = useState<{ tone: 'success' | 'critical'; text: string } | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const bgFile = useRef<HTMLInputElement>(null);
   const [bgBusy, setBgBusy] = useState(false);
@@ -35,24 +40,30 @@ export default function CompanyLookPage() {
   const action = readableShade(source);
   const set = (patch: Partial<Look>) => {
     setSaved(null);
+    setSaveNote(null);
     setDraft((d) => ({ ...d, ...patch }));
+  };
+  const undo = () => {
+    setSaveNote(null);
+    setDraft(look);
   };
 
   async function save() {
     setSaving(true);
-    setError(null);
+    setSaveNote(null);
     try {
       await api(`/v1/companies/${companyId}/settings/look`, {
         method: 'PUT',
         body: {
           primaryColor: draft.primaryColor, secondaryColor: draft.secondaryColor, inkColor: draft.inkColor, neutralColor: draft.neutralColor,
-          actionSource: draft.actionSource, warmth: draft.warmth, pattern: draft.pattern, patternStrength: draft.patternStrength, patternTone: draft.patternTone, documentFooter: draft.documentFooter ?? '',
+          actionSource: draft.actionSource, warmth: draft.warmth, pattern: draft.pattern, patternStrength: draft.patternStrength, patternTone: draft.patternTone,
+          patternDotSize: draft.patternDotSize, patternSpacing: draft.patternSpacing, documentFooter: draft.documentFooter ?? '',
         },
       });
       await refreshLook();
-      setSaved('Saved. Everyone at the company now sees this look.');
+      setSaveNote({ tone: 'success', text: 'Saved. Everyone at the company now sees this look.' });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not save the look.');
+      setSaveNote({ tone: 'critical', text: err instanceof ApiError ? err.message : 'Could not save the look. Try again.' });
     } finally {
       setSaving(false);
     }
@@ -119,6 +130,7 @@ export default function CompanyLookPage() {
     '--action': action,
     '--brand': draft.primaryColor,
     '--dots': dotsColor,
+    ...dotVars(draft.patternDotSize, draft.patternSpacing),
     '--neutral': draft.neutralColor,
     '--warmth-pct': `${Math.round(draft.warmth * 0.3)}%`,
   } as React.CSSProperties;
@@ -132,7 +144,6 @@ export default function CompanyLookPage() {
           <h1 className="title" style={{ marginTop: 8 }}>Company look</h1>
           <p className="lead" style={{ marginTop: 8 }}>Make Axyon feel like {companyName.replace(/ (Ltd|Limited)\.?$/i, '')}. Your logo and colours appear for everyone in the company, and on what clients see.</p>
         </div>
-        {admin && <button className="btn btn-primary" style={{ minHeight: 42 }} disabled={!dirty || saving} onClick={save}>{saving ? 'Saving…' : dirty ? 'Save look' : 'Saved'}</button>}
       </header>
       <ErrorNote message={error} />
       {saved && <div className="alert alert-success" role="status"><CircleCheck size={16} style={{ color: 'var(--success)' }} aria-hidden /><span>{saved}</span></div>}
@@ -214,14 +225,34 @@ export default function CompanyLookPage() {
             </div>
             <input ref={bgFile} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void uploadBackground(f); }} />
             {draft.pattern === 'dots' && (
-              <div className="field">
-                <span className="label">Dot colour</span>
-                <div className="segmented" role="group" aria-label="Dot colour">
-                  {([['axyon', 'Axyon blue'], ['brand', 'Your primary colour']] as const).map(([k, label]) => (
-                    <button key={k} type="button" aria-pressed={draft.patternTone === k} onClick={() => set({ patternTone: k })}>{label}</button>
-                  ))}
+              <>
+                <div className="field">
+                  <span className="label">Dot colour</span>
+                  <div className="segmented" role="group" aria-label="Dot colour">
+                    {([['axyon', 'Axyon blue'], ['brand', 'Your primary colour']] as const).map(([k, label]) => (
+                      <button key={k} type="button" aria-pressed={draft.patternTone === k} onClick={() => set({ patternTone: k })}>{label}</button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+                <div className="look-dots">
+                  <div className="field">
+                    <span className="label">Dot size</span>
+                    <div className="segmented" role="group" aria-label="Dot size">
+                      {DOT_SIZE_CHOICES.map(([k, label]) => (
+                        <button key={k} type="button" aria-pressed={draft.patternDotSize === k} onClick={() => set({ patternDotSize: k })}>{label}</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="field">
+                    <span className="label">Dot spacing</span>
+                    <div className="segmented" role="group" aria-label="Dot spacing">
+                      {DOT_SPACING_CHOICES.map(([k, label]) => (
+                        <button key={k} type="button" aria-pressed={draft.patternSpacing === k} onClick={() => set({ patternSpacing: k })}>{label}</button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </>
             )}
             {draft.pattern !== 'none' && (
               <label className="field">
@@ -289,7 +320,7 @@ export default function CompanyLookPage() {
               </div>
             </section>
             <section aria-label="Sign-in preview" style={{ gridColumn: 'span 5', minWidth: 0, borderRadius: 16, overflow: 'hidden', background: draft.inkColor, color: '#fff', position: 'relative', minHeight: 300, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: 22 }}>
-              {draft.pattern === 'dots' && <div aria-hidden style={{ position: 'absolute', inset: 0, backgroundImage: `radial-gradient(circle, ${dotsColor} 1.2px, transparent 1.6px)`, backgroundSize: '10px 10px', opacity: 0.45, WebkitMaskImage: 'linear-gradient(160deg, #000, transparent 65%)', maskImage: 'linear-gradient(160deg, #000, transparent 65%)' }} />}
+              {draft.pattern === 'dots' && <div aria-hidden style={{ position: 'absolute', inset: 0, backgroundImage: `radial-gradient(circle, ${dotsColor} var(--dot-r), transparent var(--dot-fade))`, backgroundSize: 'var(--dot-gap) var(--dot-gap)', opacity: 0.45, WebkitMaskImage: 'linear-gradient(160deg, #000, transparent 65%)', maskImage: 'linear-gradient(160deg, #000, transparent 65%)' }} />}
               <div style={{ position: 'relative', width: 48, height: 48, borderRadius: 12, overflow: 'hidden' }}>{logo}</div>
               <div style={{ position: 'relative' }}>
                 <div style={{ fontSize: 20, lineHeight: '26px', fontWeight: 600 }}>Sign in to {companyName.replace(/ (Ltd|Limited)\.?$/i, '')}</div>
@@ -302,6 +333,17 @@ export default function CompanyLookPage() {
           <p className="small muted">Paid, due soon and overdue keep the same colours for every company, so they always mean the same thing. The branded sign-in page goes live with your company’s own Axyon address, such as axyon.radd.co.ke.</p>
         </div>
       </div>
+
+      {/* At the end of the form; while there are changes it stays at the bottom of the window. */}
+      {admin && (
+        <div className="look-savebar" data-dirty={dirty ? 'true' : 'false'} role="group" aria-label="Save the look">
+          <span className="look-savebar-note" role="status" aria-live="polite" data-tone={saveNote?.tone}>
+            {saveNote ? saveNote.text : dirty ? 'You have changes that are not saved yet.' : 'Everything here is saved.'}
+          </span>
+          {dirty && <button type="button" className="btn btn-ghost" disabled={saving} onClick={undo}>Undo changes</button>}
+          <button type="button" className="btn btn-primary" disabled={!dirty || saving} onClick={save}>{saving ? 'Saving…' : dirty ? 'Save look' : 'Saved'}</button>
+        </div>
+      )}
     </main>
   );
 }

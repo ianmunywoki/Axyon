@@ -33,7 +33,10 @@ export default function PayRunPage() {
   if (error) return <main className="page"><ErrorNote message={error} /></main>;
   if (!data) return <PageSkeleton />;
   const { run, totals: t } = data;
-  const employerCost = t.nssfEmployer + t.housingLevyEmployer + t.nita;
+  // The housing levy return is paid in whole shillings, rounded up: the company bears the cents.
+  const rounding = t.housingLevyRounding ?? 0;
+  const toScheme = t.nssfToScheme ?? 0;
+  const employerCost = t.nssfEmployer + t.housingLevyEmployer + rounding + t.nita;
   const stillToPay = data.owed.reduce((s, o) => s + o.left, 0);
 
   async function call(path: string, method: 'POST' | 'DELETE', body?: unknown): Promise<boolean> {
@@ -65,7 +68,7 @@ export default function PayRunPage() {
     if (await call('/payments', 'POST', { ...payment, amount })) setPayment({ ...payment, kind: '', reference: '', amount: '' });
   }
 
-  async function download(kind: 'paye' | 'shif' | 'nssf') {
+  async function download(kind: 'paye' | 'shif' | 'nssf' | 'housing_levy') {
     setProblem(null);
     try {
       const file = await api<{ filename: string; csv: string }>(`${base}/returns/${kind}`);
@@ -90,7 +93,8 @@ export default function PayRunPage() {
       </div>
       <p className="lead">
         Paying {t.employees} {t.employees === 1 ? 'person' : 'people'} costs <b className="figure" style={{ color: 'var(--ink)' }}>{fig(t.gross + employerCost)}</b>: <span className="figure">{fig(t.netPay)}</span> to them,{' '}
-        <span className="figure">{fig(t.paye + t.nssfEmployee + t.nssfEmployer + t.shif + t.housingLevyEmployee + t.housingLevyEmployer + t.nita)}</span> to KRA, NSSF and SHA
+        <span className="figure">{fig(t.paye + t.nssfEmployee + t.nssfEmployer - toScheme + t.shif + t.housingLevyEmployee + t.housingLevyEmployer + rounding + t.nita)}</span> to KRA, NSSF and SHA
+        {toScheme > 0 && <>, <span className="figure">{fig(toScheme)}</span> to your pension scheme</>}
         {t.helb + t.advances + t.otherDeductions > 0 && <>, and <span className="figure">{fig(t.helb + t.advances + t.otherDeductions)}</span> in other deductions</>}.
       </p>
       <p className="small muted">
@@ -111,7 +115,9 @@ export default function PayRunPage() {
           <tbody>
             {data.lines.map((l) => (
               <tr key={l.id}>
-                <td>{l.employee.name}<span className="code" style={{ display: 'block' }}>{l.employee.number}{l.detail.days && l.detail.days.worked < l.detail.days.inMonth && ` · ${l.detail.days.worked} of ${l.detail.days.inMonth} days`}{!l.employee.kraPin && <span style={{ color: 'var(--warning-ink)' }}> · no KRA PIN</span>}</span></td>
+                <td>{l.employee.name}<span className="code" style={{ display: 'block' }}>{l.employee.number}{l.detail.days && l.detail.days.worked < l.detail.days.inMonth && ` · ${l.detail.days.worked} of ${l.detail.days.inMonth} days`}
+                  {l.detail.tax.employment === 'secondary' && ' · second job'}{l.detail.tax.resident === false && ' · non-resident'}{(l.detail.tax.disabilityExemption ?? 0) > 0 && ' · disability exemption'}
+                  {!l.employee.kraPin && <span style={{ color: 'var(--warning-ink)' }}> · no KRA PIN</span>}</span></td>
                 <td className="num figure">{formatMoney(l.gross)}</td>
                 <td className="num figure">{formatMoney(l.paye)}</td>
                 <td className="num figure">{formatMoney(l.nssf)}</td>
@@ -133,7 +139,9 @@ export default function PayRunPage() {
           </tfoot>
         </table>
       </div>
-      <p className="small muted">On top, the company pays NSSF {formatMoney(t.nssfEmployer)}, housing levy {formatMoney(t.housingLevyEmployer)} and NITA {formatMoney(t.nita)}.</p>
+      <p className="small muted">On top, the company pays NSSF {formatMoney(t.nssfEmployer)}, housing levy {formatMoney(t.housingLevyEmployer)} and NITA {formatMoney(t.nita)}.
+        {rounding > 0 && <> KRA takes the housing levy in whole shillings, so the total is rounded up by {formatMoney(rounding)}, which the company pays.</>}
+        {toScheme > 0 && <> NSSF Tier II ({formatMoney(toScheme)}, from staff and the company together) goes to your pension scheme, not to NSSF.</>}</p>
 
       {(data.items.length > 0 || data.can.change) && (
         <section className="card stack">
@@ -184,7 +192,7 @@ export default function PayRunPage() {
               <tbody>
                 {data.owed.map((o) => (
                   <tr key={o.kind}>
-                    <td>{o.name}</td><td className="small">{o.dueDate ? formatDate(o.dueDate) : '–'}</td>
+                    <td>{o.name}</td><td className="small">{o.dueDate ? formatDate(o.dueDate) : o.kind === 'pension_scheme' ? 'As your scheme’s rules say' : '–'}</td>
                     <td className="num figure">{formatMoney(o.owed)}</td><td className="num figure">{formatMoney(o.paid)}</td>
                     <td className="num figure" style={{ fontWeight: o.left ? 600 : undefined }}>{o.left ? formatMoney(o.left) : 'Paid'}</td>
                   </tr>
@@ -206,6 +214,7 @@ export default function PayRunPage() {
               <button className="btn btn-primary" disabled={busy}>Record payment</button>
             </form>
           )}
+          {data.owed.some((o) => o.kind === 'housing_levy') && <p className="small muted">PAYE, SHIF, NSSF and NITA are due on the 9th. The housing levy is due on the ninth working day of the month, counting neither weekends nor public holidays; paying it with the rest on the 9th is always in time.</p>}
           {data.payments.length > 0 && <p className="small muted">Paid so far: {data.payments.map((p) => `${p.name} ${formatMoney(p.amount)} on ${formatDate(p.date)}${p.reference ? ` (${p.reference})` : ''}`).join('; ')}.</p>}
         </section>
       )}
@@ -218,6 +227,7 @@ export default function PayRunPage() {
             <button className="btn" onClick={() => download('paye')}><Download size={16} aria-hidden /> PAYE (iTax P10)</button>
             <button className="btn" onClick={() => download('shif')}><Download size={16} aria-hidden /> SHIF</button>
             <button className="btn" onClick={() => download('nssf')}><Download size={16} aria-hidden /> NSSF</button>
+            <button className="btn" onClick={() => download('housing_levy')}><Download size={16} aria-hidden /> Housing levy</button>
           </div>
           <p className="small muted">Each file lists everyone’s pay and ID numbers. Every download is recorded. Keep the files safe and delete them when the return is filed.</p>
         </section>

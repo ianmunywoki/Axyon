@@ -183,6 +183,8 @@ describe('home', () => {
     expect(taxCalendar('2026-11-19', true).map((d) => [d.date, d.kind])).toEqual([
       ['2026-11-20', 'vat'],
       ['2026-12-09', 'payroll_tax'],
+      // November's housing levy: the ninth working day of December.
+      ['2026-12-11', 'housing_levy'],
       ['2026-12-20', 'vat'],
       ['2026-12-20', 'instalment_tax'],
     ]);

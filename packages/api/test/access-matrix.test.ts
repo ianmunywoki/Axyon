@@ -228,6 +228,8 @@ describe('the access matrix', () => {
     ['POST', `/payroll/runs/${X}/cancel`, 'payroll:create'], ['POST', `/payroll/runs/${X}/approve`, 'payroll:approve', {}],
     ['POST', `/payroll/runs/${X}/payments`, 'payroll:approve', {}], ['GET', `/payroll/runs/${X}/payslips/${X}`, 'payroll:view'],
     ['GET', `/payroll/runs/${X}/returns/paye`, 'payroll:export'],
+    // Payroll settings (NSSF Tier II contracted out): seen with payroll:view, changed by the company's owner alone.
+    ['GET', '/payroll/settings', 'payroll:view'], ['PUT', '/payroll/settings', 'owner', {}],
     // Pipeline.
     ['GET', '/crm/people', 'crm:view'], ['GET', '/crm/stages', 'crm:view'], ['GET', '/crm/pipeline', 'crm:view'], ['GET', '/crm/leads', 'crm:view'],
     ['GET', `/crm/leads/${X}`, 'crm:view'], ['GET', `/crm/deals/${X}`, 'crm:view'], ['GET', '/crm/activities/due', 'crm:view'],

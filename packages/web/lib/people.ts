@@ -12,7 +12,25 @@ export interface Employee {
   status: 'active' | 'on_leave' | 'left'; leftOn: string | null; leftReason: string | null; account: { userId: string; email: string | null } | null;
 }
 
-export interface EmployeePay { basicSalary: number; allowances: PayItem[]; deductions: PayDeduction[]; personalRelief: boolean; updatedAt: string }
+export interface EmployeePay {
+  basicSalary: number; allowances: PayItem[]; deductions: PayDeduction[]; personalRelief: boolean; updatedAt: string;
+  /** Resident in Kenya for tax: only residents get personal and insurance relief. */
+  resident: boolean;
+  /** Their main job, or a second job (taxed as KRA's P10 return taxes a secondary employee). */
+  employmentType: 'primary' | 'secondary';
+  /** KRA's income tax exemption certificate for a person with a disability. */
+  disabilityCertificate: { number: string; expires: string } | null;
+  /** Monthly amounts that lower the tax, up to the limits below. Not taken from pay. */
+  postRetirementMedical: number; mortgageInterest: number;
+  reliefNote: string | null;
+}
+/** The most each amount lowers taxable pay in a month, and what a certificate exempts (rule pack KE-PAYROLL-2026.03). Shown as hints: the API applies the rule pack's own figures. */
+export const TAX_LIMITS = { postRetirementMedical: 15_000_00, mortgageInterest: 30_000_00, disabilityExemption: 150_000_00 } as const;
+/** Whether a certificate still counts for a month (YYYY-MM): it must be valid to the month's last day. */
+export function certificateCovers(expires: string, month: string): boolean {
+  const last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
+  return expires >= last;
+}
 
 export interface LeaveType { code: string; name: string; daysPerYear: number; unit: 'working' | 'calendar'; statutory: boolean; basis: string }
 export interface LeaveBalance { type: string; name: string; unit: 'working' | 'calendar'; statutory: boolean; basis: string; perYear: number; earned: number; taken: number; pending: number; left: number }
@@ -42,13 +60,28 @@ export interface PayLine {
   basic: number; gross: number; nssf: number; nssfEmployer: number; shif: number; housingLevy: number; housingLevyEmployer: number; nita: number; taxablePay: number; paye: number; otherDeductions: number; net: number;
   detail: {
     earnings: PayItem[]; deductions: { label: string; kind: string; amount: number }[];
-    tax: { taxablePay: number; bands: { rate: number; onMinor: number; taxMinor: number }[]; before: number; personalRelief: number; insuranceRelief: number; paye: number; deductionsBeforeTax: number };
+    tax: {
+      taxablePay: number; bands: { rate: number; onMinor: number; taxMinor: number }[]; before: number; personalRelief: number; insuranceRelief: number; paye: number; deductionsBeforeTax: number;
+      /** From rule pack 2026.03 on; a payslip worked out before it has none of these. */
+      resident?: boolean; employment?: 'primary' | 'secondary'; pension?: number; postRetirementMedical?: number; mortgageInterest?: number;
+      disabilityExemption?: number; disabilityCertificate?: string | null;
+    };
     employer: { nssf: number; housingLevy: number; nita: number };
+    /** NSSF Tier II (the employee's and the employer's) paid to the company's own pension scheme instead of to NSSF. */
+    nssfToScheme?: number;
     /** The days of the month paid for: basic pay and allowances are for these days only. */
     days?: { from: string; to: string; worked: number; inMonth: number };
   };
 }
-export interface PayTotals { employees: number; gross: number; paye: number; nssfEmployee: number; nssfEmployer: number; shif: number; housingLevyEmployee: number; housingLevyEmployer: number; nita: number; helb: number; advances: number; otherDeductions: number; netPay: number }
+export interface PayTotals {
+  employees: number; gross: number; paye: number; nssfEmployee: number; nssfEmployer: number; shif: number; housingLevyEmployee: number; housingLevyEmployer: number; nita: number; helb: number; advances: number; otherDeductions: number; netPay: number;
+  /** The part of the NSSF above that goes to the company's pension scheme (contracted-out Tier II). */
+  nssfToScheme: number;
+  /** What rounding the housing levy return up to the shilling adds: the employer pays it. */
+  housingLevyRounding: number;
+}
+/** Payroll settings: whether NSSF Tier II goes to the company's own approved pension scheme. */
+export interface PayrollSettings { nssfTier2ContractedOut: boolean; pensionSchemeName: string | null; updatedAt: string | null; canChange: boolean }
 export interface PayRunDetail {
   run: { id: string; period: string; payDate: string; journalDate: string; status: 'draft' | 'approved' | 'cancelled'; preparedBy: string; approvedBy: string | null; approvedAt: string | null; selfApproved: boolean; version: string };
   rulePack: RulePackNote; totals: PayTotals; lines: PayLine[];

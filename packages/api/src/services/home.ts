@@ -1,3 +1,4 @@
+import { LedgerError, nthKenyanWorkingDay } from '@axyon/ledger';
 import { payrollDueByDate } from './payroll.js';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
@@ -44,9 +45,23 @@ export interface Deadline {
   date: string;
   days: number;
   title: string;
-  kind: 'payroll_tax' | 'vat' | 'instalment_tax';
+  kind: 'payroll_tax' | 'housing_levy' | 'vat' | 'instalment_tax';
   /** Still owed from approved pay runs on this date. Only sent to people who may see payroll. */
   amount?: number;
+}
+
+/**
+ * The day the housing levy for the month before `ym` is due: the ninth working day, counting neither
+ * weekends nor Kenyan public holidays (Affordable Housing Act 2024; the list in the ledger's
+ * kenya-holidays.ts). For a year the holiday list does not cover yet, the 9th: always early enough.
+ */
+export function housingLevyDueIn(ym: string): string {
+  try {
+    return nthKenyanWorkingDay(ym, 9);
+  } catch (err) {
+    if (err instanceof LedgerError) return `${ym}-09`;
+    throw err;
+  }
 }
 
 /** Kenyan statutory dates in the next `horizon` days (December year end assumed for instalment tax). */
@@ -57,7 +72,8 @@ export function taxCalendar(today: string, vatRegistered: boolean, horizon = 45)
     const ym = m.slice(0, 7);
     const month = Number(ym.slice(5, 7));
     const candidates: Deadline[] = [
-      { date: `${ym}-09`, days: 0, title: 'PAYE, SHIF, NSSF, housing levy and NITA', kind: 'payroll_tax' },
+      { date: `${ym}-09`, days: 0, title: 'PAYE, SHIF, NSSF and NITA', kind: 'payroll_tax' },
+      { date: housingLevyDueIn(ym), days: 0, title: 'Housing levy (ninth working day)', kind: 'housing_levy' },
     ];
     if (vatRegistered) candidates.push({ date: `${ym}-20`, days: 0, title: 'VAT return and payment', kind: 'vat' });
     if ([4, 6, 9, 12].includes(month)) candidates.push({ date: `${ym}-20`, days: 0, title: 'Instalment tax', kind: 'instalment_tax' });
@@ -70,10 +86,13 @@ export function taxCalendar(today: string, vatRegistered: boolean, horizon = 45)
   return out.sort((a, b) => a.days - b.days);
 }
 
-/** Put what approved pay runs still owe on the 9th it is due, for people who may see payroll. */
+/** Put what approved pay runs still owe on the day it is due, for people who may see payroll. */
 async function calendarWithPayroll(sql: Sql, actor: Actor, calendar: Deadline[]): Promise<Deadline[]> {
   const due = await payrollDueByDate(sql, actor);
-  return due.size === 0 ? calendar : calendar.map((d) => (d.kind === 'payroll_tax' && due.has(d.date) ? { ...d, amount: due.get(d.date)! } : d));
+  return calendar.map((d) => {
+    const amount = d.kind === 'payroll_tax' ? due.payrollTax.get(d.date) : d.kind === 'housing_levy' ? due.housingLevy.get(d.date) : undefined;
+    return amount ? { ...d, amount } : d;
+  });
 }
 
 export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {

@@ -407,6 +407,9 @@ export interface Look {
   patternStrength: number;
   /** The dots in Axyon's blue (default) or the company's primary colour. */
   patternTone: 'axyon' | 'brand';
+  /** How big the dots are and how far apart: the owner's choice (medium and normal to start with). */
+  patternDotSize: 'small' | 'medium' | 'large';
+  patternSpacing: 'tight' | 'normal' | 'airy';
   hasBackground: boolean;
   backgroundVersion: string | null;
   documentFooter: string | null;
