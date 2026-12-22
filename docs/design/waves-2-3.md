@@ -20,7 +20,7 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 | 8 · Report builder and budgets | Done |
 | 9 · AI agents | Done |
 | 10 · Plans and billing for tenants | Done |
-| 11 · Importers | Skeleton only (Appendix A) |
+| 11 · Importers | Done |
 | 12 to 15 · Plans, review, decisions, risks | Not started (Appendix B.6 says how) |
 | 16 and 17 · Not verified, sources | Done |
 | Appendix A · Every part at a glance | Done |
@@ -1491,7 +1491,143 @@ One builder: **12.5 days**. TB-4 and TB-5 can run beside TB-2 and TB-3 with a se
 ---
 
 
-<!-- S11 -->
+## 11. Wave 3 · Importers
+
+### 11.1 Scope
+
+- **In the first build**: bringing a company's opening position from QuickBooks Online, from Odoo, or from any system through a generic column mapper: the chart of accounts (as a map onto Axyon's), customers, suppliers, items with opening stock, open invoices, open bills, and opening balances; a dry run before anything is written; posting through the ledger; every batch reversible.
+- **Deferred**: connecting to QuickBooks' or Odoo's API (11.2); past transactions (history); payroll history; fixed assets with their accumulated depreciation (entered through 0029's opening-asset screen for now); attachments.
+
+### 11.2 Files first, not an API
+
+The person exports lists and reports from the old system. The browser reads the files and sends rows of text, exactly as the statement import does (the 10 Dec paper, 5.3; `.xlsx` through G2-15's reader). The server never receives a file.
+
+Why not the APIs now:
+
+- An API connection means holding another company's accounting credentials. A one-off move does not justify that.
+- Neither vendor's developer pages could be read on 17 Dec (section 16), so nothing about their limits, approval steps or record shapes is verified.
+- Files work for every edition and version, and the person can see what they are handing over.
+
+**A preset** maps one export of one system onto Axyon's rows. It is found by its header signature and is data, not code. Presets are written against **real sample files**, which RADD or a first tenant must supply. Until a preset exists, the generic mapper does the same job with a few more clicks.
+
+| What Axyon needs | Asked for from QuickBooks Online (names to verify with samples) | Asked for from Odoo (to verify with samples) |
+| --- | --- | --- |
+| Accounts | The chart of accounts list | An export of the chart of accounts |
+| Customers | The customer contact list | An export of contacts marked as customers |
+| Suppliers | The supplier contact list | An export of contacts marked as vendors |
+| Items | The products and services list, with quantity on hand and cost | An export of products, with quantity on hand and cost |
+| Open invoices | The open invoices or receivables ageing detail report | An export of posted customer invoices still unpaid |
+| Open bills | The unpaid bills or payables ageing detail report | An export of posted vendor bills still unpaid |
+| Balances | The trial balance at the cutover date | The trial balance at the cutover date |
+
+### 11.3 Data model
+
+Built on 0013 (`import_batches`, `document_number_floors`) and `services/imports.ts`.
+
+| Table (part) | Change | Rules |
+| --- | --- | --- |
+| `import_runs` (IM-1) | id, company, source (`axyon_csv`, `quickbooks_online`, `odoo`, `generic`), cutover date, status (`open`, `finished`, `reversed`), the state of each step, `created_by`, times | One open run at a time. `settings:edit` |
+| `import_batches` (exists) | adds `run_id`; kind gains `account_map`, `suppliers`, `items`, `bills`; the reversal columns apply to every kind | The check that only opening balances can be reversed is replaced (IM-1 owns this constraint) |
+| `import_batch_items` (IM-1) | batch, company, record type (`client`, `supplier`, `item`, `invoice`, `bill`, `account`, `stock_movement`, `journal_entry`), record id, journal entry id (when one was posted) | Insert only. Every row a batch adds is listed here, which is what makes reversal exact |
+| `import_account_map` (IM-1) | company, run, source code, source name, Axyon account code, `created_account` | An Axyon account must exist or be added in this step, with a type and statement line from Axyon's list, so the reporting framework's mapping is never broken |
+| `import_profiles` (IM-1) | company, source, kind, header signature, mapping, version, saved by | The generic mapper's memory, like statement profiles |
+| `bills` (exists) | adds `import_batch_id` | As invoices have today |
+| `suppliers`, `catalogue_items` or stock items (exist) | add `import_batch_id` | |
+
+### 11.4 The steps, and what each posts
+
+A run walks the steps in this order. Each is "check, then confirm" as today: the preview shows every row as add, already there, or to fix; confirming sends the same rows with the preview's fingerprint; the server checks again under the company lock; everything is written in one transaction.
+
+| Step | What it writes | Postings | Checks before confirm |
+| --- | --- | --- | --- |
+| 1 Account map | The map, and any accounts added | none | Every source account that carries a balance is mapped. Receivables, payables, VAT, bank and inventory map to Axyon's own control accounts |
+| 2 Clients | As today | none | As today (number, PIN, duplicates) |
+| 3 Suppliers | Supplier rows | none | PIN format; duplicates by PIN or by name and country |
+| 4 Items | Catalogue or stock items; opening quantities as stock movements of kind opening, when stock is on | Per item with a quantity: Dr inventory, Cr 3400 Opening balance equity, at the given cost | Stock must be switched on for quantities; costs present; KRA item codes optional |
+| 5 Open invoices | As today, plus USD rows (3.5.8) | Per invoice: Dr 1100, Cr 3400, as today | As today |
+| 6 Open bills | Bill rows, status unpaid, marked as brought in | Per bill: Dr 3400, Cr 2000 Trade payables, on the bill's date. Not a cost and no input VAT: those were in the earlier books | Supplier exists; number unique per supplier; KES only |
+| 7 Opening balances | One journal at the cutover date, as today | The balances, **leaving out** 1100, 2000 and inventory, which the steps above already posted, and clearing their side of 3400 | Debits equal credits. Receivables equal the invoices brought in (exists). **Payables equal the bills brought in. Inventory equals the stock brought in.** Nothing dated after the cutover |
+
+After step 7 the run shows one page: the old system's trial balance beside Axyon's at the cutover date, account by account, with every difference named. "Finish" is offered only when they agree.
+
+### 11.5 Reversing a batch
+
+- Any batch can be reversed, **latest first within its run**, by the company's owner, with a reason.
+- Refused when something rests on it: a payment or credit note on an imported invoice; a payment on an imported bill; any document, deal, project or request naming an imported client or supplier that was not itself part of the batch; a stock movement after an imported item's opening; a locked period. The message names what to undo first.
+- What it does: posts a reversing entry for each entry the batch posted (each entry can be reversed once; the ledger enforces it); marks invoices and bills `void` with "brought in by mistake, reversed on …"; archives clients, suppliers and items; marks the batch reversed. Nothing is deleted.
+- Reversing a whole run is reversing its batches in turn.
+
+### 11.6 Permissions
+
+- A run and each step: `settings:edit`, plus the right to make what the step writes, as today (`clients:create`, `bills:create` for suppliers and bills, `inventory:create` for items, `invoices:create`, `journals:create`). Opening balances: the company's owner (the open question in DECISIONS, 10 Dec, is settled this way in W3-D19).
+- Reversing a batch: the company's owner.
+- No new module. No new duty pair: `company-settings` already names this as privileged. No co-signed limit.
+
+### 11.7 Security plan
+
+| Risk | Control |
+| --- | --- |
+| A hostile file | The server gets rows of text, never a file. Limits as today: 5,000 rows, cell lengths, 2 MB, rate limits per person |
+| Formula injection | A cell starting with `=`, `+`, `-` or `@` is refused for names and text fields, as the tool does today. Amount columns are parsed as numbers |
+| What was shown is not what was written | The fingerprint and counts, re-checked under the company lock |
+| The same file twice | Rows already present are found and left alone, as today; a batch that would add nothing cannot be confirmed |
+| Balances counted twice | Step 7 leaves out what steps 4 to 6 posted, and refuses when they disagree |
+| A reversal that leaves orphans | `import_batch_items` lists every row; the dependency checks; one transaction |
+| Personal data in logs and audit | Counts, totals and fingerprints only, as today |
+| Another company | `inCompany` and forced row-level security on every new table |
+
+### 11.8 How it connects
+
+- **The existing import tool**: the four kinds and their templates stay. `axyon_csv` is one more source.
+- **Statement import** (G2-10, G2-15): the browser readers and the mapping screen are shared components.
+- **Stock** (0028): opening quantities. **Bills** (0006): open bills. **USD** (3.5): open USD invoices.
+- **The setup wizard** (10.7): its fifth step opens a run.
+- **Reconciliation** (G2-14): the cutover date becomes each money account's opening date.
+
+### 11.9 Screens
+
+| Page | What it shows | The picture |
+| --- | --- | --- |
+| Settings › Bring in data | "Where are your records now?" (QuickBooks Online, Odoo, another system, Axyon's own templates), then the run | **The seven steps** as a line: done, current, to do. No other picture: this is a guided task, not a list |
+| A step | What to export from the old system, in words; drop the file; the preview table with reasons; confirm | none |
+| Map the columns (generic) | The first rows of the file with a menu over each column, and a line "Read as: …" | none |
+| Check before you finish | The two trial balances side by side with differences named | none |
+| What was brought in | Batches with counts and totals, who and when, "Reverse" | none |
+
+### 11.10 Build parts
+
+| Part | Builds | Days | Depends on | Migration | Review |
+| --- | --- | --- | --- | --- | --- |
+| IM-1 | Runs, batch items, the new kinds and their postings, reversal of any batch, the generic mapper, the final check page | 3 | W3-00, G2-15, 0028 | 0066 | Fable |
+| IM-2 | QuickBooks Online presets, from sample files | 1.5 | IM-1, samples | none | Cheaper |
+| IM-3 | Odoo presets, from sample files | 1.5 | IM-1, samples | none | Cheaper |
+
+One builder: **6 days**. IM-2 and IM-3 can run side by side.
+
+### 11.11 Tests that must exist
+
+- Each kind: preview, confirm, the same file again adds nothing, a changed file is refused at confirm.
+- Each posting line by line; the trial balance after a full run equals the source's.
+- Payables must equal bills; inventory must equal stock; each refusal named.
+- An imported bill is paid through the normal flow, with the "not the recorder" rule holding.
+- Reversal of each kind: entries reversed, records archived or voided, nothing deleted; refused with a payment, a document or a later movement on it; latest first.
+- A failure half-way leaves nothing (the database is made to fail, as the existing test does).
+- USD open invoices keep both amounts.
+- Each preset against its sample, with names and numbers replaced.
+- Permissions per step; opening balances and reversal by the owner alone; another company.
+
+### 11.12 Decisions for Ian
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| W3-D18 | Importers read exported files. No connection to QuickBooks' or Odoo's API for now | **Yes** |
+| W3-D19 | Opening balances, and reversing anything brought in, are the company's owner's alone | **Yes** |
+| W3-D20 | Bring in the opening position only, not past transactions | **Yes**. History can follow once tenants ask |
+
+**What RADD must supply**: one set of real exports from a QuickBooks Online company and from an Odoo database (the seven kinds in 11.2), with names and numbers replaced if wished.
+
+---
+
 
 <!-- S12 -->
 
