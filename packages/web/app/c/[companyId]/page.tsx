@@ -212,6 +212,30 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/settings/limits`,
       });
     }
+    if (a.kind === 'orders_to_approve') {
+      out.push({
+        id: 'orders_to_approve', tone: 'warning',
+        title: `${counted(a.count!, 'purchase order')} waiting for your approval`,
+        detail: 'Raised by someone else · nothing goes to the supplier until it is approved',
+        verb: 'See orders', href: `${base}/spend/orders`,
+      });
+    }
+    if (a.kind === 'bills_to_match') {
+      out.push({
+        id: 'bills_to_match', tone: 'warning',
+        title: a.count === 1 ? 'A bill doesn’t match its purchase order' : `${counted(a.count!, 'bill')} don’t match their purchase orders`,
+        detail: 'A price or quantity differs · it can’t be paid until someone approves it',
+        verb: 'See orders', href: `${base}/spend/orders`,
+      });
+    }
+    if (a.kind === 'stock_counts_waiting') {
+      out.push({
+        id: 'stock_counts_waiting', tone: 'warning',
+        title: `${counted(a.count!, 'stock count')} waiting for approval`,
+        detail: 'Stock changes only once the differences are approved',
+        verb: 'See counts', href: `${base}/stock/counts`,
+      });
+    }
     if (a.kind === 'roles_review') {
       out.push({
         id: 'roles_review',

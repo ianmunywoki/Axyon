@@ -95,7 +95,12 @@ export interface InvoiceLine {
   vat: VatCode;
   revenueAccount: string;
   dimensions?: Record<string, string>;
+  /** The goods item sold on this line, if any. */
+  itemId?: string;
 }
+
+/** Goods an invoice took out of stock, and how many have come back on credit notes. */
+export interface InvoiceGoods { itemId: string; name: string; unit: string | null; sold: number; returned: number }
 
 export interface Receipt {
   id: string;
@@ -224,6 +229,7 @@ export interface InvoiceDetail {
   gross: number;
   credited: number;
   creditNotes: { id: string; number: string; date: string; gross: number; reason: string }[];
+  goods?: InvoiceGoods[];
   quote: { id: string; number: string } | null;
   timeline: TimelineEvent[];
   outstanding: number;
@@ -280,6 +286,9 @@ export interface CatalogueItem {
   revenueAccount: string;
   division: string | null;
   active: boolean;
+  /** Goods (stocked or not) are kept under Stock and sold from this same list. */
+  kind?: 'service' | 'stocked' | 'non_stocked';
+  sku?: string | null;
 }
 
 export interface TrialBalanceRow {
@@ -442,7 +451,8 @@ export interface OpenInvoice {
 export interface Attention {
   kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts'
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
-    | 'roles_review' | 'limit_change_waiting';
+    | 'roles_review' | 'limit_change_waiting'
+    | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
@@ -674,12 +684,12 @@ export interface RolesData {
 }
 
 export interface LimitChange {
-  id: string; key: 'journal'; from: number; to: number; reason: string; status: 'pending' | 'applied' | 'declined' | 'withdrawn';
+  id: string; key: string; from: number; to: number; reason: string; status: 'pending' | 'applied' | 'declined' | 'withdrawn';
   soleSigner: boolean; proposedBy: string; proposedAt: string; decidedBy: string | null; decidedAt: string | null; note: string | null;
   mine: boolean; canDecide: boolean; canWithdraw: boolean;
 }
 export interface LimitsData {
-  limits: { key: 'journal'; amount: number; recommended: number }[];
+  limits: { key: string; amount: number; recommended: number }[];
   pending: LimitChange[];
   history: LimitChange[];
   canPropose: boolean;
@@ -779,6 +789,13 @@ export interface BillDetail extends BillSummary {
   flags: { code: string; message: string; amount?: number }[];
   notes: string | null;
   payment: { id: string; date: string; channel: 'bank' | 'mpesa'; reference: string | null; amount: number; wht: number; by: string } | null;
+  /** A bill made from a purchase order: whether it matches what was ordered and received. */
+  matchStatus?: 'matched' | 'needs_approval' | 'approved' | null;
+  purchaseOrder?: { id: string; number: string } | null;
+  matchFlags?: { code: string; line: number; message: string }[];
+  matchNote?: string | null;
+  matchApprovedBy?: string | null;
+  canApproveMatch?: boolean;
 }
 /** Withholding tax kept back from suppliers, due to KRA on one date (five working days after the payments). */
 export interface WhtDue { dueDate: string; amount: number; payments: number; paidOn: string[] }

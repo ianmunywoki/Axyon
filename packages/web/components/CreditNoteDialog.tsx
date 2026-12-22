@@ -21,6 +21,9 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
   const ref = useRef<HTMLDialogElement>(null);
   const [mode, setMode] = useState<'full' | 'lines'>('full');
   const [amounts, setAmounts] = useState<string[]>(() => invoice.lines.map(() => ''));
+  // Goods coming back into stock, by item: only what this invoice took out and has not had back.
+  const goods = (invoice.goods ?? []).filter((g) => g.sold - g.returned > 0);
+  const [back, setBack] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
   const [date, setDate] = useState(todayIso());
   const [error, setError] = useState<string | null>(null);
@@ -64,13 +67,21 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (reason.trim().length < 3) return setError('Say why the invoice is being credited. It is printed on the credit note.');
+    const returns: { line: number; quantity: number }[] = [];
+    for (const g of goods) {
+      const text = (back[g.itemId] ?? '').trim();
+      if (!text) continue;
+      const q = Number(text.replace(/,/g, ''));
+      if (!Number.isFinite(q) || q <= 0 || q > g.sold - g.returned) return setError(`${g.name}: between 0 and ${g.sold - g.returned} can come back.`);
+      returns.push({ line: invoice.lines.findIndex((l) => l.itemId === g.itemId), quantity: q });
+    }
     if (!effect.ok) return setError(mode === 'lines' ? 'Enter amounts before VAT, no more than each line and in total no more than what is owed.' : 'Nothing is owed on this invoice.');
     setBusy(true);
     setError(null);
     try {
       const body = mode === 'full'
-        ? { date, reason: reason.trim(), full: true }
-        : { date, reason: reason.trim(), lines: amounts.map((a, i) => ({ line: i, net: parseMoney(a) })).filter((l) => l.net) };
+        ? { date, reason: reason.trim(), full: true, returns }
+        : { date, reason: reason.trim(), lines: amounts.map((a, i) => ({ line: i, net: parseMoney(a) })).filter((l) => l.net), returns };
       const note = await api<CreditNoteDetail>(`/v1/companies/${companyId}/invoices/${invoice.id}/credit-notes`, { method: 'POST', body });
       onIssued(note);
     } catch (err) {
@@ -102,6 +113,18 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
                 <span style={{ flex: 1, minWidth: 0, fontSize: 13 }}>{l.description.split('\n')[0]}<span className="small muted figure" style={{ display: 'block' }}>Up to {formatMoney(l.net)} before VAT</span></span>
                 <input className="input mono num" style={{ width: 150 }} inputMode="decimal" placeholder="0.00" aria-label={`Credit for line ${i + 1}, before VAT`}
                   value={amounts[i]} onChange={(e) => setAmounts((a) => a.map((x, n) => (n === i ? e.target.value : x)))} />
+              </div>
+            ))}
+          </div>
+        )}
+        {goods.length > 0 && (
+          <div className="stack" style={{ gap: 8 }}>
+            <p className="small muted">Are goods coming back? Enter how many to put back into stock. Leave empty if none are (a price allowance, say).</p>
+            {goods.map((g) => (
+              <div key={g.itemId} className="row" style={{ gap: 12 }}>
+                <span style={{ flex: 1, minWidth: 0, fontSize: 13 }}>{g.name}<span className="small muted figure" style={{ display: 'block' }}>Up to {g.sold - g.returned}{g.unit ? ` ${g.unit}` : ''}</span></span>
+                <input className="input mono num" style={{ width: 150 }} inputMode="decimal" placeholder="0" aria-label={`${g.name} coming back into stock`}
+                  value={back[g.itemId] ?? ''} onChange={(e) => setBack((b) => ({ ...b, [g.itemId]: e.target.value }))} />
               </div>
             ))}
           </div>
