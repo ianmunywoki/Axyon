@@ -110,7 +110,7 @@ export default function EmployeePage() {
         {data.can.decideLeave && data.leave.requests.some((r) => r.status === 'pending') && <p className="small"><Link href={`/c/${companyId}/people/leave`}>Approve or decline waiting requests →</Link></p>}
       </section>
 
-      <EquipmentHeld companyId={companyId} employeeId={e.id} />
+      <EquipmentHeld companyId={companyId} employeeId={e.id} name={e.name} />
 
       {linked.data && <EmployeeLinks c={linked.data} companyId={companyId} firstName={e.name.split(' ')[0]!} />}
 

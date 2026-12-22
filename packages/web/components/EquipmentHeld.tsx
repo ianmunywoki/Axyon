@@ -14,7 +14,7 @@ import '@/app/assets.css';
  * it also shows what they gave back; on your own record, just what you hold now. Nothing is asked
  * for unless this person may see it.
  */
-export function EquipmentHeld({ companyId, employeeId, mine }: { companyId: string; employeeId?: string; mine?: boolean }) {
+export function EquipmentHeld({ companyId, employeeId, name: holderName, mine }: { companyId: string; employeeId?: string; /** The employee's name, for the take-back dialog. */ name?: string; mine?: boolean }) {
   const { can } = useCompany();
   const allowed = mine || can('hr:view') || can('assets:view');
   const path = !allowed ? null : mine ? `/v1/companies/${companyId}/custody/mine` : employeeId ? `/v1/companies/${companyId}/custody/employees/${employeeId}` : null;
@@ -47,7 +47,7 @@ export function EquipmentHeld({ companyId, employeeId, mine }: { companyId: stri
                 </span>
               </span>
               {!mine && data.canManage && (
-                <button className="btn btn-sm" onClick={() => setTarget({ mode: 'return', custodyId: k.id, name: k.name, holder: 'They', since: formatDate(k.assignedOn), condition: 'good' })}>Take back</button>
+                <button className="btn btn-sm" onClick={() => setTarget({ mode: 'return', custodyId: k.id, name: k.name, holder: holderName ?? 'This employee', since: formatDate(k.assignedOn), condition: 'good' })}>Take back</button>
               )}
             </li>
           ))}
