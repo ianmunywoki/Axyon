@@ -1,7 +1,7 @@
 import type { Sql } from '../db.js';
 import { forbidden, notFound } from '../errors.js';
 
-export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills', 'pettycash', 'claims', 'hr', 'payroll', 'crm', 'projects', 'controls'] as const;
+export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills', 'pettycash', 'claims', 'hr', 'payroll', 'crm', 'projects', 'controls', 'assets'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -41,6 +41,8 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       ['projects', 'view'],
       // Proposing a change to an approval limit; a second person (the owner by default) co-signs it.
       ['controls', 'edit'],
+      // The asset register: capitalising, depreciation and asking to dispose. Approving a disposal stays with the owner.
+      ['assets', 'view'], ['assets', 'create'], ['assets', 'edit'],
     ],
   },
   // Sales invoices only (accounts receivable): quotes, invoices, clients, and billing a project's time.
@@ -67,7 +69,7 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
   // Read-only books for an auditor, adviser or investor. No pipeline, projects, people or pay.
   {
     name: 'Viewer',
-    grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['bills', 'view'], ['pettycash', 'view'], ['claims', 'view'], ['journals', 'view'], ['reports', 'view']],
+    grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['bills', 'view'], ['pettycash', 'view'], ['claims', 'view'], ['journals', 'view'], ['reports', 'view'], ['assets', 'view']],
   },
   // No permissions: a seat for an employee who only sees their own record, payslips and leave.
   { name: 'Employee', grants: [] },
@@ -94,6 +96,7 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   settings: ['edit'],
   users: ['view', 'create', 'edit', 'delete'],
   controls: ['edit', 'approve'],
+  assets: ['view', 'create', 'edit', 'approve'],
 };
 
 /** Held by standard roles but checked nowhere yet. Kept as they are when the owner edits a role. */
@@ -113,6 +116,7 @@ export const DUTY_CONFLICTS: { id: string; needs: string[]; level: 'stopped' | '
   { id: 'credit-and-receive', needs: ['invoices:edit', 'payments:create'], level: 'watch', words: 'Records a client’s payment and can credit the client’s invoice.' },
   { id: 'close-own-books', needs: ['journals:create', 'reports:approve'], level: 'watch', words: 'Posts journals and locks the books after them.' },
   { id: 'cosign-own-limits', needs: ['controls:edit', 'controls:approve'], level: 'stopped', words: 'Proposes and co-signs changes to approval limits. Axyon stops anyone co-signing their own.' },
+  { id: 'dispose-own-assets', needs: ['assets:edit', 'assets:approve'], level: 'stopped', words: 'Asks to sell or write off assets and approves it. Axyon stops anyone approving their own.' },
   { id: 'manage-people', needs: ['users:edit'], level: 'privileged', words: 'Changes who can do what: give it to as few people as possible.' },
   { id: 'invite-people', needs: ['users:create'], level: 'privileged', words: 'Brings new people into the company.' },
   { id: 'company-settings', needs: ['settings:edit'], level: 'privileged', words: 'Changes company details and brings in data, opening balances included.' },

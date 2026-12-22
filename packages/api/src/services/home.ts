@@ -7,6 +7,7 @@ import { crmFollowUpsDue } from './crm.js';
 import { rolesReviewDue } from './roles.js';
 import { limitChangesWaiting } from './limits.js';
 import { readyDraftsSummary } from './recurring.js';
+import { assetAttention } from './assets.js';
 
 /**
  * Everything the Home page shows, in one request, cut to what this person may see.
@@ -263,6 +264,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   // A change to an approval limit waiting for this person's co-signature.
   const limitChanges = await limitChangesWaiting(sql, actor);
   if (limitChanges > 0) attention.push({ kind: 'limit_change_waiting', tone: 'warning', count: limitChanges });
+  // Insurance, inspection, service and warranty dates coming up, and disposals waiting for approval (Assets).
+  attention.push(...(await assetAttention(sql, actor, today)));
 
   return {
     today,
@@ -285,8 +288,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
  */
 export const ATTENTION_ORDER = [
   'payments_review', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
-  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting',
-  'due_soon', 'quotes_accepted', 'recurring_drafts', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
+  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting',
+  'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
 ] as const;
 
 /** One item per kind (the first wins), red before amber, then in ATTENTION_ORDER. */

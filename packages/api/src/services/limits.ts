@@ -13,10 +13,13 @@ import { assertAmount, isUuid, optionalText } from './validate.js';
 // change applies at once and is marked, everywhere it shows, as made by one person. Every step is in
 // the audit log; the database refuses a limit that no co-signed change stands behind (migration 0024).
 
-export const LIMIT_KEYS = ['journal'] as const;
+export const LIMIT_KEYS = ['journal', 'asset_capitalisation'] as const;
 export type LimitKey = (typeof LIMIT_KEYS)[number];
-/** Axyon's starting amounts, in cents: a manual journal of KES 250,000 or more needs a second person. */
-export const DEFAULT_LIMITS: Record<LimitKey, number> = { journal: 25_000_000 };
+/**
+ * Axyon's starting amounts, in cents: a manual journal of KES 250,000 or more needs a second person;
+ * anything costing more than KES 5,000 is an asset, and the rest a small item (Ian, 17 Dec 2026).
+ */
+export const DEFAULT_LIMITS: Record<LimitKey, number> = { journal: 25_000_000, asset_capitalisation: 500_000 };
 /** The highest limit a company may set: KES 100 million. Zero means every journal waits for a second person. */
 const MAX_LIMIT = 10_000_000_000;
 

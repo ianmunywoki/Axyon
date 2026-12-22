@@ -3,6 +3,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { audit } from './books.js';
+import { assertLeaverClear } from './equipment.js';
 import { assertCan, type Actor } from './permissions.js';
 import { EMAIL, assertAmount, assertDate, isUuid, kenyaDate, optionalBool, optionalText } from './validate.js';
 
@@ -63,6 +64,8 @@ export interface EmployeeInput {
   kraPin?: string | null; nssfNumber?: string | null; shifNumber?: string | null;
   payMethod?: string | null; bankName?: string | null; bankBranch?: string | null; bankAccount?: string | null; mpesaPhone?: string | null;
   status?: string; leftOn?: string | null; leftReason?: string | null;
+  /** Marking someone as left while they still hold company equipment: the owner's reason for going ahead. */
+  equipmentOverride?: { reason?: string } | null;
   pay?: PayInput;
 }
 export interface PayInput { basicSalary?: number; allowances?: unknown; deductions?: unknown; personalRelief?: boolean }
@@ -255,6 +258,8 @@ export async function updateEmployee(sql: Sql, deps: Deps, actor: Actor, id: str
   const before = await employeeRow(sql, id);
   if (input?.pay !== undefined) throw badRequest('INVALID_EMPLOYEE', 'Pay is changed on its own, not with the record');
   const e = cleanEmployee(input, kenyaDate(deps.now()));
+  // Nobody leaves holding company equipment, unless the owner says so and why (services/equipment.ts).
+  if (e.status === 'left' && before.status !== 'left') await assertLeaverClear(sql, actor, id, input.equipmentOverride);
   try {
     await sql.query(
       `update employees set full_name = $2, id_type = $3, id_number = $4, date_of_birth = $5::date, phone = $6, email = $7, next_of_kin_name = $8,
