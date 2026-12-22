@@ -10,7 +10,7 @@ import { moneyAccountFor } from './money-accounts.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { isUuid, kenyaDate, optionalText } from './validate.js';
-import type { JobResult, WorkerJob } from '../worker.js';
+import { runJobBody, type DueItem, type JobResult, type JobSpec } from '../worker.js';
 
 // Clients paying an invoice online, from their document link: Paystack (cards, M-Pesa through
 // Paystack) or M-Pesa directly (an STK prompt on their phone). Each company connects its own
@@ -960,34 +960,47 @@ export async function sweepAttempt(deps: Deps, companyId: string, attemptId: str
   return { before: a.status, after };
 }
 
-/**
- * The sweep of open payments (design 7.2, P1): every open attempt that is due a check, across
- * companies. Which are due is the one question asked across companies, as axyon_worker, and its
- * answer is ids alone; each attempt is then handled inside its own company. One attempt failing, or
- * one company's keys being wrong, never stops the others.
- */
-export async function sweepOpenPayments(deps: Deps, limits: { limit?: number; perCompany?: number } = {}): Promise<JobResult> {
-  // Online payments switched off on this deployment: nothing is asked of any provider (online-payments.ts).
-  if (!deps.onlinePayments) return { companies: 0, items: 0, changed: 0, errors: 0, skipped: true };
-  const due = await deps.db.run('axyon_worker', {}, async (sql) =>
-    (await sql.query<{ company_id: string; attempt_id: string }>(
-      `select company_id, attempt_id from due_payment_checks($1::timestamptz, $2::int, $3::int)`,
-      [deps.now().toISOString(), limits.limit ?? SWEEP_LIMIT, limits.perCompany ?? SWEEP_PER_COMPANY],
-    )).rows);
-  const companies = new Set<string>();
+/** Which open attempts are due a check: asked as axyon_worker, answered with ids alone (migration 0027). */
+async function duePaymentChecks(sql: Sql, deps: Deps, limits: { limit?: number; perCompany?: number } = {}): Promise<DueItem[]> {
+  const { rows } = await sql.query<{ company_id: string; attempt_id: string }>(
+    `select company_id, attempt_id from due_payment_checks($1::timestamptz, $2::int, $3::int)`,
+    [deps.now().toISOString(), limits.limit ?? SWEEP_LIMIT, limits.perCompany ?? SWEEP_PER_COMPANY],
+  );
+  return rows.map((r) => ({ companyId: r.company_id, item: r.attempt_id }));
+}
+
+/** One company's due attempts, one after another. One attempt failing (a broken key, say) never stops the next. */
+async function sweepCompany(deps: Deps, companyId: string, attemptIds: string[]): Promise<{ changed: number; errors: number }> {
   let changed = 0;
   let errors = 0;
-  for (const d of due) {
-    companies.add(d.company_id);
+  for (const id of attemptIds) {
     try {
-      const r = await sweepAttempt(deps, d.company_id, d.attempt_id);
+      const r = await sweepAttempt(deps, companyId, id);
       if (r.after !== r.before) changed += 1;
     } catch {
       errors += 1;
     }
   }
-  return { companies: companies.size, items: due.length, changed, errors };
+  return { changed, errors };
 }
 
-/** Every 5 minutes; a run may hold the job for 4 (it asks each provider about at most 100 payments). */
-export const paymentSweepJob: WorkerJob = { name: 'payments.sweep', everySeconds: 300, leaseSeconds: 240, run: (deps) => sweepOpenPayments(deps) };
+/**
+ * The sweep of open payments (design 7.2, P1), every 5 minutes: every open attempt that is due a
+ * check, across companies. Which are due is the one question asked across companies, as axyon_worker,
+ * and its answer is ids alone; each company's attempts are then handled inside that company. A run
+ * may hold the job for 4 minutes (it asks each provider about at most 100 payments).
+ * While online payments are switched off on this deployment, nothing is asked of any provider
+ * (online-payments.ts): the run is recorded as skipped.
+ */
+export const paymentSweepJob: JobSpec & { leaseSeconds: number } = {
+  name: 'payments.sweep',
+  everySeconds: 300,
+  leaseSeconds: 240,
+  off: (deps) => !deps.onlinePayments,
+  due: (sql, deps) => duePaymentChecks(sql, deps),
+  handle: (deps, companyId, items) => sweepCompany(deps, companyId, items),
+};
+
+/** One pass of the sweep, without the worker's claim, with its limits open to the caller (tests set them). */
+export const sweepOpenPayments = (deps: Deps, limits: { limit?: number; perCompany?: number } = {}): Promise<JobResult> =>
+  runJobBody(deps, { ...paymentSweepJob, due: (sql, d) => duePaymentChecks(sql, d, limits) });

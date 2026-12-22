@@ -29,10 +29,11 @@
 --     grants; TRUNCATE refused on the new append-only tables and on payment_events.
 --
 -- The background worker (G2-02):
---   * axyon_worker: a database role that can read no table. It may only call three narrow functions:
+--   * axyon_worker: a database role that can read no table. It may only call narrow functions:
 --     claim a job (one runner at a time, with a lease), finish it (an audit row per run), and ask
---     which open payment attempts are due a check (company and attempt ids, nothing else). The work
---     itself then runs company by company as axyon_app, under each company's row-level security.
+--     what is due: which open payment attempts need a check (company and attempt ids, nothing else),
+--     and which companies have a repeating invoice date come (0019's function, moved to this role).
+--     The work itself then runs company by company as axyon_app, under row-level security.
 --   * worker_jobs: one row per job, with its next run, its lease and its last error (never a secret).
 --     worker_runs: one row per run, kept.
 --
@@ -480,10 +481,12 @@ create trigger payment_events_no_truncate before truncate on payment_events for 
 -- ------------------------------------------------------------ the ledger and events
 
 -- Sources the later parts of Gate 2 post (design 11.2, G2-01). 'transfer' is already there (0015).
+-- Three migrations of this wave rewrite this list (0027, 0028 stock, 0029 assets). Each sets it to
+-- exactly this, so whichever is applied last leaves all of them in (waves 2 and 3 design, C1).
 alter table journal_entries drop constraint journal_entries_source_type_check;
 alter table journal_entries add constraint journal_entries_source_type_check check (source_type in
   ('invoice', 'receipt', 'settlement', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening',
-   'petty_cash', 'transfer', 'expense_claim', 'other_receipt', 'bank_charge', 'refund', 'credit_applied'));
+   'petty_cash', 'transfer', 'expense_claim', 'other_receipt', 'bank_charge', 'refund', 'credit_applied', 'stock', 'asset', 'depreciation'));
 
 -- Each arrival has a timeline, as documents do.
 alter table document_events drop constraint document_events_doc_type_check;
@@ -837,6 +840,12 @@ begin
     limit p_limit;
   perform set_config('app.worker_scan', '', true);
 end $$;
+
+-- Repeating invoices (0019): the worker now asks which companies have a date come, so the question
+-- moves to its role. The app role, which runs every signed-in person's requests, no longer needs an
+-- answer that spans companies, and loses it.
+revoke execute on function recurring_due_companies(date) from axyon_app;
+grant execute on function recurring_due_companies(date) to axyon_worker;
 
 revoke all on function worker_claim(text, int, int, text, timestamptz), worker_finish(uuid, text, int, int, int, int, text, timestamptz),
   due_payment_checks(timestamptz, int, int) from public;

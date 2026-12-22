@@ -58,7 +58,11 @@ export type SourceType =
   | 'other_receipt'
   | 'bank_charge'
   | 'refund'
-  | 'credit_applied';
+  | 'credit_applied'
+  /** Stock movements, capitalised assets and depreciation runs (wave 1's stock and assets parts post these). */
+  | 'stock'
+  | 'asset'
+  | 'depreciation';
 
 export interface Source {
   type: SourceType;

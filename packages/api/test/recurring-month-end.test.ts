@@ -286,15 +286,18 @@ describe('recurring invoices', () => {
     const b = (await B.c.post(`${baseB}/recurring-invoices`, { clientId: clientB, lines: [line], frequency: 'monthly', dayOfMonth: 21, startDate: '2026-12-21' })).body;
     expect(b.made).toBe(1);
     expect((await pg.query<{ company_id: string }>(`select company_id from recurring_invoice_drafts where schedule_id = $1`, [b.id])).rows[0]!.company_id).toBe(B.companyId);
-    // As the app role, with no company set, nothing at all is visible; the scan returns company ids only.
+    // As the app role, with no company set, nothing at all is visible. The scan belongs to the
+    // background worker's role since 0027: it returns company ids only, and the app may not ask.
     const seen = await db.run('axyon_app', {}, async (sql) => ({
       schedules: (await sql.query(`select * from recurring_invoices`)).rows.length,
       drafts: (await sql.query(`select * from recurring_invoice_drafts`)).rows.length,
-      due: (await sql.query<{ company_id: string }>(`select * from recurring_due_companies('2030-01-01')`)).rows,
     }));
     expect(seen.schedules).toBe(0);
     expect(seen.drafts).toBe(0);
-    expect(Object.keys(seen.due[0] ?? { company_id: '' })).toEqual(['company_id']);
+    const due = await db.run('axyon_worker', {}, async (sql) => (await sql.query<{ company_id: string }>(`select * from recurring_due_companies('2030-01-01')`)).rows);
+    expect(Object.keys(due[0] ?? { company_id: '' })).toEqual(['company_id']);
+    await expect(db.run('axyon_app', {}, (sql) => sql.query(`select * from recurring_due_companies('2030-01-01')`))).rejects.toMatchObject({ code: '42501' });
+    await expect(db.run('axyon_worker', {}, (sql) => sql.query(`select * from recurring_invoices`))).rejects.toMatchObject({ code: '42501' });
     expect((await db.run('axyon_app', { companyId: B.companyId }, async (sql) => (await sql.query(`select * from recurring_invoices`)).rows.length))).toBe(1);
   });
 });

@@ -2,12 +2,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { registerStandardJobs } from '../src/jobs.js';
 import { paymentSweepJob, sweepOpenPayments } from '../src/services/payments.js';
 import { ConfigError } from '../src/tenancy.js';
-import { errorKind, jobCounts, registerJob, registeredJobs, runJob, startWorker, workerFromEnv, workerTick, type WorkerJob } from '../src/worker.js';
+import { errorKind, registerJob, registeredJobs, runJob, startWorker, workerFromEnv, workerTick, type DueItem, type WorkerJob } from '../src/worker.js';
 import { Client, line, makeKit, onboard, refusal, SK, stkCallback, type Kit } from './gate2-kit.js';
 
 // Gate 2, part G2-02 (migration 0027): the background worker (claim with a lease, one runner, an
 // audit row per run, retries), its database role that can read no table, and the sweep of open
-// online payments. The worker is off under tests: each test here runs it by hand.
+// online payments. The worker is off under tests: each test here runs it by hand. (Repeating invoice
+// drafts, the worker's other job, are tested in recurring-month-end.test.ts through the same pass.)
 
 const MIN = 60_000;
 const NOTHING = { companies: 0, items: 0, changed: 0, errors: 0 };
@@ -175,9 +176,9 @@ describe('the sweep of open payments', () => {
     expect(run).toEqual({ outcome: 'partial', result: { companies: 2, items: 2, changed: 1, errors: 1 } });
     expect(await statusOf(good.attempt)).toBe('succeeded');
     expect(await statusOf(broken.attempt)).toBe('pending');
-    expect(errors).toEqual(['Worker: payments.sweep finished with 1 item failed']);
-    expect(await one(`select outcome, errors, error_text from worker_runs order by id desc limit 1`)).toEqual({ outcome: 'partial', errors: 1, error_text: '1 item failed' });
-    expect(await one(`select last_error, failures from worker_jobs where name = 'payments.sweep'`)).toEqual({ last_error: '1 item failed', failures: 0 });
+    expect(errors).toEqual(['Worker: payments.sweep finished with 1 failed']);
+    expect(await one(`select outcome, errors, error_text from worker_runs order by id desc limit 1`)).toEqual({ outcome: 'partial', errors: 1, error_text: '1 failed' });
+    expect(await one(`select last_error, failures from worker_jobs where name = 'payments.sweep'`)).toEqual({ last_error: '1 failed', failures: 0 });
     // Mended: the next run picks the payment up.
     await kit.pg.query(`update payment_settings set paystack_secret_sealed = $2 where company_id = $1`, [b.companyId, kept[0]!.s]);
     kit.clock.ms += 5 * MIN;
@@ -246,7 +247,7 @@ describe('what is due: ids for several companies, and nothing else', () => {
 });
 
 describe('the worker’s database role', () => {
-  it('can read no table, and may call only its three functions', async () => {
+  it('can read no table, and may call only its four functions', async () => {
     const tables = await all<{ t: string; any: boolean }>(
       `select c.relname as t,
               has_table_privilege('axyon_worker', c.oid, 'select') or has_table_privilege('axyon_worker', c.oid, 'insert')
@@ -260,7 +261,7 @@ describe('the worker’s database role', () => {
     const functions = await all<{ f: string }>(
       `select p.proname as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace
         where n.nspname = 'public' and p.prosecdef and p.prorettype <> 'trigger'::regtype and has_function_privilege('axyon_worker', p.oid, 'execute') order by 1`);
-    expect(functions.map((f) => f.f)).toEqual(['due_payment_checks', 'worker_claim', 'worker_finish']);
+    expect(functions.map((f) => f.f)).toEqual(['due_payment_checks', 'recurring_due_companies', 'worker_claim', 'worker_finish']);
     expect((await refusal(() => asWorker((q) => q(`select payment_hook_company('${'x'.repeat(32)}')`))))?.code).toBe('42501');
     // It is no member of any other role, and has no power of its own.
     expect(await one(`select rolcanlogin, rolsuper, rolbypassrls, rolcreaterole, (select count(*)::int from pg_auth_members m where m.member = r.oid) as memberships from pg_roles r where rolname = 'axyon_worker'`))
@@ -279,6 +280,8 @@ describe('the worker’s database role', () => {
       expect((await as(`select worker_claim('payments.sweep', 300, 240, 'me', now())`))?.code, role).toBe('42501');
       expect((await as(`select worker_finish(gen_random_uuid(), 'ok', 0, 0, 0, 0, null, now())`))?.code, role).toBe('42501');
       expect((await as(`select * from due_payment_checks(now(), 10, 10)`))?.code, role).toBe('42501');
+      // Which companies have a repeating invoice due is the worker's question now, no longer the app's.
+      expect((await as(`select * from recurring_due_companies(current_date)`))?.code, role).toBe('42501');
     }
     // Setting the worker's key by hand opens nothing for the app: it still sees only its own company's attempts.
     const seen = await kit.pg.transaction(async (tx) => {
@@ -292,6 +295,9 @@ describe('the worker’s database role', () => {
 });
 
 describe('claiming, leases, retries and the audit of each run', () => {
+  /** A job with one company due each time, whose handler is the test's own. */
+  const simple = (name: string, every: number, lease: number, handle: () => Promise<{ changed?: number } | void>, due?: () => Promise<DueItem[]>): WorkerJob =>
+    ({ name, everySeconds: every, leaseSeconds: lease, due: due ?? (async () => [{ companyId: a.companyId }]), handle });
   const claim = (job: string, every = 60, lease = 30, who = 'one') =>
     asWorker(async (q) => (await q(`select worker_claim($1, $2, $3, $4, $5::timestamptz) as t`, [job, every, lease, who, now()])).rows[0]!.t as string | null);
   const finish = (token: string, outcome = 'ok', error: string | null = null) =>
@@ -327,7 +333,7 @@ describe('claiming, leases, retries and the audit of each run', () => {
 
   it('runs a job on one runner when two processes tick together', async () => {
     let runs = 0;
-    const job: WorkerJob = { name: 'test.once', everySeconds: 60, leaseSeconds: 30, run: async () => { runs += 1; return NOTHING; } };
+    const job = simple('test.once', 60, 30, async () => { runs += 1; });
     const both = await Promise.all([runJob(kit.deps, job, 'p1'), runJob(kit.deps, job, 'p2')]);
     expect(both.map((r) => r.outcome).sort()).toEqual(['not_due', 'ok']);
     expect(runs).toBe(1);
@@ -335,13 +341,11 @@ describe('claiming, leases, retries and the audit of each run', () => {
 
   it('retries a failed job sooner, records only the kind of error, and goes back to its interval on success', async () => {
     let fail = true;
-    const job: WorkerJob = {
-      name: 'test.flaky', everySeconds: 600, leaseSeconds: 60,
-      run: async () => {
-        if (fail) throw Object.assign(new Error('could not reach the provider with key THISMUSTNOTBEKEPT for ian@radd.co.ke'), { code: 'ECONNRESET' });
-        return { companies: 1, items: 3, changed: 3, errors: 0 };
-      },
-    };
+    // "What is due" can't be asked (the database is away, say): the whole run fails, and is retried.
+    const job = simple('test.flaky', 600, 60, async () => ({ changed: 3 }), async () => {
+      if (fail) throw Object.assign(new Error('could not reach the provider with key THISMUSTNOTBEKEPT for ian@radd.co.ke'), { code: 'ECONNRESET' });
+      return ['i1', 'i2', 'i3'].map((item) => ({ companyId: a.companyId, item }));
+    });
     const logged: string[] = [];
     const log = { info: (m: string) => logged.push(m), error: (m: string) => logged.push(m) };
     const state = () => one<{ failures: number; last_error: string | null; wait: number; ok: boolean; held: boolean }>(
@@ -362,7 +366,7 @@ describe('claiming, leases, retries and the audit of each run', () => {
     // Nothing the error said is kept or logged: only what kind of error it was.
     const kept = JSON.stringify([await all(`select * from worker_runs where job = 'test.flaky'`), await all(`select * from worker_jobs where name = 'test.flaky'`), logged]);
     expect(kept).not.toMatch(/THISMUSTNOTBEKEPT|radd\.co\.ke|could not reach/);
-    expect(logged).toEqual(['Worker: test.flaky failed (Error ECONNRESET)', 'Worker: test.flaky failed (Error ECONNRESET)', 'Worker: test.flaky failed (Error ECONNRESET)', 'Worker: test.flaky changed 3 of 3 in 1 company']);
+    expect(logged).toEqual(['Worker: test.flaky failed (Error ECONNRESET)', 'Worker: test.flaky failed (Error ECONNRESET)', 'Worker: test.flaky failed (Error ECONNRESET)', 'Worker: test.flaky changed 3 in 1 company']);
     expect(await all(`select outcome, error_text from worker_runs where job = 'test.flaky' order by id`)).toEqual([
       { outcome: 'failed', error_text: 'Error ECONNRESET' }, { outcome: 'failed', error_text: 'Error ECONNRESET' }, { outcome: 'failed', error_text: 'Error ECONNRESET' }, { outcome: 'ok', error_text: null },
     ]);
@@ -376,31 +380,55 @@ describe('claiming, leases, retries and the audit of each run', () => {
     expect(await state()).toMatchObject({ failures: 8, wait: 600 });
   });
 
-  it('takes other jobs through its registry, whatever shape of counts they answer with', async () => {
+  it('registers a job one way: what is due, asked as the worker, and a handler run once per company in that company', async () => {
+    kit.clock.ms += 24 * 60 * MIN;
+    const calls: unknown[] = [];
+    let askedAs = '';
+    const job = registerJob({
+      name: 'test.per-company',
+      everySeconds: 120,
+      due: async (sql) => {
+        askedAs = (await sql.query<{ u: string }>(`select current_user as u`)).rows[0]!.u;
+        // Two companies, the first with two items; and an answer that is no company id, which is dropped.
+        return [{ companyId: a.companyId, item: 'i1' }, { companyId: b.companyId, item: 'i3' }, { companyId: a.companyId, item: 'i2' }, { companyId: 'not-a-company' }];
+      },
+      handle: async (_deps, companyId, items, inCompany) => {
+        const ctx = await inCompany(async (sql) => (await sql.query(`select current_user as u, app_company_id()::text as company, app_user_id()::text as person, (select count(*)::int from companies) as visible`)).rows[0]);
+        calls.push({ companyId, items, ctx });
+        if (companyId === b.companyId) throw Object.assign(new Error('this company is broken'), { code: 'EBROKEN' });
+        return { changed: items.length };
+      },
+    });
+    expect(job).toMatchObject({ name: 'test.per-company', everySeconds: 120, leaseSeconds: 96 });
+    const logged: string[] = [];
+    const run = await runJob(kit.deps, job, 'p1', { info: (m) => logged.push(m), error: (m) => logged.push(m) });
+    // The broken company is counted and named by id and kind of error; the other was still done.
+    expect(run).toEqual({ outcome: 'partial', result: { companies: 2, items: 3, changed: 2, errors: 1 } });
+    expect(askedAs).toBe('axyon_worker');
+    expect(calls).toEqual([
+      { companyId: a.companyId, items: ['i1', 'i2'], ctx: { u: 'axyon_app', company: a.companyId, person: null, visible: 1 } },
+      { companyId: b.companyId, items: ['i3'], ctx: { u: 'axyon_app', company: b.companyId, person: null, visible: 1 } },
+    ]);
+    expect(logged).toEqual([`Worker: test.per-company: company ${b.companyId} failed (Error EBROKEN)`, 'Worker: test.per-company finished with 1 failed']);
+    expect(await one(`select companies, items, changed, errors, error_text from worker_runs where job = 'test.per-company'`)).toEqual({ companies: 2, items: 3, changed: 2, errors: 1, error_text: '1 failed' });
+
+    // On a tick every registered job runs, the standard two included, and one job's failure never stops the next.
     kit.clock.ms += 24 * 60 * MIN;
     const ran: string[] = [];
-    registerJob('test.aaa-breaks', async () => { ran.push('breaks'); throw new Error('no'); }, { everySeconds: 60, leaseSeconds: 30 });
-    // The eTIMS sender's shape (pull request 47): companies, sent, failed.
-    const sender = registerJob('test.sender', async () => { ran.push('sender'); return { companies: 2, sent: 5, failed: 1 }; }, { everySeconds: 120 });
-    registerJob('test.zzz-after', async () => { ran.push('after'); }, { everySeconds: 60, leaseSeconds: 30 });
-    expect(sender).toMatchObject({ name: 'test.sender', everySeconds: 120, leaseSeconds: 96 });
-    // One job's failure never stops the next.
+    registerJob(simple('test.aaa-breaks', 60, 30, async () => undefined, async () => { ran.push('breaks'); throw new Error('no'); }));
+    registerJob(simple('test.zzz-after', 60, 30, async () => { ran.push('after'); }));
     const out = await workerTick(kit.deps, 'tick');
-    expect(out).toMatchObject({ 'payments.sweep': 'ok', 'test.aaa-breaks': 'failed', 'test.sender': 'partial', 'test.zzz-after': 'ok' });
-    expect(ran).toEqual(['breaks', 'sender', 'after']);
-    expect(await one(`select companies, items, changed, errors from worker_runs where job = 'test.sender'`)).toEqual({ companies: 2, items: 6, changed: 5, errors: 1 });
-    expect(jobCounts(undefined)).toEqual(NOTHING);
-    expect(jobCounts({ items: 4, changed: -1, errors: 'x', skipped: true })).toEqual({ companies: 0, items: 4, changed: 0, errors: 0, skipped: true });
-    expect(registeredJobs().map((j) => j.name)).toContain('payments.sweep');
-    const nothing = async () => NOTHING;
-    expect(() => registerJob('Not A Name', nothing, { everySeconds: 60 })).toThrow(/Not a job name/);
-    expect(() => registerJob('test.fast', nothing, { everySeconds: 1 })).toThrow(/between/);
+    expect(out).toMatchObject({ 'recurring.drafts': 'ok', 'payments.sweep': 'ok', 'test.per-company': 'partial', 'test.aaa-breaks': 'failed', 'test.zzz-after': 'ok' });
+    expect(ran).toEqual(['breaks', 'after']);
+    expect(registeredJobs().map((j) => j.name).slice(0, 2)).toEqual(['recurring.drafts', 'payments.sweep']);
+    expect(() => registerJob(simple('Not A Name', 60, 30, async () => undefined))).toThrow(/Not a job name/);
+    expect(() => registerJob(simple('test.fast', 1, 30, async () => undefined))).toThrow(/between/);
   });
 
   it('starts on a timer and stops when told to', async () => {
     kit.clock.ms += 24 * 60 * MIN;
     let runs = 0;
-    registerJob('test.timer', async () => { runs += 1; return NOTHING; }, { everySeconds: 60, leaseSeconds: 30 });
+    registerJob(simple('test.timer', 60, 30, async () => { runs += 1; }));
     const stop = startWorker(kit.deps, { info: () => undefined, error: () => undefined }, 20);
     for (let i = 0; i < 200 && runs === 0; i++) await new Promise((r) => setTimeout(r, 10));
     stop();

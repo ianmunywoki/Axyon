@@ -7,15 +7,17 @@ import { cleanLines, lineTotals, type CleanLine } from './documents.js';
 import { createInvoice, type CreateInvoiceInput } from './invoicing.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
+import { runJobBody, type JobSpec } from '../worker.js';
 
 // Recurring invoices (migration 0019). A schedule makes a draft on each of its dates; a person checks
 // the draft and issues it as an ordinary invoice. Axyon never issues one by itself: an issued invoice
 // carries VAT and goes to eTIMS, so that stays a person's action.
 //
-// Drafts are made by a small scheduler inside the API process (startRecurringScheduler), which also
-// catches up on dates missed while the API was down. It is safe with several API instances: one draft
-// per schedule and date is a unique key in the database, each schedule row is locked while its drafts
-// are made, and each company is taken by one instance at a time (an advisory lock).
+// Drafts are made by the background worker inside the API process (recurringDraftsJob, worker.ts),
+// which also catches up on dates missed while the API was down. It is safe with several API
+// instances: the worker lets one process run the job at a time, one draft per schedule and date is a
+// unique key in the database, each schedule row is locked while its drafts are made, and each company
+// is taken by one instance at a time (an advisory lock).
 
 export const FREQUENCIES = ['monthly', 'quarterly', 'yearly'] as const;
 export type Frequency = (typeof FREQUENCIES)[number];
@@ -443,53 +445,31 @@ export async function readyDraftsSummary(sql: Sql): Promise<{ count: number; amo
 // ------------------------------------------------------------- scheduler
 
 /**
- * One pass over every company: find which have a date come (the only question asked across companies,
- * answering with company ids alone), then make each company's drafts in its own transaction and its
- * own row-level-security context. A company another instance is already working on is left to it.
+ * Drafts on their dates, made by the background worker (worker.ts) every 15 minutes, with a catch-up
+ * pass when the API starts. Which companies have a date come is the only question asked across
+ * companies (as axyon_worker, answered with company ids alone); each company's drafts are then made
+ * in its own transaction and its own row-level security. The worker's lease keeps this to one
+ * runner; the advisory lock stays as a second guard, so a company another process is somehow
+ * working on is left to it.
  */
-export async function runDueRecurring(deps: Deps, onError?: (companyId: string, err: unknown) => void): Promise<{ companies: number; drafts: number }> {
-  const today = kenyaDate(deps.now());
-  const ids = await deps.db.run('axyon_app', {}, async (sql) =>
-    (await sql.query<{ company_id: string }>(`select company_id from recurring_due_companies($1::date)`, [today])).rows.map((r) => r.company_id),
-  );
-  let drafts = 0;
-  let companies = 0;
-  for (const companyId of ids) {
-    try {
-      const made = await deps.db.run('axyon_app', { companyId }, async (sql) => {
-        const { rows } = await sql.query<{ ok: boolean }>(`select pg_try_advisory_xact_lock(hashtextextended('recurring:' || $1::text, 0)) as ok`, [companyId]);
-        if (!rows[0]?.ok) return null;
-        return makeDueDrafts(sql, today);
-      });
-      if (made !== null) {
-        companies += 1;
-        drafts += made;
-      }
-    } catch (err) {
-      onError?.(companyId, err);
-    }
-  }
-  return { companies, drafts };
-}
+export const recurringDraftsJob: JobSpec = {
+  name: 'recurring.drafts',
+  everySeconds: SCHEDULER_EVERY_MS / 1000,
+  due: async (sql, deps) =>
+    (await sql.query<{ company_id: string }>(`select company_id from recurring_due_companies($1::date)`, [kenyaDate(deps.now())])).rows.map((r) => ({ companyId: r.company_id })),
+  handle: async (deps, companyId, _items, inCompany) => {
+    const today = kenyaDate(deps.now());
+    const made = await inCompany(async (sql) => {
+      const { rows } = await sql.query<{ ok: boolean }>(`select pg_try_advisory_xact_lock(hashtextextended('recurring:' || $1::text, 0)) as ok`, [companyId]);
+      if (!rows[0]?.ok) return 0;
+      return makeDueDrafts(sql, today);
+    });
+    return { changed: made };
+  },
+};
 
-/** Start the scheduler: a catch-up pass now, then one every 15 minutes. Returns a function that stops it. */
-export function startRecurringScheduler(deps: Deps, log: { info: (m: string) => void; error: (m: string) => void }, everyMs = SCHEDULER_EVERY_MS): () => void {
-  let running = false;
-  const tick = async () => {
-    if (running) return;
-    running = true;
-    try {
-      // Only the error's name: a database error can carry details that do not belong in the logs.
-      const r = await runDueRecurring(deps, (companyId, err) => log.error(`Recurring invoices: company ${companyId} failed (${err instanceof Error ? err.name : 'error'})`));
-      if (r.drafts > 0) log.info(`Recurring invoices: ${r.drafts} draft${r.drafts === 1 ? '' : 's'} made for ${r.companies} compan${r.companies === 1 ? 'y' : 'ies'}`);
-    } catch (err) {
-      log.error(`Recurring invoices: the run failed (${err instanceof Error ? err.name : 'error'})`);
-    } finally {
-      running = false;
-    }
-  };
-  void tick();
-  const timer = setInterval(() => void tick(), everyMs);
-  timer.unref();
-  return () => clearInterval(timer);
+/** One pass over every company with a date come, without the worker's claim. Tests run it on a chosen day. */
+export async function runDueRecurring(deps: Deps, onError?: (companyId: string, err: unknown) => void): Promise<{ companies: number; drafts: number }> {
+  const r = await runJobBody(deps, recurringDraftsJob, onError);
+  return { companies: r.companies, drafts: r.changed };
 }

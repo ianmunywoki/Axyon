@@ -1,6 +1,5 @@
 import pg from 'pg';
 import { buildApp } from './app.js';
-import { startRecurringScheduler } from './services/recurring.js';
 import { pgDatabase } from './db.js';
 import { assertSettingsMatchDatabase } from './deployment.js';
 import { defaultDeps } from './deps.js';
@@ -41,7 +40,8 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDat
  *                       "on" lets clients pay online (Paystack, the M-Pesa prompt). Unset or "off": the public
  *                       pay routes and both webhooks are not served, and provider keys can't be saved.
  *                       Anything else stops start-up (online-payments.ts).
- *   AXYON_WORKER        "off" stops this process running background jobs (the sweep of open online payments).
+ *   AXYON_WORKER        "off" stops this process running background jobs (repeating invoice drafts, the sweep of
+ *                       open online payments).
  *                       Unset or "on": it runs them; with several API processes, the database lets one run a
  *                       job at a time. Anything else stops start-up (worker.ts).
  *   PORT                default 8080
@@ -168,17 +168,15 @@ app.listen({ port, host: '0.0.0.0' }).catch((err) => {
   app.log.error(err);
   process.exit(1);
 });
-// Recurring invoices: drafts on their dates, with a catch-up pass now for any missed while stopped.
-// Safe with several instances (see services/recurring.ts).
-const stopRecurring = startRecurringScheduler(deps, { info: (m) => app.log.info(m), error: (m) => app.log.error(m) });
 
-// The background worker (worker.ts): one runner per job across every API process, by a lease in the database.
+// The background worker (worker.ts), the one scheduler: repeating invoice drafts on their dates (with a
+// catch-up pass now for any missed while stopped) and the sweep of open online payments. One runner
+// per job across every API process, by a lease in the database.
 registerStandardJobs();
 const stopWorker = worker ? startWorker(deps, { info: (m) => app.log.info(m), error: (m) => app.log.error(m) }) : () => undefined;
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
-    stopRecurring();
     stopWorker();
     void app.close().then(() => pool.end()).then(() => process.exit(0));
   });
