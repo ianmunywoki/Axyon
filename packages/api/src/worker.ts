@@ -26,8 +26,9 @@ import { ConfigError } from './tenancy.js';
 //     recorded by kind only (the error's name and code), never a message, so nothing private or secret
 //     reaches the table or the logs.
 //
-// Jobs are listed in jobs.ts. The eTIMS sender and the depreciation run register the same way, each
-// with its own definer function for "what is due".
+// Jobs are listed in jobs.ts: repeating invoice drafts, the sweep of open payments, the eTIMS sender
+// and the note that a month of depreciation is ready, each with its own definer function for "what
+// is due".
 
 /** One thing that is due: the company, and (when the job works item by item) the item's id. */
 export interface DueItem { companyId: string; item?: string }
@@ -209,5 +210,5 @@ export function workerFromEnv(env: Record<string, string | undefined>): boolean 
 
 export const describeWorker = (on: boolean) =>
   on
-    ? 'Background worker: on (repeating invoice drafts every 15 minutes; open online payments re-checked every 5).'
-    : 'Background worker: OFF (AXYON_WORKER=off). This process makes no repeating invoice drafts and re-checks no open online payments.';
+    ? 'Background worker: on (repeating invoice drafts every 15 minutes; open online payments re-checked every 5; eTIMS documents sent every minute; depreciation due noted four times a day).'
+    : 'Background worker: OFF (AXYON_WORKER=off). This process makes no repeating invoice drafts, re-checks no open online payments and sends nothing to eTIMS by itself.';

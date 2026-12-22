@@ -735,4 +735,44 @@ begin
   alter table employee_names force row level security;
 end $$;
 
+-- ------------------------------------------------ the background worker's question
+--
+-- Which companies have a month of depreciation ready to run: assets in use bought before this
+-- month, and no run yet for last month. For the worker (0027, job `assets.depreciation`), which asks
+-- outside any one company. It answers the company's id and the first month not yet run, nothing
+-- else, and it posts nothing: a run is made by a person who may (guard_depreciation_run). The
+-- function sees across companies through policies that apply to the role owning it alone, opened
+-- by a setting only while it runs (the pattern of 0027's due_payment_checks).
+create policy worker_scan on fixed_assets for select to current_user
+  using (current_setting('app.worker_scan', true) = 'depreciation');
+create policy worker_scan on depreciation_runs for select to current_user
+  using (current_setting('app.worker_scan', true) = 'depreciation');
+
+create or replace function depreciation_due_companies(p_today date) returns table (company_id uuid, month date)
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  this_month date;
+  last_month date;
+begin
+  if p_today is null then
+    raise exception 'Axyon: not a date' using errcode = '22023';
+  end if;
+  this_month := date_trunc('month', p_today)::date;
+  last_month := (this_month - interval '1 month')::date;
+  perform set_config('app.worker_scan', 'depreciation', true);
+  return query
+    select c.company_id, coalesce((c.latest + interval '1 month')::date, last_month)
+      from (select a.company_id,
+                   (select max(r.month) from depreciation_runs r where r.company_id = a.company_id and r.status = 'posted') as latest
+              from fixed_assets a
+             where a.status = 'active' and a.acquired_on < this_month
+             group by a.company_id) c
+     where c.latest is null or c.latest < last_month
+     order by c.company_id
+     limit 5000;
+  perform set_config('app.worker_scan', '', true);
+end $$;
+revoke all on function depreciation_due_companies(date) from public;
+grant execute on function depreciation_due_companies(date) to axyon_worker;
+
 commit;

@@ -19,6 +19,7 @@ import {
 } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
+import type { JobSpec } from '../worker.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { VAT_CODES } from './documents.js';
@@ -1107,6 +1108,61 @@ export async function taxView(sql: Sql, deps: Deps, actor: Actor, yearText: stri
   };
 }
 
+// ------------------------------------------------- depreciation, when it is due
+
+/**
+ * The month depreciation is ready to be run for, if any: there are assets in use bought before
+ * this month, and last month has not been run. Runs go in order, so it is the first month not yet
+ * run; `months` counts the ended months waiting. The same rule as the worker's question
+ * (depreciation_due_companies, migration 0029).
+ */
+export async function depreciationReady(sql: Sql, today: string): Promise<{ month: string; months: number } | null> {
+  const thisMonth = monthOf(today);
+  const lastMonth = addMonths(thisMonth, -1);
+  const { rows } = await sql.query<{ assets: boolean; latest: string | null }>(
+    `select exists (select 1 from fixed_assets where status = 'active' and acquired_on < $1::date) as assets,
+            (select to_char(max(month), 'YYYY-MM') from depreciation_runs where status = 'posted') as latest`,
+    [`${thisMonth}-01`],
+  );
+  const r = rows[0]!;
+  if (!r.assets || (r.latest !== null && r.latest >= lastMonth)) return null;
+  const month = r.latest ? addMonths(r.latest, 1) : lastMonth;
+  return { month, months: monthIndex(lastMonth) - monthIndex(month) + 1 };
+}
+
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/**
+ * Depreciation on the background worker (worker.ts, jobs.ts). A run posts a journal, and the
+ * database lets only a person who may run depreciation make one (guard_depreciation_run), so the
+ * worker never posts. It asks, four times a day, which companies have a month ready, and notes
+ * each such month once in the company's audit log, with no person named. Home shows "Depreciation
+ * for <month> is ready to run" to whoever may run it, from the books themselves (assetAttention),
+ * so the reminder is right even while the worker is off.
+ */
+export const depreciationReminderJob: JobSpec = {
+  name: 'assets.depreciation',
+  everySeconds: 21_600,
+  due: async (sql, deps) =>
+    (await sql.query<{ company_id: string; month: string }>(
+      `select company_id, to_char(month, 'YYYY-MM') as month from depreciation_due_companies($1::date)`, [kenyaDate(deps.now())],
+    )).rows.map((r) => ({ companyId: r.company_id, item: r.month })),
+  handle: async (_deps, _companyId, items, inCompany) => {
+    const month = items[0];
+    if (!month || !MONTH.test(month)) return { changed: 0 };
+    const noted = await inCompany(async (sql) =>
+      (await sql.query(
+        `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail)
+         select app_company_id(), null, 'asset.depreciation_ready', 'depreciation', $1::text, jsonb_build_object('month', $1::text)
+          where not exists (select 1 from audit_log where company_id = app_company_id() and action = 'asset.depreciation_ready'
+                                                      and target_type = 'depreciation' and target_id = $1::text)
+         returning id`,
+        [month],
+      )).rows.length);
+    return { changed: noted };
+  },
+};
+
 // --------------------------------------------------------------------- home
 
 /** For Home: renewals coming up within 30 days (or overdue), and disposals waiting for this person's approval. */
@@ -1128,6 +1184,11 @@ export async function assetAttention(sql: Sql, actor: Actor, today: string): Pro
       [actor.userId, actor.isOwner],
     );
     if (rows[0]!.n > 0) out.push({ kind: 'asset_disposals_waiting', tone: 'warning', count: rows[0]!.n });
+  }
+  // A month that has ended and not been run, for whoever may run it. Nothing is posted until they do.
+  if (actor.can('assets', 'edit')) {
+    const ready = await depreciationReady(sql, today);
+    if (ready) out.push({ kind: 'depreciation_ready', tone: 'warning', month: ready.month, count: ready.months });
   }
   return out;
 }

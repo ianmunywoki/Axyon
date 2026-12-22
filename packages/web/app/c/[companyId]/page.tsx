@@ -268,6 +268,17 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/assets`,
       });
     }
+    if (a.kind === 'depreciation_ready') {
+      const month = new Date(`${a.month!}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+      out.push({
+        id: 'depreciation_ready',
+        tone: 'warning',
+        title: `Depreciation for ${month} is ready to run`,
+        detail: a.count! > 1 ? `${a.count} months are waiting, oldest first · one journal a month, posted when you run it` : 'One journal for the month · nothing is posted until you run it',
+        verb: 'See it',
+        href: `${base}/assets/depreciation`,
+      });
+    }
     if (a.kind === 'roles_review') {
       out.push({
         id: 'roles_review',

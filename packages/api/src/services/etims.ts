@@ -1,6 +1,7 @@
 import { applyRate, rulesFor, vatRate, type VatCode } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
+import type { JobSpec } from '../worker.js';
 import { ApiError, badRequest, conflict, forbidden, notFound, tooMany, unprocessable } from '../errors.js';
 import { lockCompany } from './books.js';
 import { ruleDate } from './documents.js';
@@ -1246,17 +1247,39 @@ export async function retryEtimsSubmission(run: Run, deps: Deps, id: string) {
   }) };
 }
 
-/** Companies with a submission due, for the background worker (ids only; see migration 0026). */
+const companiesDue = async (sql: Sql, deps: Deps): Promise<string[]> =>
+  (await sql.query<{ id: string }>(`select etims_companies_due($1::timestamptz) as id`, [deps.now().toISOString()])).rows.map((r) => r.id);
+
+/**
+ * Companies with a submission due (ids only; migration 0026). Asked as the worker's role, which
+ * can read no table: the app role, which serves signed-in people, may not ask it (migration 0027).
+ */
 export async function etimsCompaniesDue(deps: Deps): Promise<string[]> {
-  return deps.db.run('axyon_app', {}, async (sql) => {
-    const { rows } = await sql.query<{ id: string }>(`select etims_companies_due($1::timestamptz) as id`, [deps.now().toISOString()]);
-    return rows.map((r) => r.id);
-  });
+  return deps.db.run('axyon_worker', {}, (sql) => companiesDue(sql, deps));
 }
 
 /**
- * The job the background worker registers: send what is due, company by company. One company's
- * trouble never stops the next. Not started from here; the worker owns the schedule.
+ * The eTIMS sender as a job of the background worker (worker.ts, jobs.ts): every minute, each
+ * company with a document due sends its queue. Nothing is due for a company whose eTIMS is off.
+ * A document KRA refuses, or that waits for a person, is counted as failed for the run's record and
+ * is not due again until its own next try. Should a run ever outlive its lease, a second runner
+ * sends nothing twice: each submission is claimed on its own before it is sent.
+ */
+export const etimsSenderJob: JobSpec = {
+  name: 'etims.send',
+  everySeconds: 60,
+  leaseSeconds: 600,
+  due: async (sql, deps) => (await companiesDue(sql, deps)).map((companyId) => ({ companyId })),
+  handle: async (deps, companyId) => {
+    const r = await sendEtimsQueue(deps, companyId);
+    return { changed: r.sent, errors: r.failed };
+  },
+};
+
+/**
+ * One pass of the sender without the worker's claim: send what is due, company by company. One
+ * company's trouble never stops the next. The worker runs the same steps as `etimsSenderJob`, on
+ * its schedule; nothing here starts a timer.
  */
 export async function runEtimsSender(deps: Deps): Promise<{ companies: number; sent: number; failed: number }> {
   const total = { companies: 0, sent: 0, failed: 0 };

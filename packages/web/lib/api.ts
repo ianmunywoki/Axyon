@@ -462,7 +462,7 @@ export interface Attention {
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
     | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
     | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
-    | 'asset_renewals' | 'asset_disposals_waiting';
+    | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;

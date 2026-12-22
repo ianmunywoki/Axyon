@@ -847,6 +847,12 @@ end $$;
 revoke execute on function recurring_due_companies(date) from axyon_app;
 grant execute on function recurring_due_companies(date) to axyon_worker;
 
+-- The eTIMS sender (0026) runs on the worker too (jobs.ts, `etims.send`), so its question, which
+-- companies have a document due to go to KRA, moves to the worker's role in the same way. It was
+-- granted to the app role only because the worker's role did not exist yet when 0026 was written.
+revoke execute on function etims_companies_due(timestamptz) from axyon_app;
+grant execute on function etims_companies_due(timestamptz) to axyon_worker;
+
 revoke all on function worker_claim(text, int, int, text, timestamptz), worker_finish(uuid, text, int, int, int, int, text, timestamptz),
   due_payment_checks(timestamptz, int, int) from public;
 grant execute on function worker_claim(text, int, int, text, timestamptz), worker_finish(uuid, text, int, int, int, int, text, timestamptz),
