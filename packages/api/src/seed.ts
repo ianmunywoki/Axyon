@@ -18,6 +18,9 @@ import { ConfigError } from './tenancy.js';
  *   AXYON_SEED_COMPANY="RADD ltd" npm run dev:seed
  *                                        top up that existing company (its exact legal name) instead
  *                                        of the sample company; it is never created
+ *   AXYON_SEED_GOODS=1 npm run dev:seed  also switch "We sell or hold goods" on for the company and
+ *                                        add sample stock and purchase orders (a services firm,
+ *                                        like RADD, is left without goods unless this is set)
  */
 const arg = (name: string) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -39,10 +42,16 @@ const { pg, box } = await openDevDatabase();
 const deps = defaultDeps(pgliteDatabase(pg), box, { onlinePayments });
 const email = arg('email');
 const company = process.env.AXYON_SEED_COMPANY;
+const goods = process.env.AXYON_SEED_GOODS;
+if (goods !== undefined && goods !== '' && goods !== '1' && goods !== '0') {
+  console.error('AXYON_SEED_GOODS must be 1 (add sample goods) or left unset.');
+  process.exit(1);
+}
 try {
   const result = await seedSample(pg, deps, {
     ...(email ? { email } : {}),
     ...(company !== undefined ? { company } : {}),
+    ...(goods === '1' ? { goods: true } : {}),
     assets: join(dirname(fileURLToPath(import.meta.url)), '..', 'dev-assets'),
   });
   const added = result.added.length ? `: ${result.added.join('; ')}` : '';
