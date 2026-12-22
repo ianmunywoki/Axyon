@@ -25,7 +25,7 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 | 16 and 17 · Not verified, sources | Not started |
 | Appendix A · Every part at a glance | Done |
 | Appendix B · How to continue this design (for Opus 5.5) | Done |
-| Appendix C · Builder briefs | Not started |
+| Appendix C · Builder briefs | Done (a brief carries open points until its section is Done) |
 
 ---
 
@@ -240,4 +240,101 @@ You are finishing a design, not building. Read code and documents; write only to
 - **16 Not verified, 17 Sources**: extend, never shorten.
 
 
-<!-- APPC -->
+## Appendix C · Builder briefs
+
+Each builder reads `/tmp/specs/wave1_common.md` first (it stays binding; for "wave 1" read the current wave, and take the test count from today's `main`), then "Rules for every part" in Appendix B, then its brief and the section it names. Branch `axyon/<name>`, the migration number given and no other. Where the section named is not yet Done in the status table, the brief rests on Appendix B and its tables are open points: the builder proposes them in the pull request for the Fable review.
+
+### C.1 Wave 2
+
+#### W2-00 · Shared ground — branch `axyon/w2-ground`, migration `0030_w2_ground.sql`. Review: Fable.
+Build section 2.3 (or B.1): `client_contacts` with its backfill and count check, and a People card on the client page; the new file parents (ticket, ticket message, client, invoice, quote, bill, supplier, company library) with the three parent functions widened and `guard_attachment_update` re-created once; the approval limit keys and journal source types for the wave; the race-test CI job if `main` lacks it.
+- **Permissions**: contacts follow `clients:create` and `clients:edit`, in the API and a guard. Files: see with the record's view grant; add with `clients:edit`, `invoices:create` or `bills:create`; remove by whoever added it or the record's edit grant.
+- **Tests**: the backfill as an ordinary owner; contacts by role and against the guard; another company; a file on each new parent by role; old parents unchanged; the two new limits go through co-signing; `upgrade-backfill.test.ts` passes.
+- **Not to do**: no ticket tables (SD-1 adds those foreign keys); no new module.
+
+#### W2-01 · Messages out and notices — branch `axyon/w2-mail`, migration `0031_messages_out.sql`. Review: Fable.
+Build section 2.4 (or B.1): `mail_settings` (owner only, sealed password), `outbound_messages`, `notices`, `Deps.mail` with a fake, the worker job `mail_out`, Settings › Email, "For you" on Home.
+- **Permissions**: settings are the company's owner's, guarded like `payment_settings`. A member reads only their own notices (policy).
+- **Tests**: owner only in the API and the guard; the password never leaves; one send with two workers; retries then failure; held when off; limits; header injection refused; no token in the row after sending; notices private; another company.
+- **Not to do**: no email coming in; no HTML from users; never call a real mail server; name and justify the SMTP library in the pull request.
+
+#### M-A · Paystack and credit (G2-04, G2-03, G2-08) — branches `axyon/gate2-settlements`, `axyon/gate2-paystack-live`, `axyon/gate2-credit`, migrations 0033, 0032, 0035. Review: Fable.
+Read the 10 Dec paper sections 7 and 11.2 for these parts, then section 3 here (or B.2). Build in the order G2-04, G2-03 (after G2-05 has merged), G2-08. You own `services/payments.ts`, `payments/providers.ts`, new `services/settlements.ts` and `services/credits.ts`. Expose `startPaystackFor` and `startMpesaFor` (start a payment for an invoice the caller has already authorised) for the portal.
+- **Permissions and duties**: the live switch is the company's owner's, with a current authenticator code; refunds need `payments:approve` and not the person who confirmed the arrival behind the credit, in the API and a guard; using credit needs `payments:create`.
+- **Tests**: the 10 Dec lists for G2-03, G2-04, G2-08, plus: nothing goes live while the server's switch is off; `payment_attempts.mode` set and honoured (a test payment posts nothing); a receipt with channel `credit` has no number and is in no cash total.
+- **Not to do**: never call Paystack or Safaricom; do not edit `arrivals.ts` or `inbox.ts` (call M-B's functions); do not turn `AXYON_ONLINE_PAYMENTS` on anywhere.
+
+#### M-B · The inbox (G2-05, G2-06, G2-07, G2-09) — branches `axyon/gate2-inbox-1`, `-inbox-2`, `-to-confirm`, `-paste-picture`, migration 0034 (G2-05 only). Review: Fable for G2-05 and G2-06; cheaper for the other two.
+Read the 10 Dec paper sections 2 to 4, 10 and 11.2, then section 3 here (or B.2). You own `services/arrivals.ts`, new `services/inbox.ts`, the Money in page, the payment sheet and the Arrivals picture. Expose `createArrival`, `addEvidence`, `confirmArrival`, `undoArrival`: the other three briefs call them and never edit them.
+- **Permissions and duties**: add `payments:approve` to `EDITABLE_GRANTS`; the four duty pairs; guards for every state change. Approver is never preparer. Agents never approve. "Other money in" needs a second person by reason or over the company's journal limit; "bank kept a charge" over the `bank_charge_kept` limit or 1%.
+- **Tests**: the 10 Dec lists, plus: held online payments become arrivals in the migration; the two old review routes still work; Billing sees To confirm with no buttons; undo refused in a locked period; races R1, R4, R5, R13 in `*.race.test.ts`.
+- **Not to do**: no automatic posting from any evidence; do not rebuild the Arrivals picture; amounts, accounts and companies never come from the request.
+
+#### M-C · Statements and checking (G2-10, G2-11, G2-15, G2-12, G2-13, G2-14) — one branch per part, migrations 0036 (G2-10), 0037 (G2-12), 0038 (G2-14). Review: Fable, except G2-11. **Open point**: bank presets wait for RADD's sample statements; the generic mapper does not.
+Read the 10 Dec paper sections 5, 6, 9, 10 and 11.2, then section 3 here (or B.2). Build in the order given. You own new `services/statements.ts`, `services/reconcile.ts`, `packages/ledger/src/matching.ts`, the statement and reconciliation pages, and the one CSV export helper (fix F6 there and move every report download to it).
+- **Permissions and duties**: import `banking:create`; match and book charges `banking:edit`; mark checked `banking:approve`; undo a check the company's owner; paying a bill from a line needs `bills:approve` and not the bill's recorder.
+- **Tests**: the 10 Dec lists, plus: money out already in the books (bill payments, claims, payroll, petty cash top-ups) is linked, not posted again; a cell starting with `=` is stored as text and neutralised in every download; the month-end step fills itself; a foreign account is checked in its own currency; races R3, R11, R12, R19.
+- **Not to do**: the server never receives a file; no PDFs, MT940 or OFX; no charge booked without a person; name, pin and justify the Excel library.
+
+#### M-D · Currencies and Wise (FX-1, FX-2, FX-3, FX-4, G2-16, G2-17) — one branch per part, migrations 0039 to 0043 (none for G2-17). Review: Fable. **Open points**: withholding on a USD invoice needs the accountant; the Wise items of the 10 Dec paper, section 13, need RADD's account.
+Read section 3.5 here (or B.2, "USD, the decisions"), then the 10 Dec paper section 8 (its 8.5 is replaced). You own new `services/fx.ts`, `services/wise.ts`, the two new line columns in `postEntry` and `postEntries`, the currency parts of `invoicing.ts`, `quotes.ts`, `recurring.ts`, and new `fxReceiptEntry` and `fxTransferEntry` in `posting.ts`.
+- **The rule you must not break**: every existing money column stays KES.
+- **Permissions and duties**: currencies and Wise are the company's owner's; a rate is entered by someone with `invoices:create` or `payments:create`, with the 5% and 20% rules in a guard; revaluation is prepared by one person and approved by another with `journals:approve`.
+- **Tests**: each posting line by line (issue, receive in USD, part payment, KES for a USD invoice, withholding, credit note, transfer out, a USD fee, month end and its mirror); rounding with VAT; the clearing payment; every existing invoice and payment test unchanged; a rate row cannot be changed as `axyon_app`; a foreign-account line without its foreign amount is refused by the database; eTIMS receives KES; the Wise hook is absent while `AXYON_WISE_HOOK` is off; a signed Wise event for another profile is refused.
+- **Not to do**: never fetch a rate; never edit `receiptEntry`; never call Wise; no currency but USD; if 0026 merged with `etims_rate` names, rename them in FX-2 and say so.
+
+#### SD-1 to SD-4 · Help desk — branches `axyon/desk-tickets`, `-targets`, `-knowledge`, `-time-report`, migrations 0044 to 0047. Review: Fable (SD-3 cheaper).
+Build section 4 (or B.5). On screen: "Help desk" and "request".
+- **Permissions and duties**: module `desk` (view, create, edit, approve, admin); the Support agent role (desk view, create, edit; `clients:view`); Project manager view; publishing an article to clients needs `desk:approve` (duty pair, watch); an Employee sees requests assigned to or raised by them, in the policy, not only the API; messages of kind `client` cannot be written by the app role.
+- **Tests**: every status move; numbers under two connections; the clock across a night, weekend, holiday and pause; escalation once; notes never in the portal function, the reply email, the service report or the rating page; an Employee's scope as the database role; time on a request reaches the timesheet and a time bill; a rating link works once.
+- **Not to do**: no email in; no client text rendered as Markdown or HTML; targets and breach flags never come from the browser.
+
+#### DOC-1 to DOC-3 · Documents and signing — branches `axyon/docs-store`, `-templates`, `-signing`, migrations 0048 to 0050. Review: Fable. **Open points**: an advocate's review before DOC-3 goes live; RADD supplies the template wording.
+Build section 5 (or B.4). Cite KICA sections 2, 83B, 83G to 83K, 83O, 83P, 83R and the Business Laws (Amendment) Act, 2020 in `docs/DECISIONS.md`, with title, link and date checked.
+- **Permissions and duties**: module `documents` (view, create, edit, approve, admin); only holders of `documents:approve` can be the company's signer; a signer's decision is written once (guard); removal refused under retention or a hold, for every role.
+- **Tests**: versions kept; retention and holds; signing in turn, out of turn, declined, voided, expired, twice; a wrong document hash; a code wrong five times; the seal verifies and a one-byte change does not; an uploaded PDF is never opened by the server and comes back out byte for byte; the public functions show no other signer's email.
+- **Not to do**: the server never opens an uploaded PDF or decodes a signature picture; never write "advanced" or "legally binding" in the interface; the sealing key is never in the database, a log or a fixture; do not write legal clauses; name and justify the PDF library.
+
+#### PT-1 to PT-3 · Client portal — branches `axyon/portal-identity`, `-reads`, `-actions`, migrations 0051 to 0053. Review: Fable.
+Build section 6 (or B.3). PT-1 matters most: the four layers, and the test that lists every table.
+- **Permissions and duties**: staff module `portal` (view, edit, admin); Owner only invites by default; `portal:edit` is a privileged duty. A portal user is never a member.
+- **Tests**: every table has `portal_scope` or `no_portal`; as `axyon_portal` a direct select on any table is refused; a deliberately wrong function still returns no other client's row and no staff note; a staff cookie on a portal route and the reverse are refused; the sign-in link in another browser, twice, expired, or by `GET` alone; the same answer and timing for known and unknown addresses; accept, sign and pay refused without a fresh code; switching a user off ends their sessions.
+- **Not to do**: no table grant to `axyon_portal`, ever; no function that takes a company or client id from the caller; no password for portal users; do not mint or show client link tokens in the portal; change `public_document` only in PT-2, starting from the text FX-2 left.
+
+### C.2 Wave 3
+
+#### W3-00 · Shared ground — branch `axyon/w3-ground`, migration `0054_w3_ground.sql`. Review: Fable.
+Build section 7.1 (or B.6, point 6): `via` on `Actor` and in `audit()`; `memberships.expires_at`; `app_can()` and `loadActor` in final form (active, not expired, scope `all`, agents `view` only); limit key `agent_proposal` (KES 250,000); `services/events.ts` with the closed list of event types and `emit`; wave 3's notice and message kinds; the portal table test extended.
+- **Tests**: an expired membership refused in the API and by `app_can`; an agent holding `bills:create` cannot create a bill in the API or against a guard; `via` in the audit row; every existing test unchanged.
+- **Not to do**: this is the only wave 3 part that re-creates `app_can`. Change nothing else about permissions.
+
+#### AU-1, AU-2, AU-3 · Rules — branches `axyon/rules-events`, `-actions`, `-screens`, migrations 0055, 0056. Review: Fable (AU-3 cheaper).
+Build section 7 (or B.6). On screen: "Rules".
+- **Permissions and duties**: module `automation` (view, create, edit, admin). A rule runs as its author through `loadActor` at run time and the same service functions as the routes; a refused step stops the rule; an editor becomes the author; removing a member stops their rules in that transaction.
+- **Tests**: a rule cannot do what its author cannot (API and guards); stops on lost permission and on removal; one event, one run with two workers; a loop stops at depth 3; limits; conditions refuse fields outside the allow-list; "draft an invoice" never issues; the run log hides names from readers without the module.
+- **Not to do**: no step that approves, pays, posts, sends to a client, or changes roles, limits or settings; no calls to outside addresses; no `eval`; events carry ids and codes only.
+
+#### RB-1 to RB-4 · Reports and budgets — branches `axyon/report-builder`, `-delivery`, `axyon/budgets`, `-forecast`, migrations 0057 (RB-1), 0058 (RB-3). Review: Fable for RB-1 and RB-2.
+Build section 8 (or B.7).
+- **Permissions and duties**: a report runs as the viewer; each data set and dimension has its own permission; `reports:export` is now checked; module `budgets` (view, create, edit, approve) with approver not preparer in a check and a guard.
+- **Tests**: hostile text in every slot never reaches SQL; a shared report shows each role only what it may see; read-only, time and row limits; a schedule skips and removes a recipient who lost the permission, and its email has no figures; an approved budget cannot change.
+- **Not to do**: no free SQL, no SQL fragment from a person, no report sent outside the company, no per-person payroll.
+
+#### AG-1 to AG-4 · AI agents — branches `axyon/agents-identity`, `-proposals`, `-first`, `-more`, migrations 0059 to 0061. Review: Fable.
+Build section 9 (or B.8).
+- **Permissions and duties**: an agent reads and proposes, nothing else, in the API and the database; confirming is the person's own act through the normal route; `agent_proposal` is a co-signed limit; agents never count as approvers.
+- **Tests**: an all-powerful role still cannot write; tokens wrong, expired, revoked, out of scope, on a staff route, after a stop; proposals out of scope refused; injection fixtures with a fake model made to obey; a reminder is not sent until a person sends it; nothing read is kept in runs, audit or logs.
+- **Not to do**: never call a real model; no route that lets an agent act; no bulk confirm for money; no text from content into a prompt's instructions, a recipient or a link.
+
+#### TB-1 to TB-5 · Plans and billing — branches `axyon/plans`, `axyon/tenant-billing`, `axyon/platform-admin`, `axyon/setup-wizard`, `axyon/data-export`, migrations 0062 to 0065. Review: Fable (TB-4 cheaper). **Open points**: Ian's answers on prices (per month, VAT, extra seats); RADD's company on the tenants' server.
+Build section 10 (or B.9).
+- **Permissions and duties**: plan and payment are the company's owner's; platform staff see counts only; a look inside a tenant needs the owner's time-boxed support grant, read-only, logged in the tenant's audit log; break-glass needs two platform admins and emails the owner at once.
+- **Tests**: seat counting with standard and custom roles; no-charge companies never billed or suspended; a suspended company can still pay and export; platform functions return no names or amounts; a support grant expires by itself; export needs the owner and a code.
+- **Not to do**: no platform route that reads tenant rows; no deletion of tenant data; no card charged without recorded consent; never call Paystack.
+
+#### IM-1 to IM-3 · Importers — branches `axyon/import-framework`, `-quickbooks`, `-odoo`, migration 0066. Review: Fable for IM-1. **Open point**: IM-2 and IM-3 need real sample exports.
+Build section 11 (or B.10), on top of `services/imports.ts`.
+- **Permissions and duties**: as today (`settings:edit` plus the right to make what each step writes; opening balances the owner alone); reversing a batch is the company's owner's, with a reason.
+- **Tests**: every kind's dry run then confirm; the same file twice adds nothing; receivables, payables and stock value equal what was brought in; a batch reverses fully and is refused when something rests on it; USD open invoices; a failure half-way leaves nothing.
+- **Not to do**: no API connection to QuickBooks or Odoo; no file reaches the server; no history; nothing deleted on reversal.
+
