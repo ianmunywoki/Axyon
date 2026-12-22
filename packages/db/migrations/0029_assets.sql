@@ -25,33 +25,16 @@ begin;
 
 -- ------------------------------------------------------------ ledger sources
 --
--- Two new sources: 'asset' (a cost moved to an asset account, an asset brought in, a disposal) and
--- 'depreciation' (a month's run). The list is widened from whatever it holds today rather than
--- written out, so this migration and the others of the same wave (stock adds its own sources) give
--- the same result in any order.
-do $$
-declare
-  def text;
-  vals text[];
-begin
-  select pg_get_constraintdef(c.oid) into def
-    from pg_constraint c
-   where c.conname = 'journal_entries_source_type_check' and c.conrelid = 'journal_entries'::regclass;
-  if def is null then
-    raise exception '0029: journal_entries_source_type_check was not found';
-  end if;
-  select array_agg(distinct m[1] order by m[1]) into vals
-    from regexp_matches(def, '''([a-z_]+)''', 'g') as m
-   where m[1] <> 'text';
-  if vals is null or not ('journal' = any (vals)) then
-    raise exception '0029: could not read the ledger sources from %', def;
-  end if;
-  select array_agg(distinct v order by v) into vals from unnest(vals || array['asset', 'depreciation']) as v;
-  alter table journal_entries drop constraint journal_entries_source_type_check;
-  -- Written as a plain list again, so a later migration can read it the same way.
-  execute 'alter table journal_entries add constraint journal_entries_source_type_check check (source_type in ('
-    || (select string_agg(quote_literal(v), ', ' order by v) from unnest(vals) as v) || '))';
-end $$;
+-- Two new sources of this migration's own: 'asset' (a cost moved to an asset account, an asset
+-- brought in, a disposal) and 'depreciation' (a month's run). Three wave-1 migrations rewrite this
+-- constraint, and the last applied would drop the others' values, so each sets it to exactly this
+-- list (waves 2 and 3 design, section 1.3, C1): everything main holds today, plus the sources of
+-- the bank, refund and stock work, plus these two. The merges then agree in any order.
+alter table journal_entries drop constraint journal_entries_source_type_check;
+alter table journal_entries add constraint journal_entries_source_type_check check (source_type in (
+  'invoice', 'receipt', 'settlement', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal',
+  'credit_note', 'opening', 'petty_cash', 'transfer', 'expense_claim', 'other_receipt',
+  'bank_charge', 'refund', 'credit_applied', 'stock', 'asset', 'depreciation'));
 
 -- ------------------------------------------------------------ approval limits
 --

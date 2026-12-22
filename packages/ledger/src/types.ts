@@ -54,6 +54,16 @@ export type SourceType =
   | 'transfer'
   /** Paying a staff member's approved expense claim. */
   | 'expense_claim'
+  /** Money received that settles no invoice (interest, a refund from a supplier). */
+  | 'other_receipt'
+  /** A charge the bank took from an account. */
+  | 'bank_charge'
+  /** Money paid back to a customer. */
+  | 'refund'
+  /** A customer's credit set against an invoice. */
+  | 'credit_applied'
+  /** Stock movements: receipts, issues, adjustments. */
+  | 'stock'
   /** Fixed assets: a cost moved to an asset account, an asset brought in from earlier records, a sale or write-off. */
   | 'asset'
   /** A month's depreciation run over the asset register. */
