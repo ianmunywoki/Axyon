@@ -17,7 +17,7 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 | 5 · Documents and e-signature | Done |
 | 6 · Client portal | Done |
 | 7 · Wave 3 shared ground and Automation | Done |
-| 8 · Report builder and budgets | Skeleton only (Appendix A) |
+| 8 · Report builder and budgets | Done |
 | 9 · AI agents | Done |
 | 10 · Plans and billing for tenants | Skeleton only (Appendix A) |
 | 11 · Importers | Skeleton only (Appendix A) |
@@ -1026,7 +1026,120 @@ One builder: **7.5 days**.
 ---
 
 
-<!-- S8 -->
+## 8. Wave 3 · Report builder and budgets
+
+### 8.1 Scope
+
+- **In the first build**: saved reports built from a catalogue of data sets, grouped by the ledger's dimensions (division, client, project, and service, person, cost centre where the lines carry them), with filters, a comparison period, accrual or cash; delivery on a schedule to members; budgets per account and division by month; budget against actual; a forecast for the rest of the year, labelled as an estimate.
+- **Deferred**: free SQL (never); reports sent to people outside the company; formulas across reports; cohort analysis; budgets by project.
+
+### 8.2 How a report is safe
+
+- **A report is a small json document, not a query**: `{ dataset, groupBy[], measures[], filters[], period, compare, basis, sort, limit }`.
+- **The catalogue** (`services/report-catalogue.ts`) lists each data set with: the permission needed to read it; its dimensions, each mapped to a fixed SQL expression written by a builder, some with their own extra permission; its measures, each a fixed aggregate; its filters, each with a type and allowed operators.
+- **The compiler** builds SQL from the catalogue only. Names come from the catalogue; every value is a bound parameter. A name not in the catalogue is refused when the report is saved and again when it runs.
+- **It runs as the person looking at it**: in `inCompany`, as `axyon_app`, with that person as the current user, so row-level security and self-service scopes apply. The transaction is read-only, with a 5-second statement limit and at most 5,000 rows.
+- **Permission is checked for the viewer at every run**, per data set and per dimension. A shared report that groups time by person shows a viewer without `projects:view` nothing at all, with the reason.
+- **Scheduled delivery runs once per recipient, as that recipient.** Someone who has lost the permission gets nothing, is taken off the schedule, and the owner is told. The email says only "Your report is ready" with a link into Axyon. No figures leave by email.
+
+**First data sets**
+
+| Data set | Needs | Dimensions | Measures |
+| --- | --- | --- | --- |
+| Ledger lines | `reports:view` | account, statement line, month, division, client, project, service, cost centre; person needs `hr:view` | debits, credits, net |
+| Invoices | `invoices:view` | client, month, status, division, currency | count, net, VAT, gross, still owed (all KES) |
+| Money in | `payments:view` | client, month, channel, money account | count, amount |
+| Bills | `bills:view` | supplier, month, status, account | count, net, VAT, gross, still owed |
+| Time | `projects:view` | project, client, month, billable; person | hours, billed hours |
+| Requests | `desk:view` | client, month, priority, status, assignee | count, targets met, hours |
+| Deals | `crm:view` | stage, owner, month, division | count, value |
+| Stock movements | `inventory:view` | item, location, month, kind | quantity, value |
+| Payroll totals | `payroll:view` | month, division | gross, deductions, employer cost. Never per person |
+
+### 8.3 Data model
+
+| Table (part) | Key columns | Rules |
+| --- | --- | --- |
+| `saved_reports` (RB-1) | id, company, name (120), definition (json), catalogue version, `owner_id`, shared (`private`, `company`), times | Policy: the company, and (shared with the company or `owner_id = app_user_id()`). The report's owner changes it |
+| `report_schedules` (RB-1) | id, company, report, frequency (`weekly`, `monthly`), day, hour, recipients (members), status, `created_by`, `last_run_at` | Recipients must be active members. At most 10 schedules a company and 20 recipients each |
+| `report_deliveries` (RB-1) | schedule, recipient, at, status (`sent`, `skipped_no_permission`, `failed`), rows | Insert only |
+| `budgets` (RB-3) | id, company, name, year, version, status (`draft`, `approved`, `replaced`), `prepared_by`, `approved_by`, `approved_at` | One approved budget per year. Approved rows never change: a revision is a new version. `approved_by <> prepared_by` unless the owner (check and guard) |
+| `budget_lines` (RB-3) | budget, account code, division (optional), month, amount in cents | Unique (budget, account, division, month). Changed only while the budget is a draft (guard) |
+
+### 8.4 Permissions
+
+- Building and saving a report: `reports:view` plus each data set's own permission.
+- **Downloading** a built report as a file: `reports:export`. This grant is held today and checked nowhere (`RESERVED_GRANTS`). RB-1 starts checking it and moves it to `EDITABLE_GRANTS`. The Accountant keeps it; the Viewer does not have it.
+- Schedules: `reports:edit`.
+- New module `budgets`. `EDITABLE_GRANTS.budgets`: `view`, `create`, `edit`, `approve`. Default grants: Owner all; Accountant `view`, `create`, `edit`; Viewer `view`.
+- `DUTY_CONFLICTS`: `approve-own-budget` (`budgets:create`, `budgets:approve`), stopped: "Prepares budgets and approves them. Axyon stops anyone approving their own."
+- No co-signed limit.
+
+### 8.5 Security plan
+
+| Risk | Control |
+| --- | --- |
+| SQL injection | No text from a person ever becomes SQL. Names from the catalogue, values as parameters. A test feeds hostile names and values through every slot, including sort direction and operators |
+| A report shows what its viewer may not see | Run as the viewer; permission per data set and per dimension at each run; row-level security underneath |
+| A schedule keeps sending to someone who has left or been moved | Run as the recipient at send time; members only; nothing in the email |
+| Salaries through the back door | Payroll is totals only. Person as a dimension needs `hr:view` or `projects:view` as listed |
+| A heavy report slows the company | Read-only, 5 seconds, 5,000 rows, 30 runs a minute per person |
+| Bulk download | `reports:export`, audited (`report.exported`: the report, the row count, never the data), through the one formula-safe export helper |
+| A budget changed after approval | The guard; revisions are new versions |
+
+### 8.6 How it connects
+
+- **The ledger** (dimensions on every line since 0001), **stock and assets** (wave 1), **requests** (section 4), **foreign currency** (invoices carry both amounts; ledger figures are KES).
+- **Month-end close**: budget against actual is a step people can tick.
+- **The worker**: `report_delivery` (hourly).
+- **Rules** (section 7): a trigger "over budget on an account by more than N%" is a natural later addition; not in this build.
+
+**The forecast** is arithmetic anyone can check, and every figure says "estimate". Profit: for each remaining month, the approved budget if there is one, otherwise the average of the last three closed months per account. Cash: open invoices by their due date shifted by that client's usual days to pay; bills by due date; recurring invoices; the last pay run repeated on its pay date (payroll figures come from runs made under rule pack KE-PAYROLL-2026.03; the forecast repeats totals and works out no tax); tax dates from the existing calendar.
+
+### 8.7 Screens
+
+| Page | What it shows | The picture |
+| --- | --- | --- |
+| Reports › Build a report | Four choices in a row: what to look at, grouped by, for when, only where. The result below | Each built report has one picture tied to its table: bars by the first grouping, or a line by month when grouped by month. No pies |
+| Reports (the hub that exists) | Gains "Your reports" and "Sent on a schedule" | none new |
+| Reports › Budget | A grid: accounts down, twelve months across, by division. Paste from a spreadsheet as text | none (an entry page) |
+| Reports › Budget against actual | One sentence ("Costs are KES 212,000 over budget for the year so far"), then the table | **Gap bars**: per line, a bar for actual with a tick at budget. Over on a cost or under on income is red; otherwise neutral |
+| Reports › Forecast | Profit and cash by month to year end, each marked "estimate", with what it rests on | **The road ahead**: actual months solid, forecast months hollow, on one line |
+
+### 8.8 Build parts
+
+| Part | Builds | Days | Depends on | Migration | Review |
+| --- | --- | --- | --- | --- | --- |
+| RB-1 | The catalogue, the compiler, running, saving, sharing, the schedules' tables, `reports:export` | 3 | W3-00 | 0057 | Fable |
+| RB-2 | Delivery on a schedule | 1 | RB-1, W2-01 | none | Fable |
+| RB-3 | Budgets, approval, budget against actual | 2.5 | W3-00 | 0058 | Cheaper, with Fable on the guard |
+| RB-4 | The forecast | 1.5 | RB-3 | none | Cheaper |
+
+One builder: **8 days**. RB-3 can run beside RB-1 with a second builder.
+
+### 8.9 Tests that must exist
+
+- Every data set, dimension and measure against a worked company, to the cent against the trial balance for ledger lines.
+- A name outside the catalogue, and hostile text in every slot, are refused; the SQL sent contains no value text (the test inspects it).
+- A shared report run by a Viewer, by Sales and by an Employee shows only what each may see; a dimension they lack refuses the whole report.
+- The run is read-only (a catalogue entry that writes, added in the test, fails).
+- The time and row limits.
+- A schedule: a recipient who lost the permission is skipped and removed; the email has no figures.
+- `reports:export` is checked; the download goes through the safe helper.
+- A budget: approver is not preparer, in the API and against the guard; an approved line cannot change; a revision keeps the old one.
+- Budget against actual with divisions; the forecast on a fixed company and clock.
+- Another company; routes by role.
+
+### 8.10 Decisions for Ian
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| W3-D4 | Start checking `reports:export` for downloads of built reports. Accountant has it; Viewer does not | **Yes** |
+| W3-D5 | Scheduled reports go to members only, and the email carries a link, not the figures | **Yes** |
+| W3-D6 | The forecast is simple arithmetic, labelled as an estimate, with no model behind it | **Yes** |
+
+---
+
 
 ## 9. Wave 3 · AI agents
 
