@@ -1057,6 +1057,7 @@ Brief W1-D. Ian, 17 Dec 2026: "organizations that have inventory. How can we go 
 - The pages were not opened in a browser. They typecheck and build.
 - The tests run on PGlite, not PostgreSQL 17. The deferred constraint triggers are standard, but have only run there.
 - No accountant has reviewed the postings.
+- One older test fails on main since 21 Dec 2026, and so here: `sales-sharing-team.test.ts`, "lets the client accept once". Its quote is valid to 20 Dec 2026 and the database function reads the real clock. Nothing in this branch touches it. It needs its own small fix.
 
 **For Ian**
 - Price differences and unclaimable VAT on a bill go to cost of sales, not into stock value. That is the simpler of two accepted treatments; the standard counts unrecoverable tax as cost of purchase. Your accountant should confirm.
