@@ -14,7 +14,7 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 | 0 to 2 · Reading guide, what exists, wave 1 changes, rules, migration numbers, W2-00, W2-01 | Not started (the migration numbers are in Appendix A) |
 | 3 · Gate 2 money with USD | Done |
 | 4 · Service desk | Skeleton only (Appendix A) |
-| 5 · Documents and e-signature | Skeleton only (Appendix A) |
+| 5 · Documents and e-signature | Done |
 | 6 · Client portal | Done |
 | 7 · Wave 3 shared ground and Automation | Skeleton only (Appendix A) |
 | 8 · Report builder and budgets | Skeleton only (Appendix A) |
@@ -292,7 +292,155 @@ M-C does G2-15 (Excel) third so that it never waits on M-B. Total: **27.5 build 
 
 <!-- S4 -->
 
-<!-- S5 -->
+## 5. Wave 2 · Documents and e-signature
+
+### 5.1 The legal basis in Kenya
+
+Read on 17 Dec 2026. Section 17 gives each source.
+
+| What the law says | Where | What Axyon does about it |
+| --- | --- | --- |
+| An **electronic signature** is data in electronic form attached to or logically associated with other electronic data, which identifies the signer and shows their approval | Kenya Information and Communications Act (KICA), section 2 (S6) | A typed or drawn signature given through a personal link, with the record in 5.3, is an electronic signature in this sense |
+| An **advanced electronic signature** must be uniquely linked to the signer, able to identify them, made by means under their sole control, and linked to the data so that any later change can be detected | KICA, section 2 (S6) | Axyon does **not** claim its signatures are "advanced". It builds toward the four conditions (a personal link, an optional one-time code, a document hash, a seal) and says plainly what it is |
+| Information is not denied legal effect only because it is electronic; a contract may be formed by electronic messages; records may be kept electronically if they stay usable and unaltered | KICA, sections 83G, 83H, 83I, 83J, 83K (S6) | Signed documents are kept unaltered, with a hash, for their retention period |
+| Where a law **requires** a signature, that is met by an advanced electronic signature that is as reliable as is appropriate. It is treated as reliable when made with a signature-creation device, linked only to the signer, under their sole control, and when later changes to the signature and the information can be detected. Section 83P adds that it must be affixed in the manner the Minister prescribes | KICA, sections 83O, 83P, 83R (S6) | For documents the law requires to be signed, Axyon's signature may not be enough. The send screen says so (5.5) |
+| Part VIA does not apply to making a will or to negotiable instruments. A third exclusion, documents of title, was removed by Act No. 1 of 2020 | KICA, section 83B (S6) | These two are on the "do not sign here" list |
+| Only a licensed provider may run an electronic certification service | KICA, sections 83D, 83E (S6) | Axyon does not issue signing certificates. Its seal is a tamper check, not a certificate |
+| The Business Laws (Amendment) Act, 2020 (assented 18 March 2020) made "sign" in the Law of Contract Act, section 3(6), include an advanced electronic signature, and changed the Registration of Documents Act, the Land Registration Act, the Stamp Duty Act and the Survey Act to accept electronic signatures, documents and stamping | S7 (a law firm's summary; Kenya Law's own page would not load, see section 16) | Land documents and documents needing registration or stamping still need the "advanced" kind or the registry's own process. They are on the list |
+
+**What a builder must cite** in `docs/DECISIONS.md` for DOC-3: KICA sections 2, 83B, 83G to 83K, 83O, 83P and 83R from the Communications Authority's copy (Revised Edition 2020), and the Business Laws (Amendment) Act, 2020 with the Law of Contract Act section 3(6), each with title, link and the date checked; and this sentence: "Axyon records an electronic signature under KICA section 2. It is not an advanced electronic signature and is not for documents the law requires to be signed in a prescribed way. A Kenyan advocate has not yet reviewed the consent wording or the list of documents not to sign."
+
+**The "do not sign here" list**, shown on the send screen: wills; cheques, promissory notes and other negotiable instruments; sales, leases and charges of land; deeds and powers of attorney; anything that must be registered, stamped, witnessed or sworn; company filings. For the advocate to confirm (W2-D13).
+
+### 5.2 Scope
+
+- **In the first build**: files on every record with folders, versions, retention and "who opened this"; a company library; templates for proposals, contracts and NDAs filled from records; signing with a link per signer, a typed or drawn signature, an order of signing, an optional one-time code, a certificate, and a sealed final PDF; a public page that checks a file against its seal.
+- **Deferred**: signatures placed at a chosen spot on an uploaded PDF (the server would have to open the PDF: see 5.5); certificate-based signatures through a licensed provider; witnesses; bulk sending; editing a template with tracked changes; virus scanning.
+
+### 5.3 Data model
+
+| Table (part) | Key columns | Rules |
+| --- | --- | --- |
+| `attachments` (DOC-1) | adds `folder_id`, `version_of` (the first version's id), `version_no`, `retention_kind`, `retention_until`, `legal_hold`, `portal_visible boolean not null default false` | Unique (company, `version_of`, `version_no`). A new version is a new row; the old one stays. A guard refuses removal while `retention_until` is in the future or `legal_hold` is on, for every role. `free_attachment_space()` skips both |
+| `file_folders` (DOC-1) | id, company, the same parent columns as a file, name (120), `parent_folder_id`, `created_by`, `archived_at` | Follows its record's permissions through the same three parent functions. Depth at most 5 |
+| `retention_rules` (DOC-1) | company, kind (`contract`, `signed`, `tax_record`, `hr`, `general`), `keep_years`, `updated_by` | `documents:admin`. Defaults: signed and tax records 7 years, contracts 7 years after they end, general none. Lowering a rule never shortens a date already set |
+| `file_opens` (DOC-1) | company, attachment, `user_id` or `portal_user_id`, day, count, last at | One row per person per file per day. Insert and count only. Shown as "Opened by" to whoever can edit the record |
+| `doc_templates`, `doc_template_versions` (DOC-2) | template: id, company, kind (`proposal`, `contract`, `nda`, `letter`), name, status, current version. Version: `blocks` (json: heading, paragraph, list, the lines of a quote, a signature block, a page break), `fields` (the merge fields it uses, from a closed catalogue), `created_by`, `created_at` | Versions never change. `documents:edit` |
+| `generated_documents` (DOC-2) | id, company, template version, source record ids (client, quote, deal, project), `resolved` (the blocks with every field filled, frozen), `attachment_id` (the PDF), `created_by` | Insert only |
+| `sign_envelopes` (DOC-3) | id, company, title, `attachment_id` and `document_sha256` (the exact file to sign), the record it hangs on, status (`draft`, `sent`, `completed`, `declined`, `voided`, `expired`), order (`in_turn`, `any`), message (1,000), `expires_at` (default 30 days), `created_by`, `sent_at`, `completed_at`, `sealed_attachment_id`, `sealed_sha256`, `certificate` (json, frozen), `seal_signature`, `seal_key_id`, `voided_by`, `void_reason` | Once sent, only status and the completion columns change. Never deleted |
+| `sign_signers` (DOC-3) | id, envelope, company, position, name, email, `contact_id` or `user_id`, `token_hash` (unique), `token_sealed`, `code_required`, status (`waiting`, `sent`, `viewed`, `signed`, `declined`), times, `signature_kind` (`typed`, `drawn`), `signature_text` (120), `signature_strokes` (json: at most 2,000 points inside a fixed box), `consent_version`, ip, user agent (300), `seen_sha256`, one-time code hash, expiry and tries | A signer's decision is written once and never changed (guard). No grant to `axyon_public`: it reaches these rows only through the functions in 5.5 |
+| `sign_events` (DOC-3) | id, company, envelope, signer, kind (created, sent, opened, code sent, code passed, code failed, document shown, signed, declined, reminded, voided, expired, completed, sealed, downloaded), at, ip, user agent | Insert only. `TRUNCATE` refused |
+
+### 5.4 Permissions
+
+New module `documents`. `EDITABLE_GRANTS.documents`: `view`, `create`, `edit`, `approve`, `admin`.
+
+| Action | Needs |
+| --- | --- |
+| Files on a record | That record's own permissions, as today |
+| The library and the "all files I can see" page | `documents:view` |
+| Add to the library, make a document from a template, prepare and send for signing | `documents:create`, and the right to see each record a template reads from |
+| Templates, folders in the library, void an envelope someone else sent | `documents:edit` |
+| **Sign for the company** (be named as the company's own signer) | `documents:approve` |
+| Retention rules, legal hold | `documents:admin` |
+
+**Default grants**: Owner all. Accountant, Billing, Sales, Project manager, Support agent: `view`, `create`. Viewer: `view`. Purchases, HR, Employee: none. Only the Owner signs for the company.
+
+`DUTY_CONFLICTS`: `prepare-and-sign` (`documents:create`, `documents:approve`), watch: "Prepares contracts and signs them for the company." No co-signed limit.
+
+### 5.5 How signing works, and its security plan
+
+**The file that is signed is fixed before anyone signs.** Two kinds:
+
+1. **Made from a template.** The server draws the PDF itself from the frozen blocks, with a small pinned PDF writer used only to *write*. When signing ends, the server draws the final PDF again from the same blocks, adds each signature in its block (typed text, or the drawn strokes as lines) and a certificate page.
+2. **An uploaded PDF.** The server never opens it (standing rules: no server-side parsing of risky formats). Signers see it in Axyon's own viewer (pdf.js, as today). The final file is a PDF the server writes: the certificate pages, with **the original file carried inside it as an attachment, byte for byte**. Its hash is on the certificate, so anyone can take the original out and check it.
+
+A drawn signature is kept as a list of points, not a picture, so the server never decodes an image from a stranger.
+
+**The signer's steps** (`/sign/[token]`, no sign-in)
+
+1. Open the link. The page shows who sent it, the title and the signer's own name. Other signers appear by name and status only, never by email.
+2. If a code is required, press "Send me a code". Six digits go to the signer's email, good for 10 minutes and 5 tries.
+3. Read the document in the viewer.
+4. Tick the consent ("I agree to sign this document electronically. Axyon will record my name, email, the time, and my network address as evidence."), then type or draw the signature, then press Sign. The browser sends the document hash it was shown; the server refuses if it is not the envelope's.
+5. Or decline, with a reason.
+
+**The certificate** lists, for the envelope: its id, title, the document's SHA-256, who sent it and when; and for each signer: name, email, how they were identified (link, or link and code), the consent wording version, when they opened, viewed and signed (UTC and Nairobi time), network address and browser. It ends with the statement in 5.1.
+
+**The seal**: the server signs the SHA-256 of the final file together with the certificate, using an Ed25519 key held outside the database (a server secret, like the SecretBox key; its id is recorded, and old public keys stay published). A public page, "Check a signed document", hashes a dropped file **in the browser** and asks the server whether that hash was sealed. The answer is yes or no, the company's name and the date, and nothing else.
+
+| Risk | Control |
+| --- | --- |
+| Someone other than the signer signs | A personal link of 32 random bytes sent to the signer's own address; an optional emailed code; the link dies on signing, declining, voiding or expiry. For signers who are contacts with portal access, signing can require their portal sign-in instead |
+| The document is swapped after sending | File bytes never change (`attachment_blobs`); the envelope pins the hash; the signer's browser echoes the hash; the certificate prints it |
+| The signed file is altered later | The seal, and the public check |
+| Signing out of turn | The function that serves a link refuses until every earlier position has signed |
+| A signer's decision rewritten | A guard: one decision, once. Events are insert-only |
+| Guessing or hammering links and codes | Rate limits per link (10 writes, 120 reads a minute, as client links) and per address; a code locks after 5 tries; the same 404 for unknown, expired and voided |
+| A hostile PDF | Never opened on the server. Shown by pdf.js in Axyon's viewer, as files are today. Downloads keep the strict headers |
+| A hostile "signature" | Typed: plain text, 120 characters, drawn by the PDF writer with an embedded font. Drawn: numbers only, bounded count and range |
+| Template fields used to pull data the sender may not see | Fields come from a closed catalogue, and each is read through the sender's own permissions |
+| Personal data | Network addresses are kept as evidence, named in the consent, and shown only to people who can see the envelope. Kept for the document's retention period |
+| The sealing key | Never in the database or the logs. Without it the API still runs but sealing is refused with a plain message to the owner |
+| Mail is off | The sender copies each signer's link, as with client links today |
+
+### 5.6 How it connects
+
+- **Quotes and deals**: "Make a proposal" on a quote or a won deal fills a template. Signing a proposal can mark the quote accepted, through the same check as `public_respond_quote`, naming the signer.
+- **Clients, projects, requests, bills, invoices**: files with folders and versions on each (W2-00 added the parents).
+- **The portal** (section 6): files marked `portal_visible`, and documents waiting for a contact's signature.
+- **Retention**: signed files get kind `signed` and a date. Files on bills and invoices get `tax_record`.
+- **Mail** (W2-01): request, reminder (worker job, days 3 and 7) and "everyone has signed" messages.
+- **Agents** (section 9): anything an agent reads from a document is data, never instruction.
+
+### 5.7 Screens
+
+| Page | What it shows | The picture |
+| --- | --- | --- |
+| Documents › Files | Every file the person can see, by record, with type, size, who, when, version | **The shelf**: files by the week they were added over the last year, one block per file, tinted by kind. Click a week to filter |
+| Documents › Templates | Templates by kind, with versions | none needed for a short list; the list is sortable |
+| Documents › Out for signature | Envelopes with status | **The signing line**: one row per envelope, one dot per signer in order: hollow for waiting, solid for signed, a cross for declined, a ring on whoever is next. Red only for expired or declined |
+| A record's Files card | Folders, versions ("3 versions"), "Opened by", retention date | none |
+| Send for signature | Pick the file or template, add signers in order, the "do not sign here" list, a preview | none |
+| `/sign/[token]` | The signer's page, in the company's look | none |
+| `/check` | Check a signed document | none |
+
+Rail: "Documents", for `documents:view`.
+
+### 5.8 Build parts
+
+| Part | Builds | Days | Depends on | Migration | Review |
+| --- | --- | --- | --- | --- | --- |
+| DOC-1 | Folders, versions, retention and holds, "opened by", the library, the Files page and its picture | 2 | W2-00 | 0048 | Fable |
+| DOC-2 | Templates, the field catalogue, the PDF writer, documents made from records | 2 | DOC-1 | 0049 | Fable (new library, data access) |
+| DOC-3 | Envelopes, signers, the public signing pages, codes, the certificate, the seal, the check page, reminders | 3 | DOC-2, W2-01 | 0050 | Fable |
+
+One builder: **7 days**. The pull request for DOC-2 states which PDF library was chosen, its version, its maintainers, that it has no install scripts, makes no network calls and is used to write only.
+
+### 5.9 Tests that must exist
+
+- A second version keeps the first; removal is refused under retention and under a hold, for the owner too, and as the database role; freeing space skips them.
+- "Opened by" counts once a day per person and never shows to someone who cannot edit the record.
+- A template field the sender may not see is refused; a field outside the catalogue is refused.
+- The PDF from a template with Kiswahili and accented names; the same blocks give the same text twice.
+- Signing in turn and out of turn; any order; decline; void; expiry; a second signature on one link; a wrong hash; a code wrong five times.
+- The certificate's contents; the seal verifies; a file changed by one byte does not; an old key still verifies old files.
+- An uploaded PDF is never opened by the server (the test gives it bytes that would crash a parser), and the original comes back out of the sealed file byte for byte.
+- The public functions as `axyon_public` return only what 5.5 lists; another envelope's token shows nothing; other signers' emails never appear.
+- Rate limits; routes by role; another company; guards called directly.
+
+### 5.10 Decisions for Ian
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| W2-D11 | Offer typed and drawn signatures as an "electronic signature", say plainly that it is not the "advanced" kind, and show the "do not sign here" list | **Yes** |
+| W2-D12 | For an uploaded PDF, the sealed file is a certificate with the original inside it, rather than letting the server open and stamp PDFs | **Yes**. Stamping uploaded PDFs is a later part, in a locked-down process, if clients ask |
+| W2-D13 | Have a Kenyan advocate review the consent wording, the certificate statement and the "do not sign here" list before clients are asked to sign | **Yes, before DOC-3 goes live** |
+| W2-D14 | Who supplies the wording of the NDA, the services agreement and the proposal: RADD's own documents (Leo's), loaded as templates. Axyon ships the structure and placeholders only | **Yes** |
+| W2-D15 | Only the Owner signs for the company by default | **Yes** |
+
+---
+
 
 ## 6. Wave 2 · Client portal
 
