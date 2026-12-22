@@ -878,18 +878,29 @@ interface CountLine {
 interface CountRow {
   id: string; number: string; kind: 'count' | 'adjustment'; location_id: string; location_name: string; status: string; counted_on: string; reason: string | null;
   lines: CountLine[]; value_minor: string; net_value_minor: string; created_by: string; created_by_name: string | null; created_at: string;
+  /** Who last changed the draft and who handed it in: the database stamps both (guard_stock_count). */
+  changed_by: string; changed_by_name: string | null; submitted_by: string | null; submitted_by_name: string | null;
   submitted_at: string | null; decided_by: string | null; decided_by_name: string | null; decided_at: string | null; decision_note: string | null;
 }
 const COUNT_SELECT = `select c.id, c.number, c.kind, c.location_id, l.name as location_name, c.status, c.counted_on::text as counted_on, c.reason, c.lines,
     c.value_minor::text as value_minor, c.net_value_minor::text as net_value_minor, c.created_by, u.display_name as created_by_name, c.created_at::text as created_at,
+    c.changed_by, ch.display_name as changed_by_name, c.submitted_by, sb.display_name as submitted_by_name,
     c.submitted_at::text as submitted_at, c.decided_by, d.display_name as decided_by_name, c.decided_at::text as decided_at, c.decision_note
-  from stock_counts c join stock_locations l on l.id = c.location_id left join users u on u.id = c.created_by left join users d on d.id = c.decided_by`;
+  from stock_counts c join stock_locations l on l.id = c.location_id left join users u on u.id = c.created_by left join users d on d.id = c.decided_by
+  left join users ch on ch.id = c.changed_by left join users sb on sb.id = c.submitted_by`;
+
+/**
+ * Started the count, was the last to change the draft, or handed it in: one of the people who
+ * counted. Above the stock adjustment limit none of them approves it (the owner excepted).
+ */
+const countedBy = (r: CountRow, actor: Actor) => [r.created_by, r.changed_by, r.submitted_by].includes(actor.userId);
 
 async function countOut(sql: Sql, actor: Actor, r: CountRow, withLines: boolean, limit: number) {
   const money = seesStockMoney(actor);
   const value = Number(r.value_minor);
-  const mine = r.created_by === actor.userId;
+  const mine = countedBy(r, actor);
   const overLimit = value > limit;
+  const name = (n: string | null) => n ?? 'Someone who has left';
   let lines: unknown[] | undefined;
   if (withLines) {
     const { rows: names } = await sql.query<{ id: string; name: string; sku: string | null; unit: string | null }>(
@@ -903,11 +914,14 @@ async function countOut(sql: Sql, actor: Actor, r: CountRow, withLines: boolean,
   }
   return {
     id: r.id, number: r.number, kind: r.kind, locationId: r.location_id, location: r.location_name, status: r.status, date: r.counted_on, reason: r.reason,
-    countedBy: r.created_by_name ?? 'Someone who has left', mine, submittedAt: r.submitted_at,
+    countedBy: name(r.created_by_name), mine, submittedAt: r.submitted_at,
+    /** Named only when someone other than the starter did it. */
+    lastChangedBy: r.changed_by === r.created_by ? null : name(r.changed_by_name),
+    handedInBy: r.submitted_by === null || r.submitted_by === r.created_by ? null : name(r.submitted_by_name),
     decidedBy: r.decided_by ? (r.decided_by_name ?? 'Someone who has left') : null, decidedAt: r.decided_at, note: r.decision_note,
     differences: r.lines.filter((l) => l.difference !== 0).length, lineCount: r.lines.length,
     ...(money ? { value, netValue: Number(r.net_value_minor) } : {}),
-    /** Above the company's stock adjustment limit: someone other than the counter approves (the owner excepted). */
+    /** Above the company's stock adjustment limit: someone who didn't start it, fill it in or hand it in approves (the owner excepted). */
     overLimit,
     canEdit: r.status === 'draft' && actor.can('inventory', 'create'),
     canDecide: r.status === 'submitted' && actor.can('inventory', 'approve') && (!overLimit || !mine || actor.isOwner),
@@ -1110,8 +1124,10 @@ export async function decideCount(sql: Sql, deps: Deps, actor: Actor, id: string
   let entryId: string | null = null;
   if (input.approve) {
     const limit = await approvalLimit(sql, 'stock_adjustment');
-    if (Number(r.value_minor) > limit && r.created_by === actor.userId && !actor.isOwner) {
-      throw forbidden(`These differences are above the stock adjustment limit, and you counted them, so someone else must approve ${r.number}.`);
+    if (Number(r.value_minor) > limit && countedBy(r, actor) && !actor.isOwner) {
+      throw forbidden(r.created_by === actor.userId
+        ? `These differences are above the stock adjustment limit, and you counted them, so someone else must approve ${r.number}.`
+        : `These differences are above the stock adjustment limit, and you filled in or handed in ${r.number}, so someone else must approve it.`);
     }
     const run = new StockRun(sql, deps, actor, await stockConfig(sql));
     const at = { id: r.location_id, name: r.location_name };
@@ -1134,7 +1150,7 @@ export async function decideCount(sql: Sql, deps: Deps, actor: Actor, id: string
     [id, input.approve ? 'approved' : 'rejected', actor.userId, note, entryId],
   );
   await audit(sql, actor, input.approve ? 'stock.count_approved' : 'stock.count_rejected', 'stock_count', id, {
-    number: r.number, kind: r.kind, value: Number(r.value_minor), net: Number(r.net_value_minor), countedBy: r.created_by, note,
+    number: r.number, kind: r.kind, value: Number(r.value_minor), net: Number(r.net_value_minor), countedBy: r.created_by, lastChangedBy: r.changed_by, handedInBy: r.submitted_by, note,
   });
   return getCount(sql, actor, id);
 }
@@ -1142,6 +1158,6 @@ export async function decideCount(sql: Sql, deps: Deps, actor: Actor, id: string
 /** For Home: counts and adjustments waiting for this person to decide. */
 export async function countsWaiting(sql: Sql, actor: Actor): Promise<number> {
   if (!actor.can('inventory', 'approve')) return 0;
-  const { rows } = await sql.query<{ n: number }>(`select count(*)::int as n from stock_counts where status = 'submitted' and (created_by <> $1::uuid or $2::boolean)`, [actor.userId, actor.isOwner]);
+  const { rows } = await sql.query<{ n: number }>(`select count(*)::int as n from stock_counts where status = 'submitted' and ($1::uuid not in (created_by, changed_by, coalesce(submitted_by, created_by)) or $2::boolean)`, [actor.userId, actor.isOwner]);
   return rows[0]!.n;
 }

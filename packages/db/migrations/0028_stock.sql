@@ -250,6 +250,10 @@ create table stock_counts (
   net_value_minor   bigint not null default 0,
   created_by        uuid not null references users(id),
   created_at        timestamptz not null default now(),
+  -- Who last changed the draft (its lines, date or reason): the starter to begin with. And who handed
+  -- it in. Both are stamped by the guard below, never by the writer, and not granted for update.
+  changed_by        uuid not null references users(id),
+  submitted_by      uuid references users(id),
   submitted_at      timestamptz,
   decided_by        uuid references users(id),
   decided_at        timestamptz,
@@ -587,11 +591,16 @@ end $$;
 create trigger bill_payments_match before insert on bill_payments for each row execute function guard_bill_payment_match();
 
 -- Counts and adjustments: entered and submitted by someone who counts, decided by someone who approves;
--- above the stock adjustment limit, never by the person who counted (the owner excepted).
+-- above the stock adjustment limit, never by a person who counted (the owner excepted). "Counted"
+-- is all three: whoever started the count, whoever last changed the draft, and whoever handed it in.
+-- Otherwise an approver could fill in a colleague's empty draft, hand it in and approve it alone.
 create or replace function guard_stock_count() returns trigger
 language plpgsql as $$
 begin
-  if is_schema_admin() then return new; end if;
+  if is_schema_admin() then
+    if tg_op = 'INSERT' and new.changed_by is null then new.changed_by := new.created_by; end if;
+    return new;
+  end if;
   if new.value_minor <> (select coalesce(sum(abs((l->>'value')::bigint)), 0) from jsonb_array_elements(new.lines) l)
      or new.net_value_minor <> (select coalesce(sum((l->>'value')::bigint), 0) from jsonb_array_elements(new.lines) l) then
     raise exception 'A count''s value is the sum of its lines' using errcode = '42501';
@@ -600,26 +609,41 @@ begin
     if not (app_stock_on() and app_can('inventory', 'create')) or new.created_by is distinct from app_user_id() or new.status <> 'draft' then
       raise exception 'A count is started as a draft, by someone who counts, as themselves' using errcode = '42501';
     end if;
+    new.changed_by := new.created_by;
+    new.submitted_by := null;
     return new;
   end if;
   if (new.id, new.company_id, new.number, new.kind, new.location_id, new.created_by, new.created_at)
      is distinct from (old.id, old.company_id, old.number, old.kind, old.location_id, old.created_by, old.created_at) then
     raise exception 'A count keeps its number, place and counter' using errcode = '42501';
   end if;
-  if (new.lines, new.reason, new.counted_on) is distinct from (old.lines, old.reason, old.counted_on)
-     and not (old.status = 'draft' and app_can('inventory', 'create')) then
-    raise exception 'Only a draft count changes' using errcode = '42501';
+  -- Who changed the draft and who handed it in: kept as they were unless this statement does one of them.
+  new.changed_by := old.changed_by;
+  new.submitted_by := old.submitted_by;
+  if (new.lines, new.reason, new.counted_on) is distinct from (old.lines, old.reason, old.counted_on) then
+    if not (old.status = 'draft' and app_can('inventory', 'create')) then
+      raise exception 'Only a draft count changes' using errcode = '42501';
+    end if;
+    -- Handing in also rewrites the lines (what each difference is worth); that person is kept as the
+    -- one who handed it in, so the last person to fill the draft in stays on record beside them.
+    if new.status = 'draft' then
+      new.changed_by := app_user_id();
+    end if;
   end if;
   if new.status is distinct from old.status then
     if old.status = 'draft' and new.status in ('submitted', 'cancelled') then
       if not app_can('inventory', 'create') or (new.status = 'submitted' and new.submitted_at is distinct from now()) then
         raise exception 'Your role does not allow submitting counts' using errcode = '42501';
       end if;
+      if new.status = 'submitted' then
+        new.submitted_by := app_user_id();
+      end if;
     elsif old.status = 'submitted' and new.status in ('approved', 'rejected') then
       if not app_can('inventory', 'approve') or new.decided_by is distinct from app_user_id() or new.decided_at is distinct from now() then
         raise exception 'Someone allowed to approve stock decides a count, as themselves' using errcode = '42501';
       end if;
-      if new.status = 'approved' and new.decided_by = old.created_by and not app_is_company_owner() and new.value_minor > app_stock_limit() then
+      if new.status = 'approved' and new.decided_by in (old.created_by, old.changed_by, old.submitted_by) and not app_is_company_owner()
+         and new.value_minor > app_stock_limit() then
         raise exception 'Above the stock adjustment limit, someone other than the counter approves' using errcode = '42501';
       end if;
     else

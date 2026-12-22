@@ -78,13 +78,13 @@ export default function CountPage() {
         <span className={`chip ${COUNT_STATUS[count.status].tone}`}><span className="dot" />{COUNT_STATUS[count.status].label}</span>
       </div>
       <p className="lead">
-        {count.location}, {formatDate(count.date)}, by {count.countedBy}.{count.reason ? ` ${count.reason}.` : ''}
+        {count.location}, {formatDate(count.date)}, by {count.countedBy}{count.lastChangedBy ? `, last changed by ${count.lastChangedBy}` : ''}{count.handedInBy ? `, handed in by ${count.handedInBy}` : ''}.{count.reason ? ` ${count.reason}.` : ''}
         {!draft && <> {count.differences === 0 ? 'Everything matched.' : `${count.differences} difference${count.differences === 1 ? '' : 's'}`}{money && count.differences > 0 && <>, <b className="figure" style={{ color: 'var(--ink)' }}>{formatMoney(count.value ?? 0)}</b> at cost.</>}{!money && count.differences > 0 && '.'}</>}
         {count.decidedBy && <> {count.status === 'approved' ? 'Approved' : 'Rejected'} by {count.decidedBy}{count.note ? `: ${count.note}` : '.'}</>}
       </p>
       <ErrorNote message={problem} />
       {count.status === 'submitted' && count.overLimit && (
-        <div className="alert alert-warning" role="note"><span>These differences are above the stock adjustment limit, so someone other than {count.mine ? 'you' : count.countedBy} must approve them (the owner may approve their own).</span></div>
+        <div className="alert alert-warning" role="note"><span>These differences are above the stock adjustment limit, so someone who didn’t start, fill in or hand in this {count.kind === 'count' ? 'count' : 'adjustment'}{count.mine ? ' (you did)' : ''} must approve them (the owner may approve their own).</span></div>
       )}
 
       {adjusting ? (

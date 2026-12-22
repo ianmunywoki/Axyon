@@ -28,7 +28,12 @@ export interface CountLine {
 }
 export interface StockCount {
   id: string; number: string; kind: 'count' | 'adjustment'; locationId: string; location: string; status: 'draft' | 'submitted' | 'approved' | 'rejected' | 'cancelled';
-  date: string; reason: string | null; countedBy: string; mine: boolean; submittedAt: string | null; decidedBy: string | null; decidedAt: string | null; note: string | null;
+  date: string; reason: string | null; countedBy: string;
+  /** You started it, were the last to change it, or handed it in. */
+  mine: boolean;
+  /** Named only when someone other than the starter did it. */
+  lastChangedBy: string | null; handedInBy: string | null;
+  submittedAt: string | null; decidedBy: string | null; decidedAt: string | null; note: string | null;
   differences: number; lineCount: number; value?: number; netValue?: number; overLimit: boolean; canEdit: boolean; canDecide: boolean; lines?: CountLine[];
 }
 export interface CountList { counts: StockCount[]; limit: number; canStart: boolean; canApprove: boolean }

@@ -105,4 +105,72 @@ describe('review of pull request 52: fixes', () => {
     expect((await lead.c.put(`${base}/purchase-orders/${fourth.body.id}`, {})).body).toMatchObject({ lastChangedBy: null, can: { approve: true } });
     expect((await lead.c.post(`${base}/purchase-orders/${fourth.body.id}/approve`)).body.status).toBe('approved');
   });
+
+  it('H2: above the stock limit, whoever filled in or handed in an adjustment can’t approve it, in the API or in the database', async () => {
+    const adjustment = (who: Mem, reason: string) => who.c.post(`${base}/stock/counts`, { kind: 'adjustment', locationId: main, reason });
+    const fill = (who: Mem, id: string, difference: number) => who.c.put(`${base}/stock/counts/${id}`, { lines: [{ itemId: paper, difference }] });
+    const submit = (who: Mem, id: string) => who.c.post(`${base}/stock/counts/${id}/submit`);
+    const approve = (who: Mem, id: string) => who.c.post(`${base}/stock/counts/${id}/decision`, { approve: true });
+    const approveBySql = (who: Mem, id: string) => refusal(() => asApp(kit, A.companyId, who.id, (q) =>
+      q(`update stock_counts set status = 'approved', decided_by = $2, decided_at = now() where id = $1`, [id, who.id])));
+    const stamps = async (id: string) => (await kit.pg.query(`select created_by, changed_by, submitted_by from stock_counts where id = $1`, [id])).rows[0];
+    const onHand = async () => (await A.c.get(`${base}/stock/items/${paper}`)).body.onHand;
+
+    // The reviewer's path: the storekeeper starts an adjustment and leaves it; the lead fills it in
+    // (40 reams, KES 18,800 against a limit of KES 10,000), hands it in and approves it.
+    const draft = await adjustment(keeper, 'Two reams torn');
+    expect(draft.status, JSON.stringify(draft.body)).toBe(201);
+    const id = draft.body.id as string;
+    expect((await fill(lead, id, -40)).body).toMatchObject({ countedBy: 'store', lastChangedBy: 'lead', mine: true });
+    const handed = await submit(lead, id);
+    expect(handed.body).toMatchObject({ status: 'submitted', overLimit: true, value: 1_880_000, handedInBy: 'lead', mine: true, canDecide: false });
+    expect(await stamps(id)).toEqual({ created_by: keeper.id, changed_by: lead.id, submitted_by: lead.id });
+    const done = await approve(lead, id);
+    expect([done.status, done.body.error?.message]).toEqual([403, `These differences are above the stock adjustment limit, and you filled in or handed in ${draft.body.number}, so someone else must approve it.`]);
+    expect((await approveBySql(lead, id))?.message).toMatch(/someone other than the counter/);
+    expect((await lead.c.get(`${base}/home`)).body.attention.map((a: { kind: string }) => a.kind)).not.toContain('stock_counts_waiting');
+    expect(await onHand()).toBe(100);
+    // Someone who had no hand in it approves it.
+    expect((await approve(partner, id)).body).toMatchObject({ status: 'approved', decidedBy: 'partner' });
+    expect(await onHand()).toBe(60);
+
+    // Filled in by the lead, handed in by the storekeeper: the lead still can't approve what they wrote.
+    const second = (await adjustment(keeper, 'Damp in the store')).body.id as string;
+    await fill(lead, second, -30);
+    expect((await submit(keeper, second)).body).toMatchObject({ status: 'submitted', overLimit: true });
+    expect(await stamps(second)).toEqual({ created_by: keeper.id, changed_by: lead.id, submitted_by: keeper.id });
+    expect((await approve(lead, second)).status).toBe(403);
+    expect((await approveBySql(lead, second))?.message).toMatch(/someone other than the counter/);
+    // Filled in by the storekeeper, handed in by the lead: the same.
+    const third = (await adjustment(keeper, 'Mice')).body.id as string;
+    await fill(keeper, third, -25);
+    expect((await submit(lead, third)).body).toMatchObject({ handedInBy: 'lead', lastChangedBy: null });
+    expect(await stamps(third)).toEqual({ created_by: keeper.id, changed_by: keeper.id, submitted_by: lead.id });
+    expect((await approve(lead, third)).status).toBe(403);
+    expect((await approveBySql(lead, third))?.message).toMatch(/someone other than the counter/);
+
+    // By SQL as the app's role: the stamps can't be written by hand, and a rewrite names its writer.
+    const sql = (who: Mem, text: string, params: unknown[]) => refusal(() => asApp(kit, A.companyId, who.id, (q) => q(text, params)));
+    expect((await sql(lead, `update stock_counts set changed_by = $2 where id = $1`, [third, keeper.id]))?.code).toBe('42501');
+    expect((await sql(lead, `update stock_counts set submitted_by = $2 where id = $1`, [third, keeper.id]))?.code).toBe('42501');
+    const fourth = (await adjustment(keeper, 'Leak')).body.id as string;
+    await asApp(kit, A.companyId, lead.id, (q) => q(
+      `update stock_counts set lines = $2::jsonb where id = $1`, [fourth, JSON.stringify([{ itemId: paper, batch: null, serial: null, expected: null, counted: null, difference: -30, value: 0 }])]));
+    await asApp(kit, A.companyId, lead.id, (q) => q(
+      `update stock_counts set status = 'submitted', submitted_at = now(), value_minor = 1410000, net_value_minor = -1410000, lines = $2::jsonb where id = $1`,
+      [fourth, JSON.stringify([{ itemId: paper, batch: null, serial: null, expected: null, counted: null, difference: -30, value: -1_410_000 }])]));
+    expect(await stamps(fourth)).toEqual({ created_by: keeper.id, changed_by: lead.id, submitted_by: lead.id });
+    expect((await approveBySql(lead, fourth))?.message).toMatch(/someone other than the counter/);
+
+    // Under the limit, as before: the limit decides, so a person may approve what they handed in.
+    const small = (await adjustment(keeper, 'One ream torn')).body.id as string;
+    await fill(lead, small, -1);
+    expect((await submit(lead, small)).body).toMatchObject({ overLimit: false, canDecide: true });
+    expect((await approve(lead, small)).body.status).toBe('approved');
+    // The registered owner keeps the exemption DECISIONS gives, above the limit too.
+    const own = (await adjustment(keeper, 'Flood')).body.id as string;
+    await fill(A as unknown as Mem, own, -25);
+    expect((await submit(A as unknown as Mem, own)).body).toMatchObject({ overLimit: true, canDecide: true });
+    expect((await approve(A as unknown as Mem, own)).body.status).toBe('approved');
+  });
 });
