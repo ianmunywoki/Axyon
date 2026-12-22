@@ -17,9 +17,12 @@ let buyer: Mem;
 let keeper: Mem;
 let lead: Mem;
 let partner: Mem;
+let accountant: Mem;
+let itemKeeper: Mem;
 let supplier: string;
 let main: string;
 let paper: string;
+let service: string;
 
 /** A role of the company's own, with exactly these grants. */
 async function customRole(companyId: string, name: string, grants: string[]) {
@@ -36,7 +39,11 @@ beforeAll(async () => {
   expect((await A.c.put(`${base}/stock/settings`, { enabled: true })).status).toBe(200);
   // The pair Settings › Roles calls "stopped": raising and approving, for orders and for stock.
   await customRole(A.companyId, 'Stock lead', ['inventory:view', 'inventory:create', 'inventory:approve', 'purchasing:view', 'purchasing:create', 'purchasing:approve']);
+  await customRole(A.companyId, 'Item keeper', ['inventory:view', 'inventory:edit']);
   buyer = await member(kit, A.companyId, 'buyer@duka.example', 'Purchases');
+  // The standard Accountant keeps the services list (`invoices:edit`) and only sees stock.
+  accountant = await member(kit, A.companyId, 'books@duka.example', 'Accountant');
+  itemKeeper = await member(kit, A.companyId, 'items@duka.example', 'Item keeper');
   keeper = await member(kit, A.companyId, 'store@duka.example', 'Storekeeper');
   lead = await member(kit, A.companyId, 'lead@duka.example', 'Stock lead');
   // A partner holds the standard Owner role, but is not the company's registered owner.
@@ -48,6 +55,9 @@ beforeAll(async () => {
   paper = made.body.id;
   const open = await A.c.post(`${base}/stock/opening`, { date: TODAY, lines: [{ itemId: paper, locationId: main, quantity: 100, unitCost: 47_000 }] });
   expect(open.status, JSON.stringify(open.body)).toBe(201);
+  const svc = await A.c.post(`${base}/catalogue`, { name: 'IT Care, per user per month', unit: 'user', unitPrice: 450_000 });
+  expect(svc.status, JSON.stringify(svc.body)).toBe(201);
+  service = svc.body.id;
 }, 120_000);
 
 afterAll(async () => {
@@ -172,5 +182,56 @@ describe('review of pull request 52: fixes', () => {
     await fill(A as unknown as Mem, own, -25);
     expect((await submit(A as unknown as Mem, own)).body).toMatchObject({ overLimit: true, canDecide: true });
     expect((await approve(A as unknown as Mem, own)).body.status).toBe('approved');
+  });
+
+  it('M1: stock routes don’t reach services, and the services list’s routes don’t reach goods', async () => {
+    const catalogue = async (id: string) => (await A.c.get(`${base}/catalogue?all=true`)).body.find((i: { id: string }) => i.id === id);
+    const goods = async () => (await A.c.get(`${base}/stock/items/${paper}`)).body;
+    const kra = { itemClass: '81111500', itemType: '2' };
+
+    // Path 1: stock editing alone (no invoice right) rewrote a service and made it a stocked item.
+    const asGoods = await itemKeeper.c.put(`${base}/stock/items/${service}`, { name: 'IT Care (renamed by stock)', salePrice: 1, vat: 'exempt', kra });
+    expect(asGoods.status).toBe(404);
+    expect((await itemKeeper.c.put(`${base}/stock/items/${service}`, { kind: 'stocked' })).status).toBe(404);
+    expect((await itemKeeper.c.put(`${base}/stock/items/${service}`, { kra })).status).toBe(404);
+    // Not the registered owner either: no route turns a service into goods.
+    expect((await A.c.put(`${base}/stock/items/${service}`, { kind: 'stocked' })).status).toBe(404);
+    expect(await catalogue(service)).toMatchObject({ name: 'IT Care, per user per month', kind: 'service', unitPrice: 450_000, vat: 'standard', kra: null });
+
+    // Path 2: the Accountant (the services list, and stock to look at) cleared the KRA codes on goods and changed their price.
+    expect((await A.c.put(`${base}/stock/items/${paper}`, { kra: { itemClass: '14111507', itemType: '2' } })).status).toBe(200);
+    const coded = (await goods()).kra;
+    expect(coded).toMatchObject({ itemClass: '14111507' });
+    expect((await accountant.c.put(`${base}/catalogue/${paper}/etims`, { codes: null })).status).toBe(404);
+    expect((await accountant.c.put(`${base}/catalogue/${paper}/etims`, { codes: { itemClass: '81111500' } })).status).toBe(404);
+    expect((await accountant.c.put(`${base}/catalogue/${paper}`, { name: 'Copy paper A4', unitPrice: 1 })).status).toBe(404);
+    // "Register with KRA" is the services list's too. (eTIMS is switched on for this by the owner's own session; nothing is sent anywhere.)
+    await asApp(kit, A.companyId, A.userId, (q) => q(`insert into etims_settings (company_id, mode, kra_pin, device_serial, updated_by) values ($1, 'sandbox', 'P051234567A', 'REVIEW-001', $2)`, [A.companyId, A.userId]));
+    expect((await accountant.c.post(`${base}/catalogue/${paper}/etims/register`)).status).toBe(404);
+    await asApp(kit, A.companyId, A.userId, (q) => q(`update etims_settings set mode = 'off', updated_by = $2 where company_id = $1`, [A.companyId, A.userId]));
+    expect(await goods()).toMatchObject({ kra: coded, salePrice: 65_000 });
+
+    // Each keeper still keeps their own half.
+    expect((await accountant.c.put(`${base}/catalogue/${service}`, { unitPrice: 460_000 })).status).toBe(200);
+    expect((await accountant.c.put(`${base}/catalogue/${service}/etims`, { codes: { itemClass: '81111500' } })).body.kra).toMatchObject({ itemClass: '81111500', itemType: '3' });
+    expect((await itemKeeper.c.put(`${base}/catalogue/${service}/etims`, { codes: null })).status).toBe(403);
+    expect((await itemKeeper.c.put(`${base}/stock/items/${paper}`, { salePrice: 66_000, kra: { itemClass: '14111507', itemType: '2' } })).body).toMatchObject({ salePrice: 66_000, kra: coded });
+    expect((await accountant.c.put(`${base}/stock/items/${paper}`, { kra: null })).status).toBe(403);
+
+    // The database says the same, called as the app's own role.
+    const sql = (who: { id: string }, text: string, params: unknown[] = []) => refusal(() => asApp(kit, A.companyId, who.id, (q) => q(text, params)));
+    expect((await sql(itemKeeper, `update catalogue_items set unit_price_minor = 1, vat = 'exempt' where id = $1`, [service]))?.message).toMatch(/Changing a service needs invoice editing/);
+    expect((await sql(itemKeeper, `update catalogue_items set kind = 'stocked', inventory_account = '1200', cost_account = '5050' where id = $1`, [service]))?.message).toMatch(/Changing a service needs invoice editing/);
+    expect((await sql(itemKeeper, `update catalogue_items set etims_item_code = null, etims_item_class = null, etims_item_type = null, etims_pkg_unit = null, etims_qty_unit = null, etims_tax_type = null, etims_origin = null where id = $1`, [service]))?.message)
+      .toMatch(/Changing a service needs invoice editing/);
+    expect((await sql(accountant, `update catalogue_items set unit_price_minor = 1 where id = $1`, [paper]))?.message).toMatch(/Changing goods needs the stock module and inventory editing/);
+    expect((await sql(accountant, `update catalogue_items set etims_item_code = null, etims_item_class = null, etims_item_type = null, etims_pkg_unit = null, etims_qty_unit = null, etims_tax_type = null, etims_origin = null where id = $1`, [paper]))?.message)
+      .toMatch(/Changing goods needs the stock module and inventory editing/);
+    // The Accountant can't make a service into goods by SQL, nor goods into a service; and a service carries no stock details, whoever writes.
+    expect((await sql(accountant, `update catalogue_items set kind = 'non_stocked', cost_account = '5050' where id = $1`, [service]))?.message).toMatch(/Changing goods needs/);
+    expect((await sql(itemKeeper, `update catalogue_items set kind = 'service' where id = $1`, [(await A.c.post(`${base}/stock/items`, { name: 'Courier bags', kind: 'non_stocked' })).body.id]))?.message)
+      .toMatch(/Changing a service needs invoice editing/);
+    expect((await sql({ id: A.userId }, `update catalogue_items set sku = 'SVC-1' where id = $1`, [service]))?.message).toMatch(/A service carries no stock details/);
+    expect(await catalogue(service)).toMatchObject({ kind: 'service', unitPrice: 460_000, vat: 'standard' });
   });
 });

@@ -3,7 +3,7 @@
 import { Pencil, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { EtimsItemDialog } from '@/components/EtimsItemCodes';
 import { useCompany } from '@/components/Shell';
@@ -39,7 +39,9 @@ export default function ServicesPage() {
   const [coding, setCoding] = useState<CatalogueItem | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const editable = can('invoices:edit');
-  const { sorted, sort, toggle } = useSort('services', data, COLUMNS, { key: 'name', dir: 'asc' });
+  // The catalogue also holds goods, for invoice lines. They are kept under Stock, by whoever edits stock, and are not listed here.
+  const services = useMemo(() => data?.filter((i) => (i.kind ?? 'service') === 'service'), [data]);
+  const { sorted, sort, toggle } = useSort('services', services, COLUMNS, { key: 'name', dir: 'asc' });
   const body = useRef<HTMLTableSectionElement>(null);
   useRowMotion(body, sorted.map((i) => i.id).join());
 
@@ -79,7 +81,7 @@ export default function ServicesPage() {
         <p className="lead" style={{ marginTop: 6 }}>What you sell and for how much. Pick one on an invoice and the description, price, VAT and division fill in. With eTIMS, each service also carries KRA’s codes.</p>
       </div>
       <ErrorNote message={error} />
-      {data && data.length === 0 ? (
+      {services && services.length === 0 ? (
         <div className="card empty">
           <p className="heading">No services yet</p>
           <p className="muted">Add the services you bill most, such as monthly IT support per user or a website retainer.</p>

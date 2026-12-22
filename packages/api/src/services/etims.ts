@@ -608,6 +608,8 @@ interface CatalogueEtimsRow {
 }
 const CATALOGUE_ETIMS = `id, name, unit_price_minor::text as unit_price_minor, vat, etims_item_class, etims_item_type, etims_pkg_unit, etims_qty_unit,
   etims_tax_type, etims_origin, etims_item_code`;
+/** The two halves of the one catalogue, each with its own keeper: services (`invoices:edit`) and goods (`inventory:edit`). */
+export type CatalogueSide = 'service' | 'goods';
 
 /** KRA codes as a catalogue item carries them, or null. */
 export const catalogueKra = (r: Pick<CatalogueEtimsRow, 'etims_item_class' | 'etims_item_type' | 'etims_pkg_unit' | 'etims_qty_unit' | 'etims_tax_type' | 'etims_origin' | 'etims_item_code'>) =>
@@ -616,26 +618,31 @@ export const catalogueKra = (r: Pick<CatalogueEtimsRow, 'etims_item_class' | 'et
         qtyUnit: r.etims_qty_unit!, taxType: r.etims_tax_type as TaxType, origin: r.etims_origin! }
     : null;
 
-/** Set, change or clear (`null`) the KRA codes on a service. */
+/** Set, change or clear (`null`) the KRA codes on a service. Goods take theirs through the stock routes. */
 export async function setCatalogueEtims(sql: Sql, actor: Actor, id: string, input: unknown) {
   assertCan(actor, 'invoices', 'edit');
   const body = (input && typeof input === 'object' ? input : {}) as { codes?: unknown };
-  return writeItemKraCodes(sql, actor, id, body.codes);
+  return writeItemKraCodes(sql, actor, id, body.codes, 'service');
 }
 
 /**
- * Write (or, with `null`, clear) the KRA codes on one catalogue item, service or goods: the one
- * place they are checked and an item code is given. The caller has checked the permission:
- * `invoices:edit` for the services list above, `inventory:edit` for goods (services/stock.ts).
- * `defaultItemType` is what an item is when the caller doesn't say: a service (3), or for goods a
- * finished product (2).
+ * Write (or, with `null`, clear) the KRA codes on one catalogue item: the one place they are
+ * checked and an item code is given. `side` is the half of the catalogue the caller's route keeps,
+ * and decides both the permission and the items it reaches: `invoices:edit` and services only for
+ * the services list above, `inventory:edit` and goods only for the stock routes (services/stock.ts).
+ * An item of the other half answers as not found, so neither grant edits the other's items. Where
+ * the caller doesn't say, a service is a service (KRA's type 3) and goods are a finished product (2).
  */
-export async function writeItemKraCodes(sql: Sql, actor: Actor, id: string, input: unknown, defaultItemType: KraItemCodes['itemType'] = '3') {
-  if (!isUuid(id)) throw notFound('Service');
+export async function writeItemKraCodes(sql: Sql, actor: Actor, id: string, input: unknown, side: CatalogueSide) {
+  if (side === 'goods') assertCan(actor, 'inventory', 'edit');
+  else assertCan(actor, 'invoices', 'edit');
+  const what = side === 'goods' ? 'Item' : 'Service';
+  const defaultItemType: KraItemCodes['itemType'] = side === 'goods' ? '2' : '3';
+  if (!isUuid(id)) throw notFound(what);
   await lockCompany(sql, actor.companyId);
-  const { rows } = await sql.query<CatalogueEtimsRow>(`select ${CATALOGUE_ETIMS} from catalogue_items where id = $1::uuid`, [id]);
+  const { rows } = await sql.query<CatalogueEtimsRow & { kind: string }>(`select ${CATALOGUE_ETIMS}, kind from catalogue_items where id = $1::uuid`, [id]);
   const item = rows[0];
-  if (!item) throw notFound('Service');
+  if (!item || (item.kind === 'service') !== (side === 'service')) throw notFound(what);
   if (input === null) {
     await sql.query(
       `update catalogue_items set etims_item_class = null, etims_item_type = null, etims_pkg_unit = null, etims_qty_unit = null, etims_tax_type = null,
@@ -690,7 +697,8 @@ export async function registerCatalogueItem(run: Run, deps: Deps, id: string) {
     if (!isUuid(id)) throw notFound('Service');
     const m = await etimsMode(sql);
     if (m === 'off') throw conflict('ETIMS_OFF', 'eTIMS is off, so nothing is sent to KRA. The owner turns it on in Settings › eTIMS.');
-    const { rows } = await sql.query<CatalogueEtimsRow>(`select ${CATALOGUE_ETIMS} from catalogue_items where id = $1::uuid`, [id]);
+    // Services only, like the rest of the services list's routes. Goods reach KRA with their first sale (prepare, below).
+    const { rows } = await sql.query<CatalogueEtimsRow>(`select ${CATALOGUE_ETIMS} from catalogue_items where id = $1::uuid and kind = 'service'`, [id]);
     if (!rows[0]) throw notFound('Service');
     if (!rows[0].etims_item_code) throw badRequest('CODES_REQUIRED', 'Add KRA’s codes to this service first');
     const cr = await credentials(sql, deps, actor.companyId, m);

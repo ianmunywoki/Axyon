@@ -335,12 +335,23 @@ begin
     end if;
     return new;
   end if;
+  -- One catalogue, two keepers. Whatever changes on a service (its name, price, VAT, KRA's codes),
+  -- the writer may edit the services list; whatever changes on goods, the writer may edit stock. An
+  -- item crosses from one to the other only with both rights, and a service carries no stock details.
+  if new is distinct from old then
+    if (old.kind = 'service' or new.kind = 'service') and not app_can('invoices', 'edit') then
+      raise exception 'Changing a service needs invoice editing' using errcode = '42501';
+    end if;
+    if (old.kind <> 'service' or new.kind <> 'service') and not (app_stock_on() and app_can('inventory', 'edit')) then
+      raise exception 'Changing goods needs the stock module and inventory editing' using errcode = '42501';
+    end if;
+  end if;
   if (new.kind, new.sku, new.inventory_account, new.cost_account, new.purchase_price_minor, new.reorder_level, new.reorder_qty,
       new.track_batches, new.track_expiry, new.track_serials)
      is distinct from (old.kind, old.sku, old.inventory_account, old.cost_account, old.purchase_price_minor, old.reorder_level, old.reorder_qty,
       old.track_batches, old.track_expiry, old.track_serials) then
-    if not (app_stock_on() and app_can('inventory', 'edit')) then
-      raise exception 'Changing goods needs the stock module and inventory editing' using errcode = '42501';
+    if old.kind = 'service' and new.kind = 'service' then
+      raise exception 'A service carries no stock details' using errcode = '42501';
     end if;
     if (new.kind, new.track_batches, new.track_expiry, new.track_serials, new.inventory_account)
        is distinct from (old.kind, old.track_batches, old.track_expiry, old.track_serials, old.inventory_account)

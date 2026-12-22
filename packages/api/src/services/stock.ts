@@ -198,7 +198,7 @@ function optionalQty(value: unknown, label: string, current: number | null): num
 async function cleanItem(sql: Sql, ledger: Ledger, input: StockItemInput, current?: StockItem) {
   const name = String(input.name ?? current?.name ?? '').trim();
   if (!name || name.length > 200) throw badRequest('INVALID_ITEM', 'Give the item a name (under 200 characters)');
-  const kind = (input.kind ?? (current && current.kind !== 'service' ? current.kind : 'stocked')) as StockItem['kind'];
+  const kind = (input.kind ?? current?.kind ?? 'stocked') as StockItem['kind'];
   if (kind !== 'stocked' && kind !== 'non_stocked') throw badRequest('INVALID_KIND', 'Goods are either kept in stock or not');
   const sku = input.sku === undefined ? current?.sku ?? null : optionalText(input.sku, 40, 'Code');
   if (sku && !SKU.test(sku)) throw badRequest('INVALID_SKU', 'A code is letters and digits, with . _ / or - between them, like PAPER-A4');
@@ -255,14 +255,16 @@ export async function createStockItem(sql: Sql, deps: Deps, actor: Actor, input:
   }
   await audit(sql, actor, 'stock.item_created', 'catalogue_item', id, { name: i.name, sku: i.sku, kind: i.kind });
   // KRA's codes, when given: checked and numbered the one way (services/etims.ts). Goods are finished products unless said otherwise.
-  if (input?.kra !== undefined && input.kra !== null) await writeItemKraCodes(sql, actor, id, input.kra, '2');
+  if (input?.kra !== undefined && input.kra !== null) await writeItemKraCodes(sql, actor, id, input.kra, 'goods');
   return getStockItem(sql, deps, actor, id);
 }
 
 export async function updateStockItem(sql: Sql, deps: Deps, actor: Actor, id: string, input: StockItemInput) {
   assertCan(actor, 'inventory', 'edit');
   const current = await itemById(sql, id);
-  if (!current) throw notFound('Item');
+  // Goods only, as getStockItem answers: a service belongs to the services list (`invoices:edit`), and
+  // nothing here turns one into goods.
+  if (!current || current.kind === 'service') throw notFound('Item');
   const ledger = await ledgerFor(sql, actor.companyId);
   const i = await cleanItem(sql, ledger, input ?? {}, current);
   try {
@@ -278,7 +280,7 @@ export async function updateStockItem(sql: Sql, deps: Deps, actor: Actor, id: st
     throw duplicateSku(err, i.sku);
   }
   await audit(sql, actor, 'stock.item_updated', 'catalogue_item', id, { name: i.name, sku: i.sku, changed: Object.keys(input ?? {}) });
-  if (input?.kra !== undefined && (input.kra !== null || current.kra)) await writeItemKraCodes(sql, actor, id, input.kra, '2');
+  if (input?.kra !== undefined && (input.kra !== null || current.kra)) await writeItemKraCodes(sql, actor, id, input.kra, 'goods');
   return getStockItem(sql, deps, actor, id);
 }
 

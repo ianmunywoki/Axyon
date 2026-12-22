@@ -405,7 +405,8 @@ export async function updateCatalogueItem(sql: Sql, actor: Actor, id: string, in
     `select id, name, description, unit, unit_price_minor::text as unit_price_minor, vat, revenue_account, division, active, kind, sku from catalogue_items where id = $1::uuid`,
     [id],
   );
-  if (!rows[0]) throw notFound('Service');
+  // Services only. Goods sit in the same list, but their keeper is `inventory:edit`, through the stock routes.
+  if (!rows[0] || (rows[0].kind ?? 'service') !== 'service') throw notFound('Service');
   const i = await cleanItem(sql, input ?? {}, toItem(rows[0]));
   await sql.query(
     `update catalogue_items set name = $2, description = $3, unit = $4, unit_price_minor = $5::bigint, vat = $6, revenue_account = $7,
