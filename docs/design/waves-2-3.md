@@ -13,7 +13,7 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 | --- | --- |
 | 0 to 2 · Reading guide, what exists, wave 1 changes, rules, W2-00, W2-01 | Done |
 | 3 · Gate 2 money with USD | Done |
-| 4 · Service desk | Skeleton only (Appendix A) |
+| 4 · Service desk | Done |
 | 5 · Documents and e-signature | Done |
 | 6 · Client portal | Done |
 | 7 · Wave 3 shared ground and Automation | Skeleton only (Appendix A) |
@@ -451,7 +451,130 @@ M-C does G2-15 (Excel) third so that it never waits on M-B. Total: **27.5 build 
 ---
 
 
-<!-- S4 -->
+## 4. Wave 2 · Service desk
+
+On screen it is called **Help desk**. A ticket is a "request".
+
+### 4.1 Scope
+
+- **In the first build**: requests raised by staff and (through section 6) by a client's portal user; four priorities; a response target and a resolution target per priority, counted in working hours and skipping Kenyan public holidays; support plans that tie a client to a recurring invoice and set their targets and included hours; assignment; escalation by the worker; canned replies; a knowledge base, for staff and for clients; a satisfaction rating; time on a request going to the timesheet and to time billing; a monthly service report per client.
+- **Deferred**: requests by email (when RADD Mail's connector exists; the hook is described in 4.5); maintenance schedules; chat; teams with their own queues beyond one free-text "group"; a knowledge base on the open web.
+
+### 4.2 Data model
+
+| Table (part) | Key columns | Rules |
+| --- | --- | --- |
+| `desk_settings` (SD-2) | company (primary key), working hours per weekday (start and end, Nairobi time), `auto_close_days` (default 7), `rating_on` | `desk:admin` to change |
+| `desk_counters` (SD-1) | company, year, last | Request numbers TKT-2026-0001, taken under `lockCompany`. Only goes up |
+| `support_plans` (SD-2) | id, company, client, name, `recurring_invoice_id` (optional), `project_id` (optional: where time goes), `hours_included` per month (optional), starts on, ends on, status (`active`, `ended`), `created_by` | `desk:admin`. One active plan per client. Never deleted: ended |
+| `desk_targets` (SD-2) | company, `plan_id` (empty for the company's default), priority, `first_response_minutes`, `resolution_minutes` | Unique (company, plan, priority). Defaults seeded: urgent 1 h and 4 h; high 4 h and 8 h; normal 8 h and 24 h; low 16 h and 40 h, all working time |
+| `tickets` (SD-1) | id, company, number, client (optional), `contact_id` (optional), subject (200), description (10,000), source (`staff`, `portal`, `email`), priority, status (`new`, `open`, `waiting_client`, `resolved`, `closed`), `assignee_id`, group (60), category (60), `project_id`, `plan_id`, opened at, `first_response_due`, `resolution_due`, `first_responded_at`, `resolved_at`, `closed_at`, `paused_minutes`, `escalation_level` (0 to 2), `breached_response`, `breached_resolution`, `merged_into`, `created_by` (staff) or `created_by_portal_user`, times | Policy: the company, **and** (`app_can('desk','view')` or `assignee_id = app_user_id()` or `created_by = app_user_id()`). The app updates a fixed list of columns. The due dates and breach flags are set by the server only. No delete |
+| `ticket_messages` (SD-1) | id, company, ticket, kind (`reply` to the client, `note` for staff only, `client` from the client, `system`), body (10,000), `author_user_id` or `author_portal_user_id`, `created_at`, `removed_at`, `removed_by` | Insert only, plus soft removal by `desk:edit`. A guard pins the author to the current person and refuses kind `client` from the app role: only the portal's own function writes it (section 6) |
+| `ticket_events` (SD-1) | id, company, ticket, kind (status, assignment, priority, escalation, target missed, merged, rated), from, to, `actor_id`, at | Insert only |
+| `canned_replies` (SD-3) | id, company, title, body (5,000), `shared`, `owner_id`, `archived_at` | A person edits their own; `desk:edit` edits shared ones |
+| `kb_articles` and `kb_article_versions` (SD-3) | article: id, company, title, category, audience (`staff`, `clients`), status (`draft`, `published`, `archived`), current version, opens. Version: body (a small safe subset of Markdown, 50,000), `created_by`, `created_at`; `published_by`, `published_at` | Versions never change. Publishing to clients needs `desk:approve` |
+| `ticket_ratings` (SD-4) | ticket (primary key), company, score 1 to 5, comment (1,000), `token_hash`, sent at, rated at, via (`link`, `portal`) | One per request. Never changed once rated |
+| `time_entries` (SD-4) | adds `ticket_id` (composite key) | A request's time goes to the request's project. The existing guard (your own time unless `projects:edit`) still holds |
+| `service_reports` (SD-4) | id, company, client, month, figures (json), `issued_by`, `issued_at`, `sealed_sha256` | Insert only: what the client was sent is kept as sent |
+
+**The clock** is a pure module, `services/desk-clock.ts`: given a start, a number of working minutes, the company's hours and `kenyaPublicHolidays`, it returns the due time. Time in `waiting_client` does not count toward resolution. No database, no real clock, table-driven tests.
+
+### 4.3 Permissions
+
+New module `desk`. `EDITABLE_GRANTS.desk`: `view`, `create`, `edit`, `approve`, `admin`.
+
+| Action | Needs |
+| --- | --- |
+| See every request, the knowledge base for staff, plans | `desk:view` |
+| Raise a request, reply, write a note, log your own time on it | `desk:create` |
+| Assign, change priority or status, merge, remove a message, edit shared canned replies, write articles | `desk:edit` |
+| Publish an article to clients, issue a service report | `desk:approve` |
+| Working hours, targets, support plans | `desk:admin` |
+
+**Default grants**
+
+| Role | desk |
+| --- | --- |
+| **Support agent** (new standard role) | view, create, edit; also `clients:view` |
+| Project manager | view |
+| Accountant, Billing, Purchases, HR, Sales, Viewer | none |
+| Employee | none. Self-service: sees and answers requests assigned to them, by the policy on `tickets` |
+
+`DUTY_CONFLICTS`: `publish-own-articles` (`desk:edit`, `desk:approve`), watch: "Writes help articles and publishes them to clients." No co-signed limit.
+
+`ROLE_SUMMARY` for Support agent: "Answers clients' requests and keeps the help articles. No money."
+
+### 4.4 Security plan
+
+| Risk | Control |
+| --- | --- |
+| A staff note reaches a client | Notes are a kind of message, and every path out is by allow-list: the portal's function selects kinds `reply` and `client` only, a restrictive policy says the same (6.4), and a reply email carries that one reply's text, never the thread. A test tries each path |
+| Text from a client | Plain text, shown escaped. Web addresses become links only when they start with `https://`, with `rel="noopener noreferrer nofollow"`. Never rendered as Markdown or HTML |
+| Files from a client | The existing checks by content, sizes and shares. A portal upload counts against a daily share for that portal user (50 MB) |
+| A canned reply or article used to inject markup | Canned replies are text with a closed list of placeholders (`{{client.name}}`, `{{ticket.number}}`, `{{my.name}}`), filled on the server. Articles use a safe Markdown subset turned into React elements, never `dangerouslySetInnerHTML`; pictures only from Axyon's own files |
+| Targets or status forged from the browser | Due times, breach flags, numbers and escalation are worked out on the server. Status moves follow a fixed table |
+| The rating link | 32 random bytes, only the hash kept, one use, 30 days, rate-limited like client links |
+| Flooding | 30 requests an hour per member; portal limits in 6.5 |
+| One company's requests seen by another | Forced row-level security, composite keys, tests |
+| A member sees requests they should not | The policy on `tickets` and the same rule on messages, events and files, tested as the database role with an Employee |
+
+### 4.5 How it connects
+
+- **Clients and contacts** (W2-00): a request names a client and one of its contacts.
+- **Recurring invoices** (0019): a support plan may point at one. The request page says "Covered by Managed IT (invoice repeats monthly)" and warns, without refusing, when that client has an invoice more than 30 days late.
+- **Projects and time** (0018): time logged on a request is a `time_entries` row on the plan's project, so the timesheet, Pace and Load, and time billing all see it. The service report shows hours used against hours included; billing the rest is a person's choice in the existing time-bill flow.
+- **The worker** (0027): job `desk_watch`, every five minutes: requests at 75% of a target with no response (notice to the assignee), targets missed (flag, notice to people with `desk:edit`, Home), unassigned for 30 working minutes, resolved for `auto_close_days` (close).
+- **Notices and mail** (W2-01): "received", "reply" and "how did we do?" messages to the contact, when mail is on.
+- **Files** (W2-00): on a request and on each message.
+- **Assets and stock** (wave 1): a request may name an asset tag or an item code as text in its category. Real links wait for a later build.
+- **Email in, later**: RADD Mail posts a signed notice (message id, from, to, subject, date) to a hook with a random id per company; Axyon fetches the body through the bridge, matches the sender to a contact, and files it as a `client` message or a new request with source `email`. Unknown senders go to a review list. Not in this build.
+
+### 4.6 Screens
+
+| Page | What it shows | The picture |
+| --- | --- | --- |
+| Help desk › Requests | One sentence ("Seven requests are open. Two are past their target."), a sortable table, filters for mine, unassigned, by client | **The clock line**: each open request is a mark on a line running from opened to due, placed by how much of its target is used. Marks past the due point are red, and that is the only colour. Hover lights the row; click picks it |
+| A request | The thread, with staff notes on a tinted ground and the words "Staff only"; the reply box with canned replies and files; at the side: client, contact, plan, "First reply due in 2 working hours", assignee, time logged | none (a detail page) |
+| Help desk › Help articles | Articles by category, for staff or for clients | **Reads**: a strip of the articles opened most in 90 days. Click filters the table |
+| Help desk › Service reports | Per client and month: requests opened and closed, targets met, hours used against included, ratings | **Month band**: one row per client, requests as marks across the month's days, missed targets red |
+| Settings › Help desk | Working hours, targets, plans | none |
+
+Rail: "Help desk", shown to anyone with `desk:view`, and to anyone with a request assigned (label "My requests").
+
+### 4.7 Build parts
+
+| Part | Builds | Days | Depends on | Migration | Review |
+| --- | --- | --- | --- | --- | --- |
+| SD-1 | Requests, messages, events, numbers, files on requests, the `desk` module and the Support agent role, the list with the clock line (opened only, until SD-2), the request page | 2 | W2-00 | 0044 | Fable |
+| SD-2 | Working hours, the clock, targets, support plans, the worker job, escalation, Home items | 2 | SD-1, 0025, 0027 | 0045 | Fable |
+| SD-3 | Canned replies, help articles with versions and publishing | 1.5 | SD-1 | 0046 | Cheaper |
+| SD-4 | Time on requests, ratings, the monthly service report | 2 | SD-2 | 0047 | Fable |
+
+One builder, in that order: **7.5 days**. With a second builder, SD-3 runs beside SD-2.
+
+### 4.8 Tests that must exist
+
+- Each status move allowed and each refused; numbers never repeat under two connections (race test).
+- The clock: across a night, a weekend, a public holiday, a pause in `waiting_client`, and a change of priority part-way.
+- Targets from a plan override the company's; a plan that has ended does not.
+- Escalation at 75%, at the target, and once only.
+- Notes never appear in: the portal's function, the reply email, the service report, the rating page.
+- An Employee sees only requests assigned to them, in the API, in search and as the database role.
+- Every route by role in the access matrix; another company; the guards called directly.
+- Time on a request shows on the timesheet and in a time bill; someone else's time is refused.
+- A rating link works once; a second use and an expired one are refused.
+- The backfill gives the standard roles exactly the new `SYSTEM_ROLES` grants.
+
+### 4.9 Decisions for Ian
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| W2-D8 | A new standard role, Support agent | **Yes** |
+| W2-D9 | A client whose retainer invoice is over 30 days late still gets support, with a warning to staff | **Yes**: warn, never refuse by itself |
+| W2-D10 | Starting targets: urgent 1 h and 4 h; high 4 h and 8 h; normal 8 h and 24 h; low 16 h and 40 h; working hours 08:00 to 17:00, Monday to Friday | **Yes**, each company changes its own |
+
+---
+
 
 ## 5. Wave 2 · Documents and e-signature
 
