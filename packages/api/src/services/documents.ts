@@ -3,7 +3,7 @@ import type { Sql } from '../db.js';
 import { badRequest } from '../errors.js';
 import type { Client } from './clients.js';
 import type { Actor } from './permissions.js';
-import { assertAmount, lineNet } from './validate.js';
+import { assertAmount, isUuid, lineNet } from './validate.js';
 
 // What invoices, quotes and credit notes share: lines, the client and company as printed, numbering
 // and the timeline of what happened to a document.
@@ -25,6 +25,8 @@ export interface LineInput {
   division?: string;
   project?: string;
   service?: string;
+  /** The catalogue item sold. Issuing an invoice takes stocked items out of stock (services/stock.ts). */
+  itemId?: string;
 }
 
 export interface CleanLine {
@@ -35,6 +37,7 @@ export interface CleanLine {
   vat: VatCode;
   revenueAccount: string;
   dimensions: Record<string, string>;
+  itemId?: string;
 }
 
 function lineAmount(l: LineInput, i: number): { quantity?: number; rate?: number; net: number } {
@@ -68,7 +71,8 @@ export function cleanLines(ledger: Ledger, input: unknown): CleanLine[] {
     if (acc.type !== 'revenue' || acc.contra) throw badRequest('INVALID_ACCOUNT', `Line ${i + 1}: ${account} is not a revenue account`);
     const dims: Record<string, string> = {};
     for (const k of ['division', 'project', 'service'] as const) if (l[k]) dims[k] = String(l[k]).slice(0, 100);
-    return { description, ...lineAmount(l, i), vat: l.vat, revenueAccount: account, dimensions: dims };
+    if (l.itemId !== undefined && l.itemId !== null && !isUuid(l.itemId)) throw badRequest('INVALID_LINES', `Line ${i + 1}: that item is not in your list`);
+    return { description, ...lineAmount(l, i), vat: l.vat, revenueAccount: account, dimensions: dims, ...(l.itemId ? { itemId: l.itemId } : {}) };
   });
 }
 

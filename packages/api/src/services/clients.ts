@@ -334,7 +334,7 @@ export interface CatalogueItemInput {
   active?: boolean;
 }
 
-type ItemRow = { id: string; name: string; description: string | null; unit: string | null; unit_price_minor: string; vat: string; revenue_account: string; division: string | null; active: boolean };
+type ItemRow = { id: string; name: string; description: string | null; unit: string | null; unit_price_minor: string; vat: string; revenue_account: string; division: string | null; active: boolean; kind?: string; sku?: string | null };
 
 const toItem = (r: ItemRow) => ({
   id: r.id,
@@ -346,12 +346,15 @@ const toItem = (r: ItemRow) => ({
   revenueAccount: r.revenue_account,
   division: r.division,
   active: r.active,
+  /** service, stocked or non_stocked: goods are kept under Stock (services/stock.ts) and sold from this same list. */
+  kind: r.kind ?? 'service',
+  sku: r.sku ?? null,
 });
 
 export async function listCatalogue(sql: Sql, actor: Actor, opts: { all?: boolean } = {}) {
   assertCan(actor, 'invoices', 'view');
   const { rows } = await sql.query<ItemRow>(
-    `select id, name, description, unit, unit_price_minor::text as unit_price_minor, vat, revenue_account, division, active
+    `select id, name, description, unit, unit_price_minor::text as unit_price_minor, vat, revenue_account, division, active, kind, sku
        from catalogue_items where active or $1::boolean order by lower(name)`,
     [Boolean(opts.all)],
   );
@@ -395,7 +398,7 @@ export async function updateCatalogueItem(sql: Sql, actor: Actor, id: string, in
   assertCan(actor, 'invoices', 'edit');
   if (!isUuid(id)) throw notFound('Service');
   const { rows } = await sql.query<ItemRow>(
-    `select id, name, description, unit, unit_price_minor::text as unit_price_minor, vat, revenue_account, division, active from catalogue_items where id = $1::uuid`,
+    `select id, name, description, unit, unit_price_minor::text as unit_price_minor, vat, revenue_account, division, active, kind, sku from catalogue_items where id = $1::uuid`,
     [id],
   );
   if (!rows[0]) throw notFound('Service');

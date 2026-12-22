@@ -20,6 +20,7 @@ import { activeLetterheadId, addEvent, cleanLines, clientSnapshot, issuerSnapsho
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
+import { goodsOnInvoice, issueStockForInvoice, returnStockForCreditNote } from './stock.js';
 
 const CHANNELS: readonly Channel[] = ['bank', 'mpesa', 'wise', 'paystack'];
 /** How each way of paying names its reference, in messages. */
@@ -40,6 +41,8 @@ export interface CreateInvoiceInput {
   /** A note printed on the invoice. */
   notes?: string | null;
   lines: InvoiceLineInput[];
+  /** Where stocked items on the invoice are taken from. Left out: the main location. */
+  stockLocationId?: string | null;
 }
 
 /** What appears on the invoice about the client, kept with it so later edits never change an issued document. */
@@ -114,6 +117,9 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
     [invoice.id, actor.companyId, number, issueDate, dueDate, c.name, c.id, JSON.stringify(snapshot), poNumber, termsDays, notes, letterheadId,
       JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, actor.userId, JSON.stringify(issuer), quoteId],
   );
+  // Stocked items leave stock at issue, at cost (services/stock.ts). In this transaction: not enough
+  // stock, or a locked period, and the invoice is not issued either.
+  await issueStockForInvoice(sql, deps, actor, { id: invoice.id, number, date: issueDate, lines }, input.stockLocationId);
   await addEvent(sql, actor, 'invoice', invoice.id, 'issued', quoteId ? { detail: { fromQuote: quoteId } } : {});
   await audit(sql, actor, 'invoice.issued', 'invoice', invoice.id, { number, gross: totals.gross, client: c.name, clientCode: c.code }, 'invoice.issued');
   return getInvoice(sql, actor, invoice.id);
@@ -132,7 +138,7 @@ interface InvoiceRow {
   terms_days: number | null;
   notes: string | null;
   letterhead_id: string | null;
-  lines: (Invoice['lines'][number] & { quantity?: number; rate?: number })[];
+  lines: (Invoice['lines'][number] & { quantity?: number; rate?: number; itemId?: string })[];
   net_minor: string;
   vat_minor: string;
   gross_minor: string;
@@ -203,6 +209,8 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
     ? await sql.query<{ id: string; number: string }>(`select id, number from quotes where id = $1::uuid`, [row.quote_id])
     : { rows: [] as { id: string; number: string }[] };
   return {
+    /** Goods this invoice took out of stock, and how many have come back: quantities only. */
+    goods: row.lines.some((l) => l.itemId) ? await goodsOnInvoice(sql, row.id) : [],
     id: row.id,
     number: row.number,
     client: row.client,
@@ -512,6 +520,8 @@ export interface CreditNoteInput {
   full?: boolean;
   /** ...or these amounts against lines of the invoice: the line's index and the amount before VAT to credit. */
   lines?: { line: number; net: number }[];
+  /** Goods coming back into stock: the invoice line's index and how many. Nothing returns unless it is listed. */
+  returns?: { line: number; quantity: number }[];
 }
 
 /**
@@ -602,6 +612,7 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
     [id, actor.companyId, number, date, row.id, JSON.stringify(row.client_details ?? { name: row.client }), JSON.stringify(await issuerSnapshot(sql)), reason,
       JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, await activeLetterheadId(sql), actor.userId],
   );
+  await returnStockForCreditNote(sql, deps, actor, { id, number, date }, { id: row.id, number: row.number, lines: invLines }, input.returns);
   const remaining = outstanding - totals.gross;
   const { rows: paid } = await sql.query<{ n: number }>(`select count(*)::int as n from receipts where invoice_id = $1::uuid and reversed_at is null`, [row.id]);
   const status = remaining > 0 ? row.status : paid[0]!.n > 0 ? 'paid' : 'credited';

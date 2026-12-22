@@ -1,7 +1,9 @@
 import type { Sql } from '../db.js';
 import { forbidden, notFound } from '../errors.js';
 
-export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills', 'pettycash', 'claims', 'hr', 'payroll', 'crm', 'projects', 'controls'] as const;
+export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills', 'pettycash', 'claims', 'hr', 'payroll', 'crm', 'projects', 'controls',
+  // Goods and stock, and purchase orders (migration 0028). Live only once the company holds goods.
+  'inventory', 'purchasing'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -41,6 +43,8 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       ['projects', 'view'],
       // Proposing a change to an approval limit; a second person (the owner by default) co-signs it.
       ['controls', 'edit'],
+      // Stock and purchase orders, to see what the books hold (17 Dec 2026, brief W1-D).
+      ['inventory', 'view'], ['purchasing', 'view'],
     ],
   },
   // Sales invoices only (accounts receivable): quotes, invoices, clients, and billing a project's time.
@@ -51,7 +55,10 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
     grants: [['invoices', 'view'], ['invoices', 'create'], ['clients', 'view'], ['clients', 'create'], ['payments', 'view'], ['projects', 'view']],
   },
   // Supplier bills only (accounts payable): record bills and add suppliers. Paying stays with the owner.
-  { name: 'Purchases', grants: [['bills', 'view'], ['bills', 'create']] },
+  // Raises purchase orders and sees stock levels to know what to order; approving orders stays with the owner.
+  { name: 'Purchases', grants: [['bills', 'view'], ['bills', 'create'], ['purchasing', 'view'], ['purchasing', 'create'], ['inventory', 'view']] },
+  // The store: receives goods against orders, moves stock and counts it. No approvals and no prices.
+  { name: 'Storekeeper', grants: [['inventory', 'view'], ['inventory', 'create']] },
   // People records and leave, and preparing payroll. Approving a pay run stays with the owner.
   {
     name: 'HR',
@@ -67,7 +74,8 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
   // Read-only books for an auditor, adviser or investor. No pipeline, projects, people or pay.
   {
     name: 'Viewer',
-    grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['bills', 'view'], ['pettycash', 'view'], ['claims', 'view'], ['journals', 'view'], ['reports', 'view']],
+    grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['bills', 'view'], ['pettycash', 'view'], ['claims', 'view'], ['journals', 'view'], ['reports', 'view'],
+      ['inventory', 'view']],
   },
   // No permissions: a seat for an employee who only sees their own record, payslips and leave.
   { name: 'Employee', grants: [] },
@@ -94,6 +102,8 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   settings: ['edit'],
   users: ['view', 'create', 'edit', 'delete'],
   controls: ['edit', 'approve'],
+  inventory: ['view', 'create', 'edit', 'approve'],
+  purchasing: ['view', 'create', 'approve'],
 };
 
 /** Held by standard roles but checked nowhere yet. Kept as they are when the owner edits a role. */
@@ -113,6 +123,9 @@ export const DUTY_CONFLICTS: { id: string; needs: string[]; level: 'stopped' | '
   { id: 'credit-and-receive', needs: ['invoices:edit', 'payments:create'], level: 'watch', words: 'Records a client’s payment and can credit the client’s invoice.' },
   { id: 'close-own-books', needs: ['journals:create', 'reports:approve'], level: 'watch', words: 'Posts journals and locks the books after them.' },
   { id: 'cosign-own-limits', needs: ['controls:edit', 'controls:approve'], level: 'stopped', words: 'Proposes and co-signs changes to approval limits. Axyon stops anyone co-signing their own.' },
+  { id: 'approve-own-orders', needs: ['purchasing:create', 'purchasing:approve'], level: 'stopped', words: 'Raises purchase orders and approves them. Axyon stops anyone approving an order they raised.' },
+  { id: 'approve-own-counts', needs: ['inventory:create', 'inventory:approve'], level: 'watch', words: 'Counts stock and approves the differences. Axyon stops it above the stock adjustment limit, not below.' },
+  { id: 'order-and-receive', needs: ['purchasing:create', 'inventory:create'], level: 'watch', words: 'Orders goods and records them as received.' },
   { id: 'manage-people', needs: ['users:edit'], level: 'privileged', words: 'Changes who can do what: give it to as few people as possible.' },
   { id: 'invite-people', needs: ['users:create'], level: 'privileged', words: 'Brings new people into the company.' },
   { id: 'company-settings', needs: ['settings:edit'], level: 'privileged', words: 'Changes company details and brings in data, opening balances included.' },
@@ -124,6 +137,9 @@ export function conflictsOf(grants: Iterable<string>) {
   const has = (g: string) => held.has(g) || held.has(`${g.split(':')[0]}:admin`);
   return DUTY_CONFLICTS.filter((c) => c.needs.every(has)).map(({ id, level, words }) => ({ id, level, words }));
 }
+
+/** The modules that wait for the company to hold goods (stock_settings.enabled). */
+export const GOODS_MODULES: ReadonlySet<string> = new Set(['inventory', 'purchasing']);
 
 export interface Actor {
   userId: string;
@@ -153,9 +169,12 @@ export async function loadActor(sql: Sql, companyId: string, userId: string): Pr
   );
   if (rows.length === 0) throw notFound('Company');
   const granted = new Set(rows.filter((r) => r.module).map((r) => `${r.module}:${r.action}`));
-  const { rows: company } = await sql.query<{ owner_user_id: string | null; brand_manager_id: string | null }>(
-    `select owner_user_id, brand_manager_id from companies`,
+  const { rows: company } = await sql.query<{ owner_user_id: string | null; brand_manager_id: string | null; holds_goods: boolean }>(
+    `select owner_user_id, brand_manager_id, coalesce((select s.enabled from stock_settings s where s.company_id = companies.id), false) as holds_goods from companies`,
   );
+  // Stock and purchase orders are live only once the company says it sells or holds goods (0028):
+  // until then those grants count for nothing, and nothing about stock shows.
+  if (!company[0]?.holds_goods) for (const g of [...granted]) if (GOODS_MODULES.has(g.split(':')[0]!)) granted.delete(g);
   const isOwner = company[0]?.owner_user_id === userId;
   const canBrand = isOwner || company[0]?.brand_manager_id === userId;
   if (canBrand) granted.add('brand:edit');

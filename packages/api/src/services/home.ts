@@ -6,6 +6,8 @@ import type { Actor } from './permissions.js';
 import { crmFollowUpsDue } from './crm.js';
 import { rolesReviewDue } from './roles.js';
 import { limitChangesWaiting } from './limits.js';
+import { purchasingWaiting } from './purchasing.js';
+import { countsWaiting } from './stock.js';
 import { readyDraftsSummary } from './recurring.js';
 
 /**
@@ -263,6 +265,14 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   // A change to an approval limit waiting for this person's co-signature.
   const limitChanges = await limitChangesWaiting(sql, actor);
   if (limitChanges > 0) attention.push({ kind: 'limit_change_waiting', tone: 'warning', count: limitChanges });
+  // Stock and purchase orders (0028), for a company that holds goods: what waits for this person, never their own.
+  if (actor.can('purchasing', 'approve')) {
+    const waits = await purchasingWaiting(sql, actor);
+    if (waits.orders > 0) attention.push({ kind: 'orders_to_approve', tone: 'warning', count: waits.orders });
+    if (waits.bills > 0) attention.push({ kind: 'bills_to_match', tone: 'warning', count: waits.bills });
+  }
+  const counts = await countsWaiting(sql, actor);
+  if (counts > 0) attention.push({ kind: 'stock_counts_waiting', tone: 'warning', count: counts });
 
   return {
     today,
@@ -286,6 +296,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
 export const ATTENTION_ORDER = [
   'payments_review', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
   'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting',
+  'orders_to_approve', 'bills_to_match', 'stock_counts_waiting',
   'due_soon', 'quotes_accepted', 'recurring_drafts', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
 ] as const;
 
