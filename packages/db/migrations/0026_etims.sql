@@ -291,14 +291,16 @@ alter table invoices add column etims_number_at timestamptz;
 alter table invoices add column etims_number_by uuid references users(id);
 -- An invoice in another currency is reported to KRA in KES at this rate (KES per unit), entered by a
 -- person or taken from the Central Bank's rate for the day. Axyon never guesses one.
-alter table invoices add column etims_rate numeric(18, 6) check (etims_rate is null or (etims_rate > 0 and etims_rate < 1000000));
-alter table invoices add column etims_rate_source text check (etims_rate_source is null or etims_rate_source in ('entered', 'cbk'));
-alter table invoices add column etims_rate_date date;
-alter table invoices add column etims_rate_by uuid references users(id);
-alter table invoices add constraint invoices_etims_rate_complete check (
-  (etims_rate is null) = (etims_rate_source is null) and (etims_rate is null) = (etims_rate_date is null) and (etims_rate is null) = (etims_rate_by is null));
+-- Named fx_rate, not after eTIMS: it is the invoice's one rate of record, which the books and the
+-- document will use too when Axyon issues in other currencies (waves 2 and 3 design, 1.3, C2).
+alter table invoices add column fx_rate numeric(18, 6) check (fx_rate is null or (fx_rate > 0 and fx_rate < 1000000));
+alter table invoices add column fx_rate_source text check (fx_rate_source is null or fx_rate_source in ('entered', 'cbk'));
+alter table invoices add column fx_rate_date date;
+alter table invoices add column fx_rate_by uuid references users(id);
+alter table invoices add constraint invoices_fx_rate_complete check (
+  (fx_rate is null) = (fx_rate_source is null) and (fx_rate is null) = (fx_rate_date is null) and (fx_rate is null) = (fx_rate_by is null));
 alter table invoices add constraint invoices_etims_number_complete check ((etims_number is null) = (etims_number_at is null));
-grant update (etims_number, etims_number_at, etims_number_by, etims_rate, etims_rate_source, etims_rate_date, etims_rate_by) on invoices to axyon_app;
+grant update (etims_number, etims_number_at, etims_number_by, fx_rate, fx_rate_source, fx_rate_date, fx_rate_by) on invoices to axyon_app;
 
 alter table credit_notes add column etims_number text check (etims_number is null or etims_number ~ '^[A-Z0-9][A-Z0-9/._-]{3,79}$');
 alter table credit_notes add column etims_number_at timestamptz;
@@ -333,7 +335,7 @@ end $$;
 
 -- The rate: only on an invoice in another currency, in the name of the person entering it, and
 -- never changed once KRA has the invoice at it.
-create or replace function guard_etims_rate() returns trigger
+create or replace function guard_fx_rate() returns trigger
 language plpgsql as $$
 begin
   if is_schema_admin() then
@@ -342,12 +344,12 @@ begin
   if not app_can('invoices', 'create') then
     raise exception 'Your role can''t record eTIMS details on this document' using errcode = '42501';
   end if;
-  if new.etims_rate is distinct from old.etims_rate or new.etims_rate_source is distinct from old.etims_rate_source
-     or new.etims_rate_date is distinct from old.etims_rate_date then
+  if new.fx_rate is distinct from old.fx_rate or new.fx_rate_source is distinct from old.fx_rate_source
+     or new.fx_rate_date is distinct from old.fx_rate_date then
     if new.currency = 'KES' then
       raise exception 'An invoice in KES needs no rate' using errcode = '42501';
     end if;
-    if new.etims_rate is not null and new.etims_rate_by is distinct from app_user_id() then
+    if new.fx_rate is not null and new.fx_rate_by is distinct from app_user_id() then
       raise exception 'The rate is recorded by the person entering it' using errcode = '42501';
     end if;
     if exists (select 1 from etims_submissions s where s.company_id = new.company_id and s.kind = 'sale' and s.invoice_id = new.id and s.status = 'sent') then
@@ -359,8 +361,8 @@ end $$;
 
 create trigger invoices_etims_number_guard before update of etims_number, etims_number_at, etims_number_by
   on invoices for each row execute function guard_etims_number();
-create trigger invoices_etims_rate_guard before update of etims_rate, etims_rate_source, etims_rate_date, etims_rate_by
-  on invoices for each row execute function guard_etims_rate();
+create trigger invoices_fx_rate_guard before update of fx_rate, fx_rate_source, fx_rate_date, fx_rate_by
+  on invoices for each row execute function guard_fx_rate();
 create trigger credit_notes_etims_number_guard before update of etims_number, etims_number_at, etims_number_by
   on credit_notes for each row execute function guard_etims_number();
 

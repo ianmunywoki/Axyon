@@ -796,10 +796,10 @@ export async function documentEtims(sql: Sql, docType: 'invoice' | 'credit_note'
     [docId],
   );
   const { rows: doc } = docType === 'invoice'
-    ? await sql.query<{ etims_number: string | null; currency: string; etims_rate: string | null; etims_rate_source: string | null; etims_rate_date: string | null }>(
-        `select etims_number, currency, etims_rate::text as etims_rate, etims_rate_source, etims_rate_date::text as etims_rate_date from invoices where id = $1::uuid`, [docId])
-    : await sql.query<{ etims_number: string | null; currency: string; etims_rate: string | null; etims_rate_source: string | null; etims_rate_date: string | null }>(
-        `select c.etims_number, i.currency, null::text as etims_rate, null::text as etims_rate_source, null::text as etims_rate_date
+    ? await sql.query<{ etims_number: string | null; currency: string; fx_rate: string | null; fx_rate_source: string | null; fx_rate_date: string | null }>(
+        `select etims_number, currency, fx_rate::text as fx_rate, fx_rate_source, fx_rate_date::text as fx_rate_date from invoices where id = $1::uuid`, [docId])
+    : await sql.query<{ etims_number: string | null; currency: string; fx_rate: string | null; fx_rate_source: string | null; fx_rate_date: string | null }>(
+        `select c.etims_number, i.currency, null::text as fx_rate, null::text as fx_rate_source, null::text as fx_rate_date
            from credit_notes c join invoices i on i.id = c.invoice_id where c.id = $1::uuid`, [docId]);
   const d = doc[0];
   return {
@@ -809,7 +809,7 @@ export async function documentEtims(sql: Sql, docType: 'invoice' | 'credit_note'
     /** The number from KRA's portal, recorded by hand. */
     manualNumber: d?.etims_number ?? null,
     currency: d?.currency ?? 'KES',
-    rate: d?.etims_rate ? { rate: Number(d.etims_rate), source: d.etims_rate_source as 'entered' | 'cbk', date: d.etims_rate_date! } : null,
+    rate: d?.fx_rate ? { rate: Number(d.fx_rate), source: d.fx_rate_source as 'entered' | 'cbk', date: d.fx_rate_date! } : null,
   };
 }
 
@@ -861,7 +861,7 @@ export async function setEtimsRate(sql: Sql, deps: Deps, actor: Actor, invoiceId
   if (date > kenyaDate(deps.now())) throw badRequest('INVALID_DATE', 'The rate’s date can’t be in the future');
   const { rows: sent } = await sql.query(`select 1 from etims_submissions where company_id = app_company_id() and kind = 'sale' and invoice_id = $1::uuid and status = 'sent'`, [invoiceId]);
   if (sent.length) throw conflict('ETIMS_SENT', `KRA already has ${inv.number} at the rate it was sent with. Nothing was changed.`);
-  await sql.query(`update invoices set etims_rate = $2::numeric, etims_rate_source = $3, etims_rate_date = $4::date, etims_rate_by = $5::uuid where id = $1::uuid`,
+  await sql.query(`update invoices set fx_rate = $2::numeric, fx_rate_source = $3, fx_rate_date = $4::date, fx_rate_by = $5::uuid where id = $1::uuid`,
     [invoiceId, rate, input.source, date, actor.userId]);
   // A sale waiting for its rate can go now.
   await sql.query(
@@ -979,10 +979,10 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
   const { rows: inv } = await sql.query<{
     number: string; issue_date: string; currency: string; lines: DocLine[]; client: string; client_details: { name?: string; kraPin?: string | null } | null;
     issuer_details: { tradingName?: string | null; legalName?: string | null; address?: string | null } | null; net_minor: string; vat_minor: string; gross_minor: string;
-    etims_rate: string | null; etims_rate_source: string | null; etims_rate_date: string | null; created_at: string;
+    fx_rate: string | null; fx_rate_source: string | null; fx_rate_date: string | null; created_at: string;
   }>(
     `select number, issue_date::text as issue_date, currency, lines, client, client_details, issuer_details, net_minor::text as net_minor, vat_minor::text as vat_minor,
-            gross_minor::text as gross_minor, etims_rate::text as etims_rate, etims_rate_source, etims_rate_date::text as etims_rate_date, to_json(created_at)#>>'{}' as created_at
+            gross_minor::text as gross_minor, fx_rate::text as fx_rate, fx_rate_source, fx_rate_date::text as fx_rate_date, to_json(created_at)#>>'{}' as created_at
        from invoices where id = $1::uuid`,
     [sub.invoice_id],
   );
@@ -1008,10 +1008,10 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
 
   // Another currency goes to KRA in KES, at the rate on the invoice. Never a guessed one.
   const foreign = invoice.currency !== 'KES';
-  if (foreign && !invoice.etims_rate) {
+  if (foreign && !invoice.fx_rate) {
     throw new BuildError('NEEDS_RATE', `${invoice.number} is in ${invoice.currency}. KRA takes invoices in Kenya shillings: enter the rate on the invoice (your own, or the Central Bank’s for the day) and it will go.`);
   }
-  const rate = foreign ? invoice.etims_rate : null;
+  const rate = foreign ? invoice.fx_rate : null;
 
   const { rows: company } = await sql.query<{ vat_registered: boolean }>(`select vat_registered from companies`);
   const vatRegistered = !!company[0]?.vat_registered;
@@ -1059,7 +1059,7 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
   const pin = invoice.client_details?.kraPin?.trim().toUpperCase() ?? '';
   const reported = {
     currency: invoice.currency, net: lines.reduce((t, l) => t + l.gross - l.vat, 0), vat: lines.reduce((t, l) => t + l.vat, 0), gross: lines.reduce((t, l) => t + l.gross, 0),
-    ...(foreign ? { rate: Number(rate), rateSource: invoice.etims_rate_source, rateDate: invoice.etims_rate_date, documentGross: doc.gross } : {}),
+    ...(foreign ? { rate: Number(rate), rateSource: invoice.fx_rate_source, rateDate: invoice.fx_rate_date, documentGross: doc.gross } : {}),
   };
   const sale: SaleInput = {
     traderNumber: doc.number,
@@ -1074,7 +1074,7 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
     tradeName: invoice.issuer_details?.tradingName ?? invoice.issuer_details?.legalName ?? null,
     address: invoice.issuer_details?.address ?? null,
     remark: foreign
-      ? `${invoice.currency} ${money(doc.gross)} at ${Number(rate)} KES (${invoice.etims_rate_source === 'cbk' ? 'Central Bank of Kenya rate' : 'rate entered'} for ${invoice.etims_rate_date})`
+      ? `${invoice.currency} ${money(doc.gross)} at ${Number(rate)} KES (${invoice.fx_rate_source === 'cbk' ? 'Central Bank of Kenya rate' : 'rate entered'} for ${invoice.fx_rate_date})`
       : null,
     lines,
     rates: { A: 0, B: vatRate(pack, 'standard') / 100, C: 0, D: 0, E: vatRate(pack, 'reduced') / 100 },

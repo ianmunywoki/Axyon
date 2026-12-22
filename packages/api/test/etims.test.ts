@@ -768,7 +768,7 @@ describe('eTIMS', () => {
     expect(await refusedByDb(asApp(otherCompany, otherOwnerId, (q) => q(`update invoices set etims_number = 'KRACU01/8', etims_number_at = now(), etims_number_by = $2 where id = $1`, [theirs.id, ownerId])))).toBe('42501');
     expect(await refusedByDb(asApp(companyId, viewer.id, (q) => q(`update invoices set etims_number = 'KRACU01/7', etims_number_at = now(), etims_number_by = $2 where id = $1`, [fresh.id, viewer.id])))).toBe('42501');
     expect(await refusedByDb(asApp(companyId, ownerId, (q) => q(`update invoices set etims_number = 'KRACU01/7', etims_number_at = now(), etims_number_by = $2 where id = $1`, [first.id, ownerId])))).toBe('42501');
-    expect(await refusedByDb(asApp(companyId, ownerId, (q) => q(`update invoices set etims_rate = 130, etims_rate_source = 'entered', etims_rate_date = '2026-12-17', etims_rate_by = $2 where id = $1`, [first.id, ownerId])))).toBe('42501');
+    expect(await refusedByDb(asApp(companyId, ownerId, (q) => q(`update invoices set fx_rate = 130, fx_rate_source = 'entered', fx_rate_date = '2026-12-17', fx_rate_by = $2 where id = $1`, [first.id, ownerId])))).toBe('42501');
     // KRA's lists: the owner or someone who keeps the services list.
     expect(await refusedByDb(asApp(companyId, viewer.id, (q) => q(`delete from etims_codes where company_id = $1`, [companyId])))).toBe('42501');
     expect(await refusedByDb(asApp(companyId, billing.id, (q) => q(`insert into etims_item_classes (company_id, code, name) values ($1, '1', 'x')`, [companyId])))).toBe('42501');
