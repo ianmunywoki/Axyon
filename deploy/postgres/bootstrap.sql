@@ -22,8 +22,9 @@
 --                migrations would create them too, but only a role allowed to create roles could:
 --                creating them here means axyon_owner never needs that power.
 --                axyon_worker (migration 0027) is the background worker's: it can read no table
---                and may only call three narrow functions. A database made before 0027 gets it by
---                running this file again, before that migration.
+--                and may only call a few narrow functions (claim a job, finish it, and one "what
+--                is due" question per job). A database made before 0027 gets it by running this
+--                file again, before that migration (docs/DEPLOY.md, Updating).
 --   axyon_api    LOGIN NOINHERIT, a member of those five and of nothing else. The API's login
 --                (DATABASE_URL). It holds no rights of its own: every query runs after SET LOCAL ROLE.
 --                The API checks all of this at start-up and refuses to run if it isn't so.

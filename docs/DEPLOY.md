@@ -454,10 +454,10 @@ The API refuses to start with a trust setting that would let a client choose its
 | `axyon_auth` | no | Sign-in and sessions; the only role that can read password hashes. | — |
 | `axyon_provisioner` | no | Creates a workspace, subscription and company: here, only for the set-up command (step 12). The only role that may read or write the database's record of a private deployment. | — |
 | `axyon_public` | no | Client links: may only call a few narrow functions. | — |
-| `axyon_worker` | no | The background worker (repeating invoice drafts, re-checking open online payments): can read no table, and may only claim a job, finish it and ask what is due (ids only). The work itself runs as `axyon_app`, company by company. | — |
+| `axyon_worker` | no | The background worker (repeating invoice drafts, re-checking open online payments, sending documents to eTIMS, noting when depreciation is ready): can read no table, and may only claim a job, finish it and ask each job what is due (ids only). The work itself runs as `axyon_app`, company by company. | — |
 | `axyon_restore` | socket only | `restore.sh` restores as it: not a superuser, so a restored backup can't run programs or read server files. `BYPASSRLS` to read back the copy; a member of `axyon_owner`. No password: it can't sign in over the network. | — |
 
-`deploy/postgres/bootstrap.sql` and `restore-role.sql` make them. They contain no password and are safe to run again. `axyon_worker` came with migration 0027: on a database made before it, run `bootstrap.sql` again (as the administrator) before migrating, or the migration stops and says so. The postgres container keeps the two login passwords in its environment after first start (it is the administrator anyway); `deploy/rotate-db-password.sh` changes them.
+`deploy/postgres/bootstrap.sql` and `restore-role.sql` make them. They contain no password and are safe to run again. `axyon_worker` came with migration 0027: on a database made before it, run `bootstrap.sql` again (as the administrator) before migrating, or the migration stops and says so ([Updating](#updating) has the command). The postgres container keeps the two login passwords in its environment after first start (it is the administrator anyway); `deploy/rotate-db-password.sh` changes them.
 
 ### Start-up checks
 
@@ -512,6 +512,18 @@ sudo deploy/backup.sh --manual   # a fresh backup just before the schema changes
 dc up -d                         # runs migrate, then replaces api and web
 dc ps && dc logs --since 5m api | grep -E "Private deployment for|Start-up checks|will not start|SECURITY WARNING"
 ```
+
+**The first update that brings migration 0027 (wave 1: arrivals and the background worker).** A database made before it lacks the role `axyon_worker`, and the migration owner may not create roles. Make the role first, as the database's administrator, by running `bootstrap.sql` again; then update as above. Until it exists, `migrate` stops at 0027 and says so, nothing is half applied, and the API that is running carries on.
+
+```bash
+# The bundled Postgres. `env -u` keeps the passwords out of this run, so the two logins keep the
+# passwords they have now (the container still holds the ones it was first started with).
+dc exec -T postgres env -u AXYON_OWNER_DB_PASSWORD -u AXYON_API_DB_PASSWORD \
+  psql -U postgres -d axyon -f /docker-entrypoint-initdb.d/10-axyon-bootstrap.sql
+dc exec postgres psql -U postgres -d axyon -c '\drg axyon_api'    # axyon_worker is now listed, with SET and without INHERIT
+```
+
+It prints "has no password yet" for the two logins: that is the file saying it set none, not that they have none. On a managed Postgres, run the file as in [A managed Postgres instead](#a-managed-postgres-instead), step 2, without the `\password` lines.
 
 The API and web server are replaced one after the other: expect a few seconds of errors during the switch. Rebuild with `--pull` at least monthly even without code changes, and merge Dependabot's base-image updates, to pick up security fixes.
 
@@ -766,7 +778,7 @@ Tick each item, with the date and who checked it.
 | `AXYON_SECRET_KEY` | `.env` | Made by `gen-secrets.sh`. Irreplaceable: keep offline too. |
 | `AXYON_DEPLOYMENT` | `.env` | `private`: this stack is a private deployment. The API does not start without it. |
 | `AXYON_ONLINE_PAYMENTS` | `.env` | `off` (the default, and Gate 1's setting): clients pay by the details on their invoice and payments are recorded in Money in; the public pay routes and both webhooks are not served, and no provider keys can be saved. `on` only for the online-payments phase. Anything else stops the API. |
-| `AXYON_WORKER` | `.env` (optional) | Unset or `on`: this API process runs the background worker, which makes repeating invoice drafts on their dates and re-checks open online payments every 5 minutes (it asks no provider anything while `AXYON_ONLINE_PAYMENTS` is off). `off`: it runs no background jobs, so run at least one API process with it on. With several API processes the database lets one run a job at a time, so leaving it on everywhere is safe. |
+| `AXYON_WORKER` | `.env` (optional) | Unset or `on`: this API process runs the background worker, which makes repeating invoice drafts on their dates, re-checks open online payments every 5 minutes (it asks no provider anything while `AXYON_ONLINE_PAYMENTS` is off), sends invoices and credit notes to eTIMS every minute for companies that have turned it on, and notes when a month of depreciation is ready (it never posts one). `off`: it runs no background jobs, so run at least one API process with it on; while it is off everywhere, documents reach eTIMS only when someone presses Send now. With several API processes the database lets one run a job at a time, so leaving it on everywhere is safe. |
 | `AXYON_OWNER_EMAIL` | `.env` | The owner's address (`ian@radd.co.ke`). Filled in by you (step 5), never by `gen-secrets.sh`. The company is created for it in step 12, for good. |
 | `AXYON_ALLOWED_EMAIL_DOMAINS` | `.env` | `radd.co.ke`: the only email domain whose people may hold an account. Filled in by you (step 5). |
 | `BACKUP_AGE_RECIPIENT` | `.env` | The age **public** key. |
