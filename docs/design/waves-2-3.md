@@ -24,7 +24,7 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 | 12 to 15 · Plans, review, decisions, risks | Not started (Appendix B.6 says how) |
 | 16 and 17 · Not verified, sources | Not started |
 | Appendix A · Every part at a glance | Done |
-| Appendix B · How to continue this design (for Opus 5.5) | Not started |
+| Appendix B · How to continue this design (for Opus 5.5) | Done |
 | Appendix C · Builder briefs | Not started |
 
 ---
@@ -133,6 +133,111 @@ The four money briefs (who builds which Gate 2 parts, in what order):
 
 **Hand-offs inside wave 2 money**: G2-05 merges before G2-03 starts; G2-06 before G2-12 and before FX-3; FX-1 before G2-14; G2-13 before G2-17.
 
-<!-- APPB -->
+## Appendix B · How to continue this design (for Opus 5.5)
+
+You are finishing a design, not building. Read code and documents; write only to this file (`docs/design/waves-2-3.md` on branch `axyon/design-waves-2-3`); commit and push after every section; update "Status of this document" each time. Run no tests or servers. Never open `.env` or `.axyon-dev/secret.key`.
+
+**Read first, in this order**: this file's Appendix A, then any section marked Done (section 3, when Done, is the model for depth); `docs/STANDING_RULES.md`; `docs/DELIVERY.md`; in `docs/DECISIONS.md` the sections "Connected modules, and the access matrix", "Files on tasks, comments, projects and the pipeline" and "Roles set to common practice, edited by the owner"; `/tmp/specs/wave1_common.md` and `/tmp/specs/wave1_briefs.md`; the 10 Dec money design at `/tmp/design/gate2_design.md` (ask Theo for it if the machine has been replaced again).
+
+**The standard every section meets**: Scope (in, deferred) · Data model as a table (key columns, constraints, policies, grants, what never changes) · Permissions (new module and actions, default grants per standard role, duty conflicts, co-signed limits, self-service scopes) · Security plan as a risk and control table, each control named in the API and in the database · How it connects (existing modules and wave 1) · Screens (pages, one linked picture per list page, plain names) · Build parts (days, dependencies, migration, review) · Tests that must exist · Decisions for Ian (yes or no, with a recommendation). Plain English. No KPI tiles or pies; colour means status only. Cite any legal or third-party claim with title, link and the date you checked, and list anything you could not check under section 16.
+
+**Do not change** the part names, sizes, dependencies and migration numbers in Appendix A. If a part truly must change, say why in its section and change Appendix A too.
+
+**Rules for every part** (they become section 2.1): `/tmp/specs/wave1_common.md` stays binding, plus:
+
+1. Shared check-constraint lists (approval limit keys, journal source types) are set once per wave, by the wave's shared-ground part and nobody else.
+2. A migration never re-creates a function that another open branch re-creates: add a new function or trigger. Planned chains: `public_document`: 0026, then FX-2, then PT-2. `app_can`: W3-00 only. `guard_attachment_update`: W2-00, then DOC-1.
+3. Every new table: `company_id`, row-level security enabled and forced, the `company_isolation` policy, composite foreign keys `(id, company_id)`, grants only where needed and only on columns that change, no `DELETE` and a `TRUNCATE` guard where rows are a record. From PT-1 on, every table also has a portal policy (B.3).
+4. Every public or portal route goes through a definer function, has a rate limit per address and per token, refuses paths with `%`, and answers the same 404 for "no such thing" and "not yours".
+5. Every outside call (mail, Wise, Paystack, a model) sits behind an interface in `Deps` with a fake for tests. Nothing calls a real service from a test or a build session.
+6. Secrets a company enters are sealed with `SecretBox`, bound to company and field, written by the owner alone, guarded in the database, never sent back.
+7. Free text from outside the company is stored as plain text, shown escaped, never rendered as HTML, never made into a query, a path or an instruction.
+8. Race tests go in `*.race.test.ts` and run on PostgreSQL 17 in CI.
+
+### B.0 What is on `main` that the design leans on (it becomes section 1)
+
+- Roles and grants: `services/permissions.ts` (`MODULES`, `SYSTEM_ROLES`, `EDITABLE_GRANTS`, `RESERVED_GRANTS`, `DUTY_CONFLICTS`); only scope `all` counts, in `loadActor` and in `app_can()` (0021). The company's owner (`companies.owner_user_id`) is more than a partner with the Owner role.
+- Co-signed limits: `services/limits.ts`, `approval_limits`, guards in 0024. Wave 1 sets the keys to `journal`, `stock_adjustment`, `asset_capitalisation`.
+- Database helpers that exist: `app_company_id()`, `app_user_id()`, `app_can()`, `app_is_company_owner()` (0016). `app_user_can()` (0012) ignores scope: do not use it.
+- Money in (0012): payment sheet, required reference, one-time key, `sameTransfer`, receipt numbers, reversal with `payments:edit`, Wise channel and account 1035, the Arrivals picture, held online payments with "Record it" and "Nothing to record". Online payments are off unless the server has `AXYON_ONLINE_PAYMENTS=on`.
+- Client links (0005, 0012): `document_links`, `link_for`, `public_document`, `public_respond_quote`, as `axyon_public`.
+- Files (0020, 0023): type by content, 10 MB, 2 GB a company, soft removal, audit of uploads and downloads.
+- Imports (0013): check then confirm, KES only. Recurring invoices (0019) with a scheduler in the API process.
+- `activity_events` exists but almost nothing writes to it. **No email leaves Axyon today. No PDF is made on the server today.** 918 tests, PGlite, one connection; CI has no PostgreSQL.
+- **Wave 1 changes to ask for before it merges** (section 1.3): (C1) three wave 1 migrations rewrite `journal_entries_source_type_check` from the same starting list, so the last one applied drops the others' values: every one must set the same full list (today's, plus `other_receipt`, `bank_charge`, `refund`, `credit_applied`, `stock`, `asset`, `depreciation`). (C2) 0026 names the invoice's exchange rate `etims_rate…`; it should be `fx_rate`, `fx_rate_source`, `fx_rate_date`, `fx_rate_by`, the invoice's one rate. (C3) `banking` defaults: Accountant view, create, edit; Viewer view; `banking:approve` Owner only. (C4) the worker takes over the recurring scheduler and has one way to register a job; wave 1's `runEtimsSender(deps)` registers there. (C5) `client_credits.channel` gains `wise`. (C6) the public holiday list is exported as `kenyaPublicHolidays(year)`. (C7) a CI job with PostgreSQL 17 for race tests.
+
+### B.1 Sections 0 to 2, and the two shared-ground parts of wave 2
+
+- **W2-00 (0030)**. `client_contacts` (company, client, name, email, phone, job title, primary, what they get: quotes, invoices, statements, tickets; archived, never deleted; guard on `clients:create` and `clients:edit`; backfill one per client with a count check). New parents for `attachments`: ticket, ticket message, client, invoice, quote, bill, supplier, and a company library; the three parent functions widened; see by the record's view grant, add by its create or edit grant. The wave's limit keys: wave 1's plus `bank_charge_kept` (KES 500) and `fx_writeoff` (KES 5,000). Journal source types: wave 1's plus `fx_revaluation`.
+- **W2-01 (0031)**. `mail_settings` (owner only, sealed password, host must be a public name, ports 465 and 587); `outbound_messages` (closed list of kinds, plain text body built on the server, a token sealed and wiped on send, statuses draft, queued, sent, failed, held; retries at 1, 5, 30, 120 minutes; 500 a company a day, 10 to an address an hour); `notices` (a member reads only their own; shown on Home as "For you", no badge). With mail off, messages are held and every screen still offers "Copy link". Email coming in waits for RADD Mail's connector.
+- **Traps**: header injection through subject or names; the mail host used to reach inside the network; a sign-in token left readable in the outbox.
+
+### B.2 Section 3 · Gate 2 money with USD
+
+- **Read**: `/tmp/design/gate2_design.md` whole; `services/money-in.ts`, `recordReceipt` in `invoicing.ts`, `settle()` and `review()` in `payments.ts`, `reports.ts` (`CONTROL_ACCOUNTS`), `packages/ledger/src/posting.ts`, 0012, 0006, 0024.
+- **Corrections to the 10 Dec paper** (each needs its row in 3.3): `app_can` exists; Wise and 1035 exist; the journal limit is `approvalLimit(sql,'journal')`, not KES 250,000; nine roles and the access matrix test; undo in a locked period is refused, not re-dated; jobs register with the worker; "other money in" needs a second person by **reason** (director, loan, share capital, KRA refund) or over the journal limit, because `CONTROL_ACCOUNTS` lacks 2300, 2400, 3000, 1170; F1 (test payments post) is still open, so add `payment_attempts.mode`; held online payments already have routes, so 0034 turns them into arrivals and keeps the routes one release; `document_events.kind` must widen as well as `doc_type`; the Arrivals picture exists, so G2-09 only adds marks; F6 is still open in `packages/web/lib/periods.ts`; do not apply the import tool's "refuse a cell starting with `=`" rule to bank text; step 1 of matching must see bill payments, paid claims, payroll payments and petty cash top-ups; paying a bill from a line also needs "not the bill's recorder"; the month-end step `bank_mpesa` fills itself from reconciliations; the Wise hook gets its own switch `AXYON_WISE_HOOK`.
+- **Permissions**: add `payments:approve` to `EDITABLE_GRANTS` (Owner only by default). Accountant: payments view, create; banking view, create, edit. Billing: payments view. Viewer: view on both. Duty pairs: confirm and approve (stopped), import and confirm (watch), import and mark checked (watch), receive and refund (stopped). The caps of decision D10 become co-signed limits.
+- **USD, the decisions**: (1) **every existing money column stays KES**; foreign amounts are added beside them (`fx_net_minor` and so on, `fx_rate` on the invoice), so no existing total can go wrong. (2) Rates are typed by a person per day (`fx_rates`, insert only, versioned; 5% away needs typing twice, 20% away the owner). No rate is fetched until the Central Bank's source is verified. (3) `receipts.amount_minor` keeps meaning "what it settles on the invoice in KES at the invoice's rate"; `fx_diff_minor` holds the realised gain or loss (4510, 7010). (4) `journal_lines` gain `fx_currency` and `fx_amount_minor`, required on lines of a foreign money account, so its USD balance can be worked out and checked against the statement. (5) Money leaving a USD account is credited at the account's average carrying rate. (6) Month end: restate foreign accounts and open foreign invoices at the closing rate (4515, 7015), with the mirror entry dated the next day; prepared by one person, approved by another. (7) eTIMS gets the KES amounts as they stand. (8) Deferred: other currencies, USD bills, USD project rates, fetching rates.
+- **Traps**: summing USD cents as KES; a rate edited after use; a cent left owed by rounding (the clearing payment settles the KES remainder exactly); the cash-basis report missing the 4510 and 7010 lines of a receipt; the 20 races of the 10 Dec paper, section 10.
+
+### B.3 Section 6 · Client portal (the riskiest for isolation)
+
+- **Read**: 0005 (`link_for`, `public_document`, `public_lines`), 0006 (`payment_hook_company`), 0023 (definer functions past forced row-level security), `services/sharing.ts`, `services/auth.ts`, `app.ts` (public routes and their limiter).
+- **Decisions**: sign-in by a one-time email link (15 minutes, one use, same browser, completed by a button press), no password; a fresh emailed code before accepting a quote, signing or paying; sessions 8 hours, 30 minutes idle. A portal user is never a member: own tables (`portal_users`, `portal_access`, `portal_sign_in_tokens`, `portal_sessions`, `portal_codes`), own cookie, own route tree `/v1/portal/:companyId/…`.
+- **Isolation in four layers**: (1) separate cookie and sessions table; (2) a database role `axyon_portal` with **no table grants**, only `EXECUTE` on `portal_*` functions; (3) every function takes the session's token hash and nothing else, calls `portal_enter`, which sets the company and `app.portal_client_id` from the session's own row, and returns json listed field by field; (4) **restrictive policies on every table**: `portal_scope` on the tables a client may read (their own rows; ticket messages of kind `reply` or `client` only; files marked `portal_visible`), `no_portal` on every other table, and **a test that lists every table and fails if one has neither**.
+- **Traps**: a function that takes a client id from the caller; a staff note in a reply email or the portal; telling who is a client from the sign-in answer or its timing; mail scanners using up links; client links and the portal deciding differently what a client sees (one helper, `document_for_client`).
+
+### B.4 Section 5 · Documents and e-signature
+
+- **Sources already read** (17 Dec 2026): KICA, Revised Edition 2020, from the Communications Authority's copy: section 2 (electronic signature; advanced electronic signature and its four conditions), 83B (wills and negotiable instruments excluded; documents of title removed by Act 1 of 2020), 83G to 83K, 83O (a required signature is met by an advanced electronic signature that is reliable), 83P, 83R, 83D and 83E (certification providers are licensed). The Business Laws (Amendment) Act, 2020, through CMS's summary. Kenya Law's own pages did not load: try again.
+- **Decisions**: Axyon records an "electronic signature" and never calls it "advanced" or "legally binding"; a "do not sign here" list (wills, negotiable instruments, land, deeds, powers of attorney, anything registered, stamped, witnessed or sworn); the server never opens an uploaded PDF: for a template it writes the PDF itself, for an upload the sealed file is a certificate PDF carrying the original inside it byte for byte; drawn signatures are stored as points, not pictures; the seal is an Ed25519 signature with a key outside the database; a public page checks a file's hash in the browser. Files gain folders, versions, retention with holds, and "opened by". Module `documents`; only `documents:approve` holders sign for the company.
+- **Traps**: signing out of turn; a document swapped after sending; other signers' emails shown on the public page; template fields reading what the sender may not see.
+
+### B.5 Section 4 · Service desk
+
+- **Decisions**: on screen "Help desk" and "request". Tables: `tickets`, `ticket_messages` (kinds reply, note, client, system), `ticket_events`, `desk_settings`, `desk_targets`, `support_plans` (may point at a recurring invoice and a project), `canned_replies`, `kb_articles` with versions, `ticket_ratings`, `service_reports`; `time_entries.ticket_id`. A pure clock module counts working minutes with `kenyaPublicHolidays`. Module `desk` (view, create, edit, approve, admin); a new standard role, Support agent; an Employee sees requests assigned to them, by policy. The worker escalates at 75% and at the target. A late retainer invoice warns staff and never refuses support.
+- **Traps**: a staff note reaching a client by any path; targets or status set from the browser; client text rendered as markup.
+
+### B.6 Section 7 · Wave 3 shared ground and Automation
+
+- **Read**: `services/books.ts` (`audit`, the optional event), `activity_events` in 0001, `services/home.ts`, `loadActor`, `app_can` in 0021, `services/recurring.ts`, `services/projects.ts`, the worker as wave 1 built it.
+- **Decisions**: (1) a rule runs as its author, loaded with `loadActor` at run time, inside `inCompany` with the author as the current person, calling the same service functions as the routes; a refused step fails the run and **stops the rule**; removing a member stops their rules in the same transaction; whoever edits a rule becomes its author. (2) Steps are a closed list: create a task, send a notice to members, draft an invoice (never issue), change one of a short list of fields (task assignee, status, due date; deal owner; request priority, assignee, group; client default division), wait up to 90 days, ask for approval (never the author's own). Nothing approves, pays, posts, sends to a client, or changes roles, limits or settings. (3) Conditions are data: up to 10 tests, typed operators, fields from each event's allow-list. (4) Events carry ids, codes, numbers and dates only; values are read as the author. (5) Limits: 25 rules on, 500 runs a day, 60 an hour per rule, depth 3, one run per rule per event, once an hour per record. (6) W3-00 puts `via` on `Actor` and in every audit row, adds `memberships.expires_at`, and re-creates `app_can` once for the wave. (7) Module `automation`: view, create, edit, admin; Owner all; Accountant and Project manager view and create.
+- **Questions to answer**: the service function each step calls, by name; the event list with each payload; which `audit()` calls gain an event; the tables' columns and policies.
+- **Traps**: a rule outliving its author's permission; loops; a notice leaking a record's name; the run log shown to someone without the module; one tenant starving the dispatcher.
+
+### B.7 Section 8 · Report builder and budgets
+
+- **Read**: `services/reports.ts`, `packages/ledger/src/reports.ts`, `RESERVED_GRANTS`, `packages/web/lib/periods.ts`.
+- **Decisions**: a report is a json document (`dataset`, `groupBy`, `measures`, `filters`, `period`, `compare`, `basis`, `sort`, `limit`); a catalogue in code maps every name to a fixed SQL expression; the compiler takes names only from the catalogue and binds every value; it runs as the **viewer** in a read-only transaction with a 5-second and 5,000-row limit; permission per data set and per dimension at every run. Scheduled delivery runs per recipient as that recipient, members only, a link and no figures. `reports:export` starts being checked. Payroll is totals only. Budgets: `budgets`, `budget_lines` (account, division, month); approver is not preparer; an approved budget never changes. The forecast is plain arithmetic labelled "estimate".
+- **Traps**: any string from a person reaching SQL; a shared report run with its author's rights; salaries through a "person" grouping.
+
+### B.8 Section 9 · AI agents
+
+- **Read**: every use of `is_agent`; `services/auth.ts`; `otherCosigners` in `limits.ts`; `guard_membership` in 0024.
+- **Check**: OWASP's Top 10 for LLM Applications 2025, LLM01 and LLM06, on OWASP's own site. Only a summary was read.
+- **Decisions**: for a user with `is_agent`, `loadActor` and `app_can` grant `view` only, whatever the role says. An agent writes one thing: a row in `agent_proposals`. A proposal is a filled-in draft of an ordinary action; a person confirms it through the normal route and is its preparer. Tables: `agents`, `agent_settings`, `api_tokens` (hash only, scopes, expiry at most 90 days), `agent_runs` (ids and counts, never text), `agent_proposals`. A run has one subject and every id in a proposal must be inside it. Outside content goes to the model as labelled data; output must fit a shape; reminders go only to the client's own contact; text is plain; web addresses are stripped. Stops per agent, company and server. Limit `agent_proposal` (KES 250,000) is co-signed. First agents in order: bank line suggestions, collections follow-up, month-end checklist, bill capture from a photo.
+- **Traps**: a token accepted on a staff route; an agent counted as a co-signer; a proposal for another client slipped in by text; raw client text in logs.
+
+### B.9 Section 10 · Plans and billing for tenants
+
+- **Read**: `workspaces`, `subscriptions`, `companies` in 0001; 0009; 0010; `tenancy.ts`; `services/onboarding.ts`; `provision.ts`.
+- **Facts from Ian's notes**: Starter KES 4,900 with 3 users; Growth 14,900 with 5; Business 39,000 with 10; Enterprise from 150,000; payroll KES 250 per employee; self-service staff free; yearly by default, monthly plus 20%; founding tenants 25% off for 24 months; one-month trial. **Assumed, for Ian to confirm**: prices are per month, yearly is twelve months up front, before VAT.
+- **Decisions**: a seat is an active member whose role holds any grant (Employee with none is free; agents are not seats); over the seats, an invitation is refused. Payroll usage is employees in pay runs approved in the month, billed in arrears. **Tenant invoices are ordinary invoices in RADD's own Axyon company**, each tenant a client there, which needs RADD's company on the tenants' server at launch. A card may be kept on file (Paystack says card authorisations can be charged again and mobile money ones cannot). Dunning at 7 days before, the day, 3 and 7 after; past due at 14; suspended at 30, when the owner can still pay and export; data never deleted; `no_charge` exempt. Platform tables have no company and a role `axyon_platform` that sees tenants as counts only. **No silent access**: the tenant's owner grants a time-boxed, read-only support membership (`memberships.expires_at`), every page logged in the tenant's audit log; break-glass needs two platform admins and emails the owner at once.
+- **Traps**: a platform function returning names or amounts; support access that never expires; suspension blocking export; dodging seats with a custom role.
+
+### B.10 Section 11 · Importers
+
+- **Read**: `services/imports.ts`, `services/csv.ts`, 0013, DECISIONS "Bringing existing records in".
+- **Decisions**: files first, no API (no credentials to hold; Intuit's and Odoo's pages could not be read). Presets map each source's exports by header signature and are written against real sample files, which RADD must supply; a generic column mapper works without them. New kinds: account map, suppliers, items with opening stock (Dr inventory, Cr 3400), open bills (Dr 3400, Cr 2000). Payables in the balances must equal the bills brought in. Every row is an `import_batch_items` row; any batch can be reversed, latest first, by the owner, when nothing rests on it. Opening position only.
+- **Traps**: a file run twice; payables counted twice; reversing a batch something now rests on.
+
+### B.11 Sections 12 to 17
+
+- **12 Plans**: turn Appendix A's "Parallel groups" into two tables of rounds, with one integration day and the review of section 13 per wave. Wave 2 is 53.5 build days, wave 3 is 45.
+- **13 Review**: per part as Appendix A says; then **one Fable security round per wave on the integrated branch** covering sign-in and sessions, tenant isolation, exposure, uploads and parsing, secrets, dependencies, and the race tests on PostgreSQL 17. Before the SaaS launch, an outside penetration test.
+- **14 Decisions**: gather every "Decisions for Ian" table into one.
+- **15 Risks**: wave 1 merge collisions; RADD's company and the tenants on one server; no advocate's review of signing; no accountant's review of USD; sample files not supplied; five builders on two CPUs; new mail and PDF libraries; the model provider and data protection; nothing yet run on PostgreSQL 17.
+- **16 Not verified, 17 Sources**: extend, never shorten.
+
 
 <!-- APPC -->
