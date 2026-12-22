@@ -15,7 +15,7 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 | 3 · Gate 2 money with USD | Not started |
 | 4 · Service desk | Skeleton only (Appendix A) |
 | 5 · Documents and e-signature | Skeleton only (Appendix A) |
-| 6 · Client portal | Skeleton only (Appendix A) |
+| 6 · Client portal | Done |
 | 7 · Wave 3 shared ground and Automation | Skeleton only (Appendix A) |
 | 8 · Report builder and budgets | Skeleton only (Appendix A) |
 | 9 · AI agents | Skeleton only (Appendix A) |
@@ -37,7 +37,165 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 
 <!-- S5 -->
 
-<!-- S6 -->
+## 6. Wave 2 · Client portal
+
+### 6.1 Scope
+
+- **In the first build**: a client's contacts sign in and see their quotes, invoices, statement, receipts, projects, requests, help articles and documents; accept or decline a quote; sign a document; raise and answer requests and rate them; pay an invoice when online payments are on.
+- **Deferred**: authenticator apps for portal users; one sign-in across several companies; uploading files to a project; a portal on the client's own web address.
+
+### 6.2 Sign-in: the recommendation
+
+**A one-time sign-in link sent by email. No password.**
+
+- A client's contact signs in a few times a month at most. A password would be forgotten and reset by email anyway, so the email inbox is the real key either way. A link removes the password to steal, reuse or guess.
+- The link lasts 15 minutes and works once. It works only in the browser that asked for it: asking sets a short-lived cookie, and the link is honoured only with it. A forwarded or stolen link opened elsewhere shows "Ask for a new link from this device."
+- Opening the link shows a page with one button, "Sign in". The sign-in happens on the press, so mail scanners that open links do not use it up.
+- **A fresh code for the acts that matter.** Accepting a quote, signing a document and starting a payment ask for a six-digit code sent to the same address, unless the session began in the last 15 minutes.
+- A session lasts 8 hours at most and ends after 30 idle minutes.
+
+Password with two-step stays right for staff, who sign in daily and hold far more.
+
+### 6.3 Identity and data model
+
+A portal user is **not** a member. Nothing in `users`, `memberships`, `sessions` or `loadActor` knows about them.
+
+| Table (part) | Key columns | Rules |
+| --- | --- | --- |
+| `portal_settings` (PT-1) | company (primary key), on, which sections are on (money, projects, requests, documents, help), `links_need_sign_in` (default off) | `portal:admin` |
+| `portal_users` (PT-1) | id, company, email (lower case), name, status (`invited`, `active`, `disabled`), `invited_by`, `last_sign_in_at` | Unique (company, email). The same address at another company is another, unrelated row |
+| `portal_access` (PT-1) | id, company, portal user, client, contact, `sees_money`, `sees_projects`, `sees_requests` (`own`, `all`), `can_accept`, `can_sign`, `can_pay`, `granted_by`, `revoked_at` | One live row per (portal user, client). Staff with `portal:edit` |
+| `portal_sign_in_tokens` (PT-1) | `token_hash`, company, portal user, `browser_hash`, `expires_at`, `used_at`, ip | No grant to any role. Reached only through functions |
+| `portal_sessions` (PT-1) | id, `token_hash`, company, portal user, **client**, created, last seen, `expires_at`, `revoked_at`, `step_up_at`, ip, user agent | A session is for one client. A contact of two clients picks one after signing in, and switching makes a new session. No grant to any role. Reached only through functions |
+| `portal_codes` (PT-1) | session, code hash, purpose, `expires_at`, tries | As above |
+| `audit_log` (PT-1) | adds `portal_user_id` | Every portal act is in the company's audit log with this set and `actor_id` empty |
+
+### 6.4 Isolation: how a portal user can never see another client's records or a staff note
+
+Four layers. Each holds without the others.
+
+1. **Its own cookie and its own sessions table.** Cookie `axyon_portal`: HttpOnly, Secure, SameSite=Strict, bound to the portal's paths. Staff routes read `sessions` and never accept it; portal routes read `portal_sessions` and never accept a staff cookie. Portal routes live under `/v1/portal/:companyId/…` and are registered apart from the rest.
+2. **Its own database role with no tables.** A new role, `axyon_portal`, has `USAGE` on the schema and `EXECUTE` on the `portal_*` functions, and **no grant on any table**. The API runs every portal request as this role (`DbRole` in `db.ts` gains it). Sign-in steps before a session exists run as `axyon_public`, through three functions (ask for a link, redeem it, check a code).
+3. **Functions that take the session and nothing else.** Every `portal_*` function's first argument is the session's token hash. It begins with `portal_enter(p_session)`, which finds a live session, sets `app.company_id` and `app.portal_client_id` for the transaction from **the session's own row**, and stamps last seen. No function takes a company or client id from the caller. Each function returns a json shape written out field by field (as `public_document` and `public_lines` do), so a column is only ever sent because someone listed it.
+4. **Restrictive policies on every table.** A new helper, `app_portal_client_id()`, reads the setting. Then:
+   - On each table the portal reads (`invoices`, `quotes`, `credit_notes`, `receipts`, `client_credits`, `projects`, `tickets`, `ticket_messages`, `ticket_ratings`, `attachments`, `attachment_blobs`, `sign_envelopes`, `sign_signers`, `kb_articles`, `kb_article_versions`, `client_contacts`, `clients`, and what the client link already reads: `companies`, `company_branding`, letterheads, eTIMS control data): `create policy portal_scope … as restrictive using (app_portal_client_id() is null or <this row belongs to that client and is of a kind clients may see>)`. For `ticket_messages`: kind in (`reply`, `client`) and not removed. For `attachments`: `portal_visible`. For articles: audience `clients` and published.
+   - On **every other table**: `create policy no_portal … as restrictive using (app_portal_client_id() is null)`.
+   - So once a portal session is entered, even a function with a mistake in it cannot read a staff note, another client's invoice, a journal line, an employee or a supplier: the database returns no rows.
+   - **A test lists every table in the schema and fails if one has neither policy.** A new table in any later part must choose.
+
+Staff requests never set `app.portal_client_id`, so for them the restrictive policies are always true and cost one setting read. Setting it can only ever narrow what a transaction sees, so it is safe that any role can set it.
+
+### 6.5 Rate limits and abuse
+
+| Where | Limit |
+| --- | --- |
+| Ask for a sign-in link | 3 per address per 15 minutes; 10 per network address per hour. Always the same answer: "If that address has access, we have sent a link." Same timing either way |
+| Redeem a link | 5 tries per link, then it is dead |
+| A code | 5 tries; 3 codes per session per hour |
+| Any signed-in request | 120 a minute per session; 600 a minute per client |
+| New requests | 10 a day per portal user |
+| Files | 10 a day and 50 MB a day per portal user, 10 MB each, checked by content |
+| Starting a payment | The existing per-link and per-phone limits |
+
+The sign-in limits are counted in the database (they must hold across API processes). The rest use the existing limiter.
+
+### 6.6 What a portal user sees and does
+
+| Section | Shows | Through |
+| --- | --- | --- |
+| Home | "You have 2 invoices to pay and 1 quote to answer." | `portal_home` |
+| Quotes | Open and answered quotes; accept or decline (with a code) | `portal_quotes`, `portal_respond_quote`, which shares its checks with `public_respond_quote` and records the portal user |
+| Invoices | The list and each invoice as the client link shows it, with eTIMS data and USD where it applies | `portal_documents`, `portal_document` |
+| Statement | Invoices, payments, credit notes and credit, by currency, with the balance | `portal_statement` |
+| Receipts | Each receipt as it prints today | `portal_document` |
+| Pay | The same Paystack and M-Pesa flow as the client link, when online payments are on and the invoice is in KES | M-A's `startPaystackFor` and `startMpesaFor`, given the invoice the portal function authorised |
+| Projects | Name, status, dates, tasks done out of total, files marked for the client. No tasks, comments, time or money | `portal_projects` |
+| Requests | Their own, or all the client's when `sees_requests` is `all`; raise, reply, add files, rate | `portal_tickets`, `portal_ticket_create`, `portal_ticket_reply`, `portal_ticket_rate`, `portal_file_add` |
+| Documents | Files marked for the client; documents waiting for their signature (signing inside the session, with a code) | `portal_files`, `portal_sign_*` |
+| Help | Articles for clients | `portal_articles` |
+
+**One place decides what a client sees of a document.** PT-2 moves the body of `public_document` into a helper, `document_for_client(company, type, id)`. `public_document` (a link) and `portal_document` (a session) both call it.
+
+**Existing client links keep working without sign-in.** They are how a client pays quickly from an email. The portal never shows or makes a link token. A company can switch on "Links need sign-in".
+
+**Files from a portal user**: the API checks the type by content as it does today, then calls `portal_file_add`. `attachments` gains `uploaded_by_portal_user`, with a check that exactly one of it and `uploaded_by` is set. PT-3 adds its own trigger for these rows and does not re-create `guard_attachment_update`.
+
+### 6.7 Permissions (staff side)
+
+New module `portal`. `EDITABLE_GRANTS.portal`: `view`, `edit`, `admin`.
+
+| Action | Needs |
+| --- | --- |
+| See who has portal access to a client, and when they last signed in | `portal:view` |
+| Invite a contact, set what they see, switch them off | `portal:edit` |
+| Switch the portal and its sections on or off | `portal:admin` |
+
+**Default grants**: Owner all. Accountant, Billing, Support agent: `view`. Everyone else: none.
+
+`DUTY_CONFLICTS`: `open-the-portal` (`portal:edit`), privileged: "Lets people outside the company see a client's records." No co-signed limit.
+
+### 6.8 Security plan (beyond 6.4 and 6.5)
+
+| Risk | Control |
+| --- | --- |
+| Finding out who is a client | The one answer and timing for every address; no "user not found"; portal addresses carry the company id, which is not a secret |
+| A stolen or forwarded sign-in link | Same-browser binding, 15 minutes, one use, a press to complete |
+| A hijacked session used to accept, sign or pay | A fresh emailed code |
+| Cross-site requests | SameSite=Strict, JSON bodies only, the `Origin` header checked |
+| A portal user reaches a staff route, or the reverse | Two cookies, two tables, two database roles, separate route trees; tested both ways |
+| Staff give access to the wrong address | Invitations only to a contact already on the client; the invite names the client; every grant and change is audited; Home reminds the owner every 90 days to review portal access along with roles |
+| A contact who has left the client | "Switch off" revokes every session at once. Archiving a contact switches off their access (guard) |
+| Client text and files | Plain text shown escaped; files by the existing content checks |
+| Data in emails | A sign-in message has the link and nothing about the client's records |
+| Search engines | `noindex`, and nothing is served without a session |
+| Mail is off | Staff copy a one-time invitation link for the first sign-in, as team invitations work today. Later sign-ins need mail |
+
+### 6.9 Screens
+
+| Page | What it shows | The picture |
+| --- | --- | --- |
+| `/p/[companyId]` | Ask for a link, in the company's look, "Powered by Axyon" | none |
+| Portal › Home, Quotes, Invoices, Statement, Projects, Requests, Documents, Help | Plain lists, one sentence each, the company's look | Invoices: **What you owe**, a short line of unpaid invoices by due date, late ones red. The other lists are short and have none |
+| Staff: a client's page › Portal access | Who has access, what they see, last sign-in, invite | none |
+| Staff: Settings › Client portal | On or off, sections | none |
+
+### 6.10 Build parts
+
+| Part | Builds | Days | Depends on | Migration | Review |
+| --- | --- | --- | --- | --- | --- |
+| PT-1 | Identity, the roles' functions, sign-in links, sessions, codes, the restrictive policies on every table and the test that lists them, staff invitations, settings | 3 | W2-00, W2-01 | 0051 | Fable |
+| PT-2 | Reading: home, quotes, invoices, statement, receipts, projects, files, help; `document_for_client` | 2.5 | PT-1, FX-2, SD-3, DOC-1 | 0052 | Fable |
+| PT-3 | Acting: answer a quote, requests and ratings, files, signing in the session, paying | 2.5 | PT-2, SD-4, DOC-3, G2-03 | 0053 | Fable |
+
+One builder: **8 days**.
+
+### 6.11 Tests that must exist
+
+- **The table list**: every table has `portal_scope` or `no_portal`.
+- As role `axyon_portal`, a direct `select` on any table is refused; with a session entered, a definer function written wrongly on purpose (in the test) still returns no row of another client and no staff note.
+- Two clients of one company, two companies: a portal user of each sees only their own in every function; ids of the other answer "not found".
+- A staff cookie on a portal route and a portal cookie on a staff route: both refused.
+- The sign-in link: another browser, used twice, expired, opened by a `GET` only (not signed in), wrong company.
+- The same answer and near-equal timing for a known and an unknown address.
+- Step-up: accept, sign and pay refused without a fresh code; a code wrong five times.
+- Switching a user off ends their sessions; archiving their contact does too.
+- A staff note, a removed message and a file not marked for the client never appear.
+- Each limit in 6.5.
+- A quote accepted in the portal and by link at once is answered once (race test).
+- Every portal act is in the audit log with the portal user.
+- Staff routes by role in the access matrix.
+
+### 6.12 Decisions for Ian
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| W2-D16 | Portal sign-in by one-time email link, with a fresh code for accepting, signing and paying | **Yes** |
+| W2-D17 | Client links in emails keep opening without sign-in | **Yes**, with a per-company switch to require it |
+| W2-D18 | Only the Owner invites portal users by default | **Yes** |
+| W2-D19 | A portal user sees a project's name, status, dates and progress, and files marked for them; never tasks, comments, time or costs | **Yes** |
+
+---
+
 
 <!-- S7 -->
 
