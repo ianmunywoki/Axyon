@@ -43,6 +43,8 @@ const ROWS: Row[] = [
   ['1700', 'Right-of-use assets', 'asset', 'Property, plant and equipment'],
   ['1800', 'Deferred tax asset', 'asset', 'Deferred tax'],
   ['2000', 'Trade payables', 'liability', 'Trade and other payables'],
+  // Added 17 Dec 2026 for stock (migration 0028): goods received before the supplier's bill.
+  ['2005', 'Goods received not invoiced', 'liability', 'Trade and other payables'],
   ['2010', 'Accrued expenses', 'liability', 'Trade and other payables'],
   ['2020', 'Unearned revenue', 'liability', 'Contract liabilities'],
   ['2025', 'Client credits carried forward', 'liability', 'Contract liabilities'],
@@ -74,6 +76,7 @@ const ROWS: Row[] = [
   ['4020', 'Revenue, time and materials', 'revenue', 'Revenue'],
   ['4030', 'Revenue, licences and hardware resale', 'revenue', 'Revenue'],
   ['4040', 'Revenue, training', 'revenue', 'Revenue'],
+  ['4050', 'Revenue, sale of goods', 'revenue', 'Revenue'],
   ['4090', 'Discounts given', 'revenue', 'Revenue', true],
   ['4500', 'Interest income', 'revenue', 'Finance income'],
   ['4510', 'Exchange gains, realised', 'revenue', 'Other gains'],
@@ -84,6 +87,9 @@ const ROWS: Row[] = [
   ['5020', 'Software and cloud for client delivery', 'expense', 'Cost of services'],
   ['5030', 'Hardware for resale, cost', 'expense', 'Cost of services'],
   ['5040', 'Direct travel on client work', 'expense', 'Cost of services'],
+  // Stock (17 Dec 2026, migration 0028): the cost of goods sold, and counts and write-offs.
+  ['5050', 'Cost of goods sold', 'expense', 'Cost of sales'],
+  ['5060', 'Stock adjustments and losses', 'expense', 'Cost of sales'],
   ['6000', 'Salaries and wages', 'expense', 'Staff costs'],
   ['6010', 'Employer NSSF', 'expense', 'Staff costs'],
   ['6015', 'Employer Affordable Housing Levy', 'expense', 'Staff costs'],
@@ -159,4 +165,10 @@ export const ACCOUNTS = {
   employerNssf: '6010',
   employerHousingLevy: '6015',
   nitaLevy: '6020',
+  // Stock
+  inventory: '1200',
+  goodsReceivedNotInvoiced: '2005',
+  salesOfGoods: '4050',
+  costOfGoodsSold: '5050',
+  stockAdjustments: '5060',
 } as const;

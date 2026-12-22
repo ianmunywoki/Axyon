@@ -53,7 +53,9 @@ export type SourceType =
   /** Money moved between the company's own cash accounts (a petty cash top-up). */
   | 'transfer'
   /** Paying a staff member's approved expense claim. */
-  | 'expense_claim';
+  | 'expense_claim'
+  /** Goods received, sold, returned, counted or written off, and their cost (stock.ts). */
+  | 'stock';
 
 export interface Source {
   type: SourceType;
