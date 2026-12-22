@@ -38,6 +38,9 @@ const ROWS: Row[] = [
   ['1525', 'Motor vehicles, accumulated depreciation', 'asset', 'Property, plant and equipment', true],
   ['1530', 'Office equipment, cost', 'asset', 'Property, plant and equipment'],
   ['1535', 'Office equipment, accumulated depreciation', 'asset', 'Property, plant and equipment', true],
+  // Added 17 Dec 2026 for the asset register (machinery is one of its standard categories).
+  ['1540', 'Plant and machinery, cost', 'asset', 'Property, plant and equipment'],
+  ['1545', 'Plant and machinery, accumulated depreciation', 'asset', 'Property, plant and equipment', true],
   ['1600', 'Software and intangibles, cost', 'asset', 'Intangible assets'],
   ['1605', 'Software and intangibles, accumulated amortisation', 'asset', 'Intangible assets', true],
   ['1700', 'Right-of-use assets', 'asset', 'Property, plant and equipment'],
@@ -159,4 +162,9 @@ export const ACCOUNTS = {
   employerNssf: '6010',
   employerHousingLevy: '6015',
   nitaLevy: '6020',
+  // Fixed assets
+  openingBalanceEquity: '3400',
+  gainOnDisposal: '4520',
+  depreciation: '6700',
+  lossOnDisposal: '7020',
 } as const;

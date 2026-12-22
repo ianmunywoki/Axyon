@@ -53,7 +53,11 @@ export type SourceType =
   /** Money moved between the company's own cash accounts (a petty cash top-up). */
   | 'transfer'
   /** Paying a staff member's approved expense claim. */
-  | 'expense_claim';
+  | 'expense_claim'
+  /** Fixed assets: a cost moved to an asset account, an asset brought in from earlier records, a sale or write-off. */
+  | 'asset'
+  /** A month's depreciation run over the asset register. */
+  | 'depreciation';
 
 export interface Source {
   type: SourceType;

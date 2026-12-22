@@ -8,3 +8,5 @@ export * from './reports.js';
 export * from './rules/kenya.js';
 export * from './chart/kenya-services.js';
 export * from './rules/kenya-payroll.js';
+export * from './assets.js';
+export * from './rules/kenya-capital-allowances.js';
