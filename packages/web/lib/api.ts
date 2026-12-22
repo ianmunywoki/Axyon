@@ -442,7 +442,7 @@ export interface OpenInvoice {
 export interface Attention {
   kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts'
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
-    | 'roles_review' | 'limit_change_waiting';
+    | 'roles_review' | 'limit_change_waiting' | 'asset_renewals' | 'asset_disposals_waiting';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
@@ -456,6 +456,8 @@ export interface Attention {
   /** roles_review: when the owner last reviewed who can do what, if ever. */
   lastAt?: string | null;
   invoices?: { id: string; number: string; client: string; days: number; outstanding: number }[];
+  /** asset_renewals: the first few, soonest first. `days` is negative when overdue, null when due by mileage. */
+  renewals?: { assetId: string; tag: string; name: string; what: 'insurance' | 'inspection' | 'service' | 'warranty'; date: string | null; days: number | null; km?: number }[];
 }
 
 export interface HomeData {
@@ -674,12 +676,12 @@ export interface RolesData {
 }
 
 export interface LimitChange {
-  id: string; key: 'journal'; from: number; to: number; reason: string; status: 'pending' | 'applied' | 'declined' | 'withdrawn';
+  id: string; key: string; from: number; to: number; reason: string; status: 'pending' | 'applied' | 'declined' | 'withdrawn';
   soleSigner: boolean; proposedBy: string; proposedAt: string; decidedBy: string | null; decidedAt: string | null; note: string | null;
   mine: boolean; canDecide: boolean; canWithdraw: boolean;
 }
 export interface LimitsData {
-  limits: { key: 'journal'; amount: number; recommended: number }[];
+  limits: { key: string; amount: number; recommended: number }[];
   pending: LimitChange[];
   history: LimitChange[];
   canPropose: boolean;

@@ -61,6 +61,13 @@ export const PAGES = {
   settingsImport: { path: '/settings/import', perm: 'settings:edit' },
   settingsLetterhead: { path: '/settings/letterhead' },
   settingsPayments: { path: '/settings/payments' },
+  assets: { path: '/assets', perm: 'assets:view' },
+  // Making an asset starts from a bill line, so it needs sight of bills as well.
+  newAsset: { path: '/assets/new', perm: (can) => can('assets:create') && can('bills:view') },
+  equipment: { path: '/assets/equipment', perm: 'assets:view' },
+  vehicles: { path: '/assets/vehicles', perm: 'assets:view' },
+  depreciation: { path: '/assets/depreciation', perm: 'assets:view' },
+  assetTax: { path: '/assets/tax', perm: 'assets:view' },
 } satisfies Record<string, { path: string; perm?: Rule }>;
 
 export type PageKey = keyof typeof PAGES;
@@ -77,6 +84,7 @@ export const RAIL = [
   { key: 'pipeline', label: 'Pipeline', pages: ['pipeline'] },
   // Everyone has their own tasks and time; people who see projects land on the projects list.
   { key: 'projects', label: 'Projects', pages: ['projects', 'tasks'], also: ['/tasks', '/timesheet'], labelWithout: { projects: 'My tasks' } },
+  { key: 'assets', label: 'Assets', pages: ['assets'] },
   { key: 'reports', label: 'Reports', pages: ['reports'] },
 ] as const satisfies readonly { key: string; label: string; pages: readonly PageKey[]; exact?: boolean; also?: readonly string[]; labelWithout?: Partial<Record<PageKey, string>> }[];
 
@@ -140,6 +148,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   journals: { area: 'Journals', actions: { view: 'See journals', create: 'Post journals', approve: 'Approve a journal someone else posted' } },
   settings: { area: 'Company settings', actions: { edit: 'Change company details, and bring in data' } },
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
+  assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal someone else asked for' } },
   controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
 };
 const ACTION_ORDER = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
@@ -156,6 +165,7 @@ export const EVERYONE_CAN = [
   'See and move along their own tasks, and log their own time',
   'Claim expenses and follow their own claims',
   'See their own employee record, payslips and leave, once the owner links it',
+  'See the company equipment they hold, once the owner links their record',
 ];
 
 /** Kept for the company's owner alone, whoever else holds the Owner role. */
@@ -163,20 +173,20 @@ export const OWNER_ALONE = [
   'Change what each role can do',
   'Change the brand (or appoint a brand manager to)',
   'Set up online payments',
-  'Reopen locked books, and bring in opening balances',
+  'Reopen locked books, and bring in opening balances and assets from before Axyon',
   'Link an employee’s sign-in to their record',
 ];
 
 /** One line for each standard role, shown wherever a role is chosen. */
 export const ROLE_SUMMARY: Record<string, string> = {
   Owner: 'Everything. A few things stay with the company’s owner alone.',
-  Accountant: 'The books: sales, money in, spend, petty cash, claims, journals and month-end, and proposing limit changes. Not people’s pay.',
+  Accountant: 'The books: sales, money in, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Not people’s pay.',
   Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant.',
   Purchases: 'Recording supplier bills and adding suppliers. Paying them stays with the owner.',
   HR: 'Employee records and leave, and preparing payroll. Approving pay stays with the owner.',
   'Project manager': 'Projects, tasks and everyone’s time, and starting a project from a won deal. No money.',
   Sales: 'Leads, deals and follow-ups, and adding clients. No invoices, money or books.',
-  Viewer: 'Reads the books, for an auditor or adviser. Changes nothing; no pipeline, people or pay.',
+  Viewer: 'Reads the books and the asset register, for an auditor or adviser. Changes nothing; no pipeline, people or pay.',
   Employee: 'Only their own record, payslips, leave, tasks, time and claims. A free seat.',
 };
 

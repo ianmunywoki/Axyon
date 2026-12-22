@@ -5,7 +5,7 @@ import {
   FileSignature, FileText, House, Keyboard, Landmark, List, NotebookPen, Palette, Receipt, ReceiptText, Scale, Search, Settings, ShieldCheck,
   SquareKanban, Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
-import { CalendarClock, CalendarDays, Coins, FolderKanban, HandCoins, ListChecks, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
+import { Armchair, CalendarClock, CalendarDays, Car, Coins, FolderKanban, HandCoins, ListChecks, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
 import { File as FileGeneric, FileSpreadsheet, Mail, Presentation } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -148,6 +148,10 @@ const GO: CommandDef[] = [
   { title: 'Projects', context: 'Tasks, time and budgets', icon: FolderKanban, path: '/projects', perm: 'projects:view', words: ['jobs', 'engagements', 'budget', 'work'], primary: true },
   { title: 'My tasks', context: 'Projects', icon: ListChecks, path: '/tasks', words: ['to do', 'todo', 'to-do', 'due today', 'overdue', 'assigned'] },
   { title: 'Timesheet', context: 'Projects', icon: CalendarClock, path: '/timesheet', words: ['time', 'hours', 'log time', 'week', 'time sheet'] },
+  { title: 'Assets', context: 'The asset register', icon: Armchair, ...page('assets'), words: ['fixed assets', 'asset register', 'equipment', 'laptops', 'furniture', 'depreciation'], primary: true },
+  { title: 'Small items', context: 'Assets', icon: Armchair, ...page('equipment'), words: ['equipment', 'small items', 'custody', 'who holds', 'headsets', 'monitors', 'assets'] },
+  { title: 'Vehicles', context: 'Assets', icon: Car, ...page('vehicles'), words: ['cars', 'fleet', 'fuel', 'mileage', 'trips', 'logbook', 'insurance', 'inspection', 'assets'] },
+  { title: 'Depreciation', context: 'Assets', icon: Armchair, ...page('depreciation'), words: ['depreciation run', 'month end', 'wear and tear', 'capital allowances', 'assets'] },
   { title: 'Reports', context: 'All reports', icon: BarChart3, path: '/reports', perm: 'reports:view', words: ['accounts', 'books'], keys: ['G', 'R'], primary: true },
   { title: 'Profit and loss', context: 'Reports', icon: ChartColumn, path: '/reports/profit-and-loss', perm: 'reports:view', words: ['p&l', 'pnl', 'income statement', 'profit', 'revenue', 'reports'] },
   { title: 'Balance sheet', context: 'Reports', icon: Scale, path: '/reports/balance-sheet', perm: 'reports:view', words: ['assets', 'liabilities', 'equity', 'net assets', 'reports'] },
