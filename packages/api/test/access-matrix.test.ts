@@ -366,7 +366,8 @@ describe('the access matrix', () => {
       }
     }
     expect(wrong).toEqual([]);
-  });
+    // Every route for every role, one request at a time: the table grew past the default 30 seconds with wave 1.
+  }, 180_000);
 
   /**
    * Company routes left out of the table above, each with the reason. Nothing else may be left out:
