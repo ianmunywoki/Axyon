@@ -1,0 +1,57 @@
+/* Goods and stock: the Cover visual (days of stock left) and the small forms on the stock pages.
+   Colour means status only: red for out of stock, amber for at or below the reorder level. */
+
+.cv-rows { display: grid; gap: 2px; }
+.cv-row {
+  display: grid; grid-template-columns: minmax(120px, 220px) 1fr minmax(96px, auto); gap: 12px; align-items: center;
+  width: 100%; padding: 5px 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  transition: background var(--t-fast, 120ms) var(--ease), opacity var(--t-fast, 120ms) var(--ease);
+}
+.cv-row:hover, .cv-row[data-hot], .cv-row[aria-pressed='true'] { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.cv-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.cv-rows[data-dim] .cv-row:not([data-hot]):not([aria-pressed='true']) { opacity: 0.45; }
+.cv-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
+.cv-track { position: relative; height: 14px; border-radius: 4px; background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.cv-bar { position: absolute; inset: 0 auto 0 0; min-width: 3px; border-radius: 4px; background: var(--neutral, var(--ink-muted)); transform-origin: left center; }
+.cv-bar.cv-low { background: var(--warning-dot); }
+.cv-bar.cv-capped { border-top-right-radius: 0; border-bottom-right-radius: 0; mask-image: linear-gradient(to right, #000 88%, transparent); }
+.cv-out .cv-track { background: transparent; outline: 1.5px dashed var(--critical); outline-offset: -1.5px; }
+.cv-idle .cv-track { background: transparent; outline: 1.5px dashed var(--line-strong); outline-offset: -1.5px; }
+.cv-days { font-size: 12px; color: var(--ink-soft); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.cv-out .cv-days { color: var(--critical); font-weight: 600; }
+.cv-low .cv-days { color: var(--warning-ink); font-weight: 600; }
+.cv-axis { display: grid; grid-template-columns: minmax(120px, 220px) 1fr minmax(96px, auto); gap: 12px; padding: 0 8px; font-size: 11px; color: var(--ink-muted); }
+.cv-axis > span:nth-child(2) { display: flex; justify-content: space-between; }
+.cv-more { padding: 4px 8px; font-size: 12px; color: var(--ink-muted); }
+.cv-key { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 0; border-radius: var(--radius-full); background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.cv-key:hover, .cv-key[aria-pressed='true'] { background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.cv-key i { width: 10px; height: 10px; border-radius: 3px; background: var(--neutral, var(--ink-muted)); }
+.cv-key i.cv-low { background: var(--warning-dot); }
+.cv-key i.cv-out { background: transparent; outline: 1.5px dashed var(--critical); }
+.cv-key i.cv-idle { background: transparent; outline: 1.5px dashed var(--line-strong); }
+@media (prefers-reduced-motion: no-preference) {
+  .cv-bar { animation: cv-grow var(--t-draw, 420ms) var(--ease-out) both; }
+  @keyframes cv-grow { from { transform: scaleX(0); } }
+}
+@media (max-width: 720px) {
+  .cv-row, .cv-axis { grid-template-columns: 1fr minmax(72px, auto); }
+  .cv-row .cv-track { grid-column: 1 / -1; grid-row: 2; }
+  .cv-axis > span:first-child { display: none; }
+  .cv-axis > span:nth-child(2) { grid-column: 1 / -1; }
+  .cv-axis > span:last-child { display: none; }
+}
+
+/* A row at or below its reorder level, in the table. */
+tr[data-low] td:first-child { box-shadow: inset 3px 0 0 var(--warning-dot); }
+tr[data-out] td:first-child { box-shadow: inset 3px 0 0 var(--critical); }
+
+/* Line editors: order lines, receiving, counts. */
+.st-lines { display: grid; gap: 8px; }
+.st-line { display: grid; gap: 8px; grid-template-columns: minmax(180px, 2fr) repeat(3, minmax(90px, 1fr)) auto; align-items: end; }
+.st-line.st-4 { grid-template-columns: minmax(180px, 2fr) repeat(2, minmax(90px, 1fr)) auto; }
+.st-line .label { font-size: 12px; color: var(--ink-muted); }
+.st-extra { grid-column: 1 / -1; display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+@media (max-width: 720px) { .st-line, .st-line.st-4 { grid-template-columns: 1fr 1fr; } .st-line > :first-child { grid-column: 1 / -1; } }
+.st-facts { display: grid; gap: 4px 24px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.st-facts dt { font-size: 12px; color: var(--ink-muted); }
+.st-facts dd { margin: 0 0 8px; font-weight: 500; }
