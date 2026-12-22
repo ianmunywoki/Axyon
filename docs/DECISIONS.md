@@ -1000,3 +1000,83 @@ Ian, 17 Dec 2026 (AP-014): "For the libraries, updates to what's best according 
     - Move it with production.
   - **TypeScript 5.9 → 7.0 (also in 9).** The native compiler is a separate, tested move.
 - **Still to do**: plan the PostgreSQL move (17 → 18 or 19) with hosting; then lift the two holds.
+
+## 2026-12-22 · Gate 2 foundation: arrivals, money accounts and the background worker
+
+Ian, 17 Dec 2026 (Approvals AP-015): "Build everything that is in waiting." Parts G2-01 and G2-02 of Fable's Gate 2 design (10 Dec 2026, sections 2, 9 and 11.2), with corrections C1, C3, C4, C5 and C7 of the waves 2 and 3 design (section 1.3). Branch `axyon/gate2-foundation`, migration `0027_arrivals.sql`. The 10 Dec design was written against `71439a3`; it was checked against `6aec9fc` and adapted where Gate 1's Money in had already moved (below).
+
+- **Arrivals** (`services/arrivals.ts`). Money now has its own record, apart from what it paid.
+  - One arrival for each real payment. Receipts (one per invoice paid) and client credits hang under it.
+  - Every identifier known for a payment is kept on the arrival, cleaned to capitals and digits, and is unique per company within a scope:
+    - `mpesa`: an M-Pesa code, whoever reported it;
+    - `paystack`: our `AXP…` reference and Paystack's own id;
+    - `wise`;
+    - `bank:<money account>`: a bank reference, within the one bank account.
+  - So the same M-Pesa code typed by hand and brought by a prompt is one payment (finding F2), and one transfer that pays two invoices is one arrival with two receipts (F3). "FT 123-456" and "ft123456" are now the same reference.
+  - Each arrival keeps its evidence (a person typed it, rank 4; the provider confirmed it to Axyon, rank 1), its allocations (one per invoice or credit, with the journal entry), and its own timeline.
+  - **Money never vanishes.** A hand-typed payment can still be reversed (Gate 1's reversal): its part is marked reversed, the arrival shrinks, and when nothing is left it is reversed and its references are free again. Money a provider reported can't be reversed away, in the API or the database.
+  - `recordReceipt` and `settle()` write through arrivals. Nothing changes in what they post.
+- **Where the design was adapted to today's code**:
+  - Gate 1 already added Wise (1035), one-time keys, receipt numbers, reversals and "the same transfer paid this invoice too". The migration keeps all of it.
+  - `app_can()` already exists (0015, 0021), so no new permission helper was made.
+  - Received keeps one row per invoice paid, each now carrying its arrival ("One payment of KES 728,000 for 2 invoices"). One row per arrival waits for the arrival's own page (G2-07).
+  - A second invoice paid by the same transfer must carry the same date as the first: one transfer arrives on one day.
+  - A reference needs at least three letters or digits once cleaned.
+- **Money accounts** (`services/money-accounts.ts`, `GET/POST/PUT /money-accounts`).
+  - Every company has four: Bank (1010), M-Pesa (1020), Paystack (1025) and Wise (1035).
+  - The owner can add another bank account or M-Pesa till. Axyon gives it the next free ledger account beside the first (1011 to 1019 without 1015, 1021 to 1024); the request never names one. Paystack and Wise are one each.
+  - Only the last four digits of an account number are kept, and the audit log records only that they were given.
+  - An account is archived, never removed, and not while it holds money or is the only one of its kind.
+  - Owner alone (the person who registered the company, not a partner), in the API and by a database trigger (`guard_money_account`, like `assert_payment_owner`). Anyone with `payments:view` or `banking:view` can see them.
+  - No page yet: Settings › Money accounts comes with statement import (G2-10).
+- **The `banking` permission** (C3). Owner: everything. Accountant: view, create, edit. Viewer: view. Nobody else, and nobody but the Owner approves.
+  - Only "see the money accounts" is checked today, so only that is offered in the role editor. Create and edit are kept as reserved grants until statements are built.
+  - No duty pair is listed yet; "imports statements and marks them checked" belongs with reconciliation (G2-14).
+- **The background worker, the one scheduler** (`worker.ts`, `jobs.ts`; C4).
+  - Runs inside the API process, looking every 30 seconds for jobs that are due. It took over repeating invoice drafts: `startRecurringScheduler` is gone.
+  - **One way to register a job**: a name, an interval, a "what is due" question and a handler run once for each company with something due.
+  - **One runner.** A job is claimed in the database with one UPDATE and a lease. If the process dies, the lease runs out and another takes it.
+  - **Least privilege.** Claiming, finishing and "what is due" run as a new database role, `axyon_worker`, which can read no table and may call only four narrow functions that answer with ids. The handler works as `axyon_app`, one company at a time, with no person set.
+  - The handler is given `inCompany` rather than one open transaction, because the sweep asks a payment provider between steps and a transaction must never wait on the network.
+  - **Retries.** A failed run is tried again after 30 seconds, then 1, 2, 4 minutes, never later than the job's own interval. A company or item that fails is picked up by the next run and never stops the others.
+  - **An audit of each run** in `worker_runs`. Errors are kept by kind only (name and code), never the message.
+  - `AXYON_WORKER=off` switches it off. It is on when unset, and off under tests. Anything else stops start-up.
+  - Which companies have a repeating invoice due (`recurring_due_companies`) is now the worker role's question; the app role lost it.
+- **The sweep of open payments** (`payments.sweep`, every 5 minutes).
+  - A Paystack payment still open after 10 minutes is confirmed with Paystack and recorded; a day old and never paid, it expires. If Paystack can't be reached it stays open and is asked again.
+  - An M-Pesa prompt whose callback was lost is confirmed with Safaricom after 2 minutes; past its window with no answer it expires; if M-Pesa had said "paid" and it can't be confirmed, a person checks.
+  - At most 100 payments a run and 20 for any one company, least recently looked at first, a week back at most.
+  - What it changes goes in the company's audit log (`payment.swept`).
+  - **It does nothing while online payments are off on the deployment**, so Gate 1's setting still means no provider is ever called.
+- **The database too** (0027).
+  - Every new table has row-level security, forced, and composite keys so a row can't point into another company.
+  - A person records money only by hand, in their own name, with `payments:create`. With no person set, only money a provider confirmed is recorded; a statement line can only wait for a person.
+  - A confirmed arrival's parts must add up to it when the transaction commits.
+  - An arrival's money, account and origin never change. References are released once and allocations reversed once, by someone with `payments:edit`.
+  - TRUNCATE is refused on the new tables and on `payment_events`.
+  - New accounts for every company: 2030 "Money received, not yet identified" and 4590 "Other income". 2025 and 2030 are now control accounts.
+  - `client_credits` accepts Wise (C5), may have no invoice, and names its client from now on.
+  - **Journal sources (C1).** The list is set to exactly the one the three wave 1 migrations agree on: today's, plus `other_receipt`, `bank_charge`, `refund`, `credit_applied`, `stock`, `asset`, `depreciation`. The ledger's `SourceType` matches. Nothing on main was outside it.
+- **Existing payments.** The migration gives every receipt and credit its arrival, and stops if any is left without one or any doesn't add up. It posts nothing. Reversed payments become reversed arrivals. Two separate payments whose references only look alike are kept apart, the first holding the reference.
+- **Races on real PostgreSQL (C7).** A new CI job, `races`, runs only the files named `*.race.test.ts`, one after another, on the PostgreSQL 17 image production pins. Two so far: the same reference recorded at the same moment (one arrival) with sequence numbers staying unique, and several processes claiming one job (one runs). Each file makes and drops its own scratch database. They skip themselves on the embedded database.
+- **Deployment.** `deploy/postgres/bootstrap.sql` now makes `axyon_worker`. On a database made before 0027, an administrator runs it again first; otherwise the migration stops and says so. The start-up checks, `restore.sh`, `docker-compose.yml` and `docs/DEPLOY.md` know the fifth role and `AXYON_WORKER`.
+- **For Ian**:
+  - The sweep stays off while online payments are off. Recommended: keep.
+  - Adding or changing a money account is the owner's alone, like online payment details. Recommended: keep.
+  - One transfer paying two invoices must be recorded with one date. Recommended: keep.
+  - The Accountant and Viewer now see the money accounts (name and last four digits).
+  - With `AXYON_WORKER=off` on every API process, no repeating invoice drafts are made. Leave it on (the default) on at least one.
+- **For the accountant** (through Ian): where 2030 and 4590 sit in the statements; they are draft, like the rest of the chart.
+- **Tests**: 918 before; see the pull request for after. New: `arrivals.test.ts` (16), `worker.test.ts` (16), `upgrade-arrivals.test.ts` (2), and four race tests in `arrivals.race.test.ts` and `worker.race.test.ts`.
+- **Not verified here**:
+  - Everything but the race tests ran on PGlite. The race tests passed here on a scratch PostgreSQL 16; CI's job uses 17 and had not run when this was written.
+  - No provider was called. Paystack and Safaricom are fakes in the tests.
+  - The one line added to Money in was type-checked and built, not looked at in a browser.
+  - Whether a Paystack M-Pesa payment's record carries the M-Pesa code (design P8).
+- **Still to do**:
+  - G2-03 onward: test payments kept out of the books (F1), the live switch, the inbox, statements, reconciliation, Wise.
+  - Settings › Money accounts, and choosing the account on the payment sheet (the API takes `moneyAccountId` already).
+  - Register the eTIMS sender (pull request 47) and the depreciation run with the worker, each with its own "what is due" function; show "last ran" to the owner (G2-03's checklist).
+  - A payment recorded under its checkout id can still be typed in by hand before Safaricom's code arrives. It is now written to the audit log (`payment.possible_duplicate`) but not stopped.
+  - The CI service image is pinned by hand to the one `deploy/docker-compose.yml` uses; move both together.
+  - 0027 also re-states the checks on `document_events.kind` and `doc_type`: a later migration that changes them keeps this one's values.

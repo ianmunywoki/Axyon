@@ -454,7 +454,7 @@ The API refuses to start with a trust setting that would let a client choose its
 | `axyon_auth` | no | Sign-in and sessions; the only role that can read password hashes. | — |
 | `axyon_provisioner` | no | Creates a workspace, subscription and company: here, only for the set-up command (step 12). The only role that may read or write the database's record of a private deployment. | — |
 | `axyon_public` | no | Client links: may only call a few narrow functions. | — |
-| `axyon_worker` | no | The background worker (re-checking open online payments): can read no table, and may only claim a job, finish it and ask which payments are due a check. The work itself runs as `axyon_app`, company by company. | — |
+| `axyon_worker` | no | The background worker (repeating invoice drafts, re-checking open online payments): can read no table, and may only claim a job, finish it and ask what is due (ids only). The work itself runs as `axyon_app`, company by company. | — |
 | `axyon_restore` | socket only | `restore.sh` restores as it: not a superuser, so a restored backup can't run programs or read server files. `BYPASSRLS` to read back the copy; a member of `axyon_owner`. No password: it can't sign in over the network. | — |
 
 `deploy/postgres/bootstrap.sql` and `restore-role.sql` make them. They contain no password and are safe to run again. `axyon_worker` came with migration 0027: on a database made before it, run `bootstrap.sql` again (as the administrator) before migrating, or the migration stops and says so. The postgres container keeps the two login passwords in its environment after first start (it is the administrator anyway); `deploy/rotate-db-password.sh` changes them.
@@ -766,7 +766,7 @@ Tick each item, with the date and who checked it.
 | `AXYON_SECRET_KEY` | `.env` | Made by `gen-secrets.sh`. Irreplaceable: keep offline too. |
 | `AXYON_DEPLOYMENT` | `.env` | `private`: this stack is a private deployment. The API does not start without it. |
 | `AXYON_ONLINE_PAYMENTS` | `.env` | `off` (the default, and Gate 1's setting): clients pay by the details on their invoice and payments are recorded in Money in; the public pay routes and both webhooks are not served, and no provider keys can be saved. `on` only for the online-payments phase. Anything else stops the API. |
-| `AXYON_WORKER` | `.env` (optional) | Unset or `on`: this API process runs the background worker, which re-checks open online payments every 5 minutes (and nothing at all while `AXYON_ONLINE_PAYMENTS` is off). `off`: it runs no background jobs. With several API processes the database lets one run a job at a time, so leaving it on everywhere is safe. |
+| `AXYON_WORKER` | `.env` (optional) | Unset or `on`: this API process runs the background worker, which makes repeating invoice drafts on their dates and re-checks open online payments every 5 minutes (it asks no provider anything while `AXYON_ONLINE_PAYMENTS` is off). `off`: it runs no background jobs, so run at least one API process with it on. With several API processes the database lets one run a job at a time, so leaving it on everywhere is safe. |
 | `AXYON_OWNER_EMAIL` | `.env` | The owner's address (`ian@radd.co.ke`). Filled in by you (step 5), never by `gen-secrets.sh`. The company is created for it in step 12, for good. |
 | `AXYON_ALLOWED_EMAIL_DOMAINS` | `.env` | `radd.co.ke`: the only email domain whose people may hold an account. Filled in by you (step 5). |
 | `BACKUP_AGE_RECIPIENT` | `.env` | The age **public** key. |
