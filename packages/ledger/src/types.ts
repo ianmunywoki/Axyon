@@ -54,8 +54,17 @@ export type SourceType =
   | 'transfer'
   /** Paying a staff member's approved expense claim. */
   | 'expense_claim'
+  // The same list in every wave-1 branch and migration (0027, 0028, 0029), so the merges agree.
+  /** Money in that settles no invoice, a bank's charge, money paid back to a client, a client's credit put against an invoice (arrivals, 0027). */
+  | 'other_receipt'
+  | 'bank_charge'
+  | 'refund'
+  | 'credit_applied'
   /** Goods received, sold, returned, counted or written off, and their cost (stock.ts). */
-  | 'stock';
+  | 'stock'
+  /** Fixed assets and a month's depreciation (0029). */
+  | 'asset'
+  | 'depreciation';
 
 export interface Source {
   type: SourceType;

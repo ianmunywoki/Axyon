@@ -104,6 +104,10 @@ describe('upgrading a database that already holds companies', () => {
       { company_id: C(2), code: '1035' }, { company_id: C(2), code: '6330' },
     ]);
 
+    // Stock (0028): the four accounts for goods, for every company already there.
+    const { rows: goods } = await pg.query<{ n: number }>(`select count(*)::int as n from accounts where code in ('2005', '4050', '5050', '5060')`);
+    expect(goods[0]!.n).toBe(8);
+
     // Every table is held to its policies again, the owner included. private_deployment has no
     // row-level security by design (see 0010: only the provisioner may touch it).
     const { rows: loose } = await pg.query<{ t: string }>(

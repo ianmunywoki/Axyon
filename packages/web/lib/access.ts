@@ -25,6 +25,16 @@ export const PAGES = {
   suppliers: { path: '/spend/suppliers', perm: 'bills:view' },
   newSupplier: { path: '/spend/suppliers/new', perm: 'bills:create' },
   pettyCash: { path: '/spend/petty-cash', perm: 'pettycash:view' },
+  // Goods and stock, and purchase orders: only where the company holds goods (the API then counts
+  // these grants; until then nobody has them, so none of these pages or rail items show).
+  purchaseOrders: { path: '/spend/orders', perm: 'purchasing:view' },
+  newPurchaseOrder: { path: '/spend/orders/new', perm: 'purchasing:create' },
+  stock: { path: '/stock', perm: 'inventory:view' },
+  newStockItem: { path: '/stock/items/new', perm: 'inventory:edit' },
+  stockReceive: { path: '/stock/receive', perm: 'inventory:create' },
+  stockCounts: { path: '/stock/counts', perm: 'inventory:view' },
+  stockMovements: { path: '/stock/movements', perm: 'inventory:view' },
+  stockLocations: { path: '/stock/locations', perm: 'inventory:view' },
   claims: { path: '/claims' },
   clients: { path: '/clients', perm: 'clients:view' },
   newClient: { path: '/clients/new', perm: 'clients:create' },
@@ -71,7 +81,8 @@ export const canOpen = (key: PageKey, can: Can) => allows(pageRule(key), can);
 export const RAIL = [
   { key: 'home', label: 'Home', pages: ['home'], exact: true },
   { key: 'sales', label: 'Sales', pages: ['invoices', 'moneyIn'], also: ['/quotes', '/credit-notes', '/money-in', '/recurring'] },
-  { key: 'spend', label: 'Spend', pages: ['bills', 'pettyCash'], also: ['/spend'] },
+  { key: 'spend', label: 'Spend', pages: ['bills', 'pettyCash', 'purchaseOrders'], also: ['/spend'] },
+  { key: 'stock', label: 'Stock', pages: ['stock', 'stockReceive'] },
   { key: 'clients', label: 'Clients', pages: ['clients'] },
   { key: 'people', label: 'People', pages: ['employees', 'payroll', 'myRecord'] },
   { key: 'pipeline', label: 'Pipeline', pages: ['pipeline'] },
@@ -141,7 +152,12 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   settings: { area: 'Company settings', actions: { edit: 'Change company details, and bring in data' } },
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
   controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
+  inventory: { area: 'Stock', actions: { view: 'See goods and how many are where', create: 'Receive goods, move stock and count it', edit: 'Add and change goods, their prices and locations', approve: 'Approve stock counts and adjustments' } },
+  purchasing: { area: 'Purchase orders', actions: { view: 'See purchase orders and their prices', create: 'Raise and send purchase orders', approve: 'Approve purchase orders someone else raised, and bills that don’t match their order' } },
 };
+
+/** Areas that show only once the company says it sells or holds goods (Settings › Company details). */
+export const GOODS_AREAS = ['inventory', 'purchasing'];
 const ACTION_ORDER = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 
 /**
@@ -172,7 +188,8 @@ export const ROLE_SUMMARY: Record<string, string> = {
   Owner: 'Everything. A few things stay with the company’s owner alone.',
   Accountant: 'The books: sales, money in, spend, petty cash, claims, journals and month-end, and proposing limit changes. Not people’s pay.',
   Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant.',
-  Purchases: 'Recording supplier bills and adding suppliers. Paying them stays with the owner.',
+  Purchases: 'Recording supplier bills and adding suppliers, and raising purchase orders. Paying and approving stay with the owner.',
+  Storekeeper: 'Receives goods, moves stock and counts it. No approvals and no prices.',
   HR: 'Employee records and leave, and preparing payroll. Approving pay stays with the owner.',
   'Project manager': 'Projects, tasks and everyone’s time, and starting a project from a won deal. No money.',
   Sales: 'Leads, deals and follow-ups, and adding clients. No invoices, money or books.',
@@ -181,7 +198,7 @@ export const ROLE_SUMMARY: Record<string, string> = {
 };
 
 /** The order the standard roles are listed in. */
-export const ROLE_ORDER = ['Owner', 'Accountant', 'Billing', 'Purchases', 'HR', 'Project manager', 'Sales', 'Viewer', 'Employee'];
+export const ROLE_ORDER = ['Owner', 'Accountant', 'Billing', 'Purchases', 'Storekeeper', 'HR', 'Project manager', 'Sales', 'Viewer', 'Employee'];
 
 /** The areas and actions the owner can give a role, in the order the role editor shows them, with their words. */
 export function grantChoices(editable: Record<string, readonly string[]>): { module: string; area: string; actions: { grant: string; action: string; words: string }[] }[] {
@@ -214,7 +231,7 @@ export function describeRole(grants: readonly string[]): { all: boolean; can: st
     const admin = actions?.has('admin') ?? false;
     const lines = ACTION_ORDER.filter((a) => w.actions[a] && (admin || actions?.has(a))).map((a) => w.actions[a]!);
     if (lines.length) can.push(...lines);
-    else if (m !== 'settings' && m !== 'users' && m !== 'controls') cannotSee.push(w.area);
+    else if (m !== 'settings' && m !== 'users' && m !== 'controls' && !GOODS_AREAS.includes(m)) cannotSee.push(w.area);
   }
   return { all, can, cannotSee };
 }

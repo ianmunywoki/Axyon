@@ -37,11 +37,14 @@ alter table approval_limits add constraint approval_limits_key_check check (key 
 alter table approval_limit_changes drop constraint approval_limit_changes_key_check;
 alter table approval_limit_changes add constraint approval_limit_changes_key_check check (key in ('journal', 'stock_adjustment', 'asset_capitalisation'));
 
--- Stock postings are a new ledger source.
+-- Stock postings are a new ledger source ('stock'). Three wave-1 migrations re-make this constraint
+-- (0027 arrivals, 0028 stock, 0029 assets), and the last one applied would drop the others' values,
+-- so each sets it to exactly this one list (waves 2 and 3 design, section 1.3, C1).
 alter table journal_entries drop constraint journal_entries_source_type_check;
 alter table journal_entries add constraint journal_entries_source_type_check check (source_type in
   ('invoice', 'receipt', 'settlement', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening',
-   'petty_cash', 'transfer', 'expense_claim', 'stock'));
+   'petty_cash', 'transfer', 'expense_claim', 'other_receipt', 'bank_charge', 'refund', 'credit_applied',
+   'stock', 'asset', 'depreciation'));
 
 -- ------------------------------------------------------------------ settings
 
