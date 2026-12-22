@@ -56,7 +56,11 @@ function BillView() {
             <tbody>
               {b.lines.map((l, i) => (
                 <tr key={i}>
-                  <td>{l.description}{l.dimensions.division && <span className="small muted" style={{ display: 'block' }}>{l.dimensions.division}</span>}</td>
+                  <td>
+                    {l.description}{l.dimensions.division && <span className="small muted" style={{ display: 'block' }}>{l.dimensions.division}</span>}
+                    {/* Something bought to keep: put it in the asset register, once. The page says so if it is too small or already there. */}
+                    {can('assets:create') && <Link className="small no-print" style={{ display: 'block' }} href={`/c/${companyId}/assets/new?bill=${b.id}&line=${i + 1}`}>Make this an asset</Link>}
+                  </td>
                   <td className="small"><span className="mono muted">{l.expenseAccount}</span> {l.accountName}</td>
                   <td className="num figure">{formatMoney(l.net)}</td>
                 </tr>
