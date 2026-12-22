@@ -1351,3 +1351,79 @@ Ian, 17 Dec 2026 (AP-015): Axyon is to be a one-stop suite, so company equipment
   - Moving an asset between categories, changing a cost, revaluation and impairment.
   - An asset bought without a bill; correcting a fuel or trip entry; sample data; attachments on assets.
   - Not yet run against PostgreSQL 17 (tests use PGlite), and the pages have not been opened in a browser.
+
+## 2026-12-22 · Wave 1 joined
+
+The five parts of wave 1 (pull requests 46, 47, 51, 48 and 50; migrations 0025 to 0029) are on one branch, `axyon/wave1`, merged in migration order with nothing rebased. This section records what was changed to make them work together. Each part's own section above still stands, except where this one says otherwise.
+
+### What was changed while joining
+
+- **Shared files take both sides.** `app.ts`, `permissions.ts`, `roles.ts`, `limits.ts`, `home.ts`, `invoicing.ts`, `clients.ts`, the chart's account names, the ledger's source types, `lib/access.ts`, `lib/api.ts`, Home, the rail's icons, the access matrix and this file.
+  - Issuing an invoice queues it for eTIMS and takes its goods out of stock in the one transaction. A credit note carries KRA's reason and the goods coming back.
+  - Settings › Approval limits: the stock part and the assets part each rewrote the page to list every limit. The assets part's page is kept (it shows every change that is waiting) and gained the stock limit's words.
+  - A company always sees the journal limit and the asset limit, and the stock limit once it holds goods. (The stock part hid the asset limit until 0029 was in.)
+- **The rate on a foreign-currency invoice is `fx_rate`** (design 1.3, C2). 0026's columns `etims_rate`, `etims_rate_source`, `etims_rate_date` and `etims_rate_by` are renamed in place to `fx_rate`, `fx_rate_source`, `fx_rate_date` and `fx_rate_by`, with their check (`invoices_fx_rate_complete`), guard (`guard_fx_rate`) and trigger (`invoices_fx_rate_guard`). The route that records it is still `PUT /invoices/:id/etims-rate`: wave 2 gives the rate its own home.
+- **One scheduler** (C4). The worker runs four jobs and nothing else in the API starts a timer:
+  - `recurring.drafts` and `payments.sweep`, as the Gate 2 part left them.
+  - `etims.send`, every minute: each company with a document due sends its queue. The question "which companies have something due" (`etims_companies_due`, 0026) moves from the app role to `axyon_worker`, in 0027, the way repeating invoices' question did. The app role, which serves signed-in people, can no longer ask it.
+  - `assets.depreciation`, four times a day: **it posts nothing.** A depreciation run is a journal, and the database lets only a person who may run depreciation make one (`guard_depreciation_run`), so an unattended run is neither possible nor wanted. The job asks which companies have a month ready (`depreciation_due_companies`, new in 0029: the company and the month, nothing else, for `axyon_worker` alone) and notes each such month once in the company's audit log, with no person named.
+  - **Home says "Depreciation for <month> is ready to run"** to whoever may run it (`assets:edit`), with a link to the run. Home works this out from the books themselves, by the same rule as the worker's question, so the reminder is right even while the worker is off.
+  - `axyon_worker` may now call six functions: claim, finish, and one question for each job.
+- **Kenya's public holidays** (C6): the ledger exports `kenyaPublicHolidays(year)`. It refuses a year it has no list for.
+- **Goods carry KRA's codes.** Stock items are rows of the one catalogue, so they use 0026's seven columns as they are.
+  - `POST` and `PUT /stock/items` take `kra` (the `KraItemCodes` shape) or `null`, from someone with `inventory:edit`. The codes are checked and the item code given by the eTIMS part's own code (`writeItemKraCodes`, shared with the services list). Goods are finished products unless said otherwise.
+  - The item form has a "KRA codes, for eTIMS" section with the eTIMS part's picker. It shows for people who can read KRA's lists (`invoices:view`, as the eTIMS part set it); for anyone else the codes are left as they are.
+  - A line that names its catalogue item goes to KRA under that item's codes, found by its id and not its name. A credit note's line follows the invoice line it credits.
+  - **Goods with no codes are never sent as "other services".** The document waits and says which item needs codes, even when the owner has set a default KRA item.
+- **Reach.** The command bar gained Stock and its four pages, Purchase orders, Tax view of assets, Approval limits, New item, New purchase order and New asset, each offered exactly when its page opens. The eTIMS queue is reached from Home, an invoice's eTIMS card, Settings › eTIMS and the command bar; it has no tab under Sales, because most companies have eTIMS off.
+- **Deploying.** `docs/DEPLOY.md`, Updating: the first update that brings 0027 makes `axyon_worker` first by running `bootstrap.sql` again. The command given keeps the passwords out of that run, because the bundled Postgres container still holds the passwords it was first started with, and running the file as it stands would set the two logins back to them.
+- **Sample data** (`npm run dev:seed`): a second bank account and M-Pesa till; eight assets across five categories, five in someone's hands; a vehicle with fuel and trips; three small items; depreciation for the two months before this one. A services firm gets no goods. `AXYON_SEED_GOODS=1` switches goods on and adds two more locations, ten items with KRA codes, a purchase order received and billed and one part received, three sales and a count handed in. All of it works with online payments off.
+- **Tests that depended on the day they ran.** The eTIMS test expected the queue's day to be 17 Dec 2026; a queued row is stamped by the database's own clock, so it now expects the real day. The full access matrix (every route for every role) outgrew the default 30 seconds and has its own limit.
+- **Library updates**, Dependabot's small ones: the Node image 26.15.0 (tag and digest), Next 16.5.1, Fastify 5.12.9, lucide-react 1.91.0, Inter 5.3.2, TypeScript 5.9.3. PGlite stays at 0.3.7 (held by plan).
+
+### What more than one migration touches, and which holds the final version
+
+| What | Touched by | Final version | Note |
+| --- | --- | --- | --- |
+| `journal_entries_source_type_check` | 0005, 0013, 0015, 0027, 0028, 0029 | 0029 | The three wave 1 migrations set the same 20 values, and `SourceType` in the ledger has the same 20 |
+| `approval_limits_key_check`, `approval_limit_changes_key_check` | 0024, 0028, 0029 | 0029 | Both set `journal`, `stock_adjustment`, `asset_capitalisation` |
+| `public_document()` | 0005, 0012, 0026 | 0026 | No later wave 1 migration re-creates it |
+| `document_events_doc_type_check`, `document_events_kind_check` | 0005, 0012, 0027 | 0027 | 0026, 0028 and 0029 add no kind of document event |
+| `receipts_channel_check`, `client_credits_channel_check` | 0002, 0006, 0012, 0027 | 0027 | Wise credits (C5) |
+| `receipts_reference`, `client_credits_reference` (indexes) | 0002, 0006, 0012, 0027 | 0027 | References are now unique on the arrival |
+| `recurring_due_companies()` (who may call it) | 0019, 0027 | 0027 | Moved from `axyon_app` to `axyon_worker` |
+| `etims_companies_due()` (who may call it) | 0026, 0027 | 0027 | Moved from `axyon_app` to `axyon_worker`, at joining |
+| `payroll_payments_kind_check` | 0016, 0025 | 0025 | |
+| `catalogue_items` (columns and column grants) | 0004, 0026, 0028 | each adds its own | 0026 the KRA columns, 0028 the goods columns; neither touches the other's |
+| Standard roles' grants (`role_permissions`) | 0024, 0027, 0028, 0029 | each adds its own | Every backfill only inserts what is missing. None deletes |
+
+`guard_limit_change`, `guard_approval_limit`, `app_can` and `app_company_id` are not re-created by any wave 1 migration. No wave 1 migration uses a temporary table.
+
+`upgrade-backfill.test.ts` now also takes a database at 0024, with two companies, through 0025 to 0029 one at a time: after each step nothing held before is gone, what was added is in that migration's own areas, and the end is exactly `SYSTEM_ROLES` (an owner's own edit to a standard role, and their own role called "Storekeeper", are left as they were).
+
+### For Ian
+
+- Depreciation is never posted by itself. Axyon reminds whoever may run it, on Home, once a month has ended.
+- An invoice with goods on it waits for eTIMS until the goods have KRA codes. Nothing is guessed for them.
+- With the worker switched off on every API process, documents reach eTIMS only when someone presses Send now.
+
+### Not verified
+
+- **Nothing was opened in a browser.** The pages typecheck and build. The item form's KRA section, the Approval limits page as merged, and Home's new reminder have not been looked at.
+- **PostgreSQL 17 runs only the race tests** (in CI). Everything else, the five migrations in order included, ran on PGlite.
+- **No call was made to KRA**, Paystack or Safaricom. KRA is a function in the joined test.
+- **The `bootstrap.sql` command in DEPLOY.md was not run** against a real container. It is written from reading the file and the compose set-up.
+- **Money from selling an asset** goes to the bank or M-Pesa account by journal (source `asset`), with no receipt and so no arrival. 0027's guards cover receipts and client credits, and are not broken by it, but that money is not yet in Money in's record of what arrived.
+- The security design of the joined branch has not been reviewed. A separate review follows.
+
+### Still to do
+
+Collected from the five parts, without repeats. What this joining did is left out (the worker's jobs, KRA codes on the item form, sample data).
+
+- **Reviews**: an accountant's review of the payroll pack (the second-job rule first, then D4, D7, D8, D9, D12 and D13 above), of the capital allowances pack and its five open questions, and of the stock postings (price differences and unclaimable VAT go to cost of sales).
+- **eTIMS**: a sandbox run with RADD's details, then KRA's certification. Recording receipt details when KRA has a sale and Axyon lost the answer. Stock movements and purchases to KRA (OSCU 3.3.7 and 3.3.8). A link from every invoice line to its service, instead of matching by name. Issuing in other currencies (only the rate and the reporting are built; part FX-2 gives the rate its own route).
+- **Gate 2**: G2-03 onward (test payments kept out of the books, the live switch, the inbox, statements, reconciliation, Wise). Settings › Money accounts, and choosing the account on the payment sheet. "Last ran" for each job, shown to the owner. A payment typed in by hand before Safaricom's code arrives is audited, not stopped. An arrival for money from an asset's sale.
+- **Stock**: choosing serial numbers and the location on an invoice line in the form (the API takes both). Capitalising price differences into stock value. A purchase order to send as a PDF. Reorder suggestions that raise a draft order. Landed costs, more than one unit per item, assemblies, write-downs. The profit and loss label "Cost of delivering services" for goods companies. A way for people who edit stock but don't see invoices to pick KRA codes.
+- **Assets**: billable mileage onto invoices; a picker for the claim or voucher behind a fuel entry. Moving an asset between categories, changing a cost, revaluation and impairment. An asset bought without a bill; correcting a fuel or trip entry; attachments on assets.
+- **Payroll and the look**: 2027's Idd days and election day when gazetted, 2028's holidays, and a new pack for NSSF Year 5 (from 1 Feb 2027; February is refused until then). Leave still counts public holidays as working days: `kenyaPublicHolidays` now exists to fix it. A screen for insurance premiums and other pension contributions. The look page drops unsaved changes when a picture is uploaded.
+- **Running it**: PostgreSQL 17 for the whole suite, not only the races. A browser pass over every new page. The CI database image is pinned by hand to the one `deploy/docker-compose.yml` uses: move both together. Theo closes Dependabot's pull requests 40 to 45 once this is merged (41 only in part: PGlite is held).
