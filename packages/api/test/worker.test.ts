@@ -247,7 +247,7 @@ describe('what is due: ids for several companies, and nothing else', () => {
 });
 
 describe('the worker’s database role', () => {
-  it('can read no table, and may call only its four functions', async () => {
+  it('can read no table, and may call only its six functions', async () => {
     const tables = await all<{ t: string; any: boolean }>(
       `select c.relname as t,
               has_table_privilege('axyon_worker', c.oid, 'select') or has_table_privilege('axyon_worker', c.oid, 'insert')
@@ -261,7 +261,8 @@ describe('the worker’s database role', () => {
     const functions = await all<{ f: string }>(
       `select p.proname as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace
         where n.nspname = 'public' and p.prosecdef and p.prorettype <> 'trigger'::regtype and has_function_privilege('axyon_worker', p.oid, 'execute') order by 1`);
-    expect(functions.map((f) => f.f)).toEqual(['due_payment_checks', 'recurring_due_companies', 'worker_claim', 'worker_finish']);
+    // Claim, finish, and one "what is due" question for each job (jobs.ts): open payments, repeating invoices, eTIMS (0026) and depreciation (0029).
+    expect(functions.map((f) => f.f)).toEqual(['depreciation_due_companies', 'due_payment_checks', 'etims_companies_due', 'recurring_due_companies', 'worker_claim', 'worker_finish']);
     expect((await refusal(() => asWorker((q) => q(`select payment_hook_company('${'x'.repeat(32)}')`))))?.code).toBe('42501');
     // It is no member of any other role, and has no power of its own.
     expect(await one(`select rolcanlogin, rolsuper, rolbypassrls, rolcreaterole, (select count(*)::int from pg_auth_members m where m.member = r.oid) as memberships from pg_roles r where rolname = 'axyon_worker'`))
