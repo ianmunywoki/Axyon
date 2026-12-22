@@ -6,11 +6,11 @@ export interface Sql {
 }
 
 /**
- * Database roles (see migrations/0002). Every unit of work runs in one transaction under exactly
+ * Database roles (see migrations/0002; axyon_worker, which can read no table, in 0027). Every unit of work runs in one transaction under exactly
  * one of them, with the company and user set for row-level security.
  */
-export type DbRole = 'axyon_app' | 'axyon_auth' | 'axyon_provisioner' | 'axyon_public';
-const ROLES: ReadonlySet<DbRole> = new Set(['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public']);
+export type DbRole = 'axyon_app' | 'axyon_auth' | 'axyon_provisioner' | 'axyon_public' | 'axyon_worker';
+const ROLES: ReadonlySet<DbRole> = new Set(['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker']);
 
 export interface DbContext {
   companyId?: string;

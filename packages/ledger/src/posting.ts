@@ -165,6 +165,11 @@ export interface Receipt {
   amount: Minor;
   /** Part of the amount beyond what the invoice still owed: held as the client's credit. */
   excess?: Minor;
+  /**
+   * The ledger account of the money account it arrived in, when that is not the channel's standard
+   * one (a company's second bank account). The API takes it from its own records, never from a request.
+   */
+  cashAccount?: string;
   preparedBy: string;
 }
 
@@ -177,7 +182,7 @@ export function receiptEntry(receipt: Receipt, invoice: Invoice, match: ReceiptM
   if (excess < 0 || excess > receipt.amount) throw new LedgerError('INVALID_AMOUNT', 'The excess must be part of the amount received');
   const settled = receipt.amount - excess + match.withheldIncomeTax + match.withheldVat;
   const client = { client: invoice.client };
-  const lines: LineInput[] = [{ account: CHANNEL_ACCOUNT[receipt.channel], debit: receipt.amount, dimensions: client }];
+  const lines: LineInput[] = [{ account: receipt.cashAccount ?? CHANNEL_ACCOUNT[receipt.channel], debit: receipt.amount, dimensions: client }];
   if (match.withheldIncomeTax > 0) {
     lines.push({ account: ACCOUNTS.whtRecoverablePending, debit: match.withheldIncomeTax, dimensions: client, memo: 'Withholding tax certificate to collect' });
   }

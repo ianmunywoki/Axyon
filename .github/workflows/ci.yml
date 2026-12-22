@@ -29,6 +29,38 @@ jobs:
         env:
           NEXT_TELEMETRY_DISABLED: '1'
 
+  # Races that need real connections at the same moment (two people recording one payment, two API
+  # processes claiming one background job). Only the files named *.race.test.ts, one after another,
+  # against the PostgreSQL production runs (the image deploy/docker-compose.yml pins). The `test` job
+  # runs on the embedded database, where these files skip themselves. The service lives only for
+  # this job, on the runner's own network, and holds nothing: it has no password to keep.
+  races:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: Run the race tests (*.race.test.ts) on PostgreSQL 17
+        run: node_modules/.bin/vitest run --no-file-parallelism .race.test.
+        env:
+          AXYON_TEST_PG_URL: postgres://postgres@localhost:5432/postgres
+
   # Free secret scan. Fails the build if a key, token or password is committed.
   # Scans the full git history, so a secret removed in a later commit is still caught.
   secrets:

@@ -311,6 +311,8 @@ describe('the access matrix', () => {
     ['GET', '/etims/submissions', 'invoices:view'], ['POST', '/etims/send', 'invoices:create'], ['POST', `/etims/submissions/${X}/retry`, 'invoices:create'],
     ['PUT', `/invoices/${X}/etims-number`, 'invoices:create', {}], ['PUT', `/invoices/${X}/etims-rate`, 'invoices:create', {}],
     ['PUT', `/credit-notes/${X}/etims-number`, 'invoices:edit', {}],
+    // Money accounts (Gate 2, G2-01): seen with money in or banking; added and changed by the company's owner alone.
+    ['GET', '/money-accounts', { any: ['payments:view', 'banking:view'] }], ['POST', '/money-accounts', 'owner', {}], ['PUT', `/money-accounts/${X}`, 'owner', {}],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {

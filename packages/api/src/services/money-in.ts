@@ -2,6 +2,7 @@ import type { EntryInput, LineInput } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound, unprocessable } from '../errors.js';
+import { addArrivalEvent, reverseReceiptAllocation } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { addEvent, type ClientOnDocument } from './documents.js';
 import { lockedThrough } from './invoicing.js';
@@ -29,14 +30,19 @@ export async function listPayments(sql: Sql, deps: Deps, actor: Actor, opts: { l
     id: string; number: string | null; receipt_date: string; channel: string; reference: string | null; amount_minor: string; wht: string; whvat: string;
     match_kind: string; invoice_id: string; invoice_number: string; client: string; client_code: string | null; client_id: string | null;
     recorded_by: string | null; online: boolean; reversed_at: string | null; reversal_reason: string | null; reversed_by: string | null;
+    arrival_id: string | null; arrival_amount: string | null; arrival_parts: number;
   }>(
     `select r.id, r.number, r.receipt_date::text as receipt_date, r.channel, r.reference, r.amount_minor::text as amount_minor,
             r.withheld_income_tax_minor::text as wht, r.withheld_vat_minor::text as whvat, r.match_kind,
             i.id as invoice_id, i.number as invoice_number, i.client, i.client_details->>'code' as client_code, i.client_id,
             u.display_name as recorded_by,
             exists (select 1 from payment_attempts a where a.receipt_id = r.id and a.status = 'succeeded') as online,
-            to_json(r.reversed_at)#>>'{}' as reversed_at, r.reversal_reason, ru.display_name as reversed_by
+            to_json(r.reversed_at)#>>'{}' as reversed_at, r.reversal_reason, ru.display_name as reversed_by,
+            -- The arrival it is part of (0027): one transfer that paid several invoices is one arrival.
+            r.arrival_id, ar.amount_minor::text as arrival_amount,
+            (select count(*)::int from receipts x where x.arrival_id = r.arrival_id and x.reversed_at is null) as arrival_parts
        from receipts r join invoices i on i.id = r.invoice_id
+       left join arrivals ar on ar.id = r.arrival_id
        left join users u on u.id = r.created_by
        left join users ru on ru.id = r.reversed_by
       order by r.receipt_date desc, r.created_at desc, r.id
@@ -74,6 +80,8 @@ export async function listPayments(sql: Sql, deps: Deps, actor: Actor, opts: { l
       recordedBy: r.online ? null : r.recorded_by,
       online: r.online,
       reversed: r.reversed_at ? { at: r.reversed_at, by: r.reversed_by, reason: r.reversal_reason } : null,
+      // The money this row is part of: its whole amount, and how many invoices it paid.
+      arrival: r.arrival_id ? { id: r.arrival_id, amount: Number(r.arrival_amount), invoices: r.arrival_parts } : null,
     })),
     total: sums[0]!.n,
     truncated,
@@ -94,7 +102,7 @@ interface ReceiptRow {
   reversed_at: string | null; reversal_reason: string | null; reversed_by: string | null; reversal_entry_id: string | null;
   invoice_id: string; invoice_number: string; invoice_status: string; issue_date: string; due_date: string; gross_minor: string; client: string;
   client_details: ClientOnDocument | null; invoice_issuer: Record<string, string | null> | null; invoice_letterhead: string | null;
-  online: boolean; certificate: boolean;
+  online: boolean; certificate: boolean; arrival_id: string | null;
 }
 
 async function receiptRow(sql: Sql, id: string, forUpdate = false): Promise<ReceiptRow> {
@@ -107,7 +115,7 @@ async function receiptRow(sql: Sql, id: string, forUpdate = false): Promise<Rece
             i.id as invoice_id, i.number as invoice_number, i.status as invoice_status, i.issue_date::text as issue_date, i.due_date::text as due_date,
             i.gross_minor::text as gross_minor, i.client, i.client_details, i.issuer_details as invoice_issuer, i.letterhead_id as invoice_letterhead,
             exists (select 1 from payment_attempts a where a.receipt_id = r.id and a.status = 'succeeded') as online,
-            exists (select 1 from wht_certificates w where w.receipt_id = r.id) as certificate
+            exists (select 1 from wht_certificates w where w.receipt_id = r.id) as certificate, r.arrival_id
        from receipts r join invoices i on i.id = r.invoice_id
        left join users u on u.id = r.created_by
        left join users ru on ru.id = r.reversed_by
@@ -181,6 +189,7 @@ export async function getReceipt(sql: Sql, actor: Actor, id: string) {
     balanceAfter: r.reversed_at ? null : Math.max(0, gross - Number(before[0]!.settled)),
     reversed: r.reversed_at ? { at: r.reversed_at, by: r.reversed_by, reason: r.reversal_reason, entryId: r.reversal_entry_id } : null,
     journalEntryId: r.journal_entry_id,
+    arrivalId: r.arrival_id,
     // Whether it could be reversed, and if not, why; `canReverse` is whether this person may.
     reversible: block ? { ok: false, code: block.code, why: block.message } : { ok: true },
     canReverse: actor.can('payments', 'edit'),
@@ -240,6 +249,10 @@ export async function reversePayment(sql: Sql, deps: Deps, actor: Actor, id: str
     `update receipts set reversed_at = $2::timestamptz, reversed_by = $3::uuid, reversal_reason = $4, reversal_entry_id = $5::uuid where id = $1::uuid`,
     [r.id, deps.now().toISOString(), actor.userId, reason, entryId],
   );
+  // The arrival behind it: this part is taken back; if it paid nothing else, the arrival is reversed
+  // and its references are free again. The database refuses this for money a provider reported.
+  const undone = await reverseReceiptAllocation(sql, deps, actor.userId, r.id, Number(r.amount_minor), entryId);
+  if (undone.arrivalId) await addArrivalEvent(sql, undone.arrivalId, 'reversed', actor.userId, { receipt: r.number, amount: Number(r.amount_minor), whole: undone.reversed });
 
   // The invoice owes the payment again: unpaid, or part paid if other payments remain.
   const { rows: inv } = await sql.query<{ gross: string; credited: string; settled: string; live: number }>(

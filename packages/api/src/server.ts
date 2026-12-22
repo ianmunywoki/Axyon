@@ -1,6 +1,5 @@
 import pg from 'pg';
 import { buildApp } from './app.js';
-import { startRecurringScheduler } from './services/recurring.js';
 import { pgDatabase } from './db.js';
 import { assertSettingsMatchDatabase } from './deployment.js';
 import { defaultDeps } from './deps.js';
@@ -8,12 +7,14 @@ import { parseTrustProxy, trustProxyWarning } from './security/client-address.js
 import { SecretBox } from './security/crypto.js';
 import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
 import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
+import { registerStandardJobs } from './jobs.js';
+import { describeWorker, startWorker, workerFromEnv } from './worker.js';
 import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDatabaseUrl, schemaState, startupChecksApply } from './startup.js';
 
 /**
  * Production entry point.
  *   DATABASE_URL        Postgres connection. Use a login role created NOINHERIT and granted axyon_app,
- *                       axyon_auth, axyon_provisioner and axyon_public, so it holds no rights until the
+ *                       axyon_auth, axyon_provisioner, axyon_public and axyon_worker, so it holds no rights until the
  *                       API switches role. Never the role that owns the tables (that one is only for
  *                       MIGRATION_DATABASE_URL, given to the migrate job alone). See docs/DEPLOY.md.
  *   AXYON_SECRET_KEY    32 random bytes, base64 (openssl rand -base64 32). Keep it in the host's secret store.
@@ -39,6 +40,10 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDat
  *                       "on" lets clients pay online (Paystack, the M-Pesa prompt). Unset or "off": the public
  *                       pay routes and both webhooks are not served, and provider keys can't be saved.
  *                       Anything else stops start-up (online-payments.ts).
+ *   AXYON_WORKER        "off" stops this process running background jobs (repeating invoice drafts, the sweep of
+ *                       open online payments).
+ *                       Unset or "on": it runs them; with several API processes, the database lets one run a
+ *                       job at a time. Anything else stops start-up (worker.ts).
  *   PORT                default 8080
  *
  * Before it listens, in this order, each saying why it stops:
@@ -62,9 +67,11 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDat
 // 1. The deployment settings.
 let tenancy: Tenancy;
 let onlinePayments: boolean;
+let worker: boolean;
 try {
   tenancy = tenancyFromEnv(process.env, { requireKind: true });
   onlinePayments = onlinePaymentsFromEnv(process.env);
+  worker = workerFromEnv(process.env);
 } catch (err) {
   // A setting that is missing, blank, partial or unreadable stops the server: it never falls back to open sign-up.
   if (!(err instanceof ConfigError)) throw err;
@@ -142,6 +149,7 @@ const app = buildApp(deps, { logger: true, ...(trust ? { trustProxy: trust } : {
 // First, which rules are in force; then what the checks found.
 app.log.info(describeTenancy(tenancy));
 app.log.info(describeOnlinePayments(onlinePayments));
+app.log.info(describeWorker(worker));
 if (tenancy.ownerEmail && !privateCompany) {
   app.log.info('This private deployment has no company yet. Its owner creates it with npm run provision, on the server at a terminal (docs/DEPLOY.md, step 12).');
 }
@@ -160,13 +168,16 @@ app.listen({ port, host: '0.0.0.0' }).catch((err) => {
   app.log.error(err);
   process.exit(1);
 });
-// Recurring invoices: drafts on their dates, with a catch-up pass now for any missed while stopped.
-// Safe with several instances (see services/recurring.ts).
-const stopRecurring = startRecurringScheduler(deps, { info: (m) => app.log.info(m), error: (m) => app.log.error(m) });
+
+// The background worker (worker.ts), the one scheduler: repeating invoice drafts on their dates (with a
+// catch-up pass now for any missed while stopped) and the sweep of open online payments. One runner
+// per job across every API process, by a lease in the database.
+registerStandardJobs();
+const stopWorker = worker ? startWorker(deps, { info: (m) => app.log.info(m), error: (m) => app.log.error(m) }) : () => undefined;
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
-    stopRecurring();
+    stopWorker();
     void app.close().then(() => pool.end()).then(() => process.exit(0));
   });
 }
