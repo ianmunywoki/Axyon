@@ -16,7 +16,7 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 | 4 · Service desk | Done |
 | 5 · Documents and e-signature | Done |
 | 6 · Client portal | Done |
-| 7 · Wave 3 shared ground and Automation | Skeleton only (Appendix A) |
+| 7 · Wave 3 shared ground and Automation | Done |
 | 8 · Report builder and budgets | Skeleton only (Appendix A) |
 | 9 · AI agents | Done |
 | 10 · Plans and billing for tenants | Skeleton only (Appendix A) |
@@ -886,7 +886,145 @@ One builder: **8 days**.
 ---
 
 
-<!-- S7 -->
+## 7. Wave 3 · Shared ground, then Automation
+
+### 7.1 W3-00 · Shared ground (1 day, migration 0054, Fable review)
+
+One builder, merged before any other wave 3 part starts.
+
+- **Who caused it.** `Actor` gains an optional `via` (`{ type: 'automation' | 'agent' | 'support', id }`). `audit()` writes it into every row's detail. A rule's run, an agent's proposal and a support visit are then visible on every change they led to.
+- **`app_can()` and `loadActor`, in their final form for wave 3**, so no other part re-creates them. A grant counts only when: the membership is active; **it has not expired** (`memberships.expires_at`, new, empty for everyone today); the grant's scope is `all`; and **if the user is an agent, the action is `view`** (section 9).
+- **Approval limit keys**: the wave 2 list plus `agent_proposal` (starts at KES 250,000).
+- **The event catalogue** (`services/events.ts`): a closed list of event types, each with a typed payload of ids, codes, numbers and dates only, never names or free text. This part writes the file and the helper `emit(sql, actor, type, subject, payload)`; AU-1 makes the services call it.
+- **Notice and message kinds** for wave 3 are added to their check lists.
+- **The portal table test** (6.4) is extended to demand a choice for every new wave 3 table.
+
+**Tests**: an expired membership is refused in the API and by `app_can`; an agent's role holding `bills:create` still cannot create a bill, in the API and against a guard; `via` reaches the audit row; the limits page shows the new limit.
+
+### 7.2 Automation: scope
+
+On screen it is called **Rules**. "When this happens, if this is true, do that."
+
+- **In the first build**: triggers from the event catalogue and from four time-based scans; conditions; six kinds of step (create a task, send a notice, draft an invoice, change a field, wait, ask for approval); a run log; limits per company; a stop switch.
+- **Deferred**: calling outside web addresses (webhooks out); sending anything to a client without a person (see W3-D2); branching beyond one "if"; a visual canvas.
+
+### 7.3 The rule that makes it safe
+
+**A rule runs as its author, with the author's permissions at the moment it runs.**
+
+- The runner loads the author with `loadActor` at run time and calls the same service function a route would call, inside `inCompany` with the author as the current person. So `assertCan`, every guard and every separation-of-duties check apply as if the author had pressed the button.
+- If the author is no longer an active member, or a step is refused for lack of permission, the run fails **and the rule stops** ("Stopped: Faith can no longer do this"). The owner gets a notice. Removing a member stops their rules in the same transaction.
+- Whoever edits a rule becomes its author. Nobody can make a rule run with someone else's permissions.
+- Steps can only do what the catalogue lists. None of them approves, pays, posts, sends to a client, or changes roles, limits or settings.
+
+### 7.4 Data model
+
+| Table (part) | Key columns | Rules |
+| --- | --- | --- |
+| `activity_events` (exists) | AU-1 adds `caused_by_run`, `depth`, `claimed_at` | Written by `emit` in the same transaction as the change |
+| `automation_rules` (AU-1) | id, company, name (120), status (`draft`, `on`, `off`, `stopped`), `author_id`, current version, `stopped_reason`, times | Policy: the company, and (`app_can('automation','view')` or `author_id = app_user_id()`). A guard pins `author_id` to the person writing |
+| `automation_rule_versions` (AU-1) | rule, version, trigger (an event type or a scan), conditions (json), steps (json, at most 5), `created_by`, `created_at` | Insert only |
+| `automation_runs` (AU-1) | id, company, rule, version, event, subject type and id, status (`queued`, `running`, `waiting`, `done`, `failed`, `stopped`, `skipped`), step index, `next_at`, error code, times | Unique (rule, event): one event runs a rule once |
+| `automation_run_steps` (AU-2) | run, index, kind, status, result type and id, error code, at | Insert only |
+| `automation_approvals` (AU-2) | id, company, run, asked of (a member or a role), question (200), `decided_by`, decision, `decided_at`, `expires_at` | Decided once, by someone asked, never the rule's author |
+| `automation_limits` (AU-2) | company, `rules_on` (25), `runs_per_day` (500), `runs_per_rule_per_hour` (60), `all_paused` | `automation:admin` |
+
+**Conditions** are data, never code: up to 10 tests joined by "all" or "any", each a field from the event's own allow-list, an operator (`is`, `is not`, `more than`, `less than`, `one of`, `contains`, `is empty`) and a typed value. A pure evaluator, no `eval`, no SQL built from them.
+
+**Steps**
+
+| Step | What it does | Runs through | Notes |
+| --- | --- | --- | --- |
+| Create a task | A task with a title pattern, an assignee, a due date in N days | task creation in `services/projects.ts` | Title patterns take `{{fields}}` from the allow-list, as plain text |
+| Send a notice | An in-app notice to named members or to holders of a role; an email to members too, if mail is on | `notices`, `outbound_messages` | Members only |
+| Draft an invoice | A draft like a recurring draft, for a person to issue | drafts in `services/recurring.ts` | Never issues |
+| Change a field | One of: a task's assignee, status or due date; a deal's owner; a request's priority, assignee or group; a client's default division | The record's own update function | A closed list. No money, no status that posts |
+| Wait | N minutes, hours or days, in working time if chosen | | At most 90 days |
+| Ask for approval | Asks a member or a role; goes on when approved, stops when declined or after its time | `automation_approvals` | The author cannot approve their own |
+
+**Triggers in the first catalogue**: invoice issued, paid, overdue by N days (scan); quote accepted, declined; deal moved to a stage, won, lost; request opened, target missed; task done, overdue (scan); bill recorded, due in N days (scan); an arrival waiting to be confirmed; a stock item below its reorder level; an asset renewal due in 30 days (scan); a document signed; leave asked for; an eTIMS submission failed.
+
+### 7.5 Permissions
+
+New module `automation`. `EDITABLE_GRANTS.automation`: `view`, `create`, `edit`, `admin`.
+
+| Action | Needs |
+| --- | --- |
+| See your own rules and their runs | Being the author |
+| See every rule and run | `automation:view` |
+| Make a rule and switch your own on or off | `automation:create` |
+| Change someone else's rule (and become its author) | `automation:edit` |
+| Limits, "Pause every rule" | `automation:admin` |
+
+**Default grants**: Owner all. Accountant, Project manager: `view`, `create`. Everyone else: none.
+
+`DUTY_CONFLICTS`: none new: a rule cannot do more than its author. No co-signed limit: the run limits are settings, changed by `automation:admin` and audited.
+
+The run log names a record only to a reader who may open that module. Otherwise it says "a record you can't open".
+
+### 7.6 Security plan
+
+| Risk | Control |
+| --- | --- |
+| A rule does what its author could not | 7.3, in the API and the database |
+| A rule keeps running after its author leaves or loses a permission | Checked at every run; stopped at once when the member is removed |
+| A rule reads what its author could not see, and sends it to them in a notice | The event carries ids only. Field values are read through the normal read function as the author |
+| Loops | Events from a run carry the run and a depth. Depth over 3 stops. A rule runs once per event, and at most once an hour per record |
+| Floods | The three limits; over a limit the rule is paused and the owner told |
+| Injection through a pattern or a condition | Patterns are text with listed fields. Conditions are data with typed operators |
+| A slow tenant starves the rest | The worker takes at most 50 events a company a minute |
+| Another company | Forced row-level security; the dispatcher's "what is due" function returns company ids only |
+
+### 7.7 How it connects
+
+- **The worker** (0027): jobs `rules_dispatch` (every minute: claim unclaimed events per company, match rules, queue runs), `rules_run` (run and resume), `rules_scan` (daily: the time-based triggers).
+- **Every module** gains `emit` calls for its catalogue events (AU-1). This is the first real use of the activity stream; Home's "recent" list reads the same rows.
+- **eTIMS** (0026): the trigger "an eTIMS submission failed" comes from the outbox. The worker also runs wave 1's `runEtimsSender(deps)`; "Send now" stays `sendEtimsQueue(deps, companyId)`.
+- **Stock and assets** (0028, 0029): the reorder and renewal triggers.
+- **Agents** (section 9): a rule can send a notice that an agent's proposal is waiting; a rule cannot confirm one.
+
+### 7.8 Screens
+
+| Page | What it shows | The picture |
+| --- | --- | --- |
+| Rules | Each rule as a sentence ("When an invoice is 7 days late, tell the Accountant"), its author, on or off, last run | **The run strip**: per rule, one mark per day for 30 days, sized by runs, red where a run failed. Click a day to filter the log |
+| A rule | Three plain boxes: When, If, Then. A line under them: "Runs as Faith Wanjiru. It can do only what Faith can." | none |
+| Run log | Runs with status, the record, each step's result | The run strip, filtered |
+| Settings › Rules | Limits, "Pause every rule" | none |
+
+### 7.9 Build parts
+
+| Part | Builds | Days | Depends on | Migration | Review |
+| --- | --- | --- | --- | --- | --- |
+| AU-1 | `emit` in every module for the catalogue, the dispatcher, rules, versions, runs, the condition evaluator, the scans | 3 | W3-00 | 0055 | Fable |
+| AU-2 | The six steps, waits, approvals, limits, stopping on loss of permission | 2.5 | AU-1 | 0056 | Fable |
+| AU-3 | The pages and the run strip | 2 | AU-2 | none | Cheaper |
+
+One builder: **7.5 days**.
+
+### 7.10 Tests that must exist
+
+- A rule by an Accountant that changes a deal's owner fails and stops (no `crm:edit`); the same rule by the owner works.
+- The author's role loses a grant between two runs: the second run fails and the rule stops. The author is removed: every rule of theirs is stopped in that transaction.
+- Editing a rule makes the editor its author.
+- Each step's result, and each refusal, with `via` on the audit row.
+- One event, one run, with two workers (race test).
+- A loop of two rules stops at depth 3; each limit.
+- A condition with every operator; a field outside the allow-list is refused at save.
+- "Draft an invoice" never issues.
+- The run log hides a record's name from a reader without the module.
+- Another company; the guards called directly; every route by role.
+
+### 7.11 Decisions for Ian
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| W3-D1 | A rule runs with its author's permissions and stops when they lose them | **Yes** |
+| W3-D2 | No rule sends anything to a client by itself in the first build. A reminder to a client is drafted for a person to send (section 9's queue) | **Yes** |
+| W3-D3 | Accountant and Project manager may make rules; everyone else needs the owner to give it | **Yes** |
+
+---
+
 
 <!-- S8 -->
 
