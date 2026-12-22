@@ -7,6 +7,7 @@ import type { Actor } from './permissions.js';
 import { crmFollowUpsDue } from './crm.js';
 import { rolesReviewDue } from './roles.js';
 import { limitChangesWaiting } from './limits.js';
+import { etimsAttention } from './etims.js';
 import { readyDraftsSummary } from './recurring.js';
 
 /**
@@ -282,6 +283,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   // A change to an approval limit waiting for this person's co-signature.
   const limitChanges = await limitChangesWaiting(sql, actor);
   if (limitChanges > 0) attention.push({ kind: 'limit_change_waiting', tone: 'warning', count: limitChanges });
+  // Invoices and credit notes that haven't reached KRA through eTIMS.
+  attention.push(...(await etimsAttention(sql, deps, actor)));
 
   return {
     today,

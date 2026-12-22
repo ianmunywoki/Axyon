@@ -61,6 +61,9 @@ export const PAGES = {
   settingsImport: { path: '/settings/import', perm: 'settings:edit' },
   settingsLetterhead: { path: '/settings/letterhead' },
   settingsPayments: { path: '/settings/payments' },
+  // The eTIMS connection is the company owner's alone (`roles:edit` is how the web knows the owner).
+  settingsEtims: { path: '/settings/etims', perm: 'roles:edit' },
+  etimsQueue: { path: '/invoices/etims', perm: 'invoices:view' },
 } satisfies Record<string, { path: string; perm?: Rule }>;
 
 export type PageKey = keyof typeof PAGES;
@@ -163,6 +166,7 @@ export const OWNER_ALONE = [
   'Change what each role can do',
   'Change the brand (or appoint a brand manager to)',
   'Set up online payments',
+  'Connect eTIMS to KRA',
   'Reopen locked books, and bring in opening balances',
   'Link an employee’s sign-in to their record',
 ];

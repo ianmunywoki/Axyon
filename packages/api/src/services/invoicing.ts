@@ -20,6 +20,7 @@ import { activeLetterheadId, addEvent, cleanLines, clientSnapshot, issuerSnapsho
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
+import { documentEtims, queueEtimsCreditNote, queueEtimsSale } from './etims.js';
 
 const CHANNELS: readonly Channel[] = ['bank', 'mpesa', 'wise', 'paystack'];
 /** How each way of paying names its reference, in messages. */
@@ -114,6 +115,8 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
     [invoice.id, actor.companyId, number, issueDate, dueDate, c.name, c.id, JSON.stringify(snapshot), poNumber, termsDays, notes, letterheadId,
       JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, actor.userId, JSON.stringify(issuer), quoteId],
   );
+  // While eTIMS is on, the sale is queued for KRA in this same transaction (services/etims.ts).
+  await queueEtimsSale(sql, deps, actor, { id: invoice.id, number });
   await addEvent(sql, actor, 'invoice', invoice.id, 'issued', quoteId ? { detail: { fromQuote: quoteId } } : {});
   await audit(sql, actor, 'invoice.issued', 'invoice', invoice.id, { number, gross: totals.gross, client: c.name, clientCode: c.code }, 'invoice.issued');
   return getInvoice(sql, actor, invoice.id);
@@ -229,6 +232,8 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
     journalEntryId: row.journal_entry_id,
     /** Brought in from the company's earlier records (Settings › Bring in data), not issued in Axyon. */
     imported: row.import_batch_id !== null,
+    /** eTIMS: what KRA returned for this invoice, or the number recorded from KRA's portal. */
+    etims: await documentEtims(sql, 'invoice', row.id),
     receipts: actor.can('payments', 'view')
       ? receipts.map((r) => ({
           id: r.id,
@@ -512,6 +517,8 @@ export interface CreditNoteInput {
   full?: boolean;
   /** ...or these amounts against lines of the invoice: the line's index and the amount before VAT to credit. */
   lines?: { line: number; net: number }[];
+  /** KRA's reason code (01 to 06), needed when the invoice went to KRA through eTIMS. */
+  etimsReason?: string | null;
 }
 
 /**
@@ -602,6 +609,7 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
     [id, actor.companyId, number, date, row.id, JSON.stringify(row.client_details ?? { name: row.client }), JSON.stringify(await issuerSnapshot(sql)), reason,
       JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, await activeLetterheadId(sql), actor.userId],
   );
+  await queueEtimsCreditNote(sql, deps, actor, { id, number, invoiceId: row.id, reasonCode: input.etimsReason });
   const remaining = outstanding - totals.gross;
   const { rows: paid } = await sql.query<{ n: number }>(`select count(*)::int as n from receipts where invoice_id = $1::uuid and reversed_at is null`, [row.id]);
   const status = remaining > 0 ? row.status : paid[0]!.n > 0 ? 'paid' : 'credited';
@@ -635,5 +643,6 @@ export async function getCreditNote(sql: Sql, actor: Actor, id: string) {
     id: c.id, number: c.number, issueDate: c.issue_date, invoice: { id: c.invoice_id, number: c.invoice_number }, client: c.client_details.name,
     clientDetails: c.client_details, issuer: c.issuer_details, reason: c.reason, lines: c.lines, net: Number(c.net_minor), vat: Number(c.vat_minor),
     gross: Number(c.gross_minor), letterhead, timeline: await timeline(sql, 'credit_note', c.id),
+    etims: await documentEtims(sql, 'credit_note', c.id),
   };
 }

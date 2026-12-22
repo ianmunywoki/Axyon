@@ -48,6 +48,11 @@ export interface Deps {
    * message names no address.
    */
   settingsMismatch: (message: string) => void;
+  /**
+   * How Axyon reaches KRA's eTIMS (services/etims-oscu.ts). Unset: the real network. Tests pass one
+   * that answers from a local mock, so no test ever calls KRA.
+   */
+  etimsFetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
 
 export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Deps> = {}): Deps {

@@ -233,6 +233,8 @@ export interface InvoiceDetail {
   /** Brought in from the company's earlier records (Settings › Bring in data), not issued in Axyon. */
   imported?: boolean;
   receipts?: Receipt[];
+  /** eTIMS: where the invoice stands with KRA, or the number recorded from KRA's portal. */
+  etims?: import('./etims').EtimsOnDocument;
 }
 
 export interface Client {
@@ -280,6 +282,8 @@ export interface CatalogueItem {
   revenueAccount: string;
   division: string | null;
   active: boolean;
+  /** KRA's codes for eTIMS, once set. */
+  kra?: import('./etims').KraCodes | null;
 }
 
 export interface TrialBalanceRow {
@@ -445,7 +449,7 @@ export interface OpenInvoice {
 export interface Attention {
   kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts'
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
-    | 'roles_review' | 'limit_change_waiting';
+    | 'roles_review' | 'limit_change_waiting' | 'etims_waiting';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
@@ -456,6 +460,9 @@ export interface Attention {
   month?: string;
   /** pay_run_waiting: the run's pay date. */
   payDate?: string;
+  /** etims_waiting: how many of the count failed, and how many reached KRA today. */
+  failed?: number;
+  sentToday?: number;
   /** roles_review: when the owner last reviewed who can do what, if ever. */
   lastAt?: string | null;
   invoices?: { id: string; number: string; client: string; days: number; outstanding: number }[];
@@ -607,6 +614,7 @@ export interface CreditNoteDetail {
   gross: number;
   letterhead: LetterheadRef | null;
   timeline: TimelineEvent[];
+  etims?: import('./etims').EtimsOnDocument;
 }
 
 export interface LinkInfo {

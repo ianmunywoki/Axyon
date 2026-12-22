@@ -36,7 +36,14 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
       ],
     },
     { title: 'Documents', items: [{ href: `${base}/letterhead`, label: 'Letterhead', meta: '' }] },
-    { title: 'Money', items: [{ href: `${base}/payments`, label: 'Online payments', meta: '' }] },
+    {
+      title: 'Money',
+      items: [
+        { href: `${base}/payments`, label: 'Online payments', meta: '' },
+        // The eTIMS connection to KRA: the company's owner alone.
+        ...(canOpen('settingsEtims', can) ? [{ href: `${base}/etims`, label: 'eTIMS (KRA)', meta: '' }] : []),
+      ],
+    },
   ];
   return (
     <div className="settings">

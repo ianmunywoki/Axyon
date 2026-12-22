@@ -5,15 +5,18 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
+import { EtimsItemDialog } from '@/components/EtimsItemCodes';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import { api, ApiError, type CatalogueItem, type VatCode } from '@/lib/api';
+import type { EtimsCodes } from '@/lib/etims';
 import { DIVISIONS, REVENUE_ACCOUNTS, VAT_OPTIONS } from '@/lib/labels';
 import { formatMoney, parseMoney } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
 
-const COLUMNS: Record<'name' | 'division' | 'vat' | 'price', Column<CatalogueItem>> = {
+const COLUMNS: Record<'name' | 'division' | 'vat' | 'price' | 'kra', Column<CatalogueItem>> = {
+  kra: { value: (i) => i.kra?.itemClass ?? null },
   name: { value: (i) => i.name },
   division: { value: (i) => i.division },
   vat: { value: (i) => VAT_OPTIONS.findIndex((v) => v.value === i.vat) },
@@ -31,6 +34,9 @@ export default function ServicesPage() {
   const [form, setForm] = useState<Form>(blank);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // KRA's lists for eTIMS, and the service whose KRA codes are being set.
+  const { data: kraCodes } = useApi<EtimsCodes>(`/v1/companies/${companyId}/etims/codes`);
+  const [coding, setCoding] = useState<CatalogueItem | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const editable = can('invoices:edit');
   const { sorted, sort, toggle } = useSort('services', data, COLUMNS, { key: 'name', dir: 'asc' });
@@ -70,7 +76,7 @@ export default function ServicesPage() {
           <h1 className="title">Services list</h1>
           {editable && <button className="btn btn-primary" onClick={() => edit()}><Plus size={18} aria-hidden /> Add service</button>}
         </div>
-        <p className="lead" style={{ marginTop: 6 }}>What you sell and for how much. Pick one on an invoice and the description, price, VAT and division fill in.</p>
+        <p className="lead" style={{ marginTop: 6 }}>What you sell and for how much. Pick one on an invoice and the description, price, VAT and division fill in. With eTIMS, each service also carries KRA’s codes.</p>
       </div>
       <ErrorNote message={error} />
       {data && data.length === 0 ? (
@@ -87,6 +93,7 @@ export default function ServicesPage() {
                 <SortTh k="division" sort={sort} onSort={toggle}>Division</SortTh>
                 <SortTh k="vat" sort={sort} onSort={toggle}>VAT</SortTh>
                 <SortTh k="price" sort={sort} onSort={toggle} num>Price</SortTh>
+                <SortTh k="kra" sort={sort} onSort={toggle}>KRA code</SortTh>
                 <th />
               </tr>
             </thead>
@@ -100,6 +107,10 @@ export default function ServicesPage() {
                   <td>{i.division ?? <span className="muted">–</span>}</td>
                   <td>{VAT_OPTIONS.find((v) => v.value === i.vat)?.label}</td>
                   <td className="num figure">{formatMoney(i.unitPrice)}{i.unit && <span className="small muted"> / {i.unit}</span>}</td>
+                  <td>
+                    {i.kra ? <span className="mono small" title={`Item code ${i.kra.itemCode}`}>{i.kra.itemClass} · {i.kra.taxType}</span> : <span className="muted">–</span>}
+                    {editable && kraCodes && <button className="btn btn-ghost btn-sm" style={{ marginLeft: 6 }} onClick={() => setCoding(i)}>{i.kra ? 'Change' : 'Add'}</button>}
+                  </td>
                   <td className="num">{editable && <button className="btn btn-ghost btn-sm" onClick={() => edit(i)} aria-label={`Edit ${i.name}`}><Pencil size={14} aria-hidden /></button>}</td>
                 </tr>
               ))}
@@ -160,6 +171,7 @@ export default function ServicesPage() {
           </div>
         </form>
       </dialog>
+      {coding && kraCodes && <EtimsItemDialog companyId={companyId} item={coding} codes={kraCodes} onClose={() => setCoding(null)} onSaved={reload} />}
     </main>
   );
 }

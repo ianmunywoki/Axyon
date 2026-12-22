@@ -4,6 +4,7 @@ import { ArrowLeft, Printer } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect } from 'react';
 import type { CreditNoteDetail, QuoteDetail } from '@/lib/api';
+import { docEtims } from '@/lib/etims';
 import { issuedAs } from '@/lib/issued';
 import { useApi } from '@/lib/useApi';
 import { useDocAssets } from '@/lib/useDocAssets';
@@ -32,7 +33,7 @@ export function PrintDocument({ companyId, kind, id }: { companyId: string; kind
         })()
       : (() => {
           const c = data as CreditNoteDetail;
-          return { kind, number: c.number, issueDate: c.issueDate, dueDate: c.issueDate, termsDays: null, poNumber: null, client: c.clientDetails, lines: c.lines, net: c.net, vat: c.vat, gross: c.gross, notes: null, reason: c.reason, invoiceNumber: c.invoice.number };
+          return { kind, number: c.number, issueDate: c.issueDate, dueDate: c.issueDate, termsDays: null, poNumber: null, client: c.clientDetails, lines: c.lines, net: c.net, vat: c.vat, gross: c.gross, notes: null, reason: c.reason, invoiceNumber: c.invoice.number, etims: docEtims(c.etims) };
         })();
   return (
     <main className="print-view">
