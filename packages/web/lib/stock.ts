@@ -44,6 +44,8 @@ export interface OrderLine {
 }
 export interface OrderDetail extends OrderSummary {
   notes: string | null; approvedBy: string | null; approvedAt: string | null; sentAt: string | null; cancelReason: string | null; raisedByYou: boolean;
+  /** Who last changed the draft, when that is not the raiser; that person can't approve it either. */
+  lastChangedBy: string | null; lastChangedByYou: boolean;
   lines: OrderLine[];
   receipts: { id: string; number: string; date: string; location: string; value: number; by: string; lines: { line: number; quantity: number }[] }[];
   bills: { id: string; number: string; date: string; gross: number; status: string; matchStatus: string }[];

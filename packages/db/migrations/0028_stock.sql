@@ -173,6 +173,9 @@ create table purchase_orders (
   created_by     uuid not null references users(id),
   created_at     timestamptz not null default now(),
   updated_at     timestamptz not null default now(),
+  -- Who last changed what the order says (supplier, place, dates, lines, amounts, notes): the raiser
+  -- to begin with. Stamped by the guard below, never by the writer, and not granted for update.
+  changed_by     uuid not null references users(id),
   approved_by    uuid references users(id),
   approved_at    timestamptz,
   sent_at        timestamptz,
@@ -458,24 +461,35 @@ end $$;
 create trigger stock_values_guard before insert or update on stock_values for each row execute function guard_stock_value();
 
 -- Purchase orders: raised, approved by someone else (the owner excepted), sent, received, billed.
+-- "Someone else" is neither the person who raised the order nor the person who last changed what it
+-- says: otherwise an approver could rewrite a colleague's draft and approve their own figures.
 create or replace function guard_purchase_order() returns trigger
 language plpgsql as $$
 begin
-  if is_schema_admin() then return new; end if;
+  if is_schema_admin() then
+    if tg_op = 'INSERT' and new.changed_by is null then new.changed_by := new.created_by; end if;
+    return new;
+  end if;
   if tg_op = 'INSERT' then
     if not (app_stock_on() and app_can('purchasing', 'create')) or new.created_by is distinct from app_user_id()
        or new.status <> 'draft' or new.approved_by is not null or new.sent_at is not null then
       raise exception 'An order is raised as a draft, by someone allowed to raise orders, as themselves' using errcode = '42501';
     end if;
+    new.changed_by := new.created_by;
     return new;
   end if;
   if (new.id, new.company_id, new.number, new.created_by, new.created_at) is distinct from (old.id, old.company_id, old.number, old.created_by, old.created_at) then
     raise exception 'An order keeps its number and who raised it' using errcode = '42501';
   end if;
   if (new.supplier_id, new.location_id, new.order_date, new.expected_on, new.lines, new.net_minor, new.vat_minor, new.gross_minor, new.notes)
-     is distinct from (old.supplier_id, old.location_id, old.order_date, old.expected_on, old.lines, old.net_minor, old.vat_minor, old.gross_minor, old.notes)
-     and not (old.status = 'draft' and new.status = 'draft' and app_can('purchasing', 'create')) then
-    raise exception 'Only a draft order changes' using errcode = '42501';
+     is distinct from (old.supplier_id, old.location_id, old.order_date, old.expected_on, old.lines, old.net_minor, old.vat_minor, old.gross_minor, old.notes) then
+    if not (old.status = 'draft' and new.status = 'draft' and app_can('purchasing', 'create')) then
+      raise exception 'Only a draft order changes' using errcode = '42501';
+    end if;
+    -- Whoever changes what a draft says is on record as its last changer, whatever the statement says.
+    new.changed_by := app_user_id();
+  else
+    new.changed_by := old.changed_by;
   end if;
   if (new.approved_by, new.approved_at) is distinct from (old.approved_by, old.approved_at)
      and not (old.status = 'draft' and new.status = 'approved') then
@@ -484,7 +498,7 @@ begin
   if new.status is distinct from old.status then
     if old.status = 'draft' and new.status = 'approved' then
       if not app_can('purchasing', 'approve') or new.approved_by is distinct from app_user_id() or new.approved_at is distinct from now()
-         or (new.approved_by = old.created_by and not app_is_company_owner()) then
+         or (new.approved_by in (old.created_by, old.changed_by) and not app_is_company_owner()) then
         raise exception 'Someone else, allowed to approve orders, approves it' using errcode = '42501';
       end if;
     elsif old.status = 'approved' and new.status = 'sent' then

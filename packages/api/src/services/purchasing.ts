@@ -9,9 +9,9 @@ import { assertCan, type Actor } from './permissions.js';
 import { assertQty, itemById, lineValue, mainLocation, nextStockNumber, openLocation, seesStockMoney, stockConfig, StockRun } from './stock.js';
 import { assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
 
-// Purchase orders (migration 0028): raised as a draft, approved by someone other than the raiser (the
-// owner excepted), sent to the supplier, received in part or in full against goods received notes,
-// then billed. A bill made from an order is matched three ways (ordered, received, billed): a price
+// Purchase orders (migration 0028): raised as a draft, approved by someone other than the raiser and
+// other than whoever last changed the draft (the owner excepted), sent to the supplier, received in
+// part or in full against goods received notes, then billed. A bill made from an order is matched three ways (ordered, received, billed): a price
 // or a quantity that differs is flagged, and the bill waits for approval before it can be paid.
 //
 // Stocked goods post when they arrive (Dr inventory, Cr goods received not invoiced, at the order's
@@ -30,14 +30,20 @@ interface OrderRow {
   id: string; number: string; supplier_id: string; supplier_name: string; supplier_code: string; location_id: string; location_name: string; status: string;
   order_date: string; expected_on: string | null; lines: OrderLine[]; net_minor: string; vat_minor: string; gross_minor: string; notes: string | null;
   created_by: string; created_by_name: string | null; created_at: string; approved_by: string | null; approved_by_name: string | null; approved_at: string | null;
+  /** Who last changed what the draft says: the database stamps it (guard_purchase_order). */
+  changed_by: string; changed_by_name: string | null;
   sent_at: string | null; cancel_reason: string | null;
 }
 const ORDER_SELECT = `select o.id, o.number, o.supplier_id, s.name as supplier_name, s.code as supplier_code, o.location_id, l.name as location_name, o.status,
     o.order_date::text as order_date, o.expected_on::text as expected_on, o.lines, o.net_minor::text as net_minor, o.vat_minor::text as vat_minor,
     o.gross_minor::text as gross_minor, o.notes, o.created_by, u.display_name as created_by_name, o.created_at::text as created_at,
-    o.approved_by, a.display_name as approved_by_name, o.approved_at::text as approved_at, o.sent_at::text as sent_at, o.cancel_reason
+    o.approved_by, a.display_name as approved_by_name, o.approved_at::text as approved_at, o.changed_by, ch.display_name as changed_by_name,
+    o.sent_at::text as sent_at, o.cancel_reason
   from purchase_orders o join suppliers s on s.id = o.supplier_id join stock_locations l on l.id = o.location_id
-  left join users u on u.id = o.created_by left join users a on a.id = o.approved_by`;
+  left join users u on u.id = o.created_by left join users a on a.id = o.approved_by left join users ch on ch.id = o.changed_by`;
+
+/** Raised it, or was the last to change the draft: this person's approval would be of their own figures. */
+const ownOrder = (r: OrderRow, actor: Actor) => r.created_by === actor.userId || r.changed_by === actor.userId;
 
 async function orderRow(sql: Sql, id: string, forUpdate = false): Promise<OrderRow> {
   if (!isUuid(id)) throw notFound('Purchase order');
@@ -85,6 +91,9 @@ export async function getOrder(sql: Sql, actor: Actor, id: string) {
     ...summary(r),
     notes: r.notes, approvedBy: r.approved_by ? (r.approved_by_name ?? 'Someone who has left') : null, approvedAt: r.approved_at, sentAt: r.sent_at, cancelReason: r.cancel_reason,
     raisedByYou: mine,
+    /** Who last changed the draft, when that is not the raiser; they can't approve it either. */
+    lastChangedBy: r.changed_by === r.created_by ? null : (r.changed_by_name ?? 'Someone who has left'),
+    lastChangedByYou: r.changed_by === actor.userId,
     lines: r.lines.map((l) => ({
       ...l, received: fromMilli(p.received.get(l.line) ?? 0), billed: fromMilli(p.billed.get(l.line) ?? 0),
     })),
@@ -97,8 +106,8 @@ export async function getOrder(sql: Sql, actor: Actor, id: string) {
       : [],
     can: {
       edit: r.status === 'draft' && actor.can('purchasing', 'create'),
-      // Whoever raised an order doesn't approve it, the owner excepted.
-      approve: r.status === 'draft' && actor.can('purchasing', 'approve') && (!mine || actor.isOwner),
+      // Whoever raised an order, or last changed it, doesn't approve it, the owner excepted.
+      approve: r.status === 'draft' && actor.can('purchasing', 'approve') && (!ownOrder(r, actor) || actor.isOwner),
       send: r.status === 'approved' && actor.can('purchasing', 'create'),
       cancel: ['draft', 'approved', 'sent'].includes(r.status) && nothingIn && actor.can('purchasing', 'create'),
       receive: OPEN.includes(r.status) && actor.can('inventory', 'create'),
@@ -212,14 +221,16 @@ export async function updateOrder(sql: Sql, deps: Deps, actor: Actor, id: string
   return getOrder(sql, actor, id);
 }
 
-/** Approve a draft order. Never the person who raised it, the owner excepted. */
+/** Approve a draft order. Never the person who raised it or who last changed it, the owner excepted. */
 export async function approveOrder(sql: Sql, actor: Actor, id: string) {
   assertCan(actor, 'purchasing', 'approve');
   const r = await orderRow(sql, id, true);
   if (r.status !== 'draft') throw conflict('ORDER_NOT_DRAFT', `${r.number} has already been ${r.status === 'cancelled' ? 'cancelled' : 'approved'}`);
-  if (r.created_by === actor.userId && !actor.isOwner) throw forbidden('You raised this order, so someone else must approve it.');
+  if (ownOrder(r, actor) && !actor.isOwner) {
+    throw forbidden(r.created_by === actor.userId ? 'You raised this order, so someone else must approve it.' : 'You were the last to change this order, so someone else must approve it.');
+  }
   await sql.query(`update purchase_orders set status = 'approved', approved_by = $2::uuid, approved_at = now(), updated_at = now() where id = $1::uuid`, [id, actor.userId]);
-  await audit(sql, actor, 'purchase_order.approved', 'purchase_order', id, { number: r.number, supplier: r.supplier_name, gross: Number(r.gross_minor), raisedBy: r.created_by });
+  await audit(sql, actor, 'purchase_order.approved', 'purchase_order', id, { number: r.number, supplier: r.supplier_name, gross: Number(r.gross_minor), raisedBy: r.created_by, lastChangedBy: r.changed_by });
   return getOrder(sql, actor, id);
 }
 
@@ -453,7 +464,7 @@ export async function approveBillMatch(sql: Sql, actor: Actor, billId: string, i
 export async function purchasingWaiting(sql: Sql, actor: Actor): Promise<{ orders: number; bills: number }> {
   if (!actor.can('purchasing', 'approve')) return { orders: 0, bills: 0 };
   const { rows } = await sql.query<{ orders: number; bills: number }>(
-    `select (select count(*)::int from purchase_orders where status = 'draft' and (created_by <> $1::uuid or $2::boolean)) as orders,
+    `select (select count(*)::int from purchase_orders where status = 'draft' and ((created_by <> $1::uuid and changed_by <> $1::uuid) or $2::boolean)) as orders,
             (select count(*)::int from bills where match_status = 'needs_approval' and (created_by <> $1::uuid or $2::boolean)) as bills`,
     [actor.userId, actor.isOwner],
   );

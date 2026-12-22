@@ -53,12 +53,14 @@ export default function OrderPage() {
       </div>
       <p className="lead">
         <b style={{ color: 'var(--ink)' }}>{order.supplier}</b>, <b className="figure" style={{ color: 'var(--ink)' }}>{formatMoney(order.gross)}</b> with VAT, for {order.deliverTo}.
-        Raised by {order.raisedBy} on {formatDate(order.orderDate)}{order.approvedBy ? `, approved by ${order.approvedBy}` : ''}{order.expectedOn ? `; expected ${formatDate(order.expectedOn)}` : ''}.
+        Raised by {order.raisedBy} on {formatDate(order.orderDate)}{order.lastChangedBy ? `, last changed by ${order.lastChangedBy}` : ''}{order.approvedBy ? `, approved by ${order.approvedBy}` : ''}{order.expectedOn ? `; expected ${formatDate(order.expectedOn)}` : ''}.
         {order.cancelReason && ` Cancelled: ${order.cancelReason}.`}
       </p>
       <ErrorNote message={problem} />
       {order.status === 'draft' && !order.can.approve && (
-        <div className="alert" role="note"><span>{order.raisedByYou ? 'You raised this order, so someone else must approve it before it goes to the supplier.' : 'Waiting for someone allowed to approve orders.'}</span></div>
+        <div className="alert" role="note"><span>{order.raisedByYou ? 'You raised this order, so someone else must approve it before it goes to the supplier.'
+          : order.lastChangedByYou ? 'You were the last to change this order, so someone else must approve it before it goes to the supplier.'
+          : 'Waiting for someone allowed to approve orders.'}</span></div>
       )}
 
       <div className="table-wrap">
