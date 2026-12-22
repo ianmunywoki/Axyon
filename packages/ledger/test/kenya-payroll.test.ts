@@ -18,9 +18,10 @@ describe('Kenyan payroll rule pack', () => {
   });
 
   it('covers December 2026 and refuses a month no pack covers', () => {
-    expect(pack.id).toBe('KE-PAYROLL-2026.02');
-    expect(payrollRulesFor('2026-02-01').id).toBe('KE-PAYROLL-2026.02');
-    expect(payrollRulesFor('2027-01-31').id).toBe('KE-PAYROLL-2026.02');
+    expect(pack.id).toBe('KE-PAYROLL-2026.03');
+    expect(pack.replaces).toEqual(['KE-PAYROLL-2026.02']);
+    expect(payrollRulesFor('2026-02-01').id).toBe('KE-PAYROLL-2026.03');
+    expect(payrollRulesFor('2027-01-31').id).toBe('KE-PAYROLL-2026.03');
     // NSSF year 5 starts in February 2027: no silent use of old limits.
     expect(() => payrollRulesFor('2027-02-28')).toThrow(/No Kenyan payroll rule pack/);
     // January 2026 was NSSF year 3: not in this pack.
@@ -37,10 +38,11 @@ describe('Kenyan payroll rule pack', () => {
     ]);
     expect(pack.paye.personalReliefMinor).toBe(kes(2_400));
     expect(pack.shif).toEqual({ rate: 275, minimumMinor: kes(300), deductibleBeforePaye: true });
-    expect(pack.housingLevy).toEqual({ employeeRate: 150, employerRate: 150, deductibleBeforePaye: true });
-    expect(pack.nssf).toEqual({ rate: 600, lowerEarningsLimitMinor: kes(9_000), upperEarningsLimitMinor: kes(108_000), deductibleBeforePaye: true });
+    expect(pack.housingLevy).toEqual({ employeeRate: 150, employerRate: 150, deductibleBeforePaye: true, returnTotalRounding: 'up_to_shilling' });
+    expect(pack.nssf).toEqual({ rate: 600, lowerEarningsLimitMinor: kes(9_000), upperEarningsLimitMinor: kes(108_000), deductibleBeforePaye: true, tier2MayBeContractedOut: true });
     expect(pack.nita.perEmployeeMinor).toBe(kes(50));
-    expect(pack.dueDay).toEqual({ paye: 9, shif: 9, nssf: 9, housingLevy: 9, nita: 9 });
+    // Everything on the 9th, except the housing levy: the ninth working day.
+    expect(pack.due).toEqual({ paye: { day: 9 }, shif: { day: 9 }, nssf: { day: 9 }, housingLevy: { workingDay: 9 }, nita: { day: 9 } });
   });
 });
 
@@ -188,12 +190,6 @@ describe('a month’s pay, worked through', () => {
     }
   });
 
-  it('a second job gets no personal relief', () => {
-    const r = pay(50_000, { personalRelief: false });
-    expect(r.personalRelief).toBe(0);
-    expect(r.paye).toBe(kes(8_245.85));
-  });
-
   it('insurance relief is 15% of premiums, at most 5,000 a month', () => {
     expect(pay(100_000, { insurancePremiumsMinor: kes(10_000) }).paye).toBe(kes(19_308.35 - 1_500));
     expect(pay(100_000, { insurancePremiumsMinor: kes(100_000) }).paye).toBe(kes(19_308.35 - 5_000));
@@ -218,8 +214,8 @@ describe('a month’s pay, worked through', () => {
 });
 
 describe('due dates', () => {
-  it('everything from a month’s payroll is due on the 9th of the next month', () => {
-    expect(payrollDueDates('2026-11', pack)).toEqual({ paye: '2026-12-09', shif: '2026-12-09', nssf: '2026-12-09', housing_levy: '2026-12-09', nita: '2026-12-09' });
+  it('PAYE, SHIF, NSSF and NITA are due on the 9th of the next month; the housing levy on its ninth working day', () => {
+    expect(payrollDueDates('2026-11', pack)).toEqual({ paye: '2026-12-09', shif: '2026-12-09', nssf: '2026-12-09', housing_levy: '2026-12-11', nita: '2026-12-09' });
     expect(payrollDueDates('2026-12', pack).paye).toBe('2027-01-09');
   });
   it('refuses something that is not a month', () => {

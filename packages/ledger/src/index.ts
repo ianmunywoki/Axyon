@@ -7,4 +7,5 @@ export * from './petty-cash.js';
 export * from './reports.js';
 export * from './rules/kenya.js';
 export * from './chart/kenya-services.js';
+export * from './rules/kenya-holidays.js';
 export * from './rules/kenya-payroll.js';

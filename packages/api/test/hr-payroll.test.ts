@@ -496,7 +496,7 @@ describe('people and payroll', () => {
       expect(res.status).toBe(201);
       run = res.body.run.id;
       expect(res.body.run).toMatchObject({ period: '2026-12', status: 'draft', payDate: '2026-12-31', journalDate: '2026-12-31' });
-      expect(res.body.rulePack).toMatchObject({ id: 'KE-PAYROLL-2026.02', status: 'draft-unreviewed', reviewed: false });
+      expect(res.body.rulePack).toMatchObject({ id: 'KE-PAYROLL-2026.03', status: 'draft-unreviewed', reviewed: false });
       expect(res.body.rulePack.note).toMatch(/not yet reviewed by an accountant/);
       const by = Object.fromEntries(res.body.lines.map((l: { employee: { name: string } }) => [l.employee.name, l]));
       expect(Object.keys(by).sort()).toEqual(['Hana HR', 'Otieno Odhiambo', 'Wanjiru Kamau']); // the one who left in November is not paid
@@ -662,7 +662,7 @@ describe('people and payroll', () => {
       expect(entry).toMatchObject({ entry_date: '2026-12-31', source_type: 'payroll', prepared_by: hr.id, approved_by: o.userId });
       // The audit log says it happened, with no one's pay in it.
       const log = (await pg.query<{ detail: Record<string, unknown> }>(`select detail from audit_log where company_id = $1 and action = 'payroll.run_approved'`, [o.companyId])).rows[0]!;
-      expect(log.detail).toEqual({ period: '2026-12', employees: 3, selfApproved: false, rulePack: 'KE-PAYROLL-2026.02' });
+      expect(log.detail).toEqual({ period: '2026-12', employees: 3, selfApproved: false, rulePack: 'KE-PAYROLL-2026.03' });
     });
 
     it('an approved run is never changed', async () => {
@@ -787,14 +787,21 @@ describe('people and payroll', () => {
         `insert into payroll_payments (company_id, run_id, kind, payment_date, channel, amount_minor, journal_entry_id, created_by) select company_id, id, 'shif', '2026-12-10', 'bank', 1, journal_entry_id, prepared_by from pay_runs where id = $1`, [run]))).rejects.toThrow(/row-level security/);
     });
 
-    it('Home’s tax calendar shows what is still owed on the 9th, only to people who may see payroll', async () => {
+    it('Home’s tax calendar shows what is still owed on the 9th, and the housing levy on its ninth working day, only to people who may see payroll', async () => {
       const home = await o.c.get(`${base}/home`);
       const entry = home.body.calendar.find((d: { kind: string; date: string }) => d.kind === 'payroll_tax' && d.date === '2027-01-09');
-      expect(entry.title).toBe('PAYE, SHIF, NSSF, housing levy and NITA');
+      expect(entry.title).toBe('PAYE, SHIF, NSSF and NITA');
       const view = await o.c.get(`${base}/payroll/runs/${run}`);
-      const left = view.body.owed.filter((x: { kind: string }) => !['net_pay', 'helb'].includes(x.kind)).reduce((t: number, x: { left: number }) => t + x.left, 0);
+      const leftOf = (kinds: string[]) => view.body.owed.filter((x: { kind: string }) => kinds.includes(x.kind)).reduce((t: number, x: { left: number }) => t + x.left, 0);
+      const left = leftOf(['paye', 'shif', 'nssf', 'nita']);
       expect(left).toBeGreaterThan(0);
       expect(entry.amount).toBe(left);
+      // December's levy: 1 January 2027 is a holiday and a Friday, so the ninth working day is Thursday the 14th.
+      const levy = home.body.calendar.find((d: { kind: string; date: string }) => d.kind === 'housing_levy' && d.date === '2027-01-14');
+      expect(levy.title).toBe('Housing levy (ninth working day)');
+      expect(levy.amount).toBe(leftOf(['housing_levy']));
+      expect(view.body.owed.find((x: { kind: string }) => x.kind === 'housing_levy').dueDate).toBe('2027-01-14');
+      expect((await viewer.c.get(`${base}/home`)).body.calendar.find((d: { kind: string }) => d.kind === 'housing_levy')).not.toHaveProperty('amount');
       const forViewer = (await viewer.c.get(`${base}/home`)).body.calendar.find((d: { kind: string }) => d.kind === 'payroll_tax');
       expect(forViewer).toBeDefined();
       expect(forViewer).not.toHaveProperty('amount');
@@ -866,7 +873,7 @@ describe('people and payroll', () => {
       expect(rows[0]).toMatch(/^PIN of Employee,Name of Employee,Residential Status,/);
       expect(rows).toHaveLength(4);
       expect(rows.find((r: string) => r.startsWith('A098765432B'))).toBe(
-        'A098765432B,Otieno Odhiambo,Resident,Primary Employee,No,120000.00,0.00,0.00,0.00,0.00,0.00,3300.00,6480.00,0.00,0.00,1800.00,108420.00,27309.35,2400.00,0.00,24909.35');
+        'A098765432B,Otieno Odhiambo,Resident,Primary Employee,No,,120000.00,0.00,0.00,0.00,0.00,0.00,3300.00,6480.00,0.00,0.00,1800.00,0.00,108420.00,27309.35,2400.00,0.00,24909.35');
       const shif = await o.c.get(`${base}/payroll/runs/${run}/returns/shif`);
       expect(shif.body.csv).toContain('EMP-0001,28123456,Wanjiru Kamau,CR0012345,A012345678Z,50000.00,1375.00,2026-12');
       const nssf = await o.c.get(`${base}/payroll/runs/${run}/returns/nssf`);
@@ -970,7 +977,7 @@ describe('people and payroll', () => {
   it('works a line out from pay, recurring items and one-off items', () => {
     const pack = payrollRulesFor('2026-12-31');
     const w = workOutLine(
-      { basic: kes(40_000), allowances: [{ label: 'House', amount: kes(8_000) }], deductions: [{ label: 'Sacco', kind: 'other', amount: kes(2_000) }], personalRelief: true },
+      { basic: kes(40_000), allowances: [{ label: 'House', amount: kes(8_000) }], deductions: [{ label: 'Sacco', kind: 'other', amount: kes(2_000) }] },
       [{ kind: 'overtime', label: 'Overtime', amount: kes(2_000) }, { kind: 'advance', label: 'Advance', amount: kes(1_000) }],
       pack,
     );

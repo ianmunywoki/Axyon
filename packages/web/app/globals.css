@@ -430,8 +430,8 @@ table.table { width: 100%; border-collapse: collapse; }
 /* The company's pattern or picture behind the top of every page (Settings › Company look). */
 .brand-backdrop { position: fixed; top: 0; left: 76px; right: 0; height: 480px; pointer-events: none; z-index: 0; }
 .brand-backdrop.dots {
-  background-image: radial-gradient(circle, var(--dots, var(--brand)) 1.3px, transparent 1.7px);
-  background-size: 11px 11px;
+  background-image: radial-gradient(circle, var(--dots, var(--brand)) var(--dot-r, 1.3px), transparent var(--dot-fade, 1.7px));
+  background-size: var(--dot-gap, 11px) var(--dot-gap, 11px);
   -webkit-mask-image: radial-gradient(ellipse 55% 90% at 90% 0%, #000 18%, transparent 74%);
   mask-image: radial-gradient(ellipse 55% 90% at 90% 0%, #000 18%, transparent 74%);
 }

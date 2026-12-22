@@ -462,7 +462,7 @@ function Calendar({ items }: { items: HomeData['calendar'] }) {
   const byDate = new Map<string, { date: string; days: number; titles: string[]; amount?: number }>();
   for (const i of items) {
     const e = byDate.get(i.date) ?? { date: i.date, days: i.days, titles: [] };
-    e.titles.push(i.kind === 'vat' ? 'VAT' : i.kind === 'instalment_tax' ? (e.titles.length ? 'instalment tax' : 'Instalment tax') : 'PAYE, SHIF, NSSF, levies');
+    e.titles.push(i.kind === 'vat' ? 'VAT' : i.kind === 'instalment_tax' ? (e.titles.length ? 'instalment tax' : 'Instalment tax') : i.kind === 'housing_levy' ? (e.titles.length ? 'housing levy' : 'Housing levy') : 'PAYE, SHIF, NSSF, NITA');
     // What approved pay runs still owe on that day (only sent to people who may see payroll).
     if (i.amount) e.amount = (e.amount ?? 0) + i.amount;
     byDate.set(i.date, e);
