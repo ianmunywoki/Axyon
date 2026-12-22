@@ -62,8 +62,9 @@ export type SourceType =
   | 'credit_applied'
   /** Goods received, sold, returned, counted or written off, and their cost (stock.ts, 0028). */
   | 'stock'
-  /** Fixed assets and a month's depreciation (0029). */
+  /** Fixed assets: a cost moved to an asset account, an asset brought in from earlier records, a sale or write-off (0029). */
   | 'asset'
+  /** A month's depreciation run over the asset register (0029). */
   | 'depreciation';
 
 export interface Source {

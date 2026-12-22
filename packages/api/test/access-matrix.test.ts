@@ -334,6 +334,24 @@ describe('the access matrix', () => {
     ['POST', `/purchase-orders/${X}/approve`, 'purchasing:approve'], ['POST', `/purchase-orders/${X}/send`, 'purchasing:create'],
     ['POST', `/purchase-orders/${X}/cancel`, 'purchasing:create', {}], ['POST', `/purchase-orders/${X}/bill`, { all: ['bills:create', 'purchasing:view'] }, {}],
     ['POST', `/bills/${X}/match-approval`, 'purchasing:approve', {}],
+    // Assets: the register, depreciation and the tax view with assets:view; adding needs to see the bill too;
+    // an asset from before Axyon is the company owner's alone; a disposal is approved with assets:approve.
+    ['GET', '/assets', 'assets:view'], ['GET', '/assets/categories', 'assets:view'],
+    ['POST', '/assets/categories', 'assets:edit', {}], ['PUT', `/assets/categories/${X}`, 'assets:edit', {}],
+    ['GET', `/assets/bill-lines/${X}/1`, { all: ['assets:create', 'bills:view'] }], ['POST', '/assets', { all: ['assets:create', 'bills:view'] }, {}],
+    ['POST', '/assets/opening', (r) => r.isOwner, {}],
+    ['GET', '/assets/depreciation', 'assets:view'], ['POST', '/assets/depreciation/runs', 'assets:edit', {}],
+    ['POST', `/assets/depreciation/runs/${X}/undo`, 'assets:edit', {}],
+    ['GET', '/assets/tax', 'assets:view'], ['GET', '/assets/vehicles', 'assets:view'],
+    ['GET', `/assets/${X}`, 'assets:view'], ['PUT', `/assets/${X}`, 'assets:edit', {}],
+    ['POST', `/assets/${X}/disposals`, 'assets:edit', {}], ['PUT', `/assets/${X}/vehicle`, 'assets:edit', {}],
+    ['POST', `/assets/${X}/fuel`, 'assets:create', {}], ['POST', `/assets/${X}/trips`, 'assets:create', {}],
+    ['POST', `/asset-disposals/${X}/decision`, 'assets:approve', {}], ['POST', `/asset-disposals/${X}/withdraw`, 'assets:edit'],
+    // Small items and custody. Everyone sees what they hold themselves; HR sees an employee's, read only.
+    ['GET', '/equipment', 'assets:view'], ['POST', '/equipment', 'assets:create', {}], ['PUT', `/equipment/${X}`, 'assets:edit', {}],
+    ['GET', '/custody/people', 'assets:view'], ['GET', '/custody/mine', 'member'],
+    ['GET', `/custody/employees/${X}`, { any: ['hr:view', 'assets:view'] }],
+    ['POST', '/custody', 'assets:edit', {}], ['POST', `/custody/${X}/return`, 'assets:edit', {}],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
@@ -403,6 +421,8 @@ describe('the access matrix', () => {
     purchaseOrders: ['GET', '/purchase-orders'], newPurchaseOrder: ['POST', '/purchase-orders', {}], stock: ['GET', '/stock/items'],
     newStockItem: ['POST', '/stock/items', {}], stockReceive: ['GET', '/stock/receiving'], stockCounts: ['GET', '/stock/counts'],
     stockMovements: ['GET', '/stock/movements'], stockLocations: ['GET', '/stock/locations'],
+    assets: ['GET', '/assets'], newAsset: ['POST', '/assets', {}], equipment: ['GET', '/equipment'], vehicles: ['GET', '/assets/vehicles'],
+    depreciation: ['GET', '/assets/depreciation'], assetTax: ['GET', '/assets/tax'],
   };
   const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
 
@@ -437,13 +457,13 @@ describe('the access matrix', () => {
     expect(rail('Sales')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'My tasks /tasks']);
     expect(rail('HR')).toEqual(['Home ', 'People /people', 'My tasks /tasks']);
     // No pay, people or pipeline for the Accountant (Kenya Data Protection Act minimisation; 17 Dec 2026).
-    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'Projects /projects', 'Reports /reports']);
+    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'Projects /projects', 'Assets /assets', 'Reports /reports']);
     expect(rail('Billing')).toEqual(['Home ', 'Sales /invoices', 'Clients /clients', 'Projects /projects']);
     expect(rail('Purchases')).toEqual(['Home ', 'Spend /spend', 'Stock /stock', 'My tasks /tasks']);
     // The storekeeper has the store and nothing of the books.
     expect(rail('Storekeeper')).toEqual(['Home ', 'Stock /stock', 'My tasks /tasks']);
     expect(rail('Project manager')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'Projects /projects']);
-    expect(rail('Viewer')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'My tasks /tasks', 'Reports /reports']);
+    expect(rail('Viewer')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'My tasks /tasks', 'Assets /assets', 'Reports /reports']);
     expect(rail('Project lead')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'Projects /projects']);
   });
 

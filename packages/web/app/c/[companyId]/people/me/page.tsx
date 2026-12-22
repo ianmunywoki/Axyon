@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ErrorNote } from '@/components/ErrorNote';
 import { PayTaxRows } from '@/components/PayForm';
+import { EquipmentHeld } from '@/components/EquipmentHeld';
 import { LeaveForm, LeavePanel } from '@/components/LeavePanel';
 import { PeopleTabs } from '@/components/PeopleTabs';
 import { useCompany } from '@/components/Shell';
@@ -71,6 +72,8 @@ export default function MyRecordPage() {
         <LeavePanel leave={data.leave} own onCancel={async (id) => { await api(`${base}/leave/${id}/cancel`, { method: 'POST', body: {} }).catch(() => undefined); reload(); }} />
         {e.status !== 'left' && <><h3 className="heading" style={{ fontSize: 15 }}>Ask for leave</h3><LeaveForm path={`${base}/leave`} types={data.leaveTypes} onDone={reload} /></>}
       </section>
+
+      <EquipmentHeld companyId={companyId} mine />
 
       <section className="card stack">
         <h2 className="heading">Your record</h2>

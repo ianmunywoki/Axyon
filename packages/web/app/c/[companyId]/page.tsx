@@ -7,6 +7,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { PageSkeleton } from '@/components/Skeleton';
 import type { Attention, HomeData, OpenInvoice } from '@/lib/api';
+import { renewalWords } from '@/lib/assets';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { useMedia, useWidth } from '@/lib/useWidth';
@@ -244,6 +245,27 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         title: `${counted(a.count!, 'stock count')} waiting for approval`,
         detail: 'Stock changes only once the differences are approved',
         verb: 'See counts', href: `${base}/stock/counts`,
+      });
+    }
+    if (a.kind === 'asset_renewals') {
+      const first = a.renewals?.[0];
+      out.push({
+        id: 'asset_renewals',
+        tone: a.tone,
+        title: a.overdue ? `${counted(a.overdue, 'asset renewal')} overdue` : `${counted(a.count!, 'asset renewal')} due within 30 days`,
+        detail: first ? `${first.tag} ${first.name}: ${renewalWords(first).toLowerCase()}${a.count! > 1 ? ` · and ${a.count! - 1} more` : ''}` : 'Insurance, inspection, service or warranty',
+        verb: 'See assets',
+        href: first && a.count === 1 ? `${base}/assets/${first.assetId}` : `${base}/assets`,
+      });
+    }
+    if (a.kind === 'asset_disposals_waiting') {
+      out.push({
+        id: 'asset_disposals_waiting',
+        tone: 'warning',
+        title: `${counted(a.count!, 'asset disposal')} waiting for approval`,
+        detail: 'Asked for by someone else · the asset stays in the books until a second person approves',
+        verb: 'Review',
+        href: `${base}/assets`,
       });
     }
     if (a.kind === 'roles_review') {

@@ -98,11 +98,15 @@ describe('upgrading a database that already holds companies', () => {
 
     // The accounts the migrations add for existing companies.
     const { rows: accounts } = await pg.query<{ company_id: string; code: string }>(
-      `select company_id, code from accounts where code in ('1035', '6330') order by company_id, code`);
-    expect(accounts).toEqual([
-      { company_id: C(1), code: '1035' }, { company_id: C(1), code: '6330' },
-      { company_id: C(2), code: '1035' }, { company_id: C(2), code: '6330' },
-    ]);
+      `select company_id, code from accounts where code in ('1035', '1540', '1545', '6330') order by company_id, code`);
+    expect(accounts).toEqual([C(1), C(2)].flatMap((company_id) => ['1035', '1540', '1545', '6330'].map((code) => ({ company_id, code }))));
+
+    // The ledger's sources: the list the wave-1 migrations agree on, so none drops another's.
+    const { rows: [sources] } = await pg.query<{ def: string }>(
+      `select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'journal_entries_source_type_check'`);
+    const agreed = ['invoice', 'receipt', 'settlement', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening', 'petty_cash',
+      'transfer', 'expense_claim', 'other_receipt', 'bank_charge', 'refund', 'credit_applied', 'stock', 'asset', 'depreciation'];
+    expect([...sources!.def.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort()).toEqual([...agreed].sort());
 
     // Stock (0028): the four accounts for goods, for every company already there.
     const { rows: goods } = await pg.query<{ n: number }>(`select count(*)::int as n from accounts where code in ('2005', '4050', '5050', '5060')`);

@@ -11,6 +11,7 @@ import { etimsAttention } from './etims.js';
 import { purchasingWaiting } from './purchasing.js';
 import { countsWaiting } from './stock.js';
 import { readyDraftsSummary } from './recurring.js';
+import { assetAttention } from './assets.js';
 
 /**
  * Everything the Home page shows, in one request, cut to what this person may see.
@@ -295,6 +296,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   }
   const counts = await countsWaiting(sql, actor);
   if (counts > 0) attention.push({ kind: 'stock_counts_waiting', tone: 'warning', count: counts });
+  // Insurance, inspection, service and warranty dates coming up, and disposals waiting for approval (Assets).
+  attention.push(...(await assetAttention(sql, actor, today)));
 
   return {
     today,
@@ -317,9 +320,9 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
  */
 export const ATTENTION_ORDER = [
   'payments_review', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
-  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting',
+  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting',
   'orders_to_approve', 'bills_to_match', 'stock_counts_waiting',
-  'due_soon', 'quotes_accepted', 'recurring_drafts', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
+  'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
 ] as const;
 
 /** One item per kind (the first wins), red before amber, then in ATTENTION_ORDER. */

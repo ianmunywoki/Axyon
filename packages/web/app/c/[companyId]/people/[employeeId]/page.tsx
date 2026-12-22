@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { BackLink, LinkedCard, LinkedRow } from '@/components/Connected';
 import { EmployeeForm } from '@/components/EmployeeForm';
 import { ErrorNote } from '@/components/ErrorNote';
+import { EquipmentHeld } from '@/components/EquipmentHeld';
 import { LeaveForm, LeavePanel } from '@/components/LeavePanel';
 import { PayForm, PayTaxRows } from '@/components/PayForm';
 import { Mark, PeopleTabs } from '@/components/PeopleTabs';
@@ -108,6 +109,8 @@ export default function EmployeePage() {
         <LeavePanel leave={data.leave} />
         {data.can.decideLeave && data.leave.requests.some((r) => r.status === 'pending') && <p className="small"><Link href={`/c/${companyId}/people/leave`}>Approve or decline waiting requests →</Link></p>}
       </section>
+
+      <EquipmentHeld companyId={companyId} employeeId={e.id} name={e.name} />
 
       {linked.data && <EmployeeLinks c={linked.data} companyId={companyId} firstName={e.name.split(' ')[0]!} />}
 

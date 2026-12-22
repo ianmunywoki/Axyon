@@ -5,7 +5,9 @@ export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals'
   // The bank side of the books (migration 0027).
   'banking',
   // Goods and stock, and purchase orders (migration 0028). Live only once the company holds goods.
-  'inventory', 'purchasing'] as const;
+  'inventory', 'purchasing',
+  // Fixed assets, equipment and vehicles (migration 0029).
+  'assets'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -51,6 +53,8 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       ['banking', 'view'], ['banking', 'create'], ['banking', 'edit'],
       // Stock and purchase orders, to see what the books hold (17 Dec 2026, brief W1-D).
       ['inventory', 'view'], ['purchasing', 'view'],
+      // The asset register: capitalising, depreciation and asking to dispose. Approving a disposal stays with the owner.
+      ['assets', 'view'], ['assets', 'create'], ['assets', 'edit'],
     ],
   },
   // Sales invoices only (accounts receivable): quotes, invoices, clients, and billing a project's time.
@@ -81,7 +85,7 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
   {
     name: 'Viewer',
     grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['bills', 'view'], ['pettycash', 'view'], ['claims', 'view'], ['journals', 'view'], ['reports', 'view'], ['banking', 'view'],
-      ['inventory', 'view']],
+      ['inventory', 'view'], ['assets', 'view']],
   },
   // No permissions: a seat for an employee who only sees their own record, payslips and leave.
   { name: 'Employee', grants: [] },
@@ -112,6 +116,7 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   banking: ['view'],
   inventory: ['view', 'create', 'edit', 'approve'],
   purchasing: ['view', 'create', 'approve'],
+  assets: ['view', 'create', 'edit', 'approve'],
 };
 
 /** Held by standard roles but checked nowhere yet. Kept as they are when the owner edits a role. */
@@ -134,6 +139,7 @@ export const DUTY_CONFLICTS: { id: string; needs: string[]; level: 'stopped' | '
   { id: 'approve-own-orders', needs: ['purchasing:create', 'purchasing:approve'], level: 'stopped', words: 'Raises purchase orders and approves them. Axyon stops anyone approving an order they raised.' },
   { id: 'approve-own-counts', needs: ['inventory:create', 'inventory:approve'], level: 'watch', words: 'Counts stock and approves the differences. Axyon stops it above the stock adjustment limit, not below.' },
   { id: 'order-and-receive', needs: ['purchasing:create', 'inventory:create'], level: 'watch', words: 'Orders goods and records them as received.' },
+  { id: 'dispose-own-assets', needs: ['assets:edit', 'assets:approve'], level: 'stopped', words: 'Asks to sell or write off assets and approves it. Axyon stops anyone approving their own.' },
   { id: 'manage-people', needs: ['users:edit'], level: 'privileged', words: 'Changes who can do what: give it to as few people as possible.' },
   { id: 'invite-people', needs: ['users:create'], level: 'privileged', words: 'Brings new people into the company.' },
   { id: 'company-settings', needs: ['settings:edit'], level: 'privileged', words: 'Changes company details and brings in data, opening balances included.' },

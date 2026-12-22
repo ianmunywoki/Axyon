@@ -1313,3 +1313,41 @@ Brief W1-D. Ian, 17 Dec 2026: "organizations that have inventory. How can we go 
 - Landed costs, more than one unit per item, assemblies, write-downs to net realisable value.
 - The profit and loss label "Cost of delivering services" should read well for goods companies.
 - Sample data for a goods company.
+
+## 2026-12-17 · Fixed assets, equipment and vehicles
+
+Ian, 17 Dec 2026 (AP-015): Axyon is to be a one-stop suite, so company equipment and vehicles belong in it; "5,000 and below is small items". Wave 1, brief W1-E. Migration 0029.
+
+- **What it is**:
+  - **The register.** Categories carry the depreciation method, a life or a rate, and their accounts. An asset has a tag (AST-0001 onward, or your own), a printable label with a code to scan, serial, location, condition, warranty and insurance dates, and who holds it.
+  - **An asset starts from a bill line** ("Make this an asset"), so its cost in the register is its cost in the books. If the bill booked the line elsewhere, the cost is moved to the asset account, dated the bill. A line already booked to an asset account waits on the Assets page until it is registered. One line can become several assets of the same kind.
+  - **From before Axyon**: the owner alone adds an asset with its depreciation to date. One opening entry against 3400, or nothing posted if the opening balances already hold it.
+  - **The limit** is a co-signed approval limit, `asset_capitalisation`, KES 5,000 to start. More than the limit is an asset; the rest is a small item. The API and the database both hold it.
+- **Depreciation**:
+  - By whole months: a full month in the month of purchase, none in the month of disposal.
+  - Straight line: what is left to charge over the months left. Reducing balance: the book value times the rate, over 12. A change of residual value applies from the next run, never backwards.
+  - One run a month, in order, one journal dated the month's last day. **A month is run only once it has ended**, so nothing is posted to a date still to come.
+  - Running a month twice changes nothing. An asset added late is caught up in the next run. A locked period refuses the run.
+  - Only the latest run can be undone, by reversal, with a reason.
+  - The worker can call `runDepreciation(sql, deps, actor, { month })`; scheduling it is still to do.
+- **Starting lives** (straight line; the company can change them): computers 3 years, vehicles 4, furniture, machinery and office equipment 8. New accounts 1540 and 1545 for machinery.
+- **Disposal** (sale or write-off): asked for with `assets:edit`, approved with `assets:approve` by someone other than the requester, the company's owner excepted. Depreciation is caught up to the month before; then cost and accumulated depreciation come out and the gain (4520) or loss (7020) is posted. VAT on a sale only if chosen. A disposal dated in a month already run waits until that run is undone.
+- **Small items**: a list with no depreciation, held to the limit. Handed out and taken back like assets.
+- **Custody**: one holder at a time, with the date and condition out and back; the history is kept. An employee sees what they hold on their own record. HR sees custody on an employee's record, not the register.
+- **Leavers**: nobody is marked as left while they hold equipment. Only the company's owner can go ahead anyway, with a reason, which is kept.
+- **Vehicles**: registration, logbook, inspection and service dates, service by mileage, odometer. A fuel log, optionally tied to one's own expense claim or a petty cash voucher. Trips by odometer, tied to a project and billable at the vehicle's rate a kilometre.
+- **Home** reminds of insurance, inspection, service and warranty within 30 days (or overdue), and a service within 1,000 km; and tells an approver of disposals waiting.
+- **Tax view**: book depreciation beside the capital allowances of the Income Tax Act's Second Schedule, by year. Rule pack `KE-CAPITAL-ALLOWANCES-2026.07`, marked **draft-unreviewed**, with its sources and open questions on the page. Axyon takes no tax position.
+- **Who**: a new area, `assets`. Accountant: view, create, edit. Viewer: view. Owner: everything, and approves disposals. HR and employees: none of the register.
+- **Why this way**:
+  - **Names only.** Someone who keeps assets must choose an employee, but has no right to employee records. A names-only table (`employee_names`), kept by a trigger, gives them the name and nothing else.
+  - **The database holds the rules too**: the limit, one charge per asset per month, runs in order, "nobody approves their own disposal", the leaver check, and an employee reading only their own custody rows.
+  - **Ledger sources.** Three wave 1 migrations rewrite the list of ledger sources, and the last applied would drop the others' values. 0029 sets it to the one list all three agree on (waves 2 and 3 design, 1.3, C1), and uses only `asset` and `depreciation` itself. Main had no value outside that list.
+- **Sources read for the tax pack** (17 Dec 2026): KRA's consolidated Income Tax Act as at 1 July 2026 (Second Schedule, paragraphs 1 to 3; section 15(2)(g)); KRA, "Investment Allowance on Capital Expenditure"; EY on the Finance Act 2025; PwC Kenya on the Finance Act 2026.
+- **Still to do**:
+  - An accountant reviews the tax pack and its five open questions (first-year apportionment, the accounting year, classes, small items, disposals).
+  - Schedule the monthly run on the worker.
+  - Put billable mileage onto invoices; a picker for the claim or voucher behind a fuel entry.
+  - Moving an asset between categories, changing a cost, revaluation and impairment.
+  - An asset bought without a bill; correcting a fuel or trip entry; sample data; attachments on assets.
+  - Not yet run against PostgreSQL 17 (tests use PGlite), and the pages have not been opened in a browser.

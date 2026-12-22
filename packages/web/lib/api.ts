@@ -461,7 +461,8 @@ export interface Attention {
   kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts'
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
     | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
-    | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting';
+    | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
+    | 'asset_renewals' | 'asset_disposals_waiting';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
@@ -478,6 +479,8 @@ export interface Attention {
   /** roles_review: when the owner last reviewed who can do what, if ever. */
   lastAt?: string | null;
   invoices?: { id: string; number: string; client: string; days: number; outstanding: number }[];
+  /** asset_renewals: the first few, soonest first. `days` is negative when overdue, null when due by mileage. */
+  renewals?: { assetId: string; tag: string; name: string; what: 'insurance' | 'inspection' | 'service' | 'warranty'; date: string | null; days: number | null; km?: number }[];
 }
 
 export interface HomeData {
