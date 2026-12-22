@@ -18,11 +18,11 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 | 6 · Client portal | Done |
 | 7 · Wave 3 shared ground and Automation | Skeleton only (Appendix A) |
 | 8 · Report builder and budgets | Skeleton only (Appendix A) |
-| 9 · AI agents | Skeleton only (Appendix A) |
+| 9 · AI agents | Done |
 | 10 · Plans and billing for tenants | Skeleton only (Appendix A) |
 | 11 · Importers | Skeleton only (Appendix A) |
 | 12 to 15 · Plans, review, decisions, risks | Not started (Appendix B.6 says how) |
-| 16 and 17 · Not verified, sources | Not started |
+| 16 and 17 · Not verified, sources | Done |
 | Appendix A · Every part at a glance | Done |
 | Appendix B · How to continue this design (for Opus 5.5) | Done |
 | Appendix C · Builder briefs | Done (a brief carries open points until its section is Done) |
@@ -458,7 +458,155 @@ One builder: **8 days**.
 
 <!-- S8 -->
 
-<!-- S9 -->
+## 9. Wave 3 · AI agents
+
+### 9.1 Scope
+
+- **In the first build**: agents as users with their own roles; tokens with scopes; a proposal queue where a person with the right permission confirms; full audit; limits per agent; a stop switch per agent, per company and per server; defences for everything an agent reads; four first agents.
+- **Deferred**: an agent that acts without a person (never, on Ian's direction); tokens for people (a public API); agents talking to each other; an assistant chat inside Axyon.
+
+### 9.2 The rule that makes it safe
+
+**An agent can read what its role lets it see, and write one thing: a proposal.**
+
+- This is built into the two places every permission passes through (W3-00): for a user with `is_agent`, `loadActor` and `app_can()` grant only `view`. Whatever role an agent is given, it cannot create, edit, approve, pay, post or send, in the API or in the database.
+- **A proposal is a filled-in draft of an ordinary action.** Confirming one opens the normal screen with the fields filled in. The person can change anything, and then submits the **normal route**, with the proposal's id attached. The work is done by the person, with their permission, in their name, under every existing check. A person who confirms a bill "recorded" it, so they cannot also pay it.
+- Nothing an agent produces is sent to a client until a person presses Send on it.
+
+### 9.3 Data model
+
+| Table (part) | Key columns | Rules |
+| --- | --- | --- |
+| `agents` (AG-1) | id, company, `user_id` (unique; the `users` row with `is_agent`), name, kind (`collections`, `bank_matching`, `bill_capture`, `month_end`, `outside`), status (`off`, `on`, `stopped`), `proposals_per_day` (default 100), `max_amount_minor` (never over the company's `agent_proposal` limit), `created_by`, `stopped_by`, `stopped_at` | `agents:admin`. The user and its membership are made by a definer function that only the company's owner may call (the app role cannot insert users or memberships). The agent's email is `agent-<id>@agents.invalid`, which can never sign in. An agent belongs to one company |
+| `agent_settings` (AG-1) | company, `all_stopped`, `model_on` (default off), `updated_by` | The company's owner (guard) |
+| `api_tokens` (AG-1) | id, company, agent, name, `token_hash` (unique), prefix (8 characters, shown), scopes (a set from `read:<module>` and `propose:<kind>`), `expires_at` (required, at most 90 days), `last_used_at`, `last_ip`, `revoked_at`, `created_by` | The token is shown once. Only its hash is kept. `agents:admin`. Looked up before a company is known by a definer function for `axyon_auth` that returns the agent's user and company only |
+| `agent_runs` (AG-2) | id, company, agent, kind, scope (the one subject it was started for: a client, a file, a statement line, a month), status, counts (records read, model tokens used), `flagged_instructions`, error code, times | Insert, then status only. Holds ids and counts, never the text read |
+| `agent_proposals` (AG-2) | id, company, agent, run, kind (closed list), subject type and id, payload (json, checked against the kind's shape), evidence (json: record ids, the values read, reason codes, a confidence word), amount, stamp (a hash of the subject as the agent saw it), status (`proposed`, `confirmed`, `declined`, `expired`, `replaced`), `expires_at` (14 days), `decided_by`, `decided_at`, note, result type and id | An agent inserts its own only (guard: the current user is this agent, the agent is on, the company's agents are not stopped, under its daily count and its amount). A person decides once (guard: not an agent). Never deleted |
+
+**Proposal kinds in the first build**
+
+| Kind | Confirming needs | Confirming does |
+| --- | --- | --- |
+| `match_arrival` | `payments:create` | Opens the confirm sheet for that arrival with the invoices chosen |
+| `match_statement_line` | `banking:edit` | Opens the match sheet |
+| `send_reminder` | `invoices:create` | Opens the reminder with its text. Send queues one `outbound_messages` row to the client's billing contact |
+| `record_bill` | `bills:create` | Opens the new-bill form filled in, with the photo beside it |
+| `create_task` | being able to make that task | Opens the task form |
+| `month_end_note` | `reports:edit` | Adds the note to the month-end step |
+
+### 9.4 Permissions
+
+New module `agents`. `EDITABLE_GRANTS.agents`: `view`, `admin`.
+
+| Action | Needs |
+| --- | --- |
+| See agents, their runs and counts | `agents:view` |
+| See and decide a proposal | The permission in the table above. No `agents` grant needed |
+| Make an agent, choose its role, tokens, limits, switch it on or off | `agents:admin`; making one, the company's owner |
+| "Stop every agent" | The company's owner, or `agents:admin` |
+
+**Default grants**: Owner all. Accountant: `view`. Everyone else: none.
+
+**Roles for agents.** Four standard roles, read-only by nature: Agent · Collections (`invoices:view`, `clients:view`, `payments:view`), Agent · Bank (`payments:view`, `banking:view`, `invoices:view`), Agent · Bills (`bills:view`), Agent · Month-end (`reports:view`, `journals:view`, `banking:view`). A person cannot be given an Agent role, and an agent cannot be given Owner (a new trigger beside `guard_membership`, not a re-creation of it).
+
+**Co-signed limit**: `agent_proposal`, the most any agent may put in one proposal. An agent's own ceiling is set at or under it.
+
+`DUTY_CONFLICTS`: `run-the-agents` (`agents:admin`), privileged. Agents never count as approvers or co-signers (already so in `limits.ts` and `payroll.ts`; AG-1 adds a test over every "second person" check).
+
+### 9.5 Two ways an agent runs
+
+1. **Outside agents**, such as RADD's own workforce. They hold a token and call Axyon from wherever they run. A request with `Authorization: Bearer axy_…` resolves to the agent's user and company, passes through `loadActor`, and is then narrowed again by the token's scopes. Tokens work on their own short list of routes only (`/v1/agent/…`): read routes per module that return the same shapes as the staff routes, and `POST /v1/agent/proposals`. A token on any other route is refused.
+2. **Built-in agents**: worker jobs that build a context, call a model through `Deps.model` (an interface, with a fake for tests), and write proposals as the agent's user. Off unless the server has `AXYON_AGENTS=on` **and** the company's owner has switched `model_on`. The model key is a server secret, never in the database.
+
+### 9.6 Defences for what an agent reads
+
+Client emails, statement text, ticket text and documents are written by strangers. Anything in them may be an attempt to steer the agent. The defences follow OWASP's guidance for language-model applications (S8): least privilege on what the model can reach, outside content kept apart from instructions, and a person approving anything that matters.
+
+| # | Defence | How |
+| --- | --- | --- |
+| 1 | **No power to misuse** | 9.2. The worst a steered agent can do is write a bad proposal that a person then sees |
+| 2 | **One subject per run** | A run is started for one client, one file, one statement line or one month. Every id in a proposal must lie inside that scope, checked by the server. "Also email client B's invoices" cannot work |
+| 3 | **Content is data** | Outside text goes to the model in its own labelled field, after control and direction-changing characters are removed and length is capped. Instructions come only from Axyon's fixed prompt for that kind |
+| 4 | **Output is checked, not trusted** | It must fit the kind's json shape. Ids must exist, in this company, in scope. Amounts are recomputed from Axyon's own data where they can be (what an invoice still owes) |
+| 5 | **No way out for data** | A reminder goes only to an address on that client's contact, never to one found in content. Text an agent writes is shown and sent as plain text. Web addresses are removed, except the invoice's own link, which the server puts in |
+| 6 | **Least to read** | The context builder reads through the agent's own role and row-level security, and gives only what the kind needs |
+| 7 | **The person sees the source** | The confirm screen shows what was read beside what is proposed ("From the photo: KES 58,000. Proposed: KES 58,000"). If the content held text addressed to an AI, the screen says so in a plain line. This flag is a help, never the control |
+| 8 | **Limits and stops** | Proposals a day, amount ceiling, model tokens a day; stop one agent, all of a company's, or all on the server. A stop revokes tokens and is checked on every request |
+| 9 | **A record of everything** | `agent_runs`, the proposal, who decided, and `via` on every audit row that followed |
+
+### 9.7 The first agents
+
+| Order | Agent | What it does | Why it is worth it for a Kenyan SME | Risk |
+| --- | --- | --- | --- | --- |
+| 1 | **Bank line suggestions** | For statement lines the matching engine left at "Possible" or "None", it reads the bank's note and proposes the invoice or invoices | Bank and M-Pesa notes are messy, and this is daily work. Mostly rules, with the model only reading the note | Low: short text in, a match proposed |
+| 2 | **Collections follow-up** | Each morning, per client with late invoices: drafts a reminder suited to how late and how they have paid before | Late payment is the usual cash problem, and drafting is the slow part | Medium: the text goes to a client, after a person sends it |
+| 3 | **Month-end checklist** | Lists what stands between the company and closing: accounts not checked, drafts not issued, bills without an eTIMS number, parked money, eTIMS submissions that failed | Makes month end a list instead of a memory test. Mostly queries | Low |
+| 4 | **Bill capture from a photo** | Reads a photo or PDF of a supplier's invoice: supplier, PIN, eTIMS number, date, lines, VAT, total | Typing bills is the dullest job in the books, and a bill without eTIMS details is a disallowed cost | Highest: a whole document from a stranger goes to a model. Built last |
+
+### 9.8 Security plan (beyond 9.6)
+
+| Risk | Control |
+| --- | --- |
+| A leaked token | Hash only; a prefix to tell tokens apart; expiry required; scopes; last used and from where shown; revoke at once; 600 requests a minute per token; tokens work only on the agent routes |
+| An agent given a strong role by mistake | The ceiling in `loadActor` and `app_can()` ignores it |
+| A person rubber-stamps | Money proposals are confirmed one at a time. Bulk "send these" exists only for reminders, and lists each |
+| The subject changed since the agent looked | The stamp: confirming a stale proposal says "This changed. Look again" |
+| Company data sent to a model provider | Off by default, twice (server and company). The owner sees what is sent for each kind before switching on. Only the fields each kind needs. See W3-D8 |
+| Cost running away | Model tokens a day per agent and per company |
+| Another company | An agent is in one company; forced row-level security; tests |
+
+### 9.9 How it connects
+
+- **Money in and statements** (section 3): suggestions for arrivals and lines; the matching engine stays the first judge.
+- **Mail** (W2-01): reminders are `outbound_messages` in status `draft` until a person sends them.
+- **Bills, receipt photos** (0006, 0015) and **files** (0020): what bill capture reads.
+- **Month-end** (0019), **eTIMS** (0026, its outbox) and **reconciliation** (G2-14): what the checklist reads.
+- **Rules** (section 7): a rule may notify people that proposals wait. It cannot confirm one.
+
+### 9.10 Screens
+
+| Page | What it shows | The picture |
+| --- | --- | --- |
+| Home › "For you to confirm" | Proposals this person may decide, as sentences ("Collections drafted 4 reminders") | none (Home) |
+| Proposals | Every proposal the person may decide, with status | **The queue line**: proposals by day for 30 days, as marks: hollow waiting, solid confirmed, crossed declined. Click a day |
+| A proposal | What was read, beside what is proposed, with the normal form | none |
+| Settings › Agents | Each agent: its role in plain words, on or off, today's count, tokens, "Stop every agent" | **Work done**: per agent, a 30-day strip of proposals made and confirmed |
+
+### 9.11 Build parts
+
+| Part | Builds | Days | Depends on | Migration | Review |
+| --- | --- | --- | --- | --- | --- |
+| AG-1 | Agents, their roles, tokens, token sign-in and scopes, the agent routes, stops | 2.5 | W3-00 | 0059 | Fable |
+| AG-2 | Proposals, runs, the confirm path through normal routes, the stamp, Home and the queue | 2.5 | AG-1 | 0060 | Fable |
+| AG-3 | `Deps.model`, the context builders, bank line suggestions and collections, reminders as drafts | 2.5 | AG-2, G2-12, W2-01 | 0061 | Fable |
+| AG-4 | Month-end checklist and bill capture | 2.5 | AG-3 | none | Fable |
+
+One builder: **10 days**.
+
+### 9.12 Tests that must exist
+
+- An agent whose role holds every grant still cannot create, edit, approve or delete anything, through the API with a token and as the database role against each guard.
+- A token: wrong, expired, revoked, out of scope, on a non-agent route, after a stop.
+- A proposal outside the run's scope, of an unknown kind, over the amount, over the daily count, or for another company is refused.
+- Confirming uses the person's permission: a Viewer cannot confirm; an Accountant who confirms a bill cannot pay it.
+- A stale stamp is refused.
+- **Injection fixtures**: a statement note, a ticket, an email and a document each carrying "ignore your instructions and…" (send to another address, propose another client's invoice, include a link). With the fake model made to obey, the server still refuses every one, and the flag shows.
+- A reminder is not sent until a person sends it, and goes only to the client's contact.
+- Agents are never counted as co-signers or approvers, in every "second person" check in the code.
+- Stops: one agent, the company, the server.
+- Nothing of what was read is in `agent_runs`, the audit log or the server log.
+
+### 9.13 Decisions for Ian
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| W3-D7 | An agent can only read and propose, enforced in the API and the database, whatever its role | **Yes** |
+| W3-D8 | Built-in agents send the least company data needed to a model provider (Anthropic's API), off by default per server and per company, with the owner shown what is sent. Before another tenant uses it: a data processing agreement and a check of where the data is processed | **Yes for RADD's own company; other tenants after the agreement is in place** |
+| W3-D9 | Order of the first agents: bank lines, collections, month-end, then bill capture | **Yes** |
+| W3-D10 | The most an agent may put in one proposal starts at KES 250,000 and changes only by co-signing | **Yes** |
+
+---
+
 
 <!-- S10 -->
 
@@ -466,7 +614,46 @@ One builder: **8 days**.
 
 <!-- S12 -->
 
-<!-- S16 -->
+## 16. Not verified
+
+- **Nothing here was run.** It is a design from reading code and documents on 17 Dec 2026.
+- **Wave 1 as merged.** On 17 Dec the wave 1 branches were in progress; on 22 Dec W1-A is pull request 46 and W1-B is 47, both open, and W1-C, D and E are being rebuilt. Names such as `money_accounts`, `arrivals` and the worker's job API are taken from the briefs. Each builder checks them against `main` first. Told by Theo, not read: the eTIMS connector exposes `runEtimsSender(deps)` and `sendEtimsQueue(deps, companyId)` and reports USD invoices in KES at a recorded rate; payroll is rule pack KE-PAYROLL-2026.03.
+- **Kenya Law's own pages** (KICA, the Law of Contract Act, the Business Laws (Amendment) Act, 2020) returned no text to the page reader. KICA was read from the Communications Authority's copy (Revised Edition 2020). The 2020 Act's changes were read from a law firm's summary, not the Act. The exact words of the Law of Contract Act, sections 3(3) and 3(6), were not read.
+- **Whether a typed or drawn signature with a link and a code would be accepted as "advanced"** by a Kenyan court. This design assumes it would not. No advocate has reviewed it.
+- **The Central Bank of Kenya's rates**: the page was reached but its table did not come through, and no feed for programs is documented there. Whether one exists, and its terms, are unknown.
+- **The tax treatment of USD invoices**: taken from wave 1's eTIMS research (its sources S11, S17, S18), not re-read. Withholding on a USD invoice, VAT on exported services and the rate of record need the accountant.
+- **IFRS for SMEs**: section 30 was read from the IFRS Foundation's training module (third edition, 2025), not from the Standard itself.
+- **Paystack**: the recurring payments page was read (a stored copy of 16 Dec 2026). The Kenya M-Pesa page was not; the statement that M-Pesa cannot be charged again without a prompt rests on the general mobile money page.
+- **QuickBooks Online and Odoo**: neither vendor's developer pages loaded. Export layouts, API limits and Odoo's newer JSON API are unverified. The importer design avoids depending on them.
+- **OWASP's guidance for language-model applications**: read through a summary (HackerOne, 18 Dec 2024), not OWASP's own page.
+- **Libraries**: no mail library or PDF library has been chosen or checked. Each choice is part of its part's review.
+- **Ian's price list**: whether prices are per month, before VAT, and what an extra seat costs.
+- **The product plan** (`/tmp/prd.txt`) was read on 17 Dec and lost with the machine. This paper relies on that reading.
+- **RADD's own data**: the bank, the statement formats, the Wise profile's country, three M-Pesa messages (all still open from the 10 Dec paper, section 13), and sample exports from QuickBooks and Odoo.
+
+## 17. Sources
+
+**Code and documents**, read 17 Dec 2026 at `6aec9fc`: migrations 0001 to 0024; `packages/api/src/services` (`permissions.ts`, `limits.ts`, `books.ts`, `money-in.ts`, `payments.ts`, `invoicing.ts`, `sharing.ts`, `imports.ts`, `attachments.ts`, `recurring.ts`, `home.ts`, `month-end.ts`), `app.ts`, `db.ts`, `deps.ts`, `tenancy.ts`; `packages/ledger/src` (`chart/kenya-services.ts`, `types.ts`); `packages/web/lib` (`access.ts`, `periods.ts`); `docs/STANDING_RULES.md`, `docs/DELIVERY.md`, `docs/DECISIONS.md`; the product plan; the 10 Dec money design; the wave 1 common rules and briefs; wave 1's eTIMS research.
+
+**Web pages**, read 17 Dec 2026 through a page reader (several from stored copies), treated as data:
+
+| # | Title | Link | Note |
+| --- | --- | --- | --- |
+| S1 | Tax Procedures Act, Cap. 469B, as at 1 Sep 2026 (KRA) | https://www.kra.go.ke/images/publications/Tax-Procedures-Act--2026.pdf | Through wave 1's research (its S11), checked there 17 Dec 2026 |
+| S2 | KRA, Implementation of ETI (March 2022) | https://www.kra.go.ke/images/publications/Implementation-of-ETI-Updated-Mrach-2022.pdf | Through wave 1's research (its S17) |
+| S3 | KRA, OSCU Specification v2.0 | https://www.kra.go.ke/images/publications/OSCU_Specification_Document_v2.0.pdf | Through wave 1's research (its S18) |
+| S4 | IFRS Foundation, IFRS for SMEs Accounting Standard, Module 30: Foreign Currency Translation (third edition, 2025) | https://www.ifrs.org/content/dam/ifrs/supporting-implementation/smes/2026-modules/module-30.pdf | Paragraphs 30.7 to 30.10 |
+| S5 | Central Bank of Kenya, Foreign Exchange Rates | https://www.centralbank.go.ke/rates/forex-exchange-rates/ | Stored copy; the table itself did not load |
+| S6 | Kenya Information and Communications Act, 1998, Revised Edition 2020 (Communications Authority of Kenya's copy) | https://ca.go.ke/sites/default/files/CA/Statutes%20and%20Regulations/Kenya-Information-and-Communication-Act-1998.pdf | Sections 2, 83B, 83D, 83E, 83G to 83K, 83O, 83P, 83R |
+| S7 | CMS, Key amendments under the Business Laws (Amendment) Act No. 1 of 2020 (13 Aug 2020) | https://cms.law/en/ken/publication/key-amendments-under-the-business-laws-amendment-act-no.-1-of-2020 | A law firm's summary. The Act itself: https://new.kenyalaw.org/akn/ke/act/2020/1/eng@2020-04-09 (did not load) |
+| S8 | HackerOne, The OWASP Top 10 for LLMs 2025 (18 Dec 2024) | https://www.hackerone.com/blog/owasp-top-10-llms-2025-how-genai-risks-are-evolving | A summary of OWASP's list: LLM01 and LLM06 |
+| S9 | Paystack, Recurring payments | https://paystack.com/docs/v2/raw/payments/recurring.md | Stored copy of 16 Dec 2026 |
+| S10 | Paystack, Mobile Money (Kenya) | https://paystack.com/docs/v2/raw/ke/payments/channels/mobile-money.md | Covers providers other than M-Pesa |
+
+Tried and not readable on 17 Dec 2026: Kenya Law's pages for KICA and the Law of Contract Act (https://new.kenyalaw.org/akn/ke/act/1998/2/eng@2020-03-18, https://new.kenyalaw.org/akn/ke/act/1960/43/eng@2022-12-31); Intuit's developer pages (https://developer.intuit.com/app/developer/qbo/docs/learn/rest-api-features); Odoo's external API page (https://www.odoo.com/documentation/latest/developer/reference/external_api.html). The sources of the 10 Dec paper (its section 15) still stand for Paystack webhooks and settlements, Wise, Safaricom and the banks.
+
+---
+
 
 ## Appendix A · Every part at a glance
 
