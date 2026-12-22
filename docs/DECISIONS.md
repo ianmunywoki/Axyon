@@ -1067,7 +1067,7 @@ Ian, 17 Dec 2026 (Approvals AP-015): "Build everything that is in waiting." Part
   - The Accountant and Viewer now see the money accounts (name and last four digits).
   - With `AXYON_WORKER=off` on every API process, no repeating invoice drafts are made. Leave it on (the default) on at least one.
 - **For the accountant** (through Ian): where 2030 and 4590 sit in the statements; they are draft, like the rest of the chart.
-- **Tests**: 918 before; see the pull request for after. New: `arrivals.test.ts` (16), `worker.test.ts` (16), `upgrade-arrivals.test.ts` (2), and four race tests in `arrivals.race.test.ts` and `worker.race.test.ts`.
+- **Tests**: 918 before, 956 after (951 pass, 4 race tests skip without a real PostgreSQL, 1 fails on main too: see Still to do). New: `arrivals.test.ts` (16), `worker.test.ts` (16), `upgrade-arrivals.test.ts` (2), and four race tests in `arrivals.race.test.ts` and `worker.race.test.ts`.
 - **Not verified here**:
   - Everything but the race tests ran on PGlite. The race tests passed here on a scratch PostgreSQL 16; CI's job uses 17 and had not run when this was written.
   - No provider was called. Paystack and Safaricom are fakes in the tests.
@@ -1080,3 +1080,4 @@ Ian, 17 Dec 2026 (Approvals AP-015): "Build everything that is in waiting." Part
   - A payment recorded under its checkout id can still be typed in by hand before Safaricom's code arrives. It is now written to the audit log (`payment.possible_duplicate`) but not stopped.
   - The CI service image is pinned by hand to the one `deploy/docker-compose.yml` uses; move both together.
   - 0027 also re-states the checks on `document_events.kind` and `doc_type`: a later migration that changes them keeps this one's values.
+  - One test on main has failed since 21 Dec 2026, apart from this change: `sales-sharing-team.test.ts` accepts a quote that expires on 20 Dec, and the database's accept function reads the real date. It needs one fix on main.
