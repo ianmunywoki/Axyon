@@ -28,6 +28,8 @@ function BillView() {
   const { can } = useCompany();
   const { data: b, error, setData } = useApi<BillDetail>(`/v1/companies/${companyId}/bills/${billId}`);
   const [paying, setPaying] = useState(false);
+  const [matchNote, setMatchNote] = useState('');
+  const [matchError, setMatchError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(params.get('recorded') ? 'Bill recorded and posted to your books.' : null);
   const base = `/c/${companyId}/spend`;
 
@@ -44,6 +46,39 @@ function BillView() {
         </div>
         <p className="muted"><span className="mono">{b.number}</span>{b.supplierReference ? <> · their invoice <span className="mono">{b.supplierReference}</span></> : null} · dated {formatDate(b.billDate)} · due {formatDate(b.dueDate)}</p>
       </div>
+      {b.purchaseOrder && (
+        <p className="small muted">
+          Against purchase order <Link href={`/c/${companyId}/spend/orders/${b.purchaseOrder.id}`}>{b.purchaseOrder.number}</Link>
+          {b.matchStatus === 'matched' && ': it matches what was ordered and received.'}
+          {b.matchStatus === 'approved' && <>: it differs from the order, approved by {b.matchApprovedBy}{b.matchNote ? ` (${b.matchNote})` : ''}.</>}
+        </p>
+      )}
+      {b.matchStatus === 'needs_approval' && (
+        <div className="alert alert-warning" role="note">
+          <AlertTriangle size={16} aria-hidden />
+          <div className="stack" style={{ gap: 6 }}>
+            <b>This bill doesn’t match its purchase order, so it waits for approval before it can be paid.</b>
+            {(b.matchFlags ?? []).map((f, n) => <span key={n}>{f.message}</span>)}
+            {b.canApproveMatch ? (
+              <form className="row" style={{ flexWrap: 'wrap' }} onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  await api(`/v1/companies/${companyId}/bills/${billId}/match-approval`, { method: 'POST', body: { note: matchNote.trim() || null } });
+                  setData(await api<BillDetail>(`/v1/companies/${companyId}/bills/${billId}`));
+                  setNotice('Approved. The bill can now be paid.');
+                } catch (err) {
+                  setNotice(null);
+                  setMatchError(err instanceof ApiError ? err.message : 'That could not be approved.');
+                }
+              }}>
+                <input className="input" style={{ flex: 1, minWidth: 220 }} aria-label="Why it is approved" placeholder="Why it is fine to pay (optional)" maxLength={300} value={matchNote} onChange={(e) => setMatchNote(e.target.value)} />
+                <button className="btn btn-primary">Approve for payment</button>
+              </form>
+            ) : <span className="muted">{b.recordedByYou ? 'You recorded this bill, so someone else must approve it.' : 'Someone allowed to approve purchase orders can approve it.'}</span>}
+            {matchError && <span style={{ color: 'var(--critical)' }}>{matchError}</span>}
+          </div>
+        </div>
+      )}
       {notice && <div className="alert alert-success" role="status"><CircleCheck size={16} aria-hidden style={{ color: 'var(--success)' }} /><span>{notice}</span></div>}
       {b.flags.filter((f) => f.code !== 'INPUT_VAT_NOT_CLAIMED').map((f) => (
         <div key={f.code} className="alert alert-warning" role="note"><AlertTriangle size={16} aria-hidden /><span>{f.message}</span></div>
@@ -85,6 +120,8 @@ function BillView() {
               <Wallet size={16} aria-hidden />
               <span>Paid {formatDate(b.payment.date)} by {b.payment.channel === 'mpesa' ? 'M-Pesa' : 'bank'}{b.payment.reference ? <> · <span className="mono">{b.payment.reference}</span></> : null}<span className="muted"> · recorded by {b.payment.by}</span></span>
             </div>
+          ) : b.matchStatus === 'needs_approval' ? (
+            <p className="small muted">It can be paid once the difference from its purchase order is approved.</p>
           ) : b.canPay ? (
             <button className="btn btn-primary btn-block" onClick={() => setPaying(true)}><Wallet size={16} aria-hidden /> Record payment</button>
           ) : can('bills:approve') && b.recordedByYou ? (

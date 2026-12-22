@@ -1,4 +1,5 @@
 import {
+  ACCOUNTS,
   billEntry,
   billPaymentEntry,
   billTotals,
@@ -227,14 +228,31 @@ interface BillRow {
   etims_invoice_number: string | null; etims_exclusion: string | null; bill_date: string; due_date: string;
   lines: StoredBillLine[]; net_minor: string; vat_minor: string; gross_minor: string; vat_claimed: boolean; wht_category: WhtCategory;
   wht_minor: string; flags: BillFlag[]; notes: string | null; status: 'unpaid' | 'paid'; created_at: string; created_by: string;
+  purchase_order_id: string | null; order_number: string | null; match_status: 'matched' | 'needs_approval' | 'approved' | null;
+  match_flags: BillFromOrder['matchFlags']; match_note: string | null; match_decided_by_name: string | null;
 }
+/**
+ * A bill made from a purchase order (services/purchasing.ts): matched against what was ordered and
+ * received when it is recorded. Lines for stocked goods clear goods received not invoiced.
+ */
+export interface BillFromOrder {
+  orderId: string;
+  matchStatus: 'matched' | 'needs_approval';
+  matchLines: { line: number; orderLine: number; quantity: number; unitPrice: number }[];
+  matchFlags: { code: string; line: number; message: string }[];
+  /** Bill lines (by position) booked to goods received not invoiced. */
+  clearingLines: ReadonlySet<number>;
+}
+
 interface StoredBillLine { description: string; net: number; vat: VatCode; expenseAccount: string; dimensions: { division?: string } }
-interface SupplierSnapshot { id: string; code: string; name: string; kraPin: string | null; country: string; resident: boolean }
+export interface SupplierSnapshot { id: string; code: string; name: string; kraPin: string | null; country: string; resident: boolean }
 
 const BILL_COLUMNS = `b.id, b.number, b.supplier_id, b.supplier_details, b.supplier_reference, b.etims_invoice_number, b.etims_exclusion,
   b.bill_date::text as bill_date, b.due_date::text as due_date, b.lines, b.net_minor::text as net_minor, b.vat_minor::text as vat_minor,
   b.gross_minor::text as gross_minor, b.vat_claimed, b.wht_category, b.wht_minor::text as wht_minor, b.flags, b.notes, b.status,
-  b.created_at::text as created_at, b.created_by`;
+  b.created_at::text as created_at, b.created_by, b.purchase_order_id, b.match_status, b.match_flags, b.match_note,
+  (select o.number from purchase_orders o where o.id = b.purchase_order_id) as order_number,
+  (select u.display_name from users u where u.id = b.match_decided_by) as match_decided_by_name`;
 
 function asBill(r: BillRow, preparedBy = ''): Bill {
   return {
@@ -267,9 +285,11 @@ const toSummary = (r: BillRow, today: string) => ({
   status: r.status,
   overdue: r.status === 'unpaid' && r.due_date < today,
   flagged: r.flags.length > 0,
+  /** From a purchase order: matched, waiting for approval because it differs, or approved. Null for any other bill. */
+  matchStatus: r.match_status,
 });
 
-export async function createBill(sql: Sql, deps: Deps, actor: Actor, input: BillInput) {
+export async function createBill(sql: Sql, deps: Deps, actor: Actor, input: BillInput, from?: BillFromOrder) {
   assertCan(actor, 'bills', 'create');
   if (!isUuid(input?.supplierId)) throw badRequest('SUPPLIER_REQUIRED', 'Choose the supplier');
   const supplier = await supplierRecord(sql, input.supplierId);
@@ -287,7 +307,7 @@ export async function createBill(sql: Sql, deps: Deps, actor: Actor, input: Bill
 
   await lockCompany(sql, actor.companyId);
   const ledger = await ledgerFor(sql, actor.companyId);
-  const lines = cleanBillLines(ledger, input.lines, supplier.defaultAccount);
+  const lines = cleanBillLines(ledger, input.lines, supplier.defaultAccount, from?.clearingLines);
 
   const number = await nextBillNumber(sql, billDate);
   const snapshot: SupplierSnapshot = { id: supplier.id, code: supplier.code, name: supplier.name, kraPin: supplier.kraPin, country: supplier.country, resident: supplier.resident };
@@ -321,12 +341,13 @@ export async function createBill(sql: Sql, deps: Deps, actor: Actor, input: Bill
     await sql.query(
       `insert into bills (id, company_id, number, supplier_id, supplier_details, supplier_reference, etims_invoice_number, etims_exclusion,
                           bill_date, due_date, lines, net_minor, vat_minor, gross_minor, vat_claimed, wht_category, wht_minor, flags, notes,
-                          journal_entry_id, created_by)
+                          journal_entry_id, created_by, purchase_order_id, match_status, match_lines, match_flags)
        values ($1::uuid, $2::uuid, $3, $4::uuid, $5::jsonb, $6, $7, $8, $9::date, $10::date, $11::jsonb, $12::bigint, $13::bigint, $14::bigint,
-               $15, $16, $17::bigint, $18::jsonb, $19, $20::uuid, $21::uuid)`,
+               $15, $16, $17::bigint, $18::jsonb, $19, $20::uuid, $21::uuid, $22::uuid, $23, $24::jsonb, $25::jsonb)`,
       [bill.id, actor.companyId, number, supplier.id, JSON.stringify(snapshot), supplierReference, etimsInvoiceNumber, etimsExclusion,
         billDate, dueDate, JSON.stringify(lines), totals.net, totals.vat, totals.gross, vatClaimed, supplier.whtCategory, wht,
-        JSON.stringify(posted.flags), notes, entryId, actor.userId],
+        JSON.stringify(posted.flags), notes, entryId, actor.userId,
+        from?.orderId ?? null, from?.matchStatus ?? null, from ? JSON.stringify(from.matchLines) : null, JSON.stringify(from?.matchFlags ?? [])],
     );
   } catch (err) {
     if (pgCode(err) === '23505') throw conflict('DUPLICATE_BILL', `${supplier.name}’s invoice ${supplierReference} is already recorded`);
@@ -336,7 +357,7 @@ export async function createBill(sql: Sql, deps: Deps, actor: Actor, input: Bill
   return getBill(sql, deps, actor, bill.id);
 }
 
-function cleanBillLines(ledger: Ledger, input: unknown, fallbackAccount: string | null): StoredBillLine[] {
+function cleanBillLines(ledger: Ledger, input: unknown, fallbackAccount: string | null, clearing?: ReadonlySet<number>): StoredBillLine[] {
   if (!Array.isArray(input) || input.length === 0 || input.length > 100) throw badRequest('INVALID_LINES', 'Add between 1 and 100 lines');
   return (input as BillLineInput[]).map((l, i) => {
     if (!l || typeof l !== 'object') throw badRequest('INVALID_LINES', `Line ${i + 1} is not valid`);
@@ -345,7 +366,10 @@ function cleanBillLines(ledger: Ledger, input: unknown, fallbackAccount: string 
     if (!VAT_CODES.includes(l.vat as VatCode)) throw badRequest('INVALID_VAT', `Line ${i + 1}: VAT must be one of ${VAT_CODES.join(', ')}`);
     const account = l.account ?? fallbackAccount;
     if (!account) throw badRequest('INVALID_ACCOUNT', `Line ${i + 1}: choose what it was for`);
-    costAccount(ledger, String(account), `Line ${i + 1}`);
+    // Stocked goods from an order were booked to inventory when they arrived: their bill clears that.
+    if (clearing?.has(i)) {
+      if (account !== ACCOUNTS.goodsReceivedNotInvoiced) throw badRequest('INVALID_ACCOUNT', `Line ${i + 1}: goods from an order clear goods received not invoiced`);
+    } else costAccount(ledger, String(account), `Line ${i + 1}`);
     const division = l.division ? String(l.division).slice(0, 100) : undefined;
     return { description, net: assertAmount(l.net, `Line ${i + 1} amount`), vat: l.vat as VatCode, expenseAccount: String(account), dimensions: division ? { division } : {} };
   });
@@ -397,7 +421,13 @@ export async function getBill(sql: Sql, deps: Deps, actor: Actor, id: string) {
   return {
     ...toSummary(r, today),
     // Paying needs bills:approve, and never on a bill you recorded yourself (owner excepted).
-    canPay: r.status !== 'paid' && actor.can('bills', 'approve') && (r.created_by !== actor.userId || actor.isOwner),
+    // A bill that doesn't match its order waits for approval first.
+    canPay: r.status !== 'paid' && actor.can('bills', 'approve') && (r.created_by !== actor.userId || actor.isOwner) && r.match_status !== 'needs_approval',
+    purchaseOrder: r.purchase_order_id && actor.can('purchasing', 'view') ? { id: r.purchase_order_id, number: r.order_number } : null,
+    matchFlags: r.match_flags,
+    matchNote: r.match_note,
+    matchApprovedBy: r.match_status === 'approved' ? (r.match_decided_by_name ?? 'Someone who has left') : null,
+    canApproveMatch: r.match_status === 'needs_approval' && actor.can('purchasing', 'approve') && (r.created_by !== actor.userId || actor.isOwner),
     recordedByYou: r.created_by === actor.userId,
     supplierDetails: r.supplier_details,
     etimsInvoiceNumber: r.etims_invoice_number,
@@ -435,6 +465,10 @@ export async function payBill(sql: Sql, deps: Deps, actor: Actor, id: string, in
   // with journals and vouchers). Recording, approving and paying a supplier stay with different people.
   if (r.created_by === actor.userId && !actor.isOwner) {
     throw forbidden('You recorded this bill, so someone else must record paying it.');
+  }
+  // Three-way match (0028): a bill that differs from what was ordered or received waits for approval.
+  if (r.match_status === 'needs_approval') {
+    throw conflict('MATCH_NEEDS_APPROVAL', `${r.number} doesn’t match its purchase order. Someone allowed to approve orders must approve it before it is paid.`);
   }
   if (date < r.bill_date) throw badRequest('INVALID_DATE', 'The payment can’t be before the bill date');
   const ledger = await ledgerFor(sql, actor.companyId);

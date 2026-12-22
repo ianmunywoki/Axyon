@@ -184,7 +184,7 @@ describe('roles', () => {
 
     const made = await owner.post(`${base}/roles`, { name: 'Office  manager', copyFrom: await roleId('Purchases') });
     expect(made.status).toBe(201);
-    expect(made.body).toMatchObject({ name: 'Office manager', isSystem: false, grants: ['bills:create', 'bills:view'], members: 0 });
+    expect(made.body).toMatchObject({ name: 'Office manager', isSystem: false, grants: ['bills:create', 'bills:view', 'inventory:view', 'purchasing:create', 'purchasing:view'], members: 0 });
     expect((await owner.post(`${base}/roles`, { name: 'Copy owner', copyFrom: await roleId('Owner') })).status).toBe(400);
     const renamed = await owner.put(`${base}/roles/${made.body.id}`, { name: 'Office admin', grants: ['bills:view', 'bills:create', 'pettycash:view', 'pettycash:create'] });
     expect(renamed.body).toMatchObject({ name: 'Office admin', grants: ['bills:create', 'bills:view', 'pettycash:create', 'pettycash:view'] });

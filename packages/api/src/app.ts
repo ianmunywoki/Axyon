@@ -33,6 +33,7 @@ import { registerRoleRoutes } from './routes/roles.js';
 import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
 import { registerEtimsRoutes } from './routes/etims.js';
 import { registerBankingRoutes } from './routes/banking.js';
+import { registerStockRoutes } from './routes/stock.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -927,6 +928,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   // eTIMS through KRA (routes/etims.ts).
   registerEtimsRoutes(app, deps, inCompany);
   registerBankingRoutes(app, deps, inCompany);
+  registerStockRoutes(app, deps, inCompany);
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.
   app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'No such endpoint' } }));

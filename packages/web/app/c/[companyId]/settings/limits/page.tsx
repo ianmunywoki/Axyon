@@ -10,6 +10,22 @@ import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 
 const kes = (cents: number) => formatMoney(cents).replace(/\.00$/, '');
+/** Each limit in plain words. A limit the company has no use for is never sent. */
+const LIMITS: Record<string, { title: string; short: string; words: (amount: string) => string }> = {
+  journal: {
+    title: 'Manual journals', short: 'journal',
+    words: (a) => `A journal of ${a} or more waits for a second person, unless the owner posts it. So does any journal touching bank, M-Pesa, money owed in or out, VAT or withholding tax, whatever its size.`,
+  },
+  stock_adjustment: {
+    title: 'Stock counts and adjustments', short: 'stock adjustment',
+    words: (a) => `Every stock count and adjustment is approved before it changes stock. When its differences come to more than ${a} at cost, someone other than the person who counted approves it, unless the owner does.`,
+  },
+  asset_capitalisation: {
+    title: 'Assets and small items', short: 'asset',
+    words: (a) => `Equipment costing more than ${a} is an asset and is depreciated; ${a} or less is a small item.`,
+  },
+};
+
 const STATUS = { pending: 'Waiting for a second person', applied: 'In effect', declined: 'Declined', withdrawn: 'Withdrawn' } as const;
 
 /**
@@ -20,6 +36,7 @@ const STATUS = { pending: 'Waiting for a second person', applied: 'In effect', d
 export default function LimitsPage() {
   const { companyId } = useCompany();
   const { data, error, reload } = useApi<LimitsData>(`/v1/companies/${companyId}/approval-limits`);
+  const [key, setKey] = useState('journal');
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -29,8 +46,9 @@ export default function LimitsPage() {
 
   if (error) return <main className="page page-narrow"><ErrorNote message={error} /></main>;
   if (!data) return <PageSkeleton narrow />;
-  const journal = data.limits.find((l) => l.key === 'journal')!;
-  const waiting = data.pending.find((c) => c.key === 'journal');
+  const current = data.limits.find((l) => l.key === key) ?? data.limits[0]!;
+  const waiting = data.pending.find((c) => c.key === current.key);
+  const several = data.limits.length > 1;
 
   async function propose(e: React.FormEvent) {
     e.preventDefault();
@@ -39,7 +57,7 @@ export default function LimitsPage() {
     setDone(null);
     const cents = Math.round(Number(amount.replace(/[,\s]/g, '')) * 100);
     try {
-      const r = await api<LimitsData>(`${base}/journal/changes`, { method: 'POST', body: { amount: cents, reason: reason.trim() } });
+      const r = await api<LimitsData>(`${base}/${current.key}/changes`, { method: 'POST', body: { amount: cents, reason: reason.trim() } });
       const applied = r.history[0]?.soleSigner && r.history[0].to === cents && !r.pending.length;
       setDone(applied ? 'Changed. Nobody else can co-sign yet, so it is recorded as made by you alone.' : 'Proposed. It takes effect once a second person co-signs it.');
       setAmount('');
@@ -75,20 +93,25 @@ export default function LimitsPage() {
       <ErrorNote message={actionError} />
       {done && <div className="alert alert-success" role="status"><ShieldCheck size={16} aria-hidden /><span>{done}</span></div>}
 
-      <section className="card stack" style={{ gap: 10 }} aria-labelledby="j-h">
-        <div className="row-between" style={{ alignItems: 'baseline', flexWrap: 'wrap', gap: 8 }}>
-          <h2 className="heading" id="j-h" style={{ fontSize: 15 }}>Manual journals</h2>
-          <span className="figure" style={{ fontSize: 22, fontWeight: 600 }}>{kes(journal.amount)}</span>
-        </div>
-        <p className="small muted" style={{ margin: 0 }}>
-          A journal of {kes(journal.amount)} or more waits for a second person, unless the owner posts it. So does any journal touching bank, M-Pesa, money owed in or out, VAT or withholding tax, whatever its size.
-          {journal.amount !== journal.recommended && <> Axyon’s starting limit is {kes(journal.recommended)}.</>}
-        </p>
-      </section>
+      {data.limits.map((l) => (
+        <section className="card stack" style={{ gap: 10 }} key={l.key} aria-label={LIMITS[l.key]?.title ?? l.key}>
+          <div className="row-between" style={{ alignItems: 'baseline', flexWrap: 'wrap', gap: 8 }}>
+            <h2 className="heading" style={{ fontSize: 15 }}>{LIMITS[l.key]?.title ?? l.key}</h2>
+            <span className="figure" style={{ fontSize: 22, fontWeight: 600 }}>{kes(l.amount)}</span>
+          </div>
+          <p className="small muted" style={{ margin: 0 }}>
+            {LIMITS[l.key]?.words(kes(l.amount))}
+            {l.amount !== l.recommended && <> Axyon’s starting limit is {kes(l.recommended)}.</>}
+          </p>
+          {data.pending.filter((c) => c.key === l.key && l.key !== current.key).map((c) => (
+            <button key={c.id} type="button" className="link-btn small" style={{ justifySelf: 'start' }} onClick={() => setKey(l.key)}>A change to {kes(c.to)} is waiting: show it</button>
+          ))}
+        </section>
+      ))}
 
       {waiting && (
         <section className="card stack" style={{ gap: 10, borderLeft: '3px solid var(--warning-dot)', borderRadius: 0 }} aria-label="Change waiting">
-          <div className="row" style={{ gap: 8 }}><UserCheck size={16} aria-hidden /><b>Change waiting: {kes(waiting.from)} → {kes(waiting.to)}</b></div>
+          <div className="row" style={{ gap: 8 }}><UserCheck size={16} aria-hidden /><b>Change waiting{several ? ` to the ${LIMITS[current.key]?.short ?? current.key} limit` : ''}: {kes(waiting.from)} → {kes(waiting.to)}</b></div>
           <p className="small" style={{ margin: 0 }}>Proposed by {waiting.mine ? 'you' : waiting.proposedBy} on {formatDate(waiting.proposedAt.slice(0, 10))}: “{waiting.reason}”</p>
           <div className="row" style={{ gap: 8 }}>
             {waiting.canDecide && <button className="btn btn-primary btn-sm" onClick={() => act(waiting, 'cosign')}>Co-sign</button>}
@@ -102,8 +125,16 @@ export default function LimitsPage() {
 
       {data.canPropose && !waiting && (
         <form className="card stack" style={{ gap: 12 }} onSubmit={propose} aria-labelledby="p-h">
-          <h2 className="heading" id="p-h" style={{ fontSize: 15 }}><PenLine size={15} aria-hidden style={{ verticalAlign: -2 }} /> Propose a new journal limit</h2>
+          <h2 className="heading" id="p-h" style={{ fontSize: 15 }}><PenLine size={15} aria-hidden style={{ verticalAlign: -2 }} /> Propose a new {several ? 'limit' : 'journal limit'}</h2>
           <div className="row" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+            {several && (
+              <label className="field" style={{ width: 240 }}>
+                <span className="label">Which limit</span>
+                <select className="select" value={current.key} onChange={(e) => setKey(e.target.value)}>
+                  {data.limits.map((l) => <option key={l.key} value={l.key}>{LIMITS[l.key]?.title ?? l.key}</option>)}
+                </select>
+              </label>
+            )}
             <label className="field" style={{ width: 200 }}>
               <span className="label">New limit (KES)</span>
               <input className="input figure" inputMode="decimal" required value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="250,000" />
@@ -125,11 +156,12 @@ export default function LimitsPage() {
           <h2 className="heading" id="h-h">Changes</h2>
           <div className="table-wrap">
             <table className="table">
-              <thead><tr><th>Proposed</th><th className="figure">From</th><th className="figure">To</th><th>By</th><th>Decided</th><th>Status</th></tr></thead>
+              <thead><tr><th>Proposed</th>{several && <th>Limit</th>}<th className="figure">From</th><th className="figure">To</th><th>By</th><th>Decided</th><th>Status</th></tr></thead>
               <tbody>
                 {data.history.map((c) => (
                   <tr key={c.id}>
                     <td className="small">{formatDate(c.proposedAt.slice(0, 10))}</td>
+                    {several && <td className="small">{LIMITS[c.key]?.title ?? c.key}</td>}
                     <td className="figure small">{kes(c.from)}</td>
                     <td className="figure small">{kes(c.to)}</td>
                     <td className="small">{c.proposedBy}<div className="muted">“{c.reason}”</div></td>

@@ -112,6 +112,8 @@ describe('the access matrix', () => {
     base = `/v1/companies/${companyId}`;
     await signIn(owner, 'ian@radd.co.ke', 'Nairobi rains in November');
     roles.push({ name: 'Owner', grants: grantsOf('Owner'), isOwner: true, linked: false, c: owner, id: signup.body.userId });
+    // The company holds goods, so the stock and purchasing grants are live (they count for nothing until then).
+    expect((await owner.req('PUT', `${base}/stock/settings`, { enabled: true })).status).toBe(200);
 
     await pg.query(`insert into roles (company_id, name) values ($1, 'Project lead')`, [companyId]);
     for (const g of CUSTOM) {
@@ -129,6 +131,7 @@ describe('the access matrix', () => {
       ['Sales', 'Sales', grantsOf('Sales')],
       ['Billing', 'Billing', grantsOf('Billing')],
       ['Purchases', 'Purchases', grantsOf('Purchases')],
+      ['Storekeeper', 'Storekeeper', grantsOf('Storekeeper')],
       ['Project manager', 'Project manager', grantsOf('Project manager')],
       ['Project lead', 'Project lead', new Set(CUSTOM)],
     ];
@@ -313,6 +316,24 @@ describe('the access matrix', () => {
     ['PUT', `/credit-notes/${X}/etims-number`, 'invoices:edit', {}],
     // Money accounts (Gate 2, G2-01): seen with money in or banking; added and changed by the company's owner alone.
     ['GET', '/money-accounts', { any: ['payments:view', 'banking:view'] }], ['POST', '/money-accounts', 'owner', {}], ['PUT', `/money-accounts/${X}`, 'owner', {}],
+    // Goods and stock (0028). Whether the company holds goods: read by everyone, switched by company-settings admins.
+    ['GET', '/stock/settings', 'member'], ['PUT', '/stock/settings', 'settings:edit', { enabled: 'maybe' }],
+    ['GET', '/stock/items', 'inventory:view'], ['GET', `/stock/items/${X}`, 'inventory:view'], ['POST', '/stock/items', 'inventory:edit', {}],
+    ['PUT', `/stock/items/${X}`, 'inventory:edit', {}],
+    ['GET', '/stock/locations', 'inventory:view'], ['POST', '/stock/locations', 'inventory:edit', {}], ['PUT', `/stock/locations/${X}`, 'inventory:edit', {}],
+    ['GET', '/stock/movements', 'inventory:view'], ['POST', '/stock/transfers', 'inventory:create', {}],
+    // Opening stock: the company's owner alone, like every opening balance.
+    ['POST', '/stock/opening', 'owner', {}],
+    ['GET', '/stock/counts', 'inventory:view'], ['GET', `/stock/counts/${X}`, 'inventory:view'], ['POST', '/stock/counts', 'inventory:create', {}],
+    ['PUT', `/stock/counts/${X}`, 'inventory:create', {}], ['POST', `/stock/counts/${X}/submit`, 'inventory:create'], ['POST', `/stock/counts/${X}/cancel`, 'inventory:create'],
+    ['POST', `/stock/counts/${X}/decision`, 'inventory:approve', {}],
+    // Receiving is the storekeeper's (quantities only); purchase orders, with their prices, are the buyer's.
+    ['GET', '/stock/receiving', 'inventory:create'], ['POST', `/purchase-orders/${X}/receipts`, 'inventory:create', {}],
+    ['GET', '/purchase-orders', 'purchasing:view'], ['GET', '/purchase-orders/options', 'purchasing:create'], ['GET', `/purchase-orders/${X}`, 'purchasing:view'],
+    ['POST', '/purchase-orders', 'purchasing:create', {}], ['PUT', `/purchase-orders/${X}`, 'purchasing:create', {}],
+    ['POST', `/purchase-orders/${X}/approve`, 'purchasing:approve'], ['POST', `/purchase-orders/${X}/send`, 'purchasing:create'],
+    ['POST', `/purchase-orders/${X}/cancel`, 'purchasing:create', {}], ['POST', `/purchase-orders/${X}/bill`, { all: ['bills:create', 'purchasing:view'] }, {}],
+    ['POST', `/bills/${X}/match-approval`, 'purchasing:approve', {}],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
@@ -379,6 +400,9 @@ describe('the access matrix', () => {
     settingsSecurity: null, settingsKeyboard: null, settingsCompany: ['GET', '/settings/company'], settingsLook: ['GET', '/settings/look'],
     settingsTeam: ['GET', '/team'], settingsRoles: ['GET', '/roles'], settingsLimits: ['GET', '/approval-limits'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
     settingsPayments: ['GET', '/settings/payments'], settingsEtims: ['GET', '/settings/etims'], etimsQueue: ['GET', '/etims/submissions'],
+    purchaseOrders: ['GET', '/purchase-orders'], newPurchaseOrder: ['POST', '/purchase-orders', {}], stock: ['GET', '/stock/items'],
+    newStockItem: ['POST', '/stock/items', {}], stockReceive: ['GET', '/stock/receiving'], stockCounts: ['GET', '/stock/counts'],
+    stockMovements: ['GET', '/stock/movements'], stockLocations: ['GET', '/stock/locations'],
   };
   const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
 
@@ -413,11 +437,13 @@ describe('the access matrix', () => {
     expect(rail('Sales')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'My tasks /tasks']);
     expect(rail('HR')).toEqual(['Home ', 'People /people', 'My tasks /tasks']);
     // No pay, people or pipeline for the Accountant (Kenya Data Protection Act minimisation; 17 Dec 2026).
-    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Clients /clients', 'Projects /projects', 'Reports /reports']);
+    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'Projects /projects', 'Reports /reports']);
     expect(rail('Billing')).toEqual(['Home ', 'Sales /invoices', 'Clients /clients', 'Projects /projects']);
-    expect(rail('Purchases')).toEqual(['Home ', 'Spend /spend', 'My tasks /tasks']);
+    expect(rail('Purchases')).toEqual(['Home ', 'Spend /spend', 'Stock /stock', 'My tasks /tasks']);
+    // The storekeeper has the store and nothing of the books.
+    expect(rail('Storekeeper')).toEqual(['Home ', 'Stock /stock', 'My tasks /tasks']);
     expect(rail('Project manager')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'Projects /projects']);
-    expect(rail('Viewer')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Clients /clients', 'My tasks /tasks', 'Reports /reports']);
+    expect(rail('Viewer')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'My tasks /tasks', 'Reports /reports']);
     expect(rail('Project lead')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'Projects /projects']);
   });
 

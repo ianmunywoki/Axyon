@@ -1234,3 +1234,82 @@ Ian, 17 Dec 2026 (Approvals AP-015): "Build everything that is in waiting." Part
   - The CI service image is pinned by hand to the one `deploy/docker-compose.yml` uses; move both together.
   - 0027 also re-states the checks on `document_events.kind` and `doc_type`: a later migration that changes them keeps this one's values.
   - One test on main has failed since 21 Dec 2026, apart from this change: `sales-sharing-team.test.ts` accepts a quote that expires on 20 Dec, and the database's accept function reads the real date. It needs one fix on main.
+
+## 2026-12-22 · Products and stock, with purchase orders
+
+Brief W1-D. Ian, 17 Dec 2026: "organizations that have inventory. How can we go about that? … this has to be a one-stop business management suite." Migration 0028.
+
+- **A switch, off by default.** Settings › Company details: "We sell or hold goods".
+  - While it is off, nobody in the company holds the `inventory` or `purchasing` rights, so every stock route answers 403 and no page, tab, role area or limit about goods is shown. A services firm sees no change.
+  - Switching on makes one location, "Main store", and asks for the valuation method.
+- **One catalogue.** A catalogue item is now a service, a stocked item or a non-stocked item.
+  - Stocked items have a SKU, unit, sale and purchase price, VAT, income, inventory and cost accounts, a reorder level and quantity, and optional batch, expiry and serial tracking.
+  - The KRA classification fields live on the same table and come from pull request 47 (`etims_item_class` and the rest, the `KraItemCodes` shape). This branch adds no second set.
+  - An item's kind and tracking can't change once it has moved.
+- **Locations.** Stock is held per item per location: a store, a shop, a vehicle, a site. A location with stock in it can't be closed.
+- **Movements never change.** Every received, sold, transferred, adjusted, counted or returned quantity is one row; the role can read and insert, nothing else.
+  - Quantities are whole thousandths, so 2.5 kg is exact. Values are cents.
+  - Stock below zero is refused by the API and by a database trigger, unless the company allows it (off by default; owner only).
+  - A deferred database check proves, at commit, that the value held per item equals the sum of its movements.
+- **Valuation.** Weighted average by default, or first in first out; chosen per company and fixed at the first movement. Last in first out is not offered: IFRS for SMEs does not permit it.
+  - With batches, the earliest expiry goes first.
+  - The engine is pure code in `packages/ledger/src/stock.ts`, with no database in it.
+- **Postings, all through `postEntry`, source `stock`.**
+  - Goods received: Dr 1200 Inventory, Cr 2005 Goods received not invoiced.
+  - Supplier's bill against an order: Dr 2005, Dr VAT, Cr Payables. The bill clears what the receipt put there.
+  - Sale: Dr 5050 Cost of goods sold, Cr 1200, at the cost the method gives, when the invoice is issued. A credit note brings goods back at the cost they left at.
+  - Count differences and write-offs: 5060 Stock adjustments and losses.
+  - Opening stock: Dr 1200, Cr 3400 Opening balance equity. Owner only.
+  - Locked periods are refused, also for moves that post nothing (a transfer).
+  - New accounts 2005, 4050 Revenue: sale of goods, 5050 and 5060 are in the chart and added to existing companies.
+- **Purchase orders.** Draft → approved → sent → part received or received → billed. Cancelled with a reason.
+  - The person who raised an order can't approve it, in the API and in the database. The owner is excepted, as for journals.
+  - Goods are received against an approved order, by the Storekeeper, who sees quantities and no prices. Receiving more than was ordered is refused.
+  - **Three-way match.** A bill raised from an order is compared with the order and the receipts, line by line. Three flags: the price differs, more billed than received, more billed than ordered. Any flag holds the bill: it can't be paid until someone with `purchasing:approve`, other than the person who entered it, approves it with a note. The hold is in the API and in a database trigger on payments.
+  - No tolerance: one cent or one unit of difference raises the flag.
+  - A price difference, and VAT that can't be claimed, go to the item's cost account, not back into stock value.
+- **Counts.** Start a count for a location, enter what is there, hand it in, approve it.
+  - Differences post only on approval, at cost on the day.
+  - Over the `stock_adjustment` limit (KES 10,000 unless the company sets another), someone other than the counter must approve, in the API and in the database. The owner is excepted. The limit is tested on the total value of differences, up or down, at hand-in.
+- **Approval limits** now accept three keys: `journal`, `stock_adjustment`, `asset_capitalisation`. A company sees only the limits it uses.
+- **Permissions.** `inventory` (view, create, edit, approve) and `purchasing` (view, create, approve).
+  - New standard role **Storekeeper**: receives, counts, moves. No approvals, no prices.
+  - Purchases raises orders and sees stock. Accountant views both. Viewer sees stock. The owner approves.
+  - Money (cost, value, prices) is shown to people who can edit or approve stock, see reports or see purchase orders. Others get quantities.
+  - Three duty pairs: approving your own orders (stopped), approving your own counts (watched; the limit decides), ordering and receiving (watched).
+- **One visual.** The Stock page shows days of stock left per item, from the last 90 days' sales, linked to the table below. Items at or under their reorder level are marked. No tiles, no pie.
+- **Home** shows orders to approve, bills that don't match their order, and counts waiting.
+- **Journal source types.** The constraint and `SourceType` are set to the list agreed for migrations 0027, 0028 and 0029, so whichever lands last drops nothing. All 13 values on main are in it.
+
+**Sources**
+- IFRS Foundation, "IFRS for SMEs Accounting Standard, Educational Module 13: Inventories" (2026), https://www.ifrs.org/content/dam/ifrs/supporting-implementation/smes/2026-modules/module-13.pdf, checked 17 Dec 2026. Paragraph 13.18 (first in first out or weighted average; last in first out not permitted), 13.6 (cost of purchase includes taxes that can't be recovered), 13.20 (carrying amount expensed when sold), 13.19 (impairment).
+- Separation of duties between raising, approving and receiving follows the roles decision of 17 Dec 2026 above (NIST SP 800-53 AC-5, ISO/IEC 27001 A.5.3).
+
+**Tests.** 918 before. Added: 9 on the valuation engine, 23 on the API and database (each posting, both methods, approvals in both layers, the three-way match, stock below zero, another company, permissions), 6 on the web helpers; 31 routes and 8 pages in the access matrix; the upgrade backfill.
+
+**Not verified**
+- The pages were not opened in a browser. They typecheck and build.
+- The tests run on PGlite, not PostgreSQL 17. The deferred constraint triggers are standard, but have only run there.
+- No accountant has reviewed the postings.
+- One older test fails on main since 21 Dec 2026, and so here: `sales-sharing-team.test.ts`, "lets the client accept once". Its quote is valid to 20 Dec 2026 and the database function reads the real clock. Nothing in this branch touches it. It needs its own small fix.
+
+**For Ian**
+- Price differences and unclaimable VAT on a bill go to cost of sales, not into stock value. That is the simpler of two accepted treatments; the standard counts unrecoverable tax as cost of purchase. Your accountant should confirm.
+- No tolerance on the match, and no receiving above the order. Both are strict on purpose; say if a small tolerance is wanted.
+- The Storekeeper role is created for every company, but shows only where goods are switched on.
+- Purchase orders exist only for companies that hold goods. There is no amount limit on orders yet.
+
+**For Theo (merging with 0027 and 0029)**
+- `SourceType`, `ACCOUNTS`, `LIMIT_KEYS` and `limitsInUse`, `MODULES`, the access matrix and `lib/access.ts` each need both branches' lines.
+- `catalogue_items_id_company` is made with `if not exists`.
+- Once pull request 47 is in, put its `KraItemCodes` fields on the item form.
+
+**Still to do**
+- KRA classification on the item form (after 47).
+- Choosing serial numbers on an invoice line, and the location per invoice, in the invoice form. The API takes both.
+- Capitalising price differences into stock value.
+- A purchase order document to send (PDF).
+- Reorder suggestions that raise a draft order.
+- Landed costs, more than one unit per item, assemblies, write-downs to net realisable value.
+- The profit and loss label "Cost of delivering services" should read well for goods companies.
+- Sample data for a goods company.

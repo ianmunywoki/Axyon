@@ -9,3 +9,4 @@ export * from './rules/kenya.js';
 export * from './chart/kenya-services.js';
 export * from './rules/kenya-holidays.js';
 export * from './rules/kenya-payroll.js';
+export * from './stock.js';
