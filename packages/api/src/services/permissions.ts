@@ -1,7 +1,7 @@
 import type { Sql } from '../db.js';
 import { forbidden, notFound } from '../errors.js';
 
-export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills', 'pettycash', 'claims', 'hr', 'payroll', 'crm', 'projects', 'controls'] as const;
+export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills', 'pettycash', 'claims', 'hr', 'payroll', 'crm', 'projects', 'controls', 'banking'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -41,6 +41,10 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       ['projects', 'view'],
       // Proposing a change to an approval limit; a second person (the owner by default) co-signs it.
       ['controls', 'edit'],
+      // The bank side of the books (Gate 2): seeing the money accounts now; bringing in statements and
+      // matching them as those parts arrive. Marking a period as checked against the bank (approve)
+      // stays with the owner, and so does adding or changing a money account.
+      ['banking', 'view'], ['banking', 'create'], ['banking', 'edit'],
     ],
   },
   // Sales invoices only (accounts receivable): quotes, invoices, clients, and billing a project's time.
@@ -67,7 +71,7 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
   // Read-only books for an auditor, adviser or investor. No pipeline, projects, people or pay.
   {
     name: 'Viewer',
-    grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['bills', 'view'], ['pettycash', 'view'], ['claims', 'view'], ['journals', 'view'], ['reports', 'view']],
+    grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['bills', 'view'], ['pettycash', 'view'], ['claims', 'view'], ['journals', 'view'], ['reports', 'view'], ['banking', 'view']],
   },
   // No permissions: a seat for an employee who only sees their own record, payslips and leave.
   { name: 'Employee', grants: [] },
@@ -94,10 +98,12 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   settings: ['edit'],
   users: ['view', 'create', 'edit', 'delete'],
   controls: ['edit', 'approve'],
+  // Importing and matching statements, and checking against the bank, are offered as they are built.
+  banking: ['view'],
 };
 
 /** Held by standard roles but checked nowhere yet. Kept as they are when the owner edits a role. */
-export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'];
+export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit', 'banking:create', 'banking:edit'];
 
 /**
  * Pairs of grants that let one person do both sides of a job (separation of duties). `stopped`: Axyon

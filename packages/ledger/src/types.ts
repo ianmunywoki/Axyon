@@ -53,7 +53,12 @@ export type SourceType =
   /** Money moved between the company's own cash accounts (a petty cash top-up). */
   | 'transfer'
   /** Paying a staff member's approved expense claim. */
-  | 'expense_claim';
+  | 'expense_claim'
+  /** Gate 2 (design 3.2): money in that is not for an invoice, a bank's charge, a refund to a client, and a client's credit used on an invoice. */
+  | 'other_receipt'
+  | 'bank_charge'
+  | 'refund'
+  | 'credit_applied';
 
 export interface Source {
   type: SourceType;

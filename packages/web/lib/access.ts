@@ -141,6 +141,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   settings: { area: 'Company settings', actions: { edit: 'Change company details, and bring in data' } },
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
   controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
+  banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts' } },
 };
 const ACTION_ORDER = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 
@@ -149,7 +150,7 @@ const ACTION_ORDER = ['view', 'create', 'edit', 'approve', 'export', 'delete', '
  * anyone may claim expenses, and a claim is never edited. Left out of a role's description, so the
  * page never promises what Axyon can't do (or suggests a role is needed for what everyone may do).
  */
-export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'];
+export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit', 'banking:create', 'banking:edit'];
 
 /** Everyone has these, whatever their role. */
 export const EVERYONE_CAN = [
@@ -162,7 +163,7 @@ export const EVERYONE_CAN = [
 export const OWNER_ALONE = [
   'Change what each role can do',
   'Change the brand (or appoint a brand manager to)',
-  'Set up online payments',
+  'Set up online payments, and add or change money accounts',
   'Reopen locked books, and bring in opening balances',
   'Link an employee’s sign-in to their record',
 ];
@@ -170,7 +171,7 @@ export const OWNER_ALONE = [
 /** One line for each standard role, shown wherever a role is chosen. */
 export const ROLE_SUMMARY: Record<string, string> = {
   Owner: 'Everything. A few things stay with the company’s owner alone.',
-  Accountant: 'The books: sales, money in, spend, petty cash, claims, journals and month-end, and proposing limit changes. Not people’s pay.',
+  Accountant: 'The books: sales, money in and the money accounts, spend, petty cash, claims, journals and month-end, and proposing limit changes. Not people’s pay.',
   Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant.',
   Purchases: 'Recording supplier bills and adding suppliers. Paying them stays with the owner.',
   HR: 'Employee records and leave, and preparing payroll. Approving pay stays with the owner.',

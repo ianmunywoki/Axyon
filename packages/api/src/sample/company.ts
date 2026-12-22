@@ -12,6 +12,7 @@ import { convertQuote, createQuote, respondToQuote } from '../services/quotes.js
 import { getOrCreateLink, publicDocument, publicRespondQuote, recordShared } from '../services/sharing.js';
 import { invite } from '../services/team.js';
 import { createBill, createSupplier, payBill } from '../services/bills.js';
+import { seedMoneyAccounts } from '../services/money-accounts.js';
 import { updateMpesa, updatePaystack } from '../services/payments.js';
 import { SYSTEM_ROLES, type Actor } from '../services/permissions.js';
 import { lockPeriod, postJournal, recordCertificate, reviewAccount } from '../services/reports.js';
@@ -150,6 +151,7 @@ export async function createSampleCompany(pg: PGlite, deps: Deps, owner: Owner, 
       await tx.query(`insert into accounts (company_id, code, name, type, statement_line, is_contra) values ($1, $2, $3, $4, $5, $6)`,
         [ids.company, a.code, a.name, a.type, a.statementLine, a.contra ?? false]);
     }
+    await seedMoneyAccounts(tx as unknown as Sql, ids.company);
     await tx.query(
       `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, $2::uuid, 'company.created', 'company', $3, '{"sample": true}')`,
       [ids.company, owner.id, ids.company],

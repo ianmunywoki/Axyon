@@ -127,6 +127,8 @@ export interface ReceivedItem {
   recordedBy: string | null;
   online: boolean;
   reversed: { at: string; by: string | null; reason: string | null } | null;
+  /** The money this row is part of: its whole amount, and how many invoices it paid (one transfer can pay several). */
+  arrival?: { id: string; amount: number; invoices: number } | null;
 }
 
 export interface ReceivedList {

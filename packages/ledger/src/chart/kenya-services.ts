@@ -46,6 +46,9 @@ const ROWS: Row[] = [
   ['2010', 'Accrued expenses', 'liability', 'Trade and other payables'],
   ['2020', 'Unearned revenue', 'liability', 'Contract liabilities'],
   ['2025', 'Client credits carried forward', 'liability', 'Contract liabilities'],
+  // Added 17 Dec 2026 (Gate 2 design, 3.2): money that has arrived and nobody can yet say what for.
+  // Where it sits at year end is for the accountant to confirm.
+  ['2030', 'Money received, not yet identified', 'liability', 'Trade and other payables'],
   ['2100', 'Output VAT', 'liability', 'VAT payable'],
   ['2105', 'VAT payable', 'liability', 'Other payables'],
   ['2110', 'Withholding income tax payable', 'liability', 'Other payables'],
@@ -79,6 +82,7 @@ const ROWS: Row[] = [
   ['4510', 'Exchange gains, realised', 'revenue', 'Other gains'],
   ['4515', 'Exchange gains, unrealised', 'revenue', 'Other gains'],
   ['4520', 'Gain on disposal of assets', 'revenue', 'Other gains'],
+  ['4590', 'Other income', 'revenue', 'Other income'],
   ['5000', 'Direct staff costs', 'expense', 'Cost of services'],
   ['5010', 'Subcontractors and freelancers', 'expense', 'Cost of services'],
   ['5020', 'Software and cloud for client delivery', 'expense', 'Cost of services'],
@@ -141,6 +145,8 @@ export const ACCOUNTS = {
   inputVat: '1160',
   payables: '2000',
   clientCredits: '2025',
+  unidentifiedReceipts: '2030',
+  otherIncome: '4590',
   outputVat: '2100',
   whtPayable: '2110',
   paymentProcessingFees: '6320',
