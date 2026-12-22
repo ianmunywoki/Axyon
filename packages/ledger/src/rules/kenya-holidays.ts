@@ -143,6 +143,20 @@ function assertCovered(date: string): void {
   }
 }
 
+/**
+ * One year's public holidays, in date order: the one function for anything that needs the list
+ * (the housing levy's due date today; leave and the service desk's working hours next). Where each
+ * day comes from is in `KENYA_HOLIDAY_SOURCES`, and days expected but not yet gazetted are in
+ * `KENYA_HOLIDAYS_PENDING` and are not in the answer. Refuses a year the list does not cover, so
+ * nobody counts working days against an empty list.
+ */
+export function kenyaPublicHolidays(year: number): readonly PublicHoliday[] {
+  if (!Number.isInteger(year) || !KENYA_HOLIDAY_YEARS.includes(year)) {
+    throw new LedgerError('NO_RULE_PACK', `Axyon has no list of Kenyan public holidays for ${String(year).slice(0, 12)}`);
+  }
+  return KENYA_PUBLIC_HOLIDAYS.filter((h) => h.date.startsWith(`${year}-`));
+}
+
 /** The public holiday on a date, if there is one. Refuses a year the list does not cover. */
 export function kenyanPublicHoliday(date: string): PublicHoliday | null {
   assertCovered(date);

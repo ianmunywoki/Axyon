@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   KENYA_HOLIDAYS_PENDING, KENYA_HOLIDAY_SOURCES, KENYA_HOLIDAY_YEARS, KENYA_PAYROLL_RULE_PACKS, KENYA_PUBLIC_HOLIDAYS, KENYA_SERVICES_CHART, Ledger, calculatePay,
-  housingLevyReturnTotal, isKenyanWorkingDay, kenyanPublicHoliday, kes, nthKenyanWorkingDay, payeOnSecondaryEmployment, payrollDueDates, payrollEntry,
+  housingLevyReturnTotal, isKenyanWorkingDay, kenyaPublicHolidays, kenyanPublicHoliday, kes, nthKenyanWorkingDay, payeOnSecondaryEmployment, payrollDueDates, payrollEntry,
   payrollPaymentEntry, payrollRulesFor,
 } from '../src/index.js';
 
@@ -243,6 +243,20 @@ describe('Kenyan public holidays, 2026 and 2027', () => {
     // 2027's Idd days and election day are expected, not certain: listed as pending, and still working days.
     expect(KENYA_HOLIDAYS_PENDING.join(' ')).toMatch(/Idd-ul-Fitr.*Idd-ul-Adha.*10 August 2027/);
     for (const d of ['2027-03-09', '2027-03-10', '2027-05-17', '2027-08-10']) expect(isKenyanWorkingDay(d), d).toBe(true);
+  });
+
+  it('gives one year’s list through kenyaPublicHolidays(year), and refuses a year it has no list for', () => {
+    const y2026 = kenyaPublicHolidays(2026);
+    expect(y2026).toHaveLength(12);
+    expect(y2026.map((h) => h.date)).toEqual([...y2026.map((h) => h.date)].sort());
+    expect(y2026.every((h) => h.date.startsWith('2026-'))).toBe(true);
+    expect(kenyaPublicHolidays(2027)).toHaveLength(13);
+    // Together they are the whole list, so nothing is counted twice or left out.
+    expect([...kenyaPublicHolidays(2026), ...kenyaPublicHolidays(2027)]).toEqual([...KENYA_PUBLIC_HOLIDAYS]);
+    // The list and "is it a working day" agree.
+    for (const h of kenyaPublicHolidays(2027)) expect(isKenyanWorkingDay(h.date), h.date).toBe(false);
+    for (const year of [2025, 2028, 2026.5, Number.NaN]) expect(() => kenyaPublicHolidays(year), String(year)).toThrowError(/no list of Kenyan public holidays/);
+    expect(KENYA_HOLIDAY_SOURCES.length).toBeGreaterThan(0);
   });
 
   it('a holiday on a Sunday gives the Monday; one on a Saturday gives nothing', () => {
