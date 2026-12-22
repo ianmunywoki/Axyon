@@ -20,6 +20,9 @@ import { isBaseUrl, isKraUrl, isVerifyTemplate, kraTime, saleRequest, verifyUrl 
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 let clock = Date.parse('2026-12-17T08:00:00Z');
+// A queued row and a credit note are stamped by the database's own clock, which a test can't set:
+// the day they fall on is the real day in Kenya, whatever day the suite runs.
+const realKenyaDay = () => new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10);
 let pg: PGlite;
 let app: FastifyInstance;
 let deps: Deps;
@@ -451,7 +454,7 @@ describe('eTIMS', () => {
     expect(await home(accountant.c)).toMatchObject({ count: 1, failed: 1 });
     for (const who of [billing, viewer]) expect(await home(who.c)).toBeUndefined();
     const list = await viewer.c.get(`${base}/etims/submissions`);
-    expect(list.body).toMatchObject({ mode: 'sandbox', canSend: false, summary: { waiting: 0, failed: 1, sent: 0, sentToday: 0 }, days: [{ day: '2026-12-17', sent: 0, waiting: 1 }] });
+    expect(list.body).toMatchObject({ mode: 'sandbox', canSend: false, summary: { waiting: 0, failed: 1, sent: 0, sentToday: 0 }, days: [{ day: realKenyaDay(), sent: 0, waiting: 1 }] });
     expect(list.body.submissions).toHaveLength(1);
     expect(list.body.submissions[0]).toMatchObject({ document: first.number, client: 'Pwani Hotels', gross: 12_100_000, status: 'queued', lastErrorCode: 'NEEDS_ITEM_CODES', nextAttemptAt: null });
     expect((await billing.c.get(`${base}/etims/submissions`)).body.canSend).toBe(true);
@@ -515,7 +518,7 @@ describe('eTIMS', () => {
     expect(await sendEtimsQueue(deps, companyId, { only: row!.id, manual: true })).toEqual({ sent: 0, failed: 0, results: [] });
     expect(seen.length).toBe(after);
     expect((await owner.get(`${base}/home`)).body.attention.find((x: { kind: string }) => x.kind === 'etims_waiting')).toBeUndefined();
-    expect((await owner.get(`${base}/etims/submissions?status=sent`)).body).toMatchObject({ summary: { sent: 1, sentToday: 1, failed: 0 }, days: [{ day: '2026-12-17', sent: 1, waiting: 0 }] });
+    expect((await owner.get(`${base}/etims/submissions?status=sent`)).body).toMatchObject({ summary: { sent: 1, sentToday: 1, failed: 0 }, days: [{ day: realKenyaDay(), sent: 1, waiting: 0 }] });
   });
 
   it('keeps a failure queued in plain words: what a person must fix waits, KRA’s own trouble is tried again', async () => {
@@ -603,7 +606,8 @@ describe('eTIMS', () => {
     expect(s!.body).toMatchObject({ rcptTyCd: 'S', invcNo: Number(sale!.invc_no), orgInvcNo: 0 });
     expect(c!.body).toMatchObject({ rcptTyCd: 'R', trdInvcNo: note.body.number, invcNo: Number(credit!.invc_no), orgInvcNo: Number(sale!.invc_no), rfdRsnCd: '06',
       taxblAmtB: 11600, taxAmtB: 1600, totAmt: 11600, totItemCnt: 1 });
-    expect(c!.body.rfdDt).toMatch(/^2026121[78]\d{6}$/);
+    expect(c!.body.rfdDt).toMatch(/^\d{14}$/);
+    expect(Math.abs(Date.parse(`${c!.body.rfdDt.slice(0, 4)}-${c!.body.rfdDt.slice(4, 6)}-${c!.body.rfdDt.slice(6, 8)}`) - Date.parse(realKenyaDay()))).toBeLessThanOrEqual(86_400_000);
     expect(c!.body.itemList[0]).toMatchObject({ itemCd: 'KE3NTU0000003', itemNm: 'Website build', qty: 1, prc: 11600, taxTyCd: 'B' });
     // On the credit note and its client link.
     expect((await viewer.c.get(`${base}/credit-notes/${note.body.id}`)).body.etims.submission).toMatchObject({ status: 'sent', kind: 'credit_note', control: { sdcId: 'KRACU0100000001' } });
