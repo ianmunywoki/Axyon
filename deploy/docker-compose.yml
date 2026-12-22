@@ -117,6 +117,7 @@ services:
       # Clients paying online (Paystack, the M-Pesa prompt): off unless deploy/.env says on. While
       # off, the public pay routes and both webhooks are not served and no provider keys can be saved.
       AXYON_ONLINE_PAYMENTS: ${AXYON_ONLINE_PAYMENTS:-off}
+      AXYON_WORKER: ${AXYON_WORKER:-on}
       # AXYON_PAYMENTS_DEMO must never be set here: the API refuses to start if it is.
     networks:
       backend: {}

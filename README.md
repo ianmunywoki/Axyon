@@ -35,7 +35,7 @@ npm run dev:web   # web app on http://localhost:3000
 
 Open http://localhost:3000, start a trial, scan the code with your authenticator app, and issue an invoice.
 
-To run the API against a real PostgreSQL: create the roles with `deploy/postgres/bootstrap.sql`, apply the migrations as the schema owner, then start the API as its own login role (`NOINHERIT`, a member of `axyon_app`, `axyon_auth`, `axyon_provisioner` and `axyon_public`):
+To run the API against a real PostgreSQL: create the roles with `deploy/postgres/bootstrap.sql`, apply the migrations as the schema owner, then start the API as its own login role (`NOINHERIT`, a member of `axyon_app`, `axyon_auth`, `axyon_provisioner`, `axyon_public` and `axyon_worker`):
 
 ```bash
 npm run build
