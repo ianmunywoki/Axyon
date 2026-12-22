@@ -201,7 +201,7 @@ async function addStock(ctx: SeedContext, switchOn: boolean): Promise<boolean> {
     { itemId: router, locationId: main, quantity: 4, unitCost: 550_000, serials: ['RTR1200-0041', 'RTR1200-0042', 'RTR1200-0043', 'RTR1200-0044'] },
     { itemId: monitor, locationId: main, quantity: 3, unitCost: 1_520_000, serials: ['MON24-A7731', 'MON24-A7732', 'MON24-A7733'] },
     { itemId: ups, locationId: main, quantity: 5, unitCost: 700_000 },
-    { itemId: antivirus, locationId: shop, quantity: 40, unitCost: 205_000, batch: 'AV-2026-11', expiresOn: d.ahead(300) },
+    { itemId: antivirus, locationId: main, quantity: 40, unitCost: 205_000, batch: 'AV-2026-11', expiresOn: d.ahead(300) },
     { itemId: hdmi, locationId: shop, quantity: 30, unitCost: 50_000 }, { itemId: hdmi, locationId: main, quantity: 40, unitCost: 50_000 },
     { itemId: bag, locationId: shop, quantity: 8, unitCost: 225_000 },
   ] }));
