@@ -19,7 +19,7 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 | 7 · Wave 3 shared ground and Automation | Done |
 | 8 · Report builder and budgets | Done |
 | 9 · AI agents | Done |
-| 10 · Plans and billing for tenants | Skeleton only (Appendix A) |
+| 10 · Plans and billing for tenants | Done |
 | 11 · Importers | Skeleton only (Appendix A) |
 | 12 to 15 · Plans, review, decisions, risks | Not started (Appendix B.6 says how) |
 | 16 and 17 · Not verified, sources | Done |
@@ -1291,7 +1291,205 @@ One builder: **10 days**.
 ---
 
 
-<!-- S10 -->
+## 10. Wave 3 · Plans and billing for tenants (SaaS launch)
+
+### 10.1 The prices, and what is assumed
+
+From Ian's project notes:
+
+| Plan | Price | Users included |
+| --- | --- | --- |
+| Starter | KES 4,900 | 3 |
+| Growth | KES 14,900 | 5 |
+| Business | KES 39,000 | 10 |
+| Enterprise | from KES 150,000 | agreed per tenant |
+
+Payroll: KES 250 per employee. Self-service staff are free. Billed yearly by default; monthly costs 20% more. Founding tenants get 25% off for 24 months. One month's trial.
+
+**Assumed, for Ian to confirm (W3-D11)**: each price is per month; "yearly" means twelve months paid up front; prices are before VAT. Worked example on those assumptions: Growth, yearly, founding: 14,900 × 12 × 0.75 = KES 134,100 for the year, plus VAT if RADD charges it. Growth, monthly: 14,900 × 1.2 = KES 17,880 a month.
+
+The price list is data (`plans`), versioned by date, never in code. A tenant keeps the prices it signed up on until its term renews.
+
+### 10.2 Scope
+
+- **In the first build**: plans and terms; counting seats and payroll employees; tenant invoices issued from RADD's own Axyon company; paying by the invoice's link (M-Pesa prompt or card) and by a card kept on file; reminders, past due and suspension; data export; a setup wizard for a new company; the platform admin's view, with access to a tenant only by the tenant's own grant or an audited break-glass.
+- **Deferred**: changing plan mid-term with part-refunds (an upgrade takes effect at once and is billed pro rata; a downgrade waits for renewal); extra-seat add-ons (W3-D12); resellers; group reports across companies; several companies on one bill.
+
+### 10.3 The design choices
+
+1. **Tenant invoices are ordinary Axyon invoices in RADD's own company.** Each tenant is a client there. So numbering, eTIMS, receipts, statements, reminders, USD and the books all come from what is already built, and RADD's revenue from Axyon sits in RADD's ledger with no second system. `platform_settings.billing_company_id` names the company.
+   - **This needs RADD's company on the same server as the tenants at launch.** Today it is a private deployment on its own address (0010). Moving it is a planned step, not a code change (W3-D13).
+2. **A seat is an active member whose role holds at least one grant.** The Employee role with no grants is the free self-service seat. Agents are not seats. One Viewer seat for an outside accountant or auditor is free (the product plan promises it). Counting by grants, not by role name, means a custom role cannot dodge it.
+3. **Payroll is billed by use**: the number of distinct employees in pay runs approved in the month, times KES 250, invoiced monthly in arrears, whatever the billing cycle.
+4. **Suspension never destroys or hides a tenant's own data from its owner.** A suspended company can sign in, pay, and export. Nothing is deleted by dunning.
+5. **RADD staff cannot see inside a tenant unless the tenant's owner lets them in, or two platform admins break glass with a notice to the owner.** Either way, every page they open is in the tenant's own audit log.
+
+### 10.4 Data model
+
+Platform tables have **no company id**. They belong to a new database role, `axyon_platform`, and have forced row-level security with policies for that role only. The app role reaches them only through the definer functions named.
+
+| Table (part) | Key columns | Rules |
+| --- | --- | --- |
+| `platform_settings` (TB-1) | one row: `billing_company_id`, `billing_actor_user_id` (the system identity that issues tenant invoices), trial days (30), reminder days, grace days | Changed by a platform admin, audited in `platform_audit_log` |
+| `plans` (TB-1) | code, version, name, `price_minor` per month, `seats`, `effective_from`, active | Insert only. A new price is a new version |
+| `subscriptions` (exists, 0001 and 0009) | TB-1 adds: `plan_version`, cycle (`yearly`, `monthly`), `period_start`, `period_end`, `founding`, `discount_pct`, `discount_until`, `billing_client_id` (the tenant as a client of the billing company), `card_sealed` and `card_last4` (a Paystack authorisation, sealed; see 10.6), `card_consent_at`, `past_due_since`, `suspended_at`, `cancel_at` | `no_charge` rows are never billed, past due or suspended (the 0009 check stays). Status moves by the billing job and by the owner's own acts only |
+| `usage_counters` (TB-1) | subscription, month, kind (`seats_peak`, `payroll_employees`, `file_bytes`), quantity, counted at | Written by the worker through a definer function that returns **counts only** from the tenant's tables |
+| `tenant_invoices` (TB-2) | id, subscription, kind (`subscription`, `payroll`, `upgrade`), period, `billing_invoice_id`, amount, due date, status (`draft`, `issued`, `paid`, `void`), `paid_at` | Unique (subscription, kind, period): a period is billed once |
+| `dunning_events` (TB-2) | subscription, tenant invoice, step (`before_7`, `due`, `after_3`, `after_7`, `past_due`, `suspended`, `restored`), at, message id | Insert only |
+| `platform_staff` (TB-3) | `user_id`, role (`support`, `billing`, `admin`), added by, added at, removed at | Only on a server with `AXYON_PLATFORM_ADMIN=on`. Staff must have two-step sign-in on, and an address at RADD's domain |
+| `support_grants` (TB-3) | id, company, `granted_by` (the tenant's owner, or empty for break-glass), staff user, scope (`books`, `people`, `everything`; read-only always), reason (10 to 300), `expires_at` (at most 7 days; 4 hours for break-glass), `revoked_at`, `break_glass`, `second_admin_id` | The grant creates a real membership for the staff user with the read-only **Support** role and `memberships.expires_at` set (W3-00). Expiry is enforced by `app_can` and `loadActor`, not by a job alone |
+| `platform_audit_log` (TB-3) | id, staff user, action, target, detail, at | Insert only. Everything platform staff do |
+| `company_setup` (TB-4) | company, steps (json: which are done or skipped), `completed_at` | The wizard's memory |
+
+### 10.5 Permissions
+
+**Inside a tenant**
+
+| Action | Needs |
+| --- | --- |
+| See the plan, seats used and the tenant's bills | `settings:edit`, or the company's owner |
+| Change plan, cycle or card; cancel; export; grant support access | The company's owner. Export and a new card also need a current authenticator code |
+
+No new module for tenants. Two new standard roles exist for the platform's use: **Support** (read-only: every `view` grant in the granted scope, nothing else; given only by `grant_support_access`, never by a person) and, in the billing company only, **Billing service** (`invoices:view`, `invoices:create`, `clients:view`, `clients:create`), held by the system identity.
+
+**Platform staff**
+
+| Role | May |
+| --- | --- |
+| support | See the tenant list as counts and states; ask a tenant's owner for access; use a live grant |
+| billing | The above, plus see tenant invoices and dunning, issue drafted tenant invoices, restore a suspended tenant after payment |
+| admin | The above, plus plans and settings, add and remove staff, and break glass with a second admin |
+
+**Duties**: break-glass needs two different admins (check and guard); the staff member who asks is not the one who approves; tenant invoices drafted by the system are issued by the Accountant of the billing company for the first three months (W3-D14); nobody at RADD can change a tenant's roles, limits or data (Support is read-only by construction, and W3-00's `app_can` cannot be widened by a role).
+
+### 10.6 How billing runs
+
+1. **Sign-up** (the open platform's existing page) makes the workspace, subscription (`trialing`, trial end in 30 days) and company, as `provision.ts` does today, then opens the wizard.
+2. **Before the trial ends**, the owner picks a plan and cycle. The billing job creates the tenant as a client of the billing company (legal name, PIN, billing email) and issues the first invoice, due on the trial's last day.
+3. **Each period**: seven days before `period_end`, the job drafts the renewal invoice from the price list (plan price × months × cycle factor × discount while `discount_until` is ahead). On the first of each month it drafts the payroll invoice from `usage_counters`. Amounts are computed by the server from `plans` and the counters and nothing else.
+4. **Paying**: the invoice's own client link, with the M-Pesa prompt or card checkout that Gate 2 built, on RADD's Paystack account. A card payment can leave a reusable authorisation: Paystack's documentation says card authorisations can be charged again and mobile money ones cannot (S9, S10), so M-Pesa renewals always need the tenant to approve a prompt. The authorisation is sealed, bound to the subscription, kept only after the owner ticks "Keep this card for renewals", and charged only for invoices of this subscription. Three tries a day apart, then reminders only.
+5. **When the invoice is paid** in the billing company (the existing settle path), an event marks the tenant invoice paid and moves the period on.
+6. **Dunning**:
+
+| Day | What happens |
+| --- | --- |
+| 7 before due | A reminder to the owner and billing email, with the link |
+| Due | Another. The card on file, if any, is charged |
+| 3 and 7 after | Reminders |
+| 14 after | `past_due`: a banner for everyone ("This company's subscription is overdue. The owner can pay here.") |
+| 30 after | `suspended`: every member can sign in and sees "Pay to continue". The owner can pay, see bills and export. Every other write route answers `SUBSCRIPTION_SUSPENDED`. The worker stops this company's jobs except mail and billing |
+| On payment | Restored at once, by the job, with no person needed |
+
+7. **Seats**: inviting someone, or changing a role, that would take the company over its plan's seats is refused with "Your plan has 5 seats. Upgrade to add people." The check is in the service and in a guard on `memberships` that calls a definer function reading the plan.
+
+Where the checks sit: one function, `subscriptionState(companyId)`, called by `inCompany` once per request; and the guard above. `no_charge` companies always answer "active".
+
+### 10.7 The setup wizard
+
+Seven short steps, each skippable, each remembering its state; Home shows "3 of 7 done" until finished.
+
+| Step | What it sets | Uses |
+| --- | --- | --- |
+| Your company | Legal name, PIN, address, VAT registered or not | Settings › Company details |
+| What you do | Services, goods or both (switches stock on); divisions | 0028's company setting |
+| Your look | Logo, colour, letterhead | Settings › Look |
+| Where your money sits | Bank, M-Pesa and other money accounts | 0027's money accounts |
+| Bring in your records | Clients, unpaid invoices and bills, opening balances | Section 11 |
+| Your people | Invitations with roles, each role's plain summary shown | Settings › People |
+| Your plan | Plan, cycle, the trial's end date | 10.6 |
+
+### 10.8 Data export
+
+The owner, with a current authenticator code, opens Settings › Export. Each data set (clients, invoices, receipts, bills, journal lines, employees and pay runs when the owner ticks them, tasks, requests, and the rest) downloads as its own CSV through the one formula-safe helper, read as the owner under row-level security. "All files" streams one archive of the company's attachments with a list of names and hashes. Twice a day at most. One `data.exported` audit row per download, with the data set and row count, and a notice to the owner by email. Works while suspended.
+
+### 10.9 The platform admin's view, and access to tenants
+
+- **What staff see without any grant**: per tenant: legal name, plan, state, period end, seats used against seats, payroll employees last month, file space used, the date of the last sign-in, worker health, and tenant invoices with their states. All through `axyon_platform` functions that return these columns and nothing else.
+- **Support access, the normal way**: staff press "Ask for access" with a reason. The tenant's owner sees the request on Home and in email and chooses the scope and the time (default 24 hours, at most 7 days), or declines. Or the owner opens Settings › Support access and grants it unasked. `grant_support_access` then creates the time-boxed Support membership.
+- **While inside**: staff see a fixed banner ("You are viewing Mfano Ltd as Axyon support. Read-only. Ends 14:20."). Every request carries `via: support` and writes `support.viewed` to the tenant's audit log, one row per page per visit. The tenant's Settings › Support access lists who looked at what and when, and has "End access now".
+- **Break-glass** (no owner available, and a security incident or a legal order): one admin asks with a reason; a second admin approves; access is read-only for 4 hours; the tenant's owner is emailed at once and sees it on Home; both admins and the reason are in the tenant's audit log and in `platform_audit_log`.
+- **Never**: a platform route that reads tenant rows; a Support role that can write; access that ends only when a job runs.
+
+### 10.10 Security plan
+
+| Risk | Control |
+| --- | --- |
+| Platform staff read tenant data quietly | 10.9: no table access for `axyon_platform` beyond its own tables; counts-only functions, with a test that reads each function's output and fails on any column not listed; access only through a membership the tenant can see and end |
+| Support access that outlives its purpose | `memberships.expires_at` checked in `app_can` and `loadActor` on every request; the owner's "End access now"; at most 7 days |
+| A break-glass abused | Two admins, 4 hours, read-only, immediate notice, two audit logs. Home reminds RADD's owner monthly to review break-glass use |
+| One tenant's bill or card seen or charged by another | A tenant reads its bills through one definer function keyed on its own subscription; the card is sealed and bound to the subscription; charges are made only by the billing job for that subscription's invoices |
+| Amounts tampered with | Computed on the server from `plans` and `usage_counters`. Nothing in a request sets a price, a discount or a seat count |
+| Billed twice | Unique (subscription, kind, period); the job runs under the worker's single-runner lock |
+| A card charged without consent | `card_consent_at` required by a check; removing the card wipes it |
+| Dodging seats | Counted by grants, in a guard |
+| Suspension used to hold data hostage, or locking out RADD itself | Export and payment always work; `no_charge` is exempt in the database |
+| Export as a way to steal everything | The company's owner only, a fresh authenticator code, a daily limit, an audit row and an email each time |
+| Sign-up abuse | The existing sign-in throttle and domain rules; a trial company cannot send mail to more than 20 addresses a day until its first payment |
+| Webhooks for tenant payments | The existing Paystack path, unchanged: signature, re-read, settle once |
+
+### 10.11 How it connects
+
+- **Invoicing, eTIMS, receipts, USD, Paystack go-live** (wave 1 and section 3): tenant invoices are ordinary invoices. Billing cannot launch before G2-03 has made online payments right.
+- **Mail** (W2-01): reminders, kinds `dunning` and `support_access`.
+- **The worker**: jobs `billing_usage` (daily counts), `billing_cycle` (daily: draft, charge, dunning, suspend, restore), `support_expiry` (every 5 minutes: tidy expired memberships; the check itself does not wait for it).
+- **Payroll** (0016, 0025): the employee count comes from approved pay runs.
+- **Roles** (0024): seats; the Support role.
+- **Importers** (section 11): the wizard's fifth step.
+
+### 10.12 Screens
+
+| Page | What it shows | The picture |
+| --- | --- | --- |
+| Settings › Plan and billing (tenant) | The plan in a sentence ("Growth, paid yearly. 4 of 5 seats used. Renews 14 Mar 2027."), bills, the card, change plan | **Seats**: one mark per seat, filled when used, named on hover. Bills are a short table with none |
+| Settings › Support access (tenant) | Requests, live grants, what support opened, "End access now" | none |
+| Settings › Export (tenant) | The data sets and "All files" | none |
+| The wizard | One step a page, plain words, "Skip for now" | A quiet line of seven steps |
+| Platform › Companies (RADD staff) | The tenant list with state, plan, seats, period end | **Renewals ahead**: tenants as marks on a line of the next 90 days by period end; past due red |
+| Platform › Billing | Tenant invoices to issue, due, overdue | The same line, filtered |
+| Platform › Access log | Every grant and break-glass, by tenant | none |
+
+### 10.13 Build parts
+
+| Part | Builds | Days | Depends on | Migration | Review |
+| --- | --- | --- | --- | --- | --- |
+| TB-1 | `platform_settings`, `plans`, subscription terms, usage counting, `subscriptionState`, the seat guard, the tenant's Plan page | 2.5 | W3-00 | 0062 | Fable |
+| TB-2 | The billing identity and client, drafting and issuing tenant invoices, the card on file, the dunning ladder, suspension and restoring | 3.5 | TB-1, G2-03, W2-01 | 0063 | Fable |
+| TB-3 | The `axyon_platform` role and its functions, platform staff, the Companies and Billing pages, support grants, break-glass, the tenant's Support access page | 3 | TB-1 | 0064 | Fable |
+| TB-4 | The setup wizard | 2 | TB-1 | 0065 | Cheaper |
+| TB-5 | Data export | 1.5 | TB-1 | none | Fable |
+
+One builder: **12.5 days**. TB-4 and TB-5 can run beside TB-2 and TB-3 with a second builder.
+
+### 10.14 Tests that must exist
+
+- Prices: each plan, yearly and monthly, founding and not, the discount ending on its date, to the cent.
+- Seats: Employee with no grants is free; a custom role with one grant counts; the free Viewer seat; agents do not count; the invitation over the limit is refused in the API and against the guard.
+- Payroll use: employees counted once across two runs in a month.
+- A period is billed once with two workers (race test).
+- The ladder on a fixed clock: each step once, suspension at 30 days, restore on payment.
+- Suspended: writes refused across the access matrix; pay, bills and export work; `no_charge` never suspended.
+- The card: not kept without consent; sealed; never in a response; charged only for its own subscription.
+- `axyon_platform` cannot select from any tenant table; each platform function's output has only the listed columns.
+- Support: no access without a grant; read-only with one (every write route refused); ends at its time with no job run; "End access now"; `support.viewed` rows in the tenant's log.
+- Break-glass: one admin cannot; the owner is emailed; 4 hours.
+- A tenant sees only its own bills; another tenant's subscription id answers "not found".
+- Export: the owner and a code; the limit; the audit row; formula-safe cells.
+- The wizard remembers skipped steps; every step works alone.
+
+### 10.15 Decisions for Ian
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| W3-D11 | Prices are per month, yearly is twelve months up front, monthly is 20% more, all before VAT | **Confirm** |
+| W3-D12 | Over the plan's seats: refuse the invitation and offer the upgrade. No per-seat add-on price for now | **Yes** |
+| W3-D13 | At the SaaS launch, RADD's own company runs on the same server as the tenants, so tenant invoices are RADD's ordinary invoices | **Yes**. It needs a planned move of RADD's data, tested by dump and restore |
+| W3-D14 | Tenant invoices are drafted by the system from the price list. RADD's Accountant issues them in bulk for the first three months; after that they issue by themselves | **Yes** |
+| W3-D15 | Suspension at 30 days overdue; the owner can still pay and export; data is never deleted for non-payment without a separate decision by Ian | **Yes** |
+| W3-D16 | RADD staff see inside a tenant only by the owner's time-boxed, read-only grant; break-glass needs two admins and tells the owner at once | **Yes** |
+| W3-D17 | AI agents are not billed as seats, and one outside Viewer seat is free | **Yes** |
+
+---
+
 
 <!-- S11 -->
 
