@@ -6,6 +6,8 @@ export interface StockItemRow {
   reorderLevel: number | null; reorderQuantity: number | null; trackBatches: boolean; trackExpiry: boolean; trackSerials: boolean;
   onHand: number; locations: { locationId: string; quantity: number }[]; onOrder: number; soldInWindow: number; daysLeft: number | null; belowReorder: boolean;
   salePrice?: number; purchasePrice?: number | null; vat?: string; incomeAccount?: string; inventoryAccount?: string | null; costAccount?: string | null; value?: number;
+  /** KRA's codes for eTIMS, once set (the same shape services carry). */
+  kra?: import('./etims').KraCodes | null;
 }
 export interface StockCan { edit: boolean; move: boolean; approve: boolean; opening: boolean }
 export interface StockList { items: StockItemRow[]; windowDays: number; seesMoney: boolean; totalValue?: number; can: StockCan }

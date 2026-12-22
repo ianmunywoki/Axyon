@@ -57,6 +57,7 @@ export default function StockItemPage() {
             {stocked && <div><dt>Reorder at</dt><dd className="figure">{item.reorderLevel === null ? 'Not set' : qtyUnit(item.reorderLevel, item.unit)}</dd></div>}
             {stocked && <div><dt>Sold in the last 90 days</dt><dd className="figure">{qtyUnit(item.soldInWindow, item.unit)}</dd></div>}
             {stocked && <div><dt>Tracked by</dt><dd>{item.trackSerials ? 'Serial number' : item.trackExpiry ? 'Batch and expiry date' : item.trackBatches ? 'Batch' : 'Quantity only'}</dd></div>}
+            {item.kra && <div><dt>KRA item code (eTIMS)</dt><dd className="mono">{item.kra.itemCode}</dd></div>}
           </dl>
         </section>
       )}

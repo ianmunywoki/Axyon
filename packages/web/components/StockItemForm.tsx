@@ -2,10 +2,12 @@
 
 import { useState } from 'react';
 import { api, ApiError } from '@/lib/api';
+import type { EtimsCodes } from '@/lib/etims';
 import { parseMoney } from '@/lib/money';
 import { parseQuantity, type StockItemDetail } from '@/lib/stock';
 import { useApi } from '@/lib/useApi';
 import { ErrorNote } from './ErrorNote';
+import { EtimsClassPicker } from './EtimsItemCodes';
 
 const money = (c: number | null | undefined) => (c === null || c === undefined ? '' : (c / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const VAT = [['standard', 'Standard (16%)'], ['reduced', 'Reduced (8%)'], ['zero', 'Zero-rated'], ['exempt', 'Exempt']] as const;
@@ -27,6 +29,15 @@ export function StockItemForm({ companyId, item, onSaved }: { companyId: string;
   const [inventoryAccount, setInventoryAccount] = useState(item?.inventoryAccount ?? '1200');
   const [costAccount, setCostAccount] = useState(item?.costAccount ?? '5050');
   const [active, setActive] = useState(item?.active ?? true);
+  // KRA's codes for eTIMS: the same fields, lists and picker as on a service (Sales › Services).
+  const k = item?.kra ?? null;
+  const [kraClass, setKraClass] = useState(k?.itemClass ?? '');
+  const [kraType, setKraType] = useState<string>(k?.itemType ?? '2');
+  const [kraPkg, setKraPkg] = useState(k?.pkgUnit ?? 'NT');
+  const [kraQty, setKraQty] = useState(k?.qtyUnit ?? 'U');
+  const [kraTax, setKraTax] = useState<string>(k?.taxType ?? '');
+  // KRA's lists come with sight of invoices. Without it the section stays closed and the codes are left as they are.
+  const { data: kraLists } = useApi<EtimsCodes>(`/v1/companies/${companyId}/etims/codes`);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // The chart of accounts, for people who may see it; otherwise the usual accounts are used.
@@ -51,6 +62,11 @@ export function StockItemForm({ companyId, item, onSaved }: { companyId: string;
     if (!name.trim()) return setError('Give the item a name.');
     if (sale === null || (purchasePrice.trim() && buy === null)) return setError('Enter prices as amounts, like 450.00.');
     if ((reorderLevel.trim() && level === null) || (reorderQuantity.trim() && reQty === null)) return setError('Enter reorder figures as quantities, like 20 or 2.5.');
+    if (kraLists && kraClass.trim() && !/^\d{2,10}$/.test(kraClass.trim())) return setError('KRA’s item classification is a code of 2 to 10 digits. Pick one from the list, or leave it empty.');
+    // Sent only when KRA's lists were shown: codes typed go with the item; emptied, they are removed; untouched, nothing changes.
+    const kra = !kraLists ? {}
+      : kraClass.trim() ? { kra: { itemClass: kraClass.trim(), itemType: kraType, pkgUnit: kraPkg, qtyUnit: kraQty, ...(kraTax ? { taxType: kraTax } : {}) } }
+      : k ? { kra: null } : {};
     setBusy(true);
     setError(null);
     try {
@@ -58,7 +74,7 @@ export function StockItemForm({ companyId, item, onSaved }: { companyId: string;
         name: name.trim(), sku: sku.trim() || null, unit: unit.trim() || null, kind, salePrice: sale, purchasePrice: buy, vat,
         reorderLevel: kind === 'stocked' ? level : null, reorderQuantity: kind === 'stocked' ? reQty : null,
         trackBatches: kind === 'stocked' && (tracking === 'batch' || tracking === 'expiry'), trackExpiry: kind === 'stocked' && tracking === 'expiry', trackSerials: kind === 'stocked' && tracking === 'serial',
-        incomeAccount, costAccount, ...(kind === 'stocked' ? { inventoryAccount } : {}), active,
+        incomeAccount, costAccount, ...(kind === 'stocked' ? { inventoryAccount } : {}), active, ...kra,
       };
       const saved = await api<StockItemDetail>(`/v1/companies/${companyId}/stock/items${item ? `/${item.id}` : ''}`, { method: item ? 'PUT' : 'POST', body });
       onSaved(saved);
@@ -123,6 +139,50 @@ export function StockItemForm({ companyId, item, onSaved }: { companyId: string;
             {pickAccount(kind === 'stocked' ? 'Cost when it is sold' : 'Cost when it is bought', costAccount, setCostAccount, (a) => a.type === 'expense', 'Usually 5050, cost of goods sold.')}
             {kind === 'stocked' && pickAccount('Held as', inventoryAccount, setInventoryAccount, (a) => a.code.startsWith('12'), moved ? 'Fixed once it has moved.' : 'Usually 1200, inventory.')}
           </div>
+        </details>
+      )}
+      {kraLists && (
+        <details open={Boolean(k) || kraLists.mode !== 'off'}>
+          <summary className="small" style={{ cursor: 'pointer' }}>KRA codes, for eTIMS</summary>
+          <p className="small muted" style={{ margin: '10px 0 0' }}>
+            eTIMS needs to know what each thing you sell is. With these, an invoice line for this item goes to KRA under its own codes.
+            {kraLists.mode !== 'off' && !k && ' Without them, an invoice with this item waits until they are added.'}
+          </p>
+          <div className="field" style={{ marginTop: 12 }}>
+            <label htmlFor="item-kra-class">Item classification</label>
+            <EtimsClassPicker companyId={companyId} id="item-kra-class" value={kraClass} onChange={setKraClass} hasList={kraLists.itemClasses > 0} />
+            <span className="hint">{kraLists.itemClasses === 0 ? 'KRA’s list isn’t fetched yet (the owner fetches it in Settings › eTIMS). Until then, type the code from KRA’s portal. ' : ''}Leave it empty for no KRA codes.</span>
+          </div>
+          <div className="grid-2" style={{ marginTop: 12 }}>
+            <label className="field">
+              <span className="label">It is a</span>
+              <select className="select" value={kraType} onChange={(e) => setKraType(e.target.value)}>
+                {kraLists.productTypes.map((t) => <option key={t.code} value={t.code}>{t.name}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              <span className="label">KRA tax type</span>
+              <select className="select" value={kraTax} onChange={(e) => setKraTax(e.target.value)}>
+                <option value="">From its VAT</option>
+                {kraLists.taxTypes.map((t) => <option key={t.code} value={t.code}>{t.name}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              <span className="label">Packaging unit</span>
+              <select className="select" value={kraPkg} onChange={(e) => setKraPkg(e.target.value)}>
+                {kraLists.pkgUnits.map((u) => <option key={u.code} value={u.code}>{u.name} ({u.code})</option>)}
+              </select>
+              <span className="hint">How it is packed: a box, a bag, a carton.</span>
+            </label>
+            <label className="field">
+              <span className="label">Quantity unit</span>
+              <select className="select" value={kraQty} onChange={(e) => setKraQty(e.target.value)}>
+                {kraLists.qtyUnits.map((u) => <option key={u.code} value={u.code}>{u.name} ({u.code})</option>)}
+              </select>
+              <span className="hint">What one of it is counted in: pieces, kilograms, litres.</span>
+            </label>
+          </div>
+          {k && <p className="small muted" style={{ margin: '10px 0 0' }}>Item code <span className="mono">{k.itemCode}</span>. It changes only if the units do.</p>}
         </details>
       )}
       {item && (

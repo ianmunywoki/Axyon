@@ -619,13 +619,24 @@ export const catalogueKra = (r: Pick<CatalogueEtimsRow, 'etims_item_class' | 'et
 /** Set, change or clear (`null`) the KRA codes on a service. */
 export async function setCatalogueEtims(sql: Sql, actor: Actor, id: string, input: unknown) {
   assertCan(actor, 'invoices', 'edit');
+  const body = (input && typeof input === 'object' ? input : {}) as { codes?: unknown };
+  return writeItemKraCodes(sql, actor, id, body.codes);
+}
+
+/**
+ * Write (or, with `null`, clear) the KRA codes on one catalogue item, service or goods: the one
+ * place they are checked and an item code is given. The caller has checked the permission:
+ * `invoices:edit` for the services list above, `inventory:edit` for goods (services/stock.ts).
+ * `defaultItemType` is what an item is when the caller doesn't say: a service (3), or for goods a
+ * finished product (2).
+ */
+export async function writeItemKraCodes(sql: Sql, actor: Actor, id: string, input: unknown, defaultItemType: KraItemCodes['itemType'] = '3') {
   if (!isUuid(id)) throw notFound('Service');
   await lockCompany(sql, actor.companyId);
   const { rows } = await sql.query<CatalogueEtimsRow>(`select ${CATALOGUE_ETIMS} from catalogue_items where id = $1::uuid`, [id]);
   const item = rows[0];
   if (!item) throw notFound('Service');
-  const body = (input && typeof input === 'object' ? input : {}) as { codes?: unknown };
-  if (body.codes === null) {
+  if (input === null) {
     await sql.query(
       `update catalogue_items set etims_item_class = null, etims_item_type = null, etims_pkg_unit = null, etims_qty_unit = null, etims_tax_type = null,
               etims_origin = null, etims_item_code = null, updated_at = now() where id = $1::uuid`,
@@ -635,7 +646,8 @@ export async function setCatalogueEtims(sql: Sql, actor: Actor, id: string, inpu
     return { id, kra: null };
   }
   const { rows: company } = await sql.query<{ vat_registered: boolean }>(`select vat_registered from companies`);
-  const codes = await cleanKraItemCodes(sql, body.codes, taxTypeFor(item.vat, !!company[0]?.vat_registered));
+  const typed = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const codes = await cleanKraItemCodes(sql, { ...typed, itemType: typed.itemType ?? defaultItemType }, taxTypeFor(item.vat, !!company[0]?.vat_registered));
   // The item code holds the units: it is kept while they are the same, and a new one is given when they change.
   const itemCode = item.etims_item_code?.startsWith(kraItemPrefix(codes)) && item.etims_item_code.length === kraItemPrefix(codes).length + 7
     ? item.etims_item_code
@@ -942,7 +954,8 @@ class BuildError extends Error {
   }
 }
 
-interface DocLine { description: string; quantity?: number; net: number; vat: VatCode }
+/** A line as the document keeps it. Goods carry their catalogue item (services/stock.ts); a credit note's line names the invoice line it credits. */
+interface DocLine { description: string; quantity?: number; net: number; vat: VatCode; itemId?: string; sourceLine?: number }
 
 /** Cents in the document's currency as KES cents at a rate with up to six decimals, rounded half up. */
 function toKes(cents: number, rate: string | null): number {
@@ -1018,8 +1031,10 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
   const vatRegistered = !!company[0]?.vat_registered;
   // VAT follows the rule pack of the invoice's date, as its posting did (a credit note follows its invoice).
   const pack = rulesFor(ruleDate(invoice.issue_date));
-  const { rows: catalogue } = await sql.query<CatalogueEtimsRow>(`select ${CATALOGUE_ETIMS} from catalogue_items where etims_item_code is not null`);
-  const byName = new Map(catalogue.map((r) => [r.name.trim().toLowerCase(), r]));
+  const { rows: catalogue } = await sql.query<CatalogueEtimsRow & { kind: string }>(
+    `select ${CATALOGUE_ETIMS}, kind from catalogue_items where etims_item_code is not null or kind <> 'service'`);
+  const byId = new Map(catalogue.map((r) => [r.id, r]));
+  const byName = new Map(catalogue.filter((r) => r.etims_item_code).map((r) => [r.name.trim().toLowerCase(), r]));
   const today = kenyaDate(deps.now());
 
   const items = new Map<string, ItemRegistration>();
@@ -1034,7 +1049,14 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
       throw new BuildError('VAT_NOT_REGISTERED', `${doc.number} charges VAT, but Company details say the company isn’t VAT-registered. Correct one of them; nothing was sent.`);
     }
     const taxType = taxTypeFor(l.vat, vatRegistered);
-    const known = byName.get(name.toLowerCase());
+    // A line that names its catalogue item (goods do) goes under that item's own codes; a credit note's line follows the invoice line it credits.
+    const itemId = l.itemId ?? (Number.isInteger(l.sourceLine) ? invoice.lines[l.sourceLine!]?.itemId : undefined);
+    const own = itemId ? byId.get(itemId) : undefined;
+    if (own && own.kind !== 'service' && !own.etims_item_code) {
+      // Goods are never reported as "other services": the document waits for the item's codes.
+      throw new BuildError('NEEDS_ITEM_CODES', `Line ${i + 1} (“${name.slice(0, 60)}”) is goods with no KRA item code. Add KRA’s codes to the item in Stock, and it will go.`);
+    }
+    const known = own?.etims_item_code ? own : byName.get(name.toLowerCase());
     let item: ItemRegistration;
     if (known) item = registrationOf(known, today);
     else if (s.default_item_class) {

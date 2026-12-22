@@ -7,6 +7,7 @@ import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { VAT_CODES } from './documents.js';
+import { catalogueKra, writeItemKraCodes } from './etims.js';
 import { approvalLimit } from './limits.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, optionalBool, optionalText } from './validate.js';
@@ -119,16 +120,21 @@ export interface StockItemInput {
   name?: unknown; sku?: unknown; description?: unknown; unit?: unknown; kind?: unknown; salePrice?: unknown; purchasePrice?: unknown; vat?: unknown;
   incomeAccount?: unknown; inventoryAccount?: unknown; costAccount?: unknown; reorderLevel?: unknown; reorderQuantity?: unknown;
   trackBatches?: unknown; trackExpiry?: unknown; trackSerials?: unknown; active?: unknown;
+  /** KRA's codes for eTIMS (the `KraItemCodes` shape of services/etims.ts), or null to remove them. Left out: unchanged. */
+  kra?: unknown;
 }
 
 interface ItemRow {
   id: string; name: string; sku: string | null; description: string | null; unit: string | null; kind: 'service' | 'stocked' | 'non_stocked';
   unit_price_minor: string; purchase_price_minor: string | null; vat: VatCode; revenue_account: string; inventory_account: string | null; cost_account: string | null;
   reorder_level: string | null; reorder_qty: string | null; track_batches: boolean; track_expiry: boolean; track_serials: boolean; active: boolean;
+  etims_item_class: string | null; etims_item_type: string | null; etims_pkg_unit: string | null; etims_qty_unit: string | null;
+  etims_tax_type: string | null; etims_origin: string | null; etims_item_code: string | null;
 }
 const ITEM_COLUMNS = `i.id, i.name, i.sku, i.description, i.unit, i.kind, i.unit_price_minor::text as unit_price_minor, i.purchase_price_minor::text as purchase_price_minor,
   i.vat, i.revenue_account, i.inventory_account, i.cost_account, i.reorder_level::text as reorder_level, i.reorder_qty::text as reorder_qty,
-  i.track_batches, i.track_expiry, i.track_serials, i.active`;
+  i.track_batches, i.track_expiry, i.track_serials, i.active,
+  i.etims_item_class, i.etims_item_type, i.etims_pkg_unit, i.etims_qty_unit, i.etims_tax_type, i.etims_origin, i.etims_item_code`;
 
 export interface StockItem {
   id: string; name: string; sku: string | null; description: string | null; unit: string | null; kind: 'service' | 'stocked' | 'non_stocked';
@@ -136,6 +142,8 @@ export interface StockItem {
   /** Thousandths. */
   reorderLevel: number | null; reorderQuantity: number | null;
   trackBatches: boolean; trackExpiry: boolean; trackSerials: boolean; active: boolean;
+  /** KRA's codes for eTIMS, once set: the same columns services carry (migration 0026). */
+  kra: ReturnType<typeof catalogueKra>;
 }
 
 const toItem = (r: ItemRow): StockItem => ({
@@ -144,6 +152,7 @@ const toItem = (r: ItemRow): StockItem => ({
   incomeAccount: r.revenue_account, inventoryAccount: r.inventory_account, costAccount: r.cost_account,
   reorderLevel: r.reorder_level === null ? null : milliOf(r.reorder_level), reorderQuantity: r.reorder_qty === null ? null : milliOf(r.reorder_qty),
   trackBatches: r.track_batches, trackExpiry: r.track_expiry, trackSerials: r.track_serials, active: r.active,
+  kra: catalogueKra(r),
 });
 
 /** An item by id, or null. For services that take an item id from a person. */
@@ -159,6 +168,7 @@ function itemOut(i: StockItem, money: boolean) {
     id: i.id, name: i.name, sku: i.sku, description: i.description, unit: i.unit, kind: i.kind, active: i.active,
     reorderLevel: i.reorderLevel === null ? null : fromMilli(i.reorderLevel), reorderQuantity: i.reorderQuantity === null ? null : fromMilli(i.reorderQuantity),
     trackBatches: i.trackBatches, trackExpiry: i.trackExpiry, trackSerials: i.trackSerials,
+    kra: i.kra,
   };
   return money
     ? { ...base, salePrice: i.salePrice, purchasePrice: i.purchasePrice, vat: i.vat, incomeAccount: i.incomeAccount, inventoryAccount: i.inventoryAccount, costAccount: i.costAccount }
@@ -244,6 +254,8 @@ export async function createStockItem(sql: Sql, deps: Deps, actor: Actor, input:
     throw duplicateSku(err, i.sku);
   }
   await audit(sql, actor, 'stock.item_created', 'catalogue_item', id, { name: i.name, sku: i.sku, kind: i.kind });
+  // KRA's codes, when given: checked and numbered the one way (services/etims.ts). Goods are finished products unless said otherwise.
+  if (input?.kra !== undefined && input.kra !== null) await writeItemKraCodes(sql, actor, id, input.kra, '2');
   return getStockItem(sql, deps, actor, id);
 }
 
@@ -266,6 +278,7 @@ export async function updateStockItem(sql: Sql, deps: Deps, actor: Actor, id: st
     throw duplicateSku(err, i.sku);
   }
   await audit(sql, actor, 'stock.item_updated', 'catalogue_item', id, { name: i.name, sku: i.sku, changed: Object.keys(input ?? {}) });
+  if (input?.kra !== undefined && (input.kra !== null || current.kra)) await writeItemKraCodes(sql, actor, id, input.kra, '2');
   return getStockItem(sql, deps, actor, id);
 }
 
