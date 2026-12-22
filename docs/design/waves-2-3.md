@@ -7,7 +7,7 @@ Read from `main` at `6aec9fc`, read only. Nothing was run: no tests, no servers.
 
 ## Status of this document
 
-Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance runs out, Opus 5.5 continues from Appendix B.
+Kept current at every save. Last saved: Tue 22 Dec 2026. **Every section is Done.** Appendix B stays as the summary of the decisions and as the way to redo a section if one is ever lost. What is left is not design: the items in section 16 that need checking against official pages, and Ian's answers in section 14.
 
 | Section | State |
 | --- | --- |
@@ -21,7 +21,7 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 | 9 · AI agents | Done |
 | 10 · Plans and billing for tenants | Done |
 | 11 · Importers | Done |
-| 12 to 15 · Plans, review, decisions, risks | Not started (Appendix B.6 says how) |
+| 12 to 15 · Plans, review, decisions, risks | Done |
 | 16 and 17 · Not verified, sources | Done |
 | Appendix A · Every part at a glance | Done |
 | Appendix B · How to continue this design (for Opus 5.5) | Done |
@@ -1360,7 +1360,7 @@ No new module for tenants. Two new standard roles exist for the platform's use: 
 | billing | The above, plus see tenant invoices and dunning, issue drafted tenant invoices, restore a suspended tenant after payment |
 | admin | The above, plus plans and settings, add and remove staff, and break glass with a second admin |
 
-**Duties**: break-glass needs two different admins (check and guard); the staff member who asks is not the one who approves; tenant invoices drafted by the system are issued by the Accountant of the billing company for the first three months (W3-D14); nobody at RADD can change a tenant's roles, limits or data (Support is read-only by construction, and W3-00's `app_can` cannot be widened by a role).
+**Duties**: break-glass needs two different admins (check and guard); the staff member who asks is not the one who approves; tenant invoices drafted by the system are issued by the Accountant of the billing company for the first three months (W3-D14); nobody at RADD can change a tenant's roles, limits or data. The Support role holds `view` grants only, and the roles guard refuses any change to it, as it does for Owner, so not even the tenant's owner can widen it by mistake.
 
 ### 10.6 How billing runs
 
@@ -1629,7 +1629,127 @@ One builder: **6 days**. IM-2 and IM-3 can run side by side.
 ---
 
 
-<!-- S12 -->
+## 12. The wave plans
+
+Days are build days counted from the start of each wave. At most five builders run at once (the machine has two CPUs; heavy commands go through the shared lock, as in wave 1).
+
+### 12.1 Wave 2 (31 parts, 53.5 build days, about 20 working days end to end)
+
+Starts when wave 1 is merged with C1 and C2 of section 1.3 done.
+
+| Round | Days | Builders running | What must merge before the next thing starts |
+| --- | --- | --- | --- |
+| 0 | 0 to 2 | W2-00 Shared ground · W2-01 Messages out | W2-00 before everything else |
+| 1 | 2 to 11.5 | **M-A** Paystack and credit (G2-04, then G2-03, G2-08; done day 6) · **M-B** The inbox (done day 7) · **M-C** Statements and checking (done day 11.5) · **M-D** Currencies and Wise (done day 11) · **SD** Help desk (SD-1 to SD-4; done day 9.5) | G2-05 before G2-03 · G2-06 before G2-12 and FX-3 · FX-1 before G2-14 · G2-13 before G2-17 |
+| 2 | 6 to 13 | As M-A's builder frees: **DOC** Documents and signing (done day 13) · as M-B's frees: **PT-1, PT-2** Portal identity and reads (done day 12.5) | FX-2 before PT-2 (both touch `public_document`) · SD-3 and DOC-1 before PT-2 |
+| 3 | 13 to 15.5 | **PT-3** Portal actions | Needs SD-4, DOC-3, G2-03 |
+| Close | 15.5 to 20 | Integration on `axyon/wave2-integration` (1 day) · Fable security round (1.5 days) · fixes (about 2 days) | Section 13 |
+
+Before M-C reaches G2-14, run the trial on RADD's real month that the 10 Dec paper asks for (its 11.3): import each account's statement, confirm, check.
+
+### 12.2 Wave 3 (20 parts, 45 build days, about 18 working days end to end)
+
+Starts when wave 2 is merged.
+
+| Round | Days | Builders running | Notes |
+| --- | --- | --- | --- |
+| 0 | 0 to 1 | W3-00 Shared ground | Alone: it re-creates `app_can` |
+| 1 | 1 to 13.5 | **AU** Rules (done day 8.5) · **RB** Reports and budgets (done day 9) · **AG** Agents (done day 11) · **TB** Plans and billing (done day 13.5) · **IM** Importers (done day 7) | The five do not share files beyond the usual small additions to `permissions.ts`, `lib/access.ts`, `app.ts` and the access matrix. AU-1 touches many services to add `emit`: it merges first among the five, and the others rebase |
+| Close | 13.5 to 18 | Integration on `axyon/wave3-integration` (1 day) · Fable security round (1.5 days) · fixes (about 2 days) | Section 13 |
+
+Not on the builders' path but needed before the SaaS launch: Ian's answers on prices (W3-D11); moving RADD's company onto the tenants' server (W3-D13); KRA's third-party integrator certification for eTIMS (the product plan says it gates other tenants); an outside penetration test.
+
+---
+
+## 13. The review plan
+
+**Per part, before merge** (`docs/DELIVERY.md`, section 4): an independent reviewer who did not write the code. Parts marked Fable in Appendix A get the independent security review, because they touch sign-in, permissions, tenant isolation, uploads, secrets or payments. The rest go to a cheaper independent reviewer. Parts marked "Opus, Fable first" also have their plan read before code is written. Critical and High findings are fixed before merge; the rest before release or accepted by Ian, and listed under "Still to do".
+
+**One Fable security round per wave, on the integrated branch**, by a reviewer who wrote none of it. Allow 1.5 days of review and about 2 of fixes.
+
+| Area (standing rules, section 1) | Wave 2: look hardest at | Wave 3: look hardest at |
+| --- | --- | --- |
+| Sign-in, sessions, permissions | Portal links, sessions and codes; signing links; `payments:approve` and `banking` in the API and the guards; every new route in the access matrix | Agent tokens; the agent ceiling in `app_can`; rules running as their author; membership expiry; platform staff |
+| Tenant isolation | Every new table's policies and grants; composite keys; **the portal's restrictive policies and the table-list test**; definer functions for `axyon_public` and `axyon_portal` | `axyon_platform`'s functions (counts only); support grants; the dispatcher's and billing's cross-company scans |
+| Exposure | What `document_for_client` and each `portal_*` function return; staff notes; emails; the signing certificate; CSV downloads | Report results by viewer; run logs; agent runs; what goes to the model; export |
+| Uploads and parsing | Statement rows; Excel in the browser; files from portal users; no PDF opened on the server | Importer rows; photos read by bill capture |
+| Secrets | Mail password; Wise token; the sealing key; sign-in and signing tokens in the outbox | The model key; card authorisations; API tokens |
+| Dependencies | The mail library, the PDF writer, the Excel reader: pinned, no install scripts, maintained | Any model client library |
+| Money | The 20 races of the 10 Dec paper on PostgreSQL 17; USD postings to the cent; a rate that cannot be edited | Tenant invoices billed once; amounts from the price list only |
+
+**Also**: the race tests run on PostgreSQL 17 in CI before each round. Before the SaaS launch, an outside penetration test, as the product plan requires.
+
+---
+
+## 14. Decisions for Ian, in one table
+
+Builders take the recommendation unless Ian says otherwise.
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| W2-D1 | Send email through the company's own mail server until RADD Mail has its connector | Yes |
+| W2-D2 | USD invoicing: KES books, USD on the document, typed rates, realised and month-end differences | Yes |
+| W2-D3 | The day's rate is typed from the Central Bank's table by whoever issues invoices or records payments, with 5% and 20% checks | Yes |
+| W2-D4 | Tax withheld on a USD invoice is booked at the invoice's rate | Yes, accountant to confirm first |
+| W2-D5 | Month-end restating is prepared by one person, approved by another | Yes |
+| W2-D6 | The Wise hook has its own switch, apart from online payments | Yes |
+| W2-D7 | Marking an account checked, and approving money-in decisions, stay with the Owner by default | Yes |
+| W2-D8 | A new standard role, Support agent | Yes |
+| W2-D9 | A client with a late retainer invoice still gets support, with a warning to staff | Yes |
+| W2-D10 | Starting support targets and working hours as 4.9 | Yes |
+| W2-D11 | Typed and drawn signatures offered as "electronic", never called "advanced", with a "do not sign here" list | Yes |
+| W2-D12 | An uploaded PDF is sealed inside a certificate file; the server never opens PDFs | Yes |
+| W2-D13 | A Kenyan advocate reviews the signing wording and list before DOC-3 goes live | Yes |
+| W2-D14 | RADD supplies the wording of contract templates; Axyon ships structure only | Yes |
+| W2-D15 | Only the Owner signs for the company by default | Yes |
+| W2-D16 | Portal sign-in by one-time email link, with a fresh code for accepting, signing and paying | Yes |
+| W2-D17 | Client links in emails keep opening without sign-in, with a switch to require it | Yes |
+| W2-D18 | Only the Owner invites portal users by default | Yes |
+| W2-D19 | A portal user sees a project's name, status, dates, progress and shared files only | Yes |
+| W3-D1 | A rule runs with its author's permissions and stops when they lose them | Yes |
+| W3-D2 | No rule sends anything to a client by itself | Yes |
+| W3-D3 | Accountant and Project manager may make rules | Yes |
+| W3-D4 | Start checking `reports:export` | Yes |
+| W3-D5 | Scheduled reports go to members only, as a link | Yes |
+| W3-D6 | The forecast is plain arithmetic, labelled an estimate | Yes |
+| W3-D7 | An agent can only read and propose, whatever its role | Yes |
+| W3-D8 | Built-in agents may send the least data needed to a model provider, off by default twice | Yes for RADD; other tenants after a data processing agreement |
+| W3-D9 | First agents: bank lines, collections, month-end, then bill capture | Yes |
+| W3-D10 | An agent's proposal ceiling starts at KES 250,000, co-signed | Yes |
+| W3-D11 | Prices are per month, yearly up front, monthly 20% more, before VAT | Confirm |
+| W3-D12 | Over the plan's seats: refuse and offer the upgrade | Yes |
+| W3-D13 | RADD's own company runs on the tenants' server at launch | Yes |
+| W3-D14 | Tenant invoices drafted by the system; issued by RADD's Accountant for three months, then by themselves | Yes |
+| W3-D15 | Suspension at 30 days overdue; pay and export still work; no deletion | Yes |
+| W3-D16 | RADD staff enter a tenant only by the owner's grant, or two-admin break-glass with notice | Yes |
+| W3-D17 | Agents are not seats; one outside Viewer seat is free | Yes |
+| W3-D18 | Importers read exported files, no API | Yes |
+| W3-D19 | Opening balances and reversing an import are the owner's alone | Yes |
+| W3-D20 | Opening position only, no history | Yes |
+
+Still open from the 10 Dec paper, for the accountant through Ian: VAT when money arrives before an invoice; VAT or excise inside Paystack's and banks' fees; the exchange rate of record; where exchange differences and unidentified receipts sit at year end.
+
+---
+
+## 15. Risks to the whole programme
+
+| # | Risk | What it would cost | What holds it |
+| --- | --- | --- | --- |
+| 1 | **Wave 1 merges with clashing constraint lists** (C1) or two names for the invoice rate (C2) | Postings refused after merge; rework in FX-2 | Fix before the merge; W2-00 sets the lists once more |
+| 2 | **Parallel builders collide in shared files** (`permissions.ts`, `lib/access.ts`, `app.ts`, the access matrix, `public_document`, `app_can`) | Lost changes, a permission that silently differs between API and database | Shared-ground parts; file ownership in 3.6; the "one owner per function" rule; the access matrix and backfill tests |
+| 3 | **Isolation slips as tables multiply** (about 70 new tables across the two waves) | One tenant or one client seeing another's data | Forced row-level security by rule; the portal's table-list test; the security round per wave; the outside test before launch |
+| 4 | **Money races never run on real PostgreSQL** | Double counting found in production | The CI job (C7) and `*.race.test.ts` in every money part |
+| 5 | **USD treatment not confirmed by an accountant** (rates, withholding, VAT on exports, restating) | Restated tax periods | W2-D4; the design follows IFRS for SMEs and KRA's guidance as read; nothing foreign is posted without a typed rate |
+| 6 | **Signing relied on beyond what it is** | A contract that does not hold up | The plain statement, the "do not sign here" list, the advocate's review (W2-D13) |
+| 7 | **New outside surfaces**: mail out, Wise hook, portal, signing pages, agent tokens, a model provider | Each is a way in | Each behind an interface, off by default, rate-limited, reviewed by Fable |
+| 8 | **New libraries** (mail, PDF, Excel) | Supply-chain exposure | Pinned, justified in the pull request, part of the review; Dependabot and gitleaks as today |
+| 9 | **Things only RADD can supply do not arrive**: bank and M-Pesa statements, three M-Pesa messages, the Wise profile's details, QuickBooks and Odoo exports, template wording, price answers | Presets and some parts wait | Each has a fallback that still works (generic mappers, structure-only templates); the list is in sections 11 and 16 |
+| 10 | **RADD's company must move onto the tenants' server** for billing (W3-D13) | Billing cannot launch | Plan it with the hosting and PostgreSQL decisions; tested dump and restore |
+| 11 | **Company data sent to a model provider** | A data protection problem under Kenya's Act | Off by default twice; RADD's own company first; an agreement before any tenant |
+| 12 | **Five builders on two CPUs** | Slow or flaky full test runs | The shared lock for heavy commands; single test files while working |
+| 13 | **Size**: 51 parts, 98.5 build days, two security rounds | Fatigue shows as skipped refusals and thin tests | Briefs that name the tests; "Opus, Fable first" on the parts that decide who sees what; nothing merges with a Critical or High open |
+| 14 | **The design itself rests on things not verified** (section 16) | A wrong assumption built in | Each builder checks names against `main` first and lists what it could not verify |
+
 
 ## 16. Not verified
 
