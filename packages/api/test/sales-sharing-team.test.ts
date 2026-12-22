@@ -169,6 +169,9 @@ describe('quotes, credit notes and client links', () => {
   });
 
   it('lets the client accept once, with their name and authority, and records how', async () => {
+    // The database checks expiry against the real date, not the test's clock, and this quote (issued
+    // 20 Nov 2026, valid 30 days) ran out on 20 Dec 2026. Keep it open whatever day the tests run.
+    await pg.query(`update quotes set expiry_date = date '2099-12-31' where id = $1`, [quoteId]);
     const { token } = (await o.c.post(`${base}/documents/quote/${quoteId}/link`)).body;
     const client = anon();
     expect((await client.post(`/v1/public/documents/${token}/response`, { accept: true, name: 'Grace Njeri' })).body.error.code).toBe('AUTHORITY_REQUIRED');
