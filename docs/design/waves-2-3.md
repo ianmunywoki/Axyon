@@ -12,7 +12,7 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 | Section | State |
 | --- | --- |
 | 0 to 2 · Reading guide, what exists, wave 1 changes, rules, migration numbers, W2-00, W2-01 | Not started (the migration numbers are in Appendix A) |
-| 3 · Gate 2 money with USD | Not started |
+| 3 · Gate 2 money with USD | Done |
 | 4 · Service desk | Skeleton only (Appendix A) |
 | 5 · Documents and e-signature | Skeleton only (Appendix A) |
 | 6 · Client portal | Done |
@@ -31,7 +31,264 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 
 <!-- S0 -->
 
-<!-- S3 -->
+## 3. Wave 2 · Gate 2 money, the rest (G2-03 to G2-17, and USD)
+
+The 10 Dec paper (`/tmp/design/gate2_design.md`) stays the base. This section lists what changes in it. Where the two disagree, this section is right.
+
+### 3.1 Scope
+
+- **In the first build**: everything in parts G2-03 to G2-17 of the 10 Dec paper, corrected as 3.3 says; USD invoicing as 3.5 says (which replaces the 10 Dec recommendation D2 and its section 8.5).
+- **Deferred**: unchanged from the 10 Dec paper (refunding a paid invoice, Daraja C2B, posting disputes, PDF statements, MT940, OFX), plus what 3.5.8 lists for currencies.
+
+### 3.2 Permissions under today's roles
+
+The 10 Dec table (its section 3.3) used `payments:approve`, which the role editor does not offer, and wrote the limits as fixed amounts. This replaces it.
+
+**Changes to the permission lists**
+
+- `EDITABLE_GRANTS.payments` becomes `view`, `create`, `edit`, `approve`. Words on the Roles page: "Approve money-in decisions that need a second person, and refunds".
+- `EDITABLE_GRANTS.banking` (from W1-C): `view`, `create`, `edit`, `approve`.
+- New `DUTY_CONFLICTS`:
+
+| Id | Needs | Level | Words |
+| --- | --- | --- | --- |
+| `approve-own-money-in` | `payments:create`, `payments:approve` | stopped | Confirms money in and approves it. Axyon stops anyone approving their own. |
+| `import-and-confirm` | `banking:create`, `payments:create` | watch | Imports bank statements and confirms payments from them. |
+| `check-own-statements` | `banking:create`, `banking:approve` | watch | Imports bank statements and marks the account as checked. |
+| `refund-what-you-received` | `payments:create`, `payments:approve` | stopped | Records money in and refunds clients. Axyon stops anyone refunding a credit they confirmed. |
+
+**Default grants** (least privilege; Owner has everything)
+
+| Role | payments | banking |
+| --- | --- | --- |
+| Accountant | view, create | view, create, edit |
+| Billing | view | none |
+| Purchases, HR, Project manager, Sales, Storekeeper, Employee | none | none |
+| Viewer | view | view |
+
+**Who may do what**
+
+| Action | Needs | Second person? |
+| --- | --- | --- |
+| See Received and To confirm | `payments:view` | |
+| See statements and reconciliation | `banking:view` | |
+| Confirm to one or several invoices, to client credit, or as "same payment" | `payments:create` | No |
+| "Bank kept a charge" | `payments:create` | Yes, when the charge is over the company's `bank_charge_kept` limit (starts at KES 500) or over 1% of the arrival, unless the owner does it |
+| Other money in | `payments:create` | Yes, when the amount is at or over the company's `journal` limit, or the reason is one of: money from a director, a loan received, share capital, a refund from KRA. Unless the owner does it |
+| Exchange shortfall written off | `payments:create` | Yes, over the company's `fx_writeoff` limit (starts at KES 5,000) or over 2%, unless the owner does it |
+| Park | `payments:create` | No |
+| Set aside | `payments:create` and `banking:edit` | No. Closed reasons only |
+| Approve or decline | `payments:approve`, and not the person who prepared it | |
+| Undo a confirmation | `payments:edit` (Owner by default), as reversing a payment today | |
+| Use a client's credit on an invoice | `payments:create` | No |
+| Refund a client's credit | `payments:approve`, and not the person who confirmed the arrival that made the credit, unless the owner | |
+| Import a statement, save a mapping | `banking:create` | |
+| Match, unmatch, book charges, withdraw an import | `banking:edit` | |
+| Mark a period checked | `banking:approve` (Owner by default) | With the company setting on, not the person who imported the period's statements |
+| Undo a check | The company's owner, with a reason | |
+| Money accounts, Wise settings, the live switch, currencies | The company's owner. A current authenticator code for Wise and the live switch | |
+| Enter the day's exchange rate | `invoices:create` or `payments:create` | A rate more than 5% away from the last one must be typed twice. More than 20% away: the owner only |
+| Approve a month-end revaluation | `journals:approve`, and not the person who prepared it, unless the owner | |
+
+All three limits change only through co-signing (`services/limits.ts`). The percentages are fixed in code. AI agents never count as a second person.
+
+### 3.3 Corrections to the 10 Dec paper, part by part
+
+**For every part**
+
+| # | The 10 Dec paper said | Today | Do this |
+| --- | --- | --- | --- |
+| A1 | "A function `app_can(module, action)`" is new | It exists (0015, re-created in 0016, 0018, 0021) and reads scope `all` only | Use it. Never re-create it in wave 2. Do not use `app_user_can` (0012) |
+| A2 | Wise as a channel and account 1035 are to be added | Both exist (0012). `CONTROL_ACCOUNTS` already has 1035 | Do not add them again. W1-C adds 2025 and 2030 to `CONTROL_ACCOUNTS` |
+| A3 | `JOURNAL_APPROVAL_LIMIT` of KES 250,000 | The company's own limit: `approvalLimit(sql, 'journal')` | Read the limit, never the constant |
+| A4 | Owner, Accountant, Viewer | Nine standard roles (ten with wave 1's Storekeeper), the owner's own roles, and an access matrix test that fails when a route has no row | Every new route gets a row in `test/access-matrix.test.ts`; every new page goes in its page map and in `lib/access.ts` |
+| A5 | "Undo in a locked period is dated today" | Reversing a payment in a locked period is **refused** today ("The owner can reopen them first"), and that choice is on Ian's list | Keep one rule: refuse. A provider payment that *arrives* for a locked date is still dated today, as `settle()` does |
+| A6 | The worker has its own timers per job | One worker, with jobs registered | Each part registers its job and its "what is due" function. No `setInterval` outside the worker |
+| A7 | Races to be tested on real PostgreSQL "if CI has one" | CI has none | Race tests go in `*.race.test.ts` and run in the PostgreSQL 17 job |
+| A8 | Home's "payments to check" | `ATTENTION_ORDER` in `home.ts`, one item per kind, wording by pattern | Add kinds there: `arrivals_to_confirm`, `settlement_held`, `statement_unexplained`, `money_in_waiting_approval`. Never one's own to approve |
+| A9 | Control accounts decide when "other money in" needs approval | `CONTROL_ACCOUNTS` does not hold 2300, 2400, 3000 or 1170 | The rule is by **reason**, as the table in 3.2 says, plus the journal limit |
+
+**Part by part**
+
+| Part | Correction |
+| --- | --- |
+| **G2-03** Paystack live | (1) The company's live switch sits under the server's `AXYON_ONLINE_PAYMENTS`. The checklist gains a first line, "This server allows online payments", and nothing can go live while it is off. (2) F1 is still open in the code (`settle()` posts in test mode; DECISIONS 10 Dec says so). Add `payment_attempts.mode` (`test`, `live`), set when the attempt is made, and never post when it is `test`. (3) The step-up reuses the authenticator check behind `regenerateRecoveryCodes`. A wrong code counts toward the existing lock. (4) "The owner" is `companies.owner_user_id`, checked by `assert_payment_owner`, not a partner. (5) An unknown paid charge becomes an arrival through M-B's `createArrival`, not through `review()`. (6) The payout account is a `money_accounts` row from W1-C |
+| **G2-04** Settlements | (1) `paystackSettlementEntry` still exists and nothing calls it: use it. (2) Source type `settlement` is already allowed. (3) A held settlement raises Home's `settlement_held` for people with `payments:view`, not a To confirm row. (4) The hourly poll is a worker job |
+| **G2-05** Inbox, part 1 | (1) Online payments held for review already have a list (`GET /payments/review`), "Record it" and "Nothing to record" (`POST /payments/review/:id/dismiss`). Migration 0034 turns every attempt still in `needs_review` into an arrival in `to_confirm`. The two routes stay for one release as thin calls into the inbox: "Record it" is "same payment" or "one invoice", and dismiss takes one of the closed set-aside reasons. The note on the Invoices page goes. (2) `sameTransfer` on the payment sheet keeps working: it adds a receipt to the arrival that already holds the reference. (3) A payment typed by hand for more than is owed is refused today. With arrivals it is allowed as "invoice paid, the rest to the client's credit". (4) Receipts written by a person must be in that person's name (`guard_receipt_insert`). A confirmation writes receipts in the confirmer's name. (5) `document_events` has a fixed list of kinds as well as of document types. 0034 widens `kind` with `arrived`, `confirmed`, `parked`, `set_aside`, `approved`, `declined`, `undone`, `matched`. (6) Billing holds `payments:view` only: it sees To confirm with no buttons. (7) The guards for arrival state changes go in 0034 |
+| **G2-06** Inbox, part 2 | (1) Limits and approval as 3.2. (2) Undo follows today's reversal: `payments:edit`, refused with a withholding certificate, refused in a locked period. (3) No migration: 0027 and 0034 carry the columns |
+| **G2-07** To confirm on screen | The Money in page, the payment sheet and the Arrivals picture exist. Build into them. Read `packages/web/AGENTS.md` first |
+| **G2-08** Client credit | (1) Starting a refund needs `payments:approve` and the duty rule in 3.2, in the API and in a guard. (2) A receipt with channel `credit` gets no RCT number and is left out of `listPayments` totals, the 30-day figure and the Arrivals picture. (3) `createCreditNote` still refuses a paid invoice, so D12 stands |
+| **G2-09** Pasting, and the picture | The Arrivals picture is already built (`components/viz/Arrivals.tsx`). This part adds the four marks (expected, arrived, recorded, checked) and expected invoices to it. It does not rebuild it. Pasting is unchanged |
+| **G2-10** Statement import | (1) Money account settings are W1-C's. This part adds only hint words and the opening date if 0027 left them out. (2) `services/csv.ts` is a strict reader for Axyon's own templates. Bank files are not strict, so the browser reader and "rows of text" stay. Do **not** apply the import tool's rule that refuses a cell starting with `=`, `+`, `-` or `@`: bank text may honestly start that way. Store it as text and neutralise it on the way out. (3) F6 is confirmed still open: `downloadCsv` in `packages/web/lib/periods.ts` tests only the first character. Fix it in the one export helper. (4) The opening date is `import_batches.opening_date` of the live opening balances. (5) Rate limits use the limiter's per-person, per-company families, as imports do |
+| **G2-11** Matching engine | Lives beside `posting.ts`, exported from the ledger package. It reuses `matchReceipt` and `matchPayment`. For a USD invoice it is given the amounts in the invoice's currency (3.5) |
+| **G2-12** Applying matches | (1) Step 1 ("already in the books?") must also see money out that Axyon already holds with a reference: `bill_payments`, paid `expense_claims`, `payroll_payments`, petty cash top-ups (source `transfer`). (2) Guards use `app_can('banking', 'edit')`. System links run with no person set |
+| **G2-13** Money out | (1) Paying a bill from a statement line needs `bills:approve` **and** the 0024 rule: not the person who recorded the bill, unless the owner. (2) "Anything else" uses `journal_requests`, with the company's journal limit |
+| **G2-14** Reconciliation | (1) The month-end close (0019) has a step `bank_mpesa` that takes typed figures. It now fills itself from `reconciliations` and is done when every money account with movements is checked to the month's end. (2) The new "checked period" error code is handled wherever `PERIOD_LOCKED` is handled. (3) The "needs a second person" setting is the owner's to change, and audited |
+| **G2-15** Excel | `filetype.ts` already tells Office files apart by reading the ZIP directory without unpacking. Mirror that logic in the browser for refusing `.xlsm` and `.xls` |
+| **G2-16** Wise, part 1 | (1) The Wise hook must not hang on `AXYON_ONLINE_PAYMENTS`: Ian wants Wise early and online payments off. A new server setting, `AXYON_WISE_HOOK` (`on`, `off`; unset is off; anything else stops the API). While off, the hook route is not registered. A Wise statement by hand needs no setting. (2) One Wise money account per currency, USD first. (3) `payment_events.provider` gains `wise` |
+| **G2-17** Wise, part 2 | Rewritten by 3.5.6. The "KES-equivalent account" idea is dropped |
+
+### 3.4 Decisions D1 to D12
+
+Taken as recommended on 10 Dec, with two changes.
+
+| # | Default the builders take |
+| --- | --- |
+| D1 | Axyon never records a payment against an invoice by itself from a statement or a Wise message. It links by itself only what is already in the books |
+| D2 | **Replaced by 3.5**: USD invoices, real USD balances, realised and month-end differences |
+| D3 | As the table in 3.2 |
+| D4 | One person may import, confirm and check, and the report says so. The "second person" setting is there to switch on |
+| D5 | Statement files are not kept. The rows, the name, the size and the SHA-256 are |
+| D6 | No PDF statements |
+| D7 | Bank charges are booked in bulk with one click, never by Axyon alone |
+| D8 | Test payments never touch the books |
+| D9 | AI agents propose and a person confirms (section 9 builds the queue) |
+| D10 | **Changed**: the caps are co-signed limits (`bank_charge_kept`, `fx_writeoff`), starting at KES 500 and KES 5,000. The 1% and 2% stay fixed |
+| D11 | No MT940 or OFX until a tenant's bank supplies one |
+| D12 | Refunds cover a client's credit only |
+
+### 3.5 USD invoicing
+
+RADD invoices some clients in USD and has done so before (Ian, 17 Dec). The 10 Dec paper put this off. This section designs it.
+
+#### 3.5.1 The rules it follows
+
+- **The books stay in KES.** Kenya's tax law requires records and invoices in Kenya shillings; KRA's guidance is to convert at the Central Bank's rate for the day (sources S1, S2, from wave 1's eTIMS research). The eTIMS sale message has no currency field (S3). Wave 1's connector already reports a USD invoice in KES at a recorded rate.
+- **IFRS for SMEs, section 30** (S4): a foreign-currency transaction is recorded at the rate on its date; money and receivables in a foreign currency are restated at the closing rate at each reporting date; differences on settlement and on restating go to profit or loss.
+- **A rate is never guessed.** It is typed by a person, or read from the Central Bank by Axyon. The Central Bank's page publishes daily indicative rates but documents no feed for programs (S5), so the first build takes typed rates only (3.5.8).
+
+#### 3.5.2 The one design choice that keeps this safe
+
+**Every existing money column stays in KES.** `invoices.net_minor`, `vat_minor`, `gross_minor`, `credited_minor` and `receipts.amount_minor` keep meaning KES cents. The foreign amounts are added beside them. So every total, list, report, Home figure, aged-debt table and the client link that exists today stays right without being touched, and a query that forgets about currencies is still right in KES.
+
+The other way round (amounts in the document's currency, KES beside them) would make every existing sum wrong for a USD invoice until each was found and changed. That is how money goes missing.
+
+#### 3.5.3 Data model
+
+| Table | Change | Rules |
+| --- | --- | --- |
+| `company_currencies` (FX-1) | company, currency (`USD` only for now, by check), `payment_instructions` (500), `default_money_account_id`, `enabled_by`, `enabled_at` | The company's owner alone (guard). A row here is what switches USD on. KES needs no row |
+| `fx_rates` (FX-1) | id, company, currency, `rate_date`, version, rate `numeric(18,6)` (KES for one unit; over 0, under 1,000,000), source (`entered`, `cbk`), note (100), `entered_by`, `entered_at` | Insert only. No update, no delete, `TRUNCATE` refused. Unique (company, currency, date, version); the highest version is the day's rate. A new version changes nothing already issued. Guard: `invoices:create` or `payments:create`; the 5% and 20% rules of 3.2 |
+| `journal_lines` (FX-1) | `fx_currency char(3)`, `fx_amount_minor bigint` (over 0) | Both or neither. A line on the ledger account of a money account whose currency is not KES **must** carry them in that currency (guard). A line on 1100 or 2000 **may** carry them. Any other line must not |
+| `money_accounts` (FX-1) | the currency check is widened to `KES`, `USD` | One money account, one currency, one ledger account. "Bank, USD account" is 1015; "Wise" (USD) is 1035. A second foreign account needs its own ledger account, added by the owner |
+| `clients` (FX-2) | `default_currency char(3) not null default 'KES'` | Must be KES or an enabled currency |
+| `quotes`, `invoices`, `credit_notes` (FX-2) | `currency` (invoices has it already), `fx_net_minor`, `fx_vat_minor`, `fx_gross_minor`, and on invoices `fx_rate`, `fx_rate_source`, `fx_rate_date`, `fx_rate_by`, `fx_credited_minor` | Check: currency is KES and every `fx_` column is empty, or currency is not KES and every one is filled. Each line in `lines` carries its foreign unit price, net and VAT beside the KES ones. A credit note takes its invoice's currency and rate. Never changed after issue |
+| `receipts` (FX-3) | `fx_currency`, `fx_amount_minor`, `fx_rate`, `fx_diff_minor bigint not null default 0` (signed: a gain is positive) | `amount_minor` keeps its meaning: what this receipt settles on the invoice, in KES **at the invoice's rate**. The cash value in KES is `amount_minor + fx_diff_minor`. Never changed |
+| `fx_revaluations` (FX-4) | company, `period_end`, rate id, figures (json: per account and for receivables, foreign balance, KES carried, KES at closing rate), `entry_id`, `reversal_entry_id`, `prepared_by`, `approved_by`, status (`prepared`, `posted`, `undone`) | Unique (company, period end) among live rows. `approved_by <> prepared_by` unless the owner |
+
+Arrivals (0027) already have foreign currency, foreign amount, rate and rate source columns and the allocation kind `fx`. They come into use here. The places that show "money received" (`listPayments`' rows, its 30-day figure and its per-day figures, the receipt page, a client's payments) use `amount_minor + fx_diff_minor`.
+
+#### 3.5.4 How each thing posts
+
+Worked example: an invoice for USD 1,000.00 with no VAT, issued 3 Dec at 129.0000; paid 17 Dec when the day's rate is 131.0000.
+
+| Event | Entry | Records |
+| --- | --- | --- |
+| **Issue a USD invoice** | Dr 1100 KES 129,000 (line carries USD 1,000.00), Cr revenue KES 129,000. With VAT: each line's KES net and KES VAT are the foreign amounts times the rate, rounded half up to the cent, line by line; Cr 2100 for the KES VAT | `gross_minor` 12,900,000; `fx_gross_minor` 100,000; `fx_rate` 129.000000. eTIMS, when on, is sent the KES amounts as they stand: no second conversion |
+| **USD received in a USD account** (Wise or the USD bank account) | Dr 1035 KES 131,000 (line carries USD 1,000.00), Cr 1100 KES 129,000 (carries USD 1,000.00), Cr 4510 Exchange gains, realised KES 2,000. A loss is Dr 7010 | Receipt: `amount_minor` 12,900,000, `fx_amount_minor` 100,000, `fx_rate` 131, `fx_diff_minor` 200,000. Arrival: KES 131,000, with allocations `invoice` 129,000 and `fx` 2,000 |
+| **A part payment in USD** | As above for the USD paid. What it settles in KES is the USD paid times the **invoice's** rate. The payment that clears the USD balance settles whatever KES is left, to the cent | So the KES owed reaches nil exactly when the USD owed does |
+| **KES received for a USD invoice** | The person says how many USD it settles; Axyon proposes KES ÷ the day's rate. Dr bank KES received, Cr 1100 USD settled × invoice rate, difference to 4510 or 7010 | Same receipt columns |
+| **USD received for a KES invoice** | Dr 1035 at the day's rate; Cr 1100 for that KES value. A shortfall stays owed, or is written off to 7010 under the `fx_writeoff` rule | |
+| **The client withheld tax on a USD invoice** | `matchReceipt` is run on the foreign amounts. The tax withheld is booked in KES at the invoice's rate: Dr 1145 or 1150, Cr 1100. No exchange difference on the withheld part | For the accountant to confirm (W2-D4) |
+| **A credit note on a USD invoice** | The invoice's entry in reverse, at the invoice's rate. No exchange difference | |
+| **Money leaves a USD account for a KES account** (Wise to the bank) | Cr 1035 at the account's **average carrying rate** (its KES balance × USD leaving ÷ its USD balance; all of the KES balance when the USD balance goes to nil). Dr bank for the KES that landed. Dr 6320 for a fee charged in KES. The difference to 4510 or 7010 | Both statement lines match this one entry |
+| **A fee or other money out in USD** | Dr the expense at the day's rate. Cr the account at its average carrying rate. The difference to 4510 or 7010 | Needs the day's rate |
+| **Month end** (FX-4) | For each foreign money account and for all open foreign invoices together: foreign balance × closing rate, less the KES carried. Dr or Cr the account (or 1100), against 4515 Exchange gains, unrealised or 7015 Exchange losses, unrealised. Source `fx_revaluation`, dated the period's end. **The mirror entry is posted in the same step, dated the next day**, so carrying rates stay historical and realised differences stay simple | One `fx_revaluations` row. Run again only after the owner undoes it, and never in a locked period |
+
+Rules that hold everywhere:
+
+- The rate on an invoice is the day's rate for its issue date. If that date has none, the form asks for it before the invoice can be issued. The rate's date may be up to five days earlier (weekends and holidays), and the invoice records which date was used.
+- An invoice's rate is fixed at issue and never recalculated.
+- A recurring invoice in USD makes its draft in USD. The person who issues the draft is asked for the rate if the day has none.
+- Converting an accepted USD quote makes a USD invoice at the invoice date's rate.
+- A client's credit (2025) is always KES. A USD overpayment is held as credit at the day's rate, and using it on a later USD invoice settles KES credit ÷ that invoice's rate.
+- Online payments (Paystack, the M-Pesa prompt) are not offered on a USD invoice. The client link shows the currency's "How to pay" text from `company_currencies`.
+- Cash-basis reports must count the 4510 and 7010 lines of a receipt entry in the receipt's period. FX-3 carries a test for it.
+- On the month-end date, the receivables account in the ledger differs from the aged-debt table by the restating amount. The month-end page names it as one line.
+
+#### 3.5.5 What people see
+
+- **Invoice, quote and credit note forms**: a currency choice when the company has USD on, defaulting to the client's. Under the total: "At 129.0000 (entered by Faith, 3 Dec) that is KES 129,000.00." The rate field shows the day's rate if someone entered one, with a link "See the Central Bank's rates" that opens the Central Bank's page in a new tab.
+- **The document** (print page and client link): amounts in USD. A line under the totals for tax: "For tax in Kenya: KES 129,000.00 at KES 129.0000 to the dollar on 3 Dec 2026." With eTIMS on, the control data as wave 1 prints it.
+- **Lists** (Invoices, Quotes, Money in, a client's page): the document's own amount with its currency, and the KES amount beside it in the muted ink. Totals are KES and say so.
+- **The payment sheet**: for a USD invoice it asks for the amount in USD and the account it landed in, and shows "What will happen": "USD 1,000.00 settles INV-2026-0061 in full. At today's 131.0000 that is KES 131,000, which is KES 2,000 more than the invoice was booked at. The KES 2,000 is recorded as an exchange gain."
+- **Statements to a client**: one section per currency.
+- **Settings › Currencies** (owner): switch USD on, the "How to pay" text, which account receives USD.
+- **Month-end close**: a step "Restate foreign balances", shown only when USD is on, with the closing rate, the figures per account and the two entries it will post.
+
+No new list page, so no new picture. The Arrivals picture tints a foreign arrival the same as its channel and names the currency in the readout.
+
+#### 3.5.6 Wise, part 2 (G2-17), rewritten
+
+- A Wise USD credit becomes an arrival with the USD amount. To confirm it needs the day's rate for the arrival date (asked for once per day, used by every arrival that day). Confirming follows 3.5.4.
+- The Wise CSV profile maps the statement's own currency column. A line in a currency the money account does not hold is refused at preview with "This file is for the EUR balance. Choose the Wise EUR account."
+- A transfer from Wise to the KES bank follows 3.5.4, with Wise's fee from the statement's fee line.
+- The balance check shows three figures per foreign account: the USD balance by the books (the sum of `fx_amount_minor` on the account), the USD balance by the statement, and the KES carried. They must agree in USD to the cent for a period to be marked checked. The KES proof of the 10 Dec paper (6.2) applies to KES accounts only.
+
+#### 3.5.7 Security and integrity
+
+| Risk | Control |
+| --- | --- |
+| A mistyped rate (12.9 for 129) misstates revenue and VAT | The 5% and 20% rules; the "what will happen" line shows the KES value before saving; rates are versioned and never edited; the audit log names who entered each |
+| A rate changed after the fact to move a gain | A rate row is never updated. An invoice and a receipt copy the rate they used. Month-end restating is prepared by one person and approved by another |
+| USD cents summed as KES | The choice in 3.5.2: existing columns stay KES. The database checks the `fx_` columns are all filled or all empty |
+| A foreign account that drifts from its statement | Lines on a foreign account must carry the foreign amount (guard), so the USD balance can always be worked out and checked against the statement |
+| Rounding that leaves a cent owed forever | The clearing payment settles the KES remainder exactly |
+| A race between entering a rate and issuing | The invoice reads the rate inside the company lock and stores the rate row's id |
+
+#### 3.5.8 Smallest correct version, and what is deferred
+
+**In** (parts FX-1 to FX-4, G2-16, G2-17): USD only; rates typed by a person; USD quotes, invoices, credit notes and recurring invoices; USD and KES receipts against them with realised differences; USD money accounts with real USD balances; transfers out; month-end restating with its mirror entry; eTIMS in KES; unpaid USD invoices in the import tool (a `currency` and a foreign amount column beside the KES amount, the rate being the one divided by the other).
+
+**Deferred**
+
+- Reading the Central Bank's rate by program. Build it (about half a day) only after the source is verified: a documented address, its terms, and that the figure matches the published table. Until then source `cbk` is not used.
+- Other currencies. The tables take any three-letter code; the checks allow USD only.
+- Bills and supplier payments in USD (payables). Bills stay KES: a USD bill is typed at its KES value.
+- Project rates and time billing in USD. A USD invoice for time is typed by hand for now.
+- A client's credit held in USD. Paystack in USD.
+- Restating at dates other than month ends.
+
+**Tests** (across FX-1 to FX-4): each row of 3.5.4 line by line, including the worked example; rounding with VAT on three lines at an awkward rate; the clearing payment; a part payment then the rest at another rate; the withholding variants in USD; every existing invoice and payment test unchanged; a KES-only company never sees a currency field; rate rules at 5% and 20%, in the API and against the guard; a rate row cannot be updated or deleted as `axyon_app`; a foreign-account line without its foreign amount is refused by the database; the average carrying rate over three receipts and two transfers, ending at nil in both currencies; revaluation up, down, its mirror entry, run twice, undone, refused in a locked period, approver not preparer; the cash-basis report with a gain and a loss; eTIMS receives KES; the client link shows USD and the KES line; other company; permissions per role.
+
+### 3.6 The four builder briefs
+
+Each brief is one builder working its parts in the order given. The four run together after W2-00 merges. File ownership stops them colliding: a builder changes only the files its brief owns and calls the others through the functions named.
+
+| Brief | Parts, in order | Days | Migrations | Owns (others call, never edit) |
+| --- | --- | --- | --- | --- |
+| **M-A · Paystack and credit** | G2-04, G2-03, G2-08 | 4 | 0033, 0032, 0035 | `services/payments.ts`, `payments/providers.ts`, new `services/settlements.ts`, new `services/credits.ts`, Settings › Online payments |
+| **M-B · The inbox** | G2-05, G2-06, G2-07, G2-09 | 5 | 0034 | `services/arrivals.ts` (from W1-C), new `services/inbox.ts`, the Money in page, the payment sheet, the Arrivals picture. Exposes `createArrival`, `addEvidence`, `confirmArrival`, `undoArrival` |
+| **M-C · Statements and checking** | G2-10, G2-11, G2-15, G2-12, G2-13, G2-14 | 9.5 | 0036, 0037, 0038 | new `services/statements.ts`, `packages/ledger/src/matching.ts`, new `services/reconcile.ts`, the statement and reconciliation pages, the one CSV export helper |
+| **M-D · Currencies and Wise** | FX-1, FX-2, FX-3, FX-4, G2-16, G2-17 | 9 | 0039 to 0043 | new `services/fx.ts`, new `services/wise.ts`, `postEntry` and `postEntries` in `books.ts` (the two new line columns), the currency parts of `invoicing.ts`, `quotes.ts`, `recurring.ts`, new `fxReceiptEntry` and `fxTransferEntry` in `posting.ts` (never edit `receiptEntry`) |
+
+**Order and hand-offs**
+
+| When | What must be merged | Why |
+| --- | --- | --- |
+| Before M-A starts G2-03 | G2-05 (M-B) | Unknown charges and held payments become arrivals through M-B's functions |
+| Before M-C starts G2-12 | G2-06 (M-B) | Statement lines become arrivals with every outcome available |
+| Before M-D starts FX-3 | G2-06 (M-B) | USD receipts go through `confirmArrival` |
+| Before M-C starts G2-14 | FX-1 (M-D) | The reconciliation proof must know an account's currency |
+| Before M-D starts G2-17 | G2-13 (M-C) | Transfers out pair two statement lines |
+
+M-C does G2-15 (Excel) third so that it never waits on M-B. Total: **27.5 build days** in four briefs, about 10 working days end to end.
+
+**Review**: Fable reviews G2-03, G2-04, G2-05, G2-06, G2-08, G2-10, G2-12, G2-13, G2-14, G2-15, G2-16, G2-17 and FX-1 to FX-4 before merge. G2-07, G2-09 and G2-11 go to a cheaper independent reviewer, as on 10 Dec.
+
+### 3.7 Decisions for Ian
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| W2-D2 | Build USD invoicing as 3.5: KES books, USD on the document, typed rates, realised and month-end differences | **Yes** |
+| W2-D3 | Who types the day's rate: anyone who may issue invoices or record payments, from the Central Bank's published table, with the 5% and 20% checks | **Yes**, until reading it by program is verified |
+| W2-D4 | Tax a client withholds on a USD invoice is booked at the invoice's rate | **Yes, for the accountant to confirm before the first one is recorded** |
+| W2-D5 | Month-end restating is prepared by one person and approved by another, the owner excepted | **Yes** |
+| W2-D6 | The Wise hook has its own switch (`AXYON_WISE_HOOK`), separate from online payments | **Yes** |
+| W2-D7 | `banking:approve` (mark an account checked) and `payments:approve` stay with the Owner by default | **Yes** |
+
+---
+
 
 <!-- S4 -->
 
