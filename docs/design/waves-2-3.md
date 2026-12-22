@@ -11,7 +11,7 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 
 | Section | State |
 | --- | --- |
-| 0 to 2 · Reading guide, what exists, wave 1 changes, rules, migration numbers, W2-00, W2-01 | Not started (the migration numbers are in Appendix A) |
+| 0 to 2 · Reading guide, what exists, wave 1 changes, rules, W2-00, W2-01 | Done |
 | 3 · Gate 2 money with USD | Done |
 | 4 · Service desk | Skeleton only (Appendix A) |
 | 5 · Documents and e-signature | Done |
@@ -29,7 +29,168 @@ Kept current at every save. Last saved: Tue 22 Dec 2026. If Fable's allowance ru
 
 ---
 
-<!-- S0 -->
+## 0. How to read this paper
+
+| Section | What it holds |
+| --- | --- |
+| 1 | What is on `main` today that this design leans on, and what must change in wave 1 before it merges |
+| 2 | Rules every wave 2 and wave 3 builder follows, and the two shared-ground parts of wave 2 |
+| 3 | Wave 2 · Gate 2 money, the rest: corrections to the 10 Dec paper, USD invoicing, the four builder briefs |
+| 4 to 6 | Wave 2 · Service desk · Documents and e-signature · Client portal |
+| 7 to 11 | Wave 3 · Shared ground and Automation · Report builder and budgets · AI agents · Plans and billing for tenants · Importers |
+| 12 to 15 | The wave plans · the review plan · decisions for Ian in one table · risks |
+| 16, 17 | Not verified · Sources |
+| Appendix A | Every part with its size, dependencies, migration number and who builds it |
+| Appendix B | How to finish any section that is not yet Done |
+| Appendix C | A brief for each part, ready for a builder |
+
+Words used the same way throughout:
+
+| Word | Meaning |
+| --- | --- |
+| **Part** | One branch, one pull request, at most one migration |
+| **Build day** | One focused build session, as in the earlier plans |
+| **Staff** | A company member: a row in `memberships`, signed in through `sessions` |
+| **Portal user** | A client's contact who signs in to the client portal. Never a member |
+| **Agent** | An AI agent: a `users` row with `is_agent = true` and its own role |
+| **Platform staff** | RADD people who run Axyon as a service for tenants |
+| **Definer function** | A `SECURITY DEFINER` SQL function with one narrow purpose, in the style of `link_for` and `payment_hook_company` |
+| **Guard** | A database trigger that repeats a rule the API already checks |
+
+---
+
+## 1. What exists, and what should change in wave 1 before it merges
+
+### 1.1 What this design leans on (read in the code on 17 Dec)
+
+- **Roles** (`services/permissions.ts`, migration 0024): Owner, Accountant, Billing, Purchases, HR, Project manager, Sales, Viewer, Employee. `MODULES`, `EDITABLE_GRANTS`, `RESERVED_GRANTS`, `DUTY_CONFLICTS`. Only grants with scope `all` count, in `loadActor` and in `app_can()` (0021). The company's owner (`companies.owner_user_id`) is more than a partner holding the Owner role.
+- **Co-signed limits** (`services/limits.ts`, tables `approval_limits` and `approval_limit_changes`, guards `guard_limit_change` and `guard_approval_limit`). The key list is a check constraint. Wave 1 sets it to `('journal', 'stock_adjustment', 'asset_capitalisation')`.
+- **Database helpers that already exist**: `app_company_id()`, `app_user_id()`, `app_can(module, action)` (0015, last re-created in 0021), `app_user_can()` (0012, older: it ignores scope, do not use it in new guards), `app_is_company_owner()` (0016), `is_schema_admin()` (0004).
+- **Money in** (0012, `services/money-in.ts`, `recordReceipt` in `invoicing.ts`): the payment sheet, a required reference, a one-time key per submission, `sameTransfer`, receipt numbers (RCT-2026-0001), reversal with `payments:edit`, Wise as a channel with account 1035, the Money in page with the Arrivals picture (`components/viz/Arrivals.tsx`), online payments held for review with "Record it" and "Nothing to record".
+- **Online payments are off unless the server says on** (`AXYON_ONLINE_PAYMENTS`). While off, the pay routes and both webhooks are not registered at all.
+- **Client links** (0005, 0012): `document_links`, `link_for`, `public_document`, `public_respond_quote`, run as `axyon_public`.
+- **Files** (0020, 0023): `attachments` and `attachment_blobs`, type by content, 10 MB a file, 2 GB a company, a daily share per person, soft removal, an audit row for every upload, removal and document download.
+- **Imports** (0013, `services/imports.ts`, `services/csv.ts`): check then confirm with a fingerprint, `import_batches`, KES only, opening balances reversible.
+- **Recurring invoices** (0019): a scheduler inside the API process (`startRecurringScheduler`) that makes drafts. A person issues each draft.
+- **The activity stream** (`activity_events`, 0001): the table exists, but almost nothing writes to it. `audit()` takes an optional event and few callers pass one. Automation (section 7) has to fill this in.
+- **No email leaves Axyon today.** Invitations and client links are copied by a person. There is no mail library in `packages/api/package.json`. Wave 2 adds this (part W2-01).
+- **No PDF is made on the server today.** Invoices, receipts and statements are print pages. Signing (section 5) needs a real file, so it adds a PDF writer.
+- **Tests**: 918 on `main`. They run on PGlite with one connection. CI has no PostgreSQL service, so no race test has run on real PostgreSQL in CI.
+
+### 1.2 What wave 1 is assumed to deliver
+
+As briefed in `/tmp/specs/wave1_briefs.md`: 0025 payroll rules (rule pack KE-PAYROLL-2026.03) and a public holiday list; 0026 eTIMS with an outbox, `runEtimsSender(deps)` for the worker and `sendEtimsQueue(deps, companyId)` for "Send now", reporting USD invoices in KES at a recorded rate; 0027 arrivals, money accounts, the `banking` permission and the worker; 0028 products, stock and purchase orders; 0029 fixed assets. On 22 Dec, 0025 and 0026 are open pull requests (46 and 47) and the other three are being rebuilt.
+
+### 1.3 Changes wave 1 needs before it merges
+
+| # | Finding | Why it matters | What to do |
+| --- | --- | --- | --- |
+| C1 | **Three wave 1 migrations rewrite `journal_entries_source_type_check`, each from the same starting list.** 0028 (seen unfinished on 17 Dec) set the list to today's plus `stock`. 0029 adds `asset` and `depreciation`. 0027 adds its own. Applied in order, the last one wins and drops the others' values | After the merge, stock or arrival postings would be refused by the database, or the last migration would fail on rows already posted. The wave 1 rules fixed this for the limit keys but not for this list | Every wave 1 migration that touches the list sets it to exactly: `('invoice', 'receipt', 'settlement', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening', 'petty_cash', 'transfer', 'expense_claim', 'other_receipt', 'bank_charge', 'refund', 'credit_applied', 'stock', 'asset', 'depreciation')`. The `SourceType` union in `packages/ledger/src/types.ts` gets the same values. Theo checks this at integration |
+| C2 | 0026 (as seen on 17 Dec) puts the rate for a foreign-currency invoice in columns named `etims_rate`, `etims_rate_source`, `etims_rate_date`, `etims_rate_by` | Wave 2 makes that rate the invoice's one rate of record for the books, the document and eTIMS. Two names for one rate invites two rates | Name them `fx_rate`, `fx_rate_source`, `fx_rate_date`, `fx_rate_by` before 0026 merges. If it has merged, part FX-2 renames them and updates `services/etims.ts` in the same pull request |
+| C3 | The `banking` grants were designed on 10 Dec, before Billing and Purchases existed | Least privilege under the new roles | `SYSTEM_ROLES`: Accountant `banking:view`, `banking:create`, `banking:edit`; Viewer `banking:view`; nobody but Owner gets `banking:approve`. The rest get nothing. Money accounts are written by the company's owner alone, with a guard like `assert_payment_owner` |
+| C4 | Two schedulers would run in the API process: the worker (0027) and `startRecurringScheduler` | Two timers, two locks, two places to look when something did not run | The worker takes over the recurring job. It exposes one way to register a job: a name, an interval, a "what is due" definer function, and a handler run once per company in `inCompany`. `runEtimsSender` registers the same way |
+| C5 | `client_credits.channel` allows `bank`, `mpesa`, `paystack` only | A Wise overpayment cannot be held as credit | 0027 widens it to include `wise` |
+| C6 | The public holiday list (0025) lives in the payroll rule pack | The service desk's working hours need the same list | Export it from the ledger package as one function, `kenyaPublicHolidays(year)`, with its sources |
+| C7 | No race test runs on real PostgreSQL | The 10 Dec paper lists 20 money races. PGlite cannot show them | W1-C adds a CI job with a PostgreSQL 17 service that runs only the files named `*.race.test.ts`. If W1-C does not, W2-00 does |
+
+C1 and C2 block the merge. C3 to C7 are cheap now and dearer later.
+
+---
+
+## 2. Rules for waves 2 and 3, and the shared ground of wave 2
+
+### 2.1 Rules every builder follows
+
+`/tmp/specs/wave1_common.md` stays binding, word for word, with these additions.
+
+1. **Shared lists are set once per wave.** Check-constraint lists that several parts need (approval limit keys, journal source types) are set by the wave's shared-ground part and by nobody else. A part that needs a new value asks Theo, who adds it to the shared-ground part.
+2. **A migration never re-creates a function that another open branch re-creates.** Add a new function or a new trigger. The functions with a planned chain of owners: `public_document`: 0026, then FX-2, then PT-2. `app_can`: W3-00 only. `guard_attachment_update`: W2-00, then DOC-1.
+3. **Every new table**: `company_id`, row-level security enabled and forced, the `company_isolation` policy, composite foreign keys `(id, company_id)` on every link, grants only to the roles that need them and only on the columns that change, no `DELETE` and a `TRUNCATE` guard where rows are a record. From PT-1 on, a portal policy too (6.4).
+4. **Every new public or portal route** goes through a definer function, has a rate limit per address and per token, refuses any path with `%`, and answers the same 404 for "no such thing" and "not yours".
+5. **Every outside call** (mail, Wise, Paystack, a model provider) sits behind an interface in `Deps` with a fake for tests. No test and no build session calls a real service.
+6. **Secrets a company enters** are sealed with `SecretBox`, bound to the company and the field, written by the owner alone, guarded in the database, and never sent back.
+7. **Free text from outside the company** (a client's ticket, a statement line, a signer's name, a document an agent reads) is stored as plain text, shown escaped, never rendered as HTML, never turned into a query, a path or an instruction.
+8. **One linked picture per list page**, no KPI tiles, no pies, colour for status only, plain words. Each module names its pictures.
+9. **Tests**: every behaviour and every refusal (no permission, other company, bad input, the guard called directly as the database role). Race tests go in `*.race.test.ts`.
+10. **Migration numbers are fixed in Appendix A.** A part uses its own number and no other. If a part finds it needs no migration after all, it says so in its pull request and Theo closes the gap by renumbering at integration.
+
+### 2.2 Migration numbers
+
+Wave 2 holds 0030 to 0053 and wave 3 holds 0054 to 0066, one per part as Appendix A lists. Parts with no migration: G2-06, G2-07, G2-09, G2-11, G2-13, G2-15, G2-17, AU-3, RB-2, RB-4, AG-4, TB-5, IM-2, IM-3.
+
+### 2.3 W2-00 · Shared ground (2 days, migration 0030, Fable review)
+
+One builder, merged before any other wave 2 part starts.
+
+**Builds**
+
+1. **Client contacts.** Today a client has one `contact_name`, `email` and `phone`. Tickets, signing and the portal all need named people.
+   - `client_contacts`: id, company, client (composite key), name (1 to 120), email (lower case, optional), phone, job title, `is_primary`, `gets` (a set from `quotes`, `invoices`, `statements`, `tickets`), `archived_at`, `created_by`, times. Unique on (company, client, email) among live rows with an email.
+   - Grants to `axyon_app`: select, insert, update of the editable columns. No delete: a contact is archived.
+   - Guard: insert needs `app_can('clients', 'create')`, update needs `app_can('clients', 'edit')`.
+   - Backfill: one primary contact per client that has a contact name or an email, with FORCE lifted inside the transaction as 0024 does. A count check fails the migration if a client with an email ends with no contact.
+   - Client page: a "People" card with add, change and archive. `clients.contact_name`, `email` and `phone` stay and mirror the primary contact, so nothing that prints them changes.
+2. **Files on more records.** `attachments` gains parent columns `ticket_id`, `ticket_message_id`, `client_id`, `invoice_id`, `quote_id`, `bill_id`, `supplier_id`, and `in_library boolean` (a company file that hangs on no record). The "exactly one parent" check and the three parent functions (`attachment_parent_visible`, `attachment_parent_addable`, `attachment_parent_editable`) are widened. The foreign keys to tickets are added by SD-1, which creates those tables. `guard_attachment_update` is re-created here once.
+
+   | Parent | See | Add | Remove |
+   | --- | --- | --- | --- |
+   | Client | `clients:view` | `clients:edit` | whoever added it, or `clients:edit` |
+   | Invoice, quote | `invoices:view` | `invoices:create` | whoever added it, or `invoices:edit` |
+   | Bill, supplier | `bills:view` | `bills:create` | whoever added it, or `bills:edit` |
+   | Ticket, ticket message | set by SD-1 | set by SD-1 | set by SD-1 |
+   | Library | `documents:view` | `documents:create` | `documents:edit` (set by DOC-1) |
+
+3. **The shared lists for wave 2.**
+   - Approval limit keys: `('journal', 'stock_adjustment', 'asset_capitalisation', 'bank_charge_kept', 'fx_writeoff')`. `LIMIT_KEYS` and `DEFAULT_LIMITS` gain `bank_charge_kept` (KES 500) and `fx_writeoff` (KES 5,000).
+   - Journal source types: the wave 1 list of C1 plus `fx_revaluation`.
+4. **C7**, if wave 1 did not do it: the CI job for race tests on PostgreSQL 17.
+
+**Tests**: the backfill and its count check as an ordinary owner; contacts by role, in the API and against the guard; another company; a file on each new parent by role; the old parents unchanged; the limits page shows the two new limits and a change to each goes through co-signing; `upgrade-backfill.test.ts` still passes.
+
+### 2.4 W2-01 · Messages out and notices (1.5 days, migration 0031, Fable review)
+
+Can be built alongside W2-00. Portal sign-in, signing requests, ticket replies, report delivery and dunning all need to send email, and several modules need to tell a member something inside Axyon.
+
+**Scope**
+
+- In: sending email through the company's own mail server; an outbox with retries; in-app notices that feed Home.
+- Deferred: email coming in (through RADD Mail's connector, when RADD Mail v8 has it); SMS and WhatsApp; bounce handling; HTML written by users.
+
+**Data model**
+
+| Table | Key columns | Rules |
+| --- | --- | --- |
+| `mail_settings` | company (primary key), mode (`off`, `smtp`), host, port (465 or 587), username, `password_sealed`, `from_name`, `from_address`, `reply_to`, `verified_at`, `updated_by` | Written by the company's owner alone (guard). The password column takes sealed values only. Never returned to the browser. Host must be a name, not an address, and must not resolve to a private range when checked at save and at send |
+| `outbound_messages` | id, company, kind (closed list), `to_address`, `to_name`, subject (200), `body_text` (plain text, 20,000), `secret_sealed` (a sign-in or signing token, sealed and bound to the message id, wiped on send), related type and id, status (`draft`, `queued`, `sent`, `failed`, `held`), attempts, `next_attempt_at`, `claimed_until`, `last_error` (no secrets), `created_by` (empty for system), times | The app inserts and updates status columns only. No delete. Kinds for wave 2: `portal_sign_in`, `portal_invite`, `signing_request`, `signing_reminder`, `signing_done`, `ticket_received`, `ticket_reply`, `ticket_rating`, `statement`. Wave 3 adds `report_ready`, `reminder`, `dunning`, `support_access` |
+| `notices` | id, company, `user_id`, kind (closed list of codes), subject type and id, `params` (ids and numbers only), `created_at`, `read_at` | A member reads their own only: the policy adds `user_id = app_user_id()`. The app updates `read_at` only |
+
+**How it works**
+
+- `Deps.mail` is an interface with one method, `send`. The real one submits over SMTP with TLS and certificate checks on. Tests use a fake. The choice of SMTP library (pinned, no install scripts, maintained) is stated in the pull request and is part of the Fable review.
+- A worker job, `mail_out`, sends queued messages every minute, per company, with retries at 1, 5, 30 and 120 minutes, then `failed`.
+- With mode `off`, messages are `held`. Every screen that would send still offers "Copy link", as invitations do today. Nothing in wave 2 depends on mail being set up.
+- The body is built on the server from a fixed layout per kind. Text from users goes in as text. A token is placed into the body only at send time, from `secret_sealed`.
+- Notices: Home's "Needs attention" gains "For you", listing unread notices, newest first, at most ten. No count badge in the rail.
+
+**Permissions**: mail settings are the company's owner's. Settings › Email shows the log of sent and failed messages to the owner: kind, to, time, status. Bodies of sign-in and signing messages are never shown. No new module.
+
+**Security plan**
+
+| Risk | Control |
+| --- | --- |
+| Header injection | Subject, names and addresses refuse carriage returns and line feeds. Addresses are validated. One recipient per message |
+| The mail server setting used to reach inside the network | Host must be a public name. Ports 465 and 587 only. Checked at save and again at each send |
+| A token at rest beside the data it opens | Sealed, bound to the message, wiped once sent. The log never shows it |
+| Flooding people | 500 messages a company a day and 10 to one address an hour, counted in the database. Over the limit, messages are `held` and the owner is told |
+| Personal data in logs | Addresses and bodies are never logged. Errors keep the server's reply code only |
+| A member reads another's notices | Policy on `user_id`, tested as the database role |
+
+**Tests**: settings owner only, in the API and against the guard; the password never leaves; a message sends once with two workers; retries and the final failure; held when off; limits; injection attempts refused; a token is not in the row after sending; notices are private; another company.
+
+**Decision for Ian (W2-D1)**: send through the company's own mail server (RADD's, on port 465, from an address such as `accounts@radd.co.ke`) until RADD Mail has its Axyon connector? Recommended: **yes**.
+
+---
+
 
 ## 3. Wave 2 · Gate 2 money, the rest (G2-03 to G2-17, and USD)
 
