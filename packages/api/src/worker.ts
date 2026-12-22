@@ -15,7 +15,8 @@ import { ConfigError } from './tenancy.js';
 //     lease runs out and another process takes the job.
 //   * Least privilege. Claiming, finishing and "what is due" run as axyon_worker, a database role
 //     that can read no table and may only call narrow SECURITY DEFINER functions that answer with
-//     ids. The handler then works inside one company at a time through `inCompany` (axyon_app, that
+//     ids (and one that records KRA's answer for an eTIMS submission, which no signed-in person's
+//     SQL may do). The handler then works inside one company at a time through `inCompany` (axyon_app, that
 //     company's row-level security, no person set), so the database lets it do only what system work
 //     may. It is given `inCompany` rather than one open transaction because some handlers ask a
 //     payment provider between steps, and a transaction must never wait on the network.

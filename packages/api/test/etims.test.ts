@@ -739,12 +739,12 @@ describe('eTIMS', () => {
     expect(await refusedByDb(asApp(companyId, ownerId, (q) => q(`update etims_submissions set status = 'queued' where id = $1`, [row!.id])))).toBe('42501');
     expect(await refusedByDb(asApp(companyId, ownerId, (q) => q(`delete from etims_submissions where id = $1`, [row!.id])))).toBe('42501');
     expect(await refusedByDb(asApp(companyId, ownerId, (q) => q(`update etims_submissions set invc_no = 99 where id = $1`, [row!.id])))).toBe('42501');
-    // One sale, one submission; and a row can't be marked sent without what KRA returned.
+    // One sale, one submission; and the app's role can't mark a row sent at all: only the sender records KRA's answer (0026, etims_record_sent).
     expect(await refusedByDb(asApp(companyId, ownerId, (q) => q(
       `insert into etims_submissions (company_id, mode, kind, invoice_id, invc_no, created_by) values ($1, 'sandbox', 'sale', $2, 500, $3)`, [companyId, first.id, ownerId])))).toBe('23505');
     const fresh = await invoice(owner, [line('Website build', 100_000)]);
     const queued = await submission(fresh.id);
-    expect(await refusedByDb(asApp(companyId, ownerId, (q) => q(`update etims_submissions set status = 'sent' where id = $1`, [queued!.id])))).toBe('23514');
+    expect(await refusedByDb(asApp(companyId, ownerId, (q) => q(`update etims_submissions set status = 'sent' where id = $1`, [queued!.id])))).toBe('42501');
     // Queued by the person issuing it, with the right to; never by a Viewer, never in another's name, never born sent.
     await owner.put(`${base}/settings/etims`, { mode: 'off' });
     const bare = await invoice(owner, [line('Website build', 100_000)]);

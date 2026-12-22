@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { asApp, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
 
@@ -19,10 +20,39 @@ let lead: Mem;
 let partner: Mem;
 let accountant: Mem;
 let itemKeeper: Mem;
+let viewer: Mem;
+let billing: Mem;
+let employee: Mem;
+let client: string;
 let supplier: string;
 let main: string;
 let paper: string;
 let service: string;
+
+// KRA, in this file: nothing here reaches the network. Each call can be made to take time on the
+// test's own clock (no real waiting) and to fail the way an unreachable or slow KRA does.
+const kra = { calls: [] as { path: string; body: Record<string, unknown> }[], down: false, takesMs: 0, receipts: 0 };
+const fakeKra = async (url: string, init: RequestInit): Promise<Response> => {
+  if (!/^https:\/\/etims-api(-sbx)?\.kra\.go\.ke\/etims-api\//.test(url)) throw new Error(`A test tried to call ${url}`);
+  const path = url.split('/').pop()!;
+  const body = init.body ? JSON.parse(String(init.body)) : {};
+  kra.calls.push({ path, body });
+  kit.clock.ms += kra.takesMs;
+  if (kra.down) throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  const ok = (data: unknown = null) => ({ resultCd: '000', resultMsg: 'It is succeeded', resultDt: '20261217110000', data });
+  let answer: unknown = ok();
+  if (path === 'selectInitOsdcInfo') {
+    answer = ok({ info: { tin: body.tin, taxprNm: 'DUKA LIMITED', bsnsActv: 'Retail', bhfId: body.bhfId, bhfNm: 'Headquarter', dvcId: '9999911300000052',
+      sdcId: 'KRACU0100000052', mrcNo: 'WIS01000152', cmcKey: randomUUID().replace(/-/g, '') } });
+  }
+  if (path === 'saveTrnsSalesOsdc') {
+    kra.receipts += 1;
+    answer = ok({ 'curRcptNo ': String(kra.receipts), 'totRcptNo ': String(kra.receipts), intrlData: 'EAHSAV6ECUUXSY6PCCJYAUP6MI', rcptSign: `QUII27MATATSH${String(kra.receipts).padStart(3, '0')}`, sdcDateTime: '20261217110501' });
+  }
+  return new Response(JSON.stringify(answer), { status: 200, headers: { 'content-type': 'application/json' } });
+};
+const sales = () => kra.calls.filter((c) => c.path === 'saveTrnsSalesOsdc').length;
+const one = async <T = Record<string, unknown>>(sql: string, params: unknown[] = []) => (await kit.pg.query<T>(sql, params)).rows[0]!;
 
 /** A role of the company's own, with exactly these grants. */
 async function customRole(companyId: string, name: string, grants: string[]) {
@@ -33,7 +63,7 @@ async function customRole(companyId: string, name: string, grants: string[]) {
 }
 
 beforeAll(async () => {
-  kit = await makeKit(nowMs);
+  kit = await makeKit(nowMs, { etimsFetch: fakeKra });
   A = await onboard(kit, 'ian@duka.example', 'Duka Ltd');
   base = A.base;
   expect((await A.c.put(`${base}/stock/settings`, { enabled: true })).status).toBe(200);
@@ -44,6 +74,10 @@ beforeAll(async () => {
   // The standard Accountant keeps the services list (`invoices:edit`) and only sees stock.
   accountant = await member(kit, A.companyId, 'books@duka.example', 'Accountant');
   itemKeeper = await member(kit, A.companyId, 'items@duka.example', 'Item keeper');
+  viewer = await member(kit, A.companyId, 'audit@duka.example', 'Viewer');
+  billing = await member(kit, A.companyId, 'billing@duka.example', 'Billing');
+  employee = await member(kit, A.companyId, 'staff@duka.example', 'Employee');
+  client = (await A.c.post(`${base}/clients`, { name: 'Mto Water Services', kraPin: 'P051234567A' })).body.id;
   keeper = await member(kit, A.companyId, 'store@duka.example', 'Storekeeper');
   lead = await member(kit, A.companyId, 'lead@duka.example', 'Stock lead');
   // A partner holds the standard Owner role, but is not the company's registered owner.
@@ -233,5 +267,84 @@ describe('review of pull request 52: fixes', () => {
       .toMatch(/Changing a service needs invoice editing/);
     expect((await sql({ id: A.userId }, `update catalogue_items set sku = 'SVC-1' where id = $1`, [service]))?.message).toMatch(/A service carries no stock details/);
     expect(await catalogue(service)).toMatchObject({ kind: 'service', unitPrice: 460_000, vat: 'standard' });
+  });
+
+  it('M3: only the sender records what KRA returned; nobody marks a submission sent, or parks it, by SQL', async () => {
+    // eTIMS connected in Sandbox, against the KRA in this file.
+    expect((await A.c.put(`${base}/settings/company`, { kraPin: 'P051234567A', vatRegistered: true, tradingName: 'Duka', address: 'Luthuli Avenue, Nairobi' })).status).toBe(200);
+    expect((await A.c.put(`${base}/settings/etims`, { kraPin: 'P051234567A', branchId: '00', deviceSerial: 'AXYON-DUKA-052', defaultItem: { itemClass: '81111500' } })).status).toBe(200);
+    expect((await A.c.post(`${base}/settings/etims/initialise`, { mode: 'sandbox' })).status).toBe(200);
+    expect((await A.c.put(`${base}/settings/etims`, { mode: 'sandbox' })).body).toMatchObject({ mode: 'sandbox' });
+    const invoice = async () => {
+      const r = await A.c.post(`${base}/invoices`, { clientId: client, issueDate: TODAY, lines: [{ description: 'Advice', quantity: 1, rate: 100_000, vat: 'standard', account: '4000' }] });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      return r.body.id as string;
+    };
+    const row = (invoiceId: string) => one<{ id: string; status: string; signature: string | null; attempts: number; claimed_until: string | null; sent_by: string | null }>(
+      `select id, status, signature, attempts, claimed_until::text as claimed_until, sent_by from etims_submissions where invoice_id = $1`, [invoiceId]);
+    const sql = (who: { id: string } | null, text: string, params: unknown[] = []) => refusal(() => asApp(kit, A.companyId, who?.id ?? null, (q) => q(text, params)));
+    const inv = await invoice();
+    const sub = await row(inv);
+    expect(sub).toMatchObject({ status: 'queued', signature: null });
+
+    // The reviewer's path: a Viewer marks it sent with a receipt KRA never issued.
+    const forge = `update etims_submissions set status = 'sent', rcpt_no = 1, internal_data = 'FORGED', signature = 'FORGED', sdc_id = 'KRACU0', sdc_time = now(), sent_at = now(),
+                          qr_url = 'https://etims.kra.go.ke/forged', reported = '{}'::jsonb, next_attempt_at = null where id = $1`;
+    for (const who of [viewer, employee, billing, accountant, partner, { id: A.userId }]) {
+      expect((await sql(who, forge, [sub.id]))?.code, who.id).toBe('42501');
+      expect((await sql(who, `update etims_submissions set status = 'sent' where id = $1`, [sub.id]))?.code).toBe('42501');
+      expect((await sql(who, `update etims_submissions set signature = 'FORGED' where id = $1`, [sub.id]))?.code).toBe('42501');
+      // Nor may the app's role, whoever the person, call the one function that records KRA's answer.
+      expect((await sql(who, `select etims_record_sent($1::uuid, 1, 1, 'FORGED', 'FORGED', 'KRACU0', null, now(), 'https://etims.kra.go.ke/forged', '{}'::jsonb, now())`, [sub.id]))?.code).toBe('42501');
+    }
+    // System work under the app's role (no person set) can't either.
+    expect((await sql(null, forge, [sub.id]))?.code).toBe('42501');
+    expect(await row(inv)).toMatchObject({ status: 'queued', signature: null });
+    expect((await A.c.get(`${base}/invoices/${inv}`)).body.etims.submission.control ?? null).toBeNull();
+
+    // Parking it: an Employee with no grants pushed the claim ten years out, so it never went.
+    const park = `update etims_submissions set next_attempt_at = null, claimed_until = now() + interval '10 years' where id = $1`;
+    expect((await sql(employee, park, [sub.id]))?.message).toMatch(/Only someone who issues invoices/);
+    expect((await sql(viewer, `update etims_submissions set claimed_until = now() + interval '1 minute' where id = $1`, [sub.id]))?.message).toMatch(/Only someone who issues invoices/);
+    expect((await sql(viewer, `update etims_submissions set last_error = 'Not for KRA' where id = $1`, [sub.id]))?.message).toMatch(/Only someone who issues invoices/);
+    // Someone who does issue invoices holds a row for one try, never for years, and counts a try once.
+    expect((await sql(billing, park, [sub.id]))?.message).toMatch(/held for a few minutes at most/);
+    expect((await sql(billing, `update etims_submissions set claimed_until = now() + interval '6 minutes' where id = $1`, [sub.id]))?.message).toMatch(/held for a few minutes at most/);
+    expect((await sql(billing, `update etims_submissions set attempts = attempts + 2 where id = $1`, [sub.id]))?.message).toMatch(/A try is counted once/);
+    expect(await sql(billing, `update etims_submissions set claimed_until = now() + interval '2 minutes', attempts = attempts + 1 where id = $1`, [sub.id])).toBeNull();
+    expect((await sql(billing, `update etims_submissions set attempts = 0 where id = $1`, [sub.id]))?.message).toMatch(/A try is counted once/);
+    expect(await sql(billing, `update etims_submissions set claimed_until = null where id = $1`, [sub.id])).toBeNull();
+    expect((await sql(billing, `update etims_submissions set invc_no = 999 where id = $1`, [sub.id]))?.code).toBe('42501');
+
+    // The sender still records KRA's own answer: "Send now" by someone who issues invoices, who is named as the sender…
+    const before = sales();
+    const sent = await billing.c.post(`${base}/etims/send`);
+    expect([sent.status, sent.body.sent, sent.body.failed]).toEqual([200, 1, 0]);
+    expect(sales()).toBe(before + 1);
+    expect(await row(inv)).toMatchObject({ status: 'sent', signature: `QUII27MATATSH${String(kra.receipts).padStart(3, '0')}`, sent_by: billing.id });
+    expect((await A.c.get(`${base}/invoices/${inv}`)).body.etims.submission.control).toMatchObject({ receiptNo: kra.receipts, signature: `QUII27MATATSH${String(kra.receipts).padStart(3, '0')}` });
+    expect(await one(`select actor_id, detail->>'receiptNo' as receipt, detail->>'document' as document from audit_log where company_id = $1 and action = 'etims.sent' order by id desc limit 1`, [A.companyId]))
+      .toMatchObject({ actor_id: billing.id, receipt: String(kra.receipts), document: (await A.c.get(`${base}/invoices/${inv}`)).body.number });
+    // …and what KRA accepted never changes, by the sender's function either.
+    const again = await kit.pg.transaction(async (tx) => {
+      await tx.query(`set local role axyon_worker`);
+      await tx.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', '', true)`, [A.companyId]);
+      return (await tx.query<{ ok: boolean }>(`select etims_record_sent($1::uuid, 9, 9, 'AGAIN', 'AGAIN', 'KRACU0', null, now(), 'https://etims.kra.go.ke/again', '{}'::jsonb, now()) as ok`, [sub.id])).rows[0]!.ok;
+    });
+    expect(again).toBe(false);
+    expect((await row(inv)).signature).not.toBe('AGAIN');
+
+    // The sender's function works inside the company it is called for, and for a person only if they may issue invoices.
+    const second = await row(await invoice());
+    const record = (companyId: string, userId: string) => refusal(() => kit.pg.transaction(async (tx) => {
+      await tx.query(`set local role axyon_worker`);
+      await tx.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [companyId, userId]);
+      const { rows } = await tx.query<{ ok: boolean }>(`select etims_record_sent($1::uuid, 9, 9, 'OTHER', 'OTHER', 'KRACU0', null, now(), 'https://etims.kra.go.ke/other', '{}'::jsonb, now()) as ok`, [second.id]);
+      if (rows[0]!.ok) throw new Error('recorded');
+    }));
+    expect((await record(A.companyId, viewer.id))?.message).toMatch(/Only someone who issues invoices sends a submission/);
+    expect(await record('00000000-0000-4000-8000-000000000052', '')).toBeNull(); // another company: no such row, nothing recorded
+    expect((await record('', ''))?.message).toMatch(/no company is set/);
+    expect(await row((await one<{ invoice_id: string }>(`select invoice_id from etims_submissions where id = $1`, [second.id])).invoice_id)).toMatchObject({ status: 'queued', signature: null });
   });
 });

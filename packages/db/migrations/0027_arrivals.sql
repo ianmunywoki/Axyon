@@ -33,7 +33,9 @@
 --     claim a job (one runner at a time, with a lease), finish it (an audit row per run), and ask
 --     what is due: which open payment attempts need a check (company and attempt ids, nothing else),
 --     and which companies have a repeating invoice date come (0019's function, moved to this role).
---     The work itself then runs company by company as axyon_app, under row-level security.
+--     The work itself then runs company by company as axyon_app, under row-level security. The one
+--     thing this role writes for a company is what KRA returned for an eTIMS submission (0026's
+--     etims_record_sent, granted below): a row is marked sent by the sender and by nobody's own SQL.
 --   * worker_jobs: one row per job, with its next run, its lease and its last error (never a secret).
 --     worker_runs: one row per run, kept.
 --
@@ -852,6 +854,12 @@ grant execute on function recurring_due_companies(date) to axyon_worker;
 -- granted to the app role only because the worker's role did not exist yet when 0026 was written.
 revoke execute on function etims_companies_due(timestamptz) from axyon_app;
 grant execute on function etims_companies_due(timestamptz) to axyon_worker;
+
+-- Recording what KRA returned for a submission, and marking it sent (0026, etims_record_sent), is
+-- the sender's alone. It is called as the worker's role, by the worker's own pass and by "Send now"
+-- alike; the app role, which runs every signed-in person's requests, can't call it. 0026 leaves it
+-- granted to nobody, because the worker's role did not exist yet.
+grant execute on function etims_record_sent(uuid, bigint, bigint, text, text, text, text, timestamptz, text, jsonb, timestamptz) to axyon_worker;
 
 revoke all on function worker_claim(text, int, int, text, timestamptz), worker_finish(uuid, text, int, int, int, int, text, timestamptz),
   due_payment_checks(timestamptz, int, int) from public;

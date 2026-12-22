@@ -277,11 +277,78 @@ begin
   if old.status = 'sent' then
     raise exception 'KRA has accepted this submission; it can''t change' using errcode = '42501';
   end if;
+  -- What the app's role may do to a queued row is the sender's bookkeeping and nothing else: hold it
+  -- for a try, and note how the try went. Marking it sent, with what KRA returned, is not the app
+  -- role's to do at all (etims_record_sent, below; the column grants say the same).
+  if new.status <> 'queued'
+     or (new.rcpt_no, new.total_rcpt_no, new.internal_data, new.signature, new.sdc_id, new.mrc_no, new.sdc_time, new.qr_url, new.reported, new.sent_at, new.sent_by)
+        is distinct from (old.rcpt_no, old.total_rcpt_no, old.internal_data, old.signature, old.sdc_id, old.mrc_no, old.sdc_time, old.qr_url, old.reported, old.sent_at, old.sent_by) then
+    raise exception 'Only the sender records what KRA returned' using errcode = '42501';
+  end if;
+  if (new.id, new.company_id, new.mode, new.kind, new.invoice_id, new.credit_note_id, new.invc_no, new.org_invc_no, new.reason_code, new.created_by, new.created_at)
+     is distinct from (old.id, old.company_id, old.mode, old.kind, old.invoice_id, old.credit_note_id, old.invc_no, old.org_invc_no, old.reason_code, old.created_by, old.created_at) then
+    raise exception 'A submission keeps its document and its number' using errcode = '42501';
+  end if;
+  -- A person sends or retries only if they may issue invoices ("Send now", "Retry"). With no person
+  -- set it is the background worker's own pass over the company.
+  if app_user_id() is not null and not app_can('invoices', 'create') then
+    raise exception 'Only someone who issues invoices sends or retries a submission' using errcode = '42501';
+  end if;
+  -- A try is counted once, and a row is held for the length of one try: nobody parks it for years.
+  if new.attempts not in (old.attempts, old.attempts + 1) then
+    raise exception 'A try is counted once' using errcode = '42501';
+  end if;
+  if new.claimed_until is not null and new.claimed_until > now() + interval '5 minutes' then
+    raise exception 'A submission is held for a few minutes at most' using errcode = '42501';
+  end if;
   return new;
 end $$;
 
 create trigger etims_submissions_guard before insert or update on etims_submissions
   for each row execute function guard_etims_submission();
+
+/**
+ * Record what KRA returned for one queued submission of the current company, and mark it sent: the
+ * only way a row becomes "sent". It is for the sender alone (services/etims.ts, sendEtimsQueue),
+ * which calls it straight after KRA's answer, as the background worker's database role: migration
+ * 0027 grants it to axyon_worker and to nobody else, so SQL running as the app's role, whoever the
+ * person, can neither call it nor write these columns. The same call writes the audit entry.
+ * With a person set ("Send now", "Retry") that person must be allowed to issue invoices, and is
+ * recorded as the sender. Answers whether the row was still queued; a row already sent is left alone.
+ */
+create or replace function etims_record_sent(
+  p_id uuid, p_rcpt_no bigint, p_total_rcpt_no bigint, p_internal_data text, p_signature text, p_sdc_id text, p_mrc_no text,
+  p_sdc_time timestamptz, p_qr_url text, p_reported jsonb, p_sent_at timestamptz
+) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  s etims_submissions%rowtype;
+  doc text;
+begin
+  if app_company_id() is null then
+    raise exception 'Axyon: no company is set' using errcode = '42501';
+  end if;
+  if app_user_id() is not null and not app_can('invoices', 'create') then
+    raise exception 'Only someone who issues invoices sends a submission' using errcode = '42501';
+  end if;
+  update etims_submissions
+     set status = 'sent', claimed_until = null, next_attempt_at = null, last_error_code = null, last_error = null,
+         rcpt_no = p_rcpt_no, total_rcpt_no = p_total_rcpt_no, internal_data = p_internal_data, signature = p_signature, sdc_id = p_sdc_id,
+         mrc_no = p_mrc_no, sdc_time = p_sdc_time, qr_url = p_qr_url, reported = p_reported, sent_at = p_sent_at, sent_by = app_user_id()
+   where id = p_id and company_id = app_company_id() and status = 'queued'
+  returning * into s;
+  if not found then
+    return false;
+  end if;
+  select coalesce(c.number, i.number) into doc
+    from invoices i left join credit_notes c on c.id = s.credit_note_id and c.company_id = s.company_id
+   where i.id = s.invoice_id and i.company_id = s.company_id;
+  insert into audit_log (company_id, actor_id, action, target_type, target_id, detail)
+  values (s.company_id, app_user_id(), 'etims.sent', 'etims_submission', s.id::text,
+          jsonb_build_object('kind', s.kind, 'mode', s.mode, 'document', doc, 'invcNo', s.invc_no, 'receiptNo', s.rcpt_no, 'attempt', s.attempts));
+  return true;
+end $$;
+revoke all on function etims_record_sent(uuid, bigint, bigint, text, text, text, text, timestamptz, text, jsonb, timestamptz) from public;
 
 -- ------------------------------------------------- manual mode, and currency
 
@@ -389,8 +456,8 @@ grant select, insert, update on etims_item_seq to axyon_app;
 grant select, insert, update on etims_registered_items to axyon_app;
 grant select, insert, update, delete on etims_codes, etims_item_classes, etims_code_fetches to axyon_app;
 grant select, insert on etims_submissions to axyon_app;
-grant update (status, attempts, next_attempt_at, claimed_until, last_error_code, last_error, last_attempt_at, rcpt_no, total_rcpt_no,
-              internal_data, signature, sdc_id, mrc_no, sdc_time, qr_url, reported, sent_at, sent_by) on etims_submissions to axyon_app;
+-- The sender's bookkeeping only. The status and what KRA returned are written by etims_record_sent alone.
+grant update (attempts, next_attempt_at, claimed_until, last_error_code, last_error, last_attempt_at) on etims_submissions to axyon_app;
 
 -- ----------------------------------------------- the background worker's scan
 

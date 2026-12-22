@@ -1218,25 +1218,25 @@ export async function sendEtimsQueue(deps: Deps, companyId: string, opts: SendOp
       error = err;
     }
 
+    if (control) {
+      // KRA accepted it: record that first, before anything else can fail. Marking a row sent is not
+      // the app role's to do (a person's SQL could otherwise invent a receipt): the database gives
+      // it to the worker's role alone, through one function that also writes the audit entry
+      // (etims_record_sent, migrations 0026 and 0027). A person who pressed Send now is named as the sender.
+      const c = control;
+      const creds = prepared.creds;
+      await deps.db.run('axyon_worker', ctx, (sql) => sql.query(
+        `select etims_record_sent($1::uuid, $2::bigint, $3::bigint, $4, $5, $6, $7, $8::timestamptz, $9, $10::jsonb, $11::timestamptz)`,
+        [sub.id, c.rcptNo, c.totalRcptNo, c.internalData, c.signature, prepared.sdcId, prepared.mrcNo, c.sdcTime.toISOString(),
+          verifyUrl(prepared.qrTemplate, creds.pin, creds.branch, c.signature), JSON.stringify(prepared.reported), deps.now().toISOString()],
+      ));
+      out.sent += 1;
+      out.results.push({ id: sub.id, document: prepared.documentNumber, ok: true });
+    }
     await deps.db.run('axyon_app', ctx, async (sql) => {
       const now = deps.now();
       if (registered.length) await markRegistered(sql, sub.mode, registered, now);
-      if (control) {
-        const creds = prepared.creds;
-        await sql.query(
-          `update etims_submissions set status = 'sent', claimed_until = null, next_attempt_at = null, last_error_code = null, last_error = null,
-                  rcpt_no = $2::bigint, total_rcpt_no = $3::bigint, internal_data = $4, signature = $5, sdc_id = $6, mrc_no = $7, sdc_time = $8::timestamptz,
-                  qr_url = $9, reported = $10::jsonb, sent_at = $11::timestamptz, sent_by = $12::uuid
-            where id = $1::uuid and status = 'queued'`,
-          [sub.id, control.rcptNo, control.totalRcptNo, control.internalData, control.signature, prepared.sdcId, prepared.mrcNo, control.sdcTime.toISOString(),
-            verifyUrl(prepared.qrTemplate, creds.pin, creds.branch, control.signature), JSON.stringify(prepared.reported), now.toISOString(), userId],
-        );
-        await auditRow(sql, userId, 'etims.sent', 'etims_submission', sub.id,
-          { kind: sub.kind, mode: sub.mode, document: prepared.documentNumber, invcNo: Number(sub.invc_no), receiptNo: control.rcptNo, attempt: sub.attempts });
-        out.sent += 1;
-        out.results.push({ id: sub.id, document: prepared.documentNumber, ok: true });
-        return;
-      }
+      if (control) return;
       const e = error!;
       // KRA has the number already: the first try may have landed. A person checks the portal; Axyon never sends a second sale.
       const message = e.resultCd === '994' || e.resultCd === '921'
