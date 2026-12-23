@@ -123,11 +123,16 @@ const toCategory = (r: CategoryRow) => ({
 });
 export type Category = ReturnType<typeof toCategory>;
 
-/** The company's categories. The standard ones are made the first time anyone opens the register. */
+/**
+ * The company's categories. The standard ones are made the first time someone who may edit the
+ * register (`assets:edit`) opens it. A category says which accounts an asset's cost and depreciation
+ * post to, so someone who only sees the register makes none, here or in the database
+ * (asset_categories_add): until then they see an empty list.
+ */
 async function categories(sql: Sql, deps: Deps, actor: Actor): Promise<Category[]> {
   const read = async () => (await sql.query<CategoryRow>(`${CATEGORY_SELECT} order by c.archived_at is not null, c.is_system desc, lower(c.name)`)).rows.map(toCategory);
   let list = await read();
-  if (list.some((c) => c.standard)) return list;
+  if (list.some((c) => c.standard) || !actor.can('assets', 'edit')) return list;
   await lockCompany(sql, actor.companyId);
   if ((await sql.query(`select 1 from asset_categories where is_system limit 1`)).rows[0]) return read();
   const { rows: accounts } = await sql.query<{ code: string }>(`select code from accounts`);

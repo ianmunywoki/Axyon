@@ -546,4 +546,29 @@ describe('review of pull request 52: fixes', () => {
     expect(await first(accountant, month(-1))).toBeNull();
     expect((await first(accountant, month(0)))?.message).toMatch(/A month is run only once it has ended/);
   });
+
+  it('L1: someone who only sees the asset register makes no category, standard or not', async () => {
+    const count = async () => (await one<{ n: number }>(`select count(*)::int as n from asset_categories where company_id = $1`, [A.companyId])).n;
+    const add = (who: { id: string }, as: string, system: boolean, name = 'Ghost') => refusal(() => asApp(kit, A.companyId, who.id, (q) => q(
+      `insert into asset_categories (company_id, name, kind, method, life_months, asset_account, accum_account, expense_account, is_system, created_by)
+       values ($1, $2, 'other', 'straight_line', 1, '1500', '1505', '6900', $3, $4)`, [A.companyId, name, system, as])));
+    expect(await count()).toBe(0);
+    // The reviewer's statement: a Viewer, before the register is first opened, adds a "standard" category with accounts of their choosing (and in the owner's name).
+    expect((await add(viewer, A.userId, true))?.code).toBe('42501');
+    expect((await add(viewer, viewer.id, true))?.code).toBe('42501');
+    expect((await add(viewer, viewer.id, false))?.code).toBe('42501');
+    // Opening the register as a Viewer makes nothing either: they see an empty list until someone who keeps the register opens it.
+    const seen = await viewer.c.get(`${base}/assets/categories`);
+    expect([seen.status, seen.body.categories]).toEqual([200, []]);
+    expect(await count()).toBe(0);
+    // Someone who may edit the register adds a category as themselves, never in another's name…
+    expect((await add(accountant, A.userId, false))?.code).toBe('42501');
+    // …and the standard ones are made when such a person first opens it.
+    const opened = await accountant.c.get(`${base}/assets/categories`);
+    expect(opened.body.categories.filter((c: { standard: boolean }) => c.standard).map((c: { kind: string }) => c.kind).sort())
+      .toEqual(['computers', 'furniture', 'machinery', 'office_equipment', 'vehicles']);
+    expect((await viewer.c.get(`${base}/assets/categories`)).body.categories).toHaveLength(5);
+    expect(await add(accountant, accountant.id, false, 'Signage')).toBeNull();
+    expect(await count()).toBe(6);
+  });
 });

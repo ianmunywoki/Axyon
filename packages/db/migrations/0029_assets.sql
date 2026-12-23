@@ -81,7 +81,7 @@ create table asset_categories (
   foreign key (company_id, expense_account) references accounts (company_id, code)
 );
 create unique index asset_categories_name on asset_categories (company_id, lower(btrim(name)));
--- One standard category of each kind per company (they are made the first time the register is opened).
+-- One standard category of each kind per company (they are made the first time someone who may edit the register opens it).
 create unique index asset_categories_system on asset_categories (company_id, kind) where is_system;
 
 -- ------------------------------------------------------------- bill lines
@@ -606,8 +606,11 @@ begin
   end loop;
 end $$;
 
+-- Categories say where an asset's cost and depreciation post, so adding one, a standard one included,
+-- needs assets:edit, as oneself. (The standard ones are made the first time someone who may edit
+-- the register opens it; seeing the register is not enough.)
 create policy asset_categories_add on asset_categories for insert with check (
-  company_id = app_company_id() and ((select app_can('assets', 'edit')) or (is_system and (select app_can('assets', 'view')))));
+  company_id = app_company_id() and (select app_can('assets', 'edit')) and created_by = app_user_id());
 create policy asset_categories_change on asset_categories for update
   using (company_id = app_company_id() and (select app_can('assets', 'edit')))
   with check (company_id = app_company_id() and (select app_can('assets', 'edit')));

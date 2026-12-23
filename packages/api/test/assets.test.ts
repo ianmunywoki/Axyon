@@ -185,8 +185,11 @@ describe('assets, equipment and vehicles', () => {
   });
 
   it('starts every company with the standard categories, and lets people who edit assets add and change them', async () => {
-    const first = await viewer.c.get(`${base}/assets/categories`);
+    // Someone who only sees the register makes no category (review of pull request 52, L1); the first person who may edit it does.
+    expect((await viewer.c.get(`${base}/assets/categories`)).body.categories).toEqual([]);
+    const first = await owner.get(`${base}/assets/categories`);
     expect(first.status).toBe(200);
+    expect((await viewer.c.get(`${base}/assets/categories`)).body.categories).toHaveLength(5);
     expect(first.body.categories.map((c: { name: string }) => c.name).sort()).toEqual(DEFAULT_CATEGORIES.map((c) => c.name).sort());
     for (const c of first.body.categories) cat[c.kind] = c.id;
     expect(first.body.categories.find((c: { kind: string }) => c.kind === 'computers')).toMatchObject({
