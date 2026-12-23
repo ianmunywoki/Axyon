@@ -299,6 +299,11 @@ describe('step 4: which invoice', () => {
     ['near miss: another open invoice fits the amount too', { description: 'INV-2026-0041' }, two, 'likely', 'invoice:i0041', 'several_fit'],
     ['near miss: the number is the start of a longer one', { description: 'INV-2026-00411' }, one, 'possible', 'invoice:i0041', 'other_number_in_text'],
     ['near miss: digits split where the number never is', { description: 'INV-2026-004 1' }, one, 'possible', 'invoice:i0041'],
+    // Review L6: a look-alike from another alphabet used to end the number early.
+    ['near miss: a Cyrillic letter that looks like a digit', { description: 'INV-2026-004\u0417' }, { invoices: [inv('004')] }, 'possible', 'invoice:i004', 'other_number_in_text'],
+    ['near miss: a digit of another alphabet at the end', { description: 'INV-2026-0041\u0665x' }, one, 'possible', 'invoice:i0041', 'other_number_in_text'],
+    ['near miss: a look-alike outside the basic plane', { description: 'INV-2026-0041\u{10400}' }, one, 'possible', 'invoice:i0041', 'other_number_in_text'],
+    ['a client whose name is in another alphabet', { description: 'EFT ЗАРЯ СТРОЙ' }, { invoices: [inv('0041', { clientName: 'Заря Строй' })] }, 'likely', 'invoice:i0041', 'payer_name'],
     ['near miss: two digits swapped', { description: 'INV-2026-0014' }, one, 'possible', 'invoice:i0041', 'number_in_text', 'other_number_in_text'],
     ['near miss: "invoice no. 0014"', { description: 'INVOICE NO. 0014' }, one, 'possible', 'invoice:i0041', 'other_number_in_text'],
     ['near miss: another invoice, not open any more', { description: 'INV-2026-0035' }, one, 'possible', 'invoice:i0041', 'other_number_in_text'],

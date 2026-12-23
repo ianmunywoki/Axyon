@@ -10,7 +10,7 @@ const MAX_JOIN = 5;
 const MAX_JOINED = 48;
 
 export interface ReadText {
-  /** Capital letters and digits only, split at everything else. */
+  /** Capital letters and digits, split at everything else. A letter of another alphabet stays in its word. */
   words: string[];
   cut: boolean;
 }
@@ -20,6 +20,8 @@ function vanishes(c: number): boolean {
   return (c >= 0x300 && c <= 0x36f) || c === 0x27 || c === 0x60 || c === 0x2bc || c === 0x2018 || c === 0x2019
     || c === 0xad || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x2069) || c === 0xfeff;
 }
+
+const isLetter = (text: string, i: number): boolean => /^[\p{L}\p{N}]$/u.test(String.fromCodePoint(text.codePointAt(i)!));
 
 export function readText(value: string | null | undefined): ReadText {
   if (!value) return { words: [], cut: false };
@@ -35,6 +37,11 @@ export function readText(value: string | null | undefined): ReadText {
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90)) word += text[i];
+    // Kept, never folded: INV-2026-004 and a Cyrillic letter that looks like a 3 is not INV-2026-004.
+    else if (c > 127 && !vanishes(c) && isLetter(text, i)) {
+      word += text[i];
+      if (c >= 0xd800 && c <= 0xdbff) word += text[++i] ?? '';
+    }
     else if (word && !vanishes(c)) {
       words.push(word);
       word = '';
