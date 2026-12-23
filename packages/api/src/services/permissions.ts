@@ -47,8 +47,8 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       ['projects', 'view'],
       // Proposing a change to an approval limit; a second person (the owner by default) co-signs it.
       ['controls', 'edit'],
-      // The bank side of the books (Gate 2): seeing the money accounts now; bringing in statements and
-      // matching them as those parts arrive. Marking a period as checked against the bank (approve)
+      // The bank side of the books (Gate 2): seeing the money accounts and statements, bringing statements
+      // in, and saying how a bank's file is read (matching lines comes with its part). Marking a period as checked against the bank (approve)
       // stays with the owner, and so does adding or changing a money account.
       ['banking', 'view'], ['banking', 'create'], ['banking', 'edit'],
       // Stock and purchase orders, to see what the books hold (17 Dec 2026, brief W1-D).
@@ -112,15 +112,15 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   settings: ['edit'],
   users: ['view', 'create', 'edit', 'delete'],
   controls: ['edit', 'approve'],
-  // Importing and matching statements, and checking against the bank, are offered as they are built.
-  banking: ['view'],
+  // Marking an account as checked against the bank (approve) is offered when it is built (G2-14).
+  banking: ['view', 'create', 'edit'],
   inventory: ['view', 'create', 'edit', 'approve'],
   purchasing: ['view', 'create', 'approve'],
   assets: ['view', 'create', 'edit', 'approve'],
 };
 
 /** Held by standard roles but checked nowhere yet. Kept as they are when the owner edits a role. */
-export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit', 'banking:create', 'banking:edit'];
+export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'];
 
 /**
  * Pairs of grants that let one person do both sides of a job (separation of duties). `stopped`: Axyon

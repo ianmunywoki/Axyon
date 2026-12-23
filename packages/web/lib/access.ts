@@ -19,6 +19,9 @@ export const PAGES = {
   quotes: { path: '/quotes', perm: 'invoices:view' },
   newQuote: { path: '/quotes/new', perm: 'invoices:create' },
   moneyIn: { path: '/money-in', perm: 'payments:view' },
+  // Bank and M-Pesa statements (Gate 2, G2-10).
+  statements: { path: '/money-in/statements', perm: 'banking:view' },
+  importStatement: { path: '/money-in/statements/import', perm: (can) => can('banking:view') && can('banking:create') },
   recurring: { path: '/recurring', perm: 'invoices:view' },
   bills: { path: '/spend', perm: 'bills:view' },
   newBill: { path: '/spend/bills/new', perm: 'bills:create' },
@@ -90,7 +93,7 @@ export const canOpen = (key: PageKey, can: Can) => allows(pageRule(key), can);
 /** The main menu. Each item goes to the first page under it this person may open, and shows only if there is one. */
 export const RAIL = [
   { key: 'home', label: 'Home', pages: ['home'], exact: true },
-  { key: 'sales', label: 'Sales', pages: ['invoices', 'moneyIn'], also: ['/quotes', '/credit-notes', '/money-in', '/recurring'] },
+  { key: 'sales', label: 'Sales', pages: ['invoices', 'moneyIn', 'statements'], also: ['/quotes', '/credit-notes', '/money-in', '/recurring'] },
   { key: 'spend', label: 'Spend', pages: ['bills', 'pettyCash', 'purchaseOrders'], also: ['/spend'] },
   { key: 'stock', label: 'Stock', pages: ['stock', 'stockReceive'] },
   { key: 'clients', label: 'Clients', pages: ['clients'] },
@@ -164,7 +167,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
   assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal someone else asked for' } },
   controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
-  banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts' } },
+  banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts, and their statements', create: 'Import bank and M-Pesa statements', edit: 'Say how a bank’s file is read, and withdraw a statement' } },
   inventory: { area: 'Stock', actions: { view: 'See goods and how many are where', create: 'Receive goods, move stock and count it', edit: 'Add and change goods, their prices and locations', approve: 'Approve stock counts and adjustments' } },
   purchasing: { area: 'Purchase orders', actions: { view: 'See purchase orders and their prices', create: 'Raise and send purchase orders', approve: 'Approve purchase orders someone else raised, and bills that don’t match their order' } },
 };
@@ -178,7 +181,7 @@ const ACTION_ORDER = ['view', 'create', 'edit', 'approve', 'export', 'delete', '
  * anyone may claim expenses, and a claim is never edited. Left out of a role's description, so the
  * page never promises what Axyon can't do (or suggests a role is needed for what everyone may do).
  */
-export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit', 'banking:create', 'banking:edit'];
+export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'];
 
 /** Everyone has these, whatever their role. */
 export const EVERYONE_CAN = [
@@ -201,7 +204,7 @@ export const OWNER_ALONE = [
 /** One line for each standard role, shown wherever a role is chosen. */
 export const ROLE_SUMMARY: Record<string, string> = {
   Owner: 'Everything. A few things stay with the company’s owner alone.',
-  Accountant: 'The books: sales, money in and the money accounts, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Not people’s pay.',
+  Accountant: 'The books: sales, money in, bank statements, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Not people’s pay.',
   Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant.',
   Purchases: 'Recording supplier bills and adding suppliers, and raising purchase orders. Paying and approving stay with the owner.',
   Storekeeper: 'Receives goods, moves stock and counts it. No approvals and no prices.',
