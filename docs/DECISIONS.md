@@ -1480,3 +1480,30 @@ Collected from the five parts, without repeats. What this joining did is left ou
   - Approving a purchase order or a count names the version the approver saw. Today a draft changed between reading and approving is approved as changed; the last changer is on record and can't be the approver.
   - A process killed while the seed has the books open leaves them open (L8). Development only; the unlock is in the audit log.
 - **Running it**: PostgreSQL 17 for the whole suite, not only the races. A browser pass over every new page. The CI database image is pinned by hand to the one `deploy/docker-compose.yml` uses: move both together. Theo closes Dependabot's pull requests 40 to 45 once this is merged (41 only in part: PGlite is held).
+
+## 2026-12-23 · Sign-in: Ink and Echo, layered
+
+Ian chose the design for the pages before the app, "Ink and Echo" with the motion "Layered Ink", on 23 Dec 2026. This builds it from the designer's final reference.
+
+**What it covers.** Every page in the shared frame (`AuthFrame`): sign-in, the second step (authenticator, recovery code, new phone), set-up, sign-up and invitations. Only the frame, its styles and two class names changed. What the forms send, check, say and where they lead is as it was.
+
+**Decided**
+- **Fixed colours.** The frame sets every colour token itself, so no company's colours and neither the light nor the dark setting reach these pages. The redrawn mark is used here and nowhere else.
+- **Motion says nothing.** The script hears pointer moves, focus, clicks and the tab being hidden. It hears no key or input event and sees no value, error or answer. Tests hold this.
+- **Less motion** gets the approved still. A hidden tab pauses. Before any script loads, the page is whole and the form is there.
+- **The security policy is unchanged.** There is no library and no outside request.
+- Styles are in `app/auth.css` (layout, colours, still) and `app/auth-motion.css`. The old frame's rules left `globals.css`.
+
+**Where the design did not say, the closest choice**
+- In a big window the picture grows and the form keeps its size. The reference enlarges the whole page, which would work against a visitor who zooms in.
+- Up to 900px wide (the reference says 760px) the page takes the phone layout, as before: the words and the card no longer fit side by side.
+- In a window up to 800px tall, the words under the mark sit 12 to 20px higher, for a margin at the foot.
+- Forms longer than sign-in: in shorter windows the card is tighter, and on sign-up the company name and KRA PIN share a line. A long message on the longest form scrolls, with the picture still behind it.
+- The arrival plays once in a visit. Going on to the code page doesn't replay it, so it never marks a success.
+
+**Checked** in Chrome at 1440 x 900, 1280 x 720 and 390 x 844. Frames of the motion taken at the same moments as the reference match it.
+
+**Not verified**: Safari, Firefox, a real phone, a screen reader, and power use on a real graphics card. On a machine with no graphics card, the moving page took about one whole processor core in Chrome (the reference: about 70%); still or hidden, about 1%.
+
+**Still to do (for Ian)**
+- The drift never stops while the page is in view. WCAG 2.2.2 asks for a way to pause motion that lasts more than five seconds; the device's reduce-motion setting is the only one here. A small pause button, or letting the drift come to rest, would settle it.
