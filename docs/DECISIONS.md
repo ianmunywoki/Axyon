@@ -1660,7 +1660,6 @@ Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axy
 
 - **A transaction id may appear twice at the bank.** The design makes it unique for each account. Axyon makes the id and the amount unique together, because M-Pesa is understood to show a payment and its charge under one receipt number. Recommended: keep, and check it on a real export.
 - **Changing how a file is read needs `banking:edit`,** the first time too. The design's table gave it to anyone who imports. The Accountant has both.
-- **The payroll return files look slightly different.** Text in them is now in quotes and the file starts with the mark Excel uses for UTF-8, as every download does. They were already marked "to verify": try one with KRA's, SHA's and NSSF's upload before relying on it.
 - **A gap stops an import.** With balances, December can't go in before November is complete if October is already there. Recommended: keep. It is the design's rule.
 - **Anyone with "see bank accounts" now sees statement lines**, and a bank statement shows salary payments and who paid. Today that is you, the Accountant and the Viewer. Recommended: keep, and give Viewer only to people who may see that.
 - **A statement is what somebody imported, not proof from the bank.** A CSV can be edited before it is imported. Axyon checks that the balances follow and records who imported it.

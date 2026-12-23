@@ -30,5 +30,16 @@ export function csvCell(value: CsvValue): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-/** A whole CSV file as text, with the byte-order mark that makes Excel read it as UTF-8. */
-export const csvText = (rows: readonly (readonly CsvValue[])[]): string => `\ufeff${rows.map((r) => r.map(csvCell).join(',')).join('\r\n')}\r\n`;
+/** The same guard, with quotes only around a cell that a comma, a quote or a line break would split. */
+function plainCell(value: CsvValue): string {
+  const cell = csvCell(value);
+  return typeof value === 'string' && cell !== '' && !/[",\r\n]/.test(value) ? cell.slice(1, -1) : cell;
+}
+
+/**
+ * A whole CSV file as text, with the byte-order mark that makes Excel read it as UTF-8.
+ * `upload`: for a file a portal takes (the payroll returns), whose reader is not known. No mark, and
+ * quotes only where a cell needs them: the form every reader of CSV takes. The formula guard stays.
+ */
+export const csvText = (rows: readonly (readonly CsvValue[])[], opts: { upload?: boolean } = {}): string =>
+  `${opts.upload ? '' : '\ufeff'}${rows.map((r) => r.map(opts.upload ? plainCell : csvCell).join(',')).join('\r\n')}\r\n`;

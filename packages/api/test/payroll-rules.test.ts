@@ -14,9 +14,6 @@ import { totp } from '../src/security/totp.js';
 import { housingLevyDueIn, taxCalendar } from '../src/services/home.js';
 import { HOUSING_LEVY_COLUMNS, P10_COLUMNS, workOutLine } from '../src/services/payroll.js';
 
-/** A CSV file without the quotes every text cell carries (csv-export.test.ts checks those), to read its rows plainly. */
-const unquoted = (csv: string) => csv.replaceAll('"', '');
-
 // Payroll rules from official sources (17 Dec 2026): non-residents, a second job, the disability
 // exemption, post-retirement medical fund and mortgage interest, NSSF Tier II contracted out, the
 // housing levy's due date and its rounded-up total; and the dots' size and spacing on Company look.
@@ -399,7 +396,7 @@ describe('a pay run that uses every rule', () => {
   it('the P10 file: KRA’s columns, with residence, the kind of job, disability and the two deductions', async () => {
     const res = await o.c.get(`${base}/payroll/runs/${run}/returns/paye`);
     expect(res.body).toMatchObject({ filename: 'paye-return-2026-12.csv', toVerify: true });
-    const rows = unquoted(res.body.csv).trim().split('\r\n');
+    const rows = (res.body.csv as string).trim().split('\r\n');
     expect(rows[0]).toBe(P10_COLUMNS.join(','));
     expect(rows[0]).toBe('PIN of Employee,Name of Employee,Residential Status,Type of Employee,Person with Disability,Exemption Certificate Number,Total Cash Pay,Value of Car Benefit,Meals,'
       + 'Non-Cash Benefits,Value of Housing,Other Benefits,SHIF,NSSF and Pension Contributions,Post Retirement Medical Fund,Mortgage Interest,Affordable Housing Levy,'
@@ -415,12 +412,12 @@ describe('a pay run that uses every rule', () => {
   });
 
   it('the NSSF file leaves contracted-out Tier II off; the housing levy file ends on the rounded-up total', async () => {
-    const nssf = unquoted((await o.c.get(`${base}/payroll/runs/${run}/returns/nssf`)).body.csv);
+    const nssf = (await o.c.get(`${base}/payroll/runs/${run}/returns/nssf`)).body.csv as string;
     expect(nssf).toContain('EMP-0005,Daudi Mwangi,20000000,A000000004D,,200000.00,540.00,0.00,540.00,0.00,1080.00,2026-12');
     expect(nssf).not.toContain('5940.00');
     const levy = await o.c.get(`${base}/payroll/runs/${run}/returns/housing_levy`);
     expect(levy.body).toMatchObject({ filename: 'housing-levy-return-2026-12.csv', toVerify: true });
-    const rows = unquoted(levy.body.csv).trim().split('\r\n');
+    const rows = (levy.body.csv as string).trim().split('\r\n');
     expect(rows[0]).toBe(HOUSING_LEVY_COLUMNS.join(','));
     expect(rows).toHaveLength(8);
     // Each person's own amounts keep their cents; only the total is rounded.
@@ -469,7 +466,7 @@ describe('a company that has not contracted out', () => {
     expect(owed.pension_scheme).toBeUndefined();
     expect(owed.nssf).toBe(kes(12_960));
     expect(owed.housing_levy).toBe(kes(3_600));
-    const nssf = unquoted((await other.c.get(`${b}/payroll/runs/${made.body.run.id}/returns/nssf`)).body.csv);
+    const nssf = (await other.c.get(`${b}/payroll/runs/${made.body.run.id}/returns/nssf`)).body.csv as string;
     expect(nssf).toContain(',120000.00,540.00,5940.00,540.00,5940.00,12960.00,2026-12');
   });
 });
