@@ -7,7 +7,9 @@ export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals'
   // Goods and stock, and purchase orders (migration 0028). Live only once the company holds goods.
   'inventory', 'purchasing',
   // Fixed assets, equipment and vehicles (migration 0029).
-  'assets'] as const;
+  'assets',
+  // The help desk: clients' requests (migration 0044).
+  'desk'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -74,11 +76,13 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
     name: 'HR',
     grants: [['hr', 'view'], ['hr', 'create'], ['hr', 'edit'], ['hr', 'approve'], ['payroll', 'view'], ['payroll', 'create']],
   },
-  // Delivery: projects, tasks and everyone's time, starting a project from a won deal. No money.
+  // Delivery: projects, tasks and everyone's time, starting a project from a won deal, and seeing clients' requests. No money.
   {
     name: 'Project manager',
-    grants: [['projects', 'view'], ['projects', 'create'], ['projects', 'edit'], ['clients', 'view'], ['crm', 'view']],
+    grants: [['projects', 'view'], ['projects', 'create'], ['projects', 'edit'], ['clients', 'view'], ['crm', 'view'], ['desk', 'view']],
   },
+  // Answers clients' requests: raises, assigns, replies and closes them, and sees whose they are. No money.
+  { name: 'Support agent', grants: [['desk', 'view'], ['desk', 'create'], ['desk', 'edit'], ['clients', 'view']] },
   // Leads, deals and follow-ups, and turning a qualified lead into a client. No invoices, money or books.
   { name: 'Sales', grants: [['crm', 'view'], ['crm', 'create'], ['crm', 'edit'], ['clients', 'view'], ['clients', 'create']] },
   // Read-only books for an auditor, adviser or investor. No pipeline, projects, people or pay.
@@ -117,6 +121,8 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   inventory: ['view', 'create', 'edit', 'approve'],
   purchasing: ['view', 'create', 'approve'],
   assets: ['view', 'create', 'edit', 'approve'],
+  // Publishing articles (approve) and targets and plans (admin) are offered as they are built (SD-2, SD-3).
+  desk: ['view', 'create', 'edit'],
 };
 
 /** Held by standard roles but checked nowhere yet. Kept as they are when the owner edits a role. */
