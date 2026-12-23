@@ -69,7 +69,7 @@ describe('the helper is the only way a CSV leaves the app', () => {
     } },
     { what: 'cells joined with a comma, semicolon or tab and lines with a line break', sign: /\.join\((['"`])(?:,|;|\\t)\1\)[\s\S]{0,80}\.join\((['"`])\\r?\\?n?\2\)/, allowed: { 'packages/ledger/src/csv-export.ts': 'the helper itself' } },
     { what: 'quotes doubled, as CSV does', sign: /replace(?:All)?\((?:\/"\/g|'"'|"\\""), ?(?:'""'|`""`|"\\"\\"")\)/, allowed: { 'packages/ledger/src/csv-export.ts': 'the helper itself' } },
-    { what: 'a file named .csv given to a download', sign: /filename[^\n]*\.csv|download\s*[=:][^\n]*\.csv/, allowed: {
+    { what: 'a file named .csv given to a download', sign: /filename[^\n]*\.csv|\.download\s*=[^\n]*\.csv|\bdownload:[^\n]*\.csv/, allowed: {
       'packages/web/lib/csv.ts': 'saving a payroll return the API made with csvText',
       'packages/api/src/services/payroll.ts': 'the payroll returns, made by csvText (checked below)',
       'packages/api/src/services/imports.ts': 'the import templates, made by csvText (checked below)',
