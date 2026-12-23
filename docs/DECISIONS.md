@@ -1597,10 +1597,11 @@ Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axy
 - `statement_imports`: one file brought in: account, profile version, file name, size and hash (as the browser says), hash of the rows (the server's), counts, dates, opening and closing balance, who and when, and, if withdrawn, who, when and why.
 - `statement_lines`: one line at the bank: account, the import that first brought it, its place, date, value date, time, signed cents, balance, description, reference, the bank's own id, fingerprint, occurrence, state (`open`, `matched`, `set_aside`, `withdrawn`).
 - `statement_line_seen`: a line met again in a later import, and its place there.
-- `statement_import_rows`: the rows an import was read from, those left out included (design 9.1 and D5), cleaned as a line's text is. Phone numbers keep three digits, and account numbers above the headings keep four. No page or route shows them.
+- `statement_import_rows`: the rows an import was read from, those left out included (design 9.1 and D5), cleaned as a line's text is. Phone numbers keep three digits, and account numbers four. No page or route shows them.
 
 **Guards** (all as the app role; whoever did it and when are stamped by the database)
-- A profile needs `banking:edit`. An import and its lines need `banking:create`. Withdrawing needs `banking:edit` and a reason.
+- Reading any of the five tables needs `banking:view`, by a row policy beside the company's own.
+- A profile needs `banking:edit`. An import and its lines need `banking:create`. Both need `banking:view` as well. Withdrawing needs `banking:edit` and a reason.
 - An import is written as `loading`, filled, then made `live`. At that step the database checks the counts, that the rows are kept, that every balance follows from the one before, that the file joins what the account already holds, and that no overlap disagrees. After it, nothing can be added. A `loading` import can't be committed.
 - The database works out each line's fingerprint. Unique while live: account, fingerprint, occurrence; and account, rows hash. The company lock is taken by the database too, so two imports at once queue.
 - A line never changes. Its only move is `open` to `withdrawn`, when no live import holds it any more.
@@ -1616,10 +1617,10 @@ Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axy
 | `GET /statements` | `banking:view` |
 | `GET /statements/:importId` | `banking:view` |
 | `GET /money-accounts/:accountId/statement-profile` | `banking:view` |
-| `PUT /money-accounts/:accountId/statement-profile` | `banking:edit` |
-| `POST /money-accounts/:accountId/statements/preview` | `banking:create` |
-| `POST /money-accounts/:accountId/statements` | `banking:create` |
-| `POST /statements/:importId/withdraw` | `banking:edit` |
+| `PUT /money-accounts/:accountId/statement-profile` | `banking:edit` and `banking:view` |
+| `POST /money-accounts/:accountId/statements/preview` | `banking:create` and `banking:view` |
+| `POST /money-accounts/:accountId/statements` | `banking:create` and `banking:view` |
+| `POST /statements/:importId/withdraw` | `banking:edit` and `banking:view` |
 
 **The parser** (in the browser, in a Web Worker, no dependency): comma, semicolon or tab, guessed and changeable; quoted fields with line breaks and doubled quotes; all line endings; UTF-8 with or without its mark, else Windows-1252. Refused by content: PDF, Excel, anything binary. Limits: 10 MB a file, 5,000 rows, 40 columns, 500 characters a cell, 20 seconds.
 **The server** checks again as if there were no browser: 5,000 rows, 40 columns, 500 characters a cell, 2 MB a body on two routes, signed in before the body is read; 20 checks and 6 imports a minute, and 10 imports an hour, for each person in each company.
@@ -1633,7 +1634,7 @@ Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axy
 - **Sales › Statements** (`/money-in/statements`): the dates each bank and M-Pesa account's statements cover, as one picture linked to the table, and every statement with what it opens and closes on. Reached from the Sales tabs and the command bar.
 - **Import a statement**: choose the account and the CSV file, say once which column is which, see every line and every problem by row, then import. The file is read in the browser and never sent.
 - **One statement**: what it adds up to, its lines in the bank's order, search, a CSV download, and withdrawing it with a reason.
-- **One CSV helper.** The six report downloads, the payroll returns and the import templates all use it now (finding F6 closed). It quotes all text and puts an apostrophe before anything a spreadsheet could run: `=`, `+`, `-`, `@` and their full-width forms, also after spaces or hidden characters, and a leading tab or line break.
+- **One CSV helper.** The six report downloads, the payroll returns and the import templates all use it now (finding F6 closed). The payroll returns ask it for a plainer form (S-M2 below). For the rest it quotes all text and puts an apostrophe before anything a spreadsheet could run: `=`, `+`, `-`, `@` and their full-width forms, also after spaces or hidden characters, and a leading tab or line break.
 - **Sample data**: two bank statements that overlap by a week and one from M-Pesa, made from the payments the sample company already holds, plus a few lines the books don't have.
 
 ### Decided while building
@@ -1655,6 +1656,25 @@ Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axy
 - **Limits by the minute** (20 checks, 6 imports) as other imports have, beside the design's 10 imports an hour.
 - **`statement_line_seen` also keeps the line's place**, so the database can check an overlapping statement's balances from start to end.
 - **Lines are placed and checked inside the company's lock; the file is read before it** (R19). The largest file allowed took 2 to 5 seconds in all on a busy machine, measured before reading moved out.
+
+### Review and fixes
+
+One independent security review at 2404a66 (23 Dec 2026): no Critical, no High, 2 Medium, 7 Low; "merge after S-M1 and S-M2". A commit for each, each with a test that failed before it. Migration 0036 was changed in place, before any merge.
+
+- **S-M1, the bank's id without balances.** Where a file has no balance column, nothing else catches a line the bank changed.
+  - An id already held with another amount, on days the file covers, is now a problem named by its row, and the database refuses it too. The way out is to withdraw the earlier statement. This also stops an honest file that shows a charge the earlier one left out under the same id.
+  - On other days it goes in, with a note naming the row and the earlier line.
+  - A line with a bank id on the file's first or last day that looks already held is shown for the person to confirm, as lines without an id are.
+- **S-M2, the payroll returns.** The PAYE, SHIF, NSSF and housing levy files are main's bytes again: no byte-order mark, quotes only where a cell needs them. `csvText` has an `upload` option for it, which only `payrollReturn` uses. The guard against formulas is the helper's own, which also catches a sign after a space; main's caught only a first character.
+- **S-L1.** An import has exactly one line in each place.
+- **S-L2.** The database takes no mapping for Paystack or an archived account.
+- **S-L3.** Account numbers are cut to four digits in every kept row, not only above the headings. Dates, amounts, the bank's reference and the transaction id stay whole.
+- **S-L4.** Phone numbers with dots or brackets, in pairs, or with no 0 in front are cut too. A 10-digit number starting 01 stays when the text calls it a reference ("Ref 0100012345"). In M-Pesa's own reference column it is still cut, because there it is more likely a phone.
+- **S-L5.** Characters that show nothing (the tag block, Hangul fillers, the blank Braille cell, variation selectors) leave the stored text, and count as spaces before a sign in a CSV.
+- **S-L6.** Importing, checking, mapping and withdrawing need `banking:view` as well, because their answers say what the account holds.
+- **S-L7, further than the review asked.** Reading the five statement tables needs `banking:view` in the database, not only in the API: a line can show a salary. Work done for a company with no person set (the worker, and links Axyon makes in G2-12) still reads that company's lines and no other's. A later part that reads lines for a person needs that person to hold `banking:view`. To keep the largest import as quick as before (under a second on a scratch PostgreSQL 16), lines are checked once for each statement that writes them, not once each.
+
+Which roles see statement lines has not changed: that is Ian's to answer (below).
 
 ### For Ian
 
@@ -1680,7 +1700,8 @@ Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axy
 - **G2-15**: Excel files, and each bank's own layout, once RADD sends a sample from its bank and its M-Pesa portal.
 - **Settings › Money accounts**: no part owns the page.
 - **When the page gate of `axyon/click-fixes-2` is merged**: give `statements` and `importStatement` their words there. `components/ClosedPage.tsx` can then go, except on one statement's page, which has no entry in the page map.
-- A phone or account number written in an unusual way is kept as it is. Only the forms the tests list are cut.
+- A phone or account number written in an unusual way is kept as it is: joined to a word (JOHN0712345678), a digit at a time, or in another script's digits. Only the forms the tests list are cut.
+- **The payroll return files** stay as they were on main until one of each kind has been taken by its real portal.
 
 ### Tests
 
