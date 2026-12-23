@@ -185,7 +185,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     }
 
     // Cash ahead: today's balance plus invoices as they fall due. Overdue invoices are left out
-    // until paid; bills and payroll join once Axyon records them.
+    // until paid. Pay runs, payroll taxes and VAT are left out, and the page says so.
     const inflows = new Map<string, number>();
     for (const i of receivables?.invoices ?? []) if (i.daysToDue >= 0 && i.daysToDue <= 30) inflows.set(i.dueDate, (inflows.get(i.dueDate) ?? 0) + i.outstanding);
     // Bills going out on their due dates (overdue ones today), net of the withholding tax kept back.

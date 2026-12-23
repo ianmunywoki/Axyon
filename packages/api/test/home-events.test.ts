@@ -22,6 +22,8 @@ let pg: PGlite;
 let app: FastifyInstance;
 let companyId: string;
 let owner: string;
+/** Someone whose own role sees invoices and nothing else. */
+let desk: string;
 
 const get = async (cookie: string, url: string) => (await app.inject({ method: 'GET', url, headers: { cookie: `${SESSION_COOKIE}=${cookie}` } })).json();
 async function post(url: string, payload: object, cookie?: string) {
@@ -106,8 +108,8 @@ describe('the events Home sends', () => {
     for (let i = 0; i < 12; i++) await add('asset.depreciated', { month: '2026-10', total: PRIVATE }, 0);
     const { rows } = await pg.query<{ id: string }>(`insert into roles (company_id, name) values ($1, 'Sales desk') returning id`, [companyId]);
     await pg.query(`insert into role_permissions (company_id, role_id, module, action) values ($1, $2, 'invoices', 'view')`, [companyId, rows[0]!.id]);
-    const cookie = await member('desk', rows[0]!.id);
-    const home = await get(cookie, `/v1/companies/${companyId}/home`);
+    desk = await member('desk', rows[0]!.id);
+    const home = await get(desk, `/v1/companies/${companyId}/home`);
     expect(home.recent.map((e: NewsItem) => e.type)).toEqual(['invoice.issued']);
   });
 });
@@ -132,20 +134,13 @@ describe('the words Home shows for them', () => {
 describe('an invoice’s own timeline', () => {
   it('tells of money received only to people who may see Money in, and sends only what the page draws', async () => {
     const client = (await post(`/v1/companies/${companyId}/clients`, { name: 'Mto Water', kraPin: 'P051234567X' }, owner)).body;
-    const invoice = (await post(`/v1/companies/${companyId}/invoices`, { clientId: client.id, issueDate: '2026-12-20', termsDays: 30, lines: [{ description: 'Support', quantity: 1, unitPrice: 5_000_000, vat: 'standard', account: '4000' }] }, owner)).body;
+    const invoice = (await post(`/v1/companies/${companyId}/invoices`, { clientId: client.id, issueDate: '2026-12-20', termsDays: 30, lines: [{ description: 'Support', quantity: 1, rate: 5_000_000, vat: 'standard', account: '4000' }] }, owner)).body;
     await post(`/v1/companies/${companyId}/invoices/${invoice.id}/receipts`, { date: '2026-12-21', channel: 'mpesa', amount: 5_800_000, reference: 'SKLHOME001', requestKey: randomUUID() }, owner);
     const full = (await get(owner, `/v1/companies/${companyId}/invoices/${invoice.id}`)).timeline;
     expect(full.map((e: { kind: string }) => e.kind)).toEqual(['issued', 'paid']);
     expect(full[1].detail).toEqual({ amount: 5_800_000 });
-    const cookie = await signInAgain('desk@radd.co.ke');
-    const seen = await get(cookie, `/v1/companies/${companyId}/invoices/${invoice.id}`);
+    const seen = await get(desk, `/v1/companies/${companyId}/invoices/${invoice.id}`);
     expect(seen.timeline.map((e: { kind: string }) => e.kind)).toEqual(['issued']);
     expect(JSON.stringify(seen)).not.toContain('SKLHOME001');
   });
 });
-
-/** A person who has already set up their authenticator: their secret is new each run, so the step is reset first. */
-async function signInAgain(email: string) {
-  await pg.query(`delete from user_mfa where user_id = (select id from users where email = $1)`, [email]).catch(() => undefined);
-  return signIn(email, 'Team password 2026!');
-}
