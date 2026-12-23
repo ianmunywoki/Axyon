@@ -154,6 +154,24 @@ async function expectModules(pg: PGlite, companyId: string, owner: Owner) {
   expect(await n(pg, `from (select distinct ledger_account from money_accounts where company_id = $1) a`, companyId)).toBe(6);
   expect(await n(pg, `from money_accounts where company_id = $1 and last_four ~ '^[0-9]{4}$'`, companyId)).toBe(2);
 
+  // Statements: two on the bank that overlap by a week and follow from one another, one from M-Pesa.
+  const stm = await one<{ code: string; f: string; t: string; seen: number; joined: boolean }>(pg,
+    `select m.ledger_account as code, i.first_date::text as f, i.last_date::text as t, i.seen_count as seen, i.opening_minor is not null as joined
+       from statement_imports i join money_accounts m on m.id = i.money_account_id where i.company_id = $1 and i.status = 'live' order by 1, 2`, companyId);
+  expect(stm.map((s) => s.code)).toEqual(['1010', '1010', '1020']);
+  expect(stm[1]!.f < '2026-12-01' && stm[1]!.seen > 0 && stm[1]!.t > '2026-12-05' && stm.every((s) => s.joined)).toBe(true);
+  // They fit what is recorded: every payment from a client since 1 November is on one of them, once, with its reference and amount.
+  const paid = await one<{ n: number }>(pg,
+    `select (select count(*)::int from statement_lines l join money_accounts m on m.id = l.money_account_id
+               where l.company_id = r.company_id and l.amount_minor = r.amount_minor and l.line_date = r.receipt_date
+                 and m.ledger_account = case r.channel when 'bank' then '1010' else '1020' end
+                 and coalesce(l.bank_id, l.reference) = upper(regexp_replace(r.reference, '[^A-Za-z0-9]', '', 'g'))) as n
+       from receipts r where r.company_id = $1 and r.channel in ('bank', 'mpesa') and r.reversed_at is null and r.receipt_date between '2026-11-01' and $2::date - 1`, companyId, [TODAY]);
+  expect(paid.length).toBeGreaterThan(8);
+  expect(paid.every((p) => p.n === 1)).toBe(true);
+  // And they show what isn't recorded yet: the bank's charges and one deposit.
+  expect(await n(pg, `from statement_lines where company_id = $1 and description in ('LEDGER FEE', 'SMS ALERTS', 'CASH DEPOSIT WESTLANDS')`, companyId)).toBe(3);
+
   // Assets: eight across five categories, brought in as at the end of September with their depreciation to then; five in someone's hands.
   expect(await n(pg, `from fixed_assets where company_id = $1 and status = 'active' and origin = 'opening'`, companyId)).toBe(8);
   expect((await one<{ k: string }>(pg, `select distinct c.kind as k from fixed_assets a join asset_categories c on c.id = a.category_id where a.company_id = $1 order by 1`, companyId)).map((r) => r.k))
@@ -223,7 +241,7 @@ describe('sample data (npm run dev:seed)', () => {
     const { pg, owner, deps } = await database();
     const first = await seedSample(pg, deps);
     expect(first.kind).toBe('created');
-    expect(first.added).toHaveLength(14);
+    expect(first.added).toHaveLength(15);
     // Two or three people at each of the twelve clients: one main contact, whose details are the client's, and what each gets.
     const people = await one<{ n: number; mains: number; same: boolean }>(pg,
       `select count(*)::int as n, (count(*) filter (where k.is_primary))::int as mains,
@@ -233,7 +251,7 @@ describe('sample data (npm run dev:seed)', () => {
       (await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME])).rows[0]!.id);
     expect(people).toHaveLength(12);
     expect(people.every((p) => (p.n === 2 || p.n === 3) && p.mains === 1 && p.same)).toBe(true);
-    expect(first.added.slice(-2)).toEqual([expect.stringMatching(/second bank account/), expect.stringMatching(/eight assets/)]);
+    expect(first.added.slice(-3)).toEqual([expect.stringMatching(/second bank account/), expect.stringMatching(/eight assets/), 'two bank statements and one from M-Pesa']);
     const { rows } = await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME]);
     const companyId = rows[0]!.id;
     await expectModules(pg, companyId, owner);
@@ -274,8 +292,8 @@ describe('sample data (npm run dev:seed)', () => {
 
     const first = await seedSample(pg, deps, { company: 'RADD ltd' });
     expect(first.kind).toBe('topped-up');
-    expect(first.added).toHaveLength(12);
-    expect(first.added.at(-3)).toMatch(/recent invoices/);
+    expect(first.added).toHaveLength(13);
+    expect(first.added.at(-4)).toMatch(/recent invoices/);
     // RADD is a services firm: no goods unless the seed is told to (expectModules checks there are none).
     expect(first.added.some((a) => a.startsWith('goods'))).toBe(false);
     await expectModules(pg, made.companyId, owner);
