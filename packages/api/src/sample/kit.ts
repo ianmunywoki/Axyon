@@ -3,6 +3,7 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { expectedWithholding } from '../services/invoicing.js';
 import { loadActor, type Actor } from '../services/permissions.js';
+import { lockPeriod, unlockPeriod } from '../services/reports.js';
 import { acceptAsSignedIn, invite } from '../services/team.js';
 import { addDays } from '../services/validate.js';
 
@@ -23,6 +24,16 @@ export interface SeedContext {
   /** The seed's today in Kenya (deps.now()). */
   today: string;
   companyId: string;
+  /**
+   * The exact legal name the seed was pointed at: AXYON_SEED_COMPANY, or the sample company's own
+   * name when that is unset. The books are opened back only for a company that carries it.
+   */
+  named: string;
+}
+
+/** The seed is for development only: it refuses to run where NODE_ENV says production. */
+export function assertSeedAllowed(env: Record<string, string | undefined> = process.env): void {
+  if (env.NODE_ENV === 'production') throw new SeedStop('The sample-data seed is for development only, and NODE_ENV is production here. Nothing was changed.');
 }
 
 export type Act = <T>(userId: string, fn: (sql: Sql, actor: Actor) => Promise<T>) => Promise<T>;
@@ -103,6 +114,32 @@ export function clientPicker(list: ClientRef[]) {
 export async function lockedThrough(ctx: SeedContext): Promise<string | null> {
   const { rows } = await ctx.pg.query<{ d: string }>(`select locked_through::text as d from period_locks where company_id = $1::uuid`, [ctx.companyId]);
   return rows[0]?.d ?? null;
+}
+
+/**
+ * Open the books back to just before `from`, do `work`, and lock them again to the day they were
+ * locked to, whatever `work` did. If the books aren't locked that far, `work` simply runs.
+ *
+ * Reopening books is the one thing the seed does that matters to a real company, so it is checked
+ * here, at the moment it happens: never where NODE_ENV says production, and only for the one
+ * company the seed was pointed at by name (its legal name is read again and must equal
+ * `ctx.named`). Both steps are in the company's audit log, with the reason.
+ */
+export async function withBooksReopened<T>(ctx: SeedContext, from: string, reason: string, work: () => Promise<T>): Promise<T> {
+  const lock = await lockedThrough(ctx);
+  if (!lock || lock < from) return work();
+  assertSeedAllowed();
+  const { rows } = await ctx.pg.query<{ legal_name: string }>(`select legal_name from companies where id = $1::uuid`, [ctx.companyId]);
+  if (!ctx.named || rows[0]?.legal_name !== ctx.named) {
+    throw new SeedStop(`The seed opens locked books only for the company it was pointed at by name ("${ctx.named}"), and this one is called "${rows[0]?.legal_name ?? 'nothing'}". Its books were left locked.`);
+  }
+  const own = actIn(ctx);
+  await own(ctx.owner.id, (sql, a) => unlockPeriod(sql, a, { through: addDays(from, -1), reason }));
+  try {
+    return await work();
+  } finally {
+    await own(ctx.owner.id, (sql, a) => lockPeriod(sql, ctx.deps, a, { through: lock }));
+  }
 }
 
 /**

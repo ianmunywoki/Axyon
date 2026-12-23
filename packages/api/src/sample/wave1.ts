@@ -6,10 +6,9 @@ import { createInvoice } from '../services/invoicing.js';
 import { createMoneyAccount, STANDARD_MONEY_ACCOUNTS } from '../services/money-accounts.js';
 import type { Actor } from '../services/permissions.js';
 import { approveOrder, billFromOrder, createOrder, receiveGoods, sendOrder } from '../services/purchasing.js';
-import { lockPeriod, unlockPeriod } from '../services/reports.js';
 import { createLocation, createStockItem, listLocations, openingStock, saveCount, startCount, submitCount, updateStockSettings } from '../services/stock.js';
 import { addDays } from '../services/validate.js';
-import { actIn, clientsOf, countFor, datesFrom, lockedThrough, openDates, type SeedContext } from './kit.js';
+import { actIn, clientsOf, countFor, datesFrom, openDates, withBooksReopened, type SeedContext } from './kit.js';
 
 // Sample data for wave 1's parts (development only): money accounts, the asset register, and, for a
 // company that holds goods, stock and purchase orders. Like the other top-ups, each runs only while
@@ -85,11 +84,9 @@ async function addAssets(ctx: SeedContext): Promise<boolean> {
   ];
 
   // Whatever happens below, the books are locked again to the same day (a rerun skips this top-up).
-  const lock = await lockedThrough(ctx);
-  const reopen = lock && lock >= asAt ? addDays(asAt, -1) : null;
-  if (reopen) await own((sql, a) => unlockPeriod(sql, a, { through: reopen, reason: 'Bringing in sample assets and their depreciation for months already locked (development seed)' }));
+  // Only for the company the seed was pointed at by name, and never in production (withBooksReopened).
   const made: Record<string, string> = {};
-  try {
+  await withBooksReopened(ctx, asAt, 'Bringing in sample assets and their depreciation for months already locked (development seed)', async () => {
     for (const s of assets) {
       const cat = category(s.kind);
       if (!cat) continue;
@@ -107,9 +104,7 @@ async function addAssets(ctx: SeedContext): Promise<boolean> {
     }
     // One journal a month, for the two months that have ended since.
     for (const month of [d.month(-2), d.month(-1)]) await own((sql, a) => runDepreciation(sql, deps, a, { month }));
-  } finally {
-    if (reopen) await own((sql, a) => lockPeriod(sql, deps, a, { through: lock! }));
-  }
+  });
 
   // Who holds what: handed over a while ago, by the owner.
   for (const s of assets) {

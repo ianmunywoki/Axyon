@@ -18,7 +18,7 @@ import { SYSTEM_ROLES, type Actor } from '../services/permissions.js';
 import { lockPeriod, postJournal, recordCertificate, reviewAccount } from '../services/reports.js';
 import { setLogo, updateDetails, updateLook } from '../services/settings.js';
 import { addDays, kenyaDate } from '../services/validate.js';
-import { SeedStop, actIn, sampleUser, type Owner, type SeedContext } from './kit.js';
+import { SeedStop, actIn, assertSeedAllowed, sampleUser, type Owner, type SeedContext } from './kit.js';
 import { addModuleSamples } from './modules.js';
 import { addRecentActivity } from './recent.js';
 import { addWave1Samples } from './wave1.js';
@@ -58,6 +58,7 @@ export type SeedResult =
   | { kind: 'topped-up'; company: string; owner: string; added: string[] };
 
 export async function seedSample(pg: PGlite, deps: Deps, opts: SeedOptions = {}): Promise<SeedResult> {
+  assertSeedAllowed();
   const today = kenyaDate(deps.now());
   const email = opts.email?.toLowerCase();
 
@@ -74,7 +75,7 @@ export async function seedSample(pg: PGlite, deps: Deps, opts: SeedOptions = {})
     }
     if (rows.length > 1) throw new SeedStop(`More than one company is called "${name}". Run again with --email and the owner's address. Nothing was changed.`);
     const c = rows[0]!;
-    const ctx: SeedContext = { pg, deps, owner: { id: c.owner_id, email: c.email, name: c.display_name }, today, companyId: c.id };
+    const ctx: SeedContext = { pg, deps, owner: { id: c.owner_id, email: c.email, name: c.display_name }, today, companyId: c.id, named: name };
     return { kind: 'topped-up', company: name, owner: c.email, added: await topUps(ctx, false, opts) };
   }
 
@@ -94,11 +95,11 @@ export async function seedSample(pg: PGlite, deps: Deps, opts: SeedOptions = {})
   const owner: Owner = { id: people[0]!.id, email: people[0]!.email, name: people[0]!.display_name };
   const { rows: existing } = await pg.query<{ id: string }>(`select id from companies where legal_name = $1 and owner_user_id = $2`, [SAMPLE_NAME, owner.id]);
   if (existing[0]) {
-    const ctx: SeedContext = { pg, deps, owner, today, companyId: existing[0].id };
+    const ctx: SeedContext = { pg, deps, owner, today, companyId: existing[0].id, named: SAMPLE_NAME };
     return { kind: 'topped-up', company: SAMPLE_NAME, owner: owner.email, added: await topUps(ctx, true, opts) };
   }
   const made = await createSampleCompany(pg, deps, owner, opts.assets);
-  const ctx: SeedContext = { pg, deps, owner, today, companyId: made.companyId };
+  const ctx: SeedContext = { pg, deps, owner, today, companyId: made.companyId, named: SAMPLE_NAME };
   return { kind: 'created', company: SAMPLE_NAME, owner: owner.email, clients: made.clients, invoices: made.invoices, added: await topUps(ctx, true, opts) };
 }
 
@@ -167,7 +168,7 @@ export async function createSampleCompany(pg: PGlite, deps: Deps, owner: Owner, 
     );
   });
 
-  const ctx: SeedContext = { pg, deps, owner, today, companyId: ids.company };
+  const ctx: SeedContext = { pg, deps, owner, today, companyId: ids.company, named: SAMPLE_NAME };
   const as = actIn(ctx);
   const asOwner = <T>(fn: (sql: Sql, actor: Actor) => Promise<T>) => as(owner.id, fn);
 

@@ -21,6 +21,11 @@ import { ConfigError } from './tenancy.js';
  *   AXYON_SEED_GOODS=1 npm run dev:seed  also switch "We sell or hold goods" on for the company and
  *                                        add sample stock and purchase orders (a services firm,
  *                                        like RADD, is left without goods unless this is set)
+ *
+ * It refuses to run where NODE_ENV is production. Sample payroll and assets are dated in months
+ * the books may already be locked for: the seed opens them back and locks them again to the same
+ * day, only for the one company it was pointed at by name (the sample company, or the exact legal
+ * name in AXYON_SEED_COMPANY), and both steps are in that company's audit log (sample/kit.ts).
  */
 const arg = (name: string) => {
   const i = process.argv.indexOf(`--${name}`);
