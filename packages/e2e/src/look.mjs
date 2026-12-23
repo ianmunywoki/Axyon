@@ -4,7 +4,10 @@
 export async function settle(page) {
   await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {});
   const done = await page.waitForFunction(() => ![...document.querySelectorAll('[class*="skeleton"], [aria-busy="true"]')].some((e) => e.checkVisibility()), null, { timeout: 8_000 }).then(() => true, () => false);
-  await page.waitForTimeout(150);
+  // Charts grow and the menu's marker slides: a picture taken half-way shows bars that are not there yet.
+  await page.waitForFunction(() => !document.getAnimations().some((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime)), null, { timeout: 4_000 }).catch(() => {});
+  const calm = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
+  await page.waitForTimeout(calm ? 150 : 1_200);
   return done;
 }
 
