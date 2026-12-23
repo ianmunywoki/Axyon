@@ -26,6 +26,8 @@ interface Line {
   account: string;
   division: string;
   more: boolean;
+  /** The goods item picked from the list: issuing the invoice takes it out of stock. */
+  itemId?: string;
 }
 
 interface Draft {
@@ -179,6 +181,7 @@ function Editor({ kind }: { kind: EditorKind }) {
             account: l.revenueAccount,
             division: l.dimensions?.division ?? '',
             more: false,
+            ...(l.itemId ? { itemId: l.itemId } : {}),
           })));
         }
       } else if (from) {
@@ -195,6 +198,7 @@ function Editor({ kind }: { kind: EditorKind }) {
             account: l.revenueAccount,
             division: l.dimensions?.division ?? '',
             more: false,
+            ...(l.itemId ? { itemId: l.itemId } : {}),
           })));
         }
       } else if (fromClient) {
@@ -272,6 +276,8 @@ function Editor({ kind }: { kind: EditorKind }) {
       vat: item.vat,
       account: item.revenueAccount,
       ...(item.division ? { division: item.division } : {}),
+      // Goods keep their link to the item, so stock follows the invoice. Services need none.
+      itemId: item.kind && item.kind !== 'service' ? item.id : undefined,
     });
   }
 
@@ -351,6 +357,7 @@ function Editor({ kind }: { kind: EditorKind }) {
       vat: l.vat,
       account: l.account,
       ...(l.division ? { division: l.division } : {}),
+      ...(l.itemId ? { itemId: l.itemId } : {}),
     }));
     if (repeat) {
       try {
@@ -499,7 +506,11 @@ function Editor({ kind }: { kind: EditorKind }) {
                     label={`Line ${i + 1} description`}
                     value={l.description}
                     catalogue={catalogue}
-                    onChange={(v) => update(l.key, { description: v })}
+                    onChange={(v) => update(l.key, {
+                      description: v,
+                      // Typed over with something else: no longer that item.
+                      ...(l.itemId && !catalogue.some((c) => c.id === l.itemId && v.trim().toLowerCase().startsWith(c.name.toLowerCase())) ? { itemId: undefined } : {}),
+                    })}
                     onPick={(item) => applyItem(l.key, item)}
                   />
                   <input aria-label={`Line ${i + 1} quantity`} className="input mono num" inputMode="decimal" value={l.quantity}

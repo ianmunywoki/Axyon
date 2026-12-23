@@ -18,8 +18,12 @@ import { ApiError, badRequest, conflict, notFound, unprocessable } from '../erro
 import { clientForInvoice } from './clients.js';
 import { activeLetterheadId, addEvent, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, ruleDate, timeline, type ClientOnDocument, type LineInput } from './documents.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
+import { addArrivalEvent, addEvidence, allocate, arrivalByRef, cleanRef, createArrival, refScope } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
+import { moneyAccountFor } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
+import { documentEtims, queueEtimsCreditNote, queueEtimsSale } from './etims.js';
+import { goodsOnInvoice, issueStockForInvoice, returnStockForCreditNote } from './stock.js';
 
 const CHANNELS: readonly Channel[] = ['bank', 'mpesa', 'wise', 'paystack'];
 /** How each way of paying names its reference, in messages. */
@@ -40,6 +44,8 @@ export interface CreateInvoiceInput {
   /** A note printed on the invoice. */
   notes?: string | null;
   lines: InvoiceLineInput[];
+  /** Where stocked items on the invoice are taken from. Left out: the main location. */
+  stockLocationId?: string | null;
 }
 
 /** What appears on the invoice about the client, kept with it so later edits never change an issued document. */
@@ -62,6 +68,12 @@ export interface ReceiptInput {
    * this invoice too. Without it, such a reference is refused as a payment counted twice.
    */
   sameTransfer?: boolean;
+  /**
+   * Which of the company's money accounts it arrived in, when there is more than one for this way of
+   * paying (a second bank account). Left out: the standard one. It must be the company's own, live,
+   * and of the channel's kind; the ledger account comes from it, never from the request.
+   */
+  moneyAccountId?: string;
 }
 
 /** What the client is expected to withhold, so the company knows what will actually arrive. */
@@ -114,6 +126,11 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
     [invoice.id, actor.companyId, number, issueDate, dueDate, c.name, c.id, JSON.stringify(snapshot), poNumber, termsDays, notes, letterheadId,
       JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, actor.userId, JSON.stringify(issuer), quoteId],
   );
+  // While eTIMS is on, the sale is queued for KRA in this same transaction (services/etims.ts).
+  await queueEtimsSale(sql, deps, actor, { id: invoice.id, number });
+  // Stocked items leave stock at issue, at cost (services/stock.ts). In this transaction: not enough
+  // stock, or a locked period, and the invoice is not issued either.
+  await issueStockForInvoice(sql, deps, actor, { id: invoice.id, number, date: issueDate, lines }, input.stockLocationId);
   await addEvent(sql, actor, 'invoice', invoice.id, 'issued', quoteId ? { detail: { fromQuote: quoteId } } : {});
   await audit(sql, actor, 'invoice.issued', 'invoice', invoice.id, { number, gross: totals.gross, client: c.name, clientCode: c.code }, 'invoice.issued');
   return getInvoice(sql, actor, invoice.id);
@@ -132,7 +149,7 @@ interface InvoiceRow {
   terms_days: number | null;
   notes: string | null;
   letterhead_id: string | null;
-  lines: (Invoice['lines'][number] & { quantity?: number; rate?: number })[];
+  lines: (Invoice['lines'][number] & { quantity?: number; rate?: number; itemId?: string })[];
   net_minor: string;
   vat_minor: string;
   gross_minor: string;
@@ -203,6 +220,8 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
     ? await sql.query<{ id: string; number: string }>(`select id, number from quotes where id = $1::uuid`, [row.quote_id])
     : { rows: [] as { id: string; number: string }[] };
   return {
+    /** Goods this invoice took out of stock, and how many have come back: quantities only. */
+    goods: row.lines.some((l) => l.itemId) ? await goodsOnInvoice(sql, row.id) : [],
     id: row.id,
     number: row.number,
     client: row.client,
@@ -229,6 +248,8 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
     journalEntryId: row.journal_entry_id,
     /** Brought in from the company's earlier records (Settings › Bring in data), not issued in Axyon. */
     imported: row.import_batch_id !== null,
+    /** eTIMS: what KRA returned for this invoice, or the number recorded from KRA's portal. */
+    etims: await documentEtims(sql, 'invoice', row.id),
     receipts: actor.can('payments', 'view')
       ? receipts.map((r) => ({
           id: r.id,
@@ -396,13 +417,21 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   if (!REFERENCE.test(reference)) {
     throw badRequest('INVALID_REFERENCE', `The ${REFERENCE_NAME[input.channel].toLowerCase()} is 3 to 100 letters and digits (spaces and . / - _ # : are fine).`);
   }
+  // Kept cleaned (capitals and digits) on the arrival, which is what a duplicate is checked against.
+  const cleaned = cleanRef(reference);
+  if (cleaned.length < 3) {
+    throw badRequest('INVALID_REFERENCE', `The ${REFERENCE_NAME[input.channel].toLowerCase()} needs at least 3 letters or digits.`);
+  }
   if (input.sameTransfer !== undefined && typeof input.sameTransfer !== 'boolean') throw badRequest('INVALID_FIELD', 'sameTransfer must be true or false');
+  if (input.moneyAccountId !== undefined && input.moneyAccountId !== null && !isUuid(input.moneyAccountId)) {
+    throw badRequest('INVALID_MONEY_ACCOUNT', 'That is not one of your money accounts.');
+  }
 
   await lockCompany(sql, actor.companyId);
 
   // The same submission again: answer as the first time, record nothing.
-  const { rows: before } = await sql.query<{ id: string; invoice_id: string; receipt_date: string; channel: string; reference: string | null; amount_minor: string; number: string | null; match_kind: string; wht: string; whvat: string }>(
-    `select id, invoice_id, receipt_date::text as receipt_date, channel, reference, amount_minor::text as amount_minor, number, match_kind,
+  const { rows: before } = await sql.query<{ id: string; arrival_id: string | null; invoice_id: string; receipt_date: string; channel: string; reference: string | null; amount_minor: string; number: string | null; match_kind: string; wht: string; whvat: string }>(
+    `select id, arrival_id, invoice_id, receipt_date::text as receipt_date, channel, reference, amount_minor::text as amount_minor, number, match_kind,
             withheld_income_tax_minor::text as wht, withheld_vat_minor::text as whvat
        from receipts where request_key = $1::uuid`,
     [requestKey],
@@ -412,7 +441,7 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
     if (b.invoice_id !== String(invoiceId).toLowerCase() || b.receipt_date !== date || b.channel !== input.channel || b.reference !== reference || Number(b.amount_minor) !== amount) {
       throw conflict('REQUEST_KEY_USED', 'This form was already used to record another payment. Nothing was recorded. Close it and start again.');
     }
-    return { receiptId: b.id, number: b.number, match: b.match_kind, withheldIncomeTax: Number(b.wht), withheldVat: Number(b.whvat), replayed: true, invoice: await getInvoice(sql, actor, b.invoice_id) };
+    return { receiptId: b.id, number: b.number, arrivalId: b.arrival_id, match: b.match_kind, withheldIncomeTax: Number(b.wht), withheldVat: Number(b.whvat), replayed: true, invoice: await getInvoice(sql, actor, b.invoice_id) };
   }
 
   const row = await invoiceRow(sql, invoiceId);
@@ -445,13 +474,24 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   );
   if (online[0]?.credit || online[0]?.succeeded) throw conflict('DUPLICATE_PAYMENT', `Nothing was recorded. Payment ${reference} was already received online.`);
 
-  // The same reference already in the books for this way of paying.
-  const { rows: same } = await sql.query<{ id: string; invoice_id: string; number: string; receipt_date: string; amount_minor: string }>(
-    `select r.id, r.invoice_id, i.number, r.receipt_date::text as receipt_date, r.amount_minor::text as amount_minor
-       from receipts r join invoices i on i.id = r.invoice_id
-      where r.channel = $1 and r.reference = $2 and r.reversed_at is null order by r.created_at`,
-    [input.channel, reference],
-  );
+  // Where the money landed, and so where its reference must be unique: an M-Pesa code anywhere, a
+  // bank reference within the one bank account (design 2.2).
+  const account = await moneyAccountFor(sql, input.channel, input.moneyAccountId ?? null);
+  const scope = refScope(account);
+  // The same reference already held by a live arrival: the same money.
+  const held = await arrivalByRef(sql, scope, cleaned);
+  if (held && held.origin !== 'hand' && held.origin !== 'paste') {
+    throw conflict('DUPLICATE_PAYMENT', `Nothing was recorded. Payment ${reference} was already received online.`);
+  }
+  const { rows: same } = held
+    ? await sql.query<{ id: string; invoice_id: string; number: string; receipt_date: string; amount_minor: string }>(
+      `select r.id, r.invoice_id, i.number, r.receipt_date::text as receipt_date, r.amount_minor::text as amount_minor
+         from receipts r join invoices i on i.id = r.invoice_id
+        where r.arrival_id = $1::uuid and r.reversed_at is null order by r.created_at`,
+      [held.arrivalId],
+    )
+    : { rows: [] };
+  if (held && !same[0]) throw conflict('DUPLICATE_PAYMENT', `Nothing was recorded. ${REFERENCE_NAME[input.channel]} ${reference} is already in the books.`);
   const onThis = same.find((r) => r.invoice_id === row.id);
   if (onThis || (same[0] && input.sameTransfer !== true)) {
     const hit = onThis ?? same[0]!;
@@ -459,6 +499,12 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
       `Nothing was recorded. ${REFERENCE_NAME[input.channel]} ${reference} is already in the books, against ${hit.number} on ${day(hit.receipt_date)}.`
         + (onThis ? '' : ' If that one transfer paid this invoice too, say so and record it again.'),
       { receiptId: hit.id, invoice: { id: hit.invoice_id, number: hit.number }, date: hit.receipt_date, amount: Number(hit.amount_minor), sameInvoice: !!onThis });
+  }
+  // One transfer arrived on one day: its second invoice is recorded on the day the first was.
+  if (same[0] && same[0].receipt_date !== date) {
+    throw new ApiError(409, 'SAME_TRANSFER_DATE',
+      `Nothing was recorded. That transfer is in the books as arriving on ${day(same[0].receipt_date)}. Use the same date for this invoice’s part of it.`,
+      { date: same[0].receipt_date });
   }
 
   const match = matchReceipt(amount, invoice, { outstanding });
@@ -471,25 +517,42 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   const receiptId = deps.newId();
   const number = await nextNumber(sql, 'receipts', 'RCT', date);
   const ledger = await ledgerFor(sql, actor.companyId);
-  const entryId = await postEntry(sql, deps, ledger, actor, receiptEntry({ id: receiptId, date, channel: input.channel, amount, preparedBy: actor.userId }, invoice, match));
+  let arrivalId: string;
   try {
+    if (held) {
+      // The same transfer paying a further invoice: one arrival, grown by this part, with a receipt for each invoice.
+      arrivalId = held.arrivalId;
+      await sql.query(`update arrivals set amount_minor = amount_minor + $2::bigint, updated_at = $3::timestamptz where id = $1::uuid`, [arrivalId, amount, deps.now().toISOString()]);
+      await addEvidence(sql, actor.companyId, arrivalId, 'typed', actor.userId, deps.now().toISOString());
+    } else {
+      arrivalId = await createArrival(sql, deps, {
+        companyId: actor.companyId, moneyAccountId: account.id, amount, arrivedOn: date, origin: 'hand', clientId: row.client_id, person: actor.userId, requestKey,
+        refs: [{ scope, reference: cleaned, kind: 'typed' }], evidence: { kind: 'typed' },
+      });
+    }
+    const entryId = await postEntry(sql, deps, ledger, actor, receiptEntry(
+      { id: receiptId, date, channel: input.channel, amount, preparedBy: actor.userId, ...(account.standard ? {} : { cashAccount: account.ledgerAccount }) }, invoice, match));
     await sql.query(
       `insert into receipts (id, company_id, invoice_id, receipt_date, channel, reference, amount_minor, withheld_income_tax_minor, withheld_vat_minor, match_kind,
-                             journal_entry_id, created_by, request_key, number, issuer_details, letterhead_id)
-       values ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, $6, $7::bigint, $8::bigint, $9::bigint, $10, $11::uuid, $12::uuid, $13::uuid, $14, $15::jsonb, $16::uuid)`,
+                             journal_entry_id, created_by, request_key, number, issuer_details, letterhead_id, arrival_id)
+       values ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, $6, $7::bigint, $8::bigint, $9::bigint, $10, $11::uuid, $12::uuid, $13::uuid, $14, $15::jsonb, $16::uuid, $17::uuid)`,
       [receiptId, actor.companyId, row.id, date, input.channel, reference, amount, match.withheldIncomeTax, match.withheldVat, match.kind, entryId, actor.userId,
-        requestKey, number, JSON.stringify(await issuerSnapshot(sql)), await activeLetterheadId(sql)],
+        requestKey, number, JSON.stringify(await issuerSnapshot(sql)), await activeLetterheadId(sql), arrivalId],
     );
+    await allocate(sql, actor.companyId, arrivalId, { kind: 'invoice', receiptId, amount, entryId });
   } catch (err) {
-    // Only a request racing past the company lock could get here; the database keeps it to one.
+    // Only a request racing past the company lock could get here; the database keeps it to one
+    // (arrival_refs is unique per scope, and one arrival pays an invoice once).
     if (pgCode(err) === '23505') throw conflict('DUPLICATE_PAYMENT', `Nothing was recorded. Payment ${reference} has already been recorded.`);
     throw err;
   }
+  await addArrivalEvent(sql, arrivalId, 'confirmed', actor.userId, { invoice: row.number, receipt: number, amount, channel: input.channel, ...(held ? { sameTransfer: true } : {}) });
   const remaining = outstanding - (amount + match.withheldIncomeTax + match.withheldVat);
   await sql.query(`update invoices set status = $2 where id = $1::uuid`, [row.id, remaining <= 0 ? 'paid' : 'part_paid']);
   await addEvent(sql, actor, 'invoice', row.id, remaining <= 0 ? 'paid' : 'part_paid', { detail: { amount, channel: input.channel, reference, receiptId, receipt: number } });
   await audit(sql, actor, 'payment.recorded', 'receipt', receiptId,
-    { invoice: row.number, client: row.client, amount, channel: input.channel, match: match.kind, reference, number, ...(same[0] ? { sameTransferAs: same.map((r) => r.number) } : {}) },
+    { invoice: row.number, client: row.client, amount, channel: input.channel, match: match.kind, reference, number, arrival: arrivalId,
+      ...(account.standard ? {} : { moneyAccount: account.id }), ...(same[0] ? { sameTransferAs: same.map((r) => r.number) } : {}) },
     'payment.received');
   const review = online[0]?.review;
   if (review) {
@@ -499,7 +562,7 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
     );
     await audit(sql, actor, 'payment.review_resolved', 'payment_attempt', review, { receipt: number, reference });
   }
-  return { receiptId, number, match: match.kind, withheldIncomeTax: match.withheldIncomeTax, withheldVat: match.withheldVat, replayed: false, invoice: await getInvoice(sql, actor, row.id) };
+  return { receiptId, number, arrivalId, match: match.kind, withheldIncomeTax: match.withheldIncomeTax, withheldVat: match.withheldVat, replayed: false, invoice: await getInvoice(sql, actor, row.id) };
 }
 
 // ------------------------------------------------------------- credit notes
@@ -512,6 +575,10 @@ export interface CreditNoteInput {
   full?: boolean;
   /** ...or these amounts against lines of the invoice: the line's index and the amount before VAT to credit. */
   lines?: { line: number; net: number }[];
+  /** KRA's reason code (01 to 06), needed when the invoice went to KRA through eTIMS. */
+  etimsReason?: string | null;
+  /** Goods coming back into stock: the invoice line's index and how many. Nothing returns unless it is listed. */
+  returns?: { line: number; quantity: number }[];
 }
 
 /**
@@ -602,6 +669,8 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
     [id, actor.companyId, number, date, row.id, JSON.stringify(row.client_details ?? { name: row.client }), JSON.stringify(await issuerSnapshot(sql)), reason,
       JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, await activeLetterheadId(sql), actor.userId],
   );
+  await queueEtimsCreditNote(sql, deps, actor, { id, number, invoiceId: row.id, reasonCode: input.etimsReason });
+  await returnStockForCreditNote(sql, deps, actor, { id, number, date }, { id: row.id, number: row.number, lines: invLines }, input.returns);
   const remaining = outstanding - totals.gross;
   const { rows: paid } = await sql.query<{ n: number }>(`select count(*)::int as n from receipts where invoice_id = $1::uuid and reversed_at is null`, [row.id]);
   const status = remaining > 0 ? row.status : paid[0]!.n > 0 ? 'paid' : 'credited';
@@ -635,5 +704,6 @@ export async function getCreditNote(sql: Sql, actor: Actor, id: string) {
     id: c.id, number: c.number, issueDate: c.issue_date, invoice: { id: c.invoice_id, number: c.invoice_number }, client: c.client_details.name,
     clientDetails: c.client_details, issuer: c.issuer_details, reason: c.reason, lines: c.lines, net: Number(c.net_minor), vat: Number(c.vat_minor),
     gross: Number(c.gross_minor), letterhead, timeline: await timeline(sql, 'credit_note', c.id),
+    etims: await documentEtims(sql, 'credit_note', c.id),
   };
 }

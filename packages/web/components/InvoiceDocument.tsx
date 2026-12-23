@@ -1,8 +1,11 @@
 'use client';
 
+import QRCode from 'qrcode';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ClientOnInvoice, CompanyDetails, Look, Margins, VatCode } from '@/lib/api';
+import { type DocEtims, kenyaDateTime } from '@/lib/etims';
 import { formatDate } from '@/lib/money';
+import '@/app/etims.css';
 
 /**
  * An invoice exactly as the client receives it: A4 pages, on the company's letterhead or in Axyon's
@@ -42,6 +45,8 @@ export interface DocData {
   invoiceNumber?: string | null;
   /** Credited against an invoice so far. */
   credited?: number;
+  /** eTIMS: what KRA returned for the document (with its QR code), or the number from KRA's portal. */
+  etims?: DocEtims | null;
   /** Receipts: the payment, and the invoice it settled. `issueDate` is the date received. */
   receipt?: {
     paidBy: string;
@@ -115,7 +120,8 @@ function plan(doc: DocData, margins: { first: Margins; next: Margins }, builtIn:
   const tableHead = 9;
   const lineH = (i: number) => 4 + textLines(doc.lines[i]!.description, descChars) * 4.4;
   const pay = company.paymentInstructions ? 9 + textLines(company.paymentInstructions, Math.floor(width * 0.55)) * 4.2 : 0;
-  const tail = 34 + (doc.paid ? 12 : 0) + (doc.notes ? 8 + textLines(doc.notes, Math.floor(width * 0.55)) * 4.2 : 0) + pay;
+  const etims = doc.etims?.signature ? 34 : doc.etims?.manualNumber ? 9 : 0;
+  const tail = 34 + (doc.paid ? 12 : 0) + (doc.notes ? 8 + textLines(doc.notes, Math.floor(width * 0.55)) * 4.2 : 0) + pay + etims;
 
   const pages: PagePlan[] = [];
   let page: PagePlan = { lines: [], tail: false };
@@ -356,6 +362,7 @@ function Tail({ doc, company }: DocProps) {
   const credited = doc.credited ?? 0;
   const balance = doc.gross - credited - (doc.paid ?? 0);
   return (
+    <>
     <div className="doc-tail">
       <div className="doc-tail-left">
         {kind === 'credit_note' && doc.reason && (
@@ -395,6 +402,45 @@ function Tail({ doc, company }: DocProps) {
             <div className="doc-grand"><span>Balance due</span><span>{money(balance)}</span></div>
           </>
         ) : null}
+      </div>
+    </div>
+    {(kind === 'invoice' || kind === 'credit_note') && doc.etims && <EtimsBlock etims={doc.etims} />}
+    </>
+  );
+}
+
+/**
+ * What KRA returned for the document, as the law asks it to be shown: the control unit, the receipt
+ * number, the internal data and signature, the date and time, and a QR code that opens KRA's own
+ * page for the receipt. Or, for a document issued on KRA's portal by hand, its eTIMS number.
+ */
+function EtimsBlock({ etims }: { etims: DocEtims }) {
+  const [qr, setQr] = useState<string | null>(null);
+  const url = etims.qrUrl ?? null;
+  useEffect(() => {
+    let live = true;
+    // Only ever KRA's own https address (the API and the database check it too).
+    if (!url || !/^https:\/\/([a-z0-9-]+\.)*kra\.go\.ke\//.test(url)) return setQr(null);
+    QRCode.toDataURL(url, { margin: 0, width: 240, errorCorrectionLevel: 'M' }).then((d) => live && setQr(d)).catch(() => live && setQr(null));
+    return () => {
+      live = false;
+    };
+  }, [url]);
+  if (!etims.signature) {
+    return etims.manualNumber ? <div className="doc-etims doc-etims-manual"><span className="doc-label">KRA eTIMS invoice no.</span> <b>{etims.manualNumber}</b></div> : null;
+  }
+  return (
+    <div className="doc-etims">
+      {qr && <img className="doc-etims-qr" src={qr} alt="QR code: check this document on KRA’s eTIMS" />}
+      <div className="doc-etims-body">
+        <div className="doc-label">KRA eTIMS{etims.mode === 'sandbox' ? ' · test (sandbox), not a tax invoice' : ''}</div>
+        <dl className="doc-etims-grid">
+          <div><dt>SCU ID</dt><dd>{etims.sdcId}</dd></div>
+          <div><dt>Receipt no.</dt><dd>{etims.receiptNo}{etims.totalReceipts ? ` / ${etims.totalReceipts}` : ''}</dd></div>
+          <div><dt>Date and time</dt><dd>{etims.time ? kenyaDateTime(etims.time) : ''}</dd></div>
+          <div><dt>Internal data</dt><dd>{etims.internalData}</dd></div>
+          <div><dt>Receipt signature</dt><dd>{etims.signature}</dd></div>
+        </dl>
       </div>
     </div>
   );

@@ -7,6 +7,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { PageSkeleton } from '@/components/Skeleton';
 import type { Attention, HomeData, OpenInvoice } from '@/lib/api';
+import { renewalWords } from '@/lib/assets';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { useMedia, useWidth } from '@/lib/useWidth';
@@ -210,6 +211,72 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         detail: 'Proposed by someone else · it takes effect only once a second person agrees',
         verb: 'Review',
         href: `${base}/settings/limits`,
+      });
+    }
+    if (a.kind === 'etims_waiting') {
+      out.push({
+        id: 'etims_waiting',
+        tone: a.tone,
+        title: a.failed ? `${counted(a.failed, 'document')} couldn’t reach KRA` : `${counted(a.count!, 'document')} waiting to go to KRA`,
+        detail: `${a.failed && a.count! > a.failed ? `And ${a.count! - a.failed} waiting · ` : ''}eTIMS · ${a.sentToday ? `${a.sentToday} sent today` : 'none sent today'}`,
+        verb: a.failed ? 'See why' : 'Send now',
+        href: `${base}/invoices/etims`,
+      });
+    }
+    if (a.kind === 'orders_to_approve') {
+      out.push({
+        id: 'orders_to_approve', tone: 'warning',
+        title: `${counted(a.count!, 'purchase order')} waiting for your approval`,
+        detail: 'Raised by someone else · nothing goes to the supplier until it is approved',
+        verb: 'See orders', href: `${base}/spend/orders`,
+      });
+    }
+    if (a.kind === 'bills_to_match') {
+      out.push({
+        id: 'bills_to_match', tone: 'warning',
+        title: a.count === 1 ? 'A bill doesn’t match its purchase order' : `${counted(a.count!, 'bill')} don’t match their purchase orders`,
+        detail: 'A price or quantity differs · it can’t be paid until someone approves it',
+        verb: 'See orders', href: `${base}/spend/orders`,
+      });
+    }
+    if (a.kind === 'stock_counts_waiting') {
+      out.push({
+        id: 'stock_counts_waiting', tone: 'warning',
+        title: `${counted(a.count!, 'stock count')} waiting for approval`,
+        detail: 'Stock changes only once the differences are approved',
+        verb: 'See counts', href: `${base}/stock/counts`,
+      });
+    }
+    if (a.kind === 'asset_renewals') {
+      const first = a.renewals?.[0];
+      out.push({
+        id: 'asset_renewals',
+        tone: a.tone,
+        title: a.overdue ? `${counted(a.overdue, 'asset renewal')} overdue` : `${counted(a.count!, 'asset renewal')} due within 30 days`,
+        detail: first ? `${first.tag} ${first.name}: ${renewalWords(first).toLowerCase()}${a.count! > 1 ? ` · and ${a.count! - 1} more` : ''}` : 'Insurance, inspection, service or warranty',
+        verb: 'See assets',
+        href: first && a.count === 1 ? `${base}/assets/${first.assetId}` : `${base}/assets`,
+      });
+    }
+    if (a.kind === 'asset_disposals_waiting') {
+      out.push({
+        id: 'asset_disposals_waiting',
+        tone: 'warning',
+        title: `${counted(a.count!, 'asset disposal')} waiting for approval`,
+        detail: 'Asked for by someone else · the asset stays in the books until a second person approves',
+        verb: 'Review',
+        href: `${base}/assets`,
+      });
+    }
+    if (a.kind === 'depreciation_ready') {
+      const month = new Date(`${a.month!}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+      out.push({
+        id: 'depreciation_ready',
+        tone: 'warning',
+        title: `Depreciation for ${month} is ready to run`,
+        detail: a.count! > 1 ? `${a.count} months are waiting, oldest first · one journal a month, posted when you run it` : 'One journal for the month · nothing is posted until you run it',
+        verb: 'See it',
+        href: `${base}/assets/depreciation`,
       });
     }
     if (a.kind === 'roles_review') {
@@ -462,7 +529,7 @@ function Calendar({ items }: { items: HomeData['calendar'] }) {
   const byDate = new Map<string, { date: string; days: number; titles: string[]; amount?: number }>();
   for (const i of items) {
     const e = byDate.get(i.date) ?? { date: i.date, days: i.days, titles: [] };
-    e.titles.push(i.kind === 'vat' ? 'VAT' : i.kind === 'instalment_tax' ? (e.titles.length ? 'instalment tax' : 'Instalment tax') : 'PAYE, SHIF, NSSF, levies');
+    e.titles.push(i.kind === 'vat' ? 'VAT' : i.kind === 'instalment_tax' ? (e.titles.length ? 'instalment tax' : 'Instalment tax') : i.kind === 'housing_levy' ? (e.titles.length ? 'housing levy' : 'Housing levy') : 'PAYE, SHIF, NSSF, NITA');
     // What approved pay runs still owe on that day (only sent to people who may see payroll).
     if (i.amount) e.amount = (e.amount ?? 0) + i.amount;
     byDate.set(i.date, e);

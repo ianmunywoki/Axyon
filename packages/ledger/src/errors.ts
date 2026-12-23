@@ -18,7 +18,11 @@ export type LedgerErrorCode =
   | 'INVALID_VAT'
   | 'VAT_NEEDS_ETIMS'
   | 'INVALID_SOURCE'
-  | 'NOTHING_TO_BOOK';
+  | 'NOTHING_TO_BOOK'
+  // Fixed assets
+  | 'INVALID_LIFE'
+  | 'INVALID_RATE'
+  | 'UNKNOWN_CLASS';
 
 /** Every rejection carries a stable code so the UI and API can explain it plainly. */
 export class LedgerError extends Error {

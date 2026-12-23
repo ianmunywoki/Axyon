@@ -25,6 +25,16 @@ export const PAGES = {
   suppliers: { path: '/spend/suppliers', perm: 'bills:view' },
   newSupplier: { path: '/spend/suppliers/new', perm: 'bills:create' },
   pettyCash: { path: '/spend/petty-cash', perm: 'pettycash:view' },
+  // Goods and stock, and purchase orders: only where the company holds goods (the API then counts
+  // these grants; until then nobody has them, so none of these pages or rail items show).
+  purchaseOrders: { path: '/spend/orders', perm: 'purchasing:view' },
+  newPurchaseOrder: { path: '/spend/orders/new', perm: 'purchasing:create' },
+  stock: { path: '/stock', perm: 'inventory:view' },
+  newStockItem: { path: '/stock/items/new', perm: 'inventory:edit' },
+  stockReceive: { path: '/stock/receive', perm: 'inventory:create' },
+  stockCounts: { path: '/stock/counts', perm: 'inventory:view' },
+  stockMovements: { path: '/stock/movements', perm: 'inventory:view' },
+  stockLocations: { path: '/stock/locations', perm: 'inventory:view' },
   claims: { path: '/claims' },
   clients: { path: '/clients', perm: 'clients:view' },
   newClient: { path: '/clients/new', perm: 'clients:create' },
@@ -61,6 +71,16 @@ export const PAGES = {
   settingsImport: { path: '/settings/import', perm: 'settings:edit' },
   settingsLetterhead: { path: '/settings/letterhead' },
   settingsPayments: { path: '/settings/payments' },
+  // The eTIMS connection is the company owner's alone (`roles:edit` is how the web knows the owner).
+  settingsEtims: { path: '/settings/etims', perm: 'roles:edit' },
+  etimsQueue: { path: '/invoices/etims', perm: 'invoices:view' },
+  assets: { path: '/assets', perm: 'assets:view' },
+  // Making an asset starts from a bill line, so it needs sight of bills as well.
+  newAsset: { path: '/assets/new', perm: (can) => can('assets:create') && can('bills:view') },
+  equipment: { path: '/assets/equipment', perm: 'assets:view' },
+  vehicles: { path: '/assets/vehicles', perm: 'assets:view' },
+  depreciation: { path: '/assets/depreciation', perm: 'assets:view' },
+  assetTax: { path: '/assets/tax', perm: 'assets:view' },
 } satisfies Record<string, { path: string; perm?: Rule }>;
 
 export type PageKey = keyof typeof PAGES;
@@ -71,12 +91,14 @@ export const canOpen = (key: PageKey, can: Can) => allows(pageRule(key), can);
 export const RAIL = [
   { key: 'home', label: 'Home', pages: ['home'], exact: true },
   { key: 'sales', label: 'Sales', pages: ['invoices', 'moneyIn'], also: ['/quotes', '/credit-notes', '/money-in', '/recurring'] },
-  { key: 'spend', label: 'Spend', pages: ['bills', 'pettyCash'], also: ['/spend'] },
+  { key: 'spend', label: 'Spend', pages: ['bills', 'pettyCash', 'purchaseOrders'], also: ['/spend'] },
+  { key: 'stock', label: 'Stock', pages: ['stock', 'stockReceive'] },
   { key: 'clients', label: 'Clients', pages: ['clients'] },
   { key: 'people', label: 'People', pages: ['employees', 'payroll', 'myRecord'] },
   { key: 'pipeline', label: 'Pipeline', pages: ['pipeline'] },
   // Everyone has their own tasks and time; people who see projects land on the projects list.
   { key: 'projects', label: 'Projects', pages: ['projects', 'tasks'], also: ['/tasks', '/timesheet'], labelWithout: { projects: 'My tasks' } },
+  { key: 'assets', label: 'Assets', pages: ['assets'] },
   { key: 'reports', label: 'Reports', pages: ['reports'] },
 ] as const satisfies readonly { key: string; label: string; pages: readonly PageKey[]; exact?: boolean; also?: readonly string[]; labelWithout?: Partial<Record<PageKey, string>> }[];
 
@@ -140,8 +162,15 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   journals: { area: 'Journals', actions: { view: 'See journals', create: 'Post journals', approve: 'Approve a journal someone else posted' } },
   settings: { area: 'Company settings', actions: { edit: 'Change company details, and bring in data' } },
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
+  assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal someone else asked for' } },
   controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
+  banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts' } },
+  inventory: { area: 'Stock', actions: { view: 'See goods and how many are where', create: 'Receive goods, move stock and count it', edit: 'Add and change goods, their prices and locations', approve: 'Approve stock counts and adjustments' } },
+  purchasing: { area: 'Purchase orders', actions: { view: 'See purchase orders and their prices', create: 'Raise and send purchase orders', approve: 'Approve purchase orders someone else raised, and bills that don’t match their order' } },
 };
+
+/** Areas that show only once the company says it sells or holds goods (Settings › Company details). */
+export const GOODS_AREAS = ['inventory', 'purchasing'];
 const ACTION_ORDER = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 
 /**
@@ -149,39 +178,42 @@ const ACTION_ORDER = ['view', 'create', 'edit', 'approve', 'export', 'delete', '
  * anyone may claim expenses, and a claim is never edited. Left out of a role's description, so the
  * page never promises what Axyon can't do (or suggests a role is needed for what everyone may do).
  */
-export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'];
+export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit', 'banking:create', 'banking:edit'];
 
 /** Everyone has these, whatever their role. */
 export const EVERYONE_CAN = [
   'See and move along their own tasks, and log their own time',
   'Claim expenses and follow their own claims',
   'See their own employee record, payslips and leave, once the owner links it',
+  'See the company equipment they hold, once the owner links their record',
 ];
 
 /** Kept for the company's owner alone, whoever else holds the Owner role. */
 export const OWNER_ALONE = [
   'Change what each role can do',
   'Change the brand (or appoint a brand manager to)',
-  'Set up online payments',
-  'Reopen locked books, and bring in opening balances',
+  'Set up online payments, and add or change money accounts',
+  'Connect eTIMS to KRA',
+  'Reopen locked books, and bring in opening balances and assets from before Axyon',
   'Link an employee’s sign-in to their record',
 ];
 
 /** One line for each standard role, shown wherever a role is chosen. */
 export const ROLE_SUMMARY: Record<string, string> = {
   Owner: 'Everything. A few things stay with the company’s owner alone.',
-  Accountant: 'The books: sales, money in, spend, petty cash, claims, journals and month-end, and proposing limit changes. Not people’s pay.',
+  Accountant: 'The books: sales, money in and the money accounts, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Not people’s pay.',
   Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant.',
-  Purchases: 'Recording supplier bills and adding suppliers. Paying them stays with the owner.',
+  Purchases: 'Recording supplier bills and adding suppliers, and raising purchase orders. Paying and approving stay with the owner.',
+  Storekeeper: 'Receives goods, moves stock and counts it. No approvals and no prices.',
   HR: 'Employee records and leave, and preparing payroll. Approving pay stays with the owner.',
   'Project manager': 'Projects, tasks and everyone’s time, and starting a project from a won deal. No money.',
   Sales: 'Leads, deals and follow-ups, and adding clients. No invoices, money or books.',
-  Viewer: 'Reads the books, for an auditor or adviser. Changes nothing; no pipeline, people or pay.',
+  Viewer: 'Reads the books and the asset register, for an auditor or adviser. Changes nothing; no pipeline, people or pay.',
   Employee: 'Only their own record, payslips, leave, tasks, time and claims. A free seat.',
 };
 
 /** The order the standard roles are listed in. */
-export const ROLE_ORDER = ['Owner', 'Accountant', 'Billing', 'Purchases', 'HR', 'Project manager', 'Sales', 'Viewer', 'Employee'];
+export const ROLE_ORDER = ['Owner', 'Accountant', 'Billing', 'Purchases', 'Storekeeper', 'HR', 'Project manager', 'Sales', 'Viewer', 'Employee'];
 
 /** The areas and actions the owner can give a role, in the order the role editor shows them, with their words. */
 export function grantChoices(editable: Record<string, readonly string[]>): { module: string; area: string; actions: { grant: string; action: string; words: string }[] }[] {
@@ -214,7 +246,7 @@ export function describeRole(grants: readonly string[]): { all: boolean; can: st
     const admin = actions?.has('admin') ?? false;
     const lines = ACTION_ORDER.filter((a) => w.actions[a] && (admin || actions?.has(a))).map((a) => w.actions[a]!);
     if (lines.length) can.push(...lines);
-    else if (m !== 'settings' && m !== 'users' && m !== 'controls') cannotSee.push(w.area);
+    else if (m !== 'settings' && m !== 'users' && m !== 'controls' && !GOODS_AREAS.includes(m)) cannotSee.push(w.area);
   }
   return { all, can, cannotSee };
 }

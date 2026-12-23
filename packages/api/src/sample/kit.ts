@@ -3,6 +3,7 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { expectedWithholding } from '../services/invoicing.js';
 import { loadActor, type Actor } from '../services/permissions.js';
+import { lockPeriod, unlockPeriod } from '../services/reports.js';
 import { acceptAsSignedIn, invite } from '../services/team.js';
 import { addDays } from '../services/validate.js';
 
@@ -23,6 +24,13 @@ export interface SeedContext {
   /** The seed's today in Kenya (deps.now()). */
   today: string;
   companyId: string;
+  /** What the seed left out because it would have meant opening the locked books of a company it did not make. */
+  leftLocked?: string[];
+}
+
+/** The seed is for development only: it refuses to run where NODE_ENV says production. */
+export function assertSeedAllowed(env: Record<string, string | undefined> = process.env): void {
+  if (env.NODE_ENV === 'production') throw new SeedStop('The sample-data seed is for development only, and NODE_ENV is production here. Nothing was changed.');
 }
 
 export type Act = <T>(userId: string, fn: (sql: Sql, actor: Actor) => Promise<T>) => Promise<T>;
@@ -103,6 +111,50 @@ export function clientPicker(list: ClientRef[]) {
 export async function lockedThrough(ctx: SeedContext): Promise<string | null> {
   const { rows } = await ctx.pg.query<{ d: string }>(`select locked_through::text as d from period_locks where company_id = $1::uuid`, [ctx.companyId]);
   return rows[0]?.d ?? null;
+}
+
+/**
+ * Whether the seed itself made this company: its creation record, the first `company.created`
+ * entry in its audit log, carries the seed's mark (`sample: true`, written by createSampleCompany
+ * and by nothing else). A company made by signing up, or by provisioning, never has it, whatever
+ * it is called and whatever name the seed is pointed at.
+ */
+export async function madeBySeed(ctx: SeedContext): Promise<boolean> {
+  const { rows } = await ctx.pg.query<{ sample: boolean | null }>(
+    `select (detail->>'sample')::boolean as sample from audit_log where company_id = $1::uuid and action = 'company.created' order by id limit 1`, [ctx.companyId]);
+  return rows[0]?.sample === true;
+}
+
+/**
+ * Open the books back to just before `from`, do `work`, and lock them again to the day they were
+ * locked to, whatever `work` did. If the books aren't locked that far, `work` simply runs.
+ *
+ * Reopening books is the one thing the seed does that matters to a real company, so it is checked
+ * here, at the moment it would happen: never where NODE_ENV says production, and only for a
+ * company the seed made itself (madeBySeed). For any other company the books stay locked, `work`
+ * is not run, `what` is noted in `ctx.leftLocked`, and the answer is false. Naming a real company
+ * in AXYON_SEED_COMPANY tops it up with what fits in its open months, and nothing else.
+ * Both steps are in the sample company's audit log, with the reason.
+ */
+export async function withBooksReopened(ctx: SeedContext, from: string, reason: string, what: string, work: () => Promise<void>): Promise<boolean> {
+  const lock = await lockedThrough(ctx);
+  if (!lock || lock < from) {
+    await work();
+    return true;
+  }
+  assertSeedAllowed();
+  if (!(await madeBySeed(ctx))) {
+    (ctx.leftLocked ??= []).push(what);
+    return false;
+  }
+  const own = actIn(ctx);
+  await own(ctx.owner.id, (sql, a) => unlockPeriod(sql, a, { through: addDays(from, -1), reason }));
+  try {
+    await work();
+  } finally {
+    await own(ctx.owner.id, (sql, a) => lockPeriod(sql, ctx.deps, a, { through: lock }));
+  }
+  return true;
 }
 
 /**

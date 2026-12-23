@@ -4,7 +4,7 @@ import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { audit, lockCompany } from './books.js';
 import {
-  conflictsOf, DUTY_CONFLICTS, EDITABLE_GRANTS, MODULES, RESERVED_GRANTS, SYSTEM_ROLES,
+  conflictsOf, DUTY_CONFLICTS, EDITABLE_GRANTS, GOODS_MODULES, MODULES, RESERVED_GRANTS, SYSTEM_ROLES,
   type Action, type Actor, type Module,
 } from './permissions.js';
 import { isUuid } from './validate.js';
@@ -54,6 +54,7 @@ export async function listRoles(sql: Sql, actor: Actor) {
   ownerOnly(actor);
   const roles = await roleRows(sql);
   const grants = await grantsOf(sql);
+  const goods = (await sql.query<{ on: boolean }>(`select coalesce((select enabled from stock_settings), false) as on`)).rows[0]!.on;
   const { rows: review } = await sql.query<{ at: string; by: string | null }>(
     `select a.at::text as at, u.display_name as by
        from audit_log a left join users u on u.id = a.actor_id
@@ -76,9 +77,10 @@ export async function listRoles(sql: Sql, actor: Actor) {
         changed: rec ? !sameSet(g, rec) : false,
       };
     }),
-    editable: Object.fromEntries(MODULES.map((m) => [m, EDITABLE_GRANTS[m]])),
+    // Stock and purchase orders are offered only once the company holds goods (migration 0028).
+    editable: Object.fromEntries(MODULES.filter((m) => goods || !GOODS_MODULES.has(m)).map((m) => [m, EDITABLE_GRANTS[m]])),
     // So the editor can show, as boxes are ticked, which duties a role would join.
-    conflictRules: DUTY_CONFLICTS,
+    conflictRules: DUTY_CONFLICTS.filter((c) => goods || !c.needs.some((n) => GOODS_MODULES.has(n.split(':')[0]!))),
     lastReview: review[0] ? { at: review[0].at, by: review[0].by ?? 'Someone who has left' } : null,
     reviewEveryDays: REVIEW_EVERY_DAYS,
   };
@@ -112,7 +114,8 @@ function cleanGrants(input: unknown): string[] {
 const AREA: Record<Module, string> = {
   invoices: 'Sales', payments: 'Money in', clients: 'Clients', bills: 'Spend', pettycash: 'Petty cash', claims: 'Claims',
   crm: 'Pipeline', projects: 'Projects', hr: 'People', payroll: 'Payroll', reports: 'Reports', journals: 'Journals',
-  settings: 'Settings', users: 'Team', controls: 'Approval limits',
+  settings: 'Settings', users: 'Team', controls: 'Approval limits', banking: 'Bank and money accounts',
+  inventory: 'Stock', purchasing: 'Purchase orders', assets: 'Assets',
 };
 
 /** Plain Latin letters, digits, spaces and simple punctuation: no look-alike or invisible characters (review of PR 38, L2). */

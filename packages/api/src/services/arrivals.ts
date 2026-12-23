@@ -1,0 +1,144 @@
+import type { Sql } from '../db.js';
+import type { Deps } from '../deps.js';
+import type { MoneyKind } from './money-accounts.js';
+
+// Arrivals (Gate 2 design, section 2; migration 0027): one record for each real movement of money
+// into one of the company's accounts. What it paid hangs under it: a receipt per invoice, the
+// client's credit. Every identifier known for it (an M-Pesa code, our AXP reference, a bank
+// reference) is kept in arrival_refs, unique per company within a scope, which is what stops one
+// payment being counted twice whatever way it was reported.
+//
+// These are the writes recordReceipt (invoicing.ts), settle (payments.ts) and reversePayment
+// (money-in.ts) share. Each caller holds the company lock and has checked the permission; the
+// database checks both again (guard_arrival and its siblings) and, at commit, that a confirmed
+// arrival's parts add up to it.
+
+export type ArrivalOrigin = 'hand' | 'paste' | 'paystack' | 'mpesa' | 'statement' | 'wise';
+export type RefKind = 'typed' | 'axyon' | 'provider_id' | 'mpesa_code' | 'checkout_id' | 'statement';
+
+/** A reference as arrivals keep it: capitals and digits only, so spaces, dashes and case never hide a duplicate. */
+export function cleanRef(value: unknown): string {
+  return typeof value === 'string' ? value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 100) : '';
+}
+
+/**
+ * Where a reference is unique (design 2.2). An M-Pesa code is unique across Safaricom, so it has one
+ * scope whatever reported it; Paystack's and Wise's are unique within the company's own account
+ * there; a bank reference is unique only within the one bank account.
+ */
+export function refScope(account: { id: string; kind: MoneyKind }): string {
+  return account.kind === 'bank' ? `bank:${account.id}` : account.kind;
+}
+
+export interface HeldRef { arrivalId: string; origin: ArrivalOrigin; state: string; amount: number }
+
+/** The live arrival holding this reference in this scope, if any. */
+export async function arrivalByRef(sql: Sql, scope: string, reference: string): Promise<HeldRef | null> {
+  if (!reference) return null;
+  const { rows } = await sql.query<{ arrival_id: string; origin: ArrivalOrigin; state: string; amount: string }>(
+    `select f.arrival_id, a.origin, a.state, a.amount_minor::text as amount
+       from arrival_refs f join arrivals a on a.id = f.arrival_id
+      where f.scope = $1 and f.reference = $2 and f.released_at is null`,
+    [scope, reference],
+  );
+  const r = rows[0];
+  return r ? { arrivalId: r.arrival_id, origin: r.origin, state: r.state, amount: Number(r.amount) } : null;
+}
+
+export interface NewArrival {
+  companyId: string;
+  moneyAccountId: string;
+  amount: number;
+  arrivedOn: string;
+  origin: ArrivalOrigin;
+  clientId: string | null;
+  /** The person recording it by hand; null when a provider confirmed it to Axyon. */
+  person: string | null;
+  requestKey?: string | null;
+  refs: { scope: string; reference: string; kind: RefKind }[];
+  evidence: { kind: 'typed' | 'provider'; attemptId?: string };
+}
+
+/**
+ * A confirmed arrival with its references and its evidence. The caller writes its allocations in
+ * the same transaction; the database refuses the commit if they don't add up to the amount. A
+ * reference another live arrival already holds fails with a unique violation (23505): the caller
+ * turns that into "already recorded".
+ */
+export async function createArrival(sql: Sql, deps: Deps, a: NewArrival): Promise<string> {
+  const id = deps.newId();
+  const now = deps.now().toISOString();
+  await sql.query(
+    `insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin, client_id, prepared_by, confirmed_by, confirmed_at, request_key, created_at, updated_at)
+     values ($1::uuid, $2::uuid, $3::uuid, $4::bigint, $5::date, 'confirmed', $6, $7::uuid, $8::uuid, $8::uuid, $9::timestamptz, $10::uuid, $9::timestamptz, $9::timestamptz)`,
+    [id, a.companyId, a.moneyAccountId, a.amount, a.arrivedOn, a.origin, a.clientId, a.person, now, a.requestKey ?? null],
+  );
+  const seen = new Set<string>();
+  for (const r of a.refs) {
+    if (!r.reference || seen.has(`${r.scope}:${r.reference}`)) continue;
+    seen.add(`${r.scope}:${r.reference}`);
+    await sql.query(
+      `insert into arrival_refs (company_id, arrival_id, scope, reference, kind, added_by, added_at) values ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7::timestamptz)`,
+      [a.companyId, id, r.scope, r.reference, r.kind, a.person, now],
+    );
+  }
+  await addEvidence(sql, a.companyId, id, a.evidence.kind, a.person, now, a.evidence.attemptId);
+  return id;
+}
+
+export async function addEvidence(sql: Sql, companyId: string, arrivalId: string, kind: 'typed' | 'provider', person: string | null, at: string, attemptId?: string): Promise<void> {
+  await sql.query(
+    `insert into arrival_evidence (company_id, arrival_id, kind, rank, attempt_id, added_by, added_at) values ($1::uuid, $2::uuid, $3, $4, $5::uuid, $6::uuid, $7::timestamptz)`,
+    [companyId, arrivalId, kind, kind === 'provider' ? 1 : 4, attemptId ?? null, person, at],
+  );
+}
+
+/** One part of what an arrival was for: an invoice (through its receipt) or the client's credit, with the entry that posted it. */
+export async function allocate(
+  sql: Sql,
+  companyId: string,
+  arrivalId: string,
+  part: { kind: 'invoice'; receiptId: string; amount: number; entryId: string } | { kind: 'client_credit'; creditId: string; amount: number; entryId: string },
+): Promise<void> {
+  await sql.query(
+    `insert into arrival_allocations (company_id, arrival_id, kind, amount_minor, receipt_id, credit_id, account_code, journal_entry_id)
+     values ($1::uuid, $2::uuid, $3, $4::bigint, $5::uuid, $6::uuid, $7, $8::uuid)`,
+    [companyId, arrivalId, part.kind, part.amount, part.kind === 'invoice' ? part.receiptId : null, part.kind === 'client_credit' ? part.creditId : null,
+      part.kind === 'invoice' ? '1100' : '2025', part.entryId],
+  );
+}
+
+/**
+ * A hand-typed payment taken back (Gate 1's reversal): its allocation is marked reversed by the
+ * reversing entry. If the arrival paid other invoices too, it shrinks by this part; if nothing is
+ * left, it is reversed and its references are released, so the corrected payment can be recorded
+ * with them. Only for hand-typed arrivals: the database refuses it for anything else.
+ */
+export async function reverseReceiptAllocation(sql: Sql, deps: Deps, person: string, receiptId: string, amount: number, reversalEntryId: string): Promise<{ arrivalId: string | null; reversed: boolean }> {
+  const now = deps.now().toISOString();
+  const { rows } = await sql.query<{ arrival_id: string }>(
+    `update arrival_allocations set reversed_at = $2::timestamptz, reversed_by_entry = $3::uuid where receipt_id = $1::uuid and reversed_at is null returning arrival_id`,
+    [receiptId, now, reversalEntryId],
+  );
+  const arrivalId = rows[0]?.arrival_id ?? null;
+  if (!arrivalId) return { arrivalId: null, reversed: false };
+  const { rows: left } = await sql.query<{ n: number }>(`select count(*)::int as n from arrival_allocations where arrival_id = $1::uuid and reversed_at is null`, [arrivalId]);
+  if (left[0]!.n > 0) {
+    await sql.query(`update arrivals set amount_minor = amount_minor - $2::bigint, updated_at = $3::timestamptz where id = $1::uuid`, [arrivalId, amount, now]);
+    return { arrivalId, reversed: false };
+  }
+  await sql.query(`update arrivals set state = 'reversed', reversed_by = $2::uuid, reversed_at = $3::timestamptz, updated_at = $3::timestamptz where id = $1::uuid`, [arrivalId, person, now]);
+  await sql.query(`update arrival_refs set released_at = $2::timestamptz, released_by = $3::uuid where arrival_id = $1::uuid and released_at is null`, [arrivalId, now, person]);
+  return { arrivalId, reversed: true };
+}
+
+/**
+ * A line on an arrival's own timeline (document_events with doc_type 'arrival'): ids, amounts and
+ * codes only, never a payer's name. `person` is null for system work.
+ */
+export async function addArrivalEvent(sql: Sql, arrivalId: string, kind: 'arrived' | 'confirmed' | 'reversed' | 'evidence_added', person: string | null, detail: Record<string, unknown>): Promise<void> {
+  await sql.query(
+    `insert into document_events (company_id, doc_type, doc_id, kind, detail, actor_id) values (app_company_id(), 'arrival', $1::uuid, $2, $3::jsonb, $4::uuid)`,
+    [arrivalId, kind, JSON.stringify(detail), person],
+  );
+}

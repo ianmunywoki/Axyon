@@ -2,10 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildApp } from '../src/app.js';
 import { pgliteDatabase } from '../src/db.js';
 import { defaultDeps } from '../src/deps.js';
 import { SAMPLE_NAME, addSalesSamples, addSpendSamples, createSampleCompany, seedSample } from '../src/sample/company.js';
-import { SeedStop, type Owner } from '../src/sample/kit.js';
+import { SeedStop, actIn, lockedThrough, madeBySeed, withBooksReopened, type Owner, type SeedContext } from '../src/sample/kit.js';
+import { createClient } from '../src/services/clients.js';
+import { lockPeriod } from '../src/services/reports.js';
 import { SecretBox } from '../src/security/crypto.js';
 
 // npm run dev:seed (development only): the sample company, and topping up a named existing company.
@@ -25,13 +28,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function database() {
+async function database(onlinePayments = true) {
   const pg = new PGlite();
   for (const m of migrations()) await pg.exec(m.sql);
   const { rows } = await pg.query<{ id: string }>(`insert into users (email, display_name) values ('owner@seed.test', 'Sample Owner') returning id`);
   const owner: Owner = { id: rows[0]!.id, email: 'owner@seed.test', name: 'Sample Owner' };
   // Online payments on, as npm run dev:seed has them.
-  const deps = defaultDeps(pgliteDatabase(pg), box, { onlinePayments: true });
+  const deps = defaultDeps(pgliteDatabase(pg), box, { onlinePayments });
   return { pg, owner, deps };
 }
 
@@ -144,6 +147,74 @@ async function expectModules(pg: PGlite, companyId: string, owner: Owner) {
   expect(await n(pg, `${files} and a.kind = 'image' and a.comment_id is not null and a.width = 360`, companyId)).toBe(1);
   expect(await n(pg, `${files} and a.kind = 'pdf' and a.activity_id is not null and a.deal_id is not null`, companyId)).toBe(1);
   expect(await n(pg, `${files} and a.kind = 'csv' and a.project_id is not null`, companyId)).toBe(1);
+
+  // Wave 1. Money accounts: the four every company has, and a second bank account and M-Pesa till, each on its own ledger account.
+  expect((await one<{ kind: string; n: number }>(pg, `select kind, count(*)::int as n from money_accounts where company_id = $1 group by 1 order by 1`, companyId)))
+    .toEqual([{ kind: 'bank', n: 2 }, { kind: 'mpesa', n: 2 }, { kind: 'paystack', n: 1 }, { kind: 'wise', n: 1 }]);
+  expect(await n(pg, `from (select distinct ledger_account from money_accounts where company_id = $1) a`, companyId)).toBe(6);
+  expect(await n(pg, `from money_accounts where company_id = $1 and last_four ~ '^[0-9]{4}$'`, companyId)).toBe(2);
+
+  // Assets: eight across five categories, brought in as at the end of September with their depreciation to then; five in someone's hands.
+  expect(await n(pg, `from fixed_assets where company_id = $1 and status = 'active' and origin = 'opening'`, companyId)).toBe(8);
+  expect((await one<{ k: string }>(pg, `select distinct c.kind as k from fixed_assets a join asset_categories c on c.id = a.category_id where a.company_id = $1 order by 1`, companyId)).map((r) => r.k))
+    .toEqual(['computers', 'furniture', 'machinery', 'office_equipment', 'vehicles']);
+  expect(await n(pg, `from asset_custody where company_id = $1 and asset_id is not null and returned_on is null`, companyId)).toBe(5);
+  // Depreciation: one posted run for each of October and November, each with its journal; December is not run (it hasn't ended).
+  const runs2 = await one<{ month: string; status: string; posted: boolean; assets: number }>(pg,
+    `select month::text as month, status, journal_entry_id is not null as posted, asset_count as assets from depreciation_runs where company_id = $1 order by month`, companyId);
+  expect(runs2).toEqual([{ month: '2026-10-01', status: 'posted', posted: true, assets: 8 }, { month: '2026-11-01', status: 'posted', posted: true, assets: 8 }]);
+  expect(await n(pg, `from fixed_assets where company_id = $1 and depreciated_through = '2026-11-01'`, companyId)).toBe(8);
+  // The register agrees with the books: cost and depreciation to date, account by account.
+  const book = async (contra: boolean) => Number((await one<{ v: string }>(pg,
+    `select coalesce(sum(l.debit_minor - l.credit_minor), 0)::text as v from journal_lines l join journal_entries e on e.id = l.entry_id
+      where e.company_id = $1 and e.source_type in ('asset', 'depreciation') and l.account_code in (select ${contra ? 'accum_account' : 'asset_account'} from asset_categories where company_id = $1)`, companyId))[0]!.v);
+  const register = (await one<{ cost: string; acc: string }>(pg, `select sum(cost_minor)::text as cost, sum(accumulated_minor)::text as acc from fixed_assets where company_id = $1`, companyId))[0]!;
+  expect(await book(false)).toBe(Number(register.cost));
+  expect(await book(true)).toBe(-Number(register.acc));
+  // The vehicle: its papers, dates coming up, three fill-ups and three trips, one of them billed to a project by the kilometre.
+  expect(await n(pg, `from vehicles where company_id = $1 and registration = 'KDG 412X' and inspection_due > $2::date and odometer_km = 91446`, companyId, [TODAY])).toBe(1);
+  expect(await n(pg, `from vehicle_fuel where company_id = $1`, companyId)).toBe(3);
+  expect(await n(pg, `from vehicle_trips where company_id = $1`, companyId)).toBe(3);
+  expect(await n(pg, `from vehicle_trips where company_id = $1 and billable and project_id is not null and amount_minor = 148 * 6000`, companyId)).toBe(1);
+  expect(await n(pg, `from fixed_assets where company_id = $1 and (insurance_end between $2::date and $2::date + 30 or warranty_end between $2::date and $2::date + 30)`, companyId, [TODAY])).toBe(2);
+  // Small items: three, at or under the limit, two of them held.
+  expect(await n(pg, `from equipment_items where company_id = $1 and cost_minor <= 500000`, companyId)).toBe(3);
+  expect(await n(pg, `from asset_custody where company_id = $1 and item_id is not null and returned_on is null`, companyId)).toBe(2);
+  // A services firm holds no goods: the switch is off and there is no stock, order or count.
+  expect(await n(pg, `from stock_settings where company_id = $1 and enabled`, companyId)).toBe(0);
+  for (const t of ['stock_locations', 'stock_movements', 'purchase_orders', 'goods_receipts', 'stock_counts']) expect(await n(pg, `from ${t} where company_id = $1`, companyId), t).toBe(0);
+  expect(await n(pg, `from catalogue_items where company_id = $1 and kind <> 'service'`, companyId)).toBe(0);
+}
+
+/** What AXYON_SEED_GOODS=1 adds: goods switched on, locations, items with KRA's codes, orders, sales and a count. */
+async function expectGoods(pg: PGlite, companyId: string) {
+  expect(await n(pg, `from stock_settings where company_id = $1 and enabled and valuation = 'average' and not allow_negative`, companyId)).toBe(1);
+  expect((await one<{ name: string }>(pg, `select name from stock_locations where company_id = $1 order by is_default desc, name`, companyId)).map((r) => r.name)).toEqual(['Main store', 'Delivery van', 'Westlands shop']);
+  expect(await n(pg, `from catalogue_items where company_id = $1 and kind = 'stocked'`, companyId)).toBe(9);
+  expect(await n(pg, `from catalogue_items where company_id = $1 and kind = 'non_stocked'`, companyId)).toBe(1);
+  // Every one carries KRA's codes, as a finished product, each with its own item code.
+  expect(await n(pg, `from catalogue_items where company_id = $1 and kind <> 'service' and etims_item_type = '2' and etims_item_code ~ '^KE2NTU[0-9]{7}$'`, companyId)).toBe(10);
+  expect(await n(pg, `from (select distinct etims_item_code from catalogue_items where company_id = $1 and kind <> 'service') c`, companyId)).toBe(10);
+  // Two purchase orders: one received in full and billed (the bill matches), one sent and part received.
+  expect((await one<{ status: string }>(pg, `select status from purchase_orders where company_id = $1 order by number`, companyId)).map((r) => r.status)).toEqual(['billed', 'part_received']);
+  expect(await n(pg, `from goods_receipts where company_id = $1`, companyId)).toBe(2);
+  expect(await n(pg, `from bills where company_id = $1 and purchase_order_id is not null and match_status = 'matched'`, companyId)).toBe(1);
+  // Goods received and billed leave nothing in "goods received not invoiced" but the part delivery still to be billed.
+  const bal = async (code: string) => Number((await one<{ v: string }>(pg, `select coalesce(sum(debit_minor - credit_minor), 0)::text as v from journal_lines where company_id = $1 and account_code = $2`, companyId, [code]))[0]!.v);
+  expect(await bal('2005')).toBe(-3 * 1_320_000);
+  // Three sales took goods out at cost; a count is handed in and waiting, one bag short and one cable over.
+  expect(await n(pg, `from (select distinct source_id from stock_movements where company_id = $1 and kind = 'sold') s`, companyId)).toBe(3);
+  expect(await bal('5050')).toBeGreaterThan(0);
+  expect((await one<{ status: string; differences: number }>(pg,
+    `select status, (select count(*)::int from jsonb_array_elements(lines) l where (l->>'difference')::numeric <> 0) as differences from stock_counts where company_id = $1`, companyId)))
+    .toEqual([{ status: 'submitted', differences: 2 }]);
+  // The stock ledger and the books agree: inventory in the books is the value held, item by item.
+  const held = Number((await one<{ v: string }>(pg, `select coalesce(sum(value_minor), 0)::text as v from stock_values where company_id = $1`, companyId))[0]!.v);
+  expect(await bal('1200')).toBe(held);
+  expect(held).toBeGreaterThan(0);
+  // Nothing went below zero, and nothing was sent to KRA (eTIMS is off).
+  expect(await n(pg, `from (select item_id, location_id from stock_movements where company_id = $1 group by 1, 2 having sum(quantity) < 0) x`, companyId)).toBe(0);
+  expect(await n(pg, `from etims_submissions where company_id = $1`, companyId)).toBe(0);
 }
 
 describe('sample data (npm run dev:seed)', () => {
@@ -152,7 +223,8 @@ describe('sample data (npm run dev:seed)', () => {
     const { pg, owner, deps } = await database();
     const first = await seedSample(pg, deps);
     expect(first.kind).toBe('created');
-    expect(first.added).toHaveLength(11);
+    expect(first.added).toHaveLength(13);
+    expect(first.added.slice(-2)).toEqual([expect.stringMatching(/second bank account/), expect.stringMatching(/eight assets/)]);
     const { rows } = await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME]);
     const companyId = rows[0]!.id;
     await expectModules(pg, companyId, owner);
@@ -161,6 +233,16 @@ describe('sample data (npm run dev:seed)', () => {
     const second = await seedSample(pg, deps);
     expect(second).toEqual({ kind: 'topped-up', company: SAMPLE_NAME, owner: owner.email, added: [] });
     expect(await everything(pg, companyId)).toEqual(before);
+
+    // AXYON_SEED_GOODS=1: goods are switched on and stock is added, once.
+    const goods = await seedSample(pg, deps, { goods: true });
+    expect(goods).toEqual({ kind: 'topped-up', company: SAMPLE_NAME, owner: owner.email, added: [expect.stringMatching(/^goods: /)] });
+    await expectGoods(pg, companyId);
+    const withGoods = await everything(pg, companyId);
+    expect(await seedSample(pg, deps, { goods: true })).toEqual({ kind: 'topped-up', company: SAMPLE_NAME, owner: owner.email, added: [] });
+    // Without the switch, a company that now holds goods is still left as it is.
+    expect(await seedSample(pg, deps)).toEqual({ kind: 'topped-up', company: SAMPLE_NAME, owner: owner.email, added: [] });
+    expect(await everything(pg, companyId)).toEqual(withGoods);
     await pg.close();
   }, 600_000);
 
@@ -183,8 +265,10 @@ describe('sample data (npm run dev:seed)', () => {
 
     const first = await seedSample(pg, deps, { company: 'RADD ltd' });
     expect(first.kind).toBe('topped-up');
-    expect(first.added).toHaveLength(10);
-    expect(first.added.at(-1)).toMatch(/recent invoices/);
+    expect(first.added).toHaveLength(12);
+    expect(first.added.at(-3)).toMatch(/recent invoices/);
+    // RADD is a services firm: no goods unless the seed is told to (expectModules checks there are none).
+    expect(first.added.some((a) => a.startsWith('goods'))).toBe(false);
     await expectModules(pg, made.companyId, owner);
     // Never a new company: the sample company was not made.
     expect((await pg.query<{ n: number }>(`select count(*)::int as n from companies`)).rows[0]!.n).toBe(1);
@@ -206,6 +290,86 @@ describe('sample data (npm run dev:seed)', () => {
     const second = await seedSample(pg, deps, { company: 'RADD ltd' });
     expect(second).toEqual({ kind: 'topped-up', company: 'RADD ltd', owner: owner.email, added: [] });
     expect(await everything(pg, id)).toEqual(before);
+    await pg.close();
+  }, 600_000);
+
+  // Review of pull request 52, L8, and its second review: naming a company is not enough to have its books opened.
+  it('refuses to run in production, and opens locked books only for a company the seed made itself', async () => {
+    setClock(`${TODAY}T06:00:00Z`);
+    const { pg, owner, deps } = await database();
+    const made = await createSampleCompany(pg, deps, owner);
+    const ctx: SeedContext = { pg, deps, owner, today: TODAY, companyId: made.companyId };
+    const lock = await lockedThrough(ctx);
+    expect(lock).toBe('2026-10-31');
+    const unlocks = (companyId = made.companyId) => n(pg, `from audit_log where company_id = $1 and action = 'books.reopened'`, companyId);
+    const before = await everything(pg, made.companyId);
+
+    // NODE_ENV=production: the seed stops before it looks at anything.
+    vi.stubEnv('NODE_ENV', 'production');
+    await expect(seedSample(pg, deps)).rejects.toThrow(/development only, and NODE_ENV is production/);
+    await expect(seedSample(pg, deps, { company: SAMPLE_NAME })).rejects.toThrow(SeedStop);
+    let ran = 0;
+    await expect(withBooksReopened(ctx, '2026-10-01', 'In production', 'work', async () => { ran += 1; })).rejects.toThrow(/development only/);
+    vi.unstubAllEnvs();
+    expect([ran, await everything(pg, made.companyId), await lockedThrough(ctx)]).toEqual([0, before, lock]);
+
+    // The company the seed made carries the seed's mark on its creation record, whatever it is called later.
+    expect(await madeBySeed(ctx)).toBe(true);
+    await pg.query(`update companies set legal_name = 'RADD ltd' where id = $1`, [made.companyId]);
+    expect(await withBooksReopened(ctx, '2026-10-01', 'Sample work for a locked month (test)', 'work', async () => { ran += 1; expect(await lockedThrough(ctx)).toBe('2026-09-30'); })).toBe(true);
+    expect([ran, await lockedThrough(ctx), await unlocks()]).toEqual([1, lock, 1]);
+    // Locked again to the same day whatever the work did.
+    await expect(withBooksReopened(ctx, '2026-10-01', 'Sample work that fails (test)', 'work', async () => { throw new Error('the work failed'); })).rejects.toThrow('the work failed');
+    expect([await lockedThrough(ctx), await unlocks()]).toEqual([lock, 2]);
+
+    // A real company: made by signing up, not by the seed, with its books locked through November.
+    const app = buildApp(defaultDeps(pgliteDatabase(pg), box, { passwordParams: { N: 2 ** 10, r: 8, p: 1 } }));
+    await app.ready();
+    const signup = await app.inject({ method: 'POST', url: '/v1/signup', payload: { companyName: 'Halisi Traders Ltd', plan: 'business', ownerName: 'Halima Owner', email: 'halima@halisi.example', password: 'Nairobi rains in November' } });
+    expect(signup.statusCode).toBe(201);
+    await app.close();
+    const real: SeedContext = { pg, deps, owner: { id: signup.json().userId, email: 'halima@halisi.example', name: 'Halima Owner' }, today: TODAY, companyId: signup.json().companyId };
+    await actIn(real)(real.owner.id, (sql, a) => lockPeriod(sql, deps, a, { through: '2026-11-30' }));
+    expect([await madeBySeed(real), await lockedThrough(real)]).toEqual([false, '2026-11-30']);
+    // Work dated in its locked months is not done, its books stay locked, and what was left out is noted. Work in its open months runs.
+    expect(await withBooksReopened(real, '2026-10-01', 'A real company (test)', 'sample payroll', async () => { ran += 1; })).toBe(false);
+    expect(await withBooksReopened(real, '2026-12-01', 'A real company, an open month (test)', 'this month', async () => { ran += 1; })).toBe(true);
+    expect([ran, real.leftLocked, await lockedThrough(real), await unlocks(real.companyId)]).toEqual([2, ['sample payroll'], '2026-11-30', 0]);
+    // A forged mark added later changes nothing: the creation record is the first one.
+    await pg.query(`insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, $2::uuid, 'company.created', 'company', $3, '{"sample": true}')`, [real.companyId, real.owner.id, real.companyId]);
+    expect(await madeBySeed(real)).toBe(false);
+
+    // (A company with a few clients, which the top-ups need.)
+    for (const [i, name] of ['Mto Water Services', 'Kilimani School', 'Pwani Traders', 'Baraka Logistics'].entries()) {
+      await actIn(real)(real.owner.id, (sql, a) => createClient(sql, deps, a, { name, kraPin: `P05123456${i}A`, email: `accounts${i}@client.example` }));
+    }
+    // The reviewer's point: named in AXYON_SEED_COMPANY, the real company was reopened and had sample assets posted. Now it is topped up without that.
+    const result = await seedSample(pg, deps, { company: 'Halisi Traders Ltd' });
+    expect(result).toMatchObject({ kind: 'topped-up', company: 'Halisi Traders Ltd', leftLocked: ['payroll for the last two months', 'sample assets, small items and a vehicle'] });
+    expect([await lockedThrough(real), await unlocks(real.companyId)]).toEqual(['2026-11-30', 0]);
+    expect(await n(pg, `from fixed_assets where company_id = $1`, real.companyId)).toBe(0);
+    expect(await n(pg, `from depreciation_runs where company_id = $1`, real.companyId)).toBe(0);
+    expect(await n(pg, `from journal_entries where company_id = $1 and entry_date <= '2026-11-30'`, real.companyId)).toBe(0);
+    expect(result.added.some((a) => /assets/.test(a))).toBe(false);
+    await pg.close();
+  }, 600_000);
+
+  it('works with online payments off: everything is added but the demo payment keys, goods included', async () => {
+    setClock(`${TODAY}T06:00:00Z`);
+    const { pg, owner, deps } = await database(false);
+    const first = await seedSample(pg, deps, { goods: true });
+    expect(first.kind).toBe('created');
+    expect(first.added).toHaveLength(14);
+    const companyId = (await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME])).rows[0]!.id;
+    // No provider keys were saved, and money in still has its accounts and its payments.
+    expect(await n(pg, `from payment_settings where company_id = $1`, companyId)).toBe(0);
+    expect(await n(pg, `from money_accounts where company_id = $1`, companyId)).toBe(6);
+    expect(await n(pg, `from fixed_assets where company_id = $1`, companyId)).toBe(8);
+    expect(await n(pg, `from depreciation_runs where company_id = $1 and status = 'posted'`, companyId)).toBe(2);
+    await expectGoods(pg, companyId);
+    const before = await everything(pg, companyId);
+    expect(await seedSample(pg, deps, { goods: true })).toEqual({ kind: 'topped-up', company: SAMPLE_NAME, owner: owner.email, added: [] });
+    expect(await everything(pg, companyId)).toEqual(before);
     await pg.close();
   }, 600_000);
 });

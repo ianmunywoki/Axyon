@@ -5,7 +5,7 @@ import {
   FileSignature, FileText, House, Keyboard, Landmark, List, NotebookPen, Palette, Receipt, ReceiptText, Scale, Search, Settings, ShieldCheck,
   SquareKanban, Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
-import { CalendarClock, CalendarDays, Coins, FolderKanban, HandCoins, ListChecks, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
+import { Armchair, CalendarClock, CalendarDays, Car, ClipboardCheck, ClipboardList, Coins, FolderKanban, HandCoins, ListChecks, MapPin, Package, PackageCheck, PackagePlus, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
 import { File as FileGeneric, FileSpreadsheet, Mail, Presentation } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -137,6 +137,13 @@ const GO: CommandDef[] = [
   { title: 'Suppliers', context: 'Spend', icon: Store, path: '/spend/suppliers', perm: 'bills:view', words: ['vendors', 'spend'], keys: ['G', 'S'], primary: true },
   { title: 'Repeating invoices', context: 'Sales', icon: Repeat, ...page('recurring'), words: ['recurring', 'repeat', 'subscriptions', 'monthly', 'retainer', 'sales'] },
   { title: 'Petty cash', context: 'Spend', icon: Coins, ...page('pettyCash'), words: ['cash box', 'vouchers', 'float', 'top up', 'count', 'spend'] },
+  // Goods: offered only where the company holds them (nobody has these rights otherwise).
+  { title: 'Purchase orders', context: 'Spend', icon: ClipboardList, ...page('purchaseOrders'), words: ['orders', 'po', 'lpo', 'buying', 'goods on order', 'three-way match', 'spend'] },
+  { title: 'Stock', context: 'Goods and what is on hand', icon: Package, ...page('stock'), words: ['inventory', 'goods', 'items', 'products', 'on hand', 'reorder', 'days of stock'], primary: true },
+  { title: 'Receive goods', context: 'Stock', icon: PackageCheck, ...page('stockReceive'), words: ['goods received', 'grn', 'delivery', 'receiving', 'stock'] },
+  { title: 'Stock counts', context: 'Stock', icon: ClipboardCheck, ...page('stockCounts'), words: ['stocktake', 'stock take', 'count', 'adjustment', 'write off', 'damaged', 'stock'] },
+  { title: 'Stock movements', context: 'Stock', icon: ArrowLeftRight, ...page('stockMovements'), words: ['transfers', 'moved', 'received', 'sold', 'history', 'stock'] },
+  { title: 'Stock locations', context: 'Stock', icon: MapPin, ...page('stockLocations'), words: ['stores', 'shops', 'warehouse', 'van', 'site', 'stock'] },
   { title: 'Clients', context: 'Everyone you bill', icon: Users, path: '/clients', perm: 'clients:view', words: ['customers', 'contacts'], keys: ['G', 'C'], primary: true },
   { title: 'People', context: 'Employees', icon: Contact, ...page('employees'), words: ['employees', 'staff', 'hr', 'team', 'records'], primary: true },
   { title: 'Leave', context: 'People', icon: CalendarDays, ...page('leave'), words: ['holiday', 'annual leave', 'sick leave', 'time off', 'absence', 'hr'] },
@@ -148,6 +155,11 @@ const GO: CommandDef[] = [
   { title: 'Projects', context: 'Tasks, time and budgets', icon: FolderKanban, path: '/projects', perm: 'projects:view', words: ['jobs', 'engagements', 'budget', 'work'], primary: true },
   { title: 'My tasks', context: 'Projects', icon: ListChecks, path: '/tasks', words: ['to do', 'todo', 'to-do', 'due today', 'overdue', 'assigned'] },
   { title: 'Timesheet', context: 'Projects', icon: CalendarClock, path: '/timesheet', words: ['time', 'hours', 'log time', 'week', 'time sheet'] },
+  { title: 'Assets', context: 'The asset register', icon: Armchair, ...page('assets'), words: ['fixed assets', 'asset register', 'equipment', 'laptops', 'furniture', 'depreciation'], primary: true },
+  { title: 'Small items', context: 'Assets', icon: Armchair, ...page('equipment'), words: ['equipment', 'small items', 'custody', 'who holds', 'headsets', 'monitors', 'assets'] },
+  { title: 'Vehicles', context: 'Assets', icon: Car, ...page('vehicles'), words: ['cars', 'fleet', 'fuel', 'mileage', 'trips', 'logbook', 'insurance', 'inspection', 'assets'] },
+  { title: 'Depreciation', context: 'Assets', icon: Armchair, ...page('depreciation'), words: ['depreciation run', 'month end', 'wear and tear', 'capital allowances', 'assets'] },
+  { title: 'Tax view of assets', context: 'Assets', icon: Landmark, ...page('assetTax'), words: ['capital allowances', 'wear and tear', 'second schedule', 'tax', 'kra', 'assets'] },
   { title: 'Reports', context: 'All reports', icon: BarChart3, path: '/reports', perm: 'reports:view', words: ['accounts', 'books'], keys: ['G', 'R'], primary: true },
   { title: 'Profit and loss', context: 'Reports', icon: ChartColumn, path: '/reports/profit-and-loss', perm: 'reports:view', words: ['p&l', 'pnl', 'income statement', 'profit', 'revenue', 'reports'] },
   { title: 'Balance sheet', context: 'Reports', icon: Scale, path: '/reports/balance-sheet', perm: 'reports:view', words: ['assets', 'liabilities', 'equity', 'net assets', 'reports'] },
@@ -168,6 +180,9 @@ const GO: CommandDef[] = [
   { title: 'People', context: 'Settings', icon: UserCog, path: '/settings/people', perm: 'users:view', words: ['team', 'users', 'members', 'invite', 'roles', 'settings'] },
   { title: 'Letterhead', context: 'Settings', icon: FileImage, path: '/settings/letterhead', perm: 'brand:edit', words: ['stationery', 'header', 'documents', 'settings'] },
   { title: 'Online payments', context: 'Settings', icon: CreditCard, path: '/settings/payments', perm: 'settings:edit', words: ['m-pesa', 'mpesa', 'paystack', 'payment links', 'settings'] },
+  { title: 'eTIMS (KRA)', context: 'Settings', icon: CreditCard, ...page('settingsEtims'), words: ['etims', 'kra', 'tax invoice', 'oscu', 'control unit', 'settings'] },
+  { title: 'eTIMS queue', context: 'Sales', icon: CreditCard, ...page('etimsQueue'), words: ['etims', 'kra', 'sent to kra', 'waiting', 'retry'] },
+  { title: 'Approval limits', context: 'Settings', icon: ShieldCheck, ...page('settingsLimits'), words: ['limits', 'second person', 'co-sign', 'journal limit', 'stock adjustment', 'small items', 'settings'] },
   { title: 'Bring in data', context: 'Settings', icon: FileUp, path: '/settings/import', perm: 'settings:edit', words: ['import', 'csv', 'opening balances', 'unpaid invoices', 'migrate', 'upload', 'next invoice number', 'settings'] },
 ];
 
@@ -180,6 +195,9 @@ const CREATE: CommandDef[] = [
   { title: 'New deal', context: 'Pipeline', icon: SquareKanban, path: '/pipeline?new=1', perm: 'crm:create', words: ['add deal', 'opportunity', 'crm'] },
   { title: 'Record a bill', context: 'Spend', icon: Receipt, path: '/spend/bills/new', perm: 'bills:create', words: ['new bill', 'add bill', 'enter bill', 'expense'], keys: ['N', 'B'] },
   { title: 'New supplier', context: 'Spend', icon: Store, path: '/spend/suppliers/new', perm: 'bills:create', words: ['add supplier', 'vendor'], keys: ['N', 'S'] },
+  { title: 'New purchase order', context: 'Spend', icon: ClipboardList, ...page('newPurchaseOrder'), words: ['raise an order', 'order goods', 'po', 'lpo', 'buy'] },
+  { title: 'New item', context: 'Stock', icon: PackagePlus, ...page('newStockItem'), words: ['add item', 'add goods', 'product', 'sku', 'stock'] },
+  { title: 'New asset', context: 'Assets', icon: Armchair, ...page('newAsset'), words: ['add asset', 'make this an asset', 'capitalise', 'equipment', 'register'] },
   { title: 'New project', context: 'Projects', icon: FolderKanban, path: '/projects/new', perm: 'projects:create', words: ['add project', 'create project', 'job'] },
   { title: 'New employee', context: 'People', icon: UserRoundPlus, ...page('newEmployee'), words: ['add employee', 'hire', 'new staff', 'onboard'] },
   { title: 'New claim', context: 'Expense claims', icon: HandCoins, ...page('claims', '?new=1'), words: ['claim expenses', 'expense claim', 'reimburse', 'receipt'] },

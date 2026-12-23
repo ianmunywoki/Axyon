@@ -1,6 +1,6 @@
 'use client';
 
-import { BarChart3, Building2, Check, Contact, FileText, FolderKanban, HandCoins, Home, LogOut, Receipt, Search, Settings, ShieldCheck, SquareKanban, Users } from 'lucide-react';
+import { Armchair, BarChart3, Building2, Check, Contact, FileText, FolderKanban, HandCoins, Home, LogOut, Package, Receipt, Search, Settings, ShieldCheck, SquareKanban, Users } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
@@ -29,7 +29,7 @@ interface CompanyCtx {
 }
 
 const RAIL_ICONS: Record<RailKey, typeof Home> = {
-  home: Home, sales: FileText, spend: Receipt, clients: Users, people: Contact, pipeline: SquareKanban, projects: FolderKanban, reports: BarChart3,
+  home: Home, sales: FileText, spend: Receipt, stock: Package, clients: Users, people: Contact, pipeline: SquareKanban, projects: FolderKanban, assets: Armchair, reports: BarChart3,
 };
 
 const Ctx = createContext<CompanyCtx | null>(null);

@@ -4,10 +4,13 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { newToken, tokenHash } from '../security/crypto.js';
+import { addArrivalEvent, allocate, arrivalByRef, cleanRef, createArrival, refScope, type RefKind } from './arrivals.js';
 import { addEvent, nextNumber, ruleDate } from './documents.js';
+import { moneyAccountFor } from './money-accounts.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { isUuid, kenyaDate, optionalText } from './validate.js';
+import { runJobBody, type DueItem, type JobResult, type JobSpec, type RunBudget } from '../worker.js';
 
 // Clients paying an invoice online, from their document link: Paystack (cards, M-Pesa through
 // Paystack) or M-Pesa directly (an STK prompt on their phone). Each company connects its own
@@ -753,6 +756,24 @@ export async function mpesaCallback(deps: Deps, callbackToken: string, body: unk
       // Already settled under the checkout id: the receipt stays as posted, and the attempt now
       // carries the M-Pesa code, so typing that code in by hand is caught as a duplicate.
       if (a.status === 'succeeded') {
+        // The arrival gains the code too, so the same code from any source is caught as this payment.
+        const { rows: ev } = await sql.query<{ arrival_id: string }>(`select arrival_id from arrival_evidence where attempt_id = $1::uuid limit 1`, [a.id]);
+        if (ev[0] && cleanRef(receipt)) {
+          const { rows: added } = await sql.query<{ id: string }>(
+            `insert into arrival_refs (company_id, arrival_id, scope, reference, kind) values ($1::uuid, $2::uuid, 'mpesa', $3, 'mpesa_code')
+             on conflict (company_id, scope, reference) where released_at is null do nothing returning id`,
+            [hit.company_id, ev[0].arrival_id, cleanRef(receipt)],
+          );
+          if (added[0]) await addArrivalEvent(sql, ev[0].arrival_id, 'evidence_added', null, { kind: 'mpesa_code' });
+          else {
+            // Someone typed this code in by hand while the payment was recorded under its checkout id:
+            // the same money may be in the books twice. Said plainly in the audit log for a person to check.
+            const other = await arrivalByRef(sql, 'mpesa', cleanRef(receipt));
+            if (other && other.arrivalId !== ev[0].arrival_id) {
+              await auditSystem(sql, null, 'payment.possible_duplicate', 'arrival', ev[0].arrival_id, { otherArrival: other.arrivalId, attempt: a.id });
+            }
+          }
+        }
         await auditSystem(sql, null, 'payment.mpesa_code_received', 'payment_attempt', a.id, { checkoutId, code: receipt });
         return false;
       }
@@ -795,6 +816,16 @@ async function settle(
         [p.reference.toUpperCase()],
       );
       if (seen[0]!.n > 0) throw Object.assign(new Error('already recorded'), { code: '23505' });
+      // The arrival's own check, across everything that reported it: an M-Pesa code is one payment
+      // whether a person typed it, a prompt brought it or (later) a statement shows it.
+      const account = await moneyAccountFor(sql, p.channel);
+      const scope = refScope(account);
+      const refs: { scope: string; reference: string; kind: RefKind }[] = p.channel === 'paystack'
+        ? [{ scope, reference: cleanRef(p.reference), kind: 'axyon' }, { scope, reference: cleanRef(typeof p.detail.paystackId === 'string' ? p.detail.paystackId : ''), kind: 'provider_id' }]
+        : [{ scope, reference: cleanRef(p.reference), kind: p.reference === a.provider_reference ? 'mpesa_code' : 'checkout_id' }];
+      for (const r of refs) {
+        if (await arrivalByRef(sql, r.scope, r.reference)) throw Object.assign(new Error('already recorded'), { code: '23505' });
+      }
       const inv = await invoiceState(sql, a.invoice_id, true);
       const owed = payable(inv) ? inv.outstanding : 0;
       const applied = Math.min(p.amount, owed);
@@ -804,29 +835,40 @@ async function settle(
       const actor: Actor = { userId: inv.ownerId, companyId, can: () => true, granted: [], isOwner: false, canBrand: false };
       const ledger = await ledgerFor(sql, companyId);
       const receiptId = deps.newId();
-      const entryId = await postEntry(sql, deps, ledger, actor, receiptEntry({ id: receiptId, date: p.date, channel: p.channel, amount: p.amount, excess, preparedBy: inv.ownerId }, invoice, match));
+      // One arrival for the whole payment, on the day it was really paid (the entry may be dated
+      // today when that day's books are locked). No person: the provider confirmed it to Axyon.
+      const arrivalId = await createArrival(sql, deps, {
+        companyId, moneyAccountId: account.id, amount: p.amount, arrivedOn: typeof p.detail.paidOn === 'string' ? p.detail.paidOn : p.date, origin: p.channel,
+        clientId: inv.clientId, person: null, refs, evidence: { kind: 'provider', attemptId },
+      });
+      const entryId = await postEntry(sql, deps, ledger, actor, receiptEntry(
+        { id: receiptId, date: p.date, channel: p.channel, amount: p.amount, excess, preparedBy: inv.ownerId, ...(account.standard ? {} : { cashAccount: account.ledgerAccount }) }, invoice, match));
       if (applied > 0) {
         await sql.query(
-          `insert into receipts (id, company_id, invoice_id, receipt_date, channel, reference, amount_minor, withheld_income_tax_minor, withheld_vat_minor, match_kind, journal_entry_id, created_by, number)
-           values ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, $6, $7::bigint, 0, 0, $8, $9::uuid, $10::uuid, $11)`,
-          [receiptId, companyId, inv.id, p.date, p.channel, p.reference.toUpperCase(), applied, match.kind, entryId, inv.ownerId, await nextNumber(sql, 'receipts', 'RCT', p.date)],
+          `insert into receipts (id, company_id, invoice_id, receipt_date, channel, reference, amount_minor, withheld_income_tax_minor, withheld_vat_minor, match_kind, journal_entry_id, created_by, number, arrival_id)
+           values ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, $6, $7::bigint, 0, 0, $8, $9::uuid, $10::uuid, $11, $12::uuid)`,
+          [receiptId, companyId, inv.id, p.date, p.channel, p.reference.toUpperCase(), applied, match.kind, entryId, inv.ownerId, await nextNumber(sql, 'receipts', 'RCT', p.date), arrivalId],
         );
+        await allocate(sql, companyId, arrivalId, { kind: 'invoice', receiptId, amount: applied, entryId });
         const remaining = inv.outstanding - applied;
         await sql.query(`update invoices set status = $2 where id = $1::uuid`, [inv.id, remaining <= 0 ? 'paid' : 'part_paid']);
         await addEvent(sql, null, 'invoice', inv.id, remaining <= 0 ? 'paid' : 'part_paid', { detail: { amount: applied, channel: p.channel, reference: p.reference.toUpperCase(), via: 'online' } });
       }
       if (excess > 0) {
-        await sql.query(
-          `insert into client_credits (company_id, client_id, invoice_id, channel, reference, amount_minor, journal_entry_id) values ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::bigint, $7::uuid)`,
-          [companyId, inv.clientId, inv.id, p.channel, `${p.reference.toUpperCase()}`, excess, entryId],
+        const { rows: credit } = await sql.query<{ id: string }>(
+          `insert into client_credits (company_id, client_id, invoice_id, channel, reference, amount_minor, journal_entry_id, arrival_id)
+           values ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::bigint, $7::uuid, $8::uuid) returning id`,
+          [companyId, inv.clientId, inv.id, p.channel, `${p.reference.toUpperCase()}`, excess, entryId, arrivalId],
         );
+        await allocate(sql, companyId, arrivalId, { kind: 'client_credit', creditId: credit[0]!.id, amount: excess, entryId });
       }
+      await addArrivalEvent(sql, arrivalId, 'confirmed', null, { invoice: inv.number, channel: p.channel, amount: p.amount, applied, excess, via: 'online' });
       await sql.query(
         `update payment_attempts set status = 'succeeded', receipt_id = $2::uuid, provider_reference = coalesce(provider_reference, $3), detail = detail || $4::jsonb, updated_at = now()
           where id = $1::uuid`,
         [attemptId, applied > 0 ? receiptId : null, p.reference, JSON.stringify({ ...p.detail, applied, excess })],
       );
-      await auditSystem(sql, null, 'payment.online_received', 'invoice', inv.id, { invoice: inv.number, channel: p.channel, amount: p.amount, applied, excess, reference: p.reference });
+      await auditSystem(sql, null, 'payment.online_received', 'invoice', inv.id, { invoice: inv.number, channel: p.channel, amount: p.amount, applied, excess, reference: p.reference, arrival: arrivalId });
       return 'succeeded';
     });
   } catch (err) {
@@ -876,3 +918,93 @@ export async function dismissReview(sql: Sql, actor: Actor, attemptId: string, i
   await audit(sql, actor, 'payment.review_dismissed', 'payment_attempt', attemptId, { reason });
   return { ok: true };
 }
+
+// ---------------------------------------------------------------------- sweep
+
+/** Most attempts one sweep looks at, in all and for any one company, so no company starves the rest. */
+export const SWEEP_LIMIT = 100;
+export const SWEEP_PER_COMPANY = 20;
+
+/**
+ * Ask the provider about one open attempt, as the client's own page would have: the worker's unit of
+ * work. A Paystack payment whose webhook was lost is confirmed with Paystack and settled, or expires
+ * once it is a day old and Paystack says it was never paid. An M-Pesa prompt whose callback was lost
+ * is confirmed with Safaricom's status query and settled; past its window with no answer it expires,
+ * unless M-Pesa had said it was paid, in which case a person checks. Answers the status before and after.
+ */
+export async function sweepAttempt(deps: Deps, companyId: string, attemptId: string): Promise<{ before: string; after: string }> {
+  const read = () => inCompany(deps, companyId, async (sql) => (await sql.query<AttemptRow>(`select ${ATTEMPT} from payment_attempts where id = $1::uuid`, [attemptId])).rows[0]);
+  const a = await read();
+  if (!a) return { before: 'unknown', after: 'unknown' };
+  if (a.provider === 'paystack') {
+    await confirmPaystack(deps, companyId, a.id);
+  } else {
+    await queryMpesa(deps, companyId, a.id);
+    const now = await read();
+    if (now && (now.status === 'pending' || now.status === 'created') && deps.now().getTime() - Date.parse(now.created_at) > MPESA_TTL_MS) {
+      // M-Pesa said it was paid but it couldn't be confirmed: a person checks, it never just lapses.
+      if (paidSignal(now)) await review(deps, companyId, a.id, { reason: 'paid but not confirmed in time' });
+      else await markAttempt(deps, companyId, a.id, 'expired', { reason: 'no answer' });
+    }
+  }
+  const after = (await read())?.status ?? 'unknown';
+  await inCompany(deps, companyId, async (sql) => {
+    if (after !== a.status) {
+      // What the sweep changed, in the company's own audit log. Ids and statuses only.
+      await auditSystem(sql, null, 'payment.swept', 'payment_attempt', a.id, { provider: a.provider, from: a.status, to: after });
+    } else {
+      // Touched, so the attempts least recently looked at come first next time.
+      await sql.query(`update payment_attempts set detail = detail || $2::jsonb, updated_at = now() where id = $1::uuid`, [a.id, JSON.stringify({ sweptAt: deps.now().toISOString() })]);
+    }
+  });
+  return { before: a.status, after };
+}
+
+/** Which open attempts are due a check: asked as axyon_worker, answered with ids alone (migration 0027). */
+async function duePaymentChecks(sql: Sql, deps: Deps, limits: { limit?: number; perCompany?: number } = {}): Promise<DueItem[]> {
+  const { rows } = await sql.query<{ company_id: string; attempt_id: string }>(
+    `select company_id, attempt_id from due_payment_checks($1::timestamptz, $2::int, $3::int)`,
+    [deps.now().toISOString(), limits.limit ?? SWEEP_LIMIT, limits.perCompany ?? SWEEP_PER_COMPANY],
+  );
+  return rows.map((r) => ({ companyId: r.company_id, item: r.attempt_id }));
+}
+
+/**
+ * One company's due attempts, one after another. One attempt failing (a broken key, say) never stops
+ * the next. Once the run's time budget is spent (worker.ts) the rest are left for the next run.
+ */
+async function sweepCompany(deps: Deps, companyId: string, attemptIds: string[], budget?: RunBudget): Promise<{ changed: number; errors: number }> {
+  let changed = 0;
+  let errors = 0;
+  for (const id of attemptIds) {
+    if (budget?.expired()) break;
+    try {
+      const r = await sweepAttempt(deps, companyId, id);
+      if (r.after !== r.before) changed += 1;
+    } catch {
+      errors += 1;
+    }
+  }
+  return { changed, errors };
+}
+
+/**
+ * The sweep of open payments (design 7.2, P1), every 5 minutes: every open attempt that is due a
+ * check, across companies. Which are due is the one question asked across companies, as axyon_worker,
+ * and its answer is ids alone; each company's attempts are then handled inside that company. A run
+ * may hold the job for 4 minutes (it asks each provider about at most 100 payments).
+ * While online payments are switched off on this deployment, nothing is asked of any provider
+ * (online-payments.ts): the run is recorded as skipped.
+ */
+export const paymentSweepJob: JobSpec & { leaseSeconds: number } = {
+  name: 'payments.sweep',
+  everySeconds: 300,
+  leaseSeconds: 240,
+  off: (deps) => !deps.onlinePayments,
+  due: (sql, deps) => duePaymentChecks(sql, deps),
+  handle: (deps, companyId, items, _inCompany, budget) => sweepCompany(deps, companyId, items, budget),
+};
+
+/** One pass of the sweep, without the worker's claim, with its limits open to the caller (tests set them). */
+export const sweepOpenPayments = (deps: Deps, limits: { limit?: number; perCompany?: number } = {}): Promise<JobResult> =>
+  runJobBody(deps, { ...paymentSweepJob, due: (sql, d) => duePaymentChecks(sql, d, limits) });

@@ -13,11 +13,11 @@ import { assertCan, type Actor } from '../services/permissions.js';
 import { countCash, createBox, createVoucher, decideCount, decideVoucher, getBox, getPolicy, postReversal, topUp } from '../services/pettycash.js';
 import { addComment, billTime, createProject, createTask, createTime, updateProject, type TaskInput } from '../services/projects.js';
 import { createSchedule } from '../services/recurring.js';
-import { lockPeriod, postJournal, unlockPeriod } from '../services/reports.js';
+import { postJournal } from '../services/reports.js';
 import { addDays } from '../services/validate.js';
 import { addAttachmentSamples } from './attachments.js';
 import {
-  actIn, bankRef, clientPicker, clientsOf, countFor, datesFrom, ensureStaff, expectedPayment, lockedThrough, mpesaCode, openDates, type SeedContext,
+  actIn, bankRef, clientPicker, clientsOf, countFor, datesFrom, ensureStaff, expectedPayment, lockedThrough, mpesaCode, openDates, withBooksReopened, type SeedContext,
 } from './kit.js';
 
 // The eight newer modules' sample data (development only). Each top-up runs only while its module
@@ -158,12 +158,10 @@ async function addPeople(ctx: SeedContext): Promise<boolean> {
   // The books are locked through two months ago in the sample company: open them back to the start of
   // the first month paid, replace its hand-booked salaries and post its payroll, and lock them again to
   // the same day. Both are audited.
-  const lock = await lockedThrough(ctx);
-  const reopen = paid[0] && lock && lock >= d.monthStart(paid[0]) ? addDays(d.monthStart(paid[0]), -1) : null;
-  if (reopen) await own((sql, a) => unlockPeriod(sql, a, { through: reopen, reason: 'Adding sample payroll for the months already locked (development seed)' }));
   // Whatever happens below, the books are locked again to the same day (a rerun skips this module,
-  // so it could never put the lock back).
-  try {
+  // so it could never put the lock back). Only for a company the seed made itself, and never in
+  // production (withBooksReopened): for any other company those months' payroll is left out.
+  const payPast = async () => {
     const PAID_REF: Record<string, string> = { net_pay: 'Salaries', paye: 'PAYE', nssf: 'NSSF', shif: 'SHIF', housing_levy: 'Housing levy', nita: 'NITA', helb: 'HELB' };
     for (const period of paid) {
       await replaceSalaryJournals(ctx, period);
@@ -175,9 +173,8 @@ async function addPeople(ctx: SeedContext): Promise<boolean> {
         await own((sql, a) => recordPayrollPayment(sql, deps, a, run.run.id, { kind: o.kind, date, channel: 'bank', reference: `${PAID_REF[o.kind]} ${bankRef(deps)}`, amount: o.left }));
       }
     }
-  } finally {
-    if (reopen) await own((sql, a) => lockPeriod(sql, deps, a, { through: lock! }));
-  }
+  };
+  if (paid[0]) await withBooksReopened(ctx, d.monthStart(paid[0]), 'Adding sample payroll for the months already locked (development seed)', 'payroll for the last two months', payPast);
 
   // This month's run, still a draft, with one-off items added by HR.
   if (hasPack(thisMonth)) {

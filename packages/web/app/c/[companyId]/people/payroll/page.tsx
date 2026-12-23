@@ -8,6 +8,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { DraftRulesNote, Mark, PeopleTabs } from '@/components/PeopleTabs';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
+import { PayrollSettingsCard } from '@/components/PayrollSettingsCard';
 import { PayStack } from '@/components/viz/PayStack';
 import { PickChip } from '@/components/viz/VizFrame';
 import { api, ApiError } from '@/lib/api';
@@ -88,7 +89,7 @@ export default function PayrollPage() {
         {data && (draft
           ? <>The pay run for {monthName(draft.period)} is a draft, waiting to be checked and approved.</>
           : stillToPay > 0
-            ? <>You still have <b className="figure" style={{ color: 'var(--ink)' }}>{fig(stillToPay)}</b> to pay from {owing.length === 1 ? monthName(owing[0]!.period) : `${owing.length} pay runs`}: net pay, and what goes to KRA, NSSF and SHA by {formatDate(owing[owing.length - 1]!.statutoryDue)}.</>
+            ? <>You still have <b className="figure" style={{ color: 'var(--ink)' }}>{fig(stillToPay)}</b> to pay from {owing.length === 1 ? monthName(owing[0]!.period) : `${owing.length} pay runs`}: net pay, and what goes to KRA, NSSF and SHA by {formatDate(owing[owing.length - 1]!.statutoryDue)} (the housing levy has a few working days more).</>
             : data.runs.length > 0 ? 'Every pay run is paid in full.' : ' ')}
       </p>
       <DraftRulesNote note={data?.rulePack?.note} />
@@ -143,6 +144,7 @@ export default function PayrollPage() {
           </table>
         </div>
       )}
+      {seesPay && data && <PayrollSettingsCard companyId={companyId} />}
     </main>
   );
 }

@@ -63,7 +63,7 @@ describe('upgrading a database that already holds companies', () => {
     open.push(pg);
     await pg.exec(`
       create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
-      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin;
+      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin;
       alter schema public owner to axyon_owner;
     `);
     const files = loadMigrations();
@@ -98,11 +98,19 @@ describe('upgrading a database that already holds companies', () => {
 
     // The accounts the migrations add for existing companies.
     const { rows: accounts } = await pg.query<{ company_id: string; code: string }>(
-      `select company_id, code from accounts where code in ('1035', '6330') order by company_id, code`);
-    expect(accounts).toEqual([
-      { company_id: C(1), code: '1035' }, { company_id: C(1), code: '6330' },
-      { company_id: C(2), code: '1035' }, { company_id: C(2), code: '6330' },
-    ]);
+      `select company_id, code from accounts where code in ('1035', '1540', '1545', '6330') order by company_id, code`);
+    expect(accounts).toEqual([C(1), C(2)].flatMap((company_id) => ['1035', '1540', '1545', '6330'].map((code) => ({ company_id, code }))));
+
+    // The ledger's sources: the list the wave-1 migrations agree on, so none drops another's.
+    const { rows: [sources] } = await pg.query<{ def: string }>(
+      `select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'journal_entries_source_type_check'`);
+    const agreed = ['invoice', 'receipt', 'settlement', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening', 'petty_cash',
+      'transfer', 'expense_claim', 'other_receipt', 'bank_charge', 'refund', 'credit_applied', 'stock', 'asset', 'depreciation'];
+    expect([...sources!.def.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort()).toEqual([...agreed].sort());
+
+    // Stock (0028): the four accounts for goods, for every company already there.
+    const { rows: goods } = await pg.query<{ n: number }>(`select count(*)::int as n from accounts where code in ('2005', '4050', '5050', '5060')`);
+    expect(goods[0]!.n).toBe(8);
 
     // Every table is held to its policies again, the owner included. private_deployment has no
     // row-level security by design (see 0010: only the provisioner may touch it).
@@ -119,5 +127,100 @@ describe('upgrading a database that already holds companies', () => {
         expect((await pg.query<{ n: number }>(`select count(*)::int as n from ${t}`)).rows[0]!.n, t).toBe(0);
       }
     });
+  }, 60_000);
+
+  /**
+   * Wave 1 as production meets it: a database already at 0024, with companies whose standard roles
+   * are 0024's, then 0025 to 0029 one at a time. Three of the five give grants to the standard
+   * roles (0027 banking, 0028 stock and purchase orders, 0029 assets): each must add only its own
+   * and take nothing an earlier one gave, and the end must be exactly SYSTEM_ROLES.
+   */
+  it('takes a database at 0024 through 0025 to 0029 one at a time: each adds only its own grants, none removes any, and the end is exactly SYSTEM_ROLES', async () => {
+    const pg = new PGlite();
+    open.push(pg);
+    await pg.exec(`
+      create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
+      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin;
+      alter schema public owner to axyon_owner;
+    `);
+    const files = loadMigrations();
+    const before = files.filter((f) => f.name < '0025');
+    const wave1 = files.filter((f) => f.name >= '0025');
+    expect(before.at(-1)!.name).toBe('0024_roles_access.sql');
+    expect(wave1.map((f) => f.name.slice(0, 4))).toEqual(['0025', '0026', '0027', '0028', '0029']);
+    await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: before, log: quiet }));
+
+    // Companies as 0024 left them: every standard role but the Storekeeper, with no grant in the areas wave 1 adds.
+    const NEW_AREAS: Record<string, string[]> = { '0027': ['banking'], '0028': ['inventory', 'purchasing'], '0029': ['assets'] };
+    const newAreas = Object.values(NEW_AREAS).flat();
+    const at0024 = SYSTEM_ROLES.filter((r) => r.name !== 'Storekeeper').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => !newAreas.includes(m)) }));
+    const company = (n: number) => `
+      insert into workspaces (id, name) values ('${W(n)}', 'Workspace ${n}');
+      insert into subscriptions (id, workspace_id, plan, status, billing_email) values ('${S(n)}', '${W(n)}', 'business', 'active', 'owner${n}@example.org');
+      insert into users (id, email, display_name) values ('${U(n)}', 'owner${n}@example.org', 'Owner ${n}');
+      insert into companies (id, workspace_id, subscription_id, legal_name, owner_user_id) values ('${C(n)}', '${W(n)}', '${S(n)}', 'Company ${n} Ltd', '${U(n)}');
+      insert into roles (company_id, name, is_system) values ${at0024.map((r) => `('${C(n)}', '${r.name}', true)`).join(', ')};
+      insert into role_permissions (company_id, role_id, module, action)
+        select g.company_id::uuid, r.id, g.module, g.action
+          from (values ${at0024.flatMap((r) => r.grants.map(([m, a]) => `('${C(n)}', '${r.name}', '${m}', '${a}')`)).join(', ')}) as g(company_id, role_name, module, action)
+          join roles r on r.company_id = g.company_id::uuid and r.name = g.role_name;
+      insert into memberships (company_id, user_id, role_id) select '${C(n)}', '${U(n)}', id from roles where company_id = '${C(n)}' and name = 'Owner';
+    `;
+    await pg.exec(company(1) + company(2));
+    // The second company's owner took reports away from the Viewer, and made a role of their own called "Storekeeper".
+    await pg.exec(`
+      delete from role_permissions where company_id = '${C(2)}' and module = 'reports' and role_id = (select id from roles where company_id = '${C(2)}' and name = 'Viewer');
+      insert into roles (company_id, name, is_system) values ('${C(2)}', 'Storekeeper', false);
+      insert into role_permissions (company_id, role_id, module, action) select company_id, id, 'bills', 'view' from roles where company_id = '${C(2)}' and name = 'Storekeeper';
+    `);
+
+    const grants = async (n: number) =>
+      (await pg.query<{ g: string }>(
+        `select (case when r.is_system then '' else 'own ' end) || r.name || ' ' || p.module || ':' || p.action as g
+           from roles r join role_permissions p on p.role_id = r.id where r.company_id = $1 order by 1`, [C(n)])).rows.map((r) => r.g);
+    let held = [await grants(1), await grants(2)];
+    expect(held[0]).toEqual(at0024.flatMap((r) => r.grants.map(([m, a]) => `${r.name} ${m}:${a}`)).sort());
+
+    for (const file of wave1) {
+      const result = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name <= file.name), log: quiet }));
+      expect(result.applied).toEqual([file.name]);
+      const now = [await grants(1), await grants(2)];
+      const areas = NEW_AREAS[file.name.slice(0, 4)] ?? [];
+      for (const n of [0, 1]) {
+        // Nothing an earlier migration (or the owner) gave is gone...
+        expect(held[n]!.filter((g) => !now[n]!.includes(g)), `${file.name} removed grants`).toEqual([]);
+        // ...and what was added is in this migration's own areas, on standard roles only.
+        const added = now[n]!.filter((g) => !held[n]!.includes(g));
+        expect(added.filter((g) => g.startsWith('own ') || !areas.includes(g.split(' ').at(-1)!.split(':')[0]!)), `${file.name} added grants outside its areas`).toEqual([]);
+        expect(added.length > 0, `${file.name} adds grants`).toBe(areas.length > 0);
+      }
+      held = now;
+    }
+
+    // The first company: exactly what a company made today gets, role for role and grant for grant.
+    expect(held[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
+    // The second: the same, but the Viewer still has no reports, and its own Storekeeper is untouched (no standard one is made beside it).
+    expect(held[1]).toEqual([
+      ...expected(SYSTEM_ROLES.map((r) => r.name).filter((n) => n !== 'Storekeeper')).filter((g) => !g.startsWith('Viewer reports:')),
+      'own Storekeeper bills:view',
+    ].sort());
+    const { rows: keepers } = await pg.query<{ company_id: string; is_system: boolean }>(`select company_id, is_system from roles where name = 'Storekeeper' order by company_id`);
+    expect(keepers).toEqual([{ company_id: C(1), is_system: true }, { company_id: C(2), is_system: false }]);
+
+    // The two checks more than one of the five re-states end as agreed.
+    const def = async (name: string) =>
+      [...(await pg.query<{ def: string }>(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = $1`, [name])).rows[0]!.def.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort();
+    expect(await def('approval_limits_key_check')).toEqual(['asset_capitalisation', 'journal', 'stock_adjustment']);
+    expect(await def('approval_limit_changes_key_check')).toEqual(['asset_capitalisation', 'journal', 'stock_adjustment']);
+    expect(await def('journal_entries_source_type_check')).toHaveLength(20);
+
+    // Every account the five add, for both companies; and every table forced again.
+    const { rows: accounts } = await pg.query<{ code: string; n: number }>(
+      `select code, count(*)::int as n from accounts where code in ('2127', '2030', '4590', '2005', '4050', '5050', '5060', '1540', '1545') group by code order by code`);
+    expect(accounts).toEqual(['1540', '1545', '2005', '2030', '2127', '4050', '4590', '5050', '5060'].map((code) => ({ code, n: 2 })));
+    const { rows: loose } = await pg.query<{ t: string }>(
+      `select relname as t from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'public' and c.relkind = 'r' and c.relrowsecurity and not c.relforcerowsecurity order by 1`);
+    expect(loose.map((r) => r.t)).toEqual([]);
   }, 60_000);
 });

@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ErrorNote } from '@/components/ErrorNote';
+import { PayTaxRows } from '@/components/PayForm';
+import { EquipmentHeld } from '@/components/EquipmentHeld';
 import { LeaveForm, LeavePanel } from '@/components/LeavePanel';
 import { PeopleTabs } from '@/components/PeopleTabs';
 import { useCompany } from '@/components/Shell';
@@ -71,6 +73,8 @@ export default function MyRecordPage() {
         {e.status !== 'left' && <><h3 className="heading" style={{ fontSize: 15 }}>Ask for leave</h3><LeaveForm path={`${base}/leave`} types={data.leaveTypes} onDone={reload} /></>}
       </section>
 
+      <EquipmentHeld companyId={companyId} mine />
+
       <section className="card stack">
         <h2 className="heading">Your record</h2>
         <dl className="kv">
@@ -86,6 +90,7 @@ export default function MyRecordPage() {
           <div><dt>SHIF number</dt><dd className="mono">{e.shifNumber ?? '–'}</dd></div>
           <div><dt>Pay goes to</dt><dd>{e.payMethod === 'bank' ? `${e.bankName ?? 'Bank'} ${e.bankAccount ?? ''}` : e.payMethod === 'mpesa' ? `M-Pesa ${e.mpesaPhone ?? ''}` : '–'}</dd></div>
           {data.pay && <div><dt>Basic salary</dt><dd className="figure">{formatMoney(data.pay.basicSalary)}</dd></div>}
+          {data.pay && <PayTaxRows pay={data.pay} />}
         </dl>
         <p className="small muted">Something wrong? Ask HR to correct it: you have the right to see and correct what is held about you.</p>
       </section>

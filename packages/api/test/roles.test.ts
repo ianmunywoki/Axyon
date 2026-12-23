@@ -165,9 +165,9 @@ describe('roles', () => {
   it('keeps reserved grants a standard role holds when the owner edits it', async () => {
     const id = await roleId('Accountant');
     const editable = SYSTEM_ROLES.find((r) => r.name === 'Accountant')!.grants.map(([m, a]) => `${m}:${a}`)
-      .filter((g) => !['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'].includes(g));
+      .filter((g) => !['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit', 'banking:create', 'banking:edit'].includes(g));
     const r = await owner.put(`${base}/roles/${id}`, { grants: editable.filter((g) => g !== 'projects:view') });
-    expect(r.body.grants).toEqual(expect.arrayContaining(['invoices:export', 'bills:export', 'reports:export']));
+    expect(r.body.grants).toEqual(expect.arrayContaining(['invoices:export', 'bills:export', 'reports:export', 'banking:create', 'banking:edit']));
     expect(r.body.grants).not.toContain('projects:view');
     await owner.post(`${base}/roles/${id}/reset`);
   });
@@ -184,7 +184,7 @@ describe('roles', () => {
 
     const made = await owner.post(`${base}/roles`, { name: 'Office  manager', copyFrom: await roleId('Purchases') });
     expect(made.status).toBe(201);
-    expect(made.body).toMatchObject({ name: 'Office manager', isSystem: false, grants: ['bills:create', 'bills:view'], members: 0 });
+    expect(made.body).toMatchObject({ name: 'Office manager', isSystem: false, grants: ['bills:create', 'bills:view', 'inventory:view', 'purchasing:create', 'purchasing:view'], members: 0 });
     expect((await owner.post(`${base}/roles`, { name: 'Copy owner', copyFrom: await roleId('Owner') })).status).toBe(400);
     const renamed = await owner.put(`${base}/roles/${made.body.id}`, { name: 'Office admin', grants: ['bills:view', 'bills:create', 'pettycash:view', 'pettycash:create'] });
     expect(renamed.body).toMatchObject({ name: 'Office admin', grants: ['bills:create', 'bills:view', 'pettycash:create', 'pettycash:view'] });
@@ -288,7 +288,7 @@ describe('separation of duties on bills, and the daily share of space for files'
     const roles = (await owner.get(`${base}/roles`)).body.roles as { id: string; name: string; grants: string[] }[];
     const acc = roles.find((r) => r.name === 'Accountant')!;
     // The owner gives the Accountant payment approval.
-    const editable = acc.grants.filter((g) => !['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'].includes(g));
+    const editable = acc.grants.filter((g) => !['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit', 'banking:create', 'banking:edit'].includes(g));
     expect((await owner.put(`${base}/roles/${acc.id}`, { grants: [...editable, 'bills:approve'] })).body.conflicts.map((c: { id: string }) => c.id))
       .toContain('pay-own-bills');
     const books = await member(companyId, 'books@duties.co.ke', 'Accountant');
@@ -362,7 +362,7 @@ describe('approval limits: proposed by one person, co-signed by another', () => 
 
   it('starts at KES 250,000, shown to whoever works with journals or limits', async () => {
     const l = await books.c.get(`${base}/approval-limits`);
-    expect(l.body).toMatchObject({ limits: [{ key: 'journal', amount: 25_000_000, recommended: 25_000_000 }], pending: [], history: [], canPropose: true, canCosign: false });
+    expect(l.body).toMatchObject({ limits: [{ key: 'journal', amount: 25_000_000, recommended: 25_000_000 }, { key: 'asset_capitalisation', amount: 500_000, recommended: 500_000 }], pending: [], history: [], canPropose: true, canCosign: false });
     expect((await sales.c.get(`${base}/approval-limits`)).status).toBe(403);
     expect((await books.c.post(`${base}/journals`, journal(30_000_000))).status).toBe(202);
   });

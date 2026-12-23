@@ -5,6 +5,7 @@ import { ApiError, badRequest, conflict } from '../errors.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
 import { canonicalEmail, emailAllowed } from '../tenancy.js';
 import { takePasswordCheckSlot } from '../security/throttle.js';
+import { seedMoneyAccounts } from './money-accounts.js';
 import { SYSTEM_ROLES } from './permissions.js';
 
 export const PLANS = ['starter', 'growth', 'business', 'enterprise'] as const;
@@ -88,6 +89,8 @@ async function insertCompany(sql: Sql, deps: CompanyDeps, ids: { workspace: stri
       [ids.company, a.code, a.name, a.type, a.statementLine, a.contra ?? false],
     );
   }
+  // Where the company holds money: one account each for the bank, M-Pesa, Paystack and Wise (0027).
+  await seedMoneyAccounts(sql, ids.company);
   const detail = c.subscription.kind === 'trial'
     ? { plan: c.subscription.plan, trialEndsAt: c.subscription.trialEnds }
     : { plan: c.subscription.plan, noCharge: true, provisioned: true };

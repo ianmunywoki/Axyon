@@ -3,6 +3,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { audit } from './books.js';
+import { assertLeaverClear } from './equipment.js';
 import { assertCan, type Actor } from './permissions.js';
 import { EMAIL, assertAmount, assertDate, isUuid, kenyaDate, optionalBool, optionalText } from './validate.js';
 
@@ -63,9 +64,29 @@ export interface EmployeeInput {
   kraPin?: string | null; nssfNumber?: string | null; shifNumber?: string | null;
   payMethod?: string | null; bankName?: string | null; bankBranch?: string | null; bankAccount?: string | null; mpesaPhone?: string | null;
   status?: string; leftOn?: string | null; leftReason?: string | null;
+  /** Marking someone as left while they still hold company equipment: the owner's reason for going ahead. */
+  equipmentOverride?: { reason?: string } | null;
   pay?: PayInput;
 }
-export interface PayInput { basicSalary?: number; allowances?: unknown; deductions?: unknown; personalRelief?: boolean }
+export interface PayInput {
+  basicSalary?: number; allowances?: unknown; deductions?: unknown;
+  /** Resident in Kenya for tax (default true). Only residents get personal and insurance relief. */
+  resident?: boolean;
+  /** 'primary' (the main job, the default) or 'secondary' (a second job). */
+  employmentType?: string;
+  /** Before 17 Dec 2026 a second job was sent as `personalRelief: false`. Still read, when `employmentType` is not sent. */
+  personalRelief?: boolean;
+  /** KRA's income tax exemption certificate for a person with a disability, or null for none. */
+  disabilityCertificate?: { number?: unknown; expires?: unknown } | null;
+  /** Monthly amounts deducted before tax, up to the rule pack's limits. Not taken from pay. */
+  postRetirementMedical?: number;
+  mortgageInterest?: number;
+  /** Which documents were seen for the amounts and the certificate above. */
+  reliefNote?: string | null;
+}
+export const EMPLOYMENT_TYPES = ['primary', 'secondary'] as const;
+export type EmploymentType = (typeof EMPLOYMENT_TYPES)[number];
+const CERTIFICATE_NUMBER = /^[A-Za-z0-9][A-Za-z0-9/ -]{2,39}$/;
 
 function cleanEmployee(input: EmployeeInput, today: string) {
   if (!input || typeof input !== 'object') throw badRequest('INVALID_EMPLOYEE', 'Send the employee’s details');
@@ -134,11 +155,31 @@ function cleanItems<T extends PayItem>(value: unknown, label: string, withKind: 
 
 function cleanPay(input: PayInput | undefined) {
   if (!input || typeof input !== 'object') throw badRequest('INVALID_PAY', 'Send the pay details');
+  const legacyRelief = optionalBool(input.personalRelief, 'Personal relief');
+  const employmentType = (input.employmentType ?? (legacyRelief === false ? 'secondary' : 'primary')) as EmploymentType;
+  if (!EMPLOYMENT_TYPES.includes(employmentType)) throw badRequest('INVALID_PAY', 'This is their main job or a second job');
+  let certificate: { number: string; expires: string } | null = null;
+  if (input.disabilityCertificate !== undefined && input.disabilityCertificate !== null) {
+    const raw = input.disabilityCertificate;
+    if (typeof raw !== 'object') throw badRequest('INVALID_PAY', 'Send the exemption certificate’s number and the day it runs out');
+    const number = optionalText(raw.number, 40, 'Certificate number');
+    const expires = raw.expires === undefined || raw.expires === null || raw.expires === '' ? null : assertDate(raw.expires, 'The day the certificate runs out');
+    if (number || expires) {
+      if (!number || !expires) throw badRequest('INVALID_PAY', 'A disability exemption certificate needs both its number and the day it runs out');
+      if (!CERTIFICATE_NUMBER.test(number)) throw badRequest('INVALID_PAY', 'Check the certificate number: letters, digits, dashes and slashes, at least three');
+      certificate = { number, expires };
+    }
+  }
   return {
     basic: assertAmount(input.basicSalary, 'Basic salary', true),
     allowances: cleanItems<PayItem>(input.allowances, 'Allowance', false),
     deductions: cleanItems<PayDeduction>(input.deductions, 'Deduction', true),
-    personalRelief: optionalBool(input.personalRelief, 'Personal relief') ?? true,
+    resident: optionalBool(input.resident, 'Resident') ?? true,
+    employmentType,
+    certificate,
+    postRetirementMedical: input.postRetirementMedical === undefined || input.postRetirementMedical === null ? 0 : assertAmount(input.postRetirementMedical, 'Post-retirement medical fund', true),
+    mortgageInterest: input.mortgageInterest === undefined || input.mortgageInterest === null ? 0 : assertAmount(input.mortgageInterest, 'Mortgage interest', true),
+    reliefNote: optionalText(input.reliefNote, 500, 'Note'),
   };
 }
 
@@ -190,12 +231,27 @@ async function nextEmployeeNumber(sql: Sql): Promise<string> {
 }
 
 async function getPay(sql: Sql, employeeId: string) {
-  const { rows } = await sql.query<{ basic_salary_minor: string; allowances: PayItem[]; deductions: PayDeduction[]; personal_relief: boolean; updated_at: string }>(
-    `select basic_salary_minor::text as basic_salary_minor, allowances, deductions, personal_relief, updated_at::text as updated_at from employee_pay where employee_id = $1::uuid`,
+  const { rows } = await sql.query<{
+    basic_salary_minor: string; allowances: PayItem[]; deductions: PayDeduction[]; resident: boolean; employment_type: EmploymentType;
+    disability_cert_number: string | null; disability_cert_expires: string | null; post_retirement_medical_minor: string; mortgage_interest_minor: string;
+    relief_note: string | null; updated_at: string;
+  }>(
+    `select basic_salary_minor::text as basic_salary_minor, allowances, deductions, resident, employment_type, disability_cert_number,
+            disability_cert_expires::text as disability_cert_expires, post_retirement_medical_minor::text as post_retirement_medical_minor,
+            mortgage_interest_minor::text as mortgage_interest_minor, relief_note, updated_at::text as updated_at
+       from employee_pay where employee_id = $1::uuid`,
     [employeeId],
   );
   const p = rows[0];
-  return p ? { basicSalary: Number(p.basic_salary_minor), allowances: p.allowances, deductions: p.deductions, personalRelief: p.personal_relief, updatedAt: p.updated_at } : null;
+  return p ? {
+    basicSalary: Number(p.basic_salary_minor), allowances: p.allowances, deductions: p.deductions,
+    resident: p.resident, employmentType: p.employment_type,
+    // Kept for pages written before 17 Dec 2026: personal relief goes to residents in their main job.
+    personalRelief: p.resident && p.employment_type === 'primary',
+    disabilityCertificate: p.disability_cert_number && p.disability_cert_expires ? { number: p.disability_cert_number, expires: p.disability_cert_expires } : null,
+    postRetirementMedical: Number(p.post_retirement_medical_minor), mortgageInterest: Number(p.mortgage_interest_minor), reliefNote: p.relief_note,
+    updatedAt: p.updated_at,
+  } : null;
 }
 
 export async function getEmployee(sql: Sql, deps: Deps, actor: Actor, id: string) {
@@ -255,6 +311,8 @@ export async function updateEmployee(sql: Sql, deps: Deps, actor: Actor, id: str
   const before = await employeeRow(sql, id);
   if (input?.pay !== undefined) throw badRequest('INVALID_EMPLOYEE', 'Pay is changed on its own, not with the record');
   const e = cleanEmployee(input, kenyaDate(deps.now()));
+  // Nobody leaves holding company equipment, unless the owner says so and why (services/equipment.ts).
+  if (e.status === 'left' && before.status !== 'left') await assertLeaverClear(sql, actor, id, input.equipmentOverride);
   try {
     await sql.query(
       `update employees set full_name = $2, id_type = $3, id_number = $4, date_of_birth = $5::date, phone = $6, email = $7, next_of_kin_name = $8,
@@ -277,11 +335,17 @@ export async function updateEmployee(sql: Sql, deps: Deps, actor: Actor, id: str
 
 async function writePay(sql: Sql, actor: Actor, employeeId: string, pay: ReturnType<typeof cleanPay>) {
   await sql.query(
-    `insert into employee_pay (employee_id, company_id, basic_salary_minor, allowances, deductions, personal_relief, updated_by)
-     values ($1::uuid, $2::uuid, $3::bigint, $4::jsonb, $5::jsonb, $6, $7::uuid)
+    // personal_relief is the column code from before 0025 reads ("false for a second job"): kept in step.
+    `insert into employee_pay (employee_id, company_id, basic_salary_minor, allowances, deductions, personal_relief, updated_by, resident, employment_type,
+                               disability_cert_number, disability_cert_expires, post_retirement_medical_minor, mortgage_interest_minor, relief_note)
+     values ($1::uuid, $2::uuid, $3::bigint, $4::jsonb, $5::jsonb, $6, $7::uuid, $8, $9, $10, $11::date, $12::bigint, $13::bigint, $14)
      on conflict (employee_id) do update set basic_salary_minor = excluded.basic_salary_minor, allowances = excluded.allowances,
-       deductions = excluded.deductions, personal_relief = excluded.personal_relief, updated_by = excluded.updated_by, updated_at = now()`,
-    [employeeId, actor.companyId, pay.basic, JSON.stringify(pay.allowances), JSON.stringify(pay.deductions), pay.personalRelief, actor.userId],
+       deductions = excluded.deductions, personal_relief = excluded.personal_relief, updated_by = excluded.updated_by, updated_at = now(),
+       resident = excluded.resident, employment_type = excluded.employment_type, disability_cert_number = excluded.disability_cert_number,
+       disability_cert_expires = excluded.disability_cert_expires, post_retirement_medical_minor = excluded.post_retirement_medical_minor,
+       mortgage_interest_minor = excluded.mortgage_interest_minor, relief_note = excluded.relief_note`,
+    [employeeId, actor.companyId, pay.basic, JSON.stringify(pay.allowances), JSON.stringify(pay.deductions), pay.employmentType === 'primary', actor.userId,
+      pay.resident, pay.employmentType, pay.certificate?.number ?? null, pay.certificate?.expires ?? null, pay.postRetirementMedical, pay.mortgageInterest, pay.reliefNote],
   );
 }
 
@@ -294,9 +358,15 @@ export async function setEmployeePay(sql: Sql, deps: Deps, actor: Actor, id: str
   if (row.user_id === actor.userId && !actor.isOwner) throw forbidden('You can’t change your own pay. Ask someone else who runs payroll, or the owner.');
   if (row.status === 'left') throw conflict('EMPLOYEE_LEFT', `${row.full_name} has left, so their pay can’t be changed`);
   const pay = cleanPay(input);
+  const before = await getPay(sql, id);
   await writePay(sql, actor, id, pay);
+  // What lowers or raises someone's tax (residence, a second job, an exemption, amounts deducted before tax):
+  // the audit log says that it changed, never what to. A disability certificate is health data.
+  const taxDetailsChanged = Boolean(before) && (before!.resident !== pay.resident || before!.employmentType !== pay.employmentType
+    || (before!.disabilityCertificate?.number ?? null) !== (pay.certificate?.number ?? null) || (before!.disabilityCertificate?.expires ?? null) !== (pay.certificate?.expires ?? null)
+    || before!.postRetirementMedical !== pay.postRetirementMedical || before!.mortgageInterest !== pay.mortgageInterest);
   // The amounts stay out of the audit log, which more people can read than can read salaries.
-  await audit(sql, actor, 'employee.pay_changed', 'employee', id, { number: row.employee_number });
+  await audit(sql, actor, 'employee.pay_changed', 'employee', id, { number: row.employee_number, taxDetailsChanged });
   return getEmployee(sql, deps, actor, id);
 }
 

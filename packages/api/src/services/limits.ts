@@ -13,10 +13,16 @@ import { assertAmount, isUuid, optionalText } from './validate.js';
 // change applies at once and is marked, everywhere it shows, as made by one person. Every step is in
 // the audit log; the database refuses a limit that no co-signed change stands behind (migration 0024).
 
-export const LIMIT_KEYS = ['journal'] as const;
+// The same three keys in every wave-1 migration that touches them (17 Dec 2026): stock adjustments
+// (migration 0028) and what counts as an asset rather than a small item (0029).
+export const LIMIT_KEYS = ['journal', 'stock_adjustment', 'asset_capitalisation'] as const;
 export type LimitKey = (typeof LIMIT_KEYS)[number];
-/** Axyon's starting amounts, in cents: a manual journal of KES 250,000 or more needs a second person. */
-export const DEFAULT_LIMITS: Record<LimitKey, number> = { journal: 25_000_000 };
+/**
+ * Axyon's starting amounts, in cents: a manual journal of KES 250,000 or more needs a second person;
+ * a stock count's differences over KES 10,000 need someone other than the counter;
+ * anything costing more than KES 5,000 is an asset, and the rest a small item (Ian, 17 Dec 2026).
+ */
+export const DEFAULT_LIMITS: Record<LimitKey, number> = { journal: 25_000_000, stock_adjustment: 1_000_000, asset_capitalisation: 500_000 };
 /** The highest limit a company may set: KES 100 million. Zero means every journal waits for a second person. */
 const MAX_LIMIT = 10_000_000_000;
 
@@ -24,6 +30,15 @@ const MAX_LIMIT = 10_000_000_000;
 export async function approvalLimit(sql: Sql, key: LimitKey): Promise<number> {
   const { rows } = await sql.query<{ a: string }>(`select amount_minor::text as a from approval_limits where key = $1`, [key]);
   return rows[0] ? Number(rows[0].a) : DEFAULT_LIMITS[key];
+}
+
+/**
+ * Limits this company has a use for: the journal limit and the asset limit (0029) always; the stock
+ * adjustment limit once the company holds goods (0028).
+ */
+async function limitsInUse(sql: Sql): Promise<LimitKey[]> {
+  const { rows } = await sql.query<{ on: boolean }>(`select coalesce((select enabled from stock_settings), false) as on`);
+  return LIMIT_KEYS.filter((k) => k !== 'stock_adjustment' || rows[0]!.on);
 }
 
 const canSee = (a: Actor) => a.can('controls', 'edit') || a.can('controls', 'approve') || a.can('journals', 'view') || a.can('journals', 'create');
@@ -66,7 +81,7 @@ async function otherCosigners(sql: Sql, userId: string): Promise<number> {
 export async function listLimits(sql: Sql, actor: Actor) {
   if (!canSee(actor)) throw forbidden('Your role does not allow you to see approval limits. Ask your company admin.');
   const limits = [];
-  for (const key of LIMIT_KEYS) limits.push({ key, amount: await approvalLimit(sql, key), recommended: DEFAULT_LIMITS[key] });
+  for (const key of await limitsInUse(sql)) limits.push({ key, amount: await approvalLimit(sql, key), recommended: DEFAULT_LIMITS[key] });
   const { rows } = await sql.query<ChangeRow>(`${CHANGE_SELECT} order by c.proposed_at desc limit 25`);
   const changes = rows.map((r) => changeOut(r, actor));
   return {
@@ -81,7 +96,7 @@ export async function listLimits(sql: Sql, actor: Actor) {
 /** Propose a new amount, with a reason. It waits for a second person, unless the owner alone can co-sign. */
 export async function proposeLimit(sql: Sql, deps: Deps, actor: Actor, key: string, input: { amount?: unknown; reason?: unknown }) {
   assertCan(actor, 'controls', 'edit');
-  if (!(LIMIT_KEYS as readonly string[]).includes(key)) throw notFound('Approval limit');
+  if (!((await limitsInUse(sql)) as readonly string[]).includes(key)) throw notFound('Approval limit');
   const k = key as LimitKey;
   const to = assertAmount(input?.amount, 'The new limit', true);
   if (to > MAX_LIMIT) throw badRequest('INVALID_AMOUNT', 'Keep the limit at KES 100 million or less');

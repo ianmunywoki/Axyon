@@ -95,7 +95,12 @@ export interface InvoiceLine {
   vat: VatCode;
   revenueAccount: string;
   dimensions?: Record<string, string>;
+  /** The goods item sold on this line, if any. */
+  itemId?: string;
 }
+
+/** Goods an invoice took out of stock, and how many have come back on credit notes. */
+export interface InvoiceGoods { itemId: string; name: string; unit: string | null; sold: number; returned: number }
 
 export interface Receipt {
   id: string;
@@ -127,6 +132,8 @@ export interface ReceivedItem {
   recordedBy: string | null;
   online: boolean;
   reversed: { at: string; by: string | null; reason: string | null } | null;
+  /** The money this row is part of: its whole amount, and how many invoices it paid (one transfer can pay several). */
+  arrival?: { id: string; amount: number; invoices: number } | null;
 }
 
 export interface ReceivedList {
@@ -224,6 +231,7 @@ export interface InvoiceDetail {
   gross: number;
   credited: number;
   creditNotes: { id: string; number: string; date: string; gross: number; reason: string }[];
+  goods?: InvoiceGoods[];
   quote: { id: string; number: string } | null;
   timeline: TimelineEvent[];
   outstanding: number;
@@ -233,6 +241,8 @@ export interface InvoiceDetail {
   /** Brought in from the company's earlier records (Settings › Bring in data), not issued in Axyon. */
   imported?: boolean;
   receipts?: Receipt[];
+  /** eTIMS: where the invoice stands with KRA, or the number recorded from KRA's portal. */
+  etims?: import('./etims').EtimsOnDocument;
 }
 
 export interface Client {
@@ -280,6 +290,11 @@ export interface CatalogueItem {
   revenueAccount: string;
   division: string | null;
   active: boolean;
+  /** KRA's codes for eTIMS, once set. */
+  kra?: import('./etims').KraCodes | null;
+  /** Goods (stocked or not) are kept under Stock and sold from this same list. */
+  kind?: 'service' | 'stocked' | 'non_stocked';
+  sku?: string | null;
 }
 
 export interface TrialBalanceRow {
@@ -407,6 +422,9 @@ export interface Look {
   patternStrength: number;
   /** The dots in Axyon's blue (default) or the company's primary colour. */
   patternTone: 'axyon' | 'brand';
+  /** How big the dots are and how far apart: the owner's choice (medium and normal to start with). */
+  patternDotSize: 'small' | 'medium' | 'large';
+  patternSpacing: 'tight' | 'normal' | 'airy';
   hasBackground: boolean;
   backgroundVersion: string | null;
   documentFooter: string | null;
@@ -442,7 +460,9 @@ export interface OpenInvoice {
 export interface Attention {
   kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts'
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
-    | 'roles_review' | 'limit_change_waiting';
+    | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
+    | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
+    | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
@@ -453,9 +473,14 @@ export interface Attention {
   month?: string;
   /** pay_run_waiting: the run's pay date. */
   payDate?: string;
+  /** etims_waiting: how many of the count failed, and how many reached KRA today. */
+  failed?: number;
+  sentToday?: number;
   /** roles_review: when the owner last reviewed who can do what, if ever. */
   lastAt?: string | null;
   invoices?: { id: string; number: string; client: string; days: number; outstanding: number }[];
+  /** asset_renewals: the first few, soonest first. `days` is negative when overdue, null when due by mileage. */
+  renewals?: { assetId: string; tag: string; name: string; what: 'insurance' | 'inspection' | 'service' | 'warranty'; date: string | null; days: number | null; km?: number }[];
 }
 
 export interface HomeData {
@@ -604,6 +629,7 @@ export interface CreditNoteDetail {
   gross: number;
   letterhead: LetterheadRef | null;
   timeline: TimelineEvent[];
+  etims?: import('./etims').EtimsOnDocument;
 }
 
 export interface LinkInfo {
@@ -674,12 +700,12 @@ export interface RolesData {
 }
 
 export interface LimitChange {
-  id: string; key: 'journal'; from: number; to: number; reason: string; status: 'pending' | 'applied' | 'declined' | 'withdrawn';
+  id: string; key: string; from: number; to: number; reason: string; status: 'pending' | 'applied' | 'declined' | 'withdrawn';
   soleSigner: boolean; proposedBy: string; proposedAt: string; decidedBy: string | null; decidedAt: string | null; note: string | null;
   mine: boolean; canDecide: boolean; canWithdraw: boolean;
 }
 export interface LimitsData {
-  limits: { key: 'journal'; amount: number; recommended: number }[];
+  limits: { key: string; amount: number; recommended: number }[];
   pending: LimitChange[];
   history: LimitChange[];
   canPropose: boolean;
@@ -779,6 +805,17 @@ export interface BillDetail extends BillSummary {
   flags: { code: string; message: string; amount?: number }[];
   notes: string | null;
   payment: { id: string; date: string; channel: 'bank' | 'mpesa'; reference: string | null; amount: number; wht: number; by: string } | null;
+  /** A bill made from a purchase order: whether it matches what was ordered and received. */
+  matchStatus?: 'matched' | 'needs_approval' | 'approved' | null;
+  purchaseOrder?: { id: string; number: string } | null;
+  matchFlags?: { code: string; line: number; message: string }[];
+  matchNote?: string | null;
+  matchApprovedBy?: string | null;
+  canApproveMatch?: boolean;
+  /** Approved by the owner alone, as the only person who could. */
+  matchSoleSigner?: boolean;
+  /** Approving it would be the owner's signature alone (nobody else can): a note is required. */
+  matchApprovalAlone?: boolean;
 }
 /** Withholding tax kept back from suppliers, due to KRA on one date (five working days after the payments). */
 export interface WhtDue { dueDate: string; amount: number; payments: number; paidOn: string[] }

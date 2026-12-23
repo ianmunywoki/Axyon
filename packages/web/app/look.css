@@ -1,0 +1,61 @@
+/*
+ * Settings › Company look.
+ *
+ * The save bar sits at the end of the form. While there are changes that are not saved yet it stays
+ * at the bottom of the window, over whatever is behind it, so "Save look" is in view once everything
+ * has been reviewed (Ian, 17 Dec 2026). Frosted where the browser can blur, opaque where it can't.
+ */
+.look-savebar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 12px 14px 12px 20px;
+  border-radius: 20px;
+  background: var(--surface-raised);
+  box-shadow: var(--card-shadow);
+  /* The buttons inside are quiet: the bar is their surface. */
+  --ctl-fill: transparent;
+  --ctl-well: var(--surface);
+  --ctl-under: transparent;
+  --ctl-blur: none;
+  --ctl-line: transparent;
+  --ctl-shadow: none;
+  text-shadow: none;
+}
+.look-savebar-note { margin-right: auto; font-size: 13.5px; color: var(--ink-soft); min-width: 0; }
+.look-savebar-note[data-tone='critical'] { color: var(--critical); font-weight: 500; }
+.look-savebar-note[data-tone='success'] { color: var(--success); font-weight: 500; }
+.look-savebar .btn-primary { min-height: 42px; min-width: 120px; }
+
+.look-savebar[data-dirty='true'] {
+  position: sticky;
+  bottom: 16px;
+  z-index: 30;
+  background: color-mix(in srgb, var(--surface-raised) 84%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow: var(--pop-shadow);
+  animation: look-savebar-in var(--t-base) var(--ease-out);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .look-savebar[data-dirty='true'] { background: var(--surface-raised); }
+}
+@keyframes look-savebar-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .look-savebar[data-dirty='true'] { animation: none; }
+}
+@media (max-width: 900px) {
+  .look-savebar[data-dirty='true'] { bottom: 10px; }
+  .look-savebar-note { flex-basis: 100%; }
+}
+@media print { .look-savebar { display: none; } }
+
+/* The two dot choices, side by side when there is room. */
+.look-dots { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px 18px; }
+.look-dots .segmented { display: flex; }
+.look-dots .segmented button { flex: 1; justify-content: center; }

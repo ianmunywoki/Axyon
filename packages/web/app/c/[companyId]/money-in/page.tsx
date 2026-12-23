@@ -333,6 +333,9 @@ function Received({ list, loading, error, today, base, canCreateInvoice, linked 
                     <td>{CHANNEL_SHORT[r.channel]}</td>
                     <td className="mono">
                       <Link href={`${base}/money-in/${r.id}`} style={{ color: 'inherit' }}>{r.reference ?? '–'}</Link>
+                      {!r.reversed && r.arrival && r.arrival.invoices > 1 && (
+                        <span className="small muted" style={{ display: 'block' }}>One payment of {kes(r.arrival.amount)} for {r.arrival.invoices} invoices</span>
+                      )}
                     </td>
                     <td>{r.online ? <span className="muted">Online</span> : r.recordedBy ?? <span className="muted">–</span>}</td>
                     <td className="num">

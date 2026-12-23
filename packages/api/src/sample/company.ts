@@ -12,14 +12,16 @@ import { convertQuote, createQuote, respondToQuote } from '../services/quotes.js
 import { getOrCreateLink, publicDocument, publicRespondQuote, recordShared } from '../services/sharing.js';
 import { invite } from '../services/team.js';
 import { createBill, createSupplier, payBill } from '../services/bills.js';
+import { seedMoneyAccounts } from '../services/money-accounts.js';
 import { updateMpesa, updatePaystack } from '../services/payments.js';
 import { SYSTEM_ROLES, type Actor } from '../services/permissions.js';
 import { lockPeriod, postJournal, recordCertificate, reviewAccount } from '../services/reports.js';
 import { setLogo, updateDetails, updateLook } from '../services/settings.js';
 import { addDays, kenyaDate } from '../services/validate.js';
-import { SeedStop, actIn, sampleUser, type Owner, type SeedContext } from './kit.js';
+import { SeedStop, actIn, assertSeedAllowed, sampleUser, type Owner, type SeedContext } from './kit.js';
 import { addModuleSamples } from './modules.js';
 import { addRecentActivity } from './recent.js';
+import { addWave1Samples } from './wave1.js';
 
 /**
  * Development only: a sample company full of realistic, invented data in the local database, so
@@ -32,7 +34,9 @@ import { addRecentActivity } from './recent.js';
  * - the sample company ("RADD (sample data)"): added for the one person signed up locally, or topped
  *   up with whatever newer sample data it is missing;
  * - a named company (`company`, from AXYON_SEED_COMPANY): an existing company, only ever topped up,
- *   never created, with recent activity and the newer modules' data.
+ *   never created, with recent activity and the newer modules' data. Its locked books are never
+ *   opened unless the seed made the company itself (kit.ts, withBooksReopened): what would need
+ *   that (sample payroll and assets for months already locked) is left out and said.
  * Every top-up runs only while what it adds is missing, so running the seed again adds nothing twice.
  */
 export const SAMPLE_NAME = 'RADD (sample data)';
@@ -44,13 +48,23 @@ export interface SeedOptions {
   company?: string;
   /** Folder with the sample logo and letterhead. Left out, the sample company has neither. */
   assets?: string;
+  /**
+   * Switch "We sell or hold goods" on for the company and add sample stock (AXYON_SEED_GOODS=1).
+   * Left out, stock is added only to a company that already holds goods: a services firm gets none.
+   */
+  goods?: boolean;
 }
 
 export type SeedResult =
   | { kind: 'created'; company: string; owner: string; clients: number; invoices: number; added: string[] }
-  | { kind: 'topped-up'; company: string; owner: string; added: string[] };
+  | {
+    kind: 'topped-up'; company: string; owner: string; added: string[];
+    /** Left out, because it is dated in months this company's books are locked for and the seed did not make the company. */
+    leftLocked?: string[];
+  };
 
 export async function seedSample(pg: PGlite, deps: Deps, opts: SeedOptions = {}): Promise<SeedResult> {
+  assertSeedAllowed();
   const today = kenyaDate(deps.now());
   const email = opts.email?.toLowerCase();
 
@@ -68,7 +82,8 @@ export async function seedSample(pg: PGlite, deps: Deps, opts: SeedOptions = {})
     if (rows.length > 1) throw new SeedStop(`More than one company is called "${name}". Run again with --email and the owner's address. Nothing was changed.`);
     const c = rows[0]!;
     const ctx: SeedContext = { pg, deps, owner: { id: c.owner_id, email: c.email, name: c.display_name }, today, companyId: c.id };
-    return { kind: 'topped-up', company: name, owner: c.email, added: await topUps(ctx, false) };
+    const added = await topUps(ctx, false, opts);
+    return { kind: 'topped-up', company: name, owner: c.email, added, ...(ctx.leftLocked?.length ? { leftLocked: ctx.leftLocked } : {}) };
   }
 
   // A database recorded as a private deployment's own holds one company only (migrations/0010).
@@ -88,19 +103,21 @@ export async function seedSample(pg: PGlite, deps: Deps, opts: SeedOptions = {})
   const { rows: existing } = await pg.query<{ id: string }>(`select id from companies where legal_name = $1 and owner_user_id = $2`, [SAMPLE_NAME, owner.id]);
   if (existing[0]) {
     const ctx: SeedContext = { pg, deps, owner, today, companyId: existing[0].id };
-    return { kind: 'topped-up', company: SAMPLE_NAME, owner: owner.email, added: await topUps(ctx, true) };
+    return { kind: 'topped-up', company: SAMPLE_NAME, owner: owner.email, added: await topUps(ctx, true, opts) };
   }
   const made = await createSampleCompany(pg, deps, owner, opts.assets);
   const ctx: SeedContext = { pg, deps, owner, today, companyId: made.companyId };
-  return { kind: 'created', company: SAMPLE_NAME, owner: owner.email, clients: made.clients, invoices: made.invoices, added: await topUps(ctx, true) };
+  return { kind: 'created', company: SAMPLE_NAME, owner: owner.email, clients: made.clients, invoices: made.invoices, added: await topUps(ctx, true, opts) };
 }
 
 /**
  * Every top-up, in order. The sample company's own quotes and suppliers go only into the sample
  * company (they name its clients). The modules come before recent activity, so Money in pays older
- * invoices and leaves the new ones as they are meant to look (paid, due soon or overdue).
+ * invoices and leaves the new ones as they are meant to look (paid, due soon or overdue). Wave 1's
+ * parts (money accounts, assets, and goods where the company holds them) come last, so nothing
+ * above changes because of them.
  */
-async function topUps(ctx: SeedContext, sampleCompany: boolean): Promise<string[]> {
+async function topUps(ctx: SeedContext, sampleCompany: boolean, opts: SeedOptions = {}): Promise<string[]> {
   const added: string[] = [];
   if (sampleCompany) {
     if (await addSalesSamples(ctx)) added.push('quotes, credit notes, certificates and an invitation');
@@ -108,6 +125,7 @@ async function topUps(ctx: SeedContext, sampleCompany: boolean): Promise<string[
   }
   added.push(...(await addModuleSamples(ctx)));
   if (await addRecentActivity(ctx)) added.push('recent invoices, payments, quotes, bills and a credit note');
+  added.push(...(await addWave1Samples(ctx, { goods: Boolean(opts.goods) })));
   return added;
 }
 
@@ -150,7 +168,9 @@ export async function createSampleCompany(pg: PGlite, deps: Deps, owner: Owner, 
       await tx.query(`insert into accounts (company_id, code, name, type, statement_line, is_contra) values ($1, $2, $3, $4, $5, $6)`,
         [ids.company, a.code, a.name, a.type, a.statementLine, a.contra ?? false]);
     }
+    await seedMoneyAccounts(tx as unknown as Sql, ids.company);
     await tx.query(
+      // The seed's mark: only a company whose creation record carries it ever has its locked books opened by the seed (kit.ts, madeBySeed).
       `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, $2::uuid, 'company.created', 'company', $3, '{"sample": true}')`,
       [ids.company, owner.id, ids.company],
     );

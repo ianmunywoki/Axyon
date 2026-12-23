@@ -51,6 +51,9 @@ export interface Look {
   patternStrength: number;
   /** The dots in Axyon's own blue (the default), or in the company's primary colour. */
   patternTone: 'axyon' | 'brand';
+  /** How big the dots are, and how far apart. Medium and normal are the look Axyon started with. */
+  patternDotSize: (typeof DOT_SIZES)[number];
+  patternSpacing: (typeof DOT_SPACINGS)[number];
   hasBackground: boolean;
   backgroundVersion: string | null;
   documentFooter: string | null;
@@ -59,6 +62,9 @@ export interface Look {
   hasLogo: boolean;
   logoVersion: string | null;
 }
+
+export const DOT_SIZES = ['small', 'medium', 'large'] as const;
+export const DOT_SPACINGS = ['tight', 'normal', 'airy'] as const;
 
 const DEFAULT_LOOK = {
   primary_color: '#2D4BD8',
@@ -71,6 +77,8 @@ const DEFAULT_LOOK = {
   pattern: 'dots',
   pattern_strength: 22,
   pattern_tone: 'axyon',
+  pattern_dot_size: 'medium',
+  pattern_spacing: 'normal',
   has_background: false,
   background_version: null,
   document_footer: null,
@@ -83,6 +91,8 @@ type LookRow = typeof DEFAULT_LOOK & {
   action_source: Look['actionSource'];
   pattern: Look['pattern'];
   pattern_tone: Look['patternTone'];
+  pattern_dot_size: Look['patternDotSize'];
+  pattern_spacing: Look['patternSpacing'];
   document_footer: string | null;
   document_style: Look['documentStyle'];
   logo_version: string | null;
@@ -102,6 +112,8 @@ function toLook(r: LookRow): Look {
     pattern: r.pattern,
     patternStrength: r.pattern_strength,
     patternTone: r.pattern_tone,
+    patternDotSize: r.pattern_dot_size,
+    patternSpacing: r.pattern_spacing,
     hasBackground: r.has_background,
     backgroundVersion: r.background_version,
     documentFooter: r.document_footer,
@@ -114,7 +126,7 @@ function toLook(r: LookRow): Look {
 /** Every member can read the look: the app needs it to draw itself in the company's brand. */
 export async function getLook(sql: Sql): Promise<Look> {
   const { rows } = await sql.query<LookRow>(
-    `select primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, pattern_strength, pattern_tone, document_footer,
+    `select primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, pattern_strength, pattern_tone, pattern_dot_size, pattern_spacing, document_footer,
             document_style, logo is not null as has_logo, extract(epoch from logo_updated_at)::bigint::text as logo_version,
             background is not null as has_background, extract(epoch from background_updated_at)::bigint::text as background_version
        from company_branding`,
@@ -132,6 +144,8 @@ export interface LookInput {
   pattern?: string;
   patternStrength?: number;
   patternTone?: string;
+  patternDotSize?: string;
+  patternSpacing?: string;
   documentFooter?: string | null;
   documentStyle?: string;
 }
@@ -155,6 +169,8 @@ export async function updateLook(sql: Sql, actor: Actor, input: LookInput): Prom
     pattern: input.pattern ?? current.pattern,
     strength: input.patternStrength ?? current.patternStrength,
     tone: input.patternTone ?? current.patternTone,
+    dotSize: input.patternDotSize ?? current.patternDotSize,
+    spacing: input.patternSpacing ?? current.patternSpacing,
     footer: input.documentFooter === undefined ? current.documentFooter : input.documentFooter ? String(input.documentFooter).trim() : null,
     style: input.documentStyle ?? current.documentStyle,
   };
@@ -169,18 +185,23 @@ export async function updateLook(sql: Sql, actor: Actor, input: LookInput): Prom
   if (next.pattern === 'image' && !current.hasBackground) throw badRequest('NO_BACKGROUND', 'Upload a background image first');
   if (!Number.isInteger(next.strength) || next.strength < 5 || next.strength > 60) throw badRequest('INVALID_STRENGTH', 'Strength goes from 5 to 60');
   if (!['axyon', 'brand'].includes(next.tone)) throw badRequest('INVALID_PATTERN_TONE', 'The dots are in Axyon’s blue or your primary colour');
+  if (!(DOT_SIZES as readonly unknown[]).includes(next.dotSize)) throw badRequest('INVALID_DOT_SIZE', 'The dots are small, medium or large');
+  if (!(DOT_SPACINGS as readonly unknown[]).includes(next.spacing)) throw badRequest('INVALID_DOT_SPACING', 'The dots are tight, normal or airy');
   if (next.footer && next.footer.length > 200) throw badRequest('INVALID_FOOTER', 'Keep the footer under 200 characters');
 
   await sql.query(
-    `insert into company_branding (company_id, primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, document_footer, document_style, pattern_strength, pattern_tone, updated_at, updated_by)
-     values ($1::uuid, $2, $3, $4, $5, $6, $7::int, $8, $9, $11, $12::int, $13, now(), $10::uuid)
+    `insert into company_branding (company_id, primary_color, secondary_color, ink_color, neutral_color, action_source, warmth, pattern, document_footer, document_style, pattern_strength, pattern_tone, pattern_dot_size, pattern_spacing, updated_at, updated_by)
+     values ($1::uuid, $2, $3, $4, $5, $6, $7::int, $8, $9, $11, $12::int, $13, $14, $15, now(), $10::uuid)
      on conflict (company_id) do update set primary_color = excluded.primary_color, secondary_color = excluded.secondary_color,
        ink_color = excluded.ink_color, neutral_color = excluded.neutral_color, action_source = excluded.action_source,
        warmth = excluded.warmth, pattern = excluded.pattern, document_footer = excluded.document_footer, pattern_strength = excluded.pattern_strength,
-       pattern_tone = excluded.pattern_tone, document_style = excluded.document_style, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-    [actor.companyId, next.primary, next.secondary, next.ink, next.neutral, next.source, next.warmth, next.pattern, next.footer, actor.userId, next.style, next.strength, next.tone],
+       pattern_tone = excluded.pattern_tone, pattern_dot_size = excluded.pattern_dot_size, pattern_spacing = excluded.pattern_spacing, document_style = excluded.document_style, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+    [actor.companyId, next.primary, next.secondary, next.ink, next.neutral, next.source, next.warmth, next.pattern, next.footer, actor.userId, next.style, next.strength, next.tone, next.dotSize, next.spacing],
   );
-  await audit(sql, actor, 'company.look_updated', { primary: next.primary, secondary: next.secondary, action: next.source, documents: next.style });
+  await audit(sql, actor, 'company.look_updated', {
+    primary: next.primary, secondary: next.secondary, action: next.source, documents: next.style,
+    background: next.pattern, dots: { tone: next.tone, size: next.dotSize, spacing: next.spacing },
+  });
   return getLook(sql);
 }
 

@@ -1000,3 +1000,483 @@ Ian, 17 Dec 2026 (AP-014): "For the libraries, updates to what's best according 
     - Move it with production.
   - **TypeScript 5.9 → 7.0 (also in 9).** The native compiler is a separate, tested move.
 - **Still to do**: plan the PostgreSQL move (17 → 18 or 19) with hosting; then lift the two holds.
+
+## 2026-12-17 · Payroll rules from official sources, and Company look polish
+
+Ian, 17 Dec 2026 (Approvals AP-015): build everything waiting; Axyon's payroll follows official sources until a CPA reviews it. On Company look: the save button "should be at the bottom so that after you've done reviewing everything, it can be easily seen that you're saving", and the dots "should also be customizable". Branch `axyon/payroll-rules`, migration `0025_payroll_rules.sql`. The research is `payroll_rules_2026-12.md` (17 Dec 2026, 13 gaps, D1 to D13).
+
+### Payroll: what changed
+
+The rule pack is now **`KE-PAYROLL-2026.03`** (`packages/ledger/src/rules/kenya-payroll.ts`), still `draft-unreviewed`. It replaces 2026.02 for the same months (February 2026 to January 2027): the law and the rates are the same; what changed is how Axyon handles the special cases. An approved run keeps the figures and the pack id it was approved with. A draft worked out again moves to 2026.03.
+
+- **D2, non-residents.** A person's pay says whether they are resident in Kenya for tax (default: resident). Only residents get personal relief and insurance relief.
+- **D1, a second job.** A person's pay says whether this is their main job or a second one (default: main). A second job gets no personal relief and is taxed at **35% of all taxable pay**. This is marked in the pack as "per KRA P10 template, accountant to confirm": the rate is what KRA's own P10 workbook applies to a "Secondary Employee", not a figure read in the Income Tax Act. The pay form and the pay run's notes say so, and the payslip shows the one rate. A person saved before with "no personal relief here" (which meant a second job) becomes a second job in the migration, so their PAYE goes up from the banded amount to 35%.
+- **D5, disability.** A person's pay holds KRA's exemption certificate: its number and the day it runs out. With a valid certificate the first **KES 150,000** of the month's taxable pay is not taxed, taken off after the other deductions, as KRA's workbook does. The amount is confirmed from two official sources (below). A certificate counts for a month only if it is valid to the month's last day; one that has run out gives no exemption, and the pay run says so by name.
+- **D6, post-retirement medical fund and mortgage interest.** Optional monthly amounts, deducted before tax up to **KES 15,000** and **KES 30,000**. They only lower the tax; Axyon does not take them from pay. A note field says which documents were seen; the employer keeps the documents.
+- **D10, contracted-out NSSF Tier II.** A company setting on the Payroll page ("Where NSSF Tier II goes"). When on, each pay run owes Tier II (the employee's and the employer's) to the company's pension scheme on its own line (new account 2127, new payment kind), and NSSF's return file shows Tier I only. The setting changes where statutory money is sent, so **only the company's owner changes it**, in the API and in the database; everyone who sees payroll sees it. A change reaches a draft run when it is worked out again, and changes what the approver signs.
+- **D3, the housing levy's due date.** The ninth working day of the following month, counting neither weekends nor Kenyan public holidays (14 Jan 2027 for December; 11 Feb for January). The pay run's "What this run owes", Home's calendar (the levy now has its own mark, with what is still owed on it) and the Payroll page all use it. PAYE, SHIF, NSSF and NITA stay on the 9th.
+- **Public holidays** (`packages/ledger/src/rules/kenya-holidays.ts`): 2026 and 2027, each day with its basis (named in the Act, gazetted, or the Monday after a holiday on a Sunday). **Only certain days are counted.** The 2027 Idd days and the 2027 election day are listed as pending and not counted until gazetted: counting fewer holidays can only make a due date earlier, never later. For a year the list doesn't cover, Home shows the levy on the 9th (always early enough) and a pay run is refused anyway (no rule pack).
+- **D11, rounding.** The housing levy return's total is rounded **up** to whole shillings; nobody's own amount changes. The run owes the rounded total, the journal posts it, and the employer bears the difference (under one shilling, to the employer's housing levy expense). A new "Housing levy" file follows sheet M of KRA's workbook and ends on the rounded total.
+- **The P10 file** now carries each person's residential status, type of employee, disability (with the certificate number and the exemption), post-retirement medical fund and mortgage interest. Still marked "to verify".
+
+### Sources (each checked 17 Dec 2026)
+
+- KRA, *Step by Step Guide for the Simplified PAYE Return*. https://www.kra.go.ke/images/publications/STEP-BY-STEP-GUIDE-FOR-THE-SIMPLIFIED-PAYE-RETURN.pdf Read in full by the builder: personal relief "for the resident primary employees"; PRMF "up to Kshs. 15,000 per month"; mortgage interest "up to a maximum of Kshs. 30,000"; the fields of the return's employee sheet.
+- KRA, *P10 return template* v26.0.9 (Excel workbook). https://www.kra.go.ke/images/publications/P10_Return_XLSM-26.0.9-Updated.xlsm Read by the builder: the macro `getTotalTaxPayble` (secondary employee, 35% from July 2023); sheet C (disability exemption 150,000, taken off after the other deductions); sheet M (housing levy total = ROUNDUP).
+- KRA public notice, 11 Mar 2024, *Income Tax Exemption for Persons with Disability*. https://www.kra.go.ke/news-center/public-notices/2095-income-tax-exemption-for-persons-with-disability Read by the builder: the first KES 1,800,000 a year (150,000 a month); employers "should effect the tax exemption in the payroll".
+- KRA public notice, 19 Dec 2024, *Amendments to PAYE Computation Pursuant to the Tax Laws (Amendment) Act, 2024*; KRA public notice, 6 Oct 2025, *Guidance on Employer Obligations in Applying Income Tax Deductions, Reliefs and Exemptions*; KRA public notice, 21 Mar 2024, *Collection of Affordable Housing Levy* (ninth working day); NSSF, *Notice to Employers: Year 4 (2026)*; *NSSF Act No. 45 of 2013*, s.21 (contracting out). Read for the research of 17 Dec, not again by the builder. Links are in the rule pack's source list.
+- Public holidays: *Public Holidays Act* (Cap. 110), Kenya Law, version of 26 Apr 2024, https://new.kenyalaw.org/akn/ke/act/1912/21/eng@2024-04-26 (**not read**: the site answered without a page); WageIndicator Kenya, *Annual leave and holidays*, https://wageindicator.org/en-ke/work-in-kenya/labour-law/annual-leave-and-holidays (the days, the Sunday rule); Business Radar Kenya, *Kenya public holidays 2026 and 2027* (the dates; Gazette Notices 3955 of 18 Mar 2026 and 7653 of 25 May 2026, as it reports them); The Standard, 25 May 2026 (Idd-ul-Adha on 27 May) and March 2026 (Idd-ul-Fitr on 20 March); Citizen Digital, April 2024 (Mazingira Day). Links are in `kenya-holidays.ts`.
+
+### Company look
+
+- **Save.** "Save look" moved from the top right to a bar at the end of the form, with "Undo changes" beside it and what saving said in the same bar. While there are unsaved changes the bar stays at the bottom of the window (frosted; no motion with reduced motion). It is shown only to the owner or the brand manager.
+- **Dots.** Dot size (small, medium, large) and dot spacing (tight, normal, airy), beside the dot colour, shown at once in the live preview. Stored in `company_branding` (`pattern_dot_size`, `pattern_spacing`, each with a check; defaults medium and normal are the look of 0024) and fed to the CSS through variables. Owner or brand manager only, like the rest of the look: the API, and the existing database trigger.
+
+### Security
+
+- No new module and no change to any role. One new route pair, `GET/PUT /payroll/settings`: read with `payroll:view`, written by the company's owner alone (403 before the body is read), both in `inCompany`, both in the access matrix.
+- `payroll_settings`: row-level security enabled and forced; every member of the company reads, only the owner writes and only as themself; no delete; granted to `axyon_app` only.
+- A disability certificate is health data. It lives on `employee_pay`, which only `payroll:view` and the employee themself can read (0016). The audit log says that someone's tax details changed, never what to.
+- Nothing the client sends reaches CSS: size and spacing are one of three words, checked in the API and the database, and mapped to figures in the web.
+
+### Migration 0025
+
+New columns with defaults on `employee_pay` and `company_branding`; a wider check on `payroll_payments.kind`; the `payroll_settings` table; account 2127 for every company; column grants. Forward-safe: code from before it never writes or reads the new columns. `personal_relief` is kept in step for that older code. Rollback: revert the code and leave 0025 applied.
+
+### Tests
+
+918 before. New: `ledger/test/kenya-payroll-rules.test.ts` (each rule, the journal, the holidays, the dates around them), `api/test/payroll-rules.test.ts` (a person's tax details and every refusal; the settings by role, other company and the database as `axyon_app`; one pay run that uses every rule through to the journal, what it owes, the P10, NSSF and housing levy files and Home; the look; 0025 applied by an ordinary owner over existing pay), `web/test/payroll-rules.test.ts`. The count after is in the pull request.
+
+### For Ian
+
+- **A second job now pays 35% flat.** Anyone you had marked "not their main job" moves from banded tax without relief to 35% of taxable pay. An accountant should confirm the rule.
+- **Insurance relief for a second job** is still given to residents (the brief names residence only). No screen collects insurance premiums yet, so nothing changes in practice.
+- **A certificate that runs out mid-month gives no exemption that month.** The stricter reading; the pay run names the person so the renewed certificate can be recorded first.
+- **Only the owner sets where NSSF Tier II goes.** Say if the Accountant or HR should too.
+- **Unconfirmed holidays are not counted**, so a levy date may show a day early in March, May and August 2027 until the gazette notices are added. Paying on the day shown is never late.
+- **The rounding of the housing levy** (under a shilling a month) is the company's cost, not taken from anyone's pay.
+
+### Not verified
+
+- The Public Holidays Act's own text, and the Kenya Gazette notices for 2026 (news and summaries only).
+- Whether the mortgage limit of KES 30,000 is a month's (the guide doesn't say; the notice of 19 Dec 2024 and the research read it so).
+- Where the simplified P10 sheet puts the exemption certificate number and the exemption amount (the older workbook's sheet C has them); the newer simplified workbook was not found.
+- When contracted-out Tier II is due to the scheme (shown as "as your scheme's rules say"), and what NSSF's return should show for it.
+- Whether a due date on a weekend moves (9 Jan 2027 is a Saturday). Axyon shows the 9th.
+- The pages were type-checked and built, not opened in a browser (no dev server on the shared machine): the save bar, the dot controls, the pay form's tax section, the settings card.
+- Everything ran on PGlite, not PostgreSQL 17.
+
+### Still to do
+
+Not fixed in this part, with the research's confidence and the question for the accountant:
+
+- **D4, pension limit** (medium). PwC lists 30% of pensionable income beside KES 30,000; KRA's guide gives only KES 30,000. *Does Income Tax Act s.22A still carry a 30% limit, and should Axyon apply the lower of the two?*
+- **D7, non-cash benefits, meals, per diem** (high). Not handled. *Which benefits do our clients give, and are the KES 5,000 rules (benefits taxed in full above it; meals exempt up to it) and KES 10,000 a day for per diem applied as KRA's guide describes?*
+- **D8, gratuity** (high). Not handled. *How should the two exemptions (a contract of three years or more with gratuity up to 31% of emoluments; KES 360,000 a year into a registered scheme) be applied month by month?*
+- **D9, NSSF base** (medium). The Act's "wages" leaves out fluctuating emoluments; Axyon uses all gross pay, overtime and bonus included. *Should NSSF be worked out on fixed pay only?*
+- **D12, HELB becoming TEFA** (medium, news). No due date or liability type. *What is HELB's deadline today, and when does the Tertiary Education, Placement and Funding Act 2026 start?*
+- **D13, minimum wage** (medium, news). Not checked against LN 108 of 2026. *Which wage order and area apply to each client, so Axyon can warn?*
+
+Also:
+
+- An accountant's review of the whole pack, the second-job rule first. The pack's `openQuestions` lists what to ask, including whether non-residents and second jobs still deduct pension before tax (KRA's older workbook allows it only to resident primary employees).
+- Add the 2027 Idd days and election day when gazetted, and 2028's holidays with the next rule pack. NSSF Year 5 (from 1 Feb 2027) needs a new pack: February is refused until then.
+- Leave still counts public holidays as working days (`leaveDays`); the list now exists to fix it.
+- A screen for insurance premiums and other pension contributions (the rule pack already handles both).
+- The look page drops unsaved changes when a logo or picture is uploaded (as before this change).
+
+## 2026-12-17 · eTIMS connector (KRA OSCU), ready for each company's details
+
+Ian, 17 Dec 2026 (Approvals AP-015): "get the eTIMS connector and everything so that when I'm ready, I just put in the information and continue." Branch `axyon/etims`, migration 0026. Built against a mock OSCU server only: **no call was made to any KRA address, from a test or from the build session.**
+
+- **What it is.** Axyon talks to KRA's eTIMS through the Online Sales Control Unit (OSCU), system to system. Each company connects its own device. It is **Off by default**; nothing changes for a company until its owner turns it on.
+- **Settings › eTIMS (KRA)**, for the person who registered the company only (not a partner holding the Owner role), like online payments:
+  - Mode: Off, Sandbox or Production. A mode can be turned on only once its device is set up with the PIN, branch and serial number saved.
+  - KRA PIN, branch ID (00 is the head office) and device serial number.
+  - **Initialise device** asks KRA for the device's communication key. KRA gives it once; after that it answers "already initialised". So the owner can also **type in a key** from an earlier initialisation, with the control unit (SCU) ID.
+  - **Test connection** makes one small lookup with the saved key and says what KRA answered.
+  - KRA's addresses are editable, but only to https addresses on `kra.go.ke` (checked in the API, again in the database, and again before each call). Redirects are refused. So the key can go nowhere else.
+- **The communication key**: sealed with SecretBox (AES-256-GCM, bound to the company and the mode) before it reaches the database; never sent to a browser, never in the audit log; opened only at the moment of a call. The database column takes sealed values only, and only the owner can write it.
+- **KRA's codes on what a company sells.**
+  - Each service in the services list can carry KRA's item classification, product type (service by default), packaging unit, quantity unit, tax type and country of origin, and gets a KRA item code (origin, type, units, then seven digits, as OSCU 4.19 says).
+  - One shape for stock items later: `KraItemCodes`, `cleanKraItemCodes` and `nextKraItemCode` in `services/etims.ts`, and the same seven columns (`etims_item_class`, `etims_item_type`, `etims_pkg_unit`, `etims_qty_unit`, `etims_tax_type`, `etims_origin`, `etims_item_code`). The seven digits come from one counter per company (`etims_item_seq`), whatever kind of item.
+  - KRA's code lists and item classifications are fetched and kept per company, with **Fetch from KRA**. Until then the lists printed in KRA's specification are used, and a classification code is typed by hand.
+  - Invoice lines don't point at a service, so a line is matched to a service by its name. A line that matches none goes under the company's **default KRA item** (set by the owner). With no default, the invoice waits, saying which line needs codes.
+- **Issuing.** While eTIMS is on, issuing an invoice or a credit note queues one row in `etims_submissions` in the same transaction as the document. If the row can't be written, the document isn't issued.
+  - **One sale, one submission**: unique in the database. The sender claims a row for two minutes, calls KRA outside any transaction, then records the answer. Two senders never take the same row, and a submission KRA accepted is never sent again or changed.
+  - **What KRA returns** is stored and shown on the invoice, on the client's link and on the PDF printed from either: receipt number, internal data, receipt signature, date and time, the SCU ID, and a QR code to KRA's receipt page.
+  - **Failures stay queued**, with the reason in plain words. Trouble on KRA's side (no answer, a server error, an unreadable answer) is tried again after 1, 5, 15 and 60 minutes, then 6 and 24 hours. Anything a person must fix (a refused detail, missing codes, a missing rate) waits for them.
+  - **Home** shows the owner and the Accountant how many documents haven't reached KRA, and how many went today. Sales › eTIMS lists them all.
+  - **Send now** and **Retry** need `invoices:create`. Anyone who sees an invoice sees its eTIMS details.
+  - **Credit notes** go through eTIMS only when their invoice did, in the same mode (KRA: a credit note is raised in the solution that issued the invoice). KRA's reason code is then required, and the credit note waits until the sale has reached KRA.
+  - **Other currencies**: KRA takes Kenya shillings. An invoice in another currency is reported at the rate recorded on it, entered by a person as their own or as the Central Bank's for the day. Axyon never works a rate out; without one the invoice waits. Axyon issues only in KES today, so this is ready for when it doesn't.
+  - **Sandbox and Production are kept apart**: each has its own key, its own numbers and its own address. A document queued in one mode is never sent in the other.
+- **The sender for the background worker**: `runEtimsSender(deps)` sends what is due for every company; `sendEtimsQueue(deps, companyId)` for one. Nothing starts it from here: the worker (G2-02) registers it.
+- **Manual mode stays.** Nothing existed for sales (only supplier bills carried an eTIMS number). Now an invoice or credit note can carry the number KRA's portal gave it, printed on the document, while eTIMS is off or for a document that didn't go through the connection.
+- **Choices where KRA's documents are unclear**, all in one place in `services/etims-oscu.ts`:
+  - **Addresses.** The specification gives `…/etims-api/` after the host; the Step-by-Step Guide leaves it out. The specification's is the default.
+  - **Where the PIN, branch and key travel.** The specification lists them as request fields but leaves the key out of its samples, and has an error "There is no Header information". Axyon sends all three as headers, and the PIN and branch in the body too.
+  - **The QR code's address** is not in KRA's published OSCU documents. The default is the receipt page integrators use (`…/common/link/etims/receipt/indexEtimsReceiptData?Data=` then PIN, branch and signature). It is editable.
+  - **Amounts include VAT**, as in KRA's sample: a line's taxable amount is its total with VAT. Quantity and unit price are sent only when they multiply back to the line exactly; otherwise one unit at the line's total.
+  - **Tax types**: standard B, reduced E, zero-rated C, exempt A; D (non-VAT) for every line when the company isn't VAT-registered. A VAT charge by a company that isn't registered is refused, not sent.
+  - **Fixed values**: sale type N (normal), payment type 02 (credit), status 02 (approved), for sales and credit notes alike.
+  - **People are not named to KRA**: the registration fields say "Axyon".
+  - **Lists are fetched whole** each time, not only what changed since the last fetch.
+- **Sources** (all read 17 Dec 2026):
+  - KRA, "Online Sales Control Unit (OSCU) Requirements & Communication Protocols", version 2.0, April 2023: https://www.kra.go.ke/images/publications/OSCU_Specification_Document_v2.0.pdf (initialisation 3.3.1, code lists 3.3.2, items 3.3.3, sales 3.3.6, codes 4.1 to 4.19).
+  - KRA, "eTIMS OSCU and VSCU Step-by-Step Guide", version 1.1, April 2023: https://www.kra.go.ke/images/publications/OSCU_VSCU_Step-by-Step_Guide-on-how-to-sign-up.pdf
+  - KRA, "System to System Integration": https://www.kra.go.ke/business/etims-electronic-tax-invoice-management-system/learn-about-etims/etims-system-to-system-integration
+  - The research note of 17 Dec 2026 (H-024 section 2) for the law: Tax Procedures Act s.23A, VAT Act ss.16 and 42, and KRA's guidance on foreign currency.
+- **The database too** (migration 0026): every new table has row-level security enabled and forced, with the company policy.
+  - Settings and devices: written by the company's owner alone; never deleted.
+  - Submissions: queued only in the mode eTIMS is in, by the person issuing, with the right to; a credit note only with its sale; no delete; a sent row never changes, and can't be marked sent without what KRA returned.
+  - The number from the portal and the rate: only by someone who issues (or credits) invoices, in their own name, and not once KRA has the document.
+  - KRA's lists: refreshed by the owner or someone with `invoices:edit`.
+  - `etims_companies_due()` gives the worker company ids only.
+- **Rollback**: turn eTIMS off in the settings (nothing more is sent), or revert the code. Migration 0026 can stay applied: older code reads none of it, and `public_document` only returns one more key.
+- **For Ian**:
+  - To go live you need KRA's approval for OSCU on RADD's PIN, the device serial number, and RADD's VAT status on Company details. Then: save the details, Initialise device, Test connection, Fetch from KRA, add KRA codes to the services, try Sandbox, then turn on Production.
+  - **Certification**: KRA certifies a system before it may issue in production, and a system issuing for other companies needs third-party certification (research note). The connector doesn't change that.
+  - Billing can press Send now (they issue invoices), but only the owner and the Accountant see the count on Home.
+  - Sandbox invoices are marked "test, not a tax invoice" on the document.
+- **Not verified here**:
+  - **Nothing was run against KRA's sandbox.** Every request and answer follows the published specification and a mock written from it. The first sandbox run may show differences, above all in the choices listed above.
+  - The QR code's address, and whether KRA's page opens for it.
+  - How KRA answers a second try of a sale it already has. Axyon treats "overlapped data" (994) and 921 as "check the portal", and never sends a second sale.
+  - The pages were type-checked and built, not opened in a browser. Everything ran on PGlite, not PostgreSQL 17.
+- **Still to do**:
+  - A sandbox run with RADD's details, then KRA's certification.
+  - The background worker calling `runEtimsSender` (G2-02 registers it).
+  - When KRA has a sale but Axyon lost the answer, the receipt details can't be fetched (the published specification has no lookup for sales): the owner checks the portal. Decide then how to record them.
+  - The catch-all item uses item numbers 9999901 to 9999905, kept aside from the counter.
+  - Stock items (W1-D) take the same KRA fields; stock movements and purchases to KRA (OSCU 3.3.7 and 3.3.8) are not built.
+  - The buyer's mobile number is not sent (clients' phones aren't on the invoice).
+  - A link from an invoice line to its service, instead of matching by name.
+  - Invoices in other currencies: only the rate and the reporting are built.
+
+## 2026-12-22 · Gate 2 foundation: arrivals, money accounts and the background worker
+
+Ian, 17 Dec 2026 (Approvals AP-015): "Build everything that is in waiting." Parts G2-01 and G2-02 of Fable's Gate 2 design (10 Dec 2026, sections 2, 9 and 11.2), with corrections C1, C3, C4, C5 and C7 of the waves 2 and 3 design (section 1.3). Branch `axyon/gate2-foundation`, migration `0027_arrivals.sql`. The 10 Dec design was written against `71439a3`; it was checked against `6aec9fc` and adapted where Gate 1's Money in had already moved (below).
+
+- **Arrivals** (`services/arrivals.ts`). Money now has its own record, apart from what it paid.
+  - One arrival for each real payment. Receipts (one per invoice paid) and client credits hang under it.
+  - Every identifier known for a payment is kept on the arrival, cleaned to capitals and digits, and is unique per company within a scope:
+    - `mpesa`: an M-Pesa code, whoever reported it;
+    - `paystack`: our `AXP…` reference and Paystack's own id;
+    - `wise`;
+    - `bank:<money account>`: a bank reference, within the one bank account.
+  - So the same M-Pesa code typed by hand and brought by a prompt is one payment (finding F2), and one transfer that pays two invoices is one arrival with two receipts (F3). "FT 123-456" and "ft123456" are now the same reference.
+  - Each arrival keeps its evidence (a person typed it, rank 4; the provider confirmed it to Axyon, rank 1), its allocations (one per invoice or credit, with the journal entry), and its own timeline.
+  - **Money never vanishes.** A hand-typed payment can still be reversed (Gate 1's reversal): its part is marked reversed, the arrival shrinks, and when nothing is left it is reversed and its references are free again. Money a provider reported can't be reversed away, in the API or the database.
+  - `recordReceipt` and `settle()` write through arrivals. Nothing changes in what they post.
+- **Where the design was adapted to today's code**:
+  - Gate 1 already added Wise (1035), one-time keys, receipt numbers, reversals and "the same transfer paid this invoice too". The migration keeps all of it.
+  - `app_can()` already exists (0015, 0021), so no new permission helper was made.
+  - Received keeps one row per invoice paid, each now carrying its arrival ("One payment of KES 728,000 for 2 invoices"). One row per arrival waits for the arrival's own page (G2-07).
+  - A second invoice paid by the same transfer must carry the same date as the first: one transfer arrives on one day.
+  - A reference needs at least three letters or digits once cleaned.
+- **Money accounts** (`services/money-accounts.ts`, `GET/POST/PUT /money-accounts`).
+  - Every company has four: Bank (1010), M-Pesa (1020), Paystack (1025) and Wise (1035).
+  - The owner can add another bank account or M-Pesa till. Axyon gives it the next free ledger account beside the first (1011 to 1019 without 1015, 1021 to 1024); the request never names one. Paystack and Wise are one each.
+  - Only the last four digits of an account number are kept, and the audit log records only that they were given.
+  - An account is archived, never removed, and not while it holds money or is the only one of its kind.
+  - Owner alone (the person who registered the company, not a partner), in the API and by a database trigger (`guard_money_account`, like `assert_payment_owner`). Anyone with `payments:view` or `banking:view` can see them.
+  - No page yet: Settings › Money accounts comes with statement import (G2-10).
+- **The `banking` permission** (C3). Owner: everything. Accountant: view, create, edit. Viewer: view. Nobody else, and nobody but the Owner approves.
+  - Only "see the money accounts" is checked today, so only that is offered in the role editor. Create and edit are kept as reserved grants until statements are built.
+  - No duty pair is listed yet; "imports statements and marks them checked" belongs with reconciliation (G2-14).
+- **The background worker, the one scheduler** (`worker.ts`, `jobs.ts`; C4).
+  - Runs inside the API process, looking every 30 seconds for jobs that are due. It took over repeating invoice drafts: `startRecurringScheduler` is gone.
+  - **One way to register a job**: a name, an interval, a "what is due" question and a handler run once for each company with something due.
+  - **One runner.** A job is claimed in the database with one UPDATE and a lease. If the process dies, the lease runs out and another takes it.
+  - **Least privilege.** Claiming, finishing and "what is due" run as a new database role, `axyon_worker`, which can read no table and may call only four narrow functions that answer with ids. The handler works as `axyon_app`, one company at a time, with no person set.
+  - The handler is given `inCompany` rather than one open transaction, because the sweep asks a payment provider between steps and a transaction must never wait on the network.
+  - **Retries.** A failed run is tried again after 30 seconds, then 1, 2, 4 minutes, never later than the job's own interval. A company or item that fails is picked up by the next run and never stops the others.
+  - **An audit of each run** in `worker_runs`. Errors are kept by kind only (name and code), never the message.
+  - `AXYON_WORKER=off` switches it off. It is on when unset, and off under tests. Anything else stops start-up.
+  - Which companies have a repeating invoice due (`recurring_due_companies`) is now the worker role's question; the app role lost it.
+- **The sweep of open payments** (`payments.sweep`, every 5 minutes).
+  - A Paystack payment still open after 10 minutes is confirmed with Paystack and recorded; a day old and never paid, it expires. If Paystack can't be reached it stays open and is asked again.
+  - An M-Pesa prompt whose callback was lost is confirmed with Safaricom after 2 minutes; past its window with no answer it expires; if M-Pesa had said "paid" and it can't be confirmed, a person checks.
+  - At most 100 payments a run and 20 for any one company, least recently looked at first, a week back at most.
+  - What it changes goes in the company's audit log (`payment.swept`).
+  - **It does nothing while online payments are off on the deployment**, so Gate 1's setting still means no provider is ever called.
+- **The database too** (0027).
+  - Every new table has row-level security, forced, and composite keys so a row can't point into another company.
+  - A person records money only by hand, in their own name, with `payments:create`. With no person set, only money a provider confirmed is recorded; a statement line can only wait for a person.
+  - A confirmed arrival's parts must add up to it when the transaction commits.
+  - An arrival's money, account and origin never change. References are released once and allocations reversed once, by someone with `payments:edit`.
+  - TRUNCATE is refused on the new tables and on `payment_events`.
+  - New accounts for every company: 2030 "Money received, not yet identified" and 4590 "Other income". 2025 and 2030 are now control accounts.
+  - `client_credits` accepts Wise (C5), may have no invoice, and names its client from now on.
+  - **Journal sources (C1).** The list is set to exactly the one the three wave 1 migrations agree on: today's, plus `other_receipt`, `bank_charge`, `refund`, `credit_applied`, `stock`, `asset`, `depreciation`. The ledger's `SourceType` matches. Nothing on main was outside it.
+- **Existing payments.** The migration gives every receipt and credit its arrival, and stops if any is left without one or any doesn't add up. It posts nothing. Reversed payments become reversed arrivals. Two separate payments whose references only look alike are kept apart, the first holding the reference.
+- **Races on real PostgreSQL (C7).** A new CI job, `races`, runs only the files named `*.race.test.ts`, one after another, on the PostgreSQL 17 image production pins. Two so far: the same reference recorded at the same moment (one arrival) with sequence numbers staying unique, and several processes claiming one job (one runs). Each file makes and drops its own scratch database. They skip themselves on the embedded database.
+- **Deployment.** `deploy/postgres/bootstrap.sql` now makes `axyon_worker`. On a database made before 0027, an administrator runs it again first; otherwise the migration stops and says so. The start-up checks, `restore.sh`, `docker-compose.yml` and `docs/DEPLOY.md` know the fifth role and `AXYON_WORKER`.
+- **For Ian**:
+  - The sweep stays off while online payments are off. Recommended: keep.
+  - Adding or changing a money account is the owner's alone, like online payment details. Recommended: keep.
+  - One transfer paying two invoices must be recorded with one date. Recommended: keep.
+  - The Accountant and Viewer now see the money accounts (name and last four digits).
+  - With `AXYON_WORKER=off` on every API process, no repeating invoice drafts are made. Leave it on (the default) on at least one.
+- **For the accountant** (through Ian): where 2030 and 4590 sit in the statements; they are draft, like the rest of the chart.
+- **Tests**: 918 before, 956 after (951 pass, 4 race tests skip without a real PostgreSQL, 1 fails on main too: see Still to do). New: `arrivals.test.ts` (16), `worker.test.ts` (16), `upgrade-arrivals.test.ts` (2), and four race tests in `arrivals.race.test.ts` and `worker.race.test.ts`.
+- **Not verified here**:
+  - Everything but the race tests ran on PGlite. The race tests passed here on a scratch PostgreSQL 16; CI's job uses 17 and had not run when this was written.
+  - No provider was called. Paystack and Safaricom are fakes in the tests.
+  - The one line added to Money in was type-checked and built, not looked at in a browser.
+  - Whether a Paystack M-Pesa payment's record carries the M-Pesa code (design P8).
+- **Still to do**:
+  - G2-03 onward: test payments kept out of the books (F1), the live switch, the inbox, statements, reconciliation, Wise.
+  - Settings › Money accounts, and choosing the account on the payment sheet (the API takes `moneyAccountId` already).
+  - Register the eTIMS sender (pull request 47) and the depreciation run with the worker, each with its own "what is due" function; show "last ran" to the owner (G2-03's checklist).
+  - A payment recorded under its checkout id can still be typed in by hand before Safaricom's code arrives. It is now written to the audit log (`payment.possible_duplicate`) but not stopped.
+  - The CI service image is pinned by hand to the one `deploy/docker-compose.yml` uses; move both together.
+  - 0027 also re-states the checks on `document_events.kind` and `doc_type`: a later migration that changes them keeps this one's values.
+  - One test on main has failed since 21 Dec 2026, apart from this change: `sales-sharing-team.test.ts` accepts a quote that expires on 20 Dec, and the database's accept function reads the real date. It needs one fix on main.
+
+## 2026-12-22 · Products and stock, with purchase orders
+
+Brief W1-D. Ian, 17 Dec 2026: "organizations that have inventory. How can we go about that? … this has to be a one-stop business management suite." Migration 0028.
+
+- **A switch, off by default.** Settings › Company details: "We sell or hold goods".
+  - While it is off, nobody in the company holds the `inventory` or `purchasing` rights, so every stock route answers 403 and no page, tab, role area or limit about goods is shown. A services firm sees no change.
+  - Switching on makes one location, "Main store", and asks for the valuation method.
+- **One catalogue.** A catalogue item is now a service, a stocked item or a non-stocked item.
+  - Stocked items have a SKU, unit, sale and purchase price, VAT, income, inventory and cost accounts, a reorder level and quantity, and optional batch, expiry and serial tracking.
+  - The KRA classification fields live on the same table and come from pull request 47 (`etims_item_class` and the rest, the `KraItemCodes` shape). This branch adds no second set.
+  - An item's kind and tracking can't change once it has moved.
+- **Locations.** Stock is held per item per location: a store, a shop, a vehicle, a site. A location with stock in it can't be closed.
+- **Movements never change.** Every received, sold, transferred, adjusted, counted or returned quantity is one row; the role can read and insert, nothing else.
+  - Quantities are whole thousandths, so 2.5 kg is exact. Values are cents.
+  - Stock below zero is refused by the API and by a database trigger, unless the company allows it (off by default; owner only).
+  - A deferred database check proves, at commit, that the value held per item equals the sum of its movements.
+- **Valuation.** Weighted average by default, or first in first out; chosen per company and fixed at the first movement. Last in first out is not offered: IFRS for SMEs does not permit it.
+  - With batches, the earliest expiry goes first.
+  - The engine is pure code in `packages/ledger/src/stock.ts`, with no database in it.
+- **Postings, all through `postEntry`, source `stock`.**
+  - Goods received: Dr 1200 Inventory, Cr 2005 Goods received not invoiced.
+  - Supplier's bill against an order: Dr 2005, Dr VAT, Cr Payables. The bill clears what the receipt put there.
+  - Sale: Dr 5050 Cost of goods sold, Cr 1200, at the cost the method gives, when the invoice is issued. A credit note brings goods back at the cost they left at.
+  - Count differences and write-offs: 5060 Stock adjustments and losses.
+  - Opening stock: Dr 1200, Cr 3400 Opening balance equity. Owner only.
+  - Locked periods are refused, also for moves that post nothing (a transfer).
+  - New accounts 2005, 4050 Revenue: sale of goods, 5050 and 5060 are in the chart and added to existing companies.
+- **Purchase orders.** Draft → approved → sent → part received or received → billed. Cancelled with a reason.
+  - The person who raised an order can't approve it, in the API and in the database. The owner is excepted, as for journals.
+  - Goods are received against an approved order, by the Storekeeper, who sees quantities and no prices. Receiving more than was ordered is refused.
+  - **Three-way match.** A bill raised from an order is compared with the order and the receipts, line by line. Three flags: the price differs, more billed than received, more billed than ordered. Any flag holds the bill: it can't be paid until someone with `purchasing:approve`, other than the person who entered it, approves it with a note. The hold is in the API and in a database trigger on payments.
+  - No tolerance: one cent or one unit of difference raises the flag.
+  - A price difference, and VAT that can't be claimed, go to the item's cost account, not back into stock value.
+- **Counts.** Start a count for a location, enter what is there, hand it in, approve it.
+  - Differences post only on approval, at cost on the day.
+  - Over the `stock_adjustment` limit (KES 10,000 unless the company sets another), someone other than the counter must approve, in the API and in the database. The owner is excepted. The limit is tested on the total value of differences, up or down, at hand-in.
+- **Approval limits** now accept three keys: `journal`, `stock_adjustment`, `asset_capitalisation`. A company sees only the limits it uses.
+- **Permissions.** `inventory` (view, create, edit, approve) and `purchasing` (view, create, approve).
+  - New standard role **Storekeeper**: receives, counts, moves. No approvals, no prices.
+  - Purchases raises orders and sees stock. Accountant views both. Viewer sees stock. The owner approves.
+  - Money (cost, value, prices) is shown to people who can edit or approve stock, see reports or see purchase orders. Others get quantities.
+  - Three duty pairs: approving your own orders (stopped), approving your own counts (watched; the limit decides), ordering and receiving (watched).
+- **One visual.** The Stock page shows days of stock left per item, from the last 90 days' sales, linked to the table below. Items at or under their reorder level are marked. No tiles, no pie.
+- **Home** shows orders to approve, bills that don't match their order, and counts waiting.
+- **Journal source types.** The constraint and `SourceType` are set to the list agreed for migrations 0027, 0028 and 0029, so whichever lands last drops nothing. All 13 values on main are in it.
+
+**Sources**
+- IFRS Foundation, "IFRS for SMEs Accounting Standard, Educational Module 13: Inventories" (2026), https://www.ifrs.org/content/dam/ifrs/supporting-implementation/smes/2026-modules/module-13.pdf, checked 17 Dec 2026. Paragraph 13.18 (first in first out or weighted average; last in first out not permitted), 13.6 (cost of purchase includes taxes that can't be recovered), 13.20 (carrying amount expensed when sold), 13.19 (impairment).
+- Separation of duties between raising, approving and receiving follows the roles decision of 17 Dec 2026 above (NIST SP 800-53 AC-5, ISO/IEC 27001 A.5.3).
+
+**Tests.** 918 before. Added: 9 on the valuation engine, 23 on the API and database (each posting, both methods, approvals in both layers, the three-way match, stock below zero, another company, permissions), 6 on the web helpers; 31 routes and 8 pages in the access matrix; the upgrade backfill.
+
+**Not verified**
+- The pages were not opened in a browser. They typecheck and build.
+- The tests run on PGlite, not PostgreSQL 17. The deferred constraint triggers are standard, but have only run there.
+- No accountant has reviewed the postings.
+- One older test fails on main since 21 Dec 2026, and so here: `sales-sharing-team.test.ts`, "lets the client accept once". Its quote is valid to 20 Dec 2026 and the database function reads the real clock. Nothing in this branch touches it. It needs its own small fix.
+
+**For Ian**
+- Price differences and unclaimable VAT on a bill go to cost of sales, not into stock value. That is the simpler of two accepted treatments; the standard counts unrecoverable tax as cost of purchase. Your accountant should confirm.
+- No tolerance on the match, and no receiving above the order. Both are strict on purpose; say if a small tolerance is wanted.
+- The Storekeeper role is created for every company, but shows only where goods are switched on.
+- Purchase orders exist only for companies that hold goods. There is no amount limit on orders yet.
+
+**For Theo (merging with 0027 and 0029)**
+- `SourceType`, `ACCOUNTS`, `LIMIT_KEYS` and `limitsInUse`, `MODULES`, the access matrix and `lib/access.ts` each need both branches' lines.
+- `catalogue_items_id_company` is made with `if not exists`.
+- Once pull request 47 is in, put its `KraItemCodes` fields on the item form.
+
+**Still to do**
+- KRA classification on the item form (after 47).
+- Choosing serial numbers on an invoice line, and the location per invoice, in the invoice form. The API takes both.
+- Capitalising price differences into stock value.
+- A purchase order document to send (PDF).
+- Reorder suggestions that raise a draft order.
+- Landed costs, more than one unit per item, assemblies, write-downs to net realisable value.
+- The profit and loss label "Cost of delivering services" should read well for goods companies.
+- Sample data for a goods company.
+
+## 2026-12-17 · Fixed assets, equipment and vehicles
+
+Ian, 17 Dec 2026 (AP-015): Axyon is to be a one-stop suite, so company equipment and vehicles belong in it; "5,000 and below is small items". Wave 1, brief W1-E. Migration 0029.
+
+- **What it is**:
+  - **The register.** Categories carry the depreciation method, a life or a rate, and their accounts. An asset has a tag (AST-0001 onward, or your own), a printable label with a code to scan, serial, location, condition, warranty and insurance dates, and who holds it.
+  - **An asset starts from a bill line** ("Make this an asset"), so its cost in the register is its cost in the books. If the bill booked the line elsewhere, the cost is moved to the asset account, dated the bill. A line already booked to an asset account waits on the Assets page until it is registered. One line can become several assets of the same kind.
+  - **From before Axyon**: the owner alone adds an asset with its depreciation to date. One opening entry against 3400, or nothing posted if the opening balances already hold it.
+  - **The limit** is a co-signed approval limit, `asset_capitalisation`, KES 5,000 to start. More than the limit is an asset; the rest is a small item. The API and the database both hold it.
+- **Depreciation**:
+  - By whole months: a full month in the month of purchase, none in the month of disposal.
+  - Straight line: what is left to charge over the months left. Reducing balance: the book value times the rate, over 12. A change of residual value applies from the next run, never backwards.
+  - One run a month, in order, one journal dated the month's last day. **A month is run only once it has ended**, so nothing is posted to a date still to come.
+  - Running a month twice changes nothing. An asset added late is caught up in the next run. A locked period refuses the run.
+  - Only the latest run can be undone, by reversal, with a reason.
+  - The worker can call `runDepreciation(sql, deps, actor, { month })`; scheduling it is still to do.
+- **Starting lives** (straight line; the company can change them): computers 3 years, vehicles 4, furniture, machinery and office equipment 8. New accounts 1540 and 1545 for machinery.
+- **Disposal** (sale or write-off): asked for with `assets:edit`, approved with `assets:approve` by someone other than the requester, the company's owner excepted. Depreciation is caught up to the month before; then cost and accumulated depreciation come out and the gain (4520) or loss (7020) is posted. VAT on a sale only if chosen. A disposal dated in a month already run waits until that run is undone.
+- **Small items**: a list with no depreciation, held to the limit. Handed out and taken back like assets.
+- **Custody**: one holder at a time, with the date and condition out and back; the history is kept. An employee sees what they hold on their own record. HR sees custody on an employee's record, not the register.
+- **Leavers**: nobody is marked as left while they hold equipment. Only the company's owner can go ahead anyway, with a reason, which is kept.
+- **Vehicles**: registration, logbook, inspection and service dates, service by mileage, odometer. A fuel log, optionally tied to one's own expense claim or a petty cash voucher. Trips by odometer, tied to a project and billable at the vehicle's rate a kilometre.
+- **Home** reminds of insurance, inspection, service and warranty within 30 days (or overdue), and a service within 1,000 km; and tells an approver of disposals waiting.
+- **Tax view**: book depreciation beside the capital allowances of the Income Tax Act's Second Schedule, by year. Rule pack `KE-CAPITAL-ALLOWANCES-2026.07`, marked **draft-unreviewed**, with its sources and open questions on the page. Axyon takes no tax position.
+- **Who**: a new area, `assets`. Accountant: view, create, edit. Viewer: view. Owner: everything, and approves disposals. HR and employees: none of the register.
+- **Why this way**:
+  - **Names only.** Someone who keeps assets must choose an employee, but has no right to employee records. A names-only table (`employee_names`), kept by a trigger, gives them the name and nothing else.
+  - **The database holds the rules too**: the limit, one charge per asset per month, runs in order, "nobody approves their own disposal", the leaver check, and an employee reading only their own custody rows.
+  - **Ledger sources.** Three wave 1 migrations rewrite the list of ledger sources, and the last applied would drop the others' values. 0029 sets it to the one list all three agree on (waves 2 and 3 design, 1.3, C1), and uses only `asset` and `depreciation` itself. Main had no value outside that list.
+- **Sources read for the tax pack** (17 Dec 2026): KRA's consolidated Income Tax Act as at 1 July 2026 (Second Schedule, paragraphs 1 to 3; section 15(2)(g)); KRA, "Investment Allowance on Capital Expenditure"; EY on the Finance Act 2025; PwC Kenya on the Finance Act 2026.
+- **Still to do**:
+  - An accountant reviews the tax pack and its five open questions (first-year apportionment, the accounting year, classes, small items, disposals).
+  - Schedule the monthly run on the worker.
+  - Put billable mileage onto invoices; a picker for the claim or voucher behind a fuel entry.
+  - Moving an asset between categories, changing a cost, revaluation and impairment.
+  - An asset bought without a bill; correcting a fuel or trip entry; sample data; attachments on assets.
+  - Not yet run against PostgreSQL 17 (tests use PGlite), and the pages have not been opened in a browser.
+
+## 2026-12-22 · Wave 1 joined
+
+The five parts of wave 1 (pull requests 46, 47, 51, 48 and 50; migrations 0025 to 0029) are on one branch, `axyon/wave1`, merged in migration order with nothing rebased. This section records what was changed to make them work together. Each part's own section above still stands, except where this one says otherwise.
+
+### What was changed while joining
+
+- **Shared files take both sides.** `app.ts`, `permissions.ts`, `roles.ts`, `limits.ts`, `home.ts`, `invoicing.ts`, `clients.ts`, the chart's account names, the ledger's source types, `lib/access.ts`, `lib/api.ts`, Home, the rail's icons, the access matrix and this file.
+  - Issuing an invoice queues it for eTIMS and takes its goods out of stock in the one transaction. A credit note carries KRA's reason and the goods coming back.
+  - Settings › Approval limits: the stock part and the assets part each rewrote the page to list every limit. The assets part's page is kept (it shows every change that is waiting) and gained the stock limit's words.
+  - A company always sees the journal limit and the asset limit, and the stock limit once it holds goods. (The stock part hid the asset limit until 0029 was in.)
+- **The rate on a foreign-currency invoice is `fx_rate`** (design 1.3, C2). 0026's columns `etims_rate`, `etims_rate_source`, `etims_rate_date` and `etims_rate_by` are renamed in place to `fx_rate`, `fx_rate_source`, `fx_rate_date` and `fx_rate_by`, with their check (`invoices_fx_rate_complete`), guard (`guard_fx_rate`) and trigger (`invoices_fx_rate_guard`). The route that records it is still `PUT /invoices/:id/etims-rate`: wave 2 gives the rate its own home.
+- **One scheduler** (C4). The worker runs four jobs and nothing else in the API starts a timer:
+  - `recurring.drafts` and `payments.sweep`, as the Gate 2 part left them.
+  - `etims.send`, every minute: each company with a document due sends its queue. The question "which companies have something due" (`etims_companies_due`, 0026) moves from the app role to `axyon_worker`, in 0027, the way repeating invoices' question did. The app role, which serves signed-in people, can no longer ask it.
+  - `assets.depreciation`, four times a day: **it posts nothing.** A depreciation run is a journal, and the database lets only a person who may run depreciation make one (`guard_depreciation_run`), so an unattended run is neither possible nor wanted. The job asks which companies have a month ready (`depreciation_due_companies`, new in 0029: the company and the month, nothing else, for `axyon_worker` alone) and notes each such month once in the company's audit log, with no person named.
+  - **Home says "Depreciation for <month> is ready to run"** to whoever may run it (`assets:edit`), with a link to the run. Home works this out from the books themselves, by the same rule as the worker's question, so the reminder is right even while the worker is off.
+  - `axyon_worker` may now call six functions: claim, finish, and one question for each job. (Seven since the review: see M3 under Review and fixes.)
+- **Kenya's public holidays** (C6): the ledger exports `kenyaPublicHolidays(year)`. It refuses a year it has no list for.
+- **Goods carry KRA's codes.** Stock items are rows of the one catalogue, so they use 0026's seven columns as they are.
+  - `POST` and `PUT /stock/items` take `kra` (the `KraItemCodes` shape) or `null`, from someone with `inventory:edit`. The codes are checked and the item code given by the eTIMS part's own code (`writeItemKraCodes`, shared with the services list). Goods are finished products unless said otherwise.
+  - The item form has a "KRA codes, for eTIMS" section with the eTIMS part's picker. It shows for people who can read KRA's lists (`invoices:view`, as the eTIMS part set it); for anyone else the codes are left as they are.
+  - A line that names its catalogue item goes to KRA under that item's codes, found by its id and not its name. A credit note's line follows the invoice line it credits.
+  - **Goods with no codes are never sent as "other services".** The document waits and says which item needs codes, even when the owner has set a default KRA item.
+- **Reach.** The command bar gained Stock and its four pages, Purchase orders, Tax view of assets, Approval limits, New item, New purchase order and New asset, each offered exactly when its page opens. The eTIMS queue is reached from Home, an invoice's eTIMS card, Settings › eTIMS and the command bar; it has no tab under Sales, because most companies have eTIMS off.
+- **Deploying.** `docs/DEPLOY.md`, Updating: the first update that brings 0027 makes `axyon_worker` first by running `bootstrap.sql` again. The command given keeps the passwords out of that run, because the bundled Postgres container still holds the passwords it was first started with, and running the file as it stands would set the two logins back to them.
+- **Sample data** (`npm run dev:seed`): a second bank account and M-Pesa till; eight assets across five categories, five in someone's hands; a vehicle with fuel and trips; three small items; depreciation for the two months before this one. A services firm gets no goods. `AXYON_SEED_GOODS=1` switches goods on and adds two more locations, ten items with KRA codes, a purchase order received and billed and one part received, three sales and a count handed in. All of it works with online payments off.
+- **Tests that depended on the day they ran.** The eTIMS test expected the queue's day to be 17 Dec 2026; a queued row is stamped by the database's own clock, so it now expects the real day. The full access matrix (every route for every role) outgrew the default 30 seconds and has its own limit.
+- **Library updates**, Dependabot's small ones: the Node image 26.15.0 (tag and digest), Next 16.5.1, Fastify 5.12.9, lucide-react 1.91.0, Inter 5.3.2, TypeScript 5.9.3. PGlite stays at 0.3.7 (held by plan).
+
+### What more than one migration touches, and which holds the final version
+
+| What | Touched by | Final version | Note |
+| --- | --- | --- | --- |
+| `journal_entries_source_type_check` | 0005, 0013, 0015, 0027, 0028, 0029 | 0029 | The three wave 1 migrations set the same 20 values, and `SourceType` in the ledger has the same 20 |
+| `approval_limits_key_check`, `approval_limit_changes_key_check` | 0024, 0028, 0029 | 0029 | Both set `journal`, `stock_adjustment`, `asset_capitalisation` |
+| `public_document()` | 0005, 0012, 0026 | 0026 | No later wave 1 migration re-creates it |
+| `document_events_doc_type_check`, `document_events_kind_check` | 0005, 0012, 0027 | 0027 | 0026, 0028 and 0029 add no kind of document event |
+| `receipts_channel_check`, `client_credits_channel_check` | 0002, 0006, 0012, 0027 | 0027 | Wise credits (C5) |
+| `receipts_reference`, `client_credits_reference` (indexes) | 0002, 0006, 0012, 0027 | 0027 | References are now unique on the arrival |
+| `recurring_due_companies()` (who may call it) | 0019, 0027 | 0027 | Moved from `axyon_app` to `axyon_worker` |
+| `etims_companies_due()` (who may call it) | 0026, 0027 | 0027 | Moved from `axyon_app` to `axyon_worker`, at joining |
+| `payroll_payments_kind_check` | 0016, 0025 | 0025 | |
+| `catalogue_items` (columns and column grants) | 0004, 0026, 0028 | each adds its own | 0026 the KRA columns, 0028 the goods columns; neither touches the other's |
+| Standard roles' grants (`role_permissions`) | 0024, 0027, 0028, 0029 | each adds its own | Every backfill only inserts what is missing. None deletes |
+
+`guard_limit_change`, `guard_approval_limit`, `app_can` and `app_company_id` are not re-created by any wave 1 migration. No wave 1 migration uses a temporary table.
+
+`upgrade-backfill.test.ts` now also takes a database at 0024, with two companies, through 0025 to 0029 one at a time: after each step nothing held before is gone, what was added is in that migration's own areas, and the end is exactly `SYSTEM_ROLES` (an owner's own edit to a standard role, and their own role called "Storekeeper", are left as they were).
+
+### Review and fixes
+
+One security review of the joined branch at 369a877 (22 Dec 2026): no Critical, 2 High, 4 Medium, 9 Low. It found no way to read or write another company's records. One fix round followed (22 and 23 Dec), a commit for each finding, each with a test that fails without it (`review-pr52-fixes.test.ts`, and `sample-data.test.ts` for L8). Where a part's own section above says otherwise, this is what holds.
+
+- **H1, purchase orders.** An approver could rewrite a colleague's draft and approve it. An order now keeps everyone who has changed what it says (`changers`, added to by the database from the signed-in person, never by the writer, never shortened). Neither the raiser nor anyone on that list approves it. The registered owner keeps their exemption.
+- **H2, stock counts and adjustments.** An approver could fill in and hand in a colleague's empty draft, then approve it. A count now keeps everyone who changed it and who handed it in. Above the stock limit none of them (starter, anyone who changed it, hander-in) approves it. Under the limit nothing changes; the owner keeps their exemption.
+- **M1, the catalogue.** Stock routes answer "not found" for a service, and the services list's routes do the same for goods. KRA codes on goods need `inventory:edit`, on services `invoices:edit`. No route turns a service into goods. The database says the same, and Sales › Services lists services only.
+- **M2, the worker.** Jobs run on their own, so a slow provider holds up no other job, and a job never overlaps itself. Every run has a time budget (eTIMS: 40 seconds; otherwise half the lease), shared evenly between the companies with something due, and leaves the rest due. When KRA gives no answer at all, that company's pass ends for that run; nothing else is put off (see N2 below).
+- **M3, the eTIMS outbox.** Only the sender marks a submission sent, through one database function that `axyon_worker` alone may call (`etims_record_sent`); it writes the audit entry in the same step. SQL run as the app's role can change only the sender's bookkeeping, needs `invoices:create` for it, and can hold a row for five minutes at most. `axyon_worker` may now call seven functions, not six. This holds against SQL run as the app's role only: see L9 under Still to do.
+- **M4, stock half.** At commit the database checks that a transfer's movements add up to zero for each item, and that a movement names a goods received note, invoice, credit note or approved count that exists in the same company.
+- **L1.** Adding an asset category, standard or not, needs `assets:edit`, as oneself. The standard ones are made when someone with `assets:edit` first opens the register, not by a Viewer.
+- **L2.** The database refuses a depreciation run for a month that hasn't ended in Kenya's time.
+- **L3.** Only the registered owner lets stock go below zero, in the API and the database. The goods switch and the valuation method stay with `settings:edit`.
+- **L4.** The eTIMS Sandbox and Production addresses must be on different hosts, and neither on the other's published host.
+- **L5.** A goods received note stores batch, expiry and serial numbers only as stock checked and kept them.
+- **L6.** The owner's exemption for approving the match of a bill they recorded is removed: this file never listed it. One way out was then approved (N4 below).
+- **L8.** The seed refuses `NODE_ENV=production`, and opens locked books only for a company it made itself: one whose creation record carries the seed's mark. A real company named in `AXYON_SEED_COMPANY` is topped up with what fits in its open months; the rest is left out and said.
+
+**Second review, of the fix commits (23 Dec 2026).** Verdict: merge after N1 and N2. M1, M2, M3 and L1 to L6 were closed; H1, H2, the stock half of M4 and L8 partly. A follow-up round closed what it named:
+- **N1 (the open part of H1 and H2).** Only the last changer was kept, so somebody else's later save cleared the person who had rewritten a draft. Everyone who changed it is now kept, as above, and the approval screens name them ("changed by A and B").
+- **N2 (opened by the M2 fix).** One document KRA kept answering "try again" to held a company's whole queue, and "Send now" put every document off by a day. A failure is now its own document's: it keeps its own next try and the pass goes on. Only when KRA gives no answer at all does the pass end, for that run only. A document that never gets an answer goes after the others. "Send now" tries every queued document once and lengthens nobody's wait: only the worker's own tries set the back-off.
+- **N3.** Companies take turns: each gets an even share of a run, longest-waiting first.
+- **N6.** A claim is cut to five minutes by the database's clock instead of being refused when the API's clock runs ahead. Recording what KRA accepted refuses nothing: who may send is checked before sending.
+- **N4, the owner's dead end after L6.** Ian approved the way out on 23 Dec 2026 (approval AP-019): the registered owner may approve the match of a bill they recorded themselves only while no other active person holds `purchasing:approve`, with a note, recorded and shown as approved by one signer. Where another approver exists the owner is refused like anyone.
+- **L8.** As above: the name was not enough, so the seed now goes by who made the company.
+- The second review's own checks ran on PostgreSQL 16.16 set up like production. The follow-up's tests ran the same way once, and on PGlite.
+
+Not fixed in this round, by decision (each is under Still to do):
+- **M4, ledger half.** A guard on `journal_entries` by source. Older than wave 1; the next security change.
+- **L7.** Database rules that trust what the writer declares.
+- **L9.** One login holds every database role. A deployment matter, and a go-live requirement.
+- **M4, stock half, what is left.** A movement must name a document that exists, but need not agree with its quantities.
+- **N5.** Migrations 0026 to 0029 were edited in place.
+
+Done differently from the review's suggestion:
+- **L1.** The review suggested making the standard categories in the migration and at company creation. That needs a new right for the provisioner's role. One policy and one condition close the same hole.
+- **L4.** No fixed list of hosts. KRA's addresses have never been called from here, and a wrong list would lock a company out.
+- **M3.** The review suggested checks inside the app role's guard. A person who may issue invoices could still have invented a receipt, so marking sent was taken away from the app role altogether.
+
+### For Ian
+
+- **A bill you record yourself that differs from its order needs a second approver (L6), unless you are the only person who could approve it (AP-019, approved 23 Dec 2026).** Then you approve it alone, with a note, and it is kept as approved by one signer. Once anyone else may approve orders, that person must.
+- **Someone who only sees assets no longer creates the standard categories (L1).** If a Viewer opens the register before anyone who keeps it, they see an empty list until the Accountant or you open it once.
+- Depreciation is never posted by itself. Axyon reminds whoever may run it, on Home, once a month has ended.
+- An invoice with goods on it waits for eTIMS until the goods have KRA codes. Nothing is guessed for them.
+- With the worker switched off on every API process, documents reach eTIMS only when someone presses Send now.
+
+### Not verified
+
+- **Nothing was opened in a browser.** The pages typecheck and build. The item form's KRA section, the Approval limits page as merged, and Home's new reminder have not been looked at.
+- **PostgreSQL 17 runs only the race tests** (in CI). Everything else, the five migrations in order included, ran on PGlite.
+- **No call was made to KRA**, Paystack or Safaricom. KRA is a function in the joined test.
+- **The `bootstrap.sql` command in DEPLOY.md was not run** against a real container. It is written from reading the file and the compose set-up.
+- **Money from selling an asset** goes to the bank or M-Pesa account by journal (source `asset`), with no receipt and so no arrival. 0027's guards cover receipts and client credits, and are not broken by it, but that money is not yet in Money in's record of what arrived.
+- The security design of the joined branch was reviewed once, and the fix commits a second time (Review and fixes, above). The follow-up to the second review (N1 to N6, AP-019, L8) has not been reviewed.
+- Whether the real KRA ever answers one document "try again" every time, or times out on one, is not known: KRA has never been called. N2's handling is tested against a made-up KRA.
+- The review ran on PostgreSQL 16. The fixes ran on PGlite, and once on a scratch PostgreSQL 16 set up like production (schema owned by a role that is not a superuser, the API on its own login). PostgreSQL 17 runs only the race tests, in CI.
+- M2 was found by reading and is tested on a test clock with a made-up KRA. No real slow provider was used.
+
+### Still to do
+
+Collected from the five parts, without repeats. What this joining did is left out (the worker's jobs, KRA codes on the item form, sample data).
+
+- **Reviews**: an accountant's review of the payroll pack (the second-job rule first, then D4, D7, D8, D9, D12 and D13 above), of the capital allowances pack and its five open questions, and of the stock postings (price differences and unclaimable VAT go to cost of sales).
+- **eTIMS**: a sandbox run with RADD's details, then KRA's certification. Recording receipt details when KRA has a sale and Axyon lost the answer. Stock movements and purchases to KRA (OSCU 3.3.7 and 3.3.8). A link from every invoice line to its service, instead of matching by name. Issuing in other currencies (only the rate and the reporting are built; part FX-2 gives the rate its own route).
+- **Gate 2**: G2-03 onward (test payments kept out of the books, the live switch, the inbox, statements, reconciliation, Wise). Settings › Money accounts, and choosing the account on the payment sheet. "Last ran" for each job, shown to the owner. A payment typed in by hand before Safaricom's code arrives is audited, not stopped. An arrival for money from an asset's sale.
+- **Stock**: choosing serial numbers and the location on an invoice line in the form (the API takes both). Capitalising price differences into stock value. A purchase order to send as a PDF. Reorder suggestions that raise a draft order. Landed costs, more than one unit per item, assemblies, write-downs. The profit and loss label "Cost of delivering services" for goods companies. A way for people who edit stock but don't see invoices to pick KRA codes.
+- **Assets**: billable mileage onto invoices; a picker for the claim or voucher behind a fuel entry. Moving an asset between categories, changing a cost, revaluation and impairment. An asset bought without a bill; correcting a fuel or trip entry; attachments on assets.
+- **Payroll and the look**: 2027's Idd days and election day when gazetted, 2028's holidays, and a new pack for NSSF Year 5 (from 1 Feb 2027; February is refused until then). Leave still counts public holidays as working days: `kenyaPublicHolidays` now exists to fix it. A screen for insurance premiums and other pension contributions. The look page drops unsaved changes when a picture is uploaded.
+- **Security, from the two reviews of pull request 52**:
+  - **Go-live requirement: separate database logins for the worker and for the app (L9).** Until the worker and the app have separate database logins, the app login can become the worker role, so M3's protection holds only against SQL run as the app role. Proven by the second review: in a Viewer's transaction, `SET LOCAL ROLE axyon_worker`, clear the person, call `etims_record_sent`: accepted. Separate logins are a go-live requirement.
+  - **Next security change after wave 1: a guard on `journal_entries` by source (M4, ledger half).** Proof, on PostgreSQL 16 as the app's role: an Employee with no grants inserted a balanced journal (Dr 5060, Cr 1200) with source `stock`, then `asset`, then `depreciation`, and each committed with no movement, asset or run behind it. Journals have had no permission guard since 0001; the guard should map each `source_type` to the grant that may post it.
+  - Database rules that trust what the writer declares (L7): a count's value per line, a bill's `match_status` on insert, a capitalised line's cost, and the writers of `etims_item_seq` and `etims_registered_items`. Each needs direct SQL and a right the person already holds.
+  - A stock movement must agree with its document's quantities (M4, stock half, what is left; the same class as L7). Today the document must exist, and a count be approved, but by SQL Billing wrote `sold` -5 against a real invoice with no goods on it, the Storekeeper `received` +500 against a goods received note for 10, and an approver `adjusted` -30 against a count approved earlier. Tie the movement to a document written in the same transaction, within its lines.
+  - Migrations 0026 to 0029 were edited in place by both fix rounds (N5). A development or preview database that ran them before must be rebuilt: it refuses to migrate ("has changed since it was applied"). Production has none of them. After the merge, changes go in new migrations.
+  - A person who may issue invoices can still put a queued eTIMS document off by SQL (`next_attempt_at`); "Send now" by anyone with the same right undoes it.
+  - Approving a purchase order or a count names the version the approver saw. Today a draft changed between reading and approving is approved as changed; the last changer is on record and can't be the approver.
+  - A process killed while the seed has the books open leaves them open (L8). Development only; the unlock is in the audit log.
+- **Running it**: PostgreSQL 17 for the whole suite, not only the races. A browser pass over every new page. The CI database image is pinned by hand to the one `deploy/docker-compose.yml` uses: move both together. Theo closes Dependabot's pull requests 40 to 45 once this is merged (41 only in part: PGlite is held).

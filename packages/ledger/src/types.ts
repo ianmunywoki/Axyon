@@ -53,7 +53,19 @@ export type SourceType =
   /** Money moved between the company's own cash accounts (a petty cash top-up). */
   | 'transfer'
   /** Paying a staff member's approved expense claim. */
-  | 'expense_claim';
+  | 'expense_claim'
+  // The same list in every wave-1 migration that touches it (0027, 0028, 0029), so whichever is applied last drops nothing.
+  /** Gate 2 (design 3.2): money in that is not for an invoice, a bank's charge, a refund to a client, and a client's credit used on an invoice (arrivals, 0027). */
+  | 'other_receipt'
+  | 'bank_charge'
+  | 'refund'
+  | 'credit_applied'
+  /** Goods received, sold, returned, counted or written off, and their cost (stock.ts, 0028). */
+  | 'stock'
+  /** Fixed assets: a cost moved to an asset account, an asset brought in from earlier records, a sale or write-off (0029). */
+  | 'asset'
+  /** A month's depreciation run over the asset register (0029). */
+  | 'depreciation';
 
 export interface Source {
   type: SourceType;

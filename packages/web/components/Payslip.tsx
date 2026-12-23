@@ -24,6 +24,8 @@ export function PayslipPage({ path, back }: { path: string; back: string }) {
   const statutory = p.detail.deductions.filter((d) => ['paye', 'nssf', 'shif', 'housing_levy'].includes(d.kind));
   const others = p.detail.deductions.filter((d) => !['paye', 'nssf', 'shif', 'housing_levy'].includes(d.kind));
   const totalDeductions = p.detail.deductions.reduce((t, d) => t + d.amount, 0);
+  // Shown on their own lines in the working, so the first line stays NSSF, SHIF and the levy.
+  const beforeTaxExtras = (p.detail.tax.postRetirementMedical ?? 0) + (p.detail.tax.mortgageInterest ?? 0);
   return (
     <main className="print-view">
       <div className="print-bar no-print">
@@ -80,15 +82,19 @@ export function PayslipPage({ path, back }: { path: string; back: string }) {
           <table className="payslip-table">
             <tbody>
               <tr><td>Gross pay</td><td className="num">{formatMoney(p.gross, '').trim()}</td></tr>
-              <tr><td>Less NSSF, SHIF and housing levy (not taxed)</td><td className="num">−{formatMoney(p.detail.tax.deductionsBeforeTax, '').trim()}</td></tr>
+              <tr><td>Less NSSF, SHIF and housing levy (not taxed)</td><td className="num">−{formatMoney(p.detail.tax.deductionsBeforeTax - beforeTaxExtras, '').trim()}</td></tr>
+              {(p.detail.tax.postRetirementMedical ?? 0) > 0 && <tr><td>Less post-retirement medical fund (up to the monthly limit)</td><td className="num">−{formatMoney(p.detail.tax.postRetirementMedical!, '').trim()}</td></tr>}
+              {(p.detail.tax.mortgageInterest ?? 0) > 0 && <tr><td>Less mortgage interest (up to the monthly limit)</td><td className="num">−{formatMoney(p.detail.tax.mortgageInterest!, '').trim()}</td></tr>}
+              {(p.detail.tax.disabilityExemption ?? 0) > 0 && <tr><td>Less disability exemption{p.detail.tax.disabilityCertificate ? ` (certificate ${p.detail.tax.disabilityCertificate})` : ''}</td><td className="num">−{formatMoney(p.detail.tax.disabilityExemption!, '').trim()}</td></tr>}
               <tr><td><b>Taxable pay</b></td><td className="num"><b>{formatMoney(p.detail.tax.taxablePay, '').trim()}</b></td></tr>
-              {p.detail.tax.bands.map((b, i) => <tr key={i}><td className="muted">{pct(b.rate)} of {formatMoney(b.onMinor, '').trim()}</td><td className="num">{formatMoney(b.taxMinor, '').trim()}</td></tr>)}
-              <tr><td>Less personal relief</td><td className="num">−{formatMoney(p.detail.tax.personalRelief, '').trim()}</td></tr>
+              {p.detail.tax.bands.map((b, i) => <tr key={i}><td className="muted">{pct(b.rate)} of {formatMoney(b.onMinor, '').trim()}{p.detail.tax.employment === 'secondary' ? ' (a second job: one rate, no bands)' : ''}</td><td className="num">{formatMoney(b.taxMinor, '').trim()}</td></tr>)}
+              <tr><td>Less personal relief{p.detail.tax.employment === 'secondary' ? ' (none for a second job)' : p.detail.tax.resident === false ? ' (none for a non-resident)' : ''}</td><td className="num">−{formatMoney(p.detail.tax.personalRelief, '').trim()}</td></tr>
               {p.detail.tax.insuranceRelief > 0 && <tr><td>Less insurance relief</td><td className="num">−{formatMoney(p.detail.tax.insuranceRelief, '').trim()}</td></tr>}
             </tbody>
             <tfoot><tr><td>PAYE</td><td className="num">{formatMoney(p.paye, '').trim()}</td></tr></tfoot>
           </table>
-          <p className="small muted">Your employer also pays for you: NSSF {formatMoney(p.detail.employer.nssf)}, housing levy {formatMoney(p.detail.employer.housingLevy)}, NITA {formatMoney(p.detail.employer.nita)}.</p>
+          <p className="small muted">Your employer also pays for you: NSSF {formatMoney(p.detail.employer.nssf)}, housing levy {formatMoney(p.detail.employer.housingLevy)}, NITA {formatMoney(p.detail.employer.nita)}.
+            {(p.detail.nssfToScheme ?? 0) > 0 && <> Of the NSSF, Tier II ({formatMoney(p.detail.nssfToScheme!)}, yours and your employer’s together) goes to the company’s pension scheme.</>}</p>
         </section>
 
         <footer className="payslip-foot small muted">

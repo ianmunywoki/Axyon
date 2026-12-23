@@ -8,12 +8,14 @@ import { BackLink } from '@/components/Connected';
 import { CreditNoteDialog } from '@/components/CreditNoteDialog';
 import { DocTimeline } from '@/components/DocTimeline';
 import { ErrorNote } from '@/components/ErrorNote';
+import { EtimsCard } from '@/components/EtimsCard';
 import { ShareDialog } from '@/components/ShareDialog';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
 import { PaymentSheet, sheetInvoiceFrom, usePaystackOn } from '@/components/PaymentSheet';
 import { useCompany } from '@/components/Shell';
 import { StatusChip } from '@/components/StatusChip';
 import { type InvoiceDetail } from '@/lib/api';
+import { docEtims } from '@/lib/etims';
 import { CHANNELS, MATCH, REVENUE_ACCOUNTS, VAT_OPTIONS } from '@/lib/labels';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
@@ -136,6 +138,11 @@ function Invoice() {
           </div>
         </section>
 
+        {inv.etims && !inv.imported && (
+          <EtimsCard companyId={companyId} kind="invoice" docId={inv.id} number={inv.number} etims={inv.etims}
+            canSend={can('invoices:create')} canRecord={can('invoices:create')} onChange={reload} />
+        )}
+
         {c && (
           <section className="stack" style={{ gap: 8 }}>
             <h2 className="heading">Client</h2>
@@ -232,6 +239,7 @@ function Invoice() {
             doc={{
               number: inv.number, issueDate: inv.issueDate, dueDate: inv.dueDate, termsDays: inv.termsDays, poNumber: inv.poNumber,
               client: c, lines: inv.lines, net: inv.net, vat: inv.vat, gross: inv.gross, paid, credited: inv.credited, notes: inv.notes, status: inv.status,
+              etims: docEtims(inv.etims),
             }}
           />
         ) : (

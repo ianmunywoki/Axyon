@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
-  LedgerError, calculatePay, daysPaidInMonth, payrollDueDates, payrollEntry, payrollPaymentEntry, payrollRulesFor, proRate,
-  type DaysPaid, type PayResult, type PayrollPaymentKind, type PayrollRulePack, type PayrollTotals,
+  LedgerError, calculatePay, daysPaidInMonth, housingLevyReturnTotal, payrollDueDates, payrollEntry, payrollPaymentEntry, payrollRulesFor, proRate,
+  type DaysPaid, type EmploymentType, type PayResult, type PayrollPaymentKind, type PayrollRulePack, type PayrollTotals,
 } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
@@ -10,6 +10,7 @@ import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import type { PayDeduction, PayItem } from './people.js';
 import { assertCan, type Actor } from './permissions.js';
 import { getDetails } from './settings.js';
+import { getPayrollSettings } from './payroll-settings.js';
 import { assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
 
 // Kenyan payroll: a monthly pay run works out every employee with the rule pack in force
@@ -21,8 +22,10 @@ import { assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './val
 const PERIOD = /^\d{4}-(0[1-9]|1[0-2])$/;
 const ITEM_KINDS = ['overtime', 'bonus', 'deduction', 'advance'] as const;
 type ItemKind = (typeof ITEM_KINDS)[number];
-export const PAYMENT_KINDS: readonly PayrollPaymentKind[] = ['net_pay', 'paye', 'nssf', 'shif', 'housing_levy', 'nita', 'helb'];
-const PAYMENT_NAMES: Record<PayrollPaymentKind, string> = { net_pay: 'Net pay', paye: 'PAYE', nssf: 'NSSF', shif: 'SHIF', housing_levy: 'Housing levy', nita: 'NITA levy', helb: 'HELB' };
+export const PAYMENT_KINDS: readonly PayrollPaymentKind[] = ['net_pay', 'paye', 'nssf', 'pension_scheme', 'shif', 'housing_levy', 'nita', 'helb'];
+const PAYMENT_NAMES: Record<PayrollPaymentKind, string> = {
+  net_pay: 'Net pay', paye: 'PAYE', nssf: 'NSSF', pension_scheme: 'Pension scheme (NSSF Tier II)', shif: 'SHIF', housing_levy: 'Housing levy', nita: 'NITA levy', helb: 'HELB',
+};
 
 const periodEnd = (period: string) => new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5, 7)), 0)).toISOString().slice(0, 10);
 const periodStart = (period: string) => `${period}-01`;
@@ -50,8 +53,18 @@ const rulePackNote = (pack: PayrollRulePack) => ({
 interface LineDetail {
   earnings: PayItem[];
   deductions: { label: string; kind: 'paye' | 'nssf' | 'shif' | 'housing_levy' | 'helb' | 'advance' | 'other'; amount: number }[];
-  tax: { taxablePay: number; bands: PayResult['taxBands']; before: number; personalRelief: number; insuranceRelief: number; paye: number; deductionsBeforeTax: number };
+  tax: {
+    taxablePay: number; bands: PayResult['taxBands']; before: number; personalRelief: number; insuranceRelief: number; paye: number; deductionsBeforeTax: number;
+    // From rule pack 2026.03 on (lines worked out before it have none of these).
+    resident?: boolean; employment?: EmploymentType;
+    /** NSSF and other pension, as far as the limit allows. */
+    pension?: number; postRetirementMedical?: number; mortgageInterest?: number; disabilityExemption?: number;
+    /** The exemption certificate the exemption rests on. On the payslip and the PAYE return; read with payroll:view or by the employee. */
+    disabilityCertificate?: string | null;
+  };
   nssf: PayResult['nssf'];
+  /** Tier II (employee and employer together) contracted out to the company's pension scheme, when it has one. */
+  nssfToScheme?: number;
   employer: { nssf: number; housingLevy: number; nita: number };
   helb: number;
   advances: number;
@@ -74,11 +87,22 @@ interface Worked {
  * worked (`days`), before tax, so every statutory amount follows the pay actually earned. One-off
  * items and recurring deductions are not pro-rated.
  */
+export interface MonthlyPay {
+  basic: number; allowances: PayItem[]; deductions: PayDeduction[];
+  /** Default: resident, in their main job. */
+  resident?: boolean; employmentType?: EmploymentType;
+  /** An exemption certificate that is valid for the month being paid (the caller checks the dates). */
+  disabilityCertificate?: string | null;
+  postRetirementMedical?: number; mortgageInterest?: number;
+}
+
 export function workOutLine(
-  monthly: { basic: number; allowances: PayItem[]; deductions: PayDeduction[]; personalRelief: boolean },
+  monthly: MonthlyPay,
   items: { kind: ItemKind; label: string; amount: number }[],
   pack: PayrollRulePack,
   days?: DaysPaid,
+  /** The company pays NSSF Tier II to an approved pension scheme instead of to NSSF. */
+  tier2ContractedOut = false,
 ): Worked {
   const part = days && days.worked < days.inMonth ? days : null;
   const pay = part
@@ -90,7 +114,12 @@ export function workOutLine(
       basicMinor: pay.basic,
       allowancesMinor: pay.allowances.reduce((t, a) => t + a.amount, 0),
       otherEarningsMinor: extra.reduce((t, a) => t + a.amount, 0),
-      personalRelief: pay.personalRelief,
+      resident: pay.resident ?? true,
+      employment: pay.employmentType ?? 'primary',
+      disabilityExempt: Boolean(pay.disabilityCertificate),
+      // What the employee pays each month, whole: not pro-rated for part of a month, like their other deductions.
+      postRetirementMedicalMinor: pay.postRetirementMedical ?? 0,
+      mortgageInterestMinor: pay.mortgageInterest ?? 0,
     },
     pack,
   );
@@ -112,8 +141,12 @@ export function workOutLine(
     tax: {
       taxablePay: result.taxablePay, bands: result.taxBands, before: result.taxBeforeRelief, personalRelief: result.personalRelief,
       insuranceRelief: result.insuranceRelief, paye: result.paye, deductionsBeforeTax: result.deductionsBeforeTax,
+      resident: result.resident, employment: result.employment, pension: result.pensionDeduction, postRetirementMedical: result.postRetirementMedical,
+      mortgageInterest: result.mortgageInterest, disabilityExemption: result.disabilityExemption,
+      disabilityCertificate: pay.disabilityCertificate ?? null,
     },
     nssf: result.nssf,
+    ...(tier2ContractedOut && pack.nssf.tier2MayBeContractedOut ? { nssfToScheme: result.nssf.tier2 * 2 } : {}),
     employer: { nssf: result.nssf.employer, housingLevy: result.housingLevy.employer, nita: result.nita },
     helb: of('helb'),
     advances: of('advance'),
@@ -158,8 +191,9 @@ const presentLine = (l: LineRow) => ({
   otherDeductions: Number(l.other_deductions_minor), net: Number(l.net_minor), detail: l.detail,
 });
 
-function totalsOf(lines: LineRow[]): PayrollTotals & { employees: number } {
+function totalsOf(lines: LineRow[], pack: PayrollRulePack): PayrollTotals & { employees: number; nssfToScheme: number; housingLevyRounding: number } {
   const sum = (f: (l: LineRow) => number) => lines.reduce((t, l) => t + f(l), 0);
+  const levy = sum((l) => Number(l.levy_employee_minor) + Number(l.levy_employer_minor));
   return {
     employees: lines.length,
     gross: sum((l) => Number(l.gross_minor)),
@@ -174,6 +208,9 @@ function totalsOf(lines: LineRow[]): PayrollTotals & { employees: number } {
     advances: sum((l) => l.detail.advances),
     otherDeductions: sum((l) => l.detail.otherDeductions),
     netPay: sum((l) => Number(l.net_minor)),
+    nssfToScheme: sum((l) => l.detail.nssfToScheme ?? 0),
+    // The housing levy return is paid in whole shillings, rounded up; nobody's own amount changes.
+    housingLevyRounding: housingLevyReturnTotal(levy, pack) - levy,
   };
 }
 
@@ -188,9 +225,10 @@ function runVersion(run: Pick<RunRow, 'period' | 'pay_date' | 'rule_pack'>, line
     l.nita_minor, l.taxable_minor, l.paye_minor, l.other_deductions_minor, l.net_minor,
     l.detail.earnings.map((e) => [e.label, e.amount]), l.detail.deductions.map((d) => [d.label, d.kind, d.amount]),
     l.detail.days ? [l.detail.days.from, l.detail.days.to, l.detail.days.worked, l.detail.days.inMonth] : null,
+    [l.detail.tax.resident ?? null, l.detail.tax.employment ?? null, l.detail.tax.disabilityExemption ?? 0, l.detail.tax.postRetirementMedical ?? 0, l.detail.tax.mortgageInterest ?? 0, l.detail.nssfToScheme ?? 0],
   ]);
   const extras = [...items].sort((a, b) => a.id.localeCompare(b.id)).map((i) => [i.id, i.employee_id, i.kind, i.amount_minor]);
-  return createHash('sha256').update(JSON.stringify([run.period, run.pay_date, run.rule_pack, figures, extras, totalsOf(lines)])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([run.period, run.pay_date, run.rule_pack, figures, extras, totalsOf(lines, rulePackFor(run.period))])).digest('hex');
 }
 
 async function itemsOf(sql: Sql, runId: string) {
@@ -204,11 +242,14 @@ async function payableEmployees(sql: Sql, period: string) {
     id: string; employee_number: string; full_name: string; kra_pin: string | null; nssf_number: string | null; shif_number: string | null; id_number: string | null;
     job_title: string | null; division: string | null; pay_method: string | null; bank_name: string | null; bank_account: string | null; mpesa_phone: string | null;
     start_date: string; end_date: string | null; left_on: string | null; status: string;
-    basic: string | null; allowances: PayItem[] | null; deductions: PayDeduction[] | null; personal_relief: boolean | null;
+    basic: string | null; allowances: PayItem[] | null; deductions: PayDeduction[] | null; resident: boolean | null; employment_type: EmploymentType | null;
+    disability_cert_number: string | null; disability_cert_expires: string | null; post_retirement_medical: string | null; mortgage_interest: string | null;
   }>(
     `select e.id, e.employee_number, e.full_name, e.kra_pin, e.nssf_number, e.shif_number, e.id_number, e.job_title, e.division, e.pay_method, e.bank_name,
             e.bank_account, e.mpesa_phone, e.start_date::text as start_date, e.end_date::text as end_date, e.left_on::text as left_on, e.status,
-            p.basic_salary_minor::text as basic, p.allowances, p.deductions, p.personal_relief
+            p.basic_salary_minor::text as basic, p.allowances, p.deductions, p.resident, p.employment_type, p.disability_cert_number,
+            p.disability_cert_expires::text as disability_cert_expires, p.post_retirement_medical_minor::text as post_retirement_medical,
+            p.mortgage_interest_minor::text as mortgage_interest
        from employees e left join employee_pay p on p.employee_id = e.id
       where e.start_date <= $2::date and (e.status <> 'left' or e.left_on >= $1::date) and (e.end_date is null or e.end_date >= $1::date)
       order by e.full_name`,
@@ -228,6 +269,9 @@ async function writeLines(sql: Sql, actor: Actor, run: { id: string; period: str
   );
   const skipped: { number: string; name: string; why: string }[] = [];
   const notes: { number: string; name: string; note: string }[] = [];
+  const contractedOut = (await getPayrollSettings(sql)).nssfTier2ContractedOut;
+  // A run worked out again follows the rule pack of the day, and says which (drafts only: the database refuses the rest).
+  await sql.query(`update pay_runs set rule_pack = $2 where id = $1::uuid and rule_pack <> $2`, [run.id, pack.id]);
   if (onlyEmployee) await sql.query(`delete from pay_run_lines where run_id = $1::uuid and employee_id = $2::uuid`, [run.id, onlyEmployee]);
   else await sql.query(`delete from pay_run_lines where run_id = $1::uuid`, [run.id]);
   for (const e of employees) {
@@ -244,9 +288,20 @@ async function writeLines(sql: Sql, actor: Actor, run: { id: string; period: str
       notes.push({ number: e.employee_number, name: e.full_name, note: `Part of the month (${why}): basic pay and allowances are for ${days.worked} of ${days.inMonth} days, before tax.` });
     }
     if (!e.kra_pin) notes.push({ number: e.employee_number, name: e.full_name, note: 'No KRA PIN on record: the PAYE return needs one.' });
+    // A disability exemption counts only while the certificate is valid to the end of the month being paid.
+    const certificateValid = Boolean(e.disability_cert_number && e.disability_cert_expires && e.disability_cert_expires >= periodEnd(run.period));
+    if (e.disability_cert_number && !certificateValid) {
+      notes.push({ number: e.employee_number, name: e.full_name, note: `Their disability exemption certificate ran out on ${e.disability_cert_expires}, so no exemption is given this month. Record the renewed certificate, then work the run out again.` });
+    }
+    if (e.employment_type === 'secondary') notes.push({ number: e.employee_number, name: e.full_name, note: 'A second job: taxed at 35% of taxable pay with no personal relief, as KRA’s P10 return does. An accountant is still to confirm this rule.' });
+    if (e.resident === false) notes.push({ number: e.employee_number, name: e.full_name, note: 'Not resident in Kenya for tax: no personal relief.' });
     if (onlyEmployee && e.id !== onlyEmployee) continue;
     const mine = items.filter((i) => i.employee_id === e.id).map((i) => ({ kind: i.kind, label: i.label, amount: Number(i.amount_minor) }));
-    const w = workOutLine({ basic: Number(e.basic), allowances: e.allowances ?? [], deductions: e.deductions ?? [], personalRelief: e.personal_relief ?? true }, mine, pack, days);
+    const w = workOutLine({
+      basic: Number(e.basic), allowances: e.allowances ?? [], deductions: e.deductions ?? [], resident: e.resident ?? true, employmentType: e.employment_type ?? 'primary',
+      disabilityCertificate: certificateValid ? e.disability_cert_number : null,
+      postRetirementMedical: Number(e.post_retirement_medical ?? 0), mortgageInterest: Number(e.mortgage_interest ?? 0),
+    }, mine, pack, days, contractedOut);
     const snapshot = {
       number: e.employee_number, name: e.full_name, kraPin: e.kra_pin, nssfNumber: e.nssf_number, shifNumber: e.shif_number, idNumber: e.id_number,
       jobTitle: e.job_title, division: e.division, payMethod: e.pay_method,
@@ -262,7 +317,7 @@ async function writeLines(sql: Sql, actor: Actor, run: { id: string; period: str
     );
   }
   const lines = await linesOf(sql, run.id);
-  await sql.query(`update pay_runs set totals = $2::jsonb where id = $1::uuid`, [run.id, JSON.stringify({ ...totalsOf(lines), skipped, notes })]);
+  await sql.query(`update pay_runs set totals = $2::jsonb where id = $1::uuid`, [run.id, JSON.stringify({ ...totalsOf(lines, pack), skipped, notes })]);
   return { lines, skipped, notes };
 }
 
@@ -277,9 +332,12 @@ function owedFrom(totals: Partial<PayrollTotals>, paid: Map<string, number>) {
   const owed: Record<PayrollPaymentKind, number> = {
     net_pay: totals.netPay ?? 0,
     paye: totals.paye ?? 0,
-    nssf: (totals.nssfEmployee ?? 0) + (totals.nssfEmployer ?? 0),
+    // Contracted-out Tier II is owed to the approved scheme, not to NSSF.
+    nssf: (totals.nssfEmployee ?? 0) + (totals.nssfEmployer ?? 0) - (totals.nssfToScheme ?? 0),
+    pension_scheme: totals.nssfToScheme ?? 0,
     shif: totals.shif ?? 0,
-    housing_levy: (totals.housingLevyEmployee ?? 0) + (totals.housingLevyEmployer ?? 0),
+    // The return's total, in whole shillings (rounded up).
+    housing_levy: (totals.housingLevyEmployee ?? 0) + (totals.housingLevyEmployer ?? 0) + (totals.housingLevyRounding ?? 0),
     nita: totals.nita ?? 0,
     helb: totals.helb ?? 0,
   };
@@ -304,7 +362,8 @@ export function runParts(t: Partial<PayrollTotals>) {
   return {
     netPay: t.netPay ?? 0, paye: t.paye ?? 0, nssf: t.nssfEmployee ?? 0, shif: t.shif ?? 0, housingLevy: t.housingLevyEmployee ?? 0,
     helb: t.helb ?? 0, advances: t.advances ?? 0, otherDeductions: t.otherDeductions ?? 0,
-    employer: { nssf: t.nssfEmployer ?? 0, housingLevy: t.housingLevyEmployer ?? 0, nita: t.nita ?? 0 },
+    // The employer bears the rounding of the housing levy return (under a shilling).
+    employer: { nssf: t.nssfEmployer ?? 0, housingLevy: (t.housingLevyEmployer ?? 0) + (t.housingLevyRounding ?? 0), nita: t.nita ?? 0 },
   };
 }
 
@@ -327,10 +386,11 @@ export async function listPayRuns(sql: Sql, deps: Deps, actor: Actor) {
     runs: rows.map((r) => {
       const mine = new Map(paid.filter((p) => p.run_id === r.id).map((p) => [p.kind, Number(p.v)]));
       const owed = r.status === 'approved' ? owedFrom(r.totals, mine) : [];
+      // The earliest date anything from the run is due: the 9th. The housing levy follows on its ninth working day.
       const due = payrollDueDates(r.period, rulePackFor(r.period));
       return {
         id: r.id, period: r.period, payDate: r.pay_date, status: r.status, employees: r.totals.employees ?? 0, gross: r.totals.gross ?? 0, netPay: r.totals.netPay ?? 0,
-        employerCost: (r.totals.nssfEmployer ?? 0) + (r.totals.housingLevyEmployer ?? 0) + (r.totals.nita ?? 0),
+        employerCost: (r.totals.nssfEmployer ?? 0) + (r.totals.housingLevyEmployer ?? 0) + (r.totals.housingLevyRounding ?? 0) + (r.totals.nita ?? 0),
         stillToPay: owed.reduce((t, o) => t + o.left, 0), statutoryDue: due.paye,
         parts: runParts(r.totals),
       };
@@ -353,6 +413,10 @@ export async function getPayRun(sql: Sql, deps: Deps, actor: Actor, id: string) 
   const extras = r.totals as { skipped?: unknown[]; notes?: unknown[] };
   const canApprove = actor.can('payroll', 'approve');
   const ownRun = r.prepared_by === actor.userId;
+  // An approved run shows what was posted: a run approved before the levy was rounded has no rounding.
+  const worked = totalsOf(lines, pack);
+  const totals = r.status === 'approved' ? { ...worked, housingLevyRounding: r.totals.housingLevyRounding ?? 0, nssfToScheme: r.totals.nssfToScheme ?? 0 } : worked;
+  const dueFor = (kind: PayrollPaymentKind) => (kind === 'net_pay' || kind === 'helb' || kind === 'pension_scheme' ? null : due[kind]);
   const sole = canApprove && ownRun && r.status === 'draft' ? (await otherApprovers(sql, actor)) === 0 && actor.isOwner : false;
   return {
     run: {
@@ -362,12 +426,12 @@ export async function getPayRun(sql: Sql, deps: Deps, actor: Actor, id: string) 
       version: runVersion(r, lines, items),
     },
     rulePack: rulePackNote(pack),
-    totals: totalsOf(lines),
+    totals,
     lines: lines.map(presentLine),
     items: items.map((i) => ({ id: i.id, employeeId: i.employee_id, kind: i.kind, label: i.label, amount: Number(i.amount_minor) })),
     skipped: extras.skipped ?? [],
     notes: extras.notes ?? [],
-    owed: r.status === 'approved' ? owedFrom(r.totals, paid).map((o) => ({ ...o, dueDate: o.kind === 'net_pay' || o.kind === 'helb' ? null : due[o.kind] })) : [],
+    owed: r.status === 'approved' ? owedFrom(r.totals, paid).map((o) => ({ ...o, dueDate: dueFor(o.kind) })) : [],
     payments: payments.map((p) => ({ id: p.id, kind: p.kind, name: PAYMENT_NAMES[p.kind], date: p.payment_date, channel: p.channel, reference: p.reference, amount: Number(p.amount_minor) })),
     can: {
       change: r.status === 'draft' && actor.can('payroll', 'create'),
@@ -507,7 +571,7 @@ export async function approvePayRun(sql: Sql, deps: Deps, actor: Actor, id: stri
   if (lines.length === 0) throw unprocessable('NOBODY_TO_PAY', 'This pay run has nobody in it');
   const short = lines.find((l) => Number(l.net_minor) < 0);
   if (short) throw unprocessable('NEGATIVE_NET_PAY', `${short.employee.name}’s deductions are more than their pay this month. Lower a deduction before approving.`);
-  const totals = totalsOf(lines);
+  const totals = totalsOf(lines, rulePackFor(r.period));
   const { employees: _n, ...forJournal } = totals;
   const ledger = await ledgerFor(sql, actor.companyId);
   let entryId: string;
@@ -533,7 +597,7 @@ export async function approvePayRun(sql: Sql, deps: Deps, actor: Actor, id: stri
 export async function recordPayrollPayment(sql: Sql, deps: Deps, actor: Actor, id: string, input: { kind?: string; date?: string; channel?: string; reference?: string | null; amount?: number }) {
   if (!actor.can('payroll', 'approve')) throw forbidden('Only people who approve payroll can record paying it. Ask the owner.');
   const kind = input?.kind as PayrollPaymentKind;
-  if (!PAYMENT_KINDS.includes(kind)) throw badRequest('INVALID_PAYMENT', 'Choose what was paid: net pay, PAYE, NSSF, SHIF, the housing levy, NITA or HELB');
+  if (!PAYMENT_KINDS.includes(kind)) throw badRequest('INVALID_PAYMENT', 'Choose what was paid: net pay, PAYE, NSSF, the pension scheme, SHIF, the housing levy, NITA or HELB');
   const date = assertDate(input?.date, 'Payment date');
   if (date > kenyaDate(deps.now())) throw badRequest('INVALID_DATE', 'A payment can’t be dated in the future');
   const channel = input?.channel;
@@ -609,15 +673,31 @@ export function csvCell(value: string | number | null | undefined): string {
 const csv = (rows: (string | number | null | undefined)[][]) => `${rows.map((r) => r.map(csvCell).join(',')).join('\r\n')}\r\n`;
 const money = (minor: number) => (minor / 100).toFixed(2);
 
-export const RETURN_KINDS = ['paye', 'shif', 'nssf'] as const;
+export const RETURN_KINDS = ['paye', 'shif', 'nssf', 'housing_levy'] as const;
 export type ReturnKind = (typeof RETURN_KINDS)[number];
 
+/** The header row of the PAYE (P10) file: sheet B of KRA's simplified PAYE return, field by field. */
+export const P10_COLUMNS = [
+  'PIN of Employee', 'Name of Employee', 'Residential Status', 'Type of Employee', 'Person with Disability', 'Exemption Certificate Number', 'Total Cash Pay',
+  'Value of Car Benefit', 'Meals', 'Non-Cash Benefits', 'Value of Housing', 'Other Benefits', 'SHIF', 'NSSF and Pension Contributions', 'Post Retirement Medical Fund',
+  'Mortgage Interest', 'Affordable Housing Levy', 'Exemption for Persons with Disability', 'Taxable Pay', 'Tax Payable', 'Personal Relief', 'Insurance Relief',
+  'PAYE Tax (Self Assessed)',
+] as const;
+/** The header row of the housing levy file: sheet M of KRA's P10 workbook (v26.0.9, read 17 Dec 2026). */
+export const HOUSING_LEVY_COLUMNS = ['Member Number (ID Number)', 'Member Name', 'KRA PIN', 'Gross Salary', 'Basic Salary', 'Member Contribution - Housing Levy (A)', 'Employer Contribution (B)', 'Total Contribution (A+B) (Ksh)'] as const;
+
 /**
- * Files to help fill in the monthly returns. TO VERIFY, all three: the build agent could not read
- * the official upload templates on 10 Dec 2026.
+ * Files to help fill in the monthly returns. TO VERIFY, all of them: the official upload templates
+ * were not all read (10 and 17 Dec 2026).
  *  - paye: the fields of Sheet B (employee details) of KRA's PAYE return, in the order KRA's
- *    "Step by step guide for the simplified PAYE return" walks through them (read 10 Dec 2026). The
+ *    "Step by step guide for the simplified PAYE return" walks through them (read 10 and 17 Dec 2026). The
  *    guide does not print the sheet's header row, and iTax's own CSV import has its own layout.
+ *    Residential status, type of employee and disability are the employee's own (0025); the words are
+ *    the ones KRA's P10 workbook uses ("Resident", "Non-Resident", "Primary Employee", "Secondary
+ *    Employee"). The exemption certificate number and the exemption amount are from the workbook's
+ *    sheet C (persons with disability); where the simplified sheet puts them was not seen.
+ *  - housing_levy: sheet M of KRA's P10 workbook v26.0.9 (read 17 Dec 2026): one row a person with
+ *    their own amounts to the cent, and the "Sum of Total Contribution" rounded UP to the shilling.
  *  - shif: the fields a SHA employer schedule row holds according to a third-party guide
  *    (paybillke.com, read 10 Dec 2026): ID, names, gross pay, contribution, period. Not the portal's template.
  *  - nssf: the usual employer return fields (payroll number, names, ID, KRA PIN, NSSF number, gross
@@ -633,12 +713,26 @@ export async function payrollReturn(sql: Sql, actor: Actor, runId: string, kind:
   let rows: (string | number | null)[][];
   if (kind === 'paye') {
     rows = [
-      ['PIN of Employee', 'Name of Employee', 'Residential Status', 'Type of Employee', 'Person with Disability', 'Total Cash Pay', 'Value of Car Benefit', 'Meals', 'Non-Cash Benefits',
-        'Value of Housing', 'Other Benefits', 'SHIF', 'NSSF and Pension Contributions', 'Post Retirement Medical Fund', 'Mortgage Interest', 'Affordable Housing Levy',
-        'Taxable Pay', 'Tax Payable', 'Personal Relief', 'Insurance Relief', 'PAYE Tax (Self Assessed)'],
-      ...lines.map((l) => [l.employee.kraPin, l.employee.name, 'Resident', l.detail.tax.personalRelief > 0 || l.detail.tax.before === 0 ? 'Primary Employee' : 'Secondary Employee', 'No',
-        money(Number(l.gross_minor)), '0.00', '0.00', '0.00', '0.00', '0.00', money(Number(l.shif_minor)), money(Number(l.nssf_employee_minor)), '0.00', '0.00',
-        money(Number(l.levy_employee_minor)), money(Number(l.taxable_minor)), money(l.detail.tax.before), money(l.detail.tax.personalRelief), money(l.detail.tax.insuranceRelief), money(Number(l.paye_minor))]),
+      [...P10_COLUMNS],
+      ...lines.map((l) => {
+        const t = l.detail.tax;
+        // A line worked out before rule pack 2026.03 has no type: a second job then showed only as "no personal relief".
+        const secondary = t.employment ? t.employment === 'secondary' : !(t.personalRelief > 0 || t.before === 0);
+        return [l.employee.kraPin, l.employee.name, t.resident === false ? 'Non-Resident' : 'Resident', secondary ? 'Secondary Employee' : 'Primary Employee',
+          t.disabilityCertificate ? 'Yes' : 'No', t.disabilityCertificate ?? '', money(Number(l.gross_minor)), '0.00', '0.00', '0.00', '0.00', '0.00',
+          money(Number(l.shif_minor)), money(Number(l.nssf_employee_minor)), money(t.postRetirementMedical ?? 0), money(t.mortgageInterest ?? 0),
+          money(Number(l.levy_employee_minor)), money(t.disabilityExemption ?? 0), money(Number(l.taxable_minor)), money(t.before), money(t.personalRelief),
+          money(t.insuranceRelief), money(Number(l.paye_minor))];
+      }),
+    ];
+  } else if (kind === 'housing_levy') {
+    const total = lines.reduce((sum, l) => sum + Number(l.levy_employee_minor) + Number(l.levy_employer_minor), 0);
+    rows = [
+      [...HOUSING_LEVY_COLUMNS],
+      ...lines.map((l) => [l.employee.idNumber, l.employee.name, l.employee.kraPin, money(Number(l.gross_minor)), money(Number(l.basic_minor)), money(Number(l.levy_employee_minor)),
+        money(Number(l.levy_employer_minor)), money(Number(l.levy_employee_minor) + Number(l.levy_employer_minor))]),
+      // What is paid: the total in whole shillings, rounded up (the employer bears the difference).
+      ['Sum of Total Contribution', '', '', '', '', '', '', money(housingLevyReturnTotal(total, rulePackFor(r.period)))],
     ];
   } else if (kind === 'shif') {
     rows = [
@@ -648,32 +742,42 @@ export async function payrollReturn(sql: Sql, actor: Actor, runId: string, kind:
   } else {
     rows = [
       ['Payroll Number', 'Name of Employee', 'ID Number', 'KRA PIN', 'NSSF Number', 'Gross Pay', 'Employee Tier I', 'Employee Tier II', 'Employer Tier I', 'Employer Tier II', 'Total Contribution', 'Period'],
-      ...lines.map((l) => [l.employee.number, l.employee.name, l.employee.idNumber, l.employee.kraPin, l.employee.nssfNumber, money(Number(l.gross_minor)), money(l.detail.nssf.tier1), money(l.detail.nssf.tier2),
-        money(l.detail.nssf.tier1), money(l.detail.nssf.tier2), money(Number(l.nssf_employee_minor) + Number(l.nssf_employer_minor)), l.period]),
+      // Tier II contracted out to an approved scheme stays off NSSF's return: it is paid to the scheme.
+      ...lines.map((l) => {
+        const tier2 = (l.detail.nssfToScheme ?? 0) > 0 ? 0 : l.detail.nssf.tier2;
+        return [l.employee.number, l.employee.name, l.employee.idNumber, l.employee.kraPin, l.employee.nssfNumber, money(Number(l.gross_minor)), money(l.detail.nssf.tier1), money(tier2),
+          money(l.detail.nssf.tier1), money(tier2), money(Number(l.nssf_employee_minor) + Number(l.nssf_employer_minor) - (l.detail.nssfToScheme ?? 0)), l.period];
+      }),
     ];
   }
   // Who took a file of everyone's pay and ID numbers, and when.
   await audit(sql, actor, 'payroll.return_exported', 'pay_run', runId, { period: r.period, kind, employees: lines.length });
-  return { filename: `${kind}-return-${r.period}.csv`, csv: csv(rows), toVerify: true };
+  return { filename: `${kind.replace('_', '-')}-return-${r.period}.csv`, csv: csv(rows), toVerify: true };
 }
 
-/** For Home's tax calendar: what approved pay runs still owe KRA, NSSF and SHA, by due date. Only for payroll:view. */
-export async function payrollDueByDate(sql: Sql, actor: Actor): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
+/**
+ * For Home's tax calendar: what approved pay runs still owe KRA, NSSF and SHA, by due date. The
+ * housing levy has its own date (the ninth working day), so it is kept apart. Only for payroll:view.
+ */
+export async function payrollDueByDate(sql: Sql, actor: Actor): Promise<{ payrollTax: Map<string, number>; housingLevy: Map<string, number> }> {
+  const out = { payrollTax: new Map<string, number>(), housingLevy: new Map<string, number>() };
   if (!actor.can('payroll', 'view')) return out;
   const { rows } = await sql.query<{ id: string; period: string; totals: Partial<PayrollTotals> }>(`select id, period, totals from pay_runs where status = 'approved' order by period desc limit 6`);
   if (rows.length === 0) return out;
   const { rows: paid } = await sql.query<{ run_id: string; kind: string; v: string }>(`select run_id, kind, sum(amount_minor)::text as v from payroll_payments group by 1, 2`);
   for (const r of rows) {
-    let due: string;
+    let due: ReturnType<typeof payrollDueDates>;
     try {
-      due = payrollDueDates(r.period, rulePackFor(r.period)).paye;
+      due = payrollDueDates(r.period, rulePackFor(r.period));
     } catch {
       continue;
     }
-    const left = owedFrom(r.totals, new Map(paid.filter((p) => p.run_id === r.id).map((p) => [p.kind, Number(p.v)])))
-      .filter((o) => o.kind !== 'net_pay' && o.kind !== 'helb').reduce((t, o) => t + o.left, 0);
-    if (left > 0) out.set(due, (out.get(due) ?? 0) + left);
+    const owed = owedFrom(r.totals, new Map(paid.filter((p) => p.run_id === r.id).map((p) => [p.kind, Number(p.v)])));
+    const left = (kinds: string[]) => owed.filter((o) => kinds.includes(o.kind)).reduce((t, o) => t + o.left, 0);
+    const taxes = left(['paye', 'shif', 'nssf', 'nita']);
+    const levy = left(['housing_levy']);
+    if (taxes > 0) out.payrollTax.set(due.paye, (out.payrollTax.get(due.paye) ?? 0) + taxes);
+    if (levy > 0) out.housingLevy.set(due.housing_levy, (out.housingLevy.get(due.housing_levy) ?? 0) + levy);
   }
   return out;
 }

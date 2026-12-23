@@ -1,3 +1,4 @@
+import { LedgerError, nthKenyanWorkingDay } from '@axyon/ledger';
 import { payrollDueByDate } from './payroll.js';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
@@ -6,7 +7,11 @@ import type { Actor } from './permissions.js';
 import { crmFollowUpsDue } from './crm.js';
 import { rolesReviewDue } from './roles.js';
 import { limitChangesWaiting } from './limits.js';
+import { etimsAttention } from './etims.js';
+import { purchasingWaiting } from './purchasing.js';
+import { countsWaiting } from './stock.js';
 import { readyDraftsSummary } from './recurring.js';
+import { assetAttention } from './assets.js';
 
 /**
  * Everything the Home page shows, in one request, cut to what this person may see.
@@ -44,9 +49,23 @@ export interface Deadline {
   date: string;
   days: number;
   title: string;
-  kind: 'payroll_tax' | 'vat' | 'instalment_tax';
+  kind: 'payroll_tax' | 'housing_levy' | 'vat' | 'instalment_tax';
   /** Still owed from approved pay runs on this date. Only sent to people who may see payroll. */
   amount?: number;
+}
+
+/**
+ * The day the housing levy for the month before `ym` is due: the ninth working day, counting neither
+ * weekends nor Kenyan public holidays (Affordable Housing Act 2024; the list in the ledger's
+ * kenya-holidays.ts). For a year the holiday list does not cover yet, the 9th: always early enough.
+ */
+export function housingLevyDueIn(ym: string): string {
+  try {
+    return nthKenyanWorkingDay(ym, 9);
+  } catch (err) {
+    if (err instanceof LedgerError) return `${ym}-09`;
+    throw err;
+  }
 }
 
 /** Kenyan statutory dates in the next `horizon` days (December year end assumed for instalment tax). */
@@ -57,7 +76,8 @@ export function taxCalendar(today: string, vatRegistered: boolean, horizon = 45)
     const ym = m.slice(0, 7);
     const month = Number(ym.slice(5, 7));
     const candidates: Deadline[] = [
-      { date: `${ym}-09`, days: 0, title: 'PAYE, SHIF, NSSF, housing levy and NITA', kind: 'payroll_tax' },
+      { date: `${ym}-09`, days: 0, title: 'PAYE, SHIF, NSSF and NITA', kind: 'payroll_tax' },
+      { date: housingLevyDueIn(ym), days: 0, title: 'Housing levy (ninth working day)', kind: 'housing_levy' },
     ];
     if (vatRegistered) candidates.push({ date: `${ym}-20`, days: 0, title: 'VAT return and payment', kind: 'vat' });
     if ([4, 6, 9, 12].includes(month)) candidates.push({ date: `${ym}-20`, days: 0, title: 'Instalment tax', kind: 'instalment_tax' });
@@ -70,10 +90,13 @@ export function taxCalendar(today: string, vatRegistered: boolean, horizon = 45)
   return out.sort((a, b) => a.days - b.days);
 }
 
-/** Put what approved pay runs still owe on the 9th it is due, for people who may see payroll. */
+/** Put what approved pay runs still owe on the day it is due, for people who may see payroll. */
 async function calendarWithPayroll(sql: Sql, actor: Actor, calendar: Deadline[]): Promise<Deadline[]> {
   const due = await payrollDueByDate(sql, actor);
-  return due.size === 0 ? calendar : calendar.map((d) => (d.kind === 'payroll_tax' && due.has(d.date) ? { ...d, amount: due.get(d.date)! } : d));
+  return calendar.map((d) => {
+    const amount = d.kind === 'payroll_tax' ? due.payrollTax.get(d.date) : d.kind === 'housing_levy' ? due.housingLevy.get(d.date) : undefined;
+    return amount ? { ...d, amount } : d;
+  });
 }
 
 export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
@@ -263,6 +286,18 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   // A change to an approval limit waiting for this person's co-signature.
   const limitChanges = await limitChangesWaiting(sql, actor);
   if (limitChanges > 0) attention.push({ kind: 'limit_change_waiting', tone: 'warning', count: limitChanges });
+  // Invoices and credit notes that haven't reached KRA through eTIMS.
+  attention.push(...(await etimsAttention(sql, deps, actor)));
+  // Stock and purchase orders (0028), for a company that holds goods: what waits for this person, never their own.
+  if (actor.can('purchasing', 'approve')) {
+    const waits = await purchasingWaiting(sql, actor);
+    if (waits.orders > 0) attention.push({ kind: 'orders_to_approve', tone: 'warning', count: waits.orders });
+    if (waits.bills > 0) attention.push({ kind: 'bills_to_match', tone: 'warning', count: waits.bills });
+  }
+  const counts = await countsWaiting(sql, actor);
+  if (counts > 0) attention.push({ kind: 'stock_counts_waiting', tone: 'warning', count: counts });
+  // Insurance, inspection, service and warranty dates coming up, and disposals waiting for approval (Assets).
+  attention.push(...(await assetAttention(sql, actor, today)));
 
   return {
     today,
@@ -285,8 +320,9 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
  */
 export const ATTENTION_ORDER = [
   'payments_review', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
-  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting',
-  'due_soon', 'quotes_accepted', 'recurring_drafts', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
+  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting',
+  'orders_to_approve', 'bills_to_match', 'stock_counts_waiting',
+  'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'depreciation_ready', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
 ] as const;
 
 /** One item per kind (the first wins), red before amber, then in ATTENTION_ORDER. */

@@ -18,6 +18,9 @@ export function EmployeeForm({ companyId, employee, divisions, onSaved, onCancel
   const [f, setF] = useState<Draft>(() => blank(employee));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set when the API refuses to mark someone as left because they still hold company equipment.
+  const [holds, setHolds] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
   const set = (patch: Partial<Draft>) => setF((cur) => ({ ...cur, ...patch }));
   const kin = (patch: Partial<Draft['nextOfKin']>) => setF((cur) => ({ ...cur, nextOfKin: { ...cur.nextOfKin, ...patch } }));
   const text = (k: keyof Employee) => ((f[k] as string | null | undefined) ?? '');
@@ -28,10 +31,12 @@ export function EmployeeForm({ companyId, employee, divisions, onSaved, onCancel
     setBusy(true);
     setError(null);
     try {
-      const body = { ...f, number: employee ? undefined : f.number || undefined, account: undefined, id: undefined };
+      const equipmentOverride = holds && overrideReason.trim() ? { reason: overrideReason.trim() } : undefined;
+      const body = { ...f, number: employee ? undefined : f.number || undefined, account: undefined, id: undefined, equipmentOverride };
       const saved = await api<EmployeeDetail>(`/v1/companies/${companyId}/people/employees${employee ? `/${employee.id}` : ''}`, { method: employee ? 'PUT' : 'POST', body });
       onSaved(saved);
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'HOLDS_EQUIPMENT') setHolds(true);
       setError(err instanceof ApiError ? err.message : 'Could not save. Try again.');
     } finally {
       setBusy(false);
@@ -125,6 +130,13 @@ export function EmployeeForm({ companyId, employee, divisions, onSaved, onCancel
             {f.status === 'left' && field('Why they left', 'leftReason', { maxLength: 300, required: true, placeholder: 'Resigned, contract ended…' })}
           </div>
           {f.status === 'left' && <p className="small muted">Their record, payslips and leave history are kept. Nobody is ever deleted.</p>}
+          {f.status === 'left' && holds && (
+            <label className="field">
+              <span className="label">Go ahead anyway (the company’s owner only): why?</span>
+              <input className="input" maxLength={300} value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} placeholder="They are buying the laptop; invoice to follow" />
+              <span className="hint">Better: take the equipment back first, under Company equipment on their record. A reason given here is kept with the owner’s name.</span>
+            </label>
+          )}
         </>
       )}
 

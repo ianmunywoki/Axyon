@@ -7,10 +7,12 @@ import { useState } from 'react';
 import { BackLink } from '@/components/Connected';
 import { DocTimeline } from '@/components/DocTimeline';
 import { ErrorNote } from '@/components/ErrorNote';
+import { EtimsCard } from '@/components/EtimsCard';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
 import { ShareDialog } from '@/components/ShareDialog';
 import { useCompany } from '@/components/Shell';
 import type { CreditNoteDetail } from '@/lib/api';
+import { docEtims } from '@/lib/etims';
 import { issuedAs } from '@/lib/issued';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
@@ -52,6 +54,10 @@ export default function CreditNotePage() {
             <Link className="btn" href={`${base}/credit-notes/${n.id}/print`} target="_blank" rel="noopener"><Printer size={16} aria-hidden /> PDF or print</Link>
           </div>
         </section>
+        {n.etims && (
+          <EtimsCard companyId={companyId} kind="credit_note" docId={n.id} number={n.number} etims={n.etims}
+            canSend={can('invoices:create')} canRecord={can('invoices:edit')} onChange={reload} />
+        )}
         <section className="stack" style={{ gap: 10 }}>
           <h2 className="heading">Activity</h2>
           <DocTimeline events={n.timeline} base={base} kind="credit_note" />

@@ -423,7 +423,7 @@ export interface JournalInput {
  * Accounts that hold money or mirror documents. A manual journal touching them can hide a cash
  * shortfall or write off what a client owes, so it needs a second person unless the owner posts it.
  */
-export const CONTROL_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1035', '1100', '1140', '1145', '1150', '1160', '2000', '2100', '2105', '2110', '2115']);
+export const CONTROL_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1035', '1100', '1140', '1145', '1150', '1160', '2000', '2025', '2030', '2100', '2105', '2110', '2115']);
 /** Axyon's starting journal limit (KES 250,000); each company's own is in services/limits.ts. */
 export const JOURNAL_APPROVAL_LIMIT = DEFAULT_LIMITS.journal;
 
@@ -814,7 +814,9 @@ export async function cashFlow(sql: Sql, deps: Deps, actor: Actor, opts: { from?
       where ${CASH} group by a.code, a.name order by a.code`,
     [to],
   );
-  const LABEL: Record<string, string> = { receipt: 'clients', bill_payment: 'suppliers', settlement: 'transfers', transfer: 'transfers', payroll: 'payroll' };
+  // Gate 2's sources (0027): a refund goes back to a client; other money in and bank charges are "other";
+  // credit used on an invoice moves no cash, so it never reaches here.
+  const LABEL: Record<string, string> = { receipt: 'clients', refund: 'clients', bill_payment: 'suppliers', settlement: 'transfers', transfer: 'transfers', payroll: 'payroll', other_receipt: 'other', bank_charge: 'other' };
   const months = new Map<string, { month: string; clients: number; suppliers: number; payroll: number; transfers: number; other: number; in: number; out: number }>();
   for (let m = from.slice(0, 7); m <= to.slice(0, 7); ) {
     months.set(m, { month: m, clients: 0, suppliers: 0, payroll: 0, transfers: 0, other: 0, in: 0, out: 0 });

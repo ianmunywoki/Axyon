@@ -4,6 +4,7 @@ import { CircleCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { FileSpaceCard } from '@/components/FileSpaceCard';
+import { GoodsCard } from '@/components/GoodsCard';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type BrandControl, type CompanyDetails } from '@/lib/api';
 import { useApi } from '@/lib/useApi';
@@ -119,6 +120,7 @@ export default function CompanyDetailsPage() {
           <p className="small muted">Only your company’s owners and admins can change these details.</p>
         )}
       </form>
+      <GoodsCard companyId={companyId} admin={admin} />
       {isOwner && <FileSpaceCard companyId={companyId} />}
     </main>
   );
