@@ -3,6 +3,7 @@ import type { Deps } from '../deps.js';
 import { catalogueKra } from './etims.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { audit, lockCompany } from './books.js';
+import { emailFree } from './contacts.js';
 import { assertCan, type Actor } from './permissions.js';
 import { EMAIL, KRA_PIN, assertAmount, isUuid, kenyaDate, optionalBool, optionalText } from './validate.js';
 
@@ -190,9 +191,14 @@ async function getClientRecord(sql: Sql, id: string): Promise<Client> {
 
 export async function updateClient(sql: Sql, actor: Actor, id: string, input: ClientInput): Promise<Client> {
   assertCan(actor, 'clients', 'edit');
+  if (!isUuid(id)) throw notFound('Client');
+  // Held while it is read and written, so a new main contact chosen meanwhile is never written over.
+  await sql.query(`select 1 from clients where id = $1::uuid for update`, [id]);
   const current = await getClientRecord(sql, id);
   const c = cleanClient(input ?? {}, current);
   await duplicatePin(sql, c.kraPin, id);
+  // The client's email is its main contact's (services/contacts.ts): never one another of its people already has.
+  if (c.email && c.email !== current.email) await emailFree(sql, id, c.email, 'primary');
   const archived = optionalBool(input?.archived, 'Archived') ?? current.archived;
   try {
     await sql.query(
