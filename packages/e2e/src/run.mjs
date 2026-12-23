@@ -1,7 +1,7 @@
 import { rmSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { dirOf, readPeople, Session, SETS, startApi, startWeb, stop, stopAll, writePeople } from './env.mjs';
-import { clickThrough, publicPages } from './click.mjs';
+import { clickThrough, homeNews, publicPages } from './click.mjs';
 import { findIds } from './pages.mjs';
 import { Report } from './report.mjs';
 import { setUp } from './setup.mjs';
@@ -40,6 +40,7 @@ try {
       const idsByRole = await findIds(sessions.Owner, sessions, base);
       const roles = opt.roles ? opt.roles.split(',') : Object.keys(data.people);
       if (set === 'plain') await publicPages({ set, owner: sessions.Owner, ids: idsByRole.Owner, base, report });
+      await homeNews({ set, goods: SETS[set].goods, idsByRole, sessions, base, report, roles });
       report.save();
       await clickThrough({ set, goods: SETS[set].goods, people: data.people, idsByRole, sessions, companyId: data.companyId, report, roles, workers: Number(opt.workers), all: opt.all });
     }
