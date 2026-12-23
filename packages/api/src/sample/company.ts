@@ -20,6 +20,7 @@ import { setLogo, updateDetails, updateLook } from '../services/settings.js';
 import { addDays, kenyaDate } from '../services/validate.js';
 import { SeedStop, actIn, assertSeedAllowed, sampleUser, type Owner, type SeedContext } from './kit.js';
 import { addModuleSamples } from './modules.js';
+import { addNoticeSamples } from './notices.js';
 import { addRecentActivity } from './recent.js';
 import { addWave1Samples } from './wave1.js';
 
@@ -122,6 +123,7 @@ async function topUps(ctx: SeedContext, sampleCompany: boolean, opts: SeedOption
   if (sampleCompany) {
     if (await addSalesSamples(ctx)) added.push('quotes, credit notes, certificates and an invitation');
     if (await addSpendSamples(ctx)) added.push('suppliers, bills and online payments');
+    if (await addNoticeSamples(ctx)) added.push('two notices on Home');
   }
   added.push(...(await addModuleSamples(ctx)));
   if (await addRecentActivity(ctx)) added.push('recent invoices, payments, quotes, bills and a credit note');

@@ -223,7 +223,8 @@ describe('sample data (npm run dev:seed)', () => {
     const { pg, owner, deps } = await database();
     const first = await seedSample(pg, deps);
     expect(first.kind).toBe('created');
-    expect(first.added).toHaveLength(13);
+    expect(first.added).toHaveLength(14);
+    expect(first.added).toContain('two notices on Home');
     expect(first.added.slice(-2)).toEqual([expect.stringMatching(/second bank account/), expect.stringMatching(/eight assets/)]);
     const { rows } = await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME]);
     const companyId = rows[0]!.id;

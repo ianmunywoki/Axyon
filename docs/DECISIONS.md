@@ -1516,3 +1516,78 @@ Section 2.4 of the waves 2 and 3 design. Branch `axyon/w2-mail-pre`, migration `
 | `POST /notices/:noticeId/read` | the member it belongs to |
 
 Home (`GET /home`) carries `forYou`. No new module.
+
+### Sending a message
+
+For every part that emails someone. Inside your own transaction, after your own `assertCan`:
+
+```ts
+const m = await queueMessage(sql, deps, {
+  kind: 'signing_request', to: { address, name },
+  related: { type: 'envelope', id },
+  params: { document: 'Services agreement', sender: 'Ann' },
+  path: '/sign/', secret: token,        // the link becomes <Axyon's address>/sign/<token>
+});
+```
+
+- **It answers `queued`, `held` or `draft`.** `held` is not an error: email is off, or a limit is reached. The screen offers "Copy link" either way.
+- **It takes the company's lock** (`lockCompany`'s own), and if your transaction is undone, the message is too.
+- **The words live in `mail/layouts.ts`**, one layout for each kind. Change a kind's words there; never build a body elsewhere. What people typed goes in through `params`, as text. `path` is written in code, never taken from a request.
+- **`secret` is the token itself.** It is sealed to the message, put in the text only as the message is sent, and wiped once it is sent, held, cancelled or failed. Keep only the token's hash in your own table. A message that had a token is never sent again: make a new token and a new message.
+- **Permission.** A person may queue a kind only with the permission in its `message_kinds` row, which every kind but yours leaves empty (owner and system work only). Set yours in your own migration: `update message_kinds set person_module = 'invoices', person_action = 'create' where kind = 'statement';`. A new kind is a new row there and a new layout.
+- `related` is for finding the message later. The database can't check that the record exists, so check it yourself.
+- `draft: true` keeps it for a person to send; they send it by setting `status` to `queued`.
+
+### Telling a member something
+
+```ts
+await notify(sql, { userId, kind: 'mail_failed', subject: { type: 'ticket', id }, params: { number: 'T-0012' } });
+```
+
+- It shows under "For you" on that member's Home until they open it or press Done.
+- `params` holds ids and numbers only; the database refuses anything else. A name or a title never goes in.
+- A new kind is a row in `notice_kinds` (`from_people` true if a person's own action raises it), a line in `NOTICE_KINDS`, and its words in `packages/web/lib/notices.ts`.
+- Nobody but the member can read it back, the caller included: don't add `returning`.
+
+### What was decided
+
+- **The library is nodemailer 10.6.7**, exact version. Its connection and message builder only (`lib/smtp-connection`, `lib/mail-composer`).
+  - Maintained (releases this week), no dependencies, no install scripts, its own types, published from its own repository with npm provenance. Licence MIT-0. Checked on npm on 23 Dec 2026.
+  - **Not the newest on purpose.** 11.0.0 to 11.1.0 came out yesterday, within hours of each other. 10.6.7 is ten days old and npm's advisory list has nothing against it. The fixes since then are in parsing address lists and in fetching web content, and neither is used: addresses are checked by our own strict rule and passed as one plain value.
+  - Writing SMTP by hand was the alternative. TLS upgrade, sign-in and message encoding are where such code goes wrong.
+- **The mail server a company types in.** A public name only, ports 465 and 587, checked when saved and at every send. If any address it resolves to is private, loopback, link-local, metadata or otherwise special, nothing connects. The connection goes to the address that was checked, by number, so a DNS answer that changes in between changes nothing. The certificate is checked against the name, TLS 1.2 or later. On 587 nothing is said before TLS. 30 seconds in all for one message.
+- **A saved password stays with its server.** Changing the host or username asks for the password again, in the API and the database. Otherwise whoever got into the owner's session could point the saved password at a server of their own.
+- **Trying a message belongs to `axyon_worker` alone**: claiming, recording it sent, and recording a failure. The app role can't read a body, a sealed token or the sealed password.
+- **Whose fault a failure is.** The message's own: it waits, the others go on. No answer at all: the company's run ends, nothing else is put off, and that message goes last next time. The server refusing the sign-in, or its certificate failing: the server isn't asked again in that run, and each due message is recorded against that answer. So a wrong password is tried once a minute at most, not fifty times, and the mailbox isn't locked.
+- **Turning email off holds what is queued**, and turning it on sends nothing old by itself. The owner can send a held or failed message from the log, unless it had a token.
+
+**Different from section 2.4**
+- A sixth state, `cancelled`, and a tenth kind, `mail_test`. The brief asks for cancelling and for a test message, and 2.4 has neither.
+- `queueMessage` takes `deps` as well, for the sealing key and Axyon's own address.
+- The kinds are two small tables and not check constraints, so that parts built side by side don't rewrite one list, and each can set its own kind's permission.
+- The owner also gets a notice when a message fails for good.
+- The day's limit counts the last 24 hours, not the calendar day.
+- A test can be sent while email is off, so the owner can try the settings first.
+
+### For Ian
+
+- **W2-D1**: email goes through the company's own mail server until RADD Mail has its connector. Built that way. Recommended: keep.
+- To switch it on for RADD: Settings › Email, with the mail server's name, port 465, the mailbox and its password. Type the password yourself; nobody else needs it.
+- Every message ends with "Sent with Axyon" under the company's name. Recommended: keep for now; a company may want it off later.
+
+### Not verified
+
+- **No real mail server was used.** The sender was tested against a small SMTP listener inside the test, with a certificate made for the run. Whether RADD's own server accepts it is known only once the owner presses "Send a test message to myself".
+- Nothing was opened in a browser. The pages typecheck and build.
+- The race tests ran here on a scratch PostgreSQL 16; CI uses 17. The rest ran on PGlite, with the migrations applied by an ordinary role as in production.
+- Whether production's network lets the API reach ports 465 and 587.
+
+### Still to do
+
+- The words of the portal, signing, ticket and statement messages are a first version: each part checks its own.
+- **A message can go twice** if Axyon stops between the mail server's answer and recording it. Every try carries the same Message-ID, but most mailboxes show both.
+- **After restoring a backup**, messages queued at the time of the backup would go out again. Turn email off before starting the API on restored data; `docs/DEPLOY.md` doesn't say so yet.
+- How long the outbox keeps addresses and texts (Data Protection Act, 2019): no clean-up yet.
+- A refusal that will never change (an address that doesn't exist, reply 550) is still tried five times, as 2.4 says.
+- Bounces that come back by email are not seen. Email in, SMS and HTML are out of scope (2.4).
+- `related` has no check in the database that the record exists: each part adds its own.
