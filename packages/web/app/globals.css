@@ -317,6 +317,9 @@ table.table { width: 100%; border-collapse: collapse; }
   white-space: nowrap;
 }
 .table .code, .table .mono { white-space: nowrap; }
+.table { --cell: 16px; }
+/* Nine columns of figures in one card: a little less air, so the last one is in view. */
+.table.table-tight { --cell: 10px; }
 @media (max-width: 720px) {
   /* A phone shows a few columns at a time and the card scrolls sideways: each column keeps the width
      its words need, instead of all of them being squeezed to a word a line. */
@@ -328,7 +331,7 @@ table.table { width: 100%; border-collapse: collapse; }
   .table.table-plain th:first-child, .table.table-plain td:first-child { padding-left: 0; }
   .table.table-plain th:last-child, .table.table-plain td:last-child { padding-right: 0; }
 }
-.table td { height: 48px; padding: 7px 16px; border-bottom: 1px solid var(--line); }
+.table td { height: 48px; padding: 7px var(--cell); border-bottom: 1px solid var(--line); }
 .table tr:last-child td { border-bottom: 0; }
 .table th.num,
 .table td.num { text-align: right; }
@@ -336,7 +339,7 @@ table.table { width: 100%; border-collapse: collapse; }
 .table tbody tr.link:hover td { background: var(--surface); }
 /* Sortable column titles (the standard for every data table). */
 .table th.th-sortable { padding: 0; }
-.th-sort { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; height: 100%; min-height: 40px; padding: 0 16px; cursor: pointer; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; border-radius: 8px; transition: color 120ms var(--ease); }
+.th-sort { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; height: 100%; min-height: 40px; padding: 0 var(--cell, 16px); cursor: pointer; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; border-radius: 8px; transition: color 120ms var(--ease); }
 .th-num .th-sort, th.num .th-sort { flex-direction: row-reverse; }
 .th-sort:hover { color: var(--ink); }
 .th-sort:focus-visible { outline: 2px solid var(--focus); outline-offset: -4px; }

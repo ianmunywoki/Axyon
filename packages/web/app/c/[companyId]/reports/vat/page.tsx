@@ -98,7 +98,7 @@ export default function VatPage() {
 
       {v && (
         <div className="table-wrap">
-          <table className="table">
+          <table className="table table-tight">
             <thead>
               <tr>
                 <SortTh k="month" sort={sort} onSort={toggle}>Month</SortTh>
