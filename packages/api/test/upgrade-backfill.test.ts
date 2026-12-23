@@ -220,7 +220,7 @@ describe('upgrading a database that already holds companies', () => {
 
     // Petty cash: the first company's own amount is now its co-signed limit, as it stood. The second
     // never set one: it has no row, and so keeps Axyon's KES 5,000 (test/ledger-guard.test.ts reads
-    // both through the API, and an amount above the most a limit can be).
+    // both as the database's guard does, and an amount above the most a limit can be).
     const { rows: carried } = await pg.query<{ company_id: string; key: string; amount: string; updated: string }>(
       `select company_id, key, amount_minor::text as amount, to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD') as updated from approval_limits order by company_id`);
     expect(carried).toEqual([{ company_id: C(1), key: 'petty_cash', amount: '1200000', updated: '2026-11-03' }]);
