@@ -32,6 +32,11 @@ export function workerCount(text) {
 /** The run's exit code: a run that opened nothing has checked nothing, so it fails. */
 export const exitCodeFor = ({ checks, findings }) => (checks.length === 0 || findings.some((f) => f.kind !== 'Looks wrong') ? 1 : 0);
 
+/** The harness makes throwaway companies with development settings: not something to start on a server. */
+export function refuseProduction(env) {
+  if (env.NODE_ENV === 'production') throw new Error('NODE_ENV is production here. The click-through is for a development machine only; nothing was started. Unset NODE_ENV to run it.');
+}
+
 /** Left in every folder the harness makes, or finds empty. Without it, nothing in a folder is deleted. */
 export const MARKER = '.axyon-e2e';
 

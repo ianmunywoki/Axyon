@@ -1,7 +1,7 @@
 import { parseArgs } from 'node:util';
 import { OUT, readPeople, Session, SETS, startApi, startWeb, STATE, stop, stopAll, writePeople } from './env.mjs';
 import { clickThrough, homeNews, publicPages } from './click.mjs';
-import { claimFolder, exitCodeFor, removeOwn, workerCount } from './guards.mjs';
+import { claimFolder, exitCodeFor, refuseProduction, removeOwn, workerCount } from './guards.mjs';
 import { findIds } from './pages.mjs';
 import { Report } from './report.mjs';
 import { setUp } from './setup.mjs';
@@ -12,6 +12,7 @@ import { setUp } from './setup.mjs';
  *   npm run e2e -- --roles Owner,Sales  some roles
  */
 const { values: opt } = parseArgs({ options: { only: { type: 'string' }, roles: { type: 'string' }, workers: { type: 'string', default: '2' }, all: { type: 'boolean', default: false } } });
+refuseProduction(process.env);
 const workers = workerCount(opt.workers);
 const parts = opt.only ? opt.only.split(',') : Object.keys(SETS);
 // Before anything is written or deleted.

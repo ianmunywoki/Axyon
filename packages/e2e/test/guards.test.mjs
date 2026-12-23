@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertThisMachine, claimFolder, exitCodeFor, MARKER, removeOwn, workerCount } from '../src/guards.mjs';
+import { assertThisMachine, claimFolder, exitCodeFor, MARKER, refuseProduction, removeOwn, workerCount } from '../src/guards.mjs';
 
 test('only this machine, on the expected port, is accepted', () => {
   for (const a of ['http://127.0.0.1:18080/v1/:path*', 'http://localhost:18080/v1/:path*', 'http://[::1]:18080/v1/:path*']) {
@@ -77,4 +77,9 @@ test('a folder with someone else’s things is refused, and nothing is deleted w
   mkdirSync(join(mine, 'actions'));
   removeOwn(mine, 'actions');
   assert.equal(existsSync(join(mine, 'actions')), false);
+});
+
+test('NODE_ENV=production is refused', () => {
+  assert.throws(() => refuseProduction({ NODE_ENV: 'production' }), /NODE_ENV is production/);
+  for (const env of [{}, { NODE_ENV: 'development' }, { NODE_ENV: 'test' }]) assert.doesNotThrow(() => refuseProduction(env));
 });
