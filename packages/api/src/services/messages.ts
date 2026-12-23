@@ -84,7 +84,7 @@ interface Claimed {
   id: string; claim: string; kind: MessageKind; attempt: number; toAddress: string; toName: string | null; subject: string; body: string; secretSealed: string | null;
   settings: { version: number; host: string; port: number; username: string; passwordSealed: string; fromName: string; fromAddress: string; replyTo: string | null };
 }
-export interface MailRun { sent: number; failed: number; results: { id: string; ok: boolean; code?: string }[]; /** The mail server gave no answer, so the rest was left for the next run. */ stopped?: boolean }
+export interface MailRun { sent: number; failed: number; results: { id: string; ok: boolean; code?: string }[]; /** The mail server gave no answer or refused Axyon, so the rest was left for later. */ stopped?: boolean }
 
 const SEND_LIMIT = 50;
 const SEND_BUDGET_SECONDS = 40;
@@ -101,9 +101,8 @@ const LEAST_PATIENCE_MS = 15_000;
  * company waits 1, 5, then 30 minutes (mail_record_failed), so it can't take the next run from the
  * others; no other message spends a try. A server is waited for only as long as the company's share
  * of the run, though never less than 15 seconds. When the server or the settings refuse before any message is
- * named (a wrong password, say), that answer stands for the rest of the run: each message due is
- * recorded against it, and the server isn't asked again, so a wrong password is tried once a run
- * and not once a message.
+ * named (a wrong password, say), that is nobody's message: the run ends for this company, it waits
+ * the same way, and no message spends a try.
  *
  * A message can go twice only if Axyon stops between the server's answer and recording it. Every try
  * carries the same Message-ID, so a mail server can tell.
@@ -112,21 +111,17 @@ export async function sendMailQueue(deps: Deps, companyId: string, opts: { userI
   const asWorker = <T>(fn: (sql: Sql) => Promise<T>) => deps.db.run('axyon_worker', { companyId, ...(opts.userId ? { userId: opts.userId } : {}) }, fn);
   const tried: string[] = [];
   const out: MailRun = { sent: 0, failed: 0, results: [] };
-  let refused: { version: number; error: MailError } | null = null;
   for (let n = 0; n < (opts.only ? 1 : SEND_LIMIT); n++) {
     if (opts.budget?.expired()) break;
     const m = await asWorker(async (sql) => (await sql.query<{ m: Claimed | null }>(
       `select mail_claim($1::timestamptz, $2::uuid, $3::uuid[]) as m`, [deps.now().toISOString(), opts.only ?? null, tried])).rows[0]?.m ?? null);
     if (!m) break;
     tried.push(m.id);
-    let error: MailError | null = refused !== null && refused.version === m.settings.version ? refused.error : null;
-    if (!error) {
-      try {
-        await handOver(deps, companyId, m, opts.budget && Math.min(DEADLINE_MS, Math.max(LEAST_PATIENCE_MS, opts.budget.leftMs())));
-      } catch (err) {
-        error = err instanceof MailError ? err : new MailError('message', 'NOT_SENT');
-        if (error.kind === 'setup') refused = { version: m.settings.version, error };
-      }
+    let error: MailError | null = null;
+    try {
+      await handOver(deps, companyId, m, opts.budget && Math.min(DEADLINE_MS, Math.max(LEAST_PATIENCE_MS, opts.budget.leftMs())));
+    } catch (err) {
+      error = err instanceof MailError ? err : new MailError('message', 'NOT_SENT');
     }
     if (!error) {
       await recordSent(asWorker, deps, m);
@@ -135,11 +130,10 @@ export async function sendMailQueue(deps: Deps, companyId: string, opts: { userI
       continue;
     }
     const { code } = error;
-    const whose = error.kind === 'no_answer' ? 'no_answer' : 'message';
-    await asWorker((sql) => sql.query(`select mail_record_failed($1::uuid, $2::uuid, $3, $4, $5::int, $6::timestamptz)`, [m.id, m.claim, code, whose, m.settings.version, deps.now().toISOString()]));
+    await asWorker((sql) => sql.query(`select mail_record_failed($1::uuid, $2::uuid, $3, $4, $5::int, $6::timestamptz)`, [m.id, m.claim, code, error.kind, m.settings.version, deps.now().toISOString()]));
     out.failed += 1;
     out.results.push({ id: m.id, ok: false, code });
-    if (error.kind === 'no_answer') {
+    if (error.kind !== 'message') {
       out.stopped = true;
       break;
     }
@@ -201,10 +195,11 @@ function assertOwner(actor: Actor): void {
 interface SettingsRow {
   mode: 'off' | 'smtp'; host: string | null; port: 465 | 587 | null; username: string | null; has_password: boolean;
   from_name: string | null; from_address: string | null; reply_to: string | null; verified_at: Date | null;
+  trouble: string | null; paused_until: Date | null;
 }
-const NONE: SettingsRow = { mode: 'off', host: null, port: null, username: null, has_password: false, from_name: null, from_address: null, reply_to: null, verified_at: null };
+const NONE: SettingsRow = { mode: 'off', host: null, port: null, username: null, has_password: false, from_name: null, from_address: null, reply_to: null, verified_at: null, trouble: null, paused_until: null };
 const settingsRow = async (sql: Sql): Promise<SettingsRow> =>
-  (await sql.query<SettingsRow>(`select mode, host, port, username, has_password, from_name, from_address, reply_to, verified_at from mail_settings where company_id = app_company_id()`)).rows[0] ?? NONE;
+  (await sql.query<SettingsRow>(`select mode, host, port, username, has_password, from_name, from_address, reply_to, verified_at, trouble, paused_until from mail_settings where company_id = app_company_id()`)).rows[0] ?? NONE;
 
 /** Never the password, sealed or not: only whether there is one. */
 export async function getMailSettings(sql: Sql, actor: Actor) {
@@ -214,6 +209,8 @@ export async function getMailSettings(sql: Sql, actor: Actor) {
   return {
     mode: s.mode, host: s.host, port: s.port, username: s.username, hasPassword: s.has_password, fromName: s.from_name, fromAddress: s.from_address, replyTo: s.reply_to,
     verifiedAt: s.verified_at ? new Date(s.verified_at).toISOString() : null,
+    /** What stands between Axyon and the mail server now, and when it is tried again. */
+    trouble: s.trouble ? { words: mailErrorWords(s.trouble), nextTryAt: s.paused_until ? new Date(s.paused_until).toISOString() : null } : null,
     /** Where a test message goes. */
     testTo: rows[0]!.email,
   };

@@ -60,7 +60,8 @@ create table mail_settings (
   -- When a test message was last accepted with the settings as they are now. Written by mail_record_sent.
   verified_at      timestamptz,
   version          int not null default 1,
-  -- The server's trouble, kept against the company and not against its messages. After no answer the
+  -- The server's trouble, kept against the company and not against its messages. After no answer, or a
+  -- refusal before any message was named (a wrong password, a certificate that fails), the
   -- company waits 1, 5, then 30 minutes, so a silent server can't take every run from the others.
   -- Written by the worker's functions alone; a changed connection starts afresh.
   paused_until     timestamptz,
@@ -317,7 +318,7 @@ create table notice_kinds (
   -- Whether a person's own action may raise it for someone else. No: only the database's own functions, or system work.
   from_people  boolean not null
 );
-insert into notice_kinds (kind, from_people) values ('mail_over_limit', false), ('mail_failed', false);
+insert into notice_kinds (kind, from_people) values ('mail_over_limit', false), ('mail_failed', false), ('mail_trouble', false);
 
 -- Ids and numbers only: numbers, uuids, and document numbers such as INV-2026-0001. No free text, no names.
 create or replace function notice_params_ok(p jsonb) returns boolean
@@ -376,13 +377,27 @@ create trigger notices_guard before insert or update on notices for each row exe
 create trigger notices_no_delete before delete on notices for each row execute function forbid_change();
 create trigger notices_no_truncate before truncate on notices for each statement execute function forbid_change();
 
--- The owner is told when a limit holds a message, and when one fails for good: once, until they have
--- read it, however many follow. A trigger function can't be called on its own, so nobody can raise
--- these by hand.
-create or replace function tell_owner_of_mail() returns trigger
+-- The owner is told when a limit holds a message, when one fails for good, and when their mail
+-- server refuses Axyon: once, until they have read it, however many follow. Only the functions here
+-- call this; no role may, so nobody can raise these by hand.
+create or replace function tell_owner(p_company uuid, p_kind text, p_message uuid, p_params jsonb) returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   kept text := coalesce(current_setting('app.mail', true), '');
+begin
+  perform set_config('app.mail', 'on', true);
+  insert into notices (company_id, user_id, kind, subject_type, subject_id, params)
+  select c.id, c.owner_user_id, p_kind, case when p_message is not null then 'outbound_message' end, p_message, p_params
+    from companies c join memberships m on m.company_id = c.id and m.user_id = c.owner_user_id
+   where c.id = p_company
+     and not exists (select 1 from notices n where n.company_id = c.id and n.user_id = c.owner_user_id and n.kind = p_kind and n.read_at is null);
+  perform set_config('app.mail', kept, true);
+end $$;
+revoke all on function tell_owner(uuid, text, uuid, jsonb) from public;
+
+create or replace function tell_owner_of_mail() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
   what text;
 begin
   if tg_op = 'UPDATE' and new.status = old.status then
@@ -390,16 +405,9 @@ begin
   end if;
   what := case when new.status = 'failed' and new.kind <> 'mail_test' then 'mail_failed'
                when new.status = 'held' and new.held_reason in ('company_limit', 'address_limit') and new.kind <> 'mail_test' then 'mail_over_limit' end;
-  if what is null then
-    return null;
+  if what is not null then
+    perform tell_owner(new.company_id, what, new.id, case when what = 'mail_over_limit' then jsonb_build_object('limit', case when new.held_reason = 'company_limit' then 500 else 10 end) else '{}'::jsonb end);
   end if;
-  perform set_config('app.mail', 'on', true);
-  insert into notices (company_id, user_id, kind, subject_type, subject_id, params)
-  select c.id, c.owner_user_id, what, 'outbound_message', new.id, case when what = 'mail_over_limit' then jsonb_build_object('limit', case when new.held_reason = 'company_limit' then 500 else 10 end) else '{}'::jsonb end
-    from companies c join memberships m on m.company_id = c.id and m.user_id = c.owner_user_id
-   where c.id = new.company_id
-     and not exists (select 1 from notices n where n.company_id = c.id and n.user_id = c.owner_user_id and n.kind = what and n.read_at is null);
-  perform set_config('app.mail', kept, true);
   return null;
 end $$;
 create trigger outbound_messages_tell_owner after insert or update on outbound_messages
@@ -568,6 +576,9 @@ end $$;
  *   no_answer  the server said nothing usable: the company also waits 1, 5, then 30 minutes. The
  *              wait grows only when different messages go unanswered, so one message that never gets
  *              an answer can't keep the others waiting longer than a minute.
+ *   setup      the server or the settings refused before any message was named (a wrong password, a
+ *              certificate that fails): the company waits the same way, and the message gives its try
+ *              back and stays as it was. A test, which exists to find this out, fails.
  * Answers the message's status, or
  * null when it was no longer this sender's to change.
  */
@@ -580,25 +591,36 @@ begin
   if app_company_id() is null then
     raise exception 'Axyon: no company is set' using errcode = '42501';
   end if;
-  if p_whose is null or p_whose not in ('message', 'no_answer') then
+  if p_whose is null or p_whose not in ('message', 'no_answer', 'setup') then
     raise exception 'Axyon: not whose trouble that is' using errcode = '22023';
   end if;
   perform set_config('app.mail', 'on', true);
-  update outbound_messages o
-     set status = case when o.kind = 'mail_test' or o.attempts > 4 then 'failed' else 'queued' end,
-         next_attempt_at = case when o.kind = 'mail_test' or o.attempts > 4 then null
-                                else p_now + make_interval(mins => (array[1, 5, 30, 120])[greatest(o.attempts, 1)]) end,
-         secret_sealed = case when o.kind = 'mail_test' or o.attempts > 4 then null else o.secret_sealed end,
-         last_error = p_code, claimed_until = null, claim_token = null
-   where o.id = p_id and o.company_id = app_company_id() and o.status = 'queued' and o.claim_token = p_claim
-  returning * into m;
+  if p_whose = 'setup' then
+    update outbound_messages o set attempts = o.attempts - 1, claimed_until = null, claim_token = null
+     where o.id = p_id and o.company_id = app_company_id() and o.status = 'queued' and o.claim_token = p_claim and o.kind <> 'mail_test'
+    returning * into m;
+  end if;
+  if m.id is null then
+    update outbound_messages o
+       set status = case when o.kind = 'mail_test' or o.attempts > 4 then 'failed' else 'queued' end,
+           next_attempt_at = case when o.kind = 'mail_test' or o.attempts > 4 then null
+                                  else p_now + make_interval(mins => (array[1, 5, 30, 120])[greatest(o.attempts, 1)]) end,
+           secret_sealed = case when o.kind = 'mail_test' or o.attempts > 4 then null else o.secret_sealed end,
+           last_error = p_code, claimed_until = null, claim_token = null
+     where o.id = p_id and o.company_id = app_company_id() and o.status = 'queued' and o.claim_token = p_claim
+    returning * into m;
+  end if;
   if m.id is not null then
-    select case when p_whose = 'message' then 0 when s.trouble_message = p_id then 1 else least(s.trouble_count + 1, 3) end into n
+    select case when p_whose = 'message' then 0 when p_whose = 'no_answer' and s.trouble_message = p_id then 1 else least(s.trouble_count + 1, 3) end into n
       from mail_settings s where s.company_id = m.company_id and s.version = p_settings_version;
     update mail_settings
        set trouble_count = n, trouble = case when n > 0 then p_code end, trouble_message = case when n > 0 then p_id end,
            paused_until = case when n > 0 then p_now + make_interval(mins => (array[1, 5, 30])[n]) end
      where company_id = m.company_id and version = p_settings_version and (n > 0 or trouble is not null);
+    -- The owner hears of a refusal at once, and of silence once it has lasted: messages are waiting.
+    if m.kind <> 'mail_test' and ((p_whose = 'setup' and n > 0) or n = 3) then
+      perform tell_owner(m.company_id, 'mail_trouble', null, '{}');
+    end if;
   end if;
   if m.status = 'failed' then
     insert into audit_log (company_id, actor_id, action, target_type, target_id, detail)

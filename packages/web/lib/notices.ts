@@ -18,6 +18,12 @@ const WORDS: Record<string, (n: Notice) => NoticeWords> = {
     verb: 'See email',
     path: '/settings/email',
   }),
+  mail_trouble: () => ({
+    title: 'Axyon can’t send your email',
+    detail: 'Your mail server refused Axyon or isn’t answering · messages wait, and are dropped if they wait too long',
+    verb: 'See why',
+    path: '/settings/email',
+  }),
   mail_failed: () => ({
     title: 'An email couldn’t be delivered',
     detail: 'Axyon tried five times over about two and a half hours, then stopped',

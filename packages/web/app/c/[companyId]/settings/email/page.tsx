@@ -14,6 +14,7 @@ import '@/app/messages.css';
 interface MailSettings {
   mode: 'off' | 'smtp'; host: string | null; port: 465 | 587 | null; username: string | null; hasPassword: boolean;
   fromName: string | null; fromAddress: string | null; replyTo: string | null; verifiedAt: string | null; testTo: string;
+  trouble: { words: string; nextTryAt: string | null } | null;
 }
 interface LogMessage {
   id: string; kind: string; kindWords: string; to: string; status: 'draft' | 'queued' | 'sent' | 'failed' | 'held' | 'cancelled';
@@ -102,6 +103,7 @@ function Connection({ path, s, onSaved, onTested }: { path: string; s: MailSetti
         <span className={`chip ${s.mode === 'smtp' ? 'tone-success' : ''}`}><span className="dot" />{s.mode === 'smtp' ? 'On' : 'Off'}</span>
       </div>
       <ErrorNote message={error} />
+      {s.trouble && <div className="alert alert-warning" role="status"><span>{s.trouble.words} Messages are waiting.{s.trouble.nextTryAt ? ` Axyon tries again after ${kenyaDateTime(s.trouble.nextTryAt)}, or as soon as you change the settings or a test works.` : ''}</span></div>}
       <form className="stack" onSubmit={save}>
         <div className="grid-2">
           <label className="field"><span className="label">Mail server</span>

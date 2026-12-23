@@ -108,7 +108,7 @@ describe('Settings › Email', () => {
   it('saves sealed, and never gives the password back', async () => {
     const saved = await a.c.put(`${a.base}/settings/email`, SETTINGS);
     expect(saved.status).toBe(200);
-    expect(saved.body).toEqual({ mode: 'off', host: 'mail.duka.co.ke', port: 465, username: 'accounts@duka.co.ke', hasPassword: true, fromName: 'Duka Ltd', fromAddress: 'accounts@duka.co.ke', replyTo: null, verifiedAt: null, testTo: 'owner@duka.co.ke' });
+    expect(saved.body).toEqual({ mode: 'off', host: 'mail.duka.co.ke', port: 465, username: 'accounts@duka.co.ke', hasPassword: true, fromName: 'Duka Ltd', fromAddress: 'accounts@duka.co.ke', replyTo: null, verifiedAt: null, trouble: null, testTo: 'owner@duka.co.ke' });
     const kept = await one<{ password_sealed: string }>(`select password_sealed from mail_settings where company_id = $1`, [a.companyId]);
     expect(kept.password_sealed).toMatch(/^v1\./);
     expect(kept.password_sealed).not.toContain(PASSWORD);
@@ -342,12 +342,28 @@ describe('sending', () => {
     await clear();
   });
 
-  it('asks a server that refuses the password once a run, not once a message', async () => {
-    const ids = [await queue(a, null), await queue(a, null), await queue(a, null)];
+  // Review of pull request 55, L6: five bad runs failed every message due and wiped every token.
+  it('keeps a refused password against the company: one sign-in a run, no message spends a try, and the owner is told once', async () => {
+    const first = await signIn(a).q;
+    const ids = [first, await queue(a, null), await queue(a, null)];
     mail.answer = () => { throw new MailError('setup', 'LOGIN_REFUSED'); };
-    expect(await work()).toMatchObject({ errors: 3 });
-    expect(mail.asked).toBe(1);
-    for (const { id } of ids) expect(await row(id)).toMatchObject({ status: 'queued', attempts: 1, last_error: 'LOGIN_REFUSED' });
+    for (const [i, wait] of [1, 5, 30, 30, 30, 30].entries()) {
+      expect(await work()).toMatchObject({ errors: 1 });
+      expect(mail.asked).toBe(i + 1);
+      kit.clock.ms += wait * MIN - 1000;
+      expect((await work()).companies).toBe(0);
+      kit.clock.ms += 1000;
+    }
+    for (const { id } of ids) expect(await row(id)).toMatchObject({ status: 'queued', attempts: 0 });
+    expect((await row(first.id)).secret_sealed).not.toBeNull();
+    expect((await a.c.get(`${a.base}/settings/email`)).body.trouble).toMatchObject({ words: 'The mail server refused the username or password.' });
+    expect((await a.c.get(`${a.base}/home`)).body.forYou).toMatchObject([{ kind: 'mail_trouble' }]);
+    expect(await refused(a, a.userId, `select tell_owner('${a.companyId}', 'mail_failed', null, '{}')`)).toBe('42501');
+    // The right password typed again: everything goes at the next run.
+    mail.answer = () => undefined;
+    await a.c.put(`${a.base}/settings/email`, { password: PASSWORD });
+    expect(await work()).toMatchObject({ changed: 3 });
+    expect((await a.c.get(`${a.base}/settings/email`)).body.trouble).toBeNull();
     await clear();
   });
 
