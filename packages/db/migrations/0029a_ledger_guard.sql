@@ -73,6 +73,19 @@ begin
 end $$;
 
 /**
+ * Does an entry touch a control account (journal_control_accounts, below) other than the ones its
+ * kind of posting always uses? Money, receivables, payables and tax are what the journal rule
+ * keeps for a second person, so no other kind of entry reaches them except in its own way: an
+ * invoice touches receivables and output VAT and never the bank. PL/pgSQL for the same reason.
+ */
+create or replace function journal_strays(p_entry uuid, p_allowed text[]) returns boolean
+language plpgsql stable set search_path = public, pg_temp as $$
+begin
+  return exists (select 1 from journal_lines l where l.entry_id = p_entry
+                    and l.account_code = any (journal_control_accounts()) and l.account_code <> all (p_allowed));
+end $$;
+
+/**
  * Accounts that hold money or mirror documents: a manual journal touching one needs a second
  * person unless the owner posts it. The same list as CONTROL_ACCOUNTS in services/reports.ts
  * (test/ledger-guard.test.ts compares the two); change both together.
@@ -109,9 +122,29 @@ create index capitalised_bill_lines_entry on capitalised_bill_lines (company_id,
 -- An entry is stamped with the time of the transaction that writes it, whatever the writer sent.
 -- Its lines are written in that same transaction and never afterwards: "posted in this
 -- transaction" is `posted_at = now()`, the test wave 1's guards use for "decided now".
+--
+-- The period lock and a posting, at the same moment. 0001 refuses an entry dated in a locked
+-- period by reading the lock as the entry is written. A transaction that had written its entry and
+-- then stayed open could commit after the books were locked over it. So every posting holds a
+-- shared lock on its company's period until its transaction ends, and moving the period lock
+-- (guard_period_lock, below) takes the same lock alone: it waits for postings under way, and a
+-- posting that waited for it reads the lock again here. Postings never wait for each other.
+-- (The two-number advisory lock is a space of its own: lockCompany in the API uses the one-number kind.)
+create or replace function journal_period_key(p_company uuid) returns integer
+language sql immutable as $$
+  select hashtext(p_company::text)
+$$;
+
 create or replace function guard_journal_entry_insert() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
+declare
+  locked date;
 begin
+  perform pg_advisory_xact_lock_shared(29, journal_period_key(new.company_id));
+  select p.locked_through into locked from period_locks p where p.company_id = new.company_id;
+  if locked is not null and new.entry_date <= locked then
+    raise exception 'Axyon: the books are locked through %', locked using errcode = 'P0003';
+  end if;
   -- The usual case sends no time and gets now() from the column's default: nothing to do.
   if new.posted_at is distinct from now() and not journal_writer_is_admin() then
     new.posted_at := now();
@@ -122,13 +155,19 @@ end $$;
 create trigger journal_entries_stamp before insert on journal_entries
   for each row execute function guard_journal_entry_insert();
 
+-- Lines are also written in order, each numbered after the last. The guard below runs for an
+-- entry's last line, and "last" has to mean the line written last: see there.
 create or replace function guard_journal_line_insert() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
-  -- One look-up by primary key for every line; who is writing is asked only when it fails.
+  -- Two look-ups by primary key for every line; who is writing is asked only when one fails.
   if not exists (select 1 from journal_entries e where e.id = new.entry_id and e.company_id = new.company_id and e.posted_at = now())
      and not journal_writer_is_admin() then
     raise exception 'Axyon: a journal entry''s lines are written with it, never added afterwards' using errcode = '42501';
+  end if;
+  if exists (select 1 from journal_lines l where l.entry_id = new.entry_id and l.line_no >= new.line_no)
+     and not journal_writer_is_admin() then
+    raise exception 'Axyon: a journal entry''s lines are written in order, each numbered after the last' using errcode = '42501';
   end if;
   return new;
 end $$;
@@ -147,46 +186,79 @@ create trigger journal_lines_no_truncate before truncate on journal_lines for ea
 -- at it (the document's foreign key needs the entry to exist first). It is a constraint trigger:
 -- SET CONSTRAINTS can make it run sooner, never skip it, and only the table's owner can disable it.
 --
--- Who is exempt is settled when the row is written, not at commit: the trigger's WHEN clause is
--- evaluated straight after the insert, as the role doing the insert. So an entry written by the
--- role that owns the schema, by a superuser, or inside a SECURITY DEFINER function those own (a
--- migration's backfill, a restore, a definer function added later) is not queued for the check,
--- and nothing an ordinary session does afterwards (SET ROLE included) changes what was queued for
--- its own entries. The app's role, with or without a person set, is always checked.
+-- It hangs on the entry's lines, not only on the entry. A deferred check that has been made to run
+-- early (SET CONSTRAINTS … IMMEDIATE) has run for good, and lines can still be written in the same
+-- transaction: checked on the entry alone, a small journal could pass and then grow into the bank.
+-- So every line queues the check, and the check runs in full for the entry's last line: lines are
+-- written in order (guard_journal_line_insert), so the last line is the one written last, and
+-- whenever lines are added its check is still to come. The entry's own trigger refuses an entry
+-- with no lines, which no line would ever speak for.
+--
+-- Who is exempt is settled when the row is written, not at commit: a trigger's WHEN clause is
+-- evaluated straight after the insert, as the role doing the insert. So an entry and lines written
+-- by the role that owns the schema, by a superuser, or inside a SECURITY DEFINER function those
+-- own (a migration's backfill, a restore, a definer function added later) are not queued for the
+-- check, and nothing an ordinary session does afterwards (SET ROLE included) changes what was
+-- queued for its own. The app's role, with or without a person set, is always checked. (A definer
+-- function writes an entry and its lines together: lines it added to an entry the app's role
+-- wrote would not be checked.)
 --
 -- The function runs with the rights of the session that commits (no SECURITY DEFINER): it sees
 -- what that person may see. Every rule needs a grant that lets its document be read.
 create or replace function check_journal_entry_source() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 declare
+  e journal_entries;
   rule regprocedure;
   line_count int;
   debits bigint;
   credits bigint;
 begin
-  -- An entry with no lines never reached 0001's balance check, which fires on lines. The rules below
-  -- compare totals, so balance is settled first, in 0001's own words.
-  select count(*), coalesce(sum(l.debit_minor), 0), coalesce(sum(l.credit_minor), 0) into line_count, debits, credits
-    from journal_lines l where l.entry_id = new.id and l.company_id = new.company_id;
-  if line_count < 2 then
-    raise exception 'Axyon: journal entry % needs at least two lines', new.id using errcode = 'P0002';
-  end if;
-  if debits <> credits then
-    raise exception 'Axyon: journal entry % is unbalanced (debits %, credits %)', new.id, debits, credits using errcode = 'P0002';
+  if tg_table_name = 'journal_entries' then
+    -- An entry with no lines never reached 0001's balance check, which fires on lines, and no line
+    -- of its own will bring it here. Refused in 0001's own words. With lines, they bring it.
+    if (select count(*) from journal_lines l where l.entry_id = new.id and l.company_id = new.company_id) < 2 then
+      raise exception 'Axyon: journal entry % needs at least two lines', new.id using errcode = 'P0002';
+    end if;
+    return null;
   end if;
 
-  rule := to_regprocedure(format('public.journal_rule_%s(public.journal_entries)', new.source_type));
+  -- A line. Only the entry's last line carries the check (one look-up by primary key for the others).
+  if exists (select 1 from journal_lines l where l.entry_id = new.entry_id and l.line_no > new.line_no) then
+    return null;
+  end if;
+  select * into e from journal_entries where id = new.entry_id and company_id = new.company_id;
+  if e.id is null then
+    raise exception 'Axyon: a journal line belongs to an entry of this company' using errcode = '42501';
+  end if;
+  -- The rules below compare totals, so balance is settled first, in 0001's own words.
+  select count(*), coalesce(sum(l.debit_minor), 0), coalesce(sum(l.credit_minor), 0) into line_count, debits, credits
+    from journal_lines l where l.entry_id = e.id and l.company_id = e.company_id;
+  if line_count < 2 then
+    raise exception 'Axyon: journal entry % needs at least two lines', e.id using errcode = 'P0002';
+  end if;
+  if debits <> credits then
+    raise exception 'Axyon: journal entry % is unbalanced (debits %, credits %)', e.id, debits, credits using errcode = 'P0002';
+  end if;
+
+  rule := to_regprocedure(format('public.journal_rule_%s(public.journal_entries)', e.source_type));
   -- Only a function the schema's owner made counts as a rule.
   if rule is null or not exists (
        select 1 from pg_proc p join pg_class t on t.oid = 'public.journal_entries'::regclass
         where p.oid = rule and p.proowner = t.relowner) then
-    raise exception 'Axyon: nothing posts journal entries of type "%" yet, so this one is refused', new.source_type using errcode = '42501';
+    raise exception 'Axyon: nothing posts journal entries of type "%" yet, so this one is refused', e.source_type using errcode = '42501';
   end if;
-  execute format('select public.%I($1)', 'journal_rule_' || new.source_type) using new;
+  execute format('select public.%I($1)', 'journal_rule_' || e.source_type) using e;
   return null;
 end $$;
 
 create constraint trigger journal_entries_source_guard after insert on journal_entries
+  deferrable initially deferred for each row
+  when (not journal_writer_is_admin())
+  execute function check_journal_entry_source();
+
+-- Named to fire after 0001's journal_lines_balanced (triggers on one event fire in name order).
+create constraint trigger journal_lines_source_guard after insert on journal_lines
   deferrable initially deferred for each row
   when (not journal_writer_is_admin())
   execute function check_journal_entry_source();
@@ -214,7 +286,7 @@ begin
   if inv.id is null or inv.journal_entry_id is distinct from e.id or inv.import_batch_id is not null
      or inv.created_by is distinct from me or e.prepared_by is distinct from me or e.approved_by is not null
      or e.entry_date <> inv.issue_date or journal_total(e.id) <> inv.gross_minor
-     or journal_side(e.id, array['1100']) <> inv.gross_minor then
+     or journal_side(e.id, array['1100']) <> inv.gross_minor or journal_strays(e.id, array['1100', '2100']) then
     raise exception 'Axyon: an invoice entry records an invoice issued now, by the person issuing it, for its total' using errcode = '23514';
   end if;
 end $$;
@@ -233,7 +305,7 @@ begin
   if note.id is null or note.journal_entry_id is distinct from e.id or note.created_by is distinct from me
      or e.prepared_by is distinct from me or e.approved_by is not null
      or e.document_id is distinct from note.invoice_id::text or journal_total(e.id) <> note.gross_minor
-     or journal_side(e.id, array['1100']) <> -note.gross_minor then
+     or journal_side(e.id, array['1100']) <> -note.gross_minor or journal_strays(e.id, array['1100', '2100']) then
     raise exception 'Axyon: a credit note entry records a credit note issued now, by the person issuing it, for its total' using errcode = '23514';
   end if;
 end $$;
@@ -254,6 +326,7 @@ declare
   allocated bigint;
   parts int;
   withheld bigint := 0;
+  withheld_vat bigint := 0;
   loose int;
 begin
   if me is not null and not app_can('payments', 'create') then
@@ -270,9 +343,19 @@ begin
       raise exception 'Axyon: a payment entry records the payment it names, for its invoice' using errcode = '23514';
     end if;
     withheld := rcpt.withheld_income_tax_minor + rcpt.withheld_vat_minor;
+    withheld_vat := rcpt.withheld_vat_minor;
   end if;
+  -- Every side: the money on the accounts it arrived in, the tax withheld on its two accounts, and
+  -- all of it off receivables and client credits. Nothing is left for a line anywhere else.
   if parts = 0 or loose > 0 or journal_total(e.id) <> allocated + withheld or e.approved_by is not null
-     or journal_side(e.id, array['1100', '2025']) <> -(allocated + withheld) then
+     or journal_side(e.id, array['1100', '2025']) <> -(allocated + withheld)
+     or journal_side(e.id, array['1145']) <> withheld - withheld_vat or journal_side(e.id, array['1150']) <> withheld_vat
+     or journal_side(e.id, array(
+          select m.ledger_account
+            from arrival_allocations a
+            join arrivals v on v.id = a.arrival_id and v.company_id = a.company_id
+            join money_accounts m on m.id = v.money_account_id and m.company_id = v.company_id
+           where a.company_id = e.company_id and a.journal_entry_id = e.id)) <> allocated then
     raise exception 'Axyon: a payment entry records money that arrived and was allocated now, for that amount' using errcode = '23514';
   end if;
   if me is not null then
@@ -308,7 +391,7 @@ begin
   if bill.id is null or bill.journal_entry_id is distinct from e.id or bill.created_by is distinct from me
      or e.prepared_by is distinct from me or e.approved_by is not null
      or e.entry_date <> bill.bill_date or journal_total(e.id) <> bill.gross_minor
-     or journal_side(e.id, array['2000']) <> -bill.gross_minor then
+     or journal_side(e.id, array['2000']) <> -bill.gross_minor or journal_strays(e.id, array['2000', '1160']) then
     raise exception 'Axyon: a bill entry records a bill recorded now, by the person recording it, for its total' using errcode = '23514';
   end if;
 end $$;
@@ -327,7 +410,9 @@ begin
   if pay.id is null or pay.journal_entry_id is distinct from e.id or pay.created_by is distinct from me
      or e.prepared_by is distinct from me or e.approved_by is not null
      or e.document_id is distinct from pay.bill_id::text or journal_total(e.id) <> pay.amount_minor + pay.wht_minor
-     or journal_side(e.id, array['2000']) <> pay.amount_minor + pay.wht_minor then
+     or journal_side(e.id, array['2000']) <> pay.amount_minor + pay.wht_minor
+     or journal_side(e.id, array[case pay.channel when 'bank' then '1010' else '1020' end]) <> -pay.amount_minor
+     or journal_side(e.id, array['2110']) <> -pay.wht_minor then
     raise exception 'Axyon: a bill payment entry records a payment recorded now, by the person recording it, for its amount' using errcode = '23514';
   end if;
 end $$;
@@ -357,7 +442,8 @@ begin
        or (run.prepared_by = me and not (run.self_approved and app_is_company_owner() and e.approved_by is null))
        or (run.prepared_by <> me and e.approved_by is distinct from me)
        or (select coalesce(sum(l.credit_minor - l.debit_minor), 0) from journal_lines l where l.entry_id = e.id and l.account_code = '2150')
-          <> coalesce((run.totals->>'netPay')::bigint, 0) then
+          <> coalesce((run.totals->>'netPay')::bigint, 0)
+       or journal_strays(e.id, array[]::text[]) then
       raise exception 'Axyon: a payroll entry records a pay run approved now, by the person approving it, for its net pay' using errcode = '23514';
     end if;
     return;
@@ -366,7 +452,8 @@ begin
   if pay.id is null or pay.journal_entry_id is distinct from e.id or pay.created_by is distinct from me
      or e.prepared_by is distinct from me or e.approved_by is not null
      or e.document_id is distinct from pay.run_id::text or journal_total(e.id) <> pay.amount_minor
-     or journal_side(e.id, array[case pay.channel when 'bank' then '1010' else '1020' end]) <> -pay.amount_minor then
+     or journal_side(e.id, array[case pay.channel when 'bank' then '1010' else '1020' end]) <> -pay.amount_minor
+     or journal_strays(e.id, array[case pay.channel when 'bank' then '1010' else '1020' end]) then
     raise exception 'Axyon: a payroll entry records a pay run approved now or a payroll payment recorded now, for its amount' using errcode = '23514';
   end if;
 end $$;
@@ -470,6 +557,7 @@ begin
   select * into inv from invoices where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if inv.id is null or inv.journal_entry_id is distinct from e.id or inv.import_batch_id is null or inv.created_by is distinct from me
      or journal_total(e.id) <> inv.gross_minor or journal_side(e.id, array['1100']) <> inv.gross_minor
+     or journal_side(e.id, array['3400']) <> -inv.gross_minor
      or not exists (select 1 from import_batches x where x.id = inv.import_batch_id and x.company_id = e.company_id and x.created_by = me and x.created_at = now()) then
     raise exception 'Axyon: an opening entry records an invoice or the balances brought in now, for that amount' using errcode = '23514';
   end if;
@@ -557,7 +645,8 @@ begin
      or claim.paid_by is distinct from me or e.prepared_by is distinct from me
      or (e.approved_by is not null and (e.approved_by is distinct from claim.decided_by or e.approved_by = me))
      or journal_total(e.id) <> claim.total_minor
-     or journal_side(e.id, array[case claim.channel when 'bank' then '1010' when 'mpesa' then '1020' else '1030' end]) <> -claim.total_minor then
+     or journal_side(e.id, array[case claim.channel when 'bank' then '1010' when 'mpesa' then '1020' else '1030' end]) <> -claim.total_minor
+     or journal_strays(e.id, array[case claim.channel when 'bank' then '1010' when 'mpesa' then '1020' else '1030' end]) then
     raise exception 'Axyon: a claim entry records an approved claim paid now, by the person paying it, for its total' using errcode = '23514';
   end if;
 end $$;
@@ -587,6 +676,7 @@ declare
   src text;
   moved bigint;
   ok boolean;
+  bill bills;
 begin
   if me is null then
     raise exception 'Stock is moved by a person' using errcode = '42501';
@@ -607,8 +697,17 @@ begin
     if not app_can('bills', 'create') then
       raise exception 'Your role does not allow recording bills' using errcode = '42501';
     end if;
-    if not exists (select 1 from bills b where b.id = doc and b.company_id = e.company_id and b.purchase_order_id is not null
-                      and b.created_by = me and b.created_at = now()) then
+    select * into bill from bills b where b.id = doc and b.company_id = e.company_id and b.purchase_order_id is not null
+                                       and b.created_by = me and b.created_at = now();
+    -- The difference is the bill's lines against the order's prices: never more than the two
+    -- together, and only between goods received not invoiced and the cost accounts.
+    if bill.id is null
+       or journal_total(e.id) > bill.gross_minor + (
+            select coalesce(sum(ceil((m->>'quantity')::numeric * (o->>'unitPrice')::numeric)), 0)
+              from purchase_orders po, jsonb_array_elements(bill.match_lines) m, jsonb_array_elements(po.lines) o
+             where po.id = bill.purchase_order_id and po.company_id = e.company_id and (o->>'line') = (m->>'orderLine'))
+       or exists (select 1 from journal_lines l join accounts a on a.company_id = l.company_id and a.code = l.account_code
+                   where l.entry_id = e.id and l.account_code <> '2005' and a.type <> 'expense') then
       raise exception 'Axyon: a stock entry records goods moved now, or the price differences of a bill recorded now from its order' using errcode = '23514';
     end if;
     return;
@@ -630,7 +729,10 @@ begin
                      select i.inventory_account from catalogue_items i
                       where i.company_id = e.company_id and i.id in (
                         select m.item_id from stock_movements m
-                         where m.company_id = e.company_id and m.source_id = doc and m.source_type = src))) then
+                         where m.company_id = e.company_id and m.source_id = doc and m.source_type = src)))
+     -- The other side is a cost account, goods received not invoiced, or opening balance equity: nothing else.
+     or exists (select 1 from journal_lines l join accounts a on a.company_id = l.company_id and a.code = l.account_code
+                 where l.entry_id = e.id and l.account_code not in ('2005', '3400') and a.type <> 'expense' and a.statement_line <> 'Inventories') then
     raise exception 'Axyon: a stock entry records the movements of one document, written now by this person, for their value' using errcode = '23514';
   end if;
   ok := case src
@@ -659,7 +761,9 @@ language plpgsql stable set search_path = public, pg_temp as $$
 declare
   disposal asset_disposals;
   asset fixed_assets;
+  category asset_categories;
   bill_line capitalised_bill_lines;
+  money text;
   me uuid := app_user_id();
 begin
   if me is null then
@@ -673,9 +777,22 @@ begin
     if disposal.journal_entry_id is distinct from e.id or disposal.status <> 'approved' or disposal.decided_by is distinct from me
        or disposal.decided_at is distinct from now() or e.prepared_by is distinct from disposal.requested_by
        or e.approved_by is distinct from (case when disposal.requested_by = me then null else me end)
-       or e.entry_date <> disposal.disposal_date
-       or not exists (select 1 from fixed_assets f join journal_lines x on x.entry_id = e.id and x.credit_minor = f.cost_minor
-                       where f.id = disposal.asset_id and f.company_id = e.company_id) then
+       or e.entry_date <> disposal.disposal_date then
+      raise exception 'Axyon: an asset entry records a disposal approved now, by the person approving it, for the asset''s cost' using errcode = '23514';
+    end if;
+    -- What the disposal records, side by side: the cost off the asset's account, the money in on
+    -- its channel, output VAT, and a total that leaves room for the gain it states and no more.
+    -- Every other line is on the category's two depreciation accounts or on gain and loss on disposal.
+    select f.* into asset from fixed_assets f where f.id = disposal.asset_id and f.company_id = e.company_id;
+    select c.* into category from asset_categories c where c.id = asset.category_id and c.company_id = e.company_id;
+    money := case disposal.channel when 'bank' then '1010' when 'mpesa' then '1020' end;
+    if category.id is null
+       or journal_side(e.id, array[category.asset_account]) <> -asset.cost_minor
+       or journal_total(e.id) <> asset.cost_minor + coalesce(disposal.vat_minor, 0) + greatest(coalesce(disposal.gain_minor, 0), 0)
+       or journal_side(e.id, array['2100']) <> -coalesce(disposal.vat_minor, 0)
+       or (money is not null and journal_side(e.id, array[money]) <> disposal.proceeds_minor + coalesce(disposal.vat_minor, 0))
+       or exists (select 1 from journal_lines l where l.entry_id = e.id
+                     and l.account_code <> all (array[category.asset_account, category.accum_account, category.expense_account, '2100', '4520', '7020', coalesce(money, '2100')])) then
       raise exception 'Axyon: an asset entry records a disposal approved now, by the person approving it, for the asset''s cost' using errcode = '23514';
     end if;
     return;
@@ -699,7 +816,11 @@ begin
   end if;
   select * into bill_line from capitalised_bill_lines where company_id = e.company_id and journal_entry_id = e.id;
   if bill_line.bill_id is null or bill_line.created_by is distinct from me or e.document_id is distinct from bill_line.bill_id::text
-     or journal_total(e.id) <> bill_line.cost_minor then
+     or journal_total(e.id) <> bill_line.cost_minor
+     -- The cost moves from where a bill may put it (a cost account, or equipment) to an equipment account.
+     or exists (select 1 from journal_lines l join accounts a on a.company_id = l.company_id and a.code = l.account_code
+                 where l.entry_id = e.id and not (a.type = 'asset' and a.code ~ '^1[56]' and not a.is_contra)
+                   and not (l.credit_minor > 0 and a.type = 'expense' and not a.is_contra)) then
     raise exception 'Axyon: an asset entry records a disposal, an asset brought in, or a bill line registered now, for its cost' using errcode = '23514';
   end if;
 end $$;
@@ -717,7 +838,11 @@ begin
   select * into run from depreciation_runs where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if run.id is null or run.journal_entry_id is distinct from e.id or run.status <> 'posted' or run.created_by is distinct from me
      or e.prepared_by is distinct from me or e.approved_by is not null
-     or e.entry_date <> (run.month + interval '1 month' - interval '1 day')::date or journal_total(e.id) <> run.total_minor then
+     or e.entry_date <> (run.month + interval '1 month' - interval '1 day')::date or journal_total(e.id) <> run.total_minor
+     -- Charged to an expense account, against accumulated depreciation: nothing else.
+     or exists (select 1 from journal_lines l join accounts a on a.company_id = l.company_id and a.code = l.account_code
+                 where l.entry_id = e.id and not (l.debit_minor > 0 and a.type = 'expense' and not a.is_contra)
+                   and not (l.credit_minor > 0 and a.type = 'asset' and a.is_contra and a.code ~ '^1[56]')) then
     raise exception 'Axyon: a depreciation entry records a run made now, by the person running it, for its total' using errcode = '23514';
   end if;
 end $$;
@@ -917,6 +1042,9 @@ create trigger journal_requests_guard before insert or update on journal_request
 create or replace function guard_period_lock() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
+  -- Alone with the period: postings under way finish first, and those that follow read this lock
+  -- (guard_journal_entry_insert). For every role.
+  perform pg_advisory_xact_lock(29, journal_period_key(new.company_id));
   if is_schema_admin() then
     return new;
   end if;
