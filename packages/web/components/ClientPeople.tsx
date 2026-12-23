@@ -87,7 +87,7 @@ export function ClientPeople({ companyId, clientId, clientName, list, onChange }
         </ul>
       )}
       {form && (
-        <ContactForm base={base} contact={form.contact} first={!people.some((p) => p.primary) && canEdit} onClose={() => setForm(null)} onSaved={() => { setForm(null); onChange(); }} />
+        <ContactForm base={base} contact={form.contact} canEdit={canEdit} first={!people.some((p) => p.primary) && canEdit} onClose={() => setForm(null)} onSaved={() => { setForm(null); onChange(); }} />
       )}
       {archiving && (
         <ConfirmDialog
@@ -105,7 +105,7 @@ export function ClientPeople({ companyId, clientId, clientName, list, onChange }
   );
 }
 
-function ContactForm({ base, contact, first, onClose, onSaved }: { base: string; contact?: Contact; first: boolean; onClose: () => void; onSaved: () => void }) {
+function ContactForm({ base, contact, canEdit, first, onClose, onSaved }: { base: string; contact?: Contact; canEdit: boolean; first: boolean; onClose: () => void; onSaved: () => void }) {
   const [f, setF] = useState({ name: contact?.name ?? '', jobTitle: contact?.jobTitle ?? '', email: contact?.email ?? '', phone: contact?.phone ?? '' });
   const [gets, setGets] = useState(contact?.gets ?? []);
   const [error, setError] = useState<string | null>(null);
@@ -141,7 +141,8 @@ function ContactForm({ base, contact, first, onClose, onSaved }: { base: string;
           <div className="field"><label htmlFor="ct-email">Email</label><input id="ct-email" type="email" className="input" maxLength={200} value={f.email} onChange={set('email')} /></div>
           <div className="field"><label htmlFor="ct-phone">Phone</label><input id="ct-phone" type="tel" className="input" maxLength={40} value={f.phone} onChange={set('phone')} placeholder="0712 345 678" /></div>
         </div>
-        <fieldset className="checks">
+        {/* What someone is sent, like the main contact, is for whoever may edit the client. */}
+        {canEdit && <fieldset className="checks">
           <legend className="label">What they get</legend>
           {GETS.map((g) => (
             <label key={g.key} className="check">
@@ -149,7 +150,7 @@ function ContactForm({ base, contact, first, onClose, onSaved }: { base: string;
               <span>{g.label}</span>
             </label>
           ))}
-        </fieldset>
+        </fieldset>}
         <div className="row" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <button className="btn btn-primary" disabled={busy || !f.name.trim()}>{busy ? 'Saving…' : contact ? 'Save changes' : 'Add person'}</button>

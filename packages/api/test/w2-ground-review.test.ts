@@ -1,0 +1,97 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { asApp, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
+
+// The fixes from the security review of W2-00 (dab322d). One test for each finding, named by its id:
+// what the reviewer proved, now refused or put right, in the API and, called as the app's own database
+// role, in the database. L5 is in upgrade-w2-ground.test.ts, and L7's form in the web's contacts.test.ts.
+
+let kit: Kit;
+type Co = Awaited<ReturnType<typeof onboard>>;
+type Mem = Awaited<ReturnType<typeof member>>;
+let A: Co;
+let base: string;
+const who: Record<string, Mem> = {};
+let pin = 0;
+
+const newClient = async (fields: object = {}, by: { c: Mem['c'] } = A) => {
+  const res = await by.c.post(`${base}/clients`, { name: `Client ${++pin}`, kraPin: `P05200${String(pin).padStart(4, '0')}A`, ...fields });
+  expect(res.status, JSON.stringify(res.body)).toBe(201);
+  return res.body as { id: string; name: string };
+};
+const contacts = async (clientId: string) => (await kit.pg.query<{ name: string; email: string | null; phone: string | null; is_primary: boolean; gets: string[]; archived: boolean }>(
+  `select name, email, phone, is_primary, gets, archived_at is not null as archived from client_contacts where client_id = $1 order by archived_at nulls last, is_primary desc, name`, [clientId])).rows;
+const trio = async (clientId: string) => Object.values((await kit.pg.query<Record<string, string | null>>(`select contact_name, email, phone from clients where id = $1`, [clientId])).rows[0]!);
+/** The database's answer to one statement run as this person: its error code, or "let through". */
+const code = async (user: string, text: string, params: unknown[] = []) => (await refusal(() => asApp(kit, A.companyId, user, (q) => q(text, params))))?.code ?? 'let through';
+
+beforeAll(async () => {
+  kit = await makeKit(Date.parse('2026-12-17T08:00:00Z'));
+  A = await onboard(kit, 'ian@duka.example', 'Duka Ltd');
+  base = A.base;
+  for (const role of ['Billing', 'Sales', 'Accountant']) who[role] = await member(kit, A.companyId, `${role.toLowerCase()}@duka.example`, role);
+}, 120_000);
+afterAll(async () => {
+  await kit?.close();
+});
+beforeEach(() => {
+  kit.clock.ms += 61_000;
+});
+
+describe('review of W2-00: fixes', () => {
+  it.each(['Billing', 'Sales'])('M1: %s, who adds clients but can’t edit them, never decides what someone at a client is sent', async (role) => {
+    const m = who[role]!;
+    const c = await newClient({ contactName: 'Grace', email: 'accounts@kilima.example' });
+    const url = `${base}/clients/${c.id}/contacts`;
+    for (const gets of [['quotes', 'invoices', 'statements', 'tickets'], ['tickets']]) {
+      const res = await m.c.post(url, { name: 'Sly', email: 'sly@outside.example', gets });
+      expect([res.status, res.body.error?.message]).toEqual([403, 'Your role does not allow choosing what someone at a client gets.']);
+    }
+    // Refused before the client is looked up.
+    expect((await m.c.post(`${base}/clients/00000000-0000-4000-8000-000000000000/contacts`, { name: 'Sly', gets: ['invoices'] })).status).toBe(403);
+    const add = `insert into client_contacts (company_id, client_id, name, email, gets, created_by) values ($1, $2, 'Sly', $3, $4, $5)`;
+    expect(await code(m.id, add, [A.companyId, c.id, 'sly@outside.example', ['invoices', 'statements'], m.id])).toBe('42501');
+    expect((await contacts(c.id)).map((p) => p.name)).toEqual(['Grace']);
+
+    // Adding someone who gets nothing is still theirs to do, and the record says where they are reached.
+    const plain = await m.c.post(url, { name: 'Ann', email: 'ann@kilima.example', phone: '0700 1', gets: [] });
+    expect([plain.status, plain.body.contact.gets]).toEqual([201, []]);
+    expect(await code(m.id, add, [A.companyId, c.id, 'ben@kilima.example', [], m.id])).toBe('let through');
+    const audit = async (action: string) => (await kit.pg.query<{ detail: object }>(`select detail from audit_log where target_id = $1 and action = $2 order by id desc limit 1`, [c.id, action])).rows[0]!.detail;
+    expect(await audit('client.contact_added')).toMatchObject({ name: 'Ann', email: 'ann@kilima.example', phone: '0700 1', gets: [], primary: false });
+    // Someone who edits clients chooses, and a change keeps the old and the new.
+    expect((await who.Accountant!.c.put(`${url}/${plain.body.contact.id}`, { gets: ['quotes'], email: 'ann.b@kilima.example', phone: null })).status).toBe(200);
+    expect(await audit('client.contact_updated')).toMatchObject({ changes: {
+      gets: { from: [], to: ['quotes'] }, email: { from: 'ann@kilima.example', to: 'ann.b@kilima.example' }, phone: { from: '0700 1', to: null } } });
+    expect((await who.Accountant!.c.post(`${url}/${plain.body.contact.id}/primary`)).status).toBe(200);
+    expect(await audit('client.main_contact_changed')).toMatchObject({ from: { name: 'Grace', email: 'accounts@kilima.example' }, to: { name: 'Ann', email: 'ann.b@kilima.example' } });
+  });
+
+  it('L1: without clients:edit, a main contact comes only with a client being created in the same transaction', async () => {
+    const b = who.Billing!.id;
+    const main = `insert into client_contacts (company_id, client_id, name, phone, is_primary, gets, created_by) values ($1, $2, $3, $4, true, $5, $6)`;
+    const empty = await newClient({ name: 'Empty Co' });
+    const phone = await newClient({ name: 'Phone Co', phone: '0711 1' });
+    for (const gets of [[], ['quotes', 'invoices', 'statements']]) {
+      expect(await code(b, main, [A.companyId, empty.id, 'Empty Co', null, gets, b])).toBe('42501');
+      expect(await code(b, main, [A.companyId, phone.id, 'Phone Co', '0711 1', gets, b])).toBe('42501');
+    }
+    // Touching the client first in the same transaction doesn't make it new.
+    expect(await refusal(() => asApp(kit, A.companyId, b, async (q) => {
+      await q(`update clients set notes = 'x' where id = $1`, [empty.id]);
+      await q(main, [A.companyId, empty.id, 'Empty Co', null, [], b]);
+    }))).toMatchObject({ code: '42501' });
+    // Nor does a client of their own, made in this very transaction, let them write its main contact by hand.
+    const mine = '00000000-0000-4000-8000-0000000000aa';
+    const insert = `insert into clients (id, company_id, code, joined_year, seq, name, kra_pin, email, created_by) values ($1, $2, $3, 2026, $4, 'Mine', $5, $6, $7)`;
+    expect(await refusal(() => asApp(kit, A.companyId, b, async (q) => {
+      await q(insert, [mine, A.companyId, 'CL-26-9001', 9001, 'P053000001A', null, b]);
+      await q(main, [A.companyId, mine, 'Mine', null, ['tickets'], b]);
+    }))).toMatchObject({ code: '42501' });
+    // What does come with it is the mirror's, saying what the client says.
+    expect(await code(b, insert, [mine, A.companyId, 'CL-26-9001', 9001, 'P053000001A', 'me@mine.example', b])).toBe('let through');
+    expect(await contacts(mine)).toEqual([{ name: 'Mine', email: 'me@mine.example', phone: null, is_primary: true, gets: ['quotes', 'invoices', 'statements'], archived: false }]);
+    expect([await contacts(empty.id), await contacts(phone.id)]).toEqual([[], []]);
+    const viaApi = await newClient({ contactName: 'Zed', email: 'zed@new.example' }, who.Billing!);
+    expect((await contacts(viaApi.id))[0]).toMatchObject({ name: 'Zed', is_primary: true });
+  });
+});
