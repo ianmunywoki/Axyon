@@ -67,11 +67,11 @@ beforeAll(async () => {
   A = await onboard(kit, 'ian@duka.example', 'Duka Ltd');
   B = await onboard(kit, 'boss@other.example', 'Other Ltd');
   base = A.base;
-  for (const [name, grants] of [['Importer', ['view', 'create']], ['Fixer', ['view', 'edit']]] as const) {
+  for (const [name, grants] of [['Importer', ['view', 'create']], ['Fixer', ['view', 'edit']], ['Blind importer', ['create']], ['Blind fixer', ['edit']]] as const) {
     const { rows } = await kit.pg.query<{ id: string }>(`insert into roles (company_id, name, is_system) values ($1, $2, false) returning id`, [A.companyId, name]);
     for (const a of grants) await kit.pg.query(`insert into role_permissions (company_id, role_id, module, action) values ($1, $2, 'banking', $3)`, [A.companyId, rows[0]!.id, a]);
   }
-  for (const role of ['Accountant', 'Viewer', 'Billing', 'Importer', 'Fixer']) who[role] = await member(kit, A.companyId, `${role.toLowerCase()}@duka.example`, role);
+  for (const role of ['Accountant', 'Viewer', 'Billing', 'Importer', 'Fixer', 'Blind importer', 'Blind fixer']) who[role] = await member(kit, A.companyId, `${role.toLowerCase().replace(' ', '-')}@duka.example`, role);
 }, 120_000);
 afterAll(async () => {
   await kit?.close();
@@ -428,7 +428,8 @@ describe('who may do what', () => {
       ['withdraw', 'POST', `/statements/${NONE}/withdraw`, { reason: 'A good reason' }, ['Accountant', 'Fixer']],
     ];
     for (const [what, method, path, body, allowed] of calls) {
-      for (const role of ['Accountant', 'Viewer', 'Billing', 'Importer', 'Fixer']) {
+      // Create or edit without view opens nothing: the answers tell what the account already holds.
+      for (const role of ['Accountant', 'Viewer', 'Billing', 'Importer', 'Fixer', 'Blind importer', 'Blind fixer']) {
         const { status } = await who[role]!.c.req(method, `${base}${path}`, body);
         expect(status === 403, `${role} ${what}: ${status}`).toBe(!allowed.includes(role));
       }

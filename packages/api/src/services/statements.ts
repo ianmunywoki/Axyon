@@ -76,6 +76,7 @@ export async function getStatementProfile(sql: Sql, actor: Actor, accountId: str
 /** Save how this account's file is read: a new version, kept beside the ones before it. */
 export async function saveStatementProfile(sql: Sql, actor: Actor, accountId: string, body: Record<string, unknown>) {
   assertCan(actor, 'banking', 'edit');
+  assertCan(actor, 'banking', 'view');
   const account = await accountFor(sql, accountId);
   assertTakesStatements(account);
   const raw = body.headings;
@@ -292,6 +293,8 @@ const importedBefore = async (sql: Sql, accountId: string, rowsHash: string) =>
 /** Check a statement: every line, what is new, whether it joins what is held, and every row that can't be read. Nothing is written. */
 export async function previewStatement(sql: Sql, deps: Deps, actor: Actor, accountId: string, body: Record<string, unknown>) {
   assertCan(actor, 'banking', 'create');
+  // The answer says what the account already holds, so it needs seeing as well.
+  assertCan(actor, 'banking', 'view');
   const account = await accountFor(sql, accountId);
   assertTakesStatements(account);
   const input = takeRows(body);
@@ -319,6 +322,8 @@ export async function previewStatement(sql: Sql, deps: Deps, actor: Actor, accou
  */
 export async function importStatement(sql: Sql, deps: Deps, actor: Actor, accountId: string, body: Record<string, unknown>) {
   assertCan(actor, 'banking', 'create');
+  // The answer says what the account already holds, so it needs seeing as well.
+  assertCan(actor, 'banking', 'view');
   const account = await accountFor(sql, accountId);
   assertTakesStatements(account);
   const input = takeRows(body);
@@ -509,6 +514,7 @@ async function readImport(sql: Sql, actor: Actor, importId: string, withLines: b
 /** Take a whole import back, with the reason. Its lines go with it, except those another statement still holds. */
 export async function withdrawStatement(sql: Sql, actor: Actor, importId: string, body: Record<string, unknown>) {
   assertCan(actor, 'banking', 'edit');
+  assertCan(actor, 'banking', 'view');
   if (!isUuid(importId)) throw notFound('That statement');
   const reason = typeof body.reason === 'string' ? cleanStatementText(body.reason) : '';
   if (reason.length < 5 || reason.length > 300) throw badRequest('REASON_REQUIRED', 'Say why, in 5 to 300 characters.');
