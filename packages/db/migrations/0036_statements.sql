@@ -12,9 +12,11 @@
 --   * statement_lines: one line at the bank. A record: its money, dates and text never change. It
 --     belongs to the import that first brought it.
 --   * statement_line_seen: the same line met again in a later, overlapping import.
+--   * statement_import_rows: the rows an import was read from, those left out included, cleaned and
+--     with phone and account numbers cut. The record of what Axyon acted on (design 9.1, D5).
 --
 -- What makes an import live:
---   * its counts are its lines;
+--   * its counts are its lines, and the rows it was read from are kept;
 --   * where the statement has balances, every balance follows from the one before it, from the
 --     opening to the closing balance;
 --   * where the account already holds statements with balances, it shares lines with one, or starts
@@ -34,7 +36,7 @@
 -- G2-14 adds a checked period to it.
 --
 -- Nothing here posts to the books. Money accounts and the banking permission are 0027's; no grant
--- changes. Forward-safe: four new tables and their functions, nothing existing altered. Rollback:
+-- changes. Forward-safe: five new tables and their functions, nothing existing altered. Rollback:
 -- drop them (statements brought in are lost; the books are not touched).
 
 begin;
@@ -142,6 +144,14 @@ create table statement_line_seen (
 );
 create index statement_line_seen_line on statement_line_seen (line_id);
 
+create table statement_import_rows (
+  import_id         uuid primary key,
+  company_id        uuid not null references companies(id),
+  money_account_id  uuid not null,
+  rows              jsonb not null check (jsonb_typeof(rows) = 'array' and pg_column_size(rows) <= 8388608),
+  foreign key (import_id, money_account_id, company_id) references statement_imports (id, money_account_id, company_id)
+);
+
 -- ------------------------------------------------------------- fingerprints
 
 /**
@@ -218,6 +228,9 @@ begin
           window w as (order by y.position)) x;
   if n_new <> i.new_count or n_seen <> i.seen_count or n_all <> i.line_count or top is distinct from n_all then
     raise exception 'Axyon: a statement import holds exactly the lines it says' using errcode = 'P0036';
+  end if;
+  if not exists (select 1 from statement_import_rows r where r.import_id = i.id and jsonb_array_length(r.rows) = i.row_count) then
+    raise exception 'Axyon: an import keeps the rows it was read from' using errcode = 'P0036';
   end if;
   if first_on <> i.first_date or last_on <> i.last_date then
     raise exception 'Axyon: a statement import has the dates of its lines' using errcode = 'P0036';
@@ -422,13 +435,24 @@ end $$;
 create trigger statement_line_seen_guard before insert on statement_line_seen
   for each row execute function guard_statement_line_seen();
 
+create or replace function guard_statement_import_rows() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if not is_schema_admin() and not exists (select 1 from statement_imports i where i.id = new.import_id and i.status = 'loading' and i.imported_by = app_user_id()) then
+    raise exception 'Axyon: rows are kept only while their import is being made' using errcode = 'P0036';
+  end if;
+  return new;
+end $$;
+create trigger statement_import_rows_guard before insert on statement_import_rows
+  for each row execute function guard_statement_import_rows();
+
 -- ------------------------------------------- row-level security, grants, records
 
 do $$
 declare
   t text;
 begin
-  foreach t in array array['statement_profiles', 'statement_imports', 'statement_lines', 'statement_line_seen'] loop
+  foreach t in array array['statement_profiles', 'statement_imports', 'statement_lines', 'statement_line_seen', 'statement_import_rows'] loop
     execute format('alter table %I enable row level security', t);
     execute format('alter table %I force row level security', t);
     execute format('create policy company_isolation on %I using (company_id = app_company_id()) with check (company_id = app_company_id())', t);
@@ -438,7 +462,7 @@ begin
   end loop;
 end $$;
 
-grant select, insert on statement_profiles, statement_imports, statement_lines, statement_line_seen to axyon_app;
+grant select, insert on statement_profiles, statement_imports, statement_lines, statement_line_seen, statement_import_rows to axyon_app;
 grant update (status, withdrawn_reason, withdrawn_by, withdrawn_at) on statement_imports to axyon_app;
 grant update (state) on statement_lines to axyon_app;
 

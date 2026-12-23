@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, describe, expect, it } from 'vitest';
 import { applyMigrations, loadMigrations, type MigrationClient } from '../src/migrator.js';
@@ -5,14 +6,15 @@ import { applyMigrations, loadMigrations, type MigrationClient } from '../src/mi
 /**
  * Migration 0036 the way production is upgraded: by the migration runner, as an ordinary owner role
  * (no superuser, no BYPASSRLS), over a company that already has its money accounts and roles. It adds
- * its four tables and changes nothing that was there: no grant, no money account, no function of
+ * its five tables and changes nothing that was there: no grant, no money account, no function of
  * another part.
  */
-const id = (block: number, n = 1) => `00000000-0000-4000-8000-${String(block).padStart(4, '0')}${String(n).padStart(8, '0')}`;
+const made = new Map<number, string>();
+const id = (n: number) => made.get(n) ?? made.set(n, randomUUID()).get(n)!;
 const pg = new PGlite();
 afterAll(() => pg.close());
 
-const NEW = ['statement_imports', 'statement_line_seen', 'statement_lines', 'statement_profiles'];
+const NEW = ['statement_import_rows', 'statement_imports', 'statement_line_seen', 'statement_lines', 'statement_profiles'];
 const state = async () => ({
   grants: (await pg.query(`select role_id, module, action, scope from role_permissions order by 1, 2, 3, 4`)).rows,
   accounts: (await pg.query(`select * from money_accounts order by id`)).rows,
@@ -22,7 +24,7 @@ const state = async () => ({
 });
 
 describe('0036: statements, added by an ordinary owner', () => {
-  it('adds four tables, forced, and changes nothing else', async () => {
+  it('adds five tables, forced, and changes nothing else', async () => {
     await pg.exec(`
       create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
       create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin;

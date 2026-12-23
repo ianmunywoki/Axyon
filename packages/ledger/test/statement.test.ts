@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  cleanMapping, cleanStatementText, dateOrdersFor, findHeadings, guessMapping, headingSignature, maskPhones, parseStatementAmount, parseStatementDate, readStatement, USUAL_LEAVE_OUT,
+  cleanMapping, cleanStatementText, dateOrdersFor, findHeadings, guessMapping, headingSignature, maskPhones, parseStatementAmount, parseStatementDate, readStatement, rowsToKeep, USUAL_LEAVE_OUT,
   type StatementMapping,
 } from '../src/index.js';
 
@@ -153,6 +153,13 @@ describe('a file read with its mapping', () => {
     expect(r.lines[0]!.description.endsWith('x ***678')).toBe(true);
     expect(r.lines[0]!.description.length).toBeLessThanOrEqual(500);
     expect(r.leftOut[0]!.text).not.toContain('0712');
+  });
+
+  it('keeps every row it was read from, cleaned, with phone and account numbers cut and references whole', () => {
+    const rows = [['Account No: 0110 2345 678901', '2026-11-01 to 2026-11-30'], BANK, ['03/12/2026', '', '=PAY\u202e 0712345678', '0712345678', '5.00', '', '95.00'], ['', '', 'Total  0712345678']];
+    expect(rowsToKeep(rows, 2, MAP, { phoneInReference: false })).toEqual([
+      ['Account No: ***8901', '2026-11-01 to 2026-11-30'], BANK, ['03/12/2026', '', '=PAY ***678', '0712345678', '5.00', '', '95.00'], ['', '', 'Total ***678']]);
+    expect(rowsToKeep(rows, 2, MAP, { phoneInReference: true })[2]![3]).toBe('***678');
   });
 
   it('finds where the balances stop following, in the middle of a file', () => {

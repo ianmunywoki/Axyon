@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { csvText } from '@axyon/ledger';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { coverageOf } from '../src/services/statements.js';
@@ -7,7 +8,7 @@ import { asApp, Client, makeKit, member, onboard, refusal, type Kit } from './ga
 // role with direct SQL. Every name, number and bank layout is invented.
 
 const TODAY = '2026-12-23';
-const NONE = '00000000-0000-4000-8000-000000000000';
+const NONE = randomUUID();
 let kit: Kit;
 type Co = Awaited<ReturnType<typeof onboard>>;
 type Mem = Awaited<ReturnType<typeof member>>;
@@ -108,6 +109,8 @@ describe('importing a statement', () => {
     expect(JSON.stringify(log[0]!.detail)).not.toContain('KILIMA');
     // Nothing reached the books.
     expect((await kit.pg.query(`select 1 from journal_entries where company_id = $1`, [A.companyId])).rows).toHaveLength(0);
+    // The rows it was read from are kept, the total left out included (design 9.1).
+    expect((await kit.pg.query<{ rows: string[][] }>(`select rows from statement_import_rows where import_id = $1`, [done.body.import.id])).rows[0]!.rows).toEqual(rows);
 
     // The same file again, checked or sent, is the same import.
     expect((await check(id, rows)).body).toMatchObject({ already: { id: done.body.import.id, by: 'accountant' }, canImport: false, stops: [] });
@@ -411,7 +414,7 @@ describe('who may do what', () => {
       expect((await B.c.req(method, `${base}${path}`, body)).status, path).toBe(404);
     }
     expect((await B.c.get(`${B.base}/statements`)).body).toMatchObject({ imports: [], total: 0 });
-    for (const t of ['statement_profiles', 'statement_imports', 'statement_lines', 'statement_line_seen']) {
+    for (const t of ['statement_profiles', 'statement_imports', 'statement_lines', 'statement_line_seen', 'statement_import_rows']) {
       const n = await asApp(kit, B.companyId, B.userId, async (q) => (await q(`select count(*)::int as n from ${t}`)).rows[0]!.n);
       expect(n, t).toBe(0);
     }
@@ -426,20 +429,23 @@ describe('the database, called directly as the app’s role', () => {
   const IMPORT = `insert into statement_imports (id, company_id, money_account_id, profile_id, file_name, file_size, file_hash, rows_hash, row_count, line_count, new_count, seen_count, left_out_count, first_date, last_date, opening_minor, closing_minor, imported_by, imported_at, status)
     values ($1, $2, $3, $4, 'x.csv', 10, repeat('a', 64), $5, 9, $6, $7, $8, 0, $9, $10, $11, $12, $13, '2020-01-01', $14)`;
   const LINE = `insert into statement_lines (id, company_id, money_account_id, import_id, position, row_no, line_date, amount_minor, balance_minor, description, fingerprint, occurrence) values ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, repeat('0', 64), $10)`;
+  const ROWS = `insert into statement_import_rows (import_id, company_id, money_account_id, rows) values ($1, $2, $3, (select jsonb_agg('["x"]'::jsonb) from generate_series(1, $4::int)))`;
   let seq = 0;
-  interface Make { user?: string; co?: Co; status?: string; lines?: [string, number, number | null, string?, number?][]; opening?: number | null; closing?: number | null; first?: string; last?: string; n?: number; live?: boolean; seen?: string[]; account?: string; profile?: string; also?: (q: Q, imp: string) => Promise<unknown> }
+  interface Make { user?: string; co?: Co; status?: string; lines?: [string, number, number | null, string?, number?][]; opening?: number | null; closing?: number | null; first?: string; last?: string; n?: number; live?: boolean; rows?: number; seen?: string[]; account?: string; profile?: string; also?: (q: Q, imp: string) => Promise<unknown> }
   /** One import made by hand, step by step, as somebody with the app's login could. */
   const make = (m: Make = {}) => refusal(() => asApp(kit, (m.co ?? A).companyId, m.user ?? A.userId, async (q) => {
-    const imp = `00000000-0000-4000-9000-${String(++seq).padStart(12, '0')}`;
+    const imp = randomUUID();
+    seq += 1;
     const co = (m.co ?? A).companyId;
     const lines = m.lines ?? [['2026-12-05', 100, 400]];
     const seen = m.seen ?? [];
     const n = m.n ?? lines.length;
     await q(IMPORT, [imp, co, m.account ?? id, m.profile ?? profile, String(seq).padStart(64, 'b'), n + seen.length, n, seen.length, m.first ?? lines[0]?.[0] ?? '2026-12-05', m.last ?? lines.at(-1)?.[0] ?? '2026-12-05',
       m.opening === undefined ? 300 : m.opening, m.closing === undefined ? 400 : m.closing, B.userId, m.status ?? 'loading']);
+    if (m.rows !== 0) await q(ROWS, [imp, co, m.account ?? id, m.rows ?? 9]);
     let p = 0;
     for (const s of seen) await q(`insert into statement_line_seen (company_id, money_account_id, import_id, line_id, position, row_no) values ($1, $2, $3, $4, $5, $5)`, [co, m.account ?? id, imp, s, ++p]);
-    for (const [d, a, b, text, occ] of lines) await q(LINE, [`00000000-0000-4000-a000-${String(seq * 100 + ++p).padStart(12, '0')}`, co, m.account ?? id, imp, p, d, a, b, text ?? 'By hand', occ ?? 1]);
+    for (const [d, a, b, text, occ] of lines) await q(LINE, [randomUUID(), co, m.account ?? id, imp, ++p, d, a, b, text ?? 'By hand', occ ?? 1]);
     if (m.also) await m.also(q, imp);
     if (m.live !== false) await q(`update statement_imports set status = 'live' where id = $1`, [imp]);
     await q('set constraints all immediate');
@@ -470,6 +476,8 @@ describe('the database, called directly as the app’s role', () => {
       ['left half made', { live: false }, /finished in the transaction/],
       ['made live at once', { status: 'live' }, /starts empty/],
       ['fewer lines than it says', { n: 2 }, /exactly the lines/],
+      ['no rows kept', { rows: 0 }, /keeps the rows/],
+      ['fewer rows kept than it was read from', { rows: 8 }, /keeps the rows/],
       ['other dates', { last: '2026-12-09' }, /dates of its lines/],
       ['a closing balance that isn’t', { closing: 999 }, /balances do not follow/],
       ['an opening balance that isn’t', { opening: 299, closing: 400 }, /balances do not follow/],
@@ -535,7 +543,9 @@ describe('the database, called directly as the app’s role', () => {
     // Nothing joins a statement that is already in.
     expect(await sql(A.userId, LINE, [NONE, A.companyId, id, done.id, 3, '2026-12-04', 1, 301, 'late', 1])).toMatchObject({ code: 'P0036', message: expect.stringMatching(/while their import is being made/) });
     expect(await sql(A.userId, `insert into statement_line_seen (company_id, money_account_id, import_id, line_id, position, row_no) values ($1, $2, $3, ${line}, 3, 3)`, [A.companyId, id, done.id])).toMatchObject({ code: 'P0036' });
-    for (const t of ['statement_profiles', 'statement_imports', 'statement_lines', 'statement_line_seen']) {
+    expect(await sql(A.userId, ROWS, [done.id, A.companyId, id, 9])).toMatchObject({ code: 'P0036', message: expect.stringMatching(/while their import is being made/) });
+    expect(await sql(A.userId, `update statement_import_rows set rows = '[]' where import_id = $1`, [done.id])).toMatchObject({ code: '42501' });
+    for (const t of ['statement_profiles', 'statement_imports', 'statement_lines', 'statement_line_seen', 'statement_import_rows']) {
       expect(await sql(A.userId, `delete from ${t}`), t).toMatchObject({ code: '42501' });
       expect(await sql(A.userId, `truncate ${t} cascade`), t).toMatchObject({ code: '42501' });
       // Not even the owner of the tables.

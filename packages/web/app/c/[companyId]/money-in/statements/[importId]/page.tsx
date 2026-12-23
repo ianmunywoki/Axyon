@@ -4,12 +4,15 @@ import { Download, Search, Undo2 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
+import { ClosedPage } from '@/components/ClosedPage';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { BackLink } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
 import { SalesTabs } from '@/components/SalesTabs';
+import { useCompany } from '@/components/Shell';
 import { CardSkeleton } from '@/components/Skeleton';
 import { SortTh } from '@/components/SortTh';
+import { canOpen } from '@/lib/access';
 import { api, ApiError } from '@/lib/api';
 import { downloadCsv } from '@/lib/csv';
 import { formatDate, formatMoney } from '@/lib/money';
@@ -35,6 +38,11 @@ const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'nume
 
 /** One statement: what it adds up to, every line as the bank wrote it, and taking it back. */
 export default function StatementPage() {
+  const { can } = useCompany();
+  return canOpen('statements', can) ? <Statement /> : <ClosedPage title="Statement" cannot="see bank and M-Pesa statements" />;
+}
+
+function Statement() {
   const { companyId, importId } = useParams<{ companyId: string; importId: string }>();
   const base = `/c/${companyId}/money-in/statements`;
   const { data, error, reload } = useApi<StatementDetail>(`/v1/companies/${companyId}/statements/${importId}`);

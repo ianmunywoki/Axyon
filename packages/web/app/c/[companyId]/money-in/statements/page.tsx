@@ -4,6 +4,7 @@ import { FileUp, Landmark } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useMemo, useRef } from 'react';
+import { ClosedPage } from '@/components/ClosedPage';
 import { ErrorNote } from '@/components/ErrorNote';
 import { SalesTabs } from '@/components/SalesTabs';
 import { useCompany } from '@/components/Shell';
@@ -41,6 +42,11 @@ const matches = (p: Pick, r: Row) => (p.kind === 'statement' ? r.id === p.id : p
  * in the books: matching lines to payments comes next.
  */
 export default function StatementsPage() {
+  const { can } = useCompany();
+  return canOpen('statements', can) ? <Statements /> : <ClosedPage title="Statements" cannot="see bank and M-Pesa statements" />;
+}
+
+function Statements() {
   const { companyId } = useParams<{ companyId: string }>();
   const { can } = useCompany();
   const base = `/c/${companyId}/money-in/statements`;
