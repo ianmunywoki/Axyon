@@ -167,6 +167,31 @@ async function placeLines(sql: Sql, accountId: string, lines: StatementLine[]): 
   return { lines: placed, changed };
 }
 
+/**
+ * Without a balance column nothing else catches a line the bank changed: an id already held with
+ * another amount. Within the file's own days that is a problem; for other days it is pointed out.
+ */
+async function otherAmounts(sql: Sql, accountId: string, r: StatementReading, lines: PlannedLine[]): Promise<{ problems: { row: number; message: string }[]; notes: string[] }> {
+  const fresh = lines.filter((l) => !l.lineId && l.bankId);
+  if (r.hasBalance || !fresh.length) return { problems: [], notes: [] };
+  const { rows } = await sql.query<{ row: number; id: string; d: string; a: string }>(
+    `select distinct on (x.n) x.n as row, l.bank_id as id, l.line_date::text as d, l.amount_minor::text as a
+       from jsonb_to_recordset($2::jsonb) as x(n int, k text, a bigint)
+       join statement_lines l on l.money_account_id = $1::uuid and l.state <> 'withdrawn' and l.bank_id = x.k and l.amount_minor <> x.a
+      order by x.n, (l.line_date between $3::date and $4::date) desc, l.line_date desc, l.id`,
+    [accountId, JSON.stringify(fresh.map((l) => ({ n: l.row, k: l.bankId, a: l.amount }))), r.from, r.to]);
+  const said = (cents: number) => `${formatKes(Math.abs(cents))} ${cents < 0 ? 'out' : 'in'}`;
+  const out = { problems: [] as { row: number; message: string }[], notes: [] as string[] };
+  for (const h of rows) {
+    if (h.d >= r.from! && h.d <= r.to!) {
+      out.problems.push({ row: h.row, message: `${h.id} is already here for ${day(h.d)} with ${said(Number(h.a))}, and this file says ${said(fresh.find((l) => l.row === h.row)!.amount)}. `
+        + 'If the bank changed it, withdraw the earlier statement and import a file that covers its days.' });
+    } else out.notes.push(`Row ${h.row}: ${h.id} is also on an earlier statement, for ${day(h.d)} with ${said(Number(h.a))}. Check that it is another payment.`);
+  }
+  if (out.notes.length > 20) out.notes.splice(20, Infinity, `And ${out.notes.length - 20} more rows like these.`);
+  return out;
+}
+
 /** What stops this file from joining what the account holds, in words. The database checks the same (0036). */
 async function joinProblems(sql: Sql, accountId: string, r: StatementReading, lines: PlannedLine[]): Promise<string[]> {
   const held = await liveImports(sql, accountId);
@@ -238,7 +263,8 @@ async function readRows(sql: Sql, deps: Deps, account: Account, input: Statement
 /** Set what was read beside what the account holds: what is new, what is wrong, what a person must look at. */
 async function plan(sql: Sql, account: Account, input: StatementRows, { profile, reading, today }: Read): Promise<Plan> {
   const { lines, changed } = await placeLines(sql, account.id, reading.lines);
-  const problems = [...reading.problems, ...changed].sort((a, b) => a.row - b.row);
+  const other = await otherAmounts(sql, account.id, reading, lines);
+  const problems = [...reading.problems, ...changed, ...other.problems].sort((a, b) => a.row - b.row);
   const stops: string[] = [];
   if (!lines.length && !problems.length) stops.push('There are no lines in this file.');
   if (lines.length && !problems.length) {
@@ -248,10 +274,10 @@ async function plan(sql: Sql, account: Account, input: StatementRows, { profile,
   }
   const added = lines.filter((l) => !l.lineId);
   if (lines.length && !added.length && !stops.length && !problems.length) stops.push('Every line in this file is already here. There is nothing to add.');
-  // Without a balance or a bank id, two honest lines can look the same. On the file's first and last
+  // Without a balance, two honest lines can look the same, a bank's id or not. On the file's first and last
   // day (which may be part days) a line that looks already held is shown to the person, not decided quietly.
-  const repeats = reading.hasBalance ? [] : lines.filter((l) => l.lineId && !l.bankId && (l.date === reading.from || l.date === reading.to)).map((l) => l.row);
-  const notes: string[] = [];
+  const repeats = reading.hasBalance ? [] : lines.filter((l) => l.lineId && (l.date === reading.from || l.date === reading.to)).map((l) => l.row);
+  const notes: string[] = [...other.notes];
   if (!reading.hasBalance && lines.length) notes.push('This file has no balance column, so Axyon can’t check that no line is missing.');
   if (reading.to === today) notes.push('Lines dated today can still change at the bank. Import again tomorrow and Axyon adds only what is new.');
   const digest = sha256(JSON.stringify([account.id, profile.id, input.rowsHash, reading.opening, reading.closing, lines.map((l) => l.lineId), stops, problems.length]));
