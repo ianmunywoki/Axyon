@@ -95,6 +95,11 @@ describe('text', () => {
     expect(cleanStatementText('y'.repeat(900))).toHaveLength(500);
   });
 
+  it('removes what shows nothing: the tag block, Hangul fillers, the blank Braille cell, joiners and variation selectors', () => {
+    for (const c of ['\u{e0001}', '\u{e0041}\u{e0042}', '\u034f', '\ufe0f', '\u{e0100}', '\u180b']) expect(cleanStatementText(`a${c}b`), JSON.stringify(c)).toBe('ab');
+    for (const c of ['\u3164', '\u115f', '\u1160', '\uffa0', '\u2800']) expect(cleanStatementText(`a${c}b${c}`), JSON.stringify(c)).toBe('a b');
+  });
+
   it('keeps only the last three digits of a phone number, and leaves references alone', () => {
     expect(maskPhones('Pay from 254712345678 - JANE')).toBe('Pay from ***678 - JANE');
     expect(maskPhones('0712 345 678, 0112345679, +254 700-000-123, +44 20 7946 0101')).toBe('***678, ***679, ***123, ***101');
