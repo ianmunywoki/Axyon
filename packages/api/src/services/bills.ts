@@ -415,7 +415,7 @@ export async function otherOrderApprovers(sql: Sql, userId: string): Promise<num
   return rows[0]!.n;
 }
 
-/** The registered owner, on a bill they recorded, while nobody else in the company could approve it (approval AP-019). */
+/** The registered owner, on a bill they recorded, while nobody else in the company could approve it (approval AP-020). */
 export const ownerAlone = async (sql: Sql, actor: Actor, recordedBy: string): Promise<boolean> =>
   recordedBy === actor.userId && actor.isOwner && actor.can('purchasing', 'approve') && (await otherOrderApprovers(sql, actor.userId)) === 0;
 
@@ -433,7 +433,7 @@ export async function getBill(sql: Sql, deps: Deps, actor: Actor, id: string) {
   );
   const accountName = new Map(names.map((n) => [n.code, n.name]));
   const today = kenyaDate(deps.now());
-  // The owner, on a bill they recorded, while nobody else could approve its match (approval AP-019).
+  // The owner, on a bill they recorded, while nobody else could approve its match (approval AP-020).
   const alone = r.match_status === 'needs_approval' && (await ownerAlone(sql, actor, r.created_by));
   return {
     ...toSummary(r, today),

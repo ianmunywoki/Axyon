@@ -901,8 +901,8 @@ describe('review of pull request 52: fixes', () => {
     expect(await one(`select detail->'changedBy' as changed from audit_log where company_id = $1 and action = 'stock.count_approved' and target_id = $2`, [A.companyId, count.body.id])).toEqual({ changed: [lead.id, keeper.id] });
   });
 
-  // Second review, N4, as Ian approved it on 23 Dec 2026 (AP-019): the owner clears a mismatched bill alone only when nobody else could approve it.
-  it('N4 (AP-019): the owner approves the match of a bill they recorded only while nobody else can, with a note, as one signer', async () => {
+  // Second review, N4, as Ian approved it on 23 Dec 2026 (AP-020): the owner clears a mismatched bill alone only when nobody else could approve it.
+  it('N4 (AP-020): the owner approves the match of a bill they recorded only while nobody else can, with a note, as one signer', async () => {
     // A company of one. The owner raises and approves an order (exempt, as DECISIONS lists), receives the goods, and records three bills at a dearer price.
     const S = await onboard(kit, 'pekee@pekee.example', 'Pekee Ltd');
     expect((await S.c.put(`${S.base}/stock/settings`, { enabled: true })).status).toBe(200);
