@@ -162,6 +162,13 @@ describe('a file read with its mapping', () => {
     expect(rowsToKeep(rows, 2, MAP, { phoneInReference: true })[2]![3]).toBe('***678');
   });
 
+  it('cuts an account number in any row it keeps, and leaves dates, amounts, ids and references whole', () => {
+    const head = [...BANK, 'A/C No.', 'Posted'];
+    const rows = [head, ['03/12/2026', '03/12/2026', 'TO 0110 2345 678901', '01102345678', '123456789.00', '', '-1234567890', '0110234567890', '03-12-2026 10:15:00'], ['', '', '0110234567890', '', 'A/C 0110234567890', '', '', '', '2026-12-03 10:15']];
+    expect(rowsToKeep(rows, 1, MAP, { phoneInReference: false })).toEqual([
+      head, ['03/12/2026', '03/12/2026', 'TO ***8901', '01102345678', '123456789.00', '', '-1234567890', '***7890', '03-12-2026 10:15:00'], ['', '', '***7890', '', 'A/C ***7890', '', '', '', '2026-12-03 10:15']]);
+  });
+
   it('finds where the balances stop following, in the middle of a file', () => {
     const r = read([BANK, ['01/12/2026', '', 'a', '', '', '10.00', '110.00'], ['02/12/2026', '', 'b', '', '20.00', '', '90.00'], ['03/12/2026', '', 'c', '', '', '5.00', '96.00']]);
     expect(r.chainBreak).toEqual({ row: 4, expected: 9_500, found: 9_600 });
