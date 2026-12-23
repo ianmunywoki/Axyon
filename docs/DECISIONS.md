@@ -1498,12 +1498,12 @@ Ian chose the design for the pages before the app, "Ink and Echo" with the motio
 - In a big window the picture grows and the form keeps its size. The reference enlarges the whole page, which would work against a visitor who zooms in.
 - Up to 900px wide (the reference says 760px) the page takes the phone layout, as before: the words and the card no longer fit side by side.
 - In a window up to 800px tall, the words under the mark sit 12 to 20px higher, for a margin at the foot.
-- Forms longer than sign-in: in shorter windows the card is tighter, and on sign-up the company name and KRA PIN share a line. A long message on the longest form scrolls, with the picture still behind it.
+- Forms longer than sign-in: in windows up to 960px tall the card is tighter, and on sign-up the company name and KRA PIN share a line. At 1280 x 720 a message on sign-up, set-up or a new account makes the page scroll a little (40 to 70px), with the button still in view.
 - The arrival plays once in a visit. Going on to the code page doesn't replay it, so it never marks a success.
 
 **Checked** in Chrome at 1440 x 900, 1280 x 720 and 390 x 844. Frames of the motion taken at the same moments as the reference match it.
 
-**Not verified**: Safari, Firefox, a real phone, a screen reader, and power use on a real graphics card. On a machine with no graphics card, the moving page took about one whole processor core in Chrome (the reference: about 70%); still or hidden, about 1%.
+**Not verified**: Safari, Firefox, a real phone, a screen reader, and power use on a real graphics card. On a machine with no graphics card, the moving page took about one whole processor core in Chrome (the reference: 71% and 98% in two runs); still or hidden, about 1%.
 
 **Still to do (for Ian)**
 - The drift never stops while the page is in view. WCAG 2.2.2 asks for a way to pause motion that lasts more than five seconds; the device's reduce-motion setting is the only one here. A small pause button, or letting the drift come to rest, would settle it.
