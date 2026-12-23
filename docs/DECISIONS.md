@@ -1632,3 +1632,65 @@ The columns SD-2, SD-4 and the portal will fill (due times, breach flags, `pause
 | `POST /requests/:id/messages/:messageId/remove` | `desk:edit` |
 | `GET /people` (who can be assigned) | `desk:edit` |
 | `GET`, `POST /attachments` with `on` = ticket, ticket_message | as the table above |
+
+### What was built
+
+- **Requests**: raise, assign, change, move along, merge and close them, with a number (TKT-2026-0001) for each company and year.
+- **The conversation**: replies to the client and staff notes, kept apart by a tinted ground and the words "Staff only". A removed message keeps its place, author and time, and loses its words and files.
+- **What has happened**: every move, assignment, edit, merge and removal, written by the database.
+- **Files** on a request and on each message, in the same card, viewer and command-bar search as everywhere else, under the same three limits.
+- **Pages**: Help desk (the list, with the clock line), a request, and New request. In the rail and the command bar for those who may open them. Someone without `desk:view` who has a request of their own sees "My requests".
+- **The `desk` area** in Settings › Roles, and the Support agent role in every company.
+- **Sample data**: twelve requests from the twelve sample clients, from two hours to a month old, in every status, added once.
+
+### Decided while building
+
+- **The database gives the number, not the API.** The trigger that saves a request takes it, so no statement can choose, skip or repeat one, and a request that fails gives its number back. The API also takes the company's lock, as the design says. The year is Nairobi's.
+- **All times are the database's.** Nobody can backdate a request or a reply, which the targets (SD-2) will be measured against.
+- **Closed is final.** Nothing is written, added or changed after it. Resolved can be reopened. The page says so before closing.
+- **What was asked never changes.** The subject can be corrected, and the old one stays in the history. The description can't be edited at all.
+- **Whoever a request is assigned to can answer it**, write notes and add files, whatever their role. Changing its status, assignee or details needs `desk:edit`. Whoever only raised one reads it.
+- **An assignee sees the client's and contact's names.** The contact's job title, email and phone need `clients:view`.
+- **A reply or a note must be chosen**; the API has no default, because a note sent as a reply can't be taken back.
+- **Merging closes one request and points it to the other.** Messages are not moved, so nothing one person wrote turns up in another's thread. Both must be the same client's.
+- **Files on a message are added after it is saved**, by its author. No drafts, so `guard_attachment_update` did not need to change.
+- **A file on the request itself is for staff.** The portal (PT-2, PT-3) must show only files on `reply` and `client` messages.
+- **The clock line shows time since opened**: solid once answered, hollow until then. No red until there are targets to miss.
+- **The list answers 403** to someone with neither `desk:view` nor a request of their own. A single request that isn't theirs is always 404.
+
+### Different from the design, section 4
+
+- **`approve` and `admin` are not offered in the role editor yet.** `EDITABLE_GRANTS` lists only what Axyon checks (as `banking` does), and nothing checks these until SD-2 (targets, plans) and SD-3 (publishing). The Owner role holds them already. The duty pair `publish-own-articles` comes with SD-3, and so do the words "keeps the help articles" for the Support agent.
+- `ticket_events` also has the kinds `raised`, `edited` (with the field) and `message_removed`: the brief asks for every edit to be recorded.
+- `paused_minutes` is not counted yet. The status events hold the exact times, so SD-2 can work it out for older requests too.
+- `project_id` is on the table but nobody can set it until SD-4 uses it.
+
+### Tests
+
+New: `desk.test.ts` (19: every move allowed and refused, each refusal also as the app role with plain SQL, another company, the Employee's scope, notes searched for in every table and every other answer), `desk.race.test.ts` (4, real PostgreSQL only), the web's `desk.test.ts` (6). Extended: the access matrix, `upgrade-backfill.test.ts` (0044 adds exactly its own grants), `sample-data.test.ts`, the web's access and attachments tests. In `w2-ground.test.ts`, tickets are no longer an example of a record that takes no files. The access matrix's set-up has 60 seconds instead of 10.
+
+Counts: COUNTS_HERE
+
+### For Ian
+
+- **W2-D8, a Support agent role**: built, as recommended. It sees clients and their people, and no money.
+- **A closed request can't be reopened.** Resolve is the step to use while the client may still answer. Say if you want closing to be undoable.
+- **Replies are not emailed yet.** The reply box says so, and asks staff to tell the client themselves.
+
+### Not verified
+
+- Nothing was opened in a browser. The pages typecheck and build.
+- PostgreSQL 17 has not run this. The race tests passed on a scratch PostgreSQL 16; the rest ran on PGlite, with the migration also applied by an ordinary owner role.
+- W2-00's review changed `0030` after this branch began. The help desk's API and race tests also passed with the reviewed `0030` in place, and git merges the two branches without a conflict. The full suite has not run on the two together.
+
+### Still to do
+
+- **Move onto main** once W2-00 has merged: `git cherry-pick`, run the checks again, open the pull request.
+- **Email and notices**, once W2-01 is on main with this part. Its helpers exist (`queueMessage`, `notify`) but not in this branch's base:
+  - `ticket_received` when a request with a contact is raised, and `ticket_reply` when a reply is saved. The reply email carries that one reply's text and never the thread or a note.
+  - In `0044`: `update message_kinds` so `ticket_received` needs `desk:create`. An assignee without `desk:create` also replies, so `ticket_reply` needs a rule that lets them queue it: agree it with W2-01.
+  - A notice to a new assignee, and to the assignee when the client writes.
+  - Then change the words under the reply box.
+- **SD-2**: working hours, targets, plans, escalation, Home items, red on the clock line, closing resolved requests by themselves. **SD-3**: canned replies and articles. **SD-4**: time, ratings, the monthly report.
+- **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
+- A client's requests on the client's own page.
