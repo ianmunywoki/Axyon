@@ -460,19 +460,23 @@ export function readStatement(
   return out;
 }
 
-/** Long runs of digits above the headings are account numbers: Axyon keeps the last four, never the whole (0027). */
-const cutAccounts = (s: string) => s.replace(/\d(?:[ -]?\d){8,}/g, (d) => (/\d{4}-\d{2}-\d{2}/.test(d) ? d : `***${d.replace(/\D/g, '').slice(-4)}`));
+/** Long runs of digits are account numbers: Axyon keeps the last four, never the whole (0027). A date with dashes is not one. */
+const cutAccounts = (s: string) => s.replace(/\b(?:\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4})\b(?!-)|\d(?:[ -]?\d){8,}/g, (d) => (/^(?:\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4})$/.test(d) ? d : `***${d.replace(/\D/g, '').slice(-4)}`));
 
 /**
  * The rows as they are kept, for the record of what an import was read from (design 9.1, D5): every
- * row sent, those left out included, cleaned as a line's text is and with phone numbers cut. The
- * bank's own reference and transaction id stay whole, as they do on the line.
+ * row sent, those left out included, cleaned as a line's text is, with phone and account numbers cut.
+ * The bank's own reference and transaction id stay whole, as they do on the line, and so do the dates
+ * and amounts it was read by.
  */
 export function rowsToKeep(rows: readonly (readonly string[])[], headingsRow: number, m: StatementMapping, opts: { phoneInReference: boolean }): string[][] {
+  const dates = new Set([m.date, m.valueDate]);
+  const money = new Set<number | null>([m.balance, ...(m.amount.kind === 'columns' ? [m.amount.out, m.amount.in] : [m.amount.column])]);
   return rows.map((r, i) => r.map((c, n) => {
     const text = cleanStatementText(c);
-    if (i + 1 < headingsRow) return cutAccounts(maskPhones(text));
-    return n === m.bankId || (n === m.reference && !opts.phoneInReference) ? text : maskPhones(text);
+    if (i + 1 > headingsRow && (n === m.bankId || (n === m.reference && !opts.phoneInReference)
+      || (dates.has(n) && parseStatementDate(text, m.dateOrder)) || (money.has(n) && parseStatementAmount(text, m.decimal).ok))) return text;
+    return cutAccounts(maskPhones(text));
   }));
 }
 
