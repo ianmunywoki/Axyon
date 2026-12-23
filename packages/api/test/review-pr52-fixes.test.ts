@@ -608,6 +608,8 @@ describe('review of pull request 52: fixes', () => {
     expect((await B.c.put(`${B.base}/settings/etims`, { mode: 'sandbox' })).body).toMatchObject({ mode: 'sandbox' });
     const theirClient = (await B.c.post(`${B.base}/clients`, { name: 'Pwani Traders', kraPin: 'P051234569C' })).body.id as string;
     for (let n = 0; n < 30; n++) await invoice();
+    // (A second later, so the long queue is the one that has been due longest and is asked first.)
+    kit.clock.ms += 1000;
     await invoice(B, theirClient);
     kit.clock.ms += 1000;
     kra.takesMs = 2000;
