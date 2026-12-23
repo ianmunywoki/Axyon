@@ -337,17 +337,15 @@ export async function receiveGoods(sql: Sql, deps: Deps, actor: Actor, orderId: 
     }
     seen.set(ol.line, (seen.get(ol.line) ?? 0) + qty);
     let value = 0;
+    // The note keeps the batch, expiry date and serial numbers as stock took them: checked, and only
+    // where the item tracks them. Anything else sent with the line is not stored.
+    let kept: { batch: string | null; expiresOn: string | null; serials: string[] | null } = { batch: null, expiresOn: null, serials: null };
     if (ol.stocked) {
       const item = (await itemById(sql, ol.itemId))!;
       value = lineValue(qty, ol.unitPrice);
-      await run.goodsIn(item, at.id, qty, value, { kind: 'received', credit: GRNI, receipt: true, batch: raw.batch, expiresOn: raw.expiresOn, serials: raw.serials, memo: `${item.name} on ${r.number}` });
+      kept = await run.goodsIn(item, at.id, qty, value, { kind: 'received', credit: GRNI, receipt: true, batch: raw.batch, expiresOn: raw.expiresOn, serials: raw.serials, memo: `${item.name} on ${r.number}` });
     }
-    lines.push({
-      line: ol.line, itemId: ol.itemId, quantity: fromMilli(qty), value,
-      batch: typeof raw.batch === 'string' && raw.batch.trim() ? raw.batch.trim() : null,
-      expiresOn: typeof raw.expiresOn === 'string' ? raw.expiresOn : null,
-      serials: Array.isArray(raw.serials) ? raw.serials.map(String) : null,
-    });
+    lines.push({ line: ol.line, itemId: ol.itemId, quantity: fromMilli(qty), value, batch: kept.batch, expiresOn: kept.expiresOn, serials: kept.serials });
   }
   const entryId = await run.commit({ sourceType: 'goods_receipt', sourceId: id, date, memo: `Goods received ${number} on ${r.number} from ${r.supplier_name}` });
   const total = lines.reduce((t, l) => t + l.value, 0);

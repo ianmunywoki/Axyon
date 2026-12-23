@@ -553,7 +553,10 @@ export class StockRun {
     return valueAtCost(await this.state(item.id), qty);
   }
 
-  /** Goods in, at `value`: Dr the item's inventory account, Cr `credit`. */
+  /**
+   * Goods in, at `value`: Dr the item's inventory account, Cr `credit`. Answers what it kept of the
+   * batch, expiry date and serial numbers it was given: each only where the item tracks it, checked.
+   */
   async goodsIn(item: StockItem, locationId: string, qty: number, value: number, o: {
     kind: string; credit: string; receipt?: boolean; batch?: unknown; expiresOn?: unknown; serials?: unknown; memo?: string;
   }) {
@@ -584,7 +587,7 @@ export class StockRun {
     } else {
       this.add({ itemId: item.id, locationId, kind: o.kind, qty, value: total, batch, expiresOn, serial: null });
     }
-    return { value: total };
+    return { value: total, batch, expiresOn, serials };
   }
 
   /** Goods out, at cost: Dr `debit`, Cr the item's inventory account. Batches go earliest expiry first unless one is named. */

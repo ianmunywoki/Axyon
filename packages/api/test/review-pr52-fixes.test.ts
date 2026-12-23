@@ -629,4 +629,30 @@ describe('review of pull request 52: fixes', () => {
     expect([modesApart(SBX, LIVE), modesApart(LIVE, LIVE), modesApart(SBX, SBX), modesApart(LIVE, SBX), modesApart('https://a.kra.go.ke/', 'https://A.kra.go.ke/x/'), modesApart('nonsense', LIVE)])
       .toEqual([true, false, false, false, false, false]);
   });
+
+  it('L5: a goods received note keeps batch, expiry and serial numbers only where the item tracks them', async () => {
+    // Copy paper tracks none of them; the note used to store whatever text came with the line.
+    const tracked = await A.c.post(`${base}/stock/items`, { name: 'Printer ink', sku: 'INK-1', unit: 'bottle', purchasePrice: 90_000, trackBatches: true, trackExpiry: true });
+    expect(tracked.status, JSON.stringify(tracked.body)).toBe(201);
+    const po = await buyer.c.post(`${base}/purchase-orders`, { supplierId: supplier, orderDate: TODAY, lines: [
+      { itemId: paper, quantity: 3, unitPrice: 48_000 }, { itemId: tracked.body.id, quantity: 2, unitPrice: 90_000 }, { description: 'Delivery', quantity: 1, unitPrice: 50_000 }] });
+    expect(po.status, JSON.stringify(po.body)).toBe(201);
+    expect((await A.c.post(`${base}/purchase-orders/${po.body.id}/approve`)).status).toBe(200);
+    const junk = 'x'.repeat(5000);
+    const grn = await keeper.c.post(`${base}/purchase-orders/${po.body.id}/receipts`, { date: TODAY, lines: [
+      { line: 1, quantity: 3, batch: junk, expiresOn: junk, serials: [junk, { nested: junk }] },
+      { line: 2, quantity: 2, batch: '  LOT-7  ', expiresOn: '2027-06-30', serials: [junk] },
+      { line: 3, quantity: 1, batch: junk, expiresOn: '<script>', serials: [junk] },
+    ] });
+    expect(grn.status, JSON.stringify(grn.body)).toBe(201);
+    const { lines } = await one<{ lines: Record<string, unknown>[] }>(`select lines from goods_receipts where id = $1`, [grn.body.id]);
+    expect(lines.map((l) => [l.line, l.batch, l.expiresOn, l.serials])).toEqual([[1, null, null, null], [2, 'LOT-7', '2027-06-30', null], [3, null, null, null]]);
+    expect(JSON.stringify(lines)).not.toContain('xxxx');
+    expect(grn.body.lines).toEqual([{ line: 1, quantity: 3, batch: null, serials: null }, { line: 2, quantity: 2, batch: 'LOT-7', serials: null }, { line: 3, quantity: 1, batch: null, serials: null }]);
+    expect(JSON.stringify((await A.c.get(`${base}/purchase-orders/${po.body.id}`)).body)).not.toContain('xxxx');
+    // A tracked item's own values are still checked, as before.
+    const again = await buyer.c.post(`${base}/purchase-orders`, { supplierId: supplier, orderDate: TODAY, lines: [{ itemId: tracked.body.id, quantity: 1, unitPrice: 90_000 }] });
+    expect((await A.c.post(`${base}/purchase-orders/${again.body.id}/approve`)).status).toBe(200);
+    expect((await keeper.c.post(`${base}/purchase-orders/${again.body.id}/receipts`, { date: TODAY, lines: [{ line: 1, quantity: 1, batch: junk, expiresOn: '2027-06-30' }] })).status).toBe(400);
+  });
 });
