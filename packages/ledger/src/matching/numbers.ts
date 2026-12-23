@@ -1,4 +1,4 @@
-import { hasDigit, hasLetter, isDigits, joins, nearlySame, readText, type Joined } from './text.js';
+import { DIGITS, hasDigit, hasLetter, isDigits, joins, readText, slips, type Joined } from './text.js';
 
 /** M-Pesa's account field, as Axyon's own prompt fills it: the number without marks, cut to 12. */
 const MPESA_ACCOUNT_LENGTH = 12;
@@ -18,7 +18,9 @@ export interface NumberIndex {
   byKey: Map<string, Numbered[]>;
   byCut: Map<string, Numbered[]>;
   byLastFour: Map<string, Numbered[]>;
-  /** Numbers of the usual shape, letters then digits, by their letters. */
+  /** Numbers of the usual shape, letters then digits, by their digits, and by their letters and digits. */
+  byDigits: Map<string, Numbered[]>;
+  /** The same, by their letters. */
   byLead: Map<string, Numbered[]>;
   /** All of that shape. */
   shaped: Numbered[];
@@ -28,11 +30,17 @@ export interface NumbersFound {
   full: Set<string>;
   cut: Set<string>;
   lastFour: Set<string>;
+  /** Twelve characters, or four digits, that more than MANY open numbers share. They name none of them. */
+  wideCut: Set<string>;
+  wideLastFour: Set<string>;
   short: Set<string>;
   nearly: Set<string>;
   /** Something written like one of our numbers that is none of the open ones. */
   others: string[];
 }
+
+/** More open numbers than this behind one cut form or one ending, and it says nothing about which. */
+const MANY = 50;
 
 const push = <K, V>(map: Map<K, V[]>, key: K, value: V) => {
   const list = map.get(key);
@@ -41,7 +49,7 @@ const push = <K, V>(map: Map<K, V[]>, key: K, value: V) => {
 };
 
 export function indexNumbers(items: readonly { id: string; number: string }[]): NumberIndex {
-  const index: NumberIndex = { byKey: new Map(), byCut: new Map(), byLastFour: new Map(), byLead: new Map(), shaped: [] };
+  const index: NumberIndex = { byKey: new Map(), byCut: new Map(), byLastFour: new Map(), byDigits: new Map(), byLead: new Map(), shaped: [] };
   for (const { id, number } of items) {
     const words = readText(number).words;
     const key = words.join('');
@@ -60,6 +68,8 @@ export function indexNumbers(items: readonly { id: string; number: string }[]): 
     if (four.length === 4 && isDigits(four)) push(index.byLastFour, four, n);
     if (lead && isDigits(digits)) {
       push(index.byLead, lead, n);
+      push(index.byDigits, digits, n);
+      push(index.byDigits, `${lead}${digits}`, n);
       index.shaped.push(n);
     }
   }
@@ -70,7 +80,7 @@ export function indexNumbers(items: readonly { id: string; number: string }[]): 
 const MAX_OTHERS = 5;
 
 export function numbersIn(fields: readonly { words: readonly string[]; joined: readonly Joined[] }[], index: NumberIndex): NumbersFound {
-  const found: NumbersFound = { full: new Set(), cut: new Set(), lastFour: new Set(), short: new Set(), nearly: new Set(), others: [] };
+  const found: NumbersFound = { full: new Set(), cut: new Set(), lastFour: new Set(), wideCut: new Set(), wideLastFour: new Set(), short: new Set(), nearly: new Set(), others: [] };
   for (const { words, joined } of fields) {
     const used = new Set<number>();
     for (const j of joined) {
@@ -82,8 +92,9 @@ export function numbersIn(fields: readonly { words: readonly string[]; joined: r
         } else if (!n.proving && j.from === j.to) found.short.add(n.id);
       }
       if (j.from === j.to && j.text.length === MPESA_ACCOUNT_LENGTH && hasDigit(j.text)) {
-        for (const n of index.byCut.get(j.text) ?? []) {
-          found.cut.add(n.id);
+        const cut = index.byCut.get(j.text);
+        if (cut) {
+          add(cut, found.cut, found.wideCut, j.text);
           used.add(j.from);
         }
       }
@@ -93,16 +104,29 @@ export function numbersIn(fields: readonly { words: readonly string[]; joined: r
       if (used.has(i)) continue;
       strangerAt(words, i, used, index, found);
       if (!used.has(i) && SAYS_INVOICE.has(words[i]!) && spoken++ < MAX_SPOKEN) spokenAt(words, i, used, index, found);
-      if (!used.has(i) && words[i]!.length === 4) for (const n of index.byLastFour.get(words[i]!) ?? []) found.lastFour.add(n.id);
+      if (!used.has(i) && words[i]!.length === 4) add(index.byLastFour.get(words[i]!) ?? [], found.lastFour, found.wideLastFour, words[i]!);
     }
   }
   // Once a number is there in full, stray digits say nothing about the others.
   if (found.full.size) {
     found.lastFour.clear();
+    found.wideLastFour.clear();
     found.short.clear();
   }
   for (const id of found.full) for (const set of [found.cut, found.nearly]) set.delete(id);
   return found;
+}
+
+function add(list: readonly Numbered[], to: Set<string>, wide: Set<string>, key: string): void {
+  if (list.length > MANY) wide.add(key);
+  else for (const n of list) to.add(n.id);
+}
+
+function addNearly(found: NumbersFound, list: readonly Numbered[] | undefined): void {
+  for (const n of list ?? []) {
+    if (found.nearly.size >= MANY) return;
+    found.nearly.add(n.id);
+  }
 }
 
 /** Our letters followed by digits that are no open number: another invoice, or a slip in ours. */
@@ -131,7 +155,7 @@ function strangerAt(words: readonly string[], i: number, used: Set<number>, inde
       // "INV 41" and "INV-0041": the end of a number, when an open one ends that way.
       const ends = (index.byLastFour.get(first.padStart(4, '0')) ?? []).filter((n) => n.lead === lead);
       if (ends.length) {
-        for (const n of ends) found.lastFour.add(n.id);
+        add(ends, found.lastFour, found.wideLastFour, first.padStart(4, '0'));
         for (let u = i; u < next; u++) used.add(u);
         return;
       }
@@ -139,7 +163,7 @@ function strangerAt(words: readonly string[], i: number, used: Set<number>, inde
     if (found.others.length >= MAX_OTHERS) return;
     for (let u = i; u < next; u++) used.add(u);
     found.others.push((lead + whole).slice(0, 24));
-    for (const n of ours) if (n.digits === whole || nearlySame(n.digits, whole)) found.nearly.add(n.id);
+    if (lengthsOf(ours).has(whole.length)) for (const d of [whole, ...slips(whole, DIGITS)]) addNearly(found, index.byDigits.get(lead + d));
     return;
   }
 }
@@ -158,15 +182,16 @@ function spokenAt(words: readonly string[], i: number, used: Set<number>, index:
   const all = index.shaped;
   const next = words[start + 1] ?? '';
   const pair = isDigits(next) ? first + next : first;
-  const written = all.filter((n) => n.digits === first || n.digits === pair);
+  const written = [...new Set([first, pair])].flatMap((d) => index.byDigits.get(d) ?? []);
   const ends = written.length ? written : first.length <= 4 ? index.byLastFour.get(first.padStart(4, '0')) ?? [] : [];
-  for (const n of ends) found.lastFour.add(n.id);
+  add(ends, found.lastFour, found.wideLastFour, first.padStart(4, '0').slice(-4));
   used.add(i).add(start);
   if (written.some((n) => n.digits !== first)) used.add(start + 1);
   if (ends.length || found.others.length >= MAX_OTHERS) return;
-  const whole = all.some((n) => n.digits.length === pair.length) ? pair : first;
+  const whole = lengthsOf(all).has(pair.length) ? pair : first;
   found.others.push(whole.slice(0, 24));
-  for (const n of all) if (nearlySame(n.digits, whole) || (first.length === 4 && nearlySame(n.digits.slice(-4), first))) found.nearly.add(n.id);
+  if (lengthsOf(all).has(whole.length)) for (const d of slips(whole, DIGITS)) addNearly(found, index.byDigits.get(d));
+  if (first.length === 4) for (const d of slips(first, DIGITS)) addNearly(found, index.byLastFour.get(d));
 }
 
 const lengths = new WeakMap<readonly Numbered[], Set<number>>();

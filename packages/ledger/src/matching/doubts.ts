@@ -1,6 +1,6 @@
 import type { BookItem, Prepared, Ref } from './prepare.js';
 import type { Draft, Reading } from './reading.js';
-import { compact, hasDigit, hasLetter, isDigits } from './text.js';
+import { hasDigit, hasLetter, isDigits } from './text.js';
 import type { MatchReason } from './types.js';
 
 /**
@@ -49,8 +49,8 @@ export function invoiceLike(r: Reading): string[][] {
 
 /** The text holds something that reads as an invoice number, in any form. */
 export function namesAnInvoice(r: Reading): boolean {
-  const { full, cut, lastFour, short, nearly } = r.invoices;
-  return full.size + cut.size + lastFour.size + short.size + nearly.size > 0 || invoiceLike(r).length > 0;
+  const { full, cut, lastFour, short, nearly, wideCut, wideLastFour } = r.invoices;
+  return full.size + cut.size + lastFour.size + short.size + nearly.size + wideCut.size + wideLastFour.size > 0 || invoiceLike(r).length > 0;
 }
 
 /** Words shaped like an M-Pesa code: ten letters and digits, starting with a letter. Other references look like that too. */
@@ -79,15 +79,16 @@ export const isMpesaCode = (s: string): boolean => /^[A-Z][A-Z0-9]{9}$/.test(s) 
  */
 export function speaksAgainst(r: Reading, p: Prepared, item: BookItem): 'other' | 'maybe' | null {
   const paid = [...item.invoices];
-  const { full, cut, lastFour, short, nearly } = r.invoices;
-  const numbers = [...full].map((id) => compact(p.invoices.get(id)!.inv.number));
+  const { full, cut, lastFour, short, nearly, wideCut, wideLastFour } = r.invoices;
+  const numbers = [...full].map((id) => p.invoices.get(id)!.key);
   if (numbers.length && !numbers.some((n) => item.invoices.has(n))) return 'other';
   if (r.clients.size && item.clients.size && ![...r.clients.keys()].some((c) => item.clients.has(c))) return 'other';
 
   if (numbers.some((n) => !item.invoices.has(n))) return 'maybe';
   if (r.learned && item.clients.size && !item.clients.has(r.learned)) return 'maybe';
   const endings = new Set(paid.map((n) => n.slice(-4)));
-  const weak = [...cut, ...lastFour, ...short, ...nearly].map((id) => compact(p.invoices.get(id)!.inv.number));
+  const weak = [...cut, ...lastFour, ...short, ...nearly].map((id) => p.invoices.get(id)!.key).concat(...wideLastFour);
+  if (wideCut.size && !paid.some((n) => wideCut.has(n.slice(0, 12)))) return 'maybe';
   if (weak.length && !weak.some((n) => item.invoices.has(n) || endings.has(n.slice(-4)))) return 'maybe';
   const strangerAgrees = (forms: string[]) => forms.some((f) => paid.some((n) => digitsOf(n).endsWith(f.padStart(4, '0'))));
   return invoiceLike(r).every(strangerAgrees) ? null : 'maybe';

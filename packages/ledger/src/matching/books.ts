@@ -1,16 +1,16 @@
-import { daysBetween, workingDaysApart } from './days.js';
+import { closest, nearest, placeOf, workingDaysApart } from './days.js';
 import { doubt, isMpesaCode, isPhone, isTypedNumber, mpesaLike, notPaystack, saysPaystack, speaksAgainst } from './doubts.js';
-import { amountKey, exactInvoices, isGenericMpesa, type BookItem, type Hint, type Prepared } from './prepare.js';
-import { PAYOUT_WORKING_DAYS, WINDOW_DAYS, claim, hold, isProof, settle, type Control, type Draft, type Reading } from './reading.js';
-import { hasDigit, isDigits, nearlySame } from './text.js';
+import { amountKey, isGenericMpesa, refKey, type BookItem, type Dated, type Hint, type Prepared } from './prepare.js';
+import { PAYOUT_WORKING_DAYS, WINDOW_DAYS, claim, freeOf, hold, isProof, settle, type Control, type Draft, type Reading } from './reading.js';
+import { LETTERS_AND_DIGITS, hasDigit, isDigits, nearlySame, order, slips } from './text.js';
 import type { EarlierMoney, MatchReason, MirrorLine } from './types.js';
 
 /** How far back a line that only says "REVERSAL" may look for the money it takes back. */
 export const REVERSAL_DAYS = 60;
 /** The most candidates of one kind listed for one line, before the overall cut. */
 const LISTED = 8;
-
-const apart = (a: string, b: string) => Math.abs(daysBetween(a, b));
+/** More entries than this behind one reference, and only those of the line's own amount are compared. */
+const MANY = 50;
 
 /** The text names an open invoice, or a client, or a payer somebody taught Axyon. */
 export const namesCustomer = (r: Reading): boolean => r.invoices.full.size > 0 || r.clients.size > 0 || r.learned !== null;
@@ -35,8 +35,10 @@ export const namesCustomer = (r: Reading): boolean => r.invoices.full.size > 0 |
  */
 export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
   const { line } = r;
+  const apart = (i: { day: number }) => Math.abs(r.day - i.day);
+  const free = (claims: readonly string[]) => !control.taken.size || !claims.some((c) => control.taken.has(c));
   const usable = (i: BookItem) => i.moneyAccountId === line.moneyAccountId && i.currency === line.currency
-    && Math.sign(i.amount) === Math.sign(line.amount) && !i.ids.some((id) => control.taken.has(claim.entry(id)));
+    && Math.sign(i.amount) === Math.sign(line.amount) && free(i.claims);
 
   interface Hit {
     value: string;
@@ -49,11 +51,21 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
     otherCode?: boolean;
   }
   const hits = new Map<BookItem, Hit>();
+  const maybeCodes = mpesaLike(r);
   const codes = r.refs.filter((x) => x.scope === 'mpesa').map((x) => x.value);
   // The name and account fields hold what the payer chose to type, so a code found only there proves nothing.
   const byBank = new Set([r.fields[0]!, ...r.fields.slice(3)].flatMap((f) => f.joined.map((j) => j.text)));
+  /** Entries beyond MANY that hold one reference and the line's amount: counted, not compared. */
+  let more = 0;
+  const holding = (value: string): readonly BookItem[] => {
+    const all = p.booksByRef.get(value) ?? [];
+    if (all.length <= MANY) return all;
+    const same = freeOf(p.booksByRefAmount.get(refKey(value, line)), control);
+    more = Math.max(more, same.length - LISTED);
+    return same.length ? closest(same, r.day, Infinity, LISTED) : closest(all, r.day, Infinity, LISTED, usable);
+  };
   for (const ref of r.refs) {
-    for (const item of p.booksByRef.get(ref.value) ?? []) {
+    for (const item of holding(ref.value)) {
       if (usable(item) && item.refs.some((x) => x.scope === ref.scope && x.value === ref.value) && !hits.get(item)?.proof) {
         hits.set(item, { value: ref.value, where: 'column', bank: ref.scope.startsWith('bank:'), proof: isProof(ref), typed: isTypedNumber(ref, p, item) });
       }
@@ -62,7 +74,7 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
   for (const said of r.said) {
     // In free text a reference must be longer: eight characters, or ten when it is digits only (a date is eight).
     if (said.length < 8 || !hasDigit(said) || (isDigits(said) && said.length < 10)) continue;
-    for (const item of p.booksByRef.get(said) ?? []) {
+    for (const item of holding(said)) {
       if (!usable(item) || hits.get(item)?.proof) continue;
       const held = item.refs.filter((x) => x.value === said);
       const scopes = held.map((x) => x.scope);
@@ -80,7 +92,7 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
     const d: Draft = {
       key: `entry:${item.ids.join('+')}`, level, target: { kind: 'entry', entryIds: [...item.ids] }, reasons,
       toRaise: level === 'certain' ? [] : ['reference_in_books'],
-      claims: item.ids.map(claim.entry), rank: [0, item.amount === line.amount ? 0 : 1, apart(line.date, item.date), item.date],
+      claims: item.claims, rank: [0, item.amount === line.amount ? 0 : 1, apart(item), item.date],
     };
     drafts.push(settle(d, r, p, control));
     return d;
@@ -92,13 +104,13 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
   const same = [...hits].filter(([i]) => i.amount === line.amount);
   // An invoice number typed as a reference comes back with every instalment, so the amount still has to say which.
   const settled = same.some(([, hit]) => !hit.typed);
-  const fits = settled ? [] : fromAmount();
+  const { best: fits, count: byAmount } = settled ? { best: [], count: 0 } : fromAmount();
   // A payment and its charge share one M-Pesa code: only entries of the line's own amount compete.
-  const count = same.length + fits.length;
+  const count = same.length + byAmount + (settled ? more : 0);
 
-  const nearest = [...hits].map(([item, hit]) => ({ item, hit, days: apart(line.date, item.date) }))
+  const byRef = [...hits].map(([item, hit]) => ({ item, hit, days: apart(item) }))
     .sort((a, b) => Number(b.item.amount === line.amount) - Number(a.item.amount === line.amount) || a.days - b.days);
-  for (const { item, hit, days } of nearest.slice(0, LISTED)) {
+  for (const { item, hit, days } of byRef.slice(0, LISTED)) {
     const reasons: MatchReason[] = [hit.proof ? { code: 'reference_held', reference: hit.value, where: hit.where } : { code: 'reference_short', reference: hit.value }];
     const against = hit.where === 'column' ? null : speaksAgainst(r, p, item);
     if (item.amount !== line.amount) {
@@ -117,7 +129,7 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
     }
     if (hit.where !== 'column') {
       // A second code, or another movement's reference; text nobody read to the end; an old code quoted beside new money.
-      const second = mpesaLike(r).some((w) => w !== hit.value && !item.refs.some((x) => x.value === w))
+      const second = maybeCodes.some((w) => w !== hit.value && !item.refs.some((x) => x.value === w))
         || [...hits.values()].some((h) => h.value !== hit.value && h.proof && !item.refs.some((x) => x.value === h.value));
       if (against === 'other') hold(d, { code: 'text_says_otherwise' });
       else if (against || r.cut || second) doubt(d, { code: 'text_says_otherwise' });
@@ -133,7 +145,9 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
   }
   // The line's own reference belongs to an entry of another amount, so an entry found by amount alone is only a guess.
   const elsewhere = drafts.some((d) => d.held);
-  for (const { item, days, payout, why } of fits.slice(0, LISTED)) {
+  for (const { item, days } of fits) {
+    const payout = item.kind === 'settlement';
+    const why = whyNot(item);
     const d = draft(item, 'strong', [{ code: 'same_amount', amount: line.amount, currency: line.currency }, { code: payout ? 'working_days_apart' : 'days_apart', days }]);
     if (why) hold(d, why);
     if (elsewhere) hold(d, { code: 'text_says_otherwise' });
@@ -142,28 +156,43 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
   return drafts;
 
   /** Entries of the line's amount, near its date, that its reference did not find. Nearest first. */
-  function fromAmount() {
-    const maybeCodes = mpesaLike(r);
-    const out: { item: BookItem; days: number; payout: boolean; why: MatchReason | null }[] = [];
-    for (const item of p.booksByAmount.get(amountKey(line.moneyAccountId, line.currency, line.amount)) ?? []) {
-      if (!usable(item) || hits.has(item)) continue;
-      const payout = item.kind === 'settlement';
-      const days = payout ? workingDaysApart(line.date, item.date) : apart(line.date, item.date);
-      if (days > (payout ? PAYOUT_WORKING_DAYS : window)) continue;
-      let why: MatchReason | null = null;
-      const held = item.refs.filter((x) => x.scope === 'mpesa').map((x) => x.value);
-      if (held.length && (codes.length || maybeCodes.length)) {
-        const slip = held.flatMap((h) => [...codes, ...maybeCodes].filter((c) => nearlySame(h, c)).map((c) => ({ h, c })))[0];
-        if (slip) why = { code: 'reference_nearly', reference: slip.h, seen: slip.c };
-        // Two different M-Pesa codes are two different payments, whatever the amount.
-        else if (codes.length) continue;
-        else why = { code: 'text_says_otherwise' };
-      }
-      if (speaksAgainst(r, p, item) === 'other') why ??= { code: 'text_says_otherwise' };
-      if (r.reversalWord) why ??= { code: 'says_reversal', word: r.reversalWord };
-      out.push({ item, days, payout, why });
+  function fromAmount(): { best: { item: BookItem; days: number }[]; count: number } {
+    const key = amountKey(line.moneyAccountId, line.currency, line.amount);
+    const of = p.booksByAmount.get(key);
+    if (!of) return { best: [], count: 0 };
+    const near = (i: BookItem) => apart(i) <= window;
+    // Two different M-Pesa codes are two different payments, whatever the amount: with a code on the
+    // line, a coded entry counts only when its code is one slip away.
+    const slipped = codes.length ? new Set([...codes, ...maybeCodes].flatMap((c) => slips(c, LETTERS_AND_DIGITS)).flatMap((c) => p.booksByRefAmount.get(refKey(c, line)) ?? [])
+      .filter((i) => i.kind !== 'settlement' && i.codes.length && usable(i) && !hits.has(i) && near(i) && slip(i))) : new Set<BookItem>();
+    const list = freeOf(codes.length ? of.uncoded : of.entries, control);
+    const inHits = (codes.length ? [...hits.keys()].filter((i) => !i.codes.length) : [...hits.keys()])
+      .filter((i) => i.kind !== 'settlement' && i.amount === line.amount && near(i)).length;
+    const plain = placeOf(list, r.day + window + 1) - placeOf(list, r.day - window) - inHits;
+    const payouts = nearest(freeOf(of.payouts, control), r.day, 30, LISTED, (i) => {
+      const days = workingDaysApart(r.day, i.day);
+      return days <= PAYOUT_WORKING_DAYS && !hits.has(i) && !(codes.length && i.codes.length && !slip(i)) ? days : null;
+    });
+    const best = [...[...slipped, ...closest(list, r.day, window, LISTED, (i) => !hits.has(i))].map((item) => ({ item, days: apart(item) })), ...payouts.best];
+    best.sort((a, b) => a.days - b.days || order(a.item.date, b.item.date) || order(a.item.ids[0]!, b.item.ids[0]!));
+    return { best: best.slice(0, LISTED), count: slipped.size + plain + payouts.count };
+  }
+
+  function slip(item: BookItem): { h: string; c: string } | null {
+    for (const h of item.codes) {
+      for (const c of codes) if (nearlySame(h, c)) return { h, c };
+      for (const c of maybeCodes) if (nearlySame(h, c)) return { h, c };
     }
-    return out.sort((a, b) => a.days - b.days);
+    return null;
+  }
+
+  function whyNot(item: BookItem): MatchReason | null {
+    if (item.codes.length && (codes.length || maybeCodes.length)) {
+      const s = slip(item);
+      return s ? { code: 'reference_nearly', reference: s.h, seen: s.c } : { code: 'text_says_otherwise' };
+    }
+    if (speaksAgainst(r, p, item) === 'other') return { code: 'text_says_otherwise' };
+    return r.reversalWord ? { code: 'says_reversal', word: r.reversalWord } : null;
   }
 }
 
@@ -183,15 +212,15 @@ const EARLY_DAYS = 1;
 export function fromSettlements(r: Reading, p: Prepared, control: Control): Draft[] {
   const { line } = r;
   if (!r.moneyIn) return [];
-  const near = (p.settlements.get(amountKey(line.moneyAccountId, line.currency, line.amount)) ?? [])
-    .filter((s) => !control.taken.has(claim.settlement(s.id)) && !s.entryIds.some((id) => control.taken.has(claim.entry(id))))
-    .map((s) => ({ s, days: workingDaysApart(line.date, s.date) }))
-    .filter((x) => x.days <= PAYOUT_WORKING_DAYS);
+  const { best: near, count } = nearest(freeOf(p.settlements.get(amountKey(line.moneyAccountId, line.currency, line.amount)), control), r.day, 30, LISTED, (x) => {
+    const days = workingDaysApart(r.day, x.day);
+    return days <= PAYOUT_WORKING_DAYS ? days : null;
+  });
   if (!near.length) return [];
   const against = notPaystack(r, p);
-  const elsewhere = !saysPaystack(r, p) && exactInvoices(p, line.currency, line.amount).length > 0
-    || (p.mirrors.get(amountKey('', line.currency, -line.amount)) ?? []).some((m) => m.moneyAccountId !== line.moneyAccountId && p.accounts.get(m.moneyAccountId)?.kind !== 'paystack' && apart(line.date, m.date) <= WINDOW_DAYS.bank);
-  return near.slice(0, LISTED).map(({ s, days }) => {
+  const elsewhere = !saysPaystack(r, p) && p.exact(line.currency, line.amount).length > 0
+    || (p.mirrors.get(amountKey('', line.currency, -line.amount)) ?? []).some((m) => m.moneyAccountId !== line.moneyAccountId && p.accounts.get(m.moneyAccountId)?.kind !== 'paystack' && Math.abs(r.day - m.day) <= WINDOW_DAYS.bank);
+  return near.map(({ item: { s, day, claims }, days }) => {
     const deductions = s.deductions ?? 0;
     const off = s.gross - s.fee - deductions - s.net;
     const booked = s.entryIds.length > 0;
@@ -200,15 +229,15 @@ export function fromSettlements(r: Reading, p: Prepared, control: Control): Draf
       target: { kind: 'settlement', settlementId: s.id, entryIds: [...s.entryIds] },
       reasons: [{ code: 'settlement_net', gross: s.gross, fee: s.fee, deductions, net: s.net }, { code: 'working_days_apart', days }],
       toRaise: booked ? [] : ['settlement_booked'],
-      claims: [claim.settlement(s.id), ...s.entryIds.map(claim.entry)], rank: [1, 0, days, s.date],
+      claims, rank: [1, 0, days, s.date],
     };
     if (!booked) d.reasons.push({ code: 'settlement_not_booked' });
     settle(d, r, p, control);
     if (off !== 0) hold(d, { code: 'settlement_figures_differ', difference: off });
-    if (near.length > 1) hold(d, { code: 'several_fit', count: near.length });
+    if (count > 1) hold(d, { code: 'several_fit', count });
     if (namesCustomer(r)) hold(d, { code: 'text_says_otherwise' });
     if (r.reversalWord) hold(d, { code: 'says_reversal', word: r.reversalWord });
-    const early = daysBetween(line.date, s.date);
+    const early = day - r.day;
     if (early > EARLY_DAYS) doubt(d, { code: 'before_payout_date', days: early });
     if (against) doubt(d, against);
     else if (elsewhere) doubt(d, { code: 'may_be_other_money' });
@@ -232,13 +261,12 @@ export function fromTransfers(r: Reading, p: Prepared, control: Control): Draft[
   const { line } = r;
   const hinted = new Map<string, Hint>();
   for (const h of p.hints) if (!hinted.has(h.account.id) && hintIn(r, p, h)) hinted.set(h.account.id, h);
-  const mirrors: { m: MirrorLine; days: number }[] = [];
-  for (const m of p.mirrors.get(amountKey('', line.currency, -line.amount)) ?? []) {
+  const { best: mirrors, count } = nearest(p.mirrors.get(amountKey('', line.currency, -line.amount)), r.day, 30, LISTED, (m) => {
     const other = p.accounts.get(m.moneyAccountId);
-    if (!other || other.id === r.account.id || control.taken.has(claim.mirror(m.id))) continue;
-    const days = apart(line.date, m.date);
-    if (days <= Math.max(WINDOW_DAYS[other.kind], WINDOW_DAYS[r.account.kind])) mirrors.push({ m, days });
-  }
+    if (!other || other.id === r.account.id || (control.taken.size && control.taken.has(claim.mirror(m.id)))) return null;
+    const days = Math.abs(r.day - m.day);
+    return days <= Math.max(WINDOW_DAYS[other.kind], WINDOW_DAYS[r.account.kind]) ? days : null;
+  });
   const drafts: Draft[] = [];
   const add = (accountId: string, mirror: { m: MirrorLine; days: number } | null) => {
     const hint = hinted.get(accountId);
@@ -255,9 +283,10 @@ export function fromTransfers(r: Reading, p: Prepared, control: Control): Draft[
     if (r.moneyIn ? namesCustomer(r) : r.bills.full.size > 0 || r.suppliers.size > 0) hold(d, { code: 'text_says_otherwise' });
     drafts.push(d);
   };
-  for (const x of mirrors.slice(0, LISTED)) add(x.m.moneyAccountId, x);
-  for (const id of hinted.keys()) if (!mirrors.some((x) => x.m.moneyAccountId === id)) add(id, null);
-  if (drafts.length > 1) for (const d of drafts) hold(d, { code: 'several_fit', count: drafts.length });
+  for (const { item: m, days } of mirrors) add(m.moneyAccountId, { m, days });
+  for (const id of hinted.keys()) if (!mirrors.some((x) => x.item.moneyAccountId === id)) add(id, null);
+  const all = drafts.length + count - mirrors.length;
+  if (all > 1) for (const d of drafts) hold(d, { code: 'several_fit', count: all });
   return drafts;
 }
 
@@ -266,23 +295,26 @@ export function fromTransfers(r: Reading, p: Prepared, control: Control): Draft[
 /** Never Certain: taking a payment back posts entries, so a person confirms it. */
 export function fromReversals(r: Reading, p: Prepared, control: Control): Draft[] {
   const { line } = r;
-  const takesBack = (e: EarlierMoney) => e.moneyAccountId === line.moneyAccountId && e.currency === line.currency && e.id !== line.id
-    && Math.sign(e.amount) === -Math.sign(line.amount) && daysBetween(e.date, line.date) >= 0 && !control.taken.has(claim.earlier(e.id));
-  const found = new Map<EarlierMoney, string | null>();
-  if (r.linked.length >= 6) for (const e of p.earlierByRef.get(r.linked) ?? []) if (takesBack(e)) found.set(e, r.linked);
+  const takesBack = (e: Dated<EarlierMoney>) => (e.moneyAccountId === line.moneyAccountId && e.currency === line.currency && e.id !== line.id
+    && Math.sign(e.amount) === -Math.sign(line.amount) && e.day <= r.day && !(control.taken.size && control.taken.has(claim.earlier(e.id))) ? r.day - e.day : null);
+  const found = new Map<Dated<EarlierMoney>, { ref: string | null; days: number }>();
+  let more = 0;
+  const take = (list: readonly Dated<EarlierMoney>[] | undefined, ref: string | null, within: number, accept: (e: Dated<EarlierMoney>) => number | null) => {
+    const { best, count } = nearest(list, r.day, within, LISTED, accept);
+    more = Math.max(more, count - best.length);
+    for (const { item, days } of best) found.set(item, { ref, days });
+  };
+  if (r.linked.length >= 6) take(p.earlierByRef.get(r.linked), r.linked, Infinity, takesBack);
   if (!found.size) {
     for (const said of r.said) {
       if (said.length < 8 || !hasDigit(said) || isDigits(said)) continue;
       // The charge on a payment carries the payment's own code, so another amount needs the word as well.
-      for (const e of p.earlierByRef.get(said) ?? []) if (takesBack(e) && (e.amount === -line.amount || r.reversalWord)) found.set(e, said);
+      take(p.earlierByRef.get(said), said, Infinity, (e) => (e.amount === -line.amount || r.reversalWord ? takesBack(e) : null));
     }
   }
-  if (!found.size && r.reversalWord) {
-    for (const e of p.earlierByAmount.get(amountKey(line.moneyAccountId, line.currency, -line.amount)) ?? []) {
-      if (takesBack(e) && daysBetween(e.date, line.date) <= REVERSAL_DAYS) found.set(e, null);
-    }
-  }
-  const list = [...found].map(([e, ref]) => ({ e, ref, days: daysBetween(e.date, line.date) })).sort((a, b) => a.days - b.days);
+  if (!found.size && r.reversalWord) take(p.earlierByAmount.get(amountKey(line.moneyAccountId, line.currency, -line.amount)), null, REVERSAL_DAYS, takesBack);
+  const count = found.size + more;
+  const list = [...found].map(([e, { ref, days }]) => ({ e, ref, days })).sort((a, b) => a.days - b.days);
   return list.slice(0, LISTED).map(({ e, ref, days }) => {
     const same = e.amount === -line.amount;
     const reasons: MatchReason[] = [];
@@ -296,7 +328,7 @@ export function fromReversals(r: Reading, p: Prepared, control: Control): Draft[
     };
     settle(d, r, p, control);
     if (!same) hold(d, { code: 'amount_differs', expected: -e.amount, difference: line.amount + e.amount });
-    if (found.size > 1) hold(d, { code: 'several_fit', count: found.size });
+    if (count > 1) hold(d, { code: 'several_fit', count });
     return d;
   });
 }

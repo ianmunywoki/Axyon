@@ -47,6 +47,8 @@ export function readText(value: string | null | undefined): ReadText {
 
 export const compact = (value: string): string => readText(value).words.join('');
 
+export const order = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 export const hasDigit = (s: string): boolean => /[0-9]/.test(s);
 export const hasLetter = (s: string): boolean => /[A-Z]/.test(s);
 export const isDigits = (s: string): boolean => /^[0-9]+$/.test(s);
@@ -89,6 +91,18 @@ export function nearlySame(a: string, b: string): boolean {
   return second < 0 || (second === first + 1 && a[first] === b[second] && a[second] === b[first]);
 }
 
+/** Every string nearlySame would accept for a code: letters and digits, one changed or two neighbours swapped. */
+export function slips(code: string, alphabet: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < code.length; i++) {
+    for (const c of alphabet) if (code[i] !== c) out.push(code.slice(0, i) + c + code.slice(i + 1));
+    if (i + 1 < code.length && code[i] !== code[i + 1]) out.push(code.slice(0, i) + code[i + 1]! + code[i]! + code.slice(i + 2));
+  }
+  return out;
+}
+export const DIGITS = '0123456789';
+export const LETTERS_AND_DIGITS = `ABCDEFGHIJKLMNOPQRSTUVWXYZ${DIGITS}`;
+
 /**
  * The form in which a payer or a charge is remembered: the cleaned text without the words that hold
  * digits (references, dates and phone numbers change every time). Empty when too little is left to
@@ -110,22 +124,28 @@ export function nameWords(name: string): string[] {
 }
 
 export interface NameIndex {
-  byFirstWord: Map<string, { id: string; words: string[] }[]>;
+  /** Each name once, under its rarest word: half the clients of a school may start with "St". */
+  byWord: Map<string, { id: string; words: string[] }[]>;
 }
 
 export function indexNames(named: readonly { id: string; name: string }[]): NameIndex {
-  const byFirstWord: NameIndex['byFirstWord'] = new Map();
-  const seen = new Set<string>();
+  const names = new Map<string, { id: string; words: string[] }>();
   for (const { id, name } of named) {
     const words = nameWords(name);
-    const key = `${id}\n${words.join(' ')}`;
-    if (!words.length || seen.has(key)) continue;
-    seen.add(key);
-    const list = byFirstWord.get(words[0]!) ?? [];
-    list.push({ id, words });
-    byFirstWord.set(words[0]!, list);
+    if (words.length) names.set(`${id}\n${words.join(' ')}`, { id, words });
   }
-  return { byFirstWord };
+  const uses = new Map<string, number>();
+  for (const { words } of names.values()) for (const w of words) uses.set(w, (uses.get(w) ?? 0) + 1);
+  const byWord: NameIndex['byWord'] = new Map();
+  for (const n of names.values()) {
+    // Never under the last of several words: a bank may have cut that one.
+    const sure = n.words.length > 1 ? n.words.slice(0, -1) : n.words;
+    const rarest = sure.reduce((a, b) => (uses.get(b)! < uses.get(a)! ? b : a));
+    const list = byWord.get(rarest);
+    if (list) list.push(n);
+    else byWord.set(rarest, [n]);
+  }
+  return { byWord };
 }
 
 /**
@@ -138,7 +158,7 @@ export function namesIn(fields: readonly (readonly string[])[], index: NameIndex
     const here = new Set(words);
     const end = words[words.length - 1] ?? '';
     for (const w of here) {
-      for (const named of index.byFirstWord.get(w) ?? []) {
+      for (const named of index.byWord.get(w) ?? []) {
         const last = named.words.length - 1;
         const agrees = named.words.every((n, i) => here.has(n) || (i === last && i > 0 && end.length >= 4 && n.startsWith(end)));
         if (agrees) found.set(named.id, named.words);

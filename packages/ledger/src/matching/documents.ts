@@ -1,14 +1,14 @@
-import { clientSums, explain, setsFor, sharesOf, shortByCharge, MAX_SET_INVOICES, type Explained, type InvoiceSet, type OpenInvoice } from './amounts.js';
-import { daysBetween } from './days.js';
-import { amountKey, clientKey, exactInvoices, type Prepared } from './prepare.js';
-import { claim, compareDrafts, hold, settle, type Control, type Draft, type Reading } from './reading.js';
+import { MAX_SET_INVOICES, clientSums, compareSets, exactlyThese, explain, setKey, setsFor, sharesOf, shortByCharge, tolerance, type Explained, type FoundSets, type InvoiceSet, type OpenInvoice } from './amounts.js';
+import { closest, daysBetween } from './days.js';
+import { MAX_SETS_SHOWN, amountKey, clientKey, type OpenBill, type Prepared } from './prepare.js';
+import { WRITTEN, claim, hold, settle, type Control, type Draft, type Reading } from './reading.js';
 import { memoryPattern } from './text.js';
 import type { MatchNote, MatchReason } from './types.js';
 
-/** Sets shown for one line. */
-export const MAX_SETS_SHOWN = 5;
 /** A known client's open invoices listed when only the name fits. */
 const NAME_ONLY = 5;
+/** The most of those over all the clients one text can name. */
+const MAX_NAME_ONLY = 50;
 
 type Payer = 'agrees' | 'blank' | 'differs';
 
@@ -19,19 +19,43 @@ const absent = <T>(list: (T | false | null)[]): T[] => list.filter((x): x is T =
 export function fromInvoices(r: Reading, p: Prepared, control: Control, notes: Set<MatchNote>): Draft[] {
   const { line } = r;
   const n = r.invoices;
-  const exact = exactInvoices(p, line.currency, line.amount);
-  const exactIds = new Set(exact.map((o) => o.inv.id));
+  const exact = p.exact(line.currency, line.amount);
+  const near = tolerance(line.currency);
+  const pays = (o: OpenInvoice) => o.inv.currency === line.currency && o.expected.some((e) => Math.abs(line.amount - e.expected) <= near);
   // Another client's name in the text counts against an invoice; no name at all counts neither way.
   const payerFor = (clientId: string): Payer => (r.clients.has(clientId) ? 'agrees' : r.clients.size || r.payerNamed ? 'differs' : 'blank');
   const known = new Set([...r.clients.keys(), ...(r.learned ? [r.learned] : [])]);
 
   const drafts: Draft[] = [];
-  const singles = new Set<string>([...exactIds, ...n.full, ...n.cut, ...n.lastFour, ...n.short, ...n.nearly]);
-  const knownWithExact = new Set(exact.map((o) => o.inv.clientId));
+  const singles = new Set<string>([...n.full, ...n.cut, ...n.lastFour, ...n.short, ...n.nearly]);
+  // Thousands may owe one amount (school fees). Those the text names are all here; of the rest, the
+  // nearest to their due date: the ones that would be shown, since nothing else tells them apart.
+  const cutNumber = (o: OpenInvoice) => n.wideCut.size > 0 && n.wideCut.has(o.key.slice(0, 12));
+  const lastFourOf = (o: OpenInvoice) => n.wideLastFour.size > 0 && n.wideLastFour.has(o.key.slice(-4));
+  const wide = (o: OpenInvoice) => cutNumber(o) || lastFourOf(o);
+  const apart = (o: OpenInvoice) => Math.abs(o.day - r.day);
+  const pick = (from: readonly OpenInvoice[], accept?: (o: OpenInvoice) => boolean) => {
+    for (const o of closest(from, r.day, Infinity, WRITTEN, accept)) singles.add(o.inv.id);
+  };
+  const knownWithExact = new Set<string>();
+  if (exact.length <= WRITTEN) for (const o of exact) singles.add(o.inv.id);
+  else {
+    pick(exact, (o) => !known.has(o.inv.clientId));
+    if (n.wideCut.size || n.wideLastFour.size) pick(exact, wide);
+  }
+  for (const client of known) {
+    const theirs = p.clientExact(client, line.currency, line.amount);
+    if (!theirs.length) continue;
+    knownWithExact.add(client);
+    if (singles.size < MAX_NAME_ONLY) pick(theirs);
+  }
+  // A number cut to twelve characters that many invoices share, and no amount to choose by.
+  if (n.wideCut.size && !exact.length) for (const key of n.wideCut) pick(p.cutNumbers(key), (o) => o.inv.currency === line.currency);
   const nameOnly = new Set<string>();
   for (const client of known) {
     if (knownWithExact.has(client)) continue;
     for (const o of (p.byClient.get(clientKey(client, line.currency)) ?? []).slice(0, NAME_ONLY)) {
+      if (nameOnly.size >= MAX_NAME_ONLY) break;
       if (!singles.has(o.inv.id)) nameOnly.add(o.inv.id);
       singles.add(o.inv.id);
     }
@@ -41,7 +65,7 @@ export function fromInvoices(r: Reading, p: Prepared, control: Control, notes: S
     const open = p.invoices.get(id)!;
     const { inv } = open;
     const named = n.full.has(id);
-    const form = named ? 'full' : n.cut.has(id) ? 'cut' : n.lastFour.has(id) ? 'last_four' : n.short.has(id) ? 'short' : n.nearly.has(id) ? 'nearly' : null;
+    const form = named ? 'full' : n.cut.has(id) || cutNumber(open) ? 'cut' : n.lastFour.has(id) || lastFourOf(open) ? 'last_four' : n.short.has(id) ? 'short' : n.nearly.has(id) ? 'nearly' : null;
     const payer = payerFor(inv.clientId);
     if (inv.currency !== line.currency) {
       if (named) drafts.push(otherCurrency(r, p, control, open));
@@ -58,9 +82,9 @@ export function fromInvoices(r: Reading, p: Prepared, control: Control, notes: S
     let level: Draft['level'] = 'possible';
     if (x.exact) {
       const alone = exact.length === 1;
-      if (named) level = alone && n.full.size === 1 ? 'strong' : [...n.full].filter((f) => exactIds.has(f)).length === 1 ? 'likely' : 'possible';
+      if (named) level = alone && n.full.size === 1 ? 'strong' : [...n.full].filter((f) => pays(p.invoices.get(f)!)).length === 1 ? 'likely' : 'possible';
       else if (alone && payer !== 'differs' && !contradicted) level = 'likely';
-      else if (!alone && form === 'cut' && n.cut.size === 1 && !contradicted) level = 'likely';
+      else if (!alone && form === 'cut' && n.cut.size === 1 && !n.wideCut.size && !contradicted) level = 'likely';
     } else if (named && n.full.size === 1) level = 'likely';
 
     const early = daysBetween(line.date, inv.issueDate);
@@ -85,10 +109,12 @@ export function fromInvoices(r: Reading, p: Prepared, control: Control, notes: S
         ((x.exact && exact.length > 1) || n.full.size > 1) && 'only_one_that_fits', early > 0 && 'person_decides',
       ]),
       claims: [claim.invoice(id)],
-      rank: [4, x.exact ? 0 : 1, named ? 0 : form ? 1 : 2, payer === 'agrees' ? 0 : payer === 'blank' ? 1 : 2, nameOnly.has(id) ? 1 : 0, Math.abs(daysBetween(inv.dueDate, line.date)), inv.dueDate],
+      rank: [4, x.exact ? 0 : 1, named ? 0 : form ? 1 : 2, payer === 'agrees' ? 0 : payer === 'blank' ? 1 : 2, nameOnly.has(id) ? 1 : 0, apart(open), inv.dueDate],
     };
     drafts.push(settle(d, r, p, control));
   }
+
+  if (exact.some((o) => !singles.has(o.inv.id))) notes.add('more_suggestions');
 
   // One invoice named in full and paid exactly leaves nothing for a set to explain.
   if (!drafts.some((d) => d.level === 'strong')) drafts.push(...fromSets(r, p, control, notes, known));
@@ -119,34 +145,44 @@ function otherCurrency(r: Reading, p: Prepared, control: Control, { inv }: OpenI
 function fromSets(r: Reading, p: Prepared, control: Control, notes: Set<MatchNote>, known: ReadonlySet<string>): Draft[] {
   const { line } = r;
   const clients = new Set([...known, ...[...r.invoices.full].map((id) => p.invoices.get(id)!.inv.clientId)]);
-  let sets: InvoiceSet[] = [];
+  const found = new Map<string, InvoiceSet>();
+  let count = 0;
+  const take = (sets: FoundSets) => {
+    count += sets.count;
+    for (const { key, set } of sets.best) found.set(key, set);
+  };
   if (clients.size) {
+    let deep = false;
     for (const c of clients) {
-      const key = clientKey(c, line.currency);
-      if ((p.byClient.get(key)?.length ?? 0) > MAX_SET_INVOICES) notes.add('sets_oldest_first');
-      sets.push(...setsFor(line.amount, line.currency, p.sumsOf(key), 200));
+      if ((p.byClient.get(clientKey(c, line.currency))?.length ?? 0) > MAX_SET_INVOICES) deep = true;
+      take(p.clientSets(c, line.currency, line.amount));
     }
-    // More than twelve open, but the text says which: those are tried together whatever their age.
+    if (deep) notes.add('sets_oldest_first');
     if (r.invoices.full.size > 1 && r.invoices.full.size <= MAX_SET_INVOICES) {
       const named = [...r.invoices.full].map((id) => p.invoices.get(id)!).filter((o) => o.inv.currency === line.currency)
         .sort((a, b) => daysBetween(b.inv.issueDate, a.inv.issueDate) || (a.inv.id < b.inv.id ? -1 : 1));
-      if (new Set(named.map((o) => o.inv.clientId)).size === 1) sets.push(...setsFor(line.amount, line.currency, clientSums(named), 200));
+      if (new Set(named.map((o) => o.inv.clientId)).size === 1) {
+        const before = found.size;
+        // More than twelve open, but the text says which: those are tried together whatever their age.
+        if (deep) for (const { key, set } of setsFor(line.amount, line.currency, clientSums(named), MAX_SETS_SHOWN).best) found.set(key, set);
+        count += found.size - before;
+        // The very ones the text names are kept, however many other sets add up.
+        const all = exactlyThese(line.amount, line.currency, named);
+        if (all) found.set(setKey(all), all);
+        count = Math.max(count, found.size);
+      }
     }
   } else {
-    const blind = p.blind(line.currency);
+    const blind = p.blindSets(line.currency, line.amount);
     if (blind.limited) notes.add('sets_limited');
-    sets = setsFor(line.amount, line.currency, blind.sums, 200);
+    take(blind);
   }
-  const unique = new Map<string, InvoiceSet>();
-  for (const s of sets) {
-    const key = `invoices:${s.members.map((m) => m.inv.id).sort().join('+')}`;
-    if (!unique.has(key)) unique.set(key, s);
-  }
-  if (unique.size > MAX_SETS_SHOWN) notes.add('more_suggestions');
+  if (count > MAX_SETS_SHOWN) notes.add('more_suggestions');
   const allNamed = (s: InvoiceSet) => r.invoices.full.size === s.members.length && s.members.every((m) => r.invoices.full.has(m.inv.id));
-  const drafts = [...unique].map(([key, s]): Draft => {
+  // Ranked first, then cut.
+  const ranked = [...found].map(([key, set]) => ({ key, set, named: allNamed(set) })).sort((a, b) => Number(b.named) - Number(a.named) || compareSets(a, b));
+  return ranked.slice(0, MAX_SETS_SHOWN).map(({ key, set: s, named }): Draft => {
     const clientId = s.members[0]!.inv.clientId;
-    const named = allNamed(s);
     const creditFirst = s.members.some((m) => m.inv.issueDate > line.date);
     const d: Draft = {
       key, level: named ? 'likely' : 'possible',
@@ -156,15 +192,14 @@ function fromSets(r: Reading, p: Prepared, control: Control, notes: Set<MatchNot
         ...s.members.filter((m) => r.invoices.full.has(m.inv.id)).map((m) => ({ code: 'number_in_text' as const, number: m.inv.number, form: 'full' as const })),
         r.clients.has(clientId) && { code: 'payer_name', name: s.members[0]!.inv.clientName },
         r.learned === clientId && { code: 'payer_learned' },
-        unique.size > 1 && { code: 'several_fit', count: unique.size },
+        count > 1 && { code: 'several_fit', count },
       ]),
-      toRaise: absent([!named && 'invoice_number_in_text', unique.size > 1 && 'only_one_that_fits', 'person_decides']),
+      toRaise: absent([!named && 'invoice_number_in_text', count > 1 && 'only_one_that_fits', 'person_decides']),
       claims: s.members.map((m) => claim.invoice(m.inv.id)),
       rank: [5, named ? 0 : 1, s.members.length, s.members[0]!.inv.issueDate, key],
     };
     return settle(d, r, p, control);
   });
-  return drafts.sort(compareDrafts).slice(0, MAX_SETS_SHOWN);
 }
 
 /**
@@ -207,26 +242,37 @@ export function fromCharges(r: Reading, p: Prepared, control: Control): Draft[] 
 }
 
 /** A bill that is still to be recorded as paid. At most Likely: paying it needs its own approval. */
-export function fromBills(r: Reading, p: Prepared, control: Control): Draft[] {
+export function fromBills(r: Reading, p: Prepared, control: Control, notes: Set<MatchNote>): Draft[] {
   if (r.moneyIn) return [];
   const { line } = r;
   const same = p.billsByAmount.get(amountKey('', line.currency, -line.amount)) ?? [];
-  const named = [...r.bills.full].map((id) => p.bills.get(id)!).filter((b) => b.currency === line.currency && !same.includes(b));
-  return [...same, ...named].map((b) => {
+  const picked = new Map<string, OpenBill>();
+  // Of many bills of one amount, those the text names, and the nearest to their due date.
+  const pick = (accept: (o: OpenBill) => boolean) => {
+    for (const o of closest(same, r.day, Infinity, WRITTEN, accept)) picked.set(o.b.id, o);
+  };
+  pick((o) => !r.suppliers.has(o.supplier));
+  if (r.suppliers.size) pick((o) => r.suppliers.has(o.supplier));
+  for (const id of r.bills.full) {
+    const o = p.bills.get(id)!;
+    if (o.b.currency === line.currency) picked.set(id, o);
+  }
+  if (same.some((o) => !picked.has(o.b.id))) notes.add('more_suggestions');
+  return [...picked.values()].map(({ b, day, supplier }) => {
     const exact = b.toPay === -line.amount;
     const byNumber = r.bills.full.has(b.id);
-    const byName = r.suppliers.has(b.id);
+    const byName = r.suppliers.has(supplier);
     const d: Draft = {
       key: `bill:${b.id}`, level: exact && same.length === 1 && (byNumber || byName) ? 'likely' : 'possible', target: { kind: 'bill', billId: b.id },
       reasons: absent<MatchReason>([
         exact ? { code: 'same_amount', amount: line.amount, currency: line.currency } : { code: 'amount_differs', expected: -b.toPay, difference: line.amount + b.toPay },
         byNumber && { code: 'number_in_text', number: b.number!, form: 'full' },
         byName && { code: 'payer_name', name: b.supplierName },
-        { code: 'days_from_due', days: daysBetween(b.dueDate, line.date) },
+        { code: 'days_from_due', days: r.day - day },
         exact && same.length > 1 && { code: 'several_fit', count: same.length },
       ]),
       toRaise: absent([!exact && 'exact_amount', !byNumber && 'invoice_number_in_text', exact && same.length > 1 && 'only_one_that_fits', 'person_decides']),
-      claims: [claim.bill(b.id)], rank: [5, exact ? 0 : 1, byNumber ? 0 : 1, byName ? 0 : 1, Math.abs(daysBetween(b.dueDate, line.date)), b.dueDate],
+      claims: [claim.bill(b.id)], rank: [5, exact ? 0 : 1, byNumber ? 0 : 1, byName ? 0 : 1, Math.abs(r.day - day), b.dueDate],
     };
     return settle(d, r, p, control);
   });

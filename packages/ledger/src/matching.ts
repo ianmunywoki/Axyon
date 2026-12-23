@@ -1,14 +1,13 @@
 import { fromBooks, fromReversals, fromSettlements, fromTransfers, namesCustomer } from './matching/books.js';
 import { fromBills, fromCharges, fromInvoices } from './matching/documents.js';
 import { prepare, type Prepared } from './matching/prepare.js';
-import { compareDrafts, hold, read, type Control, type Draft } from './matching/reading.js';
+import { compareDrafts, hold, read, type Control, type Draft, type Reading } from './matching/reading.js';
 import type { MatchContext, MatchLine, MatchNote, MatchReason, MatchResult } from './matching/types.js';
 
 export * from './matching/types.js';
-export { MAX_CANDIDATES } from './matching/prepare.js';
+export { MAX_CANDIDATES, MAX_SETS_SHOWN } from './matching/prepare.js';
 export { MAX_BLIND_SETS, MAX_SET_INVOICES } from './matching/amounts.js';
 export { PAYOUT_WORKING_DAYS, WINDOW_DAYS } from './matching/reading.js';
-export { MAX_SETS_SHOWN } from './matching/documents.js';
 export { REVERSAL_DAYS } from './matching/books.js';
 export { MAX_TEXT, memoryPattern } from './matching/text.js';
 
@@ -43,7 +42,7 @@ const NOTHING: Control = { taken: new Set(), contested: new Set() };
 /** Reads the candidates once, for any number of lines. */
 export function createMatcher(context: MatchContext): Matcher {
   const p = prepare(context);
-  const suggest = (line: MatchLine) => finish(consider(line, p, NOTHING));
+  const suggest = (line: MatchLine) => finish(consider(read(line, p), p, NOTHING));
   return { suggest, suggestForAll: (lines) => forAll(lines, p) };
 }
 
@@ -58,18 +57,17 @@ export function suggestForAll(lines: readonly MatchLine[], context: MatchContext
 }
 
 interface Considered {
-  line: MatchLine;
+  r: Reading;
   drafts: Draft[];
   withheld: MatchResult['invoicesWithheld'];
   notes: Set<MatchNote>;
 }
 
-function consider(line: MatchLine, p: Prepared, control: Control): Considered {
-  const r = read(line, p);
+function consider(r: Reading, p: Prepared, control: Control): Considered {
   const notes = new Set<MatchNote>();
   if (r.cut) notes.add('text_cut');
   if (p.cut) notes.add('candidates_cut');
-  const done = (drafts: Draft[], withheld: MatchResult['invoicesWithheld']): Considered => ({ line, drafts, withheld: r.moneyIn ? withheld : null, notes });
+  const done = (drafts: Draft[], withheld: MatchResult['invoicesWithheld']): Considered => ({ r, drafts, withheld: r.moneyIn ? withheld : null, notes });
   const holdAll = (drafts: Draft[], reason: MatchReason) => drafts.forEach((d) => hold(d, reason));
 
   // 1. Already in the books? A booked payout is both an entry and a settlement: the settlement says more.
@@ -102,7 +100,7 @@ function consider(line: MatchLine, p: Prepared, control: Control): Considered {
 
   // 5. Money out.
   if (!r.moneyIn) {
-    const out = [...fromCharges(r, p, control), ...(held || reversals.length ? [] : fromBills(r, p, control))];
+    const out = [...fromCharges(r, p, control), ...(held || reversals.length ? [] : fromBills(r, p, control, notes))];
     if (sameAmount) holdAll(out, { code: 'may_be_recorded_already' });
     if (moves.length) holdAll(out, { code: 'may_be_own_money' });
     return done([...first, ...out], null);
@@ -119,11 +117,11 @@ function consider(line: MatchLine, p: Prepared, control: Control): Considered {
   return done([...first, ...invoices], null);
 }
 
-function finish({ line, drafts, withheld, notes }: Considered): MatchResult {
+function finish({ r, drafts, withheld, notes }: Considered): MatchResult {
   const sorted = [...drafts].sort(compareDrafts);
   if (sorted.length > MAX_SUGGESTIONS) notes.add('more_suggestions');
   const suggestions = sorted.slice(0, MAX_SUGGESTIONS).map(({ key, level, target, reasons, toRaise }) => ({ key, level, target, reasons, toRaise }));
-  return { lineId: line.id, level: suggestions[0]?.level ?? 'none', suggestions, invoicesWithheld: withheld, notes: [...notes].sort() };
+  return { lineId: r.line.id, level: suggestions[0]?.level ?? 'none', suggestions, invoicesWithheld: withheld, notes: [...notes].sort() };
 }
 
 /**
@@ -137,11 +135,11 @@ function forAll(lines: readonly MatchLine[], p: Prepared): MatchResult[] {
     for (const c of all) for (const k of new Set(c.drafts.filter((d) => levels.includes(d.level)).flatMap((d) => d.claims))) count.set(k, (count.get(k) ?? 0) + 1);
     return count;
   };
-  const first = lines.map((line) => consider(line, p, NOTHING));
+  const first = lines.map((line) => consider(read(line, p), p, NOTHING));
   const taken = new Set([...claimsOf(first, ['certain'])].filter(([, n]) => n === 1).map(([k]) => k));
   const settled = (c: Considered) => c.drafts.some((d) => d.level === 'certain' && d.claims.every((k) => taken.has(k)));
-  const second = first.map((c) => (settled(c) || !taken.size ? c : consider(c.line, p, { taken, contested: new Set() })));
+  const second = first.map((c) => (settled(c) || !taken.size ? c : consider(c.r, p, { taken, contested: new Set() })));
   const contested = new Set([...claimsOf(second, ['certain', 'strong'])].filter(([, n]) => n > 1).map(([k]) => k));
   return second.map((c) => finish(contested.size && c.drafts.some((d) => d.claims.some((k) => contested.has(k)))
-    ? consider(c.line, p, { taken: settled(c) ? new Set() : taken, contested }) : c));
+    ? consider(c.r, p, { taken: settled(c) ? new Set() : taken, contested }) : c));
 }

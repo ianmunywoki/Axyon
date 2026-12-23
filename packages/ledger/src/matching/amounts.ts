@@ -2,7 +2,8 @@ import { LedgerError } from '../errors.js';
 import { applyRate, type Minor } from '../money.js';
 import { matchPayment } from '../posting.js';
 import { rulesFor } from '../rules/kenya.js';
-import type { AmountVariant, InvoicePayment, MatchInvoice } from './types.js';
+import { order } from './text.js';
+import type { InvoicePayment, MatchInvoice } from './types.js';
 
 /** A client's sets are searched in full up to this many open invoices; beyond it, oldest first only. */
 export const MAX_SET_INVOICES = 12;
@@ -96,6 +97,10 @@ export function shortByCharge(amount: Minor, inv: MatchInvoice, expected: readon
 
 export interface OpenInvoice {
   inv: MatchInvoice;
+  /** The number without marks. */
+  key: string;
+  /** The due date as a day number. */
+  day: number;
   expected: Expected[];
 }
 
@@ -165,14 +170,43 @@ export function lowerBound(sorted: ArrayLike<number>, value: number): number {
   return lo;
 }
 
-/** Sets that add up to an amount, within the payer's rounding on the whole. Stops after `max`. */
-export function setsFor(amount: Minor, currency: string, sums: readonly Sums[], max: number): InvoiceSet[] {
+export interface FoundSets {
+  /** The best few, and how many add up in all. */
+  best: { key: string; set: InvoiceSet }[];
+  count: number;
+}
+
+/** Fewest invoices first, then the oldest, then by id. */
+export function compareSets(a: FoundSets['best'][0], b: FoundSets['best'][0]): number {
+  const [x, y] = [a.set.members, b.set.members];
+  return x.length - y.length || order(x[0]!.inv.issueDate, y[0]!.inv.issueDate) || order(a.key, b.key);
+}
+
+export const setKey = (s: InvoiceSet): string => `invoices:${s.members.map((m) => m.inv.id).sort().join('+')}`;
+
+/** Every set that adds up to an amount, within the payer's rounding on the whole: all ranked, then the best `keep` kept. */
+export function setsFor(amount: Minor, currency: string, sums: readonly Sums[], keep: number): FoundSets {
   const near = tolerance(currency);
-  const out: InvoiceSet[] = [];
+  const unique = new Map<string, InvoiceSet>();
   for (const s of sums) {
-    for (let i = lowerBound(s.sums, amount - near); i < s.sums.length && s.sums[i]! <= amount + near && out.length < max; i++) out.push(s.pick(i));
+    for (let i = lowerBound(s.sums, amount - near); i < s.sums.length && s.sums[i]! <= amount + near; i++) {
+      const set = s.pick(i);
+      const key = setKey(set);
+      if (!unique.has(key)) unique.set(key, set);
+    }
   }
-  return out;
+  const all = [...unique].map(([key, set]) => ({ key, set })).sort(compareSets);
+  return { best: all.slice(0, keep), count: all.length };
+}
+
+/** These invoices together, when they add up to the amount in full or less withholding tax. */
+export function exactlyThese(amount: Minor, currency: string, members: OpenInvoice[]): InvoiceSet | null {
+  for (const variant of ['full', 'full_less_wht'] as const) {
+    let expected = 0;
+    for (const m of members) expected += m.expected.find((x) => x.variant === variant)?.expected ?? NaN;
+    if (Math.abs(amount - expected) <= tolerance(currency)) return { members, variant, expected };
+  }
+  return null;
 }
 
 /** Each invoice's share. The payer's rounding goes on the largest one, so the shares are the money to the cent. */

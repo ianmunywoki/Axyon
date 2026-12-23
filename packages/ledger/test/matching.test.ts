@@ -632,6 +632,7 @@ describe('always true, over made-up companies', () => {
 });
 
 describe('bounds', () => {
+  const BUDGET_MS = 30_000;
   const big = Array.from({ length: MAX_CANDIDATES }, (_, i) => inv(String(i).padStart(4, '0'), { clientId: `c${i % 400}`, net: 100_000 + i * 37, vat: 0 }));
   const entries = Array.from({ length: MAX_CANDIDATES }, (_, i) => entry(`e${i}`, { amount: 5_000 + i, references: bk(`FT26344X${i}`) }));
 
@@ -644,6 +645,53 @@ describe('bounds', () => {
       expect(performance.now() - started).toBeLessThan(1_000);
       expect(r.notes).toContain('text_cut');
     }
+  });
+
+  // Review M3: school fees and subscriptions put every line and every candidate on one amount. Each of
+  // these took minutes (work grew as lines times candidates); they take 1 to 6 seconds on the shared
+  // two-core build machine. The budget is generous for a slow runner, and still far under the old time.
+  describe(`5,000 lines against 5,000 of everything, all of one amount, within ${BUDGET_MS / 1_000} seconds`, () => {
+    const FEE = 1_500_000;
+    const many = <T,>(f: (i: number) => T) => Array.from({ length: MAX_CANDIDATES }, (_, i) => f(i));
+    const letters = (i: number) => String(i).padStart(4, '0').split('').map((d) => 'ABCDEFGHIJ'[Number(d)]).join('');
+    const code = (lead: string, i: number) => `${lead}${letters(i)}${String(i).padStart(5, '0')}`;
+    const school = (each: number) => many((i) => inv(String(i).padStart(4, '0'), { clientId: `c${Math.floor(i / each)}`, clientName: `Shule ${letters(Math.floor(i / each))} Academy`, net: FEE, vat: 0, dueDate: `2026-12-${10 + (i % 20)}` }));
+    const booked = many((i) => entry(`e${i}`, { amount: FEE, references: mp(code('T', i)) }));
+    const fees = (over: (i: number) => Partial<MatchLine>) => many((i) => line({ id: `l${i}`, amount: FEE, description: 'EFT CREDIT', ...over(i) }));
+    it.each<[string, MatchLine[], Partial<MatchContext>, MatchLevel]>([
+      ['nothing to tell them apart', fees(() => ({})), { invoices: school(1), entries: booked, bills: many((i) => bill(`b${i}`, { toPay: FEE })) }, 'possible'],
+      ['a client named, twelve invoices each', fees((i) => ({ description: `EFT SHULE ${letters(Math.floor(i / 12))} ACADEMY` })), { invoices: school(12) }, 'possible'],
+      ['one client owing all of them', fees(() => ({ description: 'EFT SHULE AAAA ACADEMY' })), { invoices: school(MAX_CANDIDATES) }, 'possible'],
+      ['codes the books do not hold', fees((i) => ({ references: mp(code('Z', i)) })), { invoices: school(1), entries: booked }, 'possible'],
+      ['codes the books hold', fees((i) => ({ references: mp(code('T', i)) })), { invoices: school(1), entries: booked }, 'certain'],
+      ['one reference on every entry', fees(() => ({ description: 'FEES2026 TERM3' })), { invoices: school(1), entries: booked.map((e) => ({ ...e, references: bk('FEES2026TERM3') })) }, 'possible'],
+    ])('%s', (_name, lines, c, level) => {
+      const started = performance.now();
+      const r = suggestForAll(lines, { accounts, ...c });
+      expect(performance.now() - started).toBeLessThan(BUDGET_MS);
+      expect(new Set(r.map((x) => x.level))).toEqual(new Set([level]));
+      // Counted in full, though only a few are written out.
+      if (level === 'possible') expect(Math.max(...r[0]!.suggestions.map((_, i) => reason(r[0]!, 'several_fit', i)?.count ?? 0))).toBeGreaterThanOrEqual(12);
+    }, 120_000);
+  });
+
+  it('gives the nearest ten of many invoices, and says there were more', () => {
+    const r = run({ amount: 300_000 }, { invoices: Array.from({ length: 60 }, (_, i) => inv(`${1_000 + i}`, { net: 300_000, vat: 0, issueDate: '2026-10-01', dueDate: new Date(Date.UTC(2026, 10, 1 + i)).toISOString().slice(0, 10) })) });
+    // Due dates run from 1 Nov to 30 Dec; the line is dated 10 Dec.
+    expect(r.suggestions.map((_, at) => Math.abs(reason(r, 'days_from_due', at)!.days))).toEqual([0, 1, 1, 2, 2, 3, 3, 4, 4, 5]);
+    expect(reason(r, 'several_fit')?.count).toBe(60);
+    expect(r.notes).toContain('more_suggestions');
+  });
+
+  it('still finds the named one among thousands of the same amount', () => {
+    const r = run({ amount: 300_000, description: 'INV-2026-0007' }, { invoices: Array.from({ length: 900 }, (_, i) => inv(String(i).padStart(4, '0'), { net: 300_000, vat: 0, dueDate: i < 100 ? '2025-01-01' : '2026-12-10' })) });
+    expect(r).toMatchObject({ level: 'likely', suggestions: [{ key: 'invoice:i0007' }, {}, {}, {}, {}, {}, {}, {}, {}, {}] });
+  });
+
+  it('sees a slip in a code typed in the text, beside another code', () => {
+    const r = run({ description: 'TLA1B2C3D5', references: mp('TLZ9Y8X7W6') }, { entries: [entry('e1', { references: mp('TLA1B2C3D4') })] });
+    expect(r).toMatchObject({ level: 'possible' });
+    expect(codes(r)).toContain('reference_nearly');
   });
 
   it('answers 5,000 lines against 5,000 invoices and 5,000 entries within 15 seconds', () => {

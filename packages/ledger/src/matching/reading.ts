@@ -2,13 +2,14 @@ import { assertMinor } from '../money.js';
 import { LedgerError } from '../errors.js';
 import { dayNumber } from './days.js';
 import { numbersIn, readField, type NumbersFound } from './numbers.js';
-import { cleanRefs, order, type Prepared, type Ref } from './prepare.js';
-import { memoryPattern, namesIn, type Joined } from './text.js';
+import { cleanRefs, type Prepared, type Ref } from './prepare.js';
+import { memoryPattern, namesIn, order, type Joined } from './text.js';
 import type { MatchAccount, MatchLevel, MatchLine, MatchReason, MatchTarget, MoneyAccountKind, RaiseHint } from './types.js';
 
 /** Everything the engine takes from a line's text, read once. */
 export interface Reading {
   line: MatchLine;
+  day: number;
   account: MatchAccount;
   moneyIn: boolean;
   fields: { words: string[]; joined: Joined[] }[];
@@ -20,6 +21,7 @@ export interface Reading {
   bills: NumbersFound;
   /** Clients whose whole name is in the text, and the words of that name. */
   clients: Map<string, string[]>;
+  /** The same for suppliers with open bills. Each is known by its name, not by a bill. */
   suppliers: Map<string, string[]>;
   /** The one client people said this payer pays for. */
   learned: string | null;
@@ -35,7 +37,7 @@ const REVERSAL_WORDS = ['REVERSAL', 'REVERSED', 'RETURNED', 'RVSL', 'BOUNCED', '
 export function read(line: MatchLine, p: Prepared): Reading {
   assertMinor(line.amount);
   if (line.amount === 0) throw new LedgerError('INVALID_AMOUNT', 'A statement line of nil has nothing to match');
-  dayNumber(line.date);
+  const day = dayNumber(line.date);
   const account = p.accounts.get(line.moneyAccountId);
   if (!account) throw new LedgerError('UNKNOWN_ACCOUNT', 'The line is on a money account that was not given');
 
@@ -47,10 +49,13 @@ export function read(line: MatchLine, p: Prepared): Reading {
 
   const payer = memoryPattern(line.payerText);
   const learned = p.payers.get(payer || memoryPattern(line.description));
-  const repeat = refs.filter(isProof).flatMap((r) => p.matchedByRef.get(`${r.scope}\n${r.value}`) ?? [])
-    .filter((m) => m.id !== line.id && m.moneyAccountId === line.moneyAccountId && m.amount === line.amount);
+  let repeats: string | null = null;
+  for (const r of refs) {
+    if (!isProof(r)) continue;
+    repeats ??= p.matchedByRef.get(`${r.scope}\n${r.value}`)?.find((m) => m.id !== line.id && m.moneyAccountId === line.moneyAccountId && m.amount === line.amount)?.id ?? null;
+  }
   return {
-    line, account, moneyIn: line.amount > 0, fields, said, refs,
+    line, day, account, moneyIn: line.amount > 0, fields, said, refs,
     linked: readField(line.linkedReference).words.join(''),
     invoices: numbersIn(fields, p.invoiceNumbers),
     bills: numbersIn(fields, p.billNumbers),
@@ -60,7 +65,7 @@ export function read(line: MatchLine, p: Prepared): Reading {
     learned: learned?.size === 1 ? [...learned][0]! : null,
     payerNamed: payer !== '',
     reversalWord: REVERSAL_WORDS.find((w) => said.has(w)) ?? null,
-    repeats: repeat[0]?.id ?? null,
+    repeats,
     cut: fields.some((f) => f.cut),
   };
 }
@@ -74,13 +79,30 @@ export function isProof(ref: Ref): boolean {
 export const WINDOW_DAYS: Readonly<Record<MoneyAccountKind, number>> = { mpesa: 1, bank: 3, paystack: 3, wise: 2 };
 export const PAYOUT_WORKING_DAYS = 5;
 
+/**
+ * A list without what is spoken for. Worked out once for each list and each pass over the statement,
+ * not once for each line.
+ */
+export function freeOf<T extends { claims: string[] }>(list: readonly T[] | undefined, control: Control): readonly T[] {
+  if (!list || !control.taken.size) return list ?? [];
+  const cache = (control.free ??= new Map());
+  let got = cache.get(list) as readonly T[] | undefined;
+  if (!got) cache.set(list, (got = list.filter((x) => !x.claims.some((c) => control.taken.has(c)))));
+  return got;
+}
+
 /** What the lines around this one already settled (see suggestForAll). */
 export interface Control {
+  /** Kept by freeOf. */
+  free?: Map<object, readonly unknown[]>;
   /** Spoken for by another line's proof: not offered here at all. */
   taken: ReadonlySet<string>;
   /** Wanted by several lines at once: held at Possible. */
   contested: ReadonlySet<string>;
 }
+
+/** The most suggestions of one kind worth writing out: more than a person is shown. */
+export const WRITTEN = 10;
 
 export interface Draft {
   key: string;
