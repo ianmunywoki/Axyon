@@ -71,6 +71,19 @@ describe('step 1: already in the books', () => {
     ['the text names another client’s invoice', { description: 'INV-2026-0042' }, { entries: [entry('e1', { invoiceNumbers: ['INV-2026-0041'] })], invoices: [inv('0042', { net: 1_000, vat: 0 })] }, 'possible', 'entry:e1', 'text_says_otherwise'],
   ]);
 
+  // Review M2: M-Pesa gives a payment and its charge one code, and books them as two movements.
+  it('tells a payment from its charge when both carry one code', () => {
+    const c = { entries: [entry('pay', { moneyAccountId: 'mpesa', amount: -500_000, kind: 'bill_payment', references: mp('TLA1B2C3D4') }), entry('fee', { moneyAccountId: 'mpesa', amount: -3_300, kind: 'charge', references: mp('TLA1B2C3D4') })] };
+    const of = (amount: number) => line({ id: `l${amount}`, moneyAccountId: 'mpesa', amount, references: mp('TLA1B2C3D4') });
+    expect(suggestForAll([of(-500_000), of(-3_300)], { accounts, ...c }).map((r) => [r.level, r.suggestions[0]?.key])).toEqual([['certain', 'entry:pay'], ['certain', 'entry:fee']]);
+    // Near miss: two entries of the payment's own amount are still a choice.
+    const twice = run({ moneyAccountId: 'mpesa', amount: -500_000, references: mp('TLA1B2C3D4') }, { entries: [...c.entries, { ...c.entries[0]!, id: 'pay2' }] });
+    expect(twice.level).toBe('possible');
+    expect(reason(twice, 'several_fit')?.count).toBe(2);
+    // Near miss: neither amount.
+    expect(run({ moneyAccountId: 'mpesa', amount: -503_300, references: mp('TLA1B2C3D4') }, c).level).toBe('possible');
+  });
+
   // Review H2: a reference in free text, where the payer can type anything.
   describe('a reference in free text proves nothing by itself', () => {
     const held = entry('e1', { references: mp('TLA1B2C3D4'), clientId: 'c0041', invoiceNumbers: ['INV-2026-0041'] });

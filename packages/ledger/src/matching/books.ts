@@ -87,6 +87,8 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
   };
 
   if (hits.size) {
+    // A payment and its charge share one M-Pesa code: only entries of the line's own amount compete.
+    const same = [...hits.keys()].filter((i) => i.amount === line.amount).length;
     for (const [item, hit] of [...hits].slice(0, LISTED)) {
       const days = apart(line.date, item.date);
       const reasons: MatchReason[] = [hit.proof ? { code: 'reference_held', reference: hit.value, where: hit.where } : { code: 'reference_short', reference: hit.value }];
@@ -108,7 +110,7 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
         if (days > WINDOW_DAYS[r.account.kind]) doubt(d, { code: 'outside_window', days });
       }
       if (hit.otherCode) hold(d, { code: 'text_says_otherwise' });
-      if (hits.size > 1) hold(d, { code: 'several_fit', count: hits.size });
+      if (same > 1) hold(d, { code: 'several_fit', count: same });
       if (d.level === 'strong') {
         if (!near && !hit.typed) d.toRaise = ['day_in_window'];
         if (r.reversalWord) d.reasons.push({ code: 'says_reversal', word: r.reversalWord });
