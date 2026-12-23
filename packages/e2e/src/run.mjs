@@ -1,8 +1,7 @@
-import { rmSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { dirOf, readPeople, Session, SETS, startApi, startWeb, stop, stopAll, writePeople } from './env.mjs';
+import { OUT, readPeople, Session, SETS, startApi, startWeb, STATE, stop, stopAll, writePeople } from './env.mjs';
 import { clickThrough, homeNews, publicPages } from './click.mjs';
-import { exitCodeFor, workerCount } from './guards.mjs';
+import { claimFolder, exitCodeFor, removeOwn, workerCount } from './guards.mjs';
 import { findIds } from './pages.mjs';
 import { Report } from './report.mjs';
 import { setUp } from './setup.mjs';
@@ -15,6 +14,9 @@ import { setUp } from './setup.mjs';
 const { values: opt } = parseArgs({ options: { only: { type: 'string' }, roles: { type: 'string' }, workers: { type: 'string', default: '2' }, all: { type: 'boolean', default: false } } });
 const workers = workerCount(opt.workers);
 const parts = opt.only ? opt.only.split(',') : Object.keys(SETS);
+// Before anything is written or deleted.
+claimFolder(STATE, 'AXYON_E2E_DIR');
+claimFolder(OUT, 'AXYON_E2E_OUT');
 const report = new Report();
 const signals = ['SIGINT', 'SIGTERM'];
 for (const s of signals) process.once(s, () => void stopAll().then(() => process.exit(1)));
@@ -23,7 +25,7 @@ try {
   for (const set of parts) {
     if (!SETS[set]) throw new Error(`--only takes ${Object.keys(SETS).join(', ')}`);
     // The actions write, so they start from a new company every time.
-    if (set === 'actions') rmSync(dirOf(set), { recursive: true, force: true });
+    if (set === 'actions') removeOwn(STATE, set);
     await setUp(set);
   }
   await startWeb();

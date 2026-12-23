@@ -33,7 +33,7 @@ The run ends with an error code if anything is Broken or wrong with Access, or i
 
 ## Where things are
 
-Everything is under `.axyon-dev/e2e/`, which git ignores (`AXYON_E2E_DIR` moves it):
+Everything is under `.axyon-dev/e2e/`, which git ignores (`AXYON_E2E_DIR` moves it). A folder you name for it, or for `AXYON_E2E_OUT`, must be new or empty, and outside the repository or ignored by it. The harness marks its folders with a `.axyon-e2e` file and refuses one that holds other things. If `.axyon-dev/e2e` is left from an older version, without that file, delete it.
 
 - `plain`, `goods`, `actions`: the three databases, each with `people.json`, the generated test sign-ins. They work only there. Don't copy them anywhere.
 - `out` (`AXYON_E2E_OUT` moves it): `results.md`, `results.json`, the servers' logs, and `shots/`.
