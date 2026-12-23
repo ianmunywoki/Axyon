@@ -353,6 +353,9 @@ describe('withdrawing an import', () => {
     const third = await ok(id, sheet(600, [[12, 400]]));
     expect((await A.c.post(`${base}/statements/${first.id}/withdraw`, { reason: 'Sent twice by mistake' })).body).toMatchObject({ withdrawn: 1, kept: 1 });
     expect((await live(id)).map((l) => l.a)).toEqual(['200', '300', '400']);
+    // Each line held is counted once, under one statement.
+    const { imports } = (await A.c.get(`${base}/statements`)).body as { imports: { id: string; own: number }[] };
+    expect([first, second, third].map((x) => imports.find((i) => i.id === x.id)!.own)).toEqual([0, 2, 1]);
     // Its other holder goes: the line goes too.
     expect((await A.c.post(`${base}/statements/${second.id}/withdraw`, { reason: 'Also a mistake' })).body).toMatchObject({ withdrawn: 2, kept: 0 });
     await ok(id, sheet(-50, [[1, 150], [5, 200], [8, 300]]));
