@@ -656,7 +656,7 @@ A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault i
      'cd /opt/axyon && sudo deploy/restore.sh --signer /root/axyon-backup-signing.pub --manifest /root/axyon-<timestamp>.dump.age.manifest --into axyon -'
    ```
    (Copy `axyon-backup-signing.pub` from the vault too. `sudo` can't ask for a password here, since the data is using the connection, so give your user a temporary `NOPASSWD` rule for `/opt/axyon/deploy/restore.sh` and remove it afterwards.)
-3. Email that was waiting when the backup was taken may have gone out since. If a company has email on, start with `AXYON_WORKER=off` in `deploy/.env`, have its owner look at Settings › Email and cancel what already went, then remove the setting and run `dc up -d` again.
+3. Email that was waiting when the backup was taken may have gone out since. Axyon never sends a message past its life (15 minutes to 48 hours, by kind), so this matters for a backup less than two days old. If a company has email on, start with `AXYON_WORKER=off` in `deploy/.env`, have its owner look at Settings › Email and cancel what already went, then remove the setting and run `dc up -d` again.
    `dc up -d`: the migrate job finds everything already applied, and the API starts. Don't run the set-up command (step 12): the restored database already has its company and its record of the deployment, and the command would refuse anyway.
 4. Point DNS at the new server; check as in step 11; take a backup.
 
