@@ -478,8 +478,12 @@ describe('what the app’s role may do to the outbox', () => {
 
   it('refuses line breaks, more than one recipient, a stray token mark and a kind without its token', async () => {
     const bad: [Parameters<typeof plain>[0], string][] = [[{ subject: 'Hi\r\nBcc: all@client.co.ke' }, '23514'], [{ subject: 'Hi\u2028x' }, '23514'], [{ subject: 'Hi\u0085x' }, '23514'], [{ to: 'a@b.co.ke,c@d.co.ke' }, '23514'], [{ to: 'a@b.co.ke\n' }, '23514'], [{ to: 'A <a@b.co.ke>' }, '23514'],
-      [{ body: `x ${SECRET_MARK}` }, '23514'], [{ kind: 'portal_sign_in' }, '23514'], [{ status: 'sent' }, '42501'], [{ status: 'held' }, '42501'], [{ body: 'x'.repeat(20_001) }, '23514'], [{ subject: 'x'.repeat(201) }, '23514']];
+      [{ body: `x ${SECRET_MARK}` }, '23514'], [{ kind: 'portal_sign_in' }, '23514'], [{ status: 'sent' }, '42501'], [{ status: 'held' }, '42501'], [{ body: 'x'.repeat(20_001) }, '23514'], [{ body: '' }, '23514'], [{ body: 'Hi\r.\rMAIL FROM:<x@y.co.ke>' }, '23514'], [{ body: 'Hi\r\n.\r\n' }, '23514'], [{ body: 'Hi\u0008' }, '23514'], [{ body: 'Hi\u0085x' }, '23514'], [{ to: `${'x'.repeat(65)}@client.co.ke` }, '23514'], [{ to: `x@${'y'.repeat(250)}.co.ke` }, '23514'], [{ subject: 'x'.repeat(201) }, '23514']];
     for (const [over, code] of bad) expect(await refused(a, null, INSERT, plain(over)), JSON.stringify(over)?.slice(0, 80)).toBe(code);
+    for (const name of ['Ann\r\nBcc: x@y.co.ke', 'Ann\u2028x', '', 'x'.repeat(121)]) expect(await refused(a, null, `insert into outbound_messages (company_id, kind, to_address, to_name, subject, body_text, status) values ($1, 'statement', 'x@client.co.ke', $2, 'Hi', 'Hi', 'queued')`, [a.companyId, name]), name).toBe('23514');
+    // Lines and tabs are text.
+    expect(await refused(a, null, INSERT, plain({ body: 'One\n\tTwo · Tatu – 😀' }))).toBeUndefined();
+    await clear();
     const code = async (m: Partial<OutgoingMessage>) => (await refusal(() => queue(a, null, m)))?.code;
     expect(await code({ to: { address: 'a@b.co.ke\r\nBcc: c@d.co.ke' } })).toBe('INVALID_EMAIL');
     expect(await code({ to: { address: 'a@b.co.ke', name: 'A\r\nBcc: c@d.co.ke' } })).toBe('INVALID_TEXT');

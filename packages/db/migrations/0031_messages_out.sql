@@ -155,7 +155,9 @@ create table outbound_messages (
   to_address       text not null check (mail_address_ok(to_address)),
   to_name          text check (to_name is null or mail_header_ok(to_name, 120)),
   subject          text not null check (mail_header_ok(subject, 200)),
-  body_text        text not null check (length(body_text) between 1 and 20000),
+  -- Plain text: line breaks and tabs, and no other control character. A bare carriage return is
+  -- refused too: some servers take it for the end of a line.
+  body_text        text not null check (length(body_text) between 1 and 20000 and body_text !~ '[\u0001-\u0008\u000B-\u001F\u007F-\u009F]'),
   -- The token, sealed and bound to this message's id. Its place in the body is marked, and it is put
   -- there only as the message is sent. Kept only while the message is queued.
   secret_sealed    text check (secret_sealed is null or secret_sealed ~ '^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$'),
@@ -254,6 +256,9 @@ begin
   end if;
 
   if tg_op = 'INSERT' then
+    -- What the database can judge of the message itself it does here and in the table's checks: the
+    -- kind and its permission, one plain address, one-line names and subject, lengths, plain text.
+    -- Whether the address is one the company knows is for the part whose kind it is (docs/DECISIONS.md).
     if new.status not in ('draft', 'queued') then
       raise exception 'A message starts as a draft or queued' using errcode = '42501';
     end if;
