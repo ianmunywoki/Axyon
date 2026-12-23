@@ -415,7 +415,15 @@ export async function listStatements(sql: Sql, deps: Deps, actor: Actor) {
        from m x join m y on y.line_id = x.line_id and y.import_id <> x.import_id
        join statement_imports i on i.id = x.import_id and i.status = 'live' join statement_imports j on j.id = y.import_id and j.status = 'live'
       where x.position = 1 or x.position = i.line_count or y.position = 1 or y.position = j.line_count`);
-  const imports = rows.map(importView);
+  // Every line held is counted once, under one live statement: the one that first brought it, or, when
+  // that one was withdrawn, the first of those that met it again.
+  const { rows: taken } = await sql.query<{ id: string; n: number }>(
+    `select x.import_id as id, count(*)::int as n from (
+       select distinct on (s.line_id) s.line_id, s.import_id from statement_line_seen s
+         join statement_lines l on l.id = s.line_id join statement_imports f on f.id = l.import_id and f.status = 'withdrawn'
+         join statement_imports i on i.id = s.import_id and i.status = 'live' order by s.line_id, i.imported_at, i.id) x group by 1`);
+  const extra = new Map(taken.map((t) => [t.id, t.n]));
+  const imports = rows.map((r) => ({ ...importView(r), own: r.status === 'live' ? r.added + (extra.get(r.id) ?? 0) : 0 }));
   const out = [];
   for (const a of accounts) {
     const held = await liveImports(sql, a.id);

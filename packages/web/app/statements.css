@@ -1,0 +1,56 @@
+/* Statements (G2-10): the dates-covered picture (components/viz/StatementChain.tsx), saying which
+   column is which, and the check before importing. Colour means status only: a hole in the balances
+   is --warning-dot, because a person must fill it. */
+
+/* ------------------------------------------------------------- Dates covered */
+.sc { contain: inline-size; display: grid; gap: 12px; }
+.sc-svg { touch-action: pan-y; }
+.sc-svg text { font-size: 11px; fill: var(--ink-muted); }
+.sc-svg .sc-name { font-size: 12px; font-weight: 500; fill: var(--ink-soft); }
+.sc-svg .sc-close { font-size: 11px; fill: var(--ink-soft); paint-order: stroke; stroke: var(--surface-raised); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
+.sc-rule { stroke: var(--line); stroke-width: 1; shape-rendering: crispEdges; }
+.sc-bar { fill: var(--axis); }
+.sc-gap { fill: none; stroke: var(--warning-dot); stroke-width: 1.5px; stroke-dasharray: 4 3; }
+.sc-gap[data-soft] { stroke: var(--ink-muted); }
+.sc-says { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; color: var(--ink-soft); }
+.sc-says button { font: inherit; text-align: left; border: 0; padding: 4px 8px; margin: 0 -8px; border-radius: 10px; background: transparent; color: inherit; cursor: pointer; }
+.sc-says button:hover, .sc-says button[aria-pressed='true'] { background: var(--surface); }
+.sc-says button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.sc-says b { color: var(--ink); font-weight: 600; }
+
+/* ------------------------------------------------------------- Steps and file */
+.st-file { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.st-drop { display: grid; justify-items: center; gap: 10px; padding: 32px 20px; text-align: center; border: 1.5px dashed var(--line-strong); border-radius: 18px; background: var(--surface); transition: border-color var(--t-fast, 120ms) var(--ease); }
+.st-drop[data-over] { border-color: var(--axis); }
+.st-name { font-weight: 600; overflow-wrap: anywhere; }
+
+/* ------------------------------------------------- Which column is which */
+.st-map { overflow: auto; max-height: 460px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-raised); }
+.st-map table { border-collapse: collapse; font-size: 12.5px; min-width: 100%; }
+.st-map th, .st-map td { padding: 7px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-map thead th { position: sticky; top: 0; z-index: 1; background: var(--surface-raised); padding: 8px 8px; font-weight: 400; }
+.st-map thead select { min-width: 136px; }
+.st-map tr[data-headings] td { font-weight: 600; background: var(--surface); }
+.st-map tr[data-above] td { color: var(--ink-muted); }
+.st-map td[data-used] { background: var(--axis-soft); }
+.st-map .st-no { color: var(--ink-muted); text-align: right; width: 1%; font-variant-numeric: tabular-nums; }
+.st-choices { display: grid; gap: 16px 24px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: start; }
+.st-choices fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; min-width: 0; }
+.st-choices legend { padding: 0; margin-bottom: 6px; font-weight: 500; font-size: 13px; }
+.st-read { display: grid; gap: 4px; font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* ----------------------------------------------------------- Check and lines */
+.st-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; }
+.st-list li { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; }
+.st-list li > span:first-child { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+.st-list li > span:last-child { overflow-wrap: anywhere; }
+.st-details { white-space: normal; overflow-wrap: anywhere; min-width: 220px; max-width: 520px; padding-top: 8px; padding-bottom: 8px; }
+.st-sum { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 15px; color: var(--ink-soft); }
+.st-sum b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 720px) {
+  .st-drop { padding: 24px 16px; }
+  .st-details { min-width: 180px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .st-drop { transition: none; }
+}
