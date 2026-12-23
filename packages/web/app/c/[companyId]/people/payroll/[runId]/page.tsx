@@ -10,7 +10,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { DraftRulesNote, Mark, PeopleTabs } from '@/components/PeopleTabs';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError } from '@/lib/api';
-import { formatDate, formatMoney, parseMoney, todayIso } from '@/lib/money';
+import { formatDate, formatMoney, moneyDigits, parseMoney, todayIso } from '@/lib/money';
 import { ITEM_KINDS, monthName, type PayRunDetail } from '@/lib/people';
 import { useApi } from '@/lib/useApi';
 import '@/app/people.css';
@@ -118,13 +118,13 @@ export default function PayRunPage() {
                 <td>{l.employee.name}<span className="code" style={{ display: 'block' }}>{l.employee.number}{l.detail.days && l.detail.days.worked < l.detail.days.inMonth && ` · ${l.detail.days.worked} of ${l.detail.days.inMonth} days`}
                   {l.detail.tax.employment === 'secondary' && ' · second job'}{l.detail.tax.resident === false && ' · non-resident'}{(l.detail.tax.disabilityExemption ?? 0) > 0 && ' · disability exemption'}
                   {!l.employee.kraPin && <span style={{ color: 'var(--warning-ink)' }}> · no KRA PIN</span>}</span></td>
-                <td className="num figure">{formatMoney(l.gross)}</td>
-                <td className="num figure">{formatMoney(l.paye)}</td>
-                <td className="num figure">{formatMoney(l.nssf)}</td>
-                <td className="num figure">{formatMoney(l.shif)}</td>
-                <td className="num figure">{formatMoney(l.housingLevy)}</td>
-                <td className="num figure">{l.otherDeductions ? formatMoney(l.otherDeductions) : '–'}</td>
-                <td className="num figure" style={{ fontWeight: 600, color: l.net < 0 ? 'var(--critical)' : undefined }}>{formatMoney(l.net)}</td>
+                <td className="num figure">{moneyDigits(l.gross)}</td>
+                <td className="num figure">{moneyDigits(l.paye)}</td>
+                <td className="num figure">{moneyDigits(l.nssf)}</td>
+                <td className="num figure">{moneyDigits(l.shif)}</td>
+                <td className="num figure">{moneyDigits(l.housingLevy)}</td>
+                <td className="num figure">{l.otherDeductions ? moneyDigits(l.otherDeductions) : '–'}</td>
+                <td className="num figure" style={{ fontWeight: 600, color: l.net < 0 ? 'var(--critical)' : undefined }}>{moneyDigits(l.net)}</td>
                 <td className="num"><Link className="small" href={`/c/${companyId}/people/payroll/${runId}/payslips/${l.id}`}>Payslip</Link></td>
               </tr>
             ))}
@@ -132,14 +132,14 @@ export default function PayRunPage() {
           <tfoot>
             <tr>
               <td>{t.employees} {t.employees === 1 ? 'person' : 'people'}</td>
-              <td className="num figure">{formatMoney(t.gross)}</td><td className="num figure">{formatMoney(t.paye)}</td><td className="num figure">{formatMoney(t.nssfEmployee)}</td>
-              <td className="num figure">{formatMoney(t.shif)}</td><td className="num figure">{formatMoney(t.housingLevyEmployee)}</td>
-              <td className="num figure">{formatMoney(t.helb + t.advances + t.otherDeductions)}</td><td className="num figure">{formatMoney(t.netPay)}</td><td />
+              <td className="num figure">{moneyDigits(t.gross)}</td><td className="num figure">{moneyDigits(t.paye)}</td><td className="num figure">{moneyDigits(t.nssfEmployee)}</td>
+              <td className="num figure">{moneyDigits(t.shif)}</td><td className="num figure">{moneyDigits(t.housingLevyEmployee)}</td>
+              <td className="num figure">{moneyDigits(t.helb + t.advances + t.otherDeductions)}</td><td className="num figure">{moneyDigits(t.netPay)}</td><td />
             </tr>
           </tfoot>
         </table>
       </div>
-      <p className="small muted">On top, the company pays NSSF {formatMoney(t.nssfEmployer)}, housing levy {formatMoney(t.housingLevyEmployer)} and NITA {formatMoney(t.nita)}.
+      <p className="small muted">The table is in Kenyan shillings (KES). On top, the company pays NSSF {formatMoney(t.nssfEmployer)}, housing levy {formatMoney(t.housingLevyEmployer)} and NITA {formatMoney(t.nita)}.
         {rounding > 0 && <> KRA takes the housing levy in whole shillings, so the total is rounded up by {formatMoney(rounding)}, which the company pays.</>}
         {toScheme > 0 && <> NSSF Tier II ({formatMoney(toScheme)}, from staff and the company together) goes to your pension scheme, not to NSSF.</>}</p>
 

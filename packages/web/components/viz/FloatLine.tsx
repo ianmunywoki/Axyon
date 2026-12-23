@@ -210,7 +210,7 @@ export function FloatLine({ box, today, linked, onPick, onShowVoucher, topUp }: 
             <path className="fl-wait-line" d={`M${l.points[l.points.length - 1]!.x},${l.waiting.fromY}H${l.waiting.x}V${l.waiting.toY}`} />
             <circle className="fl-wait-dot" cx={l.waiting.x} cy={l.waiting.toY} r={r} />
             {!narrow && (
-              <text className="fl-wait-label" x={l.waiting.x - 9} y={l.waiting.toY + 4} textAnchor="end">
+              <text className="fl-wait-label" x={Math.min(l.waiting.x - 9, l.points[l.points.length - 1]!.x - 7)} y={l.waiting.toY + 4} textAnchor="end">
                 {waiting.length} waiting · would leave {fig(l.waiting.after)}
               </text>
             )}

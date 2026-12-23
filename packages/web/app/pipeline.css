@@ -58,7 +58,8 @@
 .crm-card-dragging { opacity: 0.45; box-shadow: none; }
 .crm-card:active { cursor: grabbing; }
 .crm-card-title { font-weight: 600; font-size: 14px; color: var(--ink); }
-.crm-card-foot { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); }
+.crm-card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 var(--space-2); }
+.crm-card-foot > * { white-space: nowrap; }
 .crm-card-moves { display: flex; justify-content: space-between; margin: 0 -6px; }
 .crm-card-moves .btn-icon { min-height: 28px; width: 28px; }
 
