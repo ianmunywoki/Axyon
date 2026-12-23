@@ -290,6 +290,38 @@ describe('the balance chain, statement to statement', () => {
     expect((await check(id, none)).body.problems).toEqual([{ row: 4, message: 'There is no transaction id on this row.' }]);
   });
 
+  it('without balances, never lets a bank id decide on its own: another amount is a problem, and a boundary day is looked at', async () => {
+    const id = await account(A, { ...MAP, reference: null, bankId: 2, balance: null });
+    await ok(id, sheet(0, [[3, 900, 'Sale', 'R0'], [5, -30_000, 'Supplier', 'R1'], [5, 20_000, 'Till sale A', 'R2']], false));
+    // The bank corrected R1: two lines for one payment, so it is said and nothing goes in.
+    const corrected = sheet(0, [[5, -31_000, 'Supplier', 'R1'], [6, 5_000, 'x', 'R3']], false);
+    const p = await check(id, corrected);
+    expect(p.body).toMatchObject({ canImport: false, problems: [{ row: 3, message: expect.stringMatching(/^R1 is already here for 5 Dec 2026 with KES 300\.00 out, and this file says KES 310\.00 out\./) }] });
+    expect((await bring(id, corrected)).status).toBe(422);
+    // The same id and amount on the first day may be another customer's: the person looks, as without an id.
+    const again = sheet(0, [[5, 20_000, 'Till sale B', 'R2'], [6, 5_000, 'x', 'R3']], false);
+    expect((await check(id, again)).body).toMatchObject({ canImport: true, repeats: [3], counts: { seen: 1, added: 1 } });
+    expect((await bring(id, again)).body.error.code).toBe('REPEATS');
+    await ok(id, again, { repeatsChecked: true });
+    // On days this file doesn't cover, the same id with another amount goes in, and is pointed out.
+    const later = await check(id, sheet(0, [[9, 700, 'Later', 'R1']], false));
+    expect(later.body).toMatchObject({ canImport: true, problems: [], notes: expect.arrayContaining([expect.stringMatching(/^Row 3: R1 is also on an earlier statement, for 5 Dec 2026 with KES 300\.00 out\./)]) });
+    // By SQL as the app's role, the corrected line is refused too.
+    const profile = (await kit.pg.query<{ id: string }>(`select id from statement_profiles where money_account_id = $1`, [id])).rows[0]!.id;
+    const byHand = (amount: number, bankId: string) => refusal(() => asApp(kit, A.companyId, A.userId, async (q) => {
+      const imp = randomUUID();
+      await q(`insert into statement_imports (id, company_id, money_account_id, profile_id, file_name, file_size, file_hash, rows_hash, row_count, line_count, new_count, seen_count, left_out_count, first_date, last_date, imported_by)
+        values ($1, $2, $3, $4, 'x', 1, repeat('a', 64), repeat('c', 64), 1, 1, 1, 0, 0, '2026-12-05', '2026-12-05', $5)`, [imp, A.companyId, id, profile, A.userId]);
+      await q(`insert into statement_import_rows (import_id, company_id, money_account_id, rows) values ($1, $2, $3, '[[]]')`, [imp, A.companyId, id]);
+      await q(`insert into statement_lines (company_id, money_account_id, import_id, position, row_no, line_date, amount_minor, description, bank_id, fingerprint, occurrence)
+        values ($1, $2, $3, 1, 1, '2026-12-05', $4, 'x', $5, repeat('0', 64), 1)`, [A.companyId, id, imp, amount, bankId]);
+      await q(`update statement_imports set status = 'live' where id = $1`, [imp]);
+      throw new Error('let through');
+    }));
+    expect(await byHand(-31_000, 'R1')).toMatchObject({ code: 'P0036', message: expect.stringMatching(/another amount/) });
+    expect(await byHand(-31_000, 'R9')).toMatchObject({ message: 'let through' });
+  });
+
   it('says today’s lines can still change', async () => {
     const id = await account();
     expect((await check(id, sheet(0, [[23, 100]]))).body.notes).toEqual([expect.stringMatching(/dated today can still change/)]);
