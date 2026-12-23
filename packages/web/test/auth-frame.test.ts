@@ -94,7 +94,7 @@ describe('the sign-in frame: less motion', () => {
 });
 
 /** Just enough of a browser to hear what the script listens to. */
-function fakeBrowser({ reduce = false, mouse = true } = {}) {
+function fakeBrowser({ reduce = false, mouse = true, markTop = 100 } = {}) {
   const heard: Record<string, (e: unknown) => void> = {};
   const on = (type: string, fn: (e: unknown) => void) => { heard[type] = fn; };
   const off = (type: string) => { delete heard[type]; };
@@ -102,17 +102,21 @@ function fakeBrowser({ reduce = false, mouse = true } = {}) {
   const style = new Map<string, string>();
   const attrs = new Set<string>();
   const sheets = [4, 3, 2, 1, 0].map((k) => ({ dataset: { dip: '0.01' }, animate: () => played.push(`sheet ${k}`) }));
-  const parts: Record<string, unknown> = { '.auth-echo': { animate: () => played.push('band') }, '.auth-stage': { style: { setProperty: (k: string, v: string) => style.set(k, v) } } };
+  const seen: ((entries: { isIntersecting: boolean }[]) => void)[] = [];
+  class Watch { constructor(fn: (typeof seen)[number]) { seen.push(fn); } observe() {} disconnect() {} }
+  vi.stubGlobal('IntersectionObserver', Watch);
+  const parts: Record<string, unknown> = { '.auth-sheet-0': { getBoundingClientRect: () => ({ top: markTop, height: 200 }) }, '.auth-echo': { animate: () => played.push('band') }, '.auth-stage': { style: { setProperty: (k: string, v: string) => style.set(k, v) } } };
   const doc = { hidden: false, addEventListener: on, removeEventListener: off };
   vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', { innerWidth: 1000, innerHeight: 500, addEventListener: on, removeEventListener: off, matchMedia: (q: string) => ({ matches: q.includes('reduce') ? reduce : mouse }) });
+  vi.stubGlobal('window', { IntersectionObserver: Watch, innerWidth: 1000, innerHeight: 500, addEventListener: on, removeEventListener: off, matchMedia: (q: string) => ({ matches: q.includes('reduce') ? reduce : mouse }) });
   vi.stubGlobal('requestAnimationFrame', (fn: () => void) => { fn(); return 0; });
   vi.stubGlobal('cancelAnimationFrame', () => undefined);
   const frame = {
+    setAttribute: (name: string) => attrs.add(name), removeAttribute: (name: string) => attrs.delete(name),
     addEventListener: on, removeEventListener: off, querySelectorAll: () => sheets, querySelector: (s: string) => parts[s],
     toggleAttribute: (name: string, set: boolean) => (set ? attrs.add(name) : attrs.delete(name)),
   };
-  return { heard, played, style, attrs, doc, stop: startAuthMotion(frame as unknown as HTMLElement) };
+  return { heard, played, style, attrs, doc, seen, stop: startAuthMotion(frame as unknown as HTMLElement) };
 }
 const field = { target: { matches: () => true, closest: () => null } };
 const button = { target: { matches: () => false, closest: (s: string) => (s === '.btn-primary' ? {} : null) } };
@@ -131,7 +135,7 @@ describe('the sign-in frame: motion says nothing about what is typed or how it w
   it('no key, input, value, error or request is anywhere in the code that moves the picture', () => {
     for (const file of ['lib/authMotion.ts', 'components/AuthFrame.tsx', 'components/AuthInk.tsx']) {
       const code = bare(read(file)).replace(/\/\/.*$/gm, '');
-      expect(code, file).not.toMatch(/keydown|keyup|keypress|beforeinput|onKey|onInput|onChange|'(input|change|submit|invalid)'|\.value\b|\.length\b|aria-invalid|\.alert|\bapi\b|fetch|Observer/);
+      expect(code, file).not.toMatch(/keydown|keyup|keypress|beforeinput|onKey|onInput|onChange|'(input|change|submit|invalid)'|\.value\b|\.length\b|aria-invalid|\.alert|\bapi\b|fetch|MutationObserver/);
     }
     // Nor may a style move it because a field is empty, filled or refused, or a message is showing.
     expect(motion).not.toMatch(/:(valid|invalid|user-|placeholder-shown|focus|has|disabled|autofill)|aria-|\.alert|\.input/);
@@ -182,6 +186,19 @@ describe('the sign-in frame: motion says nothing about what is typed or how it w
     b.heard.visibilitychange!({});
     expect(b.attrs.size).toBe(0);
     expect(motion).toMatch(/\.auth\[data-paused\] \* \{ animation-play-state: paused; \}/);
+  });
+
+  it('the X draws itself on every page, and waits only while the mark is out of view', () => {
+    expect(motion).toMatch(/\.auth-mark-x \{ stroke-dasharray: 1\.2 2; animation: auth-mark-x 800ms cubic-bezier\(0\.3, 0, 0\.2, 1\) 250ms backwards; \}/);
+    expect(motion).toMatch(/\.auth-mark-dot \{ animation: auth-mark-in 500ms cubic-bezier\(0\.2, 0, 0, 1\) 800ms backwards; \}/);
+    expect(motion).not.toMatch(/data-arrived\][^{]*auth-mark/);
+    expect(fakeBrowser().attrs.size).toBe(0);
+    const below = fakeBrowser({ markTop: 600 });
+    expect([...below.attrs]).toEqual(['data-mark-waits']);
+    below.seen[0]!([{ isIntersecting: false }]);
+    expect(below.attrs.size).toBe(1);
+    below.seen[0]!([{ isIntersecting: true }]);
+    expect(below.attrs.size).toBe(0);
   });
 
   it('a sheet comes back to where it was', () => {

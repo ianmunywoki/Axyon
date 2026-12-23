@@ -52,11 +52,16 @@
   .auth-echo .leg-l { left: -425.9px; transform: rotate(36.87deg); background: linear-gradient(to right, rgba(232, 237, 255, 0) 0.00%, rgba(232, 237, 255, 0.2) 7.00%, rgba(232, 237, 255, 0.55) 14.00%, rgba(232, 237, 255, 0.9) 22.00%, rgba(232, 237, 255, 1) 30.00%, rgba(232, 237, 255, 0.82) 38.00%, rgba(232, 237, 255, 0.56) 48.00%, rgba(232, 237, 255, 0.33) 60.00%, rgba(232, 237, 255, 0.16) 74.00%, rgba(232, 237, 255, 0.05) 88.00%, rgba(232, 237, 255, 0) 100.00%); }
   .auth-echo .leg-r { left: 114.9px; transform: rotate(-36.87deg); background: linear-gradient(to right, rgba(232, 237, 255, 0) 0.00%, rgba(232, 237, 255, 0.05) 12.00%, rgba(232, 237, 255, 0.16) 26.00%, rgba(232, 237, 255, 0.33) 40.00%, rgba(232, 237, 255, 0.56) 52.00%, rgba(232, 237, 255, 0.82) 62.00%, rgba(232, 237, 255, 1) 70.00%, rgba(232, 237, 255, 0.9) 78.00%, rgba(232, 237, 255, 0.55) 86.00%, rgba(232, 237, 255, 0.2) 93.00%, rgba(232, 237, 255, 0) 100.00%); }
 
-  /* The next page of the same visit (sign-in, then the code): the picture is already there, so it
-     doesn't arrive a second time. */
+  /* The next page of the same visit (sign-in, then the code): the picture is already there, so the
+     sheets and the card don't arrive a second time. The X of the mark draws itself on every page. */
   .auth[data-arrived] :is(.auth-under, .auth-sheet) { animation-duration: 0s, 6s; animation-delay: 0s, 0s; }
   .auth[data-arrived] :is(.auth-light, .auth-breath) { animation-delay: 0s; }
-  .auth[data-arrived] :is(.auth-card, .auth-mark-x, .auth-mark-dot) { animation: none; }
+  .auth[data-arrived] .auth-card { animation: none; }
+
+  /* The mark is below the fold, under a long form on a phone: the X waits, and draws itself once the
+     mark comes into view (lib/authMotion.ts). */
+  .auth[data-mark-waits] .auth-mark-x { animation: none; stroke-dashoffset: 1.25; }
+  .auth[data-mark-waits] .auth-mark-dot { animation: none; opacity: 0; }
 
   /* The tab is out of sight. */
   .auth[data-paused] * { animation-play-state: paused; }

@@ -1499,7 +1499,7 @@ Ian chose the design for the pages before the app, "Ink and Echo" with the motio
 - Up to 900px wide (the reference says 760px) the page takes the phone layout, as before: the words and the card no longer fit side by side.
 - In a window up to 800px tall, the words under the mark sit 12 to 20px higher, for a margin at the foot.
 - Forms longer than sign-in: in windows up to 960px tall the card is tighter, and on sign-up the company name and KRA PIN share a line. At 1280 x 720 a message on sign-up, set-up or a new account makes the page scroll a little (40 to 70px), with the button still in view.
-- The arrival plays once in a visit. Going on to the code page doesn't replay it, so it never marks a success.
+- The sheets and the card arrive once in a visit. The X of the mark draws itself on every page (Ian, 23 Dec 2026, 21:43), whatever led there. Where a long form on a phone puts the mark below the fold, the X waits until the mark is in view.
 
 **Checked** in Chrome at 1440 x 900, 1280 x 720 and 390 x 844. Frames of the motion taken at the same moments as the reference match it.
 

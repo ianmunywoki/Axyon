@@ -1,6 +1,7 @@
 /**
- * The two parts of the sign-in picture's motion that need a script: it leans a little with a mouse
- * pointer, and one ripple runs out through it when a field takes focus or the main button is pressed.
+ * The parts of the sign-in picture's motion that need a script: it leans a little with a mouse
+ * pointer, one ripple runs out through it when a field takes focus or the main button is pressed, and
+ * where the mark starts below the fold, its X waits to be seen before it draws itself.
  * Everything else is CSS (app/auth-motion.css), and the page is complete without this file.
  *
  * What it must never do: say anything about what is typed, or about how a sign-in went. So it hears
@@ -30,6 +31,22 @@ export function dipFrames(dip: number): Keyframe[] {
 /** Where the pointer is across the window, from -1 to 1 each way. */
 export function leanOf(x: number, y: number, width: number, height: number): [string, string] {
   return [((x / width) * 2 - 1).toFixed(3), ((y / height) * 2 - 1).toFixed(3)];
+}
+
+/** If the mark isn't in the window yet, hold its X back until it is; then the CSS draws it from the start. */
+function drawWhenSeen(frame: HTMLElement): () => void {
+  const mark = frame.querySelector('.auth-sheet-0');
+  if (!mark || !('IntersectionObserver' in window)) return () => undefined;
+  const box = mark.getBoundingClientRect();
+  if (box.top + box.height / 2 < window.innerHeight) return () => undefined;
+  frame.setAttribute('data-mark-waits', '');
+  const watch = new IntersectionObserver((seen) => {
+    if (!seen.some((s) => s.isIntersecting)) return;
+    frame.removeAttribute('data-mark-waits');
+    watch.disconnect();
+  }, { threshold: 0.5 });
+  watch.observe(mark);
+  return () => watch.disconnect();
 }
 
 /** Start listening on one frame; the function returned stops it all. */
@@ -76,7 +93,9 @@ export function startAuthMotion(frame: HTMLElement): () => void {
   frame.addEventListener('click', onClick);
   document.addEventListener('visibilitychange', onVisibility);
   onVisibility();
+  const stopWaiting = drawWhenSeen(frame);
   return () => {
+    stopWaiting();
     window.removeEventListener('pointermove', onPointerMove);
     frame.removeEventListener('focusin', onFocusIn);
     frame.removeEventListener('click', onClick);
