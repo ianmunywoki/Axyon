@@ -1586,7 +1586,7 @@ The full suite runs in CI on the pull request's head, with the race tests on Pos
 
 ## 2026-12-23 · SD-1 help desk tickets
 
-The first part of the Help desk (design, section 4). Migration 0044. On screen the module is "Help desk" and a ticket is a "request". Built on `axyon/desk-tickets-pre`, from W2-00's branch, before W2-00 merged.
+The first part of the Help desk (design, section 4). Migration 0044. On screen the module is "Help desk" and a ticket is a "request". Built first on `axyon/desk-tickets-pre`, then carried to `axyon/desk-tickets-2`, on W2-00 as reviewed (54920e5), and checked there line by line against section 4. What that check changed is under "The check against section 4".
 
 ### The plan (written before the code)
 
@@ -1647,7 +1647,7 @@ The columns SD-2, SD-4 and the portal will fill (due times, breach flags, `pause
 
 - **The database gives the number, not the API.** The trigger that saves a request takes it, so no statement can choose, skip or repeat one, and a request that fails gives its number back. The API also takes the company's lock, as the design says. The year is Nairobi's.
 - **All times are the database's.** Nobody can backdate a request or a reply, which the targets (SD-2) will be measured against.
-- **Closed is final.** Nothing is written, added or changed after it. Resolved can be reopened. The page says so before closing.
+- **Closed is final.** Nothing is written, added or changed after it, except that a message can still be removed. Resolved can be reopened. The page says so before closing.
 - **What was asked never changes.** The subject can be corrected, and the old one stays in the history. The description can't be edited at all.
 - **Whoever a request is assigned to can answer it**, write notes and add files, whatever their role. Changing its status, assignee or details needs `desk:edit`. Whoever only raised one reads it.
 - **An assignee sees the client's and contact's names.** The contact's job title, email and phone need `clients:view`.
@@ -1658,9 +1658,16 @@ The columns SD-2, SD-4 and the portal will fill (due times, breach flags, `pause
 - **The clock line shows time since opened**: solid once answered, hollow until then. No red until there are targets to miss.
 - **The list answers 403** to someone with neither `desk:view` nor a request of their own. A single request that isn't theirs is always 404.
 
+### The check against section 4
+
+- **A bug, fixed.** If a request was moved along before anyone had replied, its first reply was refused when it came from an assignee without `desk:edit` (an Employee): the database took timing that first reply for a change of their own. It is allowed now, and nothing else is. Tested from each status, and with plain SQL.
+- **All five `desk` grants are offered to roles**, and the duty pair `publish-own-articles` (watch) is in, as 4.3 says. The first build had left out `approve`, `admin` and the pair.
+- **The Support agent's words are 4.3's own**: "Answers clients' requests and keeps the help articles. No money."
+- **A page opened by address by someone who may not use it says so, and shows nothing else.** New request used to show them its form, and the list its filters.
+- A merge into a request the reader can't see now says "another request".
+
 ### Different from the design, section 4
 
-- **`approve` and `admin` are not offered in the role editor yet.** `EDITABLE_GRANTS` lists only what Axyon checks (as `banking` does), and nothing checks these until SD-2 (targets, plans) and SD-3 (publishing). The Owner role holds them already. The duty pair `publish-own-articles` comes with SD-3, and so do the words "keeps the help articles" for the Support agent.
 - `ticket_events` also has the kinds `raised`, `edited` (with the field) and `message_removed`: the brief asks for every edit to be recorded.
 - `paused_minutes` is not counted yet. The status events hold the exact times, so SD-2 can work it out for older requests too.
 - `project_id` is on the table but nobody can set it until SD-4 uses it.
@@ -1672,6 +1679,10 @@ New: `desk.test.ts` (19: every move allowed and refused, each refusal also as th
 Counts: COUNTS_HERE
 
 ### For Ian
+
+- **Two grants ahead of their use.** The role editor offers "Publish help articles to clients" and "Set working hours, reply targets and support plans", and the Support agent "keeps the help articles". Section 4 sets these words and grants now, and SD-2 and SD-3 build what they are for. The code's own older rule is to offer only grants already in use. I followed section 4. Until then `approve` does nothing, and `admin`, as in every area, includes the four others.
+- **Which status may follow which.** Section 4 asks for a fixed table and doesn't give it. The one built is under "Status moves" above.
+- **An event for every edit.** Section 4 lists the kinds of event without edits; the brief asks for them, so there are three more kinds (above).
 
 - **W2-D8, a Support agent role**: built, as recommended. It sees clients and their people, and no money.
 - **A closed request can't be reopened.** Resolve is the step to use while the client may still answer. Say if you want closing to be undoable.
