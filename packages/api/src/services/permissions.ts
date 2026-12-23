@@ -164,6 +164,8 @@ export interface Actor {
   isOwner: boolean;
   /** Owner or the brand manager they appointed: the only people who can change the brand. */
   canBrand: boolean;
+  /** Whether the company sells or holds goods. Until it does, stock and purchase order grants count for nothing. */
+  holdsGoods: boolean;
 }
 
 /**
@@ -200,6 +202,7 @@ export async function loadActor(sql: Sql, companyId: string, userId: string): Pr
     granted: [...granted].sort(),
     isOwner,
     canBrand,
+    holdsGoods: company[0]?.holds_goods ?? false,
     can: (m, a) => granted.has(`${m}:${a}`) || granted.has(`${m}:admin`),
   };
 }
@@ -211,8 +214,13 @@ export function assertCanBrand(actor: Actor): void {
   }
 }
 
+/** Why a stock or purchase order page is refused while the company holds no goods: not a matter of anyone's role. */
+export const NO_GOODS = 'This company doesn’t sell or hold goods, so it has no stock or purchase orders. The owner can change that in Settings › Company details and tax.';
+
 export function assertCan(actor: Actor, module: Module, action: Action): void {
-  if (!actor.can(module, action)) forbiddenFor(module, action);
+  if (actor.can(module, action)) return;
+  if (GOODS_MODULES.has(module) && !actor.holdsGoods) throw forbidden(NO_GOODS);
+  forbiddenFor(module, action);
 }
 
 function forbiddenFor(module: Module, action: Action): never {

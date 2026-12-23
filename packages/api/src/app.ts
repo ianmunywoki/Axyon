@@ -398,7 +398,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   });
 
   app.get('/v1/companies/:companyId/access', async (req) =>
-    inCompany(req, async (_sql, actor) => ({ permissions: actor.granted })),
+    inCompany(req, async (_sql, actor) => ({ permissions: actor.granted, holdsGoods: actor.holdsGoods })),
   );
 
   app.get('/v1/companies/:companyId/home', async (req) => inCompany(req, (sql, actor) => homeSummary(sql, deps, actor)));

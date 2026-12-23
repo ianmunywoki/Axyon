@@ -6,7 +6,9 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense } from 'react';
 import { useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
+import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
+import { canOpen } from '@/lib/access';
 import { api, ApiError, type JournalRequest } from '@/lib/api';
 import { amt, shortDate } from '@/lib/periods';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
@@ -34,6 +36,7 @@ export default function JournalsPage() {
 function Journals() {
   const params = useSearchParams();
   const { companyId } = useParams<{ companyId: string }>();
+  const { can } = useCompany();
   const { data, error, reload } = useApi<JournalRequest[]>(`/v1/companies/${companyId}/journals/requests`);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -57,7 +60,7 @@ function Journals() {
     <main className="page page-narrow">
       <div className="stack" style={{ gap: 4 }}>
         <Link href={`/c/${companyId}/reports`} className="small">← Reports</Link>
-        <div className="row-between"><h1 className="title">Journals</h1><Link className="btn btn-primary" href={`/c/${companyId}/reports/journals/new`}><Plus size={17} aria-hidden /> New journal</Link></div>
+        <div className="row-between"><h1 className="title">Journals</h1>{canOpen('newJournal', can) && <Link className="btn btn-primary" href={`/c/${companyId}/reports/journals/new`}><Plus size={17} aria-hidden /> New journal</Link>}</div>
         <p className="lead" style={{ marginTop: 6 }}>Manual journals that touch money accounts, or are large, need a second person before they reach the books. Nobody approves their own.</p>
       </div>
       {(params.get('sent') || params.get('posted')) && (
