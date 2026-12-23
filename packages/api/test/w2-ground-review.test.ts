@@ -94,4 +94,22 @@ describe('review of W2-00: fixes', () => {
     const viaApi = await newClient({ contactName: 'Zed', email: 'zed@new.example' }, who.Billing!);
     expect((await contacts(viaApi.id))[0]).toMatchObject({ name: 'Zed', is_primary: true });
   });
+
+  it('L3: the database takes only one plain address as a contact’s email, as the API does', async () => {
+    const c = await newClient({ contactName: 'Grace', email: 'g@shape.example' });
+    const bad = ['a@b.example, c@d.example', 'not an email', 'a@b.example;c@d.example', '<x@y.example>', 'a@b', '"a"@b.example', 'a b@c.example', 'Upper@c.example'];
+    for (const email of bad) {
+      expect(await code(A.userId, `insert into client_contacts (company_id, client_id, name, email, created_by) values ($1, $2, 'S', $3, $4)`, [A.companyId, c.id, email, A.userId]), email).toBe('23514');
+      expect(await code(A.userId, `update client_contacts set email = $2 where client_id = $1`, [c.id, email]), email).toBe('23514');
+      if (email === 'Upper@c.example') continue; // the API lowers the case
+      for (const res of [await A.c.post(`${base}/clients/${c.id}/contacts`, { name: 'S', email }), await A.c.put(`${base}/clients/${c.id}`, { email })]) {
+        expect([res.status, res.body.error?.code], email).toEqual([400, 'INVALID_EMAIL']);
+      }
+      // Nor on the client itself, where it would reach its main contact.
+      expect(await code(A.userId, `update clients set email = $2 where id = $1`, [c.id, email]), email).toBe('23514');
+    }
+    expect(await code(A.userId, `update clients set email = E'a@b.example\\nbcc: x@y.example' where id = $1`, [c.id])).toBe('23514');
+    expect([await trio(c.id), (await contacts(c.id)).length]).toEqual([['Grace', 'g@shape.example', null], 1]);
+    expect(await code(A.userId, `update client_contacts set email = 'first.last+tag@sub.shape.co.ke' where client_id = $1`, [c.id])).toBe('let through');
+  });
 });
