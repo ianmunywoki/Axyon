@@ -557,7 +557,8 @@ describe('the database, called directly as the app’s role', () => {
     const saved = await asApp(kit, A.companyId, who.Fixer!.id, async (q) => (await q(map, [A.companyId, id, A.userId])).rows[0]);
     expect(saved).toEqual({ version: 2, saved_by: who.Fixer!.id });
     const out = `update statement_imports set status = 'withdrawn', withdrawn_reason = 'A good reason' where id = $1`;
-    for (const role of ['Viewer', 'Importer', 'Billing']) expect(await sql(who[role]!.id, out, [done.id]), role).toMatchObject({ code: '42501' });
+    // (Billing can't see it, so for them there is nothing to withdraw: the test on seeing, below.)
+    for (const role of ['Viewer', 'Importer']) expect(await sql(who[role]!.id, out, [done.id]), role).toMatchObject({ code: '42501' });
     expect(await sql(A.userId, `update statement_imports set status = 'withdrawn' where id = $1`, [done.id])).toMatchObject({ code: '23514' });
     // Another company's account, mapping or line can't be named, from either side.
     expect(await make({ co: B, user: B.userId })).toMatchObject({ code: '23503' });
@@ -571,6 +572,36 @@ describe('the database, called directly as the app’s role', () => {
     expect(await make({ account: mine, profile: p, seen: [l] })).toMatchObject({ code: '23503' });
     await kit.pg.query(`update money_accounts set archived_at = now() where id = $1`, [mine]);
     expect(await make({ account: mine, profile: p })).toMatchObject({ code: 'P0036', message: expect.stringMatching(/archived/) });
+  });
+
+  it('shows statements only to someone who may see banking, whatever the query', async () => {
+    const tables = ['statement_profiles', 'statement_imports', 'statement_lines', 'statement_line_seen', 'statement_import_rows'];
+    // Something in each table: an overlap makes a line seen again.
+    const own = await account();
+    await ok(own, sheet(0, [[1, 100], [2, 100]]));
+    await ok(own, sheet(100, [[2, 100], [3, 100]]));
+    const counts = (user: string | null, co = A.companyId) => asApp(kit, co, user, async (q) => {
+      const n: number[] = [];
+      for (const t of tables) n.push((await q(`select count(*)::int as n from ${t}`)).rows[0]!.n as number);
+      return n;
+    });
+    for (const role of ['Accountant', 'Viewer', 'Importer', 'Fixer']) expect(Math.min(...await counts(who[role]!.id)), role).toBeGreaterThan(0);
+    for (const role of ['Billing', 'Blind importer', 'Blind fixer']) expect(await counts(who[role]!.id), role).toEqual([0, 0, 0, 0, 0]);
+    // Someone of another company, and nobody's company.
+    expect(await counts(B.userId)).toEqual([0, 0, 0, 0, 0]);
+    // Work the server does for a company with no person set (the worker, later parts) still reads that company's.
+    expect(Math.min(...await counts(null))).toBeGreaterThan(0);
+    expect(await counts(null, B.companyId)).toEqual([0, 0, 0, 0, 0]);
+    // Nothing is learned by writing either: no row comes back, none is changed, and none is left half made.
+    const l = (await kit.pg.query<{ id: string }>(`select id from statement_lines limit 1`)).rows[0]!.id;
+    for (const role of ['Billing', 'Blind importer', 'Blind fixer']) {
+      const got = await asApp(kit, A.companyId, who[role]!.id, async (q) => [(await q(`update statement_lines set state = 'withdrawn' where id = $1 returning description`, [l])).rows,
+        (await q(`update statement_imports set status = 'withdrawn', withdrawn_reason = 'A good reason' where id = $1 returning id`, [done.id])).rows]);
+      expect(got, role).toEqual([[], []]);
+    }
+    expect(await make({ user: who['Blind importer']!.id })).toMatchObject({ code: '42501' });
+    expect(await sql(who['Blind fixer']!.id, `insert into statement_profiles (company_id, money_account_id, version, headings, signature, mapping, saved_by) values ($1, $2, 1, '{a,b}', 'a|b', '{}', $3)`, [A.companyId, id, A.userId])).toMatchObject({ code: '42501' });
+    expect(await make({ live: false, also: (q) => q(`select set_config('app.user_id', $1, true)`, [who.Billing!.id]) }), 'left loading, out of sight').toMatchObject({ code: 'P0036' });
   });
 
   it('takes no mapping for Paystack or an archived account', async () => {
