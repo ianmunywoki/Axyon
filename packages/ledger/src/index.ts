@@ -12,3 +12,5 @@ export * from './rules/kenya-payroll.js';
 export * from './stock.js';
 export * from './assets.js';
 export * from './rules/kenya-capital-allowances.js';
+export * from './csv-export.js';
+export * from './statement.js';
