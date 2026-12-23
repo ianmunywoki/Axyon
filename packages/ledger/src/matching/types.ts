@@ -32,7 +32,11 @@ export interface MatchLine {
   payerText?: string | null;
   /** What the payer typed as the account (M-Pesa: A/C No.). */
   accountText?: string | null;
-  /** References from the statement's own columns, or already known for the arrival. */
+  /**
+   * References from the statement's own columns, or already known for the arrival. One of these and
+   * the same amount is enough to link with nobody asked, so pass only what the bank or the provider
+   * wrote. A column the payer fills in belongs in `accountText`.
+   */
   references?: readonly ScopedReference[];
   /** M-Pesa's Linked Transaction ID: the payment this line takes back. */
   linkedReference?: string | null;
@@ -216,6 +220,10 @@ export type MatchReason =
   | { code: 'reference_held'; reference: string; where: 'column' | 'text' | 'payer' }
   | { code: 'reference_nearly'; reference: string; seen: string }
   | { code: 'reference_short'; reference: string }
+  /** The reference is an invoice number or a phone number, which come back with the next payment. */
+  | { code: 'reference_typed'; reference: string }
+  /** A bank's own reference, seen only in the narration. */
+  | { code: 'reference_in_text_only' }
   | { code: 'same_amount'; amount: Minor; currency: string }
   | { code: 'amount_differs'; expected: Minor; difference: Minor }
   | { code: 'days_apart'; days: number }

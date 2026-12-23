@@ -71,6 +71,34 @@ describe('step 1: already in the books', () => {
     ['the text names another client’s invoice', { description: 'INV-2026-0042' }, { entries: [entry('e1', { invoiceNumbers: ['INV-2026-0041'] })], invoices: [inv('0042', { net: 1_000, vat: 0 })] }, 'possible', 'entry:e1', 'text_says_otherwise'],
   ]);
 
+  // Review H2: a reference in free text, where the payer can type anything.
+  describe('a reference in free text proves nothing by itself', () => {
+    const held = entry('e1', { references: mp('TLA1B2C3D4'), clientId: 'c0041', invoiceNumbers: ['INV-2026-0041'] });
+    const other = { invoices: [inv('0042')], entries: [held] };
+    const at = (key: string, ...want: MatchReason['code'][]) => ['possible', key, ...want] as const;
+    table([
+      ['another client’s receipt', { description: 'EFT MLIMA AAEC TRADERS TLA1B2C3D4' }, other, ...at('entry:e1', 'text_says_otherwise')],
+      ['another client’s open invoice', { description: 'INV-2026-0042 TLA1B2C3D4' }, other, ...at('entry:e1', 'text_says_otherwise')],
+      ['the last four of another invoice', { description: 'INVOICE 0042 TLA1B2C3D4' }, other, 'strong', 'entry:e1', 'text_says_otherwise'],
+      ['an invoice that is not open', { description: 'INV-2026-0035 TLA1B2C3D4' }, { entries: [held] }, 'strong', 'entry:e1', 'text_says_otherwise'],
+      ['its own invoice and another', { description: 'INV-2026-0041 INV-2026-0042 TLA1B2C3D4' }, { entries: [held], invoices: [inv('0041', { outstanding: 100 }), inv('0042')] }, 'strong', 'entry:e1', 'text_says_otherwise'],
+      ['a payer taught for another client', { description: 'TLA1B2C3D4', payerText: 'JABALI NURU' }, { entries: [held], memory: [{ kind: 'payer', pattern: 'JABALI NURU', clientId: 'c9' }] }, 'strong', 'entry:e1', 'text_says_otherwise'],
+      ['a second code beside it', { description: 'TLA1B2C3D4 TLZ9Y8X7W6' }, { entries: [held] }, 'strong', 'entry:e1', 'text_says_otherwise'],
+      ['an old code', { description: 'TLA1B2C3D4', date: '2026-12-14' }, { entries: [held] }, 'strong', 'entry:e1', 'outside_window'],
+      ['text not read to the end', { description: `TLA1B2C3D4 ${'EFT '.repeat(300)}` }, { entries: [held] }, 'strong', 'entry:e1', 'text_says_otherwise'],
+      ['the first instalment, whose reference is the invoice number', { description: 'TRF INV-2026-0041', date: '2026-12-12' }, { entries: [entry('e1', { references: bk('INV-2026-0041') })] }, 'strong', 'entry:e1', 'reference_typed'],
+      ['the same, from the reference column', { references: bk('INV-2026-0041'), date: '2026-12-12' }, { entries: [entry('e1', { references: bk('INV-2026-0041') })] }, 'strong', 'entry:e1', 'reference_typed'],
+      ['a number of our own kind that the entry paid', { references: bk('MLIMA/0041') }, { entries: [entry('e1', { references: bk('MLIMA/0041'), invoiceNumbers: ['MLIMA-0041'] })] }, 'strong', 'entry:e1', 'reference_typed'],
+      ['a phone number, and another client', { description: 'MPESA 0712345678 MLIMA AAEC TRADERS' }, { invoices: [inv('0042')], entries: [entry('e1', { references: bk('0712345678'), clientId: 'c0041' })] }, ...at('entry:e1', 'text_says_otherwise')],
+      ['a phone number held as an M-Pesa code', { description: 'MPESA 254712345678' }, { entries: [entry('e1', { references: mp('254712345678') })] }, 'strong', 'entry:e1', 'reference_typed'],
+      ['a phone number in the reference column', { references: bk('0712 345 678') }, { entries: [entry('e1', { references: bk('0712345678') })] }, 'strong', 'entry:e1', 'reference_typed'],
+      ['a bank’s own reference in the narration', { description: 'TRF FT26344ABC12' }, { entries: [entry('e1', { references: bk('FT26344ABC12') })] }, 'strong', 'entry:e1', 'reference_in_text_only'],
+      // And these stay Certain.
+      ['its own client and invoice, paid off since', { description: 'MLIMA AAEB TRADERS INV-2026-0041 TLA1B2C3D4' }, { entries: [held], invoices: [inv('0050', { clientId: 'c0041', clientName: 'Mlima AAEB Traders Ltd', net: 1_000, vat: 0 })] }, 'certain', 'entry:e1'],
+      ['a reference in its own column, whatever the text names', { description: 'INV-2026-0042', references: mp('TLA1B2C3D4') }, other, 'certain', 'entry:e1'],
+    ]);
+  });
+
   it.each<[MatchAccount['kind'], string, string]>([
     ['bank', '2026-12-13', '2026-12-14'],
     ['mpesa', '2026-12-11', '2026-12-12'],

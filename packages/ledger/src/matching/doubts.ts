@@ -1,6 +1,6 @@
-import type { Prepared } from './prepare.js';
+import type { BookItem, Prepared, Ref } from './prepare.js';
 import type { Draft, Reading } from './reading.js';
-import { hasDigit, hasLetter, isDigits } from './text.js';
+import { compact, hasDigit, hasLetter, isDigits } from './text.js';
 import type { MatchReason } from './types.js';
 
 /**
@@ -58,6 +58,40 @@ export const mpesaLike = (r: Reading): string[] => r.fields.flatMap((f) => f.wor
 
 /** A Kenyan mobile number, however it is written: 0712..., 254712..., 712... */
 export const isPhone = (s: string): boolean => /^(?:0|(?:00)?254)?[17][0-9]{8}$/.test(s);
+
+/**
+ * A reference that is really an invoice number or a phone number. People type both into a reference
+ * box, and both come back with the next payment, so holding one proves nothing about this one.
+ */
+export function isTypedNumber(ref: Ref, p: Prepared, item?: BookItem): boolean {
+  if (INVOICE_NUMBER.test(ref.value) || item?.invoices.has(ref.value)) return true;
+  if (p.invoiceNumbers.byKey.has(ref.value)) return true;
+  // Paystack's and Wise's own ids are digits too, and nobody types those columns.
+  return (ref.scope === 'mpesa' || ref.scope.startsWith('bank:')) && isPhone(ref.value);
+}
+
+/** Shaped like an M-Pesa code, as a whole reference. */
+export const isMpesaCode = (s: string): boolean => /^[A-Z][A-Z0-9]{9}$/.test(s) && hasDigit(s);
+
+/**
+ * Does the text name another client or another invoice than the entry's? 'other' when it plainly
+ * does (an open invoice in full, or a client by name); 'maybe' when a weaker sign points away.
+ */
+export function speaksAgainst(r: Reading, p: Prepared, item: BookItem): 'other' | 'maybe' | null {
+  const paid = [...item.invoices];
+  const { full, cut, lastFour, short, nearly } = r.invoices;
+  const numbers = [...full].map((id) => compact(p.invoices.get(id)!.inv.number));
+  if (numbers.length && !numbers.some((n) => item.invoices.has(n))) return 'other';
+  if (r.clients.size && item.clients.size && ![...r.clients.keys()].some((c) => item.clients.has(c))) return 'other';
+
+  if (numbers.some((n) => !item.invoices.has(n))) return 'maybe';
+  if (r.learned && item.clients.size && !item.clients.has(r.learned)) return 'maybe';
+  const endings = new Set(paid.map((n) => n.slice(-4)));
+  const weak = [...cut, ...lastFour, ...short, ...nearly].map((id) => compact(p.invoices.get(id)!.inv.number));
+  if (weak.length && !weak.some((n) => item.invoices.has(n) || endings.has(n.slice(-4)))) return 'maybe';
+  const strangerAgrees = (forms: string[]) => forms.some((f) => paid.some((n) => digitsOf(n).endsWith(f.padStart(4, '0'))));
+  return invoiceLike(r).every(strangerAgrees) ? null : 'maybe';
+}
 
 /** What a bank prints on any credit. None of it says who paid. */
 const BANK_WORDS = new Set(['CREDIT', 'CR', 'DIRECT', 'DEPOSIT', 'DEP', 'EFT', 'RTGS', 'PESALINK', 'TRF', 'TFR', 'TRANSFER', 'INWARD', 'INCOMING', 'FUNDS', 'PAYMENT', 'PAYOUT', 'SETTLEMENT', 'BANK', 'KES', 'KSH', 'REF']);
