@@ -200,6 +200,11 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
     expect((await forge(billing.id, 'invoice', forged, { dr: '1100', cr: '4000', amount: 500_000, approvedBy: A.userId, then: rowFor(billing.id, 500_000) }))?.code).toBe('23514');
     // An invoice of their own, for the right total, carrying an entry of another shape: money out of the bank.
     expect((await forge(billing.id, 'invoice', forged, { dr: '6100', cr: '1010', amount: 500_000, then: rowFor(billing.id, 500_000) }))?.code).toBe('23514');
+    // Or the right side on receivables and the other side on the bank, on payables or on client credits:
+    // an invoice touches receivables and output VAT, and no other account the journal rule keeps for two people.
+    for (const cr of ['1010', '1020', '2000', '2025', '1160']) {
+      expect((await forge(billing.id, 'invoice', forged, { dr: '1100', cr, amount: 500_000, then: rowFor(billing.id, 500_000) }))?.code, cr).toBe('23514');
+    }
 
     // A credit note (invoices:edit): real, then forged.
     const note = await accountant.c.post(`${base}/invoices/${inv.id}/credit-notes`, { date: TODAY, reason: 'Scope reduced by a tenth', lines: [{ line: 0, net: 10_000 }] });
@@ -463,13 +468,52 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
     expect((await forge(A.userId, 'asset', asset, { dr: '1520', cr: '3400', amount: 180_000_000 }))?.code).toBe('23514'); // it has its entry
     expect((await forge(accountant.id, 'asset', randomUUID(), { dr: '1520', cr: '6900', amount: 1_000_000, documentId: randomUUID() }))?.code).toBe('23514');
 
+    // A bill line made an asset (assets:create). Someone who may do that can write the line by SQL, and
+    // answers for it (DECISIONS, "What the guard does not do"); the entry with it is still a move of the
+    // cost from a cost account to an equipment account, and nothing else: not out of the bank or off payables.
+    const laptop = await accountant.c.post(`${base}/bills`, { supplierId: supplier, billDate: TODAY, supplierReference: 'PM-LAPTOP', lines: [{ description: 'Laptop', net: 12_000_000, vat: 'exempt' }] });
+    expect(laptop.status, JSON.stringify(laptop.body)).toBe(201);
+    const capitalise = (who: string, cr: string, dr = '1500') => forge(who, 'asset', randomUUID(), {
+      dr, cr, amount: 12_000_000, documentId: laptop.body.id,
+      then: async (q, e) => {
+        await q(`insert into capitalised_bill_lines (company_id, bill_id, line_no, cost_minor, journal_entry_id, created_by) values ($1, $2, 1, 12000000, $3, $4)`, [A.companyId, laptop.body.id, e, who]);
+      },
+    });
+    for (const cr of ['1010', '2000', '1100', '4000', '2150']) expect((await capitalise(accountant.id, cr))?.code, cr).toBe('23514');
+    expect((await capitalise(accountant.id, '6900', '6100'))?.code).toBe('23514'); // between two cost accounts: no asset in it
+    expect((await capitalise(buyer.id, '6900'))?.code).toBe('42501'); // Purchases records bills and adds no assets
+    expect(await capitalise(accountant.id, '6900')).toBeNull();
+    const withLaptop = await entries();
+    expect(withLaptop).toBe(before + 2); // the bill and the move
+
     // A disposal waiting for approval: whoever asked can't post it, and nobody posts it while it waits.
     const asked = await accountant.c.post(`${base}/assets/${asset}/disposals`, { kind: 'sale', date: '2026-12-05', proceeds: 120_000_000, vat: 'standard', channel: 'bank', reason: 'Replaced' });
     expect(asked.status, JSON.stringify(asked.body)).toBe(201);
     const disposal = (await one<{ id: string }>(`select id from asset_disposals where asset_id = $1`, [asset])).id;
     expect((await forge(accountant.id, 'asset', disposal, { dr: '1010', cr: '1520', amount: 180_000_000, date: '2026-12-05' }))?.code).toBe('42501');
     expect((await forge(partner.id, 'asset', disposal, { dr: '1010', cr: '1520', amount: 180_000_000, date: '2026-12-05', preparedBy: accountant.id, approvedBy: partner.id }))?.code).toBe('23514');
-    expect(await entries()).toBe(before);
+    // Approved by SQL by someone who may approve it, with an entry that is more than the disposal: the cost
+    // comes off the asset's account, the money lands on the disposal's channel, and no line is left over.
+    const approveBySql = (lines: [string, number, number][], gain = 0) => forge(partner.id, 'asset', disposal, {
+      lines, date: '2026-12-05', preparedBy: accountant.id, approvedBy: partner.id,
+      then: async (q, e) => {
+        await q(`update asset_disposals set status = 'approved', decided_by = $2, decided_at = now(), journal_entry_id = $3, book_value_minor = 60000000, catch_up_minor = 0, gain_minor = $4, vat_minor = 0 where id = $1`,
+          [disposal, partner.id, e, gain]);
+      },
+    });
+    const sale: [string, number, number][] = [['1010', 120_000_000, 0], ['7020', 60_000_000, 0], ['1520', 0, 180_000_000]];
+    for (const [why, lines, gain] of [
+      ['a second pair of lines, out of another money account', [...sale, ['6100', 50_000_000, 0], ['1035', 0, 50_000_000]], 0],
+      ['the same, with room made for it by stating a gain', [...sale, ['6100', 50_000_000, 0], ['1035', 0, 50_000_000]], 50_000_000],
+      ['a second pair of lines between two accounts no disposal uses', [...sale, ['6100', 50_000_000, 0], ['4000', 0, 50_000_000]], 50_000_000],
+      ['the money on M-Pesa when the disposal says the bank', [['1020', 120_000_000, 0], ['7020', 60_000_000, 0], ['1520', 0, 180_000_000]], 0],
+      ['more money than the sale price', [['1010', 180_000_000, 0], ['1520', 0, 180_000_000]], 0],
+      ['the cost off another category’s account', [['1010', 120_000_000, 0], ['7020', 60_000_000, 0], ['1500', 0, 180_000_000]], 0],
+    ] as [string, [string, number, number][], number][]) {
+      const r = await approveBySql(lines, gain);
+      expect([r?.code, r?.message], why).toEqual(['23514', 'Axyon: an asset entry records a disposal approved now, by the person approving it, for the asset\'s cost']);
+    }
+    expect(await entries()).toBe(withLaptop);
 
     // Undoing the run is a reversal recorded on the run (assets:edit): forged without it, then real.
     expect((await forge(accountant.id, 'reversal', randomUUID(), { reversalOf: runEntry, lines: await mirrorOf(runEntry), date: '2026-09-30' }))?.code).toBe('23514');
@@ -477,7 +521,29 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
     expect((await accountant.c.post(`${base}/assets/depreciation/runs/${runId}/undo`, { reason: 'Wrong life on the Probox' })).status).toBe(200);
     // And the real approval of the disposal posts.
     expect((await A.c.post(`${base}/asset-disposals/${disposal}/decision`, { approve: true })).status).toBe(200);
-    expect(await entries()).toBe(before + 2);
+    expect(await entries()).toBe(withLaptop + 2);
+
+    // A run written by SQL by someone who may run depreciation is theirs to answer for, like the bill line
+    // above. Its entry is a charge to an expense account against accumulated depreciation, and nothing else.
+    const run2 = (lines: [string, number, number][]) => {
+      const id = randomUUID();
+      return forge(accountant.id, 'depreciation', id, {
+        lines, date: '2026-10-31',
+        then: async (q, e) => {
+          await q(`insert into depreciation_runs (id, company_id, month, total_minor, asset_count, journal_entry_id, created_by) values ($1, $2, '2026-10-01', 500000, 1, $3, $4)`, [id, A.companyId, e, accountant.id]);
+        },
+      });
+    };
+    for (const lines of [
+      [['6700', 500_000, 0], ['1010', 0, 500_000]], // out of the bank
+      [['1010', 500_000, 0], ['1525', 0, 500_000]], // into it
+      [['6700', 500_000, 0], ['2150', 0, 500_000]], // against net pay owed
+      [['1520', 500_000, 0], ['1525', 0, 500_000]], // onto an asset's cost
+      [['6700', 400_000, 0], ['1525', 0, 400_000]], // not the run's total
+    ] as [string, number, number][][]) {
+      expect((await run2(lines))?.code, JSON.stringify(lines)).toBe('23514');
+    }
+    expect(await run2([['6700', 500_000, 0], ['1525', 0, 500_000]])).toBeNull();
   });
 
   it('entries and lines can’t be changed, removed, added to later, or slipped past the check', async () => {

@@ -157,4 +157,57 @@ describe.skipIf(!RACE_PG_URL)('the ledger guard with two sessions at once, on Po
     expect(outcomes).toEqual(['23505', 'posted']);
     expect((await db.pool.query(`select count(*)::int as n from journal_entries where reversal_of = $1`, [voucher.e])).rows[0]).toEqual({ n: 1 });
   });
+
+  // The period lock and a posting at the same moment. 0001 reads the lock as an entry is written;
+  // a transaction that wrote its entry and stayed open could otherwise commit after the books were
+  // locked over it. Postings hold the company's period shared until they end, and locking takes it alone.
+  const journal = async (c: pg.PoolClient, seq: number, date: string) => {
+    const e = randomUUID();
+    await c.query(
+      `insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by) values ($1, $2, $3, $4, 'by hand', 'journal', $5, $6)`,
+      [e, companyId, seq, date, randomUUID(), writer]);
+    await c.query(`insert into journal_lines (entry_id, company_id, line_no, account_code, debit_minor, credit_minor) values ($1, $2, 1, '6100', 1000, 0), ($1, $2, 2, '6900', 0, 1000)`, [e, companyId]);
+    return e;
+  };
+  const lock = `insert into period_locks (company_id, locked_through, locked_by) values ($1, $2, $3)
+                on conflict (company_id) do update set locked_through = excluded.locked_through, locked_by = excluded.locked_by, locked_at = now()`;
+  const lockedThrough = async () => (await db.pool.query<{ d: string | null }>(`select (select locked_through::text from period_locks where company_id = $1) as d`, [companyId])).rows[0]!.d;
+
+  it('locks the books only once a posting under way has finished, whether or not its check was run early', async () => {
+    for (const [early, date, through] of [[false, '2026-10-15', '2026-10-31'], [true, '2026-11-15', '2026-11-30']] as const) {
+      const a = await session(writer);
+      const e = await journal(a, await nextSeq(), date);
+      if (early) await a.query(`set constraints all immediate`);
+      // The owner locks the month the open transaction has posted into: it waits for that transaction.
+      const o = await session(owner);
+      const locking = held(o.query(lock, [companyId, through, owner]));
+      await waiting();
+      expect(await lockedThrough()).not.toBe(through);
+      expect(await settle(a, Promise.resolve())).toBe('posted');
+      expect(await settle(o, locking)).toBe('posted');
+      // The entry was in the books before they were locked, not after.
+      const { rows } = await db.pool.query<{ before: boolean }>(
+        `select e.posted_at < l.locked_at as before from journal_entries e, period_locks l where e.id = $1 and l.company_id = e.company_id`, [e]);
+      expect([await lockedThrough(), rows[0]!.before]).toEqual([through, true]);
+    }
+  });
+
+  it('refuses a posting that was written while the books were being locked over its date', async () => {
+    const o = await session(owner);
+    await o.query(lock, [companyId, '2026-12-05', owner]);
+    // Not committed yet: as the posting sees it, the books are open through 5 December. It waits, then reads the lock again.
+    const a = await session(writer);
+    const seq = await nextSeq();
+    const posting = held(journal(a, seq, '2026-12-03'));
+    await waiting();
+    expect(await settle(o, Promise.resolve())).toBe('posted');
+    expect(await settle(a, posting)).toBe('P0003');
+    expect((await db.pool.query(`select count(*)::int as n from journal_entries where company_id = $1 and entry_date <= '2026-12-05' and seq >= $2`, [companyId, seq])).rows[0]).toEqual({ n: 0 });
+    // A posting dated after the lock goes through, and two postings never wait for each other.
+    const [b, c] = [await session(writer), await session(writer)];
+    const s2 = await nextSeq();
+    await journal(b, s2, '2026-12-08');
+    await journal(c, s2 + 1, '2026-12-08');
+    expect([await settle(b, Promise.resolve()), await settle(c, Promise.resolve())]).toEqual(['posted', 'posted']);
+  });
 });
