@@ -10,7 +10,7 @@ AXYON_API_URL=http://127.0.0.1:18080 npm run build    # the web app keeps the AP
 npm run e2e
 ```
 
-A full run takes roughly 45 minutes on a two-CPU machine. For less:
+A full run takes about an hour on a two-CPU machine. If memory runs short, Chrome's tabs are killed and the page is tried once more; add `-- --workers 1`. For less:
 
 ```bash
 npm run e2e -- --only actions              # the Owner's jobs: about 3 minutes

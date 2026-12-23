@@ -56,7 +56,7 @@ export async function clickThrough({ set, goods, people, idsByRole, sessions, co
     const ids = idsByRole[role];
     const can = canOf(role, { goods, linked: ids.linked });
     const ctx = await browserFor(browser, sessions[role], { calm: role !== 'Owner' });
-    const { page, take } = await watched(ctx);
+    let tab = await watched(ctx);
     for (const p of pages) {
       const path = p.url(ids);
       const label = p.note ? `${p.path} (${p.note})` : p.path || '/ (Home)';
@@ -65,10 +65,21 @@ export async function clickThrough({ set, goods, people, idsByRole, sessions, co
         report.skip(where, 'no such record for this person');
         continue;
       }
-      try {
-        await onePage(page, take, p, path, where, can, role);
-      } catch (err) {
-        report.add('Broken', { ...where, what: `The check itself could not finish: ${String(err.message).split('\n')[0]}` });
+      for (let go = 1; go <= 2; go++) {
+        try {
+          await onePage(tab.page, tab.take, p, path, where, can, role);
+          break;
+        } catch (err) {
+          const why = String(err.message).split('\n')[0];
+          // A tab dies when the machine runs out of memory. A new one tries the page again; a page that kills two tabs is a finding.
+          if (/crash|closed/i.test(why)) {
+            await tab.page.close().catch(() => {});
+            tab = await watched(ctx);
+            if (go === 1) continue;
+          }
+          report.add('Broken', { ...where, what: `The check itself could not finish: ${why}` });
+          break;
+        }
       }
     }
     await ctx.close();
@@ -144,6 +155,7 @@ export async function clickThrough({ set, goods, people, idsByRole, sessions, co
     }
 
     const looks = async (size, f) => {
+      if (f.lost.length) await bad('Broken', `${size}: off the left edge, where no scrolling reaches: ${f.lost.join('; ')}`);
       if (f.scrolls) await bad('Looks wrong', `${size}: the page scrolls sideways by ${f.scrolls}px`);
       if (f.past.length) await bad('Looks wrong', `${size}: past the edge: ${f.past.join('; ')}`);
       if (f.cut.length) await bad('Looks wrong', `${size}: text does not fit: ${f.cut.join('; ')}`);

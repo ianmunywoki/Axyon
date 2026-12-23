@@ -119,7 +119,10 @@ export const fit = (page) => page.evaluate(() => {
       if (r.length > 1 && Math.abs(r[0].top - r.at(-1).top) > 5) split.push(m[0]);
     }
   }
+  // Off the left edge there is nothing to scroll to: a button there can't be pressed.
+  const lost = all.filter((e) => e.matches('a, button, input, select, textarea') && e.getBoundingClientRect().left < -4 && getComputedStyle(e).position !== 'fixed' && !held(e));
   return {
+    lost: lost.slice(0, 5).map((e) => name(e)),
     low: low.slice(0, 5).map((e) => name(e)),
     split: split.length ? [`${split.length} amount${split.length === 1 ? '' : 's'}, such as ${split[0]}`] : [],
     scrolls: document.documentElement.scrollWidth > w + 1 ? document.documentElement.scrollWidth - w : 0,
