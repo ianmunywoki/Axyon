@@ -90,6 +90,8 @@ export interface Draft {
   toRaise: RaiseHint[];
   /** What this suggestion would use up. */
   claims: string[];
+  /** An entry the line's own reference points at, whatever the amount: its money is already recorded. */
+  held?: boolean;
   /** Order among equals of one level: lower first, compared left to right. */
   rank: (number | string)[];
 }

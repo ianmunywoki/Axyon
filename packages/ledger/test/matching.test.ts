@@ -71,6 +71,36 @@ describe('step 1: already in the books', () => {
     ['the text names another client’s invoice', { description: 'INV-2026-0042' }, { entries: [entry('e1', { invoiceNumbers: ['INV-2026-0041'] })], invoices: [inv('0042', { net: 1_000, vat: 0 })] }, 'possible', 'entry:e1', 'text_says_otherwise'],
   ]);
 
+  // Review M1: a reference that belongs to another amount must not hide the right answer.
+  describe('a reference held with another amount', () => {
+    const first = entry('e1', { amount: 5_600_000, references: bk('INV-2026-0041'), invoiceNumbers: ['INV-2026-0041'] });
+    const balance = { amount: 6_000_000, description: 'INV-2026-0041 BALANCE' };
+    const owing = { invoices: [inv('0041', { outstanding: 6_000_000 })] };
+    it('still finds the entry of the line’s own amount', () => {
+      const r = run(balance, { ...owing, entries: [first, entry('e2', { amount: 6_000_000, invoiceNumbers: ['INV-2026-0041'] })] });
+      expect(r.suggestions.map((s) => [s.key, s.level])).toEqual([['entry:e2', 'strong'], ['entry:e1', 'possible']]);
+      // The entry does not say what it paid: a choice, and still offered.
+      expect(levelOf(run(balance, { ...owing, entries: [first, entry('e2', { amount: 6_000_000 })] }), 'entry:e2')).toBe('possible');
+    });
+    it('still offers the invoice when the reference is an invoice number', () => {
+      const r = run(balance, { ...owing, entries: [first] });
+      expect(r.invoicesWithheld).toBeNull();
+      expect(r.suggestions.map((s) => [s.key, s.level])).toEqual([['entry:e1', 'possible'], ['invoice:i0041', 'possible']]);
+    });
+    it('withholds the invoice when the reference is the provider’s own', () => {
+      const r = run({ description: 'TLA1B2C3D4' }, { ...owing, entries: [entry('e1', { amount: 5_600_000, references: mp('TLA1B2C3D4') }), entry('e2')] });
+      expect(r.invoicesWithheld).toBe('already_recorded');
+      expect(r.suggestions.map((s) => [s.key, s.level])).toEqual([['entry:e2', 'possible'], ['entry:e1', 'possible']]);
+    });
+    it('does not prefer the first of two equal instalments for its typed reference', () => {
+      const r = run({ description: 'TRF INV-2026-0041' }, { entries: [entry('e1', { date: '2026-12-08', references: bk('INV-2026-0041') }), entry('e2')] });
+      expect(r.suggestions.map((s) => [s.key, s.level])).toEqual([['entry:e2', 'possible'], ['entry:e1', 'possible']]);
+    });
+    it('does not preselect last month’s instalment', () => {
+      expect(run({ description: 'TRF INV-2026-0041' }, { entries: [entry('e1', { date: '2026-11-10', references: bk('INV-2026-0041') })] })).toMatchObject({ level: 'possible' });
+    });
+  });
+
   // Review M2: M-Pesa gives a payment and its charge one code, and books them as two movements.
   it('tells a payment from its charge when both carry one code', () => {
     const c = { entries: [entry('pay', { moneyAccountId: 'mpesa', amount: -500_000, kind: 'bill_payment', references: mp('TLA1B2C3D4') }), entry('fee', { moneyAccountId: 'mpesa', amount: -3_300, kind: 'charge', references: mp('TLA1B2C3D4') })] };

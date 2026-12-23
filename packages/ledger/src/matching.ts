@@ -87,7 +87,7 @@ function consider(line: MatchLine, p: Prepared, control: Control): Considered {
   if (payout) return done([payout], 'own_money');
   if (entries.some((d) => d.level === 'strong')) return done(entries, 'already_recorded');
   // The reference is ours but the amount is not: the money is in the books, in some form.
-  const held = entries.some((d) => d.reasons.some((x) => x.code === 'reference_held' && x.where !== 'payer') && !d.reasons.some((x) => x.code === 'text_says_otherwise'));
+  const held = entries.some((d) => d.held);
   const sameAmount = entries.some((d) => d.reasons.some((x) => x.code === 'same_amount'));
 
   // 2 and 3. Our own money moving, or money going back.

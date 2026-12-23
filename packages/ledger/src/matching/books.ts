@@ -86,65 +86,85 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
     return d;
   };
 
-  if (hits.size) {
-    // A payment and its charge share one M-Pesa code: only entries of the line's own amount compete.
-    const same = [...hits.keys()].filter((i) => i.amount === line.amount).length;
-    for (const [item, hit] of [...hits].slice(0, LISTED)) {
-      const days = apart(line.date, item.date);
-      const reasons: MatchReason[] = [hit.proof ? { code: 'reference_held', reference: hit.value, where: hit.where } : { code: 'reference_short', reference: hit.value }];
-      if (item.amount !== line.amount) {
-        const d = draft(item, 'possible', [...reasons, { code: 'amount_differs', expected: item.amount, difference: line.amount - item.amount }]);
-        d.toRaise = ['exact_amount'];
-        continue;
-      }
-      const near = !hit.bank || days <= WINDOW_DAYS[r.account.kind];
-      reasons.push({ code: 'same_amount', amount: line.amount, currency: line.currency }, near ? { code: 'days_apart', days } : { code: 'outside_window', days });
-      const d = draft(item, hit.proof && !hit.typed && hit.where !== 'payer' && near && !r.reversalWord ? 'certain' : 'strong', reasons);
-      if (hit.typed) d.reasons.push({ code: 'reference_typed', reference: hit.value });
-      if (hit.where !== 'column') {
-        const against = speaksAgainst(r, p, item);
-        if (against === 'other') hold(d, { code: 'text_says_otherwise' });
-        // An old code quoted beside new money; a second code; text nobody read to the end.
-        else if (against || r.cut || mpesaLike(r).some((w) => w !== hit.value && !item.refs.some((x) => x.value === w))) doubt(d, { code: 'text_says_otherwise' });
-        if (hit.bank) doubt(d, { code: 'reference_in_text_only' });
-        if (days > WINDOW_DAYS[r.account.kind]) doubt(d, { code: 'outside_window', days });
-      }
-      if (hit.otherCode) hold(d, { code: 'text_says_otherwise' });
-      if (same > 1) hold(d, { code: 'several_fit', count: same });
-      if (d.level === 'strong') {
-        if (!near && !hit.typed) d.toRaise = ['day_in_window'];
-        if (r.reversalWord) d.reasons.push({ code: 'says_reversal', word: r.reversalWord });
-      }
-    }
-    return drafts;
-  }
+  /** The line's own reference is this entry's: the money is in the books, in some form. */
+  const isHeld = (hit: Hit) => hit.proof && !hit.typed && !hit.otherCode && (hit.where === 'column' || (hit.where === 'text' && !hit.bank));
+  const window = WINDOW_DAYS[r.account.kind];
+  const same = [...hits].filter(([i]) => i.amount === line.amount);
+  // An invoice number typed as a reference comes back with every instalment, so the amount still has to say which.
+  const settled = same.some(([, hit]) => !hit.typed);
+  const fits = settled ? [] : fromAmount();
+  // A payment and its charge share one M-Pesa code: only entries of the line's own amount compete.
+  const count = same.length + fits.length;
 
-  const maybeCodes = mpesaLike(r);
-  const fits: { item: BookItem; days: number; payout: boolean; why: MatchReason | null }[] = [];
-  for (const item of p.booksByAmount.get(amountKey(line.moneyAccountId, line.currency, line.amount)) ?? []) {
-    if (!usable(item)) continue;
-    const payout = item.kind === 'settlement';
-    const days = payout ? workingDaysApart(line.date, item.date) : apart(line.date, item.date);
-    if (days > (payout ? PAYOUT_WORKING_DAYS : WINDOW_DAYS[r.account.kind])) continue;
-    let why: MatchReason | null = null;
-    const held = item.refs.filter((x) => x.scope === 'mpesa').map((x) => x.value);
-    if (held.length && (codes.length || maybeCodes.length)) {
-      const slip = held.flatMap((h) => [...codes, ...maybeCodes].filter((c) => nearlySame(h, c)).map((c) => ({ h, c })))[0];
-      if (slip) why = { code: 'reference_nearly', reference: slip.h, seen: slip.c };
-      // Two different M-Pesa codes are two different payments, whatever the amount.
-      else if (codes.length) continue;
-      else why = { code: 'text_says_otherwise' };
+  const nearest = [...hits].map(([item, hit]) => ({ item, hit, days: apart(line.date, item.date) }))
+    .sort((a, b) => Number(b.item.amount === line.amount) - Number(a.item.amount === line.amount) || a.days - b.days);
+  for (const { item, hit, days } of nearest.slice(0, LISTED)) {
+    const reasons: MatchReason[] = [hit.proof ? { code: 'reference_held', reference: hit.value, where: hit.where } : { code: 'reference_short', reference: hit.value }];
+    const against = hit.where === 'column' ? null : speaksAgainst(r, p, item);
+    if (item.amount !== line.amount) {
+      const d = draft(item, 'possible', [...reasons, { code: 'amount_differs', expected: item.amount, difference: line.amount - item.amount }]);
+      d.toRaise = ['exact_amount'];
+      d.held = isHeld(hit) && against !== 'other';
+      continue;
     }
-    if (speaksAgainst(r, p, item) === 'other') why ??= { code: 'text_says_otherwise' };
-    if (r.reversalWord) why ??= { code: 'says_reversal', word: r.reversalWord };
-    fits.push({ item, days, payout, why });
+    const near = !hit.bank || days <= window;
+    reasons.push({ code: 'same_amount', amount: line.amount, currency: line.currency }, near ? { code: 'days_apart', days } : { code: 'outside_window', days });
+    const d = draft(item, hit.proof && !hit.typed && hit.where !== 'payer' && near && !r.reversalWord ? 'certain' : 'strong', reasons);
+    d.held = isHeld(hit) && against !== 'other';
+    if (hit.typed) {
+      d.reasons.push({ code: 'reference_typed', reference: hit.value });
+      if (days > window) hold(d, { code: 'outside_window', days });
+    }
+    if (hit.where !== 'column') {
+      // A second code, or another movement's reference; text nobody read to the end; an old code quoted beside new money.
+      const second = mpesaLike(r).some((w) => w !== hit.value && !item.refs.some((x) => x.value === w))
+        || [...hits.values()].some((h) => h.value !== hit.value && h.proof && !item.refs.some((x) => x.value === h.value));
+      if (against === 'other') hold(d, { code: 'text_says_otherwise' });
+      else if (against || r.cut || second) doubt(d, { code: 'text_says_otherwise' });
+      if (hit.bank) doubt(d, { code: 'reference_in_text_only' });
+      if (days > window) doubt(d, { code: 'outside_window', days });
+    }
+    if (hit.otherCode) hold(d, { code: 'text_says_otherwise' });
+    if (count > 1) hold(d, { code: 'several_fit', count });
+    if (d.level === 'strong') {
+      if (!near && !hit.typed) d.toRaise = ['day_in_window'];
+      if (r.reversalWord) d.reasons.push({ code: 'says_reversal', word: r.reversalWord });
+    }
   }
-  for (const { item, days, payout, why } of fits.sort((a, b) => a.days - b.days).slice(0, LISTED)) {
+  // The line's own reference belongs to an entry of another amount, so an entry found by amount alone is only a guess.
+  const elsewhere = drafts.some((d) => d.held);
+  for (const { item, days, payout, why } of fits.slice(0, LISTED)) {
     const d = draft(item, 'strong', [{ code: 'same_amount', amount: line.amount, currency: line.currency }, { code: payout ? 'working_days_apart' : 'days_apart', days }]);
     if (why) hold(d, why);
-    if (fits.length > 1) hold(d, { code: 'several_fit', count: fits.length });
+    if (elsewhere) hold(d, { code: 'text_says_otherwise' });
+    if (count > 1) hold(d, { code: 'several_fit', count });
   }
   return drafts;
+
+  /** Entries of the line's amount, near its date, that its reference did not find. Nearest first. */
+  function fromAmount() {
+    const maybeCodes = mpesaLike(r);
+    const out: { item: BookItem; days: number; payout: boolean; why: MatchReason | null }[] = [];
+    for (const item of p.booksByAmount.get(amountKey(line.moneyAccountId, line.currency, line.amount)) ?? []) {
+      if (!usable(item) || hits.has(item)) continue;
+      const payout = item.kind === 'settlement';
+      const days = payout ? workingDaysApart(line.date, item.date) : apart(line.date, item.date);
+      if (days > (payout ? PAYOUT_WORKING_DAYS : window)) continue;
+      let why: MatchReason | null = null;
+      const held = item.refs.filter((x) => x.scope === 'mpesa').map((x) => x.value);
+      if (held.length && (codes.length || maybeCodes.length)) {
+        const slip = held.flatMap((h) => [...codes, ...maybeCodes].filter((c) => nearlySame(h, c)).map((c) => ({ h, c })))[0];
+        if (slip) why = { code: 'reference_nearly', reference: slip.h, seen: slip.c };
+        // Two different M-Pesa codes are two different payments, whatever the amount.
+        else if (codes.length) continue;
+        else why = { code: 'text_says_otherwise' };
+      }
+      if (speaksAgainst(r, p, item) === 'other') why ??= { code: 'text_says_otherwise' };
+      if (r.reversalWord) why ??= { code: 'says_reversal', word: r.reversalWord };
+      out.push({ item, days, payout, why });
+    }
+    return out.sort((a, b) => a.days - b.days);
+  }
 }
 
 /* --------------------------------------------- 2. Is this our own money moving? */
