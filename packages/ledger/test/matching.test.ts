@@ -322,6 +322,10 @@ describe('step 4: which invoice', () => {
     ['the name and nothing else', { amount: 777_700, description: name }, one, 'possible', 'invoice:i0041', 'payer_name', 'part_amount'],
     ['two of one amount, one client named: still a choice', { description: name }, two, 'possible', 'invoice:i0041', 'payer_name', 'several_fit'],
     ['the end of a phone number is shown, and changes nothing', { phoneLast3: '345', payerText: 'JABALI NURU' }, { invoices: [inv('0041', { clientPhoneLast3: '345' })] }, 'possible', 'invoice:i0041', 'phone_ending'],
+    // Review L1: the number and the amount agree, and another client of ours is named as the payer.
+    ['near miss: the number and amount, and another client’s name', { description: 'INV-2026-0041 MLIMA AAEC TRADERS' }, { invoices: [inv('0041'), inv('0042', { net: 77_000, vat: 0 })] }, 'likely', 'invoice:i0041', 'payer_differs'],
+    ['near miss: the number and amount, and a payer taught for another client', { description: 'INV-2026-0041', payerText: 'JABALI NURU' }, { ...one, memory: [{ kind: 'payer', pattern: 'JABALI NURU', clientId: 'c9' }] }, 'likely', 'invoice:i0041', 'payer_differs'],
+    ['the number and amount, paid by somebody Axyon does not know', { description: 'INV-2026-0041', payerText: 'JABALI NURU' }, one, 'strong', 'invoice:i0041', 'payer_differs'],
     // Before the invoice, and after.
     ['near miss: money that came before the invoice', { date: '2026-11-29', description: 'INV-2026-0041' }, one, 'likely', 'invoice:i0041', 'before_issue_date'],
     // Bank charges taken out of the money (6.4).

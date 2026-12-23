@@ -89,6 +89,9 @@ export function fromInvoices(r: Reading, p: Prepared, control: Control, notes: S
 
     const early = daysBetween(line.date, inv.issueDate);
     if (early > 0 && level === 'strong') level = 'likely';
+    // Another client of ours is named as the payer, or known as it: one look before one click.
+    const otherClient = payer === 'differs' && (r.clients.size > 0 || (r.learned !== null && r.learned !== inv.clientId));
+    if (otherClient && level === 'strong') level = 'likely';
 
     const reasons = absent<MatchReason>([
       ...amountReasons(x),
@@ -105,7 +108,7 @@ export function fromInvoices(r: Reading, p: Prepared, control: Control, notes: S
       key: `invoice:${id}`, level,
       target: { kind: 'invoice', invoiceId: id, payment: x.payment, creditFirst: early > 0 }, reasons,
       toRaise: level === 'strong' ? ['entry_in_books'] : absent([
-        !named && 'invoice_number_in_text', !x.exact && 'exact_amount', x.exact && payer === 'differs' && !named && 'payer_known',
+        !named && 'invoice_number_in_text', !x.exact && 'exact_amount', x.exact && payer === 'differs' && (!named || otherClient) && 'payer_known',
         ((x.exact && exact.length > 1) || n.full.size > 1) && 'only_one_that_fits', early > 0 && 'person_decides',
       ]),
       claims: [claim.invoice(id)],
