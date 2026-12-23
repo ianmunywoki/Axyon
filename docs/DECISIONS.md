@@ -1480,3 +1480,43 @@ Collected from the five parts, without repeats. What this joining did is left ou
   - Approving a purchase order or a count names the version the approver saw. Today a draft changed between reading and approving is approved as changed; the last changer is on record and can't be the approver.
   - A process killed while the seed has the books open leaves them open (L8). Development only; the unlock is in the audit log.
 - **Running it**: PostgreSQL 17 for the whole suite, not only the races. A browser pass over every new page. The CI database image is pinned by hand to the one `deploy/docker-compose.yml` uses: move both together. Theo closes Dependabot's pull requests 40 to 45 once this is merged (41 only in part: PGlite is held).
+
+## 2026-12-23 · W2-00 shared ground
+
+The first part of wave 2 (design, section 2.3). Migration 0030. Every other wave 2 part starts from it.
+
+### The plan (written before the code)
+
+**Tables**
+- `client_contacts` (new): company, client (composite key), name (1 to 120), email (lower case, optional), phone, job title, `is_primary`, `gets` (a set from `quotes`, `invoices`, `statements`, `tickets`), `archived_at`, `created_by`, times. One live primary for each client. No email twice among a client's live contacts.
+- `attachments` gains `client_id`, `invoice_id`, `quote_id`, `bill_id`, `supplier_id` (composite keys), `ticket_id` and `ticket_message_id` (columns only: SD-1 adds the keys with its tables) and `in_library`. A file hangs on exactly one of the eleven records, or is in the library.
+- `journal_entries_source_type_check`: wave 1's 20 values and `fx_revaluation`; `SourceType` the same.
+- The approval limit keys are **not** touched here: branch `axyon/controls-pre` owns them.
+
+**Guards and grants**
+- `client_contacts`: row-level security enabled and forced, `company_isolation`; `axyon_app` may select, insert, and update only the columns that change. No delete, and `TRUNCATE` refused.
+- `guard_client_contact`: adding needs `clients:create`, as oneself; changing needs `clients:edit`; whose record it is never changes; an archived contact never changes; making someone the main contact needs `clients:edit`, except for the contact that comes with a new client.
+- `keep_primary_contact`: choosing a new main contact steps the old one down in the same statement; the main contact can't be archived while the client has other people.
+- **The mirror is in the database, both ways**: `clients.contact_name`, `email` and `phone` follow the main contact, and editing them on the client changes the main contact. So the client form, an import, a converted lead and the seed all keep working, and none can drift.
+- `attachment_parent_visible`, `_addable`, `_editable` take every parent; the three policies use them. The old four-parent versions go. `guard_attachment_update` is re-created once: as before, and the record a file is on never changes.
+
+| File on | See | Add | Remove |
+| --- | --- | --- | --- |
+| Client | `clients:view` | `clients:edit` | whoever added it, or `clients:edit` |
+| Invoice, quote | `invoices:view` | `invoices:create` | whoever added it, or `invoices:edit` |
+| Bill, supplier | `bills:view` | `bills:create` | whoever added it, or `bills:edit` |
+| Ticket, ticket message | nobody until SD-1 | nobody until SD-1 | nobody until SD-1 |
+| Library | `documents:view` | `documents:create` | `documents:edit`: nobody holds these until DOC-1 |
+
+**Routes** (under `/v1/companies/:companyId`)
+
+| Route | `assertCan` |
+| --- | --- |
+| `GET /clients/:clientId/contacts` | `clients:view` |
+| `POST /clients/:clientId/contacts` | `clients:create` (and `clients:edit` when asking to be the main contact) |
+| `PUT /clients/:clientId/contacts/:contactId` | `clients:edit` |
+| `POST /clients/:clientId/contacts/:contactId/primary` | `clients:edit` |
+| `POST /clients/:clientId/contacts/:contactId/archive` | `clients:edit` |
+| `GET`, `POST /attachments` with `on` = client, invoice, quote, bill, supplier | as the table above |
+
+**Backfill**: one main contact for each client with a contact name or an email, FORCE on `clients` lifted inside the transaction as 0024 does, no temporary table. With an email and no name, the contact carries the client's own name and the client's `contact_name` stays empty, so nothing printed changes. A check stops the migration if any such client ends without its main contact.
