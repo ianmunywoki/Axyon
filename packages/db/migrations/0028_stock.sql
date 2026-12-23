@@ -281,6 +281,7 @@ begin
 end $$;
 
 -- Everyone in the company reads whether it holds goods; company-settings admins (the owner by default) change it.
+-- Whether stock may go below zero is the registered owner's alone (guard_stock_settings).
 create policy company_isolation on stock_settings
   using (company_id = app_company_id())
   with check (company_id = app_company_id() and app_can('settings', 'edit') and updated_by = app_user_id());
@@ -310,6 +311,10 @@ create or replace function guard_stock_settings() returns trigger
 language plpgsql as $$
 begin
   if is_schema_admin() then return new; end if;
+  -- Off by default; only the company's registered owner lets stock go below zero, or stops it again.
+  if new.allow_negative is distinct from (case when tg_op = 'INSERT' then false else old.allow_negative end) and not app_is_company_owner() then
+    raise exception 'Only the company owner changes whether stock may go below zero' using errcode = '42501';
+  end if;
   if tg_op = 'UPDATE' and new.valuation is distinct from old.valuation
      and exists (select 1 from stock_movements m where m.company_id = new.company_id) then
     raise exception 'The valuation method is fixed once stock has moved' using errcode = '42501';

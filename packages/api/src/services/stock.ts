@@ -65,7 +65,8 @@ export async function stockConfig(sql: Sql): Promise<StockConfig> {
 export async function getStockSettings(sql: Sql, actor: Actor) {
   const c = await stockConfig(sql);
   const { rows } = await sql.query<{ moved: boolean }>(`select exists (select 1 from stock_movements) as moved`);
-  return { ...c, valuationFixed: rows[0]!.moved, canChange: actor.can('settings', 'edit') };
+  // Letting stock go below zero is the registered owner's alone (docs/DECISIONS.md, Products and stock).
+  return { ...c, valuationFixed: rows[0]!.moved, canChange: actor.can('settings', 'edit'), canAllowNegative: actor.isOwner && actor.can('settings', 'edit') };
 }
 
 export async function updateStockSettings(sql: Sql, deps: Deps, actor: Actor, input: { enabled?: unknown; valuation?: unknown; allowNegative?: unknown }) {
@@ -82,6 +83,8 @@ export async function updateStockSettings(sql: Sql, deps: Deps, actor: Actor, in
     valuation: (input?.valuation as Valuation | undefined) ?? before.valuation,
     allowNegative: allowNegative ?? before.allowNegative,
   };
+  // "Stock below zero" takes away a control (an invoice refused when there isn't enough), so only the company's registered owner changes it.
+  if (next.allowNegative !== before.allowNegative && !actor.isOwner) throw forbidden('Only the company owner can change whether stock may go below zero.');
   if (next.valuation !== before.valuation) {
     const { rows } = await sql.query(`select 1 from stock_movements limit 1`);
     if (rows[0]) throw conflict('VALUATION_FIXED', 'Stock has already moved, so the way it is valued can’t change now.');

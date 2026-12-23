@@ -20,7 +20,9 @@ export interface StockItemDetail extends StockItemRow {
   movements: StockMovement[]; seesMoney: boolean; can: StockCan;
 }
 export interface StockLocation { id: string; name: string; kind: string; main: boolean; active: boolean; itemsHeld: number }
-export interface StockSettings { enabled: boolean; valuation: 'average' | 'fifo'; allowNegative: boolean; valuationFixed: boolean; canChange: boolean }
+export interface StockSettings { enabled: boolean; valuation: 'average' | 'fifo'; allowNegative: boolean; valuationFixed: boolean; canChange: boolean;
+  /** Only the company's registered owner lets stock go below zero. */
+  canAllowNegative: boolean }
 
 export interface CountLine {
   itemId: string; item: string; sku: string | null; unit: string | null; batch: string | null; serial: string | null; expiresOn: string | null;

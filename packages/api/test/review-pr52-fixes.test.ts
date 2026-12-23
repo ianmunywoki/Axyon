@@ -571,4 +571,33 @@ describe('review of pull request 52: fixes', () => {
     expect(await add(accountant, accountant.id, false, 'Signage')).toBeNull();
     expect(await count()).toBe(6);
   });
+
+  it('L3: only the company’s registered owner lets stock go below zero, in the API and in the database', async () => {
+    // A partner holds the standard Owner role, so they may edit company settings; they are not the registered owner.
+    const settings = async (who: { c: Mem['c'] }) => (await who.c.get(`${base}/stock/settings`)).body;
+    expect(await settings(partner)).toMatchObject({ enabled: true, allowNegative: false, canChange: true, canAllowNegative: false });
+    expect(await settings(A)).toMatchObject({ canChange: true, canAllowNegative: true });
+    const refused = await partner.c.put(`${base}/stock/settings`, { allowNegative: true });
+    expect([refused.status, refused.body.error.message]).toEqual([403, 'Only the company owner can change whether stock may go below zero.']);
+    // The rest of the card is still theirs to save (the form sends the value it was shown).
+    expect((await partner.c.put(`${base}/stock/settings`, { enabled: true, valuation: 'average', allowNegative: false })).status).toBe(200);
+    const sql = (who: { id: string }, value: boolean) => refusal(() => asApp(kit, A.companyId, who.id, (q) =>
+      q(`update stock_settings set allow_negative = $2, updated_by = $3 where company_id = $1`, [A.companyId, value, who.id])));
+    expect((await sql(partner, true))?.message).toMatch(/Only the company owner changes whether stock may go below zero/);
+    expect((await one<{ allow_negative: boolean }>(`select allow_negative from stock_settings where company_id = $1`, [A.companyId])).allow_negative).toBe(false);
+
+    // The owner allows it; then nobody else switches it back either.
+    expect((await A.c.put(`${base}/stock/settings`, { allowNegative: true })).body).toMatchObject({ allowNegative: true });
+    expect((await partner.c.put(`${base}/stock/settings`, { allowNegative: false })).status).toBe(403);
+    expect((await sql(partner, false))?.message).toMatch(/Only the company owner/);
+    expect(await sql({ id: A.userId }, false)).toBeNull();
+    expect(await settings(A)).toMatchObject({ allowNegative: false });
+    // A new company's settings row can't be born with it on by anyone but its owner.
+    const C = await onboard(kit, 'boss@third.example', 'Third Ltd');
+    const cPartner = await member(kit, C.companyId, 'partner@third.example', 'Owner');
+    const born = (who: { id: string }) => refusal(() => asApp(kit, C.companyId, who.id, (q) =>
+      q(`insert into stock_settings (company_id, enabled, allow_negative, updated_by) values ($1, true, true, $2)`, [C.companyId, who.id])));
+    expect((await born(cPartner))?.message).toMatch(/Only the company owner/);
+    expect(await born({ id: C.userId })).toBeNull();
+  });
 });

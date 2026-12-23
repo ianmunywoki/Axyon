@@ -63,8 +63,8 @@ export function GoodsCard({ companyId, admin }: { companyId: string; admin: bool
             <span className="hint">{data.valuationFixed ? 'Stock has moved, so this can’t change now.' : 'Choose before your first stock comes in: it can’t change afterwards. Most small companies use weighted average. Ask your accountant if unsure.'}</span>
           </label>
           <label className="row" style={{ gap: 10, alignItems: 'flex-start' }}>
-            <input type="checkbox" checked={draft.allowNegative} disabled={!admin} onChange={(e) => set({ allowNegative: e.target.checked })} style={{ marginTop: 4 }} />
-            <span><b>Let stock go below zero</b><span className="small muted" style={{ display: 'block' }}>Off, an invoice is refused when there isn’t enough stock. On, it goes through, and the cost is set right when the goods are received.</span></span>
+            <input type="checkbox" checked={draft.allowNegative} disabled={!admin || !data.canAllowNegative} onChange={(e) => set({ allowNegative: e.target.checked })} style={{ marginTop: 4 }} />
+            <span><b>Let stock go below zero</b><span className="small muted" style={{ display: 'block' }}>Off, an invoice is refused when there isn’t enough stock. On, it goes through, and the cost is set right when the goods are received.{admin && !data.canAllowNegative ? ' Only the company owner can change this.' : ''}</span></span>
           </label>
         </>
       )}
