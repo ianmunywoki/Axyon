@@ -3,7 +3,7 @@
 /** Wait until nothing is loading: no requests for half a second, no skeleton, no waiting mark. */
 export async function settle(page) {
   await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {});
-  const done = await page.waitForFunction(() => !document.querySelector('[class*="skeleton"], [aria-busy="true"]'), null, { timeout: 8_000 }).then(() => true, () => false);
+  const done = await page.waitForFunction(() => ![...document.querySelectorAll('[class*="skeleton"], [aria-busy="true"]')].some((e) => e.checkVisibility()), null, { timeout: 8_000 }).then(() => true, () => false);
   await page.waitForTimeout(150);
   return done;
 }
@@ -60,8 +60,8 @@ export const fit = (page) => page.evaluate(() => {
   const leaves = all.filter((e) => e.childElementCount === 0 && e.innerText?.trim() && !e.closest('.rail, option')).slice(0, 900).map((e) => {
     const g = document.createRange();
     g.selectNodeContents(e);
-    return { e, r: g.getBoundingClientRect() };
-  }).filter((x) => {
+    return [...g.getClientRects()].map((r) => ({ e, r })); // one box a line, so wrapped text is not taken as a block
+  }).flat().filter((x) => {
     const s = getComputedStyle(x.e);
     return x.r.width > 3 && s.color !== 'rgba(0, 0, 0, 0)';
   });
@@ -76,13 +76,49 @@ export const fit = (page) => page.evaluate(() => {
       const b = leaves[j].r;
       const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
       const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-      if (x > 4 && y > 5 && !floats(leaves[i].e) && !floats(leaves[j].e) && !held(leaves[i].e) && !held(leaves[j].e)) {
+      if (x > 4 && y > 5 && leaves[i].e !== leaves[j].e && !floats(leaves[i].e) && !floats(leaves[j].e) && !held(leaves[i].e) && !held(leaves[j].e)) {
         over.push(`${name(leaves[i].e)} over ${name(leaves[j].e)}`);
         break;
       }
     }
   }
+  // Words on a chart: the same question, asked of each drawing's own labels.
+  for (const svg of document.querySelectorAll('.shell-main svg, main svg')) {
+    const words = [...svg.querySelectorAll('text')].filter((t) => t.textContent.trim() && t.checkVisibility({ opacityProperty: true, visibilityProperty: true })).map((t) => ({ t: t.textContent.trim().slice(0, 30), r: t.getBoundingClientRect() }));
+    for (let i = 0; i < words.length && over.length < 8; i++) {
+      for (let j = i + 1; j < words.length; j++) {
+        const a = words[i].r;
+        const b = words[j].r;
+        if (words[i].t !== words[j].t && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 4) {
+          over.push(`on the chart, “${words[i].t}” over “${words[j].t}”`);
+          break;
+        }
+      }
+    }
+  }
+  // Text hanging out of its own row or box: cut across the middle, or spilling below it.
+  const low = all.filter((e) => {
+    const s = getComputedStyle(e);
+    if (s.display === 'inline' || s.overflowY === 'auto' || s.overflowY === 'scroll' || e.matches('input, select, textarea, option')) return false;
+    if (!e.innerText?.trim() || e.scrollHeight <= e.clientHeight + 6 || e.clientHeight < 8) return false;
+    const r = e.getBoundingClientRect();
+    return [...e.children].some((c) => c.childElementCount === 0 && c.innerText?.trim() && !/^(absolute|fixed)$/.test(getComputedStyle(c).position) && c.getBoundingClientRect().bottom > r.bottom + 4);
+  });
+  // An amount split over two lines, "KES" on one and the figure on the next.
+  const split = [];
+  const walk = document.createTreeWalker(document.querySelector('.shell-main') ?? document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    for (const m of n.data.matchAll(/KES [\d,.]+/g)) {
+      const g = document.createRange();
+      g.setStart(n, m.index);
+      g.setEnd(n, m.index + m[0].length);
+      const r = [...g.getClientRects()].filter((x) => x.width > 1);
+      if (r.length > 1 && Math.abs(r[0].top - r.at(-1).top) > 5) split.push(m[0]);
+    }
+  }
   return {
+    low: low.slice(0, 5).map((e) => name(e)),
+    split: split.length ? [`${split.length} amount${split.length === 1 ? '' : 's'}, such as ${split[0]}`] : [],
     scrolls: document.documentElement.scrollWidth > w + 1 ? document.documentElement.scrollWidth - w : 0,
     past: past.filter((e) => !past.includes(e.parentElement)).slice(0, 5).map((e) => `${name(e)} ends at ${Math.round(e.getBoundingClientRect().right)} of ${w}`),
     cut: cut.slice(0, 5).map((e) => `${name(e)} needs ${e.scrollWidth} in ${e.clientWidth}`),
