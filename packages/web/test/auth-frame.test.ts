@@ -1,0 +1,192 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthFrame } from '../components/AuthFrame';
+import { dipFrames, leanOf, RIPPLE_GAP, startAuthMotion } from '../lib/authMotion';
+
+// The frame of sign-in, two-step sign-in, sign-up and invitations (Ink and Echo, Layered Ink).
+// How it looks and moves was checked in Chrome (docs/DECISIONS.md, 23 Dec 2026); here, its promises.
+
+const web = fileURLToPath(new URL('../', import.meta.url));
+const read = (path: string) => readFileSync(`${web}${path}`, 'utf8');
+const bare = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+const css = bare(read('app/auth.css'));
+const motion = bare(read('app/auth-motion.css'));
+const markup = renderToStaticMarkup(createElement(AuthFrame, null, createElement('form', { id: 'the-form' })));
+
+const lum = ([r, g, b]: number[]) => {
+  const [x, y, z] = [r!, g!, b!].map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * x! + 0.7152 * y! + 0.0722 * z!;
+};
+const contrast = (a: number[], b: number[]) => {
+  const [hi, lo] = [lum(a), lum(b)].sort((m, n) => n - m);
+  return (hi! + 0.05) / (lo! + 0.05);
+};
+/** A token of the frame as it lands on `under`: "#rrggbb", or "rgba(…)" laid over it. */
+const token = (name: string, under: number[] = [0, 0, 0]) => {
+  const value = css.match(new RegExp(`--${name}: ([^;]+);`))![1]!;
+  if (value.startsWith('#')) return [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16));
+  const [r, g, b, a] = value.match(/[\d.]+/g)!.map(Number);
+  return [r!, g!, b!].map((v, i) => under[i]! + (v - under[i]!) * a!);
+};
+
+describe('the sign-in frame: fixed colours', () => {
+  it('never reads a company’s colours', () => {
+    const drawn = read('components/AuthInk.tsx') + read('components/AuthFrame.tsx');
+    for (const text of [css, motion, drawn]) expect(text).not.toMatch(/--(action|brand|dots|neutral|warmth-pct)\b/);
+  });
+
+  it('sets again every colour token that globals.css takes from a company or from light and dark', () => {
+    const dark = bare(read('app/globals.css')).match(/:root\[data-theme='dark'\] \{([^}]+)\}/)![1]!;
+    const names = [...dark.matchAll(/--([\w-]+):/g)].map((m) => m[1]!).filter((n) => n !== 'pop-shadow');
+    expect(names).toContain('axis');
+    const frame = css.match(/\.auth \{([^}]+)\}/)![1]!;
+    for (const name of [...names, 'focus']) expect(frame, name).toMatch(new RegExp(`--${name}: `));
+    expect(css + motion).not.toMatch(/data-theme|prefers-color-scheme/);
+  });
+
+  it('words are at 4.5 to 1 or better, field edges and focus rings at 3 to 1, on the card and on the ink', () => {
+    for (const under of [token('surface-raised'), token('canvas')]) {
+      for (const name of ['ink', 'ink-soft', 'ink-muted', 'link', 'success', 'warning', 'critical']) {
+        expect(contrast(token(name), under), name).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const name of ['line-strong', 'focus', 'axis']) expect(contrast(token(name, under), under), name).toBeGreaterThanOrEqual(3);
+      expect(contrast(token('critical'), token('critical-soft', under))).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrast(token('on-axis'), token('axis'))).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+describe('the sign-in frame: complete without a script', () => {
+  it('the server sends the whole picture and the form, and nothing that waits to be shown', () => {
+    expect(markup).toContain('<form id="the-form">');
+    expect(markup.match(/class="auth-sheet /g)).toHaveLength(5);
+    expect(markup).not.toMatch(/data-arrived|data-paused|visibility|opacity:0/);
+    expect(markup).toMatch(/class="auth-stage" aria-hidden="true"/);
+  });
+
+  it('asks nothing of anyone else: no outside address, and only Axyon’s own logo files', () => {
+    expect([...markup.matchAll(/src="([^"]+)"/g)].map((m) => m[1])).toEqual(['/brand/axyon-wordmark-dark.svg', '/brand/axyon-logo-horizontal-dark.svg']);
+    expect(css + motion + markup).not.toMatch(/https?:|@import|url\((?!#)/);
+  });
+
+  it('is the frame of every page before the app', () => {
+    const pages = ['sign-in/page.tsx', 'sign-in/verify/page.tsx', 'sign-in/setup/page.tsx', 'signup/page.tsx', 'join/[token]/page.tsx'];
+    for (const page of pages) expect(read(`app/${page}`), page).toContain('<AuthFrame>');
+    // The redrawn mark belongs to these pages only.
+    const others = ['app', 'components'].flatMap((dir) => readdirSync(`${web}${dir}`, { recursive: true, encoding: 'utf8' })
+      .filter((f) => f.endsWith('.tsx')).map((f) => `${dir}/${f}`)).filter((f) => /\bAuthInk\b/.test(read(f)));
+    expect(others.sort()).toEqual(['components/AuthFrame.tsx', 'components/AuthInk.tsx']);
+  });
+});
+
+describe('the sign-in frame: less motion', () => {
+  it('every animation and transform that moves is inside “no-preference”, and the still needs none', () => {
+    expect(motion.trim()).toMatch(/^@media \(prefers-reduced-motion: no-preference\) \{[\s\S]*\}$/);
+    // Nothing after the block closes: its last brace is the file's.
+    let depth = 0;
+    const closes = [...motion.trim()].findIndex((c) => (c === '{' && ++depth < 0) || (c === '}' && --depth === 0));
+    expect(closes).toBe(motion.trim().length - 1);
+    expect(css).not.toMatch(/animation|@keyframes|will-change|--p[xy]\b/);
+  });
+});
+
+/** Just enough of a browser to hear what the script listens to. */
+function fakeBrowser({ reduce = false, mouse = true } = {}) {
+  const heard: Record<string, (e: unknown) => void> = {};
+  const on = (type: string, fn: (e: unknown) => void) => { heard[type] = fn; };
+  const off = (type: string) => { delete heard[type]; };
+  const played: string[] = [];
+  const style = new Map<string, string>();
+  const attrs = new Set<string>();
+  const sheets = [4, 3, 2, 1, 0].map((k) => ({ dataset: { dip: '0.01' }, animate: () => played.push(`sheet ${k}`) }));
+  const parts: Record<string, unknown> = { '.auth-echo': { animate: () => played.push('band') }, '.auth-stage': { style: { setProperty: (k: string, v: string) => style.set(k, v) } } };
+  const doc = { hidden: false, addEventListener: on, removeEventListener: off };
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', { innerWidth: 1000, innerHeight: 500, addEventListener: on, removeEventListener: off, matchMedia: (q: string) => ({ matches: q.includes('reduce') ? reduce : mouse }) });
+  vi.stubGlobal('requestAnimationFrame', (fn: () => void) => { fn(); return 0; });
+  vi.stubGlobal('cancelAnimationFrame', () => undefined);
+  const frame = {
+    addEventListener: on, removeEventListener: off, querySelectorAll: () => sheets, querySelector: (s: string) => parts[s],
+    toggleAttribute: (name: string, set: boolean) => (set ? attrs.add(name) : attrs.delete(name)),
+  };
+  return { heard, played, style, attrs, doc, stop: startAuthMotion(frame as unknown as HTMLElement) };
+}
+const field = { target: { matches: () => true, closest: () => null } };
+const button = { target: { matches: () => false, closest: (s: string) => (s === '.btn-primary' ? {} : null) } };
+
+describe('the sign-in frame: motion says nothing about what is typed or how it went', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['performance'] }); });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it('listens to the pointer, focus, clicks and the tab being hidden, and to nothing else', () => {
+    const b = fakeBrowser();
+    expect(Object.keys(b.heard).sort()).toEqual(['click', 'focusin', 'pointermove', 'visibilitychange']);
+    b.stop();
+    expect(b.heard).toEqual({});
+  });
+
+  it('no key, input, value, error or request is anywhere in the code that moves the picture', () => {
+    for (const file of ['lib/authMotion.ts', 'components/AuthFrame.tsx', 'components/AuthInk.tsx']) {
+      const code = bare(read(file)).replace(/\/\/.*$/gm, '');
+      expect(code, file).not.toMatch(/keydown|keyup|keypress|beforeinput|onKey|onInput|onChange|'(input|change|submit|invalid)'|\.value\b|\.length\b|aria-invalid|\.alert|\bapi\b|fetch|Observer/);
+    }
+    // Nor may a style move it because a field is empty, filled or refused, or a message is showing.
+    expect(motion).not.toMatch(/:(valid|invalid|user-|placeholder-shown|focus|has|disabled|autofill)|aria-|\.alert|\.input/);
+  });
+
+  it('one ripple for a field or the main button, mark first, and no more than one at a time', () => {
+    const b = fakeBrowser();
+    b.heard.focusin!(field);
+    expect(b.played).toEqual(['sheet 0', 'sheet 1', 'sheet 2', 'sheet 3', 'sheet 4', 'band']);
+    b.heard.click!(button);
+    expect(b.played).toHaveLength(6);
+    vi.advanceTimersByTime(RIPPLE_GAP);
+    b.heard.click!(button);
+    expect(b.played).toHaveLength(12);
+    vi.advanceTimersByTime(RIPPLE_GAP);
+    b.heard.click!(field); // a click that isn't on the button
+    expect(b.played).toHaveLength(12);
+  });
+
+  it('leans with a mouse only', () => {
+    expect(leanOf(0, 250, 1000, 500)).toEqual(['-1.000', '0.000']);
+    const b = fakeBrowser();
+    b.heard.pointermove!({ clientX: 1000, clientY: 0 });
+    expect([...b.style]).toEqual([['--px', '1.000'], ['--py', '-1.000']]);
+    const touch = fakeBrowser({ mouse: false });
+    touch.heard.pointermove!({ clientX: 1000, clientY: 0 });
+    expect(touch.style.size).toBe(0);
+  });
+
+  it('with less motion asked for: no lean and no ripple', () => {
+    const b = fakeBrowser({ reduce: true });
+    b.heard.focusin!(field);
+    b.heard.click!(button);
+    b.heard.pointermove!({ clientX: 1000, clientY: 0 });
+    expect(b.played).toEqual([]);
+    expect(b.style.size).toBe(0);
+  });
+
+  it('pauses while the tab is hidden', () => {
+    const b = fakeBrowser();
+    expect(b.attrs.size).toBe(0);
+    b.doc.hidden = true;
+    b.heard.visibilitychange!({});
+    expect([...b.attrs]).toEqual(['data-paused']);
+    b.heard.focusin!(field);
+    expect(b.played).toEqual([]);
+    b.doc.hidden = false;
+    b.heard.visibilitychange!({});
+    expect(b.attrs.size).toBe(0);
+    expect(motion).toMatch(/\.auth\[data-paused\] \* \{ animation-play-state: paused; \}/);
+  });
+
+  it('a sheet comes back to where it was', () => {
+    const f = dipFrames(0.016);
+    expect([f[0]!.scale, f.at(-1)!.scale]).toEqual([1, 1]);
+    expect(f[1]!.scale).toBeCloseTo(0.984, 6);
+  });
+});
