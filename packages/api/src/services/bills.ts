@@ -229,7 +229,7 @@ interface BillRow {
   lines: StoredBillLine[]; net_minor: string; vat_minor: string; gross_minor: string; vat_claimed: boolean; wht_category: WhtCategory;
   wht_minor: string; flags: BillFlag[]; notes: string | null; status: 'unpaid' | 'paid'; created_at: string; created_by: string;
   purchase_order_id: string | null; order_number: string | null; match_status: 'matched' | 'needs_approval' | 'approved' | null;
-  match_flags: BillFromOrder['matchFlags']; match_note: string | null; match_decided_by_name: string | null;
+  match_flags: BillFromOrder['matchFlags']; match_note: string | null; match_decided_by_name: string | null; match_sole_signer: boolean;
 }
 /**
  * A bill made from a purchase order (services/purchasing.ts): matched against what was ordered and
@@ -250,7 +250,7 @@ export interface SupplierSnapshot { id: string; code: string; name: string; kraP
 const BILL_COLUMNS = `b.id, b.number, b.supplier_id, b.supplier_details, b.supplier_reference, b.etims_invoice_number, b.etims_exclusion,
   b.bill_date::text as bill_date, b.due_date::text as due_date, b.lines, b.net_minor::text as net_minor, b.vat_minor::text as vat_minor,
   b.gross_minor::text as gross_minor, b.vat_claimed, b.wht_category, b.wht_minor::text as wht_minor, b.flags, b.notes, b.status,
-  b.created_at::text as created_at, b.created_by, b.purchase_order_id, b.match_status, b.match_flags, b.match_note,
+  b.created_at::text as created_at, b.created_by, b.purchase_order_id, b.match_status, b.match_flags, b.match_note, b.match_sole_signer,
   (select o.number from purchase_orders o where o.id = b.purchase_order_id) as order_number,
   (select u.display_name from users u where u.id = b.match_decided_by) as match_decided_by_name`;
 
@@ -404,6 +404,21 @@ export async function listBills(sql: Sql, deps: Deps, actor: Actor, opts: { supp
   return rows.map((r) => toSummary(r, today));
 }
 
+/** Who else may approve orders, and so a bill's match: active people (AI agents can't sign in), other than `userId`, whose role holds purchasing:approve. */
+export async function otherOrderApprovers(sql: Sql, userId: string): Promise<number> {
+  const { rows } = await sql.query<{ n: number }>(
+    `select count(distinct m.user_id)::int as n
+       from memberships m join role_permissions rp on rp.role_id = m.role_id and rp.scope = 'all' join users u on u.id = m.user_id
+      where m.status = 'active' and m.user_id <> $1::uuid and not u.is_agent and rp.module = 'purchasing' and rp.action in ('approve', 'admin')`,
+    [userId],
+  );
+  return rows[0]!.n;
+}
+
+/** The registered owner, on a bill they recorded, while nobody else in the company could approve it (approval AP-019). */
+export const ownerAlone = async (sql: Sql, actor: Actor, recordedBy: string): Promise<boolean> =>
+  recordedBy === actor.userId && actor.isOwner && actor.can('purchasing', 'approve') && (await otherOrderApprovers(sql, actor.userId)) === 0;
+
 export async function getBill(sql: Sql, deps: Deps, actor: Actor, id: string) {
   assertCan(actor, 'bills', 'view');
   const r = await billRow(sql, id);
@@ -418,6 +433,8 @@ export async function getBill(sql: Sql, deps: Deps, actor: Actor, id: string) {
   );
   const accountName = new Map(names.map((n) => [n.code, n.name]));
   const today = kenyaDate(deps.now());
+  // The owner, on a bill they recorded, while nobody else could approve its match (approval AP-019).
+  const alone = r.match_status === 'needs_approval' && (await ownerAlone(sql, actor, r.created_by));
   return {
     ...toSummary(r, today),
     // Paying needs bills:approve, and never on a bill you recorded yourself (owner excepted).
@@ -427,8 +444,12 @@ export async function getBill(sql: Sql, deps: Deps, actor: Actor, id: string) {
     matchFlags: r.match_flags,
     matchNote: r.match_note,
     matchApprovedBy: r.match_status === 'approved' ? (r.match_decided_by_name ?? 'Someone who has left') : null,
-    // Never whoever recorded the bill, the owner included (services/purchasing.ts, approveBillMatch).
-    canApproveMatch: r.match_status === 'needs_approval' && actor.can('purchasing', 'approve') && r.created_by !== actor.userId,
+    /** Approved by the owner alone, as the only person who could. */
+    matchSoleSigner: r.match_sole_signer,
+    // Never whoever recorded the bill, except the owner while nobody else could (services/purchasing.ts, approveBillMatch).
+    canApproveMatch: r.match_status === 'needs_approval' && actor.can('purchasing', 'approve') && (r.created_by !== actor.userId || alone),
+    /** Approving it would be the owner's own signature alone: a note is required, and it is recorded so. */
+    matchApprovalAlone: alone,
     recordedByYou: r.created_by === actor.userId,
     supplierDetails: r.supplier_details,
     etimsInvoiceNumber: r.etims_invoice_number,

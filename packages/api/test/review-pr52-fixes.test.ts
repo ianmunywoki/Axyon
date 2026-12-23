@@ -898,4 +898,91 @@ describe('review of pull request 52: fixes', () => {
     expect((await A.c.get(`${base}/stock/items/${paper}`)).body.onHand).toBe(before - 25);
     expect(await one(`select detail->'changedBy' as changed from audit_log where company_id = $1 and action = 'stock.count_approved' and target_id = $2`, [A.companyId, count.body.id])).toEqual({ changed: [lead.id, keeper.id] });
   });
+
+  // Second review, N4, as Ian approved it on 23 Dec 2026 (AP-019): the owner clears a mismatched bill alone only when nobody else could approve it.
+  it('N4 (AP-019): the owner approves the match of a bill they recorded only while nobody else can, with a note, as one signer', async () => {
+    // A company of one. The owner raises and approves an order (exempt, as DECISIONS lists), receives the goods, and records three bills at a dearer price.
+    const S = await onboard(kit, 'pekee@pekee.example', 'Pekee Ltd');
+    expect((await S.c.put(`${S.base}/stock/settings`, { enabled: true })).status).toBe(200);
+    const from = (await S.c.post(`${S.base}/suppliers`, { name: 'Paper Mills EA', kraPin: 'P051112223K', defaultAccount: '6900' })).body.id;
+    const item = (await S.c.post(`${S.base}/stock/items`, { name: 'Copy paper A4', sku: 'PAPER-A4', unit: 'ream', salePrice: 65_000, purchasePrice: 48_000 })).body.id;
+    const po = await S.c.post(`${S.base}/purchase-orders`, { supplierId: from, orderDate: TODAY, lines: [{ itemId: item, quantity: 30, unitPrice: 48_000 }] });
+    expect((await S.c.post(`${S.base}/purchase-orders/${po.body.id}/approve`)).status).toBe(200);
+    expect((await S.c.post(`${S.base}/purchase-orders/${po.body.id}/receipts`, { date: TODAY, lines: [{ line: 1, quantity: 30 }] })).status).toBe(201);
+    const dearer = async (n: number) => {
+      const bill = await S.c.post(`${S.base}/purchase-orders/${po.body.id}/bill`, { billDate: TODAY, supplierReference: `PM-77${n}`, lines: [{ orderLine: 1, quantity: 5, unitPrice: 52_000 }] });
+      expect([bill.status, bill.body.matchStatus], JSON.stringify(bill.body)).toEqual([201, 'needs_approval']);
+      return bill.body.id as string;
+    };
+    const [first, second, third, fourth] = [await dearer(1), await dearer(2), await dearer(3), await dearer(4)];
+    const approve = (id: string, note?: string) => S.c.post(`${S.base}/bills/${id}/match-approval`, note === undefined ? {} : { note });
+    const bySql = (id: string, note: string | null, sole: boolean) => refusal(() => asApp(kit, S.companyId, S.userId, (q) =>
+      q(`update bills set match_status = 'approved', match_decided_by = $2, match_decided_at = now(), match_note = $3, match_sole_signer = $4 where id = $1`, [id, S.userId, note, sole])));
+    const stored = (id: string) => one(`select match_status, match_sole_signer, match_note from bills where id = $1`, [id]);
+    const offered = async () => (await S.c.get(`${S.base}/home`)).body.attention.find((a: { kind: string }) => a.kind === 'bills_to_match')?.count ?? 0;
+
+    // Nobody else could approve it, so the owner may, alone: with a note, and recorded as one signer.
+    expect((await S.c.get(`${S.base}/bills/${first}`)).body).toMatchObject({ canApproveMatch: true, matchApprovalAlone: true, canPay: false });
+    expect(await offered()).toBe(4);
+    for (const note of [undefined, '', '  ', 'ok']) {
+      const refused = await approve(first, note);
+      expect([refused.status, refused.body.error?.code], String(note)).toEqual([400, 'NOTE_REQUIRED']);
+    }
+    const alone = await approve(first, 'Price rise agreed with the supplier by phone');
+    expect([alone.status, alone.body]).toEqual([200, expect.objectContaining({ matchStatus: 'approved', soleSigner: true })]);
+    expect(await stored(first)).toEqual({ match_status: 'approved', match_sole_signer: true, match_note: 'Price rise agreed with the supplier by phone' });
+    expect((await S.c.get(`${S.base}/bills/${first}`)).body).toMatchObject({ matchStatus: 'approved', matchSoleSigner: true, matchApprovedBy: 'Ian Owner', matchApprovalAlone: false, canPay: true });
+    expect(await one(`select detail->>'soleSigner' as sole, detail->>'note' as note from audit_log where company_id = $1 and action = 'bill.match_approved' and target_id = $2`, [S.companyId, first]))
+      .toEqual({ sole: 'true', note: 'Price rise agreed with the supplier by phone' });
+    // By SQL as the app's role: the same rule. No note, or not marked as one signer, is refused; marked and with a note it goes.
+    expect((await bySql(second, null, true))?.message).toMatch(/Someone else, allowed to approve orders|bills_match_sole_signer/);
+    expect((await bySql(second, 'ok', true))?.message).toMatch(/Someone else, allowed to approve orders|bills_match_sole_signer/);
+    expect((await bySql(second, 'Agreed with the supplier', false))?.message).toMatch(/Someone else, allowed to approve orders/);
+    expect(await bySql(second, 'Agreed with the supplier', true)).toBeNull();
+    expect(await stored(second)).toMatchObject({ match_status: 'approved', match_sole_signer: true });
+
+    // A second person who may approve orders joins: the owner is refused again, in both layers, like anyone.
+    const other = await member(kit, S.companyId, 'mwenza@pekee.example', 'Owner');
+    expect((await S.c.get(`${S.base}/bills/${third}`)).body).toMatchObject({ canApproveMatch: false, matchApprovalAlone: false });
+    const refused = await approve(third, 'Agreed with the supplier');
+    expect([refused.status, refused.body.error?.message]).toEqual([403, 'You recorded this bill, so someone else must approve it.']);
+    expect((await bySql(third, 'Agreed with the supplier', true))?.message).toMatch(/Someone else, allowed to approve orders/);
+    expect((await bySql(third, 'Agreed with the supplier', false))?.message).toMatch(/Someone else, allowed to approve orders/);
+    expect(await offered()).toBe(0);
+    // The second approver's approval is an ordinary one, never "one signer"; and they can't mark it so by SQL.
+    expect((await refusal(() => asApp(kit, S.companyId, other.id, (q) =>
+      q(`update bills set match_status = 'approved', match_decided_by = $2, match_decided_at = now(), match_note = 'Fine', match_sole_signer = true where id = $1`, [third, other.id]))))?.message)
+      .toMatch(/Someone else, allowed to approve orders/);
+    expect((await other.c.post(`${S.base}/bills/${third}/match-approval`, {})).body).toMatchObject({ matchStatus: 'approved', soleSigner: false });
+    expect(await stored(third)).toMatchObject({ match_sole_signer: false });
+
+    // People who don't count as a second approver: one whose role can't approve orders, one not yet active, an AI agent, and one removed.
+    const roleOf = async (name: string) => (await one<{ id: string }>(`select id from roles where company_id = $1 and name = $2`, [S.companyId, name])).id;
+    const set = (sql: string, params: unknown[]) => kit.pg.query(sql, params);
+    await set(`update memberships set role_id = $3 where company_id = $1 and user_id = $2`, [S.companyId, other.id, await roleOf('Accountant')]);
+    expect((await S.c.get(`${S.base}/bills/${fourth}`)).body.matchApprovalAlone).toBe(true);
+    await set(`update memberships set role_id = $3, status = 'invited' where company_id = $1 and user_id = $2`, [S.companyId, other.id, await roleOf('Owner')]);
+    expect((await S.c.get(`${S.base}/bills/${fourth}`)).body.matchApprovalAlone).toBe(true);
+    await set(`update memberships set status = 'active' where company_id = $1 and user_id = $2`, [S.companyId, other.id]);
+    expect((await S.c.get(`${S.base}/bills/${fourth}`)).body.matchApprovalAlone).toBe(false);
+    await set(`update users set is_agent = true where id = $1`, [other.id]);
+    expect((await S.c.get(`${S.base}/bills/${fourth}`)).body.matchApprovalAlone).toBe(true);
+    await set(`update users set is_agent = false where id = $1`, [other.id]);
+    expect((await bySql(fourth, 'Agreed with the supplier', true))?.message).toMatch(/Someone else, allowed to approve orders/);
+    // The owner removes them from the company: alone again, and allowed again, in both layers.
+    expect((await S.c.req('DELETE', `${S.base}/team/members/${other.id}`)).status).toBe(200);
+    expect(await offered()).toBe(1);
+    expect((await approve(fourth)).body.error?.code).toBe('NOTE_REQUIRED');
+    expect(await bySql(fourth, 'Agreed with the supplier', true)).toBeNull();
+    expect(await stored(fourth)).toMatchObject({ match_status: 'approved', match_sole_signer: true });
+
+    // In a company with other approvers nothing changed: the owner of the first company is still refused on a bill they recorded (L6 above).
+    const mine = await A.c.post(`${base}/purchase-orders`, { supplierId: supplier, orderDate: TODAY, lines: [{ itemId: paper, quantity: 5, unitPrice: 48_000 }] });
+    expect((await A.c.post(`${base}/purchase-orders/${mine.body.id}/approve`)).status).toBe(200);
+    const theirs = await A.c.post(`${base}/purchase-orders/${mine.body.id}/bill`, { billDate: TODAY, supplierReference: 'PM-9003', lines: [{ orderLine: 1, quantity: 5, unitPrice: 52_000 }] });
+    expect((await A.c.get(`${base}/bills/${theirs.body.id}`)).body).toMatchObject({ canApproveMatch: false, matchApprovalAlone: false });
+    expect((await A.c.post(`${base}/bills/${theirs.body.id}/match-approval`, { note: 'Agreed with the supplier' })).status).toBe(403);
+    // And "one signer" can't be written onto a bill by itself.
+    expect((await refusal(() => asApp(kit, A.companyId, A.userId, (q) => q(`update bills set match_sole_signer = true where id = $1`, [theirs.body.id]))))?.code).toBeTruthy();
+  });
 });

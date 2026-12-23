@@ -50,7 +50,7 @@ function BillView() {
         <p className="small muted">
           Against purchase order <Link href={`/c/${companyId}/spend/orders/${b.purchaseOrder.id}`}>{b.purchaseOrder.number}</Link>
           {b.matchStatus === 'matched' && ': it matches what was ordered and received.'}
-          {b.matchStatus === 'approved' && <>: it differs from the order, approved by {b.matchApprovedBy}{b.matchNote ? ` (${b.matchNote})` : ''}.</>}
+          {b.matchStatus === 'approved' && <>: it differs from the order, approved by {b.matchApprovedBy}{b.matchSoleSigner ? ' alone, as the only person who could' : ''}{b.matchNote ? ` (${b.matchNote})` : ''}.</>}
         </p>
       )}
       {b.matchStatus === 'needs_approval' && (
@@ -71,8 +71,9 @@ function BillView() {
                   setMatchError(err instanceof ApiError ? err.message : 'That could not be approved.');
                 }
               }}>
-                <input className="input" style={{ flex: 1, minWidth: 220 }} aria-label="Why it is approved" placeholder="Why it is fine to pay (optional)" maxLength={300} value={matchNote} onChange={(e) => setMatchNote(e.target.value)} />
-                <button className="btn btn-primary">Approve for payment</button>
+                {b.matchApprovalAlone && <span style={{ flexBasis: '100%' }}>You recorded this bill, and nobody else in the company can approve it. You can approve it alone: say why, and it is kept as approved by one person.</span>}
+                <input className="input" style={{ flex: 1, minWidth: 220 }} aria-label="Why it is approved" placeholder={b.matchApprovalAlone ? 'Why it is right to pay' : 'Why it is fine to pay (optional)'} required={b.matchApprovalAlone} minLength={b.matchApprovalAlone ? 3 : undefined} maxLength={300} value={matchNote} onChange={(e) => setMatchNote(e.target.value)} />
+                <button className="btn btn-primary">{b.matchApprovalAlone ? 'Approve alone for payment' : 'Approve for payment'}</button>
               </form>
             ) : <span className="muted">{b.recordedByYou ? 'You recorded this bill, so someone else must approve it.' : 'Someone allowed to approve purchase orders can approve it.'}</span>}
             {matchError && <span style={{ color: 'var(--critical)' }}>{matchError}</span>}

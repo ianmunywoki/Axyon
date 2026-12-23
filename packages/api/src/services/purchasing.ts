@@ -2,7 +2,7 @@ import { ACCOUNTS, applyRate, fromMilli, rulesFor, stockEntry, toMilli, vatRate,
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
-import { createBill, type BillFromOrder, type BillInput } from './bills.js';
+import { createBill, otherOrderApprovers, ownerAlone, type BillFromOrder, type BillInput } from './bills.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { lineTotals, ruleDate, VAT_CODES } from './documents.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -375,7 +375,7 @@ export interface OrderBillInput extends Omit<BillInput, 'supplierId' | 'lines'> 
  * Record the supplier's bill against an order, and match it three ways. A line billed at another
  * price than ordered, for more than was received, or for more than was ordered is flagged; a flagged
  * bill can't be paid until someone allowed to approve orders, other than whoever recorded it,
- * approves it. There is no exception for the owner here: DECISIONS gives none.
+ * approves it (the owner alone only where nobody else could: approveBillMatch).
  */
 export async function billFromOrder(sql: Sql, deps: Deps, actor: Actor, orderId: string, input: OrderBillInput) {
   assertCan(actor, 'bills', 'create');
@@ -444,8 +444,12 @@ export async function billFromOrder(sql: Sql, deps: Deps, actor: Actor, orderId:
 
 /**
  * Approve, for payment, a bill that doesn't match its order. Never the person who recorded the
- * bill, whoever they are: DECISIONS ("other than the person who entered it") lists no exception,
- * so the company's owner has none here either.
+ * bill ("other than the person who entered it", DECISIONS), with one way out so a company with
+ * nobody else is not left with a bill it can never pay (Ian, 23 Dec 2026, approval AP-019, the
+ * rule approval limits follow): the company's registered owner may approve the match of a bill
+ * they recorded themselves only while no other active person may approve orders. A note is then
+ * required, and the approval is recorded and shown as made by one signer. Where another approver
+ * exists the owner is refused like anyone. The database guard says the same (guard_bill_match).
  */
 export async function approveBillMatch(sql: Sql, actor: Actor, billId: string, input: { note?: unknown }) {
   assertCan(actor, 'purchasing', 'approve');
@@ -456,19 +460,31 @@ export async function approveBillMatch(sql: Sql, actor: Actor, billId: string, i
   const b = rows[0];
   if (!b) throw notFound('Bill');
   if (b.match_status !== 'needs_approval') throw conflict('NOTHING_TO_APPROVE', b.match_status === 'approved' ? `${b.number} has already been approved` : `${b.number} isn’t waiting for approval`);
-  if (b.created_by === actor.userId) throw forbidden('You recorded this bill, so someone else must approve it.');
-  await sql.query(`update bills set match_status = 'approved', match_decided_by = $2::uuid, match_decided_at = now(), match_note = $3 where id = $1::uuid`, [billId, actor.userId, note]);
-  await audit(sql, actor, 'bill.match_approved', 'bill', billId, { number: b.number, flags: b.match_flags.map((f) => f.code), recordedBy: b.created_by, note });
-  return { id: billId, number: b.number, matchStatus: 'approved' as const };
+  let soleSigner = false;
+  if (b.created_by === actor.userId) {
+    if (!(await ownerAlone(sql, actor, b.created_by))) throw forbidden('You recorded this bill, so someone else must approve it.');
+    if (!note || note.length < 3) {
+      throw badRequest('NOTE_REQUIRED', 'You recorded this bill and nobody else can approve it, so you are approving it alone. Say why it is right to pay although it differs from the order.');
+    }
+    soleSigner = true;
+  }
+  await sql.query(
+    `update bills set match_status = 'approved', match_decided_by = $2::uuid, match_decided_at = now(), match_note = $3, match_sole_signer = $4 where id = $1::uuid`,
+    [billId, actor.userId, note, soleSigner],
+  );
+  await audit(sql, actor, 'bill.match_approved', 'bill', billId, { number: b.number, flags: b.match_flags.map((f) => f.code), recordedBy: b.created_by, note, ...(soleSigner ? { soleSigner: true } : {}) });
+  return { id: billId, number: b.number, matchStatus: 'approved' as const, soleSigner };
 }
 
 /** For Home: orders waiting for this person's approval, and bills waiting for their match approval. */
 export async function purchasingWaiting(sql: Sql, actor: Actor): Promise<{ orders: number; bills: number }> {
   if (!actor.can('purchasing', 'approve')) return { orders: 0, bills: 0 };
+  // Their own bills count for the owner only while nobody else could approve them (approveBillMatch).
+  const alone = actor.isOwner && (await otherOrderApprovers(sql, actor.userId)) === 0;
   const { rows } = await sql.query<{ orders: number; bills: number }>(
     `select (select count(*)::int from purchase_orders where status = 'draft' and ((created_by <> $1::uuid and not ($1::uuid = any(changers))) or $2::boolean)) as orders,
-            (select count(*)::int from bills where match_status = 'needs_approval' and created_by <> $1::uuid) as bills`,
-    [actor.userId, actor.isOwner],
+            (select count(*)::int from bills where match_status = 'needs_approval' and (created_by <> $1::uuid or $3::boolean)) as bills`,
+    [actor.userId, actor.isOwner, alone],
   );
   return rows[0]!;
 }

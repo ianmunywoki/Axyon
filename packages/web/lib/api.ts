@@ -812,6 +812,10 @@ export interface BillDetail extends BillSummary {
   matchNote?: string | null;
   matchApprovedBy?: string | null;
   canApproveMatch?: boolean;
+  /** Approved by the owner alone, as the only person who could. */
+  matchSoleSigner?: boolean;
+  /** Approving it would be the owner's signature alone (nobody else can): a note is required. */
+  matchApprovalAlone?: boolean;
 }
 /** Withholding tax kept back from suppliers, due to KRA on one date (five working days after the payments). */
 export interface WhtDue { dueDate: string; amount: number; payments: number; paidOn: string[] }

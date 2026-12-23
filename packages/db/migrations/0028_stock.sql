@@ -225,13 +225,16 @@ alter table bills
   add column match_flags        jsonb not null default '[]'::jsonb,
   add column match_decided_by   uuid references users(id),
   add column match_decided_at   timestamptz,
-  add column match_note         text check (match_note is null or length(match_note) <= 300);
+  add column match_note         text check (match_note is null or length(match_note) <= 300),
+  -- Approved by the company's owner alone, as the only person who could (see guard_bill_match).
+  add column match_sole_signer  boolean not null default false;
 alter table bills
   add constraint bills_purchase_order_fk foreign key (purchase_order_id, company_id) references purchase_orders (id, company_id),
   add constraint bills_match_consistent check ((purchase_order_id is null) = (match_status is null) and (purchase_order_id is null) = (match_lines is null)),
-  add constraint bills_match_decided check ((match_status = 'approved') = (match_decided_by is not null) and (match_decided_by is null) = (match_decided_at is null));
+  add constraint bills_match_decided check ((match_status = 'approved') = (match_decided_by is not null) and (match_decided_by is null) = (match_decided_at is null)),
+  add constraint bills_match_sole_signer check (not match_sole_signer or (match_status = 'approved' and length(btrim(coalesce(match_note, ''))) >= 3));
 create index bills_purchase_order on bills (company_id, purchase_order_id) where purchase_order_id is not null;
-grant update (match_status, match_decided_by, match_decided_at, match_note) on bills to axyon_app;
+grant update (match_status, match_decided_by, match_decided_at, match_note, match_sole_signer) on bills to axyon_app;
 
 -- ---------------------------------------------------- counts and adjustments
 
@@ -604,14 +607,32 @@ begin
 end $$;
 create trigger goods_receipts_guard before insert on goods_receipts for each row execute function guard_goods_receipt();
 
+/** Anyone else, active in this company and not an AI agent, who may approve orders, and so the match of a bill. The test app_other_limit_cosigners() makes for limits, for purchasing. */
+create or replace function app_other_order_approvers() returns integer
+language sql stable as $$
+  select count(distinct m.user_id)::int
+    from memberships m join role_permissions rp on rp.role_id = m.role_id and rp.company_id = m.company_id and rp.scope = 'all'
+    join users u on u.id = m.user_id
+   where m.company_id = app_company_id() and m.status = 'active' and m.user_id <> app_user_id() and not u.is_agent
+     and rp.module = 'purchasing' and rp.action in ('approve', 'admin')
+$$;
+
 -- A bill made from an order is never approved when it is recorded; a bill that doesn't match is
 -- approved for payment once, by someone allowed to approve orders other than whoever recorded it,
--- and then paid. No exception for the owner: DECISIONS lists none for the match.
+-- and then paid.
+-- One way out, so a company with nobody else is not left with a bill it can never pay (Ian, 23 Dec
+-- 2026, approval AP-019; the rule approval limits already follow): the company's registered owner
+-- may approve the match of a bill they recorded themselves only while no other active person may
+-- approve orders, with a note, and it is recorded as approved by one signer. The day a second
+-- approver exists the owner is refused again, like anyone.
 create or replace function guard_bill_match() returns trigger
 language plpgsql as $$
 begin
   if is_schema_admin() then return new; end if;
   if tg_op = 'INSERT' then
+    if new.match_sole_signer then
+      raise exception 'A bill is not approved when it is recorded' using errcode = '42501';
+    end if;
     if new.purchase_order_id is not null and (new.match_status not in ('matched', 'needs_approval') or not app_can('purchasing', 'view')) then
       raise exception 'A bill from an order is matched against it when it is recorded' using errcode = '42501';
     end if;
@@ -620,11 +641,13 @@ begin
   if (new.purchase_order_id, new.match_lines, new.match_flags) is distinct from (old.purchase_order_id, old.match_lines, old.match_flags) then
     raise exception 'A bill''s order and match don''t change' using errcode = '42501';
   end if;
-  if (new.match_status, new.match_decided_by, new.match_decided_at, new.match_note)
-     is distinct from (old.match_status, old.match_decided_by, old.match_decided_at, old.match_note) then
+  if (new.match_status, new.match_decided_by, new.match_decided_at, new.match_note, new.match_sole_signer)
+     is distinct from (old.match_status, old.match_decided_by, old.match_decided_at, old.match_note, old.match_sole_signer) then
     if not (old.match_status = 'needs_approval' and new.match_status = 'approved' and app_can('purchasing', 'approve')
             and new.match_decided_by = app_user_id() and new.match_decided_at = now()
-            and new.match_decided_by <> old.created_by) then
+            and ((new.match_decided_by <> old.created_by and not new.match_sole_signer)
+                 or (new.match_decided_by = old.created_by and new.match_sole_signer and app_is_company_owner()
+                     and app_other_order_approvers() = 0 and length(btrim(coalesce(new.match_note, ''))) >= 3))) then
       raise exception 'Someone else, allowed to approve orders, approves a bill that doesn''t match' using errcode = '42501';
     end if;
   end if;
