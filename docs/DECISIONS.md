@@ -1569,6 +1569,8 @@ await notify(sql, { userId, kind: 'mail_failed', subject: { type: 'ticket', id }
 - The day's limit counts the last 24 hours, not the calendar day.
 - A test can be sent while email is off, so the owner can try the settings first.
 
+**Tests**: 1,171 on wave 1's head, 1,211 with this part. New: `messages-out.test.ts` (29, most refusals also as the app role with plain SQL), `mail-sender.test.ts` (7, on the wire), `messages-out.race.test.ts` (2, on PostgreSQL) and the web app's `notices.test.ts` (2).
+
 ### For Ian
 
 - **W2-D1**: email goes through the company's own mail server until RADD Mail has its connector. Built that way. Recommended: keep.
