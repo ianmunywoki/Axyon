@@ -1,0 +1,46 @@
+/* The help desk: the clock line, the list's filters and the request page. Colour is status only; a
+   staff note is told apart by a tinted ground and the words "Staff only", never by colour alone. */
+.ck-svg { touch-action: pan-y; }
+.ck-line { stroke: var(--line-strong); stroke-width: 1; shape-rendering: crispEdges; }
+.ck-tick { stroke: var(--line-strong); stroke-width: 1; }
+.ck-svg .ck-label { font-size: 11px; fill: var(--ink-muted); }
+.ck-hit { fill: transparent; }
+.ck-dot { fill: var(--axis); stroke: var(--axis); stroke-width: 1.5px; }
+.ck-dot.ck-quiet { fill: var(--surface-raised); }
+.ck-svg .ck-mark[data-picked] { stroke: none; }
+.ck-svg .ck-mark[data-picked] .ck-dot { stroke: var(--ink); stroke-width: 2.5px; }
+
+.desk-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.desk-filters .select { max-width: 240px; }
+.desk-subject { display: grid; gap: 1px; min-width: 200px; overflow-wrap: anywhere; }
+
+.desk-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
+.desk-main { display: grid; gap: 20px; min-width: 0; }
+.desk-side { display: grid; gap: 20px; min-width: 0; }
+@media (max-width: 1000px) { .desk-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.desk-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.thread { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.thread-item { display: grid; gap: 6px; padding: 14px 16px; border-radius: var(--radius-md, 14px); border: 1px solid var(--line); background: var(--surface-raised); scroll-margin: 90px; min-width: 0; }
+.thread-item[data-kind='note'] { background: var(--surface); border-style: dashed; border-color: var(--line-strong); }
+.thread-item[data-removed] { padding-block: 10px; background: transparent; }
+.thread-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; }
+.thread-head b { font-weight: 600; }
+.thread-head .when { color: var(--ink-muted); font-size: 12px; }
+.thread-head .link-btn { margin-left: auto; padding: 0; font-size: 12px; }
+
+.desk-composer { display: grid; gap: 10px; padding: 14px; border-radius: var(--radius-md, 14px); border: 1px solid var(--line-strong); }
+.desk-composer[data-kind='note'] { background: var(--surface); border-style: dashed; }
+.desk-composer .textarea { width: 100%; min-height: 96px; }
+.desk-composer-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.desk-picked { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.desk-picked li { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 6px 4px 10px; border-radius: var(--radius-full); background: var(--surface); font-size: 12px; overflow-wrap: anywhere; }
+.desk-composer[data-kind='note'] .desk-picked li { background: var(--surface-raised); }
+.desk-picked button { display: inline-flex; border: 0; background: none; color: var(--ink-soft); cursor: pointer; padding: 3px; border-radius: 50%; }
+
+.desk-facts { margin: 0; display: grid; gap: 12px; }
+.desk-facts > div { display: grid; gap: 2px; min-width: 0; }
+.desk-facts dt { font-size: 12px; color: var(--ink-muted); }
+.desk-facts dd { margin: 0; overflow-wrap: anywhere; }
+.desk-events { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; font-size: 13px; }
+.desk-events li { display: grid; gap: 1px; overflow-wrap: anywhere; }
