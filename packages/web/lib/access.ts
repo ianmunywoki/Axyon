@@ -201,7 +201,7 @@ export const OWNER_ALONE = [
 /** One line for each standard role, shown wherever a role is chosen. */
 export const ROLE_SUMMARY: Record<string, string> = {
   Owner: 'Everything. A few things stay with the company’s owner alone.',
-  Accountant: 'The books: sales, money in and the money accounts, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Not people’s pay.',
+  Accountant: 'The books: sales, money in and the money accounts, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Sees pay runs and salaries, not people’s records.',
   Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant.',
   Purchases: 'Recording supplier bills and adding suppliers, and raising purchase orders. Paying and approving stay with the owner.',
   Storekeeper: 'Receives goods, moves stock and counts it. No approvals and no prices.',

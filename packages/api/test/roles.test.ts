@@ -362,7 +362,7 @@ describe('approval limits: proposed by one person, co-signed by another', () => 
 
   it('starts at KES 250,000, shown to whoever works with journals or limits', async () => {
     const l = await books.c.get(`${base}/approval-limits`);
-    expect(l.body).toMatchObject({ limits: [{ key: 'journal', amount: 25_000_000, recommended: 25_000_000 }, { key: 'asset_capitalisation', amount: 500_000, recommended: 500_000 }], pending: [], history: [], canPropose: true, canCosign: false });
+    expect(l.body).toMatchObject({ limits: [{ key: 'journal', amount: 25_000_000, recommended: 25_000_000 }, { key: 'asset_capitalisation', amount: 500_000, recommended: 500_000 }, { key: 'petty_cash', amount: 500_000, recommended: 500_000 }], pending: [], history: [], canPropose: true, canCosign: false });
     expect((await sales.c.get(`${base}/approval-limits`)).status).toBe(403);
     expect((await books.c.post(`${base}/journals`, journal(30_000_000))).status).toBe(202);
   });

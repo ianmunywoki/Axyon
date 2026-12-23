@@ -74,7 +74,6 @@ $$;
 -- places where the document is found from the entry instead.
 create index journal_entries_source on journal_entries (company_id, source_type, source_id);
 create index arrival_allocations_entry on arrival_allocations (company_id, journal_entry_id);
-create index stock_movements_entry on stock_movements (company_id, journal_entry_id) where journal_entry_id is not null;
 create index wht_certificates_entry on wht_certificates (company_id, journal_entry_id);
 create index journal_requests_entry on journal_requests (company_id, entry_id) where entry_id is not null;
 create index capitalised_bill_lines_entry on capitalised_bill_lines (company_id, journal_entry_id) where journal_entry_id is not null;
@@ -140,11 +139,15 @@ declare
   debits bigint;
   credits bigint;
 begin
-  -- An entry with no lines never reached 0001's balance check, which fires on lines.
+  -- An entry with no lines never reached 0001's balance check, which fires on lines. The rules below
+  -- compare totals, so balance is settled first, in 0001's own words.
   select count(*), coalesce(sum(l.debit_minor), 0), coalesce(sum(l.credit_minor), 0) into line_count, debits, credits
     from journal_lines l where l.entry_id = new.id and l.company_id = new.company_id;
-  if line_count < 2 or debits <> credits then
-    raise exception 'Axyon: journal entry % needs at least two lines that balance', new.id using errcode = 'P0002';
+  if line_count < 2 then
+    raise exception 'Axyon: journal entry % needs at least two lines', new.id using errcode = 'P0002';
+  end if;
+  if debits <> credits then
+    raise exception 'Axyon: journal entry % is unbalanced (debits %, credits %)', new.id, debits, credits using errcode = 'P0002';
   end if;
 
   rule := to_regprocedure(format('public.journal_rule_%s(public.journal_entries)', new.source_type));
@@ -519,14 +522,18 @@ begin
 end $$;
 
 /**
- * `stock`: goods moved with a value, or a bill's price differences against its order.
- *   - With movements (0028): every movement that names this entry is of one document, the one the
- *     entry names, written by this person, and the entry moves exactly their value. The grant is
- *     the document's: a goods received note inventory:create, a sale invoices:create, a return
- *     invoices:edit, a count or adjustment inventory:approve, opening stock the owner. A goods
- *     received note and an approved count point back at the entry themselves.
- *   - With none: a bill recorded now from a purchase order by this person (bills:create), once.
- *     The difference is worked out from the order's prices line by line and is not re-computed here.
+ * `stock`: the value of goods moved (0028), or a bill's price differences against its order. One
+ * entry per document, in the name of the person writing it.
+ *   - Goods moved: the entry names the document its movements name (a goods received note, an
+ *     invoice, a credit note, a count, or opening stock). Every movement of that document is
+ *     written in this transaction by this person, and what the entry adds to the stock accounts
+ *     of the items moved is exactly what the movements add to their value. The grant is the
+ *     document's: a goods received note inventory:create, a sale invoices:create, a return
+ *     invoices:edit, a count or adjustment inventory:approve, opening stock the owner alone. A
+ *     goods received note and an approved count point back at the entry themselves.
+ *   - No movements under that id: a bill recorded now from a purchase order by this person
+ *     (bills:create). The difference is worked out from the order's prices line by line and is
+ *     not re-computed here.
  */
 create or replace function journal_rule_stock(e journal_entries) returns void
 language plpgsql stable set search_path = public, pg_temp as $$
@@ -543,26 +550,27 @@ begin
   if me is null then
     raise exception 'Stock is moved by a person' using errcode = '42501';
   end if;
-  if e.prepared_by is distinct from me or e.approved_by is not null then
-    raise exception 'Axyon: a stock entry is in the name of the person moving the stock' using errcode = '23514';
+  if e.prepared_by is distinct from me or e.approved_by is not null
+     or exists (select 1 from journal_entries x where x.company_id = e.company_id and x.source_type = 'stock' and x.source_id = e.source_id and x.id <> e.id) then
+    raise exception 'Axyon: a stock entry is the one entry for its document, in the name of the person moving the stock' using errcode = '23514';
   end if;
-  select count(*), count(distinct m.source_type), count(*) filter (where m.source_id is distinct from doc or m.created_by is distinct from me),
-         min(m.source_type), coalesce(sum(abs(m.value_minor)), 0)
+  select count(*), count(distinct m.source_type),
+         count(*) filter (where m.created_by is distinct from me or m.created_at is distinct from now()
+                             or (m.journal_entry_id is not null and m.journal_entry_id <> e.id)),
+         min(m.source_type), coalesce(sum(m.value_minor), 0)
     into moves, sources, strays, src, moved
-    from stock_movements m where m.company_id = e.company_id and m.journal_entry_id = e.id;
+    from stock_movements m
+   where m.company_id = e.company_id and m.source_id = doc
+     and m.source_type = any (array['goods_receipt', 'invoice', 'credit_note', 'count', 'opening']);
   if moves = 0 then
     if not app_can('bills', 'create') then
       raise exception 'Your role does not allow recording bills' using errcode = '42501';
     end if;
     if not exists (select 1 from bills b where b.id = doc and b.company_id = e.company_id and b.purchase_order_id is not null
-                      and b.created_by = me and b.created_at = now())
-       or exists (select 1 from journal_entries x where x.company_id = e.company_id and x.source_type = 'stock' and x.source_id = e.source_id and x.id <> e.id) then
-      raise exception 'Axyon: a stock entry records goods moved now, or once the price differences of a bill recorded now from its order' using errcode = '23514';
+                      and b.created_by = me and b.created_at = now()) then
+      raise exception 'Axyon: a stock entry records goods moved now, or the price differences of a bill recorded now from its order' using errcode = '23514';
     end if;
     return;
-  end if;
-  if sources <> 1 or strays > 0 or journal_total(e.id) <> moved then
-    raise exception 'Axyon: a stock entry records the movements of one document, written now by this person, for their value' using errcode = '23514';
   end if;
   ok := case src
     when 'invoice' then app_can('invoices', 'create')
@@ -574,6 +582,15 @@ begin
   end;
   if not coalesce(ok, false) then
     raise exception 'Your role does not allow this stock movement' using errcode = '42501';
+  end if;
+  if sources <> 1 or strays > 0
+     or moved <> (select coalesce(sum(l.debit_minor - l.credit_minor), 0) from journal_lines l
+                   where l.entry_id = e.id and l.account_code in (
+                     select i.inventory_account from catalogue_items i
+                      where i.company_id = e.company_id and i.id in (
+                        select m.item_id from stock_movements m
+                         where m.company_id = e.company_id and m.source_id = doc and m.source_type = src))) then
+    raise exception 'Axyon: a stock entry records the movements of one document, written now by this person, for their value' using errcode = '23514';
   end if;
   ok := case src
     when 'goods_receipt' then exists (select 1 from goods_receipts g where g.id = doc and g.company_id = e.company_id and g.journal_entry_id = e.id and g.created_by = me)
@@ -755,6 +772,19 @@ begin
   end if;
 end $$;
 
+/**
+ * Reversing a manual journal: the company's owner alone (journals:create). No screen does this
+ * yet; the owner may post the same lines as a journal of their own, so this gives nobody anything
+ * new, and it keeps the link to the entry reversed. (The development seed uses it.)
+ */
+create or replace function journal_reversal_rule_journal(e journal_entries, orig journal_entries) returns void
+language plpgsql stable set search_path = public, pg_temp as $$
+begin
+  if not (app_is_company_owner() and app_can('journals', 'create')) then
+    raise exception 'Only the company owner reverses a journal' using errcode = '42501';
+  end if;
+end $$;
+
 -- `settlement`, `other_receipt`, `bank_charge`, `refund` and `credit_applied` are in the list of
 -- source types and nothing posts them yet. They have no rule, so they are refused, until the part
 -- that first posts one adds its function.
@@ -874,7 +904,8 @@ create trigger period_locks_guard before insert or update on period_locks
 -- the Storekeeper `received` +500 against a goods received note for 10, and an approver
 -- `adjusted` -30 against a count approved earlier. Now, at commit, for the movement's item:
 --   * goods received: the note is written in this transaction by the same person, and the
---     movements for the item add up to the note's quantity and value for it;
+--     movements for the item add up to the note's quantity for it (not its value: goods that fill
+--     a gap left by selling below zero go in at less than the note's value, by design);
 --   * sold: the invoice is issued in this transaction, and the movements add up to what its lines
 --     sell of the item;
 --   * returned: the credit note is issued in this transaction, and no more of the item has come
@@ -887,9 +918,7 @@ create or replace function check_stock_movement_agrees() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 declare
   qty numeric;
-  val bigint;
   doc_qty numeric;
-  doc_val bigint;
   grn goods_receipts;
   inv invoices;
   note credit_notes;
@@ -898,16 +927,16 @@ begin
   if new.source_type not in ('goods_receipt', 'invoice', 'credit_note', 'count') then
     return null;
   end if;
-  select coalesce(sum(m.quantity), 0), coalesce(sum(m.value_minor), 0) into qty, val
+  select coalesce(sum(m.quantity), 0) into qty
     from stock_movements m
    where m.company_id = new.company_id and m.source_type = new.source_type and m.source_id = new.source_id and m.item_id = new.item_id;
 
   if new.source_type = 'goods_receipt' then
     select * into grn from goods_receipts where id = new.source_id and company_id = new.company_id;
-    select coalesce(sum((l->>'quantity')::numeric), 0), coalesce(sum((l->>'value')::bigint), 0) into doc_qty, doc_val
+    select coalesce(sum((l->>'quantity')::numeric), 0) into doc_qty
       from jsonb_array_elements(grn.lines) l where lower(l->>'itemId') = new.item_id::text;
-    if grn.id is null or grn.created_at is distinct from now() or grn.created_by is distinct from new.created_by or qty <> doc_qty or val <> doc_val then
-      raise exception 'Goods go into stock with their goods received note, for the quantity and value it records' using errcode = '23514';
+    if grn.id is null or grn.created_at is distinct from now() or grn.created_by is distinct from new.created_by or qty <> doc_qty then
+      raise exception 'Goods go into stock with their goods received note, for the quantity it records' using errcode = '23514';
     end if;
 
   elsif new.source_type = 'invoice' then
@@ -941,8 +970,10 @@ begin
 end $$;
 
 -- WHEN is evaluated as the movement is written (see the ledger guard above): the schema's owner,
--- for a backfill or a restore, is not held to it.
-create constraint trigger stock_movements_agree after insert on stock_movements
+-- for a backfill or a restore, is not held to it. Triggers on one event fire in name order, so
+-- this one runs after 0028's stock_movements_in_step and stock_movements_source: a movement with
+-- no document at all, or a value out of step, is still refused in 0028's words.
+create constraint trigger stock_movements_with_document after insert on stock_movements
   deferrable initially deferred for each row
   when (not is_schema_admin())
   execute function check_stock_movement_agrees();
