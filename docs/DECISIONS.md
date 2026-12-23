@@ -1619,6 +1619,8 @@ The columns SD-2, SD-4 and the portal will fill (due times, breach flags, `pause
 | Request | whoever sees it | `desk:create` or the assignee, until closed | whoever added it, or `desk:edit` |
 | Message | whoever sees the request, unless removed | its author, until closed; five each | whoever added it, or `desk:edit` |
 
+Once the request is closed, only `desk:edit` removes a file.
+
 **Grants**: Support agent (new) `desk:view`, `create`, `edit`, `clients:view`; Project manager `desk:view`; Owner all. Insert-only backfill.
 
 **Routes** (under `/v1/companies/:companyId/desk`)
@@ -1647,7 +1649,7 @@ The columns SD-2, SD-4 and the portal will fill (due times, breach flags, `pause
 
 - **The database gives the number, not the API.** The trigger that saves a request takes it, so no statement can choose, skip or repeat one, and a request that fails gives its number back. The API also takes the company's lock, as the design says. The year is Nairobi's.
 - **All times are the database's.** Nobody can backdate a request or a reply, which the targets (SD-2) will be measured against.
-- **Closed is final.** Nothing is written, added or changed after it, except that a message can still be removed. Resolved can be reopened. The page says so before closing.
+- **Closed is final.** Nothing is written, added or changed after it, except that `desk:edit` can still remove a message or a file. Resolved can be reopened. The page says so before closing.
 - **What was asked never changes.** The subject can be corrected, and the old one stays in the history. The description can't be edited at all.
 - **Whoever a request is assigned to can answer it**, write notes and add files, whatever their role. Changing its status, assignee or details needs `desk:edit`. Whoever only raised one reads it.
 - **An assignee sees the client's and contact's names.** The contact's job title, email and phone need `clients:view`.
@@ -1667,6 +1669,18 @@ The columns SD-2, SD-4 and the portal will fill (due times, breach flags, `pause
 - **The first build didn't typecheck**, though its notes said so: Settings › Roles had no name for the help desk. It has one now.
 - **The pages were looked at**, which they had not been. Put right: cramped table rows, labels touching on the clock line on a phone, a client named twice when its contact has no name of their own, an unstyled Details box, no title on a refused request, and a total that didn't say why it differed from the sentence above it.
 - A merge into a request the reader can't see now says "another request".
+
+### Review and fixes
+
+One independent security review of `7907378` (23 Dec 2026): Critical 0, High 0, Medium 0, Low 8, "merge as is". Fixed in `0044` itself, each with a test:
+
+- **L2.** The counter of requests is readable only with `desk:create` or `desk:view`.
+- **L3 and L5.** The app role can't name the id of a request or a message; the database gives it. So no insert can use up a number, or tell whether an id exists in another company.
+- **L4.** The one change allowed without `desk:edit` is allowed only until the first reply is timed. After that not even `updated_at` moves.
+- **L6.** A removed message's words leave `ticket_messages` for `ticket_removed_words`, which no role of the app can read. They are kept as the record of what was removed. A closed request keeps its files, but for `desk:edit`.
+- **L7.** Characters that turn text round or hide in it are taken out by the API and refused by the database. The joiners that emoji and some scripts need stay. Typed text on the help desk's pages keeps its direction to itself.
+- **L8.** 20 replies and notes a minute for each person in a company, in the same limiter as uploads and reports.
+- **L1** (a right to make temporary tables, which `bootstrap.sql` takes away and nothing checks) is about the whole base and is fixed in its own change.
 
 ### Different from the design, section 4
 

@@ -21,6 +21,14 @@ begin;
 
 -- ------------------------------------------------------------------ tables
 
+-- Characters that can't be seen but change how text reads: they turn its direction round ("gpj.exe" shown
+-- as "exe.jpg"), or hide inside a word. Refused in everything written here. The joiners that emoji and
+-- some scripts need (U+200C, U+200D) are ordinary text.
+create or replace function has_hidden_characters(p text) returns boolean
+language sql immutable as $$
+  select p ~ '[\u00AD\u061C\u180E\u200B\u200E\u200F\u2028-\u202E\u2060-\u2069\uFEFF]'
+$$;
+
 -- The last request number of each year. It moves only when a request is made (keep_ticket, below).
 create table desk_counters (
   company_id  uuid not null references companies(id),
@@ -37,16 +45,18 @@ create table tickets (
   number                 text not null check (number = 'TKT-' || year || '-' || lpad(seq::text, greatest(4, length(seq::text)), '0')),
   client_id              uuid,
   contact_id             uuid,
-  subject                text not null check (length(btrim(subject)) > 0 and length(subject) <= 200 and subject !~ '[[:cntrl:]]'),
+  subject                text not null check (length(btrim(subject)) > 0 and length(subject) <= 200 and subject !~ '[[:cntrl:]]'
+                                                 and not has_hidden_characters(subject)),
   -- What was asked, as it was asked: plain text, never changed.
   description            text check (description is null or (length(btrim(description)) > 0 and length(description) <= 10000
-                                                             and description !~ '[\u0001-\u0008\u000B-\u001F\u007F]')),
+                                                             and description !~ '[\u0001-\u0008\u000B-\u001F\u007F]'
+                                                             and not has_hidden_characters(description))),
   source                 text not null default 'staff' check (source in ('staff', 'portal', 'email')),
   priority               text not null default 'normal' check (priority in ('low', 'normal', 'high', 'urgent')),
   status                 text not null default 'new' check (status in ('new', 'open', 'waiting_client', 'resolved', 'closed')),
   assignee_id            uuid,
-  group_name             text check (group_name is null or (length(btrim(group_name)) > 0 and length(group_name) <= 60 and group_name !~ '[[:cntrl:]]')),
-  category               text check (category is null or (length(btrim(category)) > 0 and length(category) <= 60 and category !~ '[[:cntrl:]]')),
+  group_name             text check (group_name is null or (length(btrim(group_name)) > 0 and length(group_name) <= 60 and group_name !~ '[[:cntrl:]]' and not has_hidden_characters(group_name))),
+  category               text check (category is null or (length(btrim(category)) > 0 and length(category) <= 60 and category !~ '[[:cntrl:]]' and not has_hidden_characters(category))),
   merged_into            uuid,
   opened_at              timestamptz not null default now(),
   first_responded_at     timestamptz,
@@ -92,7 +102,9 @@ create table ticket_messages (
   company_id             uuid not null references companies(id),
   ticket_id              uuid not null,
   kind                   text not null check (kind in ('reply', 'note', 'client', 'system')),
-  body                   text not null check (length(btrim(body)) > 0 and length(body) <= 10000 and body !~ '[\u0001-\u0008\u000B-\u001F\u007F]'),
+  -- Empty once the message is removed: the words move to ticket_removed_words.
+  body                   text check (body is null or (length(btrim(body)) > 0 and length(body) <= 10000
+                                                      and body !~ '[\u0001-\u0008\u000B-\u001F\u007F]' and not has_hidden_characters(body))),
   author_user_id         uuid references users(id),
   author_portal_user_id  uuid,
   created_at             timestamptz not null default now(),
@@ -104,9 +116,18 @@ create table ticket_messages (
            when 'client' then author_user_id is null and author_portal_user_id is not null
            when 'system' then author_user_id is null and author_portal_user_id is null
            else author_user_id is not null and author_portal_user_id is null end),
-  check ((removed_at is null) = (removed_by is null))
+  check ((removed_at is null) = (removed_by is null)),
+  check ((removed_at is null) = (body is not null))
 );
 create index ticket_messages_ticket on ticket_messages (company_id, ticket_id, created_at);
+
+-- What a removed message said, kept as the record of what was removed. No role of the app's can read it.
+create table ticket_removed_words (
+  message_id  uuid primary key,
+  company_id  uuid not null references companies(id),
+  body        text not null,
+  foreign key (message_id, company_id) references ticket_messages (id, company_id)
+);
 
 create table ticket_events (
   id          uuid primary key default gen_random_uuid(),
@@ -130,8 +151,10 @@ create index ticket_events_ticket on ticket_events (company_id, ticket_id, seq);
 
 alter table desk_counters enable row level security;
 alter table desk_counters force row level security;
+-- The last number says how many requests there are: for people who raise or see them, not every member.
 create policy company_isolation on desk_counters
-  using (company_id = app_company_id()) with check (company_id = app_company_id());
+  using (company_id = app_company_id() and (app_can('desk', 'create') or app_can('desk', 'view')))
+  with check (company_id = app_company_id() and (app_can('desk', 'create') or app_can('desk', 'view')));
 
 -- A person's scope is here, not only in the API: everything with desk:view, or what is theirs.
 alter table tickets enable row level security;
@@ -153,26 +176,35 @@ create policy company_isolation on ticket_events
   using (company_id = app_company_id() and exists (select 1 from tickets t where t.id = ticket_events.ticket_id))
   with check (company_id = app_company_id() and exists (select 1 from tickets t where t.id = ticket_events.ticket_id));
 
+alter table ticket_removed_words enable row level security;
+alter table ticket_removed_words force row level security;
+create policy company_isolation on ticket_removed_words
+  using (company_id = app_company_id()) with check (company_id = app_company_id());
+
 grant select on desk_counters, tickets, ticket_messages, ticket_events to axyon_app;
 -- The counter's and the events' rows are written by triggers, which run as whoever caused them; their
 -- guards refuse every other writer.
 grant insert, update (last) on desk_counters to axyon_app;
 grant insert (company_id, ticket_id, kind, field, from_value, to_value, actor_id) on ticket_events to axyon_app;
-grant insert (id, company_id, client_id, contact_id, subject, description, source, priority, assignee_id, group_name, category, created_by) on tickets to axyon_app;
+-- The database gives the id: whoever could name one could learn whether it exists in another company, and
+-- an insert that then does nothing would use up a number.
+grant insert (company_id, client_id, contact_id, subject, description, source, priority, assignee_id, group_name, category, created_by) on tickets to axyon_app;
 grant update (subject, priority, status, assignee_id, group_name, category, client_id, contact_id, merged_into) on tickets to axyon_app;
-grant insert (id, company_id, ticket_id, kind, body, author_user_id) on ticket_messages to axyon_app;
+grant insert (company_id, ticket_id, kind, body, author_user_id) on ticket_messages to axyon_app;
+-- Written by the guard on messages alone (guard_removed_words), and read by nobody.
+grant insert (message_id, company_id, body) on ticket_removed_words to axyon_app;
 grant update (removed_at, removed_by) on ticket_messages to axyon_app;
 
 create trigger desk_counters_no_truncate before truncate on desk_counters for each statement execute function forbid_change();
 create trigger tickets_no_truncate before truncate on tickets for each statement execute function forbid_change();
 create trigger ticket_messages_no_truncate before truncate on ticket_messages for each statement execute function forbid_change();
+create trigger ticket_removed_words_no_truncate before truncate on ticket_removed_words for each statement execute function forbid_change();
 create trigger ticket_events_no_truncate before truncate on ticket_events for each statement execute function forbid_change();
 
 -- ------------------------------------------------------------------ guards
 
 -- A counter starts at 1 and goes up one at a time, and only from inside the trigger that numbers a
--- request, so no number is used twice. (An insert that says "on conflict do nothing" and does nothing
--- still uses one: a gap, never a repeat. Axyon makes no such insert.)
+-- request, so no number is skipped or used twice.
 create or replace function guard_desk_counter() returns trigger
 language plpgsql as $$
 begin
@@ -208,7 +240,7 @@ begin
     -- One change is allowed without desk:edit: a request that has been answered has its first reply
     -- timed (keep_ticket), and becomes open if it was new. It is what answering does
     -- (record_first_reply), and says nothing the reply doesn't.
-    if (new.status = old.status or (old.status = 'new' and new.status = 'open'))
+    if old.first_responded_at is null and (new.status = old.status or (old.status = 'new' and new.status = 'open'))
        and (new.subject, new.priority, new.assignee_id, new.group_name, new.category, new.client_id, new.contact_id, new.merged_into)
            is not distinct from
            (old.subject, old.priority, old.assignee_id, old.group_name, old.category, old.client_id, old.contact_id, old.merged_into)
@@ -350,6 +382,10 @@ begin
     raise exception 'This message has already been removed' using errcode = 'P0001';
   end if;
   if is_schema_admin() then
+    if new.removed_at is not null then
+      insert into ticket_removed_words (message_id, company_id, body) values (old.id, old.company_id, old.body);
+      new.body := null;
+    end if;
     return new;
   end if;
   if not app_can('desk', 'edit') then
@@ -359,8 +395,22 @@ begin
     raise exception 'A message is removed in your own name' using errcode = '42501';
   end if;
   new.removed_at := now();
+  -- Its words go out of everyone's reach, in the database too.
+  insert into ticket_removed_words (message_id, company_id, body) values (old.id, old.company_id, old.body);
+  new.body := null;
   return new;
 end $$;
+
+create or replace function guard_removed_words() returns trigger
+language plpgsql as $$
+begin
+  if not is_schema_admin() and pg_trigger_depth() < 2 then
+    raise exception 'Kept by Axyon when a message is removed' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+create trigger ticket_removed_words_guard before insert on ticket_removed_words for each row execute function guard_removed_words();
+create trigger ticket_removed_words_append_only before update or delete on ticket_removed_words for each row execute function forbid_change();
 create trigger ticket_messages_guard before insert or update on ticket_messages for each row execute function guard_ticket_message();
 
 -- Answering a new request opens it. keep_ticket stamps the first reply.
@@ -444,6 +494,26 @@ alter table attachments
   add constraint attachments_ticket_message foreign key (ticket_message_id, company_id) references ticket_messages (id, company_id);
 create index attachments_ticket on attachments (company_id, ticket_id) where ticket_id is not null;
 create index attachments_ticket_message on attachments (company_id, ticket_message_id) where ticket_message_id is not null;
+
+-- A closed request keeps its files: from then on only desk:edit removes one, as with a message. A trigger
+-- of its own, so guard_attachment_update stays as it is.
+create or replace function guard_ticket_file_removal() returns trigger
+language plpgsql as $$
+begin
+  if is_schema_admin() or app_can('desk', 'edit') then
+    return new;
+  end if;
+  if not exists (
+    select 1 from tickets t
+     where t.status <> 'closed'
+       and t.id = coalesce(old.ticket_id, (select m.ticket_id from ticket_messages m where m.id = old.ticket_message_id))) then
+    raise exception 'A closed request keeps its files' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+create trigger attachments_ticket_removal before update of deleted_at on attachments for each row
+  when (coalesce(old.ticket_id, old.ticket_message_id) is not null and new.deleted_at is distinct from old.deleted_at)
+  execute function guard_ticket_file_removal();
 
 -- The three functions of 0030, whose bodies it left for this part to widen. Only the ticket lines are
 -- new. The policies that call them, and guard_attachment_update, stay as they are.

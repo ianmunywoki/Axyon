@@ -1,5 +1,4 @@
 import type { Sql } from '../db.js';
-import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, tooMany } from '../errors.js';
 import { audit, lockCompany } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -35,12 +34,15 @@ const LIST_LIMIT = 500;
 
 // ------------------------------------------------------------------- input
 
+/** Characters that can't be seen but turn text round or hide in it. Taken out; the database refuses them (has_hidden_characters, 0044). */
+const HIDDEN = /[\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
 /** One line of text: control characters become spaces. */
 function line(value: unknown, max: number, label: string): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') throw badRequest('INVALID_FIELD', `${label} must be text`);
   // eslint-disable-next-line no-control-regex
-  const s = value.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+  const s = value.replace(HIDDEN, '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
   if (s.length > max) throw badRequest('TOO_LONG', `${label} is too long (keep it under ${max} characters)`);
   return s || null;
 }
@@ -52,7 +54,7 @@ function text(value: unknown, label: string): string | null {
   // Refused before the clean-up reads it.
   if (value.length > TEXT_MAX * 2) throw badRequest('TOO_LONG', `${label} is too long (keep it under 10,000 characters)`);
   // eslint-disable-next-line no-control-regex
-  const s = value.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+  const s = value.replace(HIDDEN, '').replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
   if (s.length > TEXT_MAX) throw badRequest('TOO_LONG', `${label} is too long (keep it under 10,000 characters)`);
   return s || null;
 }
@@ -165,7 +167,7 @@ export async function assignable(sql: Sql, actor: Actor) {
   return { people: rows };
 }
 
-interface MessageRow { id: string; kind: 'reply' | 'note' | 'client' | 'system'; body: string; author_user_id: string | null; author: string | null; created_at: Date; removed_at: Date | null; remover: string | null }
+interface MessageRow { id: string; kind: 'reply' | 'note' | 'client' | 'system'; body: string | null; author_user_id: string | null; author: string | null; created_at: Date; removed_at: Date | null; remover: string | null }
 interface EventRow { kind: string; field: string | null; from_value: string | null; to_value: string | null; actor_id: string | null; actor: string | null; at: Date }
 
 /** One request with its conversation and what has happened to it. */
@@ -210,8 +212,8 @@ export async function getRequest(sql: Sql, actor: Actor, id: string) {
     messages: messages.map((m) => ({
       id: m.id,
       kind: m.kind,
-      // A removed message keeps its place, not its words.
-      body: m.removed_at ? null : m.body,
+      // A removed message keeps its place, not its words (the database has already put them away).
+      body: m.body,
       author: m.author_user_id ? { id: m.author_user_id, name: m.author ?? 'Someone who has left' } : null,
       at: iso(m.created_at)!,
       removed: m.removed_at ? { at: iso(m.removed_at)!, by: m.remover ?? 'Someone who has left' } : null,
@@ -256,7 +258,7 @@ export interface RequestInput {
 }
 
 /** Raise a request. The number and the time are the database's. */
-export async function createRequest(sql: Sql, deps: Deps, actor: Actor, input: RequestInput) {
+export async function createRequest(sql: Sql, actor: Actor, input: RequestInput) {
   assertCan(actor, 'desk', 'create');
   const i = input ?? {};
   const assignee = assigneeId(i.assigneeId);
@@ -277,12 +279,12 @@ export async function createRequest(sql: Sql, deps: Deps, actor: Actor, input: R
   const { rows: lately } = await sql.query<{ n: number }>(`select count(*)::int as n from tickets where created_by = $1::uuid and created_at > now() - interval '1 hour'`, [actor.userId]);
   if (lately[0]!.n >= REQUESTS_PER_HOUR) throw tooMany(`You’ve raised ${REQUESTS_PER_HOUR} requests in the last hour, the most one person can. Try again later.`);
 
-  const id = deps.newId();
-  await sql.query(
-    `insert into tickets (id, company_id, client_id, contact_id, subject, description, source, priority, assignee_id, group_name, category, created_by)
-     values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, 'staff', $7, $8::uuid, $9, $10, $11::uuid)`,
-    [id, actor.companyId, client, contact, subject, description, priority, assignee, group, category, actor.userId],
+  const { rows: [row] } = await sql.query<{ id: string }>(
+    `insert into tickets (company_id, client_id, contact_id, subject, description, source, priority, assignee_id, group_name, category, created_by)
+     values ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'staff', $6, $7::uuid, $8, $9, $10::uuid) returning id`,
+    [actor.companyId, client, contact, subject, description, priority, assignee, group, category, actor.userId],
   );
+  const id = row!.id;
   const made = await getRequest(sql, actor, id);
   await audit(sql, actor, 'request.raised', 'ticket', id, { number: made.request.number, priority, clientId: client, assigneeId: assignee });
   return made;
@@ -368,7 +370,7 @@ export async function mergeRequest(sql: Sql, actor: Actor, id: string, input: { 
 }
 
 /** Answer the client, or leave a note for staff. The first reply opens a new request (in the database). */
-export async function addMessage(sql: Sql, deps: Deps, actor: Actor, id: string, input: { kind?: unknown; body?: unknown }) {
+export async function addMessage(sql: Sql, actor: Actor, id: string, input: { kind?: unknown; body?: unknown }) {
   const r = await ticketRow(sql, id, true);
   if (!answers(actor, r)) throw forbidden('You can see this request but not answer it. Ask for it to be assigned to you.');
   // No default: a note sent as a reply by mistake can't be taken back.
@@ -377,11 +379,11 @@ export async function addMessage(sql: Sql, deps: Deps, actor: Actor, id: string,
   const body = text(input?.body, 'The message');
   if (!body) throw badRequest('INVALID_MESSAGE', 'Write something first');
   if (r.status === 'closed') throw conflict('REQUEST_CLOSED', `${r.number} is closed and takes no more messages. Raise a new request instead.`);
-  const messageId = deps.newId();
-  await sql.query(
-    `insert into ticket_messages (id, company_id, ticket_id, kind, body, author_user_id) values ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::uuid)`,
-    [messageId, actor.companyId, r.id, kind, body, actor.userId],
+  const { rows: [row] } = await sql.query<{ id: string }>(
+    `insert into ticket_messages (company_id, ticket_id, kind, body, author_user_id) values ($1::uuid, $2::uuid, $3, $4, $5::uuid) returning id`,
+    [actor.companyId, r.id, kind, body, actor.userId],
   );
+  const messageId = row!.id;
   // The kind, never the words.
   await audit(sql, actor, kind === 'reply' ? 'request.replied' : 'request.noted', 'ticket', r.id, { number: r.number, messageId });
   return { messageId, ...(await getRequest(sql, actor, r.id)) };

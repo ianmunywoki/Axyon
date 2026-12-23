@@ -78,7 +78,7 @@ export default function RequestPage() {
       <div className="stack" style={{ gap: 6 }}>
         <BackLink fallback={list} name={r.number} />
         <div className="row-between">
-          <h1 className="title" style={{ overflowWrap: 'anywhere' }}>{r.subject}</h1>
+          <h1 className="title desk-title" style={{ overflowWrap: 'anywhere' }}>{r.subject}</h1>
           {can.edit && !editing && <button className="btn btn-ghost" onClick={() => setEditing(true)}>Edit</button>}
         </div>
         <div className="row" style={{ flexWrap: 'wrap' }}>

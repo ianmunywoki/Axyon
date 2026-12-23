@@ -12,7 +12,7 @@ describe.skipIf(!RACE_PG_URL)('the help desk, used by several at once', () => {
   let companyId: string;
   let userId: string;
   const act = <T>(fn: (sql: Sql, a: Actor) => Promise<T>) => db.deps.db.run('axyon_app', { companyId, userId }, async (sql) => fn(sql, await loadActor(sql, companyId, userId)));
-  const raise = (subject = 'x') => act((sql, a) => createRequest(sql, db.deps, a, { subject })).then((r) => r.request);
+  const raise = (subject = 'x') => act((sql, a) => createRequest(sql, a, { subject })).then((r) => r.request);
   const older = () => db.pool.query(`update tickets set created_at = created_at - interval '2 hours'`);
 
   beforeAll(async () => {
@@ -44,7 +44,7 @@ describe.skipIf(!RACE_PG_URL)('the help desk, used by several at once', () => {
       const r = await raise();
       const results = await Promise.allSettled([
         act((sql, a) => moveRequest(sql, a, r.id, { status: 'closed' })),
-        ...[1, 2, 3].map((n) => act((sql, a) => addMessage(sql, db.deps, a, r.id, { kind: 'reply', body: `Reply ${n}` }))),
+        ...[1, 2, 3].map((n) => act((sql, a) => addMessage(sql, a, r.id, { kind: 'reply', body: `Reply ${n}` }))),
       ]);
       for (const x of results) if (x.status === 'rejected') expect(x.reason).toMatchObject({ code: 'REQUEST_CLOSED' });
       const seen = await act((sql, a) => getRequest(sql, a, r.id));

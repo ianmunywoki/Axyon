@@ -56,7 +56,7 @@ export async function addDeskSamples(ctx: SeedContext): Promise<boolean> {
     const { request } = await act(id.owner, async (sql, a) => {
       const { contacts } = await listContacts(sql, a, client.id);
       const asker = contacts.find((c) => c.gets.includes('tickets')) ?? contacts[0];
-      return createRequest(sql, ctx.deps, a, {
+      return createRequest(sql, a, {
         subject: s.subject, description: s.description, clientId: client.id, contactId: asker?.id ?? null, priority: s.priority, category: s.category, group: s.group ?? null,
       });
     });
@@ -69,7 +69,7 @@ export async function addDeskSamples(ctx: SeedContext): Promise<boolean> {
       const messageId = await act(id[who], async (sql, a) => {
         if ('assign' in what) await assignRequest(sql, a, request.id, { assigneeId: id[what.assign] });
         else if ('status' in what) await moveRequest(sql, a, request.id, { status: what.status });
-        else return (await addMessage(sql, ctx.deps, a, request.id, 'reply' in what ? { kind: 'reply', body: what.reply } : { kind: 'note', body: what.note })).messageId;
+        else return (await addMessage(sql, a, request.id, 'reply' in what ? { kind: 'reply', body: what.reply } : { kind: 'note', body: what.note })).messageId;
         return undefined;
       });
       const total = await eventsSoFar();
