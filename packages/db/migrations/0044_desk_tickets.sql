@@ -171,7 +171,8 @@ create trigger ticket_events_no_truncate before truncate on ticket_events for ea
 -- ------------------------------------------------------------------ guards
 
 -- A counter starts at 1 and goes up one at a time, and only from inside the trigger that numbers a
--- request, so no number is skipped or used twice.
+-- request, so no number is used twice. (An insert that says "on conflict do nothing" and does nothing
+-- still uses one: a gap, never a repeat. Axyon makes no such insert.)
 create or replace function guard_desk_counter() returns trigger
 language plpgsql as $$
 begin
@@ -204,9 +205,10 @@ begin
       raise exception 'Your role does not allow assigning requests' using errcode = '42501';
     end if;
   elsif not app_can('desk', 'edit') then
-    -- One change is allowed without desk:edit: a new request that has been answered becomes open. It
-    -- is what answering does (record_first_reply), and says nothing the reply doesn't.
-    if old.status = 'new' and new.status = 'open'
+    -- One change is allowed without desk:edit: a request that has been answered has its first reply
+    -- timed (keep_ticket), and becomes open if it was new. It is what answering does
+    -- (record_first_reply), and says nothing the reply doesn't.
+    if (new.status = old.status or (old.status = 'new' and new.status = 'open'))
        and (new.subject, new.priority, new.assignee_id, new.group_name, new.category, new.client_id, new.contact_id, new.merged_into)
            is not distinct from
            (old.subject, old.priority, old.assignee_id, old.group_name, old.category, old.client_id, old.contact_id, old.merged_into)

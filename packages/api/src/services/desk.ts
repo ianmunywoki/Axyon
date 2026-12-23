@@ -139,9 +139,9 @@ async function holdOpen(sql: Sql, id: string): Promise<Row> {
  * first). At most 500, and `more` says when there are others.
  */
 export async function listRequests(sql: Sql, actor: Actor, q: { show?: unknown }) {
+  if (!(await seesRequests(sql, actor)).any) throw forbidden('Your role does not show clients’ requests, and none is assigned to you.');
   const show = q.show ?? 'open';
   if (show !== 'open' && show !== 'closed') throw badRequest('INVALID_FILTER', 'Show open or closed requests');
-  if (!(await seesRequests(sql, actor)).any) throw forbidden('Your role does not show clients’ requests, and none is assigned to you.');
   const { rows } = await sql.query<Row>(
     `${SELECT} where t.status ${show === 'open' ? '<>' : '='} 'closed' order by ${show === 'open' ? 't.opened_at' : 't.closed_at desc'}, t.id limit ${LIST_LIMIT + 1}`,
   );
@@ -181,12 +181,12 @@ export async function getRequest(sql: Sql, actor: Actor, id: string) {
   const { rows: events } = await sql.query<EventRow>(
     `select e.kind, e.field, e.actor_id, u.display_name as actor, e.at,
             case when e.kind = 'assignment' then (select display_name from users where id = e.from_value::uuid)
-                 when e.kind = 'merged' then (select number from tickets where id = e.from_value::uuid)
+                 when e.kind = 'merged' and e.from_value is not null then coalesce((select number from tickets where id = e.from_value::uuid), 'another request')
                  when e.field = 'client' then (select name from clients where id = e.from_value::uuid)
                  when e.field = 'contact' then (select name from client_contacts where id = e.from_value::uuid)
                  else e.from_value end as from_value,
             case when e.kind = 'assignment' then (select display_name from users where id = e.to_value::uuid)
-                 when e.kind = 'merged' then (select number from tickets where id = e.to_value::uuid)
+                 when e.kind = 'merged' and e.to_value is not null then coalesce((select number from tickets where id = e.to_value::uuid), 'another request')
                  when e.field = 'client' then (select name from clients where id = e.to_value::uuid)
                  when e.field = 'contact' then (select name from client_contacts where id = e.to_value::uuid)
                  else e.to_value end as to_value
