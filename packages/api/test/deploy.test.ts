@@ -112,6 +112,27 @@ describe('migration files', () => {
     expect(() => loadMigrations([{ name: '9_x.sql', sql: '' }])).toThrow(/must look like/);
     expect(() => loadMigrations([{ name: '0009_a.sql', sql: '' }, { name: '0009_b.sql', sql: '' }])).toThrow(/share the number 0009/);
   });
+
+  it('takes a lettered number between two plain ones, and nothing looser', () => {
+    // 0029a_ledger_guard.sql had to run after wave 1's 0029 and before wave 2's 0030 (docs/DECISIONS.md, 23 Dec 2026).
+    const between = loadMigrations([{ name: '0030_b.sql', sql: '' }, { name: '0029a_x.sql', sql: '' }, { name: '0029_a.sql', sql: '' }, { name: '0029b_y.sql', sql: '' }]);
+    expect(between.map((f) => f.name)).toEqual(['0029_a.sql', '0029a_x.sql', '0029b_y.sql', '0030_b.sql']);
+    expect(() => loadMigrations([{ name: '0029a_x.sql', sql: '' }, { name: '0029a_y.sql', sql: '' }])).toThrow(/share the number 0029a/);
+    for (const bad of ['0029A_x.sql', '0029ab_x.sql', '029a_x.sql', '0029a-x.sql', '0029a_.sql', '0029_x.SQL', 'a0029_x.sql']) {
+      expect(() => loadMigrations([{ name: bad, sql: '' }]), bad).toThrow(/must look like/);
+    }
+    // The files of this build are in the order the database must get them, and the plan agrees.
+    const names = loadMigrations().map((f) => f.name);
+    expect(names).toEqual([...names].sort());
+    expect(names.indexOf('0029a_ledger_guard.sql')).toBe(names.indexOf('0029_assets.sql') + 1);
+    const plan = planMigrations(loadMigrations(), loadMigrations().filter((f) => f.name <= '0029_assets.sql').map((f) => ({ name: f.name, checksum: f.checksum })));
+    expect(plan.pending[0]!.name).toBe('0029a_ledger_guard.sql');
+    expect(plan.outOfOrder).toEqual([]);
+    // Applied after a later number is in: refused, like any other out-of-order file.
+    const late = planMigrations([...loadMigrations(), { name: '0030_next.sql', sql: '', checksum: 'a'.repeat(64) }],
+      [...loadMigrations().filter((f) => f.name !== '0029a_ledger_guard.sql'), { name: '0030_next.sql', sql: '', checksum: 'a'.repeat(64) }].map((f) => ({ name: f.name, checksum: f.checksum })));
+    expect(late.outOfOrder).toEqual(['0029a_ledger_guard.sql']);
+  });
 });
 
 describe('planning', () => {

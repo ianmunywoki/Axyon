@@ -1480,3 +1480,21 @@ Collected from the five parts, without repeats. What this joining did is left ou
   - Approving a purchase order or a count names the version the approver saw. Today a draft changed between reading and approving is approved as changed; the last changer is on record and can't be the approver.
   - A process killed while the seed has the books open leaves them open (L8). Development only; the unlock is in the audit log.
 - **Running it**: PostgreSQL 17 for the whole suite, not only the races. A browser pass over every new page. The CI database image is pinned by hand to the one `deploy/docker-compose.yml` uses: move both together. Theo closes Dependabot's pull requests 40 to 45 once this is merged (41 only in part: PGlite is held).
+
+## 2026-12-23 · The ledger guard, the Accountant's view of pay runs, and petty cash under the co-signed limit (AP-017)
+
+Three controls Ian approved on 23 Dec 2026 (approval AP-017), in one migration, `0029a_ledger_guard.sql`. Built on wave 1's head before it merged (branch `axyon/controls-pre`). This section is filled in as the work goes; what is not yet written here is not yet built.
+
+### The migration's name: `0029a_ledger_guard.sql`
+
+- **Why a letter.** The migration has to run after wave 1's last (`0029_assets.sql`) and before wave 2's first (`0030_…`), because wave 2's migrations register journal source types with the guard it creates. Wave 2 owns 0030 to 0053 and wave 3 0054 to 0066, and nothing that exists is renumbered. No four-digit number is left between 0029 and 0030.
+- **What read migration names, and what was found** (every place was read):
+  - `packages/db/src/index.ts` lists the files with `readdirSync().sort()`: by code unit, so `0029_assets.sql` < `0029a_ledger_guard.sql` < `0030_…` (`_` is 0x5F, `a` is 0x61). Safe as it was.
+  - `packages/api/src/migrator.ts` (the production runner) was the one place that assumed four digits and an underscore: its name rule was `^\d{4}_[a-z0-9_]+\.sql$`, and "two files share a number" compared the first four characters. It would have refused the file. **Changed, as little as possible:** one optional lower-case letter after the digits; the number that must be unique is everything before the first underscore (`0029` and `0029a` are two numbers; two `0029a` files are refused); and the files are sorted by code unit instead of `localeCompare`, so the runner, `packages/db` and `planMigrations` (which already compares with `<`) can never disagree about order. For every name that existed before, the order is the same as it was: four digits decide it.
+  - Applied migrations are tracked by **name** (primary key of `axyon_schema_migrations`, with the file's SHA-256), never by a number parsed out of the name. "Out of order" is `pending name < newest applied name`, by code unit: `0029a` is in order after `0029` and refused if a `0030` is already in, like any other late file.
+  - `packages/api/src/dev-db.ts` tracks by name. The tests apply `migrations()` in order, or filter with `name <= '0027_arrivals.sql'`, `name >= '0023'` and the like: all by code unit, all still right.
+  - `deploy/backup.sh` and `deploy/restore.sh` read `count(*)` and `max(name)` from `axyon_schema_migrations`. The count is what a restore is checked against. `max(name)` is printed as "newest migration" and compared with nothing. Under a linguistic database collation `max(name)` could print `0029_assets.sql` as the newest while `0029a` is the last one in (it cannot once any `0030` is applied). Nothing reads it, so it is left alone.
+  - `docs/DEPLOY.md` describes the runner and names no pattern.
+- **Not chosen.** A free four-digit number after wave 3 (0067) would apply after the migrations that depend on it. The unused 0014 sorts before migrations already applied, which the runner refuses. Changing the runner by one optional letter is the smaller thing.
+- `deploy.test.ts` covers the rule: the lettered name sorts between, two files with the same lettered number are refused, looser names are refused, and a lettered file is refused once a later number is applied.
+
