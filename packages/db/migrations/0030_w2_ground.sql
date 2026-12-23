@@ -63,10 +63,11 @@ language sql immutable as $$
   select e from lower(contact_text(p)) as e where e ~ '^[^[:space:]@,;<>"]+@[^[:space:]@,;<>"]+\.[^[:space:]@,;<>"]+$'
 $$;
 
--- The name a client's main contact goes by when the client has no contact name: the client's own.
+-- The name a client's main contact goes by when the client has no contact name: the client's own,
+-- or plain "Main contact" for a client whose name holds nothing readable (only SQL could have made one).
 create or replace function contact_fallback_name(p_client_name text) returns text
 language sql immutable as $$
-  select btrim(left(contact_text(p_client_name), 120))
+  select coalesce(btrim(left(contact_text(p_client_name), 120)), 'Main contact')
 $$;
 
 -- The backfill, before the triggers below exist, so not one client row is written. FORCE on clients
@@ -102,6 +103,11 @@ begin
   select count(*) into odd from clients c where contact_text(c.email) is not null and contact_email(c.email) is null;
   if odd > 0 then
     raise warning 'Migration 0030: % client(s) have an email that is not one plain address. It stays on the client, and their main contact has none until someone corrects it', odd;
+  end if;
+  select count(*) into odd from clients c
+   where contact_text(c.name) is null and contact_text(c.contact_name) is null and contact_text(c.email) is not null;
+  if odd > 0 then
+    raise warning 'Migration 0030: % client(s) have no readable name. Their main contact is called "Main contact"; the client is left as it is', odd;
   end if;
 
   alter table clients force row level security;

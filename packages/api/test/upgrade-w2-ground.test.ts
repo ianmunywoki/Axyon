@@ -122,6 +122,21 @@ describe('0030: client contacts and files, upgraded over existing clients by an 
     expect(await list()).toMatchObject({ email: 'a@list.example', client_email: 'a@list.example' });
   }, 60_000);
 
+  it('L5: gives a client whose name is only control characters a main contact called "Main contact", and says so', async () => {
+    const files = await at0029([client(1, 8, '\\t', null, 'tab@name.example', null), client(1, 9, '\\t', null, null, null)]);
+    const said: string[] = [];
+    const listening: MigrationClient = { query: (t, p) => pg.query(t, p) as never, exec: (s) => pg.exec(s, { onNotice: (n) => { if (n.severity === 'WARNING') said.push(n.message ?? ''); } }) };
+    const before = await clientsNow();
+    expect((await as('axyon_owner', () => applyMigrations(listening, { files, log: quiet }))).applied).toEqual(['0030_w2_ground.sql']);
+    expect(said).toEqual([expect.stringMatching(/^Migration 0030: 1 client\(s\) have no readable name/)]);
+    expect(await clientsNow()).toEqual(before);
+    const main = async (n: number) => (await pg.query(`select k.name, k.email, c.contact_name from client_contacts k join clients c on c.id = k.client_id where c.id = $1 and k.is_primary`, [CL(1, n)])).rows;
+    expect([await main(8), await main(9)]).toEqual([[{ name: 'Main contact', email: 'tab@name.example', contact_name: null }], []]);
+    // The mirror does the same for one given an email later, and prints nobody.
+    await pg.query(`update clients set email = 'later@name.example' where id = $1`, [CL(1, 9)]);
+    expect(await main(9)).toEqual([{ name: 'Main contact', email: 'later@name.example', contact_name: null }]);
+  }, 60_000);
+
   it('stops, and leaves the database at 0029, when a client would end without its main contact', async () => {
     const files = await at0029();
     // The same migration with its backfill made to miss one client: what the count check is there for.
