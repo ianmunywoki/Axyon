@@ -145,7 +145,7 @@ export interface MatchedLine {
   references: readonly ScopedReference[];
 }
 
-/** What people taught Axyon by confirming. `pattern` must come from memoryPattern(). */
+/** What people taught Axyon by confirming. `pattern` must come from memoryPattern(): for a payer, of payerText, or of the description when there is none; for a charge, of the description. */
 export type MemoryItem =
   | { kind: 'payer'; pattern: string; clientId: string }
   | {
@@ -212,7 +212,8 @@ export type MatchTarget =
 
 /** A closed list. The page turns each into words; the values are what justifies it. */
 export type MatchReason =
-  | { code: 'reference_held'; reference: string; where: 'column' | 'text' }
+  /** payer: only in a field the payer fills in, so it is never proof. */
+  | { code: 'reference_held'; reference: string; where: 'column' | 'text' | 'payer' }
   | { code: 'reference_nearly'; reference: string; seen: string }
   | { code: 'reference_short'; reference: string }
   | { code: 'same_amount'; amount: Minor; currency: string }

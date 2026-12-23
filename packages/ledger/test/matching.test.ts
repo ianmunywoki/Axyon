@@ -58,6 +58,8 @@ describe('step 1: already in the books', () => {
     ['near miss: the reference is right but the text says reversal', { description: 'REVERSAL', references: bk('FT26344ABC12') }, { entries: [entry('e1', { references: bk('FT26344ABC12') })] }, 'strong', 'entry:e1', 'says_reversal'],
     ['near miss: that reference already has its line', { references: bk('FT26344ABC12') }, { entries: [entry('e1', { references: bk('FT26344ABC12') })], matchedLines: [{ id: 'old', moneyAccountId: 'bank', amount: 11_600_000, references: bk('FT26344ABC12') }] }, 'possible', 'entry:e1', 'line_seen_before'],
     ['near miss: two swapped characters in an M-Pesa code', { moneyAccountId: 'mpesa', references: mp('TLA1B2C3D4') }, { entries: [entry('e1', { moneyAccountId: 'mpesa', references: mp('TLA1B23CD4') })] }, 'possible', 'entry:e1', 'reference_nearly'],
+    ['near miss: a code the payer typed as the account', { accountText: 'TLA1B2C3D4' }, { entries: [entry('e1', { references: mp('TLA1B2C3D4') })] }, 'strong', 'entry:e1', 'reference_held'],
+    ['near miss: another payment’s code typed beside the line’s own', { moneyAccountId: 'mpesa', description: 'PAID TLA1B2C3D4', references: mp('TLZ9Y8X7W6') }, { entries: [entry('e1', { moneyAccountId: 'mpesa', references: mp('TLA1B2C3D4') })] }, 'possible', 'entry:e1', 'text_says_otherwise'],
     ['a different M-Pesa code is a different payment', { moneyAccountId: 'mpesa', references: mp('TLA1B2C3D4') }, { entries: [entry('e1', { moneyAccountId: 'mpesa', references: mp('TLZ9Y8X7W6') })] }, 'none'],
     ['the same reference in another scope is not the same', { references: [{ scope: 'wise', value: '99887766' }] }, { entries: [entry('e1', { date: '2026-11-01', references: bk('99887766') })] }, 'none'],
     ['no reference, the only one of its amount in the window', {}, { entries: [entry('e1', { date: '2026-12-07' })] }, 'strong', 'entry:e1', 'same_amount', 'days_apart'],
@@ -101,6 +103,8 @@ describe('step 1: already in the books', () => {
     const c = { invoices: [inv('0041')] };
     expect(run({ references: bk('FT26344ABC12') }, { ...c, entries: [entry('e1', { references: bk('FT26344ABC12') })] })).toMatchObject({ invoicesWithheld: 'already_recorded', suggestions: [{ level: 'certain' }] });
     expect(run({}, { ...c, entries: [entry('e1')] })).toMatchObject({ invoicesWithheld: 'already_recorded', suggestions: [{ level: 'strong' }] });
+    // A code the payer typed cannot hide the invoices.
+    expect(kinds(run({ accountText: 'TLA1B2C3D4' }, { ...c, entries: [entry('e1', { amount: 5_000, references: mp('TLA1B2C3D4') })] }))).toContain('invoice');
     // Not sure it is in the books: invoices are offered, but never above Possible.
     const unsure = run({ description: 'INV-2026-0041' }, { ...c, entries: [entry('e1'), entry('e2')] });
     expect(kinds(unsure)).toContain('invoice');

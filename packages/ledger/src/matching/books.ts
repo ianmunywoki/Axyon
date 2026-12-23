@@ -21,7 +21,8 @@ export const namesCustomer = (r: Reading): boolean => r.invoices.full.size > 0 |
  *
  * CERTAIN here means all of: the line carries a reference the books hold for exactly one movement;
  * the amount is the same to the cent, in the same direction, currency and account; the reference is
- * long enough not to be chance; a bank's own reference is also within the date window, because banks
+ * long enough not to be chance, and stands where the bank or M-Pesa put it, not only in a field the
+ * payer fills in; a bank's own reference is also within the date window, because banks
  * reuse them (a standing order carries the same one each month); and nothing says otherwise (a
  * reversal word, the same reference already matched, another line wanting the same entry).
  */
@@ -30,7 +31,10 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
   const usable = (i: BookItem) => i.moneyAccountId === line.moneyAccountId && i.currency === line.currency
     && Math.sign(i.amount) === Math.sign(line.amount) && !i.ids.some((id) => control.taken.has(claim.entry(id)));
 
-  const hits = new Map<BookItem, { value: string; where: 'column' | 'text'; bank: boolean; proof: boolean }>();
+  const hits = new Map<BookItem, { value: string; where: 'column' | 'text' | 'payer'; bank: boolean; proof: boolean; otherCode?: boolean }>();
+  const codes = r.refs.filter((x) => x.scope === 'mpesa').map((x) => x.value);
+  // The name and account fields hold what the payer chose to type, so a code found only there proves nothing.
+  const byBank = new Set([r.fields[0]!, ...r.fields.slice(3)].flatMap((f) => f.joined.map((j) => j.text)));
   for (const ref of r.refs) {
     for (const item of p.booksByRef.get(ref.value) ?? []) {
       if (usable(item) && item.refs.some((x) => x.scope === ref.scope && x.value === ref.value) && !hits.get(item)?.proof) {
@@ -43,7 +47,12 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
     if (said.length < 8 || !hasDigit(said) || (isDigits(said) && said.length < 10)) continue;
     for (const item of p.booksByRef.get(said) ?? []) {
       if (!usable(item) || hits.get(item)?.proof) continue;
-      hits.set(item, { value: said, where: 'text', bank: item.refs.filter((x) => x.value === said).every((x) => x.scope.startsWith('bank:')), proof: true });
+      const scopes = item.refs.filter((x) => x.value === said).map((x) => x.scope);
+      hits.set(item, {
+        value: said, where: byBank.has(said) ? 'text' : 'payer', proof: true, bank: scopes.every((x) => x.startsWith('bank:')),
+        // The line has an M-Pesa code of its own, and it is not this one.
+        otherCode: scopes.includes('mpesa') && codes.length > 0 && !codes.includes(said),
+      });
     }
   }
 
@@ -69,7 +78,8 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
       }
       const near = !hit.bank || days <= WINDOW_DAYS[r.account.kind];
       reasons.push({ code: 'same_amount', amount: line.amount, currency: line.currency }, near ? { code: 'days_apart', days } : { code: 'outside_window', days });
-      const d = draft(item, hit.proof && near && !r.reversalWord ? 'certain' : 'strong', reasons);
+      const d = draft(item, hit.proof && hit.where !== 'payer' && near && !r.reversalWord ? 'certain' : 'strong', reasons);
+      if (hit.otherCode) hold(d, { code: 'text_says_otherwise' });
       if (hits.size > 1) hold(d, { code: 'several_fit', count: hits.size });
       if (d.level === 'strong') {
         if (!near) d.toRaise = ['day_in_window'];
@@ -79,7 +89,6 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
     return drafts;
   }
 
-  const codes = r.refs.filter((x) => x.scope === 'mpesa').map((x) => x.value);
   // An M-Pesa code in a bank's narration: ten letters and digits, starting with a letter. Other references look like that too.
   const maybeCodes = r.fields.flatMap((f) => f.words).filter((w) => w.length === 10 && hasDigit(w) && hasLetter(w[0]!));
   const fits: { item: BookItem; days: number; payout: boolean; doubt: MatchReason | null }[] = [];
