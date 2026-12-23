@@ -57,7 +57,7 @@ const QUIET_MS = 15_000;
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
-/** Every address of the host, or a MailError if it has none, or if any one of them isn't public. */
+/** Every address of the host, or a MailError if it has none, if any one of them isn't public, or if the name servers don't say. */
 export async function checkedAddresses(host: string, resolve: ResolveHost, permits: (address: string) => boolean = isPublicAddress): Promise<string[]> {
   if (!isMailHost(host)) throw new MailError('setup', 'HOST_NOT_ALLOWED');
   let found: string[];
@@ -66,8 +66,9 @@ export async function checkedAddresses(host: string, resolve: ResolveHost, permi
   } catch {
     throw new MailError('no_answer', 'NO_ANSWER');
   }
-  if (found.length === 0) throw new MailError('no_answer', 'NO_ANSWER');
-  if (!found.every(permits)) throw new MailError('setup', 'HOST_NOT_ALLOWED');
+  // A name with no address and a name that leads inside get the same answer, so nobody can use this to
+  // find out which names exist inside the network.
+  if (found.length === 0 || !found.every(permits)) throw new MailError('setup', 'HOST_NOT_ALLOWED');
   return found;
 }
 

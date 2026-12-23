@@ -107,7 +107,8 @@ describe('the SMTP sender', () => {
     for (const a of [['127.0.0.1'], ['8.8.8.8', '127.0.0.1'], ['::1'], ['::ffff:127.0.0.1'], ['169.254.169.254']]) expect(await outcome(real(a).send(server(465), message)), a.join()).toBe('setup HOST_NOT_ALLOWED');
     expect(await outcome(local(port).send(server(465, '127.0.0.1'), message))).toBe('setup HOST_NOT_ALLOWED');
     expect(await outcome(local(port).send({ ...server(465), port: 25 }, message))).toBe('setup PORT_NOT_ALLOWED');
-    expect(await outcome(real([]).send(server(465), message))).toBe('no_answer NO_ANSWER');
+    // A name with no address reads the same as one that leads inside.
+    expect(await outcome(real([]).send(server(465), message))).toBe('setup HOST_NOT_ALLOWED');
     expect(seen.connections).toBe(0);
   });
 

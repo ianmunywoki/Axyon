@@ -92,9 +92,12 @@ describe('Settings › Email', () => {
     dns.answers.set('inside.duka.co.ke', ['10.0.0.5']).set('mixed.duka.co.ke', ['8.8.8.8', '169.254.169.254']);
     const put = async (more: Record<string, unknown>) => { kit.clock.ms += 7_000; const r = await a.c.put(`${a.base}/settings/email`, { ...SETTINGS, ...more }); return r.status === 200 ? 200 : r.body.error.code; };
     for (const host of ['127.0.0.1', '8.8.8.8', '2130706433', '0x7f.1', '[::1]', 'localhost', 'db', 'postgres.internal', 'printer.local', 'mail.duka.co.ke:25', 'https://mail.duka.co.ke', 'mail.duka.co.ke\r\nX: y']) expect(await put({ host }), host).toBe('INVALID_HOST');
-    expect(await put({ host: 'inside.duka.co.ke' })).toBe('HOST_NOT_ALLOWED');
-    expect(await put({ host: 'mixed.duka.co.ke' })).toBe('HOST_NOT_ALLOWED');
-    expect(await put({ host: 'nowhere.duka.co.ke' })).toBe('HOST_NOT_FOUND');
+    // The same words for a name that leads inside, one that has no address, and one the name server can't answer for (review of pull request 55, L1).
+    dns.answers.set('empty.duka.co.ke', []);
+    const answers = [];
+    for (const host of ['inside', 'mixed', 'empty', 'nowhere']) { kit.clock.ms += 7_000; const r = await a.c.put(`${a.base}/settings/email`, { ...SETTINGS, host: `${host}.duka.co.ke` }); answers.push(JSON.stringify([r.status, r.body])); }
+    expect(new Set(answers).size).toBe(1);
+    expect(answers[0]).toContain('HOST_NOT_USABLE');
     for (const port of [25, 2525, 22, 0, '465', 465.5]) expect(await put({ port }), String(port)).toBe('INVALID_PORT');
     expect(await put({ fromName: 'Duka\r\nBcc: all@client.co.ke' })).toBe('INVALID_TEXT');
     expect(await put({ username: 'me\nRCPT TO:<x@y.co>' })).toBe('INVALID_TEXT');

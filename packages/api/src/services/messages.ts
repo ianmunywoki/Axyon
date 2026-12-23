@@ -222,9 +222,8 @@ export interface MailSettingsInput { mode?: unknown; host?: unknown; port?: unkn
 
 const hostTrouble = (err: unknown) => {
   if (!(err instanceof MailError)) return err;
-  return err.code === 'HOST_NOT_ALLOWED'
-    ? badRequest('HOST_NOT_ALLOWED', 'That mail server isn’t on the public internet, so Axyon can’t use it. Use the name your email provider gives, like mail.example.co.ke')
-    : badRequest('HOST_NOT_FOUND', 'No mail server was found under that name. Check the spelling, or try again in a moment.');
+  // One answer whatever the reason: a name that leads inside is never told from one that doesn't exist.
+  return badRequest('HOST_NOT_USABLE', 'Axyon found no mail server on the public internet under that name. Check the spelling, or try again in a moment.');
 };
 
 /** Work out the settings as they would be saved. The host's addresses are checked by the caller, outside any transaction. */
@@ -301,7 +300,7 @@ export function mailErrorWords(code: string | null): string | null {
   if (!code) return null;
   const words: Record<string, string> = {
     NO_ANSWER: 'The mail server didn’t answer.', LOGIN_REFUSED: 'The mail server refused the username or password.', TLS_FAILED: 'The mail server couldn’t prove who it is, or offers no secure connection.',
-    HOST_NOT_ALLOWED: 'The mail server’s name now leads somewhere that isn’t on the public internet.', PASSWORD_UNREADABLE: 'The saved password can’t be read. Type it again.',
+    HOST_NOT_ALLOWED: 'Axyon finds no mail server on the public internet under that name.', PASSWORD_UNREADABLE: 'The saved password can’t be read. Type it again.',
     EXPIRED: 'It waited too long to be worth sending.', NOT_ACCEPTED: 'The mail server didn’t accept this message.',
   };
   const reply = /^SMTP_(\d{3})$/.exec(code);
