@@ -189,6 +189,12 @@ describe('the access matrix', () => {
     // Clients and the services list.
     ['GET', '/clients', 'clients:view'], ['GET', `/clients/${X}`, 'clients:view'], ['GET', `/clients/${X}/connections`, 'clients:view'],
     ['POST', '/clients', 'clients:create', {}], ['PUT', `/clients/${X}`, 'clients:edit', {}],
+    // The people at a client (0030). Choosing the main contact, or what someone gets, needs clients:edit.
+    ['GET', `/clients/${X}/contacts`, 'clients:view'], ['POST', `/clients/${X}/contacts`, 'clients:create', {}],
+    ['POST', `/clients/${X}/contacts`, { all: ['clients:create', 'clients:edit'] }, { name: 'A', primary: true }],
+    ['POST', `/clients/${X}/contacts`, { all: ['clients:create', 'clients:edit'] }, { name: 'A', gets: ['invoices'] }],
+    ['PUT', `/clients/${X}/contacts/${X}`, 'clients:edit', {}], ['POST', `/clients/${X}/contacts/${X}/primary`, 'clients:edit'],
+    ['POST', `/clients/${X}/contacts/${X}/archive`, 'clients:edit'],
     ['GET', '/catalogue', 'invoices:view'], ['POST', '/catalogue', 'invoices:edit', {}], ['PUT', `/catalogue/${X}`, 'invoices:edit', {}],
     // Sales: invoices, quotes, credit notes, sharing, repeating invoices.
     ['GET', '/invoices', 'invoices:view'], ['GET', '/invoices/summary', 'invoices:view'], ['GET', '/invoices/next-number', 'invoices:view'],
@@ -291,6 +297,13 @@ describe('the access matrix', () => {
     ['POST', '/attachments', 'member', { on: 'task', id: X, name: 'a.txt', data: 'aGk=' }],
     ['POST', '/attachments', { all: ['projects:view', 'projects:edit'] }, { on: 'project', id: X, name: 'a.txt', data: 'aGk=' }],
     ['POST', '/attachments', { all: ['crm:view', 'crm:create'] }, { on: 'deal', id: X, name: 'a.txt', data: 'aGk=' }],
+    // A client's files with clients:view (adding, clients:edit); an invoice's or quote's with invoices:view
+    // (adding, invoices:create); a bill's or supplier's with bills:view (adding, bills:create) (0030).
+    ['GET', `/attachments?on=client&id=${X}`, 'clients:view'], ['POST', '/attachments', { all: ['clients:view', 'clients:edit'] }, { on: 'client', id: X, name: 'a.txt', data: 'aGk=' }],
+    ['GET', `/attachments?on=invoice&id=${X}`, 'invoices:view'], ['POST', '/attachments', { all: ['invoices:view', 'invoices:create'] }, { on: 'invoice', id: X, name: 'a.txt', data: 'aGk=' }],
+    ['GET', `/attachments?on=quote&id=${X}`, 'invoices:view'], ['POST', '/attachments', { all: ['invoices:view', 'invoices:create'] }, { on: 'quote', id: X, name: 'a.txt', data: 'aGk=' }],
+    ['GET', `/attachments?on=bill&id=${X}`, 'bills:view'], ['POST', '/attachments', { all: ['bills:view', 'bills:create'] }, { on: 'bill', id: X, name: 'a.txt', data: 'aGk=' }],
+    ['GET', `/attachments?on=supplier&id=${X}`, 'bills:view'], ['POST', '/attachments', { all: ['bills:view', 'bills:create'] }, { on: 'supplier', id: X, name: 'a.txt', data: 'aGk=' }],
     ['GET', `/attachments?on=task&id=${X}`, 'member'], ['GET', `/attachments?on=project&id=${X}`, 'projects:view'],
     ['GET', `/attachments?on=lead&id=${X}`, 'crm:view'], ['GET', `/attachments?on=deal&id=${X}`, 'crm:view'],
     ['GET', '/attachments/search?q=scope', 'member'], ['GET', `/attachments/${X}/file`, 'member'], ['DELETE', `/attachments/${X}`, 'member'],

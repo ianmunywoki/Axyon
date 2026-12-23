@@ -453,7 +453,7 @@ describe('attachments', () => {
     expect(await refuse('quote.pdf', jpeg())).toBe('FILE_TYPE_MISMATCH');
     expect(await refuse('x.png', Buffer.alloc(0))).toBe('INVALID_FILE');
     expect((await owner.c.post(`${base}/attachments`, { on: 'task', id: ownerTask, name: 'x.txt', data: 'not base64!' })).body.error.code).toBe('INVALID_FILE');
-    expect((await owner.c.post(`${base}/attachments`, { on: 'invoice', id: ownerTask, name: 'x.txt', data: 'aGk=' })).body.error.code).toBe('INVALID_PARENT');
+    expect((await owner.c.post(`${base}/attachments`, { on: 'receipt', id: ownerTask, name: 'x.txt', data: 'aGk=' })).body.error.code).toBe('INVALID_PARENT');
     expect((await owner.c.post(`${base}/attachments`, { on: 'task', id: ownerTask, data: 'aGk=' })).body.error.code).toBe('INVALID_FILE');
     expect((await owner.c.post(`${base}/attachments`, file('project', projectId, 'p.txt', Buffer.from('hi'), { draft: true }))).body.error.code).toBe('INVALID_PARENT');
     expect(await count()).toBe(before);

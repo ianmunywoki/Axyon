@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
 import { BackLink } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
+import { RecordFiles } from '@/components/RecordFiles';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import { costAccounts, SupplierForm } from '@/components/SupplierForm';
@@ -89,6 +90,7 @@ export default function SupplierPage() {
           </tbody>
         </table>
       </div>
+      <RecordFiles companyId={companyId} on="supplier" id={s.id} />
     </main>
   );
 }
