@@ -67,7 +67,7 @@ export default function RequestPage() {
   const post = (to: string, body: object) => act(() => api<RequestDetail>(`${path}${to}`, { method: 'POST', body }), 'The request could not be changed.');
 
   const list = { href: `/c/${companyId}/help-desk`, label: 'Help desk' };
-  if (error) return <main className="page page-narrow"><BackLink fallback={list} /><ErrorNote message={error} /></main>;
+  if (error) return <main className="page page-narrow"><div className="stack" style={{ gap: 6 }}><BackLink fallback={list} /><h1 className="title">Request</h1></div><ErrorNote message={error} /></main>;
   if (!data) return <PageSkeleton narrow />;
   const { request: r, messages, events, moves, can } = data;
   const thread = messages.flatMap((m) => (byMessage.get(m.id) ?? []).filter(viewable));

@@ -14,6 +14,10 @@
 .desk-filters .select { max-width: 240px; }
 .desk-subject { display: grid; gap: 1px; min-width: 200px; overflow-wrap: anywhere; }
 
+.desk-table td { padding-block: 10px; }
+.desk-table .desk-client { min-width: 170px; }
+.desk-table .desk-age { white-space: nowrap; }
+
 .desk-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
 .desk-main { display: grid; gap: 20px; min-width: 0; }
 .desk-side { display: grid; gap: 20px; min-width: 0; }

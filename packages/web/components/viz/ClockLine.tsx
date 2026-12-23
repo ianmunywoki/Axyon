@@ -39,6 +39,7 @@ export function ClockLine({ requests, now, linked, onPick, hrefOf }: {
   const shown = focus ? byId.get(focus)! : oldest;
   const choose = (r: RequestSummary) => onPick({ kind: 'request', id: r.id, label: `${r.number} · ${r.subject}` });
   const action: ReadoutAction = { label: 'Open', href: hrefOf(shown.id) };
+  const resolved = requests.filter((r) => r.status === 'resolved').length;
   const quiet = l.marks.filter((m) => !m.answered).length;
   const about = (r: RequestSummary) => [r.client?.name, `opened ${ageWords(r.openedAt, now)}`, PRIORITY_WORDS[r.priority].toLowerCase(), r.assignee ? r.assignee.name : 'nobody has it', r.firstRespondedAt ? null : 'no reply yet'].filter(Boolean).join(' · ');
   const keys: KeyItem[] = [...l.marks].reverse().map((m) => {
@@ -49,7 +50,7 @@ export function ClockLine({ requests, now, linked, onPick, hrefOf }: {
   return (
     <VizFrame
       label="The clock line: open requests by how long they have been open"
-      total={<><b><CountTo value={l.marks.length} format={(n) => plural(n, 'request')} className="" /></b> not closed{quiet > 0 && <> · <CountTo value={quiet} format={String} className="" /> with no reply yet</>}</>}
+      total={<><b><CountTo value={l.marks.length} format={(n) => plural(n, 'request')} className="" /></b> not closed{resolved > 0 && <> · <CountTo value={resolved} format={String} className="" /> resolved</>}{quiet > 0 && <> · <CountTo value={quiet} format={String} className="" /> with no reply yet</>}</>}
       aside={<span className="viz-key-row">
         <span className="viz-key"><svg width="12" height="12" aria-hidden><circle className="ck-dot" cx="6" cy="6" r="4.5" /></svg>Answered</span>
         <span className="viz-key"><svg width="12" height="12" aria-hidden><circle className="ck-dot ck-quiet" cx="6" cy="6" r="4.5" /></svg>No reply yet</span>
