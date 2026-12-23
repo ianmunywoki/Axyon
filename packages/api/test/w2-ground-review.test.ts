@@ -112,4 +112,34 @@ describe('review of W2-00: fixes', () => {
     expect([await trio(c.id), (await contacts(c.id)).length]).toEqual([['Grace', 'g@shape.example', null], 1]);
     expect(await code(A.userId, `update client_contacts set email = 'first.last+tag@sub.shape.co.ke' where client_id = $1`, [c.id])).toBe('let through');
   });
+
+  it('L6: clearing the contact on the client form clears it, and never gives the person the client’s name', async () => {
+    // Name and email cleared: nobody is the main contact. The person is archived as they were; the phone stays.
+    const c = await newClient({ name: 'Cleared Ltd', contactName: 'Grace', email: 'grace@cleared.example', phone: '0700 1' });
+    expect((await A.c.put(`${base}/clients/${c.id}`, { contactName: null, email: null })).status).toBe(200);
+    expect(await trio(c.id)).toEqual([null, null, '0700 1']);
+    expect(await contacts(c.id)).toEqual([{ name: 'Grace', email: 'grace@cleared.example', phone: '0700 1', is_primary: false, gets: ['quotes', 'invoices', 'statements'], archived: true }]);
+    // The same address can be given again.
+    expect((await A.c.put(`${base}/clients/${c.id}`, { contactName: 'Grace again', email: 'grace@cleared.example' })).status).toBe(200);
+    expect((await contacts(c.id)).map((p) => [p.name, p.is_primary, p.archived]).sort()).toEqual([['Grace again', true, false], ['Grace', false, true]]);
+
+    // Only the name cleared: the address stays with the client and what it is sent; the person is archived under their own name.
+    const n = await newClient({ name: 'Nameless Ltd', contactName: 'Peter', email: 'ap@nameless.example' });
+    await A.c.put(`${base}/clients/${n.id}/contacts/${(await A.c.get(`${base}/clients/${n.id}/contacts`)).body.contacts[0].id}`, { gets: ['statements'] });
+    expect((await A.c.put(`${base}/clients/${n.id}`, { contactName: null })).status).toBe(200);
+    expect(await trio(n.id)).toEqual([null, 'ap@nameless.example', null]);
+    expect((await contacts(n.id)).map((p) => [p.name, p.email, p.is_primary, p.archived, p.gets]).sort()).toEqual([
+      ['Nameless Ltd', 'ap@nameless.example', true, false, ['statements']], ['Peter', 'ap@nameless.example', false, true, ['statements']]]);
+
+    // With other people at the client: they stay, and nobody is the main contact until one is chosen.
+    const o = await newClient({ name: 'Others Ltd', contactName: 'Main', email: 'main@others.example' });
+    const other = (await A.c.post(`${base}/clients/${o.id}/contacts`, { name: 'Other', email: 'other@others.example' })).body.contact;
+    expect((await A.c.put(`${base}/clients/${o.id}`, { contactName: null, email: null })).status).toBe(200);
+    expect([await trio(o.id), (await contacts(o.id)).map((p) => [p.name, p.is_primary, p.archived]).sort()]).toEqual([[null, null, null], [['Main', false, true], ['Other', false, false]]]);
+    expect((await A.c.post(`${base}/clients/${o.id}/contacts/${other.id}/primary`)).status).toBe(200);
+    expect(await trio(o.id)).toEqual(['Other', 'other@others.example', null]);
+    // Someone who gives a name in place of another still just changes the contact, as before.
+    expect((await A.c.put(`${base}/clients/${o.id}`, { contactName: 'Other Person' })).status).toBe(200);
+    expect((await contacts(o.id)).filter((p) => !p.archived)).toMatchObject([{ name: 'Other Person', is_primary: true }]);
+  });
 });
