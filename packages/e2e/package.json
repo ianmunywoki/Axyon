@@ -5,7 +5,8 @@
   "type": "module",
   "description": "The click-through: every page of Axyon in every role, in a real browser.",
   "scripts": {
-    "start": "node src/run.mjs"
+    "start": "node src/run.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.66.1"

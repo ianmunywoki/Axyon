@@ -4,6 +4,7 @@ import { chromium } from 'playwright-core';
 import { Session, SHOTS, WEB } from './env.mjs';
 import { faint, fit, read, settle } from './look.mjs';
 import { allows, canOf, companyPages, GOODS_PAGES, moduleOf, PUBLIC, railOf, tabsOf } from './pages.mjs';
+import { isRefusal } from './refusal.mjs';
 
 export const DESKTOP = { width: 1440, height: 900 };
 export const PHONE = { width: 390, height: 844 };
@@ -36,7 +37,6 @@ export async function watched(ctx) {
 }
 
 export const shotName = (...parts) => `${parts.join('_').replace(/[^\w-]+/g, '-').replace(/-+/g, '-')}.png`;
-const REFUSAL = /does not allow|doesn’t allow|not allowed|isn’t (available|linked|here)|can’t (see|open)|only (the|your|people)|owner|was not found|but not|ask /i;
 
 /** Every page for every role. `report` collects findings: add(kind, { set, role, path, what, shot }). */
 export async function clickThrough({ set, goods, people, idsByRole, sessions, companyId, report, roles, workers = 2, all = false }) {
@@ -136,8 +136,8 @@ export async function clickThrough({ set, goods, people, idsByRole, sessions, co
       });
       if (closed.length) await bad('Access', `Links to pages this role can’t open: ${closed.map((c) => c.replace(/[0-9a-f-]{36}/g, '[id]')).filter((v, i, l) => l.indexOf(v) === i).join(', ')}`);
     } else {
-      const refused = now !== path || REFUSAL.test(seen.alerts.join(' ')) || (seen.fields === 0 && seen.rows === 0 && REFUSAL.test(seen.text));
-      const said = seen.alerts.some((a) => REFUSAL.test(a));
+      const refused = now !== path || seen.alerts.some(isRefusal) || (seen.fields === 0 && seen.rows === 0 && isRefusal(seen.text));
+      const said = seen.alerts.some(isRefusal);
       const apiSaidNo = log.api.some((a) => a.status === 403);
       if (now !== path) report.refusal(where, `Sent to ${now || 'Home'}`);
       else if (seen.fields > 3) await bad('Access', `The whole form opens though this role can’t save it (“${seen.h1}”, ${seen.fields} fields)${said ? ', under a refusal' : ', and nothing says so'}`);
