@@ -189,9 +189,10 @@ describe('the access matrix', () => {
     // Clients and the services list.
     ['GET', '/clients', 'clients:view'], ['GET', `/clients/${X}`, 'clients:view'], ['GET', `/clients/${X}/connections`, 'clients:view'],
     ['POST', '/clients', 'clients:create', {}], ['PUT', `/clients/${X}`, 'clients:edit', {}],
-    // The people at a client (0030). Choosing the main contact changes the client, so it needs clients:edit.
+    // The people at a client (0030). Choosing the main contact, or what someone gets, needs clients:edit.
     ['GET', `/clients/${X}/contacts`, 'clients:view'], ['POST', `/clients/${X}/contacts`, 'clients:create', {}],
     ['POST', `/clients/${X}/contacts`, { all: ['clients:create', 'clients:edit'] }, { name: 'A', primary: true }],
+    ['POST', `/clients/${X}/contacts`, { all: ['clients:create', 'clients:edit'] }, { name: 'A', gets: ['invoices'] }],
     ['PUT', `/clients/${X}/contacts/${X}`, 'clients:edit', {}], ['POST', `/clients/${X}/contacts/${X}/primary`, 'clients:edit'],
     ['POST', `/clients/${X}/contacts/${X}/archive`, 'clients:edit'],
     ['GET', '/catalogue', 'invoices:view'], ['POST', '/catalogue', 'invoices:edit', {}], ['PUT', `/catalogue/${X}`, 'invoices:edit', {}],

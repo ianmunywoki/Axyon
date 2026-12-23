@@ -95,6 +95,8 @@ export async function addContact(sql: Sql, deps: Deps, actor: Actor, clientId: s
   assertCan(actor, 'clients', 'create');
   const wanted = input?.primary;
   if (wanted === true && !actor.can('clients', 'edit')) throw forbidden('Your role does not allow choosing a client’s main contact.');
+  // Where a client's papers go is for whoever may edit the client (review of W2-00, M1).
+  if (Array.isArray(input?.gets) && input.gets.length > 0 && !actor.can('clients', 'edit')) throw forbidden('Your role does not allow choosing what someone at a client gets.');
   if (wanted !== undefined && typeof wanted !== 'boolean') throw badRequest('INVALID_FIELD', 'Main contact must be true or false');
   const c = clean(input ?? {});
   const client = await holdClient(sql, clientId);
@@ -107,7 +109,7 @@ export async function addContact(sql: Sql, deps: Deps, actor: Actor, clientId: s
      values ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::boolean, $9::text[], $10::uuid)`,
     [id, actor.companyId, clientId, c.name, c.email, c.phone, c.jobTitle, primary, c.gets, actor.userId],
   );
-  await audit(sql, actor, 'client.contact_added', 'client', clientId, { code: client.code, contactId: id, name: c.name, primary, gets: c.gets });
+  await audit(sql, actor, 'client.contact_added', 'client', clientId, { code: client.code, contactId: id, name: c.name, email: c.email, phone: c.phone, primary, gets: c.gets });
   return { contact: await contactOf(sql, clientId, id), contacts: await liveContacts(sql, clientId) };
 }
 
@@ -140,7 +142,8 @@ export async function makePrimaryContact(sql: Sql, actor: Actor, clientId: strin
     const before = (await liveContacts(sql, clientId)).find((c) => c.primary);
     await sql.query(`update client_contacts set is_primary = true, updated_at = now() where id = $1::uuid`, [contact.id]);
     await audit(sql, actor, 'client.main_contact_changed', 'client', clientId, {
-      code: client.code, from: before ? { contactId: before.id, name: before.name } : null, to: { contactId: contact.id, name: contact.name },
+      code: client.code, from: before ? { contactId: before.id, name: before.name, email: before.email, phone: before.phone } : null,
+      to: { contactId: contact.id, name: contact.name, email: contact.email, phone: contact.phone },
     });
   }
   return { contacts: await liveContacts(sql, clientId) };

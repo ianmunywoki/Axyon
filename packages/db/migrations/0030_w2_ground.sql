@@ -100,8 +100,9 @@ grant update (name, email, phone, job_title, is_primary, gets, archived_at, upda
 create trigger client_contacts_no_truncate before truncate on client_contacts for each statement execute function forbid_change();
 
 -- Who may do what. Adding: clients:create, as oneself. Changing: clients:edit. Being the main contact
--- changes the client's own details, so it needs clients:edit too, except for the contact that comes
--- with a new client: that one says exactly what the client's row already says.
+-- changes the client's own details, and what someone gets decides where the client's papers go, so both
+-- need clients:edit too (review of W2-00, M1 and L1). One exception: the main contact the mirror below
+-- writes for a client created in this same transaction, saying exactly what the client's row says.
 create or replace function guard_client_contact() returns trigger
 language plpgsql as $$
 begin
@@ -120,15 +121,19 @@ begin
     if new.archived_at is not null then
       raise exception 'A new contact is not archived' using errcode = '42501';
     end if;
-    if new.is_primary and not app_can('clients', 'edit') and not (
-      not exists (select 1 from client_contacts k where k.client_id = new.client_id and k.is_primary)
+    if (new.is_primary or new.gets <> '{}') and not app_can('clients', 'edit') and not (
+      -- Written by the mirror's trigger, never by a statement of the caller's own.
+      pg_trigger_depth() > 1
+      and new.is_primary and new.gets = array['quotes', 'invoices', 'statements'] and new.job_title is null
       and exists (
         select 1 from clients c
          where c.id = new.client_id and c.company_id = new.company_id
+           -- now() is the transaction's own start, and the app role can never change created_at.
+           and c.created_at = now()
            and new.name = coalesce(contact_text(c.contact_name), contact_fallback_name(c.name))
            and new.email is not distinct from lower(contact_text(c.email))
            and new.phone is not distinct from contact_text(c.phone))) then
-      raise exception 'Your role does not allow changing a client''s main contact' using errcode = '42501';
+      raise exception 'Your role does not allow choosing a client''s main contact or what its people get' using errcode = '42501';
     end if;
     new.created_at := now();
     new.updated_at := now();
