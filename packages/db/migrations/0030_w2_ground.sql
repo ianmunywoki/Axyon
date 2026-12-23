@@ -189,7 +189,8 @@ language plpgsql as $$
 begin
   if tg_op = 'UPDATE' and old.is_primary then
     if new.archived_at is not null then
-      if exists (select 1 from client_contacts k where k.client_id = old.client_id and k.id <> old.id and k.archived_at is null) then
+      -- Clearing the contact on the client itself (the mirror below) may leave its other people with nobody chosen.
+      if pg_trigger_depth() < 2 and exists (select 1 from client_contacts k where k.client_id = old.client_id and k.id <> old.id and k.archived_at is null) then
         raise exception 'Choose another main contact before archiving this one' using errcode = '23514';
       end if;
       new.is_primary := false;
@@ -230,7 +231,8 @@ begin
      where c.id = new.client_id and c.company_id = new.company_id
        and (c.email is distinct from new.email or c.phone is distinct from new.phone
             or (c.contact_name is distinct from new.name and not (c.contact_name is null and new.name = contact_fallback_name(c.name))));
-  elsif tg_op = 'UPDATE' and old.is_primary and new.archived_at is not null then
+  -- Archived by a person. Archived by the client's own mirror below, the client already says what it should.
+  elsif tg_op = 'UPDATE' and old.is_primary and new.archived_at is not null and pg_trigger_depth() = 1 then
     update clients c set contact_name = null, email = null, phone = null, updated_at = now()
      where c.id = new.client_id and c.company_id = new.company_id;
   end if;
@@ -245,6 +247,7 @@ declare
   c_name text := coalesce(contact_text(new.contact_name), contact_fallback_name(new.name));
   c_email text := contact_email(new.email);
   c_phone text := contact_text(new.phone);
+  kept text[];
 begin
   if tg_op = 'UPDATE' then
     if (new.name, new.contact_name, new.email, new.phone) is not distinct from (old.name, old.contact_name, old.email, old.phone) then
@@ -260,6 +263,22 @@ begin
     raise exception 'A client''s email is one plain address' using errcode = '23514', constraint = 'client_contacts_email_shape';
   end if;
   if tg_op = 'UPDATE' then
+    -- Clearing clears (review of W2-00, L6): a person's row is never renamed to the client. With the
+    -- name gone, the person is archived as they were. If an email is left it stays the client's, under
+    -- the client's own name, and is sent what it was sent before; if not, nobody is the main contact.
+    if (contact_text(old.contact_name) is not null and contact_text(new.contact_name) is null)
+       or (contact_text(old.email) is not null and contact_text(new.email) is null and contact_text(new.contact_name) is null) then
+      update client_contacts k set archived_at = now()
+       where k.client_id = new.id and k.company_id = new.company_id and k.is_primary
+      returning k.gets into kept;
+      if found and contact_text(new.email) is not null then
+        insert into client_contacts (company_id, client_id, name, email, phone, is_primary, gets, created_by)
+        values (new.company_id, new.id, c_name, c_email, c_phone, true, kept, coalesce(app_user_id(), new.created_by));
+      end if;
+      if found then
+        return null;
+      end if;
+    end if;
     update client_contacts k set name = c_name, email = c_email, phone = c_phone, updated_at = now()
      where k.client_id = new.id and k.company_id = new.company_id and k.is_primary
        and (k.name, k.email, k.phone) is distinct from (c_name, c_email, c_phone);
