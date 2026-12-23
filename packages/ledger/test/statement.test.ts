@@ -98,6 +98,11 @@ describe('text', () => {
   it('keeps only the last three digits of a phone number, and leaves references alone', () => {
     expect(maskPhones('Pay from 254712345678 - JANE')).toBe('Pay from ***678 - JANE');
     expect(maskPhones('0712 345 678, 0112345679, +254 700-000-123, +44 20 7946 0101')).toBe('***678, ***679, ***123, ***101');
+    for (const t of ['0712.345.678', '(0712) 345678', '(0712) 345-678', '712345678', '+254 (0) 712 345 678', '254 (0)712345678', '07 12 34 56 78', '0712 34 56 78', '07-12-34-56-78', '110345678']) expect(maskPhones(`Pay ${t}, JANE`), t).toBe('Pay ***678, JANE');
+    // A number the text itself calls a reference is one, unless it can only be a phone.
+    expect(maskPhones('Ref 0100012345 / REF NO: 0110012345 / Reference 0112345678')).toBe('Ref 0100012345 / REF NO: 0110012345 / Reference 0112345678');
+    expect(maskPhones('Ref 0712345678 and 0100012345')).toBe('Ref ***678 and ***345');
+    for (const t of ['01-12-2026 10:15', '01.12.2026 10:15', '01 12 2026 10', '1,712345678.00', '512345678', '712345678.50', 'ID 28123456', '2026-07-12 34']) expect(maskPhones(t)).toBe(t);
     for (const t of ['2547***678', 'FT26336A1', 'INV-2026-0041', 'TLJ7123456', '1234567890123', 'A/C 0110000001234']) expect(maskPhones(t)).toBe(t);
   });
 });

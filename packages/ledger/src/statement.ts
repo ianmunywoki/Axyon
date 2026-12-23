@@ -39,11 +39,23 @@ export function cleanStatementText(raw: string, max: number = STATEMENT_LIMITS.c
 }
 
 const digitsLeft = (m: string) => `***${m.replace(/\D/g, '').slice(-3)}`;
-/** Phone numbers cut to their last three digits: 0712 345 678 and +254712345678 become ***678. */
+/** The ways a Kenyan number is written: after 254, after 0 (also in brackets, or in pairs), or with neither. Never one that could be a date. */
+const KENYAN = new RegExp([
+  '(?<!\\w)\\+?254[ .-]?(?:\\(0\\)[ .-]?)?[17]\\d{2}[ .-]?\\d{3}[ .-]?\\d{3}(?!\\w)',
+  '(?<!\\w)(?:0[ -]?[17]\\d{2}|\\(0[17]\\d{2}\\))[ .-]?(?:\\d{3}[ .-]?\\d{3}|\\d{2}[ .-]\\d{2}[ .-]\\d{2})(?!\\w)',
+  '(?<!\\w)0[17]([ .-])\\d{2}\\1\\d{2}\\1\\d{2}\\1\\d{2}(?!\\w)',
+  '(?<![\\w.,-])(?:7\\d{8}|1[01]\\d{7})(?![\\w-]|[.,]\\d)',
+].join('|'), 'g');
+const CALLED_REFERENCE = /\bref(?:erence)?\.?(?: ?(?:no|number)\.?)?[ :#]*$/i;
+
+/**
+ * Phone numbers cut to their last three digits: 0712 345 678 and +254712345678 become ***678. A
+ * 10-digit number starting 01 stays when the text itself calls it a reference ("Ref 0100012345").
+ */
 export function maskPhones(text: string): string {
   return text
-    .replace(/(?<![\w+])\+\d[\d -]{7,15}\d(?!\w)/g, digitsLeft)
-    .replace(/(?<!\w)(?:254|0)[ -]?[17]\d{2}[ -]?\d{3}[ -]?\d{3}(?!\w)/g, digitsLeft);
+    .replace(KENYAN, (m, _pair, at: number, whole: string) => (/^01\d{8}$/.test(m) && CALLED_REFERENCE.test(whole.slice(Math.max(0, at - 24), at)) ? m : digitsLeft(m)))
+    .replace(/(?<![\w+])\+\d[\d -]{7,15}\d(?!\w)/g, digitsLeft);
 }
 
 // ----------------------------------------------------------------- money
