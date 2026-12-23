@@ -22,6 +22,7 @@ import { addContactSamples } from './contacts.js';
 import { SeedStop, actIn, assertSeedAllowed, sampleUser, type Owner, type SeedContext } from './kit.js';
 import { addModuleSamples } from './modules.js';
 import { addRecentActivity } from './recent.js';
+import { addStatementSamples } from './statements.js';
 import { addWave1Samples } from './wave1.js';
 
 /**
@@ -128,6 +129,8 @@ async function topUps(ctx: SeedContext, sampleCompany: boolean, opts: SeedOption
   added.push(...(await addModuleSamples(ctx)));
   if (await addRecentActivity(ctx)) added.push('recent invoices, payments, quotes, bills and a credit note');
   added.push(...(await addWave1Samples(ctx, { goods: Boolean(opts.goods) })));
+  // Last of all: made from the payments everything above recorded.
+  if (await addStatementSamples(ctx)) added.push('two bank statements and one from M-Pesa');
   return added;
 }
 
