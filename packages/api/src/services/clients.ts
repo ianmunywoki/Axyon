@@ -26,6 +26,8 @@ export interface ClientInput {
   /** Year the client first worked with the company. Defaults to this year; earlier years are for clients brought in from before Axyon. */
   joinedYear?: number;
   archived?: boolean;
+  /** Changing only: the contact, email and phone the form was opened with, so an old form never writes over a new main contact. */
+  was?: { contactName?: string | null; email?: string | null; phone?: string | null };
 }
 
 export interface Client {
@@ -189,12 +191,27 @@ async function getClientRecord(sql: Sql, id: string): Promise<Client> {
   return toClient(rows[0]);
 }
 
+/**
+ * Refuse a change to the contact, email or phone when they are no longer what the form showed: the
+ * three belong to the main contact, and someone may have chosen another since (review of W2-00, L7).
+ */
+function assertContactAsRead(input: ClientInput, current: Client): void {
+  const { was } = input;
+  if (was === undefined) return;
+  if (typeof was !== 'object' || was === null || Array.isArray(was)) throw badRequest('INVALID_FIELD', 'What the form was opened with was not understood. Open the client again.');
+  const fields = ['contactName', 'email', 'phone'] as const;
+  if (fields.some((k) => input[k] !== undefined) && fields.some((k) => (was[k] ?? null) !== current[k])) {
+    throw conflict('CLIENT_CONTACT_CHANGED', 'Someone changed this client’s main contact while you had it open. Open the client again, then make your change.');
+  }
+}
+
 export async function updateClient(sql: Sql, actor: Actor, id: string, input: ClientInput): Promise<Client> {
   assertCan(actor, 'clients', 'edit');
   if (!isUuid(id)) throw notFound('Client');
   // Held while it is read and written, so a new main contact chosen meanwhile is never written over.
   await sql.query(`select 1 from clients where id = $1::uuid for update`, [id]);
   const current = await getClientRecord(sql, id);
+  assertContactAsRead(input ?? {}, current);
   const c = cleanClient(input ?? {}, current);
   await duplicatePin(sql, c.kraPin, id);
   // The client's email is its main contact's (services/contacts.ts): never one another of its people already has.

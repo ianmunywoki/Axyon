@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { api, ApiError, type Client } from '@/lib/api';
+import { clientChanges } from '@/lib/contacts';
 import { COUNTRIES, DIVISIONS, TERMS } from '@/lib/labels';
 import { ErrorNote } from './ErrorNote';
 
@@ -58,7 +59,7 @@ export function ClientForm({
     };
     try {
       const saved = client
-        ? await api<Client>(`/v1/companies/${companyId}/clients/${client.id}`, { method: 'PUT', body })
+        ? await api<Client>(`/v1/companies/${companyId}/clients/${client.id}`, { method: 'PUT', body: clientChanges(client, body) })
         : await api<Client>(`/v1/companies/${companyId}/clients`, { method: 'POST', body });
       onSaved(saved);
     } catch (err) {

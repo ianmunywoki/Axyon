@@ -142,4 +142,22 @@ describe('review of W2-00: fixes', () => {
     expect((await A.c.put(`${base}/clients/${o.id}`, { contactName: 'Other Person' })).status).toBe(200);
     expect((await contacts(o.id)).filter((p) => !p.archived)).toMatchObject([{ name: 'Other Person', is_primary: true }]);
   });
+
+  it('L7: a client form opened before someone chose a new main contact never writes over them', async () => {
+    const c = await newClient({ contactName: 'Old', email: 'old@stale.example', phone: '0700 1' });
+    const was = { contactName: 'Old', email: 'old@stale.example', phone: '0700 1' }; // what the form loaded
+    const added = (await A.c.post(`${base}/clients/${c.id}/contacts`, { name: 'New', email: 'new@stale.example', phone: '0700 2' })).body.contact;
+    expect((await A.c.post(`${base}/clients/${c.id}/contacts/${added.id}/primary`)).status).toBe(200);
+    // The form then changes the phone it was shown.
+    const stale = await who.Accountant!.c.put(`${base}/clients/${c.id}`, { phone: '0799 9', was });
+    expect([stale.status, stale.body.error?.code]).toEqual([409, 'CLIENT_CONTACT_CHANGED']);
+    expect(await trio(c.id)).toEqual(['New', 'new@stale.example', '0700 2']);
+    // Changing something else is no conflict, and leaves the new main contact alone.
+    expect((await who.Accountant!.c.put(`${base}/clients/${c.id}`, { notes: 'Prefers calls', was })).status).toBe(200);
+    expect(await trio(c.id)).toEqual(['New', 'new@stale.example', '0700 2']);
+    // Opened again, it saves.
+    expect((await who.Accountant!.c.put(`${base}/clients/${c.id}`, { phone: '0799 9', was: { contactName: 'New', email: 'new@stale.example', phone: '0700 2' } })).status).toBe(200);
+    expect(await trio(c.id)).toEqual(['New', 'new@stale.example', '0799 9']);
+    expect((await A.c.put(`${base}/clients/${c.id}`, { phone: '1', was: 'x' })).status).toBe(400);
+  });
 });
