@@ -18,7 +18,9 @@ npm run e2e -- --only plain --roles Sales  # one part, one role
 npm run e2e -- --only goods --all          # every page again, in a company that holds goods
 ```
 
-It needs Google Chrome at `/usr/bin/google-chrome`; set `AXYON_E2E_CHROME` for another place. Nothing is downloaded. The API runs on 18080 and the web app on 13000, so `dev:api` and `dev:web` can stay up (`AXYON_E2E_API_PORT` and `AXYON_E2E_WEB_PORT` change them; build again for a new API port).
+It needs Google Chrome at `/usr/bin/google-chrome`; set `AXYON_E2E_CHROME` for another place. Nothing is downloaded. The API runs on 18080 and the web app on 13000, so `dev:api` and `dev:web` can stay up (`AXYON_E2E_API_PORT` and `AXYON_E2E_WEB_PORT` change them; build again for a new API port). The build's API address must be `127.0.0.1`, `localhost` or `[::1]` on that port; anything else is refused.
+
+`npm test -w @axyon/e2e` tests the harness's own refusals. It needs no build and no browser.
 
 The run ends with an error code if anything is Broken or wrong with Access. "Looks wrong" alone does not fail it.
 

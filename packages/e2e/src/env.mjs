@@ -4,6 +4,7 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync }
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertThisMachine } from './guards.mjs';
 
 // Where the click-through runs: its own ports, its own development databases, its own output.
 // Nothing here reads the development database's secret.key: the app makes it and reads it.
@@ -89,7 +90,8 @@ export async function startWeb() {
   const routes = JSON.parse(readFileSync(join(web, '.next/routes-manifest.json'), 'utf8'));
   const rules = [routes.rewrites].flatMap((r) => (Array.isArray(r) ? r : Object.values(r).flat()));
   const to = rules.find((r) => r.source === '/v1/:path*')?.destination ?? '';
-  if (!to.includes(`:${API_PORT}/`)) throw new Error(`This build of the web app sends /v1 to ${to}. Build again with AXYON_API_URL=http://127.0.0.1:${API_PORT} npm run build`);
+  assertThisMachine(to, API_PORT, `Where this build of the web app sends /v1 (build again with AXYON_API_URL=http://127.0.0.1:${API_PORT} npm run build)`);
+  assertThisMachine(WEB, WEB_PORT, 'The web address');
   const child = run('web', [join(ROOT, 'node_modules/next/dist/bin/next'), 'start', '-H', 'localhost', '-p', String(WEB_PORT)], web,
     { ...serverEnv('plain'), NODE_ENV: 'production', AXYON_API_URL: `http://127.0.0.1:${API_PORT}` });
   await up(`${WEB}/sign-in`, child, 'web');
