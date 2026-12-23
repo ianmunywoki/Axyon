@@ -6,7 +6,7 @@ import { addDays, dayNum, dayScale } from './time';
 
 export interface ChainBar { id: string; accountId: string; x: number; y: number; w: number; cut: boolean }
 export interface ChainGap { accountId: string; after: string; before: string; x: number; y: number; w: number; h: number; shows: boolean }
-export interface ChainLane { accountId: string; name: string; top: number; height: number; closing: number | null; closingX: number; closingY: number }
+export interface ChainLane { accountId: string; name: string; top: number; height: number; closing: number | null; closingY: number }
 export interface ChainLayout { from: string; to: string; lanes: ChainLane[]; bars: ChainBar[]; gaps: ChainGap[]; height: number }
 
 export const BAR = 12;
@@ -52,7 +52,7 @@ export function layoutChain(list: Pick<StatementsList, 'accounts' | 'imports' | 
       gaps.push({ accountId: a.id, after: g.after, before: g.before, x: start, y: y + PAD, w: Math.max(4, s.x(g.before) - start), h: BAR, shows: g.shows });
     }
     const last = mine.reduce((p, i) => (i.to >= p.to ? i : p));
-    lanes.push({ accountId: a.id, name: a.name, top: y, height, closing: a.coverage.runs.at(-1)?.closing ?? null, closingX: s.x(last.to) + s.w, closingY: at(last) });
+    lanes.push({ accountId: a.id, name: a.name, top: y, height, closing: a.coverage.runs.at(-1)?.closing ?? null, closingY: at(last) });
     y += height;
   }
   return { from, to, lanes, bars, gaps, height: y - top };

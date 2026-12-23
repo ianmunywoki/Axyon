@@ -129,7 +129,7 @@ function Imports({ list, rows, linked, base }: { list: StatementsList; rows: Row
               <tr key={r.id} data-key={r.id} className={`link${r.status === 'withdrawn' ? ' reversed' : ''}`} onClick={() => router.push(`${base}/${r.id}`)}
                 data-hot={hover === r.id || hover === `account:${r.accountId}` || undefined}
                 onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(r.id); }} onPointerLeave={() => setHover(null)}>
-                <td><Link href={`${base}/${r.id}`} style={{ color: 'inherit' }} onClick={(e) => e.stopPropagation()}>{formatDate(r.from)}{r.to !== r.from && ` to ${formatDate(r.to)}`}</Link></td>
+                <td><Link href={`${base}/${r.id}`} style={{ color: 'inherit' }} onClick={(e) => e.stopPropagation()}><span className="st-date">{formatDate(r.from)}</span>{r.to !== r.from && <> <span className="st-date">to {formatDate(r.to)}</span></>}</Link></td>
                 <td>{r.account}</td>
                 <td className="num"><span className="figure">{r.opening === null ? '–' : amt(r.opening)}</span></td>
                 <td className="num"><span className="figure">{r.closing === null ? '–' : amt(r.closing)}</span></td>
