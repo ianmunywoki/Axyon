@@ -9,12 +9,13 @@ import type { MatchReason } from './types.js';
  * paid invoice, or a client with nothing owing, is not among the candidates and still says "not this".
  */
 
-/** Bring Certain down to Strong, saying why. A lower level stays where it is. */
-export function doubt(d: Draft, reason: MatchReason): void {
-  if (d.level !== 'certain') return;
+/** Bring Certain down to Strong, saying why. A lower level stays where it is, and the answer is false. */
+export function doubt(d: Draft, reason: MatchReason): boolean {
+  if (d.level !== 'certain') return false;
   d.level = 'strong';
   d.reasons.push(reason);
   d.toRaise = ['person_decides'];
+  return true;
 }
 
 const INVOICE_WORD = /^INV(?:OICES?)?$/;

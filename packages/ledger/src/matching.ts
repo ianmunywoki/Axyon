@@ -1,6 +1,7 @@
 import { fromBooks, fromReversals, fromSettlements, fromTransfers, namesCustomer } from './matching/books.js';
 import { fromBills, fromCharges, fromInvoices } from './matching/documents.js';
 import { prepare, type Prepared } from './matching/prepare.js';
+import { doubt } from './matching/doubts.js';
 import { compareDrafts, hold, read, type Control, type Draft, type Reading } from './matching/reading.js';
 import type { MatchContext, MatchLine, MatchNote, MatchReason, MatchResult } from './matching/types.js';
 
@@ -33,7 +34,9 @@ export { MAX_TEXT, memoryPattern } from './matching/text.js';
 export const MAX_SUGGESTIONS = 10;
 
 export interface Matcher {
+  /** One line on its own, for a page. Never Certain: it cannot see whether another line wants the same entry. */
   suggest(line: MatchLine): MatchResult;
+  /** The only call that can say Certain. Pass every line of the account still waiting for a match, not only the new ones. */
   suggestForAll(lines: readonly MatchLine[]): MatchResult[];
 }
 
@@ -42,11 +45,18 @@ const NOTHING: Control = { taken: new Set(), contested: new Set() };
 /** Reads the candidates once, for any number of lines. */
 export function createMatcher(context: MatchContext): Matcher {
   const p = prepare(context);
-  const suggest = (line: MatchLine) => finish(consider(read(line, p), p, NOTHING));
+  const suggest = (line: MatchLine) => {
+    const c = consider(read(line, p), p, NOTHING);
+    for (const d of c.drafts) if (doubt(d, { code: 'asked_alone' })) d.toRaise = ['whole_statement'];
+    return finish(c);
+  };
   return { suggest, suggestForAll: (lines) => forAll(lines, p) };
 }
 
-/** One line on its own. For a whole statement use suggestForAll, which notices two lines wanting the same thing. */
+/**
+ * One line on its own: Strong at best. A line that is in the file twice looks the same as one that is
+ * there once, so whatever links by itself must use suggestForAll, which sees both.
+ */
 export function suggestMatches(line: MatchLine, context: MatchContext): MatchResult {
   return createMatcher(context).suggest(line);
 }

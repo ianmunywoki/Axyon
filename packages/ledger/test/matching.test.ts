@@ -26,7 +26,7 @@ const entry = (id: string, over: Partial<BookEntry> = {}): BookEntry => ({ id, m
 const payout = (id: string, over: Partial<MatchSettlement> = {}): MatchSettlement => ({ id, moneyAccountId: 'bank', currency: 'KES', date: '2026-12-09', gross: 11_776_650, fee: 176_650, net: 11_600_000, entryIds: [`${id}-line`], ...over });
 const bill = (id: string, over: Partial<MatchBill> = {}): MatchBill => ({ id, number: `KP-${id}77`, supplierName: 'Pwani Stationers Ltd', currency: 'KES', dueDate: '2026-12-12', toPay: 11_600_000, ...over });
 
-const run = (l: Partial<MatchLine>, c: Partial<MatchContext> = {}) => suggestMatches(line(l), { accounts, ...c });
+const run = (l: Partial<MatchLine>, c: Partial<MatchContext> = {}) => suggestForAll([line(l)], { accounts, ...c })[0]!;
 const codes = (r: MatchResult, at = 0) => r.suggestions[at]?.reasons.map((x) => x.code) ?? [];
 const reason = <C extends MatchReason['code']>(r: MatchResult, code: C, at = 0) => r.suggestions[at]?.reasons.find((x) => x.code === code) as Extract<MatchReason, { code: C }> | undefined;
 const levelOf = (r: MatchResult, key: string) => r.suggestions.find((s) => s.key === key)?.level ?? 'none';
@@ -515,6 +515,16 @@ describe('a whole statement at once', () => {
     expect(r.map((x) => x.level)).toEqual(['possible', 'possible']);
     expect(codes(r[0]!)).toContain('another_line_fits_too');
   });
+  // Review L4: asked one at a time, both copies of a line used to come out Certain.
+  it('never says Certain about a line asked on its own', () => {
+    const copy = line({ id: 'a', references: bk('FT26344ABC12') });
+    expect(suggestForAll([copy], ctx)[0]).toMatchObject({ level: 'certain' });
+    for (const r of [suggestMatches(copy, ctx), createMatcher(ctx).suggest(copy)]) {
+      expect(r).toMatchObject({ level: 'strong', invoicesWithheld: 'already_recorded', suggestions: [{ key: 'entry:e1', toRaise: ['whole_statement'] }] });
+      expect(codes(r)).toContain('asked_alone');
+    }
+    expect(suggestMatches(line({ description: 'PAYSTACK' }), { accounts, settlements: [payout('s1')] }).level).toBe('strong');
+  });
   it('gives an entry to the line that proves it, and asks again for the other', () => {
     const r = suggestForAll([line({ id: 'a' }), line({ id: 'b', references: bk('FT26344ABC12') })], ctx);
     expect(r.map((x) => [x.lineId, x.level, x.suggestions[0]?.key])).toEqual([['a', 'likely', 'invoice:i0041'], ['b', 'certain', 'entry:e1']]);
@@ -536,7 +546,7 @@ describe('bad input is refused, not guessed at', () => {
     ['half a cent', { amount: 0.5 }, 'INVALID_AMOUNT'],
     ['a date that is not one', { date: '2026-02-30' }, 'INVALID_DATE'],
     ['an account nobody gave', { moneyAccountId: 'x' }, 'UNKNOWN_ACCOUNT'],
-  ])('%s', (_n, l, code) => expect(() => run(l)).toThrow(expect.objectContaining({ code })));
+  ])('%s', (_n, l, code) => expect(() => suggestMatches(line(l), { accounts })).toThrow(expect.objectContaining({ code })));
   it('candidates too', () => {
     expect(() => run({}, { entries: [entry('e', { amount: 1.5 })] })).toThrow(expect.objectContaining({ code: 'INVALID_AMOUNT' }));
     expect(() => run({}, { invoices: [inv('0041', { dueDate: 'soon' })] })).toThrow(expect.objectContaining({ code: 'INVALID_DATE' }));

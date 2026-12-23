@@ -267,6 +267,8 @@ export type MatchReason =
   | { code: 'says_reversal'; word: string }
   | { code: 'line_seen_before'; lineId: string }
   | { code: 'another_line_fits_too' }
+  /** The line was asked about on its own, so nobody looked for a second copy of it. */
+  | { code: 'asked_alone' }
   | { code: 'too_many_to_compare' };
 
 /** What would lift a suggestion a level. Empty only for Certain. */
@@ -281,6 +283,7 @@ export type RaiseHint =
   | 'payer_known'
   | 'only_one_that_fits'
   | 'day_in_window'
+  | 'whole_statement'
   | 'person_decides';
 
 export interface MatchSuggestion {
