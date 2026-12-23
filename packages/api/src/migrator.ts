@@ -81,6 +81,20 @@ export interface SchemaPlan {
   outOfOrder: string[];
 }
 
+/**
+ * The one way a migration goes in after a later number: it is named here, with every later
+ * migration it was written to follow. 0030_w2_ground.sql merged before 0029a_ledger_guard.sql did,
+ * so a database can hold 0030 without it. The two touch nothing in common (0030 adds a journal
+ * source type by its constraint, which 0029a never re-creates, and 0029a refuses that type until a
+ * rule is added for it), so either order ends in the same schema: tested in upgrade-backfill. A
+ * database with any other later migration and no 0029a is still refused.
+ */
+const MAY_FOLLOW: Record<string, readonly string[]> = { '0029a_ledger_guard.sql': ['0030_w2_ground.sql'] };
+function mayFollow(name: string, applied: Set<string>): boolean {
+  const later = MAY_FOLLOW[name];
+  return later !== undefined && [...applied].filter((a) => a > name).every((a) => later.includes(a));
+}
+
 export function planMigrations(files: MigrationFile[], applied: AppliedMigration[]): SchemaPlan {
   const byName = new Map(files.map((f) => [f.name, f]));
   const done = new Set(applied.map((a) => a.name));
@@ -90,7 +104,7 @@ export function planMigrations(files: MigrationFile[], applied: AppliedMigration
   const unknown = applied.filter((a) => !byName.has(a.name)).map((a) => a.name).sort();
   const pending = files.filter((f) => !done.has(f.name));
   const newest = [...done].sort().at(-1);
-  const outOfOrder = newest ? pending.filter((f) => f.name < newest).map((f) => f.name) : [];
+  const outOfOrder = newest ? pending.filter((f) => f.name < newest && !mayFollow(f.name, done)).map((f) => f.name) : [];
   return { applied, pending, changed, unknown, outOfOrder };
 }
 

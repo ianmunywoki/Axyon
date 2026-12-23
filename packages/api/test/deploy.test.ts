@@ -128,10 +128,18 @@ describe('migration files', () => {
     const plan = planMigrations(loadMigrations(), loadMigrations().filter((f) => f.name <= '0029_assets.sql').map((f) => ({ name: f.name, checksum: f.checksum })));
     expect(plan.pending[0]!.name).toBe('0029a_ledger_guard.sql');
     expect(plan.outOfOrder).toEqual([]);
-    // Applied after a later number is in: refused, like any other out-of-order file.
-    const late = planMigrations([...loadMigrations(), { name: '0030_next.sql', sql: '', checksum: 'a'.repeat(64) }],
-      [...loadMigrations().filter((f) => f.name !== '0029a_ledger_guard.sql'), { name: '0030_next.sql', sql: '', checksum: 'a'.repeat(64) }].map((f) => ({ name: f.name, checksum: f.checksum })));
+    // 0030_w2_ground.sql merged first, so a database may hold it without 0029a: that one late arrival is
+    // allowed by name (MAY_FOLLOW), and planned to apply.
+    const upTo = (last: string) => loadMigrations().filter((f) => f.name <= last && f.name !== '0029a_ledger_guard.sql').map((f) => ({ name: f.name, checksum: f.checksum }));
+    const after0030 = planMigrations(loadMigrations(), upTo('0030_w2_ground.sql'));
+    expect([after0030.outOfOrder, after0030.pending[0]!.name]).toEqual([[], '0029a_ledger_guard.sql']);
+    expect(planProblems(planMigrations(loadMigrations().filter((f) => f.name < '0031'), upTo('0030_w2_ground.sql')), 'apply')).toEqual([]);
+    // After any other later number it is refused, like every out-of-order file, and so is any other lettered file.
+    const next = { name: '0031_next.sql', sql: '', checksum: 'a'.repeat(64) };
+    const late = planMigrations([...loadMigrations(), next], [...upTo('0030_w2_ground.sql'), { name: next.name, checksum: next.checksum }]);
     expect(late.outOfOrder).toEqual(['0029a_ledger_guard.sql']);
+    const other = { name: '0029b_other.sql', sql: '', checksum: 'b'.repeat(64) };
+    expect(planMigrations([...loadMigrations(), other], loadMigrations().filter((f) => f.name < '0031').map((f) => ({ name: f.name, checksum: f.checksum }))).outOfOrder).toEqual(['0029b_other.sql']);
   });
 });
 

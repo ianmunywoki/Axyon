@@ -255,7 +255,7 @@ describe('upgrading a database that already holds companies', () => {
     const ground = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0031'), log: quiet }));
     expect(ground.applied).toEqual(['0030_w2_ground.sql']);
     expect([await grants(1), await grants(2)]).toEqual(held);
-    expect(await def('approval_limits_key_check')).toEqual(['asset_capitalisation', 'journal', 'stock_adjustment']);
+    expect(await def('approval_limits_key_check')).toEqual(keys);
     const sources = await def('journal_entries_source_type_check');
     expect(sources).toHaveLength(21);
     expect(sources).toContain('fx_revaluation');
@@ -269,4 +269,54 @@ describe('upgrading a database that already holds companies', () => {
         where n.nspname = 'public' and c.relkind = 'r' and c.relrowsecurity and not c.relforcerowsecurity order by 1`);
     expect(loose.map((r) => r.t)).toEqual([]);
   }, 60_000);
+
+  /**
+   * 0030 merged before 0029a did, so a database can hold 0030 and not 0029a. The runner applies
+   * 0029a there (migrator.ts, MAY_FOLLOW), and the schema ends the same as in file order.
+   */
+  it('applies 0029a on a database that already has 0030, to the same end as in order', async () => {
+    const shape = async (pg: PGlite) => {
+      const q = async (sql: string) => (await pg.query<{ v: string }>(sql)).rows.map((r) => r.v);
+      return {
+        constraints: await q(`select conname || ' ' || pg_get_constraintdef(oid) as v from pg_constraint
+                               where conname in ('approval_limits_key_check', 'approval_limit_changes_key_check', 'journal_entries_source_type_check') order by 1`),
+        triggers: await q(`select c.relname || '.' || t.tgname as v from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
+                            where n.nspname = 'public' and not t.tgisinternal order by 1`),
+        functions: await q(`select p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ') ' || md5(p.prosrc) as v from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                             where n.nspname = 'public' order by 1`),
+        grants: await q(`select table_name || ' ' || privilege_type || coalesce(' ' || column_name, '') as v from (
+                           select table_name, privilege_type, null as column_name from information_schema.role_table_grants where grantee = 'axyon_app' and table_schema = 'public'
+                           union all select table_name, privilege_type, column_name from information_schema.role_column_grants where grantee = 'axyon_app' and table_schema = 'public') g order by 1`),
+        applied: await q(`select name as v from axyon_schema_migrations order by 1`),
+      };
+    };
+    const fresh = async () => {
+      const pg = new PGlite();
+      open.push(pg);
+      await pg.exec(`
+        create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
+        create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin;
+        alter schema public owner to axyon_owner;
+      `);
+      return pg;
+    };
+    const files = loadMigrations().filter((f) => f.name < '0031');
+    const inOrder = await fresh();
+    await as(inOrder, 'axyon_owner', () => applyMigrations(asClient(inOrder), { files, log: quiet }));
+
+    const late = await fresh();
+    await as(late, 'axyon_owner', () => applyMigrations(asClient(late), { files: files.filter((f) => f.name !== '0029a_ledger_guard.sql'), log: quiet }));
+    await late.exec(companyOnMain(1));
+    await late.exec(`insert into petty_cash_policy (company_id, approval_threshold_minor, updated_by) select id, 1200000, owner_user_id from companies`);
+    const result = await as(late, 'axyon_owner', () => applyMigrations(asClient(late), { files, log: quiet }));
+    expect(result.applied).toEqual(['0029a_ledger_guard.sql']);
+    expect(await shape(late)).toEqual(await shape(inOrder));
+    // The company that was there got what 0029a gives: the Accountant's view of pay runs, and its own petty cash limit.
+    const { rows } = await late.query<{ view: number; limit: string }>(
+      `select (select count(*)::int from role_permissions p join roles r on r.id = p.role_id where r.name = 'Accountant' and p.module = 'payroll' and p.action = 'view') as view,
+              (select amount_minor::text from approval_limits where key = 'petty_cash') as limit`);
+    expect(rows[0]).toEqual({ view: 1, limit: '1200000' });
+    // A second run applies nothing, and the API may serve.
+    expect((await as(late, 'axyon_owner', () => applyMigrations(asClient(late), { files, log: quiet }))).applied).toEqual([]);
+  }, 120_000);
 });

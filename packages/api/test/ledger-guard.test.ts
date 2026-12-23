@@ -124,7 +124,7 @@ afterAll(async () => {
 
 describe('the ledger guard (0029a): a journal entry needs the thing it records', () => {
   const RULES = ['invoice', 'receipt', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening', 'petty_cash', 'transfer', 'expense_claim', 'stock', 'asset', 'depreciation'];
-  const NOT_YET = ['settlement', 'other_receipt', 'bank_charge', 'refund', 'credit_applied'];
+  const NOT_YET = ['settlement', 'other_receipt', 'bank_charge', 'refund', 'credit_applied', 'fx_revaluation'];
 
   it('has a rule for every source type that something posts, and refuses the rest', async () => {
     const { def } = await one<{ def: string }>(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'journal_entries_source_type_check'`);
@@ -626,14 +626,8 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
   });
 
   it('a later migration adds a source type by adding its rule, and only the schema’s owner can', async () => {
-    // What wave 2's first migration does for `fx_revaluation`: the list, then one function. It does not touch the guard.
+    // What a wave 2 migration does for `fx_revaluation` (in the list since 0030, and refused until now): one function. It does not touch the guard.
     const guardBefore = await one<{ src: string }>(`select prosrc as src from pg_proc where proname = 'check_journal_entry_source'`);
-    await kit.pg.exec(`
-      alter table journal_entries drop constraint journal_entries_source_type_check;
-      alter table journal_entries add constraint journal_entries_source_type_check check (source_type in (
-        'invoice', 'receipt', 'settlement', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening', 'petty_cash', 'transfer',
-        'expense_claim', 'other_receipt', 'bank_charge', 'refund', 'credit_applied', 'stock', 'asset', 'depreciation', 'fx_revaluation'));
-    `);
     try {
       // In the list and with no rule: refused, for the owner too.
       expect((await forge(A.userId, 'fx_revaluation', randomUUID()))?.message).toMatch(/nothing posts journal entries of type "fx_revaluation" yet/);
