@@ -292,7 +292,7 @@ function AccountDrawer({ companyId, row, from, to, onClose }: { companyId: strin
         </div>
         <div className="drawer-body">
           <ErrorNote message={error} />
-          {!data ? <CardSkeleton rows={6} /> : (
+          {!data ? !error && <CardSkeleton rows={6} /> : (
             <table className="table">
               <thead><tr><th>Date</th><th>What</th><th className="num">In / out</th><th className="num">Balance</th></tr></thead>
               <tbody>

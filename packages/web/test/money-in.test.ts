@@ -1,3 +1,4 @@
+import { anyProblem } from '@/components/PaymentSheet';
 import { describe, expect, it } from 'vitest';
 import { kes, likelyNext, suggest, whatWillHappen, type OpenInvoice } from '../lib/moneyIn';
 
@@ -99,5 +100,13 @@ describe('what will happen, before anything is saved', () => {
     expect(kes(11_100_000)).toBe('KES\u00a0111,000');
     expect(kes(11_100_050)).toBe('KES\u00a0111,000.50');
     expect(kes(-500)).toBe('−KES\u00a05');
+  });
+});
+
+describe('the payment sheet’s own notice', () => {
+  it('shows only while a field has something wrong: not after typing in one, nor once it is put right', () => {
+    expect(anyProblem({})).toBe(false);
+    expect(anyProblem({ amount: undefined })).toBe(false);
+    expect(anyProblem({ amount: undefined, reference: 'Enter the M-Pesa code.' })).toBe(true);
   });
 });
