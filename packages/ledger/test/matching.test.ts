@@ -836,7 +836,7 @@ describe('bounds', () => {
   });
 
   // Review M3: school fees and subscriptions put every line and every candidate on one amount. Each of
-  // these took minutes (work grew as lines times candidates); they take 1 to 6 seconds on the shared
+  // these took minutes (work grew as lines times candidates); they take 1 to 7 seconds on the shared
   // two-core build machine. The budget is generous for a slow runner, and still far under the old time.
   describe(`5,000 lines against 5,000 of everything, all of one amount, within ${BUDGET_MS / 1_000} seconds`, () => {
     const FEE = 1_500_000;

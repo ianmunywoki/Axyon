@@ -1487,7 +1487,7 @@ A pure module in the ledger package that suggests what a bank statement line or 
 
 ### What goes in and what comes out
 
-- `suggestMatches(line, context)` answers one line. `suggestForAll(lines, context)` answers a whole statement and notices lines that compete. `createMatcher(context)` reads the candidates once for many calls. `memoryPattern(text)` is the form in which a payer or a charge is remembered.
+- `suggestForAll(lines, context)` answers a whole statement and notices lines that compete. It is the only call that can say Certain. `suggestMatches(line, context)` answers one line for a page, Strong at best. `createMatcher(context)` reads the candidates once for many calls. `memoryPattern(text)` is the form in which a payer or a charge is remembered.
 - **In**: a `MatchLine` (signed whole cents, currency, date, the text fields, scoped references, M-Pesa's linked transaction) and a `MatchContext` (our accounts with hint words and short code, unmatched book entries, Paystack payouts, open invoices, open bills, lines on our other accounts, earlier money, lines already matched, memory, the bank-charge limit). The caller loads one company's rows only: the engine cannot tell companies apart.
 - **Out**: a `MatchResult` with the suggestions, best first. Each has a level, a target, a closed list of reason codes with their values, and what would raise it a level. The result also says why invoices were not offered, and which bounds were reached.
 - Code: `packages/ledger/src/matching.ts` and the folder `matching/` beside it.
@@ -1496,41 +1496,70 @@ A pure module in the ledger package that suggests what a bank statement line or 
 
 | Question, in this order | Level |
 | --- | --- |
-| 1. In the books: a reference we hold and the same amount | Certain |
+| 1. In the books: a reference we hold and the same amount | Certain, on the conditions below; otherwise Strong or Possible |
 | 1. In the books: the only entry of that amount within the days allowed | Strong; several: Possible |
 | 1. In the books: the reference fits and the amount does not | Possible |
-| 2. A booked Paystack payout with this net, within five working days | Certain; not booked yet: Strong |
+| 2. A booked Paystack payout with this net, within five working days | Certain, on the conditions below; otherwise, or not booked yet: Strong |
 | 2. A transfer: our account's words and the other half | Strong; one of the two: Likely; several: Possible |
 | 3. A reversal: linked by its code | Strong; the word and one amount: Likely; several, or part: Possible |
-| 4. Invoice number in full, an exact amount, and no other open invoice fits | Strong; another fits too: Likely |
+| 4. Invoice number in full, an exact amount, and no other open invoice fits | Strong; another fits too, or another client of ours is named: Likely |
 | 4. Exact amount for one invoice only, payer agrees or is not named | Likely; another payer: Possible |
 | 4. Invoice number in full with part of the money, too much, or a small bank charge missing | Likely |
 | 4. Several invoices of one client that add up; a name only; two invoices of one amount | Possible |
 | 5. A charge with words booked before | Likely; over twice the largest before: Possible |
 | 5. An open bill with the same amount and the supplier's name or number | Likely; the amount alone: Possible |
 
-- **What makes a match Certain.** Only two things, and both point at an entry that already exists.
-  - A reference held for exactly one movement in the books, with the same amount to the cent, direction, currency and account. It must be at least 6 characters in its own column, or 8 in the bank's text (10 if digits only). A bank's own reference must also be within the day window.
-  - The net of the only booked Paystack payout that fits, whose own figures add up, with nothing in the text or the books that disagrees.
-- An invoice, bill, transfer, charge or reversal is never Certain. Neither is a repeated line, a line whose text says reversal, or a line that another line competes with.
+- **What makes a match Certain** is listed in full below, with a test that breaks every condition. Both ways point at an entry that already exists.
+- An invoice, bill, transfer, charge or reversal is never Certain. Neither is a line asked about on its own.
 - **Memory** lifts one suggestion by one level, never to Certain, and never decides between two invoices of one amount.
 - **Money in KES** is explained by `matchPayment`, the rule behind `matchReceipt`, and nothing else. A test compares the two over 3,000 made-up amounts.
 - **USD**: the caller passes the invoice's own foreign amounts. KES for a USD invoice is shown only when the text names the invoice, with no amount: the engine holds no rate.
 - **Ties** are broken by level, kind, amount before name, nearness in days, date, then id. The order the caller used never matters.
 
+### What makes a match Certain: every condition
+
+**For both ways**
+1. The line is answered as part of the whole statement (`suggestForAll`), and no other line wants the same entry.
+2. The same amount to the cent, the same direction, currency and money account.
+3. Exactly one movement in the books fits. An entry that another line has proved is that line's, and is not counted.
+4. No list was longer than 5,000, so everything was compared.
+5. No reversal word in the text, and the line's own reference has no matched line yet.
+
+**A. By a reference.** 1 to 5, and:
+1. The reference has at least 6 characters with a digit in it, and stands in the statement's reference column, or in the bank's narration. In a field the payer fills in it is Strong at most.
+2. It is not an invoice number or a phone number.
+3. In the column: it is held in the same scope. A bank's own reference is within the day window (bank 3 days, M-Pesa 1, Wise 2). No second reference of the line's columns belongs to another entry.
+4. In the narration, all of these as well: it is an M-Pesa code, or a Paystack or Wise reference, of 8 characters or more (10 if digits only), never a bank's own reference; it is within the day window; all the text was read; the text names no other client, no other invoice (open or not, in any form), no payer taught for another client, no second code, and no refund; and its code has no matched line yet.
+
+**B. By the net of a Paystack payout.** 1 to 5, and:
+1. The payout is booked, and gross less fee less deductions is the net. When its entries were passed in, they come to that net on this account.
+2. No other payout with that net is within five working days, and no other entry of that amount is near.
+3. The line is within five working days after the payout, or at most one day before it.
+4. Nothing on the line is written like an invoice number or an M-Pesa code or a phone number, no client or taught payer is named, none of our other accounts is named, there is no refund word, and all the text was read.
+5. If there is a payer, or something typed as the account, it says Paystack (or the owner's own words for that account).
+6. The narration says Paystack, or it says nothing: only a bank's words (EFT, CREDIT, TRANSFER) and the line's own reference. If it says nothing, no open invoice is for that amount.
+7. No line on another of our accounts shows the same money leaving.
+
+The test "Certain: every near miss of every condition" builds a Certain line in six ways, breaks each condition by itself, then two and three at a time (1,500 mixes for each way), and expects no Certain. A new way to Certain needs its row there.
+
 ### Bounds
 
-- 1,000 characters are read of each text field, and a word standing at the cut is dropped. At most five neighbouring words are joined. No pattern is built from statement text.
-- 5,000 candidates of each kind. Beyond that nothing rises above Possible.
+- 1,000 characters are read of each text field, and a word standing at the cut is dropped. At most five neighbouring words are joined, except for an owner's hint words, which may be longer. No pattern is built from statement text.
+- 5,000 candidates of each kind, the newest. Beyond that nothing rises above Possible.
 - Sets: every set when a client has 12 open invoices or fewer. Beyond 12, only runs from the oldest (the oldest two, three, and so on), or the exact set the text names. For a line that names no client, at most 200,000 sets over all clients, those with the fewest invoices first.
-- 10 suggestions for each line, 5 of them sets.
-- Tests hold a 10,000-character line against 5,000 of everything to under 1 second, and 5,000 lines against 5,000 invoices and 5,000 entries to under 15 seconds (3.5 seconds measured on the shared build machine).
+- 10 suggestions for each line, 5 of them sets: the best of all that fit. `several_fit` carries the full count.
+- Candidates are looked up by amount and by reference. Of thousands with one amount, only the ones the text names and the ten nearest in days are written out.
+- Tests hold a 10,000-character line against 5,000 of everything to under 1 second, and 5,000 lines against 5,000 of everything to a budget of 30 seconds, with different amounts and with ONE amount throughout. Measured on the shared build machine: 1 to 7 seconds for one amount, by its load (about five minutes before). It still holds the Node thread for that long, so G2-12 should run it in the worker.
 
 ### Where the design was silent, or this is stricter
 
 - **Bank references need the day window to be Certain.** 5.6 asks for no window. Banks repeat a standing order's reference each month.
 - **A code found only in a field the payer fills in is Strong at most.** Otherwise a payer could type somebody else's code and have Axyon link it.
 - **M-Pesa's 12-character form is Likely at most** when our number is longer than 12, because the lost characters are the ones that tell invoices apart. `INV-2026-0041` fits whole, so it counts in full.
+- **An invoice number or a phone number is never proof**, even in the statement's reference column. 5.6 says "bank reference". People type both, and both come back with the next payment.
+- **A bank's own reference in the narration is Strong at most**, and provider codes there need the day window.
+- **A payout whose line names anybody but Paystack is Strong.** 5.7 says a known net is Certain. A payout worded in a way nobody has seen yet will be one click until the owner adds the bank's words to the Paystack account's hint words.
+- **A named client who is not the invoice's holds number and amount at Likely.** 5.7 allows Strong. A payer Axyon does not know changes nothing.
 - **A number that looks like ours and is not open** (a slip, or a paid invoice) holds invoices found by amount alone at Possible.
 - **Every invoice of a set named in the text** makes the set Likely. 5.7 puts sets at Possible and does not mention this case.
 - **Bills** are offered from amount, name and number. 5.6 offers none; the brief for this part asks for them.
@@ -1558,8 +1587,26 @@ A pure module in the ledger package that suggests what a bank statement line or 
 - The day windows are the design's, not measured. How often Strong is right is not known.
 - Public holidays are known for 2026 and 2027 only. In other years only weekends are skipped.
 
+### Review and fixes
+
+The independent review of 88ea3cd found High 2, Medium 3, Low 9. Each has its commit and tests; the tests that prove a fault fail on 88ea3cd.
+
+- **H1** a payout stayed Certain on a line that said something else: list B above.
+- **H2** a reference in free text was Certain with nothing else checked: list A above. The same hole in the reference column (a typed invoice or phone number) is closed too.
+- **M1** a reference held with another amount hid the right entry and the invoice: the amount is now tried as well, and only the line's own reference withholds invoices.
+- **M2** a payment and its charge share a code: only entries of the line's own amount compete.
+- **M3** repeated amounts: looked up, counted, and only the nearest few written out. Checked against the slow version over 24,000 made-up lines: the same answers.
+- **L1** another client named: Likely. **L2** invoices beside own money: recorded above, not changed. **L3** the newest 5,000 are kept.
+- **L4** a line asked about on its own is never Certain, so a caller that forgets the rest of the statement cannot link a repeat. The review asked for a note only.
+- **L5** a line that cannot be read gets no suggestion and a `problem`; the others are answered. A bad candidate still throws, because leaving it out could make another look like the only one.
+- **L6** a letter of another alphabet stays in its word. **L7** sets are all ranked, then cut. **L8** long hint words match. **L9** the missing tests.
+- Found while looking for more of the same, and fixed: two references of one line held by two entries; a code in the narration whose line was already matched; a payout whose entries in the books come to another amount; refund words.
+
+What remains: if a payer copies another payment's M-Pesa code into a bank transfer of the same amount, within three days, and names nobody, the line is Certain. 5.6 asks for that link, and nothing on the line says otherwise.
+
 ### Still to do
 
+- G2-12: call `suggestForAll` with every line of the account still waiting, not only the new file's; show `problem`; put only columns the bank or provider writes in `references`, and a column the payer fills in `accountText`.
 - G2-12: apply the suggestions, and turn the reason codes into words on the page. It must pass one group for all entries of one arrival, only what is still unmatched, and memory patterns made by `memoryPattern`.
 - FX-3 must decide on USD rounding. If it books with `matchReceipt` as it stands, up to one dollar short counts as paid in full there and as a part payment here.
 - Check every assumed wording against RADD's samples in G2-15, and add each real shape (names and numbers replaced) to the tests.

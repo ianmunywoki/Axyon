@@ -23,9 +23,10 @@ export { MAX_TEXT, memoryPattern } from './matching/text.js';
  * same money twice: is it already in the books; is it our own money moving; is it a reversal; and
  * only then, which invoice.
  *
- * CERTAIN has two doors and no others (fromBooks and fromSettlements say exactly when): a reference
- * the books already hold with the same amount, or the net of a booked Paystack payout. Both point
- * at an entry that exists. No invoice, bill, transfer, charge or reversal is ever Certain.
+ * CERTAIN has two doors and no others (fromBooks and fromSettlements): a reference the books already
+ * hold with the same amount, or the net of a booked Paystack payout. Both point at an entry that
+ * exists, and only suggestForAll can open them. Every condition is listed in docs/DECISIONS.md, G2-11.
+ * No invoice, bill, transfer, charge or reversal is ever Certain.
  *
  * Ties: level, then kind in the order above, then amount before name, then nearness in days, then
  * date, then id. The caller's own order never matters.
