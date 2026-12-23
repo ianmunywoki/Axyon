@@ -130,3 +130,5 @@
 .shell[data-backdrop] :where(.btn, .chip, .tag, .key, .segmented, .sales-tabs, .pick-chip, input, select, textarea, button, svg) {
   text-shadow: none;
 }
+/* The previews in Company look draw their own surfaces: no halo around the words on them. */
+.shell[data-backdrop] .look-previews section { text-shadow: none; }

@@ -1,10 +1,10 @@
 'use client';
 
 import { FileSignature, FileText, Repeat, Wallet } from 'lucide-react';
-import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { canOpen } from '@/lib/access';
 import { useCompany } from './Shell';
+import { SectionTabs } from './SectionTabs';
 
 /** Quotes, invoices and the money that comes in for them live together under Sales. */
 export function SalesTabs({ companyId }: { companyId: string }) {
@@ -17,17 +17,5 @@ export function SalesTabs({ companyId }: { companyId: string }) {
     { href: `${base}/money-in`, label: 'Money in', icon: Wallet, show: canOpen('moneyIn', can) },
     { href: `${base}/recurring`, label: 'Repeating', icon: Repeat, show: canOpen('recurring', can) },
   ].filter((t) => t.show);
-  return (
-    <nav className="sales-tabs" aria-label="Sales" style={{ '--tab-vt': 'tab-sales' } as React.CSSProperties}>
-      {tabs.map((t) => {
-        const Icon = t.icon;
-        const on = path === t.href || path.startsWith(`${t.href}/`);
-        return (
-          <Link key={t.href} href={t.href} aria-current={on ? 'page' : undefined}>
-            <Icon size={15} strokeWidth={1.7} aria-hidden /> {t.label}
-          </Link>
-        );
-      })}
-    </nav>
-  );
+  return <SectionTabs name="Sales" tabs={tabs.map((t) => ({ ...t, on: path === t.href || path.startsWith(`${t.href}/`) }))} />;
 }

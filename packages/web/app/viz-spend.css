@@ -174,3 +174,5 @@
 @media (max-width: 720px) {
   .viz-card:has(> .pc, > .hd, > .rh) .viz-readout-title { white-space: normal; }
 }
+
+@media (max-width: 640px) { .pc-weeks .pc-week { font-size: 10.5px; letter-spacing: -0.02em; } }

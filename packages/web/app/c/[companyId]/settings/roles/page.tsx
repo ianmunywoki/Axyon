@@ -77,9 +77,9 @@ export default function RolesPage() {
         <div className="row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
           <h2 className="heading" id="grid-h" style={{ fontSize: 15 }}>Who can do what</h2>
           <div className="roles-key" aria-hidden>
-            <span className="roles-grid"><span className="lvl lvl-sees">Sees</span></span>
-            <span className="roles-grid"><span className="lvl lvl-works">Works: records and changes</span></span>
-            <span className="roles-grid"><span className="lvl lvl-decides">Decides: approves, pays, sets limits</span></span>
+            <span className="lvl lvl-sees">Sees</span>
+            <span className="lvl lvl-works">Works: records and changes</span>
+            <span className="lvl lvl-decides">Decides: approves, pays, sets limits</span>
           </div>
         </div>
         <div className="table-wrap">

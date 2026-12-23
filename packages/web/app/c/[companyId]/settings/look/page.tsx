@@ -284,7 +284,7 @@ export default function CompanyLookPage() {
           {!admin && <p className="small muted">Only your company’s owners and admins can change the look.</p>}
         </fieldset>
 
-        <div className="span-7 stack" style={{ gap: 18, ...previewVars }}>
+        <div className="span-7 stack look-previews" style={{ gap: 18, ...previewVars }}>
           <div className="small muted" style={{ fontWeight: 600, letterSpacing: '.06em' }}>LIVE PREVIEW</div>
           <section aria-label="Home preview" style={{ position: 'relative', overflow: 'hidden', borderRadius: 20, padding: '22px 24px', background: 'color-mix(in srgb, var(--neutral) var(--warmth-pct), #fcfbf9)', boxShadow: 'var(--card-shadow)', color: '#0a0a0c' }}>
             {draft.pattern === 'dots' && <div className="brand-backdrop dots" aria-hidden style={{ position: 'absolute', left: 0, height: '100%', opacity: draft.patternStrength / 100 }} />}

@@ -5,14 +5,14 @@
 .roles-grid thead th { font-weight: 600; color: var(--ink-soft); font-size: 12px; vertical-align: bottom; }
 .roles-grid tbody tr { transition: background var(--t-fast, 120ms) var(--ease-out, ease); }
 .roles-grid tbody tr:hover { background: var(--surface); }
-.roles-grid .lvl { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-soft); }
-.roles-grid .lvl::before { content: ''; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid currentColor; }
-.roles-grid .lvl-sees { color: var(--ink-muted); }
-.roles-grid .lvl-works::before { background: currentColor; }
-.roles-grid .lvl-decides { color: var(--ink); font-weight: 600; }
-.roles-grid .lvl-decides::before { background: currentColor; box-shadow: 0 0 0 2px var(--surface-raised), 0 0 0 3.5px currentColor; }
+.lvl { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-soft); }
+.lvl::before { content: ''; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid currentColor; }
+.lvl-sees { color: var(--ink-muted); }
+.lvl-works::before { background: currentColor; }
+.lvl-decides { color: var(--ink); font-weight: 600; }
+.lvl-decides::before { background: currentColor; box-shadow: 0 0 0 2px var(--surface-raised), 0 0 0 3.5px currentColor; }
 .roles-grid .none { color: var(--ink-faint, var(--ink-muted)); }
-.roles-key { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--ink-muted); }
+.roles-key { display: flex; gap: 6px 18px; flex-wrap: wrap; font-size: 12px; color: var(--ink-muted); }
 
 .role-row { display: flex; gap: 14px; align-items: center; padding: 12px 16px; }
 .role-row + .role-row { border-top: 1px solid var(--line); }

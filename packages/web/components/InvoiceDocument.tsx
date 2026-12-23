@@ -386,7 +386,7 @@ function Tail({ doc, company }: DocProps) {
             <div style={{ whiteSpace: 'pre-line' }}>{doc.notes}</div>
           </div>
         )}
-        {kind === 'invoice' && company.paymentInstructions && (
+        {kind === 'invoice' && balance > 0 && company.paymentInstructions && (
           <div className="doc-pay">
             <div className="doc-label">How to pay</div>
             <div style={{ whiteSpace: 'pre-line' }}>{company.paymentInstructions}</div>
