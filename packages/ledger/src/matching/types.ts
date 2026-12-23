@@ -225,6 +225,10 @@ export type MatchReason =
   | { code: 'text_says_otherwise' }
   | { code: 'settlement_net'; gross: Minor; fee: Minor; deductions: Minor; net: Minor }
   | { code: 'settlement_not_booked' }
+  /** The line is dated this many days before the payout was made. */
+  | { code: 'before_payout_date'; days: number }
+  /** The line does not say Paystack, and an open invoice or another account's line explains the amount as well. */
+  | { code: 'may_be_other_money' }
   | { code: 'settlement_figures_differ'; difference: Minor }
   | { code: 'own_account_words'; word: string }
   | { code: 'mirror_line'; days: number }

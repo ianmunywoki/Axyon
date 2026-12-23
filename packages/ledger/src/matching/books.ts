@@ -1,7 +1,8 @@
 import { daysBetween, workingDaysApart } from './days.js';
-import { amountKey, isGenericMpesa, type BookItem, type Hint, type Prepared } from './prepare.js';
+import { doubt, mpesaLike, notPaystack, saysPaystack } from './doubts.js';
+import { amountKey, exactInvoices, isGenericMpesa, type BookItem, type Hint, type Prepared } from './prepare.js';
 import { PAYOUT_WORKING_DAYS, WINDOW_DAYS, claim, hold, isProof, settle, type Control, type Draft, type Reading } from './reading.js';
-import { compact, hasDigit, hasLetter, isDigits, nearlySame } from './text.js';
+import { compact, hasDigit, isDigits, nearlySame } from './text.js';
 import type { EarlierMoney, MatchReason, MirrorLine } from './types.js';
 
 /** How far back a line that only says "REVERSAL" may look for the money it takes back. */
@@ -89,8 +90,7 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
     return drafts;
   }
 
-  // An M-Pesa code in a bank's narration: ten letters and digits, starting with a letter. Other references look like that too.
-  const maybeCodes = r.fields.flatMap((f) => f.words).filter((w) => w.length === 10 && hasDigit(w) && hasLetter(w[0]!));
+  const maybeCodes = mpesaLike(r);
   const fits: { item: BookItem; days: number; payout: boolean; doubt: MatchReason | null }[] = [];
   for (const item of p.booksByAmount.get(amountKey(line.moneyAccountId, line.currency, line.amount)) ?? []) {
     if (!usable(item)) continue;
@@ -122,7 +122,17 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
 
 /* --------------------------------------------- 2. Is this our own money moving? */
 
-/** A Paystack payout whose net is this amount. CERTAIN when it is booked, the only one, and nothing disagrees. */
+/** A payout cannot arrive before Paystack sent it; a day's grace for a date set in another time zone. */
+const EARLY_DAYS = 1;
+
+/**
+ * A Paystack payout whose net is this amount.
+ *
+ * CERTAIN means all of: it is booked; its own figures add up; no other payout or entry of that amount
+ * is near; the line is within five working days after it and at most a day before; and the line says
+ * Paystack, or says nothing (notPaystack lists what counts against it). A line that says nothing is
+ * Certain only when no open invoice, and no line on another of our accounts, explains the amount too.
+ */
 export function fromSettlements(r: Reading, p: Prepared, control: Control): Draft[] {
   const { line } = r;
   if (!r.moneyIn) return [];
@@ -130,6 +140,10 @@ export function fromSettlements(r: Reading, p: Prepared, control: Control): Draf
     .filter((s) => !control.taken.has(claim.settlement(s.id)) && !s.entryIds.some((id) => control.taken.has(claim.entry(id))))
     .map((s) => ({ s, days: workingDaysApart(line.date, s.date) }))
     .filter((x) => x.days <= PAYOUT_WORKING_DAYS);
+  if (!near.length) return [];
+  const against = notPaystack(r, p);
+  const elsewhere = !saysPaystack(r, p) && exactInvoices(p, line.currency, line.amount).length > 0
+    || (p.mirrors.get(amountKey('', line.currency, -line.amount)) ?? []).some((m) => m.moneyAccountId !== line.moneyAccountId && p.accounts.get(m.moneyAccountId)?.kind !== 'paystack' && apart(line.date, m.date) <= WINDOW_DAYS.bank);
   return near.slice(0, LISTED).map(({ s, days }) => {
     const deductions = s.deductions ?? 0;
     const off = s.gross - s.fee - deductions - s.net;
@@ -147,6 +161,10 @@ export function fromSettlements(r: Reading, p: Prepared, control: Control): Draf
     if (near.length > 1) hold(d, { code: 'several_fit', count: near.length });
     if (namesCustomer(r)) hold(d, { code: 'text_says_otherwise' });
     if (r.reversalWord) hold(d, { code: 'says_reversal', word: r.reversalWord });
+    const early = daysBetween(line.date, s.date);
+    if (early > EARLY_DAYS) doubt(d, { code: 'before_payout_date', days: early });
+    if (against) doubt(d, against);
+    else if (elsewhere) doubt(d, { code: 'may_be_other_money' });
     return d;
   });
 }

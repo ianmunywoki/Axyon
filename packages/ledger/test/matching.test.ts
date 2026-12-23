@@ -135,6 +135,35 @@ describe('step 2: our own money', () => {
     ['a client called Wise is a client', { description: 'WISE OWL TUTORS' }, { invoices: [inv('0041', { clientName: 'Wise Owl Tutors Ltd' })] }, 'likely', 'invoice:i0041', 'payer_name'],
   ]);
 
+  // Review H1: an exact net, and a line that says it is something else.
+  describe('a payout is Strong, not Certain, when the line points elsewhere', () => {
+    const s1 = { settlements: [payout('s1')] };
+    table([
+      ['a person paid', { payerText: 'JANE WANJIKU', description: 'EFT FROM JANE WANJIKU SCHOOL FEES' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['a person paid, and only the narration says so', { description: 'EFT FROM JANE WANJIKU SCHOOL FEES' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['an invoice number that is not open', { description: 'JABALI INV-2026-0035' }, { ...s1, invoices }, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['an invoice number when nothing is open', { description: 'PAYSTACK INV-2026-0035' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['"invoice no." and a number, beside the word Paystack', { description: 'PAYSTACK INVOICE NO 35' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['the last four of an open invoice', { description: 'INVOICE 0041 PAYMENT' }, { ...s1, invoices }, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['an M-Pesa code on the line', { references: mp('TLA1B2C3D4'), payerText: 'JOHN DOE' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['an M-Pesa code and nothing else', { references: mp('TLA1B2C3D4') }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['an M-Pesa code in the text, beside the word Paystack', { description: 'PAYSTACK TLA1B2C3D4' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['a phone number', { description: 'PAYSTACK 0712345678' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['something typed as the account', { description: 'PAYSTACK', accountText: 'SCHOOL FEES' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['another of our accounts is named', { description: 'PAYSTACK MPESA' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['text too long to have been read to the end', { description: `PAYSTACK ${'EFT '.repeat(300)}` }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['money a week before the payout', { date: '2026-12-09' }, { settlements: [payout('s1', { date: '2026-12-16' })] }, 'strong', 'settlement:s1', 'before_payout_date'],
+      ['two days before', { description: 'PAYSTACK', date: '2026-12-07' }, s1, 'strong', 'settlement:s1', 'before_payout_date'],
+      ['a line that says nothing, and an open invoice of that amount', {}, { ...s1, invoices }, 'strong', 'settlement:s1', 'may_be_other_money'],
+      ['the same money leaving another of our accounts', { description: 'PAYSTACK' }, { ...s1, mirrorLines: [{ id: 'm1', moneyAccountId: 'mpesa', amount: -11_600_000, currency: 'KES', date: '2026-12-10' }] }, 'strong', 'settlement:s1', 'may_be_other_money'],
+      // And these stay Certain.
+      ['one day before', { description: 'PAYSTACK', date: '2026-12-08' }, s1, 'certain', 'settlement:s1'],
+      ['Paystack is the payer', { payerText: 'Paystack Payments Kenya', description: 'EFT CREDIT' }, { ...s1, invoices }, 'certain', 'settlement:s1'],
+      ['the words the owner taught for the Paystack account', { description: 'PSTK KE 9931' }, { ...s1, invoices, accounts: [BANK, { ...PAYSTACK, hintWords: ['PSTK'] }] }, 'certain', 'settlement:s1'],
+      ['a line that says nothing', { description: 'EFT CREDIT FT26344ABC12', references: bk('FT26344ABC12') }, s1, 'certain', 'settlement:s1'],
+    ]);
+  });
+
   it('offers no invoice when it fires, and says why', () => {
     for (const r of [run({ description: 'PAYSTACK' }, { invoices }), run({}, { settlements: [payout('s1', { entryIds: [] })], invoices })]) {
       expect(r.invoicesWithheld).toBe('own_money');
@@ -455,7 +484,7 @@ function random(seed: number) {
 describe('always true, over made-up companies', () => {
   const rnd = random(20261223);
   const texts = ['CREDIT', 'INV-2026-1003', 'INV 1004', 'PAYSTACK', 'REVERSAL', 'MLIMA BAAC TRADERS', 'INV-2026-1001 INV-2026-1002', 'FT26344ABC12', 'MPESA 000123', 'JABALI NURU'];
-  const worlds = Array.from({ length: 150 }, () => {
+  const worlds = Array.from({ length: 300 }, () => {
     const amounts = [100_000, 200_000, 300_000, 500_000, 285_000];
     const day = () => `2026-12-${String(1 + rnd.upTo(20)).padStart(2, '0')}`;
     const ctx = {
