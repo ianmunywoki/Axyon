@@ -211,17 +211,18 @@ declare
   first_on date;
   last_on date;
   top int;
+  places int;
   opens bigint;
   closes bigint;
   bare int;
   breaks int;
   others int;
 begin
-  select count(*) filter (where x.fresh), count(*) filter (where not x.fresh), count(*), min(x.line_date), max(x.line_date), max(x.position),
+  select count(*) filter (where x.fresh), count(*) filter (where not x.fresh), count(*), min(x.line_date), max(x.line_date), max(x.position), count(distinct x.position),
          count(*) filter (where x.balance_minor is null),
          count(*) filter (where x.before is not null and x.balance_minor <> x.before + x.amount_minor),
          min(x.balance_minor - x.amount_minor) filter (where x.position = 1), min(x.balance_minor) filter (where x.after is null)
-    into n_new, n_seen, n_all, first_on, last_on, top, bare, breaks, opens, closes
+    into n_new, n_seen, n_all, first_on, last_on, top, places, bare, breaks, opens, closes
     from (select y.*, lag(y.balance_minor) over w as before, lead(y.position) over w as after
             from (select true as fresh, l.position, l.line_date, l.amount_minor, l.balance_minor from statement_lines l where l.import_id = i.id and l.state <> 'withdrawn'
                   union all
@@ -230,6 +231,9 @@ begin
           window w as (order by y.position)) x;
   if n_new <> i.new_count or n_seen <> i.seen_count or n_all <> i.line_count or top is distinct from n_all then
     raise exception 'Axyon: a statement import holds exactly the lines it says' using errcode = 'P0036';
+  end if;
+  if places <> n_all then
+    raise exception 'Axyon: a statement import has one line in each place' using errcode = 'P0036';
   end if;
   if not exists (select 1 from statement_import_rows r where r.import_id = i.id and jsonb_array_length(r.rows) = i.row_count) then
     raise exception 'Axyon: an import keeps the rows it was read from' using errcode = 'P0036';
