@@ -315,7 +315,7 @@ function Check({ preview: p, base, busy, looked, onLooked, all, onAll, onBring, 
                 {shown.map((l) => (
                   <tr key={l.row}>
                     <td className="num figure muted">{l.row}</td>
-                    <td>{formatDate(l.date)}</td>
+                    <td className="st-date">{formatDate(l.date)}</td>
                     <td className="st-details">{l.description || <span className="muted">No details</span>}{(l.bankId || l.reference) && <span className="small muted" style={{ display: 'block' }}>{[l.bankId, l.reference].filter(Boolean).join(' · ')}</span>}</td>
                     <td className="num"><span className="figure">{l.amount < 0 ? amt(-l.amount) : ''}</span></td>
                     <td className="num"><span className="figure">{l.amount > 0 ? amt(l.amount) : ''}</span></td>

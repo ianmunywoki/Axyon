@@ -145,7 +145,7 @@ function Statement() {
               <tbody>
                 {(all ? sorted : sorted.slice(0, FIRST)).map((l) => (
                   <tr key={l.id} className={l.state === 'withdrawn' ? 'reversed' : undefined}>
-                    <td>{formatDate(l.date)}{l.time && <span className="small muted" style={{ display: 'block' }}>{l.time.slice(0, 5)}</span>}</td>
+                    <td className="st-date">{formatDate(l.date)}{l.time && <span className="small muted" style={{ display: 'block' }}>{l.time.slice(0, 5)}</span>}</td>
                     <td className="st-details">
                       {l.description || <span className="muted">No details</span>}
                       {(l.bankId || l.reference || l.payer) && <span className="small muted" style={{ display: 'block' }}>{[l.bankId, l.reference, l.payer].filter(Boolean).join(' · ')}</span>}

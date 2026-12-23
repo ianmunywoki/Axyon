@@ -90,11 +90,12 @@ export function StatementChain({ list, linked, onPick, href, importHref }: {
             }}
             onPointerLeave={() => setHover(null)}>
             <DayBand from={l.from} to={l.to} today={list.asOf} x0={left} x1={Math.max(left + 200, W - right)} y0={TOP} y1={TOP + l.height} labels={daysIn(l.from, l.to).length > 100 ? 'months' : 'weeks'} />
+            {l.lanes.some((lane) => lane.closing !== null) && <text x={W} y={TOP - 7} textAnchor="end">Closes with</text>}
             {l.lanes.map((lane, n) => (
               <g key={lane.accountId}>
                 {n > 0 && <line className="sc-rule" x1={0} x2={W} y1={lane.top + 0.5} y2={lane.top + 0.5} />}
                 <text className="sc-name" x={0} y={lane.top + lane.height / 2 + 4}>{lane.name.length > 18 ? `${lane.name.slice(0, 17)}…` : lane.name}<title>{lane.name}</title></text>
-                {lane.closing !== null && <text className="sc-close" x={Math.min(lane.closingX + 6, W - right + 6)} y={lane.closingY + BAR - 2}>{Math.round(lane.closing / 100).toLocaleString('en-KE')}</text>}
+                {lane.closing !== null && <text className="sc-close" x={W} y={lane.closingY + BAR - 2} textAnchor="end">{Math.round(lane.closing / 100).toLocaleString('en-KE')}</text>}
               </g>
             ))}
             {l.gaps.map((g) => <rect key={`${g.accountId}${g.after}`} className="sc-gap" data-soft={g.shows ? undefined : ''} x={g.x + 0.75} y={g.y + 0.75} width={Math.max(3, g.w - 1.5)} height={g.h - 1.5} rx={Math.min(5, g.w / 2)} />)}

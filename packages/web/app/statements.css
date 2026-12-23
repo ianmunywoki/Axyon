@@ -44,6 +44,7 @@
 .st-list li { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; }
 .st-list li > span:first-child { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
 .st-list li > span:last-child { overflow-wrap: anywhere; }
+.st-date { white-space: nowrap; }
 .st-details { white-space: normal; overflow-wrap: anywhere; min-width: 220px; max-width: 520px; padding-top: 8px; padding-bottom: 8px; }
 .st-sum { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 15px; color: var(--ink-soft); }
 .st-sum b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
