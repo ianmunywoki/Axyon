@@ -84,9 +84,10 @@ async function addAssets(ctx: SeedContext): Promise<boolean> {
   ];
 
   // Whatever happens below, the books are locked again to the same day (a rerun skips this top-up).
-  // Only for the company the seed was pointed at by name, and never in production (withBooksReopened).
+  // Only for a company the seed made itself, and never in production (withBooksReopened): for any
+  // other company whose books are locked that far back, the sample assets are left out altogether.
   const made: Record<string, string> = {};
-  await withBooksReopened(ctx, asAt, 'Bringing in sample assets and their depreciation for months already locked (development seed)', async () => {
+  const ran = await withBooksReopened(ctx, asAt, 'Bringing in sample assets and their depreciation for months already locked (development seed)', 'sample assets, small items and a vehicle', async () => {
     for (const s of assets) {
       const cat = category(s.kind);
       if (!cat) continue;
@@ -105,6 +106,7 @@ async function addAssets(ctx: SeedContext): Promise<boolean> {
     // One journal a month, for the two months that have ended since.
     for (const month of [d.month(-2), d.month(-1)]) await own((sql, a) => runDepreciation(sql, deps, a, { month }));
   });
+  if (!ran) return false;
 
   // Who holds what: handed over a while ago, by the owner.
   for (const s of assets) {

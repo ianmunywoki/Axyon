@@ -2,10 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildApp } from '../src/app.js';
 import { pgliteDatabase } from '../src/db.js';
 import { defaultDeps } from '../src/deps.js';
 import { SAMPLE_NAME, addSalesSamples, addSpendSamples, createSampleCompany, seedSample } from '../src/sample/company.js';
-import { SeedStop, lockedThrough, withBooksReopened, type Owner, type SeedContext } from '../src/sample/kit.js';
+import { SeedStop, actIn, lockedThrough, madeBySeed, withBooksReopened, type Owner, type SeedContext } from '../src/sample/kit.js';
+import { createClient } from '../src/services/clients.js';
+import { lockPeriod } from '../src/services/reports.js';
 import { SecretBox } from '../src/security/crypto.js';
 
 // npm run dev:seed (development only): the sample company, and topping up a named existing company.
@@ -248,7 +251,7 @@ describe('sample data (npm run dev:seed)', () => {
     setClock('2026-12-08T06:00:00Z');
     const { pg, owner, deps } = await database();
     const made = await createSampleCompany(pg, deps, owner);
-    const ctx = { pg, deps, owner, today: '2026-12-08', companyId: made.companyId, named: SAMPLE_NAME };
+    const ctx = { pg, deps, owner, today: '2026-12-08', companyId: made.companyId };
     await addSalesSamples(ctx);
     await addSpendSamples(ctx);
     await pg.query(`update companies set legal_name = 'RADD ltd' where id = $1`, [made.companyId]);
@@ -290,15 +293,15 @@ describe('sample data (npm run dev:seed)', () => {
     await pg.close();
   }, 600_000);
 
-  // Review of pull request 52, L8.
-  it('refuses to run in production, and opens locked books only for the company it was pointed at by name', async () => {
+  // Review of pull request 52, L8, and its second review: naming a company is not enough to have its books opened.
+  it('refuses to run in production, and opens locked books only for a company the seed made itself', async () => {
     setClock(`${TODAY}T06:00:00Z`);
     const { pg, owner, deps } = await database();
     const made = await createSampleCompany(pg, deps, owner);
-    const ctx: SeedContext = { pg, deps, owner, today: TODAY, companyId: made.companyId, named: SAMPLE_NAME };
+    const ctx: SeedContext = { pg, deps, owner, today: TODAY, companyId: made.companyId };
     const lock = await lockedThrough(ctx);
     expect(lock).toBe('2026-10-31');
-    const unlocks = () => n(pg, `from audit_log where company_id = $1 and action = 'books.reopened'`, made.companyId);
+    const unlocks = (companyId = made.companyId) => n(pg, `from audit_log where company_id = $1 and action = 'books.reopened'`, companyId);
     const before = await everything(pg, made.companyId);
 
     // NODE_ENV=production: the seed stops before it looks at anything.
@@ -306,25 +309,48 @@ describe('sample data (npm run dev:seed)', () => {
     await expect(seedSample(pg, deps)).rejects.toThrow(/development only, and NODE_ENV is production/);
     await expect(seedSample(pg, deps, { company: SAMPLE_NAME })).rejects.toThrow(SeedStop);
     let ran = 0;
-    await expect(withBooksReopened(ctx, '2026-10-01', 'In production', async () => { ran += 1; })).rejects.toThrow(/development only/);
+    await expect(withBooksReopened(ctx, '2026-10-01', 'In production', 'work', async () => { ran += 1; })).rejects.toThrow(/development only/);
     vi.unstubAllEnvs();
     expect([ran, await everything(pg, made.companyId), await lockedThrough(ctx)]).toEqual([0, before, lock]);
 
-    // A company that doesn't carry the name the seed was given keeps its books locked: here it was renamed since.
+    // The company the seed made carries the seed's mark on its creation record, whatever it is called later.
+    expect(await madeBySeed(ctx)).toBe(true);
     await pg.query(`update companies set legal_name = 'RADD ltd' where id = $1`, [made.companyId]);
-    await expect(withBooksReopened(ctx, '2026-10-01', 'Wrong company', async () => { ran += 1; })).rejects.toThrow(/opens locked books only for the company it was pointed at by name \("RADD \(sample data\)"\), and this one is called "RADD ltd"/);
-    await expect(withBooksReopened({ ...ctx, named: '' }, '2026-10-01', 'No name', async () => { ran += 1; })).rejects.toThrow(SeedStop);
-    expect([ran, await unlocks(), await lockedThrough(ctx)]).toEqual([0, 0, lock]);
+    expect(await withBooksReopened(ctx, '2026-10-01', 'Sample work for a locked month (test)', 'work', async () => { ran += 1; expect(await lockedThrough(ctx)).toBe('2026-09-30'); })).toBe(true);
+    expect([ran, await lockedThrough(ctx), await unlocks()]).toEqual([1, lock, 1]);
+    // Locked again to the same day whatever the work did.
+    await expect(withBooksReopened(ctx, '2026-10-01', 'Sample work that fails (test)', 'work', async () => { throw new Error('the work failed'); })).rejects.toThrow('the work failed');
+    expect([await lockedThrough(ctx), await unlocks()]).toEqual([lock, 2]);
 
-    // Pointed at it by its name: opened back for the work, and locked again to the same day whatever the work did.
-    const named = { ...ctx, named: 'RADD ltd' };
-    expect(await withBooksReopened(named, '2026-10-01', 'Sample work for a locked month (test)', async () => lockedThrough(ctx))).toBe('2026-09-30');
-    expect([await lockedThrough(ctx), await unlocks()]).toEqual([lock, 1]);
-    await expect(withBooksReopened(named, '2026-10-01', 'Sample work that fails (test)', async () => { throw new Error('the work failed'); })).rejects.toThrow('the work failed');
-    expect(await lockedThrough(ctx)).toBe(lock);
-    // Work dated after the lock opens nothing.
-    expect(await withBooksReopened({ ...ctx, named: 'Someone else' }, '2026-11-01', 'Not locked that far', async () => 'ran')).toBe('ran');
-    expect(await unlocks()).toBe(2);
+    // A real company: made by signing up, not by the seed, with its books locked through November.
+    const app = buildApp(defaultDeps(pgliteDatabase(pg), box, { passwordParams: { N: 2 ** 10, r: 8, p: 1 } }));
+    await app.ready();
+    const signup = await app.inject({ method: 'POST', url: '/v1/signup', payload: { companyName: 'Halisi Traders Ltd', plan: 'business', ownerName: 'Halima Owner', email: 'halima@halisi.example', password: 'Nairobi rains in November' } });
+    expect(signup.statusCode).toBe(201);
+    await app.close();
+    const real: SeedContext = { pg, deps, owner: { id: signup.json().userId, email: 'halima@halisi.example', name: 'Halima Owner' }, today: TODAY, companyId: signup.json().companyId };
+    await actIn(real)(real.owner.id, (sql, a) => lockPeriod(sql, deps, a, { through: '2026-11-30' }));
+    expect([await madeBySeed(real), await lockedThrough(real)]).toEqual([false, '2026-11-30']);
+    // Work dated in its locked months is not done, its books stay locked, and what was left out is noted. Work in its open months runs.
+    expect(await withBooksReopened(real, '2026-10-01', 'A real company (test)', 'sample payroll', async () => { ran += 1; })).toBe(false);
+    expect(await withBooksReopened(real, '2026-12-01', 'A real company, an open month (test)', 'this month', async () => { ran += 1; })).toBe(true);
+    expect([ran, real.leftLocked, await lockedThrough(real), await unlocks(real.companyId)]).toEqual([2, ['sample payroll'], '2026-11-30', 0]);
+    // A forged mark added later changes nothing: the creation record is the first one.
+    await pg.query(`insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, $2::uuid, 'company.created', 'company', $3, '{"sample": true}')`, [real.companyId, real.owner.id, real.companyId]);
+    expect(await madeBySeed(real)).toBe(false);
+
+    // (A company with a few clients, which the top-ups need.)
+    for (const [i, name] of ['Mto Water Services', 'Kilimani School', 'Pwani Traders', 'Baraka Logistics'].entries()) {
+      await actIn(real)(real.owner.id, (sql, a) => createClient(sql, deps, a, { name, kraPin: `P05123456${i}A`, email: `accounts${i}@client.example` }));
+    }
+    // The reviewer's point: named in AXYON_SEED_COMPANY, the real company was reopened and had sample assets posted. Now it is topped up without that.
+    const result = await seedSample(pg, deps, { company: 'Halisi Traders Ltd' });
+    expect(result).toMatchObject({ kind: 'topped-up', company: 'Halisi Traders Ltd', leftLocked: ['payroll for the last two months', 'sample assets, small items and a vehicle'] });
+    expect([await lockedThrough(real), await unlocks(real.companyId)]).toEqual(['2026-11-30', 0]);
+    expect(await n(pg, `from fixed_assets where company_id = $1`, real.companyId)).toBe(0);
+    expect(await n(pg, `from depreciation_runs where company_id = $1`, real.companyId)).toBe(0);
+    expect(await n(pg, `from journal_entries where company_id = $1 and entry_date <= '2026-11-30'`, real.companyId)).toBe(0);
+    expect(result.added.some((a) => /assets/.test(a))).toBe(false);
     await pg.close();
   }, 600_000);
 

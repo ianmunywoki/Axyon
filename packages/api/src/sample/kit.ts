@@ -24,11 +24,8 @@ export interface SeedContext {
   /** The seed's today in Kenya (deps.now()). */
   today: string;
   companyId: string;
-  /**
-   * The exact legal name the seed was pointed at: AXYON_SEED_COMPANY, or the sample company's own
-   * name when that is unset. The books are opened back only for a company that carries it.
-   */
-  named: string;
+  /** What the seed left out because it would have meant opening the locked books of a company it did not make. */
+  leftLocked?: string[];
 }
 
 /** The seed is for development only: it refuses to run where NODE_ENV says production. */
@@ -117,29 +114,47 @@ export async function lockedThrough(ctx: SeedContext): Promise<string | null> {
 }
 
 /**
+ * Whether the seed itself made this company: its creation record, the first `company.created`
+ * entry in its audit log, carries the seed's mark (`sample: true`, written by createSampleCompany
+ * and by nothing else). A company made by signing up, or by provisioning, never has it, whatever
+ * it is called and whatever name the seed is pointed at.
+ */
+export async function madeBySeed(ctx: SeedContext): Promise<boolean> {
+  const { rows } = await ctx.pg.query<{ sample: boolean | null }>(
+    `select (detail->>'sample')::boolean as sample from audit_log where company_id = $1::uuid and action = 'company.created' order by id limit 1`, [ctx.companyId]);
+  return rows[0]?.sample === true;
+}
+
+/**
  * Open the books back to just before `from`, do `work`, and lock them again to the day they were
  * locked to, whatever `work` did. If the books aren't locked that far, `work` simply runs.
  *
  * Reopening books is the one thing the seed does that matters to a real company, so it is checked
- * here, at the moment it happens: never where NODE_ENV says production, and only for the one
- * company the seed was pointed at by name (its legal name is read again and must equal
- * `ctx.named`). Both steps are in the company's audit log, with the reason.
+ * here, at the moment it would happen: never where NODE_ENV says production, and only for a
+ * company the seed made itself (madeBySeed). For any other company the books stay locked, `work`
+ * is not run, `what` is noted in `ctx.leftLocked`, and the answer is false. Naming a real company
+ * in AXYON_SEED_COMPANY tops it up with what fits in its open months, and nothing else.
+ * Both steps are in the sample company's audit log, with the reason.
  */
-export async function withBooksReopened<T>(ctx: SeedContext, from: string, reason: string, work: () => Promise<T>): Promise<T> {
+export async function withBooksReopened(ctx: SeedContext, from: string, reason: string, what: string, work: () => Promise<void>): Promise<boolean> {
   const lock = await lockedThrough(ctx);
-  if (!lock || lock < from) return work();
+  if (!lock || lock < from) {
+    await work();
+    return true;
+  }
   assertSeedAllowed();
-  const { rows } = await ctx.pg.query<{ legal_name: string }>(`select legal_name from companies where id = $1::uuid`, [ctx.companyId]);
-  if (!ctx.named || rows[0]?.legal_name !== ctx.named) {
-    throw new SeedStop(`The seed opens locked books only for the company it was pointed at by name ("${ctx.named}"), and this one is called "${rows[0]?.legal_name ?? 'nothing'}". Its books were left locked.`);
+  if (!(await madeBySeed(ctx))) {
+    (ctx.leftLocked ??= []).push(what);
+    return false;
   }
   const own = actIn(ctx);
   await own(ctx.owner.id, (sql, a) => unlockPeriod(sql, a, { through: addDays(from, -1), reason }));
   try {
-    return await work();
+    await work();
   } finally {
     await own(ctx.owner.id, (sql, a) => lockPeriod(sql, ctx.deps, a, { through: lock }));
   }
+  return true;
 }
 
 /**

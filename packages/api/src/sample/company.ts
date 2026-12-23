@@ -34,7 +34,9 @@ import { addWave1Samples } from './wave1.js';
  * - the sample company ("RADD (sample data)"): added for the one person signed up locally, or topped
  *   up with whatever newer sample data it is missing;
  * - a named company (`company`, from AXYON_SEED_COMPANY): an existing company, only ever topped up,
- *   never created, with recent activity and the newer modules' data.
+ *   never created, with recent activity and the newer modules' data. Its locked books are never
+ *   opened unless the seed made the company itself (kit.ts, withBooksReopened): what would need
+ *   that (sample payroll and assets for months already locked) is left out and said.
  * Every top-up runs only while what it adds is missing, so running the seed again adds nothing twice.
  */
 export const SAMPLE_NAME = 'RADD (sample data)';
@@ -55,7 +57,11 @@ export interface SeedOptions {
 
 export type SeedResult =
   | { kind: 'created'; company: string; owner: string; clients: number; invoices: number; added: string[] }
-  | { kind: 'topped-up'; company: string; owner: string; added: string[] };
+  | {
+    kind: 'topped-up'; company: string; owner: string; added: string[];
+    /** Left out, because it is dated in months this company's books are locked for and the seed did not make the company. */
+    leftLocked?: string[];
+  };
 
 export async function seedSample(pg: PGlite, deps: Deps, opts: SeedOptions = {}): Promise<SeedResult> {
   assertSeedAllowed();
@@ -75,8 +81,9 @@ export async function seedSample(pg: PGlite, deps: Deps, opts: SeedOptions = {})
     }
     if (rows.length > 1) throw new SeedStop(`More than one company is called "${name}". Run again with --email and the owner's address. Nothing was changed.`);
     const c = rows[0]!;
-    const ctx: SeedContext = { pg, deps, owner: { id: c.owner_id, email: c.email, name: c.display_name }, today, companyId: c.id, named: name };
-    return { kind: 'topped-up', company: name, owner: c.email, added: await topUps(ctx, false, opts) };
+    const ctx: SeedContext = { pg, deps, owner: { id: c.owner_id, email: c.email, name: c.display_name }, today, companyId: c.id };
+    const added = await topUps(ctx, false, opts);
+    return { kind: 'topped-up', company: name, owner: c.email, added, ...(ctx.leftLocked?.length ? { leftLocked: ctx.leftLocked } : {}) };
   }
 
   // A database recorded as a private deployment's own holds one company only (migrations/0010).
@@ -95,11 +102,11 @@ export async function seedSample(pg: PGlite, deps: Deps, opts: SeedOptions = {})
   const owner: Owner = { id: people[0]!.id, email: people[0]!.email, name: people[0]!.display_name };
   const { rows: existing } = await pg.query<{ id: string }>(`select id from companies where legal_name = $1 and owner_user_id = $2`, [SAMPLE_NAME, owner.id]);
   if (existing[0]) {
-    const ctx: SeedContext = { pg, deps, owner, today, companyId: existing[0].id, named: SAMPLE_NAME };
+    const ctx: SeedContext = { pg, deps, owner, today, companyId: existing[0].id };
     return { kind: 'topped-up', company: SAMPLE_NAME, owner: owner.email, added: await topUps(ctx, true, opts) };
   }
   const made = await createSampleCompany(pg, deps, owner, opts.assets);
-  const ctx: SeedContext = { pg, deps, owner, today, companyId: made.companyId, named: SAMPLE_NAME };
+  const ctx: SeedContext = { pg, deps, owner, today, companyId: made.companyId };
   return { kind: 'created', company: SAMPLE_NAME, owner: owner.email, clients: made.clients, invoices: made.invoices, added: await topUps(ctx, true, opts) };
 }
 
@@ -163,12 +170,13 @@ export async function createSampleCompany(pg: PGlite, deps: Deps, owner: Owner, 
     }
     await seedMoneyAccounts(tx as unknown as Sql, ids.company);
     await tx.query(
+      // The seed's mark: only a company whose creation record carries it ever has its locked books opened by the seed (kit.ts, madeBySeed).
       `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, $2::uuid, 'company.created', 'company', $3, '{"sample": true}')`,
       [ids.company, owner.id, ids.company],
     );
   });
 
-  const ctx: SeedContext = { pg, deps, owner, today, companyId: ids.company, named: SAMPLE_NAME };
+  const ctx: SeedContext = { pg, deps, owner, today, companyId: ids.company };
   const as = actIn(ctx);
   const asOwner = <T>(fn: (sql: Sql, actor: Actor) => Promise<T>) => as(owner.id, fn);
 

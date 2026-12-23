@@ -159,8 +159,8 @@ async function addPeople(ctx: SeedContext): Promise<boolean> {
   // the first month paid, replace its hand-booked salaries and post its payroll, and lock them again to
   // the same day. Both are audited.
   // Whatever happens below, the books are locked again to the same day (a rerun skips this module,
-  // so it could never put the lock back). Only for the company the seed was pointed at by name, and
-  // never in production (withBooksReopened).
+  // so it could never put the lock back). Only for a company the seed made itself, and never in
+  // production (withBooksReopened): for any other company those months' payroll is left out.
   const payPast = async () => {
     const PAID_REF: Record<string, string> = { net_pay: 'Salaries', paye: 'PAYE', nssf: 'NSSF', shif: 'SHIF', housing_levy: 'Housing levy', nita: 'NITA', helb: 'HELB' };
     for (const period of paid) {
@@ -174,7 +174,7 @@ async function addPeople(ctx: SeedContext): Promise<boolean> {
       }
     }
   };
-  if (paid[0]) await withBooksReopened(ctx, d.monthStart(paid[0]), 'Adding sample payroll for the months already locked (development seed)', payPast);
+  if (paid[0]) await withBooksReopened(ctx, d.monthStart(paid[0]), 'Adding sample payroll for the months already locked (development seed)', 'payroll for the last two months', payPast);
 
   // This month's run, still a draft, with one-off items added by HR.
   if (hasPack(thisMonth)) {

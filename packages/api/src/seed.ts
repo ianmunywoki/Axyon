@@ -23,9 +23,10 @@ import { ConfigError } from './tenancy.js';
  *                                        like RADD, is left without goods unless this is set)
  *
  * It refuses to run where NODE_ENV is production. Sample payroll and assets are dated in months
- * the books may already be locked for: the seed opens them back and locks them again to the same
- * day, only for the one company it was pointed at by name (the sample company, or the exact legal
- * name in AXYON_SEED_COMPANY), and both steps are in that company's audit log (sample/kit.ts).
+ * the books may already be locked for. For the sample company, which the seed made itself, it
+ * opens them back and locks them again to the same day, and both steps are in the audit log. For
+ * any other company (one named in AXYON_SEED_COMPANY that the seed did not make) locked books are
+ * never opened: that part is left out, and the seed says so (sample/kit.ts).
  */
 const arg = (name: string) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -67,6 +68,9 @@ try {
     console.log(`Added to "${result.company}"${added}.`);
   } else {
     console.log(`"${result.company}" already has everything the seed adds. Nothing was added.`);
+  }
+  if (result.kind === 'topped-up' && result.leftLocked?.length) {
+    console.log(`Left out, because "${result.company}" was not made by the seed and its books are locked for those months (the seed never opens them): ${result.leftLocked.join('; ')}.`);
   }
 } catch (err) {
   if (!(err instanceof SeedStop)) throw err;
