@@ -82,7 +82,7 @@ export interface DocProps {
   /** Images for a letterhead not saved yet (the settings preview): data URLs. */
   letterheadImages?: { first: string; next?: string | null };
   doc: DocData;
-  /** 'fit' scales the pages to the width available; 1 is real size, for printing. */
+  /** 'fit' scales the pages down to the width available, never up; printing is always at real size (globals.css). */
   scale?: 'fit' | number;
   /** Show the writing area outline (letterhead settings). */
   showWritingArea?: boolean;
@@ -148,6 +148,9 @@ function plan(doc: DocData, margins: { first: Margins; next: Margins }, builtIn:
 
 // --------------------------------------------------------------- component
 
+/** How much to shrink a page to its space: whole where it fits but for the rounding of a pixel. */
+export const fitScale = (space: number, page: number) => (space >= page - 1 ? 1 : space / page);
+
 export function InvoiceDocument(props: DocProps) {
   const { company, look, letterhead, doc } = props;
   const builtIn = !letterhead;
@@ -159,7 +162,7 @@ export function InvoiceDocument(props: DocProps) {
   useEffect(() => {
     if (props.scale !== 'fit' || !wrap.current) return;
     const el = wrap.current;
-    const ro = new ResizeObserver(() => setFit(Math.min(1, el.clientWidth / (PAGE_W * MM))));
+    const ro = new ResizeObserver(() => setFit(fitScale(el.clientWidth, PAGE_W * MM)));
     ro.observe(el);
     return () => ro.disconnect();
   }, [props.scale]);

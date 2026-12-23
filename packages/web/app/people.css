@@ -1,6 +1,6 @@
 /* People and payroll: the payslip, and a few small pieces. Colour means status only; the brand colour is one rule on the payslip. */
 
-.payslip { width: 210mm; max-width: calc(100vw - 48px); min-height: 297mm; background: #fff; color: #17171a; padding: 16mm 15mm; border-radius: 6px; box-shadow: var(--pop-shadow); display: flex; flex-direction: column; gap: 7mm; font-size: 12.5px; line-height: 18px; }
+.payslip { width: 100%; min-height: 297mm; background: #fff; color: #17171a; padding: 16mm 15mm; border-radius: 6px; box-shadow: var(--pop-shadow); display: flex; flex-direction: column; gap: 7mm; font-size: 12.5px; line-height: 18px; }
 .payslip .muted { color: #6b6b73; }
 .payslip-head { display: flex; justify-content: space-between; gap: 12mm; align-items: flex-start; padding-bottom: 6mm; border-bottom: 2px solid var(--slip-brand, #17171a); }
 .payslip-logo { max-height: 16mm; max-width: 60mm; display: block; margin-bottom: 2mm; }
@@ -33,5 +33,6 @@
   @page { size: A4; margin: 14mm; }
 }
 @media (max-width: 720px) {
+  .payslip { min-height: 0; padding: 24px 20px; gap: 22px; }
   .payslip-cols, .payslip-who { grid-template-columns: 1fr; }
 }

@@ -743,8 +743,14 @@ dialog.dialog-wide { width: min(620px, calc(100vw - 32px)); }
   .invoice-side { padding: 24px 18px; max-width: none; }
   .invoice-doc { border-left: 0; border-top: 1px solid var(--line); padding: 20px 18px; }
 }
-.print-view { padding: 24px; display: grid; justify-content: center; gap: 18px; }
-.print-bar { display: flex; gap: 12px; align-items: center; justify-content: space-between; width: 210mm; max-width: calc(100vw - 48px); }
+/* On screen the paper is drawn at its real size, or smaller where the window is narrower than A4 (a phone).
+   Printed, it is always real size (.doc-pages above). */
+.print-view { padding: 24px; display: grid; grid-template-columns: minmax(0, 210mm); justify-content: center; gap: 18px; }
+.print-bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+@media (max-width: 640px) {
+  .print-view { padding: 18px; }
+  .print-bar > span { order: 3; flex-basis: 100%; }
+}
 @media print {
   .print-view { padding: 0; display: block; }
   .shell { display: block !important; }
