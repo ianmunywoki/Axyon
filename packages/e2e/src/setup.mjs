@@ -51,6 +51,11 @@ export async function setUp(set) {
   if (!spare) throw new Error('The seed no longer adds Collins Kiprotich, whose record the test Employee is linked to');
   await own.ok('PUT', `${base}/people/employees/${spare.id}/account`, { userId: members.find((m) => m.email === data.people.Employee.email).id });
 
+  // One task each, so everyone has a task of their own to open.
+  for (const p of Object.values(data.people)) {
+    if (p.role !== 'Owner') await own.ok('POST', `${base}/tasks`, { title: `Check the ${p.role.toLowerCase()} pages`, assigneeId: members.find((m) => m.email === p.email).id });
+  }
+
   data.ready = true;
   writePeople(set, data);
   await stop(api);
