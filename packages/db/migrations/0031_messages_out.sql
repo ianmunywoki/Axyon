@@ -218,6 +218,11 @@ begin
   if app_company_id() is null then
     raise exception 'Axyon: no company is set' using errcode = '42501';
   end if;
+  -- Counted under a lock, which only works when each count sees what others have just committed. A
+  -- transaction that keeps one old picture of the data would let everyone in.
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'Axyon: messages are counted in read committed transactions only' using errcode = '0A000';
+  end if;
   perform pg_advisory_xact_lock(hashtextextended(app_company_id()::text, 0));
   perform set_config('app.mail', 'on', true);
   select * into s from mail_settings where company_id = app_company_id();
@@ -552,6 +557,11 @@ declare
 begin
   if app_company_id() is null then
     raise exception 'Axyon: no company is set' using errcode = '42501';
+  end if;
+  -- The limits are counted under a lock, which only works when each count sees what others have
+  -- just committed. A transaction that keeps one old picture of the data would let everyone in.
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'Axyon: messages are counted in read committed transactions only' using errcode = '0A000';
   end if;
   perform set_config('app.mail', 'on', true);
   update mail_settings set last_turn_at = clock_timestamp() where company_id = app_company_id() returning * into s;

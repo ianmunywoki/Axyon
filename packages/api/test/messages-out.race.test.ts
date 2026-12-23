@@ -39,6 +39,36 @@ describe.skipIf(!RACE_PG_URL)('email out, on PostgreSQL', () => {
     expect(rows[0].n).toBe(12);
   });
 
+  // Review of pull request 55, L4: in repeatable read all thirty were let in.
+  it('counts the limits whatever the transactions: thirty from three sessions at once let in ten, and an old picture of the data lets in none', async () => {
+    const session = async (isolation: string, address: string) => {
+      const cl = await db.pool.connect();
+      const got: string[] = [];
+      try {
+        for (let i = 0; i < 10; i++) {
+          await cl.query(`begin isolation level ${isolation}`);
+          await cl.query(`set local role axyon_app`);
+          await cl.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [companyId, owner]);
+          await cl.query(`select count(*) from outbound_messages`);
+          try {
+            got.push((await cl.query(`insert into outbound_messages (company_id, kind, to_address, subject, body_text, status) values ($1, 'statement', $2, 'Hi', 'Hi', 'queued') returning status`, [companyId, address])).rows[0].status);
+            await cl.query('commit');
+          } catch (err) {
+            got.push((err as { code: string }).code);
+            await cl.query('rollback');
+          }
+        }
+      } finally {
+        cl.release();
+      }
+      return got;
+    };
+    const three = async (isolation: string, address: string) => (await Promise.all([1, 2, 3].map(() => session(isolation, address)))).flat();
+    const rc = await three('read committed', 'rc@client.co.ke');
+    expect([rc.filter((s) => s === 'queued').length, rc.filter((s) => s === 'held').length]).toEqual([10, 20]);
+    for (const level of ['repeatable read', 'serializable']) expect(new Set(await three(level, 'rr@client.co.ke'))).toEqual(new Set(['0A000']));
+  });
+
   it('gives the last place under a limit to one of many asking at once', async () => {
     const all = await Promise.all(Array.from({ length: 15 }, () => queue('same@client.co.ke')));
     expect(all.filter((m) => m.status === 'queued')).toHaveLength(10);
