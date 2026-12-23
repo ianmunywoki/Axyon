@@ -48,8 +48,10 @@ export default function BalanceSheetPage() {
       <div className="report-bar no-print">
         <div className="field"><label htmlFor="asof">As at</label><input id="asof" type="date" className="input" value={asOf} max={todayIso()} onChange={(e) => e.target.value && setAsOf(e.target.value)} /></div>
         <div style={{ flex: 1 }} />
-        <button className="btn" onClick={exportCsv} disabled={!bs}><Download size={16} aria-hidden /> CSV</button>
-        <button className="btn" onClick={() => window.print()}><Printer size={16} aria-hidden /> Print</button>
+        <div className="row" style={{ gap: 10 }}>
+          <button className="btn" onClick={exportCsv} disabled={!bs}><Download size={16} aria-hidden /> CSV</button>
+          <button className="btn" onClick={() => window.print()}><Printer size={16} aria-hidden /> Print</button>
+        </div>
       </div>
       <ErrorNote message={error} />
 

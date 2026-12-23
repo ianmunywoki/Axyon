@@ -129,7 +129,7 @@ function ClientView() {
 
 function Fact({ label, value, mono, wide }: { label: string; value: string | null | undefined; mono?: boolean; wide?: boolean }) {
   return (
-    <div style={wide ? { gridColumn: '1 / -1' } : undefined}>
+    <div className={(value?.length ?? 0) > 18 ? 'fact-long' : undefined} style={wide ? { gridColumn: '1 / -1' } : undefined}>
       <div className="small muted">{label}</div>
       <div className={mono ? 'mono' : undefined} style={{ marginTop: 2, whiteSpace: 'pre-line' }}>{value || <span className="muted">–</span>}</div>
     </div>
