@@ -1,3 +1,4 @@
+import type { LedgerErrorCode } from '../errors.js';
 import type { Minor } from '../money.js';
 import type { ReceiptMatch } from '../posting.js';
 
@@ -312,4 +313,6 @@ export interface MatchResult {
   invoicesWithheld: 'already_recorded' | 'own_money' | 'reversal' | null;
   /** Bounds that were reached, so the page can say so. */
   notes: MatchNote[];
+  /** Why this line could not be read (a nil amount, a day that does not exist). Null for every other line. */
+  problem: LedgerErrorCode | null;
 }

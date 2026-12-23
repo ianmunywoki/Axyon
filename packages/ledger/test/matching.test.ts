@@ -547,6 +547,19 @@ describe('bad input is refused, not guessed at', () => {
     ['a date that is not one', { date: '2026-02-30' }, 'INVALID_DATE'],
     ['an account nobody gave', { moneyAccountId: 'x' }, 'UNKNOWN_ACCOUNT'],
   ])('%s', (_n, l, code) => expect(() => suggestMatches(line(l), { accounts })).toThrow(expect.objectContaining({ code })));
+  // Review L5: one bad row used to lose the answer for the whole statement.
+  it('answers the rest of the statement, and says what is wrong with the bad line', () => {
+    const good = line({ id: 'good', description: 'INV-2026-0041' });
+    const bad = [{ amount: 0 }, { amount: 0.5 }, { amount: NaN }, { date: '2026-02-30' }, { date: '' }, { moneyAccountId: 'x' }, { currency: 'shillings' }, { description: 7 as unknown as string }]
+      .map((over, i) => line({ id: `bad${i}`, ...over }));
+    const c = { accounts, invoices: [inv('0041')] };
+    const r = suggestForAll([bad[0]!, good, ...bad.slice(1)], c);
+    expect(r.map((x) => x.lineId)).toEqual(['bad0', 'good', ...bad.slice(1).map((x) => x.id)]);
+    expect(r[1]).toEqual(suggestForAll([good], c)[0]);
+    expect(r[1]).toMatchObject({ level: 'strong', problem: null });
+    expect(r.filter((x) => x.lineId !== 'good').map((x) => [x.level, x.suggestions.length, x.problem])).toEqual(
+      ['INVALID_AMOUNT', 'INVALID_AMOUNT', 'INVALID_AMOUNT', 'INVALID_DATE', 'INVALID_DATE', 'UNKNOWN_ACCOUNT', 'INVALID_AMOUNT', 'INVALID_LINE'].map((code) => ['none', 0, code]));
+  });
   it('candidates too', () => {
     expect(() => run({}, { entries: [entry('e', { amount: 1.5 })] })).toThrow(expect.objectContaining({ code: 'INVALID_AMOUNT' }));
     expect(() => run({}, { invoices: [inv('0041', { dueDate: 'soon' })] })).toThrow(expect.objectContaining({ code: 'INVALID_DATE' }));

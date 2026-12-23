@@ -119,7 +119,7 @@ const push = <V>(map: Map<string, V[]>, key: string, value: V) => {
   else map.set(key, [value]);
 };
 
-function assertCurrency(currency: string): void {
+export function assertCurrency(currency: string): void {
   if (!/^[A-Z]{3}$/.test(currency)) throw new LedgerError('INVALID_AMOUNT', `Not a currency: ${String(currency).slice(0, 10)}`);
 }
 

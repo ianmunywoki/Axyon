@@ -1,5 +1,6 @@
 import { fromBooks, fromReversals, fromSettlements, fromTransfers, namesCustomer } from './matching/books.js';
 import { fromBills, fromCharges, fromInvoices } from './matching/documents.js';
+import { LedgerError } from './errors.js';
 import { prepare, type Prepared } from './matching/prepare.js';
 import { doubt } from './matching/doubts.js';
 import { compareDrafts, hold, read, type Control, type Draft, type Reading } from './matching/reading.js';
@@ -61,7 +62,11 @@ export function suggestMatches(line: MatchLine, context: MatchContext): MatchRes
   return createMatcher(context).suggest(line);
 }
 
-/** Every line of a statement, answered together, in the order given. */
+/**
+ * Every line of a statement, answered together, in the order given. A line that cannot be read gets no
+ * suggestion and says why in `problem`; the others are answered as if it were not there. A bad
+ * CANDIDATE still throws: leaving one out in silence could make another look like the only one.
+ */
 export function suggestForAll(lines: readonly MatchLine[], context: MatchContext): MatchResult[] {
   return createMatcher(context).suggestForAll(lines);
 }
@@ -133,7 +138,7 @@ function finish({ r, drafts, withheld, notes }: Considered): MatchResult {
   const sorted = [...drafts].sort(compareDrafts);
   if (sorted.length > MAX_SUGGESTIONS) notes.add('more_suggestions');
   const suggestions = sorted.slice(0, MAX_SUGGESTIONS).map(({ key, level, target, reasons, toRaise }) => ({ key, level, target, reasons, toRaise }));
-  return { lineId: r.line.id, level: suggestions[0]?.level ?? 'none', suggestions, invoicesWithheld: withheld, notes: [...notes].sort() };
+  return { lineId: r.line.id, level: suggestions[0]?.level ?? 'none', suggestions, invoicesWithheld: withheld, notes: [...notes].sort(), problem: null };
 }
 
 /**
@@ -142,12 +147,26 @@ function finish({ r, drafts, withheld, notes }: Considered): MatchResult {
  * the same line twice in a file can never be linked twice, or confirmed twice in one click.
  */
 function forAll(lines: readonly MatchLine[], p: Prepared): MatchResult[] {
+  const readings = lines.map((line): Reading | MatchResult => {
+    try {
+      return read(line, p);
+    } catch (err) {
+      if (!(err instanceof LedgerError)) throw err;
+      return { lineId: line.id, level: 'none', suggestions: [], invoicesWithheld: null, notes: [], problem: err.code };
+    }
+  });
+  const answers = answer(readings.filter((x): x is Reading => 'line' in x), p);
+  let at = 0;
+  return readings.map((x) => ('line' in x ? answers[at++]! : x));
+}
+
+function answer(readings: readonly Reading[], p: Prepared): MatchResult[] {
   const claimsOf = (all: readonly Considered[], levels: readonly string[]) => {
     const count = new Map<string, number>();
     for (const c of all) for (const k of new Set(c.drafts.filter((d) => levels.includes(d.level)).flatMap((d) => d.claims))) count.set(k, (count.get(k) ?? 0) + 1);
     return count;
   };
-  const first = lines.map((line) => consider(read(line, p), p, NOTHING));
+  const first = readings.map((r) => consider(r, p, NOTHING));
   const taken = new Set([...claimsOf(first, ['certain'])].filter(([, n]) => n === 1).map(([k]) => k));
   const settled = (c: Considered) => c.drafts.some((d) => d.level === 'certain' && d.claims.every((k) => taken.has(k)));
   const second = first.map((c) => (settled(c) || !taken.size ? c : consider(c.r, p, { taken, contested: new Set() })));

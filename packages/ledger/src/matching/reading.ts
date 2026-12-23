@@ -2,7 +2,7 @@ import { assertMinor } from '../money.js';
 import { LedgerError } from '../errors.js';
 import { dayNumber } from './days.js';
 import { numbersIn, readField, type NumbersFound } from './numbers.js';
-import { cleanRefs, type Prepared, type Ref } from './prepare.js';
+import { assertCurrency, cleanRefs, type Prepared, type Ref } from './prepare.js';
 import { memoryPattern, namesIn, order, type Joined } from './text.js';
 import type { MatchAccount, MatchLevel, MatchLine, MatchReason, MatchTarget, MoneyAccountKind, RaiseHint } from './types.js';
 
@@ -38,6 +38,10 @@ export function read(line: MatchLine, p: Prepared): Reading {
   assertMinor(line.amount);
   if (line.amount === 0) throw new LedgerError('INVALID_AMOUNT', 'A statement line of nil has nothing to match');
   const day = dayNumber(line.date);
+  assertCurrency(line.currency);
+  for (const text of [line.description, line.payerText, line.accountText, line.linkedReference, ...(line.references ?? []).map((r) => r.value)]) {
+    if (text !== null && text !== undefined && typeof text !== 'string') throw new LedgerError('INVALID_LINE', 'The text of a statement line must be text');
+  }
   const account = p.accounts.get(line.moneyAccountId);
   if (!account) throw new LedgerError('UNKNOWN_ACCOUNT', 'The line is on a money account that was not given');
 
