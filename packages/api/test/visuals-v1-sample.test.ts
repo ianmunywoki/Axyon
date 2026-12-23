@@ -4,7 +4,7 @@ import { migrations } from '@axyon/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { pgliteDatabase } from '../src/db.js';
 import { defaultDeps } from '../src/deps.js';
-import { createSampleCompany } from '../src/sample/company.js';
+import { SAMPLE_NAME, createSampleCompany } from '../src/sample/company.js';
 import { actIn, type SeedContext } from '../src/sample/kit.js';
 import { addModuleSamples } from '../src/sample/modules.js';
 import { SecretBox } from '../src/security/crypto.js';
@@ -33,7 +33,7 @@ beforeAll(async () => {
   const owner = { id: rows[0]!.id, email: 'owner@seed.test', name: 'Sample Owner' };
   const deps = defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { onlinePayments: true });
   const made = await createSampleCompany(pg, deps, owner);
-  ctx = { pg, deps, owner, today: TODAY, companyId: made.companyId };
+  ctx = { pg, deps, owner, today: TODAY, companyId: made.companyId, named: SAMPLE_NAME };
   await addModuleSamples(ctx);
 }, 600_000);
 afterAll(async () => {

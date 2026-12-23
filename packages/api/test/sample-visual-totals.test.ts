@@ -35,7 +35,7 @@ beforeAll(async () => {
   const deps = defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { onlinePayments: true });
   await seedSample(pg, deps);
   const companyId = (await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME])).rows[0]!.id;
-  ctx = { pg, deps, owner, today: TODAY, companyId };
+  ctx = { pg, deps, owner, today: TODAY, companyId, named: SAMPLE_NAME };
 }, 600_000);
 
 afterAll(async () => {
