@@ -15,9 +15,9 @@
 export type CsvValue = string | number | null | undefined;
 
 // "Spaces" here is anything a spreadsheet may skip or not show: spaces of every width, control
-// characters, zero-width and direction marks, and the byte-order mark.
-const SKIPPED = '\\s\\u0000-\\u001f\\u007f-\\u00a0\\u00ad\\u180e\\u200b-\\u200f\\u2028-\\u202f\\u2060-\\u206f\\ufeff';
-const DANGEROUS = new RegExp(`^(?:[\\t\\r\\n]|[${SKIPPED}]*[=+\\-@\\uff1d\\uff0b\\uff0d\\uff20])`);
+// characters, zero-width and direction marks, characters drawn as nothing, and the byte-order mark.
+const SKIPPED = '\\s\\u0000-\\u001f\\u007f-\\u00a0\\u00ad\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202f\\u2060-\\u206f\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\u{e0000}-\\u{e0fff}';
+const DANGEROUS = new RegExp(`^(?:[\\t\\r\\n]|[${SKIPPED}]*[=+\\-@\\uff1d\\uff0b\\uff0d\\uff20])`, 'u');
 
 /** Whether a spreadsheet could run this text as a formula. */
 export const startsFormula = (text: string): boolean => DANGEROUS.test(text);

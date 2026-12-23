@@ -15,7 +15,7 @@ const files = ['packages/api/src', 'packages/ledger/src', 'packages/web/app', 'p
 
 describe('a cell in a CSV file', () => {
   it('never starts a formula: every case in OWASP’s list, after spaces, and in full width', () => {
-    const lead = ['', ' ', '   ', '\u00a0', '\u2003', '\u3000', '\u200b', '\u202e', '\ufeff', '\u0000', ' \u200f '];
+    const lead = ['', ' ', '   ', '\u00a0', '\u2003', '\u3000', '\u200b', '\u202e', '\ufeff', '\u0000', ' \u200f ', '\u{e0020}', '\u{e0100}', '\u3164', '\u115f', '\u1160', '\uffa0', '\u2800', '\u034f', '\ufe0f', '\u180b'];
     for (const sign of ['=', '+', '-', '@', '\uff1d', '\uff0b', '\uff0d', '\uff20']) {
       for (const l of lead) {
         const text = `${l}${sign}HYPERLINK("http://x")`;

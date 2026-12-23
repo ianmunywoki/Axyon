@@ -25,8 +25,9 @@ export const STATEMENT_LIMITS = {
 
 // ------------------------------------------------------------------ text
 
-const HIDDEN = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+const HIDDEN = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u034f\u17b4\u17b5\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0000}-\u{e0fff}]/gu;
+/** Controls, and characters drawn as an empty space. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u115f\u1160\u2800\u3164\uffa0]/g;
 const LONE_SURROGATE = /\p{Surrogate}/gu;
 
 /**
