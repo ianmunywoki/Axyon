@@ -746,7 +746,7 @@ export async function payrollReturn(sql: Sql, actor: Actor, runId: string, kind:
   }
   // Who took a file of everyone's pay and ID numbers, and when.
   await audit(sql, actor, 'payroll.return_exported', 'pay_run', runId, { period: r.period, kind, employees: lines.length });
-  return { filename: `${kind.replace('_', '-')}-return-${r.period}.csv`, csv: csvText(rows), toVerify: true };
+  return { filename: `${kind.replace('_', '-')}-return-${r.period}.csv`, csv: csvText(rows, { upload: true }), toVerify: true };
 }
 
 /**

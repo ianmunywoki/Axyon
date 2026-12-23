@@ -6,6 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { downloadApiCsv, downloadCsv } from '@/lib/csv';
 import { importTemplate } from '../src/services/imports.js';
 
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const files = ['packages/api/src', 'packages/ledger/src', 'packages/web/app', 'packages/web/components', 'packages/web/lib'].flatMap((dir) =>
+  readdirSync(join(root, dir), { recursive: true, encoding: 'utf8' }).filter((f) => /\.(ts|tsx)$/.test(f)).map((f) => relative(root, join(root, dir, f)).replaceAll('\\', '/')));
+
 // The one way CSV leaves Axyon (finding F6): what it does to dangerous text, and that nothing else
 // in the app builds a CSV file.
 
@@ -38,6 +42,16 @@ describe('a cell in a CSV file', () => {
   });
 });
 
+describe('a file meant to be uploaded to a portal', () => {
+  it('has no byte-order mark and quotes only what needs them, and still never starts a formula', () => {
+    expect(csvText([['PIN', 'Name'], ['A1', 'Wanjiru, K'], ['=1+1', ' @SUM(A1)'], ['a "b" c', null], [12.5, '-5']], { upload: true }))
+      .toBe(`PIN,Name\r\nA1,"Wanjiru, K"\r\n'=1+1,' @SUM(A1)\r\n"a ""b"" c",\r\n12.5,'-5\r\n`);
+  });
+  it('is asked for by the payroll returns alone', () => {
+    expect(files.filter((f) => /upload: true/.test(readFileSync(join(root, f), 'utf8')))).toEqual(['packages/api/src/services/payroll.ts']);
+  });
+});
+
 describe('downloads in the browser', () => {
   afterEach(() => vi.unstubAllGlobals());
   it('save exactly what the helper wrote', async () => {
@@ -55,9 +69,6 @@ describe('downloads in the browser', () => {
 });
 
 describe('the helper is the only way a CSV leaves the app', () => {
-  const root = fileURLToPath(new URL('../../../', import.meta.url));
-  const files = ['packages/api/src', 'packages/ledger/src', 'packages/web/app', 'packages/web/components', 'packages/web/lib'].flatMap((dir) =>
-    readdirSync(join(root, dir), { recursive: true, encoding: 'utf8' }).filter((f) => /\.(ts|tsx)$/.test(f)).map((f) => relative(root, join(root, dir, f)).replaceAll('\\', '/')));
   /** Where each sign of a CSV file may appear, and why. Anywhere else fails the build. */
   const SIGNS: { what: string; sign: RegExp; allowed: Record<string, string> }[] = [
     { what: 'the CSV file type', sign: /text\/csv/, allowed: {
