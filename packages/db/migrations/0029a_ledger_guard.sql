@@ -62,6 +62,17 @@ begin
 end $$;
 
 /**
+ * What an entry adds to a set of accounts: debits less credits. With journal_total it pins one
+ * side of an entry: "the total is the invoice's gross, and so is what lands on receivables" leaves
+ * no debit anywhere else. PL/pgSQL for the same reason.
+ */
+create or replace function journal_side(p_entry uuid, p_accounts text[]) returns bigint
+language plpgsql stable set search_path = public, pg_temp as $$
+begin
+  return (select coalesce(sum(l.debit_minor - l.credit_minor), 0)::bigint from journal_lines l where l.entry_id = p_entry and l.account_code = any (p_accounts));
+end $$;
+
+/**
  * Accounts that hold money or mirror documents: a manual journal touching one needs a second
  * person unless the owner posts it. The same list as CONTROL_ACCOUNTS in services/reports.ts
  * (test/ledger-guard.test.ts compares the two); change both together.
@@ -185,7 +196,9 @@ create constraint trigger journal_entries_source_guard after insert on journal_e
 -- Each takes the entry and returns nothing, or raises: 42501 when the person may not post it,
 -- 23514 when no document stands behind it. `e.id` is always this entry; a document "points back"
 -- when its journal_entry_id is e.id, which also means a document has one entry and no second.
--- `me` is the person signed in.
+-- `me` is the person signed in. Where a posting's control side is always the same account (1100
+-- receivables, 2000 payables, 2025 client credits, 1030 petty cash, 1010 and 1020 for a payment's
+-- channel), the rule holds the entry to it, so a document can't carry an entry of another shape.
 
 /** `invoice`: an invoice issued now by this person (invoices:create), for the invoice's gross. */
 create or replace function journal_rule_invoice(e journal_entries) returns void
@@ -200,7 +213,8 @@ begin
   select * into inv from invoices where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if inv.id is null or inv.journal_entry_id is distinct from e.id or inv.import_batch_id is not null
      or inv.created_by is distinct from me or e.prepared_by is distinct from me or e.approved_by is not null
-     or e.entry_date <> inv.issue_date or journal_total(e.id) <> inv.gross_minor then
+     or e.entry_date <> inv.issue_date or journal_total(e.id) <> inv.gross_minor
+     or journal_side(e.id, array['1100']) <> inv.gross_minor then
     raise exception 'Axyon: an invoice entry records an invoice issued now, by the person issuing it, for its total' using errcode = '23514';
   end if;
 end $$;
@@ -218,7 +232,8 @@ begin
   select * into note from credit_notes where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if note.id is null or note.journal_entry_id is distinct from e.id or note.created_by is distinct from me
      or e.prepared_by is distinct from me or e.approved_by is not null
-     or e.document_id is distinct from note.invoice_id::text or journal_total(e.id) <> note.gross_minor then
+     or e.document_id is distinct from note.invoice_id::text or journal_total(e.id) <> note.gross_minor
+     or journal_side(e.id, array['1100']) <> -note.gross_minor then
     raise exception 'Axyon: a credit note entry records a credit note issued now, by the person issuing it, for its total' using errcode = '23514';
   end if;
 end $$;
@@ -256,7 +271,8 @@ begin
     end if;
     withheld := rcpt.withheld_income_tax_minor + rcpt.withheld_vat_minor;
   end if;
-  if parts = 0 or loose > 0 or journal_total(e.id) <> allocated + withheld or e.approved_by is not null then
+  if parts = 0 or loose > 0 or journal_total(e.id) <> allocated + withheld or e.approved_by is not null
+     or journal_side(e.id, array['1100', '2025']) <> -(allocated + withheld) then
     raise exception 'Axyon: a payment entry records money that arrived and was allocated now, for that amount' using errcode = '23514';
   end if;
   if me is not null then
@@ -291,7 +307,8 @@ begin
   select * into bill from bills where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if bill.id is null or bill.journal_entry_id is distinct from e.id or bill.created_by is distinct from me
      or e.prepared_by is distinct from me or e.approved_by is not null
-     or e.entry_date <> bill.bill_date or journal_total(e.id) <> bill.gross_minor then
+     or e.entry_date <> bill.bill_date or journal_total(e.id) <> bill.gross_minor
+     or journal_side(e.id, array['2000']) <> -bill.gross_minor then
     raise exception 'Axyon: a bill entry records a bill recorded now, by the person recording it, for its total' using errcode = '23514';
   end if;
 end $$;
@@ -309,7 +326,8 @@ begin
   select * into pay from bill_payments where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if pay.id is null or pay.journal_entry_id is distinct from e.id or pay.created_by is distinct from me
      or e.prepared_by is distinct from me or e.approved_by is not null
-     or e.document_id is distinct from pay.bill_id::text or journal_total(e.id) <> pay.amount_minor + pay.wht_minor then
+     or e.document_id is distinct from pay.bill_id::text or journal_total(e.id) <> pay.amount_minor + pay.wht_minor
+     or journal_side(e.id, array['2000']) <> pay.amount_minor + pay.wht_minor then
     raise exception 'Axyon: a bill payment entry records a payment recorded now, by the person recording it, for its amount' using errcode = '23514';
   end if;
 end $$;
@@ -347,7 +365,8 @@ begin
   select * into pay from payroll_payments where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if pay.id is null or pay.journal_entry_id is distinct from e.id or pay.created_by is distinct from me
      or e.prepared_by is distinct from me or e.approved_by is not null
-     or e.document_id is distinct from pay.run_id::text or journal_total(e.id) <> pay.amount_minor then
+     or e.document_id is distinct from pay.run_id::text or journal_total(e.id) <> pay.amount_minor
+     or journal_side(e.id, array[case pay.channel when 'bank' then '1010' else '1020' end]) <> -pay.amount_minor then
     raise exception 'Axyon: a payroll entry records a pay run approved now or a payroll payment recorded now, for its amount' using errcode = '23514';
   end if;
 end $$;
@@ -378,7 +397,10 @@ begin
       raise exception 'Your role does not allow recording withholding certificates' using errcode = '42501';
     end if;
     if cert.recorded_by is distinct from me or e.prepared_by is distinct from me or e.approved_by is not null
-       or journal_total(e.id) <> cert.amount_minor then
+       or journal_total(e.id) <> cert.amount_minor
+       or journal_side(e.id, array['1140']) <> cert.amount_minor or journal_side(e.id, array['1145']) <> -cert.amount_minor
+       or not exists (select 1 from receipts r where r.id = cert.receipt_id and r.company_id = e.company_id
+                         and r.reversed_at is null and r.withheld_income_tax_minor = cert.amount_minor) then
       raise exception 'Axyon: a certificate entry records the certificate, by the person recording it, for its amount' using errcode = '23514';
     end if;
     return;
@@ -447,7 +469,7 @@ begin
   end if;
   select * into inv from invoices where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if inv.id is null or inv.journal_entry_id is distinct from e.id or inv.import_batch_id is null or inv.created_by is distinct from me
-     or journal_total(e.id) <> inv.gross_minor
+     or journal_total(e.id) <> inv.gross_minor or journal_side(e.id, array['1100']) <> inv.gross_minor
      or not exists (select 1 from import_batches x where x.id = inv.import_batch_id and x.company_id = e.company_id and x.created_by = me and x.created_at = now()) then
     raise exception 'Axyon: an opening entry records an invoice or the balances brought in now, for that amount' using errcode = '23514';
   end if;
@@ -474,7 +496,8 @@ begin
   select * into vch from petty_cash_vouchers where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if vch.id is not null then
     if vch.journal_entry_id is distinct from e.id or vch.status <> 'posted' or e.prepared_by is distinct from vch.created_by
-       or e.approved_by is distinct from vch.approved_by or journal_total(e.id) <> vch.amount_minor then
+       or e.approved_by is distinct from vch.approved_by or journal_total(e.id) <> vch.amount_minor
+       or journal_side(e.id, array['1030']) <> -vch.amount_minor or journal_side(e.id, array[vch.expense_account, '1160']) <> vch.amount_minor then
       raise exception 'Axyon: a petty cash entry records a voucher paid now, for its amount' using errcode = '23514';
     end if;
     if vch.approved_by is null then
@@ -489,7 +512,8 @@ begin
   end if;
   select * into cnt from petty_cash_counts where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if cnt.id is null or cnt.journal_entry_id is distinct from e.id or cnt.status <> 'booked' or e.prepared_by is distinct from cnt.created_by
-     or journal_total(e.id) <> abs(cnt.difference_minor) then
+     or journal_total(e.id) <> abs(cnt.difference_minor)
+     or journal_side(e.id, array['1030']) <> cnt.difference_minor or journal_side(e.id, array['6330']) <> -cnt.difference_minor then
     raise exception 'Axyon: a petty cash entry records a voucher paid or a count booked now, for its amount' using errcode = '23514';
   end if;
   if cnt.approved_by is distinct from me
@@ -511,7 +535,9 @@ begin
   end if;
   select * into topup from petty_cash_topups where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if topup.id is null or topup.journal_entry_id is distinct from e.id or topup.created_by is distinct from me
-     or e.prepared_by is distinct from me or e.approved_by is not null or journal_total(e.id) <> topup.amount_minor then
+     or e.prepared_by is distinct from me or e.approved_by is not null or journal_total(e.id) <> topup.amount_minor
+     or journal_side(e.id, array['1030']) <> topup.amount_minor
+     or journal_side(e.id, array[case topup.channel when 'bank' then '1010' else '1020' end]) <> -topup.amount_minor then
     raise exception 'Axyon: a transfer entry records a top-up recorded now, by the person recording it, for its amount' using errcode = '23514';
   end if;
 end $$;
@@ -530,7 +556,8 @@ begin
   if claim.id is null or claim.journal_entry_id is distinct from e.id or claim.status <> 'paid' or claim.decided_by is null
      or claim.paid_by is distinct from me or e.prepared_by is distinct from me
      or (e.approved_by is not null and (e.approved_by is distinct from claim.decided_by or e.approved_by = me))
-     or journal_total(e.id) <> claim.total_minor then
+     or journal_total(e.id) <> claim.total_minor
+     or journal_side(e.id, array[case claim.channel when 'bank' then '1010' when 'mpesa' then '1020' else '1030' end]) <> -claim.total_minor then
     raise exception 'Axyon: a claim entry records an approved claim paid now, by the person paying it, for its total' using errcode = '23514';
   end if;
 end $$;

@@ -198,6 +198,8 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
     expect((await forge(billing.id, 'invoice', forged, { dr: '1100', cr: '4000', amount: 500_000, then: rowFor(A.userId, 500_000) }))?.code).toBe('23514');
     expect((await forge(billing.id, 'invoice', forged, { dr: '1100', cr: '4000', amount: 500_000, then: rowFor(billing.id, 400_000) }))?.code).toBe('23514');
     expect((await forge(billing.id, 'invoice', forged, { dr: '1100', cr: '4000', amount: 500_000, approvedBy: A.userId, then: rowFor(billing.id, 500_000) }))?.code).toBe('23514');
+    // An invoice of their own, for the right total, carrying an entry of another shape: money out of the bank.
+    expect((await forge(billing.id, 'invoice', forged, { dr: '6100', cr: '1010', amount: 500_000, then: rowFor(billing.id, 500_000) }))?.code).toBe('23514');
 
     // A credit note (invoices:edit): real, then forged.
     const note = await accountant.c.post(`${base}/invoices/${inv.id}/credit-notes`, { date: TODAY, reason: 'Scope reduced by a tenth', lines: [{ line: 0, net: 10_000 }] });
@@ -219,6 +221,17 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
     expect((await forge(accountant.id, 'receipt', receipt, { dr: '1010', cr: '1100', amount: 400_000, documentId: inv.id }))?.code).toBe('23514');
     expect((await forge(billing.id, 'receipt', receipt, { dr: '1010', cr: '1100', amount: 400_000, documentId: inv.id }))?.code).toBe('42501');
     expect((await forge(null, 'receipt', receipt, { dr: '1010', cr: '1100', amount: 400_000, documentId: inv.id }))?.code).toBe('23514');
+    // A withholding certificate is the one `journal` that payments:create posts. It can't carry a journal
+    // of another shape past the journal rule: not on other accounts, and not for tax the client never withheld.
+    const certificate = (lines: [string, number, number][], amount: number) => forge(accountant.id, 'journal', randomUUID(), {
+      lines,
+      then: async (q, e) => {
+        await q(`insert into wht_certificates (company_id, receipt_id, certificate_number, certificate_date, amount_minor, journal_entry_id, recorded_by) values ($1, $2, 'KRAWHT0001', $3, $4, $5, $6)`,
+          [A.companyId, receipt, TODAY, amount, e, accountant.id]);
+      },
+    });
+    expect((await certificate([['6100', 8_000_000, 0], ['1010', 0, 8_000_000]], 8_000_000))?.code).toBe('23514');
+    expect((await certificate([['1140', 8_000_000, 0], ['1145', 0, 8_000_000]], 8_000_000))?.code).toBe('23514');
 
     // Reversals. The Accountant records payments but may not reverse them (payments:edit is the owner's).
     const mirror = await mirrorOf(entry);
@@ -297,6 +310,16 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
     expect((await forge(accountant.id, 'transfer', topUp, { dr: '1030', cr: '1010', amount: 2_000_000 }))?.code).toBe('23514');
     expect((await forge(viewer.id, 'transfer', topUp, { dr: '1030', cr: '1010', amount: 2_000_000 }))?.code).toBe('42501');
     expect((await forge(accountant.id, 'transfer', randomUUID(), { dr: '1030', cr: '1010', amount: 2_000_000 }))?.code).toBe('23514');
+    // A top-up written by SQL with an entry that is no top-up: any accounts, any size, past the journal limit.
+    const fakeTopUp = randomUUID();
+    const notATopUp = await forge(accountant.id, 'transfer', fakeTopUp, {
+      dr: '6100', cr: '1010', amount: 50_000_000,
+      then: async (q, e) => {
+        await q(`insert into petty_cash_topups (id, company_id, box_id, topup_date, channel, amount_minor, journal_entry_id, created_by) values ($1, $2, $3, $4, 'bank', 50000000, $5, $6)`,
+          [fakeTopUp, A.companyId, box, TODAY, e, accountant.id]);
+      },
+    });
+    expect(notATopUp?.code).toBe('23514');
     expect(await entries()).toBe(before);
 
     // The real approval posts it; the real void reverses it (pettycash:edit), and a forged void does not.
