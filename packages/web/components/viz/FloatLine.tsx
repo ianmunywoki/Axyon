@@ -23,7 +23,7 @@ import '@/app/viz-money.css';
 type Read = { title: React.ReactNode; detail?: React.ReactNode; action?: ReadoutAction | null };
 
 const fig = (c: number) => wholeKes(c);
-const kes = (c: number) => `KES ${wholeKes(c)}`;
+const kes = (c: number) => `KES\u00a0${wholeKes(c)}`;
 
 /** The kinds of pick the Float Line makes: one movement, or a day. */
 export const FLOAT_PICKS = ['move', 'day'] as const;

@@ -95,7 +95,7 @@ export default function TrialBalancePage() {
           </div>
           {tb && (
             <span className={`tag ${tb.balanced ? 'tag-success' : 'tag-critical'}`} style={{ height: 30, padding: '0 14px', fontSize: 13 }}>
-              {tb.balanced ? <><Check size={14} aria-hidden style={{ marginRight: 6 }} /> Balanced · KES {amt(tb.totals.closingDebit)} each side</> : 'Out of balance'}
+              {tb.balanced ? <><Check size={14} aria-hidden style={{ marginRight: 6 }} /> Balanced · KES&nbsp;{amt(tb.totals.closingDebit)} each side</> : 'Out of balance'}
             </span>
           )}
         </div>

@@ -170,7 +170,7 @@ function MoneyIn() {
               <Suggestions id="arrived-list" items={found.suggestions} today={today} onPick={(s) => openSheet(s.invoice, s.amount)} />
             ) : (
               <p className="small muted" role="note">
-                No unpaid invoice matches {found.amount !== null ? kes(found.amount).replace('KES ', '') : `“${q.trim()}”`}. Check the {found.amount !== null ? 'amount' : 'spelling'}, or choose the invoice below.
+                No unpaid invoice matches {found.amount !== null ? kes(found.amount).replace(/KES\s/, '') : `“${q.trim()}”`}. Check the {found.amount !== null ? 'amount' : 'spelling'}, or choose the invoice below.
               </p>
             )
           ) : open.length === 0 ? (

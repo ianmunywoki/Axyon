@@ -94,7 +94,7 @@ export default function ProfitAndLossPage() {
             <div className="big-figure" style={{ color: profit < 0 ? 'var(--critical)' : undefined }}><span className="cur">KES</span>{amt(Math.abs(profit))}</div>
             {before !== null && (
               <p className="small muted" style={{ marginTop: 4 }}>
-                {before === 0 ? 'Nothing to compare with.' : `${profit >= before ? 'Up' : 'Down'} KES ${amt(Math.abs(profit - before))} on ${shortDate(pl.compare!.from)} to ${shortDate(pl.compare!.to)}.`}
+                {before === 0 ? 'Nothing to compare with.' : `${profit >= before ? 'Up' : 'Down'} KES\u00a0${amt(Math.abs(profit - before))} on ${shortDate(pl.compare!.from)} to ${shortDate(pl.compare!.to)}.`}
               </p>
             )}
           </section>

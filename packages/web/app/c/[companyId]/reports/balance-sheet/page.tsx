@@ -58,19 +58,19 @@ export default function BalanceSheetPage() {
           <section className="bs-hero" aria-label="Summary">
             <div className="bs-col">
               <span className="small muted">You own</span>
-              <b className="figure">KES {amt(own)}</b>
+              <b className="figure">KES&nbsp;{amt(own)}</b>
               <div className="bs-bar"><span style={{ width: `${(own / scale) * 100}%`, background: 'var(--axis)' }} /></div>
             </div>
             <div className="bs-col">
               <span className="small muted">You owe, and the owners’ share</span>
-              <b className="figure">KES {amt(owe + bs.totals.equity)}</b>
+              <b className="figure">KES&nbsp;{amt(owe + bs.totals.equity)}</b>
               <div className="bs-bar">
                 <span style={{ width: `${(Math.max(0, owe) / scale) * 100}%`, background: 'var(--critical)' }} title="Liabilities" />
                 <span style={{ width: `${(Math.max(0, bs.totals.equity) / scale) * 100}%`, background: 'var(--success)' }} title="Equity" />
               </div>
             </div>
             <div className="bs-check">
-              {bs.balanced ? <span className="tag tag-success">Balances</span> : <span className="tag tag-critical">Out by KES {amt(bs.totals.assets - bs.totals.liabilities - bs.totals.equity)}</span>}
+              {bs.balanced ? <span className="tag tag-success">Balances</span> : <span className="tag tag-critical">Out by KES&nbsp;{amt(bs.totals.assets - bs.totals.liabilities - bs.totals.equity)}</span>}
               <span className="small muted">Liabilities <b className="figure" style={{ color: 'var(--critical)' }}>{amt(owe)}</b> · equity <b className="figure" style={{ color: 'var(--success)' }}>{amt(bs.totals.equity)}</b></span>
             </div>
           </section>

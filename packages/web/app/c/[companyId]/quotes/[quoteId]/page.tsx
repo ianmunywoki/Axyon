@@ -14,7 +14,7 @@ import { useCompany } from '@/components/Shell';
 import { StatusChip } from '@/components/StatusChip';
 import { api, ApiError, type InvoiceDetail, type QuoteDetail } from '@/lib/api';
 import { issuedAs } from '@/lib/issued';
-import { formatDate, formatMoney, todayIso } from '@/lib/money';
+import { formatDate, formatMoney, moneyDigits, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { useDocAssets } from '@/lib/useDocAssets';
 import { PageSkeleton } from '@/components/Skeleton';
@@ -71,7 +71,7 @@ function Quote() {
           <div className="row" style={{ gap: 28, flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <div>
               <div className="small muted">Total, with VAT</div>
-              <div className="big-figure"><span className="cur">KES</span>{formatMoney(q.gross).replace('KES ', '')}</div>
+              <div className="big-figure"><span className="cur">KES</span>{moneyDigits(q.gross)}</div>
             </div>
             {q.status === 'open' && (
               <div>

@@ -93,7 +93,7 @@ export default function CashFlowPage() {
             <h2 className="heading">Where the cash is, {shortDate(cf.to)}</h2>
             <div className="stat-strip stat-strip-4">
               {cf.accounts.map((a) => (
-                <div key={a.code}><span className="small muted">{a.name}</span><b className="figure" style={{ color: a.balance < 0 ? 'var(--critical)' : undefined }}>KES {amt(a.balance)}</b><span className="small muted mono">{a.code}</span></div>
+                <div key={a.code}><span className="small muted">{a.name}</span><b className="figure" style={{ color: a.balance < 0 ? 'var(--critical)' : undefined }}>KES&nbsp;{amt(a.balance)}</b><span className="small muted mono">{a.code}</span></div>
               ))}
             </div>
             {cf.accounts.some((a) => a.balance < 0) && <p className="small muted">A cash account below zero usually means a payment was recorded from the wrong account, or money moved between accounts without a journal. Check with your accountant.</p>}
@@ -145,7 +145,7 @@ function FlowChart({ months }: { months: CashFlow['months'] }) {
         <path d={path} fill="none" stroke="var(--ink)" strokeWidth={2} strokeLinejoin="round" />
         {months.map((m, i) => (
           <circle key={m.month} cx={cx(i)} cy={yL(m.closing)} r={i === last ? 4.5 : 3.5} fill={i === last ? 'var(--ink)' : 'var(--surface-raised)'} stroke="var(--ink)" strokeWidth={2}>
-            <title>{`End of ${monthShort(m.month)}: KES ${amt(m.closing)}`}</title>
+            <title>{`End of ${monthShort(m.month)}: KES\u00a0${amt(m.closing)}`}</title>
           </circle>
         ))}
         {last >= 0 && (
@@ -159,10 +159,10 @@ function FlowChart({ months }: { months: CashFlow['months'] }) {
         {months.map((m, i) => (
           <g key={m.month}>
             <rect x={cx(i) - bw - 2} y={yB(m.in)} width={bw} height={Math.max(m.in > 0 ? 2 : 0, zero - yB(m.in))} rx={4} fill="var(--axis)">
-              <title>{`${monthShort(m.month)}: in KES ${amt(m.in)}`}</title>
+              <title>{`${monthShort(m.month)}: in KES\u00a0${amt(m.in)}`}</title>
             </rect>
             <rect x={cx(i) + 2} y={zero} width={bw} height={Math.max(m.out > 0 ? 2 : 0, yB(-m.out) - zero)} rx={4} fill="var(--critical)" fillOpacity={0.75}>
-              <title>{`${monthShort(m.month)}: out KES ${amt(m.out)}`}</title>
+              <title>{`${monthShort(m.month)}: out KES\u00a0${amt(m.out)}`}</title>
             </rect>
             <text x={cx(i)} y={H - 8} textAnchor="middle" fontSize="11" fill="var(--ink-muted)">{monthShort(m.month)}</text>
           </g>

@@ -10,7 +10,7 @@ import { useCompany } from '@/components/Shell';
 import { withholdingTaxDueDate } from '@axyon/ledger';
 import { api, ApiError, type BillDetail } from '@/lib/api';
 import { whtLabel } from '@/lib/labels';
-import { formatDate, formatMoney, todayIso } from '@/lib/money';
+import { formatDate, formatMoney, moneyDigits, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { PageSkeleton } from '@/components/Skeleton';
 
@@ -112,7 +112,7 @@ function BillView() {
 
         <aside className="bill-summary card">
           <div className="small muted">Bill total</div>
-          <div className="big-figure"><span className="cur">KES</span>{formatMoney(b.gross).replace('KES ', '')}</div>
+          <div className="big-figure"><span className="cur">KES</span>{moneyDigits(b.gross)}</div>
           <dl className="bill-dl">
             <div><dt>Before VAT</dt><dd className="figure">{formatMoney(b.net)}</dd></div>
             <div><dt>VAT</dt><dd className="figure">{formatMoney(b.vat)}</dd></div>

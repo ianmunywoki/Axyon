@@ -12,7 +12,7 @@ import { canOpen } from '@/lib/access';
 import { api, type ClientDetail } from '@/lib/api';
 import { type ClientConnections, forClient } from '@/lib/connections';
 import { CHANNELS, countryName, QUOTE_STATUS, STATUS, termsLabel } from '@/lib/labels';
-import { formatDate, formatMoney } from '@/lib/money';
+import { formatDate, formatMoney, moneyDigits } from '@/lib/money';
 import { PROJECT_STATUS } from '@/lib/projects';
 import { useApi } from '@/lib/useApi';
 import { PageSkeleton } from '@/components/Skeleton';
@@ -90,7 +90,7 @@ function ClientView() {
           {can('invoices:view') && <section className="client-stats">
             <div>
               <div className="small muted">Owes you</div>
-              <div className="big-figure" style={{ color: totals.overdue > 0 ? 'var(--critical)' : undefined }}><span className="cur">KES</span>{formatMoney(totals.owed).replace('KES ', '')}</div>
+              <div className="big-figure" style={{ color: totals.overdue > 0 ? 'var(--critical)' : undefined }}><span className="cur">KES</span>{moneyDigits(totals.owed)}</div>
               {totals.overdue > 0 && <div className="small" style={{ color: 'var(--critical)' }}>{formatMoney(totals.overdue)} overdue</div>}
             </div>
             <div>

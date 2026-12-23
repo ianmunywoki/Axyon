@@ -74,7 +74,7 @@ function Journals() {
                 <b>{j.memo}</b>
                 <div className="small muted">{shortDate(j.date)} · prepared by {j.preparedBy} · {REASON[j.reason]}</div>
               </div>
-              <div className="figure" style={{ fontWeight: 600 }}>KES {amt(j.total)}</div>
+              <div className="figure" style={{ fontWeight: 600 }}>KES&nbsp;{amt(j.total)}</div>
             </div>
             <table className="table">
               <thead><tr><th>Account</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>

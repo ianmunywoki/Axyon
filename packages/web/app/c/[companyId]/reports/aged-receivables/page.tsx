@@ -64,7 +64,7 @@ export default function AgedReceivablesPage() {
             </div>
             {data.total > 0 && (
               <>
-                <div className="ageing" role="img" aria-label={BUCKETS.map((b) => `${b.label}: KES ${amt(data.totals[b.key])}`).join('; ')}>
+                <div className="ageing" role="img" aria-label={BUCKETS.map((b) => `${b.label}: KES\u00a0${amt(data.totals[b.key])}`).join('; ')}>
                   {BUCKETS.map((b) => data.totals[b.key] > 0 && <span key={b.key} style={{ width: `${(data.totals[b.key] / data.total) * 100}%`, background: b.color }} />)}
                 </div>
                 <div className="legend">
