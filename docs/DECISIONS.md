@@ -1480,3 +1480,39 @@ Collected from the five parts, without repeats. What this joining did is left ou
   - Approving a purchase order or a count names the version the approver saw. Today a draft changed between reading and approving is approved as changed; the last changer is on record and can't be the approver.
   - A process killed while the seed has the books open leaves them open (L8). Development only; the unlock is in the audit log.
 - **Running it**: PostgreSQL 17 for the whole suite, not only the races. A browser pass over every new page. The CI database image is pinned by hand to the one `deploy/docker-compose.yml` uses: move both together. Theo closes Dependabot's pull requests 40 to 45 once this is merged (41 only in part: PGlite is held).
+
+## 2026-12-23 · W2-01 messages out and notices
+
+Section 2.4 of the waves 2 and 3 design. Branch `axyon/w2-mail-pre`, migration `0031_messages_out.sql`. Decision W2-D1 stands on Theo's recommendation: mail goes out through the company's own mail server.
+
+### Plan
+
+**Tables** (each with row-level security forced and `company_id`, except the two lists of kinds)
+
+| Table | What it holds | Who reads and writes (app role) |
+| --- | --- | --- |
+| `mail_settings` | mode, host, port, username, sealed password, sender, reply-to, `verified_at`, a version | The company's owner alone, by policy and guard. No SELECT on `password_sealed`, no write to `verified_at` or the version |
+| `message_kinds` | the closed list of kinds, whether a kind carries a token, and the permission a person needs to queue it | Read only. A later part sets its own kind's permission in its migration; until then only the owner or system work may queue it |
+| `outbound_messages` | the outbox | Insert; update of `status` alone. Read by the owner and by whoever queued it, never the body or the token. No delete, no truncate |
+| `notice_kinds` | the closed list of notices, and whether a person's action may raise it | Read only |
+| `notices` | what a member is told on Home | Insert for an active member of the company; read and mark read only one's own (`user_id = app_user_id()`) |
+
+**Guards**
+- `guard_mail_settings`: owner only, never removed. A changed host or username needs the password typed again, so a saved password can't be pointed at another server. Any change to the connection clears `verified_at`.
+- `guard_outbound_message`: stamps who and when; a person needs the kind's permission; the app role may move a message draft to queued, held or failed to queued, queued to held, and any unsent one to cancelled. Nothing while it is being sent. Queueing asks `mail_admit` (mode, 500 in a day, 10 to an address in an hour, counted under the company's lock) and becomes `held` when refused. The token is wiped the moment a message is not queued.
+- `guard_notice`: active member, allowed kind, `read_at` set once.
+- After triggers: turning mail off holds what is queued; a message held by a limit, or failed for good, tells the owner once.
+
+**Functions for `axyon_worker` alone**: `mail_companies_due` (ids), `mail_claim` (one message and what is needed to send it, held five minutes by the database's clock), `mail_record_sent` (never refused for a late claim), `mail_record_failed` (only by the holder of the claim; 1, 5, 30, 120 minutes, then failed).
+
+**Sending**: `Deps.mail.send`, a fake in tests; the real one resolves the host, refuses unless every address is public, connects to the address it checked, and insists on TLS with a valid certificate for the host's name. A fixed deadline for each message.
+
+**Routes** (all under `/v1/companies/:companyId`)
+
+| Route | Who |
+| --- | --- |
+| `GET`, `PUT /settings/email`; `POST /settings/email/test` | the company's owner |
+| `GET /settings/email/messages`; `POST …/:messageId/send`, `…/:messageId/cancel` | the company's owner |
+| `POST /notices/:noticeId/read` | the member it belongs to |
+
+Home (`GET /home`) carries `forYou`. No new module.
