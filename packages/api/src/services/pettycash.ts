@@ -14,6 +14,7 @@ import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { imageSize } from './brand.js';
+import { approvalLimit } from './limits.js';
 import { assertCan, type Actor } from './permissions.js';
 import { sniffImage } from './settings.js';
 import { assertAmount, assertDate, isUuid, kenyaDate, KRA_PIN, optionalText } from './validate.js';
@@ -22,9 +23,6 @@ import { assertAmount, assertDate, isUuid, kenyaDate, KRA_PIN, optionalText } fr
 // voucher; money put in is a top-up from the bank or M-Pesa; a cash count compares the box with the
 // books. Everything posts to account 1030 through the ledger engine, and each box keeps its own
 // running record (petty_cash_movements). Vouchers are voided, never deleted.
-
-/** Vouchers above this need approval unless the company sets another figure: KES 5,000. */
-export const DEFAULT_APPROVAL_THRESHOLD = 500_000;
 
 // ------------------------------------------------------------------ helpers
 
@@ -123,30 +121,19 @@ export async function postReversal(sql: Sql, deps: Deps, ledger: Ledger, actor: 
   return id;
 }
 
-// ------------------------------------------------------------------ policy
+// ------------------------------------------------------------------ the approval limit
 
-async function approvalThreshold(sql: Sql): Promise<number> {
-  const { rows } = await sql.query<{ t: string }>(`select approval_threshold_minor::text as t from petty_cash_policy`);
-  return rows[0] ? Number(rows[0].t) : DEFAULT_APPROVAL_THRESHOLD;
-}
+/**
+ * The amount above which a voucher needs someone else's approval. Since 23 Dec 2026 (AP-017,
+ * migration 0029a) it is one of the co-signed approval limits (services/limits.ts, key `petty_cash`):
+ * proposed with controls:edit, co-signed with controls:approve, on Settings › Approval limits.
+ * Before, anyone with pettycash:admin changed it alone, here.
+ */
+const approvalThreshold = (sql: Sql): Promise<number> => approvalLimit(sql, 'petty_cash');
 
 export async function getPolicy(sql: Sql, actor: Actor) {
   assertCan(actor, 'pettycash', 'view');
   return { approvalThreshold: await approvalThreshold(sql) };
-}
-
-/** The approval threshold: the owner's call (pettycash:admin), so nobody raises it past their own vouchers. */
-export async function setPolicy(sql: Sql, actor: Actor, input: { approvalThreshold?: unknown }) {
-  assertCan(actor, 'pettycash', 'admin');
-  const t = assertAmount(input?.approvalThreshold, 'The approval limit', true);
-  const before = await approvalThreshold(sql);
-  await sql.query(
-    `insert into petty_cash_policy (company_id, approval_threshold_minor, updated_by, updated_at) values ($1::uuid, $2::bigint, $3::uuid, now())
-     on conflict (company_id) do update set approval_threshold_minor = excluded.approval_threshold_minor, updated_by = excluded.updated_by, updated_at = now()`,
-    [actor.companyId, t, actor.userId],
-  );
-  await audit(sql, actor, 'pettycash.threshold_changed', 'company', actor.companyId, { from: before, to: t });
-  return { approvalThreshold: t };
 }
 
 // ------------------------------------------------------------------- boxes

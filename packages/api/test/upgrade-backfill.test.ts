@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, describe, expect, it } from 'vitest';
 import { applyMigrations, loadMigrations, type MigrationClient } from '../src/migrator.js';
+import { LIMIT_KEYS } from '../src/services/limits.js';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
 
 /**
@@ -134,8 +135,12 @@ describe('upgrading a database that already holds companies', () => {
    * are 0024's, then 0025 to 0029 one at a time. Three of the five give grants to the standard
    * roles (0027 banking, 0028 stock and purchase orders, 0029 assets): each must add only its own
    * and take nothing an earlier one gave, and the end must be exactly SYSTEM_ROLES.
+   *
+   * Then 0029a (23 Dec 2026, AP-017), the controls migration that runs between wave 1 and wave 2:
+   * it gives the standard Accountant `payroll:view` and nothing else to anyone, carries each
+   * company's own petty cash limit into the co-signed approval limits, and sets the limit keys.
    */
-  it('takes a database at 0024 through 0025 to 0029 one at a time: each adds only its own grants, none removes any, and the end is exactly SYSTEM_ROLES', async () => {
+  it('takes a database at 0024 through 0025 to 0029a one at a time: each adds only its own grants, none removes any, and the end is exactly SYSTEM_ROLES', async () => {
     const pg = new PGlite();
     open.push(pg);
     await pg.exec(`
@@ -147,13 +152,17 @@ describe('upgrading a database that already holds companies', () => {
     const before = files.filter((f) => f.name < '0025');
     const wave1 = files.filter((f) => f.name >= '0025');
     expect(before.at(-1)!.name).toBe('0024_roles_access.sql');
-    expect(wave1.map((f) => f.name.slice(0, 4))).toEqual(['0025', '0026', '0027', '0028', '0029']);
+    const numberOf = (name: string) => name.slice(0, name.indexOf('_'));
+    expect(wave1.map((f) => numberOf(f.name))).toEqual(['0025', '0026', '0027', '0028', '0029', '0029a']);
     await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: before, log: quiet }));
 
     // Companies as 0024 left them: every standard role but the Storekeeper, with no grant in the areas wave 1 adds.
-    const NEW_AREAS: Record<string, string[]> = { '0027': ['banking'], '0028': ['inventory', 'purchasing'], '0029': ['assets'] };
-    const newAreas = Object.values(NEW_AREAS).flat();
-    const at0024 = SYSTEM_ROLES.filter((r) => r.name !== 'Storekeeper').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => !newAreas.includes(m)) }));
+    // 0024 had also taken payroll away from the Accountant: 0029a gives the view back.
+    const NEW_AREAS: Record<string, string[]> = { '0027': ['banking'], '0028': ['inventory', 'purchasing'], '0029': ['assets'], '0029a': ['payroll'] };
+    const newAreas = Object.entries(NEW_AREAS).filter(([number]) => number !== '0029a').flatMap(([, areas]) => areas);
+    const at0024 = SYSTEM_ROLES.filter((r) => r.name !== 'Storekeeper').map((r) => ({
+      name: r.name, grants: r.grants.filter(([m]) => !newAreas.includes(m) && !(r.name === 'Accountant' && m === 'payroll')),
+    }));
     const company = (n: number) => `
       insert into workspaces (id, name) values ('${W(n)}', 'Workspace ${n}');
       insert into subscriptions (id, workspace_id, plan, status, billing_email) values ('${S(n)}', '${W(n)}', 'business', 'active', 'owner${n}@example.org');
@@ -180,12 +189,17 @@ describe('upgrading a database that already holds companies', () => {
            from roles r join role_permissions p on p.role_id = r.id where r.company_id = $1 order by 1`, [C(n)])).rows.map((r) => r.g);
     let held = [await grants(1), await grants(2)];
     expect(held[0]).toEqual(at0024.flatMap((r) => r.grants.map(([m, a]) => `${r.name} ${m}:${a}`)).sort());
+    expect(held[0]!.filter((g) => g.startsWith('Accountant payroll:'))).toEqual([]);
+
+    // Petty cash as 0015 kept it: the first company's owner had set its own limit (KES 12,000); the
+    // second never changed Axyon's KES 5,000 and so has no row.
+    await pg.exec(`insert into petty_cash_policy (company_id, approval_threshold_minor, updated_by, updated_at) values ('${C(1)}', 1200000, '${U(1)}', '2026-11-03T09:00:00Z')`);
 
     for (const file of wave1) {
       const result = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name <= file.name), log: quiet }));
       expect(result.applied).toEqual([file.name]);
       const now = [await grants(1), await grants(2)];
-      const areas = NEW_AREAS[file.name.slice(0, 4)] ?? [];
+      const areas = NEW_AREAS[numberOf(file.name)] ?? [];
       for (const n of [0, 1]) {
         // Nothing an earlier migration (or the owner) gave is gone...
         expect(held[n]!.filter((g) => !now[n]!.includes(g)), `${file.name} removed grants`).toEqual([]);
@@ -193,9 +207,29 @@ describe('upgrading a database that already holds companies', () => {
         const added = now[n]!.filter((g) => !held[n]!.includes(g));
         expect(added.filter((g) => g.startsWith('own ') || !areas.includes(g.split(' ').at(-1)!.split(':')[0]!)), `${file.name} added grants outside its areas`).toEqual([]);
         expect(added.length > 0, `${file.name} adds grants`).toBe(areas.length > 0);
+        // 0029a: the view, for the standard Accountant, and not one grant more (no hr, no export).
+        if (numberOf(file.name) === '0029a') expect(added).toEqual(['Accountant payroll:view']);
       }
       held = now;
     }
+
+    // Running it on a company whose Accountant already had the view adds no second row (insert only).
+    const { rows: views } = await pg.query<{ n: number }>(
+      `select count(*)::int as n from role_permissions p join roles r on r.id = p.role_id where r.name = 'Accountant' and p.module = 'payroll' and p.action = 'view' group by r.company_id`);
+    expect(views.map((v) => v.n)).toEqual([1, 1]);
+
+    // Petty cash: the first company's own amount is now its co-signed limit, as it stood. The second
+    // never set one: it has no row, and so keeps Axyon's KES 5,000 (test/ledger-guard.test.ts reads
+    // both through the API, and an amount above the most a limit can be).
+    const { rows: carried } = await pg.query<{ company_id: string; key: string; amount: string; updated: string }>(
+      `select company_id, key, amount_minor::text as amount, to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD') as updated from approval_limits order by company_id`);
+    expect(carried).toEqual([{ company_id: C(1), key: 'petty_cash', amount: '1200000', updated: '2026-11-03' }]);
+    // The old table keeps what each company had, and the app's role can no longer write it.
+    expect((await pg.query<{ n: number }>(`select count(*)::int as n from petty_cash_policy`)).rows[0]!.n).toBe(1);
+    const { rows: rights } = await pg.query<{ p: string }>(
+      `select privilege_type as p from information_schema.role_table_grants where table_name = 'petty_cash_policy' and grantee = 'axyon_app'
+       union select privilege_type from information_schema.role_column_grants where table_name = 'petty_cash_policy' and grantee = 'axyon_app' order by 1`);
+    expect(rights.map((r) => r.p)).toEqual(['SELECT']);
 
     // The first company: exactly what a company made today gets, role for role and grant for grant.
     expect(held[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
@@ -210,8 +244,11 @@ describe('upgrading a database that already holds companies', () => {
     // The two checks more than one of the five re-states end as agreed.
     const def = async (name: string) =>
       [...(await pg.query<{ def: string }>(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = $1`, [name])).rows[0]!.def.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort();
-    expect(await def('approval_limits_key_check')).toEqual(['asset_capitalisation', 'journal', 'stock_adjustment']);
-    expect(await def('approval_limit_changes_key_check')).toEqual(['asset_capitalisation', 'journal', 'stock_adjustment']);
+    // 0029a owns the limit keys from here on: wave 1's three, petty cash, and three reserved for wave 2.
+    const keys = ['asset_capitalisation', 'bank_charge_kept', 'fx_writeoff', 'journal', 'petty_cash', 'purchase_order', 'stock_adjustment'];
+    expect(await def('approval_limits_key_check')).toEqual(keys);
+    expect(await def('approval_limit_changes_key_check')).toEqual(keys);
+    expect([...LIMIT_KEYS].sort()).toEqual(keys);
     expect(await def('journal_entries_source_type_check')).toHaveLength(20);
 
     // Every account the five add, for both companies; and every table forced again.

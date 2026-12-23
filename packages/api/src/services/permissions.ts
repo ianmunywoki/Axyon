@@ -55,6 +55,10 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       ['inventory', 'view'], ['purchasing', 'view'],
       // The asset register: capitalising, depreciation and asking to dispose. Approving a disposal stays with the owner.
       ['assets', 'view'], ['assets', 'create'], ['assets', 'edit'],
+      // Pay runs, payslips and salaries, to check the payroll journals and file the returns (Ian, 23 Dec
+      // 2026, AP-017: given back, view only). Not hr: the Accountant reads pay runs, never people's
+      // records. Not the export of the PAYE, SHIF and NSSF files, which stays with the owner.
+      ['payroll', 'view'],
     ],
   },
   // Sales invoices only (accounts receivable): quotes, invoices, clients, and billing a project's time.
