@@ -140,7 +140,7 @@ create table statement_line_seen (
   foreign key (import_id, money_account_id, company_id) references statement_imports (id, money_account_id, company_id),
   foreign key (line_id, money_account_id, company_id) references statement_lines (id, money_account_id, company_id)
 );
-create index statement_line_seen_line on statement_line_seen (company_id, line_id);
+create index statement_line_seen_line on statement_line_seen (line_id);
 
 -- ------------------------------------------------------------- fingerprints
 
@@ -150,12 +150,14 @@ create index statement_line_seen_line on statement_line_seen (company_id, line_i
  * part is written with its length, so no text can be arranged to read as another line's.
  */
 create or replace function statement_fingerprint(p_date date, p_value_date date, p_amount bigint, p_balance bigint, p_description text, p_reference text, p_bank_id text) returns text
-language sql immutable set search_path = public, pg_temp as $$
-  select encode(sha256(convert_to(string_agg(case when v is null then '-' else length(v)::text || ':' || v end, '|' order by n), 'UTF8')), 'hex')
-    from unnest(case when p_bank_id is not null then array['id', p_bank_id, p_amount::text]
-                     else array['line', to_char(p_date, 'YYYY-MM-DD'), to_char(p_value_date, 'YYYY-MM-DD'), p_amount::text, p_balance::text, p_description, p_reference] end)
-         with ordinality as t(v, n)
-$$;
+language plpgsql immutable set search_path = public, pg_temp as $$
+begin
+  if p_bank_id is not null then
+    return encode(sha256(convert_to('id|' || length(p_bank_id) || ':' || p_bank_id || '|' || p_amount, 'UTF8')), 'hex');
+  end if;
+  return encode(sha256(convert_to('line|' || to_char(p_date, 'YYYY-MM-DD') || '|' || coalesce(to_char(p_value_date, 'YYYY-MM-DD'), '-') || '|' || p_amount || '|' || coalesce(p_balance::text, '-')
+    || '|' || length(p_description) || ':' || p_description || '|' || coalesce(length(p_reference) || ':' || p_reference, '-'), 'UTF8')), 'hex');
+end $$;
 
 -- ------------------------------------------------------------------ guards
 
@@ -337,23 +339,24 @@ end $$;
 create trigger statement_imports_guard before insert or update on statement_imports
   for each row execute function guard_statement_import();
 
+/** Whether a live import holds this line: the one that first brought it, or a later one that met it again. */
+create or replace function statement_line_live(p_line uuid, p_import uuid) returns boolean
+language plpgsql stable set search_path = public, pg_temp as $$
+begin
+  return exists (select 1 from statement_imports i where i.id = p_import and i.status = 'live')
+      or exists (select 1 from statement_line_seen s join statement_imports i on i.id = s.import_id where s.line_id = p_line and i.status = 'live');
+end $$;
+
 -- Withdrawing an import takes with it the lines no other live import holds.
 create or replace function withdraw_statement_lines() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
   update statement_lines l set state = 'withdrawn'
-   where l.company_id = new.company_id and l.money_account_id = new.money_account_id and l.state = 'open'
-     and (l.import_id = new.id or exists (select 1 from statement_line_seen s where s.line_id = l.id and s.import_id = new.id))
-     and not statement_line_live(l.id, l.import_id);
+   where l.state = 'open' and not statement_line_live(l.id, l.import_id)
+     and l.id in (select x.id from statement_lines x where x.import_id = new.id union all select s.line_id from statement_line_seen s where s.import_id = new.id);
   return null;
 end $$;
 
-/** Whether a live import holds this line: the one that first brought it, or a later one that met it again. */
-create or replace function statement_line_live(p_line uuid, p_import uuid) returns boolean
-language sql stable set search_path = public, pg_temp as $$
-  select exists (select 1 from statement_imports i where i.id = p_import and i.status = 'live')
-      or exists (select 1 from statement_line_seen s join statement_imports i on i.id = s.import_id where s.line_id = p_line and i.status = 'live')
-$$;
 create trigger statement_imports_withdraw after update on statement_imports
   for each row when (old.status = 'live' and new.status = 'withdrawn') execute function withdraw_statement_lines();
 
@@ -369,15 +372,14 @@ end $$;
 create constraint trigger statement_imports_done after insert on statement_imports
   deferrable initially deferred for each row execute function check_statement_import_done();
 
--- Lines join only an import being filled, by the person filling it; the fingerprint is worked out here.
+-- Lines join only an import being filled, by the person filling it, and go only once their import is
+-- withdrawn. Each of those steps on the import asked for the grant (banking:create, banking:edit) in the
+-- same way, so it isn't asked again for each of 5,000 lines. The fingerprint is worked out here.
 create or replace function guard_statement_line() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
   if tg_op = 'INSERT' then
     if not is_schema_admin() then
-      if not app_can('banking', 'create') then
-        raise exception 'Your role does not allow importing statements' using errcode = '42501';
-      end if;
       if new.state <> 'open' or not exists (select 1 from statement_imports i where i.id = new.import_id and i.status = 'loading' and i.imported_by = app_user_id()) then
         raise exception 'Axyon: lines are added only while their import is being made' using errcode = 'P0036';
       end if;
@@ -395,9 +397,6 @@ begin
   if not (old.state = 'open' and new.state = 'withdrawn') then
     raise exception 'Axyon: that change of state is not open yet' using errcode = 'P0036';
   end if;
-  if not app_can('banking', 'edit') then
-    raise exception 'Your role does not allow withdrawing a statement' using errcode = '42501';
-  end if;
   if statement_line_live(old.id, old.import_id) or not exists (select 1 from statement_imports i where i.id = old.import_id and i.status = 'withdrawn') then
     raise exception 'Axyon: a line goes only when no statement holds it any more' using errcode = 'P0036';
   end if;
@@ -411,9 +410,6 @@ language plpgsql set search_path = public, pg_temp as $$
 begin
   if is_schema_admin() then
     return new;
-  end if;
-  if not app_can('banking', 'create') then
-    raise exception 'Your role does not allow importing statements' using errcode = '42501';
   end if;
   if not exists (select 1 from statement_imports i where i.id = new.import_id and i.status = 'loading' and i.imported_by = app_user_id()) then
     raise exception 'Axyon: lines are added only while their import is being made' using errcode = 'P0036';
