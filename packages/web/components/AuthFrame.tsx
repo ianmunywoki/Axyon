@@ -1,6 +1,14 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { startAuthMotion } from '@/lib/authMotion';
 import { AuthInk } from './AuthInk';
 import { AxyonLogo } from './AxyonLogo';
 import '@/app/auth.css';
+import '@/app/auth-motion.css';
+
+/** Whether the picture has already arrived in this visit. Only ever set in the browser. */
+let seen = false;
 
 /**
  * The frame of every page before the app: sign-in, two-step sign-in, sign-up and invitations.
@@ -8,8 +16,15 @@ import '@/app/auth.css';
  * comes from the server; nothing in the frame touches what the form sends, checks or says.
  */
 export function AuthFrame({ children }: { children: React.ReactNode }) {
+  const frame = useRef<HTMLDivElement>(null);
+  const [arrived] = useState(() => seen);
+  useEffect(() => {
+    seen = true;
+    return startAuthMotion(frame.current!);
+  }, []);
+
   return (
-    <div className="auth">
+    <div className="auth" ref={frame} data-arrived={arrived || undefined}>
       <div className="auth-scene">
         <AuthInk />
         <header className="auth-brand">

@@ -12,13 +12,13 @@
 
 const INK = '#080d2b';
 
-/** Deepest first in `k`, drawn from the outside in. `lean` is in px at the window's edge; `ripple` is how far a ripple pulls the sheet in. */
+/** Deepest first in `k`, drawn from the outside in. `lean` is in px at the window's edge; `dip` is how far a ripple draws the sheet in. */
 export const SHEETS = [
-  { k: 4, ripple: 0.003, lean: 2.8, box: '-249 445 1359 647', origin: '679.6px 577.0px', d: 'M-244.5 1092.0L122.0 603.4A385.7 385.7 0 0 1 739.2 603.4L1105.7 1092.0ZM-157.2 1092.0L177.9 645.2A315.9 315.9 0 0 1 683.3 645.2L1018.4 1092.0Z' },
-  { k: 3, ripple: 0.0055, lean: 7.0, box: '-148 526 1157 566', origin: '578.6px 496.0px', d: 'M-143.2 1092.0L186.8 652.0A304.7 304.7 0 0 1 674.4 652.0L1004.4 1092.0ZM-73.4 1092.0L231.5 685.5A248.9 248.9 0 0 1 629.7 685.5L934.6 1092.0Z' },
-  { k: 2, ripple: 0.0085, lean: 13.0, box: '-58 597 978 495', origin: '488.6px 425.0px', d: 'M-54.0 1092.0L243.9 694.8A233.4 233.4 0 0 1 617.3 694.8L915.2 1092.0ZM1.9 1092.0L279.7 721.6A188.7 188.7 0 0 1 581.5 721.6L859.3 1092.0Z' },
-  { k: 1, ripple: 0.012, lean: 21.0, box: '24 663 813 429', origin: '406.6px 359.0px', d: 'M28.8 1092.0L296.9 734.5A167.1 167.1 0 0 1 564.3 734.5L832.4 1092.0ZM73.5 1092.0L325.5 756.0A131.4 131.4 0 0 1 535.7 756.0L787.7 1092.0Z' },
-  { k: 0, ripple: 0.016, lean: 28.0, box: '106 729 649 363', origin: '324.6px 293.0px', d: 'M110.9 1092.0L349.5 774.0A101.4 101.4 0 0 1 511.7 774.0L750.2 1092.0Z' },
+  { k: 4, dip: 0.003, lean: 2.8, box: '-249 445 1359 647', origin: '679.6px 577.0px', d: 'M-244.5 1092.0L122.0 603.4A385.7 385.7 0 0 1 739.2 603.4L1105.7 1092.0ZM-157.2 1092.0L177.9 645.2A315.9 315.9 0 0 1 683.3 645.2L1018.4 1092.0Z' },
+  { k: 3, dip: 0.0055, lean: 7.0, box: '-148 526 1157 566', origin: '578.6px 496.0px', d: 'M-143.2 1092.0L186.8 652.0A304.7 304.7 0 0 1 674.4 652.0L1004.4 1092.0ZM-73.4 1092.0L231.5 685.5A248.9 248.9 0 0 1 629.7 685.5L934.6 1092.0Z' },
+  { k: 2, dip: 0.0085, lean: 13.0, box: '-58 597 978 495', origin: '488.6px 425.0px', d: 'M-54.0 1092.0L243.9 694.8A233.4 233.4 0 0 1 617.3 694.8L915.2 1092.0ZM1.9 1092.0L279.7 721.6A188.7 188.7 0 0 1 581.5 721.6L859.3 1092.0Z' },
+  { k: 1, dip: 0.012, lean: 21.0, box: '24 663 813 429', origin: '406.6px 359.0px', d: 'M28.8 1092.0L296.9 734.5A167.1 167.1 0 0 1 564.3 734.5L832.4 1092.0ZM73.5 1092.0L325.5 756.0A131.4 131.4 0 0 1 535.7 756.0L787.7 1092.0Z' },
+  { k: 0, dip: 0.016, lean: 28.0, box: '106 729 649 363', origin: '324.6px 293.0px', d: 'M110.9 1092.0L349.5 774.0A101.4 101.4 0 0 1 511.7 774.0L750.2 1092.0Z' },
 ] as const;
 
 /** The page of ink around the sheets, and the finer rings cut straight into it. */
@@ -51,6 +51,7 @@ function Sheet({ sheet }: { sheet: (typeof SHEETS)[number] }) {
       width={w}
       height={h}
       focusable="false"
+      data-dip={sheet.dip}
       style={{ left: x, top: y, transformOrigin: sheet.origin, '--lean': sheet.lean } as React.CSSProperties}
     >
       {mark ? (

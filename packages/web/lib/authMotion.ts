@@ -1,0 +1,86 @@
+/**
+ * The two parts of the sign-in picture's motion that need a script: it leans a little with a mouse
+ * pointer, and one ripple runs out through it when a field takes focus or the main button is pressed.
+ * Everything else is CSS (app/auth-motion.css), and the page is complete without this file.
+ *
+ * What it must never do: say anything about what is typed, or about how a sign-in went. So it hears
+ * pointer moves, focus, clicks and the tab being hidden, and nothing else: no key or input events, no
+ * field's value, no error, no request. Focus and a press of the button come before any answer.
+ */
+
+/** At most one ripple in this time (ms). */
+export const RIPPLE_GAP = 1600;
+
+/** The band of light a ripple sends out, by equal steps. */
+const BAND: Keyframe[] = ([
+  [0.2, 0], [0.2505, 0.667], [0.3137, 0.8], [0.393, 0.8], [0.4922, 0.8], [0.6164, 0.667],
+  [0.7721, 0.533], [0.967, 0.4], [1.2112, 0.267], [1.517, 0.133], [1.9, 0],
+] as const).map(([scale, opacity]) => ({ transform: `scale(${scale})`, opacity }));
+
+/** One sheet gives by `dip`, comes back a touch too far, and rests. */
+export function dipFrames(dip: number): Keyframe[] {
+  return [
+    { scale: 1, easing: 'cubic-bezier(0.3, 0, 0.4, 1)' },
+    { scale: 1 - dip, offset: 0.32, easing: 'cubic-bezier(0.4, 0, 0.3, 1)' },
+    { scale: 1 + dip * 0.18, offset: 0.72, easing: 'ease-in-out' },
+    { scale: 1 },
+  ];
+}
+
+/** Where the pointer is across the window, from -1 to 1 each way. */
+export function leanOf(x: number, y: number, width: number, height: number): [string, string] {
+  return [((x / width) * 2 - 1).toFixed(3), ((y / height) * 2 - 1).toFixed(3)];
+}
+
+/** Start listening on one frame; the function returned stops it all. */
+export function startAuthMotion(frame: HTMLElement): () => void {
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const mouse = window.matchMedia('(hover: hover) and (pointer: fine)');
+  // The mark first, then outwards.
+  const sheets = [...frame.querySelectorAll<SVGElement>('.auth-sheet')].reverse();
+  const band = frame.querySelector<HTMLElement>('.auth-echo');
+  const stage = frame.querySelector<HTMLElement>('.auth-stage');
+  let last = -Infinity;
+  let waiting = 0;
+
+  function ripple() {
+    const now = performance.now();
+    if (still.matches || document.hidden || !band?.animate || now - last < RIPPLE_GAP) return;
+    last = now;
+    sheets.forEach((sheet, i) => sheet.animate(dipFrames(Number(sheet.dataset.dip)), { duration: 1200, delay: i * 95 }));
+    band.animate(BAND, { duration: 2100, delay: 140, easing: 'linear' });
+  }
+
+  function onPointerMove(e: PointerEvent) {
+    if (waiting || still.matches || !mouse.matches) return;
+    // One style change for each frame drawn, however fast the pointer moves.
+    waiting = requestAnimationFrame(() => {
+      waiting = 0;
+      const [px, py] = leanOf(e.clientX, e.clientY, window.innerWidth, window.innerHeight);
+      stage?.style.setProperty('--px', px);
+      stage?.style.setProperty('--py', py);
+    });
+  }
+  function onFocusIn(e: FocusEvent) {
+    if ((e.target as Element).matches('.input, .select')) ripple();
+  }
+  function onClick(e: MouseEvent) {
+    if ((e.target as Element).closest('.btn-primary')) ripple();
+  }
+  function onVisibility() {
+    frame.toggleAttribute('data-paused', document.hidden);
+  }
+
+  window.addEventListener('pointermove', onPointerMove, { passive: true });
+  frame.addEventListener('focusin', onFocusIn);
+  frame.addEventListener('click', onClick);
+  document.addEventListener('visibilitychange', onVisibility);
+  onVisibility();
+  return () => {
+    window.removeEventListener('pointermove', onPointerMove);
+    frame.removeEventListener('focusin', onFocusIn);
+    frame.removeEventListener('click', onClick);
+    document.removeEventListener('visibilitychange', onVisibility);
+    cancelAnimationFrame(waiting);
+  };
+}
