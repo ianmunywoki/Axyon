@@ -36,6 +36,11 @@
   color: var(--ink);
   transition: background var(--t-fast, 120ms) var(--ease-out);
 }
+@media (max-width: 640px) {
+  /* The name keeps at least half the line; a status or an amount that no longer fits goes under it. */
+  .linked-row { flex-wrap: wrap; justify-content: flex-end; gap: 4px 10px; }
+  .linked-row > .linked-main { flex-basis: 55%; }
+}
 a.linked-row:hover { background: var(--surface); text-decoration: none; }
 a.linked-row:focus-visible { outline-offset: 0; }
 .linked-row-plain { cursor: default; }
