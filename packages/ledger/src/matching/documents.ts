@@ -1,7 +1,7 @@
 import { clientSums, explain, setsFor, sharesOf, shortByCharge, MAX_SET_INVOICES, type Explained, type InvoiceSet, type OpenInvoice } from './amounts.js';
 import { daysBetween } from './days.js';
 import { amountKey, clientKey, exactInvoices, type Prepared } from './prepare.js';
-import { claim, hold, settle, type Control, type Draft, type Reading } from './reading.js';
+import { claim, compareDrafts, hold, settle, type Control, type Draft, type Reading } from './reading.js';
 import { memoryPattern } from './text.js';
 import type { MatchNote, MatchReason } from './types.js';
 
@@ -164,11 +164,7 @@ function fromSets(r: Reading, p: Prepared, control: Control, notes: Set<MatchNot
     };
     return settle(d, r, p, control);
   });
-  return drafts.sort((a, b) => Number(a.level === 'possible') - Number(b.level === 'possible') || a.target.kind === b.target.kind && cmpRank(a, b) || 0).slice(0, MAX_SETS_SHOWN);
-}
-
-function cmpRank(a: Draft, b: Draft): number {
-  return (a.rank[2] as number) - (b.rank[2] as number) || (String(a.rank[3]) + a.key < String(b.rank[3]) + b.key ? -1 : 1);
+  return drafts.sort(compareDrafts).slice(0, MAX_SETS_SHOWN);
 }
 
 /**

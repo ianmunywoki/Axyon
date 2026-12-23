@@ -1,0 +1,574 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MAX_CANDIDATES, MAX_SET_INVOICES, createMatcher, matchPayment, memoryPattern, suggestForAll, suggestMatches,
+  type BookEntry, type MatchAccount, type MatchBill, type MatchContext, type MatchInvoice, type MatchLevel, type MatchLine, type MatchReason, type MatchResult, type MatchSettlement,
+} from '../src/index.js';
+
+// Every name, number and code here is made up. No sample comes from a real statement.
+
+const BANK: MatchAccount = { id: 'bank', kind: 'bank', currency: 'KES', hintWords: ['ZIWA CURRENT'] };
+const MPESA: MatchAccount = { id: 'mpesa', kind: 'mpesa', currency: 'KES', shortCode: '000123' };
+const PAYSTACK: MatchAccount = { id: 'paystack', kind: 'paystack', currency: 'KES' };
+const WISE: MatchAccount = { id: 'wise', kind: 'wise', currency: 'USD' };
+const accounts = [BANK, MPESA, PAYSTACK, WISE];
+
+const line = (over: Partial<MatchLine> = {}): MatchLine => ({ id: 'l1', moneyAccountId: 'bank', amount: 11_600_000, currency: 'KES', date: '2026-12-10', description: 'CREDIT', ...over });
+/** KES 100,000 and VAT: 116,000 in full, 111,000 less 5%, 114,000 less 2% VAT, 109,000 less both. */
+const inv = (n: string, over: Partial<MatchInvoice> = {}): MatchInvoice => {
+  const net = over.net ?? 10_000_000;
+  const vat = over.vat ?? 1_600_000;
+  return {
+    id: `i${n}`, number: `INV-2026-${n}`, clientId: `c${n}`, clientName: `Mlima ${n.split('').map((d) => 'ABCDEFGHIJ'[Number(d)]).join('')} Traders Ltd`,
+    currency: 'KES', issueDate: '2026-12-01', dueDate: '2026-12-15', net, vat, outstanding: net + vat, ...over,
+  };
+};
+const entry = (id: string, over: Partial<BookEntry> = {}): BookEntry => ({ id, moneyAccountId: 'bank', amount: 11_600_000, currency: 'KES', date: '2026-12-10', kind: 'receipt', ...over });
+const payout = (id: string, over: Partial<MatchSettlement> = {}): MatchSettlement => ({ id, moneyAccountId: 'bank', currency: 'KES', date: '2026-12-09', gross: 11_776_650, fee: 176_650, net: 11_600_000, entryIds: [`${id}-line`], ...over });
+const bill = (id: string, over: Partial<MatchBill> = {}): MatchBill => ({ id, number: `KP-${id}77`, supplierName: 'Pwani Stationers Ltd', currency: 'KES', dueDate: '2026-12-12', toPay: 11_600_000, ...over });
+
+const run = (l: Partial<MatchLine>, c: Partial<MatchContext> = {}) => suggestMatches(line(l), { accounts, ...c });
+const codes = (r: MatchResult, at = 0) => r.suggestions[at]?.reasons.map((x) => x.code) ?? [];
+const reason = <C extends MatchReason['code']>(r: MatchResult, code: C, at = 0) => r.suggestions[at]?.reasons.find((x) => x.code === code) as Extract<MatchReason, { code: C }> | undefined;
+const levelOf = (r: MatchResult, key: string) => r.suggestions.find((s) => s.key === key)?.level ?? 'none';
+const kinds = (r: MatchResult) => r.suggestions.map((s) => s.target.kind);
+
+type Case = [name: string, l: Partial<MatchLine>, c: Partial<MatchContext>, level: MatchLevel | 'none', key?: string, ...codes: MatchReason['code'][]];
+const table = (cases: Case[]) => it.each(cases)('%s', (_name, l, c, level, key, ...want) => {
+  const r = run(l, c);
+  expect({ level: r.level, key: r.suggestions[0]?.key }).toEqual({ level, key });
+  expect(codes(r)).toEqual(expect.arrayContaining(want));
+});
+
+const mp = (value: string) => [{ scope: 'mpesa', value }];
+const bk = (value: string) => [{ scope: 'bank:bank', value }];
+
+describe('step 1: already in the books', () => {
+  table([
+    ['an M-Pesa code in its column', { moneyAccountId: 'mpesa', references: mp('TLA1B2C3D4') }, { entries: [entry('e1', { moneyAccountId: 'mpesa', references: mp('tla1 b2c3d4') })] }, 'certain', 'entry:e1', 'reference_held', 'same_amount'],
+    ['an M-Pesa code needs no date window', { moneyAccountId: 'mpesa', references: mp('TLA1B2C3D4') }, { entries: [entry('e1', { moneyAccountId: 'mpesa', date: '2026-11-20', references: mp('TLA1B2C3D4') })] }, 'certain', 'entry:e1'],
+    ['an M-Pesa code inside a bank narration', { description: 'MPS 2547XXXXX345 TLA1B2C3D4 PAYBILL' }, { entries: [entry('e1', { references: mp('TLA1B2C3D4') })] }, 'certain', 'entry:e1'],
+    ['our own online reference in the text', { description: 'CARD AXP0123456789ABCDEF0123456789ABCD' }, { entries: [entry('e1', { references: [{ scope: 'paystack', value: 'AXP0123456789ABCDEF0123456789ABCD' }] })] }, 'certain', 'entry:e1'],
+    ['a bank reference inside the window', { references: bk('FT26344ABC12') }, { entries: [entry('e1', { date: '2026-12-07', references: bk('FT26344ABC12') })] }, 'certain', 'entry:e1', 'days_apart'],
+    ['a cheque number in its column', { description: 'CHQ DEP', references: bk('000231') }, { entries: [entry('e1', { references: bk('000231') })] }, 'certain', 'entry:e1'],
+    ['near miss: a bank reference used again next month', { references: bk('SO44821090') }, { entries: [entry('e1', { date: '2026-11-10', references: bk('SO44821090') })] }, 'strong', 'entry:e1', 'outside_window'],
+    ['near miss: the same reference, one cent different', { references: bk('FT26344ABC12') }, { entries: [entry('e1', { amount: 11_600_001, references: bk('FT26344ABC12') })] }, 'possible', 'entry:e1', 'reference_held', 'amount_differs'],
+    ['near miss: a reference too short to prove anything', { references: bk('231') }, { entries: [entry('e1', { references: bk('231') })] }, 'strong', 'entry:e1', 'reference_short'],
+    ['near miss: a cheque number only in the narration', { description: 'CHQ 000231' }, { entries: [entry('e1', { references: bk('000231') })] }, 'strong', 'entry:e1', 'same_amount'],
+    ['near miss: two entries with that reference', { references: bk('FT26344ABC12') }, { entries: [entry('e1', { references: bk('FT26344ABC12') }), entry('e2', { references: bk('FT26344ABC12') })] }, 'possible', 'entry:e1', 'several_fit'],
+    ['near miss: the reference is right but the text says reversal', { description: 'REVERSAL', references: bk('FT26344ABC12') }, { entries: [entry('e1', { references: bk('FT26344ABC12') })] }, 'strong', 'entry:e1', 'says_reversal'],
+    ['near miss: that reference already has its line', { references: bk('FT26344ABC12') }, { entries: [entry('e1', { references: bk('FT26344ABC12') })], matchedLines: [{ id: 'old', moneyAccountId: 'bank', amount: 11_600_000, references: bk('FT26344ABC12') }] }, 'possible', 'entry:e1', 'line_seen_before'],
+    ['near miss: two swapped characters in an M-Pesa code', { moneyAccountId: 'mpesa', references: mp('TLA1B2C3D4') }, { entries: [entry('e1', { moneyAccountId: 'mpesa', references: mp('TLA1B23CD4') })] }, 'possible', 'entry:e1', 'reference_nearly'],
+    ['a different M-Pesa code is a different payment', { moneyAccountId: 'mpesa', references: mp('TLA1B2C3D4') }, { entries: [entry('e1', { moneyAccountId: 'mpesa', references: mp('TLZ9Y8X7W6') })] }, 'none'],
+    ['the same reference in another scope is not the same', { references: [{ scope: 'wise', value: '99887766' }] }, { entries: [entry('e1', { date: '2026-11-01', references: bk('99887766') })] }, 'none'],
+    ['no reference, the only one of its amount in the window', {}, { entries: [entry('e1', { date: '2026-12-07' })] }, 'strong', 'entry:e1', 'same_amount', 'days_apart'],
+    ['two of the same amount', {}, { entries: [entry('e1'), entry('e2')] }, 'possible', 'entry:e1', 'several_fit'],
+    ['money out: a bill already recorded as paid', { amount: -5_000_000 }, { entries: [entry('e1', { amount: -5_000_000, kind: 'bill_payment' })] }, 'strong', 'entry:e1'],
+    ['the same figure the other way is not a match', { amount: -11_600_000 }, { entries: [entry('e1')] }, 'none'],
+    ['another account is not a match', {}, { entries: [entry('e1', { moneyAccountId: 'mpesa' })] }, 'none'],
+    ['another currency is not a match', {}, { entries: [entry('e1', { currency: 'USD' })] }, 'none'],
+    ['the text names another client’s invoice', { description: 'INV-2026-0042' }, { entries: [entry('e1', { invoiceNumbers: ['INV-2026-0041'] })], invoices: [inv('0042', { net: 1_000, vat: 0 })] }, 'possible', 'entry:e1', 'text_says_otherwise'],
+  ]);
+
+  it.each<[MatchAccount['kind'], string, string]>([
+    ['bank', '2026-12-13', '2026-12-14'],
+    ['mpesa', '2026-12-11', '2026-12-12'],
+    ['wise', '2026-12-12', '2026-12-13'],
+  ])('the window on a %s account: in by %s, out by %s', (kind, inside, outside) => {
+    const c = { accounts: [{ id: 'bank', kind, currency: 'KES' }], entries: [entry('e1')] };
+    expect(suggestMatches(line({ date: inside }), c).level).toBe('strong');
+    expect(suggestMatches(line({ date: outside }), c).level).toBe('none');
+  });
+
+  it('gives a payout five working days, skipping weekends and Jamhuri Day', () => {
+    const c = { entries: [entry('e1', { kind: 'settlement', date: '2026-12-11' })] };
+    expect(run({ date: '2026-12-18' }, c).level).toBe('strong');
+    expect(reason(run({ date: '2026-12-18' }, c), 'working_days_apart')?.days).toBe(5);
+    expect(run({ date: '2026-12-21' }, c).level).toBe('none');
+    // Christmas and Boxing Day are holidays; years with no list count weekdays only.
+    expect(reason(run({ date: '2026-12-28' }, { entries: [entry('e1', { kind: 'settlement', date: '2026-12-24' })] }), 'working_days_apart')?.days).toBe(1);
+    expect(reason(run({ date: '2031-01-02' }, { entries: [entry('e1', { kind: 'settlement', date: '2031-01-01' })] }), 'working_days_apart')?.days).toBe(1);
+  });
+
+  it('matches the parts of one movement by their total: three invoices, and a charge the bank kept', () => {
+    const refs = { group: 'a1', references: bk('FT26344ABC12') };
+    const three = run({ references: bk('FT26344ABC12') }, { entries: [entry('e2', { ...refs, amount: 1_600_000 }), entry('e1', { ...refs, amount: 7_000_000 }), entry('e3', { ...refs, amount: 3_000_000 })] });
+    expect(three.suggestions).toMatchObject([{ level: 'certain', target: { entryIds: ['e1', 'e2', 'e3'] } }]);
+    const charged = run({}, { entries: [entry('e1', { group: 'a1', amount: 11_650_000 }), entry('e2', { group: 'a1', amount: -50_000, kind: 'charge' })] });
+    expect(charged.suggestions).toMatchObject([{ level: 'strong', target: { entryIds: ['e1', 'e2'] } }]);
+  });
+
+  it('does not offer an invoice for money the books already hold', () => {
+    const c = { invoices: [inv('0041')] };
+    expect(run({ references: bk('FT26344ABC12') }, { ...c, entries: [entry('e1', { references: bk('FT26344ABC12') })] })).toMatchObject({ invoicesWithheld: 'already_recorded', suggestions: [{ level: 'certain' }] });
+    expect(run({}, { ...c, entries: [entry('e1')] })).toMatchObject({ invoicesWithheld: 'already_recorded', suggestions: [{ level: 'strong' }] });
+    // Not sure it is in the books: invoices are offered, but never above Possible.
+    const unsure = run({ description: 'INV-2026-0041' }, { ...c, entries: [entry('e1'), entry('e2')] });
+    expect(kinds(unsure)).toContain('invoice');
+    expect(unsure.level).toBe('possible');
+  });
+});
+
+describe('step 2: our own money', () => {
+  const invoices = [inv('0041')];
+  table([
+    ['a booked Paystack payout', { description: 'PAYSTACK PAYOUT' }, { settlements: [payout('s1')], invoices }, 'certain', 'settlement:s1', 'settlement_net', 'working_days_apart'],
+    ['near miss: a payout not booked yet has nothing to link to', {}, { settlements: [payout('s1', { entryIds: [] })], invoices }, 'strong', 'settlement:s1', 'settlement_not_booked'],
+    ['near miss: two payouts of the same net', {}, { settlements: [payout('s1'), payout('s2')], invoices }, 'possible', 'settlement:s1', 'several_fit'],
+    ['near miss: figures that do not add up', {}, { settlements: [payout('s1', { fee: 176_649 })] }, 'possible', 'settlement:s1', 'settlement_figures_differ'],
+    ['near miss: the same amount, but a client’s invoice is named', { description: 'INV-2026-0041' }, { settlements: [payout('s1')], invoices }, 'possible', 'settlement:s1', 'text_says_otherwise'],
+    ['near miss: another entry of the same amount', {}, { settlements: [payout('s1')], entries: [entry('e1')] }, 'possible', 'entry:e1', 'may_be_own_money'],
+    ['near miss: a shilling off the net is no payout', { amount: 11_600_100 }, { settlements: [payout('s1')] }, 'none'],
+    ['near miss: outside five working days', { date: '2026-12-18' }, { settlements: [payout('s1')] }, 'none'],
+    ['the word alone, when no payout is known', { description: 'PAYSTACK PAYMENTS KE' }, { invoices }, 'likely', 'transfer:paystack', 'own_account_words'],
+    ['an M-Pesa sweep with our own short code', { description: 'SAFARICOM M-PESA 000123 UTILITY TO BANK' }, { invoices }, 'likely', 'transfer:mpesa', 'own_account_words'],
+    ['near miss: a client’s M-Pesa payment also says MPESA', { description: 'MPESA C2B 2547XXXXX345' }, { invoices }, 'likely', 'invoice:i0041', 'amount_variant'],
+    ['a Wise withdrawal', { description: 'TRANSFERWISE LTD' }, { invoices }, 'likely', 'transfer:wise'],
+    ['the owner’s own hint words', { moneyAccountId: 'mpesa', amount: -900_000, description: 'Business transfer to Ziwa Current' }, {}, 'likely', 'transfer:bank'],
+    ['the other half on the other account', { amount: -900_000 }, { mirrorLines: [{ id: 'm1', moneyAccountId: 'mpesa', amount: 900_000, currency: 'KES', date: '2026-12-11' }] }, 'likely', 'transfer:mpesa:m1', 'mirror_line'],
+    ['the words and the other half', { description: 'MPESA 000123' }, { mirrorLines: [{ id: 'm1', moneyAccountId: 'mpesa', amount: -11_600_000, currency: 'KES', date: '2026-12-09' }], invoices }, 'strong', 'transfer:mpesa:m1', 'mirror_line', 'own_account_words'],
+    ['near miss: the other half too far away', { amount: -900_000 }, { mirrorLines: [{ id: 'm1', moneyAccountId: 'mpesa', amount: 900_000, currency: 'KES', date: '2026-12-14' }] }, 'none'],
+    ['near miss: two possible other halves', { amount: -900_000 }, { mirrorLines: ['m1', 'm2'].map((id) => ({ id, moneyAccountId: 'mpesa', amount: 900_000, currency: 'KES', date: '2026-12-10' })) }, 'possible', 'transfer:mpesa:m1', 'several_fit'],
+    ['a client called Wise is a client', { description: 'WISE OWL TUTORS' }, { invoices: [inv('0041', { clientName: 'Wise Owl Tutors Ltd' })] }, 'likely', 'invoice:i0041', 'payer_name'],
+  ]);
+
+  it('offers no invoice when it fires, and says why', () => {
+    for (const r of [run({ description: 'PAYSTACK' }, { invoices }), run({}, { settlements: [payout('s1', { entryIds: [] })], invoices })]) {
+      expect(r.invoicesWithheld).toBe('own_money');
+      expect(kinds(r)).not.toContain('invoice');
+    }
+  });
+
+  it('shows a booked payout once, though it is an entry too', () => {
+    const r = run({}, { settlements: [payout('s1', { entryIds: ['e1'] })], entries: [entry('e1', { kind: 'settlement' })] });
+    expect(r.suggestions).toHaveLength(1);
+    expect(r.suggestions[0]).toMatchObject({ level: 'certain', target: { kind: 'settlement', entryIds: ['e1'] } });
+  });
+
+  it('takes refunds inside a payout into account', () => {
+    const r = run({}, { settlements: [payout('s1', { gross: 12_776_650, deductions: 1_000_000 })] });
+    expect(reason(r, 'settlement_net')).toEqual({ code: 'settlement_net', gross: 12_776_650, fee: 176_650, deductions: 1_000_000, net: 11_600_000 });
+    expect(r.level).toBe('certain');
+  });
+});
+
+describe('step 3: reversals', () => {
+  const earlier = { id: 'a1', moneyAccountId: 'mpesa', amount: 500_000, currency: 'KES', date: '2026-12-08', references: mp('TLA1B2C3D4') };
+  const back = { moneyAccountId: 'mpesa', amount: -500_000 };
+  table([
+    ['M-Pesa’s linked transaction', { ...back, linkedReference: 'TLA1B2C3D4' }, { earlierMoney: [earlier] }, 'strong', 'reversal:a1', 'reversal_link'],
+    ['the payment’s code in the text', { ...back, description: 'Reversal of TLA1B2C3D4' }, { earlierMoney: [earlier] }, 'strong', 'reversal:a1', 'reversal_word'],
+    ['the word and the amount', { ...back, description: 'TRANSACTION REVERSED' }, { earlierMoney: [earlier] }, 'likely', 'reversal:a1', 'reversal_word'],
+    ['near miss: the word and two of that amount', { ...back, description: 'RETURNED' }, { earlierMoney: [earlier, { ...earlier, id: 'a2' }] }, 'possible', 'reversal:a1', 'several_fit'],
+    ['near miss: linked, but only part of it', { ...back, amount: -200_000, linkedReference: 'TLA1B2C3D4' }, { earlierMoney: [earlier] }, 'possible', 'reversal:a1', 'amount_differs'],
+    ['near miss: the money came later', { ...back, date: '2026-12-07', description: 'REVERSAL' }, { earlierMoney: [earlier] }, 'none'],
+    ['near miss: the word, too long ago', { ...back, date: '2027-02-07', description: 'REVERSAL' }, { earlierMoney: [earlier] }, 'none'],
+    ['near miss: same amount out, no word', back, { earlierMoney: [earlier] }, 'none'],
+    ['near miss: "VAT RETURN" is not a reversal', { ...back, description: 'VAT RETURN' }, { earlierMoney: [earlier] }, 'none'],
+    ['the charge on a payment carries its code and is no reversal', { ...back, amount: -3_300, description: 'Pay bill charge TLA1B2C3D4' }, { earlierMoney: [earlier] }, 'none'],
+  ]);
+
+  it('offers no invoice for money coming back, and holds one that only says reversal', () => {
+    const out = { ...earlier, amount: -11_600_000, moneyAccountId: 'bank' };
+    expect(run({ description: 'RETURNED EFT' }, { earlierMoney: [out], invoices: [inv('0041')] })).toMatchObject({ level: 'likely', invoicesWithheld: 'reversal' });
+    const r = run({ description: 'REVERSAL INV-2026-0041' }, { invoices: [inv('0041')] });
+    expect(r.level).toBe('possible');
+    expect(codes(r)).toContain('says_reversal');
+  });
+});
+
+describe('step 4: which invoice', () => {
+  const one = { invoices: [inv('0041')] };
+  const two = { invoices: [inv('0041'), inv('0042')] };
+  const long = { invoices: [inv('0041', { number: 'MLIMA-INV-2026-0041' })] };
+  const name = 'MLIMA AAEB TRADERS';
+  table([
+    // The number, however it is written.
+    ...['INV-2026-0041', 'INV20260041', 'inv 2026 0041', 'Pmt:inv/2026/0041.', 'ＩＮＶ-２０２６-００４１', 'INV-2026-00\u200b41', 'INV2026-0041 ACC 99'].map((text): Case => [`the number as "${text}"`, { description: text }, one, 'strong', 'invoice:i0041', 'number_in_text', 'amount_variant']),
+    ['the number in M-Pesa’s account field', { moneyAccountId: 'mpesa', accountText: 'INV20260041' }, one, 'strong', 'invoice:i0041'],
+    ['near miss: another open invoice fits the amount too', { description: 'INV-2026-0041' }, two, 'likely', 'invoice:i0041', 'several_fit'],
+    ['near miss: the number is the start of a longer one', { description: 'INV-2026-00411' }, one, 'possible', 'invoice:i0041', 'other_number_in_text'],
+    ['near miss: digits split where the number never is', { description: 'INV-2026-004 1' }, one, 'possible', 'invoice:i0041'],
+    ['near miss: two digits swapped', { description: 'INV-2026-0014' }, one, 'possible', 'invoice:i0041', 'number_in_text', 'other_number_in_text'],
+    ['near miss: "invoice no. 0014"', { description: 'INVOICE NO. 0014' }, one, 'possible', 'invoice:i0041', 'other_number_in_text'],
+    ['near miss: another invoice, not open any more', { description: 'INV-2026-0035' }, one, 'possible', 'invoice:i0041', 'other_number_in_text'],
+    ['the last four digits are weak: the amount carries it', { description: 'INVOICE 0041' }, one, 'likely', 'invoice:i0041', 'number_in_text'],
+    ['"INV 41" is weak too', { description: 'INV 41' }, one, 'likely', 'invoice:i0041', 'number_in_text'],
+    ['near miss: the last four and nothing else', { amount: 777_700, description: 'TRF 0041' }, one, 'none'],
+    ['a number cut to twelve characters', { moneyAccountId: 'mpesa', accountText: 'MLIMAINV2026' }, long, 'likely', 'invoice:i0041', 'number_in_text'],
+    ['near miss: cut, and the amount is only part', { moneyAccountId: 'mpesa', amount: 100_000, accountText: 'MLIMAINV2026' }, long, 'possible', 'invoice:i0041', 'part_amount'],
+    ['near miss: a bare number proves nothing', { description: '1023' }, { invoices: [inv('0041', { number: '1023' }), inv('0042')] }, 'possible', 'invoice:i0041', 'number_in_text'],
+    // The amount, by matchReceipt's own rule.
+    ['less 5% withholding tax', { amount: 11_100_000, description: 'INV-2026-0041' }, one, 'strong', 'invoice:i0041', 'amount_variant'],
+    ['less 2% withholding VAT', { amount: 11_400_000 }, one, 'likely', 'invoice:i0041', 'amount_variant'],
+    ['less both', { amount: 10_900_000 }, one, 'likely', 'invoice:i0041', 'amount_variant'],
+    ['a shilling over', { amount: 11_600_100 }, one, 'likely', 'invoice:i0041', 'amount_variant'],
+    ['a shilling under', { amount: 11_599_900 }, one, 'likely', 'invoice:i0041', 'amount_variant'],
+    ['near miss: a shilling and a cent over', { amount: 11_600_101 }, one, 'none'],
+    ['near miss: a shilling and a cent under', { amount: 11_599_899 }, one, 'none'],
+    ['what is left after a part payment', { amount: 4_000_000 }, { invoices: [inv('0041', { outstanding: 4_000_000 })] }, 'likely', 'invoice:i0041'],
+    ['near miss: tax is not taken off what is left', { amount: 3_500_000 }, { invoices: [inv('0041', { outstanding: 4_000_000 })] }, 'none'],
+    ['two invoices of one amount', {}, two, 'possible', 'invoice:i0041', 'several_fit'],
+    ['a part payment naming the invoice', { amount: 5_000_000, description: 'INV-2026-0041' }, one, 'likely', 'invoice:i0041', 'part_amount'],
+    ['too much money naming the invoice', { amount: 12_000_000, description: 'INV-2026-0041' }, one, 'likely', 'invoice:i0041', 'more_than_owed'],
+    // Who paid.
+    ['the client’s name, whatever the order and the noise', { payerText: 'Traders, Mlima AAEB (K) LIMITED' }, one, 'likely', 'invoice:i0041', 'payer_name'],
+    ['a name the bank cut short', { description: 'TRF MLIMA AAEB TRAD' }, one, 'likely', 'invoice:i0041', 'payer_name'],
+    ['near miss: somebody else paid', { payerText: 'JABALI NURU' }, one, 'possible', 'invoice:i0041', 'payer_differs'],
+    ['near miss: another client’s name', { description: 'MLIMA AAEC TRADERS' }, { invoices: [inv('0041'), inv('0042', { net: 77_000, vat: 0 })] }, 'possible', 'invoice:i0041', 'payer_differs'],
+    ['the name and nothing else', { amount: 777_700, description: name }, one, 'possible', 'invoice:i0041', 'payer_name', 'part_amount'],
+    ['two of one amount, one client named: still a choice', { description: name }, two, 'possible', 'invoice:i0041', 'payer_name', 'several_fit'],
+    ['the end of a phone number is shown, and changes nothing', { phoneLast3: '345', payerText: 'JABALI NURU' }, { invoices: [inv('0041', { clientPhoneLast3: '345' })] }, 'possible', 'invoice:i0041', 'phone_ending'],
+    // Before the invoice, and after.
+    ['near miss: money that came before the invoice', { date: '2026-11-29', description: 'INV-2026-0041' }, one, 'likely', 'invoice:i0041', 'before_issue_date'],
+    // Bank charges taken out of the money (6.4).
+    ['the bank kept KES 500', { amount: 11_550_000, description: 'RTGS INV-2026-0041' }, one, 'likely', 'invoice:i0041', 'amount_variant'],
+    ['near miss: a cent more than the bank may keep', { amount: 11_549_999, description: 'RTGS INV-2026-0041' }, one, 'likely', 'invoice:i0041', 'part_amount'],
+    ['nothing at all to go on', { amount: 777_700, description: 'CREDIT' }, one, 'none'],
+  ]);
+
+  it('says what the payment would do, to the cent', () => {
+    const paid = (amount: number) => (run({ amount, description: 'INV-2026-0041' }, one).suggestions[0]!.target as { payment: object }).payment;
+    expect(paid(10_900_000)).toMatchObject({ variant: 'full_less_wht_and_whvat', amount: 10_900_000, withheldIncomeTax: 500_000, withheldVat: 200_000, leaves: 0, toCredit: 0, charge: 0 });
+    expect(paid(5_000_000)).toMatchObject({ variant: 'partial', leaves: 6_600_000 });
+    expect(paid(12_000_000)).toMatchObject({ variant: 'overpayment', toCredit: 400_000, leaves: 0 });
+    expect(paid(11_555_000)).toMatchObject({ variant: 'full_less_charge', charge: 45_000, leaves: 0 });
+    expect(paid(11_055_000)).toMatchObject({ variant: 'full_less_charge', charge: 45_000, withheldIncomeTax: 500_000 });
+  });
+
+  it('never takes more than 1% or the company’s own limit for a bank charge, and none on M-Pesa', () => {
+    const small = { invoices: [inv('0041', { net: 1_000_000, vat: 0 })] };
+    const variant = (l: Partial<MatchLine>, c: Partial<MatchContext>) => reason(run({ description: 'INV-2026-0041', ...l }, c), 'amount_variant')?.variant;
+    expect(variant({ amount: 990_100 }, small)).toBe('full_less_charge');
+    expect(variant({ amount: 990_000 }, small)).toBeUndefined();
+    expect(variant({ amount: 11_550_000 }, { ...one, bankChargeCap: { KES: 10_000 } })).toBeUndefined();
+    expect(variant({ amount: 11_550_000, moneyAccountId: 'mpesa' }, one)).toBeUndefined();
+  });
+
+  it('counts days from the due date, both ways', () => {
+    expect(reason(run({ date: '2026-12-17' }, one), 'days_from_due')?.days).toBe(2);
+    expect(reason(run({ date: '2026-12-10' }, one), 'days_from_due')?.days).toBe(-5);
+  });
+
+  it('recognises an invoice older than the first rule pack in full only', () => {
+    const old = { invoices: [inv('0041', { issueDate: '2025-06-01', dueDate: '2025-07-01' })] };
+    expect(run({}, old).level).toBe('likely');
+    expect(run({ amount: 11_100_000 }, old).level).toBe('none');
+  });
+});
+
+describe('several invoices, one amount', () => {
+  const mine = (n: string, major: number, over: Partial<MatchInvoice> = {}) => inv(n, { clientId: 'c1', clientName: 'Bahari Dental Clinic', net: major * 100, vat: 0, issueDate: `2026-11-${n.slice(2)}`, ...over });
+  const set = [mine('0001', 1_000), mine('0002', 2_500), mine('0003', 4_300), mine('0004', 9_900)];
+
+  it('finds the set, and shares that add up to the money exactly', () => {
+    const r = run({ amount: 1_420_080, description: 'BAHARI DENTAL CLINIC' }, { invoices: set });
+    const s = r.suggestions.find((x) => x.target.kind === 'invoices')!;
+    expect(s.level).toBe('possible');
+    expect(s.key).toBe('invoices:i0003+i0004');
+    const { payments } = s.target as { payments: { amount: number }[] };
+    expect(payments.map((x) => x.amount)).toEqual([430_000, 990_080]);
+  });
+
+  it('tries all in full and all less withholding tax, and never a mix', () => {
+    const find = (amount: number) => run({ amount }, { invoices: set }).suggestions.filter((s) => s.target.kind === 'invoices');
+    expect(find(332_500)).toHaveLength(1); // 95% of 3,500
+    expect(find(100_000 + 237_500)).toHaveLength(0); // one in full, one less tax
+  });
+
+  it('is Likely when the text names every one of them, and only then', () => {
+    expect(run({ amount: 350_000, description: 'INV-2026-0001 INV-2026-0002' }, { invoices: set })).toMatchObject({ level: 'likely', suggestions: [{ key: 'invoices:i0001+i0002' }, {}, {}] });
+    expect(levelOf(run({ amount: 350_000, description: 'INV-2026-0001' }, { invoices: set }), 'invoices:i0001+i0002')).toBe('possible');
+  });
+
+  it('lists several sets as choices', () => {
+    const r = run({ amount: 500_000 }, { invoices: [mine('0001', 1_000), mine('0002', 4_000), mine('0003', 2_000), mine('0004', 3_000)] });
+    expect(r.level).toBe('possible');
+    expect(kinds(r)).toEqual(['invoices', 'invoices']);
+    expect(reason(r, 'several_fit')?.count).toBe(2);
+  });
+
+  it('never mixes two clients', () => {
+    expect(run({ amount: 350_000 }, { invoices: [set[0]!, { ...set[1]!, clientId: 'c2' }] }).level).toBe('none');
+  });
+
+  it(`beyond ${MAX_SET_INVOICES} open invoices tries oldest first only, and says so`, () => {
+    const many = Array.from({ length: 13 }, (_, i) => mine(`00${String(i + 1).padStart(2, '0')}`, 2 ** i));
+    const at = (amount: number, invoices = many) => run({ amount, description: 'BAHARI DENTAL CLINIC' }, { invoices });
+    expect(at(700).suggestions.find((s) => s.target.kind === 'invoices')?.key).toBe('invoices:i0001+i0002+i0003');
+    expect(at(700).notes).toContain('sets_oldest_first');
+    expect(kinds(at(1_000))).not.toContain('invoices'); // 2 + 8: the first and third oldest are left out
+    expect(kinds(at(1_000, many.slice(0, 12)))).toContain('invoices');
+    // Unless the text says which they are.
+    expect(run({ amount: 1_000, description: 'INV-2026-0002 INV-2026-0004' }, { invoices: many }).suggestions[0]).toMatchObject({ level: 'likely', key: 'invoices:i0002+i0004' });
+  });
+});
+
+describe('step 5: money out', () => {
+  const memory = [{ kind: 'charge' as const, moneyAccountId: 'bank', pattern: memoryPattern('LEDGER FEE 30/11/2026'), largest: 5_000 }];
+  table([
+    ['a charge booked before', { amount: -5_000, description: 'Ledger fee 31/12/2026' }, { memory }, 'likely', 'charge:LEDGER FEE', 'charge_as_before'],
+    ['near miss: a charge much larger than before', { amount: -10_001, description: 'LEDGER FEE' }, { memory }, 'possible', 'charge:LEDGER FEE', 'charge_unusual_amount'],
+    ['near miss: learned on another account', { moneyAccountId: 'mpesa', amount: -5_000, description: 'LEDGER FEE' }, { memory }, 'none'],
+    ['near miss: other words', { amount: -5_000, description: 'LEDGER FEE EXCISE' }, { memory }, 'none'],
+    ['near miss: money in is no charge', { amount: 5_000, description: 'LEDGER FEE' }, { memory }, 'none'],
+    ['a bill, by amount and supplier', { amount: -11_600_000, description: 'EFT PWANI STATIONERS' }, { bills: [bill('b1')] }, 'likely', 'bill:b1', 'payer_name'],
+    ['a bill, by amount and number', { amount: -11_600_000, description: 'KP-B177' }, { bills: [bill('b1')] }, 'likely', 'bill:b1', 'number_in_text'],
+    ['near miss: the amount alone', { amount: -11_600_000 }, { bills: [bill('b1')] }, 'possible', 'bill:b1', 'same_amount'],
+    ['near miss: two bills of one amount', { amount: -11_600_000, description: 'PWANI STATIONERS' }, { bills: [bill('b1'), bill('b2')] }, 'possible', 'bill:b1', 'several_fit'],
+    ['near miss: a cent different', { amount: -11_600_001, description: 'PWANI STATIONERS' }, { bills: [bill('b1')] }, 'none'],
+    ['nothing known', { amount: -4_200, description: 'POS PURCHASE' }, {}, 'none'],
+    ['an M-Pesa charge that carries the payment’s code', { moneyAccountId: 'mpesa', amount: -3_300, description: 'Pay merchant charge', references: mp('TLA1B2C3D4') },
+      { entries: [entry('e1', { moneyAccountId: 'mpesa', amount: -500_000, references: mp('TLA1B2C3D4') })], memory: [{ kind: 'charge', moneyAccountId: 'mpesa', pattern: 'PAY MERCHANT CHARGE' }] }, 'likely', 'charge:PAY MERCHANT CHARGE'],
+  ]);
+});
+
+describe('memory', () => {
+  const teach = (clientId: string) => ({ kind: 'payer' as const, pattern: memoryPattern('JABALI NURU 0712'), clientId });
+  const by = { payerText: 'Jabali Nuru' };
+  const one = [inv('0041')];
+  it('lifts one suggestion one level, and says so', () => {
+    expect(run(by, { invoices: one }).level).toBe('possible');
+    const r = run(by, { invoices: one, memory: [teach('c0041')] });
+    expect(r.level).toBe('likely');
+    expect(reason(r, 'raised_by_memory')?.from).toBe('possible');
+  });
+  it('lifts Likely to Strong, and never to Certain', () => {
+    const memory = [{ kind: 'payer' as const, pattern: 'STANDING ORDER JN', clientId: 'c0041' }];
+    expect(run({ description: 'STANDING ORDER JN' }, { invoices: one, memory }).level).toBe('strong');
+    const r = run({ ...by, description: 'INV-2026-0041' }, { invoices: one, memory: [teach('c0041')] });
+    expect(r.level).toBe('strong');
+    expect(codes(r)).not.toContain('raised_by_memory');
+  });
+  it('never decides between two invoices of one amount', () => {
+    expect(run(by, { invoices: [inv('0041'), inv('0042')], memory: [teach('c0041')] }).level).toBe('possible');
+  });
+  it('is ignored when it contradicts itself or the text, or belongs to another client', () => {
+    expect(run(by, { invoices: one, memory: [teach('c0041'), teach('c9')] }).level).toBe('possible');
+    expect(run(by, { invoices: one, memory: [teach('c9')] }).level).toBe('possible');
+    expect(run({ ...by, description: 'INV-2026-0035' }, { invoices: one, memory: [teach('c0041')] }).level).toBe('possible');
+  });
+  it('does not make a part payment one click', () => {
+    expect(run({ ...by, amount: 5_000_000, description: 'INV-2026-0041' }, { invoices: one, memory: [teach('c0041')] }).level).toBe('likely');
+  });
+  it('remembers words, not numbers, and nothing too short', () => {
+    expect(memoryPattern('Ledger-fee, 30/11/2026 ref TLA1B2C3D4')).toBe('LEDGER FEE REF');
+    expect(memoryPattern('FT 26344')).toBe('');
+    expect(run({ amount: -5_000, description: '12345' }, { memory: [{ kind: 'charge', moneyAccountId: 'bank', pattern: '' }] }).level).toBe('none');
+  });
+});
+
+describe('USD: amounts in the invoice’s own currency (3.5)', () => {
+  const usd = inv('0061', { currency: 'USD', net: 100_000, vat: 0 });
+  const wise = { moneyAccountId: 'wise', currency: 'USD' };
+  table([
+    ['USD 1,000.00 for a USD invoice', { ...wise, amount: 100_000, description: 'INV-2026-0061' }, { invoices: [usd] }, 'strong', 'invoice:i0061'],
+    ['less 5% withholding tax, in dollars', { ...wise, amount: 95_000, description: 'INV-2026-0061' }, { invoices: [usd] }, 'strong', 'invoice:i0061'],
+    ['a cent of rounding', { ...wise, amount: 99_999 }, { invoices: [usd] }, 'likely', 'invoice:i0061'],
+    ['near miss: a dollar is not rounding', { ...wise, amount: 99_900, description: 'INV-2026-0061' }, { invoices: [usd] }, 'likely', 'invoice:i0061', 'part_amount'],
+    ['KES for a USD invoice: named, so shown, with no amount guessed', { amount: 12_900_000, description: 'INV-2026-0061' }, { invoices: [usd] }, 'possible', 'invoice:i0061', 'currency_differs'],
+    ['near miss: the same figure in another currency', { amount: 100_000 }, { invoices: [usd] }, 'none'],
+  ]);
+  it('never adds up invoices of two currencies, and takes a charge only with a limit in that currency', () => {
+    const pair = [{ ...usd, clientId: 'c1' }, inv('0062', { clientId: 'c1', net: 50_000, vat: 0 })];
+    expect(run({ ...wise, amount: 150_000 }, { invoices: pair }).level).toBe('none');
+    const short = { ...wise, amount: 99_500, description: 'INV-2026-0061' };
+    expect(codes(run(short, { invoices: [usd] }))).toContain('part_amount');
+    expect(reason(run(short, { invoices: [usd], bankChargeCap: { USD: 600 } }), 'amount_variant')?.variant).toBe('full_less_charge');
+  });
+});
+
+// How Kenyan banks and M-Pesa are ASSUMED to word things. To be checked against real exports (G2-15).
+describe('statement texts as they are assumed to look', () => {
+  const invoices = [inv('0041', { clientName: 'Bahari Dental Clinic Ltd' }), inv('0050', { net: 333_300, vat: 0, clientName: 'Kilele Hardware' })];
+  table([
+    ['M-Pesa paybill', { moneyAccountId: 'mpesa', description: 'Pay Bill Online from 2547******345 - WANGARI TESTER Acc. INV20260041', payerText: '2547******345 - WANGARI TESTER', accountText: 'INV20260041', references: mp('TLA1B2C3D4') }, { invoices }, 'strong', 'invoice:i0041'],
+    ['M-Pesa till, no account given', { moneyAccountId: 'mpesa', amount: 333_300, description: 'Merchant Payment Online from 2547******345 - KILELE HARDWARE', references: mp('TLB1B2C3D4') }, { invoices }, 'likely', 'invoice:i0050'],
+    ['M-Pesa business to bank', { moneyAccountId: 'mpesa', amount: -5_000_000, description: 'Business Transfer to ZIWA CURRENT' }, { invoices }, 'likely', 'transfer:bank'],
+    ['a bank transfer', { description: 'EFT CR/BAHARI DENTAL CLINIC/INV 2026 0041/DEC' }, { invoices }, 'strong', 'invoice:i0041'],
+    ['RTGS, less withholding tax', { amount: 11_100_000, description: 'RTGS:FT26344XYZ01:BAHARI DENTAL CLINIC LTD:INV-2026-0041' }, { invoices }, 'strong', 'invoice:i0041'],
+    ['PesaLink', { amount: 333_300, description: 'PESALINK 01-000-KILELE HARDWARE-SHELVES' }, { invoices }, 'likely', 'invoice:i0050'],
+    ['a cheque deposit', { description: 'CHQ DEP 000231 MAMA NGINA BR', references: bk('000231') }, { invoices, entries: [entry('e1', { references: bk('000231') })] }, 'certain', 'entry:e1'],
+    ['a bounced cheque', { amount: -11_600_000, description: 'CHQ 000231 RETURNED REFER TO DRAWER' }, { earlierMoney: [{ id: 'a1', moneyAccountId: 'bank', amount: 11_600_000, currency: 'KES', date: '2026-12-08' }] }, 'likely', 'reversal:a1'],
+  ]);
+});
+
+describe('a whole statement at once', () => {
+  const ctx: MatchContext = { accounts, entries: [entry('e1', { references: bk('FT26344ABC12') })], invoices: [inv('0041')] };
+  it('never links one entry to two copies of a line', () => {
+    const twice = [line({ id: 'a', references: bk('FT26344ABC12') }), line({ id: 'b', references: bk('FT26344ABC12') })];
+    const r = suggestForAll(twice, ctx);
+    expect(r.map((x) => x.level)).toEqual(['possible', 'possible']);
+    expect(codes(r[0]!)).toContain('another_line_fits_too');
+  });
+  it('gives an entry to the line that proves it, and asks again for the other', () => {
+    const r = suggestForAll([line({ id: 'a' }), line({ id: 'b', references: bk('FT26344ABC12') })], ctx);
+    expect(r.map((x) => [x.lineId, x.level, x.suggestions[0]?.key])).toEqual([['a', 'likely', 'invoice:i0041'], ['b', 'certain', 'entry:e1']]);
+  });
+  it('does not make two payments of one invoice one click each', () => {
+    const r = suggestForAll(['a', 'b'].map((id) => line({ id, description: 'INV-2026-0041' })), { accounts, invoices: [inv('0041')] });
+    expect(r.map((x) => x.level)).toEqual(['possible', 'possible']);
+  });
+  it('gives the same answers whatever order the lines are in', () => {
+    const lines = [line({ id: 'a' }), line({ id: 'b', references: bk('FT26344ABC12') }), line({ id: 'c', description: 'INV-2026-0041' })];
+    const by = (r: MatchResult[]) => [...r].sort((x, y) => (x.lineId < y.lineId ? -1 : 1));
+    expect(by(suggestForAll([...lines].reverse(), ctx))).toEqual(by(suggestForAll(lines, ctx)));
+  });
+});
+
+describe('bad input is refused, not guessed at', () => {
+  it.each<[string, Partial<MatchLine>, string]>([
+    ['a nil amount', { amount: 0 }, 'INVALID_AMOUNT'],
+    ['half a cent', { amount: 0.5 }, 'INVALID_AMOUNT'],
+    ['a date that is not one', { date: '2026-02-30' }, 'INVALID_DATE'],
+    ['an account nobody gave', { moneyAccountId: 'x' }, 'UNKNOWN_ACCOUNT'],
+  ])('%s', (_n, l, code) => expect(() => run(l)).toThrow(expect.objectContaining({ code })));
+  it('candidates too', () => {
+    expect(() => run({}, { entries: [entry('e', { amount: 1.5 })] })).toThrow(expect.objectContaining({ code: 'INVALID_AMOUNT' }));
+    expect(() => run({}, { invoices: [inv('0041', { dueDate: 'soon' })] })).toThrow(expect.objectContaining({ code: 'INVALID_DATE' }));
+  });
+});
+
+/* ------------------------------------------------ Properties, from a fixed seed */
+
+function random(seed: number) {
+  let s = seed;
+  const next = () => {
+    s = (Math.imul(s, 1_664_525) + 1_013_904_223) >>> 0;
+    return s / 2 ** 32;
+  };
+  const upTo = (n: number) => Math.floor(next() * n);
+  const shuffle = <T>(list: readonly T[]): T[] => {
+    const out = [...list];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = upTo(i + 1);
+      [out[i], out[j]] = [out[j]!, out[i]!];
+    }
+    return out;
+  };
+  return { upTo, shuffle, pick: <T>(list: readonly T[]) => list[upTo(list.length)]! };
+}
+
+describe('always true, over made-up companies', () => {
+  const rnd = random(20261223);
+  const texts = ['CREDIT', 'INV-2026-1003', 'INV 1004', 'PAYSTACK', 'REVERSAL', 'MLIMA BAAC TRADERS', 'INV-2026-1001 INV-2026-1002', 'FT26344ABC12', 'MPESA 000123', 'JABALI NURU'];
+  const worlds = Array.from({ length: 150 }, () => {
+    const amounts = [100_000, 200_000, 300_000, 500_000, 285_000];
+    const day = () => `2026-12-${String(1 + rnd.upTo(20)).padStart(2, '0')}`;
+    const ctx = {
+      accounts,
+      invoices: Array.from({ length: 8 }, (_, i) => inv(`100${i}`, { clientId: `c${i % 3}`, clientName: `Mlima BAA${'ABC'[i % 3]} Traders`, net: rnd.pick(amounts), vat: 0, issueDate: day(), ...(rnd.upTo(4) ? {} : { outstanding: rnd.pick([0, 100_000]) }) })),
+      entries: Array.from({ length: 5 }, (_, i) => entry(`e${i}`, { amount: rnd.pick(amounts) * rnd.pick([1, 1, -1]), date: day(), ...(rnd.upTo(2) ? { references: bk('FT26344ABC12') } : {}) })),
+      settlements: Array.from({ length: 2 }, (_, i) => payout(`s${i}`, { net: rnd.pick(amounts), gross: 600_000, fee: 100_000, date: day() })),
+      mirrorLines: Array.from({ length: 2 }, (_, i) => ({ id: `m${i}`, moneyAccountId: 'mpesa', amount: rnd.pick(amounts) * rnd.pick([1, -1]), currency: 'KES', date: day() })),
+      earlierMoney: Array.from({ length: 2 }, (_, i) => ({ id: `a${i}`, moneyAccountId: 'bank', amount: rnd.pick(amounts), currency: 'KES', date: day() })),
+      bills: [bill('b1', { toPay: rnd.pick(amounts) })],
+      memory: [{ kind: 'payer' as const, pattern: 'JABALI NURU', clientId: 'c1' }],
+    } satisfies MatchContext;
+    const lines = Array.from({ length: 6 }, (_, i) => line({ id: `l${i}`, amount: rnd.pick(amounts) * rnd.pick([1, 1, 1, -1]), date: day(), description: rnd.pick(texts), ...(rnd.upTo(3) ? {} : { references: bk('FT26344ABC12') }) }));
+    return { ctx, lines };
+  });
+
+  it('the same answer whatever order the candidates are in', () => {
+    for (const { ctx, lines } of worlds) {
+      const mixed = Object.fromEntries(Object.entries(ctx).map(([k, v]) => [k, rnd.shuffle(v as unknown[])])) as unknown as MatchContext;
+      const answers = suggestForAll(lines, ctx);
+      expect(suggestForAll(lines, mixed)).toEqual(answers);
+      const other = suggestForAll([...lines].reverse(), ctx);
+      expect(other.reverse()).toEqual(answers);
+    }
+  });
+
+  it('Certain only ever points at one entry with the same amount; paid invoices never appear; shares add up; order holds', () => {
+    const rank = ['certain', 'strong', 'likely', 'possible'];
+    let certain = 0;
+    for (const { ctx, lines } of worlds) {
+      const results = suggestForAll(lines, ctx);
+      const claimed: string[] = [];
+      results.forEach((r, i) => {
+        const l = lines[i]!;
+        expect(r.suggestions.map((s) => rank.indexOf(s.level))).toEqual(r.suggestions.map((s) => rank.indexOf(s.level)).sort());
+        expect(new Set(r.suggestions.map((s) => s.key)).size).toBe(r.suggestions.length);
+        for (const s of r.suggestions) {
+          expect(s.reasons.length).toBeGreaterThan(0);
+          expect(s.toRaise.length === 0).toBe(s.level === 'certain');
+          if (s.level === 'certain') {
+            certain++;
+            expect(r.suggestions).toHaveLength(1);
+            expect(['entry', 'settlement']).toContain(s.target.kind);
+            if (s.target.kind === 'entry') {
+              expect(ctx.entries.filter((e) => (s.target as { entryIds: string[] }).entryIds.includes(e.id)).map((e) => e.amount)).toEqual([l.amount]);
+            }
+            claimed.push(...(s.target as { entryIds: string[] }).entryIds);
+          }
+          const payments = s.target.kind === 'invoice' && s.target.payment ? [s.target.payment] : s.target.kind === 'invoices' ? s.target.payments : [];
+          if (payments.length) {
+            expect(payments.reduce((a, x) => a + x.amount, 0)).toBe(l.amount);
+            expect(new Set(payments.map((x) => x.invoiceId)).size).toBe(payments.length);
+            for (const x of payments) expect(ctx.invoices.find((v) => v.id === x.invoiceId)!.outstanding).toBeGreaterThan(0);
+          }
+        }
+      });
+      expect(new Set(claimed).size).toBe(claimed.length);
+    }
+    // The worlds are not empty of the case this is about.
+    expect(certain).toBeGreaterThan(10);
+  });
+
+  it('finds an exact amount exactly when matchPayment does', () => {
+    for (let i = 0; i < 3_000; i++) {
+      const net = 1 + rnd.upTo(3_000_000);
+      const vat = rnd.upTo(2) ? Math.round(net * 0.16) : 0;
+      const one = inv('0041', { net, vat });
+      const amount = Math.max(1, net + vat - rnd.pick([0, Math.round(net * 0.05), Math.round(net * 0.07), Math.round(net * 0.02)]) + rnd.upTo(260) - 130);
+      const kind = matchPayment(amount, { date: one.issueDate, net, vat, outstanding: net + vat }).kind;
+      const r = run({ amount }, { invoices: [one] });
+      expect({ net, vat, amount, found: reason(r, 'amount_variant')?.variant }).toEqual({ net, vat, amount, found: kind === 'partial' || kind === 'overpayment' ? undefined : kind });
+    }
+  });
+});
+
+describe('bounds', () => {
+  const big = Array.from({ length: MAX_CANDIDATES }, (_, i) => inv(String(i).padStart(4, '0'), { clientId: `c${i % 400}`, net: 100_000 + i * 37, vat: 0 }));
+  const entries = Array.from({ length: MAX_CANDIDATES }, (_, i) => entry(`e${i}`, { amount: 5_000 + i, references: bk(`FT26344X${i}`) }));
+
+  it('reads a 10,000-character line against 5,000 of everything in under a second', () => {
+    const hostile = ['INV-2026-', 'INVOICE 9 ', 'MLIMA ', '(a+)+$ ', 'INV 20260 ', '\u202e\ufdfa', '99 '].map((s) => s.repeat(Math.ceil(10_000 / s.length)).slice(0, 10_000));
+    const matcher = createMatcher({ accounts, invoices: big, entries, bills: big.map((b) => bill(b.id)), mirrorLines: [], earlierMoney: [] });
+    for (const description of hostile) {
+      const started = performance.now();
+      const r = matcher.suggest(line({ description, payerText: description, accountText: description, amount: 777_777 }));
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(r.notes).toContain('text_cut');
+    }
+  });
+
+  it('answers 5,000 lines against 5,000 invoices and 5,000 entries within 15 seconds', () => {
+    const lines = Array.from({ length: 5_000 }, (_, i) => line({ id: `l${i}`, amount: 100_000 + i * 37, description: i % 2 ? `INV-2026-${String(i).padStart(4, '0')}` : 'EFT CREDIT' }));
+    const started = performance.now();
+    const r = suggestForAll(lines, { accounts, invoices: big, entries });
+    expect(performance.now() - started).toBeLessThan(15_000);
+    expect(r).toHaveLength(5_000);
+    expect(r[1]!.notes).not.toContain('candidates_cut');
+  }, 30_000);
+
+  it('does not trust a number standing at the cut', () => {
+    const text = `${'X'.repeat(986)} INV-2026-00411`; // cut after INV-2026-0041
+    expect(text.slice(0, 1_000).endsWith('INV-2026-0041')).toBe(true);
+    const r = run({ description: text }, { invoices: [inv('0041')] });
+    expect(r.notes).toContain('text_cut');
+    expect(codes(r)).not.toContain('number_in_text');
+  });
+
+  it('holds everything at Possible once there are more candidates than it compares', () => {
+    const more = [...entries, entry('zz', { date: '2026-12-31' })];
+    const r = run({ amount: 5_000, references: bk('FT26344X0') }, { entries: more });
+    expect(r).toMatchObject({ level: 'possible', notes: ['candidates_cut'] });
+    expect(codes(r)).toContain('too_many_to_compare');
+  });
+
+  it('shows ten suggestions at most, and says there were more', () => {
+    const r = run({}, { invoices: Array.from({ length: 14 }, (_, i) => inv(`00${10 + i}`)) });
+    expect(r.suggestions).toHaveLength(10);
+    expect(r.notes).toContain('more_suggestions');
+  });
+});

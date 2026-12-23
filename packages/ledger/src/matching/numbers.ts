@@ -20,6 +20,8 @@ export interface NumberIndex {
   byLastFour: Map<string, Numbered[]>;
   /** Numbers of the usual shape, letters then digits, by their letters. */
   byLead: Map<string, Numbered[]>;
+  /** All of that shape. */
+  shaped: Numbered[];
 }
 
 export interface NumbersFound {
@@ -39,7 +41,7 @@ const push = <K, V>(map: Map<K, V[]>, key: K, value: V) => {
 };
 
 export function indexNumbers(items: readonly { id: string; number: string }[]): NumberIndex {
-  const index: NumberIndex = { byKey: new Map(), byCut: new Map(), byLastFour: new Map(), byLead: new Map() };
+  const index: NumberIndex = { byKey: new Map(), byCut: new Map(), byLastFour: new Map(), byLead: new Map(), shaped: [] };
   for (const { id, number } of items) {
     const words = readText(number).words;
     const key = words.join('');
@@ -56,7 +58,10 @@ export function indexNumbers(items: readonly { id: string; number: string }[]): 
     if (key.length > MPESA_ACCOUNT_LENGTH) push(index.byCut, key.slice(0, MPESA_ACCOUNT_LENGTH), n);
     const four = key.slice(-4);
     if (four.length === 4 && isDigits(four)) push(index.byLastFour, four, n);
-    if (lead && isDigits(digits)) push(index.byLead, lead, n);
+    if (lead && isDigits(digits)) {
+      push(index.byLead, lead, n);
+      index.shaped.push(n);
+    }
   }
   return index;
 }
@@ -83,9 +88,11 @@ export function numbersIn(fields: readonly { words: readonly string[]; joined: r
         }
       }
     }
+    let spoken = 0;
     for (let i = 0; i < words.length; i++) {
       if (used.has(i)) continue;
       strangerAt(words, i, used, index, found);
+      if (!used.has(i) && SAYS_INVOICE.has(words[i]!) && spoken++ < MAX_SPOKEN) spokenAt(words, i, used, index, found);
       if (!used.has(i) && words[i]!.length === 4) for (const n of index.byLastFour.get(words[i]!) ?? []) found.lastFour.add(n.id);
     }
   }
@@ -135,6 +142,31 @@ function strangerAt(words: readonly string[], i: number, used: Set<number>, inde
     for (const n of ours) if (n.digits === whole || nearlySame(n.digits, whole)) found.nearly.add(n.id);
     return;
   }
+}
+
+const SAYS_INVOICE = new Set(['INV', 'INVOICE', 'INVOICES']);
+/** How many times one field may say "invoice" before the rest is ignored. */
+const MAX_SPOKEN = 10;
+const SAYS_NUMBER = new Set(['NO', 'NUMBER', 'NUM', 'REF']);
+
+/** "Invoice no. 41" and "INVOICE 2026 0041": weak when an open number ends that way, a stranger when none does. */
+function spokenAt(words: readonly string[], i: number, used: Set<number>, index: NumberIndex, found: NumbersFound): void {
+  if (!index.shaped.length) return;
+  const start = SAYS_NUMBER.has(words[i + 1] ?? '') ? i + 2 : i + 1;
+  const first = words[start] ?? '';
+  if (!isDigits(first) || first.length > 20) return;
+  const all = index.shaped;
+  const next = words[start + 1] ?? '';
+  const pair = isDigits(next) ? first + next : first;
+  const written = all.filter((n) => n.digits === first || n.digits === pair);
+  const ends = written.length ? written : first.length <= 4 ? index.byLastFour.get(first.padStart(4, '0')) ?? [] : [];
+  for (const n of ends) found.lastFour.add(n.id);
+  used.add(i).add(start);
+  if (written.some((n) => n.digits !== first)) used.add(start + 1);
+  if (ends.length || found.others.length >= MAX_OTHERS) return;
+  const whole = all.some((n) => n.digits.length === pair.length) ? pair : first;
+  found.others.push(whole.slice(0, 24));
+  for (const n of all) if (nearlySame(n.digits, whole) || (first.length === 4 && nearlySame(n.digits.slice(-4), first))) found.nearly.add(n.id);
 }
 
 const lengths = new WeakMap<readonly Numbered[], Set<number>>();
