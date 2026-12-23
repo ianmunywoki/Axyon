@@ -127,7 +127,7 @@
 .shell[data-backdrop] .shell-main {
   text-shadow: 0 0 1px var(--canvas), 0 0 2px var(--canvas), 0 0 4px var(--canvas), 0 0 10px var(--canvas), 0 0 20px var(--canvas);
 }
-.shell[data-backdrop] :where(.btn, .chip, .tag, .key, .segmented, .sales-tabs, .pick-chip, input, select, textarea, button, svg) {
+.shell[data-backdrop] :where(.btn, .chip, .tag, .key, .segmented, .sales-tabs, .pick-chip, .person-avatar, .client-avatar, .soft-box, input, select, textarea, button, svg) {
   text-shadow: none;
 }
 /* The previews in Company look draw their own surfaces: no halo around the words on them. */

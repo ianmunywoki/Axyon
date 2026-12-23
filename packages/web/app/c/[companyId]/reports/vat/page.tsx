@@ -116,7 +116,7 @@ export default function VatPage() {
               {v.months.length === 0 && <tr><td colSpan={9} className="muted">No VAT in this period.</td></tr>}
               {sorted.map((m) => (
                 <tr key={m.month} data-key={m.month} className={m.month === thisMonth ? 'vat-open' : undefined}>
-                  <td>{monthName(m.month)}{m.month === thisMonth && <span className="tag" style={{ marginLeft: 6 }}>So far</span>}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{monthName(m.month)}{m.month === thisMonth && <span className="tag" style={{ marginLeft: 6 }}>So far</span>}</td>
                   <td className="num figure">{amt(m.standard)}</td>
                   <td className="num figure">{amt(m.reduced)}</td>
                   <td className="num figure">{amt(m.zero + m.exempt)}</td>
@@ -124,7 +124,7 @@ export default function VatPage() {
                   <td className="num figure">{m.inputVat ? amt(-m.inputVat) : amt(0)}</td>
                   <td className="num figure">{m.withheld ? amt(-m.withheld) : amt(0)}</td>
                   <td className="num figure" style={{ fontWeight: 600 }}>{amt(m.payable)}</td>
-                  <td className="small">{shortDate(m.dueDate).replace(/ \d{4}$/, '')}</td>
+                  <td className="small" style={{ whiteSpace: 'nowrap' }}>{shortDate(m.dueDate).replace(/ \d{4}$/, '')}</td>
                 </tr>
               ))}
             </tbody>
