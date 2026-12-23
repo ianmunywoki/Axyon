@@ -347,4 +347,67 @@ describe('review of pull request 52: fixes', () => {
     expect((await record('', ''))?.message).toMatch(/no company is set/);
     expect(await row((await one<{ invoice_id: string }>(`select invoice_id from etims_submissions where id = $1`, [second.id])).invoice_id)).toMatchObject({ status: 'queued', signature: null });
   });
+
+  it('M4 (stock): a transfer nets to zero, and a movement names a document that exists', async () => {
+    const id = () => randomUUID();
+    const held = async () => one<{ q: string; moved: string }>(
+      `select (select quantity::text from stock_values where item_id = $1) as q, (select coalesce(sum(quantity), 0)::text from stock_movements where item_id = $1) as moved`, [paper]);
+    const before = await held();
+    const move = `insert into stock_movements (id, company_id, item_id, location_id, kind, quantity, value_minor, source_type, source_id, moved_on, created_by)
+                  values ($1, $2, $3, $4, $5, $6, $7, $8, $9, current_date, $10)`;
+    const lower = `update stock_values set quantity = quantity - $2::numeric, value_minor = value_minor + $3::bigint where item_id = $1`;
+
+    // The reviewer's path: the Storekeeper removes 20 with a one-sided "transfer" and lowers the item's value row to match. No count, no approval.
+    const oneSided = (immediate: boolean) => refusal(() => asApp(kit, A.companyId, keeper.id, async (q) => {
+      const m = id();
+      await q(move, [m, A.companyId, paper, main, 'transferred', -20, 0, 'transfer', m, keeper.id]);
+      await q(lower, [paper, 20, 0]);
+      if (immediate) await q(`set constraints all immediate`);
+    }));
+    expect((await oneSided(true))?.message).toMatch(/A transfer puts down what it picks up/);
+    // Left to the end of the transaction, the commit is what fails.
+    expect(await oneSided(false)).toMatchObject({ code: '23514' });
+    // More out than in, under one transfer, is refused the same way.
+    const van = ((await A.c.post(`${base}/stock/locations`, { name: 'Delivery van', kind: 'van' })).body as { id: string; name: string }[]).find((l) => l.name === 'Delivery van')!.id;
+    expect((await refusal(() => asApp(kit, A.companyId, keeper.id, async (q) => {
+      const t = id();
+      await q(move, [id(), A.companyId, paper, main, 'transferred', -20, 0, 'transfer', t, keeper.id]);
+      await q(move, [id(), A.companyId, paper, van, 'transferred', 5, 0, 'transfer', t, keeper.id]);
+      await q(lower, [paper, 15, 0]);
+    })))?.message).toMatch(/A transfer puts down what it picks up/);
+
+    // Billing writes goods out against an invoice that does not exist; the same for the other documents.
+    const ghost = (who: Mem, kind: string, qty: number, value: number, sourceType: string, sourceId: string) => refusal(() => asApp(kit, A.companyId, who.id, async (q) => {
+      await q(move, [id(), A.companyId, paper, main, kind, qty, value, sourceType, sourceId, who.id]);
+      await q(lower, [paper, -qty, value]);
+    }));
+    expect((await ghost(billing, 'sold', -5, -1, 'invoice', id()))?.message).toMatch(/no such invoice exists/);
+    expect((await ghost(keeper, 'received', 5, 1, 'goods_receipt', id()))?.message).toMatch(/no such goods receipt exists/);
+    expect((await ghost(accountant, 'returned', 5, 1, 'credit_note', id()))?.message).toMatch(/no such credit note exists/);
+    expect((await ghost(lead, 'adjusted', -5, -1, 'count', id()))?.message).toMatch(/no such count exists/);
+    // A count that is only a draft moves nothing either: approval is what moves stock.
+    const draft = (await keeper.c.post(`${base}/stock/counts`, { kind: 'adjustment', locationId: main, reason: 'Not handed in' })).body.id as string;
+    expect((await ghost(lead, 'adjusted', -5, -1, 'count', draft))?.message).toMatch(/no such count exists/);
+    // Another company's document is no document here.
+    const B = await onboard(kit, 'boss@other.example', 'Other Ltd');
+    const theirClient = await B.c.post(`${B.base}/clients`, { name: 'Their client', kraPin: 'P051234567B' });
+    expect(theirClient.status, JSON.stringify(theirClient.body)).toBe(201);
+    const theirInvoice = await B.c.post(`${B.base}/invoices`, { clientId: theirClient.body.id, issueDate: TODAY, lines: [{ description: 'Advice', quantity: 1, rate: 100_000, vat: 'standard', account: '4000' }] });
+    expect(theirInvoice.status, JSON.stringify(theirInvoice.body)).toBe(201);
+    const theirs = theirInvoice.body.id as string;
+    expect((await ghost(billing, 'sold', -5, -1, 'invoice', theirs))?.message).toMatch(/no such invoice exists/);
+    expect(await held()).toEqual(before);
+
+    // What the app itself does still commits: a transfer, goods received against an order, a sale, and an approved adjustment (H2 above).
+    const moved = await keeper.c.post(`${base}/stock/transfers`, { fromLocationId: main, toLocationId: van, date: TODAY, lines: [{ itemId: paper, quantity: 4 }] });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(201);
+    const po = await buyer.c.post(`${base}/purchase-orders`, { supplierId: supplier, orderDate: TODAY, lines: [{ itemId: paper, quantity: 10, unitPrice: 48_000 }] });
+    expect((await A.c.post(`${base}/purchase-orders/${po.body.id}/approve`)).status).toBe(200);
+    const grn = await keeper.c.post(`${base}/purchase-orders/${po.body.id}/receipts`, { date: TODAY, lines: [{ line: 1, quantity: 10 }] });
+    expect(grn.status, JSON.stringify(grn.body)).toBe(201);
+    const sale = await A.c.post(`${base}/invoices`, { clientId: client, issueDate: TODAY, lines: [{ itemId: paper, description: 'Copy paper A4', quantity: 2, rate: 65_000, vat: 'standard', account: '4050' }] });
+    expect(sale.status, JSON.stringify(sale.body)).toBe(201);
+    const after = await held();
+    expect([Number(after.q), Number(after.moved)]).toEqual([Number(before.q) + 8, Number(before.moved) + 8]);
+  });
 });

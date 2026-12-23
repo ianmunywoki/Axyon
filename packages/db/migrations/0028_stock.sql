@@ -463,6 +463,43 @@ create constraint trigger stock_values_in_step after insert or update on stock_v
 create constraint trigger stock_movements_in_step after insert on stock_movements
   deferrable initially deferred for each row execute function check_stock_value();
 
+-- At commit: every movement has its document behind it, and a transfer takes nothing out of the company.
+--   * A movement said to come from a goods received note, an invoice, a credit note or a count names
+--     one that exists in the same company (a count must also be approved: only approval moves stock).
+--     Checked at commit, because a goods received note is written after its movements.
+--   * The movements of one transfer add up to zero for each item, batch and serial number: what
+--     leaves one place arrives at another. A one-sided "transfer" was a way to remove stock with no
+--     count and no approval, whatever the stock adjustment limit.
+-- Opening stock has no document of its own; it is the company owner's alone (guard_stock_movement).
+create or replace function check_stock_movement_source() returns trigger
+language plpgsql as $$
+declare
+  found boolean;
+begin
+  if is_schema_admin() then return null; end if;
+  if new.source_type = 'transfer' then
+    if (select coalesce(sum(m.quantity), 0) from stock_movements m
+         where m.company_id = new.company_id and m.source_type = 'transfer' and m.source_id = new.source_id and m.item_id = new.item_id
+           and m.batch is not distinct from new.batch and m.serial is not distinct from new.serial) <> 0 then
+      raise exception 'A transfer puts down what it picks up: its movements add up to zero for each item' using errcode = '23514';
+    end if;
+    return null;
+  end if;
+  found := case new.source_type
+    when 'goods_receipt' then exists (select 1 from goods_receipts g where g.id = new.source_id and g.company_id = new.company_id)
+    when 'invoice' then exists (select 1 from invoices i where i.id = new.source_id and i.company_id = new.company_id)
+    when 'credit_note' then exists (select 1 from credit_notes c where c.id = new.source_id and c.company_id = new.company_id)
+    when 'count' then exists (select 1 from stock_counts c where c.id = new.source_id and c.company_id = new.company_id and c.status = 'approved')
+    else true
+  end;
+  if not found then
+    raise exception 'A stock movement names the document that moved it, and no such % exists', replace(new.source_type, '_', ' ') using errcode = '23514';
+  end if;
+  return null;
+end $$;
+create constraint trigger stock_movements_source after insert on stock_movements
+  deferrable initially deferred for each row execute function check_stock_movement_source();
+
 create or replace function guard_stock_value() returns trigger
 language plpgsql as $$
 begin
