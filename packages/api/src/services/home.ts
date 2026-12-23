@@ -5,6 +5,7 @@ import type { Deps } from '../deps.js';
 import { NOT_BROUGHT_FORWARD } from './books.js';
 import type { Actor } from './permissions.js';
 import { crmFollowUpsDue } from './crm.js';
+import { recentEvents } from './events.js';
 import { rolesReviewDue } from './roles.js';
 import { limitChangesWaiting } from './limits.js';
 import { etimsAttention } from './etims.js';
@@ -249,12 +250,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     divisions = { month: thisMonth.slice(0, 7), total: divRows.reduce((t, r) => t + r.amount, 0), rows: divRows };
   }
 
-  const { rows: events } = await sql.query<{ type: string; payload: Record<string, unknown>; occurred_at: Date; subject_id: string }>(
-    `select type, payload, occurred_at, subject_id from activity_events order by occurred_at desc limit 8`,
-  );
-  const recent = events
-    .filter((e) => (e.type.startsWith('invoice.') || e.type.startsWith('payment.') ? canInvoices : true))
-    .map((e) => ({ type: e.type, at: new Date(e.occurred_at).toISOString(), subjectId: e.subject_id, ...e.payload }));
+  // Only news of areas this person may view, with only what the page draws (events.ts).
+  const recent = await recentEvents(sql, actor);
 
   // Follow-ups on leads and deals due today or earlier, for the person they belong to.
   const followUps = await crmFollowUpsDue(sql, actor, today);
