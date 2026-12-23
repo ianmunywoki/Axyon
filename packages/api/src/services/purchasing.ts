@@ -445,7 +445,7 @@ export async function billFromOrder(sql: Sql, deps: Deps, actor: Actor, orderId:
 /**
  * Approve, for payment, a bill that doesn't match its order. Never the person who recorded the
  * bill ("other than the person who entered it", DECISIONS), with one way out so a company with
- * nobody else is not left with a bill it can never pay (Ian, 23 Dec 2026, approval AP-019, the
+ * nobody else is not left with a bill it can never pay (Ian, 23 Dec 2026, approval AP-020, the
  * rule approval limits follow): the company's registered owner may approve the match of a bill
  * they recorded themselves only while no other active person may approve orders. A note is then
  * required, and the approval is recorded and shown as made by one signer. Where another approver

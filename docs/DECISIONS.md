@@ -1424,7 +1424,7 @@ One security review of the joined branch at 369a877 (22 Dec 2026): no Critical, 
 - **N2 (opened by the M2 fix).** One document KRA kept answering "try again" to held a company's whole queue, and "Send now" put every document off by a day. A failure is now its own document's: it keeps its own next try and the pass goes on. Only when KRA gives no answer at all does the pass end, for that run only. A document that never gets an answer goes after the others. "Send now" tries every queued document once and lengthens nobody's wait: only the worker's own tries set the back-off.
 - **N3.** Companies take turns: each gets an even share of a run, longest-waiting first.
 - **N6.** A claim is cut to five minutes by the database's clock instead of being refused when the API's clock runs ahead. Recording what KRA accepted refuses nothing: who may send is checked before sending.
-- **N4, the owner's dead end after L6.** Ian approved the way out on 23 Dec 2026 (approval AP-019): the registered owner may approve the match of a bill they recorded themselves only while no other active person holds `purchasing:approve`, with a note, recorded and shown as approved by one signer. Where another approver exists the owner is refused like anyone.
+- **N4, the owner's dead end after L6.** Ian approved the way out on 23 Dec 2026 (approval AP-020; first cited here, and still in a comment in `0028_stock.sql`, as AP-019, which is a different approval: merged migrations are not edited, so read that comment as AP-020): the registered owner may approve the match of a bill they recorded themselves only while no other active person holds `purchasing:approve`, with a note, recorded and shown as approved by one signer. Where another approver exists the owner is refused like anyone.
 - **L8.** As above: the name was not enough, so the seed now goes by who made the company.
 - The second review's own checks ran on PostgreSQL 16.16 set up like production. The follow-up's tests ran the same way once, and on PGlite.
 
@@ -1442,7 +1442,7 @@ Done differently from the review's suggestion:
 
 ### For Ian
 
-- **A bill you record yourself that differs from its order needs a second approver (L6), unless you are the only person who could approve it (AP-019, approved 23 Dec 2026).** Then you approve it alone, with a note, and it is kept as approved by one signer. Once anyone else may approve orders, that person must.
+- **A bill you record yourself that differs from its order needs a second approver (L6), unless you are the only person who could approve it (AP-020, approved 23 Dec 2026).** Then you approve it alone, with a note, and it is kept as approved by one signer. Once anyone else may approve orders, that person must.
 - **Someone who only sees assets no longer creates the standard categories (L1).** If a Viewer opens the register before anyone who keeps it, they see an empty list until the Accountant or you open it once.
 - Depreciation is never posted by itself. Axyon reminds whoever may run it, on Home, once a month has ended.
 - An invoice with goods on it waits for eTIMS until the goods have KRA codes. Nothing is guessed for them.
@@ -1455,7 +1455,7 @@ Done differently from the review's suggestion:
 - **No call was made to KRA**, Paystack or Safaricom. KRA is a function in the joined test.
 - **The `bootstrap.sql` command in DEPLOY.md was not run** against a real container. It is written from reading the file and the compose set-up.
 - **Money from selling an asset** goes to the bank or M-Pesa account by journal (source `asset`), with no receipt and so no arrival. 0027's guards cover receipts and client credits, and are not broken by it, but that money is not yet in Money in's record of what arrived.
-- The security design of the joined branch was reviewed once, and the fix commits a second time (Review and fixes, above). The follow-up to the second review (N1 to N6, AP-019, L8) has not been reviewed.
+- The security design of the joined branch was reviewed once, and the fix commits a second time (Review and fixes, above). The follow-up to the second review (N1 to N6, AP-020, L8) has not been reviewed.
 - Whether the real KRA ever answers one document "try again" every time, or times out on one, is not known: KRA has never been called. N2's handling is tested against a made-up KRA.
 - The review ran on PostgreSQL 16. The fixes ran on PGlite, and once on a scratch PostgreSQL 16 set up like production (schema owned by a role that is not a superuser, the API on its own login). PostgreSQL 17 runs only the race tests, in CI.
 - M2 was found by reading and is tested on a test clock with a made-up KRA. No real slow provider was used.
