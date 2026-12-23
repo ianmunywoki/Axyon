@@ -1569,3 +1569,52 @@ Counts: 1,166 passed and 5 skipped on wave 1's head (this run less the tests add
 - **SD-1** adds the foreign keys for `ticket_id` and `ticket_message_id`, their lines in the three `attachment_parent_*` functions (which say no until then), and decides how a file waits as a draft on a ticket.
 - **DOC-1** adds the `documents` area, the library's pages, `library` to the API's list of what a file can be on, and re-creates `guard_attachment_update` next.
 - Bringing in more than one contact for each client from a file; one place to see every file under a client (its invoices' and quotes' files are on their own pages).
+
+## 2026-12-23 · SD-1 help desk tickets
+
+The first part of the Help desk (design, section 4). Migration 0044. On screen the module is "Help desk" and a ticket is a "request". Built on `axyon/desk-tickets-pre`, from W2-00's branch, before W2-00 merged.
+
+### The plan (written before the code)
+
+**Tables** (each with `company_id`, row-level security forced, composite keys, no `DELETE`, `TRUNCATE` refused)
+
+| Table | What the app role may do |
+| --- | --- |
+| `desk_counters` | Nothing directly: the last number of each year, moved up by the trigger that numbers a request |
+| `tickets` | Read in scope. Insert the columns a person fills in. Update subject, priority, status, assignee, group, category, client, contact, `merged_into` |
+| `ticket_messages` | Read in scope. Insert `reply` and `note`. Update `removed_at` and `removed_by`, once |
+| `ticket_events` | Read in scope. Rows come from triggers alone |
+
+The columns SD-2, SD-4 and the portal will fill (due times, breach flags, `paused_minutes`, `escalation_level`, `plan_id`, `project_id`, `created_by_portal_user`) are made now with **no grant**: nobody can set them by any path.
+
+**Scope, in the policy**: `desk:view`, or assigned to me, or raised by me. Messages, events and files ask the request, so they follow it.
+
+**Guards** (each also stops direct SQL)
+- `guard_ticket`: raising needs `desk:create`, as oneself, source `staff`; changing needs `desk:edit`; so does choosing an assignee, who must be an active person of the company. Naming a client needs `clients:view`. The client and contact must not be archived; the contact is the client's (composite key).
+- `keep_ticket`, for every writer: the number, the database's own times, the fixed table of status moves, and nothing changed once closed. 30 requests an hour for each member.
+- `guard_ticket_message`: `desk:create`, or the assignee; the author is the current person; kinds `client` and `system` refused; a closed request takes none. Removing needs `desk:edit`; the text is never changed.
+- `record_ticket_events` writes the events; `guard_ticket_event` refuses a row that no trigger wrote.
+- A first `reply` moves `new` to `open` and stamps `first_responded_at`, by trigger.
+
+**Status moves**: new → open, waiting, resolved, closed · open → waiting, resolved, closed · waiting → open, resolved, closed · resolved → open, closed · closed is final.
+
+**Files**: the foreign keys on `attachments`, and the ticket lines in the three `attachment_parent_*` functions, whose bodies W2-00 left for this part. No policy and no other function is re-created.
+
+| File on | See | Add | Remove |
+| --- | --- | --- | --- |
+| Request | whoever sees it | `desk:create` or the assignee, until closed | whoever added it, or `desk:edit` |
+| Message | whoever sees the request, unless removed | its author, until closed; five each | whoever added it, or `desk:edit` |
+
+**Grants**: Support agent (new) `desk:view`, `create`, `edit`, `clients:view`; Project manager `desk:view`; Owner all. Insert-only backfill.
+
+**Routes** (under `/v1/companies/:companyId/desk`)
+
+| Route | Check |
+| --- | --- |
+| `GET /requests`, `GET /requests/:id`, `GET /mine` | member; the policy decides which |
+| `POST /requests` | `desk:create` (`desk:edit` with an assignee, `clients:view` with a client) |
+| `PUT /requests/:id`, `POST /requests/:id/status`, `/assign`, `/merge` | `desk:edit` |
+| `POST /requests/:id/messages` | `desk:create`, or the assignee |
+| `POST /requests/:id/messages/:messageId/remove` | `desk:edit` |
+| `GET /people` (who can be assigned) | `desk:edit` |
+| `GET`, `POST /attachments` with `on` = ticket, ticket_message | as the table above |
