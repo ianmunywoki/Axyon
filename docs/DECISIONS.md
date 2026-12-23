@@ -1368,7 +1368,7 @@ The five parts of wave 1 (pull requests 46, 47, 51, 48 and 50; migrations 0025 t
   - `etims.send`, every minute: each company with a document due sends its queue. The question "which companies have something due" (`etims_companies_due`, 0026) moves from the app role to `axyon_worker`, in 0027, the way repeating invoices' question did. The app role, which serves signed-in people, can no longer ask it.
   - `assets.depreciation`, four times a day: **it posts nothing.** A depreciation run is a journal, and the database lets only a person who may run depreciation make one (`guard_depreciation_run`), so an unattended run is neither possible nor wanted. The job asks which companies have a month ready (`depreciation_due_companies`, new in 0029: the company and the month, nothing else, for `axyon_worker` alone) and notes each such month once in the company's audit log, with no person named.
   - **Home says "Depreciation for <month> is ready to run"** to whoever may run it (`assets:edit`), with a link to the run. Home works this out from the books themselves, by the same rule as the worker's question, so the reminder is right even while the worker is off.
-  - `axyon_worker` may now call six functions: claim, finish, and one question for each job.
+  - `axyon_worker` may now call six functions: claim, finish, and one question for each job. (Seven since the review: see M3 under Review and fixes.)
 - **Kenya's public holidays** (C6): the ledger exports `kenyaPublicHolidays(year)`. It refuses a year it has no list for.
 - **Goods carry KRA's codes.** Stock items are rows of the one catalogue, so they use 0026's seven columns as they are.
   - `POST` and `PUT /stock/items` take `kra` (the `KraItemCodes` shape) or `null`, from someone with `inventory:edit`. The codes are checked and the item code given by the eTIMS part's own code (`writeItemKraCodes`, shared with the services list). Goods are finished products unless said otherwise.
@@ -1401,8 +1401,38 @@ The five parts of wave 1 (pull requests 46, 47, 51, 48 and 50; migrations 0025 t
 
 `upgrade-backfill.test.ts` now also takes a database at 0024, with two companies, through 0025 to 0029 one at a time: after each step nothing held before is gone, what was added is in that migration's own areas, and the end is exactly `SYSTEM_ROLES` (an owner's own edit to a standard role, and their own role called "Storekeeper", are left as they were).
 
+### Review and fixes
+
+One security review of the joined branch at 369a877 (22 Dec 2026): no Critical, 2 High, 4 Medium, 9 Low. It found no way to read or write another company's records. One fix round followed (22 and 23 Dec), a commit for each finding, each with a test that fails without it (`review-pr52-fixes.test.ts`, and `sample-data.test.ts` for L8). Where a part's own section above says otherwise, this is what holds.
+
+- **H1, purchase orders.** An approver could rewrite a colleague's draft and approve it. An order now records who last changed what it says (`changed_by`, stamped by the database, never by the writer). Neither the raiser nor the last changer approves it. The registered owner keeps their exemption.
+- **H2, stock counts and adjustments.** An approver could fill in and hand in a colleague's empty draft, then approve it. A count now records who last changed it and who handed it in. Above the stock limit none of the three (starter, last changer, hander-in) approves it. Under the limit nothing changes; the owner keeps their exemption.
+- **M1, the catalogue.** Stock routes answer "not found" for a service, and the services list's routes do the same for goods. KRA codes on goods need `inventory:edit`, on services `invoices:edit`. No route turns a service into goods. The database says the same, and Sales › Services lists services only.
+- **M2, the worker.** Jobs run on their own, so a slow provider holds up no other job, and a job never overlaps itself. Every run has a time budget (eTIMS: 40 seconds; otherwise half the lease) and leaves the rest due. When KRA doesn't answer, a company's queue stops at the first try and the whole queue waits for that document's next try (1, 5, 15, 60 minutes).
+- **M3, the eTIMS outbox.** Only the sender marks a submission sent, through one database function that `axyon_worker` alone may call (`etims_record_sent`); it writes the audit entry in the same step. SQL run as the app's role can change only the sender's bookkeeping, needs `invoices:create` for it, and can hold a row for five minutes at most. `axyon_worker` may now call seven functions, not six.
+- **M4, stock half.** At commit the database checks that a transfer's movements add up to zero for each item, and that a movement names a goods received note, invoice, credit note or approved count that exists in the same company.
+- **L1.** Adding an asset category, standard or not, needs `assets:edit`, as oneself. The standard ones are made when someone with `assets:edit` first opens the register, not by a Viewer.
+- **L2.** The database refuses a depreciation run for a month that hasn't ended in Kenya's time.
+- **L3.** Only the registered owner lets stock go below zero, in the API and the database. The goods switch and the valuation method stay with `settings:edit`.
+- **L4.** The eTIMS Sandbox and Production addresses must be on different hosts, and neither on the other's published host.
+- **L5.** A goods received note stores batch, expiry and serial numbers only as stock checked and kept them.
+- **L6.** The owner's exemption for approving the match of a bill they recorded is removed: this file never listed it.
+- **L8.** The seed refuses `NODE_ENV=production`, and opens locked books only for the company it was pointed at by name (`AXYON_SEED_COMPANY`, or its own sample company when that is unset).
+
+Not fixed in this round, by decision (each is under Still to do):
+- **M4, ledger half.** A guard on `journal_entries` by source. Older than wave 1; the next security change.
+- **L7.** Database rules that trust what the writer declares.
+- **L9.** One login holds every database role. A deployment matter.
+
+Done differently from the review's suggestion:
+- **L1.** The review suggested making the standard categories in the migration and at company creation. That needs a new right for the provisioner's role. One policy and one condition close the same hole.
+- **L4.** No fixed list of hosts. KRA's addresses have never been called from here, and a wrong list would lock a company out.
+- **M3.** The review suggested checks inside the app role's guard. A person who may issue invoices could still have invented a receipt, so marking sent was taken away from the app role altogether.
+
 ### For Ian
 
+- **A bill you record yourself that differs from its order now needs a second approver (L6).** In a company where the owner is the only person who may approve orders, nobody can clear such a bill for payment. That is what this file has always said. If you want the owner excepted, as for orders and counts, say so and both the code and this file change.
+- **Someone who only sees assets no longer creates the standard categories (L1).** If a Viewer opens the register before anyone who keeps it, they see an empty list until the Accountant or you open it once.
 - Depreciation is never posted by itself. Axyon reminds whoever may run it, on Home, once a month has ended.
 - An invoice with goods on it waits for eTIMS until the goods have KRA codes. Nothing is guessed for them.
 - With the worker switched off on every API process, documents reach eTIMS only when someone presses Send now.
@@ -1414,7 +1444,9 @@ The five parts of wave 1 (pull requests 46, 47, 51, 48 and 50; migrations 0025 t
 - **No call was made to KRA**, Paystack or Safaricom. KRA is a function in the joined test.
 - **The `bootstrap.sql` command in DEPLOY.md was not run** against a real container. It is written from reading the file and the compose set-up.
 - **Money from selling an asset** goes to the bank or M-Pesa account by journal (source `asset`), with no receipt and so no arrival. 0027's guards cover receipts and client credits, and are not broken by it, but that money is not yet in Money in's record of what arrived.
-- The security design of the joined branch has not been reviewed. A separate review follows.
+- The security design of the joined branch was reviewed once (Review and fixes, above). The fixes themselves have not been reviewed yet; a second reviewer reads the fix commits.
+- The review ran on PostgreSQL 16. The fixes ran on PGlite, and once on a scratch PostgreSQL 16 set up like production (schema owned by a role that is not a superuser, the API on its own login). PostgreSQL 17 runs only the race tests, in CI.
+- M2 was found by reading and is tested on a test clock with a made-up KRA. No real slow provider was used.
 
 ### Still to do
 
@@ -1426,4 +1458,10 @@ Collected from the five parts, without repeats. What this joining did is left ou
 - **Stock**: choosing serial numbers and the location on an invoice line in the form (the API takes both). Capitalising price differences into stock value. A purchase order to send as a PDF. Reorder suggestions that raise a draft order. Landed costs, more than one unit per item, assemblies, write-downs. The profit and loss label "Cost of delivering services" for goods companies. A way for people who edit stock but don't see invoices to pick KRA codes.
 - **Assets**: billable mileage onto invoices; a picker for the claim or voucher behind a fuel entry. Moving an asset between categories, changing a cost, revaluation and impairment. An asset bought without a bill; correcting a fuel or trip entry; attachments on assets.
 - **Payroll and the look**: 2027's Idd days and election day when gazetted, 2028's holidays, and a new pack for NSSF Year 5 (from 1 Feb 2027; February is refused until then). Leave still counts public holidays as working days: `kenyaPublicHolidays` now exists to fix it. A screen for insurance premiums and other pension contributions. The look page drops unsaved changes when a picture is uploaded.
+- **Security, from the review of pull request 52**:
+  - **Next security change after wave 1: a guard on `journal_entries` by source (M4, ledger half).** Proof, on PostgreSQL 16 as the app's role: an Employee with no grants inserted a balanced journal (Dr 5060, Cr 1200) with source `stock`, then `asset`, then `depreciation`, and each committed with no movement, asset or run behind it. Journals have had no permission guard since 0001; the guard should map each `source_type` to the grant that may post it.
+  - Database rules that trust what the writer declares (L7): a count's value per line, a bill's `match_status` on insert, a capitalised line's cost, and the writers of `etims_item_seq` and `etims_registered_items`. Each needs direct SQL and a right the person already holds.
+  - Separate database logins for the worker and for the app (L9, deployment): today one login holds all five roles, so injected SQL could switch to `axyon_worker`, which since M3 can record an eTIMS receipt. Until then the split guards against a query run under the wrong role, not against injected SQL.
+  - Approving a purchase order or a count names the version the approver saw. Today a draft changed between reading and approving is approved as changed; the last changer is on record and can't be the approver.
+  - A process killed while the seed has the books open leaves them open (L8). Development only; the unlock is in the audit log.
 - **Running it**: PostgreSQL 17 for the whole suite, not only the races. A browser pass over every new page. The CI database image is pinned by hand to the one `deploy/docker-compose.yml` uses: move both together. Theo closes Dependabot's pull requests 40 to 45 once this is merged (41 only in part: PGlite is held).
