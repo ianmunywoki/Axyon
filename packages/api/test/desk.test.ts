@@ -186,7 +186,8 @@ describe('who may do what', () => {
     expect(list.seesAll).toBe(false);
     expect((await e.c.get(`${base}/desk/mine`)).body).toEqual({ any: true });
     expect((await who.Other!.c.get(`${base}/desk/mine`)).body).toEqual({ any: false });
-    expect((await who.Other!.c.get(`${base}/desk/requests`)).body.requests).toEqual([]);
+    expect((await who.Other!.c.get(`${base}/desk/requests`)).status).toBe(403);
+    expect(await rows(who.Other!.id, `select 1 from tickets`)).toEqual([]);
 
     // The one they hold, with the person to answer but not that person's details, which are the client's record.
     const seen = await see(mine.id, e);
