@@ -1,7 +1,7 @@
 import { applyRate, rulesFor, vatRate, type VatCode } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
-import type { JobSpec } from '../worker.js';
+import type { JobSpec, RunBudget } from '../worker.js';
 import { ApiError, badRequest, conflict, forbidden, notFound, tooMany, unprocessable } from '../errors.js';
 import { lockCompany } from './books.js';
 import { ruleDate } from './documents.js';
@@ -41,6 +41,8 @@ const CLAIM_MS = 120_000;
 /** Minutes to wait before trying again after trouble on KRA's side, by attempt. */
 const BACKOFF_MIN = [1, 5, 15, 60, 360, 1440];
 const SEND_LIMIT = 25;
+/** How long one run of the sender goes on starting new submissions, across all companies (worker.ts, the run's time budget). */
+const SEND_BUDGET_SECONDS = 40;
 
 const sealContext = (companyId: string, mode: EtimsMode) => `etims:${companyId}:${mode}:cmc_key`;
 const isMode = (v: unknown): v is EtimsMode => v === 'sandbox' || v === 'production';
@@ -1129,12 +1131,16 @@ export interface SendOptions {
   /** A person asked: also send what waits for a person. The worker sends only what is due. */
   manual?: boolean;
   limit?: number;
+  /** The worker's run has a time budget: once it is spent no further submission is started, and the rest stay due. */
+  budget?: RunBudget;
 }
 
 export interface SendResult {
   sent: number;
   failed: number;
   results: { id: string; document: string; ok: boolean; error?: string }[];
+  /** KRA could not be reached or did not answer in time, so the rest of the queue was left for later. */
+  stopped?: boolean;
 }
 
 /**
@@ -1143,6 +1149,12 @@ export interface SendResult {
  * in another. A submission KRA accepted is never sent again; one that failed stays queued.
  * The background worker calls this for each company `etimsCompaniesDue` names; "Send now" calls it
  * for the person's own company.
+ *
+ * Trouble on KRA's side ends the pass for this company at once: if KRA didn't answer one document
+ * it won't answer the next twenty-four, and each would cost another wait. Everything else the
+ * company has due is put off to the failed one's own next try (1, 5, 15, 60 … minutes), so the
+ * company is not due again before then and other companies and other jobs get their turn. A
+ * person can still press "Send now" at any time.
  */
 export async function sendEtimsQueue(deps: Deps, companyId: string, opts: SendOptions = {}): Promise<SendResult> {
   const ctx = { companyId, ...(opts.userId ? { userId: opts.userId } : {}) };
@@ -1170,6 +1182,7 @@ export async function sendEtimsQueue(deps: Deps, companyId: string, opts: SendOp
   };
 
   for (let n = 0; n < limit; n++) {
+    if (opts.budget?.expired()) break;
     // Claim the next one and build its request.
     const prepared = await deps.db.run('axyon_app', ctx, async (sql): Promise<Prepared | 'none' | 'next'> => {
       const now = deps.now();
@@ -1242,8 +1255,20 @@ export async function sendEtimsQueue(deps: Deps, companyId: string, opts: SendOp
       const message = e.resultCd === '994' || e.resultCd === '921'
         ? `${e.message} An earlier try may have reached KRA. Check ${prepared.documentNumber} on the eTIMS portal before anything else.`
         : e.message;
-      await fail(sql, sub, prepared.documentNumber, e.code, message, e.transient ? BACKOFF_MIN[Math.min(sub.attempts, BACKOFF_MIN.length) - 1]! : null);
+      const retryMinutes = e.transient ? BACKOFF_MIN[Math.min(sub.attempts, BACKOFF_MIN.length) - 1]! : null;
+      await fail(sql, sub, prepared.documentNumber, e.code, message, retryMinutes);
+      if (retryMinutes !== null) {
+        // KRA's side is in trouble: hold the rest of this company's queue back to the same time.
+        await sql.query(
+          `update etims_submissions set next_attempt_at = $1::timestamptz
+            where company_id = app_company_id() and status = 'queued' and next_attempt_at is not null and next_attempt_at < $1::timestamptz
+              and (claimed_until is null or claimed_until < $2::timestamptz)`,
+          [new Date(now.getTime() + retryMinutes * 60_000).toISOString(), now.toISOString()],
+        );
+        out.stopped = true;
+      }
     });
+    if (out.stopped) break;
   }
   return out;
 }
@@ -1299,9 +1324,13 @@ export const etimsSenderJob: JobSpec = {
   name: 'etims.send',
   everySeconds: 60,
   leaseSeconds: 600,
+  // A run starts nothing new after 40 seconds, and a company whose call to KRA failed on KRA's side
+  // is left at once (sendEtimsQueue). So a KRA that answers nothing costs a run two or three waits,
+  // not one for every queued document of every company.
+  budgetSeconds: SEND_BUDGET_SECONDS,
   due: async (sql, deps) => (await companiesDue(sql, deps)).map((companyId) => ({ companyId })),
-  handle: async (deps, companyId) => {
-    const r = await sendEtimsQueue(deps, companyId);
+  handle: async (deps, companyId, _items, _inCompany, budget) => {
+    const r = await sendEtimsQueue(deps, companyId, { budget });
     return { changed: r.sent, errors: r.failed };
   },
 };

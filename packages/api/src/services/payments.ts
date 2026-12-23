@@ -10,7 +10,7 @@ import { moneyAccountFor } from './money-accounts.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { isUuid, kenyaDate, optionalText } from './validate.js';
-import { runJobBody, type DueItem, type JobResult, type JobSpec } from '../worker.js';
+import { runJobBody, type DueItem, type JobResult, type JobSpec, type RunBudget } from '../worker.js';
 
 // Clients paying an invoice online, from their document link: Paystack (cards, M-Pesa through
 // Paystack) or M-Pesa directly (an STK prompt on their phone). Each company connects its own
@@ -969,11 +969,15 @@ async function duePaymentChecks(sql: Sql, deps: Deps, limits: { limit?: number; 
   return rows.map((r) => ({ companyId: r.company_id, item: r.attempt_id }));
 }
 
-/** One company's due attempts, one after another. One attempt failing (a broken key, say) never stops the next. */
-async function sweepCompany(deps: Deps, companyId: string, attemptIds: string[]): Promise<{ changed: number; errors: number }> {
+/**
+ * One company's due attempts, one after another. One attempt failing (a broken key, say) never stops
+ * the next. Once the run's time budget is spent (worker.ts) the rest are left for the next run.
+ */
+async function sweepCompany(deps: Deps, companyId: string, attemptIds: string[], budget?: RunBudget): Promise<{ changed: number; errors: number }> {
   let changed = 0;
   let errors = 0;
   for (const id of attemptIds) {
+    if (budget?.expired()) break;
     try {
       const r = await sweepAttempt(deps, companyId, id);
       if (r.after !== r.before) changed += 1;
@@ -998,7 +1002,7 @@ export const paymentSweepJob: JobSpec & { leaseSeconds: number } = {
   leaseSeconds: 240,
   off: (deps) => !deps.onlinePayments,
   due: (sql, deps) => duePaymentChecks(sql, deps),
-  handle: (deps, companyId, items) => sweepCompany(deps, companyId, items),
+  handle: (deps, companyId, items, _inCompany, budget) => sweepCompany(deps, companyId, items, budget),
 };
 
 /** One pass of the sweep, without the worker's claim, with its limits open to the caller (tests set them). */

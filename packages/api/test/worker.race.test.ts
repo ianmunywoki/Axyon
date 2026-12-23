@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { runJob, type WorkerJob } from '../src/worker.js';
+import { createWorker, runJob, type WorkerJob } from '../src/worker.js';
 import { makeRaceDb, RACE_PG_URL, type RaceDb } from './race-kit.js';
 
 // The worker's single runner, with real connections claiming at the same moment (Gate 2 design 9.6).
@@ -28,6 +28,28 @@ describe.skipIf(!RACE_PG_URL)('the worker’s single runner, on PostgreSQL', () 
     expect(runs).toBe(1);
     const { rows } = await db.pool.query(`select count(*)::int as n, count(*) filter (where outcome = 'ok')::int as ok from worker_runs where job = 'test.race'`);
     expect(rows[0]).toEqual({ n: 1, ok: 1 });
+  });
+
+  // Review of pull request 52, M2: jobs run side by side, each on its own connection.
+  it('runs jobs side by side: two processes pass at once, each job runs once, and the quick job doesn’t wait for the held one', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const ran = { held: 0, quick: 0 };
+    const due = async () => [{ companyId: COMPANY }];
+    const held: WorkerJob = { name: 'test.side.held', everySeconds: 60, leaseSeconds: 30, due, handle: async () => { ran.held += 1; await gate; } };
+    const quick: WorkerJob = { name: 'test.side.quick', everySeconds: 60, leaseSeconds: 30, due, handle: async () => { ran.quick += 1; } };
+    const [p1, p2] = ['p1', 'p2'].map((instance) => createWorker(db.deps, instance, undefined, () => [held, quick]));
+    const a = p1!.pass();
+    const b = p2!.pass();
+    // The quick job is done in both processes (run by one, found taken by the other) while the held one still waits.
+    expect((await Promise.all([a['test.side.quick']!, b['test.side.quick']!])).sort()).toEqual(['not_due', 'ok']);
+    expect(ran.quick).toBe(1);
+    expect([...p1!.running(), ...p2!.running()]).toContain('test.side.held');
+    release();
+    expect((await Promise.all([a['test.side.held']!, b['test.side.held']!])).sort()).toEqual(['not_due', 'ok']);
+    expect(ran).toEqual({ held: 1, quick: 1 });
+    const { rows } = await db.pool.query(`select job, count(*)::int as n from worker_runs where job like 'test.side.%' group by job order by job`);
+    expect(rows).toEqual([{ job: 'test.side.held', n: 1 }, { job: 'test.side.quick', n: 1 }]);
   });
 
   it('claims with one statement: twenty raw claims at once give one token', async () => {

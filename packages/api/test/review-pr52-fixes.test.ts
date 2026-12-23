@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { etimsSenderJob, sendEtimsQueue } from '../src/services/etims.js';
+import { budgetSecondsOf, createWorker, runJob, type WorkerJob } from '../src/worker.js';
 import { asApp, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
 
 // The fixes from the security review of pull request 52 (wave 1 joined, 369a877). One test for each
@@ -409,5 +411,122 @@ describe('review of pull request 52: fixes', () => {
     expect(sale.status, JSON.stringify(sale.body)).toBe(201);
     const after = await held();
     expect([Number(after.q), Number(after.moved)]).toEqual([Number(before.q) + 8, Number(before.moved) + 8]);
+  });
+
+  // M2 runs on the test's own clock: a "slow" provider moves that clock forward, and nothing here waits for real.
+  it('M2: no job waits for another, and a run never overlaps itself in one process', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const ran = { slow: 0, fast: 0 };
+    const due = async () => [{ companyId: A.companyId }];
+    // A provider that doesn't answer (the slow job hangs until the test lets it go), beside a job that has nothing to do with it.
+    const slow: WorkerJob = { name: 'review.slow', everySeconds: 60, leaseSeconds: 600, due, handle: async () => { ran.slow += 1; await gate; } };
+    const fast: WorkerJob = { name: 'review.fast', everySeconds: 60, leaseSeconds: 48, due, handle: async () => { ran.fast += 1; } };
+    const worker = createWorker(kit.deps, 'review-52', undefined, () => [slow, fast]);
+
+    const first = worker.pass();
+    expect(Object.keys(first)).toEqual(['review.slow', 'review.fast']);
+    // The other job finishes while the slow one is still held up.
+    expect(await first['review.fast']).toBe('ok');
+    expect([ran, worker.running()]).toEqual([{ slow: 1, fast: 1 }, ['review.slow']]);
+    // Passes go on: the other job gets every turn, and the slow one is not started a second time on top of itself.
+    for (const n of [2, 3]) {
+      kit.clock.ms += 61_000;
+      const next = worker.pass();
+      expect(Object.keys(next)).toEqual(['review.fast']);
+      expect(await next['review.fast']).toBe('ok');
+      expect(ran).toEqual({ slow: 1, fast: n });
+    }
+    expect(await one(`select count(*)::int as n from worker_runs where job = 'review.slow'`)).toEqual({ n: 1 });
+    // When the provider answers at last the run ends, and the job takes its next turn like any other.
+    release();
+    expect(await first['review.slow']).toBe('ok');
+    expect(worker.running()).toEqual([]);
+    kit.clock.ms += 61_000;
+    const after = worker.pass();
+    expect(Object.keys(after)).toEqual(['review.slow', 'review.fast']);
+    expect([await after['review.slow'], await after['review.fast']]).toEqual(['ok', 'ok']);
+    expect(ran).toEqual({ slow: 2, fast: 4 });
+  });
+
+  it('M2: a run has a time budget, and leaves what it didn’t reach for the next run', async () => {
+    const companies = [1, 2, 3, 4, 5].map((n) => `00000000-0000-4000-8000-00000000520${n}`);
+    const reached: string[] = [];
+    // Each company costs 20 seconds of a provider not answering; the run may hand out work for 40.
+    const job: WorkerJob = {
+      name: 'review.budget', everySeconds: 60, leaseSeconds: 600, budgetSeconds: 40,
+      due: async () => companies.map((companyId) => ({ companyId })),
+      handle: async (_deps, companyId) => { reached.push(companyId); kit.clock.ms += 20_000; return { changed: 1 }; },
+    };
+    const start = kit.clock.ms;
+    const logged: string[] = [];
+    const run = await runJob(kit.deps, job, 'review-52', { info: () => undefined, error: (m) => logged.push(m) });
+    expect(run).toEqual({ outcome: 'partial', result: { companies: 5, items: 5, changed: 2, errors: 0, leftOver: 3 } });
+    expect([reached, kit.clock.ms - start]).toEqual([companies.slice(0, 2), 40_000]);
+    expect(await one(`select outcome, companies, changed, errors, error_text from worker_runs where job = 'review.budget'`))
+      .toEqual({ outcome: 'partial', companies: 5, changed: 2, errors: 0, error_text: 'out of time, 3 left for the next run' });
+    expect(logged).toEqual(['Worker: review.budget finished with out of time, 3 left for the next run']);
+    // Every job has one: its own, or half its lease, so a run always ends well inside the lease.
+    expect([budgetSecondsOf(etimsSenderJob), budgetSecondsOf({ ...job, budgetSeconds: undefined }), budgetSecondsOf({ ...job, budgetSeconds: undefined, leaseSeconds: undefined })]).toEqual([40, 300, 24]);
+    // The handler is given the budget too, to stop between its own items.
+    let asked: boolean[] = [];
+    await runJob(kit.deps, { ...job, name: 'review.budget2', due: async () => [{ companyId: companies[0]! }],
+      handle: async (_d, _c, _i, _in, budget) => { asked = [budget.expired()]; kit.clock.ms += 40_000; asked.push(budget.expired()); } }, 'review-52');
+    expect(asked).toEqual([false, true]);
+  });
+
+  it('M2: when KRA doesn’t answer, a company’s queue stops at the first try and backs off as one', async () => {
+    const dueNow = async () => (await kit.pg.transaction(async (tx) => {
+      await tx.query(`set local role axyon_worker`);
+      return tx.query<{ id: string }>(`select etims_companies_due($1::timestamptz) as id`, [new Date(kit.clock.ms).toISOString()]);
+    })).rows.map((r) => r.id);
+    const queued = async () => (await kit.pg.query<{ attempts: number; wait: number | null; code: string | null }>(
+      `select attempts, round(extract(epoch from next_attempt_at - $2::timestamptz))::int as wait, last_error_code as code
+         from etims_submissions where company_id = $1 and status = 'queued' and next_attempt_at is not null order by invc_no`, [A.companyId, new Date(kit.clock.ms).toISOString()])).rows;
+    const sender: WorkerJob = { ...etimsSenderJob, name: 'review.etims', leaseSeconds: 600 };
+    const run = async () => { const r = await runJob(kit.deps, sender, 'review-52'); return { outcome: r.outcome, ...r.result }; };
+    const invoice = async () => expect((await A.c.post(`${base}/invoices`, { clientId: client, issueDate: TODAY, lines: [{ description: 'Advice', quantity: 1, rate: 100_000, vat: 'standard', account: '4000' }] })).status).toBe(201);
+
+    // Start from an empty queue (KRA answering), then five documents due.
+    await sendEtimsQueue(kit.deps, A.companyId, { manual: true });
+    expect(await queued()).toEqual([]);
+    for (let n = 0; n < 5; n++) await invoice();
+    kit.clock.ms += 1000;
+    expect(await dueNow()).toEqual([A.companyId]);
+
+    // KRA stops answering: every call takes its full 20 seconds and fails.
+    Object.assign(kra, { down: true, takesMs: 20_000 });
+    let calls = kra.calls.length;
+    let start = kit.clock.ms;
+    expect(await run()).toEqual({ outcome: 'partial', companies: 1, items: 1, changed: 0, errors: 1 });
+    // One call, one wait: not five. The first document is to be tried again in a minute, and the other four wait with it.
+    expect([kra.calls.length - calls, kit.clock.ms - start]).toEqual([1, 20_000]);
+    expect(await queued()).toEqual([{ attempts: 1, wait: 60, code: 'TIMEOUT' }, ...[2, 3, 4, 5].map(() => ({ attempts: 0, wait: 60, code: null }))]);
+    expect(await dueNow()).toEqual([]);
+    // "Send now" by a person stops the same way, and says so.
+    calls = kra.calls.length;
+    const pressed = await billing.c.post(`${base}/etims/send`);
+    expect([pressed.status, pressed.body.sent, pressed.body.failed, pressed.body.stopped, kra.calls.length - calls]).toEqual([200, 0, 1, true, 1]);
+    // The next tries are further apart each time (the head of the queue sets the pace): 15 minutes after the third.
+    kit.clock.ms += 5 * 60_000 + 1000;
+    calls = kra.calls.length;
+    start = kit.clock.ms;
+    expect(await run()).toMatchObject({ outcome: 'partial', errors: 1 });
+    expect([kra.calls.length - calls, kit.clock.ms - start]).toEqual([1, 20_000]);
+    expect((await queued()).map((q) => [q.attempts, q.wait])).toEqual([[3, 900], [0, 900], [0, 900], [0, 900], [0, 900]]);
+    expect(await dueNow()).toEqual([]);
+
+    // KRA is back, but slow: 15 seconds a document. A run starts no new document once its 40 seconds are spent, and the rest stay due.
+    Object.assign(kra, { down: false, takesMs: 15_000 });
+    kit.clock.ms += 15 * 60_000 + 1000;
+    start = kit.clock.ms;
+    expect(await run()).toEqual({ outcome: 'ok', companies: 1, items: 1, changed: 3, errors: 0 });
+    expect(kit.clock.ms - start).toBe(45_000);
+    expect((await queued()).length).toBe(2);
+    expect(await dueNow()).toEqual([A.companyId]);
+    kit.clock.ms += 61_000;
+    expect(await run()).toMatchObject({ outcome: 'ok', changed: 2, errors: 0 });
+    expect(await queued()).toEqual([]);
+    Object.assign(kra, { down: false, takesMs: 0 });
   });
 });
