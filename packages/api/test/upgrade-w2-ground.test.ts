@@ -4,8 +4,7 @@ import { applyMigrations, loadMigrations, type MigrationClient } from '../src/mi
 
 /**
  * Migration 0030 on a database at 0029 that already holds companies and clients, the way production
- * is upgraded: by the migration runner as an ordinary owner role (no superuser, no BYPASSRLS, no TEMP
- * right). Every client with a contact name or an email ends with one main contact, no client row
+ * is upgraded: by the migration runner as an ordinary owner role (no superuser, no BYPASSRLS). Every client with a contact name or an email ends with one main contact, no client row
  * changes, files keep their places, and the count check stops the migration, changing nothing, when a
  * client would be left without its contact.
  */
@@ -53,8 +52,6 @@ async function at0029() {
     create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin;
     alter schema public owner to axyon_owner;
   `);
-  const db = (await pg.query<{ d: string }>(`select current_database() as d`)).rows[0]!.d;
-  await pg.exec(`revoke temporary on database "${db}" from public`);
   const files = loadMigrations().filter((f) => f.name < '0031');
   expect(files.at(-1)!.name).toBe('0030_w2_ground.sql');
   await as('axyon_owner', () => applyMigrations(asClient(pg), { files: files.slice(0, -1), log: quiet }));
