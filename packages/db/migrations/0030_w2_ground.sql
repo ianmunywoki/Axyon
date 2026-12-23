@@ -24,7 +24,11 @@ create table client_contacts (
   company_id   uuid not null references companies(id),
   client_id    uuid not null,
   name         text not null check (length(btrim(name)) between 1 and 120 and name !~ '[[:cntrl:]]'),
-  email        text check (email is null or (length(email) between 1 and 200 and email = lower(email) and email !~ '[[:cntrl:]]')),
+  -- One plain address, as the API takes them (EMAIL in services/validate.ts), in lower case: never a
+  -- list, a "Name <address>", or anything a mail header could read as more than one.
+  email        text constraint client_contacts_email_shape check (
+                 email is null or (length(email) <= 200 and email = lower(email) and email !~ '[[:cntrl:]]'
+                                   and email ~ '^[^[:space:]@,;<>"]+@[^[:space:]@,;<>"]+\.[^[:space:]@,;<>"]+$')),
   phone        text check (phone is null or (length(phone) between 1 and 40 and phone !~ '[[:cntrl:]]')),
   job_title    text check (job_title is null or (length(job_title) between 1 and 120 and job_title !~ '[[:cntrl:]]')),
   is_primary   boolean not null default false,
@@ -53,6 +57,12 @@ language sql immutable as $$
   select nullif(btrim(regexp_replace(p, '[[:cntrl:]]+', ' ', 'g')), '')
 $$;
 
+-- An email as a contact keeps it, or null when it isn't one plain address (client_contacts_email_shape).
+create or replace function contact_email(p text) returns text
+language sql immutable as $$
+  select e from lower(contact_text(p)) as e where e ~ '^[^[:space:]@,;<>"]+@[^[:space:]@,;<>"]+\.[^[:space:]@,;<>"]+$'
+$$;
+
 -- The name a client's main contact goes by when the client has no contact name: the client's own.
 create or replace function contact_fallback_name(p_client_name text) returns text
 language sql immutable as $$
@@ -65,11 +75,12 @@ $$;
 do $$
 declare
   missed int;
+  odd int;
 begin
   alter table clients no force row level security;
 
   insert into client_contacts (company_id, client_id, name, email, phone, is_primary, gets, created_by)
-  select c.company_id, c.id, coalesce(contact_text(c.contact_name), contact_fallback_name(c.name)), lower(contact_text(c.email)),
+  select c.company_id, c.id, coalesce(contact_text(c.contact_name), contact_fallback_name(c.name)), contact_email(c.email),
          contact_text(c.phone), true, array['quotes', 'invoices', 'statements'], c.created_by
     from clients c
    where contact_text(c.contact_name) is not null or contact_text(c.email) is not null;
@@ -81,9 +92,16 @@ begin
      and not exists (
        select 1 from client_contacts k
         where k.company_id = c.company_id and k.client_id = c.id and k.is_primary
-          and k.email is not distinct from lower(contact_text(c.email)));
+          and k.email is not distinct from contact_email(c.email));
   if missed > 0 then
     raise exception 'Migration 0030 stopped: % client(s) with a contact or an email ended without a main contact', missed;
+  end if;
+
+  -- An older client email that isn't one plain address (a list, say) stays on the client as it is, and
+  -- the contact starts without one.
+  select count(*) into odd from clients c where contact_text(c.email) is not null and contact_email(c.email) is null;
+  if odd > 0 then
+    raise warning 'Migration 0030: % client(s) have an email that is not one plain address. It stays on the client, and their main contact has none until someone corrects it', odd;
   end if;
 
   alter table clients force row level security;
@@ -131,7 +149,7 @@ begin
            -- now() is the transaction's own start, and the app role can never change created_at.
            and c.created_at = now()
            and new.name = coalesce(contact_text(c.contact_name), contact_fallback_name(c.name))
-           and new.email is not distinct from lower(contact_text(c.email))
+           and new.email is not distinct from contact_email(c.email)
            and new.phone is not distinct from contact_text(c.phone))) then
       raise exception 'Your role does not allow choosing a client''s main contact or what its people get' using errcode = '42501';
     end if;
@@ -191,6 +209,15 @@ create or replace function mirror_contact_to_client() returns trigger
 language plpgsql as $$
 begin
   if new.is_primary then
+    -- An older client email the contact couldn't take (see the backfill) stays until it is given a real one.
+    if new.email is null and exists (
+      select 1 from clients c where c.id = new.client_id and c.company_id = new.company_id and contact_text(c.email) is not null and contact_email(c.email) is null) then
+      update clients c
+         set contact_name = case when c.contact_name is null and new.name = contact_fallback_name(c.name) then null else new.name end,
+             phone = new.phone, updated_at = now()
+       where c.id = new.client_id and c.company_id = new.company_id;
+      return null;
+    end if;
     update clients c
        set contact_name = case when c.contact_name is null and new.name = contact_fallback_name(c.name) then null else new.name end,
            email = new.email, phone = new.phone, updated_at = now()
@@ -210,7 +237,7 @@ create or replace function mirror_client_to_contact() returns trigger
 language plpgsql as $$
 declare
   c_name text := coalesce(contact_text(new.contact_name), contact_fallback_name(new.name));
-  c_email text := lower(contact_text(new.email));
+  c_email text := contact_email(new.email);
   c_phone text := contact_text(new.phone);
 begin
   if tg_op = 'UPDATE' then
@@ -222,6 +249,11 @@ begin
        and pg_trigger_depth() = 1 and not is_schema_admin() and not app_can('clients', 'edit') then
       raise exception 'Your role does not allow changing a client''s contact' using errcode = '42501';
     end if;
+  end if;
+  if c_email is null and contact_text(new.email) is not null and (tg_op = 'INSERT' or new.email is distinct from old.email) then
+    raise exception 'A client''s email is one plain address' using errcode = '23514', constraint = 'client_contacts_email_shape';
+  end if;
+  if tg_op = 'UPDATE' then
     update client_contacts k set name = c_name, email = c_email, phone = c_phone, updated_at = now()
      where k.client_id = new.id and k.company_id = new.company_id and k.is_primary
        and (k.name, k.email, k.phone) is distinct from (c_name, c_email, c_phone);

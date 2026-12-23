@@ -45,7 +45,7 @@ const client = (co: number, n: number, name: string, contact: string | null, ema
 };
 
 /** A database at 0029, two companies and their clients, migrated as an ordinary owner. */
-async function at0029() {
+async function at0029(more: string[] = []) {
   pg = new PGlite();
   await pg.exec(`
     create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
@@ -66,6 +66,7 @@ async function at0029() {
     `insert into tasks (id, company_id, title, assignee_id, created_by) values ('${T}', '${C(1)}', 'Own task', '${U(1)}', '${U(1)}');`,
     ...[[1, false], [2, true]].map(([n, draft]) => `insert into attachments (id, company_id, task_id, draft, name, kind, mime, size_bytes, sha256, uploaded_by)
       values ('${F(n as number)}', '${C(1)}', '${T}', ${draft}, 'f${n}.txt', 'text', 'text/plain', 10, decode(repeat('00', 32), 'hex'), '${U(1)}');`),
+    ...more,
   ].join('\n'));
   return files;
 }
@@ -101,6 +102,24 @@ describe('0030: client contacts and files, upgraded over existing clients by an 
     await as('axyon_owner', async () => {
       for (const t of ['clients', 'client_contacts', 'attachments']) expect((await pg.query<{ n: number }>(`select count(*)::int as n from ${t}`)).rows[0]!.n, t).toBe(0);
     });
+  }, 60_000);
+
+  it('L3: leaves an old email that isn’t one plain address on the client, says so, and never loses it to the contact', async () => {
+    const files = await at0029([client(1, 7, 'List Ltd', 'Ruth', 'a@list.example, b@list.example', null)]);
+    const said: string[] = [];
+    const listening: MigrationClient = { query: (t, p) => pg.query(t, p) as never, exec: (s) => pg.exec(s, { onNotice: (n) => { if (n.severity === 'WARNING') said.push(n.message ?? ''); } }) };
+    const before = await clientsNow();
+    await as('axyon_owner', () => applyMigrations(listening, { files, log: quiet }));
+    expect(said).toEqual([expect.stringMatching(/^Migration 0030: 1 client\(s\) have an email that is not one plain address/)]);
+    expect(await clientsNow()).toEqual(before);
+    const list = async () => (await pg.query(`select k.name, k.email, c.contact_name, c.email as client_email from client_contacts k join clients c on c.id = k.client_id where c.id = $1`, [CL(1, 7)])).rows[0];
+    expect(await list()).toEqual({ name: 'Ruth', email: null, contact_name: 'Ruth', client_email: 'a@list.example, b@list.example' });
+    // Changing something else keeps it; giving the contact a real address puts it right on both.
+    await pg.query(`update client_contacts set name = 'Ruth N' where client_id = $1`, [CL(1, 7)]);
+    await pg.query(`update clients set phone = '0700 7' where id = $1`, [CL(1, 7)]);
+    expect(await list()).toEqual({ name: 'Ruth N', email: null, contact_name: 'Ruth N', client_email: 'a@list.example, b@list.example' });
+    await pg.query(`update client_contacts set email = 'a@list.example' where client_id = $1`, [CL(1, 7)]);
+    expect(await list()).toMatchObject({ email: 'a@list.example', client_email: 'a@list.example' });
   }, 60_000);
 
   it('stops, and leaves the database at 0029, when a client would end without its main contact', async () => {

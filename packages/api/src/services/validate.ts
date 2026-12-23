@@ -35,7 +35,8 @@ export function optionalText(value: unknown, max: number, label: string): string
   return s;
 }
 
-export const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** One plain address: no list, no "Name <address>". client_contacts_email_shape (0030) says the same. */
+export const EMAIL = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/;
 export const KRA_PIN = /^[AP][0-9]{9}[A-Z]$/;
 
 /** Today in Kenya (UTC+3), as YYYY-MM-DD. */
