@@ -427,7 +427,8 @@ export async function getBill(sql: Sql, deps: Deps, actor: Actor, id: string) {
     matchFlags: r.match_flags,
     matchNote: r.match_note,
     matchApprovedBy: r.match_status === 'approved' ? (r.match_decided_by_name ?? 'Someone who has left') : null,
-    canApproveMatch: r.match_status === 'needs_approval' && actor.can('purchasing', 'approve') && (r.created_by !== actor.userId || actor.isOwner),
+    // Never whoever recorded the bill, the owner included (services/purchasing.ts, approveBillMatch).
+    canApproveMatch: r.match_status === 'needs_approval' && actor.can('purchasing', 'approve') && r.created_by !== actor.userId,
     recordedByYou: r.created_by === actor.userId,
     supplierDetails: r.supplier_details,
     etimsInvoiceNumber: r.etims_invoice_number,

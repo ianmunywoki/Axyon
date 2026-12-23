@@ -403,7 +403,7 @@ describe('products and stock', () => {
     const attention = (await o.c.get(`${base}/home`)).body.attention;
     expect(attention.find((a: { kind: string }) => a.kind === 'bills_to_match')).toMatchObject({ count: 2, tone: 'warning' });
     expect((await partner.c.get(`${base}/home`)).body.attention.find((a: { kind: string }) => a.kind === 'bills_to_match')).toMatchObject({ count: 1 });
-    // Approving: order approvers only, never whoever recorded the bill (the owner excepted).
+    // Approving: order approvers only, never whoever recorded the bill (the owner has no exception here: review of pull request 52, L6).
     const approval = `${base}/bills/${bill.body.id}/match-approval`;
     for (const who of [buyer, accountant, keeper]) expect((await who.c.post(approval, {})).status).toBe(403);
     const own = await partner.c.post(approval, {});

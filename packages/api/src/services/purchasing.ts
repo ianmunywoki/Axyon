@@ -374,8 +374,8 @@ export interface OrderBillInput extends Omit<BillInput, 'supplierId' | 'lines'> 
 /**
  * Record the supplier's bill against an order, and match it three ways. A line billed at another
  * price than ordered, for more than was received, or for more than was ordered is flagged; a flagged
- * bill can't be paid until someone allowed to approve orders (other than whoever recorded it, the
- * owner excepted) approves it.
+ * bill can't be paid until someone allowed to approve orders, other than whoever recorded it,
+ * approves it. There is no exception for the owner here: DECISIONS gives none.
  */
 export async function billFromOrder(sql: Sql, deps: Deps, actor: Actor, orderId: string, input: OrderBillInput) {
   assertCan(actor, 'bills', 'create');
@@ -442,7 +442,11 @@ export async function billFromOrder(sql: Sql, deps: Deps, actor: Actor, orderId:
   return { ...bill, matchStatus: from.matchStatus, matchFlags: flags, purchaseOrder: { id: r.id, number: r.number } };
 }
 
-/** Approve, for payment, a bill that doesn't match its order. Never the person who recorded the bill, the owner excepted. */
+/**
+ * Approve, for payment, a bill that doesn't match its order. Never the person who recorded the
+ * bill, whoever they are: DECISIONS ("other than the person who entered it") lists no exception,
+ * so the company's owner has none here either.
+ */
 export async function approveBillMatch(sql: Sql, actor: Actor, billId: string, input: { note?: unknown }) {
   assertCan(actor, 'purchasing', 'approve');
   const note = optionalText(input?.note, 300, 'Note');
@@ -452,7 +456,7 @@ export async function approveBillMatch(sql: Sql, actor: Actor, billId: string, i
   const b = rows[0];
   if (!b) throw notFound('Bill');
   if (b.match_status !== 'needs_approval') throw conflict('NOTHING_TO_APPROVE', b.match_status === 'approved' ? `${b.number} has already been approved` : `${b.number} isn’t waiting for approval`);
-  if (b.created_by === actor.userId && !actor.isOwner) throw forbidden('You recorded this bill, so someone else must approve it.');
+  if (b.created_by === actor.userId) throw forbidden('You recorded this bill, so someone else must approve it.');
   await sql.query(`update bills set match_status = 'approved', match_decided_by = $2::uuid, match_decided_at = now(), match_note = $3 where id = $1::uuid`, [billId, actor.userId, note]);
   await audit(sql, actor, 'bill.match_approved', 'bill', billId, { number: b.number, flags: b.match_flags.map((f) => f.code), recordedBy: b.created_by, note });
   return { id: billId, number: b.number, matchStatus: 'approved' as const };
@@ -463,7 +467,7 @@ export async function purchasingWaiting(sql: Sql, actor: Actor): Promise<{ order
   if (!actor.can('purchasing', 'approve')) return { orders: 0, bills: 0 };
   const { rows } = await sql.query<{ orders: number; bills: number }>(
     `select (select count(*)::int from purchase_orders where status = 'draft' and ((created_by <> $1::uuid and changed_by <> $1::uuid) or $2::boolean)) as orders,
-            (select count(*)::int from bills where match_status = 'needs_approval' and (created_by <> $1::uuid or $2::boolean)) as bills`,
+            (select count(*)::int from bills where match_status = 'needs_approval' and created_by <> $1::uuid) as bills`,
     [actor.userId, actor.isOwner],
   );
   return rows[0]!;

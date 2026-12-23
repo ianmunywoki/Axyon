@@ -655,4 +655,30 @@ describe('review of pull request 52: fixes', () => {
     expect((await A.c.post(`${base}/purchase-orders/${again.body.id}/approve`)).status).toBe(200);
     expect((await keeper.c.post(`${base}/purchase-orders/${again.body.id}/receipts`, { date: TODAY, lines: [{ line: 1, quantity: 1, batch: junk, expiresOn: '2027-06-30' }] })).status).toBe(400);
   });
+
+  it('L6: nobody approves the match of a bill they recorded, the owner included', async () => {
+    // The owner records a supplier's bill that differs from the order (dearer than ordered, and nothing received yet).
+    const po = await buyer.c.post(`${base}/purchase-orders`, { supplierId: supplier, orderDate: TODAY, lines: [{ itemId: paper, quantity: 5, unitPrice: 48_000 }] });
+    expect((await A.c.post(`${base}/purchase-orders/${po.body.id}/approve`)).status).toBe(200);
+    const bill = await A.c.post(`${base}/purchase-orders/${po.body.id}/bill`, { billDate: TODAY, supplierReference: 'PM-9001', lines: [{ orderLine: 1, quantity: 5, unitPrice: 52_000 }] });
+    expect(bill.status, JSON.stringify(bill.body)).toBe(201);
+    expect(bill.body.matchStatus).toBe('needs_approval');
+    const id = bill.body.id as string;
+    // The owner had an exemption DECISIONS does not list ("other than the person who entered it").
+    expect((await A.c.get(`${base}/bills/${id}`)).body).toMatchObject({ matchStatus: 'needs_approval', canApproveMatch: false });
+    const own = await A.c.post(`${base}/bills/${id}/match-approval`, { note: 'Mine' });
+    expect([own.status, own.body.error.message]).toEqual([403, 'You recorded this bill, so someone else must approve it.']);
+    expect((await refusal(() => asApp(kit, A.companyId, A.userId, (q) =>
+      q(`update bills set match_status = 'approved', match_decided_by = $2, match_decided_at = now() where id = $1`, [id, A.userId]))))?.message).toMatch(/Someone else, allowed to approve orders/);
+    // Home doesn't offer it to them; it does to another approver, who approves it.
+    const waiting = async (who: { c: Mem['c'] }) => (await who.c.get(`${base}/home`)).body.attention.find((a: { kind: string }) => a.kind === 'bills_to_match')?.count ?? 0;
+    expect([await waiting(A), await waiting(partner)]).toEqual([0, 1]);
+    expect((await partner.c.post(`${base}/bills/${id}/match-approval`, { note: 'Price rise agreed' })).body).toMatchObject({ matchStatus: 'approved' });
+    // The owner still approves the match of a bill someone else recorded.
+    const second = await buyer.c.post(`${base}/purchase-orders`, { supplierId: supplier, orderDate: TODAY, lines: [{ itemId: paper, quantity: 5, unitPrice: 48_000 }] });
+    expect((await A.c.post(`${base}/purchase-orders/${second.body.id}/approve`)).status).toBe(200);
+    const theirs = await partner.c.post(`${base}/purchase-orders/${second.body.id}/bill`, { billDate: TODAY, supplierReference: 'PM-9002', lines: [{ orderLine: 1, quantity: 5, unitPrice: 52_000 }] });
+    expect(theirs.body.matchStatus).toBe('needs_approval');
+    expect((await A.c.post(`${base}/bills/${theirs.body.id}/match-approval`, {})).body).toMatchObject({ matchStatus: 'approved' });
+  });
 });

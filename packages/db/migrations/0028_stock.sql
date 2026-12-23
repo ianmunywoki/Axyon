@@ -605,8 +605,8 @@ end $$;
 create trigger goods_receipts_guard before insert on goods_receipts for each row execute function guard_goods_receipt();
 
 -- A bill made from an order is never approved when it is recorded; a bill that doesn't match is
--- approved for payment once, by someone allowed to approve orders other than whoever recorded it
--- (the owner excepted), and then paid.
+-- approved for payment once, by someone allowed to approve orders other than whoever recorded it,
+-- and then paid. No exception for the owner: DECISIONS lists none for the match.
 create or replace function guard_bill_match() returns trigger
 language plpgsql as $$
 begin
@@ -624,7 +624,7 @@ begin
      is distinct from (old.match_status, old.match_decided_by, old.match_decided_at, old.match_note) then
     if not (old.match_status = 'needs_approval' and new.match_status = 'approved' and app_can('purchasing', 'approve')
             and new.match_decided_by = app_user_id() and new.match_decided_at = now()
-            and (new.match_decided_by <> old.created_by or app_is_company_owner())) then
+            and new.match_decided_by <> old.created_by) then
       raise exception 'Someone else, allowed to approve orders, approves a bill that doesn''t match' using errcode = '42501';
     end if;
   end if;
