@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { etimsSenderJob, sendEtimsQueue } from '../src/services/etims.js';
+import { modesApart } from '../src/services/etims-oscu.js';
 import { budgetSecondsOf, createWorker, runJob, type WorkerJob } from '../src/worker.js';
 import { asApp, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
 
@@ -599,5 +600,33 @@ describe('review of pull request 52: fixes', () => {
       q(`insert into stock_settings (company_id, enabled, allow_negative, updated_by) values ($1, true, true, $2)`, [C.companyId, who.id])));
     expect((await born(cPartner))?.message).toMatch(/Only the company owner/);
     expect(await born({ id: C.userId })).toBeNull();
+  });
+
+  it('L4: the Sandbox and Production addresses are held apart', async () => {
+    const SBX = 'https://etims-api-sbx.kra.go.ke/etims-api/';
+    const LIVE = 'https://etims-api.kra.go.ke/etims-api/';
+    const put = async (urls: Record<string, string | null>) => { const r = await A.c.put(`${base}/settings/etims`, { urls }); return r.status === 200 ? 200 : r.body.error.code; };
+    const stored = () => one<{ sandbox_url: string; production_url: string }>(`select sandbox_url, production_url from etims_settings where company_id = $1`, [A.companyId]);
+    expect(await stored()).toEqual({ sandbox_url: SBX, production_url: LIVE });
+    // Sandbox pointed at KRA's live service (test documents would go to it), and the other way round.
+    expect(await put({ sandbox: LIVE })).toBe('INVALID_URL');
+    expect(await put({ sandbox: 'https://etims-api.kra.go.ke/another-path/' })).toBe('INVALID_URL');
+    expect(await put({ production: SBX })).toBe('INVALID_URL');
+    expect(await put({ sandbox: LIVE, production: SBX })).toBe('INVALID_URL');
+    // Any one host for both modes, wherever on kra.go.ke.
+    expect(await put({ sandbox: 'https://etims-new.kra.go.ke/a/', production: 'https://etims-new.kra.go.ke/b/' })).toBe('INVALID_URL');
+    expect(await stored()).toEqual({ sandbox_url: SBX, production_url: LIVE });
+    // The table says the same, to the owner's own SQL.
+    const sql = (text: string) => refusal(() => asApp(kit, A.companyId, A.userId, (q) => q(`${text} where company_id = $1`, [A.companyId])));
+    expect((await sql(`update etims_settings set sandbox_url = production_url, updated_by = '${A.userId}'`))?.code).toBe('23514');
+    expect((await sql(`update etims_settings set production_url = '${SBX}', sandbox_url = 'https://etims-new.kra.go.ke/a/', updated_by = '${A.userId}'`))?.code).toBe('23514');
+    expect((await sql(`update etims_settings set sandbox_url = 'https://etims-new.kra.go.ke/a/', production_url = 'https://etims-new.kra.go.ke/b/', updated_by = '${A.userId}'`))?.code).toBe('23514');
+    // Two different hosts are still the owner's to set, and null goes back to KRA's published ones.
+    expect(await put({ sandbox: 'https://etims-test.kra.go.ke/etims-api/', production: 'https://etims-live.kra.go.ke/etims-api/' })).toBe(200);
+    expect(await put({ sandbox: null, production: null })).toBe(200);
+    expect(await stored()).toEqual({ sandbox_url: SBX, production_url: LIVE });
+    // The rule itself, as the sender checks it again before a call.
+    expect([modesApart(SBX, LIVE), modesApart(LIVE, LIVE), modesApart(SBX, SBX), modesApart(LIVE, SBX), modesApart('https://a.kra.go.ke/', 'https://A.kra.go.ke/x/'), modesApart('nonsense', LIVE)])
+      .toEqual([true, false, false, false, false, false]);
   });
 });

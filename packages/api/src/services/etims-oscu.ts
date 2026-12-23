@@ -56,6 +56,24 @@ export function isBaseUrl(value: string): boolean {
   return /^https:\/\/([a-z0-9-]+\.)*kra\.go\.ke\/([A-Za-z0-9._~-]+\/)*$/.test(value) && value.length <= 200 && isKraUrl(value);
 }
 
+/**
+ * Sandbox and Production are held apart: the two addresses are on different hosts, and neither is
+ * on the other mode's published host. So pointing Sandbox at KRA's live service (and sending it
+ * test documents), or Production at the test one, is refused: when the settings are saved, by the
+ * table itself (etims_settings_modes_apart), and again before a call.
+ */
+export function modesApart(sandboxUrl: string, productionUrl: string): boolean {
+  const host = (url: string) => {
+    try {
+      return new URL(url).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  };
+  const [sandbox, production] = [host(sandboxUrl), host(productionUrl)];
+  return sandbox !== '' && production !== '' && sandbox !== production && sandbox !== host(DEFAULT_URLS.production) && production !== host(DEFAULT_URLS.sandbox);
+}
+
 export function isVerifyTemplate(value: string): boolean {
   return value.length <= 300 && /^https:\/\/([a-z0-9-]+\.)*kra\.go\.ke\/[!-~]*$/.test(value) && value.includes('{signature}') && isKraUrl(value.replace(/\{[a-z]+\}/g, 'x'));
 }

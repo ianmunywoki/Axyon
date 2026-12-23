@@ -52,6 +52,12 @@ create table etims_settings (
   updated_at          timestamptz not null default now(),
   check (mode = 'off' or (kra_pin is not null and device_serial is not null))
 );
+-- Sandbox and Production are held apart: the two addresses are on different hosts, and neither is on
+-- the other mode's published host. Test documents never go to KRA's live service, nor real ones to its test one.
+alter table etims_settings add constraint etims_settings_modes_apart check (
+  substring(sandbox_url from '^https://([^/]+)/') <> substring(production_url from '^https://([^/]+)/')
+  and substring(sandbox_url from '^https://([^/]+)/') <> 'etims-api.kra.go.ke'
+  and substring(production_url from '^https://([^/]+)/') <> 'etims-api-sbx.kra.go.ke');
 
 -- What KRA returned at initialisation, per mode. The key is sealed by the API before it gets here.
 create table etims_devices (

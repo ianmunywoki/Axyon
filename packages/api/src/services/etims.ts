@@ -7,7 +7,7 @@ import { lockCompany } from './books.js';
 import { ruleDate } from './documents.js';
 import {
   BUILT_IN_CODES, CODE_CLASSES, DEFAULT_URLS, DEFAULT_VERIFY_URLS, OscuError, PATHS, controlData, isBaseUrl, isVerifyTemplate, itemFingerprint,
-  itemRequest, kraTime, oscuCall, oscuOk, resultError, saleRequest, verifyUrl,
+  itemRequest, kraTime, modesApart, oscuCall, oscuOk, resultError, saleRequest, verifyUrl,
   type Credentials, type EtimsMode, type ItemRegistration, type SaleInput, type SaleLine, type TaxType,
 } from './etims-oscu.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -51,6 +51,8 @@ const assertMode = (v: unknown): EtimsMode => {
   return v;
 };
 const MODE_NAME: Record<EtimsMode, string> = { sandbox: 'Sandbox', production: 'Production' };
+
+const SAME_HOST = 'The sandbox and production addresses must be on different KRA hosts: sandbox never on KRA’s live address, and production never on its test one.';
 
 function assertOwner(actor: Actor): void {
   if (!actor.isOwner) throw forbidden('Only the company owner can connect eTIMS');
@@ -238,6 +240,7 @@ export async function updateEtimsSettings(sql: Sql, actor: Actor, input: EtimsSe
   };
   const sandboxUrl = url(input.urls?.sandbox, cur.sandbox_url, DEFAULT_URLS.sandbox, 'The sandbox address');
   const productionUrl = url(input.urls?.production, cur.production_url, DEFAULT_URLS.production, 'The production address');
+  if (!modesApart(sandboxUrl, productionUrl)) throw badRequest('INVALID_URL', SAME_HOST);
   const sandboxVerify = verify(input.verifyUrls?.sandbox, cur.sandbox_verify_url, DEFAULT_VERIFY_URLS.sandbox, 'The sandbox receipt address');
   const productionVerify = verify(input.verifyUrls?.production, cur.production_verify_url, DEFAULT_VERIFY_URLS.production, 'The production receipt address');
 
@@ -291,6 +294,7 @@ export async function updateEtimsSettings(sql: Sql, actor: Actor, input: EtimsSe
 async function callSettings(sql: Sql, mode: EtimsMode) {
   const s = await settingsRow(sql);
   if (!s?.kra_pin || !s.device_serial) throw badRequest('DETAILS_REQUIRED', 'Save the KRA PIN and the device serial number first');
+  if (!modesApart(s.sandbox_url, s.production_url)) throw badRequest('INVALID_URL', SAME_HOST);
   return { s, baseUrl: mode === 'sandbox' ? s.sandbox_url : s.production_url, pin: s.kra_pin, branch: s.branch_id, serial: s.device_serial };
 }
 
@@ -372,6 +376,8 @@ async function credentials(sql: Sql, deps: Deps, companyId: string, mode: EtimsM
   const s = await settingsRow(sql);
   const d = (await deviceRows(sql)).find((x) => x.mode === mode);
   if (!s || !deviceReady(s, d)) return null;
+  // The table holds the two modes apart; checked again here, before the key is opened for a call.
+  if (!modesApart(s.sandbox_url, s.production_url)) throw new OscuError('BAD_URL', SAME_HOST, false);
   const creds: Credentials = { pin: d.kra_pin, branch: d.branch_id, cmcKey: deps.box.open(d.cmc_key_sealed!, sealContext(companyId, mode)) };
   return { s, d, creds, baseUrl: mode === 'sandbox' ? s.sandbox_url : s.production_url, verifyTemplate: mode === 'sandbox' ? s.sandbox_verify_url : s.production_verify_url };
 }
