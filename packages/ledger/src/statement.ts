@@ -460,6 +460,22 @@ export function readStatement(
   return out;
 }
 
+/** Long runs of digits above the headings are account numbers: Axyon keeps the last four, never the whole (0027). */
+const cutAccounts = (s: string) => s.replace(/\d(?:[ -]?\d){8,}/g, (d) => (/\d{4}-\d{2}-\d{2}/.test(d) ? d : `***${d.replace(/\D/g, '').slice(-4)}`));
+
+/**
+ * The rows as they are kept, for the record of what an import was read from (design 9.1, D5): every
+ * row sent, those left out included, cleaned as a line's text is and with phone numbers cut. The
+ * bank's own reference and transaction id stay whole, as they do on the line.
+ */
+export function rowsToKeep(rows: readonly (readonly string[])[], headingsRow: number, m: StatementMapping, opts: { phoneInReference: boolean }): string[][] {
+  return rows.map((r, i) => r.map((c, n) => {
+    const text = cleanStatementText(c);
+    if (i + 1 < headingsRow) return cutAccounts(maskPhones(text));
+    return n === m.bankId || (n === m.reference && !opts.phoneInReference) ? text : maskPhones(text);
+  }));
+}
+
 export const ORDER_WORDS: Record<DateOrder, string> = { dmy: 'day first, like 31/12/2026', ymd: 'year first, like 2026-12-31', mdy: 'month first, like 12/31/2026' };
 
 // -------------------------------------------------------------- guessing

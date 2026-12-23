@@ -89,6 +89,7 @@ describe.skipIf(!RACE_PG_URL)('statements imported at once', () => {
       const imp = randomUUID();
       await sql.query(`insert into statement_imports (id, company_id, money_account_id, profile_id, file_name, file_size, file_hash, rows_hash, row_count, line_count, new_count, seen_count, left_out_count, first_date, last_date, opening_minor, closing_minor, imported_by)
         values ($1, $2, $3, $4, 'x', 1, repeat('a', 64), repeat($5, 64), 2, 1, 1, 0, 0, '2026-12-01', '2026-12-01', 0, 100, $6)`, [imp, companyId, id, profile, hash, userId]);
+      await sql.query(`insert into statement_import_rows (import_id, company_id, money_account_id, rows) values ($1, $2, $3, '[[], []]')`, [imp, companyId, id]);
       await sql.query(`insert into statement_lines (company_id, money_account_id, import_id, position, row_no, line_date, amount_minor, balance_minor, description, fingerprint, occurrence)
         values ($1, $2, $3, 1, 2, '2026-12-01', 100, 100, 'Same', repeat('0', 64), 1)`, [companyId, id, imp]);
       await sql.query(`update statement_imports set status = 'live' where id = $1`, [imp]);

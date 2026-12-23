@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  cleanMapping, cleanStatementText, formatKes, headingSignature, readStatement, STATEMENT_LIMITS, type StatementLine, type StatementMapping, type StatementReading,
+  cleanMapping, cleanStatementText, formatKes, headingSignature, readStatement, rowsToKeep, STATEMENT_LIMITS, type StatementLine, type StatementMapping, type StatementReading,
 } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
@@ -223,12 +223,20 @@ async function joinProblems(sql: Sql, accountId: string, r: StatementReading, li
 
 interface Plan { reading: StatementReading; lines: PlannedLine[]; profile: Profile; problems: { row: number; message: string }[]; stops: string[]; repeats: number[]; notes: string[]; digest: string }
 
-async function plan(sql: Sql, deps: Deps, account: Account, input: StatementRows): Promise<Plan> {
+interface Read { profile: Profile; reading: StatementReading; today: string }
+
+/** Turn the rows into lines with the account's saved mapping. The slow part of a large file, so it needs no lock (design 10, R19). */
+async function readRows(sql: Sql, deps: Deps, account: Account, input: StatementRows): Promise<Read> {
   const profile = await latestProfile(sql, account.id);
   if (!profile) throw conflict('NO_MAPPING', `Nobody has said yet which column is which in ${account.name}’s file. Someone who can change how statements are read does it once.`);
   const today = kenyaDate(deps.now());
   const reading = readStatement(input.rows, profile.signature, profile.mapping, { today, phoneInReference: account.kind === 'mpesa' });
   if (!reading) throw conflict('LAYOUT_CHANGED', `This file’s headings are not the ones saved for ${account.name}. Say again which column is which. Nothing was saved.`);
+  return { profile, reading, today };
+}
+
+/** Set what was read beside what the account holds: what is new, what is wrong, what a person must look at. */
+async function plan(sql: Sql, account: Account, input: StatementRows, { profile, reading, today }: Read): Promise<Plan> {
   const { lines, changed } = await placeLines(sql, account.id, reading.lines);
   const problems = [...reading.problems, ...changed].sort((a, b) => a.row - b.row);
   const stops: string[] = [];
@@ -262,7 +270,7 @@ export async function previewStatement(sql: Sql, deps: Deps, actor: Actor, accou
   assertTakesStatements(account);
   const input = takeRows(body);
   const before = await importedBefore(sql, account.id, input.rowsHash);
-  const p = await plan(sql, deps, account, input);
+  const p = await plan(sql, account, input, await readRows(sql, deps, account, input));
   const { reading: r } = p;
   const seen = p.lines.filter((l) => l.lineId).length;
   return {
@@ -279,21 +287,27 @@ export async function previewStatement(sql: Sql, deps: Deps, actor: Actor, accou
 }
 
 /**
- * Keep a statement that was checked. The same rows come again; everything is worked out again under
- * the company's lock and must agree with the check. The same rows twice give the first import back.
+ * Keep a statement that was checked. The same rows come again and are read again; what they add to
+ * the account is worked out under the company's lock, and must agree with the check. The same rows
+ * twice give the first import back.
  */
 export async function importStatement(sql: Sql, deps: Deps, actor: Actor, accountId: string, body: Record<string, unknown>) {
   assertCan(actor, 'banking', 'create');
   const account = await accountFor(sql, accountId);
   assertTakesStatements(account);
   const input = takeRows(body);
+  // Read before the lock, so that a large file never holds up the company's other work.
+  const read = (await importedBefore(sql, account.id, input.rowsHash)) ? null : await readRows(sql, deps, account, input);
+  const kept = read && rowsToKeep(input.rows, read.reading.headingsRow, read.profile.mapping, { phoneInReference: account.kind === 'mpesa' });
   await lockCompany(sql, actor.companyId);
   const before = await importedBefore(sql, account.id, input.rowsHash);
   if (before) return { already: true, import: (await readImport(sql, actor, before.id, false)).import };
+  if (!read) throw conflict('CHECK_AGAIN', 'This statement was withdrawn a moment ago. Check it again. Nothing was saved.');
+  if ((await latestProfile(sql, account.id))?.id !== read.profile.id) throw conflict('CHECK_AGAIN', 'Somebody changed how this file is read a moment ago. Check it again. Nothing was saved.');
   const { rows: recent } = await sql.query<{ n: number }>(`select count(*)::int as n from statement_imports where imported_by = $1::uuid and imported_at > now() - interval '1 hour'`, [actor.userId]);
   if (recent[0]!.n >= IMPORTS_PER_HOUR) throw tooMany(`You’ve imported ${IMPORTS_PER_HOUR} statements in the last hour. Wait a while and carry on. Nothing was saved.`);
 
-  const p = await plan(sql, deps, account, input);
+  const p = await plan(sql, account, input, read);
   if (p.problems.length) throw new ApiError(422, 'ROWS_NOT_READ', `${rowsWord(p.problems.length).replace('line', 'row')} can’t be read. Nothing was saved.`, { problems: p.problems.slice(0, 200) });
   if (p.stops.length) throw unprocessable('NOT_IMPORTED', `${p.stops[0]} Nothing was saved.`);
   if (body.digest !== p.digest) throw conflict('CHECK_AGAIN', 'Something changed since this statement was checked. Check it again. Nothing was saved.');
@@ -311,6 +325,7 @@ export async function importStatement(sql: Sql, deps: Deps, actor: Actor, accoun
        values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::int, $7, $8, $9::int, $10::int, $11::int, $12::int, $13::int, $14::date, $15::date, $16::bigint, $17::bigint, $18::uuid)`,
       [id, actor.companyId, account.id, p.profile.id, input.file.name, input.file.size, input.file.sha256, input.rowsHash, input.rows.length, lines.length, added.length, seen.length, r.leftOut.length,
         r.from, r.to, r.opening, r.closing, actor.userId]);
+    await sql.query(`insert into statement_import_rows (import_id, company_id, money_account_id, rows) values ($1::uuid, $2::uuid, $3::uuid, $4::jsonb)`, [id, actor.companyId, account.id, JSON.stringify(kept)]);
     await sql.query(
       `insert into statement_lines (company_id, money_account_id, import_id, position, row_no, line_date, value_date, line_time, amount_minor, balance_minor, description, reference, bank_id, payer_text, fingerprint, occurrence)
        select $2::uuid, $3::uuid, $4::uuid, x.p, x.n, x.d, x.v, x.h, x.a, x.b, x.t, x.r, x.k, x.w, repeat('0', 64), x.o
