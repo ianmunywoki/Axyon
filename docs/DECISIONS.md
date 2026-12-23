@@ -1483,7 +1483,7 @@ Collected from the five parts, without repeats. What this joining did is left ou
 
 ## 2026-12-23 · W2-00 shared ground
 
-The first part of wave 2 (design, section 2.3). Migration 0030. Every other wave 2 part starts from it.
+The first part of wave 2 (design, section 2.3). Migration 0030. Every other wave 2 part starts from it. Built on `axyon/w2-ground-pre`, from wave 1's head, before wave 1 merged.
 
 ### The plan (written before the code)
 
@@ -1520,3 +1520,52 @@ The first part of wave 2 (design, section 2.3). Migration 0030. Every other wave
 | `GET`, `POST /attachments` with `on` = client, invoice, quote, bill, supplier | as the table above |
 
 **Backfill**: one main contact for each client with a contact name or an email, FORCE on `clients` lifted inside the transaction as 0024 does, no temporary table. With an email and no name, the contact carries the client's own name and the client's `contact_name` stays empty, so nothing printed changes. A check stops the migration if any such client ends without its main contact.
+
+### What was built
+
+- **People at a client.** The "People" card on the client page: name, job title, email, phone, what they get, and which one is the main contact. Add, change, make main contact, archive. Each change is in the audit log.
+- **Files** on the client, invoice, quote, bill and supplier pages, with the same card as projects and deals. The command bar finds them and opens the record. The three limits (10 MB a file, 250 MB a person a day, 2 GB a company) count them like any other file.
+- **Journal source types**: 21 values in the check and in `SourceType`. Nothing posts `fx_revaluation`.
+- **Sample data**: two or three people at each of the sample company's twelve clients, added once.
+
+### Decided while building
+
+- **The mirror is a pair of database triggers, not code in the API.** Four places write clients today (the form, the import, a converted lead, the seed). One rule in the database covers them all, and any part that comes later.
+- **What the main contact gets, to start**: quotes, invoices and statements, which is what the client's one contact is sent today. Support requests are left off. Anyone added starts with nothing ticked. Nothing reads `gets` yet.
+- **A client with only a phone number gets no contact**, as the design says. Their first person takes that number unless given another, so it is not lost.
+- **The main contact is archived last.** While the client has others, someone else is chosen first. When the only person is archived, the client's contact name, email and phone go empty with them; the page says so before it happens.
+- **Archived is final.** Someone who comes back is added again, and the old row stays as the record.
+- **Someone who may add clients but not edit them** (Billing, Sales) can add people. They can't choose the main contact, because that changes where a client's invoices go. The contact that comes with a client they create is its main contact.
+- **A client's email can't be set to one that another of its people already has**: Axyon says who has it, and to make them the main contact.
+- **`PUT /clients/:id` now holds the client's row while it reads and writes it**, so saving the form can't write over a main contact chosen at the same moment.
+- **A file on a client, invoice, quote, bill or supplier is posted at once.** Drafts stay for comments and notes; the check on the table now names the three records that take them.
+- **The guard on files also refuses moving a file to another record**, though no role may write those columns today. SD-1 and DOC-1 will add grants near them.
+
+### Different from the design, section 2.3
+
+- The approval limit keys, their defaults, page and tests are left to `axyon/controls-pre` (decided 23 Dec).
+- The race-test CI job (C7) already exists. This part adds one file to it, `contacts.race.test.ts`.
+
+### Tests
+
+New: `w2-ground.test.ts` (people and files, by role, in the API and by direct SQL as the app role, and across companies), `upgrade-w2-ground.test.ts` (the backfill and its count check on a database at 0029, as an ordinary owner), `contacts.race.test.ts` (real PostgreSQL only). Extended: `upgrade-backfill.test.ts` (0030 changes no grant and no limit key), the access matrix (every new route and every new kind of file), `sample-data.test.ts`, the web's attachments test. In `attachments.test.ts`, the example of a record that takes no files was an invoice, which now does; it is a receipt now.
+
+@@COUNTS@@
+
+### For Ian
+
+- **Billing and Sales can add people to a client, but not choose the main contact.** Only someone who may edit clients can (you and the Accountant to start with), because the main contact's email is where invoices go.
+- **Anyone who sees an invoice, bill or client sees the files on it.** The Viewer role sees all three. Something only you should see does not belong there.
+
+### Not verified
+
+- Nothing was opened in a browser. The pages typecheck and build.
+- PostgreSQL 17 has not run this. On a scratch PostgreSQL 16, migration 0030 ran over 300 clients as an ordinary owner with no TEMP right, and the race tests passed. Everything else ran on PGlite.
+
+### Still to do
+
+- **Move onto main** once wave 1 has merged: branch `axyon/w2-ground` from the new main, `git cherry-pick` these commits, run the checks again, open the pull request.
+- **FX-4**, the part that first posts `fx_revaluation`, registers its rule with the ledger guard being built on `axyon/controls-pre` (its heading here will be "Adding a journal source type").
+- **SD-1** adds the foreign keys for `ticket_id` and `ticket_message_id`, their lines in the three `attachment_parent_*` functions (which say no until then), and decides how a file waits as a draft on a ticket.
+- **DOC-1** adds the `documents` area, the library's pages, `library` to the API's list of what a file can be on, and re-creates `guard_attachment_update` next.
+- Bringing in more than one contact for each client from a file; one place to see every file under a client (its invoices' and quotes' files are on their own pages).
