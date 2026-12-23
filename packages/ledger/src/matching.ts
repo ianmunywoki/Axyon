@@ -1,0 +1,147 @@
+import { fromBooks, fromReversals, fromSettlements, fromTransfers, namesCustomer } from './matching/books.js';
+import { fromBills, fromCharges, fromInvoices } from './matching/documents.js';
+import { prepare, type Prepared } from './matching/prepare.js';
+import { compareDrafts, hold, read, type Control, type Draft } from './matching/reading.js';
+import type { MatchContext, MatchLine, MatchNote, MatchReason, MatchResult } from './matching/types.js';
+
+export * from './matching/types.js';
+export { MAX_CANDIDATES } from './matching/prepare.js';
+export { MAX_BLIND_SETS, MAX_SET_INVOICES } from './matching/amounts.js';
+export { PAYOUT_WORKING_DAYS, WINDOW_DAYS } from './matching/reading.js';
+export { MAX_SETS_SHOWN } from './matching/documents.js';
+export { REVERSAL_DAYS } from './matching/books.js';
+export { MAX_TEXT, memoryPattern } from './matching/text.js';
+
+/**
+ * The matching engine (Gate 2 design, 5.6 and 5.7): what a statement line or an arrival probably is,
+ * how sure that is, and why. PURE: no database, no clock, no network, no randomness. It suggests and
+ * does nothing else. What a level is allowed to do is decided by whoever calls it (G2-12): only
+ * Certain may link by itself, and linking posts nothing.
+ *
+ * The order of the questions matters more than any score, because the costly mistake is counting the
+ * same money twice: is it already in the books; is it our own money moving; is it a reversal; and
+ * only then, which invoice.
+ *
+ * CERTAIN has two doors and no others (fromBooks and fromSettlements say exactly when): a reference
+ * the books already hold with the same amount, or the net of a booked Paystack payout. Both point
+ * at an entry that exists. No invoice, bill, transfer, charge or reversal is ever Certain.
+ *
+ * Ties: level, then kind in the order above, then amount before name, then nearness in days, then
+ * date, then id. The caller's own order never matters.
+ */
+
+/** The most suggestions given for one line. */
+export const MAX_SUGGESTIONS = 10;
+
+export interface Matcher {
+  suggest(line: MatchLine): MatchResult;
+  suggestForAll(lines: readonly MatchLine[]): MatchResult[];
+}
+
+const NOTHING: Control = { taken: new Set(), contested: new Set() };
+
+/** Reads the candidates once, for any number of lines. */
+export function createMatcher(context: MatchContext): Matcher {
+  const p = prepare(context);
+  const suggest = (line: MatchLine) => finish(consider(line, p, NOTHING));
+  return { suggest, suggestForAll: (lines) => forAll(lines, p) };
+}
+
+/** One line on its own. For a whole statement use suggestForAll, which notices two lines wanting the same thing. */
+export function suggestMatches(line: MatchLine, context: MatchContext): MatchResult {
+  return createMatcher(context).suggest(line);
+}
+
+/** Every line of a statement, answered together, in the order given. */
+export function suggestForAll(lines: readonly MatchLine[], context: MatchContext): MatchResult[] {
+  return createMatcher(context).suggestForAll(lines);
+}
+
+interface Considered {
+  line: MatchLine;
+  drafts: Draft[];
+  withheld: MatchResult['invoicesWithheld'];
+  notes: Set<MatchNote>;
+}
+
+function consider(line: MatchLine, p: Prepared, control: Control): Considered {
+  const r = read(line, p);
+  const notes = new Set<MatchNote>();
+  if (r.cut) notes.add('text_cut');
+  if (p.cut) notes.add('candidates_cut');
+  const done = (drafts: Draft[], withheld: MatchResult['invoicesWithheld']): Considered => ({ line, drafts, withheld: r.moneyIn ? withheld : null, notes });
+  const holdAll = (drafts: Draft[], reason: MatchReason) => drafts.forEach((d) => hold(d, reason));
+
+  // 1. Already in the books? A booked payout is both an entry and a settlement: the settlement says more.
+  const payouts = fromSettlements(r, p, control);
+  const paidOut = new Set(payouts.flatMap((d) => d.claims));
+  const books = fromBooks(r, p, control);
+  const proven = books.find((d) => d.level === 'certain');
+  if (proven) return done([proven], 'already_recorded');
+  const entries = books.filter((d) => !d.claims.every((c) => paidOut.has(c)));
+  if (payouts.length && entries.length) {
+    holdAll(payouts, { code: 'may_be_recorded_already' });
+    holdAll(entries, { code: 'may_be_own_money' });
+  }
+  const payout = payouts.find((d) => d.level === 'certain');
+  if (payout) return done([payout], 'own_money');
+  if (entries.some((d) => d.level === 'strong')) return done(entries, 'already_recorded');
+  // The reference is ours but the amount is not: the money is in the books, in some form.
+  const held = entries.some((d) => d.reasons.some((x) => x.code === 'reference_held'));
+  const sameAmount = entries.some((d) => d.reasons.some((x) => x.code === 'same_amount'));
+
+  // 2 and 3. Our own money moving, or money going back.
+  const moves = payouts.length ? payouts : fromTransfers(r, p, control);
+  const reversals = fromReversals(r, p, control);
+  if (entries.length) {
+    holdAll(moves, { code: 'may_be_recorded_already' });
+    holdAll(reversals, { code: 'may_be_recorded_already' });
+  }
+  if (moves.length && reversals.length) holdAll(moves, { code: 'says_reversal', word: r.reversalWord ?? '' });
+  const first = [...entries, ...moves, ...reversals];
+
+  // 5. Money out.
+  if (!r.moneyIn) {
+    const out = [...fromCharges(r, p, control), ...(held || reversals.length ? [] : fromBills(r, p, control))];
+    if (sameAmount) holdAll(out, { code: 'may_be_recorded_already' });
+    if (moves.length) holdAll(out, { code: 'may_be_own_money' });
+    return done([...first, ...out], null);
+  }
+
+  // 4. Which invoice? Not asked when the money is ours, going back, or in the books by its reference.
+  if (reversals.length) return done(first, 'reversal');
+  if (held) return done(first, 'already_recorded');
+  if (moves.length && !namesCustomer(r)) return done(first, 'own_money');
+  const invoices = fromInvoices(r, p, control, notes);
+  if (entries.length) holdAll(invoices, { code: 'may_be_recorded_already' });
+  if (moves.length) holdAll(invoices, { code: 'may_be_own_money' });
+  if (r.reversalWord) holdAll(invoices, { code: 'says_reversal', word: r.reversalWord });
+  return done([...first, ...invoices], null);
+}
+
+function finish({ line, drafts, withheld, notes }: Considered): MatchResult {
+  const sorted = [...drafts].sort(compareDrafts);
+  if (sorted.length > MAX_SUGGESTIONS) notes.add('more_suggestions');
+  const suggestions = sorted.slice(0, MAX_SUGGESTIONS).map(({ key, level, target, reasons, toRaise }) => ({ key, level, target, reasons, toRaise }));
+  return { lineId: line.id, level: suggestions[0]?.level ?? 'none', suggestions, invoicesWithheld: withheld, notes: [...notes].sort() };
+}
+
+/**
+ * Lines compete. An entry that exactly one line proves belongs to that line, and the others are
+ * asked again without it. Anything Strong or better that two lines still want is Possible for both:
+ * the same line twice in a file can never be linked twice, or confirmed twice in one click.
+ */
+function forAll(lines: readonly MatchLine[], p: Prepared): MatchResult[] {
+  const claimsOf = (all: readonly Considered[], levels: readonly string[]) => {
+    const count = new Map<string, number>();
+    for (const c of all) for (const k of new Set(c.drafts.filter((d) => levels.includes(d.level)).flatMap((d) => d.claims))) count.set(k, (count.get(k) ?? 0) + 1);
+    return count;
+  };
+  const first = lines.map((line) => consider(line, p, NOTHING));
+  const taken = new Set([...claimsOf(first, ['certain'])].filter(([, n]) => n === 1).map(([k]) => k));
+  const settled = (c: Considered) => c.drafts.some((d) => d.level === 'certain' && d.claims.every((k) => taken.has(k)));
+  const second = first.map((c) => (settled(c) || !taken.size ? c : consider(c.line, p, { taken, contested: new Set() })));
+  const contested = new Set([...claimsOf(second, ['certain', 'strong'])].filter(([, n]) => n > 1).map(([k]) => k));
+  return second.map((c) => finish(contested.size && c.drafts.some((d) => d.claims.some((k) => contested.has(k)))
+    ? consider(c.line, p, { taken: settled(c) ? new Set() : taken, contested }) : c));
+}

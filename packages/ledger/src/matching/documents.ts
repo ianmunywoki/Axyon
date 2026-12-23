@@ -1,0 +1,237 @@
+import { clientSums, explain, setsFor, sharesOf, shortByCharge, MAX_SET_INVOICES, type Explained, type InvoiceSet, type OpenInvoice } from './amounts.js';
+import { daysBetween } from './days.js';
+import { amountKey, clientKey, exactInvoices, type Prepared } from './prepare.js';
+import { claim, hold, settle, type Control, type Draft, type Reading } from './reading.js';
+import { memoryPattern } from './text.js';
+import type { MatchNote, MatchReason } from './types.js';
+
+/** Sets shown for one line. */
+export const MAX_SETS_SHOWN = 5;
+/** A known client's open invoices listed when only the name fits. */
+const NAME_ONLY = 5;
+
+type Payer = 'agrees' | 'blank' | 'differs';
+
+const absent = <T>(list: (T | false | null)[]): T[] => list.filter((x): x is T => Boolean(x));
+
+/* ---------------------------------------------------------- 4. Which invoice? */
+
+export function fromInvoices(r: Reading, p: Prepared, control: Control, notes: Set<MatchNote>): Draft[] {
+  const { line } = r;
+  const n = r.invoices;
+  const exact = exactInvoices(p, line.currency, line.amount);
+  const exactIds = new Set(exact.map((o) => o.inv.id));
+  // Another client's name in the text counts against an invoice; no name at all counts neither way.
+  const payerFor = (clientId: string): Payer => (r.clients.has(clientId) ? 'agrees' : r.clients.size || r.payerNamed ? 'differs' : 'blank');
+  const known = new Set([...r.clients.keys(), ...(r.learned ? [r.learned] : [])]);
+
+  const drafts: Draft[] = [];
+  const singles = new Set<string>([...exactIds, ...n.full, ...n.cut, ...n.lastFour, ...n.short, ...n.nearly]);
+  const knownWithExact = new Set(exact.map((o) => o.inv.clientId));
+  const nameOnly = new Set<string>();
+  for (const client of known) {
+    if (knownWithExact.has(client)) continue;
+    for (const o of (p.byClient.get(clientKey(client, line.currency)) ?? []).slice(0, NAME_ONLY)) {
+      if (!singles.has(o.inv.id)) nameOnly.add(o.inv.id);
+      singles.add(o.inv.id);
+    }
+  }
+
+  for (const id of singles) {
+    const open = p.invoices.get(id)!;
+    const { inv } = open;
+    const named = n.full.has(id);
+    const form = named ? 'full' : n.cut.has(id) ? 'cut' : n.lastFour.has(id) ? 'last_four' : n.short.has(id) ? 'short' : n.nearly.has(id) ? 'nearly' : null;
+    const payer = payerFor(inv.clientId);
+    if (inv.currency !== line.currency) {
+      if (named) drafts.push(otherCurrency(r, p, control, open));
+      continue;
+    }
+    let x: Explained = explain(line.amount, inv, open.expected);
+    if (!x.exact && (r.account.kind === 'bank' || r.account.kind === 'wise') && (named || known.has(inv.clientId))) {
+      x = shortByCharge(line.amount, inv, open.expected, p.cap(line.currency)) ?? x;
+    }
+    // Four stray digits, or a bare "1023", are only worth showing beside an amount or a name that also fits.
+    if (!x.exact && !named && form !== 'cut' && form !== 'nearly' && !known.has(inv.clientId)) continue;
+
+    const contradicted = !named && (n.full.size > 0 || n.others.length > 0) && !(form === 'cut' && !n.full.size);
+    let level: Draft['level'] = 'possible';
+    if (x.exact) {
+      const alone = exact.length === 1;
+      if (named) level = alone && n.full.size === 1 ? 'strong' : [...n.full].filter((f) => exactIds.has(f)).length === 1 ? 'likely' : 'possible';
+      else if (alone && payer !== 'differs' && !contradicted) level = 'likely';
+      else if (!alone && form === 'cut' && n.cut.size === 1 && !contradicted) level = 'likely';
+    } else if (named && n.full.size === 1) level = 'likely';
+
+    const early = daysBetween(line.date, inv.issueDate);
+    if (early > 0 && level === 'strong') level = 'likely';
+
+    const reasons = absent<MatchReason>([
+      ...amountReasons(x),
+      form && { code: 'number_in_text', number: inv.number, form },
+      contradicted && n.others.length > 0 && { code: 'other_number_in_text', seen: n.others[0]! },
+      contradicted && n.full.size > 0 && { code: 'text_says_otherwise' },
+      payer === 'agrees' ? { code: 'payer_name', name: inv.clientName } : { code: payer === 'blank' ? 'payer_blank' : 'payer_differs' },
+      r.learned === inv.clientId && { code: 'payer_learned' },
+      Boolean(line.phoneLast3) && /^[0-9]{3}$/.test(line.phoneLast3!) && line.phoneLast3 === inv.clientPhoneLast3 && { code: 'phone_ending', last3: line.phoneLast3! },
+      early > 0 ? { code: 'before_issue_date', days: early } : { code: 'days_from_due', days: daysBetween(inv.dueDate, line.date) },
+      exact.length > 1 && x.exact && { code: 'several_fit', count: exact.length },
+    ]);
+    const d: Draft = {
+      key: `invoice:${id}`, level,
+      target: { kind: 'invoice', invoiceId: id, payment: x.payment, creditFirst: early > 0 }, reasons,
+      toRaise: level === 'strong' ? ['entry_in_books'] : absent([
+        !named && 'invoice_number_in_text', !x.exact && 'exact_amount', x.exact && payer === 'differs' && !named && 'payer_known',
+        ((x.exact && exact.length > 1) || n.full.size > 1) && 'only_one_that_fits', early > 0 && 'person_decides',
+      ]),
+      claims: [claim.invoice(id)],
+      rank: [4, x.exact ? 0 : 1, named ? 0 : form ? 1 : 2, payer === 'agrees' ? 0 : payer === 'blank' ? 1 : 2, nameOnly.has(id) ? 1 : 0, Math.abs(daysBetween(inv.dueDate, line.date)), inv.dueDate],
+    };
+    drafts.push(settle(d, r, p, control));
+  }
+
+  // One invoice named in full and paid exactly leaves nothing for a set to explain.
+  if (!drafts.some((d) => d.level === 'strong')) drafts.push(...fromSets(r, p, control, notes, known));
+  raiseByMemory(r, p, drafts, exact.length);
+  return drafts;
+}
+
+function amountReasons(x: Explained): MatchReason[] {
+  const { payment } = x;
+  if (x.exact || payment.variant === 'full_less_charge') return [{ code: 'amount_variant', variant: payment.variant, expected: x.expected, difference: x.difference }];
+  return [payment.toCredit > 0 ? { code: 'more_than_owed', owed: x.expected, over: payment.toCredit } : { code: 'part_amount', owed: x.expected, leaves: payment.leaves }];
+}
+
+/** KES for a USD invoice, or the reverse: the engine holds no rate, so a person says what it settles. */
+function otherCurrency(r: Reading, p: Prepared, control: Control, { inv }: OpenInvoice): Draft {
+  return settle({
+    key: `invoice:${inv.id}`, level: 'possible',
+    target: { kind: 'invoice', invoiceId: inv.id, payment: null, creditFirst: r.line.date < inv.issueDate },
+    reasons: [{ code: 'number_in_text', number: inv.number, form: 'full' }, { code: 'currency_differs', line: r.line.currency, invoice: inv.currency }],
+    toRaise: ['person_decides'], claims: [claim.invoice(inv.id)], rank: [4, 1, 0, 0, 0, 0, inv.dueDate],
+  }, r, p, control);
+}
+
+/**
+ * Several invoices of ONE client that add up to the amount. The clients the text names, or whose
+ * invoices it names, are searched; when it names nobody, every client within the ceiling.
+ */
+function fromSets(r: Reading, p: Prepared, control: Control, notes: Set<MatchNote>, known: ReadonlySet<string>): Draft[] {
+  const { line } = r;
+  const clients = new Set([...known, ...[...r.invoices.full].map((id) => p.invoices.get(id)!.inv.clientId)]);
+  let sets: InvoiceSet[] = [];
+  if (clients.size) {
+    for (const c of clients) {
+      const key = clientKey(c, line.currency);
+      if ((p.byClient.get(key)?.length ?? 0) > MAX_SET_INVOICES) notes.add('sets_oldest_first');
+      sets.push(...setsFor(line.amount, line.currency, p.sumsOf(key), 200));
+    }
+    // More than twelve open, but the text says which: those are tried together whatever their age.
+    if (r.invoices.full.size > 1 && r.invoices.full.size <= MAX_SET_INVOICES) {
+      const named = [...r.invoices.full].map((id) => p.invoices.get(id)!).filter((o) => o.inv.currency === line.currency)
+        .sort((a, b) => daysBetween(b.inv.issueDate, a.inv.issueDate) || (a.inv.id < b.inv.id ? -1 : 1));
+      if (new Set(named.map((o) => o.inv.clientId)).size === 1) sets.push(...setsFor(line.amount, line.currency, clientSums(named), 200));
+    }
+  } else {
+    const blind = p.blind(line.currency);
+    if (blind.limited) notes.add('sets_limited');
+    sets = setsFor(line.amount, line.currency, blind.sums, 200);
+  }
+  const unique = new Map<string, InvoiceSet>();
+  for (const s of sets) {
+    const key = `invoices:${s.members.map((m) => m.inv.id).sort().join('+')}`;
+    if (!unique.has(key)) unique.set(key, s);
+  }
+  if (unique.size > MAX_SETS_SHOWN) notes.add('more_suggestions');
+  const allNamed = (s: InvoiceSet) => r.invoices.full.size === s.members.length && s.members.every((m) => r.invoices.full.has(m.inv.id));
+  const drafts = [...unique].map(([key, s]): Draft => {
+    const clientId = s.members[0]!.inv.clientId;
+    const named = allNamed(s);
+    const creditFirst = s.members.some((m) => m.inv.issueDate > line.date);
+    const d: Draft = {
+      key, level: named ? 'likely' : 'possible',
+      target: { kind: 'invoices', clientId, payments: sharesOf(s, line.amount), creditFirst },
+      reasons: absent<MatchReason>([
+        { code: 'set_adds_up', count: s.members.length, expected: s.expected, difference: line.amount - s.expected },
+        ...s.members.filter((m) => r.invoices.full.has(m.inv.id)).map((m) => ({ code: 'number_in_text' as const, number: m.inv.number, form: 'full' as const })),
+        r.clients.has(clientId) && { code: 'payer_name', name: s.members[0]!.inv.clientName },
+        r.learned === clientId && { code: 'payer_learned' },
+        unique.size > 1 && { code: 'several_fit', count: unique.size },
+      ]),
+      toRaise: absent([!named && 'invoice_number_in_text', unique.size > 1 && 'only_one_that_fits', 'person_decides']),
+      claims: s.members.map((m) => claim.invoice(m.inv.id)),
+      rank: [5, named ? 0 : 1, s.members.length, s.members[0]!.inv.issueDate, key],
+    };
+    return settle(d, r, p, control);
+  });
+  return drafts.sort((a, b) => Number(a.level === 'possible') - Number(b.level === 'possible') || a.target.kind === b.target.kind && cmpRank(a, b) || 0).slice(0, MAX_SETS_SHOWN);
+}
+
+function cmpRank(a: Draft, b: Draft): number {
+  return (a.rank[2] as number) - (b.rank[2] as number) || (String(a.rank[3]) + a.key < String(b.rank[3]) + b.key ? -1 : 1);
+}
+
+/**
+ * "This payer pays for client Y" lifts ONE suggestion by ONE level, never to Certain, and only when
+ * it stands alone: two invoices of the same amount stay choices whoever paid. Strong is one click,
+ * so memory lifts to it only an exact amount for an invoice already issued.
+ */
+function raiseByMemory(r: Reading, p: Prepared, drafts: Draft[], exactCount: number): void {
+  if (!r.learned || r.repeats || p.cut || r.invoices.others.length) return;
+  if ([...r.clients.keys()].some((c) => c !== r.learned)) return;
+  const best = drafts.some((d) => d.level === 'likely') ? 'likely' : 'possible';
+  const at = drafts.filter((d) => d.level === best);
+  const d = at[0];
+  if (at.length !== 1 || !d || exactCount > 1 || d.level === 'strong') return;
+  if (d.reasons.some((x) => x.code === 'another_line_fits_too' || x.code === 'text_says_otherwise')) return;
+  const t = d.target;
+  const client = t.kind === 'invoices' ? t.clientId : t.kind === 'invoice' ? t.payment?.clientId : null;
+  if (client !== r.learned) return;
+  if (best === 'likely') {
+    if (t.kind !== 'invoice' || t.creditFirst || exactCount !== 1 || t.payment!.variant === 'full_less_charge' || t.payment!.leaves || t.payment!.toCredit) return;
+    d.level = 'strong';
+    d.toRaise = ['entry_in_books'];
+  } else d.level = 'likely';
+  d.reasons.push({ code: 'raised_by_memory', from: best });
+}
+
+/* -------------------------------------------------------------- 5. Money out */
+
+/** A charge people booked before with the same words on the same account. */
+export function fromCharges(r: Reading, p: Prepared, control: Control): Draft[] {
+  if (r.moneyIn) return [];
+  const known = p.charges.get(`${r.account.id}\n${memoryPattern(r.line.description)}`);
+  if (!known) return [];
+  const d: Draft = {
+    key: `charge:${known.pattern}`, level: 'likely', target: { kind: 'charge', pattern: known.pattern },
+    reasons: [{ code: 'charge_as_before', pattern: known.pattern }], toRaise: ['person_decides'], claims: [], rank: [6, known.pattern],
+  };
+  if (known.largest !== null && -r.line.amount > known.largest * 2) hold(d, { code: 'charge_unusual_amount', largest: known.largest });
+  return [settle(d, r, p, control)];
+}
+
+/** A bill that is still to be recorded as paid. At most Likely: paying it needs its own approval. */
+export function fromBills(r: Reading, p: Prepared, control: Control): Draft[] {
+  if (r.moneyIn) return [];
+  const { line } = r;
+  const same = p.billsByAmount.get(amountKey('', line.currency, -line.amount)) ?? [];
+  const named = [...r.bills.full].map((id) => p.bills.get(id)!).filter((b) => b.currency === line.currency && !same.includes(b));
+  return [...same, ...named].map((b) => {
+    const exact = b.toPay === -line.amount;
+    const byNumber = r.bills.full.has(b.id);
+    const byName = r.suppliers.has(b.id);
+    const d: Draft = {
+      key: `bill:${b.id}`, level: exact && same.length === 1 && (byNumber || byName) ? 'likely' : 'possible', target: { kind: 'bill', billId: b.id },
+      reasons: absent<MatchReason>([
+        exact ? { code: 'same_amount', amount: line.amount, currency: line.currency } : { code: 'amount_differs', expected: -b.toPay, difference: line.amount + b.toPay },
+        byNumber && { code: 'number_in_text', number: b.number!, form: 'full' },
+        byName && { code: 'payer_name', name: b.supplierName },
+        { code: 'days_from_due', days: daysBetween(b.dueDate, line.date) },
+        exact && same.length > 1 && { code: 'several_fit', count: same.length },
+      ]),
+      toRaise: absent([!exact && 'exact_amount', !byNumber && 'invoice_number_in_text', exact && same.length > 1 && 'only_one_that_fits', 'person_decides']),
+      claims: [claim.bill(b.id)], rank: [5, exact ? 0 : 1, byNumber ? 0 : 1, byName ? 0 : 1, Math.abs(daysBetween(b.dueDate, line.date)), b.dueDate],
+    };
+    return settle(d, r, p, control);
+  });
+}

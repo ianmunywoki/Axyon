@@ -1,0 +1,228 @@
+import { daysBetween, workingDaysApart } from './days.js';
+import { amountKey, isGenericMpesa, type BookItem, type Hint, type Prepared } from './prepare.js';
+import { PAYOUT_WORKING_DAYS, WINDOW_DAYS, claim, hold, isProof, settle, type Control, type Draft, type Reading } from './reading.js';
+import { compact, hasDigit, hasLetter, isDigits, nearlySame } from './text.js';
+import type { EarlierMoney, MatchReason, MirrorLine } from './types.js';
+
+/** How far back a line that only says "REVERSAL" may look for the money it takes back. */
+export const REVERSAL_DAYS = 60;
+/** The most candidates of one kind listed for one line, before the overall cut. */
+const LISTED = 8;
+
+const apart = (a: string, b: string) => Math.abs(daysBetween(a, b));
+
+/** The text names an open invoice, or a client, or a payer somebody taught Axyon. */
+export const namesCustomer = (r: Reading): boolean => r.invoices.full.size > 0 || r.clients.size > 0 || r.learned !== null;
+
+/* ------------------------------------------ 1. Is this already in the books? */
+
+/**
+ * Looks at the entries on the line's own account.
+ *
+ * CERTAIN here means all of: the line carries a reference the books hold for exactly one movement;
+ * the amount is the same to the cent, in the same direction, currency and account; the reference is
+ * long enough not to be chance; a bank's own reference is also within the date window, because banks
+ * reuse them (a standing order carries the same one each month); and nothing says otherwise (a
+ * reversal word, the same reference already matched, another line wanting the same entry).
+ */
+export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
+  const { line } = r;
+  const usable = (i: BookItem) => i.moneyAccountId === line.moneyAccountId && i.currency === line.currency
+    && Math.sign(i.amount) === Math.sign(line.amount) && !i.ids.some((id) => control.taken.has(claim.entry(id)));
+
+  const hits = new Map<BookItem, { value: string; where: 'column' | 'text'; bank: boolean; proof: boolean }>();
+  for (const ref of r.refs) {
+    for (const item of p.booksByRef.get(ref.value) ?? []) {
+      if (usable(item) && item.refs.some((x) => x.scope === ref.scope && x.value === ref.value) && !hits.get(item)?.proof) {
+        hits.set(item, { value: ref.value, where: 'column', bank: ref.scope.startsWith('bank:'), proof: isProof(ref) });
+      }
+    }
+  }
+  for (const said of r.said) {
+    // In free text a reference must be longer: eight characters, or ten when it is digits only (a date is eight).
+    if (said.length < 8 || !hasDigit(said) || (isDigits(said) && said.length < 10)) continue;
+    for (const item of p.booksByRef.get(said) ?? []) {
+      if (!usable(item) || hits.get(item)?.proof) continue;
+      hits.set(item, { value: said, where: 'text', bank: item.refs.filter((x) => x.value === said).every((x) => x.scope.startsWith('bank:')), proof: true });
+    }
+  }
+
+  const drafts: Draft[] = [];
+  const draft = (item: BookItem, level: Draft['level'], reasons: MatchReason[]): Draft => {
+    const d: Draft = {
+      key: `entry:${item.ids.join('+')}`, level, target: { kind: 'entry', entryIds: [...item.ids] }, reasons,
+      toRaise: level === 'certain' ? [] : ['reference_in_books'],
+      claims: item.ids.map(claim.entry), rank: [0, item.amount === line.amount ? 0 : 1, apart(line.date, item.date), item.date],
+    };
+    drafts.push(settle(d, r, p, control));
+    return d;
+  };
+
+  if (hits.size) {
+    for (const [item, hit] of [...hits].slice(0, LISTED)) {
+      const days = apart(line.date, item.date);
+      const reasons: MatchReason[] = [hit.proof ? { code: 'reference_held', reference: hit.value, where: hit.where } : { code: 'reference_short', reference: hit.value }];
+      if (item.amount !== line.amount) {
+        const d = draft(item, 'possible', [...reasons, { code: 'amount_differs', expected: item.amount, difference: line.amount - item.amount }]);
+        d.toRaise = ['exact_amount'];
+        continue;
+      }
+      const near = !hit.bank || days <= WINDOW_DAYS[r.account.kind];
+      reasons.push({ code: 'same_amount', amount: line.amount, currency: line.currency }, near ? { code: 'days_apart', days } : { code: 'outside_window', days });
+      const d = draft(item, hit.proof && near && !r.reversalWord ? 'certain' : 'strong', reasons);
+      if (hits.size > 1) hold(d, { code: 'several_fit', count: hits.size });
+      if (d.level === 'strong') {
+        if (!near) d.toRaise = ['day_in_window'];
+        if (r.reversalWord) d.reasons.push({ code: 'says_reversal', word: r.reversalWord });
+      }
+    }
+    return drafts;
+  }
+
+  const codes = r.refs.filter((x) => x.scope === 'mpesa').map((x) => x.value);
+  // An M-Pesa code in a bank's narration: ten letters and digits, starting with a letter. Other references look like that too.
+  const maybeCodes = r.fields.flatMap((f) => f.words).filter((w) => w.length === 10 && hasDigit(w) && hasLetter(w[0]!));
+  const fits: { item: BookItem; days: number; payout: boolean; doubt: MatchReason | null }[] = [];
+  for (const item of p.booksByAmount.get(amountKey(line.moneyAccountId, line.currency, line.amount)) ?? []) {
+    if (!usable(item)) continue;
+    const payout = item.kind === 'settlement';
+    const days = payout ? workingDaysApart(line.date, item.date) : apart(line.date, item.date);
+    if (days > (payout ? PAYOUT_WORKING_DAYS : WINDOW_DAYS[r.account.kind])) continue;
+    let doubt: MatchReason | null = null;
+    const held = item.refs.filter((x) => x.scope === 'mpesa').map((x) => x.value);
+    if (held.length && (codes.length || maybeCodes.length)) {
+      const slip = held.flatMap((h) => [...codes, ...maybeCodes].filter((c) => nearlySame(h, c)).map((c) => ({ h, c })))[0];
+      if (slip) doubt = { code: 'reference_nearly', reference: slip.h, seen: slip.c };
+      // Two different M-Pesa codes are two different payments, whatever the amount.
+      else if (codes.length) continue;
+      else doubt = { code: 'text_says_otherwise' };
+    }
+    const numbers = [...r.invoices.full].map((id) => compact(p.invoices.get(id)!.inv.number));
+    if (numbers.length && !numbers.some((n) => item.invoices.has(n))) doubt ??= { code: 'text_says_otherwise' };
+    if (r.clients.size && item.clients.size && ![...r.clients.keys()].some((c) => item.clients.has(c))) doubt ??= { code: 'text_says_otherwise' };
+    if (r.reversalWord) doubt ??= { code: 'says_reversal', word: r.reversalWord };
+    fits.push({ item, days, payout, doubt });
+  }
+  for (const { item, days, payout, doubt } of fits.sort((a, b) => a.days - b.days).slice(0, LISTED)) {
+    const d = draft(item, 'strong', [{ code: 'same_amount', amount: line.amount, currency: line.currency }, { code: payout ? 'working_days_apart' : 'days_apart', days }]);
+    if (doubt) hold(d, doubt);
+    if (fits.length > 1) hold(d, { code: 'several_fit', count: fits.length });
+  }
+  return drafts;
+}
+
+/* --------------------------------------------- 2. Is this our own money moving? */
+
+/** A Paystack payout whose net is this amount. CERTAIN when it is booked, the only one, and nothing disagrees. */
+export function fromSettlements(r: Reading, p: Prepared, control: Control): Draft[] {
+  const { line } = r;
+  if (!r.moneyIn) return [];
+  const near = (p.settlements.get(amountKey(line.moneyAccountId, line.currency, line.amount)) ?? [])
+    .filter((s) => !control.taken.has(claim.settlement(s.id)) && !s.entryIds.some((id) => control.taken.has(claim.entry(id))))
+    .map((s) => ({ s, days: workingDaysApart(line.date, s.date) }))
+    .filter((x) => x.days <= PAYOUT_WORKING_DAYS);
+  return near.slice(0, LISTED).map(({ s, days }) => {
+    const deductions = s.deductions ?? 0;
+    const off = s.gross - s.fee - deductions - s.net;
+    const booked = s.entryIds.length > 0;
+    const d: Draft = {
+      key: `settlement:${s.id}`, level: booked ? 'certain' : 'strong',
+      target: { kind: 'settlement', settlementId: s.id, entryIds: [...s.entryIds] },
+      reasons: [{ code: 'settlement_net', gross: s.gross, fee: s.fee, deductions, net: s.net }, { code: 'working_days_apart', days }],
+      toRaise: booked ? [] : ['settlement_booked'],
+      claims: [claim.settlement(s.id), ...s.entryIds.map(claim.entry)], rank: [1, 0, days, s.date],
+    };
+    if (!booked) d.reasons.push({ code: 'settlement_not_booked' });
+    settle(d, r, p, control);
+    if (off !== 0) hold(d, { code: 'settlement_figures_differ', difference: off });
+    if (near.length > 1) hold(d, { code: 'several_fit', count: near.length });
+    if (namesCustomer(r)) hold(d, { code: 'text_says_otherwise' });
+    if (r.reversalWord) hold(d, { code: 'says_reversal', word: r.reversalWord });
+    return d;
+  });
+}
+
+function hintIn(r: Reading, p: Prepared, h: Hint): boolean {
+  if (h.account.id === r.account.id || !r.said.has(h.text)) return false;
+  // Paystack only ever pays out.
+  if (h.account.kind === 'paystack' && !r.moneyIn) return false;
+  // Every client's M-Pesa payment says MPESA. Only the company's own number beside it makes it ours.
+  if (isGenericMpesa(h.text)) return r.said.has(p.shortCodes.get(h.account.id) ?? '-');
+  // "Wise Owl Tutors" is a client, not our Wise account.
+  for (const name of [...r.clients.values(), ...r.suppliers.values()]) if (name.includes(h.text)) return false;
+  return true;
+}
+
+/** A move between two of the company's accounts: its words in the text, the other half on the other account, or both. */
+export function fromTransfers(r: Reading, p: Prepared, control: Control): Draft[] {
+  const { line } = r;
+  const hinted = new Map<string, Hint>();
+  for (const h of p.hints) if (!hinted.has(h.account.id) && hintIn(r, p, h)) hinted.set(h.account.id, h);
+  const mirrors: { m: MirrorLine; days: number }[] = [];
+  for (const m of p.mirrors.get(amountKey('', line.currency, -line.amount)) ?? []) {
+    const other = p.accounts.get(m.moneyAccountId);
+    if (!other || other.id === r.account.id || control.taken.has(claim.mirror(m.id))) continue;
+    const days = apart(line.date, m.date);
+    if (days <= Math.max(WINDOW_DAYS[other.kind], WINDOW_DAYS[r.account.kind])) mirrors.push({ m, days });
+  }
+  const drafts: Draft[] = [];
+  const add = (accountId: string, mirror: { m: MirrorLine; days: number } | null) => {
+    const hint = hinted.get(accountId);
+    const reasons: MatchReason[] = [];
+    if (hint) reasons.push({ code: 'own_account_words', word: hint.word });
+    if (mirror) reasons.push({ code: 'same_amount', amount: line.amount, currency: line.currency }, { code: 'mirror_line', days: mirror.days });
+    const d: Draft = {
+      key: `transfer:${accountId}${mirror ? `:${mirror.m.id}` : ''}`, level: hint && mirror ? 'strong' : 'likely',
+      target: { kind: 'transfer', moneyAccountId: accountId, mirrorLineId: mirror?.m.id ?? null }, reasons,
+      toRaise: hint && mirror ? ['entry_in_books'] : [hint ? 'mirror_line' : 'own_account_words'],
+      claims: mirror ? [claim.mirror(mirror.m.id)] : [], rank: [2, hint ? 0 : 1, mirror?.days ?? 99, accountId],
+    };
+    settle(d, r, p, control);
+    if (r.moneyIn ? namesCustomer(r) : r.bills.full.size > 0 || r.suppliers.size > 0) hold(d, { code: 'text_says_otherwise' });
+    drafts.push(d);
+  };
+  for (const x of mirrors.slice(0, LISTED)) add(x.m.moneyAccountId, x);
+  for (const id of hinted.keys()) if (!mirrors.some((x) => x.m.moneyAccountId === id)) add(id, null);
+  if (drafts.length > 1) for (const d of drafts) hold(d, { code: 'several_fit', count: drafts.length });
+  return drafts;
+}
+
+/* ----------------------------------------------------- 3. Is this a reversal? */
+
+/** Never Certain: taking a payment back posts entries, so a person confirms it. */
+export function fromReversals(r: Reading, p: Prepared, control: Control): Draft[] {
+  const { line } = r;
+  const takesBack = (e: EarlierMoney) => e.moneyAccountId === line.moneyAccountId && e.currency === line.currency && e.id !== line.id
+    && Math.sign(e.amount) === -Math.sign(line.amount) && daysBetween(e.date, line.date) >= 0 && !control.taken.has(claim.earlier(e.id));
+  const found = new Map<EarlierMoney, string | null>();
+  if (r.linked.length >= 6) for (const e of p.earlierByRef.get(r.linked) ?? []) if (takesBack(e)) found.set(e, r.linked);
+  if (!found.size) {
+    for (const said of r.said) {
+      if (said.length < 8 || !hasDigit(said) || isDigits(said)) continue;
+      // The charge on a payment carries the payment's own code, so another amount needs the word as well.
+      for (const e of p.earlierByRef.get(said) ?? []) if (takesBack(e) && (e.amount === -line.amount || r.reversalWord)) found.set(e, said);
+    }
+  }
+  if (!found.size && r.reversalWord) {
+    for (const e of p.earlierByAmount.get(amountKey(line.moneyAccountId, line.currency, -line.amount)) ?? []) {
+      if (takesBack(e) && daysBetween(e.date, line.date) <= REVERSAL_DAYS) found.set(e, null);
+    }
+  }
+  const list = [...found].map(([e, ref]) => ({ e, ref, days: daysBetween(e.date, line.date) })).sort((a, b) => a.days - b.days);
+  return list.slice(0, LISTED).map(({ e, ref, days }) => {
+    const same = e.amount === -line.amount;
+    const reasons: MatchReason[] = [];
+    if (ref) reasons.push({ code: 'reversal_link', reference: ref });
+    if (r.reversalWord) reasons.push({ code: 'reversal_word', word: r.reversalWord });
+    if (same) reasons.push({ code: 'same_amount', amount: line.amount, currency: line.currency });
+    reasons.push({ code: 'days_apart', days });
+    const d: Draft = {
+      key: `reversal:${e.id}`, level: ref ? 'strong' : 'likely', target: { kind: 'reversal', earlierId: e.id }, reasons,
+      toRaise: ['person_decides'], claims: [claim.earlier(e.id)], rank: [3, days, e.date],
+    };
+    settle(d, r, p, control);
+    if (!same) hold(d, { code: 'amount_differs', expected: -e.amount, difference: line.amount + e.amount });
+    if (found.size > 1) hold(d, { code: 'several_fit', count: found.size });
+    return d;
+  });
+}
