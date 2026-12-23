@@ -84,6 +84,16 @@ export function joins(words: readonly string[]): Joined[] {
   return out;
 }
 
+/** Do these words, joined, hold this text from the start of one word to the end of another? For text longer than joins() reaches. */
+export function holds(words: readonly string[], text: string): boolean {
+  for (let i = 0; i < words.length; i++) {
+    let at = 0;
+    for (let j = i; j < words.length && at < text.length && text.startsWith(words[j]!, at); j++) at += words[j]!.length;
+    if (at === text.length) return true;
+  }
+  return false;
+}
+
 /** One slip of the finger apart: a single character changed, or two neighbours swapped. */
 export function nearlySame(a: string, b: string): boolean {
   if (a.length !== b.length || a === b) return false;

@@ -199,6 +199,9 @@ describe('step 2: our own money', () => {
     ['near miss: a client’s M-Pesa payment also says MPESA', { description: 'MPESA C2B 2547XXXXX345' }, { invoices }, 'likely', 'invoice:i0041', 'amount_variant'],
     ['a Wise withdrawal', { description: 'TRANSFERWISE LTD' }, { invoices }, 'likely', 'transfer:wise'],
     ['the owner’s own hint words', { moneyAccountId: 'mpesa', amount: -900_000, description: 'Business transfer to Ziwa Current' }, {}, 'likely', 'transfer:bank'],
+    // Review L8: a hint of more than five words, or 48 characters, never matched anything.
+    ['the owner’s hint, longer than five words', { moneyAccountId: 'mpesa', amount: -900_000, description: 'TRF TO BIASHARA BANK OF KENYA WESTLANDS BRANCH CURRENT A/C' }, { accounts: [{ ...BANK, hintWords: ['Biashara Bank of Kenya, Westlands Branch, Current'] }, MPESA] }, 'likely', 'transfer:bank', 'own_account_words'],
+    ['near miss: only the start of a long hint', { moneyAccountId: 'mpesa', amount: -900_000, description: 'TRF TO BIASHARA BANK OF KENYA WESTLANDS BRANCH' }, { accounts: [{ ...BANK, hintWords: ['Biashara Bank of Kenya, Westlands Branch, Current'] }, MPESA] }, 'none'],
     ['the other half on the other account', { amount: -900_000 }, { mirrorLines: [{ id: 'm1', moneyAccountId: 'mpesa', amount: 900_000, currency: 'KES', date: '2026-12-11' }] }, 'likely', 'transfer:mpesa:m1', 'mirror_line'],
     ['the words and the other half', { description: 'MPESA 000123' }, { mirrorLines: [{ id: 'm1', moneyAccountId: 'mpesa', amount: -11_600_000, currency: 'KES', date: '2026-12-09' }], invoices }, 'strong', 'transfer:mpesa:m1', 'mirror_line', 'own_account_words'],
     ['near miss: the other half too far away', { amount: -900_000 }, { mirrorLines: [{ id: 'm1', moneyAccountId: 'mpesa', amount: 900_000, currency: 'KES', date: '2026-12-14' }] }, 'none'],

@@ -1,6 +1,6 @@
 import type { BookItem, Prepared, Ref } from './prepare.js';
 import type { Draft, Reading } from './reading.js';
-import { hasDigit, hasLetter, isDigits } from './text.js';
+import { hasDigit, hasLetter, holds, isDigits } from './text.js';
 import type { MatchReason } from './types.js';
 
 /**
@@ -100,7 +100,8 @@ const BANK_WORDS = new Set(['CREDIT', 'CR', 'DIRECT', 'DEPOSIT', 'DEP', 'EFT', '
 
 /** The bank's narration or the payer's name says Paystack, or the words the owner gave that account. */
 export function saysPaystack(r: Reading, p: Prepared, fields = r.fields.slice(0, 2)): boolean {
-  return fields.some((f) => f.joined.some((j) => j.text === 'PAYSTACK' || p.hints.some((h) => h.account.kind === 'paystack' && h.text === j.text)));
+  const words = ['PAYSTACK', ...p.hints.filter((h) => h.account.kind === 'paystack').map((h) => h.text)];
+  return fields.some((f) => words.some((w) => holds(f.words, w)));
 }
 
 /**
@@ -115,7 +116,7 @@ export function notPaystack(r: Reading, p: Prepared): MatchReason | null {
   // Who paid, and what they typed as the account.
   for (const f of r.fields.slice(1, 3)) if (f.words.length && !saysPaystack(r, p, [f])) return says;
   // Another of the company's own accounts is named.
-  if (p.hints.some((h) => h.account.kind !== 'paystack' && h.account.id !== r.account.id && r.said.has(h.text))) return says;
+  if (p.hints.some((h) => h.account.kind !== 'paystack' && h.account.id !== r.account.id && r.fields.some((f) => holds(f.words, h.text)))) return says;
   if (saysPaystack(r, p)) return null;
   const own = new Set(r.refs.map((x) => x.value));
   const left = r.fields[0]!.words.filter((w) => !BANK_WORDS.has(w));

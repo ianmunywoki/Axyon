@@ -2,7 +2,7 @@ import { closest, nearest, placeOf, workingDaysApart } from './days.js';
 import { doubt, isMpesaCode, isPhone, isTypedNumber, mpesaLike, notPaystack, saysPaystack, speaksAgainst } from './doubts.js';
 import { amountKey, isGenericMpesa, refKey, type BookItem, type Dated, type Hint, type Prepared } from './prepare.js';
 import { PAYOUT_WORKING_DAYS, WINDOW_DAYS, claim, freeOf, hold, isProof, settle, type Control, type Draft, type Reading } from './reading.js';
-import { LETTERS_AND_DIGITS, hasDigit, isDigits, nearlySame, order, slips } from './text.js';
+import { LETTERS_AND_DIGITS, hasDigit, holds, isDigits, nearlySame, order, slips } from './text.js';
 import type { EarlierMoney, MatchReason, MirrorLine } from './types.js';
 
 /** How far back a line that only says "REVERSAL" may look for the money it takes back. */
@@ -246,7 +246,8 @@ export function fromSettlements(r: Reading, p: Prepared, control: Control): Draf
 }
 
 function hintIn(r: Reading, p: Prepared, h: Hint): boolean {
-  if (h.account.id === r.account.id || !r.said.has(h.text)) return false;
+  // The owner's own words may be longer than any reference: "Biashara Bank of Kenya Westlands Branch Current".
+  if (h.account.id === r.account.id || !(r.said.has(h.text) || r.fields.some((f) => holds(f.words, h.text)))) return false;
   // Paystack only ever pays out.
   if (h.account.kind === 'paystack' && !r.moneyIn) return false;
   // Every client's M-Pesa payment says MPESA. Only the company's own number beside it makes it ours.
