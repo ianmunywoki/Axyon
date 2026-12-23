@@ -95,6 +95,10 @@ export function speaksAgainst(r: Reading, p: Prepared, item: BookItem): 'other' 
   return invoiceLike(r).every(strangerAgrees) ? null : 'maybe';
 }
 
+const BACK_WORDS = ['REFUND', 'REVERS', 'CHARGEBACK', 'RETURN', 'UNPAID', 'RECALL'];
+/** Words for money going back, more loosely than the ones step 3 acts on: enough to ask a person. */
+export const saysBack = (r: Reading): boolean => r.fields.some((f) => f.words.some((w) => BACK_WORDS.some((b) => w.startsWith(b))));
+
 /** What a bank prints on any credit. None of it says who paid. */
 const BANK_WORDS = new Set(['CREDIT', 'CR', 'DIRECT', 'DEPOSIT', 'DEP', 'EFT', 'RTGS', 'PESALINK', 'TRF', 'TFR', 'TRANSFER', 'INWARD', 'INCOMING', 'FUNDS', 'PAYMENT', 'PAYOUT', 'SETTLEMENT', 'BANK', 'KES', 'KSH', 'REF']);
 
@@ -110,7 +114,7 @@ export function saysPaystack(r: Reading, p: Prepared, fields = r.fields.slice(0,
  */
 export function notPaystack(r: Reading, p: Prepared): MatchReason | null {
   const says: MatchReason = { code: 'text_says_otherwise' };
-  if (r.cut || namesAnInvoice(r)) return says;
+  if (r.cut || saysBack(r) || namesAnInvoice(r)) return says;
   if (r.refs.some((x) => x.scope === 'mpesa') || mpesaLike(r).length) return says;
   if (r.fields.some((f) => f.joined.some((j) => isPhone(j.text)))) return says;
   // Who paid, and what they typed as the account.

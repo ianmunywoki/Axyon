@@ -72,6 +72,8 @@ export interface Prepared {
   hints: Hint[];
   /** Hints that only count beside the company's own short code. */
   shortCodes: Map<string, string>;
+  /** Every entry given, as it was given. */
+  entries: Map<string, BookEntry>;
   booksByRef: Map<string, BookItem[]>;
   /** By refKey: one reference and one amount. */
   booksByRefAmount: Map<string, BookItem[]>;
@@ -162,9 +164,11 @@ export function prepare(ctx: MatchContext): Prepared {
   }
 
   /* Step 1: what is in the books. */
+  const entries = new Map<string, BookEntry>();
   const items = new Map<string, BookItem>();
   for (const e of tidy(ctx.entries, (x) => x.id, (x) => x.date)) {
     check(e, [e.amount], e.date);
+    entries.set(e.id, e);
     const key = e.group ? `group\n${e.group}\n${e.moneyAccountId}\n${e.currency}` : `entry\n${e.id}`;
     let item = items.get(key);
     if (!item) items.set(key, (item = { ids: [], moneyAccountId: e.moneyAccountId, currency: e.currency, amount: 0, date: e.date, day: dayNumber(e.date), codes: [], claims: [], kind: e.kind, refs: [], invoices: new Set(), clients: new Set() }));
@@ -335,7 +339,7 @@ export function prepare(ctx: MatchContext): Prepared {
   for (const c of Object.values(caps)) assertMinor(c);
 
   return {
-    accounts, hints, shortCodes, booksByRef, booksByRefAmount, booksByAmount, settlements, mirrors, earlierByRef, earlierByAmount, matchedByRef,
+    accounts, hints, shortCodes, entries, booksByRef, booksByRefAmount, booksByAmount, settlements, mirrors, earlierByRef, earlierByAmount, matchedByRef,
     invoices, byClient, exact, clientExact, clientSets, blindSets, cutNumbers,
     invoiceNumbers: indexNumbers(list.map((i) => ({ id: i.id, number: i.number }))),
     clientNames: indexNames(list.map((i) => ({ id: i.clientId, name: i.clientName }))),

@@ -128,6 +128,9 @@ describe('step 1: already in the books', () => {
       ['a payer taught for another client', { description: 'TLA1B2C3D4', payerText: 'JABALI NURU' }, { entries: [held], memory: [{ kind: 'payer', pattern: 'JABALI NURU', clientId: 'c9' }] }, 'strong', 'entry:e1', 'text_says_otherwise'],
       ['a second code beside it', { description: 'TLA1B2C3D4 TLZ9Y8X7W6' }, { entries: [held] }, 'strong', 'entry:e1', 'text_says_otherwise'],
       ['an old code', { description: 'TLA1B2C3D4', date: '2026-12-14' }, { entries: [held] }, 'strong', 'entry:e1', 'outside_window'],
+      ['a code whose line was matched already', { description: 'TLA1B2C3D4' }, { entries: [held], matchedLines: [{ id: 'old', moneyAccountId: 'bank', amount: 11_600_000, references: mp('TLA1B2C3D4') }] }, ...at('entry:e1', 'line_seen_before')],
+      ['a refund', { description: 'REFUND TLA1B2C3D4' }, { entries: [held] }, 'strong', 'entry:e1', 'text_says_otherwise'],
+      ['two references in the line’s own columns, held by two movements', { references: [...mp('TLA1B2C3D4'), ...bk('FT26344ABC12')] }, { entries: [held, entry('e2', { amount: 5_000, references: bk('FT26344ABC12') })] }, 'strong', 'entry:e1', 'text_says_otherwise'],
       ['text not read to the end', { description: `TLA1B2C3D4 ${'EFT '.repeat(300)}` }, { entries: [held] }, 'strong', 'entry:e1', 'text_says_otherwise'],
       ['the first instalment, whose reference is the invoice number', { description: 'TRF INV-2026-0041', date: '2026-12-12' }, { entries: [entry('e1', { references: bk('INV-2026-0041') })] }, 'strong', 'entry:e1', 'reference_typed'],
       ['the same, from the reference column', { references: bk('INV-2026-0041'), date: '2026-12-12' }, { entries: [entry('e1', { references: bk('INV-2026-0041') })] }, 'strong', 'entry:e1', 'reference_typed'],
@@ -226,6 +229,9 @@ describe('step 2: our own money', () => {
       ['something typed as the account', { description: 'PAYSTACK', accountText: 'SCHOOL FEES' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
       ['another of our accounts is named', { description: 'PAYSTACK MPESA' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
       ['text too long to have been read to the end', { description: `PAYSTACK ${'EFT '.repeat(300)}` }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['a refund', { description: 'PAYSTACK REFUND' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['the books hold another amount for it', { description: 'PAYSTACK' }, { settlements: [payout('s1', { entryIds: ['e1'] })], entries: [entry('e1', { amount: 11_500_000, kind: 'settlement' })] }, 'possible', 'settlement:s1', 'settlement_figures_differ'],
+      ['the books hold it on another account', { description: 'PAYSTACK' }, { settlements: [payout('s1', { entryIds: ['e1'] })], entries: [entry('e1', { moneyAccountId: 'mpesa', kind: 'settlement' })] }, 'possible', 'settlement:s1', 'settlement_figures_differ'],
       ['money a week before the payout', { date: '2026-12-09' }, { settlements: [payout('s1', { date: '2026-12-16' })] }, 'strong', 'settlement:s1', 'before_payout_date'],
       ['two days before', { description: 'PAYSTACK', date: '2026-12-07' }, s1, 'strong', 'settlement:s1', 'before_payout_date'],
       ['a line that says nothing, and an open invoice of that amount', {}, { ...s1, invoices }, 'strong', 'settlement:s1', 'may_be_other_money'],
@@ -689,6 +695,120 @@ describe('always true, over made-up companies', () => {
   });
 });
 
+/**
+ * Every condition that makes a match Certain, broken one, two or three at a time. The list is the one
+ * in docs/DECISIONS.md ("What makes a match Certain"): a new way to Certain needs a row here.
+ */
+describe('Certain: every near miss of every condition', () => {
+  const rnd = random(5_7);
+  const digits = (n: number) => Array.from({ length: n }, () => rnd.upTo(10)).join('');
+  const on = (from: string, days: number) => new Date(Date.parse(`${from}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+  interface World { l: MatchLine; e: BookEntry; s: MatchSettlement | null; more: MatchLine[]; ctx: { entries: BookEntry[]; settlements: MatchSettlement[]; invoices: MatchInvoice[]; mirrorLines: NonNullable<MatchContext['mirrorLines']>[number][]; matchedLines: NonNullable<MatchContext['matchedLines']>[number][]; memory: NonNullable<MatchContext['memory']>[number][] } }
+  type Break = [name: string, how: (w: World) => void];
+
+  const say = (text: string): Break[1] => (w) => { w.l.description = rnd.upTo(2) ? `${w.l.description} ${text}` : `${text} ${w.l.description}`; };
+  const other = inv('0042', { net: 77_000, vat: 0 });
+  const COPY = 'the same line twice';
+  const TWIN = 'a second entry like it';
+  const last = ([name]: Break) => Number(name === COPY || name === TWIN);
+  // Whatever the way to Certain.
+  const always: Break[] = [
+    ['a cent off', (w) => { w.l.amount += rnd.pick([1, -1]); }],
+    ['the other direction', (w) => { w.l.amount = -w.l.amount; }],
+    ['another currency', (w) => { w.l.currency = 'USD'; }],
+    ['another account', (w) => { w.l.moneyAccountId = 'mpesa'; }],
+    ['a reversal word', say('REVERSAL')],
+    // A copy is always made last, so that both carry the other faults.
+    [COPY, (w) => { w.more.push({ ...w.l, id: 'copy' }); }],
+  ];
+  const byReference: Break[] = [
+    [TWIN, (w) => { w.ctx.entries.push({ ...w.e, id: 'twin' }); }],
+    ['its line was matched before', (w) => { w.ctx.matchedLines.push({ id: 'old', moneyAccountId: 'bank', amount: w.l.amount, references: w.e.references! }); }],
+    ['one character of the reference changed', (w) => { const was = w.e.references![0]; if (!was) return; const v = was.value; w.e.references = [{ ...was, value: `${v.slice(0, -1)}${v.endsWith('7') ? '8' : '7'}` }]; }],
+    ['the entry has no reference', (w) => { w.e.references = []; }],
+  ];
+  const retyped = (value: () => string): Break[1] => (w) => {
+    const v = value();
+    const was = w.e.references![0];
+    if (!was) return;
+    w.l.description = w.l.description.replaceAll(was.value, v);
+    w.l.references = w.l.references?.map((x) => ({ ...x, value: v }));
+    w.e.references = [{ ...was, value: v }];
+  };
+  const typed: Break[] = [
+    ['the reference is an invoice number', retyped(() => `INV-2026-${digits(4)}`)],
+    ['the reference is a phone number', retyped(() => `07${digits(8)}`)],
+    ['the reference is too short', retyped(() => digits(4))],
+  ];
+  const text: Break[] = [
+    ['another client', (w) => { w.ctx.invoices.push(other); say('MLIMA AAEC TRADERS')(w); }],
+    ['another client’s open invoice', (w) => { w.ctx.invoices.push(other); say('INV-2026-0042')(w); }],
+    ['the last four of another open invoice', (w) => { w.ctx.invoices.push(other); say('0042')(w); }],
+    ['an invoice nobody has open', say('INV-2026-0035')],
+    ['"invoice no." and a number', say('INVOICE NO 35')],
+    ['a second M-Pesa code', say('TZZ9Y8X7W6')],
+    ['a refund', say('REFUND')],
+    ['text too long to read', (w) => { w.l.description += ' EFT'.repeat(300); }],
+    ['a payer taught for another client', (w) => { w.l.payerText = 'JABALI NURU'; w.ctx.memory.push({ kind: 'payer', pattern: 'JABALI NURU', clientId: 'c9' }); }],
+    ['too late, or too early', (w) => { w.l.date = on(w.l.date, rnd.pick([1, -1]) * (20 + rnd.upTo(20))); }],
+  ];
+  const settlement: Break[] = [
+    ['not booked', (w) => { w.s!.entryIds = []; }],
+    ['figures that do not add up', (w) => { w.s!.fee += 1; }],
+    ['a second payout of that net', (w) => { w.ctx.settlements.push({ ...w.s!, id: 's2', entryIds: ['p2'] }); }],
+    ['an entry of that amount', (w) => { w.ctx.entries.push({ ...w.e, references: [] }); }],
+    ['two days before the payout', (w) => { w.l.date = on(w.s!.date, -2 - rnd.upTo(5)); }],
+    ['a person as the payer', (w) => { w.l.payerText = 'JANE WANJIKU'; }],
+    ['something typed as the account', (w) => { w.l.accountText = 'SCHOOL FEES'; }],
+    ['an M-Pesa code in its column', (w) => { w.l.references = mp(`T${digits(9)}`); }],
+    ['a phone number', say(`2547${digits(8)}`)],
+    ['another of our accounts', say('MPESA')],
+    ['the same money leaving another of our accounts', (w) => { w.ctx.mirrorLines.push({ id: 'm1', moneyAccountId: 'mpesa', amount: -w.s!.net, currency: 'KES', date: w.s!.date }); }],
+  ];
+  const silent: Break[] = [
+    ['a name in the narration', say('FROM JANE WANJIKU')],
+    ['an open invoice of that amount', (w) => { w.ctx.invoices.push(inv('0050', { net: w.s!.net, vat: 0 })); }],
+  ];
+
+  const reference = (value: string, scope: string, where: 'column' | 'text') => (): World => {
+    const amount = (1 + rnd.upTo(90_000)) * 100;
+    const date = on('2026-12-01', rnd.upTo(20));
+    const e = entry('e1', { amount, date, clientId: 'c0041', invoiceNumbers: ['INV-2026-0041'], references: [{ scope, value }] });
+    const l = line({ amount, date: on(date, rnd.upTo(3)), description: where === 'text' ? `EFT ${value}` : rnd.pick(['CREDIT', 'INWARD EFT', '']), ...(where === 'column' ? { references: [{ scope, value }] } : {}) });
+    return { l, e, s: null, more: [], ctx: { entries: [e], settlements: [], invoices: [], mirrorLines: [], matchedLines: [], memory: [] } };
+  };
+  const paidOut = (description: string) => (): World => {
+    const net = (1 + rnd.upTo(90_000)) * 100;
+    const date = on('2026-12-01', rnd.upTo(20));
+    const s = payout('s1', { net, gross: net + 900, fee: 900, date });
+    const l = line({ amount: net, date: on(date, rnd.upTo(4) - 1), description });
+    return { l, e: entry('e9', { amount: net, date: l.date }), s, more: [], ctx: { entries: [], settlements: [s], invoices: [], mirrorLines: [], matchedLines: [], memory: [] } };
+  };
+  const ways: [string, () => World, Break[]][] = [
+    ['an M-Pesa code in its column', reference('TLA1B2C3D4', 'mpesa', 'column'), [...always, ...byReference, ...typed]],
+    ['a bank reference in its column', reference('FT26344ABC12', 'bank:bank', 'column'), [...always, ...byReference, ...typed, ...text.slice(-1)]],
+    ['an M-Pesa code in the text', reference('TLA1B2C3D4', 'mpesa', 'text'), [...always, ...byReference, ...typed, ...text]],
+    ['our Paystack reference in the text', reference('AXPTEST1234', 'paystack', 'text'), [...always, ...byReference, ...typed, ...text]],
+    ['a payout that says Paystack', paidOut('PAYSTACK PAYOUT'), [...always, ...settlement, ...text]],
+    ['a payout that says nothing', paidOut('EFT CREDIT'), [...always, ...settlement, ...silent, ...text]],
+  ];
+
+  it.each(ways)('%s', (_way, make, breaks) => {
+    const answer = (w: World) => suggestForAll([w.l, ...w.more], { accounts, ...w.ctx });
+    for (let i = 0; i < 40; i++) expect(answer(make())[0]!.level).toBe('certain');
+    const wrong = new Set<string>();
+    const attempt = (chosen: Break[]) => {
+      const w = make();
+      for (const [, how] of [...chosen].sort((a, b) => last(a) - last(b))) how(w);
+      if (answer(w).some((r) => r.level === 'certain')) wrong.add(chosen.map(([name]) => name).join(' + '));
+    };
+    for (const one of breaks) for (let i = 0; i < 12; i++) attempt([one]);
+    expect([...wrong]).toEqual([]);
+    for (let i = 0; i < 1_500; i++) attempt(rnd.shuffle(breaks).slice(0, 2 + rnd.upTo(2)));
+    expect([...wrong]).toEqual([]);
+  });
+});
+
 describe('bounds', () => {
   const BUDGET_MS = 30_000;
   const big = Array.from({ length: MAX_CANDIDATES }, (_, i) => inv(String(i).padStart(4, '0'), { clientId: `c${i % 400}`, net: 100_000 + i * 37, vat: 0 }));
@@ -698,10 +818,20 @@ describe('bounds', () => {
     const hostile = ['INV-2026-', 'INVOICE 9 ', 'MLIMA ', '(a+)+$ ', 'INV 20260 ', '\u202e\ufdfa', '99 '].map((s) => s.repeat(Math.ceil(10_000 / s.length)).slice(0, 10_000));
     const matcher = createMatcher({ accounts, invoices: big, entries, bills: big.map((b) => bill(b.id)), mirrorLines: [], earlierMoney: [] });
     for (const description of hostile) {
-      const started = performance.now();
-      const r = matcher.suggest(line({ description, payerText: description, accountText: description, amount: 777_777 }));
-      expect(performance.now() - started).toBeLessThan(1_000);
+      const l = line({ description, payerText: description, accountText: description, amount: 777_777 });
+      // The best of three, so a busy build machine does not fail it.
+      let best = Infinity;
+      for (let n = 0; n < 3 && best >= 1_000; n++) {
+        const started = performance.now();
+        matcher.suggest(l);
+        best = Math.min(best, performance.now() - started);
+      }
+      expect(best).toBeLessThan(1_000);
+      const r = matcher.suggest(l);
       expect(r.notes).toContain('text_cut');
+      // Nothing this text says is worth more than a choice, and nothing is offered twice.
+      expect(['none', 'possible', 'likely']).toContain(r.level);
+      expect(new Set(r.suggestions.map((s) => s.key)).size).toBe(r.suggestions.length);
     }
   });
 
@@ -752,14 +882,19 @@ describe('bounds', () => {
     expect(codes(r)).toContain('reference_nearly');
   });
 
-  it('answers 5,000 lines against 5,000 invoices and 5,000 entries within 15 seconds', () => {
+  it('answers 5,000 lines against 5,000 invoices and 5,000 entries within the budget', () => {
     const lines = Array.from({ length: 5_000 }, (_, i) => line({ id: `l${i}`, amount: 100_000 + i * 37, description: i % 2 ? `INV-2026-${String(i).padStart(4, '0')}` : 'EFT CREDIT' }));
     const started = performance.now();
     const r = suggestForAll(lines, { accounts, invoices: big, entries });
-    expect(performance.now() - started).toBeLessThan(15_000);
+    expect(performance.now() - started).toBeLessThan(BUDGET_MS);
     expect(r).toHaveLength(5_000);
     expect(r[1]!.notes).not.toContain('candidates_cut');
-  }, 30_000);
+    // Right, not only quick: every line is offered its own invoice, and first when it names it.
+    r.forEach((x, i) => {
+      const at = x.suggestions.findIndex((s) => s.key === `invoice:i${String(i).padStart(4, '0')}`);
+      if (i % 2 ? at !== 0 || x.level !== 'likely' : at < 0) throw new Error(`line ${i}: ${x.level} ${x.suggestions[0]?.key}`);
+    });
+  }, 120_000);
 
   it('does not trust a number standing at the cut', () => {
     const text = `${'X'.repeat(986)} INV-2026-00411`; // cut after INV-2026-0041

@@ -1,5 +1,5 @@
 import { closest, nearest, placeOf, workingDaysApart } from './days.js';
-import { doubt, isMpesaCode, isPhone, isTypedNumber, mpesaLike, notPaystack, saysPaystack, speaksAgainst } from './doubts.js';
+import { doubt, isMpesaCode, isPhone, isTypedNumber, mpesaLike, notPaystack, saysBack, saysPaystack, speaksAgainst } from './doubts.js';
 import { amountKey, isGenericMpesa, refKey, type BookItem, type Dated, type Hint, type Prepared } from './prepare.js';
 import { PAYOUT_WORKING_DAYS, WINDOW_DAYS, claim, freeOf, hold, isProof, settle, type Control, type Draft, type Reading } from './reading.js';
 import { LETTERS_AND_DIGITS, hasDigit, holds, isDigits, nearlySame, order, slips } from './text.js';
@@ -127,10 +127,15 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
       d.reasons.push({ code: 'reference_typed', reference: hit.value });
       if (days > window) hold(d, { code: 'outside_window', days });
     }
+    // Another movement's own reference stands beside this one. What the payer typed does not count against the bank's column.
+    const another = [...hits.values()].some((h) => h.value !== hit.value && h.proof && !h.typed && (hit.where !== 'column' || h.where === 'column') && !item.refs.some((x) => x.value === h.value));
+    if (another) doubt(d, { code: 'text_says_otherwise' });
     if (hit.where !== 'column') {
-      // A second code, or another movement's reference; text nobody read to the end; an old code quoted beside new money.
-      const second = maybeCodes.some((w) => w !== hit.value && !item.refs.some((x) => x.value === w))
-        || [...hits.values()].some((h) => h.value !== hit.value && h.proof && !item.refs.some((x) => x.value === h.value));
+      const seen = item.refs.filter((x) => x.value === hit.value).flatMap((x) => p.matchedByRef.get(`${x.scope}\n${x.value}`) ?? [])
+        .find((m) => m.id !== line.id && m.moneyAccountId === line.moneyAccountId && m.amount === line.amount);
+      if (seen) hold(d, { code: 'line_seen_before', lineId: seen.id });
+      // A second code, or money coming back; text nobody read to the end; an old code quoted beside new money.
+      const second = maybeCodes.some((w) => w !== hit.value && !item.refs.some((x) => x.value === w)) || saysBack(r);
       if (against === 'other') hold(d, { code: 'text_says_otherwise' });
       else if (against || r.cut || second) doubt(d, { code: 'text_says_otherwise' });
       if (hit.bank) doubt(d, { code: 'reference_in_text_only' });
@@ -233,6 +238,10 @@ export function fromSettlements(r: Reading, p: Prepared, control: Control): Draf
     };
     if (!booked) d.reasons.push({ code: 'settlement_not_booked' });
     settle(d, r, p, control);
+    // The books' own lines for it, when the caller gave them, must come to the same money on this account.
+    const lines = s.entryIds.map((id) => p.entries.get(id));
+    const inBooks = lines.reduce((sum, e) => sum + (e ? (e.moneyAccountId === line.moneyAccountId ? e.amount : NaN) : 0), 0);
+    if (booked && lines.every(Boolean) && inBooks !== s.net) hold(d, { code: 'settlement_figures_differ', difference: Number.isNaN(inBooks) ? 0 : inBooks - s.net });
     if (off !== 0) hold(d, { code: 'settlement_figures_differ', difference: off });
     if (count > 1) hold(d, { code: 'several_fit', count });
     if (namesCustomer(r)) hold(d, { code: 'text_says_otherwise' });
