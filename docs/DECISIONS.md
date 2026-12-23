@@ -1550,7 +1550,7 @@ The first part of wave 2 (design, section 2.3). Migration 0030. Every other wave
 
 New: `w2-ground.test.ts` (people and files, by role, in the API and by direct SQL as the app role, and across companies), `upgrade-w2-ground.test.ts` (the backfill and its count check on a database at 0029, as an ordinary owner), `contacts.race.test.ts` (real PostgreSQL only). Extended: `upgrade-backfill.test.ts` (0030 changes no grant and no limit key), the access matrix (every new route and every new kind of file), `sample-data.test.ts`, the web's attachments test. In `attachments.test.ts`, the example of a record that takes no files was an invoice, which now does; it is a receipt now.
 
-@@COUNTS@@
+Counts: 1,166 passed and 5 skipped on wave 1's head (this run less the tests added here); 1,186 passed and 7 skipped now. The skipped are the race tests: all 7 passed on PostgreSQL 16. Typecheck, build and gitleaks pass.
 
 ### For Ian
 
