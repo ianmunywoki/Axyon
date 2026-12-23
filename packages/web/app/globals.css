@@ -796,7 +796,19 @@ dialog.dialog-wide { width: min(620px, calc(100vw - 32px)); }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
 .pl-line { display: grid; grid-template-columns: minmax(0, 1fr) 160px 160px; gap: 12px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .pl-line.total { font-weight: 600; border-bottom: 0; }
-.pl-line.key { font-weight: 650; font-size: 16px; padding: 14px 4px; border-top: 1px solid var(--line-strong); border-bottom: 0; }
+.pl-line .num { white-space: nowrap; }
+.pl-line.pl-two { grid-template-columns: minmax(0, 1fr) 160px; }
+/* The lines a report exists for: gross, operating and net profit, and what balances. */
+.pl-line.grand { font-weight: 650; font-size: 16px; padding: 14px 4px; border-top: 1px solid var(--line-strong); border-bottom: 0; }
+.pl-line.pl-dates .num { white-space: normal; }
+.pl-divisions { display: grid; grid-template-columns: 170px minmax(0, 1fr) 140px; gap: 12px; align-items: center; }
+@media (max-width: 720px) {
+  .pl-line { grid-template-columns: minmax(0, 1fr) 92px 92px; gap: 8px; font-size: 13px; }
+  .pl-line.pl-two { grid-template-columns: minmax(0, 1fr) 116px; }
+  .pl-line.grand { font-size: 14px; letter-spacing: -0.01em; }
+  .pl-divisions { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
+  .pl-divisions .div-track { grid-column: 1 / -1; grid-row: 2; }
+}
 .div-bar { height: 8px; border-radius: 99px; background: var(--axis); opacity: 0.85; }
 @media print {
   .shell > .rail, .report-bar, .no-print { display: none !important; }

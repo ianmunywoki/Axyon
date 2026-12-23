@@ -79,7 +79,7 @@ export default function BalanceSheetPage() {
             <Section title="Assets" groups={bs.assets} total={bs.totals.assets} totalLabel="Total assets" />
             <Section title="Liabilities" groups={bs.liabilities} total={bs.totals.liabilities} totalLabel="Total liabilities" />
             <Section title="Equity" groups={bs.equity} total={bs.totals.equity} totalLabel="Total equity" />
-            <div className="pl-line key"><span>Liabilities and equity</span><span className="num">{amt(bs.totals.liabilities + bs.totals.equity)}</span><span /></div>
+            <div className="pl-line pl-two grand"><span>Liabilities and equity</span><span className="num">{amt(bs.totals.liabilities + bs.totals.equity)}</span></div>
           </div>
           <p className="small muted">Profit since the last year-end close shows as its own equity line until the year is closed into retained earnings.</p>
         </>
@@ -93,20 +93,19 @@ function Section({ title, groups, total, totalLabel }: { title: string; groups: 
   return (
     <section style={{ marginTop: 14 }}>
       <h2 className="eyebrow" style={{ padding: '6px 4px' }}>{title}</h2>
-      {groups.length === 0 && <div className="pl-line muted"><span>Nothing yet</span><span /><span /></div>}
+      {groups.length === 0 && <div className="pl-line pl-two muted"><span>Nothing yet</span><span /></div>}
       {groups.map((g) => (
         <div key={g.line}>
-          <button className="pl-line bs-group" aria-expanded={!!open[g.line]} disabled={!g.accounts.length} onClick={() => setOpen((o) => ({ ...o, [g.line]: !o[g.line] }))}>
+          <button className="pl-line pl-two bs-group" aria-expanded={!!open[g.line]} disabled={!g.accounts.length} onClick={() => setOpen((o) => ({ ...o, [g.line]: !o[g.line] }))}>
             <span>{g.accounts.length > 0 && <ChevronRight size={14} aria-hidden className="bs-chev" />} {g.line}</span>
             <span className="num">{amt(g.total)}</span>
-            <span />
           </button>
           {open[g.line] && g.accounts.map((a) => (
-            <div key={a.code} className="pl-line bs-account"><span><span className="mono muted">{a.code}</span> {a.name}</span><span className="num muted">{amt(a.amount)}</span><span /></div>
+            <div key={a.code} className="pl-line pl-two bs-account"><span><span className="mono muted">{a.code}</span> {a.name}</span><span className="num muted">{amt(a.amount)}</span></div>
           ))}
         </div>
       ))}
-      <div className="pl-line total"><span>{totalLabel}</span><span className="num">{amt(total)}</span><span /></div>
+      <div className="pl-line pl-two total"><span>{totalLabel}</span><span className="num">{amt(total)}</span></div>
     </section>
   );
 }

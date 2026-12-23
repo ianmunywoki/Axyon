@@ -1,0 +1,16 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const web = fileURLToPath(new URL('../', import.meta.url));
+const read = (dir: string, ext: RegExp) => readdirSync(`${web}${dir}`, { recursive: true, encoding: 'utf8' }).filter((f) => ext.test(f)).map((f) => ({ file: `${dir}/${f}`, text: readFileSync(`${web}${dir}/${f}`, 'utf8') }));
+const pages = [...read('app', /\.tsx$/), ...read('components', /\.tsx$/)];
+
+describe('shared styles', () => {
+  it('the key style is for a key on the keyboard and nothing else', () => {
+    // A report's total rows once shared the class, and were drawn as small boxes with the figures cut off.
+    const others = pages.flatMap(({ file, text }) => text.split('\n').flatMap((l, i) =>
+      ([...l.matchAll(/(?:className|cls)="([^"]*)"/g)].some((m) => m[1]!.split(' ').includes('key')) && !/<kbd className="key">/.test(l) ? [`${file}:${i + 1}`] : [])));
+    expect(others).toEqual([]);
+  });
+});
