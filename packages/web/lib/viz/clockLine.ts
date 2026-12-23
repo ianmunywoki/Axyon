@@ -36,7 +36,8 @@ export function layoutClockLine(requests: readonly Pick<RequestSummary, 'id' | '
   const base = 14 + top * o.gap;
   return {
     x0, x1, base, span, height: base + 34,
-    ticks: tickDays(span).map((d) => ({ x: Math.round(at(d)), label: tickLabel(d, span) })),
+    // On a phone five labels would touch: the first, the middle and the last stay.
+    ticks: tickDays(span).filter((_, i, all) => o.width >= 480 || all.length < 5 || i % 2 === 0).map((d) => ({ x: Math.round(at(d)), label: tickLabel(d, span) })),
     marks: placed.map((p) => ({ id: p.r.id, x: Math.round(p.x), y: base - p.row * o.gap, days: p.d, answered: Boolean(p.r.firstRespondedAt) })),
   };
 }

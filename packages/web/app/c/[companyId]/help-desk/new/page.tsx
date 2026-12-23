@@ -63,7 +63,7 @@ export default function NewRequestPage() {
       <form className="card stack" onSubmit={save}>
         <RequestFields companyId={companyId} form={form} onChange={setForm} autoFocus>
           <label className="field"><span className="label">Details</span>
-            <textarea className="textarea" rows={6} maxLength={10000} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What happened, since when, and who it affects" />
+            <textarea className="input textarea" rows={6} maxLength={10000} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What happened, since when, and who it affects" />
             <span className="hint">Kept as you write it. Later news goes in the conversation.</span>
           </label>
         </RequestFields>

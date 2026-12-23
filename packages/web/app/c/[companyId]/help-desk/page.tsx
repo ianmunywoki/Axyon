@@ -108,7 +108,7 @@ export default function HelpDeskPage() {
         </div>
       ) : data && (
         <div className="table-wrap">
-          <table className="table" aria-busy={loading}>
+          <table className="table desk-table" aria-busy={loading}>
             <caption className="sr-only">Requests. Column headers with buttons can be sorted.</caption>
             <thead>
               <tr>
@@ -126,11 +126,11 @@ export default function HelpDeskPage() {
                   onPointerEnter={(e) => { if (e.pointerType !== 'touch') linked.setHover(r.id); }} onPointerLeave={() => linked.setHover(null)}
                   onClick={(e) => { if (!(e.target as HTMLElement).closest('a')) router.push(href(r.id)); }}>
                   <td><span className="desk-subject"><Link href={href(r.id)} onFocus={() => linked.setHover(r.id)} onBlur={() => linked.setHover(null)}>{r.subject}</Link><span className="code small">{r.number}{r.category ? ` · ${r.category}` : ''}</span></span></td>
-                  <td>{r.client?.name ?? <span className="muted">None</span>}{r.contact?.name && <span className="small muted" style={{ display: 'block' }}>{r.contact.name}</span>}</td>
+                  <td className="desk-client">{r.client?.name ?? <span className="muted">None</span>}{r.contact?.name && r.contact.name !== r.client?.name && <span className="small muted" style={{ display: 'block' }}>{r.contact.name}</span>}</td>
                   <td>{PRIORITY_WORDS[r.priority]}</td>
                   <td><Chip key={r.status} {...STATUS_WORDS[r.status]} /></td>
                   <td>{r.assignee?.name ?? <span className="muted">Nobody yet</span>}</td>
-                  <td title={new Date(r.openedAt).toLocaleString('en-GB')}>{ageWords(r.openedAt, now)}</td>
+                  <td className="desk-age" title={new Date(r.openedAt).toLocaleString('en-GB')}>{ageWords(r.openedAt, now)}</td>
                 </tr>
               ))}
             </tbody>

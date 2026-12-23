@@ -61,6 +61,13 @@ describe('the clock line', () => {
     expect([l.ticks[0]!.label, l.ticks.at(-1)!.label]).toEqual(['Just opened', '30 days']);
   });
 
+  it('leaves room between its labels on a phone', () => {
+    const labels = (hours: number, width: number) => layoutClockLine([req('a', hours)], { now: NOW, width, gap: 13 }).ticks.map((t) => t.label);
+    expect(labels(5, 310)).toEqual(['Just opened', '12 hours', '24 hours']);
+    expect(labels(5, 760)).toHaveLength(5);
+    expect(labels(60, 310)).toEqual(['Just opened', '1 day', '2 days', '3 days']);
+  });
+
   it('stacks requests opened together, and copes with none, one and five hundred', () => {
     const together = layoutClockLine([req('a', 1), req('b', 1), req('c', 1)], { now: NOW, width: 600, gap: 15 });
     expect(new Set(together.marks.map((m) => m.y)).size).toBe(3);
