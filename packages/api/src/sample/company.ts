@@ -18,6 +18,7 @@ import { SYSTEM_ROLES, type Actor } from '../services/permissions.js';
 import { lockPeriod, postJournal, recordCertificate, reviewAccount } from '../services/reports.js';
 import { setLogo, updateDetails, updateLook } from '../services/settings.js';
 import { addDays, kenyaDate } from '../services/validate.js';
+import { addContactSamples } from './contacts.js';
 import { SeedStop, actIn, assertSeedAllowed, sampleUser, type Owner, type SeedContext } from './kit.js';
 import { addModuleSamples } from './modules.js';
 import { addRecentActivity } from './recent.js';
@@ -120,6 +121,7 @@ export async function seedSample(pg: PGlite, deps: Deps, opts: SeedOptions = {})
 async function topUps(ctx: SeedContext, sampleCompany: boolean, opts: SeedOptions = {}): Promise<string[]> {
   const added: string[] = [];
   if (sampleCompany) {
+    if (await addContactSamples(ctx)) added.push('two or three people at each client');
     if (await addSalesSamples(ctx)) added.push('quotes, credit notes, certificates and an invitation');
     if (await addSpendSamples(ctx)) added.push('suppliers, bills and online payments');
   }
