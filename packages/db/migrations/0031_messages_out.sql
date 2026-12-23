@@ -134,14 +134,19 @@ create table message_kinds (
   person_action  text,
   -- Whether the message carries a one-time token.
   secret         text not null check (secret in ('always', 'may', 'never')),
+  -- How long after joining the queue it is still worth sending. Past that it is never sent.
+  life           interval not null check (life between interval '1 minute' and interval '3 days'),
   check ((person_module is null) = (person_action is null))
 );
-insert into message_kinds (kind, secret) values
-  ('mail_test', 'never'),
-  ('portal_sign_in', 'always'), ('portal_invite', 'always'),
-  ('signing_request', 'always'), ('signing_reminder', 'always'), ('signing_done', 'may'),
-  ('ticket_received', 'may'), ('ticket_reply', 'may'), ('ticket_rating', 'always'),
-  ('statement', 'may');
+insert into message_kinds (kind, secret, life) values
+  -- Someone is waiting at the screen for these two.
+  ('mail_test', 'never', '10 minutes'), ('portal_sign_in', 'always', '15 minutes'),
+  -- A link that opens something: long enough for all five tries (2 hours 36 minutes), and no longer.
+  ('portal_invite', 'always', '4 hours'), ('signing_request', 'always', '4 hours'), ('signing_reminder', 'always', '4 hours'),
+  -- News of the moment, which reads oddly the day after.
+  ('ticket_received', 'may', '24 hours'), ('ticket_rating', 'always', '24 hours'),
+  -- Still true, and still wanted, two days later.
+  ('signing_done', 'may', '48 hours'), ('ticket_reply', 'may', '48 hours'), ('statement', 'may', '48 hours');
 
 create table outbound_messages (
   id               uuid primary key default gen_random_uuid(),
@@ -169,6 +174,11 @@ create table outbound_messages (
   last_error       text check (last_error is null or last_error ~ '^[A-Z0-9_]{1,40}$'),
   -- When it last joined the queue: what the limits count.
   queued_at        timestamptz,
+  -- Never sent after this, by the database's own clock: a stopped worker, a slow server or a restored
+  -- backup can't bring an old message back. Set by the guard from the kind's life as it joins the queue.
+  send_before      timestamptz,
+  -- When it was last handed to the mail server: what the limits count as it is sent.
+  tried_at         timestamptz,
   sent_at          timestamptz,
   created_by       uuid references users(id),
   created_at       timestamptz not null default now(),
@@ -176,12 +186,15 @@ create table outbound_messages (
   check ((related_type is null) = (related_id is null)),
   check ((status = 'held') = (held_reason is not null)),
   check ((status = 'sent') = (sent_at is not null)),
+  check (status <> 'queued' or (queued_at is not null and send_before is not null)),
   check (secret_sealed is null or (needs_secret and status = 'queued')),
   check (status <> 'queued' or not needs_secret or secret_sealed is not null),
   check (length(body_text) - length(replace(body_text, '[[axyon:secret]]', '')) = case when needs_secret then length('[[axyon:secret]]') else 0 end)
 );
 create index outbound_messages_due on outbound_messages (company_id, next_attempt_at) where status = 'queued';
 create index outbound_messages_queued_at on outbound_messages (company_id, queued_at) where queued_at is not null;
+create index outbound_messages_tried_at on outbound_messages (company_id, lower(to_address), tried_at) where tried_at is not null;
+create index outbound_messages_send_before on outbound_messages (send_before) where status = 'queued';
 create index outbound_messages_related on outbound_messages (company_id, related_type, related_id) where related_id is not null;
 create index outbound_messages_log on outbound_messages (company_id, created_at desc);
 
@@ -265,6 +278,7 @@ begin
     new.last_error := null;
     new.held_reason := null;
     new.queued_at := null;
+    new.tried_at := null;
     new.sent_at := null;
   else
     -- What the app's role may do to a message is move it, and only these ways.
@@ -299,6 +313,8 @@ begin
       new.attempts := 0;
       new.last_error := null;
       new.queued_at := now();
+      -- The kind's life, or less when the sender says so (a token that ends sooner). Never more.
+      new.send_before := least(case when tg_op = 'INSERT' then new.send_before end, now() + k.life);
     end if;
   end if;
   if new.status <> 'queued' then
@@ -471,14 +487,26 @@ grant insert (company_id, mode, host, port, username, password_sealed, from_name
 grant update (mode, host, port, username, password_sealed, from_name, from_address, reply_to) on mail_settings to axyon_app;
 -- Not the body, the sealed token or the claim.
 grant select (id, company_id, kind, to_address, to_name, subject, needs_secret, related_type, related_id, status, held_reason, attempts, next_attempt_at,
-              claimed_until, last_error, queued_at, sent_at, created_by, created_at) on outbound_messages to axyon_app;
-grant insert (id, company_id, kind, to_address, to_name, subject, body_text, secret_sealed, related_type, related_id, status) on outbound_messages to axyon_app;
+              claimed_until, last_error, queued_at, send_before, sent_at, created_by, created_at) on outbound_messages to axyon_app;
+grant insert (id, company_id, kind, to_address, to_name, subject, body_text, secret_sealed, related_type, related_id, status, send_before) on outbound_messages to axyon_app;
 grant update (status) on outbound_messages to axyon_app;
 grant select on notices to axyon_app;
 grant insert (id, company_id, user_id, kind, subject_type, subject_id, params) on notices to axyon_app;
 grant update (read_at) on notices to axyon_app;
 
 -- ----------------------------------------------- the background worker's functions
+
+/**
+ * Fail what has waited past its time, for every company, by the database's own clock, and wipe its
+ * token. Not one being sent at this moment. A row somebody holds is left for the next run.
+ */
+create or replace function mail_expire() returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  update outbound_messages set status = 'failed', last_error = 'EXPIRED', secret_sealed = null, next_attempt_at = null, claimed_until = null, claim_token = null
+   where id in (select o.id from outbound_messages o where o.status = 'queued' and o.send_before <= now() and (o.claimed_until is null or o.claimed_until < now())
+                 order by o.send_before limit 1000 for update skip locked);
+end $$;
 
 /**
  * Which companies have a message due. Those the worker turned to longest ago come first, whatever
@@ -489,9 +517,10 @@ create or replace function mail_companies_due(p_now timestamptz) returns setof u
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   perform set_config('app.mail', 'on', true);
+  perform mail_expire();
   return query
     select m.company_id from outbound_messages m join mail_settings s on s.company_id = m.company_id
-     where m.status = 'queued' and (s.mode = 'smtp' or m.kind = 'mail_test') and (s.paused_until is null or s.paused_until <= p_now)
+     where m.status = 'queued' and m.send_before > now() and (s.mode = 'smtp' or m.kind = 'mail_test') and (s.paused_until is null or s.paused_until <= p_now)
        and (m.next_attempt_at is null or m.next_attempt_at <= p_now) and (m.claimed_until is null or m.claimed_until < now())
      group by m.company_id, s.last_turn_at
      order by s.last_turn_at nulls first, min(coalesce(m.next_attempt_at, m.queued_at)), m.company_id;
@@ -503,7 +532,9 @@ end $$;
  * and the mail server to use; null when there is none. Held for five minutes by the database's own
  * clock, longer than a try can take, so two senders never have the same one and a sender that died
  * lets go. One whose last try got no answer goes after the others, so it can't stand at the head
- * of the queue. Nothing while the company is paused, except a message asked for by name (the owner's
+ * of the queue. Never one past its time (send_before), whatever clock the caller keeps. The limits
+ * are counted again here, by what was handed to the mail server: one over them stays queued until
+ * there is room or its time is up. Nothing while the company is paused, except a message asked for by name (the owner's
  * test). The company's settings row is locked first, so two claims for one company take turns.
  * The sealed password and token come out only here, for the worker's role alone.
  */
@@ -512,23 +543,29 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   m outbound_messages%rowtype;
   s mail_settings%rowtype;
+  day_count int;
 begin
   if app_company_id() is null then
     raise exception 'Axyon: no company is set' using errcode = '42501';
   end if;
   perform set_config('app.mail', 'on', true);
   update mail_settings set last_turn_at = clock_timestamp() where company_id = app_company_id() returning * into s;
+  select count(*) into day_count from outbound_messages where company_id = app_company_id() and tried_at > now() - interval '24 hours';
   select * into m from outbound_messages o
-   where o.company_id = app_company_id() and o.status = 'queued' and (s.mode = 'smtp' or o.kind = 'mail_test')
+   where o.company_id = app_company_id() and o.status = 'queued' and o.send_before > now() and (s.mode = 'smtp' or o.kind = 'mail_test')
      and (o.next_attempt_at is null or o.next_attempt_at <= p_now) and (o.claimed_until is null or o.claimed_until < now())
      and (o.id = p_only or (p_only is null and (s.paused_until is null or s.paused_until <= p_now))) and not (o.id = any(coalesce(p_tried, '{}')))
+     -- One tried within the window is counted already, so its next try is no extra message.
+     and (day_count < 500 or o.tried_at > now() - interval '24 hours')
+     and (o.tried_at > now() - interval '1 hour'
+          or (select count(*) from outbound_messages x where x.company_id = o.company_id and lower(x.to_address) = lower(o.to_address) and x.tried_at > now() - interval '1 hour') < 10)
    order by (o.last_error is not distinct from 'NO_ANSWER'), case when o.last_error = 'NO_ANSWER' then o.attempts else 0 end, o.queued_at, o.id
    limit 1 for update skip locked;
   if m.id is null then
     perform set_config('app.mail', '', true);
     return null;
   end if;
-  update outbound_messages set attempts = attempts + 1, claimed_until = now() + interval '5 minutes', claim_token = gen_random_uuid()
+  update outbound_messages set attempts = attempts + 1, tried_at = now(), claimed_until = now() + interval '5 minutes', claim_token = gen_random_uuid()
    where id = m.id returning * into m;
   perform set_config('app.mail', '', true);
   return jsonb_build_object(
@@ -596,7 +633,7 @@ begin
   end if;
   perform set_config('app.mail', 'on', true);
   if p_whose = 'setup' then
-    update outbound_messages o set attempts = o.attempts - 1, claimed_until = null, claim_token = null
+    update outbound_messages o set attempts = o.attempts - 1, tried_at = null, claimed_until = null, claim_token = null
      where o.id = p_id and o.company_id = app_company_id() and o.status = 'queued' and o.claim_token = p_claim and o.kind <> 'mail_test'
     returning * into m;
   end if;
@@ -630,7 +667,7 @@ begin
   return m.status;
 end $$;
 
-revoke all on function mail_admit(text, text), mail_companies_due(timestamptz), mail_claim(timestamptz, uuid, uuid[]),
+revoke all on function mail_admit(text, text), mail_expire(), mail_companies_due(timestamptz), mail_claim(timestamptz, uuid, uuid[]),
   mail_record_sent(uuid, int, timestamptz), mail_record_failed(uuid, uuid, text, text, int, timestamptz) from public;
 grant execute on function mail_admit(text, text) to axyon_app;
 grant execute on function mail_companies_due(timestamptz), mail_claim(timestamptz, uuid, uuid[]),

@@ -496,13 +496,86 @@ describe('limits', () => {
   });
 
   it('holds the 501st message of a company in 24 hours, also for plain SQL', async () => {
-    await kit.pg.query(`insert into outbound_messages (company_id, kind, to_address, subject, body_text, status, queued_at, sent_at) select $1, 'statement', 'c' || g || '@client.co.ke', 's', 'b', 'sent', now(), now() from generate_series(1, 499) g`, [a.companyId]);
+    await kit.pg.query(`insert into outbound_messages (company_id, kind, to_address, subject, body_text, status, queued_at, tried_at, sent_at) select $1, 'statement', 'c' || g || '@client.co.ke', 's', 'b', 'sent', now(), now(), now() from generate_series(1, 499) g`, [a.companyId]);
     expect((await queue(a, null)).status).toBe('queued');
     expect(await queue(a, null)).toMatchObject({ status: 'held', heldReason: 'company_limit' });
     const r = await asApp(kit, a.companyId, a.userId, (q) => q(`insert into outbound_messages (company_id, kind, to_address, subject, body_text, status) values ($1, 'statement', 'z@client.co.ke', 's', 'b', 'queued') returning status, held_reason`, [a.companyId]));
     expect(r.rows).toEqual([{ status: 'held', held_reason: 'company_limit' }]);
     expect((await queue(b, null)).status).toBe('queued');
     expect(await all(`select kind, params from notices`)).toEqual([{ kind: 'mail_over_limit', params: { limit: 500 } }]);
+    await clear();
+  });
+});
+
+// Review of pull request 55, M2: a sign-in link went out 30 days late with its token, and a backlog
+// left the limits behind.
+describe('a message’s time', () => {
+  const age = (interval: string, where = `status = 'queued'`) =>
+    kit.pg.query(`update outbound_messages set queued_at = queued_at - $1::interval, send_before = send_before - $1::interval, tried_at = tried_at - $1::interval where ${where}`, [interval]);
+
+  it('ends by the database’s clock: an old message is failed, its token wiped, and never sent', async () => {
+    const old = await signIn(a).q;
+    const cancelled = await queue(a, null);
+    await a.c.post(`${a.base}/settings/email/messages/${cancelled.id}/cancel`);
+    expect(await one(`select send_before - queued_at = interval '15 minutes' as ok from outbound_messages where id = $1`, [old.id])).toEqual({ ok: true });
+    // As a restored backup has it: queued then, cancelled since.
+    await kit.pg.query(`update outbound_messages set status = 'queued', queued_at = now(), send_before = now() + interval '24 hours' where id = $1`, [cancelled.id]);
+    await age('30 days');
+    await work();
+    expect(mail.asked).toBe(0);
+    expect(await row(old.id)).toMatchObject({ status: 'failed', last_error: 'EXPIRED', secret_sealed: null });
+    expect((await row(cancelled.id)).status).toBe('failed');
+    const log = (await a.c.get(`${a.base}/settings/email/messages`)).body.messages;
+    expect(log.find((m: { id: string }) => m.id === old.id)).toMatchObject({ error: 'It waited too long to be worth sending.', canSend: false });
+    await clear();
+    // Also when asked for by name, and with a caller whose own clock is behind.
+    const q = await queue(a, null);
+    await age('30 days');
+    expect(await asWorker(a.companyId, `select mail_claim(now() - interval '31 days', $1, '{}') as m`, [q.id])).toEqual([{ m: null }]);
+    await clear();
+  });
+
+  it('is the kind’s own, shorter if the sender says so, never longer, and starts again when the owner sends it again', async () => {
+    const left = async (id: string) => Math.round((await one<{ m: number }>(`select extract(epoch from send_before - now())::float / 60 as m from outbound_messages where id = $1`, [id])).m);
+    expect(await left((await queue(a, null, { sendBefore: new Date(Date.now() + 60 * MIN) })).id)).toBe(60);
+    expect(await left((await queue(a, null, { sendBefore: new Date(Date.now() + 60 * 24 * 60 * MIN) })).id)).toBe(24 * 60);
+    expect(await refused(a, a.userId, `update outbound_messages set send_before = now() + interval '10 years'`)).toBe('42501');
+    await age('30 days');
+    await work();
+    const { id } = await one<{ id: string }>(`select id from outbound_messages limit 1`);
+    expect((await a.c.post(`${a.base}/settings/email/messages/${id}/send`)).body.status).toBe('queued');
+    expect(await left(id)).toBe(24 * 60);
+    await clear();
+  });
+
+  it('counts the limits again as messages are sent: ten to one address in an hour, however they piled up', async () => {
+    const to = { address: 'one@client.co.ke' };
+    for (let i = 0; i < 10; i++) await queue(a, null, { to });
+    await age('2 hours');
+    for (let i = 0; i < 10; i++) expect((await queue(a, null, { to: { address: 'One@client.co.ke' } })).status).toBe('queued');
+    const other = await queue(a, null);
+    await work();
+    const to1 = () => mail.sent.filter((m) => m.message.to.address.toLowerCase() === to.address).length;
+    expect(to1()).toBe(10);
+    expect((await row(other.id)).status).toBe('sent');
+    await work();
+    expect(to1()).toBe(10);
+    await kit.pg.query(`update outbound_messages set tried_at = tried_at - interval '61 minutes'`);
+    await work();
+    expect(to1()).toBe(20);
+    await clear();
+  });
+
+  it('and 500 for a company in 24 hours; a message being tried again is not one more', async () => {
+    await kit.pg.query(`insert into outbound_messages (company_id, kind, to_address, subject, body_text, status, queued_at, tried_at, sent_at) select $1, 'statement', 'c' || g || '@client.co.ke', 's', 'b', 'sent', now() - interval '25 hours', now(), now() from generate_series(1, 499) g`, [a.companyId]);
+    const [x, y] = [await queue(a, null), await queue(a, null)];
+    mail.answer = () => { throw new MailError('message', 'SMTP_451'); };
+    await work();
+    expect(mail.asked).toBe(1);
+    mail.answer = () => undefined;
+    kit.clock.ms += MIN;
+    await work();
+    expect([(await row(x.id)).status, (await row(y.id)).status].sort()).toEqual(['queued', 'sent']);
     await clear();
   });
 });

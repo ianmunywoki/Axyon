@@ -44,6 +44,8 @@ export interface OutgoingMessage {
   path?: string;
   /** A one-time token (letters, digits, - and _). It is sealed, put into the text only as the message is sent, and then wiped. */
   secret?: string;
+  /** When the token itself ends, if that is sooner than the kind's own life (`message_kinds.life`): the message is never sent after it. */
+  sendBefore?: Date;
   /** Keep it as a draft for a person to send. Never with a secret. */
   draft?: boolean;
 }
@@ -71,9 +73,9 @@ export async function queueMessage(sql: Sql, deps: Pick<Deps, 'box' | 'newId' | 
   const { subject, body } = buildMessage(m.kind, company[0].name, link, m.params ?? {});
   const id = deps.newId();
   const { rows } = await sql.query<{ id: string; status: QueuedMessage['status']; held_reason: HeldReason | null }>(
-    `insert into outbound_messages (id, company_id, kind, to_address, to_name, subject, body_text, secret_sealed, related_type, related_id, status)
-     values ($1::uuid, app_company_id(), $2, $3, $4, $5, $6, $7, $8, $9::uuid, $10) returning id, status, held_reason`,
-    [id, m.kind, address, name, subject, body, m.secret === undefined ? null : deps.box.seal(m.secret, secretContext(company[0].id, id)), m.related?.type ?? null, m.related?.id ?? null, m.draft ? 'draft' : 'queued'],
+    `insert into outbound_messages (id, company_id, kind, to_address, to_name, subject, body_text, secret_sealed, related_type, related_id, status, send_before)
+     values ($1::uuid, app_company_id(), $2, $3, $4, $5, $6, $7, $8, $9::uuid, $10, $11::timestamptz) returning id, status, held_reason`,
+    [id, m.kind, address, name, subject, body, m.secret === undefined ? null : deps.box.seal(m.secret, secretContext(company[0].id, id)), m.related?.type ?? null, m.related?.id ?? null, m.draft ? 'draft' : 'queued', m.sendBefore?.toISOString() ?? null],
   );
   return { id: rows[0]!.id, status: rows[0]!.status, heldReason: rows[0]!.held_reason };
 }
@@ -300,7 +302,7 @@ export function mailErrorWords(code: string | null): string | null {
   const words: Record<string, string> = {
     NO_ANSWER: 'The mail server didn’t answer.', LOGIN_REFUSED: 'The mail server refused the username or password.', TLS_FAILED: 'The mail server couldn’t prove who it is, or offers no secure connection.',
     HOST_NOT_ALLOWED: 'The mail server’s name now leads somewhere that isn’t on the public internet.', PASSWORD_UNREADABLE: 'The saved password can’t be read. Type it again.',
-    NOT_ACCEPTED: 'The mail server didn’t accept this message.',
+    EXPIRED: 'It waited too long to be worth sending.', NOT_ACCEPTED: 'The mail server didn’t accept this message.',
   };
   const reply = /^SMTP_(\d{3})$/.exec(code);
   return reply ? `The mail server said no (reply ${reply[1]}).` : words[code] ?? 'This message couldn’t be sent.';

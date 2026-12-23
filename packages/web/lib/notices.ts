@@ -26,7 +26,7 @@ const WORDS: Record<string, (n: Notice) => NoticeWords> = {
   }),
   mail_failed: () => ({
     title: 'An email couldn’t be delivered',
-    detail: 'Axyon tried five times over about two and a half hours, then stopped',
+    detail: 'Axyon has stopped trying · the log says why',
     verb: 'See why',
     path: '/settings/email',
   }),
