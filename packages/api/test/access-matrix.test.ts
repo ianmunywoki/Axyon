@@ -89,7 +89,8 @@ beforeAll(async () => {
     if (typeof row === 'string') reached.set(row, `${req.method} ${req.routeOptions.url ?? '(no route)'}`);
   });
   await app.ready();
-});
+  // Every migration, on a machine others are using too.
+}, 60_000);
 afterAll(async () => {
   await app.close();
   await pg.close();
