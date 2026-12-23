@@ -109,6 +109,8 @@ function consider(r: Reading, p: Prepared, control: Control): Considered {
   // 4. Which invoice? Not asked when the money is ours, going back, or in the books by its reference.
   if (reversals.length) return done(first, 'reversal');
   if (held) return done(first, 'already_recorded');
+  // Stricter reading of 5.6 would stop here whenever step 2 fires. A line that also names a client is offered
+  // both, all at Possible, so neither is preselected (docs/DECISIONS.md, G2-11, for Theo).
   if (moves.length && !namesCustomer(r)) return done(first, 'own_money');
   const invoices = fromInvoices(r, p, control, notes);
   if (entries.length) holdAll(invoices, { code: 'may_be_recorded_already' });

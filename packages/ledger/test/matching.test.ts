@@ -242,6 +242,13 @@ describe('step 2: our own money', () => {
     }
   });
 
+  // Review L2: a recorded difference from 5.6, which would offer no invoice here.
+  it('offers both, and preselects neither, when own-account words and a client are both named', () => {
+    const r = run({ description: 'TRANSFERWISE MLIMA AAEB TRADERS' }, { invoices });
+    expect(r.invoicesWithheld).toBeNull();
+    expect(r.suggestions.map((s) => [s.key, s.level])).toEqual([['transfer:wise', 'possible'], ['invoice:i0041', 'possible']]);
+  });
+
   it('shows a booked payout once, though it is an entry too', () => {
     const r = run({}, { settlements: [payout('s1', { entryIds: ['e1'] })], entries: [entry('e1', { kind: 'settlement' })] });
     expect(r.suggestions).toHaveLength(1);

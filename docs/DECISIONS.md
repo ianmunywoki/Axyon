@@ -1534,6 +1534,7 @@ A pure module in the ledger package that suggests what a bank statement line or 
 - **A number that looks like ours and is not open** (a slip, or a paid invoice) holds invoices found by amount alone at Possible.
 - **Every invoice of a set named in the text** makes the set Likely. 5.7 puts sets at Possible and does not mention this case.
 - **Bills** are offered from amount, name and number. 5.6 offers none; the brief for this part asks for them.
+- **Own-money words and a named client: both are offered.** 5.6 offers no invoice once step 2 fires. When the text also names a client, an open invoice or a payer Axyon was taught, the engine offers the transfer or payout and the invoice, all at Possible, so nothing is preselected and no money is counted twice without a person choosing. Hiding the invoice would leave "our own money" as the only answer for a client who pays through Wise or Paystack. For Theo: to follow 5.6 to the letter, drop the `namesCustomer` test in `matching.ts`.
 - **USD rounding is one cent.** `matchReceipt` allows 100 minor units, which is KES 1 but a whole dollar.
 - **Too much money for a named invoice**, the levels of transfers and reversals, and money that came before the invoice (Likely at most) are not in 5.7. The more careful level was taken.
 
@@ -1549,7 +1550,7 @@ A pure module in the ledger package that suggests what a bank statement line or 
 
 - **What a person will see.** Beside each bank line, what Axyon thinks it is and why, in words: "Same amount, INV-2026-0041 is in the text, 2 days after the due date". Two or more possible answers are shown as choices with none picked.
 - **Why it never acts by itself.** The engine only suggests. In G2-12 the one thing done without a person is linking a bank line to a payment that is already in your books, which moves no money and can be undone with a click. Recording a payment always waits for a person.
-- **When Axyon thinks money is your own** (a Paystack payout, M-Pesa to the bank), it does not offer invoices, so the same money is not counted as income twice. A client whose bank text says only "Wise" or "Paystack" will look like that until a person chooses "Something else".
+- **When Axyon thinks money is your own** (a Paystack payout, M-Pesa to the bank), it does not offer invoices, so the same money is not counted as income twice. If the line also names one of your clients, both answers are shown and neither is picked. A client whose bank text says only "Wise" or "Paystack" will look like that until a person chooses "Something else".
 
 ### Not verified
 
