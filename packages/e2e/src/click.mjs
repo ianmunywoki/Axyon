@@ -186,6 +186,25 @@ export async function clickThrough({ set, goods, people, idsByRole, sessions, co
   }
 }
 
+/** What each kind of news on Home may be seen with. A kind not listed here is reported until it is. */
+const NEWS = { invoice: 'invoices:view', payment: 'payments:view', asset: 'assets:view' };
+
+/** Home sends each person the latest news: only of areas they may see, whatever the page then draws. */
+export async function homeNews({ set, goods, idsByRole, sessions, base, report, roles }) {
+  for (const role of roles) {
+    const can = canOf(role, { goods, linked: idsByRole[role].linked });
+    const { recent } = await sessions[role].ok('GET', `${base}/home`);
+    const where = { set, role, path: '/ (Home)', module: 'Home' };
+    const kinds = new Map(recent.map((e) => [e.type, e]));
+    for (const [type, e] of kinds) {
+      const rule = NEWS[type.split('.')[0]];
+      if (rule && can(rule)) continue;
+      const { type: _t, at: _a, subjectId: _s, ...rest } = e;
+      report.add('Access', { ...where, what: `Home sends “${type}” news to a role ${rule ? `without ${rule}` : 'with no rule for it in this test'}, with ${Object.keys(rest).join(', ')}` });
+    }
+  }
+}
+
 /** The pages outside a company, signed out: sign-in, sign-up, a client's document, an invitation, and dead links. */
 export async function publicPages({ set, owner, ids, base, report }) {
   const link = async (type, id) => (await owner.ok('POST', `${base}/documents/${type}/${id}/link`, {})).token;

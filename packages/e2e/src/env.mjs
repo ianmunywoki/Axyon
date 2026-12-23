@@ -90,7 +90,7 @@ export async function startWeb() {
   const rules = [routes.rewrites].flatMap((r) => (Array.isArray(r) ? r : Object.values(r).flat()));
   const to = rules.find((r) => r.source === '/v1/:path*')?.destination ?? '';
   if (!to.includes(`:${API_PORT}/`)) throw new Error(`This build of the web app sends /v1 to ${to}. Build again with AXYON_API_URL=http://127.0.0.1:${API_PORT} npm run build`);
-  const child = run('web', [join(ROOT, 'node_modules/next/dist/bin/next'), 'start', '-p', String(WEB_PORT)], web,
+  const child = run('web', [join(ROOT, 'node_modules/next/dist/bin/next'), 'start', '-H', 'localhost', '-p', String(WEB_PORT)], web,
     { ...serverEnv('plain'), NODE_ENV: 'production', AXYON_API_URL: `http://127.0.0.1:${API_PORT}` });
   await up(`${WEB}/sign-in`, child, 'web');
   return child;
