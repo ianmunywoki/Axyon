@@ -305,6 +305,8 @@ function firstBreak(lines: readonly StatementLine[]): StatementReading['chainBre
   return null;
 }
 
+/** A whole row's text, before it is cut to what is kept. */
+const L_JOINED = STATEMENT_LIMITS.columns * (STATEMENT_LIMITS.cell + 3);
 const FLAG_OUT = new Set(['dr', 'd', 'debit', 'withdrawal', 'out']);
 const FLAG_IN = new Set(['cr', 'c', 'credit', 'deposit', 'in']);
 
@@ -347,13 +349,14 @@ export function readStatement(
   const out: StatementReading = {
     headingsRow: at + 1, lines: [], newestFirst: false, problems: [], leftOut: [], hasBalance: m.balance !== null, opening: null, closing: null, chainBreak: null, from: null, to: null,
   };
-  const text = (s: string, max?: number) => maskPhones(cleanStatementText(s, max)) || null;
+  // Phone numbers go before the text is cut, so that a cut never leaves most of one behind.
+  const plainText = (s: string, max: number) => cleanStatementText(maskPhones(cleanStatementText(s, L_JOINED)), max);
   for (let i = at + 1; i < rows.length; i++) {
     const r = rows[i]!;
     const row = i + 1;
     const cell = (c: number) => r[c] ?? '';
     if (r.every((c) => cleanStatementText(c) === '')) continue;
-    const said = maskPhones(cleanStatementText(r.filter((c) => cleanStatementText(c) !== '').join(' · '), 120));
+    const said = plainText(r.filter((c) => cleanStatementText(c) !== '').join(' · '), 120);
     // Some banks print the headings again on each page.
     if (headingSignature(r) === signature) {
       out.leftOut.push({ row, why: 'headings', text: said });
@@ -420,13 +423,13 @@ export function readStatement(
       }
       balance = b.value;
     }
-    const ref = m.reference === null ? '' : cleanStatementText(cell(m.reference), 100);
+    const ref = m.reference === null ? '' : opts.phoneInReference ? plainText(cell(m.reference), 100) : cleanStatementText(cell(m.reference), 100);
     out.lines.push({
       row, date: date.date, valueDate, time: date.time, amount: amount.value, balance,
-      description: text(m.description.map((c) => cleanStatementText(cell(c))).filter(Boolean).join(' ')) ?? '',
-      reference: (opts.phoneInReference ? maskPhones(ref) : ref) || null,
+      description: plainText(m.description.map((c) => cleanStatementText(cell(c))).filter(Boolean).join(' '), STATEMENT_LIMITS.cell),
+      reference: ref || null,
       bankId: m.bankId === null ? null : cleanStatementText(cell(m.bankId), 100).toUpperCase() || null,
-      payer: m.payer === null ? null : text(cell(m.payer), 200),
+      payer: m.payer === null ? null : plainText(cell(m.payer), 200) || null,
     });
     if (m.bankId !== null && !out.lines[out.lines.length - 1]!.bankId) {
       out.lines.pop();
