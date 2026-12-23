@@ -2,6 +2,7 @@ import { rmSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { dirOf, readPeople, Session, SETS, startApi, startWeb, stop, stopAll, writePeople } from './env.mjs';
 import { clickThrough, homeNews, publicPages } from './click.mjs';
+import { exitCodeFor, workerCount } from './guards.mjs';
 import { findIds } from './pages.mjs';
 import { Report } from './report.mjs';
 import { setUp } from './setup.mjs';
@@ -12,6 +13,7 @@ import { setUp } from './setup.mjs';
  *   npm run e2e -- --roles Owner,Sales  some roles
  */
 const { values: opt } = parseArgs({ options: { only: { type: 'string' }, roles: { type: 'string' }, workers: { type: 'string', default: '2' }, all: { type: 'boolean', default: false } } });
+const workers = workerCount(opt.workers);
 const parts = opt.only ? opt.only.split(',') : Object.keys(SETS);
 const report = new Report();
 const signals = ['SIGINT', 'SIGTERM'];
@@ -42,13 +44,14 @@ try {
       if (set === 'plain') await publicPages({ set, owner: sessions.Owner, ids: idsByRole.Owner, base, report });
       await homeNews({ set, goods: SETS[set].goods, idsByRole, sessions, base, report, roles });
       report.save();
-      await clickThrough({ set, goods: SETS[set].goods, people: data.people, idsByRole, sessions, companyId: data.companyId, report, roles, workers: Number(opt.workers), all: opt.all });
+      await clickThrough({ set, goods: SETS[set].goods, people: data.people, idsByRole, sessions, companyId: data.companyId, report, roles, workers, all: opt.all });
     }
     report.save();
     await stop(api);
   }
   console.log(`\n${report.totals()}`);
-  if (report.findings.some((f) => f.kind !== 'Looks wrong')) process.exitCode = 1;
+  if (!report.checks.length) console.log('No pages were opened, so nothing was checked.');
+  process.exitCode = exitCodeFor(report);
 } finally {
   report.save();
   await stopAll();

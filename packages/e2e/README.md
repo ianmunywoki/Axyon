@@ -22,7 +22,7 @@ It needs Google Chrome at `/usr/bin/google-chrome`; set `AXYON_E2E_CHROME` for a
 
 `npm test -w @axyon/e2e` tests the harness's own refusals. It needs no build and no browser.
 
-The run ends with an error code if anything is Broken or wrong with Access. "Looks wrong" alone does not fail it.
+The run ends with an error code if anything is Broken or wrong with Access, or if no page was opened. `--workers` takes 1 to 8. "Looks wrong" alone does not fail it.
 
 ## What it does
 
