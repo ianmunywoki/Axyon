@@ -102,11 +102,11 @@ describe('upgrading a database that already holds companies', () => {
       `select company_id, code from accounts where code in ('1035', '1540', '1545', '6330') order by company_id, code`);
     expect(accounts).toEqual([C(1), C(2)].flatMap((company_id) => ['1035', '1540', '1545', '6330'].map((code) => ({ company_id, code }))));
 
-    // The ledger's sources: the list the wave-1 migrations agree on, so none drops another's.
+    // The ledger's sources: wave 1's twenty, and fx_revaluation from wave 2's shared ground (0030).
     const { rows: [sources] } = await pg.query<{ def: string }>(
       `select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'journal_entries_source_type_check'`);
     const agreed = ['invoice', 'receipt', 'settlement', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening', 'petty_cash',
-      'transfer', 'expense_claim', 'other_receipt', 'bank_charge', 'refund', 'credit_applied', 'stock', 'asset', 'depreciation'];
+      'transfer', 'expense_claim', 'other_receipt', 'bank_charge', 'refund', 'credit_applied', 'stock', 'asset', 'depreciation', 'fx_revaluation'];
     expect([...sources!.def.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort()).toEqual([...agreed].sort());
 
     // Stock (0028): the four accounts for goods, for every company already there.
@@ -150,7 +150,7 @@ describe('upgrading a database that already holds companies', () => {
     `);
     const files = loadMigrations();
     const before = files.filter((f) => f.name < '0025');
-    const wave1 = files.filter((f) => f.name >= '0025');
+    const wave1 = files.filter((f) => f.name >= '0025' && f.name < '0030');
     expect(before.at(-1)!.name).toBe('0024_roles_access.sql');
     const numberOf = (name: string) => name.slice(0, name.indexOf('_'));
     expect(wave1.map((f) => numberOf(f.name))).toEqual(['0025', '0026', '0027', '0028', '0029', '0029a']);
@@ -250,6 +250,15 @@ describe('upgrading a database that already holds companies', () => {
     expect(await def('approval_limit_changes_key_check')).toEqual(keys);
     expect([...LIMIT_KEYS].sort()).toEqual(keys);
     expect(await def('journal_entries_source_type_check')).toHaveLength(20);
+
+    // Wave 2's shared ground (0030) gives and takes no grant, leaves the limits alone, and adds one ledger source.
+    const ground = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0031'), log: quiet }));
+    expect(ground.applied).toEqual(['0030_w2_ground.sql']);
+    expect([await grants(1), await grants(2)]).toEqual(held);
+    expect(await def('approval_limits_key_check')).toEqual(['asset_capitalisation', 'journal', 'stock_adjustment']);
+    const sources = await def('journal_entries_source_type_check');
+    expect(sources).toHaveLength(21);
+    expect(sources).toContain('fx_revaluation');
 
     // Every account the five add, for both companies; and every table forced again.
     const { rows: accounts } = await pg.query<{ code: string; n: number }>(

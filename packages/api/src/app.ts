@@ -28,6 +28,7 @@ import { registerCrmRoutes } from './routes/crm.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerRecurringAndMonthEnd } from './routes/recurring-month-end.js';
 import { registerConnectionRoutes } from './routes/connections.js';
+import { registerContactRoutes } from './routes/contacts.js';
 import { registerAttachmentRoutes } from './routes/attachments.js';
 import { registerRoleRoutes } from './routes/roles.js';
 import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
@@ -924,6 +925,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   registerRecurringAndMonthEnd(app, deps, inCompany);
   registerConnectionRoutes(app, deps, inCompany);
+  registerContactRoutes(app, deps, inCompany);
   registerRoleRoutes(app, deps, inCompany);
   registerPayrollSettingsRoutes(app, deps, inCompany);
   // eTIMS through KRA (routes/etims.ts).

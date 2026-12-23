@@ -4,14 +4,15 @@ import { ApiError } from './api';
 import { endSession, endsSession } from './session';
 
 /**
- * Files on tasks and their comments, on projects, and on leads, deals and their notes. Pictures are
+ * Files on tasks and their comments, on projects, on leads, deals and their notes, and on clients,
+ * invoices, quotes, bills and suppliers. Pictures are
  * redrawn here in the browser before upload, as the other picture uploads are: only plain pixels reach
  * the server, without the photo's location or anything hidden in the file. The server decides what
  * every file is from its bytes; the checks here only give a quicker, friendlier answer.
  */
 
 export type FileKind = 'image' | 'pdf' | 'word' | 'excel' | 'powerpoint' | 'csv' | 'text' | 'email';
-export type ParentType = 'project' | 'task' | 'lead' | 'deal';
+export type ParentType = 'project' | 'task' | 'lead' | 'deal' | 'client' | 'invoice' | 'quote' | 'bill' | 'supplier';
 
 export type From =
   | { type: 'comment'; id: string; taskId: string; label: string | null; detail: string | null }
@@ -19,7 +20,7 @@ export type From =
   | { type: 'activity'; id: string; leadId: string | null; dealId: string | null; label: string | null; on: string | null }
   | { type: 'deal'; id: string; label: string | null }
   | { type: 'lead'; id: string; label: string | null }
-  | { type: 'project'; id: string; label: string | null };
+  | { type: 'project' | 'client' | 'invoice' | 'quote' | 'bill' | 'supplier'; id: string; label: string | null };
 
 export interface Attachment {
   id: string;
@@ -97,6 +98,11 @@ export function fromText(f: From): string {
     case 'deal': return f.label ?? 'The deal';
     case 'lead': return f.label ?? 'The lead';
     case 'project': return f.label ?? 'The project';
+    case 'client': return f.label ?? 'The client';
+    case 'invoice': return f.label ? `Invoice ${f.label}` : 'The invoice';
+    case 'quote': return f.label ? `Quote ${f.label}` : 'The quote';
+    case 'bill': return f.label ? `Bill ${f.label}` : 'The bill';
+    case 'supplier': return f.label ?? 'The supplier';
   }
 }
 
@@ -109,6 +115,11 @@ export function fromHref(companyId: string, f: From): string | null {
     case 'deal': return `${c}/pipeline/deals/${f.id}`;
     case 'lead': return `${c}/pipeline/leads/${f.id}`;
     case 'project': return `${c}/projects/${f.id}`;
+    case 'client': return `${c}/clients/${f.id}`;
+    case 'invoice': return `${c}/invoices/${f.id}`;
+    case 'quote': return `${c}/quotes/${f.id}`;
+    case 'bill': return `${c}/spend/bills/${f.id}`;
+    case 'supplier': return `${c}/spend/suppliers/${f.id}`;
   }
 }
 
