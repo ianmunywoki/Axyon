@@ -32,6 +32,9 @@
 -- and the amount: M-Pesa writes a payment and its charge under one receipt number. The company's
 -- posting lock is taken here too, so two imports at once wait for each other whoever sends them.
 --
+-- Reading: these five tables can be read only by someone with banking:view (a row policy beside the
+-- company's own). With no person set, the server's own work reads its one company, as elsewhere.
+--
 -- Withdrawing (banking:edit, with a reason) marks the import and those of its lines that no other
 -- live import holds. statement_import_held() says why one can't be withdrawn: today, a matched line.
 -- G2-14 adds a checked period to it.
@@ -179,7 +182,7 @@ begin
   if is_schema_admin() then
     return new;
   end if;
-  if not app_can('banking', 'edit') then
+  if not (app_can('banking', 'edit') and app_can('banking', 'view')) then
     raise exception 'Your role does not allow changing how statements are read' using errcode = '42501';
   end if;
   perform pg_advisory_xact_lock(hashtextextended(new.company_id::text, 0));
@@ -325,7 +328,7 @@ begin
   -- One import at a time for a company, whoever sends it: the same lock every posting takes.
   perform pg_advisory_xact_lock(hashtextextended(new.company_id::text, 0));
   if tg_op = 'INSERT' then
-    if not app_can('banking', 'create') then
+    if not (app_can('banking', 'create') and app_can('banking', 'view')) then
       raise exception 'Your role does not allow importing statements' using errcode = '42501';
     end if;
     if new.status <> 'loading' or new.withdrawn_at is not null then
@@ -394,7 +397,8 @@ create trigger statement_imports_withdraw after update on statement_imports
 create or replace function check_statement_import_done() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
-  if exists (select 1 from statement_imports i where i.id = new.id and i.status = 'loading') then
+  -- Refused unless it is seen to be finished: whoever is set by now may not see it at all.
+  if not exists (select 1 from statement_imports i where i.id = new.id and i.status <> 'loading') then
     raise exception 'Axyon: an import is finished in the transaction that starts it' using errcode = 'P0036';
   end if;
   return null;
@@ -473,6 +477,10 @@ begin
     execute format('alter table %I enable row level security', t);
     execute format('alter table %I force row level security', t);
     execute format('create policy company_isolation on %I using (company_id = app_company_id()) with check (company_id = app_company_id())', t);
+    -- A line can show a salary or who paid, so seeing one takes banking:view here too, not only in the
+    -- API. Asked once a query, not once a row. With no person set (the worker, and work later parts do
+    -- for a company), the company alone decides, as for every other table.
+    execute format('create policy banking_view on %I as restrictive for select using ((select app_user_id() is null or app_can(''banking'', ''view'')))', t);
     -- A record: kept, never removed. The app role has no DELETE; TRUNCATE skips row triggers.
     execute format('create trigger %I before delete on %I for each row execute function forbid_change()', t || '_no_delete', t);
     execute format('create trigger %I before truncate on %I for each statement execute function forbid_change()', t || '_no_truncate', t);
