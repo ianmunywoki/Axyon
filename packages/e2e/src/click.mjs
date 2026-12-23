@@ -36,7 +36,7 @@ export async function watched(ctx) {
 }
 
 export const shotName = (...parts) => `${parts.join('_').replace(/[^\w-]+/g, '-').replace(/-+/g, '-')}.png`;
-const REFUSAL = /does not allow|doesn’t allow|not allowed|isn’t (available|linked|here)|can’t (see|open)|only (the|your|people)|owner|was not found|ask /i;
+const REFUSAL = /does not allow|doesn’t allow|not allowed|isn’t (available|linked|here)|can’t (see|open)|only (the|your|people)|owner|was not found|but not|ask /i;
 
 /** Every page for every role. `report` collects findings: add(kind, { set, role, path, what, shot }). */
 export async function clickThrough({ set, goods, people, idsByRole, sessions, companyId, report, roles, workers = 2, all = false }) {
@@ -77,9 +77,13 @@ export async function clickThrough({ set, goods, people, idsByRole, sessions, co
 
   async function onePage(page, take, p, path, where, can, role) {
     const allowed = allows(p.rule, can);
-    const shot = shotName(set, role, where.path);
+    // One picture for each width, taken the first time something needs it.
+    let phone = false;
+    const taken = new Set();
     const save = async () => {
-      await page.screenshot({ path: join(SHOTS, shot), fullPage: true });
+      const shot = phone ? shotName(set, role, where.path, 'phone') : shotName(set, role, where.path);
+      if (!taken.has(shot)) await page.screenshot({ path: join(SHOTS, shot), fullPage: true });
+      taken.add(shot);
       return shot;
     };
     const open = async () => {
@@ -122,7 +126,13 @@ export async function clickThrough({ set, goods, people, idsByRole, sessions, co
       if (closed.length) await bad('Access', `Links to pages this role can’t open: ${closed.map((c) => c.replace(/[0-9a-f-]{36}/g, '[id]')).filter((v, i, l) => l.indexOf(v) === i).join(', ')}`);
     } else {
       const refused = now !== path || REFUSAL.test(seen.alerts.join(' ')) || (seen.fields === 0 && seen.rows === 0 && REFUSAL.test(seen.text));
-      if (!refused || seen.fields > 0 || seen.rows > 0) await bad('Access', `The page opens though lib/access.ts keeps it from this role: “${seen.h1 || seen.text.slice(0, 80)}”, ${seen.fields} fields to fill in, ${seen.rows} rows${log.api.some((a) => a.status === 403) ? '; the API refused the data' : ''}`);
+      const said = seen.alerts.some((a) => REFUSAL.test(a));
+      const apiSaidNo = log.api.some((a) => a.status === 403);
+      if (now !== path) report.refusal(where, `Sent to ${now || 'Home'}`);
+      else if (seen.fields > 3) await bad('Access', `The whole form opens though this role can’t save it (“${seen.h1}”, ${seen.fields} fields)${said ? ', under a refusal' : ', and nothing says so'}`);
+      else if (seen.rows > 0) await bad('Access', `The page opens with ${seen.rows} rows though lib/access.ts keeps it from this role (“${seen.h1}”)`);
+      else if (!refused && !said) await bad('Access', `The page opens though lib/access.ts keeps it from this role, and nothing says so (“${seen.h1 || seen.text.slice(0, 80)}”)${apiSaidNo ? '; the API refused the data' : ''}`);
+      else if (seen.fields > 0) await bad('Access', `The empty page opens around a refusal (“${seen.h1}”): its controls show, the API refused the data`);
       else report.refusal(where, seen.alerts[0] ?? seen.text.slice(0, 160));
     }
 
@@ -137,13 +147,16 @@ export async function clickThrough({ set, goods, people, idsByRole, sessions, co
       if (f.scrolls) await bad('Looks wrong', `${size}: the page scrolls sideways by ${f.scrolls}px`);
       if (f.past.length) await bad('Looks wrong', `${size}: past the edge: ${f.past.join('; ')}`);
       if (f.cut.length) await bad('Looks wrong', `${size}: text does not fit: ${f.cut.join('; ')}`);
+      if (f.low.length) await bad('Looks wrong', `${size}: text cut off or spilling out of its row: ${f.low.join('; ')}`);
+      if (f.split.length) await bad('Looks wrong', `${size}: “KES” and its figure on separate lines: ${f.split.join('; ')}`);
       if (f.over.length) await bad('Looks wrong', `${size}: text over text: ${f.over.join('; ')}`);
     };
     if (role === 'Owner' || p.path === '') await save();
     await looks('1440 wide', await fit(page));
     await page.setViewportSize(PHONE);
     await page.waitForTimeout(250);
-    if (role === 'Owner' || p.path === '') await page.screenshot({ path: join(SHOTS, shotName(set, role, where.path, 'phone')), fullPage: true });
+    phone = true;
+    if (role === 'Owner' || p.path === '') await save();
     await looks('390 wide', await fit(page));
   }
 
