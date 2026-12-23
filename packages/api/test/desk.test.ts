@@ -279,6 +279,23 @@ describe('a request’s life', () => {
     expect(await sql(A.userId, `delete from tickets where id = $1`, [r.id])).toMatchObject({ code: '42501' });
   });
 
+  it('takes the first reply from its assignee whatever its status, and opens only a new one', async () => {
+    // Moved along before anyone replied: the assignee has no desk:edit, and the reply must still be saved and timed.
+    const e = who.Employee!;
+    for (const status of ['open', 'waiting_client', 'resolved']) {
+      const r = await raise();
+      await assign(r.id, e.id);
+      expect((await move(r.id, status)).status).toBe(200);
+      const res = await say(r.id, 'reply', 'On my way', e);
+      expect(res.status, `${status}: ${JSON.stringify(res.body)}`).toBe(201);
+      expect(res.body.request).toMatchObject({ status, firstRespondedAt: expect.any(String) });
+      // Answering gives no way to change anything else, by SQL either.
+      for (const set of [`status = 'closed'`, `priority = 'low'`, `assignee_id = null`, `subject = 'x'`]) {
+        expect(await sql(e.id, `update tickets set ${set} where id = $1`, [r.id]), `${status} ${set}`).toMatchObject({ code: '42501' });
+      }
+    }
+  });
+
   it('keeps a closed request as it is', async () => {
     const r = await raise();
     await move(r.id, 'closed');
@@ -465,6 +482,8 @@ describe('staff notes never leave', () => {
       expect(res.status, path).toBe(200);
       expect(JSON.stringify(res.body), path).not.toContain(SECRET);
     }
+    // Nothing about a request goes to the list Home shows as news, which not everyone who reads Home may see.
+    expect((await kit.pg.query(`select type from activity_events where type like 'desk.%' or type like 'request.%' or type like 'ticket%'`)).rows).toEqual([]);
     // Anywhere in the database but the message itself.
     const { rows: tables } = await kit.pg.query<{ t: string }>(`select tablename as t from pg_tables where schemaname = 'public' and tablename <> 'ticket_messages'`);
     for (const { t } of tables) {

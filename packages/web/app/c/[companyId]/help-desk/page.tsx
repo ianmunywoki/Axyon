@@ -1,6 +1,6 @@
 'use client';
 
-import { LifeBuoy, Plus } from 'lucide-react';
+import { LifeBuoy, Lock, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useMemo, useRef, useState } from 'react';
@@ -54,6 +54,20 @@ export default function HelpDeskPage() {
   const narrowed = whose !== 'all' || Boolean(client);
   const seesAll = data?.seesAll ?? can('desk:view');
 
+  // Not for them, or not reachable: said alone. Asked of the API, not the menu's answer from when the
+  // app was opened, so a request assigned or raised since then shows.
+  if (error && !data) {
+    return (
+      <main className="page page-narrow">
+        <h1 className="title">{seesAll ? 'Help desk' : 'My requests'}</h1>
+        <p className="note note-info" role="status" style={{ justifySelf: 'start' }}>
+          <Lock size={16} aria-hidden style={{ flex: 'none', marginTop: 2 }} />
+          <span>{error}</span>
+        </p>
+        {can('desk:create') && <Link className="btn btn-primary" style={{ justifySelf: 'start' }} href={`/c/${companyId}/help-desk/new`}><Plus size={18} aria-hidden /> New request</Link>}
+      </main>
+    );
+  }
   return (
     <main className="page">
       <div className="row-between">
