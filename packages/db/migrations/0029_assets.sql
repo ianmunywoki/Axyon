@@ -213,7 +213,11 @@ create table depreciation_runs (
 -- One run a month: running a month twice is refused here, whatever the API does.
 create unique index depreciation_runs_month on depreciation_runs (company_id, month) where status = 'posted';
 
-/** Runs go in order with no month skipped, and only the latest can be undone, once. */
+/**
+ * Runs go in order with no month skipped, and only the latest can be undone, once. A month is run
+ * only once it has ended in Kenya (UTC+3, no daylight saving): nothing is posted to a date still to
+ * come, for the first run as for every other.
+ */
 create or replace function guard_depreciation_run() returns trigger
 language plpgsql as $$
 declare
@@ -232,6 +236,9 @@ begin
     end if;
     if latest is not null and new.month <> (latest + interval '1 month')::date then
       raise exception 'Depreciation runs go month by month, in order' using errcode = '23514';
+    end if;
+    if (new.month + interval '1 month')::date > ((now() at time zone 'UTC') + interval '3 hours')::date then
+      raise exception 'A month is run only once it has ended' using errcode = '23514';
     end if;
     return new;
   end if;

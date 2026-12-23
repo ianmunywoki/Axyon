@@ -529,4 +529,21 @@ describe('review of pull request 52: fixes', () => {
     expect(await queued()).toEqual([]);
     Object.assign(kra, { down: false, takesMs: 0 });
   });
+
+  it('L2: the database refuses a first depreciation run for a month that hasn’t ended', async () => {
+    // The database goes by its own clock, in Kenya's time: months are worked out from it here, whatever day the suite runs.
+    const kenya = new Date(Date.now() + 3 * 3_600_000);
+    const month = (offset: number) => new Date(Date.UTC(kenya.getUTCFullYear(), kenya.getUTCMonth() + offset, 1)).toISOString().slice(0, 10);
+    const first = (who: { id: string }, m: string) => refusal(() => asApp(kit, A.companyId, who.id, (q) =>
+      q(`insert into depreciation_runs (company_id, month, total_minor, asset_count, created_by) values ($1, $2::date, 0, 0, $3)`, [A.companyId, m, who.id])));
+    // The reviewer's statement (someone with assets:edit, a first run for January 2031), then next month and this one.
+    expect(await first(accountant, '2031-01-01')).toMatchObject({ code: '23514', message: expect.stringMatching(/A month is run only once it has ended/) });
+    expect((await first(accountant, month(1)))?.message).toMatch(/A month is run only once it has ended/);
+    expect((await first(accountant, month(0)))?.message).toMatch(/A month is run only once it has ended/);
+    expect((await first({ id: A.userId }, month(0)))?.message).toMatch(/A month is run only once it has ended/);
+    expect(await one(`select count(*)::int as n from depreciation_runs where company_id = $1`, [A.companyId])).toEqual({ n: 0 });
+    // A month that has ended is run as before; the next one still has to wait its turn.
+    expect(await first(accountant, month(-1))).toBeNull();
+    expect((await first(accountant, month(0)))?.message).toMatch(/A month is run only once it has ended/);
+  });
 });
