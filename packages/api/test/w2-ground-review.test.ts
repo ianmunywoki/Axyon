@@ -143,6 +143,21 @@ describe('review of W2-00: fixes', () => {
     expect((await contacts(o.id)).filter((p) => !p.archived)).toMatchObject([{ name: 'Other Person', is_primary: true }]);
   });
 
+  it('N1 (fix check): clearing the email of a main contact who goes by the client’s own name changes that person and archives nobody', async () => {
+    // A client made with an email and no contact name: the common case. Its main contact carries the client's name.
+    const c = await newClient({ name: 'Plain Ltd', email: 'info@plain.example' });
+    const main = (await A.c.get(`${base}/clients/${c.id}/contacts`)).body.contacts[0];
+    expect([main.name, main.email, main.primary]).toEqual(['Plain Ltd', 'info@plain.example', true]);
+    const cleared = await A.c.put(`${base}/clients/${c.id}/contacts/${main.id}`, { email: null });
+    expect(cleared.status).toBe(200);
+    expect(await trio(c.id)).toEqual([null, null, null]);
+    expect((await contacts(c.id)).map((p) => [p.name, p.email, p.is_primary, p.archived])).toEqual([['Plain Ltd', null, true, false]]);
+    // The same by direct SQL as the app role: the person is changed, not archived.
+    const d = await newClient({ name: 'Plainer Ltd', email: 'info@plainer.example' });
+    expect(await code(A.userId, `update client_contacts set email = null where client_id = $1 and is_primary`, [d.id])).toBe('let through');
+    expect((await contacts(d.id)).map((p) => [p.name, p.email, p.is_primary, p.archived])).toEqual([['Plainer Ltd', null, true, false]]);
+  });
+
   it('L7: a client form opened before someone chose a new main contact never writes over them', async () => {
     const c = await newClient({ contactName: 'Old', email: 'old@stale.example', phone: '0700 1' });
     const was = { contactName: 'Old', email: 'old@stale.example', phone: '0700 1' }; // what the form loaded

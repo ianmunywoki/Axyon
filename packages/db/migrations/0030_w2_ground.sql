@@ -266,8 +266,11 @@ begin
     -- Clearing clears (review of W2-00, L6): a person's row is never renamed to the client. With the
     -- name gone, the person is archived as they were. If an email is left it stays the client's, under
     -- the client's own name, and is sent what it was sent before; if not, nobody is the main contact.
-    if (contact_text(old.contact_name) is not null and contact_text(new.contact_name) is null)
-       or (contact_text(old.email) is not null and contact_text(new.email) is null and contact_text(new.contact_name) is null) then
+    -- Only for a change made on the client itself (depth 1). A change that arrives here through the
+    -- contact's own mirror is that person being edited, and must not archive them (fix check, N1).
+    if pg_trigger_depth() = 1
+       and ((contact_text(old.contact_name) is not null and contact_text(new.contact_name) is null)
+         or (contact_text(old.email) is not null and contact_text(new.email) is null and contact_text(new.contact_name) is null)) then
       update client_contacts k set archived_at = now()
        where k.client_id = new.id and k.company_id = new.company_id and k.is_primary
       returning k.gets into kept;

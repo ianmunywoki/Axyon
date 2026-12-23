@@ -1562,7 +1562,7 @@ One independent security review at dab322d (23 Dec 2026): no Critical, no High, 
 
 New: `w2-ground.test.ts` (people and files, by role, in the API and by direct SQL as the app role, and across companies), `upgrade-w2-ground.test.ts` (the backfill and its count check on a database at 0029, as an ordinary owner), `contacts.race.test.ts` (real PostgreSQL only). Extended: `upgrade-backfill.test.ts` (0030 changes no grant and no limit key), the access matrix (every new route and every new kind of file), `sample-data.test.ts`, the web's attachments test. In `attachments.test.ts`, the example of a record that takes no files was an invoice, which now does; it is a receipt now.
 
-@@COUNTS@@
+The full suite runs in CI on the pull request's head, with the race tests on PostgreSQL 17 there. The fix check of the review's fixes found one regression (N1: clearing the email of a main contact who goes by the client's own name answered 404, and by direct SQL archived that person). It is fixed: the "clearing clears" branch of `mirror_client_to_contact` runs only for a change made on the client itself, and `w2-ground-review.test.ts` holds the case.
 
 ### For Ian
 
