@@ -4,7 +4,7 @@ import type { Deps } from '../deps.js';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.js';
 import { audit } from './books.js';
 import { cleanName, identifyFile, type FileKind } from './filetype.js';
-import { assertCan, type Actor } from './permissions.js';
+import { assertCan, type Action, type Actor, type Module } from './permissions.js';
 import { isUuid } from './validate.js';
 
 // Files on tasks and their comments, on projects, on CRM leads, deals and their notes, and on clients,
@@ -44,7 +44,7 @@ const LABEL: Record<ParentType, string> = {
 };
 const PARENTS = Object.keys(COLUMN) as ParentType[];
 /** What each record asks for before its files are seen, added to, or anyone's removed. A task's own rules are apart. */
-const RIGHTS: Record<Exclude<ParentType, 'task'>, { module: string; add: string }> = {
+const RIGHTS: Record<Exclude<ParentType, 'task'>, { module: Module; add: Action }> = {
   project: { module: 'projects', add: 'edit' },
   lead: { module: 'crm', add: 'create' },
   deal: { module: 'crm', add: 'create' },

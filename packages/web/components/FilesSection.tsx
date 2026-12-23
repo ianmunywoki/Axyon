@@ -41,13 +41,17 @@ const GROUPS: { key: string; label: string; kinds: FileKind[] }[] = [
  * notes, a lead's deals): name, type, size, who added it, when, and where it came from. Sorts by any
  * column, filters by type. Files can be dropped onto it or added with the button.
  */
-export function FilesSection({ companyId, on, list, onChange, here }: {
+export function FilesSection({ companyId, on, list, loadError, onChange, here, direct }: {
   companyId: string;
   on: { on: ParentType; id: string };
   list: AttachmentList | undefined;
   onChange: () => void;
   /** Where files added here hang, in words ("this project"). */
   here: string;
+  /** Why the list couldn't be loaded, if it couldn't. */
+  loadError?: string | null;
+  /** The record takes files itself and nothing hangs under it, so "From" would say the same on every row. */
+  direct?: boolean;
 }) {
   const [group, setGroup] = useState('all');
   const [viewing, setViewing] = useState<{ files: Attachment[]; index: number } | null>(null);
@@ -97,14 +101,14 @@ export function FilesSection({ companyId, on, list, onChange, here }: {
           {canAdd && <AttachButton onFiles={(f) => { uploads.settle(); uploads.add(f); }} />}
         </div>
       </div>
-      <ErrorNote message={problem} />
+      <ErrorNote message={problem ?? loadError} />
       <UploadList uploads={uploads} hideDone />
 
-      {!list ? (
+      {!list ? loadError ? null : (
         <p className="small muted" style={{ margin: 0 }}>Loading files…</p>
       ) : files.length === 0 ? (
         <p className="small muted" style={{ margin: 0 }}>
-          No files yet.{canAdd ? ` Drop screenshots, documents or emails here to add them to ${here}, or add them to a comment or note.` : ''}
+          No files yet.{canAdd ? ` Drop screenshots, documents or emails here to add them to ${here}${direct ? '' : ', or add them to a comment or note'}.` : ''}
         </p>
       ) : (
         <div className="table-wrap files-table" style={{ boxShadow: 'none' }}>
@@ -116,7 +120,7 @@ export function FilesSection({ companyId, on, list, onChange, here }: {
                 <SortTh k="size" sort={sort} onSort={toggle} num>Size</SortTh>
                 <SortTh k="by" sort={sort} onSort={toggle}>Added by</SortTh>
                 <SortTh k="when" sort={sort} onSort={toggle}>When</SortTh>
-                <SortTh k="from" sort={sort} onSort={toggle}>From</SortTh>
+                {!direct && <SortTh k="from" sort={sort} onSort={toggle}>From</SortTh>}
                 <th aria-label="Remove" />
               </tr>
             </thead>
@@ -137,7 +141,7 @@ export function FilesSection({ companyId, on, list, onChange, here }: {
                     <td className="num figure">{formatSize(f.size)}</td>
                     <td>{f.addedBy.name}</td>
                     <td className="muted" style={{ whiteSpace: 'nowrap' }}>{formatWhen(f.addedAt)}</td>
-                    <td className="file-from">{href ? <Link href={href}>{fromText(f.from)}</Link> : fromText(f.from)}</td>
+                    {!direct && <td className="file-from">{href ? <Link href={href}>{fromText(f.from)}</Link> : fromText(f.from)}</td>}
                     <td className="num">
                       {f.canRemove && (
                         <button type="button" className="btn btn-sm btn-ghost btn-icon" onClick={() => setRemoving(f)} aria-label={`Remove ${f.name}`} title="Remove">
@@ -153,7 +157,7 @@ export function FilesSection({ companyId, on, list, onChange, here }: {
               <tr>
                 <td colSpan={2}>{shown.length === 1 ? '1 file' : `${shown.length} files`}</td>
                 <td className="num figure">{formatSize(total)}</td>
-                <td colSpan={4} />
+                <td colSpan={direct ? 3 : 4} />
               </tr>
             </tfoot>
           </table>
