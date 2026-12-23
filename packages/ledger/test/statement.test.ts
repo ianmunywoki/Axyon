@@ -148,6 +148,13 @@ describe('a file read with its mapping', () => {
     expect(r.leftOut).toEqual([]);
   });
 
+  it('cuts a phone number before cutting the text, so a cut never leaves most of one', () => {
+    const r = read([BANK, ['03/12/2026', '', `${'x'.repeat(490)} 0712345678`, '', '5.00', '', '95.00'], ['', '', `Total ${'y'.repeat(105)} 0712345678`, '', '', '', '']]);
+    expect(r.lines[0]!.description.endsWith('x ***678')).toBe(true);
+    expect(r.lines[0]!.description.length).toBeLessThanOrEqual(500);
+    expect(r.leftOut[0]!.text).not.toContain('0712');
+  });
+
   it('finds where the balances stop following, in the middle of a file', () => {
     const r = read([BANK, ['01/12/2026', '', 'a', '', '', '10.00', '110.00'], ['02/12/2026', '', 'b', '', '20.00', '', '90.00'], ['03/12/2026', '', 'c', '', '', '5.00', '96.00']]);
     expect(r.chainBreak).toEqual({ row: 4, expected: 9_500, found: 9_600 });
