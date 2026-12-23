@@ -173,9 +173,10 @@ create table purchase_orders (
   created_by     uuid not null references users(id),
   created_at     timestamptz not null default now(),
   updated_at     timestamptz not null default now(),
-  -- Who last changed what the order says (supplier, place, dates, lines, amounts, notes): the raiser
-  -- to begin with. Stamped by the guard below, never by the writer, and not granted for update.
-  changed_by     uuid not null references users(id),
+  -- Everyone who has changed what the order says since it was raised (supplier, place, dates, lines,
+  -- amounts, notes), each once, in the order they first did. Added to by the guard below from the
+  -- session's own person, never taken from the writer, never shortened, and not granted for update.
+  changers       uuid[] not null default '{}',
   approved_by    uuid references users(id),
   approved_at    timestamptz,
   sent_at        timestamptz,
@@ -250,9 +251,10 @@ create table stock_counts (
   net_value_minor   bigint not null default 0,
   created_by        uuid not null references users(id),
   created_at        timestamptz not null default now(),
-  -- Who last changed the draft (its lines, date or reason): the starter to begin with. And who handed
-  -- it in. Both are stamped by the guard below, never by the writer, and not granted for update.
-  changed_by        uuid not null references users(id),
+  -- Everyone who has changed the draft (its lines, date or reason) since it was started, each once.
+  -- And who handed it in. Both come from the guard below and the session's own person, never from
+  -- the writer; the list is never shortened; neither is granted for update.
+  changers          uuid[] not null default '{}',
   submitted_by      uuid references users(id),
   submitted_at      timestamptz,
   decided_by        uuid references users(id),
@@ -518,21 +520,19 @@ end $$;
 create trigger stock_values_guard before insert or update on stock_values for each row execute function guard_stock_value();
 
 -- Purchase orders: raised, approved by someone else (the owner excepted), sent, received, billed.
--- "Someone else" is neither the person who raised the order nor the person who last changed what it
--- says: otherwise an approver could rewrite a colleague's draft and approve their own figures.
+-- "Someone else" is neither the person who raised the order nor anyone who has changed what it says:
+-- otherwise an approver could rewrite a colleague's draft and approve their own figures. Everyone
+-- who changed it is kept, not only the last: a later save by somebody else clears nobody.
 create or replace function guard_purchase_order() returns trigger
 language plpgsql as $$
 begin
-  if is_schema_admin() then
-    if tg_op = 'INSERT' and new.changed_by is null then new.changed_by := new.created_by; end if;
-    return new;
-  end if;
+  if is_schema_admin() then return new; end if;
   if tg_op = 'INSERT' then
     if not (app_stock_on() and app_can('purchasing', 'create')) or new.created_by is distinct from app_user_id()
        or new.status <> 'draft' or new.approved_by is not null or new.sent_at is not null then
       raise exception 'An order is raised as a draft, by someone allowed to raise orders, as themselves' using errcode = '42501';
     end if;
-    new.changed_by := new.created_by;
+    new.changers := '{}';
     return new;
   end if;
   if (new.id, new.company_id, new.number, new.created_by, new.created_at) is distinct from (old.id, old.company_id, old.number, old.created_by, old.created_at) then
@@ -543,10 +543,10 @@ begin
     if not (old.status = 'draft' and new.status = 'draft' and app_can('purchasing', 'create')) then
       raise exception 'Only a draft order changes' using errcode = '42501';
     end if;
-    -- Whoever changes what a draft says is on record as its last changer, whatever the statement says.
-    new.changed_by := app_user_id();
+    -- Whoever changes what a draft says joins the list of its changers, whatever the statement says.
+    new.changers := case when app_user_id() = any(old.changers) then old.changers else old.changers || app_user_id() end;
   else
-    new.changed_by := old.changed_by;
+    new.changers := old.changers;
   end if;
   if (new.approved_by, new.approved_at) is distinct from (old.approved_by, old.approved_at)
      and not (old.status = 'draft' and new.status = 'approved') then
@@ -555,7 +555,7 @@ begin
   if new.status is distinct from old.status then
     if old.status = 'draft' and new.status = 'approved' then
       if not app_can('purchasing', 'approve') or new.approved_by is distinct from app_user_id() or new.approved_at is distinct from now()
-         or (new.approved_by in (old.created_by, old.changed_by) and not app_is_company_owner()) then
+         or ((new.approved_by = old.created_by or new.approved_by = any(old.changers)) and not app_is_company_owner()) then
         raise exception 'Someone else, allowed to approve orders, approves it' using errcode = '42501';
       end if;
     elsif old.status = 'approved' and new.status = 'sent' then
@@ -645,15 +645,13 @@ create trigger bill_payments_match before insert on bill_payments for each row e
 
 -- Counts and adjustments: entered and submitted by someone who counts, decided by someone who approves;
 -- above the stock adjustment limit, never by a person who counted (the owner excepted). "Counted"
--- is all three: whoever started the count, whoever last changed the draft, and whoever handed it in.
--- Otherwise an approver could fill in a colleague's empty draft, hand it in and approve it alone.
+-- is whoever started the count, everyone who changed the draft, and whoever handed it in. Otherwise
+-- an approver could fill in a colleague's draft and approve it alone; and since everyone who changed
+-- it is kept, not only the last, somebody else's later line or correction clears nobody.
 create or replace function guard_stock_count() returns trigger
 language plpgsql as $$
 begin
-  if is_schema_admin() then
-    if tg_op = 'INSERT' and new.changed_by is null then new.changed_by := new.created_by; end if;
-    return new;
-  end if;
+  if is_schema_admin() then return new; end if;
   if new.value_minor <> (select coalesce(sum(abs((l->>'value')::bigint)), 0) from jsonb_array_elements(new.lines) l)
      or new.net_value_minor <> (select coalesce(sum((l->>'value')::bigint), 0) from jsonb_array_elements(new.lines) l) then
     raise exception 'A count''s value is the sum of its lines' using errcode = '42501';
@@ -662,7 +660,7 @@ begin
     if not (app_stock_on() and app_can('inventory', 'create')) or new.created_by is distinct from app_user_id() or new.status <> 'draft' then
       raise exception 'A count is started as a draft, by someone who counts, as themselves' using errcode = '42501';
     end if;
-    new.changed_by := new.created_by;
+    new.changers := '{}';
     new.submitted_by := null;
     return new;
   end if;
@@ -671,16 +669,16 @@ begin
     raise exception 'A count keeps its number, place and counter' using errcode = '42501';
   end if;
   -- Who changed the draft and who handed it in: kept as they were unless this statement does one of them.
-  new.changed_by := old.changed_by;
+  new.changers := old.changers;
   new.submitted_by := old.submitted_by;
   if (new.lines, new.reason, new.counted_on) is distinct from (old.lines, old.reason, old.counted_on) then
     if not (old.status = 'draft' and app_can('inventory', 'create')) then
       raise exception 'Only a draft count changes' using errcode = '42501';
     end if;
     -- Handing in also rewrites the lines (what each difference is worth); that person is kept as the
-    -- one who handed it in, so the last person to fill the draft in stays on record beside them.
-    if new.status = 'draft' then
-      new.changed_by := app_user_id();
+    -- one who handed it in, beside everyone who filled the draft in.
+    if new.status = 'draft' and not (app_user_id() = any(old.changers)) then
+      new.changers := old.changers || app_user_id();
     end if;
   end if;
   if new.status is distinct from old.status then
@@ -695,7 +693,7 @@ begin
       if not app_can('inventory', 'approve') or new.decided_by is distinct from app_user_id() or new.decided_at is distinct from now() then
         raise exception 'Someone allowed to approve stock decides a count, as themselves' using errcode = '42501';
       end if;
-      if new.status = 'approved' and new.decided_by in (old.created_by, old.changed_by, old.submitted_by) and not app_is_company_owner()
+      if new.status = 'approved' and (new.decided_by in (old.created_by, old.submitted_by) or new.decided_by = any(old.changers)) and not app_is_company_owner()
          and new.value_minor > app_stock_limit() then
         raise exception 'Above the stock adjustment limit, someone other than the counter approves' using errcode = '42501';
       end if;

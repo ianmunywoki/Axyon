@@ -106,7 +106,7 @@ describe('review of pull request 52: fixes', () => {
     const draft = await buyer.c.post(`${base}/purchase-orders`, { supplierId: supplier, orderDate: TODAY, lines: [{ itemId: paper, quantity: 1, unitPrice: 48_000 }] });
     expect(draft.status, JSON.stringify(draft.body)).toBe(201);
     const id = draft.body.id as string;
-    expect(draft.body).toMatchObject({ lastChangedBy: null, lastChangedByYou: true });
+    expect(draft.body).toMatchObject({ changedBy: [], changedByYou: false });
     // Before anyone changes it, the lead may approve it: they did not raise it. (Looked at, not done.)
     expect((await lead.c.get(`${base}/purchase-orders/${id}`)).body.can.approve).toBe(true);
 
@@ -114,28 +114,30 @@ describe('review of pull request 52: fixes', () => {
     const second = (await A.c.post(`${base}/suppliers`, { name: 'Lead Cousin Traders', kraPin: 'P051112224L', defaultAccount: '6900' })).body.id;
     const rewritten = await lead.c.put(`${base}/purchase-orders/${id}`, { supplierId: second, lines: [{ itemId: paper, quantity: 5000, unitPrice: 480_000 }] });
     expect(rewritten.status).toBe(200);
-    expect(rewritten.body).toMatchObject({ gross: 2_784_000_000, raisedBy: 'buyer', lastChangedBy: 'lead', lastChangedByYou: true, can: { approve: false } });
+    expect(rewritten.body).toMatchObject({ gross: 2_784_000_000, raisedBy: 'buyer', changedBy: ['lead'], changedByYou: true, can: { approve: false } });
     const approved = await lead.c.post(`${base}/purchase-orders/${id}/approve`);
-    expect([approved.status, approved.body.error?.message]).toEqual([403, 'You were the last to change this order, so someone else must approve it.']);
+    expect([approved.status, approved.body.error?.message]).toEqual([403, 'You changed this order, so someone else must approve it.']);
     // Home no longer counts it as theirs to approve.
     const waiting = async (who: Mem) => (await who.c.get(`${base}/home`)).body.attention.filter((a: { kind: string }) => a.kind === 'orders_to_approve').length;
     expect(await waiting(lead)).toBe(0);
 
     // The database refuses it too, called as the app's own role; and nobody writes "who changed it" by hand.
+    const changers = async (where: string, params: unknown[]) => (await kit.pg.query<{ c: string[] }>(`select changers::text[] as c from purchase_orders where ${where}`, params)).rows[0]!.c;
     const sql = (who: Mem, text: string, params: unknown[]) => refusal(() => asApp(kit, A.companyId, who.id, (q) => q(text, params)));
     expect((await sql(lead, `update purchase_orders set status = 'approved', approved_by = $2, approved_at = now() where id = $1`, [id, lead.id]))?.message).toMatch(/Someone else/);
-    expect((await sql(lead, `update purchase_orders set changed_by = $2 where id = $1`, [id, buyer.id]))?.code).toBe('42501');
-    // Rewriting by SQL stamps the writer, whatever the statement says about it.
+    expect((await sql(lead, `update purchase_orders set changers = '{}' where id = $1`, [id]))?.code).toBe('42501');
+    expect((await sql(lead, `update purchase_orders set changers = array[$2::uuid], notes = 'x' where id = $1`, [id, buyer.id]))?.code).toBe('42501');
+    // Rewriting by SQL adds the writer to the list, whatever the statement says about it; nobody is ever taken off it.
     await asApp(kit, A.companyId, buyer.id, (q) => q(`update purchase_orders set notes = 'Deliver before noon' where id = $1`, [id]));
-    expect((await kit.pg.query(`select changed_by from purchase_orders where id = $1`, [id])).rows[0]).toEqual({ changed_by: buyer.id });
+    expect(await changers('id = $1', [id])).toEqual([lead.id, buyer.id]);
     await asApp(kit, A.companyId, lead.id, (q) => q(`update purchase_orders set gross_minor = gross_minor + 1 where id = $1`, [id]));
-    expect((await kit.pg.query(`select changed_by from purchase_orders where id = $1`, [id])).rows[0]).toEqual({ changed_by: lead.id });
+    expect(await changers('id = $1', [id])).toEqual([lead.id, buyer.id]);
     expect((await sql(lead, `update purchase_orders set status = 'approved', approved_by = $2, approved_at = now() where id = $1`, [id, lead.id]))?.message).toMatch(/Someone else/);
-    // A new order by SQL can't name someone else as its last changer.
+    // A new order by SQL starts with nobody on the list, whatever it says.
     await asApp(kit, A.companyId, lead.id, (q) => q(
-      `insert into purchase_orders (id, company_id, number, supplier_id, location_id, order_date, lines, net_minor, vat_minor, gross_minor, created_by, changed_by)
-       values (gen_random_uuid(), $1, 'PO-2026-0900', $2, $3, '2026-12-10', '[{}]', 0, 0, 0, $4, $5)`, [A.companyId, supplier, main, lead.id, buyer.id]));
-    expect((await kit.pg.query(`select changed_by from purchase_orders where number = 'PO-2026-0900'`)).rows[0]).toEqual({ changed_by: lead.id });
+      `insert into purchase_orders (id, company_id, number, supplier_id, location_id, order_date, lines, net_minor, vat_minor, gross_minor, created_by, changers)
+       values (gen_random_uuid(), $1, 'PO-2026-0900', $2, $3, '2026-12-10', '[{}]', 0, 0, 0, $4, array[$5::uuid])`, [A.companyId, supplier, main, lead.id, buyer.id]));
+    expect(await changers(`number = 'PO-2026-0900'`, [])).toEqual([]);
 
     // Someone who neither raised nor changed it approves it: a partner here. The registered owner keeps the exemption DECISIONS gives.
     const byPartner = await partner.c.post(`${base}/purchase-orders/${id}/approve`);
@@ -147,20 +149,20 @@ describe('review of pull request 52: fixes', () => {
     const third = await buyer.c.post(`${base}/purchase-orders`, { supplierId: supplier, orderDate: TODAY, lines: [{ itemId: paper, quantity: 1, unitPrice: 48_000 }] });
     expect((await partner.c.put(`${base}/purchase-orders/${third.body.id}`, { lines: [{ itemId: paper, quantity: 3, unitPrice: 48_000 }] })).status).toBe(200);
     expect((await partner.c.post(`${base}/purchase-orders/${third.body.id}/approve`)).status).toBe(403);
-    // A save that changes nothing leaves the last changer as it was, so the buyer's untouched draft stays approvable.
+    // A save that changes nothing adds nobody, so the buyer's untouched draft stays approvable.
     const fourth = await buyer.c.post(`${base}/purchase-orders`, { supplierId: supplier, orderDate: TODAY, lines: [{ itemId: paper, quantity: 1, unitPrice: 48_000 }] });
-    expect((await lead.c.put(`${base}/purchase-orders/${fourth.body.id}`, {})).body).toMatchObject({ lastChangedBy: null, can: { approve: true } });
+    expect((await lead.c.put(`${base}/purchase-orders/${fourth.body.id}`, {})).body).toMatchObject({ changedBy: [], changedByYou: false, can: { approve: true } });
     expect((await lead.c.post(`${base}/purchase-orders/${fourth.body.id}/approve`)).body.status).toBe('approved');
   });
 
-  it('H2: above the stock limit, whoever filled in or handed in an adjustment can’t approve it, in the API or in the database', async () => {
+  it('H2: above the stock limit, whoever changed or handed in an adjustment can’t approve it, in the API or in the database', async () => {
     const adjustment = (who: Mem, reason: string) => who.c.post(`${base}/stock/counts`, { kind: 'adjustment', locationId: main, reason });
     const fill = (who: Mem, id: string, difference: number) => who.c.put(`${base}/stock/counts/${id}`, { lines: [{ itemId: paper, difference }] });
     const submit = (who: Mem, id: string) => who.c.post(`${base}/stock/counts/${id}/submit`);
     const approve = (who: Mem, id: string) => who.c.post(`${base}/stock/counts/${id}/decision`, { approve: true });
     const approveBySql = (who: Mem, id: string) => refusal(() => asApp(kit, A.companyId, who.id, (q) =>
       q(`update stock_counts set status = 'approved', decided_by = $2, decided_at = now() where id = $1`, [id, who.id])));
-    const stamps = async (id: string) => (await kit.pg.query(`select created_by, changed_by, submitted_by from stock_counts where id = $1`, [id])).rows[0];
+    const stamps = async (id: string) => (await kit.pg.query(`select created_by, changers::text[] as changers, submitted_by from stock_counts where id = $1`, [id])).rows[0];
     const onHand = async () => (await A.c.get(`${base}/stock/items/${paper}`)).body.onHand;
 
     // The reviewer's path: the storekeeper starts an adjustment and leaves it; the lead fills it in
@@ -168,12 +170,12 @@ describe('review of pull request 52: fixes', () => {
     const draft = await adjustment(keeper, 'Two reams torn');
     expect(draft.status, JSON.stringify(draft.body)).toBe(201);
     const id = draft.body.id as string;
-    expect((await fill(lead, id, -40)).body).toMatchObject({ countedBy: 'store', lastChangedBy: 'lead', mine: true });
+    expect((await fill(lead, id, -40)).body).toMatchObject({ countedBy: 'store', changedBy: ['lead'], mine: true });
     const handed = await submit(lead, id);
     expect(handed.body).toMatchObject({ status: 'submitted', overLimit: true, value: 1_880_000, handedInBy: 'lead', mine: true, canDecide: false });
-    expect(await stamps(id)).toEqual({ created_by: keeper.id, changed_by: lead.id, submitted_by: lead.id });
+    expect(await stamps(id)).toEqual({ created_by: keeper.id, changers: [lead.id], submitted_by: lead.id });
     const done = await approve(lead, id);
-    expect([done.status, done.body.error?.message]).toEqual([403, `These differences are above the stock adjustment limit, and you filled in or handed in ${draft.body.number}, so someone else must approve it.`]);
+    expect([done.status, done.body.error?.message]).toEqual([403, `These differences are above the stock adjustment limit, and you changed or handed in ${draft.body.number}, so someone else must approve it.`]);
     expect((await approveBySql(lead, id))?.message).toMatch(/someone other than the counter/);
     expect((await lead.c.get(`${base}/home`)).body.attention.map((a: { kind: string }) => a.kind)).not.toContain('stock_counts_waiting');
     expect(await onHand()).toBe(100);
@@ -185,20 +187,20 @@ describe('review of pull request 52: fixes', () => {
     const second = (await adjustment(keeper, 'Damp in the store')).body.id as string;
     await fill(lead, second, -30);
     expect((await submit(keeper, second)).body).toMatchObject({ status: 'submitted', overLimit: true });
-    expect(await stamps(second)).toEqual({ created_by: keeper.id, changed_by: lead.id, submitted_by: keeper.id });
+    expect(await stamps(second)).toEqual({ created_by: keeper.id, changers: [lead.id], submitted_by: keeper.id });
     expect((await approve(lead, second)).status).toBe(403);
     expect((await approveBySql(lead, second))?.message).toMatch(/someone other than the counter/);
     // Filled in by the storekeeper, handed in by the lead: the same.
     const third = (await adjustment(keeper, 'Mice')).body.id as string;
     await fill(keeper, third, -25);
-    expect((await submit(lead, third)).body).toMatchObject({ handedInBy: 'lead', lastChangedBy: null });
-    expect(await stamps(third)).toEqual({ created_by: keeper.id, changed_by: keeper.id, submitted_by: lead.id });
+    expect((await submit(lead, third)).body).toMatchObject({ handedInBy: 'lead', changedBy: [] });
+    expect(await stamps(third)).toEqual({ created_by: keeper.id, changers: [keeper.id], submitted_by: lead.id });
     expect((await approve(lead, third)).status).toBe(403);
     expect((await approveBySql(lead, third))?.message).toMatch(/someone other than the counter/);
 
     // By SQL as the app's role: the stamps can't be written by hand, and a rewrite names its writer.
     const sql = (who: Mem, text: string, params: unknown[]) => refusal(() => asApp(kit, A.companyId, who.id, (q) => q(text, params)));
-    expect((await sql(lead, `update stock_counts set changed_by = $2 where id = $1`, [third, keeper.id]))?.code).toBe('42501');
+    expect((await sql(lead, `update stock_counts set changers = '{}' where id = $1`, [third]))?.code).toBe('42501');
     expect((await sql(lead, `update stock_counts set submitted_by = $2 where id = $1`, [third, keeper.id]))?.code).toBe('42501');
     const fourth = (await adjustment(keeper, 'Leak')).body.id as string;
     await asApp(kit, A.companyId, lead.id, (q) => q(
@@ -206,7 +208,7 @@ describe('review of pull request 52: fixes', () => {
     await asApp(kit, A.companyId, lead.id, (q) => q(
       `update stock_counts set status = 'submitted', submitted_at = now(), value_minor = 1410000, net_value_minor = -1410000, lines = $2::jsonb where id = $1`,
       [fourth, JSON.stringify([{ itemId: paper, batch: null, serial: null, expected: null, counted: null, difference: -30, value: -1_410_000 }])]));
-    expect(await stamps(fourth)).toEqual({ created_by: keeper.id, changed_by: lead.id, submitted_by: lead.id });
+    expect(await stamps(fourth)).toEqual({ created_by: keeper.id, changers: [lead.id], submitted_by: lead.id });
     expect((await approveBySql(lead, fourth))?.message).toMatch(/someone other than the counter/);
 
     // Under the limit, as before: the limit decides, so a person may approve what they handed in.
@@ -680,5 +682,79 @@ describe('review of pull request 52: fixes', () => {
     const theirs = await partner.c.post(`${base}/purchase-orders/${second.body.id}/bill`, { billDate: TODAY, supplierReference: 'PM-9002', lines: [{ orderLine: 1, quantity: 5, unitPrice: 52_000 }] });
     expect(theirs.body.matchStatus).toBe('needs_approval');
     expect((await A.c.post(`${base}/bills/${theirs.body.id}/match-approval`, {})).body).toMatchObject({ matchStatus: 'approved' });
+  });
+
+  // Second review (of the fix round), N1: only the last changer was kept, so somebody else's later save cleared the person who rewrote the draft.
+  it('N1: everyone who changed a draft is kept, so a later save by someone else clears nobody', async () => {
+    const sql = (who: { id: string }, text: string, params: unknown[] = []) => refusal(() => asApp(kit, A.companyId, who.id, (q) => q(text, params)));
+    const approveOrderBySql = (who: Mem, id: string) => sql(who, `update purchase_orders set status = 'approved', approved_by = $2, approved_at = now() where id = $1`, [id, who.id]);
+    const approveCountBySql = (who: Mem, id: string) => sql(who, `update stock_counts set status = 'approved', decided_by = $2, decided_at = now() where id = $1`, [id, who.id]);
+    const orderChangers = async (id: string) => (await one<{ c: string[] }>(`select changers::text[] as c from purchase_orders where id = $1`, [id])).c;
+    const countChangers = async (id: string) => (await one<{ c: string[] }>(`select changers::text[] as c from stock_counts where id = $1`, [id])).c;
+
+    // 1. An order. The buyer raises 1 ream; the lead rewrites it to 5,000 at KES 4,800; the buyer later adds a delivery note. The lead approved it.
+    const second = (await A.c.post(`${base}/suppliers`, { name: 'Lead Uncle Traders', kraPin: 'P051112225M', defaultAccount: '6900' })).body.id;
+    const order = (await buyer.c.post(`${base}/purchase-orders`, { supplierId: supplier, orderDate: TODAY, lines: [{ itemId: paper, quantity: 1, unitPrice: 48_000 }] })).body.id as string;
+    expect((await lead.c.put(`${base}/purchase-orders/${order}`, { supplierId: second, lines: [{ itemId: paper, quantity: 5000, unitPrice: 480_000 }] })).status).toBe(200);
+    const noted = await buyer.c.put(`${base}/purchase-orders/${order}`, { notes: 'Deliver before noon' });
+    expect(noted.body).toMatchObject({ gross: 2_784_000_000, notes: 'Deliver before noon', raisedBy: 'buyer', changedBy: ['lead'] });
+    // The approver's screen names everyone who touched it; the lead is still on the list and still refused, in both layers.
+    expect((await partner.c.get(`${base}/purchase-orders/${order}`)).body).toMatchObject({ changedBy: ['lead'], changedByYou: false, can: { approve: true } });
+    expect((await lead.c.get(`${base}/purchase-orders/${order}`)).body).toMatchObject({ changedByYou: true, can: { approve: false } });
+    const refused = await lead.c.post(`${base}/purchase-orders/${order}/approve`);
+    expect([refused.status, refused.body.error?.message]).toEqual([403, 'You changed this order, so someone else must approve it.']);
+    expect((await approveOrderBySql(lead, order))?.message).toMatch(/Someone else/);
+    expect(await orderChangers(order)).toEqual([lead.id, buyer.id]);
+    // Two more people change it: all are kept, in the order they first did, and none of them approves it.
+    expect((await partner.c.put(`${base}/purchase-orders/${order}`, { expectedOn: '2026-12-24' })).body.changedBy).toEqual(['lead', 'partner']);
+    expect((await partner.c.post(`${base}/purchase-orders/${order}/approve`)).status).toBe(403);
+    expect((await approveOrderBySql(partner, order))?.message).toMatch(/Someone else/);
+    expect(await orderChangers(order)).toEqual([lead.id, buyer.id, partner.id]);
+    // The same by SQL from the start (the lead changes the amounts, the buyer the notes, the lead approves); and the list is never shortened.
+    const bySql = (await buyer.c.post(`${base}/purchase-orders`, { supplierId: supplier, orderDate: TODAY, lines: [{ itemId: paper, quantity: 1, unitPrice: 48_000 }] })).body.id as string;
+    expect(await sql(lead, `update purchase_orders set gross_minor = gross_minor + 100, net_minor = net_minor + 100 where id = $1`, [bySql])).toBeNull();
+    expect(await sql(buyer, `update purchase_orders set notes = 'Deliver before noon' where id = $1`, [bySql])).toBeNull();
+    expect((await approveOrderBySql(lead, bySql))?.message).toMatch(/Someone else/);
+    expect((await sql(lead, `update purchase_orders set changers = array_remove(changers, $2::uuid) where id = $1`, [bySql, lead.id]))?.code).toBe('42501');
+    expect((await sql(buyer, `update purchase_orders set changers = '{}', notes = 'Mine again' where id = $1`, [bySql]))?.code).toBe('42501');
+    expect(await orderChangers(bySql)).toEqual([lead.id, buyer.id]);
+    // The registered owner keeps the exemption DECISIONS lists, changer or not; someone who changed nothing approves like before.
+    expect((await A.c.put(`${base}/purchase-orders/${order}`, { notes: 'Checked with the buyer: one ream' , lines: [{ itemId: paper, quantity: 1, unitPrice: 48_000 }] })).status).toBe(200);
+    expect((await A.c.post(`${base}/purchase-orders/${order}/approve`)).body).toMatchObject({ status: 'approved', changedBy: ['lead', 'partner', 'Ian Owner'] });
+    expect((await partner.c.post(`${base}/purchase-orders/${bySql}/approve`)).body.status).toBe('approved');
+    expect(await one(`select detail->'changedBy' as changed from audit_log where company_id = $1 and action = 'purchase_order.approved' and target_id = $2`, [A.companyId, bySql])).toEqual({ changed: [lead.id, buyer.id] });
+
+    // 2. An adjustment. The lead writes 25 reams off in the storekeeper's draft (over the limit); the storekeeper corrects only the reason and hands it in. The lead approved it.
+    const adj = (await keeper.c.post(`${base}/stock/counts`, { kind: 'adjustment', locationId: main, reason: 'Two reams torn' })).body.id as string;
+    expect((await lead.c.put(`${base}/stock/counts/${adj}`, { lines: [{ itemId: paper, difference: -25 }] })).status).toBe(200);
+    expect((await keeper.c.put(`${base}/stock/counts/${adj}`, { reason: 'Two reams torn in the store' })).body).toMatchObject({ changedBy: ['lead'] });
+    expect((await keeper.c.post(`${base}/stock/counts/${adj}/submit`)).body).toMatchObject({ status: 'submitted', overLimit: true, changedBy: ['lead'], handedInBy: null });
+    expect(await countChangers(adj)).toEqual([lead.id, keeper.id]);
+    expect((await lead.c.get(`${base}/stock/counts/${adj}`)).body).toMatchObject({ mine: true, canDecide: false });
+    const mine = await lead.c.post(`${base}/stock/counts/${adj}/decision`, { approve: true });
+    expect(`${mine.status} ${mine.body.error?.message}`).toMatch(/^403 These differences are above the stock adjustment limit, and you changed or handed in/);
+    expect((await approveCountBySql(lead, adj))?.message).toMatch(/someone other than the counter/);
+    expect((await partner.c.get(`${base}/stock/counts/${adj}`)).body).toMatchObject({ changedBy: ['lead'], mine: false, canDecide: true });
+
+    // 3. A count two people fill in, the ordinary way of working: the lead enters paper as 25 short, the storekeeper then enters toner as it is and hands the count in. The lead approved it.
+    const toner = (await A.c.post(`${base}/stock/items`, { name: 'Toner cartridge', sku: 'TONER-1', unit: 'piece', purchasePrice: 800_000 })).body.id as string;
+    expect((await A.c.post(`${base}/stock/opening`, { date: TODAY, lines: [{ itemId: toner, locationId: main, quantity: 4, unitCost: 800_000 }] })).status).toBe(201);
+    const count = await keeper.c.post(`${base}/stock/counts`, { locationId: main, itemIds: [paper, toner] });
+    expect(count.status, JSON.stringify(count.body)).toBe(201);
+    const held = count.body.lines.find((l: { itemId: string }) => l.itemId === paper).expected as number;
+    expect(held).toBeGreaterThan(25);
+    expect((await lead.c.put(`${base}/stock/counts/${count.body.id}`, { lines: [{ itemId: paper, counted: held - 25 }] })).status).toBe(200);
+    expect((await keeper.c.put(`${base}/stock/counts/${count.body.id}`, { lines: [{ itemId: toner, counted: 4 }] })).status).toBe(200);
+    expect((await keeper.c.post(`${base}/stock/counts/${count.body.id}/submit`)).body).toMatchObject({ status: 'submitted', overLimit: true, differences: 1, changedBy: ['lead'] });
+    expect((await lead.c.post(`${base}/stock/counts/${count.body.id}/decision`, { approve: true })).status).toBe(403);
+    expect((await approveCountBySql(lead, count.body.id))?.message).toMatch(/someone other than the counter/);
+    expect((await lead.c.get(`${base}/home`)).body.attention.map((a: { kind: string }) => a.kind)).not.toContain('stock_counts_waiting');
+    // By SQL the list can't be emptied, and someone who had no hand in it decides both.
+    expect((await sql(lead, `update stock_counts set changers = '{}' where id = $1`, [count.body.id]))?.code).toBe('42501');
+    const before = (await A.c.get(`${base}/stock/items/${paper}`)).body.onHand as number;
+    expect((await partner.c.post(`${base}/stock/counts/${count.body.id}/decision`, { approve: true })).body).toMatchObject({ status: 'approved', decidedBy: 'partner' });
+    expect((await partner.c.post(`${base}/stock/counts/${adj}/decision`, { approve: false, note: 'Count again' })).body.status).toBe('rejected');
+    expect((await A.c.get(`${base}/stock/items/${paper}`)).body.onHand).toBe(before - 25);
+    expect(await one(`select detail->'changedBy' as changed from audit_log where company_id = $1 and action = 'stock.count_approved' and target_id = $2`, [A.companyId, count.body.id])).toEqual({ changed: [lead.id, keeper.id] });
   });
 });

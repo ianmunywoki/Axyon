@@ -20,6 +20,9 @@ export interface StockItemDetail extends StockItemRow {
   movements: StockMovement[]; seesMoney: boolean; can: StockCan;
 }
 export interface StockLocation { id: string; name: string; kind: string; main: boolean; active: boolean; itemsHeld: number }
+/** "Wanjiru", "Wanjiru and Otieno", "Wanjiru, Otieno and Amina". */
+export const nameList = (names: string[]): string => (names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+
 export interface StockSettings { enabled: boolean; valuation: 'average' | 'fifo'; allowNegative: boolean; valuationFixed: boolean; canChange: boolean;
   /** Only the company's registered owner lets stock go below zero. */
   canAllowNegative: boolean }
@@ -31,10 +34,10 @@ export interface CountLine {
 export interface StockCount {
   id: string; number: string; kind: 'count' | 'adjustment'; locationId: string; location: string; status: 'draft' | 'submitted' | 'approved' | 'rejected' | 'cancelled';
   date: string; reason: string | null; countedBy: string;
-  /** You started it, were the last to change it, or handed it in. */
+  /** You started it, changed it, or handed it in. */
   mine: boolean;
-  /** Named only when someone other than the starter did it. */
-  lastChangedBy: string | null; handedInBy: string | null;
+  /** Everyone other than the starter who has changed the draft; and who handed it in, when that is not the starter. */
+  changedBy: string[]; handedInBy: string | null;
   submittedAt: string | null; decidedBy: string | null; decidedAt: string | null; note: string | null;
   differences: number; lineCount: number; value?: number; netValue?: number; overLimit: boolean; canEdit: boolean; canDecide: boolean; lines?: CountLine[];
 }
@@ -51,8 +54,8 @@ export interface OrderLine {
 }
 export interface OrderDetail extends OrderSummary {
   notes: string | null; approvedBy: string | null; approvedAt: string | null; sentAt: string | null; cancelReason: string | null; raisedByYou: boolean;
-  /** Who last changed the draft, when that is not the raiser; that person can't approve it either. */
-  lastChangedBy: string | null; lastChangedByYou: boolean;
+  /** Everyone other than the raiser who has changed the draft; none of them can approve it either. */
+  changedBy: string[]; changedByYou: boolean;
   lines: OrderLine[];
   receipts: { id: string; number: string; date: string; location: string; value: number; by: string; lines: { line: number; quantity: number }[] }[];
   bills: { id: string; number: string; date: string; gross: number; status: string; matchStatus: string }[];
