@@ -463,7 +463,7 @@ describe('the database, called directly as the app’s role', () => {
   const LINE = `insert into statement_lines (id, company_id, money_account_id, import_id, position, row_no, line_date, amount_minor, balance_minor, description, fingerprint, occurrence) values ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, repeat('0', 64), $10)`;
   const ROWS = `insert into statement_import_rows (import_id, company_id, money_account_id, rows) values ($1, $2, $3, (select jsonb_agg('["x"]'::jsonb) from generate_series(1, $4::int)))`;
   let seq = 0;
-  interface Make { user?: string; co?: Co; status?: string; lines?: [string, number, number | null, string?, number?][]; opening?: number | null; closing?: number | null; first?: string; last?: string; n?: number; live?: boolean; rows?: number; seen?: string[]; account?: string; profile?: string; also?: (q: Q, imp: string) => Promise<unknown> }
+  interface Make { user?: string; co?: Co; status?: string; lines?: [string, number, number | null, string?, number?][]; opening?: number | null; closing?: number | null; first?: string; last?: string; n?: number; live?: boolean; rows?: number; places?: number[]; seen?: string[]; account?: string; profile?: string; also?: (q: Q, imp: string) => Promise<unknown> }
   /** One import made by hand, step by step, as somebody with the app's login could. */
   const make = (m: Make = {}) => refusal(() => asApp(kit, (m.co ?? A).companyId, m.user ?? A.userId, async (q) => {
     const imp = randomUUID();
@@ -477,7 +477,7 @@ describe('the database, called directly as the app’s role', () => {
     if (m.rows !== 0) await q(ROWS, [imp, co, m.account ?? id, m.rows ?? 9]);
     let p = 0;
     for (const s of seen) await q(`insert into statement_line_seen (company_id, money_account_id, import_id, line_id, position, row_no) values ($1, $2, $3, $4, $5, $5)`, [co, m.account ?? id, imp, s, ++p]);
-    for (const [d, a, b, text, occ] of lines) await q(LINE, [randomUUID(), co, m.account ?? id, imp, ++p, d, a, b, text ?? 'By hand', occ ?? 1]);
+    for (const [n, [d, a, b, text, occ]] of lines.entries()) await q(LINE, [randomUUID(), co, m.account ?? id, imp, m.places?.[n] ?? ++p, d, a, b, text ?? 'By hand', occ ?? 1]);
     if (m.also) await m.also(q, imp);
     if (m.live !== false) await q(`update statement_imports set status = 'live' where id = $1`, [imp]);
     await q('set constraints all immediate');
@@ -523,6 +523,17 @@ describe('the database, called directly as the app’s role', () => {
     ];
     for (const [what, m, why] of cases) expect(await make(m), what).toMatchObject({ code: 'P0036', message: expect.stringMatching(why) });
     expect(await live(id)).toHaveLength(2);
+  });
+
+  it('refuses a new line and one seen again in the same place', async () => {
+    const other = await account(A, { ...MAP, balance: null });
+    const p = (await kit.pg.query<{ id: string }>(`select id from statement_profiles where money_account_id = $1`, [other])).rows[0]!.id;
+    const held = await ok(other, sheet(0, [[5, 100]], false));
+    const l = (await kit.pg.query<{ id: string }>(`select id from statement_lines where import_id = $1`, [held.id])).rows[0]!.id;
+    // Three lines in places 1, 1 and 3: the count and the last place are right, and there are no balances to say otherwise.
+    const both: Make = { account: other, profile: p, seen: [l], lines: [['2026-12-05', 100, null, 'b'], ['2026-12-05', 100, null, 'c']], opening: null, closing: null };
+    expect(await make({ ...both, places: [1, 3] })).toMatchObject({ code: 'P0036', message: expect.stringMatching(/one line in each place/) });
+    expect(await make(both)).toBeNull();
   });
 
   it('refuses a duplicate line, the same rows, and a shared run in the wrong place', async () => {
