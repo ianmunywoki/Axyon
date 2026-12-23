@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { Session, SHOTS, WEB } from './env.mjs';
+import { faults } from './faults.mjs';
 import { faint, fit, read, settle } from './look.mjs';
 import { allows, canOf, companyPages, GOODS_PAGES, moduleOf, PUBLIC, railOf, tabsOf } from './pages.mjs';
 import { isRefusal } from './refusal.mjs';
@@ -65,25 +66,46 @@ export async function clickThrough({ set, goods, people, idsByRole, sessions, co
         report.skip(where, 'no such record for this person');
         continue;
       }
-      for (let go = 1; go <= 2; go++) {
-        try {
-          await onePage(tab.page, tab.take, p, path, where, can, role);
-          break;
-        } catch (err) {
-          const why = String(err.message).split('\n')[0];
-          // A tab dies when the machine runs out of memory. A new one tries the page again; a page that kills two tabs is a finding.
-          if (/crash|closed/i.test(why)) {
-            await tab.page.close().catch(() => {});
-            tab = await watched(ctx);
-            if (go === 1) continue;
-          }
-          report.add('Broken', { ...where, what: `The check itself could not finish: ${why}` });
-          break;
-        }
-      }
+      tab = await check(ctx, tab, where, (t) => onePage(t.page, t.take, p, path, where, can, role));
     }
     await ctx.close();
-    if (role === 'Owner') await darkPass(ids);
+    if (role === 'Owner') await darkPass(ids, can);
+  }
+
+  /** One page in one tab. Gives back the tab to use next: a new one if this one died. */
+  async function check(ctx, tab, where, look) {
+    for (let go = 1; go <= 2; go++) {
+      try {
+        await look(tab);
+        break;
+      } catch (err) {
+        const why = String(err.message).split('\n')[0];
+        // A tab dies when the machine runs out of memory. A new one tries the page again; a page that kills two tabs is a finding.
+        if (/crash|closed/i.test(why)) {
+          await tab.page.close().catch(() => {});
+          tab = await watched(ctx);
+          if (go === 1) continue;
+        }
+        report.add('Broken', { ...where, what: `The check itself could not finish: ${why}` });
+        break;
+      }
+    }
+    return tab;
+  }
+
+  async function open(page, take, path) {
+    const go = async () => {
+      take();
+      const res = await page.goto(`${WEB}/c/${companyId}${path}`, { waitUntil: 'domcontentloaded' });
+      const settled = await settle(page);
+      const seen = await read(page);
+      return { status: res?.status() ?? 0, settled, seen, log: take(), now: new URL(page.url()).pathname.replace(`/c/${companyId}`, '') };
+    };
+    const r = await go();
+    if (!r.log.api.some((a) => a.status === 429)) return r;
+    // Sixty reports a minute is the app's own limit for one person, and this person is quicker.
+    await page.waitForTimeout(61_000);
+    return go();
   }
 
   async function onePage(page, take, p, path, where, can, role) {
@@ -97,38 +119,16 @@ export async function clickThrough({ set, goods, people, idsByRole, sessions, co
       taken.add(shot);
       return shot;
     };
-    const open = async () => {
-      take();
-      const res = await page.goto(`${WEB}/c/${companyId}${path}`, { waitUntil: 'domcontentloaded' });
-      const settled = await settle(page);
-      return { status: res?.status() ?? 0, settled, seen: await read(page), log: take() };
-    };
     await page.setViewportSize(DESKTOP);
-    let r = await open();
-    if (r.log.api.some((a) => a.status === 429)) {
-      // Sixty reports a minute is the app's own limit for one person, and this person is quicker.
-      await page.waitForTimeout(61_000);
-      r = await open();
-    }
-    const { status, settled, seen, log } = r;
+    const r = await open(page, take, path);
+    const { seen, log, now } = r;
     report.checked(where, allowed);
     const bad = async (kind, what) => report.add(kind, { ...where, what, shot: await save() });
 
-    if (status >= 500) await bad('Broken', `The page answered ${status}`);
-    if (seen.crashed) await bad('Broken', `The page crashed: “${seen.text.slice(0, 120)}”`);
-    for (const a of log.api) if (a.status >= 500) await bad('Broken', `${a.method} ${a.path} answered ${a.status}`);
-    for (const e of new Set(log.errors)) await bad('Broken', `Console error: ${e}`);
-    if (!settled) await bad('Broken', 'The page never finished loading');
-    for (const o of new Set(log.outside)) await bad('Broken', `The page asked for an outside address: ${o}`);
-    for (const i of seen.images) await bad('Looks wrong', `A picture does not load: ${i}`);
-    if (seen.odd.length) await bad('Looks wrong', `The page shows “${seen.odd.join('”, “')}”`);
+    for (const f of faults(r, { path, name: p.path, allowed })) await bad(f.kind, f.what);
 
-    const now = new URL(page.url()).pathname.replace(`/c/${companyId}`, '');
     if (allowed) {
-      for (const a of log.api) if (a.status >= 400 && a.status < 500) await bad(a.status === 403 ? 'Access' : 'Broken', `${a.method} ${a.path} answered ${a.status} on a page this role may open`);
       if (seen.alerts.length && !log.api.some((a) => a.status >= 400)) report.note(where, `Shows a notice: “${seen.alerts[0].slice(0, 160)}”`);
-      if (now !== path && p.path !== '/settings') await bad('Broken', `Opening it leads to ${now || '/'}`);
-      if (seen.text.length < 25) await bad('Broken', `The page is empty (“${seen.text}”)`);
       // Links on the page that this person may not follow.
       const closed = [...new Set(seen.links.map((l) => l.split(/[?#]/)[0]))].filter((l) => {
         const to = pages.find((q) => new RegExp(`^${q.path.replace(/\[\w+\]/g, '[0-9a-f-]{36}')}$`).test(l));
@@ -172,27 +172,24 @@ export async function clickThrough({ set, goods, people, idsByRole, sessions, co
     await looks('390 wide', await fit(page));
   }
 
-  /** Dark mode, once per page, as the Owner. */
-  async function darkPass(ids) {
+  /** Dark mode, once per page, as the Owner. It fails a page for the same things as the main pass. */
+  async function darkPass(ids, can) {
     const ctx = await browserFor(browser, sessions.Owner, { theme: 'dark' });
-    const { page, take } = await watched(ctx);
+    let tab = await watched(ctx);
     for (const p of pages) {
       const path = p.url(ids);
       if ((!path && path !== '') || p.note) continue;
       const where = { set, role: 'Owner, dark', path: p.path || '/ (Home)', module: moduleOf(p.path) };
-      const shot = shotName(set, 'dark', where.path);
-      take();
-      await page.goto(`${WEB}/c/${companyId}${path}`, { waitUntil: 'domcontentloaded' });
-      await settle(page);
-      if (take().api.some((a) => a.status === 429)) {
-        await page.waitForTimeout(61_000);
-        await page.reload();
-        await settle(page);
-      }
-      report.checked(where, true);
-      await page.screenshot({ path: join(SHOTS, shot), fullPage: true });
-      const low = await faint(page);
-      if (low.length) report.add('Looks wrong', { ...where, what: `Dark mode, hard to read: ${low.join('; ')}`, shot });
+      const allowed = allows(p.rule, can);
+      tab = await check(ctx, tab, where, async ({ page, take }) => {
+        const r = await open(page, take, path);
+        report.checked(where, allowed);
+        const shot = shotName(set, 'dark', where.path);
+        await page.screenshot({ path: join(SHOTS, shot), fullPage: true });
+        for (const f of faults(r, { path, name: p.path, allowed })) report.add(f.kind, { ...where, what: f.what, shot });
+        const low = await faint(page);
+        if (low.length) report.add('Looks wrong', { ...where, what: `Dark mode, hard to read: ${low.join('; ')}`, shot });
+      });
     }
     await ctx.close();
   }

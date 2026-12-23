@@ -30,7 +30,7 @@ The run ends with an error code if anything is Broken or wrong with Access, or i
 
 1. **Set-up** (`setup.mjs`, once for each database). The owner signs up, the sample-data seed fills "RADD ltd", the owner invites one person per role, and each accepts, chooses a password and sets up an authenticator. It uses the app's own addresses throughout; no check is switched off.
 2. **Pages** (`pages.mjs`, `click.mjs`). The list comes from `packages/web/app` and the rules from `packages/web/lib/access.ts` and `SYSTEM_ROLES`. A new page with a fixed address joins by itself once it is in `PAGES`. A new page for one record (`/things/[thingId]`) stops the run until it has a line in `RECORDS`.
-3. **Looks** (`look.mjs`). At 1440 and 390 wide: sideways scrolling, things past the edge, cut or overlapping text, split amounts, pictures that don't load. Dark mode once per page as the Owner, for text that is hard to read.
+3. **Looks** (`look.mjs`). At 1440 and 390 wide: sideways scrolling, things past the edge, cut or overlapping text, split amounts, pictures that don't load. Dark mode once per page as the Owner, for text that is hard to read; there a 5xx, crash, console error and the like fail a page as in the main pass.
 4. **Actions** (`actions.mjs`). Client, quote, invoice, payment, bill, asset, petty cash, limits, roles, Company look, purchase order, goods received, count, and a new person joining. Totals on screen are checked. It starts from a new company every time.
 
 ## Where things are
