@@ -372,20 +372,14 @@ end $$;
 create trigger statement_imports_guard before insert or update on statement_imports
   for each row execute function guard_statement_import();
 
-/** Whether a live import holds this line: the one that first brought it, or a later one that met it again. */
-create or replace function statement_line_live(p_line uuid, p_import uuid) returns boolean
-language plpgsql stable set search_path = public, pg_temp as $$
-begin
-  return exists (select 1 from statement_imports i where i.id = p_import and i.status = 'live')
-      or exists (select 1 from statement_line_seen s join statement_imports i on i.id = s.import_id where s.line_id = p_line and i.status = 'live');
-end $$;
-
 -- Withdrawing an import takes with it the lines no other live import holds.
 create or replace function withdraw_statement_lines() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
   update statement_lines l set state = 'withdrawn'
-   where l.state = 'open' and not statement_line_live(l.id, l.import_id)
+   where l.state = 'open'
+     and not exists (select 1 from statement_imports i where i.id = l.import_id and i.status = 'live')
+     and not exists (select 1 from statement_line_seen s join statement_imports i on i.id = s.import_id where s.line_id = l.id and i.status = 'live')
      and l.id in (select x.id from statement_lines x where x.import_id = new.id union all select s.line_id from statement_line_seen s where s.import_id = new.id);
   return null;
 end $$;
@@ -408,14 +402,16 @@ create constraint trigger statement_imports_done after insert on statement_impor
 
 -- Lines join only an import being filled, by the person filling it, and go only once their import is
 -- withdrawn. Each of those steps on the import asked for the grant (banking:create, banking:edit) in the
--- same way, so it isn't asked again for each of 5,000 lines. The fingerprint is worked out here.
+-- same way, so it isn't asked again here. What a line's import must be is checked once for all the
+-- lines a statement writes, not once for each of 5,000: it is asked under the company's lock, and each
+-- asking also asks who may see. The fingerprint is worked out here.
 create or replace function guard_statement_line() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
   if tg_op = 'INSERT' then
     if not is_schema_admin() then
-      if new.state <> 'open' or not exists (select 1 from statement_imports i where i.id = new.import_id and i.status = 'loading' and i.imported_by = app_user_id()) then
-        raise exception 'Axyon: lines are added only while their import is being made' using errcode = 'P0036';
+      if new.state <> 'open' then
+        raise exception 'Axyon: a line starts open' using errcode = 'P0036';
       end if;
       new.created_at := now();
     end if;
@@ -431,30 +427,54 @@ begin
   if not (old.state = 'open' and new.state = 'withdrawn') then
     raise exception 'Axyon: that change of state is not open yet' using errcode = 'P0036';
   end if;
-  if statement_line_live(old.id, old.import_id) or not exists (select 1 from statement_imports i where i.id = old.import_id and i.status = 'withdrawn') then
-    raise exception 'Axyon: a line goes only when no statement holds it any more' using errcode = 'P0036';
-  end if;
   return new;
 end $$;
 create trigger statement_lines_guard before insert or update on statement_lines
   for each row execute function guard_statement_line();
 
-create or replace function guard_statement_line_seen() returns trigger
+create or replace function check_statement_lines_added() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if not is_schema_admin() and exists (select 1 from added n where not exists (
+       select 1 from statement_imports i where i.id = n.import_id and i.status = 'loading' and i.imported_by = app_user_id())) then
+    raise exception 'Axyon: lines are added only while their import is being made' using errcode = 'P0036';
+  end if;
+  return null;
+end $$;
+create trigger statement_lines_added after insert on statement_lines
+  referencing new table as added for each statement execute function check_statement_lines_added();
+
+create or replace function check_statement_lines_gone() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if not is_schema_admin() and exists (select 1 from changed n where n.state = 'withdrawn' and (
+       not exists (select 1 from statement_imports i where i.id = n.import_id and i.status = 'withdrawn')
+       or exists (select 1 from statement_line_seen s join statement_imports i on i.id = s.import_id where s.line_id = n.id and i.status = 'live'))) then
+    raise exception 'Axyon: a line goes only when no statement holds it any more' using errcode = 'P0036';
+  end if;
+  return null;
+end $$;
+create trigger statement_lines_gone after update on statement_lines
+  referencing new table as changed for each statement execute function check_statement_lines_gone();
+
+create or replace function check_statement_lines_seen() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
   if is_schema_admin() then
-    return new;
+    return null;
   end if;
-  if not exists (select 1 from statement_imports i where i.id = new.import_id and i.status = 'loading' and i.imported_by = app_user_id()) then
+  if exists (select 1 from added n where not exists (
+       select 1 from statement_imports i where i.id = n.import_id and i.status = 'loading' and i.imported_by = app_user_id())) then
     raise exception 'Axyon: lines are added only while their import is being made' using errcode = 'P0036';
   end if;
-  if not exists (select 1 from statement_lines l where l.id = new.line_id and l.state <> 'withdrawn' and l.import_id <> new.import_id) then
+  if exists (select 1 from added n where not exists (
+       select 1 from statement_lines l where l.id = n.line_id and l.state <> 'withdrawn' and l.import_id <> n.import_id)) then
     raise exception 'Axyon: only a line an earlier statement still holds is met again' using errcode = 'P0036';
   end if;
-  return new;
+  return null;
 end $$;
-create trigger statement_line_seen_guard before insert on statement_line_seen
-  for each row execute function guard_statement_line_seen();
+create trigger statement_line_seen_added after insert on statement_line_seen
+  referencing new table as added for each statement execute function check_statement_lines_seen();
 
 create or replace function guard_statement_import_rows() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
