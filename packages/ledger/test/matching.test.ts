@@ -407,6 +407,22 @@ describe('several invoices, one amount', () => {
     expect(reason(r, 'several_fit')?.count).toBe(2);
   });
 
+  // Review L7: sets used to be cut at 200 before they were ranked, and the count with them.
+  it('ranks every set before it cuts, and counts them all', () => {
+    const many = Array.from({ length: 12 }, (_, i) => mine(`00${10 + i}`, i < 10 ? 100 : 400));
+    const r = run({ amount: 80_000, description: 'BAHARI DENTAL CLINIC' }, { invoices: many });
+    const sets = r.suggestions.flatMap((s, i) => (s.target.kind === 'invoices' ? [{ key: s.key, count: reason(r, 'several_fit', i)?.count }] : []));
+    // The two of 400; four of 100 with either (2 x 210); eight of 100 (45).
+    expect(sets[0]).toEqual({ key: 'invoices:i0020+i0021', count: 466 });
+    expect(sets).toHaveLength(5);
+    expect(r.notes).toContain('more_suggestions');
+  });
+  it('keeps the very set the text names, however many others add up', () => {
+    const many = Array.from({ length: 12 }, (_, i) => mine(`00${10 + i}`, 100));
+    const r = run({ amount: 30_000, description: 'INV-2026-0019 INV-2026-0020 INV-2026-0021' }, { invoices: many });
+    expect(r.suggestions[0]).toMatchObject({ level: 'likely', key: 'invoices:i0019+i0020+i0021' });
+  });
+
   it('never mixes two clients', () => {
     expect(run({ amount: 350_000 }, { invoices: [set[0]!, { ...set[1]!, clientId: 'c2' }] }).level).toBe('none');
   });
