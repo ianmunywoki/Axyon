@@ -67,7 +67,7 @@ export default function SignUpPage() {
 
   return (
     <AuthFrame>
-      <form className="auth-form" onSubmit={onSubmit}>
+      <form className="auth-form auth-form-long" onSubmit={onSubmit}>
         <div className="stack" style={{ gap: 'var(--space-1)' }}>
           <h1 className="title">Start your trial</h1>
           <p className="muted">One month free. No card needed.</p>

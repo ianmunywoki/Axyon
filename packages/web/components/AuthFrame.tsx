@@ -1,29 +1,29 @@
-import { Check } from 'lucide-react';
+import { AuthInk } from './AuthInk';
 import { AxyonLogo } from './AxyonLogo';
+import '@/app/auth.css';
 
-/** Sign-in and sign-up layout: a quiet brand panel and one form. */
+/**
+ * The frame of every page before the app: sign-in, two-step sign-in, sign-up and invitations.
+ * One picture and one form, in Axyon's own fixed colours (app/auth.css). The page is complete as it
+ * comes from the server; nothing in the frame touches what the form sends, checks or says.
+ */
 export function AuthFrame({ children }: { children: React.ReactNode }) {
   return (
     <div className="auth">
-      <aside className="auth-panel">
-        <div className="halftone" aria-hidden style={{ opacity: 0.35 }} />
-        <div style={{ position: 'relative' }}>
-          <AxyonLogo tone="dark" height={30} />
+      <div className="auth-scene">
+        <AuthInk />
+        <header className="auth-brand">
+          <AxyonLogo kind="wordmark" tone="dark" height={22} className="auth-brand-word" />
+          <AxyonLogo tone="dark" height={24} className="auth-brand-full" />
+        </header>
+        <div className="auth-pitch">
+          <p className="auth-tag">One platform.<br />Complete operational control.</p>
+          <p className="auth-sub">Invoices, payments, stock, payroll and your books in one place, built for Kenyan tax.</p>
         </div>
-        <div className="stack" style={{ position: 'relative' }}>
-          <p className="display">One platform. Complete operational control.</p>
-          <ul className="auth-points" style={{ listStyle: 'none', padding: 0, margin: 0 }}>
-            <li><Check size={16} aria-hidden /> Invoices, payments and your books in one place, built for Kenyan tax.</li>
-            <li><Check size={16} aria-hidden /> M-Pesa, bank and Paystack payments matched to invoices, withholding tax included.</li>
-            <li><Check size={16} aria-hidden /> Two-step sign-in for everyone. Your company’s data is never visible to another.</li>
-          </ul>
-        </div>
-        <p className="small muted">Axyon by RADD</p>
-      </aside>
+      </div>
       <main className="auth-main">
-        {/* On narrow screens the brand panel is hidden, so the logo sits above the form. */}
-        <AxyonLogo className="auth-mobile-logo" height={26} />
-        {children}
+        <div className="auth-card">{children}</div>
+        <p className="auth-by">Axyon by RADD</p>
       </main>
     </div>
   );

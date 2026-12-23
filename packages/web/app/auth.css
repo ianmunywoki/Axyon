@@ -1,0 +1,140 @@
+/*
+ * Sign-in, two-step sign-in, sign-up and invitations: "Ink and Echo", motion "Layered Ink"
+ * (Ian chose it on 23 Dec 2026). One sheet of ink; the mark stands on a horizon and its fold repeats
+ * outwards as slits; all the light is underneath. This file is the layout, the colours and the still
+ * picture. What moves is in auth-motion.css, and only where the visitor hasn't asked for less motion.
+ *
+ * The colours are Axyon's own and fixed: nobody is signed in yet, so no company's colours belong
+ * here. Every token the shared controls read is set again below, so nothing falls through to a
+ * company's --action, --brand or --dots, and the app's light and dark settings look the same.
+ */
+
+.auth {
+  --canvas: #080d2b;
+  --surface: rgba(160, 175, 255, 0.09);
+  --surface-raised: #0b1235;
+  --line: rgba(160, 175, 255, 0.2);
+  --line-strong: rgba(160, 175, 255, 0.56); /* 3:1 and more round a field, on the card and on the ink */
+  --ink: #f4f5fa;
+  --ink-soft: #c9cee6;
+  --ink-muted: #a4abcb;
+  --axis: #96a5ec;
+  --on-axis: #080d2b;
+  --axis-soft: #1c2658;
+  --link: #aebbff;
+  --focus: #aebbff;
+  --success: #6ed69a;
+  --success-soft: rgba(110, 214, 154, 0.12);
+  --warning: #f5c15c;
+  --warning-dot: #f5c15c;
+  --warning-soft: rgba(245, 193, 92, 0.12);
+  --critical: #ff8a80;
+  --critical-soft: rgba(255, 138, 128, 0.12);
+  --card-shadow: none;
+  color-scheme: dark;
+
+  /* How large the picture is drawn: whole at 1440 x 900, smaller below it, larger on a big screen.
+     Worked out here rather than in a script, so the page is right before any script has loaded. */
+  --fit: 1;
+
+  position: relative;
+  min-height: 100vh;
+  min-height: 100svh;
+  background: var(--canvas);
+  color: var(--ink);
+}
+@supports (width: calc(1px * tan(atan2(1px, 1px)))) {
+  .auth {
+    --fit: clamp(0.5, min(tan(atan2(100vw - 540px, 900px)), tan(atan2(100vh, 880px))), max(1, min(tan(atan2(100vw, 1440px)), tan(atan2(100vh, 900px)))));
+  }
+}
+/* Behind the page too, where the browser shows it (pulling past the end, the bar beside the page). */
+html:has(.auth), html:has(.auth) body { background: #080d2b; }
+
+/* ------------------------------------------------------------ the picture */
+
+/* The picture and the words on it stay put while a form longer than the window scrolls past. */
+.auth-scene { position: fixed; inset: 0; overflow: hidden; }
+.auth-stage { position: absolute; left: 0; top: 50%; width: 2880px; height: 1800px; margin-top: -900px; pointer-events: none; transform: scale(var(--fit)); transform-origin: 0 50%; }
+.auth-under { position: absolute; inset: 0; }
+.auth-base { position: absolute; inset: -40px; background: radial-gradient(circle 620px at 471px 915px, #6f86f8 0, #3c58e0 18%, #2743c2 40%, #1c2e8c 70%, #162470 100%); }
+.auth-light { position: absolute; left: -19px; top: 385px; width: 900px; height: 900px; border-radius: 50%; }
+.auth-light-1 { background: radial-gradient(closest-side, rgba(200, 210, 255, 0.62) 0, rgba(150, 168, 255, 0.36) 36%, rgba(125, 147, 255, 0) 100%); transform: translate(-400px, -140px); }
+.auth-light-2 { background: radial-gradient(closest-side, rgba(150, 168, 255, 0.55) 0, rgba(93, 116, 240, 0.28) 40%, rgba(45, 75, 216, 0) 100%); transform: translate(740px, -60px); }
+.auth-breath { position: absolute; left: 101px; top: 585px; width: 660px; height: 660px; border-radius: 50%; background: radial-gradient(closest-side, rgba(232, 237, 255, 0.95) 0, rgba(232, 237, 255, 0.55) 38%, rgba(232, 237, 255, 0) 100%); opacity: 0.3; }
+.auth-echo { display: none; } /* a ripple's own light: only auth-motion.css shows it */
+.auth-sheets, .auth-sheet, .auth-page { position: absolute; display: block; }
+.auth-sheets { inset: 0; }
+.auth-page { left: 0; top: 0; }
+.auth-horizon { position: absolute; left: 0; right: 0; top: 1022px; height: 1px; background: linear-gradient(to right, rgba(150, 165, 236, 0.5) 0, rgba(150, 165, 236, 0.5) 551px, rgba(150, 165, 236, 0.16) 1331px); }
+.auth-fog { display: none; }
+
+/* Under the horizon, which is 122px below the middle at full size. */
+.auth-brand { position: absolute; left: 56px; top: calc(50% + 122px * var(--fit) + var(--brand-gap)); --brand-gap: 48px; }
+.auth-brand-full { display: none; }
+.auth-pitch { position: absolute; left: 56px; top: calc(50% + 122px * var(--fit) + var(--pitch-gap)); --pitch-gap: 100px; display: grid; gap: 12px; }
+.auth-tag { font-size: clamp(22px, calc((100vw - 576px) / 13.6), 40px); line-height: 1.15; font-weight: 600; letter-spacing: -0.03em; }
+.auth-sub { font-size: 16px; line-height: 24px; color: var(--ink-soft); max-width: min(460px, calc(100vw - 576px)); }
+
+/* ------------------------------------------------------------ the form */
+
+.auth-main { position: relative; min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; align-items: flex-end; padding: 54px 64px 36px; pointer-events: none; }
+.auth-main > * { pointer-events: auto; }
+.auth-card { width: 432px; margin: auto 0; padding: 40px; border-radius: 20px; background: #0b1235; box-shadow: 0 0 0 1px rgba(160, 175, 255, 0.2), 0 30px 80px -20px rgba(2, 4, 20, 0.8); }
+/* Nothing to show yet (sign-up, until the server has said whether it is open): no empty card. */
+.auth-card:has(> .auth-form:empty) { visibility: hidden; }
+.auth-by { font-size: 13px; line-height: 18px; color: var(--ink-muted); }
+
+.auth-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
+.auth-form > .stack:first-child:not(:last-child), .auth-form > .steps + .stack { margin-bottom: 8px; }
+.auth-form p.muted { font-size: 14px; line-height: 20px; }
+.auth-form p.small, .auth-form div.small { font-size: 13px; line-height: 19px; }
+.auth-form a:not(.btn) { color: var(--link); font-weight: 600; border-radius: 4px; }
+.auth-form .field label { line-height: 18px; }
+.auth-form .field label .muted { font-weight: 400; }
+.auth-form .field .hint { font-size: 13px; line-height: 18px; }
+.auth-form .input, .auth-form .select { min-height: 44px; font-size: 15px; background-color: #0b1235; transition: outline-color 120ms var(--ease), border-color 120ms var(--ease); }
+.auth-form .code-input { min-height: 56px; font-size: 26px; }
+.auth-form .input:focus-visible, .auth-form .select:focus-visible { border-color: var(--focus); }
+.auth-form .input[aria-invalid='true'] { border-color: var(--critical); }
+.auth-form .input-static { background-color: var(--surface); border-color: var(--line-strong); }
+.auth-form .input::placeholder { color: var(--ink-muted); opacity: 1; }
+.auth-form .btn-block { min-height: 44px; margin-top: 8px; font-size: 14px; }
+.auth-form .btn-block + .btn-block { margin-top: -4px; }
+.auth-form .btn-block, .auth-form .join-company { white-space: normal; text-align: center; }
+.auth-form .join-company { width: fit-content; text-align: left; }
+.auth-form .join-company svg { flex: none; }
+
+/* The longest forms (sign-up, a new account from an invitation) in a window that isn't tall. */
+@media (min-width: 901px) and (max-height: 960px) {
+  .auth-card:has(.auth-form-long), .auth-card:has(.steps) { padding: 28px 40px; }
+}
+@media (min-width: 901px) and (max-height: 800px) {
+  .auth-brand { --brand-gap: 36px; }
+  .auth-pitch { --pitch-gap: 80px; }
+  .auth-main { padding-top: 34px; padding-bottom: 16px; }
+}
+@media (min-width: 901px) and (max-height: 600px) {
+  .auth-sub { display: none; }
+}
+
+/* ------------------------------------------------------------ phones and narrow windows: the form first */
+
+@media (max-width: 900px) {
+  .auth { display: flex; flex-direction: column; min-height: max(100svh, 800px); }
+  .auth-scene { position: absolute; }
+  .auth-brand { left: 24px; top: 24px; }
+  .auth-brand-word { display: none; }
+  .auth-brand-full { display: block; }
+  .auth-stage { left: 50%; top: auto; bottom: 0; margin: 0; transform-origin: 0 100%; transform: translate(-215.3px, 271px) scale(0.5); }
+  .auth-fog { display: block; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(to top, rgba(8, 13, 43, 0) 270px, #080d2b 388px); }
+  .auth-pitch { left: 24px; right: 24px; top: auto; bottom: 50px; }
+  .auth-tag { font-size: 20px; line-height: 26px; letter-spacing: -0.02em; }
+  .auth-sub { display: none; }
+  /* The space under the form is the picture's: a longer form moves it down and never covers it. */
+  .auth-main { flex: 1; min-height: 0; align-items: center; padding: 84px 24px 372px; }
+  .auth-card { width: 100%; max-width: 432px; margin: 0; padding: 0; border-radius: 0; background: none; box-shadow: none; }
+  .auth-by { position: absolute; left: 24px; bottom: 22px; }
+  /* 16px, or an iPhone zooms the page in when a field is tapped. */
+  .auth-form .input:not(.code-input), .auth-form .select { font-size: 16px; }
+}
