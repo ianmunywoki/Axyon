@@ -1586,7 +1586,7 @@ await notify(sql, { userId, kind: 'mail_failed', subject: { type: 'ticket', id }
 
 - The words of the portal, signing, ticket and statement messages are a first version: each part checks its own.
 - **A message can go twice** if Axyon stops between the mail server's answer and recording it. Every try carries the same Message-ID, but most mailboxes show both.
-- **After restoring a backup**, messages queued at the time of the backup would go out again. Turn email off before starting the API on restored data; `docs/DEPLOY.md` doesn't say so yet.
+- **After restoring a backup**, messages queued at the time of the backup would go out again. `docs/DEPLOY.md` now says to start restored data with `AXYON_WORKER=off`, in a drill and for real. Nothing enforces it.
 - How long the outbox keeps addresses and texts (Data Protection Act, 2019): no clean-up yet.
 - A refusal that will never change (an address that doesn't exist, reply 550) is still tried five times, as 2.4 says.
 - Bounces that come back by email are not seen. Email in, SMS and HTML are out of scope (2.4).
