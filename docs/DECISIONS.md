@@ -1588,6 +1588,8 @@ The full suite runs in CI on the pull request's head, with the race tests on Pos
 
 Part G2-10 of the Gate 2 design (10 Dec 2026, sections 5.1 to 5.5 and 9), as corrected by the waves 2 and 3 design (section 3.3). Migration `0036_statements.sql`. Nothing here posts to the books or matches anything.
 
+Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axyon/gate2-statements-2` (from W2-00's head 54920e5), where it was checked against the design again and put right: the rows are now kept, a file is read before the company's lock, a closed page says so at once, and the pages were looked at on a phone and a desktop.
+
 ### The plan (written before the code)
 
 **Tables** (each: row-level security enabled and forced, `company_isolation`, composite keys, no delete, `TRUNCATE` refused)
@@ -1595,15 +1597,16 @@ Part G2-10 of the Gate 2 design (10 Dec 2026, sections 5.1 to 5.5 and 9), as cor
 - `statement_imports`: one file brought in: account, profile version, file name, size and hash (as the browser says), hash of the rows (the server's), counts, dates, opening and closing balance, who and when, and, if withdrawn, who, when and why.
 - `statement_lines`: one line at the bank: account, the import that first brought it, its place, date, value date, time, signed cents, balance, description, reference, the bank's own id, fingerprint, occurrence, state (`open`, `matched`, `set_aside`, `withdrawn`).
 - `statement_line_seen`: a line met again in a later import, and its place there.
+- `statement_import_rows`: the rows an import was read from, those left out included (design 9.1 and D5), cleaned as a line's text is. Phone numbers keep three digits, and account numbers above the headings keep four. No page or route shows them.
 
 **Guards** (all as the app role; whoever did it and when are stamped by the database)
 - A profile needs `banking:edit`. An import and its lines need `banking:create`. Withdrawing needs `banking:edit` and a reason.
-- An import is written as `loading`, filled, then made `live`. At that step the database checks the counts, that every balance follows from the one before, that the file joins what the account already holds, and that no overlap disagrees. After it, nothing can be added. A `loading` import can't be committed.
+- An import is written as `loading`, filled, then made `live`. At that step the database checks the counts, that the rows are kept, that every balance follows from the one before, that the file joins what the account already holds, and that no overlap disagrees. After it, nothing can be added. A `loading` import can't be committed.
 - The database works out each line's fingerprint. Unique while live: account, fingerprint, occurrence; and account, rows hash. The company lock is taken by the database too, so two imports at once queue.
 - A line never changes. Its only move is `open` to `withdrawn`, when no live import holds it any more.
 - Hook for G2-12 and G2-14: `statement_import_held(import)` says why an import can't be withdrawn. It knows matched lines now; the checked period is added there.
 
-**Grants**: `axyon_app` may select and insert on the four tables, update an import's status, counts and withdrawal columns, and a line's state. Nobody else.
+**Grants**: `axyon_app` may select and insert on the five tables, update an import's status, counts and withdrawal columns, and a line's state. Nobody else.
 `banking:create` and `banking:edit` leave the reserved list and appear in the role editor. No default changes: Accountant view, create and edit; Viewer view; approve the Owner's alone.
 
 **Routes** (under `/v1/companies/:companyId`)
@@ -1647,13 +1650,18 @@ Part G2-10 of the Gate 2 design (10 Dec 2026, sections 5.1 to 5.5 and 9), as cor
 ### Different from the design
 
 - **The bank's own id is not unique by itself.** M-Pesa is commonly understood to list a payment and its charge under one receipt number. The unique key is the id with the amount, so the charge is not lost as a duplicate.
-- **The rows as received are not kept** (9.1 said they would be). They hold whole phone numbers. The hash of the rows, the file's hash and every line are kept.
+- **The rows are kept cleaned, not letter for letter.** 9.1 asks for the rows as received and also for phone numbers to be cut. So the kept rows can't be hashed again to the stored hash, which is of the rows as sent.
+- **"Can't be withdrawn" covers matched and set-aside lines only.** 5.5 also names a line with an arrival, and a checked period. Neither exists yet: G2-12 and G2-14 add them to `statement_import_held()`.
 - **Limits by the minute** (20 checks, 6 imports) as other imports have, beside the design's 10 imports an hour.
 - **`statement_line_seen` also keeps the line's place**, so the database can check an overlapping statement's balances from start to end.
-- **Rows are read inside the company's lock** (R19 said outside). A normal statement takes well under a second; the largest allowed took 2 to 5 seconds on a busy machine.
+- **Lines are placed and checked inside the company's lock; the file is read before it** (R19). The largest file allowed took 2 to 5 seconds in all on a busy machine, measured before reading moved out.
 
 ### For Ian
 
+- **A transaction id may appear twice at the bank.** The design makes it unique for each account. Axyon makes the id and the amount unique together, because M-Pesa is understood to show a payment and its charge under one receipt number. Recommended: keep, and check it on a real export.
+- **Changing how a file is read needs `banking:edit`,** the first time too. The design's table gave it to anyone who imports. The Accountant has both.
+- **The payroll return files look slightly different.** Text in them is now in quotes and the file starts with the mark Excel uses for UTF-8, as every download does. They were already marked "to verify": try one with KRA's, SHA's and NSSF's upload before relying on it.
+- **A gap stops an import.** With balances, December can't go in before November is complete if October is already there. Recommended: keep. It is the design's rule.
 - **Anyone with "see bank accounts" now sees statement lines**, and a bank statement shows salary payments and who paid. Today that is you, the Accountant and the Viewer. Recommended: keep, and give Viewer only to people who may see that.
 - **A statement is what somebody imported, not proof from the bank.** A CSV can be edited before it is imported. Axyon checks that the balances follow and records who imported it.
 - **PDF and Excel files are refused**, with what to do instead. Excel comes with G2-15.
@@ -1662,4 +1670,19 @@ Part G2-10 of the Gate 2 design (10 Dec 2026, sections 5.1 to 5.5 and 9), as cor
 ### Not verified
 
 - **No real statement from RADD's bank, or any bank, has been seen.** These are assumptions: the headings Axyon recognises, day-first dates, separate debit and credit columns, and all of the M-Pesa layout (headings, money out with a minus, the "Completed" status, the charge sharing a receipt number, newest first). A person confirms the columns the first time, so a wrong guess is seen, not imported.
-- **Nothing was opened in a browser.** The pages typecheck and build. The picture, the column menus and dropping a file have not been looked at.
+- **The pages were looked at outside the running app**: the real pages in a throwaway bundle, in headless Chrome, with answers the API gave for the sample company, at 1320 and 390 pixels wide and in dark mode. The step that reads the file in a worker was replaced there. The build was read instead: the worker is a file from Axyon's own address, which the content security policy allows. Choosing a file in the running app, dropping one, Safari and a screen reader have not been tried.
+- **PostgreSQL 17 has not run this.** The race tests passed on a scratch PostgreSQL 16; everything else ran on PGlite.
+- **Whether a bank lists lines of one day in the order of its balances.** If one doesn't, its file is refused with the row named.
+
+### Still to do
+
+- **G2-12**: matching, arrivals from lines, and their reasons in `statement_import_held()`. With it, the duty pair "imports statements and confirms payments from them" (design 3.2), which would describe nothing today.
+- **G2-14**: the checked period in `statement_import_held()`, lines before the opening date, the duty pair "imports and marks checked", and `banking:approve` in the role editor.
+- **G2-15**: Excel files, and each bank's own layout, once RADD sends a sample from its bank and its M-Pesa portal.
+- **Settings › Money accounts**: no part owns the page.
+- **When the page gate of `axyon/click-fixes-2` is merged**: give `statements` and `importStatement` their words there. `components/ClosedPage.tsx` can then go, except on one statement's page, which has no entry in the page map.
+- A phone or account number written in an unusual way is kept as it is. Only the forms the tests list are cut.
+
+### Tests
+
+New: `statements.test.ts` and `csv-export.test.ts` (API and database), `statements.race.test.ts` (5, on real PostgreSQL), `upgrade-statements.test.ts`, and `statement.test.ts` and `statements.test.ts` in the ledger and web packages. Counts are in the pull request.
