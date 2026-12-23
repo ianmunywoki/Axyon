@@ -28,8 +28,8 @@ import { ConfigError } from './tenancy.js';
 //     The same job is never started again here while its last run is still going.
 //   * A time budget. A run stops handing out work once its budget is spent (by default half its
 //     lease) and leaves the rest due for the next run, so a run always ends well inside its lease
-//     however slow the other side is. The handler is given the same clock to stop between its own
-//     items.
+//     however slow the other side is. Each company is given an even share of what is left, and the
+//     handler stops between its own items when that share is spent, so companies take turns.
 //   * An audit of each run: a worker_runs row with when, the outcome and the counts. Errors are
 //     recorded by kind only (the error's name and code), never a message, so nothing private or secret
 //     reaches the table or the logs.
@@ -44,7 +44,7 @@ export interface DueItem { companyId: string; item?: string }
 export interface HandlerResult { changed?: number; errors?: number }
 /** Run a unit of work inside one company, as the app role with no person set. */
 export type InCompany = <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>;
-/** A run's time budget: whether it is spent. A handler asks between its own items, and stops when it is. */
+/** A company's share of a run's time budget: whether it is spent. A handler asks between its own items, and stops when it is. */
 export interface RunBudget { expired: () => boolean }
 
 export interface JobSpec {
@@ -140,9 +140,14 @@ export async function runJobBody(deps: Deps, job: JobSpec, onCompanyError?: (com
   let reached = 0;
   for (const [companyId, items] of byCompany) {
     if (budget.expired()) break;
+    // Companies take turns: each gets an even share of the time that is left, so one with a long
+    // queue leaves the others theirs. What a company doesn't use goes to those after it.
+    const now = deps.now().getTime();
+    const until = now + (deadline - now) / (byCompany.size - reached);
+    const share: RunBudget = { expired: () => deps.now().getTime() >= Math.min(deadline, until) };
     reached += 1;
     try {
-      const r = await job.handle(deps, companyId, items, (fn) => deps.db.run('axyon_app', { companyId }, fn), budget);
+      const r = await job.handle(deps, companyId, items, (fn) => deps.db.run('axyon_app', { companyId }, fn), share);
       changed += count(r?.changed);
       errors += count(r?.errors);
     } catch (err) {

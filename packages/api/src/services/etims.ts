@@ -41,6 +41,9 @@ const CLAIM_MS = 120_000;
 /** Minutes to wait before trying again after trouble on KRA's side, by attempt. */
 const BACKOFF_MIN = [1, 5, 15, 60, 360, 1440];
 const SEND_LIMIT = 25;
+/** A submission whose last try got no answer from KRA at all (the codes oscuCall gives when there was no reply to read). */
+const UNANSWERED = `(s.last_error_code in ('TIMEOUT', 'UNREACHABLE', 'UNREADABLE') or s.last_error_code ~ '^HTTP_(5[0-9][0-9]|429|408)$')`;
+const unanswered = (code: string) => ['TIMEOUT', 'UNREACHABLE', 'UNREADABLE'].includes(code) || /^HTTP_(5[0-9][0-9]|429|408)$/.test(code);
 /** How long one run of the sender goes on starting new submissions, across all companies (worker.ts, the run's time budget). */
 const SEND_BUDGET_SECONDS = 40;
 
@@ -784,13 +787,13 @@ export async function queueEtimsCreditNote(sql: Sql, deps: Deps, actor: Actor, n
 
 interface SubmissionRow {
   id: string; mode: EtimsMode; kind: 'sale' | 'credit_note'; invoice_id: string; credit_note_id: string | null; invc_no: string; org_invc_no: string | null;
-  reason_code: string | null; status: 'queued' | 'sent'; attempts: number; next_attempt_at: string | null; last_error_code: string | null; last_error: string | null;
+  reason_code: string | null; status: 'queued' | 'sent'; attempts: number; worker_tries: number; next_attempt_at: string | null; last_error_code: string | null; last_error: string | null;
   last_attempt_at: string | null; rcpt_no: string | null; total_rcpt_no: string | null; internal_data: string | null; signature: string | null;
   sdc_id: string | null; mrc_no: string | null; sdc_time: string | null; qr_url: string | null; reported: Record<string, unknown> | null;
   sent_at: string | null; created_at: string;
 }
 const SUBMISSION = `s.id, s.mode, s.kind, s.invoice_id, s.credit_note_id, s.invc_no::text as invc_no, s.org_invc_no::text as org_invc_no, s.reason_code, s.status,
-  s.attempts, to_json(s.next_attempt_at)#>>'{}' as next_attempt_at, s.last_error_code, s.last_error, to_json(s.last_attempt_at)#>>'{}' as last_attempt_at,
+  s.attempts, s.worker_tries, to_json(s.next_attempt_at)#>>'{}' as next_attempt_at, s.last_error_code, s.last_error, to_json(s.last_attempt_at)#>>'{}' as last_attempt_at,
   s.rcpt_no::text as rcpt_no, s.total_rcpt_no::text as total_rcpt_no, s.internal_data, s.signature, s.sdc_id, s.mrc_no, to_json(s.sdc_time)#>>'{}' as sdc_time,
   s.qr_url, s.reported, to_json(s.sent_at)#>>'{}' as sent_at, to_json(s.created_at)#>>'{}' as created_at`;
 
@@ -1145,7 +1148,7 @@ export interface SendResult {
   sent: number;
   failed: number;
   results: { id: string; document: string; ok: boolean; error?: string }[];
-  /** KRA could not be reached or did not answer in time, so the rest of the queue was left for later. */
+  /** KRA gave no answer at all (unreachable, timed out, a server error), so the rest of the queue was left for the next pass. */
   stopped?: boolean;
 }
 
@@ -1156,11 +1159,20 @@ export interface SendResult {
  * The background worker calls this for each company `etimsCompaniesDue` names; "Send now" calls it
  * for the person's own company.
  *
- * Trouble on KRA's side ends the pass for this company at once: if KRA didn't answer one document
- * it won't answer the next twenty-four, and each would cost another wait. Everything else the
- * company has due is put off to the failed one's own next try (1, 5, 15, 60 … minutes), so the
- * company is not due again before then and other companies and other jobs get their turn. A
- * person can still press "Send now" at any time.
+ * A failure belongs to its own document, and never holds the others back:
+ *   - KRA answered with an error for it: the reason is kept on that document, with its own next
+ *     try if KRA said to try again (1, 5, 15, 60 … minutes), and the pass goes on to the next one.
+ *   - KRA gave no answer at all (unreachable, timed out, a 5xx): that document keeps its own next
+ *     try too, and the pass ends there for this run only, because each further document would cost
+ *     another wait. Nothing else is put off: the rest are still due for the next pass.
+ * Documents go in the order of their numbers, except that those whose last try got no answer go
+ * after the others, the one the worker has tried most last of all. So a document that never gets
+ * an answer is stepped past and can't stand at the head of the queue.
+ *
+ * "Send now" tries every queued document once, ends only after two of them got no answer (one
+ * that never answers shouldn't stop a person), and never lengthens anyone's wait: only the
+ * worker's own tries set the back-off (`worker_tries`), and a person's try never moves a
+ * document's next try later than it was.
  */
 export async function sendEtimsQueue(deps: Deps, companyId: string, opts: SendOptions = {}): Promise<SendResult> {
   const ctx = { companyId, ...(opts.userId ? { userId: opts.userId } : {}) };
@@ -1178,15 +1190,22 @@ export async function sendEtimsQueue(deps: Deps, companyId: string, opts: SendOp
       );
       document = rows[0]?.number ?? '';
     }
+    // A person's try never puts off a next try that was already set for later.
     await sql.query(
-      `update etims_submissions set claimed_until = null, last_error_code = $2, last_error = $3, next_attempt_at = $4::timestamptz where id = $1::uuid and status = 'queued'`,
-      [sub.id, code.slice(0, 40), message.slice(0, 600), retryMinutes === null ? null : new Date(now.getTime() + retryMinutes * 60_000).toISOString()],
+      `update etims_submissions set claimed_until = null, last_error_code = $2, last_error = $3,
+              next_attempt_at = case when $5::boolean and $4::timestamptz is not null and next_attempt_at > $6::timestamptz and next_attempt_at < $4::timestamptz
+                                     then next_attempt_at else $4::timestamptz end
+        where id = $1::uuid and status = 'queued'`,
+      [sub.id, code.slice(0, 40), message.slice(0, 600), retryMinutes === null ? null : new Date(now.getTime() + retryMinutes * 60_000).toISOString(), userId !== null, now.toISOString()],
     );
     await auditRow(sql, userId, 'etims.send_failed', 'etims_submission', sub.id, { kind: sub.kind, mode: sub.mode, document, invcNo: Number(sub.invc_no), code, attempt: sub.attempts });
     out.failed += 1;
     out.results.push({ id: sub.id, document, ok: false, error: message });
   };
 
+  // How many documents may go unanswered before the pass ends: the worker's run stops at the first, a person's at the second.
+  const unansweredLimit = opts.manual ? 2 : 1;
+  let noAnswer = 0;
   for (let n = 0; n < limit; n++) {
     if (opts.budget?.expired()) break;
     // Claim the next one and build its request.
@@ -1197,15 +1216,22 @@ export async function sendEtimsQueue(deps: Deps, companyId: string, opts: SendOp
           where s.company_id = app_company_id() and s.status = 'queued' and (s.claimed_until is null or s.claimed_until < $1::timestamptz)
             and ($2::uuid is null or s.id = $2::uuid) and ($3::boolean or (s.next_attempt_at is not null and s.next_attempt_at <= $1::timestamptz))
             and not (s.id = any($4::uuid[]))
-          order by s.invc_no limit 1 for update`,
+          order by ${UNANSWERED} is true, (case when ${UNANSWERED} then s.worker_tries else 0 end), s.invc_no limit 1 for update`,
         [now.toISOString(), opts.only ?? null, !!opts.manual, tried],
       );
       const sub = rows[0];
       if (!sub) return 'none';
       tried.push(sub.id);
+      // Every try is counted; the worker's own are counted apart, and they alone set the back-off.
+      // The claim is cut to what the database allows by its own clock (five minutes), so an API
+      // clock that runs ahead shortens a claim instead of having every claim refused.
+      const own = userId === null ? 1 : 0;
       sub.attempts += 1;
-      await sql.query(`update etims_submissions set claimed_until = $2::timestamptz, attempts = attempts + 1, last_attempt_at = $3::timestamptz where id = $1::uuid`,
-        [sub.id, new Date(now.getTime() + CLAIM_MS).toISOString(), now.toISOString()]);
+      sub.worker_tries += own;
+      await sql.query(
+        `update etims_submissions set claimed_until = least($2::timestamptz, now() + interval '5 minutes'), attempts = attempts + 1, worker_tries = worker_tries + $4::int,
+                last_attempt_at = $3::timestamptz where id = $1::uuid`,
+        [sub.id, new Date(now.getTime() + CLAIM_MS).toISOString(), now.toISOString(), own]);
       try {
         return await prepare(sql, deps, companyId, sub);
       } catch (err) {
@@ -1261,20 +1287,15 @@ export async function sendEtimsQueue(deps: Deps, companyId: string, opts: SendOp
       const message = e.resultCd === '994' || e.resultCd === '921'
         ? `${e.message} An earlier try may have reached KRA. Check ${prepared.documentNumber} on the eTIMS portal before anything else.`
         : e.message;
-      const retryMinutes = e.transient ? BACKOFF_MIN[Math.min(sub.attempts, BACKOFF_MIN.length) - 1]! : null;
+      const retryMinutes = e.transient ? BACKOFF_MIN[Math.min(Math.max(sub.worker_tries, 1), BACKOFF_MIN.length) - 1]! : null;
       await fail(sql, sub, prepared.documentNumber, e.code, message, retryMinutes);
-      if (retryMinutes !== null) {
-        // KRA's side is in trouble: hold the rest of this company's queue back to the same time.
-        await sql.query(
-          `update etims_submissions set next_attempt_at = $1::timestamptz
-            where company_id = app_company_id() and status = 'queued' and next_attempt_at is not null and next_attempt_at < $1::timestamptz
-              and (claimed_until is null or claimed_until < $2::timestamptz)`,
-          [new Date(now.getTime() + retryMinutes * 60_000).toISOString(), now.toISOString()],
-        );
-        out.stopped = true;
-      }
+      // No answer at all (nothing from KRA to read): that is KRA's side, not this document's.
+      if (unanswered(e.code)) noAnswer += 1;
     });
-    if (out.stopped) break;
+    if (noAnswer >= unansweredLimit) {
+      out.stopped = true;
+      break;
+    }
   }
   return out;
 }
@@ -1330,9 +1351,9 @@ export const etimsSenderJob: JobSpec = {
   name: 'etims.send',
   everySeconds: 60,
   leaseSeconds: 600,
-  // A run starts nothing new after 40 seconds, and a company whose call to KRA failed on KRA's side
-  // is left at once (sendEtimsQueue). So a KRA that answers nothing costs a run two or three waits,
-  // not one for every queued document of every company.
+  // A run starts nothing new after 40 seconds, each company gets its share of them (worker.ts), and
+  // a company KRA gave no answer to is left at once (sendEtimsQueue). So a KRA that answers nothing
+  // costs a run two or three waits, not one for every queued document of every company.
   budgetSeconds: SEND_BUDGET_SECONDS,
   due: async (sql, deps) => (await companiesDue(sql, deps)).map((companyId) => ({ companyId })),
   handle: async (deps, companyId, _items, _inCompany, budget) => {

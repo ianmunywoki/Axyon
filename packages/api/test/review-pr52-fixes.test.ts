@@ -34,14 +34,20 @@ let service: string;
 
 // KRA, in this file: nothing here reaches the network. Each call can be made to take time on the
 // test's own clock (no real waiting) and to fail the way an unreachable or slow KRA does.
-const kra = { calls: [] as { path: string; body: Record<string, unknown> }[], down: false, takesMs: 0, receipts: 0 };
+const kra = {
+  calls: [] as { path: string; body: Record<string, unknown> }[], down: false, takesMs: 0, receipts: 0,
+  /** Sales KRA treats badly every time, by its invoice number: it answers 999 ("try again"), or never answers at all. */
+  bad: new Map<number, 'answers-999' | 'silent'>(),
+};
 const fakeKra = async (url: string, init: RequestInit): Promise<Response> => {
   if (!/^https:\/\/etims-api(-sbx)?\.kra\.go\.ke\/etims-api\//.test(url)) throw new Error(`A test tried to call ${url}`);
   const path = url.split('/').pop()!;
   const body = init.body ? JSON.parse(String(init.body)) : {};
   kra.calls.push({ path, body });
-  kit.clock.ms += kra.takesMs;
-  if (kra.down) throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  const bad = path === 'saveTrnsSalesOsdc' ? kra.bad.get(Number(body.invcNo)) : undefined;
+  kit.clock.ms += bad === 'silent' ? 20_000 : kra.takesMs;
+  if (kra.down || bad === 'silent') throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  if (bad === 'answers-999') return new Response(JSON.stringify({ resultCd: '999', resultMsg: 'Unknown error', resultDt: '20261217110000', data: null }), { status: 200, headers: { 'content-type': 'application/json' } });
   const ok = (data: unknown = null) => ({ resultCd: '000', resultMsg: 'It is succeeded', resultDt: '20261217110000', data });
   let answer: unknown = ok();
   if (path === 'selectInitOsdcInfo') {
@@ -339,7 +345,7 @@ describe('review of pull request 52: fixes', () => {
     expect(again).toBe(false);
     expect((await row(inv)).signature).not.toBe('AGAIN');
 
-    // The sender's function works inside the company it is called for, and for a person only if they may issue invoices.
+    // The sender's function works inside the company it is called for. (Each try here is rolled back.)
     const second = await row(await invoice());
     const record = (companyId: string, userId: string) => refusal(() => kit.pg.transaction(async (tx) => {
       await tx.query(`set local role axyon_worker`);
@@ -347,7 +353,8 @@ describe('review of pull request 52: fixes', () => {
       const { rows } = await tx.query<{ ok: boolean }>(`select etims_record_sent($1::uuid, 9, 9, 'OTHER', 'OTHER', 'KRACU0', null, now(), 'https://etims.kra.go.ke/other', '{}'::jsonb, now()) as ok`, [second.id]);
       if (rows[0]!.ok) throw new Error('recorded');
     }));
-    expect((await record(A.companyId, viewer.id))?.message).toMatch(/Only someone who issues invoices sends a submission/);
+    // By the time it is called KRA has accepted the document, so it refuses nobody (second review, N6): who may send is checked before anything is sent.
+    expect((await record(A.companyId, viewer.id))?.message).toBe('recorded');
     expect(await record('00000000-0000-4000-8000-000000000052', '')).toBeNull(); // another company: no such row, nothing recorded
     expect((await record('', ''))?.message).toMatch(/no company is set/);
     expect(await row((await one<{ invoice_id: string }>(`select invoice_id from etims_submissions where id = $1`, [second.id])).invoice_id)).toMatchObject({ status: 'queued', signature: null });
@@ -478,59 +485,193 @@ describe('review of pull request 52: fixes', () => {
     expect(asked).toEqual([false, true]);
   });
 
-  it('M2: when KRA doesn’t answer, a company’s queue stops at the first try and backs off as one', async () => {
+  // The eTIMS queue, as the second review left it (N2, N3, N6): a failure is its own document's, and holds nobody else back.
+  const etimsKit = () => {
+    const at = () => new Date(kit.clock.ms).toISOString();
     const dueNow = async () => (await kit.pg.transaction(async (tx) => {
       await tx.query(`set local role axyon_worker`);
-      return tx.query<{ id: string }>(`select etims_companies_due($1::timestamptz) as id`, [new Date(kit.clock.ms).toISOString()]);
+      return tx.query<{ id: string }>(`select etims_companies_due($1::timestamptz) as id`, [at()]);
     })).rows.map((r) => r.id);
-    const queued = async () => (await kit.pg.query<{ attempts: number; wait: number | null; code: string | null }>(
-      `select attempts, round(extract(epoch from next_attempt_at - $2::timestamptz))::int as wait, last_error_code as code
-         from etims_submissions where company_id = $1 and status = 'queued' and next_attempt_at is not null order by invc_no`, [A.companyId, new Date(kit.clock.ms).toISOString()])).rows;
+    /** What is still queued for a company, in number order: tries, the worker's own tries, seconds to the next try, and the last error. */
+    const queued = async (companyId = A.companyId) => (await kit.pg.query<{ no: number; tries: number; own: number; wait: number | null; code: string | null }>(
+      `select invc_no::int as no, attempts as tries, worker_tries as own, round(extract(epoch from next_attempt_at - $2::timestamptz))::int as wait, last_error_code as code
+         from etims_submissions where company_id = $1 and status = 'queued' order by invc_no`, [companyId, at()])).rows;
     const sender: WorkerJob = { ...etimsSenderJob, name: 'review.etims', leaseSeconds: 600 };
-    const run = async () => { const r = await runJob(kit.deps, sender, 'review-52'); return { outcome: r.outcome, ...r.result }; };
-    const invoice = async () => expect((await A.c.post(`${base}/invoices`, { clientId: client, issueDate: TODAY, lines: [{ description: 'Advice', quantity: 1, rate: 100_000, vat: 'standard', account: '4000' }] })).status).toBe(201);
+    const run = async () => { const r = await runJob(kit.deps, sender, 'review-52'); kit.clock.ms += 61_000; return { outcome: r.outcome, ...r.result }; };
+    const invoice = async (who: Co = A, to = client) => {
+      const r = await who.c.post(`${who.base}/invoices`, { clientId: to, issueDate: TODAY, lines: [{ description: 'Advice', quantity: 1, rate: 100_000, vat: 'standard', account: '4000' }] });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      return (await one<{ no: number }>(`select invc_no::int as no from etims_submissions where invoice_id = $1`, [r.body.id])).no;
+    };
+    /** An empty queue to start from: KRA answering at once, everything sent. */
+    const drain = async () => {
+      Object.assign(kra, { down: false, takesMs: 0 });
+      kra.bad.clear();
+      await sendEtimsQueue(kit.deps, A.companyId, { manual: true, limit: 100 });
+      expect(await queued()).toEqual([]);
+    };
+    return { dueNow, queued, run, invoice, drain };
+  };
 
-    // Start from an empty queue (KRA answering), then five documents due.
-    await sendEtimsQueue(kit.deps, A.companyId, { manual: true });
-    expect(await queued()).toEqual([]);
-    for (let n = 0; n < 5; n++) await invoice();
+  it('N2: a document KRA keeps answering "try again" to waits by itself; the rest of the queue goes', async () => {
+    const { queued, run, invoice, drain } = etimsKit();
+    await drain();
+    // Three documents. KRA answers 999 to the first every time, and would accept the other two.
+    const [first, second, third] = [await invoice(), await invoice(), await invoice()];
+    kra.bad.set(first, 'answers-999');
     kit.clock.ms += 1000;
-    expect(await dueNow()).toEqual([A.companyId]);
+    // The reviewer's proof: over five runs the other two were never tried, and "Send now" put all three off by a day.
+    let calls = kra.calls.length;
+    expect(await run()).toEqual({ outcome: 'partial', companies: 1, items: 1, changed: 2, errors: 1 });
+    expect(kra.calls.length - calls).toBe(3);
+    expect(await queued()).toEqual([{ no: first, tries: 1, own: 1, wait: 60 - 61, code: 'KRA_999' }]);
+    expect([second, third].length).toBe(2);
+    // It keeps its own back-off (1, 5, 15 minutes), and new documents behind it go on the run they are due.
+    for (const wait of [300, 900]) {
+      const later = await invoice();
+      kit.clock.ms += 1000;
+      expect(await run()).toMatchObject({ changed: 1, errors: 1 });
+      expect(await queued()).toEqual([{ no: first, tries: expect.any(Number), own: expect.any(Number), wait: wait - 61, code: 'KRA_999' }]);
+      expect(later).toBeGreaterThan(first);
+      kit.clock.ms += wait * 1000;
+    }
+    // "Send now" tries every queued document once, counts as a try, and lengthens nobody's wait: the worker's own count, which sets the wait, stays.
+    const mine = await invoice();
+    kit.clock.ms += 1000;
+    expect(await run()).toMatchObject({ changed: 1, errors: 1 });
+    const before = (await queued())[0]!;
+    expect(before).toMatchObject({ no: first, own: 4, wait: 3600 - 61 });
+    for (let press = 1; press <= 6; press++) {
+      const pressed = await billing.c.post(`${base}/etims/send`);
+      expect([pressed.status, pressed.body.sent, pressed.body.failed, pressed.body.stopped ?? false]).toEqual([200, 0, 1, false]);
+    }
+    expect(await queued()).toEqual([{ ...before, tries: before.tries + 6 }]);
+    expect(mine).toBeGreaterThan(first);
+    // KRA takes it at last.
+    kra.bad.clear();
+    expect((await billing.c.post(`${base}/etims/send`)).body).toMatchObject({ sent: 1, failed: 0 });
+    expect(await queued()).toEqual([]);
+  });
 
-    // KRA stops answering: every call takes its full 20 seconds and fails.
+  it('N2: when KRA gives no answer the pass ends for that run only, and a document that never gets one is stepped past', async () => {
+    const { dueNow, queued, run, invoice, drain } = etimsKit();
+    await drain();
+    const numbers = [await invoice(), await invoice(), await invoice(), await invoice()];
+    kit.clock.ms += 1000;
+
+    // KRA is down: every call takes its full 20 seconds and fails.
     Object.assign(kra, { down: true, takesMs: 20_000 });
     let calls = kra.calls.length;
     let start = kit.clock.ms;
     expect(await run()).toEqual({ outcome: 'partial', companies: 1, items: 1, changed: 0, errors: 1 });
-    // One call, one wait: not five. The first document is to be tried again in a minute, and the other four wait with it.
-    expect([kra.calls.length - calls, kit.clock.ms - start]).toEqual([1, 20_000]);
-    expect(await queued()).toEqual([{ attempts: 1, wait: 60, code: 'TIMEOUT' }, ...[2, 3, 4, 5].map(() => ({ attempts: 0, wait: 60, code: null }))]);
-    expect(await dueNow()).toEqual([]);
-    // "Send now" by a person stops the same way, and says so.
-    calls = kra.calls.length;
-    const pressed = await billing.c.post(`${base}/etims/send`);
-    expect([pressed.status, pressed.body.sent, pressed.body.failed, pressed.body.stopped, kra.calls.length - calls]).toEqual([200, 0, 1, true, 1]);
-    // The next tries are further apart each time (the head of the queue sets the pace): 15 minutes after the third.
-    kit.clock.ms += 5 * 60_000 + 1000;
-    calls = kra.calls.length;
-    start = kit.clock.ms;
-    expect(await run()).toMatchObject({ outcome: 'partial', errors: 1 });
-    expect([kra.calls.length - calls, kit.clock.ms - start]).toEqual([1, 20_000]);
-    expect((await queued()).map((q) => [q.attempts, q.wait])).toEqual([[3, 900], [0, 900], [0, 900], [0, 900], [0, 900]]);
-    expect(await dueNow()).toEqual([]);
-
-    // KRA is back, but slow: 15 seconds a document. A run starts no new document once its 40 seconds are spent, and the rest stay due.
-    Object.assign(kra, { down: false, takesMs: 15_000 });
-    kit.clock.ms += 15 * 60_000 + 1000;
-    start = kit.clock.ms;
-    expect(await run()).toEqual({ outcome: 'ok', companies: 1, items: 1, changed: 3, errors: 0 });
-    expect(kit.clock.ms - start).toBe(45_000);
-    expect((await queued()).length).toBe(2);
+    // One call, one wait: not four. Only the document that was tried is put off; nothing is done to the others.
+    expect([kra.calls.length - calls, kit.clock.ms - start - 61_000]).toEqual([1, 20_000]);
+    expect((await queued()).map((q) => [q.no, q.tries, q.code])).toEqual([[numbers[0], 1, 'TIMEOUT'], [numbers[1], 0, null], [numbers[2], 0, null], [numbers[3], 0, null]]);
+    expect((await queued()).slice(1).every((q) => q.wait! <= 0)).toBe(true);
     expect(await dueNow()).toEqual([A.companyId]);
-    kit.clock.ms += 61_000;
-    expect(await run()).toMatchObject({ outcome: 'ok', changed: 2, errors: 0 });
-    expect(await queued()).toEqual([]);
+    // A person pressing "Send now" during the outage: two waits at most, then it stops and says so. Nobody waits longer for it.
+    const waits = (await queued()).map((q) => q.wait);
+    calls = kra.calls.length;
+    start = kit.clock.ms;
+    const pressed = await billing.c.post(`${base}/etims/send`);
+    expect([pressed.status, pressed.body.sent, pressed.body.failed, pressed.body.stopped, kra.calls.length - calls]).toEqual([200, 0, 2, true, 2]);
+    const elapsed = Math.round((kit.clock.ms - start) / 1000);
+    expect((await queued()).map((q) => q.wait).every((w, n) => w! <= Math.max(waits[n]! - elapsed, 60))).toBe(true);
+    expect((await queued()).map((q) => q.own)).toEqual([1, 0, 0, 0]);
+
+    // KRA is back, except for the first document, which never gets an answer. It no longer stands at the head of the queue.
     Object.assign(kra, { down: false, takesMs: 0 });
+    kra.bad.set(numbers[0]!, 'silent');
+    kit.clock.ms += 120_000;
+    calls = kra.calls.length;
+    expect(await run()).toEqual({ outcome: 'partial', companies: 1, items: 1, changed: 3, errors: 1 });
+    // The one never tried goes first, then those that went unanswered, the one the worker has tried most last.
+    expect(kra.calls.slice(calls).map((c) => Number(c.body.invcNo))).toEqual([numbers[3], numbers[1], numbers[2], numbers[0]]);
+    expect((await queued()).map((q) => [q.no, q.code])).toEqual([[numbers[0], 'TIMEOUT']]);
+    // New documents never wait behind it.
+    const later = await invoice();
+    kit.clock.ms += 5 * 60_000;
+    calls = kra.calls.length;
+    expect(await run()).toMatchObject({ changed: 1, errors: 1 });
+    expect(kra.calls.slice(calls).map((c) => Number(c.body.invcNo))).toEqual([later, numbers[0]]);
+    await drain();
+  });
+
+  it('N3: companies take turns: one with a long queue leaves the others their share of a run', async () => {
+    const { queued, run, invoice, drain } = etimsKit();
+    await drain();
+    // A second company on eTIMS with one document; the first has thirty, all due before it. KRA takes two seconds a call.
+    const B = await onboard(kit, 'boss@turns.example', 'Turns Ltd');
+    expect((await B.c.put(`${B.base}/settings/company`, { kraPin: 'P051234568B', vatRegistered: true, tradingName: 'Turns', address: 'Moi Avenue, Mombasa' })).status).toBe(200);
+    expect((await B.c.put(`${B.base}/settings/etims`, { kraPin: 'P051234568B', branchId: '00', deviceSerial: 'AXYON-TURNS-001', defaultItem: { itemClass: '81111500' } })).status).toBe(200);
+    expect((await B.c.post(`${B.base}/settings/etims/initialise`, { mode: 'sandbox' })).status).toBe(200);
+    expect((await B.c.put(`${B.base}/settings/etims`, { mode: 'sandbox' })).body).toMatchObject({ mode: 'sandbox' });
+    const theirClient = (await B.c.post(`${B.base}/clients`, { name: 'Pwani Traders', kraPin: 'P051234569C' })).body.id as string;
+    for (let n = 0; n < 30; n++) await invoice();
+    await invoice(B, theirClient);
+    kit.clock.ms += 1000;
+    kra.takesMs = 2000;
+
+    // Run 1: the reviewer saw the long queue take the whole 40 seconds, and the small company left over for two runs.
+    let start = kit.clock.ms;
+    expect(await run()).toEqual({ outcome: 'ok', companies: 2, items: 2, changed: 11, errors: 0 });
+    // Half the run each: ten of the thirty, then the other company's one (its item first, then its sale). What it didn't use is not spent.
+    expect([(await queued()).length, (await queued(B.companyId)).length, kit.clock.ms - start - 61_000]).toEqual([20, 0, 24_000]);
+    // Run 2: only the long queue is due, so the whole run is its own.
+    start = kit.clock.ms;
+    expect(await run()).toEqual({ outcome: 'ok', companies: 1, items: 1, changed: 20, errors: 0 });
+    expect([(await queued()).length, kit.clock.ms - start - 61_000]).toEqual([0, 40_000]);
+    // The company whose document has been due longest is asked first.
+    kra.takesMs = 0;
+    await invoice(B, theirClient);
+    kit.clock.ms += 5000;
+    await invoice();
+    kit.clock.ms += 1000;
+    const calls = kra.calls.length;
+    expect(await run()).toMatchObject({ companies: 2, changed: 2 });
+    expect(kra.calls.slice(calls).map((c) => c.body.tin)).toEqual(['P051234568B', 'P051234567A']);
+    await drain();
+  });
+
+  it('N6: a claim is never refused for a clock that runs ahead, and a receipt KRA gave is never refused', async () => {
+    const { queued, run, invoice, drain } = etimsKit();
+    await drain();
+    await invoice();
+    // The API's clock is ten minutes ahead of the database's. The claim was refused ("held for a few minutes at most"), so nothing was ever sent.
+    const was = kit.clock.ms;
+    kit.clock.ms = Date.now() + 10 * 60_000;
+    expect(await run()).toMatchObject({ outcome: 'ok', changed: 1, errors: 0 });
+    expect(await queued()).toEqual([]);
+    const second = await invoice();
+    const pressed = await billing.c.post(`${base}/etims/send`);
+    expect([pressed.status, pressed.body.sent, pressed.body.failed]).toEqual([200, 1, 0]);
+    // The guard itself still holds a claim to five minutes by the database's clock.
+    const third = await invoice();
+    expect((await refusal(() => asApp(kit, A.companyId, billing.id, (q) => q(`update etims_submissions set claimed_until = now() + interval '6 minutes' where company_id = $1 and invc_no = $2`, [A.companyId, third]))))?.message)
+      .toMatch(/held for a few minutes at most/);
+    kit.clock.ms = was;
+    expect(second).toBeLessThan(third);
+
+    // KRA has accepted: recording it is refused for nothing. Not for a claim that ran out long ago, nor because the person lost the right meanwhile.
+    const id = (await one<{ id: string }>(`select id from etims_submissions where company_id = $1 and invc_no = $2`, [A.companyId, third])).id;
+    const record = (userId: string) => kit.pg.transaction(async (tx) => {
+      await tx.query(`set local role axyon_worker`);
+      await tx.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [A.companyId, userId]);
+      return (await tx.query<{ ok: boolean }>(`select etims_record_sent($1::uuid, 7, 7, 'LATE', 'LATE', 'KRACU0', null, now(), 'https://etims.kra.go.ke/late', '{}'::jsonb, now()) as ok`, [id])).rows[0]!.ok;
+    });
+    await kit.pg.query(`update etims_submissions set claimed_until = now() - interval '3 hours', attempts = 1, last_attempt_at = now() - interval '3 hours' where id = $1`, [id]);
+    // Billing pressed "Send now", and is moved to a role with no invoice rights while KRA answers.
+    await kit.pg.query(`update memberships set role_id = (select id from roles where company_id = $1 and name = 'Employee') where company_id = $1 and user_id = $2`, [A.companyId, billing.id]);
+    expect(await record(billing.id)).toBe(true);
+    await kit.pg.query(`update memberships set role_id = (select id from roles where company_id = $1 and name = 'Billing') where company_id = $1 and user_id = $2`, [A.companyId, billing.id]);
+    expect(await one(`select status, signature, sent_by, claimed_until from etims_submissions where id = $1`, [id])).toEqual({ status: 'sent', signature: 'LATE', sent_by: billing.id, claimed_until: null });
+    // The app's role still can't count the worker's own tries, which set the back-off.
+    const fourth = await invoice();
+    expect((await refusal(() => asApp(kit, A.companyId, billing.id, (q) => q(`update etims_submissions set attempts = attempts + 1, worker_tries = worker_tries + 1 where company_id = $1 and invc_no = $2`, [A.companyId, fourth]))))?.message)
+      .toMatch(/Only the background worker counts its own tries/);
+    expect((await refusal(() => asApp(kit, A.companyId, null, (q) => q(`update etims_submissions set worker_tries = 5 where company_id = $1 and invc_no = $2`, [A.companyId, fourth]))))?.message)
+      .toMatch(/Only the background worker counts its own tries/);
+    await drain();
   });
 
   it('L2: the database refuses a first depreciation run for a month that hasn’t ended', async () => {

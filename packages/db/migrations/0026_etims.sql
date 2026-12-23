@@ -211,6 +211,9 @@ create table etims_submissions (
   reason_code      text check (reason_code is null or reason_code in ('01', '02', '03', '04', '05', '06')),
   status           text not null default 'queued' check (status in ('queued', 'sent')),
   attempts         int not null default 0 check (attempts >= 0),
+  -- How many of those tries were the background worker's own. These alone set how long the next
+  -- wait is, so a person pressing "Send now" never lengthens it.
+  worker_tries     int not null default 0 check (worker_tries >= 0),
   next_attempt_at  timestamptz,
   claimed_until    timestamptz,
   last_error_code  text check (last_error_code is null or length(last_error_code) <= 40),
@@ -262,7 +265,7 @@ begin
     if new.company_id <> app_company_id() or new.created_by is distinct from app_user_id() then
       raise exception 'A submission is queued by the person issuing the document' using errcode = '42501';
     end if;
-    if new.status <> 'queued' or new.attempts <> 0 or new.claimed_until is not null or new.rcpt_no is not null or new.reported is not null then
+    if new.status <> 'queued' or new.attempts <> 0 or new.worker_tries <> 0 or new.claimed_until is not null or new.rcpt_no is not null or new.reported is not null then
       raise exception 'A submission starts queued, with nothing from KRA' using errcode = '42501';
     end if;
     if new.kind = 'sale' and not app_can('invoices', 'create') then
@@ -304,6 +307,11 @@ begin
   if new.attempts not in (old.attempts, old.attempts + 1) then
     raise exception 'A try is counted once' using errcode = '42501';
   end if;
+  -- The worker's own tries are counted by the worker's pass alone (no person set), each with its try.
+  if new.worker_tries <> old.worker_tries
+     and not (app_user_id() is null and new.worker_tries = old.worker_tries + 1 and new.attempts = old.attempts + 1) then
+    raise exception 'Only the background worker counts its own tries' using errcode = '42501';
+  end if;
   if new.claimed_until is not null and new.claimed_until > now() + interval '5 minutes' then
     raise exception 'A submission is held for a few minutes at most' using errcode = '42501';
   end if;
@@ -319,8 +327,11 @@ create trigger etims_submissions_guard before insert or update on etims_submissi
  * which calls it straight after KRA's answer, as the background worker's database role: migration
  * 0027 grants it to axyon_worker and to nobody else, so SQL running as the app's role, whoever the
  * person, can neither call it nor write these columns. The same call writes the audit entry.
- * With a person set ("Send now", "Retry") that person must be allowed to issue invoices, and is
- * recorded as the sender. Answers whether the row was still queued; a row already sent is left alone.
+ * With a person set ("Send now", "Retry") that person is recorded as the sender.
+ * By the time this is called KRA has already accepted the document, so nothing here refuses it:
+ * not a claim that has run out (the claim isn't looked at), and not who the person is (that is
+ * checked before anything is sent). A receipt KRA gave must never be lost for either reason.
+ * Answers whether the row was still queued; a row already sent is left alone.
  */
 create or replace function etims_record_sent(
   p_id uuid, p_rcpt_no bigint, p_total_rcpt_no bigint, p_internal_data text, p_signature text, p_sdc_id text, p_mrc_no text,
@@ -333,9 +344,6 @@ declare
 begin
   if app_company_id() is null then
     raise exception 'Axyon: no company is set' using errcode = '42501';
-  end if;
-  if app_user_id() is not null and not app_can('invoices', 'create') then
-    raise exception 'Only someone who issues invoices sends a submission' using errcode = '42501';
   end if;
   update etims_submissions
      set status = 'sent', claimed_until = null, next_attempt_at = null, last_error_code = null, last_error = null,
@@ -463,7 +471,7 @@ grant select, insert, update on etims_registered_items to axyon_app;
 grant select, insert, update, delete on etims_codes, etims_item_classes, etims_code_fetches to axyon_app;
 grant select, insert on etims_submissions to axyon_app;
 -- The sender's bookkeeping only. The status and what KRA returned are written by etims_record_sent alone.
-grant update (attempts, next_attempt_at, claimed_until, last_error_code, last_error, last_attempt_at) on etims_submissions to axyon_app;
+grant update (attempts, worker_tries, next_attempt_at, claimed_until, last_error_code, last_error, last_attempt_at) on etims_submissions to axyon_app;
 
 -- ----------------------------------------------- the background worker's scan
 
@@ -479,10 +487,14 @@ create or replace function etims_companies_due(p_now timestamptz) returns setof 
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   perform set_config('app.etims_scan', 'on', true);
+  -- The company whose document has been due longest comes first, so companies take turns (the
+  -- worker gives each a share of a run, in this order).
   return query
-    select distinct s.company_id from etims_submissions s join etims_settings e on e.company_id = s.company_id
+    select s.company_id from etims_submissions s join etims_settings e on e.company_id = s.company_id
      where s.status = 'queued' and s.mode = e.mode and s.next_attempt_at is not null and s.next_attempt_at <= p_now
-       and (s.claimed_until is null or s.claimed_until < p_now);
+       and (s.claimed_until is null or s.claimed_until < p_now)
+     group by s.company_id
+     order by min(s.next_attempt_at), s.company_id;
   perform set_config('app.etims_scan', '', true);
 end $$;
 revoke all on function etims_companies_due(timestamptz) from public;

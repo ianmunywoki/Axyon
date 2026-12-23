@@ -552,13 +552,15 @@ describe('eTIMS', () => {
     answers.saveTrnsSalesOsdc = () => ({ raw: '<html>gateway</html>' });
     expect(await runEtimsSender(deps)).toEqual({ companies: 1, sent: 0, failed: 1 });
     row = await submission(next.id);
-    expect(row).toMatchObject({ last_error_code: 'UNREADABLE', attempts: 2 });
-    expect(new Date(row!.next_attempt_at).getTime()).toBe(clock + 5 * 60_000);
+    expect(row).toMatchObject({ last_error_code: 'UNREADABLE', attempts: 2, worker_tries: 1 });
+    // The wait follows the worker's own tries, and this is its first: the person's "Send now" above lengthened nothing (second review, N2).
+    expect(new Date(row!.next_attempt_at).getTime()).toBe(clock + 60_000);
     clock += 5 * 60_000 + 1000;
     down = true;
     await runEtimsSender(deps);
     down = false;
-    expect(await submission(next.id)).toMatchObject({ last_error_code: 'UNREACHABLE', attempts: 3 });
+    expect(await submission(next.id)).toMatchObject({ last_error_code: 'UNREACHABLE', attempts: 3, worker_tries: 2 });
+    expect(new Date((await submission(next.id))!.next_attempt_at).getTime()).toBe(clock + 5 * 60_000);
     // KRA accepted, but its answer had no receipt data: never stored as sent.
     clock += 16 * 60_000;
     answers.saveTrnsSalesOsdc = () => ok({ curRcptNo: 9 });
