@@ -445,7 +445,7 @@ describe('what the app’s role may do to the outbox', () => {
       }
       for (const sql of [`update outbound_messages set claimed_until = now() + interval '10 years'`, `update outbound_messages set sent_at = now()`, `update outbound_messages set to_address = 'me@evil.co.ke'`, `update outbound_messages set attempts = 9`,
         `select secret_sealed from outbound_messages`, `select body_text from outbound_messages`, `select claim_token from outbound_messages`, `delete from outbound_messages`, `truncate outbound_messages`,
-        `select mail_claim(now(), null, '{}')`, `select mail_record_sent('${q.id}', 1, now())`, `select mail_record_failed('${q.id}', '${q.id}', 'X', 'message', 1, now())`, `select mail_companies_due(now())`,
+        `select mail_claim(now(), null, '{}')`, `select mail_record_sent('${q.id}', 1, now())`, `select mail_record_failed('${q.id}', '${q.id}', 'X', 'message', 1, now())`, `select mail_companies_due(now())`, `select mail_expire()`, `select mail_admit('statement', 'x@client.co.ke')`,
         `update message_kinds set person_module = 'invoices', person_action = 'view'`, `insert into message_kinds (kind, secret) values ('spam', 'never')`]) expect(await refused(a, id, sql), sql).toBe('42501');
     }
     // Opening the functions' own policy by hand gives the app's role nothing.

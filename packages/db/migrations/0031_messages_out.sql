@@ -218,6 +218,11 @@ begin
   if app_company_id() is null then
     raise exception 'Axyon: no company is set' using errcode = '42501';
   end if;
+  -- Asked by the outbox's own guard and by nobody directly: the answer says whether an address was
+  -- written to, which is not every member's to know.
+  if pg_trigger_depth() = 0 then
+    raise exception 'Only the outbox asks this' using errcode = '42501';
+  end if;
   -- Counted under a lock, which only works when each count sees what others have just committed. A
   -- transaction that keeps one old picture of the data would let everyone in.
   if current_setting('transaction_isolation') <> 'read committed' then
