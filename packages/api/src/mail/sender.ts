@@ -40,8 +40,8 @@ export interface SenderOptions {
   resolve: ResolveHost;
   /** Which addresses may be connected to. Left out: public ones only. */
   permits?: (address: string) => boolean;
-  /** Where to connect in place of the checked address and the saved port. */
-  endpoint?: { address: string; port: number };
+  /** The port to connect to in place of the saved one. */
+  port?: number;
   /** Certificates to trust besides the usual ones. Checks stay on. */
   ca?: string;
   deadlineMs?: number;
@@ -104,7 +104,7 @@ export function smtpSender(opts: SenderOptions): MailSender {
 
       const tls: ConnectionOptions = { servername: server.host, rejectUnauthorized: true, minVersion: 'TLSv1.2', ...(opts.ca ? { ca: opts.ca } : {}) };
       const conn = new SMTPConnection({
-        host: opts.endpoint?.address ?? address, port: opts.endpoint?.port ?? server.port,
+        host: address, port: opts.port ?? server.port,
         secure: server.port === 465, requireTLS: true, servername: server.host, tls,
         // The name Axyon gives itself: the sender's own domain, never this machine's name.
         name: message.from.address.slice(message.from.address.indexOf('@') + 1),
