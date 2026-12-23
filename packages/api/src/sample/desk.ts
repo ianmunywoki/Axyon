@@ -1,0 +1,108 @@
+import { addMessage, assignRequest, createRequest, moveRequest, type Priority, type TicketStatus } from '../services/desk.js';
+import { listContacts } from '../services/contacts.js';
+import { actIn, clientPicker, clientsOf, countFor, ensureStaff, type SeedContext } from './kit.js';
+
+// Sample requests for the help desk (development only): a dozen, across clients, their people,
+// statuses and ages. Made through the same service as the API, once: only while there are none.
+
+type Who = 'owner' | 'kevin' | 'mercy';
+/** What happened to it, and how many hours after it was raised. */
+type Step = [after: number, who: Who, what: { reply: string } | { note: string } | { status: TicketStatus } | { assign: Who }];
+interface Sample { client: string; hoursAgo: number; priority: Priority; subject: string; description: string; category: string; group?: string; steps: Step[] }
+
+const SAMPLES: Sample[] = [
+  { client: 'Kilima Logistics', hoursAgo: 2, priority: 'urgent', category: 'Email', subject: 'Nobody at the Mombasa office can send email',
+    description: 'Started at about 8 this morning. They can receive but every message they send comes back. Nairobi is fine.', steps: [] },
+  { client: 'Zuri Dental', hoursAgo: 5, priority: 'normal', category: 'Hardware', subject: 'Reception printer prints blank pages',
+    description: 'The ink was changed yesterday. The scanner still works.', steps: [[1, 'owner', { assign: 'kevin' }]] },
+  { client: 'Nyota Microfinance', hoursAgo: 22, priority: 'high', category: 'Security', group: 'Cybersecurity', subject: 'Three staff clicked a link in a strange email',
+    description: 'The email said their mailbox was full. One of them typed her password before calling us.',
+    steps: [[1, 'owner', { assign: 'mercy' }], [1, 'mercy', { reply: 'Thank you for telling us quickly. We have ended her sessions and reset her password. Please ask the other two not to use that email.' }],
+      [2, 'mercy', { note: 'Sign-in log shows nothing from outside Kenya since Monday. Check the mailbox rules tomorrow as well.' }]] },
+  { client: 'Mto Water', hoursAgo: 30, priority: 'normal', category: 'Accounts', subject: 'New starter needs a laptop account and email',
+    description: 'Beatrice Wafula joins the billing team on Monday. Same access as the rest of billing.', steps: [[3, 'owner', { assign: 'kevin' }], [4, 'kevin', { reply: 'We will have both ready by Friday. Which laptop will she use?' }], [4, 'owner', { status: 'waiting_client' }]] },
+  { client: 'Harbour Freight', hoursAgo: 52, priority: 'low', category: 'Website', group: 'Digital', subject: 'Change the opening hours on the website',
+    description: 'We now close at 5 on Fridays. The footer and the contact page both say 6.', steps: [] },
+  { client: 'Amani Schools', hoursAgo: 76, priority: 'high', category: 'Network', subject: 'Wi-Fi drops in the computer room every afternoon',
+    description: 'From about 2 pm, whenever the second class comes in. Around 40 machines.', steps: [[2, 'owner', { assign: 'kevin' }], [5, 'kevin', { reply: 'We think there are too many devices for one access point. We will visit on Thursday with a second one.' }],
+      [26, 'kevin', { note: 'The school’s switch has two free ports. Take the longer cable.' }]] },
+  { client: 'Jua Solar', hoursAgo: 120, priority: 'normal', category: 'Website', group: 'Digital', subject: 'The savings calculator shows the old tariff',
+    description: 'KPLC changed the tariff last month. The page is https://juasolar.example/savings and the figure is in the second box.', steps: [[4, 'owner', { reply: 'We can update it. Please send the new rate per unit, in writing.' }], [4, 'owner', { status: 'waiting_client' }]] },
+  { client: 'Simba Ridge', hoursAgo: 190, priority: 'normal', category: 'Backup', subject: 'Restore a folder deleted from the shared drive',
+    description: 'The folder is “2025 weddings”. It went some time last week.', steps: [[1, 'owner', { assign: 'mercy' }], [3, 'mercy', { reply: 'It is back, from Tuesday night’s copy. Please check that nothing is missing.' }], [27, 'owner', { status: 'resolved' }]] },
+  { client: 'Tausi Fashion', hoursAgo: 260, priority: 'low', category: 'Website', group: 'Digital', subject: 'Can we add gift cards to the shop?',
+    description: 'For Valentine’s Day, if there is time.', steps: [[20, 'owner', { reply: 'Yes. We will send a short quote this week.' }]] },
+  { client: 'Kijani Agro', hoursAgo: 340, priority: 'high', category: 'Network', subject: 'The Nakuru site can’t open the accounts system',
+    description: 'It says the page can’t be reached. The internet itself works.', steps: [[1, 'owner', { assign: 'kevin' }], [2, 'kevin', { reply: 'The firewall was blocking the new address. It is open now.' }], [3, 'owner', { status: 'resolved' }], [172, 'owner', { status: 'closed' }]] },
+  { client: 'Baraka Health', hoursAgo: 500, priority: 'urgent', category: 'Automation', subject: 'Booking reminders went out twice',
+    description: 'Patients got the same SMS two times this morning. About 60 people.', steps: [[1, 'owner', { reply: 'We have paused the reminders while we look.' }], [3, 'owner', { note: 'The job ran on both servers after the restart. Switched off on the old one.' }],
+      [4, 'owner', { reply: 'Fixed. Tomorrow’s reminders will go out once.' }], [5, 'owner', { status: 'resolved' }], [173, 'owner', { status: 'closed' }]] },
+  { client: 'Pwani Fresh', hoursAgo: 700, priority: 'normal', category: 'Email', subject: 'Add two people to the exports mailbox',
+    description: 'Ali and Fatuma should both see it and reply from it.', steps: [[6, 'owner', { assign: 'mercy' }], [8, 'mercy', { reply: 'Done. It will show in their mail within the hour.' }], [9, 'owner', { status: 'resolved' }], [177, 'owner', { status: 'closed' }]] },
+];
+
+export async function addDeskSamples(ctx: SeedContext): Promise<boolean> {
+  if ((await countFor(ctx, 'tickets')) > 0) return false;
+  const clients = await clientsOf(ctx);
+  if (clients.length === 0) return false;
+  const pick = clientPicker(clients);
+  const act = actIn(ctx);
+  const id: Record<Who, string> = { owner: ctx.owner.id, kevin: await ensureStaff(ctx, 'kevin'), mercy: await ensureStaff(ctx, 'mercy') };
+  const nowMs = ctx.deps.now().getTime();
+
+  // Oldest first, so the numbers follow the dates.
+  for (const [i, s] of [...SAMPLES].sort((a, b) => b.hoursAgo - a.hoursAgo).entries()) {
+    const client = pick(s.client, i);
+    const { request } = await act(id.owner, async (sql, a) => {
+      const { contacts } = await listContacts(sql, a, client.id);
+      const asker = contacts.find((c) => c.gets.includes('tickets')) ?? contacts[0];
+      return createRequest(sql, ctx.deps, a, {
+        subject: s.subject, description: s.description, clientId: client.id, contactId: asker?.id ?? null, priority: s.priority, category: s.category, group: s.group ?? null,
+      });
+    });
+    const at = (hours: number) => new Date(Math.min(nowMs, nowMs - (s.hoursAgo - hours) * 3_600_000)).toISOString();
+    const times: { hours: number; messageId?: string; events: number }[] = [];
+    const eventsSoFar = () => countFor(ctx, 'ticket_events', 'ticket_id = $2::uuid', [request.id]);
+    let seen = await eventsSoFar();
+    times.push({ hours: 0, events: seen });
+    for (const [hours, who, what] of s.steps) {
+      const messageId = await act(id[who], async (sql, a) => {
+        if ('assign' in what) await assignRequest(sql, a, request.id, { assigneeId: id[what.assign] });
+        else if ('status' in what) await moveRequest(sql, a, request.id, { status: what.status });
+        else return (await addMessage(sql, ctx.deps, a, request.id, 'reply' in what ? { kind: 'reply', body: what.reply } : { kind: 'note', body: what.note })).messageId;
+        return undefined;
+      });
+      const total = await eventsSoFar();
+      times.push({ hours, messageId, events: total - seen });
+      seen = total;
+    }
+    await backdate(ctx, request.id, times.map((t) => ({ ...t, at: at(t.hours) })));
+  }
+  return true;
+}
+
+/**
+ * The database stamps every time itself and never lets an event change, which is right everywhere but
+ * here: sample requests must be days old. So the local database's superuser moves their times back,
+ * with the triggers off for this one transaction. Nothing but the development seed does this.
+ */
+async function backdate(ctx: SeedContext, ticketId: string, steps: { at: string; messageId?: string; events: number }[]) {
+  await ctx.pg.transaction(async (tx) => {
+    await tx.query(`set local session_replication_role = replica`);
+    const { rows } = await tx.query<{ id: string }>(`select id from ticket_events where ticket_id = $1::uuid and company_id = $2::uuid order by seq`, [ticketId, ctx.companyId]);
+    let n = 0;
+    for (const s of steps) {
+      for (const e of rows.slice(n, n + s.events)) await tx.query(`update ticket_events set at = $2::timestamptz where id = $1::uuid`, [e.id, s.at]);
+      n += s.events;
+      if (s.messageId) await tx.query(`update ticket_messages set created_at = $2::timestamptz where id = $1::uuid`, [s.messageId, s.at]);
+    }
+    await tx.query(
+      `update tickets t set opened_at = $2::timestamptz, created_at = $2::timestamptz, updated_at = $3::timestamptz,
+              first_responded_at = (select min(m.created_at) from ticket_messages m where m.ticket_id = t.id and m.kind = 'reply'),
+              resolved_at = case when t.resolved_at is null then null else (select max(e.at) from ticket_events e where e.ticket_id = t.id and e.kind = 'status' and e.to_value = 'resolved') end,
+              closed_at = case when t.closed_at is null then null else (select max(e.at) from ticket_events e where e.ticket_id = t.id and e.kind = 'status' and e.to_value = 'closed') end
+        where t.id = $1::uuid`,
+      [ticketId, steps[0]!.at, steps.at(-1)!.at],
+    );
+  });
+}
