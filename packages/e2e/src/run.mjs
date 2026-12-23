@@ -1,5 +1,6 @@
+import { rmSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { readPeople, Session, SETS, startApi, startWeb, stop, stopAll, writePeople } from './env.mjs';
+import { dirOf, readPeople, Session, SETS, startApi, startWeb, stop, stopAll, writePeople } from './env.mjs';
 import { clickThrough, publicPages } from './click.mjs';
 import { findIds } from './pages.mjs';
 import { Report } from './report.mjs';
@@ -19,6 +20,8 @@ for (const s of signals) process.once(s, () => void stopAll().then(() => process
 try {
   for (const set of parts) {
     if (!SETS[set]) throw new Error(`--only takes ${Object.keys(SETS).join(', ')}`);
+    // The actions write, so they start from a new company every time.
+    if (set === 'actions') rmSync(dirOf(set), { recursive: true, force: true });
     await setUp(set);
   }
   await startWeb();

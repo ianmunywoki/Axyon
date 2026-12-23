@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { SHOTS, WEB } from './env.mjs';
+import { code, newPassword, SHOTS, WEB } from './env.mjs';
 import { browserFor, DESKTOP, launch, shotName, watched } from './click.mjs';
 import { fit, read, settle } from './look.mjs';
 
@@ -29,6 +29,10 @@ export async function ownerActions({ set, data, sessions, report }) {
   const see = async (...words) => {
     const { text } = await read(page);
     for (const w of words) if (!(w instanceof RegExp ? w.test(text) : text.includes(w))) throw new Error(`The page does not show “${w}”. It reads: “${text.slice(0, 300)}”`);
+  };
+  const snap = async (name) => {
+    await page.screenshot({ path: join(SHOTS, shotName(set, name)) });
+    return shotName(set, name);
   };
   const need = (key) => {
     if (!made[key]) throw new Error(`Not tried: it needs the ${key} an earlier step should have made`);
@@ -111,7 +115,10 @@ export async function ownerActions({ set, data, sessions, report }) {
     await button(/^Record payment/).first().click();
     const sheet = page.getByRole('dialog');
     await sheet.getByLabel('Amount received').fill('20,000');
-    await sheet.getByText('Bank', { exact: false }).first().click();
+    // Typing an amount is not a mistake: no refusal before anything was sent.
+    const early = await sheet.getByRole('alert').allInnerTexts();
+    if (early.length) report.add('Broken', { set, role: 'Owner', path: 'Action: Record a payment by hand', module: 'Actions', what: `Changing the amount shows “${early[0]}” before anything is sent, and no field is marked`, shot: await snap('payment sheet, amount typed') });
+    await sheet.getByRole('radio', { name: 'Bank' }).check();
     await sheet.locator('input[id$="-ref"]').fill(`FT${run}CLICK`);
     await sheet.locator('form button.btn-primary').click();
     await button('Done', sheet).click();
@@ -195,7 +202,7 @@ export async function ownerActions({ set, data, sessions, report }) {
     await button('Edit').first().click();
     const d = page.getByRole('dialog');
     await d.waitFor();
-    await page.screenshot({ path: join(SHOTS, shotName(set, 'role editor')) });
+    await snap('role editor');
     await button('Cancel', d).click();
     await d.waitFor({ state: 'hidden' });
   });
@@ -216,7 +223,7 @@ export async function ownerActions({ set, data, sessions, report }) {
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.waitForTimeout(400);
     const box = await bar.boundingBox();
-    await page.screenshot({ path: join(SHOTS, shotName(set, 'save bar, unsaved')) });
+    await snap('save bar, unsaved');
     if (!box || box.y + box.height > DESKTOP.height + 1 || box.y < 0) throw new Error('The Save bar is not on the screen while there are unsaved changes');
     await button('Save look', bar).click();
     await button('Saved', bar).waitFor();
@@ -292,9 +299,52 @@ export async function ownerActions({ set, data, sessions, report }) {
     await fields.first().waitFor();
     const total = await fields.count();
     if (!total) throw new Error('The count has nothing to count');
-    for (let i = 0; i < total; i++) await fields.nth(i).fill('5');
+    // What Axyon holds, line by line, but one fewer of the first line that has more than one.
+    let short = false;
+    for (let i = 0; i < total; i++) {
+      const held = Number((await fields.nth(i).locator('xpath=ancestor::tr[1]/td[2]').innerText()).replace(/,/g, ''));
+      const count = !short && held > 1 ? held - 1 : held;
+      if (count !== held) short = true;
+      await fields.nth(i).fill(String(count));
+    }
     await button('Hand in for approval').click();
     await button('Approve').waitFor();
+  });
+  // ------------------------------------------------------------- a new person
+  await act('Invite someone, who joins and signs in with an authenticator', async () => {
+    const api = `/v1/companies/${data.companyId}`;
+    const { roles } = await sessions.Owner.ok('GET', `${api}/team`);
+    const email = `joiner.${run}@clicks.example`;
+    const { token } = await sessions.Owner.ok('POST', `${api}/team/invitations`, { email, roleId: roles.find((r) => r.name === 'Viewer').id });
+    const theirs = await browserFor(browser, null);
+    try {
+      const p = (await watched(theirs)).page;
+      p.setDefaultTimeout(8_000);
+      const password = newPassword();
+      await p.goto(`${WEB}/join/${token}`);
+      await p.getByLabel('Your name').fill('Jo Joiner');
+      await p.getByLabel(/^Choose a password/).fill(password);
+      await p.getByLabel('Type it again').fill(password);
+      await p.getByRole('button', { name: 'Create account and join' }).click();
+      await p.getByRole('link', { name: 'Sign in' }).click();
+      await p.getByLabel('Work email').fill(email);
+      await p.getByLabel('Password').fill(password);
+      await p.getByRole('button', { name: 'Continue' }).click();
+      await p.waitForURL(/\/sign-in\/setup$/);
+      const key = await p.locator('.secret').innerText();
+      await p.locator('input[inputmode="numeric"], input[autocomplete="one-time-code"]').first().fill(code(key));
+      // The code may send itself once six digits are in.
+      const on = p.getByRole('button', { name: 'Turn on and continue' });
+      if (await on.isVisible().catch(() => false)) await on.click({ timeout: 3_000 }).catch(() => {});
+      await p.getByRole('heading', { name: /recovery codes/i }).waitFor();
+      await p.getByRole('checkbox').check({ timeout: 2_000 }).catch(() => {});
+      await p.locator('button.btn-primary').last().click();
+      await p.waitForURL(/\/c\/[0-9a-f-]{36}$/);
+      await settle(p);
+      if (!/Good (morning|afternoon|evening), Jo/.test((await read(p)).text)) throw new Error('They did not arrive on Home');
+    } finally {
+      await theirs.close();
+    }
   });
   await browser.close();
 }
