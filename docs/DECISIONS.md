@@ -1664,6 +1664,8 @@ The columns SD-2, SD-4 and the portal will fill (due times, breach flags, `pause
 - **All five `desk` grants are offered to roles**, and the duty pair `publish-own-articles` (watch) is in, as 4.3 says. The first build had left out `approve`, `admin` and the pair.
 - **The Support agent's words are 4.3's own**: "Answers clients' requests and keeps the help articles. No money."
 - **A page opened by address by someone who may not use it says so, and shows nothing else.** New request used to show them its form, and the list its filters.
+- **The first build didn't typecheck**, though its notes said so: Settings › Roles had no name for the help desk. It has one now.
+- **The pages were looked at**, which they had not been. Put right: cramped table rows, labels touching on the clock line on a phone, a client named twice when its contact has no name of their own, an unstyled Details box, no title on a refused request, and a total that didn't say why it differed from the sentence above it.
 - A merge into a request the reader can't see now says "another request".
 
 ### Different from the design, section 4
@@ -1674,9 +1676,9 @@ The columns SD-2, SD-4 and the portal will fill (due times, breach flags, `pause
 
 ### Tests
 
-New: `desk.test.ts` (19: every move allowed and refused, each refusal also as the app role with plain SQL, another company, the Employee's scope, notes searched for in every table and every other answer), `desk.race.test.ts` (4, real PostgreSQL only), the web's `desk.test.ts` (6). Extended: the access matrix, `upgrade-backfill.test.ts` (0044 adds exactly its own grants), `sample-data.test.ts`, the web's access and attachments tests. In `w2-ground.test.ts`, tickets are no longer an example of a record that takes no files. The access matrix's set-up has 60 seconds instead of 10.
+New: `desk.test.ts` (20: every move allowed and refused, each refusal also as the app role with plain SQL, another company, the Employee's scope, notes searched for in every table and every other answer), `desk.race.test.ts` (4, real PostgreSQL only), the web's `desk.test.ts` (7). Extended: the access matrix, `upgrade-backfill.test.ts` (0044 adds exactly its own grants), `roles.test.ts` (the five `desk` grants and their duty pair), `sample-data.test.ts`, the web's access and attachments tests. In `w2-ground.test.ts`, tickets are no longer an example of a record that takes no files. The access matrix's set-up has 60 seconds instead of 10.
 
-Counts: COUNTS_HERE
+Counts: 1,224 passed and 11 skipped now. Less the 27 tests and 4 race tests added here, that is 1,197 and 7 on W2-00's reviewed head (worked out, not run). The skipped are the race tests: all 11 passed on PostgreSQL 16. Typecheck, build and gitleaks pass.
 
 ### For Ian
 
@@ -1690,13 +1692,15 @@ Counts: COUNTS_HERE
 
 ### Not verified
 
-- Nothing was opened in a browser. The pages typecheck and build.
-- PostgreSQL 17 has not run this. The race tests passed on a scratch PostgreSQL 16; the rest ran on PGlite, with the migration also applied by an ordinary owner role.
-- W2-00's review changed `0030` after this branch began. The help desk's API and race tests also passed with the reviewed `0030` in place, and git merges the two branches without a conflict. The full suite has not run on the two together.
+- The pages were opened in Chrome only, at 1440 and 390 wide, from a production build with sample data: the list, New request and a request, as the Owner (dark mode too), Support agent, Project manager, Employee and HR. Not in Safari or Firefox, or on a real phone. No file was added and no message sent by hand in the browser; the tests do both through the API.
+- PostgreSQL 17 has not run this. The race tests passed on a scratch PostgreSQL 16; the rest ran on PGlite.
 
 ### Still to do
 
 - **Move onto main** once W2-00 has merged: `git cherry-pick`, run the checks again, open the pull request.
+- **The page gate** on `axyon/click-fixes-2`. When both are on main, `REFUSED` in `lib/access.ts` needs words for `helpDesk` and `newRequest` (its test says so). The list belongs in `SPEAKS_FOR_ITSELF`: it asks the API each time, so a request assigned since the app was opened still shows. The check in New request can then go.
+- **Home's news** (`services/events.ts`, same branch) lists events by area and grant. The help desk writes nothing to `activity_events`, and a test holds it to that. A part that starts to must register `desk` there with `desk:view`.
+- **The click-through** needs a line in `RECORDS` for `/help-desk/[requestId]`.
 - **Email and notices**, once W2-01 is on main with this part. Its helpers exist (`queueMessage`, `notify`) but not in this branch's base:
   - `ticket_received` when a request with a contact is raised, and `ticket_reply` when a reply is saved. The reply email carries that one reply's text and never the thread or a note.
   - In `0044`: `update message_kinds` so `ticket_received` needs `desk:create`. An assignee without `desk:create` also replies, so `ticket_reply` needs a rule that lets them queue it: agree it with W2-01.
