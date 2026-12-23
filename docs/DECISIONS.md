@@ -1569,3 +1569,44 @@ Counts: 1,166 passed and 5 skipped on wave 1's head (this run less the tests add
 - **SD-1** adds the foreign keys for `ticket_id` and `ticket_message_id`, their lines in the three `attachment_parent_*` functions (which say no until then), and decides how a file waits as a draft on a ticket.
 - **DOC-1** adds the `documents` area, the library's pages, `library` to the API's list of what a file can be on, and re-creates `guard_attachment_update` next.
 - Bringing in more than one contact for each client from a file; one place to see every file under a client (its invoices' and quotes' files are on their own pages).
+
+## 2026-12-23 · G2-10 statement import
+
+Part G2-10 of the Gate 2 design (10 Dec 2026, sections 5.1 to 5.5 and 9), as corrected by the waves 2 and 3 design (section 3.3). Migration `0036_statements.sql`. Nothing here posts to the books or matches anything.
+
+### The plan (written before the code)
+
+**Tables** (each: row-level security enabled and forced, `company_isolation`, composite keys, no delete, `TRUNCATE` refused)
+- `statement_profiles`: how one money account's file is read. A version for each save, never changed: the headings (the signature), the mapping, who saved it.
+- `statement_imports`: one file brought in: account, profile version, file name, size and hash (as the browser says), hash of the rows (the server's), counts, dates, opening and closing balance, who and when, and, if withdrawn, who, when and why.
+- `statement_lines`: one line at the bank: account, the import that first brought it, its place, date, value date, time, signed cents, balance, description, reference, the bank's own id, fingerprint, occurrence, state (`open`, `matched`, `set_aside`, `withdrawn`).
+- `statement_line_seen`: a line met again in a later import, and its place there.
+
+**Guards** (all as the app role; whoever did it and when are stamped by the database)
+- A profile needs `banking:edit`. An import and its lines need `banking:create`. Withdrawing needs `banking:edit` and a reason.
+- An import is written as `loading`, filled, then made `live`. At that step the database checks the counts, that every balance follows from the one before, that the file joins what the account already holds, and that no overlap disagrees. After it, nothing can be added. A `loading` import can't be committed.
+- The database works out each line's fingerprint. Unique while live: account, fingerprint, occurrence; and account, rows hash. The company lock is taken by the database too, so two imports at once queue.
+- A line never changes. Its only move is `open` to `withdrawn`, when no live import holds it any more.
+- Hook for G2-12 and G2-14: `statement_import_held(import)` says why an import can't be withdrawn. It knows matched lines now; the checked period is added there.
+
+**Grants**: `axyon_app` may select and insert on the four tables, update an import's status, counts and withdrawal columns, and a line's state. Nobody else.
+`banking:create` and `banking:edit` leave the reserved list and appear in the role editor. No default changes: Accountant view, create and edit; Viewer view; approve the Owner's alone.
+
+**Routes** (under `/v1/companies/:companyId`)
+
+| Route | `assertCan` |
+| --- | --- |
+| `GET /statements` | `banking:view` |
+| `GET /statements/:importId` | `banking:view` |
+| `GET /money-accounts/:accountId/statement-profile` | `banking:view` |
+| `PUT /money-accounts/:accountId/statement-profile` | `banking:edit` |
+| `POST /money-accounts/:accountId/statements/preview` | `banking:create` |
+| `POST /money-accounts/:accountId/statements` | `banking:create` |
+| `POST /statements/:importId/withdraw` | `banking:edit` |
+
+**The parser** (in the browser, in a Web Worker, no dependency): comma, semicolon or tab, guessed and changeable; quoted fields with line breaks and doubled quotes; all line endings; UTF-8 with or without its mark, else Windows-1252. Refused by content: PDF, Excel, anything binary. Limits: 10 MB a file, 5,000 rows, 40 columns, 500 characters a cell, 20 seconds.
+**The server** checks again as if there were no browser: 5,000 rows, 40 columns, 500 characters a cell, 2 MB a body on two routes, signed in before the body is read; 20 checks and 6 imports a minute, and 10 imports an hour, for each person in each company.
+
+**Reading rows** is one pure module, `packages/ledger/src/statement.ts`, used by the server to decide and by the browser to show "Read as". Money goes from text to whole cents with no floating point. A row that can't be read stops the import and is named with its reason.
+
+**CSV out** is one helper, `packages/ledger/src/csv-export.ts`. Every download moves to it, and a test fails if any other file builds CSV.
