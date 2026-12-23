@@ -527,7 +527,7 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
     expect((await grown(1, 3, 'journal_entries_source_guard immediate'))?.code).toBe('42501');
     // Nor by numbering the later lines below the ones already checked: lines are written in order.
     expect((await grown(10, 1, 'all immediate', 'all deferred'))?.message).toMatch(/written in order/);
-    expect((await grown(10, 10, 'all immediate', 'all deferred'))?.code).toBe('23505');
+    expect((await grown(10, 10, 'all immediate', 'all deferred'))?.message).toMatch(/written in order/);
     // An entry with no lines never reached 0001's balance check; one line; unbalanced.
     expect((await forge(A.userId, 'journal', randomUUID(), { lines: [] }))?.message).toMatch(/at least two lines/);
     expect((await forge(A.userId, 'journal', randomUUID(), { lines: [['6100', 100, 0]] }))?.message).toMatch(/at least two lines/);
