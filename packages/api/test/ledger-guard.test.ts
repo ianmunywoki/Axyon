@@ -47,7 +47,7 @@ type Q = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unk
 
 interface Forgery {
   amount?: number; dr?: string; cr?: string; date?: string; documentId?: string | null; preparedBy?: string; approvedBy?: string | null; reversalOf?: string | null;
-  postedAt?: string; lines?: [account: string, debit: number, credit: number][];
+  postedAt?: string; lines?: [account: string, debit: number, credit: number, lineNo?: number][];
   /** More SQL in the same transaction, after the entry and its lines: the document a forger writes with it. */
   then?: (q: Q, entryId: string) => Promise<void>;
 }
@@ -64,8 +64,8 @@ function forge(who: string | null, sourceType: string, sourceId: string, o: Forg
     );
     const lines = o.lines ?? [[o.dr ?? '5060', o.amount ?? 500_000, 0], [o.cr ?? '1200', 0, o.amount ?? 500_000]];
     let n = 0;
-    for (const [account, debit, credit] of lines) {
-      await q(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, credit_minor) values ($1::uuid, $2::uuid, $3, $4, $5, $6)`, [companyId, e, ++n, account, debit, credit]);
+    for (const [account, debit, credit, lineNo] of lines) {
+      await q(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, credit_minor) values ($1::uuid, $2::uuid, $3, $4, $5, $6)`, [companyId, e, lineNo ?? ++n, account, debit, credit]);
     }
     if (o.then) await o.then(q, e);
   }));
@@ -511,6 +511,23 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
     expect((await sql(A.userId, `create or replace function journal_rule_refund(e journal_entries) returns void language sql as 'select'`))?.code).toBe('42501');
     expect((await forge(billing.id, 'invoice', randomUUID(), { then: async (q) => { await q(`reset role`); } }))?.code).toBe('23514');
     expect((await forge(employee.id, 'stock', randomUUID(), { then: async (q) => { await q(`set local role axyon_worker`); } }))).not.toBeNull();
+    // The check can be made to run early (SET CONSTRAINTS … IMMEDIATE), and a check that has run does not run
+    // again by itself. Lines written after it, in the same transaction, are checked with the whole entry all
+    // the same: a small journal of the Accountant's own does not grow into the bank past the journal rule.
+    const grown = (first: number, second: number, ...modes: string[]) => forge(accountant.id, 'journal', randomUUID(), {
+      lines: [['6100', 1_000, 0, first], ['6900', 0, 1_000, first + 1]],
+      then: async (q, e) => {
+        for (const mode of modes) await q(`set constraints ${mode}`);
+        await q(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, credit_minor) values ($1, $2, $3, '6100', 50000000, 0), ($1, $2, $4, '1010', 0, 50000000)`,
+          [A.companyId, e, second, second + 1]);
+      },
+    });
+    expect((await grown(1, 3, 'all immediate', 'all deferred'))?.code).toBe('42501');
+    expect((await grown(1, 3, 'all immediate'))?.code).toBe('42501');
+    expect((await grown(1, 3, 'journal_entries_source_guard immediate'))?.code).toBe('42501');
+    // Nor by numbering the later lines below the ones already checked: lines are written in order.
+    expect((await grown(10, 1, 'all immediate', 'all deferred'))?.message).toMatch(/written in order/);
+    expect((await grown(10, 10, 'all immediate', 'all deferred'))?.code).toBe('23505');
     // An entry with no lines never reached 0001's balance check; one line; unbalanced.
     expect((await forge(A.userId, 'journal', randomUUID(), { lines: [] }))?.message).toMatch(/at least two lines/);
     expect((await forge(A.userId, 'journal', randomUUID(), { lines: [['6100', 100, 0]] }))?.message).toMatch(/at least two lines/);
