@@ -68,6 +68,8 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await kit.close(); });
 beforeEach(() => {
+  // Ten saves or tests a minute for each person: every test starts in a new minute.
+  kit.clock.ms += 61_000;
   mail.sent.length = 0;
   mail.asked = 0;
   mail.answer = () => undefined;
@@ -88,7 +90,7 @@ describe('Settings › Email', () => {
 
   it('refuses what isn’t a public mail server, a wrong port, line breaks and more than one address', async () => {
     dns.answers.set('inside.duka.co.ke', ['10.0.0.5']).set('mixed.duka.co.ke', ['8.8.8.8', '169.254.169.254']);
-    const put = async (more: Record<string, unknown>) => { const r = await a.c.put(`${a.base}/settings/email`, { ...SETTINGS, ...more }); return r.status === 200 ? 200 : r.body.error.code; };
+    const put = async (more: Record<string, unknown>) => { kit.clock.ms += 7_000; const r = await a.c.put(`${a.base}/settings/email`, { ...SETTINGS, ...more }); return r.status === 200 ? 200 : r.body.error.code; };
     for (const host of ['127.0.0.1', '8.8.8.8', '2130706433', '0x7f.1', '[::1]', 'localhost', 'db', 'postgres.internal', 'printer.local', 'mail.duka.co.ke:25', 'https://mail.duka.co.ke', 'mail.duka.co.ke\r\nX: y']) expect(await put({ host }), host).toBe('INVALID_HOST');
     expect(await put({ host: 'inside.duka.co.ke' })).toBe('HOST_NOT_ALLOWED');
     expect(await put({ host: 'mixed.duka.co.ke' })).toBe('HOST_NOT_ALLOWED');
@@ -161,6 +163,24 @@ describe('Settings › Email', () => {
     expect(await refused(a, viewer.id, insert, [a.companyId, 'viewer@duka.co.ke'])).toBe('42501');
     expect((await b.c.post(`${b.base}/settings/email/test`)).body.error.code).toBe('DETAILS_REQUIRED');
     await clear();
+  });
+});
+
+// Review of pull request 55, M3: sixty saves in a row all reached the name server.
+describe('how often the settings may be tried', () => {
+  it('is ten times a minute for a person, saves and tests together, whatever the company', async () => {
+    kit.clock.ms += 2 * MIN;
+    const before = dns.asked;
+    const got: number[] = [];
+    for (let i = 0; i < 14; i++) got.push((await b.c.put(`${i % 2 ? a.base : b.base}/settings/email`, { ...SETTINGS, host: `h${i}.nowhere.co.ke` })).status);
+    expect(got).toEqual([400, 404, 400, 404, 400, 404, 400, 404, 400, 404, 429, 429, 429, 429]);
+    expect(dns.asked - before).toBe(5);
+    expect((await b.c.post(`${b.base}/settings/email/test`)).status).toBe(429);
+    // Someone else's tries are their own.
+    expect((await viewer.c.put(`${a.base}/settings/email`, SETTINGS)).status).toBe(403);
+    expect((await a.c.get(`${a.base}/settings/email`)).status).toBe(200);
+    kit.clock.ms += 2 * MIN;
+    expect((await b.c.post(`${b.base}/settings/email/test`)).status).toBe(400);
   });
 });
 

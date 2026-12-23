@@ -1,4 +1,4 @@
-import { lookup } from 'node:dns/promises';
+import { Resolver } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 
 // Which mail servers Axyon may connect to. The host is typed in by a company, so it must never be a
@@ -39,17 +39,29 @@ export function isPublicAddress(address: string): boolean {
 /** Every address a name has now. */
 export type ResolveHost = (host: string) => Promise<string[]>;
 
-const DNS_TIMEOUT_MS = 8_000;
-/** The real one: the system's resolver, which also reads the hosts file, so what it says is checked like any other answer. */
-export const systemResolver: ResolveHost = async (host) => {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const found = await Promise.race([
-      lookup(host, { all: true, verbatim: true }),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('DNS timed out')), DNS_TIMEOUT_MS); }),
-    ]);
-    return found.map((a) => a.address);
-  } finally {
-    clearTimeout(timer);
-  }
-};
+/**
+ * Asks the name servers directly, for every IPv4 and every IPv6 address. Not dns.lookup: that runs on
+ * a thread pool of four shared by the whole process, where a few slow names hold up every other
+ * lookup (the database, Paystack, KRA), and it can't be stopped. This one is cancelled at the
+ * deadline. It doesn't read the hosts file, so a name that exists only there isn't found.
+ *
+ * Answers with no addresses when the name has none. Throws when the name servers don't say.
+ * `servers` is for tests.
+ */
+export function dnsResolver(opts: { servers?: string[]; deadlineMs?: number } = {}): ResolveHost {
+  return async (host) => {
+    const resolver = new Resolver({ timeout: 2_000, tries: 2 });
+    if (opts.servers) resolver.setServers(opts.servers);
+    const timer = setTimeout(() => resolver.cancel(), opts.deadlineMs ?? 5_000);
+    try {
+      const answers = await Promise.allSettled([resolver.resolve4(host), resolver.resolve6(host)]);
+      const found = answers.flatMap((a) => (a.status === 'fulfilled' ? a.value : []));
+      if (found.length > 0) return found;
+      const unsaid = answers.find((a) => a.status === 'rejected' && !['ENOTFOUND', 'ENODATA'].includes((a.reason as { code?: string }).code ?? ''));
+      if (unsaid) throw (unsaid as PromiseRejectedResult).reason;
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}

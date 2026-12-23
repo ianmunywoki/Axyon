@@ -1,7 +1,7 @@
 import { realProviders, type PaymentProviders } from './payments/providers.js';
 import { randomUUID } from 'node:crypto';
 import type { Database } from './db.js';
-import { systemResolver, type ResolveHost } from './mail/address.js';
+import { dnsResolver, type ResolveHost } from './mail/address.js';
 import { smtpSender, type MailSender } from './mail/sender.js';
 import type { SecretBox } from './security/crypto.js';
 import { DEFAULT_PARAMS, type HashParams } from './security/password.js';
@@ -84,7 +84,7 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     tenancy: overrides.tenancy ?? tenancyFromEnv(process.env),
     settingsMismatch: (message) => console.error(message),
     mail: smtpSender({ resolve: (host) => deps.resolveHost(host) }),
-    resolveHost: systemResolver,
+    resolveHost: dnsResolver(),
     ...overrides,
   };
   return deps;
