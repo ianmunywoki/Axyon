@@ -11,8 +11,11 @@ import { RETURNS_PER_MINUTE } from '../src/routes/people.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
-import { csvCell, workOutLine } from '../src/services/payroll.js';
+import { workOutLine } from '../src/services/payroll.js';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
+
+/** A CSV file without the quotes every text cell carries (csv-export.test.ts checks those), to read its rows plainly. */
+const unquoted = (csv: string) => csv.replaceAll('"', '');
 
 // People (employees, leave, self-service) and Kenyan payroll (pay runs, approval, payments, payslips, returns).
 
@@ -869,15 +872,15 @@ describe('people and payroll', () => {
     it('gives the PAYE, SHIF and NSSF files, marked to verify, and logs each download', async () => {
       const paye = await o.c.get(`${base}/payroll/runs/${run}/returns/paye`);
       expect(paye.body).toMatchObject({ filename: 'paye-return-2026-12.csv', toVerify: true });
-      const rows = paye.body.csv.trim().split('\r\n');
+      const rows = unquoted(paye.body.csv).trim().split('\r\n');
       expect(rows[0]).toMatch(/^PIN of Employee,Name of Employee,Residential Status,/);
       expect(rows).toHaveLength(4);
       expect(rows.find((r: string) => r.startsWith('A098765432B'))).toBe(
         'A098765432B,Otieno Odhiambo,Resident,Primary Employee,No,,120000.00,0.00,0.00,0.00,0.00,0.00,3300.00,6480.00,0.00,0.00,1800.00,0.00,108420.00,27309.35,2400.00,0.00,24909.35');
       const shif = await o.c.get(`${base}/payroll/runs/${run}/returns/shif`);
-      expect(shif.body.csv).toContain('EMP-0001,28123456,Wanjiru Kamau,CR0012345,A012345678Z,50000.00,1375.00,2026-12');
+      expect(unquoted(shif.body.csv)).toContain('EMP-0001,28123456,Wanjiru Kamau,CR0012345,A012345678Z,50000.00,1375.00,2026-12');
       const nssf = await o.c.get(`${base}/payroll/runs/${run}/returns/nssf`);
-      expect(nssf.body.csv).toContain('EMP-0002,Otieno Odhiambo,,A098765432B,,120000.00,540.00,5940.00,540.00,5940.00,12960.00,2026-12');
+      expect(unquoted(nssf.body.csv)).toContain('EMP-0002,Otieno Odhiambo,,A098765432B,,120000.00,540.00,5940.00,540.00,5940.00,12960.00,2026-12');
       const log = await pg.query<{ detail: { kind: string } }>(`select detail from audit_log where company_id = $1 and action = 'payroll.return_exported' order by id`, [o.companyId]);
       expect(log.rows.map((r) => r.detail.kind)).toEqual(['paye', 'shif', 'nssf']);
     });
@@ -888,14 +891,6 @@ describe('people and payroll', () => {
       let last = 200;
       for (let i = 0; i < RETURNS_PER_MINUTE; i++) last = (await o.c.get(`${base}/payroll/runs/${run}/returns/nssf`)).status;
       expect(last).toBe(429);
-    });
-
-    it('never lets a name start a spreadsheet formula', () => {
-      expect(csvCell('=HYPERLINK("http://x")')).toBe(`"'=HYPERLINK(""http://x"")"`);
-      expect(csvCell('+254712')).toBe(`'+254712`);
-      expect(csvCell('Wanjiru, K')).toBe('"Wanjiru, K"');
-      expect(csvCell(null)).toBe('');
-      expect(csvCell(12.5)).toBe('12.5');
     });
   });
 
