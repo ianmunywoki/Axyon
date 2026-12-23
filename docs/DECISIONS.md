@@ -1624,3 +1624,42 @@ Part G2-10 of the Gate 2 design (10 Dec 2026, sections 5.1 to 5.5 and 9), as cor
 **Reading rows** is one pure module, `packages/ledger/src/statement.ts`, used by the server to decide and by the browser to show "Read as". Money goes from text to whole cents with no floating point. A row that can't be read stops the import and is named with its reason.
 
 **CSV out** is one helper, `packages/ledger/src/csv-export.ts`. Every download moves to it, and a test fails if any other file builds CSV.
+
+### What was built
+
+- **Sales › Statements** (`/money-in/statements`): the dates each bank and M-Pesa account's statements cover, as one picture linked to the table, and every statement with what it opens and closes on. Reached from the Sales tabs and the command bar.
+- **Import a statement**: choose the account and the CSV file, say once which column is which, see every line and every problem by row, then import. The file is read in the browser and never sent.
+- **One statement**: what it adds up to, its lines in the bank's order, search, a CSV download, and withdrawing it with a reason.
+- **One CSV helper.** The six report downloads, the payroll returns and the import templates all use it now (finding F6 closed). It quotes all text and puts an apostrophe before anything a spreadsheet could run: `=`, `+`, `-`, `@` and their full-width forms, also after spaces or hidden characters, and a leading tab or line break.
+- **Sample data**: two bank statements that overlap by a week and one from M-Pesa, made from the payments the sample company already holds, plus a few lines the books don't have.
+
+### Decided while building
+
+- **Who may do what.** Importing needs `banking:create`. Saying how a file is read needs `banking:edit`, the first time too (the design's table said `banking:create`). So a role with only "import" can use a saved layout but not set one. The Accountant has both.
+- **A first statement may start anywhere. After that each must join.** With balances, a new statement shares lines with one already held, or starts exactly where one ends (or ends where one starts). If not, Axyon says which days are missing and imports nothing. Withdrawing one from the middle can leave a gap; the picture shows it.
+- **Where two statements overlap, the shared lines must be one unbroken run where they join.** Anything else means the bank changed something or it is the wrong account, and is refused.
+- **Without a balance column** Axyon says it can't check for missing lines. An account's statements all have balances, or none has. A line on the first or last day that looks like one already held is shown, and the person confirms they looked.
+- **A line stays while any live statement shows it.** Withdrawing one of two overlapping statements takes only the lines the other doesn't show.
+- **A failed payment on an M-Pesa statement** is left out by its status, and listed. So is every total and "balance brought forward". A row is left out for its words only if it also has no date or no amount, so a payment to "Total Energies" is never hidden.
+- **Phone numbers** in details and payer names keep their last three digits. On M-Pesa the reference is treated the same way, because the payer types it. A bank's reference is kept whole.
+- **Text is stored as the bank wrote it**, `=` and all, except that hidden, control and direction-changing characters are removed (design 5.4). So a leading tab is gone before the text is stored; the CSV helper guards against one all the same.
+
+### Different from the design
+
+- **The bank's own id is not unique by itself.** M-Pesa is commonly understood to list a payment and its charge under one receipt number. The unique key is the id with the amount, so the charge is not lost as a duplicate.
+- **The rows as received are not kept** (9.1 said they would be). They hold whole phone numbers. The hash of the rows, the file's hash and every line are kept.
+- **Limits by the minute** (20 checks, 6 imports) as other imports have, beside the design's 10 imports an hour.
+- **`statement_line_seen` also keeps the line's place**, so the database can check an overlapping statement's balances from start to end.
+- **Rows are read inside the company's lock** (R19 said outside). A normal statement takes well under a second; the largest allowed took 2 to 5 seconds on a busy machine.
+
+### For Ian
+
+- **Anyone with "see bank accounts" now sees statement lines**, and a bank statement shows salary payments and who paid. Today that is you, the Accountant and the Viewer. Recommended: keep, and give Viewer only to people who may see that.
+- **A statement is what somebody imported, not proof from the bank.** A CSV can be edited before it is imported. Axyon checks that the balances follow and records who imported it.
+- **PDF and Excel files are refused**, with what to do instead. Excel comes with G2-15.
+- **Settings › Money accounts still has no page.** The design gave it to this part once and to wave 1 once. Until it is built, a second bank account can be added only through the API.
+
+### Not verified
+
+- **No real statement from RADD's bank, or any bank, has been seen.** These are assumptions: the headings Axyon recognises, day-first dates, separate debit and credit columns, and all of the M-Pesa layout (headings, money out with a minus, the "Completed" status, the charge sharing a receipt number, newest first). A person confirms the columns the first time, so a wrong guess is seen, not imported.
+- **Nothing was opened in a browser.** The pages typecheck and build. The picture, the column menus and dropping a file have not been looked at.

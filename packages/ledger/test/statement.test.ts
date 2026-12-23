@@ -149,7 +149,7 @@ describe('a file read with its mapping', () => {
   });
 
   it('cuts a phone number before cutting the text, so a cut never leaves most of one', () => {
-    const r = read([BANK, ['03/12/2026', '', `${'x'.repeat(490)} 0712345678`, '', '5.00', '', '95.00'], ['', '', `Total ${'y'.repeat(105)} 0712345678`, '', '', '', '']]);
+    const r = read([BANK, ['03/12/2026', '', `${'x'.repeat(489)} 0712345678`, '', '5.00', '', '95.00'], ['', '', `Total ${'y'.repeat(105)} 0712345678`, '', '', '', '']]);
     expect(r.lines[0]!.description.endsWith('x ***678')).toBe(true);
     expect(r.lines[0]!.description.length).toBeLessThanOrEqual(500);
     expect(r.leftOut[0]!.text).not.toContain('0712');
