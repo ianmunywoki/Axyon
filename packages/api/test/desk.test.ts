@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { DESK_MESSAGES_PER_MINUTE } from '../src/app.js';
 import { MOVES, STATUSES } from '../src/services/desk.js';
 import { asApp, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
 
@@ -133,6 +134,15 @@ describe('raising a request', () => {
     expect(await sql(A.userId, `insert into desk_counters (company_id, year, last) values ($1, 2030, 1)`, [A.companyId])).toMatchObject({ code: '42501' });
     expect(await sql(A.userId, `insert into desk_counters (company_id, year, last) select company_id, year, 1 from desk_counters on conflict (company_id, year) do update set last = 900`)).toMatchObject({ code: '42501' });
     expect(await sql(A.userId, `delete from desk_counters`)).toMatchObject({ code: '42501' });
+    // Nobody names a request's id, so none is found out in another company, and an insert that would do nothing uses no number.
+    const again = `insert into tickets (id, company_id, subject, created_by) values ($1, $2, 'x', $3) on conflict do nothing`;
+    expect(await sql(agent().id, again, [second.id, A.companyId, agent().id])).toMatchObject({ code: '42501' });
+    expect(await sql(B.userId, again, [second.id, B.companyId, B.userId], B.companyId)).toMatchObject({ code: '42501' });
+    const third = await raise();
+    expect(Number(third.number.slice(-4))).toBe(Number(second.number.slice(-4)) + 1);
+    // How many there are is for people who raise or see requests.
+    for (const role of ['Employee', 'Accountant']) expect(await rows(who[role]!.id, `select last from desk_counters`), role).toEqual([]);
+    expect(await rows(who['Project manager']!.id, `select last from desk_counters`)).toHaveLength(1);
     // The other company starts at one.
     const other = await B.c.post(`${B.base}/desk/requests`, { subject: 'Ours' });
     expect(other.body.request.number).toMatch(/-0001$/);
@@ -296,6 +306,15 @@ describe('a request’s life', () => {
     }
   });
 
+  it('lets nobody without desk:edit touch a request that has been answered, not even its last-changed time', async () => {
+    const r = await raise();
+    await assign(r.id, who.Employee!.id);
+    await say(r.id, 'reply', 'Hello');
+    for (const p of [who['Project manager']!, who.Employee!]) {
+      expect(await sql(p.id, `update tickets set subject = subject where id = $1`, [r.id])).toMatchObject({ code: '42501' });
+    }
+  });
+
   it('keeps a closed request as it is', async () => {
     const r = await raise();
     await move(r.id, 'closed');
@@ -410,6 +429,27 @@ describe('what is written in a request', () => {
     expect((await say(r.id, 'reply', 'Asante sana — кофе ☕')).body.messages.at(-1).body).toBe('Asante sana — кофе ☕');
   });
 
+  it('holds no characters that turn or hide its words, but keeps other scripts', async () => {
+    const [turn, back, gap] = ['\u202e', '\u2069', '\u200b'];
+    const r = await raise({ subject: `pay ${turn}gnp.exe${gap}${back}`, description: `a${turn}b\u2028c`, category: `E${gap}mail` });
+    expect([r.subject, r.description, r.category]).toEqual(['pay gnp.exe', 'ab\nc', 'Email']);
+    expect((await say(r.id, 'reply', `ok${gap}ay مرحبا 👩‍💻`)).body.messages[0].body).toBe('okay مرحبا 👩‍💻');
+    for (const c of [turn, back, gap]) {
+      expect(await sql(A.userId, `insert into tickets (company_id, subject, created_by) values ($1, $3, $2)`, [A.companyId, A.userId, `x${c}y`])).toMatchObject({ code: '23514' });
+      expect(await sql(A.userId, insertMessage, [A.companyId, r.id, 'reply', `x${c}y`, A.userId])).toMatchObject({ code: '23514' });
+    }
+  });
+
+  it('is held to so many a minute for each person', async () => {
+    const r = await raise();
+    for (let i = 0; i < DESK_MESSAGES_PER_MINUTE; i++) expect((await say(r.id, 'note', `n${i}`)).status).toBe(201);
+    expect((await say(r.id, 'note', 'one more')).status).toBe(429);
+    // Someone else still can, and so can they a minute later.
+    expect((await say(r.id, 'note', 'mine', A)).status).toBe(201);
+    kit.clock.ms += 61_000;
+    expect((await say(r.id, 'note', 'later')).status).toBe(201);
+  });
+
   it('is removed by desk:edit, once, leaving its place and an event', async () => {
     const r = await raise();
     const { messageId } = (await say(r.id, 'reply', 'Wrong client')).body;
@@ -422,6 +462,12 @@ describe('what is written in a request', () => {
     expect(res.body.messages[0]).toMatchObject({ id: messageId, body: null, removed: { by: 'support.agent' } });
     expect(res.body.events.at(-1)).toMatchObject({ kind: 'message_removed', from: 'reply' });
     expect(JSON.stringify(res.body)).not.toContain('Wrong client');
+    // Out of reach in the database too, and kept where only the database's owner can read it.
+    expect(await rows(A.userId, `select body from ticket_messages where id = $1`, [messageId])).toEqual([{ body: null }]);
+    expect(await sql(A.userId, `select body from ticket_removed_words`)).toMatchObject({ code: '42501' });
+    expect(await sql(A.userId, `insert into ticket_removed_words (message_id, company_id, body) values ($1, $2, 'x')`, [messageId, A.companyId])).toMatchObject({ code: '42501' });
+    expect((await kit.pg.query(`select body from ticket_removed_words where message_id = $1`, [messageId])).rows).toEqual([{ body: 'Wrong client' }]);
+    for (const change of [`update ticket_removed_words set body = 'x'`, `delete from ticket_removed_words`, `truncate ticket_removed_words`]) expect(await refusal(() => kit.pg.query(change)), change).not.toBeNull();
     expect((await agent().c.get(`${base}/attachments/${file.id}/file`)).status).toBe(404);
     expect((await agent().c.post(path)).status).toBe(409);
     expect((await sql(agent().id, `update ticket_messages set removed_at = null, removed_by = null where id = $1`, [messageId]))?.message).toMatch(/already/);
@@ -464,7 +510,12 @@ describe('files', () => {
     expect(await rows(pm.id, `update attachments set deleted_at = now(), deleted_by = $2 where id = $1 returning id`, [onRequest.body.id, pm.id])).toEqual([]);
     expect((await agent().c.req('DELETE', `${base}/attachments/${onRequest.body.id}`)).status).toBe(200);
     expect((await e.c.req('DELETE', `${base}/attachments/${onNote.body.id}`)).status).toBe(200);
+    // Closed, it keeps its files: whoever added one can't take it off, but desk:edit still can.
+    const kept = (await upload('ticket', r.id, 'kept.txt', e)).body.id;
     await move(r.id, 'closed');
+    expect((await e.c.req('DELETE', `${base}/attachments/${kept}`)).status).toBe(403);
+    expect(await sql(e.id, `update attachments set deleted_at = now(), deleted_by = $2 where id = $1`, [kept, e.id])).toMatchObject({ code: '42501' });
+    expect((await agent().c.req('DELETE', `${base}/attachments/${kept}`)).status).toBe(200);
     expect(await sql(A.userId, on('ticket_id'), [r.id, A.userId])).toMatchObject({ code: '42501' });
   });
 });
@@ -485,7 +536,7 @@ describe('staff notes never leave', () => {
     // Nothing about a request goes to the list Home shows as news, which not everyone who reads Home may see.
     expect((await kit.pg.query(`select type from activity_events where type like 'desk.%' or type like 'request.%' or type like 'ticket%'`)).rows).toEqual([]);
     // Anywhere in the database but the message itself.
-    const { rows: tables } = await kit.pg.query<{ t: string }>(`select tablename as t from pg_tables where schemaname = 'public' and tablename <> 'ticket_messages'`);
+    const { rows: tables } = await kit.pg.query<{ t: string }>(`select tablename as t from pg_tables where schemaname = 'public' and tablename not in ('ticket_messages', 'ticket_removed_words')`);
     for (const { t } of tables) {
       const { rows: [hit] } = await kit.pg.query<{ n: number }>(`select count(*)::int as n from ${t} x where to_jsonb(x)::text like $1`, [`%${SECRET}%`]);
       expect(hit!.n, t).toBe(0);
@@ -495,7 +546,7 @@ describe('staff notes never leave', () => {
   it('are out of reach of every role but the app’s, and of every function that runs with more rights', async () => {
     const { rows: grants } = await kit.pg.query<{ g: string }>(
       `select distinct grantee || ' ' || table_name || ' ' || privilege_type as g from information_schema.role_table_grants
-        where table_name in ('tickets', 'ticket_messages', 'ticket_events', 'desk_counters') and grantee in ('axyon_app', 'axyon_auth', 'axyon_public', 'axyon_provisioner', 'axyon_worker', 'PUBLIC')`);
+        where table_name in ('tickets', 'ticket_messages', 'ticket_events', 'desk_counters', 'ticket_removed_words') and grantee in ('axyon_app', 'axyon_auth', 'axyon_public', 'axyon_provisioner', 'axyon_worker', 'PUBLIC')`);
     // Inserts and updates are granted on named columns, so only SELECT is on a whole table (and the counter's insert).
     expect(grants.map((x) => x.g).sort()).toEqual(['axyon_app desk_counters INSERT', 'axyon_app desk_counters SELECT', 'axyon_app ticket_events SELECT', 'axyon_app ticket_messages SELECT', 'axyon_app tickets SELECT']);
     for (const role of ['axyon_public', 'axyon_auth', 'axyon_worker', 'axyon_provisioner']) {
@@ -507,7 +558,7 @@ describe('staff notes never leave', () => {
     // A later part that adds one (the portal) must change this list, and choose by kind when it does.
     const { rows: fns } = await kit.pg.query<{ f: string; definer: boolean }>(
       `select p.proname as f, p.prosecdef as definer from pg_proc p join pg_namespace s on s.oid = p.pronamespace where s.nspname = 'public' and p.prosrc like '%ticket_messages%' order by 1`);
-    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'guard_ticket', 'keep_ticket'].map((f) => ({ f, definer: false })));
+    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket'].map((f) => ({ f, definer: false })));
     const { rows: views } = await kit.pg.query(`select 1 from pg_views where schemaname = 'public' and definition like '%ticket%'`);
     expect(views).toEqual([]);
   });

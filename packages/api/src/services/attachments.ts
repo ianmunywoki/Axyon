@@ -70,7 +70,7 @@ interface Row {
   id: string; name: string; kind: FileKind; mime: string; size_bytes: number; width: number | null; height: number | null;
   draft: boolean; project_id: string | null; task_id: string | null; lead_id: string | null; deal_id: string | null;
   client_id: string | null; invoice_id: string | null; quote_id: string | null; bill_id: string | null; supplier_id: string | null;
-  ticket_id: string | null; ticket_message_id: string | null; on_ticket: string | null; ticket_number: string | null; message_kind: string | null;
+  ticket_id: string | null; ticket_message_id: string | null; on_ticket: string | null; ticket_number: string | null; ticket_status: string | null; message_kind: string | null;
   comment_id: string | null; activity_id: string | null; uploaded_by: string; uploader: string; created_at: string;
   task_title: string | null; task_created_by: string | null; task_project_id: string | null; task_assignee_id: string | null;
   project_name: string | null; project_code: string | null;
@@ -81,7 +81,7 @@ interface Row {
 const SELECT = `
   select a.id, a.name, a.kind, a.mime, a.size_bytes, a.width, a.height, a.draft, a.project_id, a.task_id, a.lead_id, a.deal_id,
          a.client_id, a.invoice_id, a.quote_id, a.bill_id, a.supplier_id,
-         a.ticket_id, a.ticket_message_id, tk.id as on_ticket, tk.number as ticket_number, tm.kind as message_kind,
+         a.ticket_id, a.ticket_message_id, tk.id as on_ticket, tk.number as ticket_number, tk.status as ticket_status, tm.kind as message_kind,
          a.comment_id, a.activity_id, a.uploaded_by, u.display_name as uploader,
          to_char(a.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as created_at,
          t.title as task_title, t.created_by as task_created_by, t.project_id as task_project_id, t.assignee_id as task_assignee_id,
@@ -149,7 +149,8 @@ const shape = (actor: Actor) => (r: Row) => ({
   addedBy: { id: r.uploaded_by, name: r.uploader },
   addedAt: r.created_at,
   from: from(r),
-  canRemove: r.uploaded_by === actor.userId || (!r.draft && editsParent(actor, r)),
+  // A closed request keeps its files, but for desk:edit (guard_ticket_file_removal, 0044).
+  canRemove: (r.uploaded_by === actor.userId && r.ticket_status !== 'closed') || (!r.draft && editsParent(actor, r)),
 });
 export type Attachment = ReturnType<ReturnType<typeof shape>>;
 

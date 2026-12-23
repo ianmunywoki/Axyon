@@ -94,6 +94,8 @@ export const GLIMPSE_PER_MINUTE = 20;
 export const REPORTS_PER_MINUTE = 60;
 /** Images one person may upload in a minute, per company: logo, letterhead and background together. */
 export const UPLOADS_PER_MINUTE = 10;
+/** Replies and notes one person may write at the help desk in a minute, per company. */
+export const DESK_MESSAGES_PER_MINUTE = 20;
 
 const COMPANY_ROUTE = '/v1/companies/:companyId';
 /** Every route that takes an image upload (a PUT with a large body). */
@@ -104,12 +106,15 @@ const companyKey = (companyId: string) => (UUID.test(companyId) ? companyId.toLo
 
 /**
  * Which per-person limit a request counts against, from the route it matched (never the address as
- * typed): every upload, every report, and the glimpse on its own. Null for everything else.
+ * typed): every upload, every report, the glimpse on its own, and help desk messages. Null for everything else.
  */
 function personLimit(method: string, route: string | undefined): { family: string; limit: number; message: string } | null {
   if (!route?.startsWith(`${COMPANY_ROUTE}/`)) return null;
   if (method === 'PUT' && UPLOAD_ROUTES.has(route)) {
     return { family: 'u', limit: UPLOADS_PER_MINUTE, message: 'That’s a lot of uploads in one minute. Wait a minute and try again.' };
+  }
+  if (method === 'POST' && route === `${COMPANY_ROUTE}/desk/requests/:requestId/messages`) {
+    return { family: 'dm', limit: DESK_MESSAGES_PER_MINUTE, message: 'That’s a lot of messages in one minute. Wait a minute and try again.' };
   }
   // HEAD too: Fastify answers it by running the GET handler.
   if ((method === 'GET' || method === 'HEAD') && route.startsWith(`${COMPANY_ROUTE}/reports/`)) {
@@ -928,7 +933,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   registerConnectionRoutes(app, deps, inCompany);
   registerContactRoutes(app, deps, inCompany);
   // The help desk (routes/desk.ts).
-  registerDeskRoutes(app, deps, inCompany);
+  registerDeskRoutes(app, inCompany);
   registerRoleRoutes(app, deps, inCompany);
   registerPayrollSettingsRoutes(app, deps, inCompany);
   // eTIMS through KRA (routes/etims.ts).
