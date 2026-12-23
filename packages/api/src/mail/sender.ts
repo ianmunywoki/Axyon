@@ -17,8 +17,11 @@ export interface MailMessage {
 }
 /** How mail leaves Axyon. Tests pass one that keeps the messages instead (Deps.mail). */
 export interface MailSender {
-  /** Answers once the server has accepted the message. Throws a MailError otherwise. */
-  send: (server: MailServer, message: MailMessage) => Promise<void>;
+  /**
+   * Answers once the server has accepted the message. Throws a MailError otherwise. `patienceMs`:
+   * how long the server has to get as far as letting Axyon sign in, before it counts as silent.
+   */
+  send: (server: MailServer, message: MailMessage, patienceMs?: number) => Promise<void>;
 }
 
 /**
@@ -48,7 +51,7 @@ export interface SenderOptions {
 }
 
 /** The longest one send may take, whatever the server does: well inside the five minutes a message is held for. */
-const DEADLINE_MS = 30_000;
+export const DEADLINE_MS = 30_000;
 const CONNECT_MS = 10_000;
 const QUIET_MS = 15_000;
 
@@ -83,7 +86,7 @@ const TLS_CODES = /^(ETLS|ERR_TLS_|ERR_SSL_|CERT_|UNABLE_TO_|DEPTH_ZERO_|SELF_SI
  */
 export function smtpSender(opts: SenderOptions): MailSender {
   return {
-    async send(server, message) {
+    async send(server, message, patienceMs) {
       if (server.port !== 465 && server.port !== 587) throw new MailError('setup', 'PORT_NOT_ALLOWED');
       const headers = [message.messageId, message.from.name, message.from.address, message.replyTo ?? '', message.to.name ?? '', message.to.address, message.subject, server.username];
       if (headers.some((h) => CONTROL.test(h))) throw new MailError('message', 'BAD_HEADER');
@@ -113,9 +116,11 @@ export function smtpSender(opts: SenderOptions): MailSender {
       });
       let stage: 'connect' | 'login' | 'send' = 'connect';
       let timer: NodeJS.Timeout | undefined;
+      let patience: NodeJS.Timeout | undefined;
       try {
         await new Promise<void>((resolve, reject) => {
           timer = setTimeout(() => reject(new MailError('no_answer', 'NO_ANSWER')), opts.deadlineMs ?? DEADLINE_MS);
+          if (patienceMs !== undefined) patience = setTimeout(() => reject(new MailError('no_answer', 'NO_ANSWER')), patienceMs);
           // Kept for the connection's whole life: an error after the message was accepted changes nothing.
           conn.on('error', reject);
           conn.once('end', () => reject(new MailError('no_answer', 'NO_ANSWER')));
@@ -125,6 +130,8 @@ export function smtpSender(opts: SenderOptions): MailSender {
             conn.login({ user: server.username, pass: server.password }, (refused) => {
               if (refused) return reject(refused);
               stage = 'send';
+              // From here the message may get through, so it has the whole time: giving up early could send it twice.
+              clearTimeout(patience);
               conn.send({ from: message.from.address, to: [message.to.address] }, raw, (err) => (err ? reject(err) : resolve()));
             });
           });
@@ -136,6 +143,7 @@ export function smtpSender(opts: SenderOptions): MailSender {
         throw mailErrorFrom(err, stage);
       } finally {
         clearTimeout(timer);
+        clearTimeout(patience);
       }
     },
   };

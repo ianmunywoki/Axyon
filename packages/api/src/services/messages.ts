@@ -3,7 +3,7 @@ import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, tooMany } from '../errors.js';
 import { isMailHost } from '../mail/address.js';
 import { buildMessage, headerText, isMessageKind, KIND_WORDS, SECRET_MARK, type LayoutParams, type MessageKind } from '../mail/layouts.js';
-import { checkedAddresses, MailError, type MailServer } from '../mail/sender.js';
+import { checkedAddresses, DEADLINE_MS, MailError, type MailServer } from '../mail/sender.js';
 import type { JobSpec, RunBudget } from '../worker.js';
 import { audit, lockCompany } from './books.js';
 import type { Actor } from './permissions.js';
@@ -88,6 +88,8 @@ export interface MailRun { sent: number; failed: number; results: { id: string; 
 
 const SEND_LIMIT = 50;
 const SEND_BUDGET_SECONDS = 40;
+/** A server always has this long to answer, however many companies share the run. */
+const LEAST_PATIENCE_MS = 15_000;
 
 /**
  * Send what is due for one company. Each message is claimed in one transaction (so two senders never
@@ -95,8 +97,10 @@ const SEND_BUDGET_SECONDS = 40;
  * another. All three run as the worker's role: the app role can do none of them.
  *
  * A failure is its own message's: it gets its own next try (1, 5, 30, 120 minutes, then failed) and
- * the run goes on. Only when the server gives no answer at all does the run end for this company,
- * and nothing else is put off by it. When the server or the settings refuse before any message is
+ * the run goes on. When the server gives no answer at all the run ends for this company, and the
+ * company waits 1, 5, then 30 minutes (mail_record_failed), so it can't take the next run from the
+ * others; no other message spends a try. A server is waited for only as long as the company's share
+ * of the run, though never less than 15 seconds. When the server or the settings refuse before any message is
  * named (a wrong password, say), that answer stands for the rest of the run: each message due is
  * recorded against it, and the server isn't asked again, so a wrong password is tried once a run
  * and not once a message.
@@ -118,7 +122,7 @@ export async function sendMailQueue(deps: Deps, companyId: string, opts: { userI
     let error: MailError | null = refused !== null && refused.version === m.settings.version ? refused.error : null;
     if (!error) {
       try {
-        await handOver(deps, companyId, m);
+        await handOver(deps, companyId, m, opts.budget && Math.min(DEADLINE_MS, Math.max(LEAST_PATIENCE_MS, opts.budget.leftMs())));
       } catch (err) {
         error = err instanceof MailError ? err : new MailError('message', 'NOT_SENT');
         if (error.kind === 'setup') refused = { version: m.settings.version, error };
@@ -131,7 +135,8 @@ export async function sendMailQueue(deps: Deps, companyId: string, opts: { userI
       continue;
     }
     const { code } = error;
-    await asWorker((sql) => sql.query(`select mail_record_failed($1::uuid, $2::uuid, $3, $4::timestamptz)`, [m.id, m.claim, code, deps.now().toISOString()]));
+    const whose = error.kind === 'no_answer' ? 'no_answer' : 'message';
+    await asWorker((sql) => sql.query(`select mail_record_failed($1::uuid, $2::uuid, $3, $4, $5::int, $6::timestamptz)`, [m.id, m.claim, code, whose, m.settings.version, deps.now().toISOString()]));
     out.failed += 1;
     out.results.push({ id: m.id, ok: false, code });
     if (error.kind === 'no_answer') {
@@ -142,7 +147,7 @@ export async function sendMailQueue(deps: Deps, companyId: string, opts: { userI
   return out;
 }
 
-async function handOver(deps: Deps, companyId: string, m: Claimed): Promise<void> {
+async function handOver(deps: Deps, companyId: string, m: Claimed, patienceMs?: number): Promise<void> {
   const s = m.settings;
   const unseal = (sealed: string, context: string, code: string, kind: 'setup' | 'message') => {
     try {
@@ -158,7 +163,7 @@ async function handOver(deps: Deps, companyId: string, m: Claimed): Promise<void
   await deps.mail.send(server, {
     messageId: `<${m.id}@${s.fromAddress.slice(s.fromAddress.indexOf('@') + 1)}>`,
     from: { name: s.fromName, address: s.fromAddress }, replyTo: s.replyTo, to: { name: m.toName, address: m.toAddress }, subject: m.subject, text,
-  });
+  }, patienceMs);
 }
 
 /** The server has the message: say so, trying again if the database stumbles, since not saying so would send it twice. */

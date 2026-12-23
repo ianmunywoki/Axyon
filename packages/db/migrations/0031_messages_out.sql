@@ -60,6 +60,15 @@ create table mail_settings (
   -- When a test message was last accepted with the settings as they are now. Written by mail_record_sent.
   verified_at      timestamptz,
   version          int not null default 1,
+  -- The server's trouble, kept against the company and not against its messages. After no answer the
+  -- company waits 1, 5, then 30 minutes, so a silent server can't take every run from the others.
+  -- Written by the worker's functions alone; a changed connection starts afresh.
+  paused_until     timestamptz,
+  trouble          text check (trouble is null or trouble ~ '^[A-Z0-9_]{1,40}$'),
+  trouble_count    int not null default 0 check (trouble_count between 0 and 3),
+  trouble_message  uuid,
+  -- When the worker last turned to this company: those it turned to longest ago go first.
+  last_turn_at     timestamptz,
   updated_by       uuid references users(id),
   updated_at       timestamptz not null default now(),
   check (mode = 'off' or (host is not null and port is not null and username is not null and password_sealed is not null
@@ -85,6 +94,11 @@ begin
   if tg_op = 'INSERT' then
     new.verified_at := null;
     new.version := 1;
+    new.paused_until := null;
+    new.trouble := null;
+    new.trouble_count := 0;
+    new.trouble_message := null;
+    new.last_turn_at := null;
     return new;
   end if;
   if new.company_id <> old.company_id then
@@ -96,10 +110,14 @@ begin
     raise exception 'A new mail server or username needs its password typed again' using errcode = '42501';
   end if;
   new.version := old.version + 1;
-  new.verified_at := case
-    when (new.host, new.port, new.username, new.password_sealed, new.from_address)
-         is distinct from (old.host, old.port, old.username, old.password_sealed, old.from_address) then null
-    else old.verified_at end;
+  if (new.host, new.port, new.username, new.password_sealed, new.from_address)
+     is distinct from (old.host, old.port, old.username, old.password_sealed, old.from_address) then
+    new.verified_at := null;
+    new.paused_until := null;
+    new.trouble := null;
+    new.trouble_count := 0;
+    new.trouble_message := null;
+  end if;
   return new;
 end $$;
 create trigger mail_settings_guard before insert or update or delete on mail_settings
@@ -440,7 +458,7 @@ create policy own_notices_read on notices for update
 create policy tell_a_member on notices for insert with check (company_id = app_company_id());
 
 grant select on message_kinds, notice_kinds to axyon_app;
-grant select (company_id, mode, host, port, username, has_password, from_name, from_address, reply_to, verified_at, version, updated_by, updated_at) on mail_settings to axyon_app;
+grant select (company_id, mode, host, port, username, has_password, from_name, from_address, reply_to, verified_at, version, paused_until, trouble, updated_by, updated_at) on mail_settings to axyon_app;
 grant insert (company_id, mode, host, port, username, password_sealed, from_name, from_address, reply_to) on mail_settings to axyon_app;
 grant update (mode, host, port, username, password_sealed, from_name, from_address, reply_to) on mail_settings to axyon_app;
 -- Not the body, the sealed token or the claim.
@@ -454,17 +472,21 @@ grant update (read_at) on notices to axyon_app;
 
 -- ----------------------------------------------- the background worker's functions
 
-/** Which companies have a message due, longest waiting first, so companies take turns. Ids only. */
+/**
+ * Which companies have a message due. Those the worker turned to longest ago come first, whatever
+ * their backlog, so companies take turns; one whose server gave no answer is left out until its
+ * pause is over. Ids only.
+ */
 create or replace function mail_companies_due(p_now timestamptz) returns setof uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   perform set_config('app.mail', 'on', true);
   return query
     select m.company_id from outbound_messages m join mail_settings s on s.company_id = m.company_id
-     where m.status = 'queued' and (s.mode = 'smtp' or m.kind = 'mail_test')
+     where m.status = 'queued' and (s.mode = 'smtp' or m.kind = 'mail_test') and (s.paused_until is null or s.paused_until <= p_now)
        and (m.next_attempt_at is null or m.next_attempt_at <= p_now) and (m.claimed_until is null or m.claimed_until < now())
-     group by m.company_id
-     order by min(coalesce(m.next_attempt_at, m.queued_at)), m.company_id;
+     group by m.company_id, s.last_turn_at
+     order by s.last_turn_at nulls first, min(coalesce(m.next_attempt_at, m.queued_at)), m.company_id;
   perform set_config('app.mail', '', true);
 end $$;
 
@@ -473,7 +495,9 @@ end $$;
  * and the mail server to use; null when there is none. Held for five minutes by the database's own
  * clock, longer than a try can take, so two senders never have the same one and a sender that died
  * lets go. One whose last try got no answer goes after the others, so it can't stand at the head
- * of the queue. The sealed password and token come out only here, for the worker's role alone.
+ * of the queue. Nothing while the company is paused, except a message asked for by name (the owner's
+ * test). The company's settings row is locked first, so two claims for one company take turns.
+ * The sealed password and token come out only here, for the worker's role alone.
  */
 create or replace function mail_claim(p_now timestamptz, p_only uuid, p_tried uuid[]) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -485,11 +509,11 @@ begin
     raise exception 'Axyon: no company is set' using errcode = '42501';
   end if;
   perform set_config('app.mail', 'on', true);
-  select * into s from mail_settings where company_id = app_company_id();
+  update mail_settings set last_turn_at = clock_timestamp() where company_id = app_company_id() returning * into s;
   select * into m from outbound_messages o
    where o.company_id = app_company_id() and o.status = 'queued' and (s.mode = 'smtp' or o.kind = 'mail_test')
      and (o.next_attempt_at is null or o.next_attempt_at <= p_now) and (o.claimed_until is null or o.claimed_until < now())
-     and (p_only is null or o.id = p_only) and not (o.id = any(coalesce(p_tried, '{}')))
+     and (o.id = p_only or (p_only is null and (s.paused_until is null or s.paused_until <= p_now))) and not (o.id = any(coalesce(p_tried, '{}')))
    order by (o.last_error is not distinct from 'NO_ANSWER'), case when o.last_error = 'NO_ANSWER' then o.attempts else 0 end, o.queued_at, o.id
    limit 1 for update skip locked;
   if m.id is null then
@@ -526,9 +550,10 @@ begin
    where id = p_id and company_id = app_company_id() and status <> 'sent' and attempts > 0
   returning * into m;
   if m.id is not null then
-    if m.kind = 'mail_test' then
-      update mail_settings set verified_at = p_now where company_id = m.company_id and version = p_settings_version;
-    end if;
+    -- The server is well: whatever trouble there was is over.
+    update mail_settings
+       set verified_at = case when m.kind = 'mail_test' then p_now else verified_at end, paused_until = null, trouble = null, trouble_count = 0, trouble_message = null
+     where company_id = m.company_id and version = p_settings_version and (m.kind = 'mail_test' or trouble is not null);
     insert into audit_log (company_id, actor_id, action, target_type, target_id, detail)
     values (m.company_id, app_user_id(), 'mail.sent', 'outbound_message', m.id::text, jsonb_build_object('kind', m.kind, 'attempt', m.attempts));
   end if;
@@ -538,16 +563,25 @@ end $$;
 
 /**
  * Record that a try failed, by the sender that still holds it: tried again after 1, 5, 30 and 120
- * minutes, then failed, with its token wiped. A test is tried once. Answers the message's status, or
+ * minutes, then failed, with its token wiped. A test is tried once. p_whose says whose the trouble is:
+ *   message    the server answered, and refused this one: the company carries on
+ *   no_answer  the server said nothing usable: the company also waits 1, 5, then 30 minutes. The
+ *              wait grows only when different messages go unanswered, so one message that never gets
+ *              an answer can't keep the others waiting longer than a minute.
+ * Answers the message's status, or
  * null when it was no longer this sender's to change.
  */
-create or replace function mail_record_failed(p_id uuid, p_claim uuid, p_code text, p_now timestamptz) returns text
+create or replace function mail_record_failed(p_id uuid, p_claim uuid, p_code text, p_whose text, p_settings_version int, p_now timestamptz) returns text
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   m outbound_messages%rowtype;
+  n int;
 begin
   if app_company_id() is null then
     raise exception 'Axyon: no company is set' using errcode = '42501';
+  end if;
+  if p_whose is null or p_whose not in ('message', 'no_answer') then
+    raise exception 'Axyon: not whose trouble that is' using errcode = '22023';
   end if;
   perform set_config('app.mail', 'on', true);
   update outbound_messages o
@@ -558,6 +592,14 @@ begin
          last_error = p_code, claimed_until = null, claim_token = null
    where o.id = p_id and o.company_id = app_company_id() and o.status = 'queued' and o.claim_token = p_claim
   returning * into m;
+  if m.id is not null then
+    select case when p_whose = 'message' then 0 when s.trouble_message = p_id then 1 else least(s.trouble_count + 1, 3) end into n
+      from mail_settings s where s.company_id = m.company_id and s.version = p_settings_version;
+    update mail_settings
+       set trouble_count = n, trouble = case when n > 0 then p_code end, trouble_message = case when n > 0 then p_id end,
+           paused_until = case when n > 0 then p_now + make_interval(mins => (array[1, 5, 30])[n]) end
+     where company_id = m.company_id and version = p_settings_version and (n > 0 or trouble is not null);
+  end if;
   if m.status = 'failed' then
     insert into audit_log (company_id, actor_id, action, target_type, target_id, detail)
     values (m.company_id, app_user_id(), 'mail.failed', 'outbound_message', m.id::text, jsonb_build_object('kind', m.kind, 'attempts', m.attempts, 'code', m.last_error));
@@ -567,9 +609,9 @@ begin
 end $$;
 
 revoke all on function mail_admit(text, text), mail_companies_due(timestamptz), mail_claim(timestamptz, uuid, uuid[]),
-  mail_record_sent(uuid, int, timestamptz), mail_record_failed(uuid, uuid, text, timestamptz) from public;
+  mail_record_sent(uuid, int, timestamptz), mail_record_failed(uuid, uuid, text, text, int, timestamptz) from public;
 grant execute on function mail_admit(text, text) to axyon_app;
 grant execute on function mail_companies_due(timestamptz), mail_claim(timestamptz, uuid, uuid[]),
-  mail_record_sent(uuid, int, timestamptz), mail_record_failed(uuid, uuid, text, timestamptz) to axyon_worker;
+  mail_record_sent(uuid, int, timestamptz), mail_record_failed(uuid, uuid, text, text, int, timestamptz) to axyon_worker;
 
 commit;

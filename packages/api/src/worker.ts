@@ -45,7 +45,11 @@ export interface HandlerResult { changed?: number; errors?: number }
 /** Run a unit of work inside one company, as the app role with no person set. */
 export type InCompany = <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>;
 /** A company's share of a run's time budget: whether it is spent. A handler asks between its own items, and stops when it is. */
-export interface RunBudget { expired: () => boolean }
+export interface RunBudget {
+  expired: () => boolean;
+  /** How much of the share is left, for a handler that must decide how long to wait for someone. */
+  leftMs: () => number;
+}
 
 export interface JobSpec {
   /** Lower-case, like `payments.sweep`. The job's row in worker_jobs. */
@@ -127,7 +131,7 @@ export const budgetSecondsOf = (job: JobSpec): number =>
 export async function runJobBody(deps: Deps, job: JobSpec, onCompanyError?: (companyId: string, err: unknown) => void): Promise<JobResult> {
   if (job.off?.(deps)) return { companies: 0, items: 0, changed: 0, errors: 0, skipped: true };
   const deadline = deps.now().getTime() + budgetSecondsOf(job) * 1000;
-  const budget: RunBudget = { expired: () => deps.now().getTime() >= deadline };
+  const budget = { expired: () => deps.now().getTime() >= deadline };
   const due = (await deps.db.run('axyon_worker', {}, (sql) => job.due(sql, deps))).filter((d) => UUID.test(d.companyId));
   const byCompany = new Map<string, string[]>();
   for (const d of due) {
@@ -144,7 +148,8 @@ export async function runJobBody(deps: Deps, job: JobSpec, onCompanyError?: (com
     // queue leaves the others theirs. What a company doesn't use goes to those after it.
     const now = deps.now().getTime();
     const until = now + (deadline - now) / (byCompany.size - reached);
-    const share: RunBudget = { expired: () => deps.now().getTime() >= Math.min(deadline, until) };
+    const end = Math.min(deadline, until);
+    const share: RunBudget = { expired: () => deps.now().getTime() >= end, leftMs: () => Math.max(0, end - deps.now().getTime()) };
     reached += 1;
     try {
       const r = await job.handle(deps, companyId, items, (fn) => deps.db.run('axyon_app', { companyId }, fn), share);

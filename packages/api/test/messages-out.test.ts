@@ -18,6 +18,7 @@ type Co = Awaited<ReturnType<typeof onboard>>;
 let kit: Kit;
 let a: Co;
 let b: Co;
+let c: Co;
 let viewer: { c: Client; id: string };
 let billing: { c: Client; id: string };
 
@@ -25,7 +26,7 @@ const mail = {
   sent: [] as { server: MailServer; message: MailMessage }[],
   asked: 0,
   /** What the server does with a message: nothing (accepts it), or throws. */
-  answer: (() => undefined) as (m: MailMessage) => void | Promise<void>,
+  answer: (() => undefined) as (m: MailMessage, patienceMs?: number) => void | Promise<void>,
 };
 const dns = { answers: new Map<string, string[]>(), asked: 0 };
 
@@ -45,6 +46,7 @@ const asWorker = <T>(companyId: string, sql: string, params: unknown[] = []) => 
 /** Plain SQL as the app's role, refused with this code. */
 const refused = async (co: Co, userId: string | null, sql: string, params: unknown[] = []) => (await refusal(() => asApp(kit, co.companyId, userId, (q) => q(sql, params))))?.code;
 const clear = async () => {
+  await kit.pg.exec(`update mail_settings set paused_until = null, trouble = null, trouble_count = 0, trouble_message = null, last_turn_at = null`);
   await kit.pg.exec(`alter table outbound_messages disable trigger user; delete from outbound_messages; alter table outbound_messages enable trigger user;
                      alter table notices disable trigger user; delete from notices; alter table notices enable trigger user;`);
 };
@@ -52,12 +54,14 @@ const clear = async () => {
 beforeAll(async () => {
   // Email is dated by the database's own clock where it matters (limits, claims), so the test's clock starts at the real time.
   kit = await makeKit(Date.now(), {
-    mail: { send: async (server, message) => { mail.asked += 1; await mail.answer(message); mail.sent.push({ server, message }); } },
+    mail: { send: async (server, message, patienceMs) => { mail.asked += 1; await mail.answer(message, patienceMs); mail.sent.push({ server, message }); } },
     resolveHost: async (host) => { dns.asked += 1; const r = dns.answers.get(host); if (!r) throw new Error('ENOTFOUND'); return r; },
   }, { ordinaryOwner: true });
   dns.answers.set('mail.duka.co.ke', ['8.8.8.8']).set('mail.other.co.ke', ['8.8.4.4', '2001:4860:4860::8844']);
   a = await onboard(kit, 'owner@duka.co.ke', 'Duka Ltd');
   b = await onboard(kit, 'owner@other.co.ke', 'Other Ltd');
+  c = await onboard(kit, 'owner@third.co.ke', 'Third Ltd');
+  dns.answers.set('mail.third.co.ke', ['1.1.1.1']);
   viewer = await member(kit, a.companyId, 'viewer@duka.co.ke', 'Viewer');
   billing = await member(kit, a.companyId, 'billing@duka.co.ke', 'Billing');
   registerJob(mailOutJob);
@@ -288,6 +292,56 @@ describe('sending', () => {
     await clear();
   });
 
+  // Review of pull request 55, M1: two silent servers kept every other company waiting for six runs and more.
+  it('two companies whose servers stay silent take nothing from a third: it is served in the same run, and they wait longer each time', async () => {
+    await c.c.put(`${c.base}/settings/email`, { ...SETTINGS, host: 'mail.third.co.ke', username: 'o@third.co.ke', fromAddress: 'o@third.co.ke', mode: 'smtp' });
+    for (const co of [a, b]) for (let i = 0; i < 6; i++) await queue(co, null);
+    const honest = await queue(c, null);
+    let asked: string[] = [];
+    // Connected, then silence for as long as the sender is willing to wait.
+    mail.answer = (m, patienceMs) => { asked.push(m.from.address); if (m.from.address !== 'o@third.co.ke') { kit.clock.ms += patienceMs ?? 30_000; throw new MailError('no_answer', 'NO_ANSWER'); } };
+    const start = kit.clock.ms;
+    await work();
+    expect((await row(honest.id)).status).toBe('sent');
+    expect(asked).toHaveLength(3);
+    // For the next two hours each silent company is asked after a minute, five minutes and then every thirty.
+    asked = [];
+    while (kit.clock.ms < start + 120 * MIN) { const at = kit.clock.ms; await work(); kit.clock.ms = Math.max(kit.clock.ms, at + MIN); }
+    for (const who of ['accounts@duka.co.ke', 'o@other.co.ke']) expect(asked.filter((x) => x === who).length, who).toBeLessThanOrEqual(6);
+    // Even when the wait of one given run is all 30 seconds, nobody new waits behind them.
+    mail.answer = (m) => { asked.push(m.from.address); if (m.from.address !== 'o@third.co.ke') { kit.clock.ms += 30_000; throw new MailError('no_answer', 'NO_ANSWER'); } };
+    kit.clock.ms += 31 * MIN;
+    const late = await queue(c, null);
+    asked = [];
+    await work();
+    kit.clock.ms += MIN;
+    await work();
+    expect((await row(late.id)).status).toBe('sent');
+    // A server that answers again, or a changed connection, ends the wait.
+    expect((await one<{ n: number }>(`select count(*)::int as n from mail_settings where paused_until is not null`)).n).toBe(2);
+    await a.c.put(`${a.base}/settings/email`, { port: 465 });
+    await a.c.put(`${a.base}/settings/email`, { port: 587 });
+    expect(await one(`select paused_until, trouble, trouble_count from mail_settings where company_id = $1`, [a.companyId])).toEqual({ paused_until: null, trouble: null, trouble_count: 0 });
+    kit.clock.ms += 31 * MIN;
+    mail.answer = () => undefined;
+    await work();
+    expect(await one(`select paused_until, trouble_count from mail_settings where company_id = $1`, [b.companyId])).toEqual({ paused_until: null, trouble_count: 0 });
+    await clear();
+  });
+
+  it('keeps one message that never gets an answer from holding the others back more than a minute', async () => {
+    const odd = await queue(a, null, { to: { address: 'odd@client.co.ke' } });
+    mail.answer = (m) => { if (m.to.address === 'odd@client.co.ke') throw new MailError('no_answer', 'NO_ANSWER'); };
+    for (const wait of [1, 5, 30]) { await work(); kit.clock.ms += wait * MIN; }
+    await work();
+    expect((await row(odd.id)).attempts).toBe(4);
+    const next = await queue(a, null);
+    kit.clock.ms += MIN;
+    await work();
+    expect((await row(next.id)).status).toBe('sent');
+    await clear();
+  });
+
   it('asks a server that refuses the password once a run, not once a message', async () => {
     const ids = [await queue(a, null), await queue(a, null), await queue(a, null)];
     mail.answer = () => { throw new MailError('setup', 'LOGIN_REFUSED'); };
@@ -325,7 +379,7 @@ describe('sending', () => {
     expect(mine).not.toBeNull();
     expect(await claim()).toBeNull();
     expect(await one(`select claimed_until <= now() + interval '5 minutes' and claimed_until > now() + interval '4 minutes' as ok from outbound_messages where id = $1`, [q.id])).toEqual({ ok: true });
-    const fail = async (c: string) => (await asWorker<{ s: string | null }>(a.companyId, `select mail_record_failed($1, $2, 'SMTP_450', now()) as s`, [q.id, c]))[0]!.s;
+    const fail = async (c: string) => (await asWorker<{ s: string | null }>(a.companyId, `select mail_record_failed($1, $2, 'SMTP_450', 'message', 1, now()) as s`, [q.id, c]))[0]!.s;
     // While it is held nobody moves it.
     expect((await a.c.post(`${a.base}/settings/email/messages/${q.id}/cancel`)).body.error.code).toBe('BEING_SENT');
     expect(await refused(a, a.userId, `update outbound_messages set status = 'cancelled' where id = $1`, [q.id])).toBe('55006');
@@ -352,7 +406,7 @@ describe('what the app’s role may do to the outbox', () => {
       }
       for (const sql of [`update outbound_messages set claimed_until = now() + interval '10 years'`, `update outbound_messages set sent_at = now()`, `update outbound_messages set to_address = 'me@evil.co.ke'`, `update outbound_messages set attempts = 9`,
         `select secret_sealed from outbound_messages`, `select body_text from outbound_messages`, `select claim_token from outbound_messages`, `delete from outbound_messages`, `truncate outbound_messages`,
-        `select mail_claim(now(), null, '{}')`, `select mail_record_sent('${q.id}', 1, now())`, `select mail_record_failed('${q.id}', '${q.id}', 'X', now())`, `select mail_companies_due(now())`,
+        `select mail_claim(now(), null, '{}')`, `select mail_record_sent('${q.id}', 1, now())`, `select mail_record_failed('${q.id}', '${q.id}', 'X', 'message', 1, now())`, `select mail_companies_due(now())`,
         `update message_kinds set person_module = 'invoices', person_action = 'view'`, `insert into message_kinds (kind, secret) values ('spam', 'never')`]) expect(await refused(a, id, sql), sql).toBe('42501');
     }
     // Opening the functions' own policy by hand gives the app's role nothing.

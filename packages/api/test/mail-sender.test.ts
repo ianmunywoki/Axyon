@@ -21,7 +21,7 @@ const sockets = new Set<Socket>();
 
 /** What the listener saw: each command, whether it came over TLS, and the message. */
 interface Seen { connections: number; commands: { line: string; tls: boolean }[]; data: string }
-interface Behaviour { starttls?: boolean; login?: string; rcpt?: string; greeting?: string | null; afterData?: string | null; trickle?: boolean }
+interface Behaviour { starttls?: boolean; login?: string; rcpt?: string; greeting?: string | null; afterData?: string | null; afterDataMs?: number; trickle?: boolean }
 
 async function listen(implicitTls: boolean, b: Behaviour = {}): Promise<{ port: number; seen: Seen }> {
   const seen: Seen = { connections: 0, commands: [], data: '' };
@@ -45,7 +45,7 @@ async function listen(implicitTls: boolean, b: Behaviour = {}): Promise<{ port: 
         seen.data = buffer.slice(0, end + 2);
         buffer = buffer.slice(end + 5);
         inData = false;
-        if (b.afterData !== null) say(b.afterData ?? '250 queued');
+        if (b.afterData !== null) setTimeout(() => say(b.afterData ?? '250 queued'), b.afterDataMs ?? 0);
       }
       for (let i = buffer.indexOf('\r\n'); i >= 0 && !inData; i = buffer.indexOf('\r\n')) {
         const line = buffer.slice(0, i);
@@ -168,6 +168,16 @@ describe('the SMTP sender', () => {
     await new Promise<void>((r) => open!.close(() => r()));
     open = null;
     expect(await outcome(local(gone.port).send(server(465), message))).toBe('no_answer NO_ANSWER');
+  });
+
+  it('waits for a silent server only as long as it is told, but gives a message on its way the whole time', async () => {
+    const quiet = await listen(true, { greeting: null });
+    const at = Date.now();
+    expect(await outcome(local(quiet.port).send(server(465), message, 300))).toBe('no_answer NO_ANSWER');
+    expect(Date.now() - at).toBeLessThan(2000);
+    await new Promise<void>((r) => { for (const s of sockets) s.destroy(); open!.close(() => r()); });
+    const slow = await listen(true, { afterDataMs: 900 });
+    expect(await outcome(local(slow.port).send(server(465), message, 600))).toBe('sent');
   });
 
   it('refuses a line break in any header before it looks for the server', async () => {
