@@ -17,7 +17,17 @@ import { migrations as migrationSources } from '@axyon/db';
 export const MIGRATIONS_TABLE = 'axyon_schema_migrations';
 /** Session-level advisory lock taken for the whole run. */
 const LOCK_KEY_SQL = `hashtextextended('axyon:schema-migrations', 0)`;
-const NAME = /^\d{4}_[a-z0-9_]+\.sql$/;
+/**
+ * Four digits, then a short name. One lower-case letter may follow the digits (0029a_ledger_guard.sql)
+ * for a migration that has to run between two numbers already given out; it sorts after the plain
+ * number and before the next one, in JavaScript, in the shell and in every database collation that
+ * matters here, because the comparison is settled by the digits or by "_" against a letter.
+ */
+const NAME = /^\d{4}[a-z]?_[a-z0-9_]+\.sql$/;
+/** The part that must be unique: 0029 and 0029a are two different numbers. */
+const numberOf = (name: string) => name.slice(0, name.indexOf('_'));
+/** By code unit, like packages/db's readdir().sort() and planMigrations' own comparisons, whatever the process's locale. */
+const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
 export interface MigrationFile {
   name: string;
@@ -48,13 +58,13 @@ export function checksum(sql: string): string {
 /** The migration files shipped with this build, in order, with their checksums. */
 export function loadMigrations(source: { name: string; sql: string }[] = migrationSources()): MigrationFile[] {
   const files = source.map((m) => {
-    if (!NAME.test(m.name)) throw new Error(`Migration file name "${m.name}" must look like 0009_short_name.sql`);
+    if (!NAME.test(m.name)) throw new Error(`Migration file name "${m.name}" must look like 0009_short_name.sql (or 0009a_short_name.sql)`);
     return { name: m.name, sql: m.sql, checksum: checksum(m.sql) };
   });
-  const numbers = files.map((f) => f.name.slice(0, 4));
+  const numbers = files.map((f) => numberOf(f.name));
   const repeated = numbers.filter((n, i) => numbers.indexOf(n) !== i);
   if (repeated.length) throw new Error(`Two migration files share the number ${repeated.join(', ')}`);
-  return [...files].sort((a, b) => a.name.localeCompare(b.name));
+  return [...files].sort(byName);
 }
 
 // ------------------------------------------------------------------ plan
