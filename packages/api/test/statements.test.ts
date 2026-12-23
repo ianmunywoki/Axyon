@@ -572,6 +572,15 @@ describe('the database, called directly as the app’s role', () => {
     expect(await make({ account: mine, profile: p })).toMatchObject({ code: 'P0036', message: expect.stringMatching(/archived/) });
   });
 
+  it('takes no mapping for Paystack or an archived account', async () => {
+    const map = `insert into statement_profiles (company_id, money_account_id, version, headings, signature, mapping, saved_by) values ($1, $2, 1, '{a,b}', 'a|b', '{}', $3)`;
+    const paystack = (await kit.pg.query<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'paystack'`, [A.companyId])).rows[0]!.id;
+    const old = await account(A, null);
+    expect(await sql(A.userId, map, [A.companyId, old, A.userId])).toBeNull();
+    await kit.pg.query(`update money_accounts set archived_at = now() where id = $1`, [old]);
+    for (const a of [paystack, old]) expect(await sql(A.userId, map, [A.companyId, a, A.userId])).toMatchObject({ code: 'P0036', message: expect.stringMatching(/takes no statements/) });
+  });
+
   it('keeps imports, lines and mappings as they were', async () => {
     const line = `(select id from statement_lines where import_id = '${done.id}' limit 1)`;
     for (const set of ['amount_minor = 1', `line_date = '2026-12-02'`, `description = 'x'`, 'balance_minor = 1', `reference = 'x'`, `bank_id = 'x'`, `import_id = gen_random_uuid()`, 'occurrence = 9', `fingerprint = repeat('1', 64)`]) {

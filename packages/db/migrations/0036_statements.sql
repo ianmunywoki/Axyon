@@ -183,6 +183,9 @@ begin
     raise exception 'Your role does not allow changing how statements are read' using errcode = '42501';
   end if;
   perform pg_advisory_xact_lock(hashtextextended(new.company_id::text, 0));
+  if exists (select 1 from money_accounts m where m.id = new.money_account_id and (m.archived_at is not null or m.kind = 'paystack')) then
+    raise exception 'Axyon: an archived account, or Paystack, takes no statements' using errcode = 'P0036';
+  end if;
   new.saved_by := app_user_id();
   new.saved_at := now();
   new.version := 1 + coalesce((select max(p.version) from statement_profiles p where p.company_id = new.company_id and p.money_account_id = new.money_account_id), 0);
