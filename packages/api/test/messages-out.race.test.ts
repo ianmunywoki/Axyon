@@ -69,6 +69,41 @@ describe.skipIf(!RACE_PG_URL)('email out, on PostgreSQL', () => {
     for (const level of ['repeatable read', 'serializable']) expect(new Set(await three(level, 'rr@client.co.ke'))).toEqual(new Set(['0A000']));
   });
 
+  // Review of pull request 55, L7: a row lock held by the company's own SQL kept the run waiting without end.
+  it('doesn’t wait on a locked row: the run ends, the others go, and the message isn’t sent again once it is free', async () => {
+    const held = await queue('locked@client.co.ke');
+    const other = await queue('free@client.co.ke');
+    const copies = () => sent.filter((m) => m.to.address === 'locked@client.co.ke').length;
+    const cl = await db.pool.connect();
+    const plainSend = db.deps.mail.send;
+    try {
+      // The lock is taken while the message is with the mail server.
+      db.deps.mail.send = async (server, m) => {
+        if (m.to.address === 'locked@client.co.ke') {
+          await cl.query('begin');
+          await cl.query('set local role axyon_app');
+          await cl.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [companyId, owner]);
+          await cl.query(`select id from outbound_messages where id = $1 for update`, [held.id]);
+        }
+        await plainSend(server, m);
+      };
+      const at = Date.now();
+      const r = await sendMailQueue(db.deps, companyId);
+      expect(Date.now() - at).toBeLessThan(15_000);
+      expect(r.results).toContainEqual({ id: held.id, ok: false, code: 'NOT_RECORDED' });
+      expect(r.results).toContainEqual({ id: other.id, ok: true });
+      await cl.query('rollback');
+    } finally {
+      cl.release();
+      db.deps.mail.send = plainSend;
+    }
+    expect(copies()).toBe(1);
+    await db.pool.query(`update outbound_messages set claimed_until = now() - interval '1 second' where id = $1`, [held.id]);
+    expect(await sendMailQueue(db.deps, companyId)).toMatchObject({ sent: 1 });
+    expect(copies()).toBe(1);
+    expect((await db.pool.query(`select status from outbound_messages where id = $1`, [held.id])).rows[0].status).toBe('sent');
+  }, 60_000);
+
   it('gives the last place under a limit to one of many asking at once', async () => {
     const all = await Promise.all(Array.from({ length: 15 }, () => queue('same@client.co.ke')));
     expect(all.filter((m) => m.status === 'queued')).toHaveLength(10);

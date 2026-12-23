@@ -511,6 +511,9 @@ grant update (read_at) on notices to axyon_app;
 
 -- ----------------------------------------------- the background worker's functions
 
+-- None of them waits longer than two seconds for a row somebody else holds: a company's own SQL can
+-- lock its own rows, and that must not stop the run for everyone.
+
 /**
  * Fail what has waited past its time, for every company, by the database's own clock, and wipe its
  * token. Not one being sent at this moment. A row somebody holds is left for the next run.
@@ -529,7 +532,7 @@ end $$;
  * pause is over. Ids only.
  */
 create or replace function mail_companies_due(p_now timestamptz) returns setof uuid
-language plpgsql security definer set search_path = public, pg_temp as $$
+language plpgsql security definer set search_path = public, pg_temp set lock_timeout = '2s' as $$
 begin
   perform set_config('app.mail', 'on', true);
   perform mail_expire();
@@ -554,7 +557,7 @@ end $$;
  * The sealed password and token come out only here, for the worker's role alone.
  */
 create or replace function mail_claim(p_now timestamptz, p_only uuid, p_tried uuid[]) returns jsonb
-language plpgsql security definer set search_path = public, pg_temp as $$
+language plpgsql security definer set search_path = public, pg_temp set lock_timeout = '2s' as $$
 declare
   m outbound_messages%rowtype;
   s mail_settings%rowtype;
@@ -602,7 +605,7 @@ end $$;
  * without the address. Answers whether it was recorded now (one already sent is left alone).
  */
 create or replace function mail_record_sent(p_id uuid, p_settings_version int, p_now timestamptz) returns boolean
-language plpgsql security definer set search_path = public, pg_temp as $$
+language plpgsql security definer set search_path = public, pg_temp set lock_timeout = '2s' as $$
 declare
   m outbound_messages%rowtype;
 begin
@@ -640,7 +643,7 @@ end $$;
  * null when it was no longer this sender's to change.
  */
 create or replace function mail_record_failed(p_id uuid, p_claim uuid, p_code text, p_whose text, p_settings_version int, p_now timestamptz) returns text
-language plpgsql security definer set search_path = public, pg_temp as $$
+language plpgsql security definer set search_path = public, pg_temp set lock_timeout = '2s' as $$
 declare
   m outbound_messages%rowtype;
   n int;

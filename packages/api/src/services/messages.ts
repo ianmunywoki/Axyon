@@ -106,12 +106,15 @@ const LEAST_PATIENCE_MS = 15_000;
  * named (a wrong password, say), that is nobody's message: the run ends for this company, it waits
  * the same way, and no message spends a try.
  *
- * A message can go twice only if Axyon stops between the server's answer and recording it. Every try
+ * A message can go twice only if this process stops between the server's answer and recording it, or
+ * can't record it for five minutes and another process takes it. Every try
  * carries the same Message-ID, so a mail server can tell.
  */
 export async function sendMailQueue(deps: Deps, companyId: string, opts: { userId?: string; only?: string; budget?: RunBudget } = {}): Promise<MailRun> {
   const asWorker = <T>(fn: (sql: Sql) => Promise<T>) => deps.db.run('axyon_worker', { companyId, ...(opts.userId ? { userId: opts.userId } : {}) }, fn);
   const tried: string[] = [];
+  const accepted = unrecorded.get(deps) ?? new Set<string>();
+  unrecorded.set(deps, accepted);
   const out: MailRun = { sent: 0, failed: 0, results: [] };
   for (let n = 0; n < (opts.only ? 1 : SEND_LIMIT); n++) {
     if (opts.budget?.expired()) break;
@@ -121,12 +124,22 @@ export async function sendMailQueue(deps: Deps, companyId: string, opts: { userI
     tried.push(m.id);
     let error: MailError | null = null;
     try {
-      await handOver(deps, companyId, m, opts.budget && Math.min(DEADLINE_MS, Math.max(LEAST_PATIENCE_MS, opts.budget.leftMs())));
+      if (!accepted.has(m.id)) await handOver(deps, companyId, m, opts.budget && Math.min(DEADLINE_MS, Math.max(LEAST_PATIENCE_MS, opts.budget.leftMs())));
     } catch (err) {
       error = err instanceof MailError ? err : new MailError('message', 'NOT_SENT');
     }
     if (!error) {
-      await recordSent(asWorker, deps, m);
+      try {
+        await recordSent(asWorker, deps, m);
+        accepted.delete(m.id);
+      } catch {
+        // It went, and that couldn't be written down (its row is locked, or the database is away).
+        // Its claim runs out in five minutes; the others go on.
+        accepted.add(m.id);
+        out.failed += 1;
+        out.results.push({ id: m.id, ok: false, code: 'NOT_RECORDED' });
+        continue;
+      }
       out.sent += 1;
       out.results.push({ id: m.id, ok: true });
       continue;
@@ -161,6 +174,9 @@ async function handOver(deps: Deps, companyId: string, m: Claimed, patienceMs?: 
     from: { name: s.fromName, address: s.fromAddress }, replyTo: s.replyTo, to: { name: m.toName, address: m.toAddress }, subject: m.subject, text,
   }, patienceMs);
 }
+
+/** Messages a server has accepted that this process couldn't record. Whoever claims one here again records it, and doesn't send it. */
+const unrecorded = new WeakMap<Deps, Set<string>>();
 
 /** The server has the message: say so, trying again if the database stumbles, since not saying so would send it twice. */
 async function recordSent(asWorker: <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>, deps: Deps, m: Claimed): Promise<void> {
