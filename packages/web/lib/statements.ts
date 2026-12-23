@@ -20,7 +20,8 @@ export interface StatementGap { after: string; before: string; closing: number |
 export interface StatementsList {
   asOf: string;
   accounts: (StatementAccount & { archived: boolean; mapped: boolean; hasBalance: boolean; coverage: { runs: StatementRun[]; gaps: StatementGap[] } })[];
-  imports: StatementImport[];
+  /** `own`: lines counted under this statement and no other, so they add up to what the account holds. */
+  imports: (StatementImport & { own: number })[];
   total: number;
   canImport: boolean;
   canMap: boolean;

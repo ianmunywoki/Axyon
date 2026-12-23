@@ -114,7 +114,7 @@ describe('saying which column is which', () => {
 
 describe('what is covered', () => {
   const imp = (id: string, from: string, to: string, status: 'live' | 'withdrawn' = 'live') => ({
-    id, accountId: 'a', fileName: 'x.csv', from, to, lines: 3, added: 3, seen: 0, leftOut: 0, opening: 0, closing: 300, status, by: 'Ian', at: '2026-12-10T08:00:00Z', withdrawn: null });
+    id, accountId: 'a', fileName: 'x.csv', from, to, lines: 3, own: 3, added: 3, seen: 0, leftOut: 0, opening: 0, closing: 300, status, by: 'Ian', at: '2026-12-10T08:00:00Z', withdrawn: null });
   const list = (imports: ReturnType<typeof imp>[], gaps: { after: string; before: string; closing: number; opening: number; shows: boolean }[] = []) => ({
     asOf: '2026-12-23', imports,
     accounts: [{ id: 'a', name: 'Bank', kind: 'bank' as const, lastFour: null, archived: false, mapped: true, hasBalance: true, coverage: { runs: [{ from: imports[0]?.from ?? '', to: imports.at(-1)?.to ?? '', opening: 0, closing: 300, imports: [] }], gaps } }],
