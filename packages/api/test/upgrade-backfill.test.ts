@@ -145,7 +145,7 @@ describe('upgrading a database that already holds companies', () => {
     `);
     const files = loadMigrations();
     const before = files.filter((f) => f.name < '0025');
-    const wave1 = files.filter((f) => f.name >= '0025');
+    const wave1 = files.filter((f) => f.name >= '0025' && f.name < '0030');
     expect(before.at(-1)!.name).toBe('0024_roles_access.sql');
     expect(wave1.map((f) => f.name.slice(0, 4))).toEqual(['0025', '0026', '0027', '0028', '0029']);
     await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: before, log: quiet }));
