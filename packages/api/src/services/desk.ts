@@ -141,14 +141,16 @@ async function holdOpen(sql: Sql, id: string): Promise<Row> {
 export async function listRequests(sql: Sql, actor: Actor, q: { show?: unknown }) {
   const show = q.show ?? 'open';
   if (show !== 'open' && show !== 'closed') throw badRequest('INVALID_FILTER', 'Show open or closed requests');
+  if (!(await seesRequests(sql, actor)).any) throw forbidden('Your role does not show clients’ requests, and none is assigned to you.');
   const { rows } = await sql.query<Row>(
     `${SELECT} where t.status ${show === 'open' ? '<>' : '='} 'closed' order by ${show === 'open' ? 't.opened_at' : 't.closed_at desc'}, t.id limit ${LIST_LIMIT + 1}`,
   );
   return { requests: rows.slice(0, LIST_LIMIT).map(shape), more: rows.length > LIST_LIMIT, seesAll: actor.can('desk', 'view') };
 }
 
-/** Whether this person has any request of their own, for the menu: assigned to them, or raised by them. */
-export async function hasRequests(sql: Sql, actor: Actor) {
+/** Whether this person has any request to see, for the menu: every one with desk:view, or their own (assigned to them, or raised by them). */
+export async function seesRequests(sql: Sql, actor: Actor) {
+  if (actor.can('desk', 'view')) return { any: true };
   const { rows } = await sql.query<{ any: boolean }>(`select exists (select 1 from tickets where assignee_id = $1::uuid or created_by = $1::uuid) as any`, [actor.userId]);
   return { any: rows[0]!.any };
 }

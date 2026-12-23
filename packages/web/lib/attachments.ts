@@ -5,14 +5,14 @@ import { endSession, endsSession } from './session';
 
 /**
  * Files on tasks and their comments, on projects, on leads, deals and their notes, and on clients,
- * invoices, quotes, bills and suppliers. Pictures are
+ * invoices, quotes, bills and suppliers, and on requests and their messages. Pictures are
  * redrawn here in the browser before upload, as the other picture uploads are: only plain pixels reach
  * the server, without the photo's location or anything hidden in the file. The server decides what
  * every file is from its bytes; the checks here only give a quicker, friendlier answer.
  */
 
 export type FileKind = 'image' | 'pdf' | 'word' | 'excel' | 'powerpoint' | 'csv' | 'text' | 'email';
-export type ParentType = 'project' | 'task' | 'lead' | 'deal' | 'client' | 'invoice' | 'quote' | 'bill' | 'supplier';
+export type ParentType = 'project' | 'task' | 'lead' | 'deal' | 'client' | 'invoice' | 'quote' | 'bill' | 'supplier' | 'ticket' | 'ticket_message';
 
 export type From =
   | { type: 'comment'; id: string; taskId: string; label: string | null; detail: string | null }
@@ -20,6 +20,8 @@ export type From =
   | { type: 'activity'; id: string; leadId: string | null; dealId: string | null; label: string | null; on: string | null }
   | { type: 'deal'; id: string; label: string | null }
   | { type: 'lead'; id: string; label: string | null }
+  | { type: 'ticket'; id: string; label: string | null }
+  | { type: 'ticket_message'; id: string; ticketId: string | null; label: string | null; staffOnly: boolean }
   | { type: 'project' | 'client' | 'invoice' | 'quote' | 'bill' | 'supplier'; id: string; label: string | null };
 
 export interface Attachment {
@@ -103,6 +105,8 @@ export function fromText(f: From): string {
     case 'quote': return f.label ? `Quote ${f.label}` : 'The quote';
     case 'bill': return f.label ? `Bill ${f.label}` : 'The bill';
     case 'supplier': return f.label ?? 'The supplier';
+    case 'ticket': return f.label ? `Request ${f.label}` : 'The request';
+    case 'ticket_message': return `${f.staffOnly ? 'Staff note on' : 'Message on'} ${f.label ?? 'a request'}`;
   }
 }
 
@@ -120,6 +124,8 @@ export function fromHref(companyId: string, f: From): string | null {
     case 'quote': return `${c}/quotes/${f.id}`;
     case 'bill': return `${c}/spend/bills/${f.id}`;
     case 'supplier': return `${c}/spend/suppliers/${f.id}`;
+    case 'ticket': return `${c}/help-desk/${f.id}`;
+    case 'ticket_message': return f.ticketId ? `${c}/help-desk/${f.ticketId}#message-${f.id}` : null;
   }
 }
 

@@ -153,7 +153,10 @@ describe('upgrading a database that already holds companies', () => {
     // Companies as 0024 left them: every standard role but the Storekeeper, with no grant in the areas wave 1 adds.
     const NEW_AREAS: Record<string, string[]> = { '0027': ['banking'], '0028': ['inventory', 'purchasing'], '0029': ['assets'] };
     const newAreas = Object.values(NEW_AREAS).flat();
-    const at0024 = SYSTEM_ROLES.filter((r) => r.name !== 'Storekeeper').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => !newAreas.includes(m)) }));
+    // The help desk and its Support agent come later still (0044, below).
+    const beforeDesk = SYSTEM_ROLES.filter((r) => r.name !== 'Support agent').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => m !== 'desk') }));
+    const at0024 = beforeDesk.filter((r) => r.name !== 'Storekeeper').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => !newAreas.includes(m)) }));
+    const wave1Roles = (without: string[] = []) => beforeDesk.filter((r) => !without.includes(r.name)).flatMap((r) => r.grants.map(([m, a]) => `${r.name} ${m}:${a}`)).sort();
     const company = (n: number) => `
       insert into workspaces (id, name) values ('${W(n)}', 'Workspace ${n}');
       insert into subscriptions (id, workspace_id, plan, status, billing_email) values ('${S(n)}', '${W(n)}', 'business', 'active', 'owner${n}@example.org');
@@ -197,11 +200,11 @@ describe('upgrading a database that already holds companies', () => {
       held = now;
     }
 
-    // The first company: exactly what a company made today gets, role for role and grant for grant.
-    expect(held[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
+    // The first company: exactly what wave 1 gives, role for role and grant for grant.
+    expect(held[0]).toEqual(wave1Roles());
     // The second: the same, but the Viewer still has no reports, and its own Storekeeper is untouched (no standard one is made beside it).
     expect(held[1]).toEqual([
-      ...expected(SYSTEM_ROLES.map((r) => r.name).filter((n) => n !== 'Storekeeper')).filter((g) => !g.startsWith('Viewer reports:')),
+      ...wave1Roles(['Storekeeper']).filter((g) => !g.startsWith('Viewer reports:')),
       'own Storekeeper bills:view',
     ].sort());
     const { rows: keepers } = await pg.query<{ company_id: string; is_system: boolean }>(`select company_id, is_system from roles where name = 'Storekeeper' order by company_id`);
@@ -222,6 +225,28 @@ describe('upgrading a database that already holds companies', () => {
     const sources = await def('journal_entries_source_type_check');
     expect(sources).toHaveLength(21);
     expect(sources).toContain('fx_revaluation');
+
+    // The help desk (0044): the Support agent and the desk grants, nothing taken, and the end is exactly
+    // SYSTEM_ROLES. Whatever comes between is applied first. The second company has its own "support agent".
+    await pg.exec(`
+      insert into roles (company_id, name, is_system) values ('${C(2)}', 'support agent', false);
+      insert into role_permissions (company_id, role_id, module, action) select company_id, id, 'clients', 'view' from roles where company_id = '${C(2)}' and name = 'support agent';
+    `);
+    await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0044'), log: quiet }));
+    held = [await grants(1), await grants(2)];
+    const desk = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0045'), log: quiet }));
+    expect(desk.applied).toEqual(['0044_desk_tickets.sql']);
+    const withDesk = [await grants(1), await grants(2)];
+    for (const n of [0, 1]) {
+      expect(held[n]!.filter((g) => !withDesk[n]!.includes(g))).toEqual([]);
+      const added = withDesk[n]!.filter((g) => !held[n]!.includes(g));
+      expect(added.sort()).toEqual([
+        ...['admin', 'approve', 'create', 'delete', 'edit', 'export', 'view'].map((a) => `Owner desk:${a}`), 'Project manager desk:view',
+        // Its own role of that name is kept as it was, and no standard one is made beside it.
+        ...(n === 0 ? ['Support agent clients:view', 'Support agent desk:create', 'Support agent desk:edit', 'Support agent desk:view'] : []),
+      ].sort());
+    }
+    expect(withDesk[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
 
     // Every account the five add, for both companies; and every table forced again.
     const { rows: accounts } = await pg.query<{ code: string; n: number }>(

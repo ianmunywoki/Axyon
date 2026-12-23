@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import {
-  addMessage, assignable, assignRequest, createRequest, getRequest, hasRequests, listRequests, mergeRequest, moveRequest, removeMessage, updateRequest, type RequestInput,
+  addMessage, assignable, assignRequest, createRequest, getRequest, listRequests, mergeRequest, moveRequest, removeMessage, seesRequests, updateRequest, type RequestInput,
 } from '../services/desk.js';
 import type { Actor } from '../services/permissions.js';
 import { queryText } from '../services/validate.js';
@@ -20,7 +20,7 @@ export function registerDeskRoutes(app: FastifyInstance, deps: Deps, inCompany: 
   const id = (req: FastifyRequest) => param(req, 'requestId');
   const body = (req: FastifyRequest) => (req.body ?? {}) as Record<string, unknown>;
 
-  app.get(`${base}/mine`, async (req) => inCompany(req, (sql, actor) => hasRequests(sql, actor)));
+  app.get(`${base}/mine`, async (req) => inCompany(req, (sql, actor) => seesRequests(sql, actor)));
   app.get(`${base}/people`, async (req) => inCompany(req, (sql, actor) => assignable(sql, actor)));
   app.get(`${base}/requests`, async (req) => inCompany(req, (sql, actor) => listRequests(sql, actor, { show: queryText((req.query as Record<string, unknown>).show) })));
   app.post(`${base}/requests`, async (req, reply) => reply.status(201).send(await inCompany(req, (sql, actor) => createRequest(sql, deps, actor, body(req) as RequestInput))));
