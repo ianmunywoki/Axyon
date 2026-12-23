@@ -13,4 +13,10 @@ describe('shared styles', () => {
       ([...l.matchAll(/(?:className|cls)="([^"]*)"/g)].some((m) => m[1]!.split(' ').includes('key')) && !/<kbd className="key">/.test(l) ? [`${file}:${i + 1}`] : [])));
     expect(others).toEqual([]);
   });
+
+  it('every section’s tabs are the one shared strip, which scrolls inside itself', () => {
+    expect(pages.filter((p) => /className="[^"]*\bsales-tabs\b/.test(p.text)).map((p) => p.file)).toEqual(['components/SectionTabs.tsx']);
+    const css = readFileSync(`${web}app/globals.css`, 'utf8');
+    expect(css).toMatch(/\.segmented, \.sales-tabs \{ max-width: 100%; overflow-x: auto;/);
+  });
 });
