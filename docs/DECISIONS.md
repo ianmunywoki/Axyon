@@ -1495,7 +1495,7 @@ The first part of wave 2 (design, section 2.3). Migration 0030. Every other wave
 
 **Guards and grants**
 - `client_contacts`: row-level security enabled and forced, `company_isolation`; `axyon_app` may select, insert, and update only the columns that change. No delete, and `TRUNCATE` refused.
-- `guard_client_contact`: adding needs `clients:create`, as oneself; changing needs `clients:edit`; whose record it is never changes; an archived contact never changes; making someone the main contact needs `clients:edit`, except for the contact that comes with a new client.
+- `guard_client_contact`: adding needs `clients:create`, as oneself; changing needs `clients:edit`; whose record it is never changes; an archived contact never changes; making someone the main contact, or choosing what they get, needs `clients:edit`, except for the contact the mirror writes for a client created in the same transaction.
 - `keep_primary_contact`: choosing a new main contact steps the old one down in the same statement; the main contact can't be archived while the client has other people.
 - **The mirror is in the database, both ways**: `clients.contact_name`, `email` and `phone` follow the main contact, and editing them on the client changes the main contact. So the client form, an import, a converted lead and the seed all keep working, and none can drift.
 - `attachment_parent_visible`, `_addable`, `_editable` take every parent; the three policies use them. The old four-parent versions go. `guard_attachment_update` is re-created once: as before, and the record a file is on never changes.
@@ -1513,7 +1513,7 @@ The first part of wave 2 (design, section 2.3). Migration 0030. Every other wave
 | Route | `assertCan` |
 | --- | --- |
 | `GET /clients/:clientId/contacts` | `clients:view` |
-| `POST /clients/:clientId/contacts` | `clients:create` (and `clients:edit` when asking to be the main contact) |
+| `POST /clients/:clientId/contacts` | `clients:create` (and `clients:edit` to make them the main contact or choose what they get) |
 | `PUT /clients/:clientId/contacts/:contactId` | `clients:edit` |
 | `POST /clients/:clientId/contacts/:contactId/primary` | `clients:edit` |
 | `POST /clients/:clientId/contacts/:contactId/archive` | `clients:edit` |
@@ -1535,11 +1535,23 @@ The first part of wave 2 (design, section 2.3). Migration 0030. Every other wave
 - **A client with only a phone number gets no contact**, as the design says. Their first person takes that number unless given another, so it is not lost.
 - **The main contact is archived last.** While the client has others, someone else is chosen first. When the only person is archived, the client's contact name, email and phone go empty with them; the page says so before it happens.
 - **Archived is final.** Someone who comes back is added again, and the old row stays as the record.
-- **Someone who may add clients but not edit them** (Billing, Sales) can add people. They can't choose the main contact, because that changes where a client's invoices go. The contact that comes with a client they create is its main contact.
+- **Someone who may add clients but not edit them** (Billing, Sales) can add people, who get nothing until someone who edits clients says so. They can't choose the main contact or what anyone gets, because both decide where a client's papers go. The contact that comes with a client they create is its main contact.
 - **A client's email can't be set to one that another of its people already has**: Axyon says who has it, and to make them the main contact.
 - **`PUT /clients/:id` now holds the client's row while it reads and writes it**, so saving the form can't write over a main contact chosen at the same moment.
 - **A file on a client, invoice, quote, bill or supplier is posted at once.** Drafts stay for comments and notes; the check on the table now names the three records that take them.
 - **The guard on files also refuses moving a file to another record**, though no role may write those columns today. SD-1 and DOC-1 will add grants near them.
+
+### Review and fixes
+
+One independent security review at dab322d (23 Dec 2026): no Critical, no High, 1 Medium, 8 Low; "merge after M1". A commit for each fix (M1 and L1 share one), each with a test that failed before it (`w2-ground-review.test.ts`, `upgrade-w2-ground.test.ts`, the web's `contacts.test.ts`). Migration 0030 was changed in place, before any merge.
+
+- **M1, what people get.** Someone who adds clients but can't edit them could add any address to an existing client and tick everything. The API and the database now refuse any `gets` from them. The audit log keeps the email and phone of a person added, and of both people when the main contact changes.
+- **L1, the "new client" exception** is now only the mirror's own row, for a client created in the same transaction.
+- **L3, emails.** The database takes one plain address, in lower case, by the rule the API uses. That rule (`EMAIL`) is stricter than it was: commas, semicolons, quotes and angle brackets are refused everywhere it is used (clients, their people, imports, leads, employees, invitations). An older client email that is not one plain address stays on the client, its contact starts without one, and the migration says how many. `npm run migrate` now prints a migration's warnings.
+- **L5, a client with no readable name** gets a main contact called "Main contact", and the migration says how many.
+- **L6, clearing clears.** Clearing the contact's name on the client archives that person as they were. An email left behind stays the client's, under the client's own name, and gets what it got before. With name and email both cleared, nobody is the main contact, and the client's other people stay.
+- **L7, an old form.** The client form sends only what was changed, and what it was opened with. If the main contact has changed since, a change to the contact, email or phone is refused, and the message says to open the client again. A caller that doesn't say what it read is taken at its word, as before.
+- **L2, L4 and L8** change no behaviour: see For Ian and Still to do.
 
 ### Different from the design, section 2.3
 
@@ -1550,12 +1562,12 @@ The first part of wave 2 (design, section 2.3). Migration 0030. Every other wave
 
 New: `w2-ground.test.ts` (people and files, by role, in the API and by direct SQL as the app role, and across companies), `upgrade-w2-ground.test.ts` (the backfill and its count check on a database at 0029, as an ordinary owner), `contacts.race.test.ts` (real PostgreSQL only). Extended: `upgrade-backfill.test.ts` (0030 changes no grant and no limit key), the access matrix (every new route and every new kind of file), `sample-data.test.ts`, the web's attachments test. In `attachments.test.ts`, the example of a record that takes no files was an invoice, which now does; it is a receipt now.
 
-Counts: 1,166 passed and 5 skipped on wave 1's head (this run less the tests added here); 1,186 passed and 7 skipped now. The skipped are the race tests: all 7 passed on PostgreSQL 16. Typecheck, build and gitleaks pass.
+@@COUNTS@@
 
 ### For Ian
 
-- **Billing and Sales can add people to a client, but not choose the main contact.** Only someone who may edit clients can (you and the Accountant to start with), because the main contact's email is where invoices go.
-- **Anyone who sees an invoice, bill or client sees the files on it.** The Viewer role sees all three. Something only you should see does not belong there.
+- **Billing and Sales can add people to a client, but not choose the main contact or what anyone is sent.** Only someone who may edit clients can (you and the Accountant to start with), because the main contact's email is where invoices go.
+- **Anyone who sees an invoice, bill or client sees the files on it.** The Accountant and the Viewer see all three. The Project manager and Sales also see and download every client's files, and so does Billing, with those on invoices and quotes. Purchases sees those on bills and suppliers. Something only you should see does not belong there.
 
 ### Not verified
 
@@ -1564,7 +1576,9 @@ Counts: 1,166 passed and 5 skipped on wave 1's head (this run less the tests add
 
 ### Still to do
 
-- **Move onto main** once wave 1 has merged: branch `axyon/w2-ground` from the new main, `git cherry-pick` these commits, run the checks again, open the pull request.
+- **The `clients` table has no permission guard in the database** (found by the review, older than this part). By direct SQL as the app role, a Viewer or an Employee can rename a client, change its payment terms and withholding flags, and add a client: proven. The API refuses all of it. It is taken up as its own security change: an audit that every table the app role can write has a permission guard, with a test that lists the tables.
+- **L2: `client_contacts` can be read in the database by every member of the company**, like `clients` today. The API asks for `clients:view`. Both tables should be settled together, in that same change.
+- **L4: the library is closed only because nobody holds a `documents` grant yet.** The grants table takes any area's name, so the owner could give one by direct SQL (the API refuses it). DOC-1 must close it properly when it adds the area.
 - **FX-4**, the part that first posts `fx_revaluation`, registers its rule with the ledger guard being built on `axyon/controls-pre` (its heading here will be "Adding a journal source type").
 - **SD-1** adds the foreign keys for `ticket_id` and `ticket_message_id`, their lines in the three `attachment_parent_*` functions (which say no until then), and decides how a file waits as a draft on a ticket.
 - **DOC-1** adds the `documents` area, the library's pages, `library` to the API's list of what a file can be on, and re-creates `guard_attachment_update` next.
