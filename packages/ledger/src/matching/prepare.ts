@@ -6,7 +6,7 @@ import { indexNumbers, type NumberIndex } from './numbers.js';
 import { compact, indexNames, memoryPattern, nameWords, order, type NameIndex } from './text.js';
 import type { BookEntry, EarlierMoney, MatchAccount, MatchBill, MatchContext, MatchedLine, MatchSettlement, MirrorLine, ScopedReference } from './types.js';
 
-/** The most of any one kind of candidate that is compared. Beyond it nothing rises above Possible. */
+/** The most of any one kind of candidate that is compared: the newest. Beyond it nothing rises above Possible. */
 export const MAX_CANDIDATES = 5_000;
 
 /** Sets shown for one line. */
@@ -129,7 +129,7 @@ const GENERIC = new Set<string>(KIND_WORDS.mpesa.map(compact));
 
 export function prepare(ctx: MatchContext): Prepared {
   let cut = false;
-  /** One order whatever order the caller used, one row per id, and never more than the cap. */
+  /** One order whatever order the caller used, oldest first, one row per id, and never more than the cap: the oldest go. */
   const tidy = <T>(list: readonly T[] | undefined, id: (t: T) => string, date: (t: T) => string): T[] => {
     const keyed = (list ?? []).map((t) => ({ t, id: id(t), sort: `${date(t)}\n${id(t)}\n` }));
     keyed.sort((a, b) => order(a.sort, b.sort) || order(JSON.stringify(a.t), JSON.stringify(b.t)));
@@ -141,7 +141,7 @@ export function prepare(ctx: MatchContext): Prepared {
       out.push(k.t);
     }
     if (out.length > MAX_CANDIDATES) cut = true;
-    return out.slice(0, MAX_CANDIDATES);
+    return out.slice(-MAX_CANDIDATES);
   };
   const check = (row: { currency: string }, amounts: readonly Minor[], ...dates: string[]) => {
     assertCurrency(row.currency);

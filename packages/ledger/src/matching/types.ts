@@ -160,7 +160,7 @@ export type MemoryItem =
       largest?: Minor;
     };
 
-/** Every list may be in any order: the answer is the same. Each is cut at MAX_CANDIDATES. */
+/** Every list may be in any order: the answer is the same. Each is cut to its newest MAX_CANDIDATES. */
 export interface MatchContext {
   accounts: readonly MatchAccount[];
   entries?: readonly BookEntry[];

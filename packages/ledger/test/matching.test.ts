@@ -724,9 +724,16 @@ describe('bounds', () => {
 
   it('holds everything at Possible once there are more candidates than it compares', () => {
     const more = [...entries, entry('zz', { date: '2026-12-31' })];
-    const r = run({ amount: 5_000, references: bk('FT26344X0') }, { entries: more });
+    const r = run({ amount: 5_001, references: bk('FT26344X1') }, { entries: more });
     expect(r).toMatchObject({ level: 'possible', notes: ['candidates_cut'] });
     expect(codes(r)).toContain('too_many_to_compare');
+  });
+
+  // Review L3: a statement is about recent money. Dropping the newest offered invoices for money already booked.
+  it('keeps the newest when there are too many, and lets the oldest go', () => {
+    const c = { entries: [...entries.map((e) => ({ ...e, date: '2026-11-01' })), entry('new')], invoices: [inv('0041')] };
+    expect(run({}, c)).toMatchObject({ level: 'possible', suggestions: [{ key: 'entry:new' }, { key: 'invoice:i0041' }], notes: ['candidates_cut'] });
+    expect(run({ amount: 5_000, date: '2026-11-01' }, c).level).toBe('none');
   });
 
   it('shows ten suggestions at most, and says there were more', () => {
