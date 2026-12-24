@@ -175,7 +175,7 @@ describe.skipIf(!RACE_PG_URL)('currencies with two sessions at once, on PostgreS
     await c.query(`update money_accounts set archived_at = now(), updated_by = $2 where company_id = $1 and ledger_account = '1016'`, [companyId, owner]);
     const post = held(journal(d, '1016', 100));
     await waiting();
-    expect([await settle(c), await settle(d, post)]).toEqual(['done', 'P0059']);
+    expect([await settle(c), await settle(d, post)]).toEqual(['done', 'P0052']);
   });
 
   it('X7: the books locked over a day while its rate goes in, both ways round', async () => {
@@ -204,13 +204,19 @@ describe.skipIf(!RACE_PG_URL)('currencies with two sessions at once, on PostgreS
       expect([await settle(a), await settle(b, second)]).toEqual(['done', 'P0059']);
       await on();
     }
-    // A journal asks at commit, and holds the row until then (optional 19): off first, then it.
+    // A journal holds the company's lock from its first line (0052): one under way is finished first, and
+    // one that comes after waits and is refused.
     const [a, b] = [await session(owner), await session(owner)];
     await journal(b, '1017', 100);
-    await off(a);
-    const commit = held(b.query('set constraints all immediate'));
+    const later = held(off(a));
     await waiting();
-    expect([await settle(a), await settle(b, commit)]).toEqual(['done', 'P0059']);
+    expect([await settle(b), await settle(a, later)]).toEqual(['done', 'done']);
+    await on();
+    const [c, d] = [await session(owner), await session(owner)];
+    await off(c);
+    const second = held(journal(d, '1017', 100));
+    await waiting();
+    expect([await settle(c), await settle(d, second)]).toEqual(['done', 'P0059']);
     await on();
   });
 });

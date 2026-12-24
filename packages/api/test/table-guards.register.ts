@@ -65,7 +65,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app company_branding':
     'INSERT company_branding_keeper [brand keeper] · UPDATE company_branding_keeper [brand keeper] · ROWS HELD #d27a8435',
   'axyon_app company_currencies':
-    'INSERT company_currencies_guard [oneself, owner] · UPDATE (payment_instructions default_money_account_id disabled_at) company_currencies_guard [oneself, owner] · ROWS HELD #b50e8bf8',
+    'INSERT company_currencies_guard [oneself, owner] · UPDATE (payment_instructions default_money_account_id disabled_at) company_currencies_guard [oneself, owner] · ROWS HELD #a443b79a',
   'axyon_app credit_notes':
     'INSERT credit_notes_guard [invoices:edit, oneself] · UPDATE (etims_number etims_number_at etims_number_by) credit_notes_etims_number_guard [invoices:create, invoices:edit, oneself] · ROWS HELD #0173c390',
   'axyon_app crm_activities':

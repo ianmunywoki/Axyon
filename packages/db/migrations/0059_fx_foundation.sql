@@ -277,6 +277,20 @@ end $$;
 create trigger company_currencies_guard before insert or update on company_currencies
   for each row execute function guard_company_currency();
 
+-- The company's lock before the row. A journal holds it from its first line (0052) and reads the currency's
+-- row at commit; a change that held the row and then waited for the lock would stop one of the two.
+create or replace function hold_company_lock_alone() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if app_company_id() is not null then
+    perform pg_advisory_xact_lock(hashtextextended(app_company_id()::text, 0));
+  end if;
+  return null;
+end $$;
+
+create trigger company_currencies_company_lock before insert or update on company_currencies
+  for each statement execute function hold_company_lock_alone();
+
 create or replace function guard_fx_rate_entry() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 declare
