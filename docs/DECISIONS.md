@@ -2021,3 +2021,66 @@ Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tes
 - **SD-2**: working hours, targets, plans, escalation, Home items, red on the clock line, closing resolved requests by themselves. **SD-3**: canned replies and articles. **SD-4**: time, ratings, the monthly report.
 - **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
 - A client's requests on the client's own page.
+
+## 2026-12-24 · SD-3 saved replies and help articles
+
+Part SD-3 of the Help desk (design, section 4). Branch `axyon/desk-knowledge`, migration `0049_desk_knowledge.sql`. On screen a canned reply is a "saved reply".
+
+### What was built
+
+- **Saved replies.** One's own, or shared with everyone who answers requests. Picked in the reply box on a request, changed as the writer likes, then sent. Never in a staff note.
+- **Help articles**, for staff or for clients: write, save versions, publish, take down, archive, bring back. An article is read on its own page.
+- **Pages**: Help desk › Help articles (with the picture, Reads), an article, New article, and Saved replies. Tabs join them to Requests. All are in the command bar.
+- **Sample data**: seven articles and four saved replies, added once.
+
+| Table | What the app role may do |
+| --- | --- |
+| `canned_replies` | Read one's own and the shared ones. Insert in one's own name. Update title, text, `shared` and `archived_at` |
+| `kb_articles` | Read what is published with `desk:view`; drafts and archived ones with `desk:edit` or `desk:approve`. Update audience, status and the version shown |
+| `kb_article_versions` | Read the published version, or every version with `desk:edit` or `desk:approve`. Insert. **No update and no delete** |
+| `kb_article_reads` | Read. Written only by `count_article_read` |
+
+| Route (under `/v1/companies/:companyId/desk`) | Check |
+| --- | --- |
+| `GET /canned`, `PUT /canned/:id`, `POST /canned/:id/archive` | `desk:create` or `desk:edit`; a shared one is changed with `desk:edit` |
+| `POST /canned` | `desk:create`, and `desk:edit` to share it |
+| `GET /requests/:id/canned/:id` (filled in) | `desk:create`, on a request one can see |
+| `GET /articles`, `GET /articles/:id`, `POST /articles/:id/read` | `desk:view` |
+| `POST /articles`, `POST /articles/:id/versions`, `PUT /articles/:id/audience` | `desk:edit` |
+| `POST /articles/:id/publish` | for clients `desk:approve`, for staff `desk:edit` |
+| `GET /articles/:id/versions/:id`, `POST /articles/:id/status` | `desk:edit` or `desk:approve` |
+
+No role's grants change: 0044 gave the `desk` grants already.
+
+### What was decided
+
+- **The title and category belong to the version, not the article** (section 4.2 puts them on the article). Otherwise someone who may not publish to clients could change what clients read, by changing a title.
+- **Publishing names the version that was read.** A newer version saved a moment later stays unpublished. The permission goes by the audience the person was shown; if that has changed, nothing is published.
+- **Who an article is for changes only while it is a draft.** So a published staff article can't become a client one without someone publishing it to clients.
+- **Whoever may write or publish may take an article down.** Taking wrong words away should be quick.
+- **Two writers at once**: the second to save is told, and nothing is written over.
+- **A shared reply stays shared.** Its writer can't take it from the others; someone with `desk:edit` can remove it.
+- **An article's text is a small set of marks**: headings, lists, steps, bold, italic, code, and `https://` links. The web app turns them into React elements; HTML is shown as the characters typed. A link whose words name another site is not made a link. **No pictures yet**: files hang on eleven kinds of record, and an article isn't one.
+- **Three names are filled in, on the server**: `{{client.name}}`, `{{ticket.number}}`, `{{my.name}}`. Any other double curly brackets are refused by the API and the database. A name there is none of stays marked, and the reply box won't send it.
+- **Opens are counted by day, never by person.** The picture shows 13 weeks (91 days) where section 4.6 says 90 days, so that every bar is a whole week. The design's `opens` column is this table's sum.
+- **Limits**, in the API and the database: 200 saved replies for each person, 60 versions an hour. In the API: 30 counted opens a minute.
+- **The guards name their search path**, so a temporary table can't stand in for a real one (review of SD-1, L1).
+- `textParts` (`lib/desk.ts`) finds the end of an address by counting back, not by a pattern that slowed sharply on a long run of dots.
+
+### For Ian
+
+- **One person can write an article for clients and publish it**, if their role has both grants. The design has this as a pair to watch, not one to stop, and both names are kept on every version. Recommended: keep while the team is small.
+- **Clients can't read any article yet.** That needs their sign-in (PT-2). The article page says so.
+- **An Employee who is given a request has no saved replies or articles**, because both follow the help desk's grants. Say if they should.
+
+### Not verified
+
+- The pages were opened in Chrome only, at 1440 and 390 wide, on sample data. Not in Safari, Firefox or on a real phone.
+- PostgreSQL 17 has not run this. The tests ran on PGlite, with the migrations applied by an ordinary role as in production. Two people saving at the same moment is guarded by locks but has no race test.
+- No independent review yet.
+
+### Still to do
+
+- **PT-2**: clients read articles that are published and for clients, through the portal's own function, which must read the published version alone.
+- Pictures in articles, from Axyon's own files. Finding an article by the words inside it, and from the command bar's search. Putting a link to an article into a reply.
+- A race test on PostgreSQL for version numbers and the two limits.

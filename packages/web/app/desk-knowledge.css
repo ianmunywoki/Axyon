@@ -1,5 +1,12 @@
 /* Help articles and saved replies: an article's text, its editor, the Reads picture, the reply list.
    Colour is status only. */
+/* Three tabs fit a phone without their pictures; on a narrower one they scroll by themselves. */
+@media (max-width: 480px) {
+  .desk-tabs { max-width: 100%; overflow-x: auto; }
+  .desk-tabs svg { display: none; }
+  .desk-tabs a { padding-inline: 13px; white-space: nowrap; }
+}
+
 .article-text { display: grid; gap: 12px; line-height: 1.6; overflow-wrap: anywhere; min-width: 0; unicode-bidi: plaintext; }
 .article-text > * { margin: 0; min-width: 0; }
 .article-text h2 { font-size: 19px; font-weight: 600; line-height: 1.3; margin-top: 10px; letter-spacing: -0.01em; }
@@ -60,5 +67,5 @@
 .reply-head .link-btn { padding: 4px 0; font-size: 13px; }
 .reply-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; color: var(--ink-soft); unicode-bidi: plaintext; }
 .reply-body mark { background: var(--surface); color: var(--ink); border-radius: 6px; padding: 1px 6px; font-size: 0.93em; }
-.reply-pick { width: auto; max-width: 240px; min-height: 36px; font-size: 13px; }
-@media (max-width: 720px) { .reply-pick { width: 100%; max-width: none; } }
+.select.reply-pick { width: auto; max-width: 240px; min-height: 36px; font-size: 13px; }
+@media (max-width: 720px) { .select.reply-pick { width: 100%; max-width: none; } }

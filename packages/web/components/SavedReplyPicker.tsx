@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import '@/app/desk-knowledge.css';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError } from '@/lib/api';
 import type { SavedReplyList } from '@/lib/article';

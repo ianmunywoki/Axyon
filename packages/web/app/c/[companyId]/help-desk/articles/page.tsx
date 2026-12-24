@@ -8,22 +8,20 @@ import '@/app/help-desk.css';
 import '@/app/desk-knowledge.css';
 import { DeskTabs } from '@/components/DeskTabs';
 import { ErrorNote } from '@/components/ErrorNote';
-import { Chip } from '@/components/ProjectTabs';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import { ARTICLE_PICKS, Reads } from '@/components/viz/Reads';
 import { PickChip } from '@/components/viz/VizFrame';
-import { ARTICLE_STATUS, articleSummary, AUDIENCE_WORDS, opens, type ArticleList, type ArticleStatus, type ArticleSummary, type Audience } from '@/lib/article';
+import { articleSummary, AUDIENCE_WORDS, opens, type ArticleList, type ArticleStatus, type ArticleSummary, type Audience } from '@/lib/article';
 import { useLinked } from '@/lib/linked';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
 import { usePickFilter } from '@/lib/viz/pick';
 
-const COLUMNS: Record<'title' | 'category' | 'audience' | 'status' | 'opens' | 'updated', Column<ArticleSummary>> = {
+const COLUMNS: Record<'title' | 'category' | 'audience' | 'opens' | 'updated', Column<ArticleSummary>> = {
   title: { value: (a) => a.title },
   category: { value: (a) => a.category },
   audience: { value: (a) => AUDIENCE_WORDS[a.audience] },
-  status: { value: (a) => ['published', 'draft', 'archived'].indexOf(a.status) },
   opens: { value: (a) => (a.status === 'published' ? opens(a) : null), first: 'desc' },
   updated: { value: (a) => a.updatedAt, first: 'desc' },
 };
@@ -103,7 +101,6 @@ export default function HelpArticlesPage() {
                 <SortTh k="title" sort={sort} onSort={toggle}>Article</SortTh>
                 <SortTh k="category" sort={sort} onSort={toggle}>Category</SortTh>
                 <SortTh k="audience" sort={sort} onSort={toggle}>For</SortTh>
-                {writer && <SortTh k="status" sort={sort} onSort={toggle}>Status</SortTh>}
                 {status === 'published' && <SortTh k="opens" sort={sort} onSort={toggle} num>Opened</SortTh>}
                 <SortTh k="updated" sort={sort} onSort={toggle}>{status === 'published' ? 'Published' : 'Written'}</SortTh>
               </tr>
@@ -116,7 +113,6 @@ export default function HelpArticlesPage() {
                   <td><span className="article-name"><Link href={href(a.id)} onFocus={() => linked.setHover(a.id)} onBlur={() => linked.setHover(null)}>{a.title}</Link>{a.unpublished && <span className="small muted">Changes not published yet</span>}</span></td>
                   <td>{a.category ?? <span className="muted">None</span>}</td>
                   <td>{AUDIENCE_WORDS[a.audience]}</td>
-                  {writer && <td><Chip key={a.status} {...ARTICLE_STATUS[a.status]} /></td>}
                   {status === 'published' && <td className="num">{opens(a)}</td>}
                   <td className="when">{day(a.updatedAt)}</td>
                 </tr>

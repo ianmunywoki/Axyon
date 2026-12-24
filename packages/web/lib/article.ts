@@ -71,9 +71,8 @@ export type Block =
 
 /** The address, if it is one a link may open: https:// and no name hiding the real host (textParts' own rule). */
 function safeHref(url: string): string | null {
-  const parts = textParts(url);
-  const only = parts.length === 1 ? parts[0]! : null;
-  return only && 'href' in only ? only.href : null;
+  const [only, ...rest] = textParts(url);
+  return only && rest.length === 0 && 'href' in only ? only.href : null;
 }
 /** Words that read like an address must be the address they open: "[https://radd.co.ke](https://elsewhere)" is no link. */
 const looksLikeAddress = (label: string) => /^\s*(?:[a-z]+:\/\/|www\.)/i.test(label) || /^\s*[\w-]+(?:\.[\w-]+)+(?:[/?#]\S*)?\s*$/.test(label);
