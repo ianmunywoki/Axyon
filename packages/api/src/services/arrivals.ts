@@ -180,10 +180,15 @@ export async function addArrivalEvent(sql: Sql, arrivalId: string, kind: 'arrive
 /** The details of each line that are sent; nothing outside this list is, as on a document's own timeline (documents.ts). */
 const ARRIVAL_DETAIL: Record<string, readonly string[]> = {
   arrived: ['amount', 'channel', 'case'],
-  confirmed: ['amount', 'channel', 'invoice', 'invoices', 'receipt', 'credit', 'via'],
-  reversed: ['amount', 'receipt', 'whole'],
+  confirmed: ['amount', 'channel', 'invoice', 'invoices', 'receipt', 'credit', 'via', 'outcome'],
+  reversed: ['amount', 'receipt', 'whole', 'goes'],
   evidence_added: ['kind', 'channel'],
   set_aside: ['reason', 'sameAs'],
+  // Part 2 (0060).
+  undone: ['amount', 'goes', 'reopened'],
+  parked: ['amount'],
+  approved: ['outcome', 'amount'],
+  declined: ['outcome'],
 };
 
 /** What happened to an arrival, oldest first. For people who may see Money in: the caller asks. */

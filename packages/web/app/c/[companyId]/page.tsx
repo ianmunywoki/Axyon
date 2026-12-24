@@ -126,7 +126,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'money_in_waiting_approval',
         tone: 'warning',
         title: `${words[a.count!] ?? a.count} payment${a.count === 1 ? '' : 's'} received to approve`,
-        detail: `KES ${amount(a.amount)}, not in the books until you approve what ${a.count === 1 ? 'it was' : 'they were'} for`,
+        detail: `KES\u00a0${amount(a.amount)}, not in the books until you approve what ${a.count === 1 ? 'it was' : 'they were'} for`,
         verb: 'Check it',
         href: `${base}/money-in`,
       });
@@ -136,7 +136,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'money_parked',
         tone: 'warning',
         title: `${words[a.count!] ?? a.count} payment${a.count === 1 ? '' : 's'} still not identified`,
-        detail: `KES ${amount(a.amount)} parked for over a month. Say what ${a.count === 1 ? 'it was' : 'they were'} for`,
+        detail: `KES\u00a0${amount(a.amount)} parked for over a month. Say what ${a.count === 1 ? 'it was' : 'they were'} for`,
         verb: 'Identify',
         href: `${base}/money-in`,
       });

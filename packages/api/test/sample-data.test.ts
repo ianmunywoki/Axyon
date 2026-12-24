@@ -352,7 +352,7 @@ describe('sample data (npm run dev:seed)', () => {
   it('fills a named company that has no clients yet: what needs clients waits, and comes once there are some', async () => {
     setClock(`${TODAY}T06:00:00Z`);
     const { pg, deps } = await database();
-    const app = buildApp(defaultDeps(pgliteDatabase(pg), box, { passwordParams: { N: 2 ** 10, r: 8, p: 1 } }));
+    const app = buildApp(defaultDeps(tickingDatabase(pg), box, { passwordParams: { N: 2 ** 10, r: 8, p: 1 } }));
     await app.ready();
     const signup = await app.inject({ method: 'POST', url: '/v1/signup', payload: { companyName: 'Mpya Traders Ltd', plan: 'business', ownerName: 'Neema Owner', email: 'neema@mpya.example', password: 'Nairobi rains in November' } });
     expect(signup.statusCode).toBe(201);
