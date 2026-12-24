@@ -6,7 +6,7 @@ import { VizFrame } from '@/components/viz/VizFrame';
 import type { PayoutList } from '@/lib/api';
 import type { Linked, Pick } from '@/lib/linked';
 import { kes } from '@/lib/moneyIn';
-import { PAYOUT_STATE } from '@/lib/payouts';
+import { payoutState } from '@/lib/payouts';
 import { useWidth } from '@/lib/useWidth';
 import { useEntrance } from '@/lib/viz/entrance';
 import { type KeyItem, markAt, plural, VizKeys } from '@/lib/viz/format';
@@ -22,7 +22,7 @@ export const PAYOUT_PICKS = ['payout', 'charge'] as const;
 /**
  * In and out of Paystack over 30 days: each payment stands above the line on the day the client paid,
  * each payout hangs below it on the day it was paid out. Solid is done; hollow is still with
- * Paystack, or not in the books yet. Pointing at a payout lights the payments it held.
+ * Paystack, not in the books yet, or recorded by hand and not seen at Paystack yet. Pointing at a payout lights the payments it held.
  */
 export function Payouts({ list, linked }: { list: PayoutList; linked: Linked }) {
   const [box, W] = useWidth<HTMLDivElement>(760);
@@ -49,13 +49,13 @@ export function Payouts({ list, linked }: { list: PayoutList; linked: Linked }) 
   const p = known ? rowOf.get(known) : undefined;
   const c = known ? chargeOf.get(known) : undefined;
   const readout = p
-    ? { title: `${payoutLabel(p)} · ${p.net === null ? '' : kes(p.net)}`, detail: `${PAYOUT_STATE[p.state].label}${p.payments ? ` · ${plural(p.payments, 'payment')}` : ''}${p.fees !== null ? ` · Paystack kept ${kes(p.fees)}` : ''}`,
+    ? { title: `${payoutLabel(p)} · ${p.net === null ? '' : kes(p.net)}`, detail: `${payoutState(p).label}${p.payments ? ` · ${plural(p.payments, 'payment')}` : ''}${p.fees !== null ? ` · Paystack kept ${kes(p.fees)}` : ''}`,
         action: p.payments && !(pick?.id === p.id) ? { label: 'Show its payments', onClick: () => choose(p.id) } : null }
     : c
       ? { title: `${c.client ?? 'A payment'} · ${kes(c.amount)}`, detail: `Paid ${shortDate(c.date)} · ${c.payoutId ? `paid out ${shortDate(rowOf.get(c.payoutId)?.date ?? c.date)}` : 'still with Paystack'}${c.fee !== null ? ` · Paystack’s fee ${kes(c.fee)}` : ''}`, action: null }
       : { title: l.up.length || l.down.length ? 'Choose a payout to see the payments it held.' : 'No payments through Paystack in the last 30 days.', action: null };
 
-  const keys: KeyItem[] = [...l.down].reverse().map((m) => ({ id: m.id, text: `${payoutLabel(rowOf.get(m.id)!)}: ${kes(m.amount)}, ${PAYOUT_STATE[m.state!].label.toLowerCase()}`, pressed: pick?.id === m.id }));
+  const keys: KeyItem[] = [...l.down].reverse().map((m) => ({ id: m.id, text: `${payoutLabel(rowOf.get(m.id)!)}: ${kes(m.amount)}, ${payoutState(rowOf.get(m.id)!).label.toLowerCase()}`, pressed: pick?.id === m.id }));
   const sentence = `Through Paystack in 30 days: ${kes(l.paid.amount)} paid by clients on ${plural(l.paid.count, 'payment')}, ${kes(l.out.amount)} paid out in ${plural(l.out.count, 'payout')}.`;
 
   return (

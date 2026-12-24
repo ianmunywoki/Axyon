@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { PayoutCharge, PayoutDispute, PayoutRow } from '../lib/api';
-import { disputeWords, HELD, holdingWords, proposePayout } from '../lib/payouts';
+import { disputeWords, HELD, holdingWords, payoutState, payoutWords, proposePayout } from '../lib/payouts';
 import { layoutPayouts } from '../lib/viz/payouts';
 
 const c = (id: string, date: string, amount: number, fee: number | null, payoutId: string | null = null): PayoutCharge => ({ id, date, amount, fee, payoutId, reference: null, client: 'Mfano', receiptId: null, invoice: null });
-const p = (id: string, date: string, net: number | null, state: PayoutRow['state'] = 'booked'): PayoutRow => ({ id, date, net, state, reference: id, reason: null, entryDate: date, gross: net, fees: 0, deductions: 0, account: 'Bank', payments: 1, byHand: null });
+const p = (id: string, date: string, net: number | null, state: PayoutRow['state'] = 'booked'): PayoutRow => ({ id, date, net, state, reference: id, reason: null, entryDate: date, gross: net, fees: 0, deductions: 0, account: 'Bank', payments: 1, byHand: null,
+  holds: null, approvedBy: null, soleSigner: false, declined: null, unseen: false, late: false, differs: null, like: null, word: null, canApprove: false, approvesOwn: false, canTakeBack: false, canSaySame: false, canClose: false, canSayLookedInto: false });
 
 describe('which payments a payout holds', () => {
   const held = [c('a', '2026-12-07', 10_000, 150), c('b', '2026-12-07', 20_000, 300), c('d', '2026-12-08', 30_000, 450), c('e', '2026-12-09', 40_000, 600), c('x', '2026-12-07', 9_850, null)];
@@ -39,6 +40,34 @@ describe('the words', () => {
   });
 });
 
+describe('a payout recorded by hand', () => {
+  const list = { connected: true, payoutAccount: { id: 'b', name: 'Bank' } };
+  const like = { id: 'h', date: '2026-12-08', net: 5_910, account: 'M-Pesa', reference: 'H1', byHand: 'Faith' };
+  it('says who has to approve it, and that nothing is in the books yet', () => {
+    const w: PayoutRow = { ...p('H1', '2026-12-08', 5_910, 'waiting'), byHand: 'Faith' };
+    expect(payoutState(w).label).toBe('Waiting for approval');
+    expect(payoutWords(w, list)!.what).toMatch(/Faith recorded it by hand.*isn’t in the books yet/);
+    expect(payoutWords(w, list)!.next).toMatch(/Someone else has to approve it/);
+    expect(payoutWords({ ...w, canApprove: true, approvesOwn: true }, list)!.next).toMatch(/Nobody else can approve it/);
+  });
+  it('stays marked as not seen at Paystack until it is', () => {
+    const b: PayoutRow = { ...p('H1', '2026-12-08', 5_910), unseen: true };
+    expect(payoutState(b)).toMatchObject({ label: 'Not seen at Paystack yet', tone: 'warning' });
+    expect(payoutWords(b, list)!.next).toMatch(/every hour/);
+    expect(payoutWords(b, { ...list, connected: false })!.next).toMatch(/once it can ask/);
+    expect(payoutWords({ ...b, late: true }, list)!.what).toMatch(/more than five working days/);
+    expect(payoutState({ ...b, unseen: false }).label).toBe('In the books');
+  });
+  it('names each thing that differs from Paystack’s, with both sides', () => {
+    const h: PayoutRow = { ...p('309', '2026-12-09', 5_900, 'held'), reason: 'hand_differs', like, differs: ['reference', 'amount', 'date', 'account'] };
+    const w = payoutWords(h, list)!;
+    expect(w.what).toMatch(/Faith recorded by hand on 8 Dec 2026/);
+    expect(w.next).toMatch(/^Paystack’s number is 309, not H1; Paystack paid out KES 59(\.00)?, not KES 59\.10; Paystack dates it 9 Dec 2026, not 8 Dec 2026; and Paystack pays into Bank, and it was recorded into M-Pesa\.$/);
+    expect(payoutWords({ ...h, differs: ['account'] }, { ...list, payoutAccount: null })!.next).toMatch(/owner hasn’t said/);
+    expect(payoutWords({ ...h, reason: null, word: { kind: 'same', note: 'Same money', by: 'Ian', on: '2026-12-10' } }, list)).toEqual({ what: 'Ian marked it as the same payout as the one recorded by hand on 10 Dec 2026.', next: '“Same money”' });
+  });
+});
+
 describe('the picture', () => {
   const o = { from: '2026-11-11', to: '2026-12-10', width: 600, top: 10, plot: 100 };
   it('stands payments above the line and hangs payouts below it, on one scale, inside the plot', () => {
@@ -51,6 +80,11 @@ describe('the picture', () => {
     for (const m of l.down) expect(m.y >= l.base - 0.01 && m.y + m.h <= o.top + o.plot + 0.01).toBe(true);
     expect(l.up[0]!.h / l.down[0]!.h).toBeCloseTo(6_000 / 5_910, 3);
     expect(l.up[1]).toMatchObject({ waiting: true });
+  });
+  it('leaves hollow what Paystack hasn’t shown, and draws money once when Paystack’s payout stands beside the one recorded by hand', () => {
+    const like = { id: 'H', date: '2026-12-09', net: 500, account: 'Bank', reference: 'H', byHand: 'Faith' };
+    const l = layoutPayouts([], [{ ...p('H', '2026-12-09', 500), unseen: true }, { ...p('S', '2026-12-09', 500, 'held'), like }, p('D', '2026-12-09', 500, 'declined'), p('M', '2026-12-09', 500, 'matched')], o);
+    expect(l.down.map((m) => [m.id, m.waiting])).toEqual([['H', true]]);
   });
   it('is an empty line with nothing to draw', () => {
     expect(layoutPayouts([], [], o)).toMatchObject({ up: [], down: [], base: 60 });

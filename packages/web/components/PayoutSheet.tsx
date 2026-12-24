@@ -25,13 +25,16 @@ export function PayoutSheet({ companyId, list, onClose, onRecorded }: { companyI
   const today = todayIso();
   const [requestKey] = useState(newKey);
   const [amount, setAmount] = useState('');
+  const [reference, setReference] = useState('');
   const [date, setDate] = useState(today);
   const [account, setAccount] = useState(list.payoutAccount?.id ?? list.accounts[0]?.id ?? '');
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const items = useMemo(() => [...list.holding.items].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id)), [list]);
+  // What is already in a payout waiting for approval can't be in another.
+  const taken = useMemo(() => new Set(list.payouts.flatMap((p) => p.holds ?? [])), [list]);
+  const items = useMemo(() => list.holding.items.filter((c) => !taken.has(c.id)).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id)), [list, taken]);
 
   useEffect(() => {
     const d = ref.current;
@@ -62,12 +65,13 @@ export function PayoutSheet({ companyId, list, onClose, onRecorded }: { companyI
     e.preventDefault();
     if (busy) return;
     if (cents === null) return setError('Enter what arrived in your account, for example 111,000.');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(reference.trim())) return setError('Enter Paystack’s number for the payout: letters and digits, without spaces. It is in Paystack, under Payouts.');
     if (!picked.length) return setError('Choose the payments this payout holds.');
     if (!agrees) return setError(`These payments come to ${kes(gross - fees)} after Paystack’s fees, not ${kes(cents)}. Check which ones are in the payout.`);
     setBusy(true);
     setError(null);
     try {
-      await api(`/v1/companies/${companyId}/payouts`, { method: 'POST', body: { date, moneyAccountId: account, amount: cents, payments: picked.map((c) => c.id), requestKey } });
+      await api(`/v1/companies/${companyId}/payouts`, { method: 'POST', body: { date, moneyAccountId: account, amount: cents, payments: picked.map((c) => c.id), reference: reference.trim(), requestKey } });
       onRecorded(cents);
     } catch (err) {
       const to = signInRedirect(err);
@@ -83,7 +87,7 @@ export function PayoutSheet({ companyId, list, onClose, onRecorded }: { companyI
       <form className="dialog-body" noValidate onSubmit={submit}>
         <div className="stack" style={{ gap: 2 }}>
           <h2 className="heading" id={`${id}-t`}>Record a Paystack payout</h2>
-          <p className="small muted">Axyon records payouts by itself when it can ask Paystack. Use this when it can’t.</p>
+          <p className="small muted">Axyon records payouts by itself when it can ask Paystack. Use this when it can’t. It goes into the books once someone else approves it.</p>
         </div>
         <ErrorNote message={error} />
         <div className="field">
@@ -95,7 +99,11 @@ export function PayoutSheet({ companyId, list, onClose, onRecorded }: { companyI
         </div>
         <div className="grid-2 sheet-grid">
           <div className="field">
-            <label htmlFor={`${id}-date`}>Date it arrived</label>
+            <label htmlFor={`${id}-reference`}>Paystack’s number</label>
+            <input id={`${id}-reference`} className="input mono" autoComplete="off" autoCapitalize="off" spellCheck={false} maxLength={64} value={reference} onChange={(e) => { setReference(e.target.value); setError(null); }} />
+          </div>
+          <div className="field">
+            <label htmlFor={`${id}-date`}>Date of the payout</label>
             <input id={`${id}-date`} type="date" className="input" value={date} max={today} onChange={(e) => setDate(e.target.value)} />
           </div>
           <div className="field">
@@ -105,6 +113,7 @@ export function PayoutSheet({ companyId, list, onClose, onRecorded }: { companyI
             </select>
           </div>
         </div>
+        <p className="hint">Give the number and the day as Paystack shows them, under Payouts. When Axyon can ask Paystack again it checks the number, the day, the amount and the account.</p>
         <fieldset className="field" style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           <legend className="label">Payments in it</legend>
           <ul className="po-pick" ref={listRef}>
@@ -133,12 +142,12 @@ export function PayoutSheet({ companyId, list, onClose, onRecorded }: { companyI
         </fieldset>
         <section className="soft-box" aria-label="What will happen" aria-live="polite">
           <div className="small" style={{ fontWeight: 600, marginBottom: 4 }}>{picked.length ? `${plural(picked.length, 'payment')}: ${kes(gross)}, less ${kes(fees)} for Paystack, is ${kes(gross - fees)}` : 'Type what arrived and Axyon finds the payments that come to it'}</div>
-          {agrees && <div className="small" style={{ color: 'var(--ink-soft)' }}>{kes(cents)} goes into {accountName}, and {kes(fees)} is recorded as payment processing fees.</div>}
+          {agrees && <div className="small" style={{ color: 'var(--ink-soft)' }}>Once approved, {kes(cents)} goes into {accountName}, and {kes(fees)} is recorded as payment processing fees.</div>}
           {cents !== null && picked.length === 0 && items.length > 0 && <div className="small" style={{ color: 'var(--ink-soft)' }}>No payments in a row come to {kes(cents)}. Tick the ones Paystack lists for this payout.</div>}
         </section>
         <div className="row sheet-actions" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn" onClick={() => ref.current?.close()}>Cancel</button>
-          <button className="btn btn-primary" disabled={busy}><Landmark size={16} aria-hidden /> {busy ? 'Recording…' : 'Record payout'}</button>
+          <button className="btn btn-primary" disabled={busy}><Landmark size={16} aria-hidden /> {busy ? 'Sending…' : 'Send for approval'}</button>
         </div>
       </form>
     </dialog>

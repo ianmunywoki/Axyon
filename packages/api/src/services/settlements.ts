@@ -590,7 +590,7 @@ export async function listPayouts(sql: Sql, deps: Deps, actor: Actor) {
       /** Recorded by hand and not shown by Paystack yet; `late` once that has gone on for five working days while Paystack is asked. */
       unseen: p.unseen, late: p.unseen && asks && p.word === null && p.settled_on < lateBefore,
       differs: p.look ? p.differs : null,
-      like: p.look && p.like_id ? { id: p.like_id, date: p.like_date, net: Number(p.like_net), account: p.like_account, reference: p.like_reference, byHand: p.like_by } : null,
+      like: p.like_id ? { id: p.like_id, date: p.like_date, net: Number(p.like_net), account: p.like_account, reference: p.like_reference, byHand: p.like_by } : null,
       /** What a person decided about it. */
       word: p.word ? { kind: p.word, note: p.word_note, by: p.word_by ?? 'Someone who has left', on: p.word_on } : null,
       canApprove: p.state === 'waiting' && decides(p.created_by), approvesOwn: p.state === 'waiting' && p.created_by === actor.userId && alone,

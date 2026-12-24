@@ -186,7 +186,10 @@ export interface ReceiptDetail {
   paystack: { fee: number | null; paidOutOn: string | null; paidOutTo: string | null } | null;
 }
 
-export type HeldReason = 'unknown_charge' | 'charge_waiting' | 'charge_differs' | 'charge_settled' | 'deduction' | 'figures' | 'currency' | 'too_many' | 'no_payout_account' | 'not_posted';
+export type HeldReason = 'hand_differs' | 'changed_since' | 'unknown_charge' | 'charge_waiting' | 'charge_differs' | 'charge_settled' | 'deduction' | 'figures' | 'currency' | 'too_many' | 'no_payout_account' | 'not_posted';
+
+/** What is not the same between a payout Paystack reports and the one recorded by hand. */
+export type PayoutDifference = 'reference' | 'amount' | 'date' | 'account' | 'payments' | 'status';
 
 /** One payment through Paystack, and the payout it went out in. */
 export interface PayoutCharge {
@@ -206,7 +209,7 @@ export interface PayoutRow {
   id: string;
   /** Paystack's own number for it. */
   reference: string | null;
-  state: 'pending' | 'held' | 'booked' | 'failed';
+  state: 'pending' | 'held' | 'booked' | 'failed' | 'matched' | 'waiting' | 'declined';
   reason: HeldReason | null;
   date: string;
   entryDate: string | null;
@@ -218,6 +221,26 @@ export interface PayoutRow {
   payments: number;
   /** Who recorded it, when a person did. */
   byHand: string | null;
+  /** Recorded by hand and waiting for a second person: the payments it would hold. */
+  holds: string[] | null;
+  approvedBy: string | null;
+  soleSigner: boolean;
+  declined: { by: string | null; note: string | null } | null;
+  /** Recorded by hand, and Paystack hasn't shown it yet; late after five working days while Paystack is asked. */
+  unseen: boolean;
+  late: boolean;
+  /** A payout Paystack reports that is like one recorded by hand, and what differs. */
+  differs: PayoutDifference[] | null;
+  like: { id: string; date: string; net: number; account: string; reference: string; byHand: string | null } | null;
+  /** What a person decided about it, with their note. */
+  word: { kind: 'same' | 'closed' | 'looked_into'; note: string; by: string; on: string } | null;
+  canApprove: boolean;
+  /** Approving it would be the owner's own signature alone. */
+  approvesOwn: boolean;
+  canTakeBack: boolean;
+  canSaySame: boolean;
+  canClose: boolean;
+  canSayLookedInto: boolean;
 }
 
 /** A payment a client's bank is questioning. */
@@ -243,6 +266,7 @@ export interface PayoutList {
   /** The payments inside the payouts listed. */
   charges: PayoutCharge[];
   disputes: PayoutDispute[];
+  connected: boolean;
   /** When Paystack was last asked, and last answered; null while it is never asked. */
   asked: { at: string; answeredAt: string | null } | null;
   payoutAccount: { id: string; name: string } | null;
@@ -537,7 +561,7 @@ export interface Attention {
     | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
     | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
     | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready'
-    | 'settlement_held' | 'payment_disputed';
+    | 'settlement_held' | 'payment_disputed' | 'payouts_to_approve' | 'payout_unseen';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;

@@ -8,8 +8,8 @@ export interface PayBlock { id: string; kind: 'charge' | 'payout'; date: string;
 
 export interface PayLayout { up: PayBlock[]; down: PayBlock[]; base: number; height: number; paid: { amount: number; count: number }; out: { amount: number; count: number } }
 
-/** What a payout put in the company's account, or would have: only one with a figure can be drawn. */
-export const drawn = (p: PayoutRow, from: string, to: string): p is PayoutRow & { net: number } => p.state !== 'failed' && p.net !== null && p.net > 0 && p.date >= from && p.date <= to;
+/** What a payout put in the company's account, or would have: only one with a figure can be drawn, and one that stands beside the same payout recorded by hand is drawn once. */
+export const drawn = (p: PayoutRow, from: string, to: string): p is PayoutRow & { net: number } => p.state !== 'failed' && p.state !== 'declined' && p.state !== 'matched' && !p.like && p.net !== null && p.net > 0 && p.date >= from && p.date <= to;
 
 export function layoutPayouts(charges: readonly PayoutCharge[], payouts: readonly PayoutRow[], o: { from: string; to: string; width: number; top: number; plot: number }): PayLayout {
   const s = dayScale(o.from, o.to, 0, o.width);
@@ -41,7 +41,7 @@ export function layoutPayouts(charges: readonly PayoutCharge[], payouts: readonl
   const ordered = [...inn].sort((a, b) => Number(!a.payoutId) - Number(!b.payoutId) || b.amount - a.amount || a.id.localeCompare(b.id));
   return {
     up: ordered.map((c) => ({ id: c.id, kind: 'charge', date: c.date, amount: c.amount, waiting: !c.payoutId, ...above(c.date, c.amount) })),
-    down: out.map((p) => ({ id: p.id, kind: 'payout', date: p.date, amount: p.net, waiting: p.state !== 'booked', state: p.state, ...below(p.date, p.net) })),
+    down: out.map((p) => ({ id: p.id, kind: 'payout', date: p.date, amount: p.net, waiting: p.state !== 'booked' || p.unseen, state: p.state, ...below(p.date, p.net) })),
     base,
     height: o.top + o.plot,
     paid: { amount: inn.reduce((t, c) => t + c.amount, 0), count: inn.length },

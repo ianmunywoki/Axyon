@@ -140,7 +140,7 @@ describe.skipIf(!RACE_PG_URL)('Paystack payouts at the same moment, on PostgreSQ
       const put = async (c: typeof one, id: string) => {
         const sid = randomUUID();
         await c.query(`insert into provider_settlements (id, company_id, origin, provider_id, state, settled_on, gross_minor, fees_minor, deductions_minor, net_minor) values ($1, $2, 'provider', $3, 'pending', '2026-12-10', $4, $5, 0, $6)`, [sid, companyId, id, AMOUNT, FEE, AMOUNT - FEE]);
-        await c.query(`insert into settlement_charges (company_id, settlement_id, arrival_id, amount_minor, fee_minor) values ($1, $2, $3, $4, $5)`, [companyId, sid, p.arrival, AMOUNT, FEE]);
+        await c.query(`insert into settlement_charges (company_id, settlement_id, arrival_id, attempt_id, amount_minor, fee_minor) select $1, $2, $3, id, $4, $5 from payment_attempts where reference = $6`, [companyId, sid, p.arrival, AMOUNT, FEE, p.ref]);
       };
       await start(one);
       await start(two);

@@ -7,6 +7,7 @@ import { Fragment, useMemo, useState } from 'react';
 import { BackLink } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
 import { DisputeNote } from '@/components/PaystackLine';
+import { DecisionSheet, type PayoutAsk } from '@/components/PayoutDecision';
 import { PayoutSheet } from '@/components/PayoutSheet';
 import { useCompany } from '@/components/Shell';
 import { PageSkeleton } from '@/components/Skeleton';
@@ -18,7 +19,7 @@ import type { PayoutCharge, PayoutList, PayoutRow } from '@/lib/api';
 import { useLinked } from '@/lib/linked';
 import { formatDate } from '@/lib/money';
 import { kes } from '@/lib/moneyIn';
-import { HELD, holdingWords, PAYOUT_STATE } from '@/lib/payouts';
+import { holdingWords, payoutState, payoutWords } from '@/lib/payouts';
 import { type Column, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
 import { plural } from '@/lib/viz/format';
@@ -32,7 +33,7 @@ const PAYOUTS: Record<'date' | 'reference' | 'payments' | 'gross' | 'fees' | 'ne
   gross: { value: (p) => p.gross, first: 'desc' },
   fees: { value: (p) => p.fees, first: 'desc' },
   net: { value: (p) => p.net, first: 'desc' },
-  state: { value: (p) => PAYOUT_STATE[p.state].rank },
+  state: { value: (p) => payoutState(p).rank },
 };
 const CHARGES: Record<'date' | 'client' | 'amount' | 'fee' | 'out', Column<PayoutCharge & { out: string | null }>> = {
   date: { value: (c) => c.date, first: 'desc' },
@@ -58,6 +59,7 @@ export default function PayoutsPage() {
   const { data: list, error, reload } = useApi<PayoutList>(allowed ? `/v1/companies/${companyId}/payouts` : null);
   const linked = useLinked();
   const [recording, setRecording] = useState(false);
+  const [asking, setAsking] = useState<PayoutAsk | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   if (!allowed) {
@@ -72,7 +74,7 @@ export default function PayoutsPage() {
   if (!list) return <PageSkeleton />;
   const h = list.holding;
   const unanswered = list.asked && (!list.asked.answeredAt || list.asked.answeredAt < list.asked.at);
-  const heldNet = list.payouts.filter((p) => p.state === 'held').reduce((t, p) => t + (p.net ?? 0), 0);
+  const heldNet = list.payouts.filter((p) => p.state === 'held' && !p.like && !p.word).reduce((t, p) => t + (p.net ?? 0), 0);
   const used = h.count > 0 || list.payouts.length > 0;
 
   return (
@@ -108,7 +110,7 @@ export default function PayoutsPage() {
       {used ? (
         <>
           <Payouts list={list} linked={linked} />
-          <Tables list={list} linked={linked} base={base} onRecord={list.canRecord && h.count > 0 ? () => { setNotice(null); setRecording(true); } : null} />
+          <Tables list={list} linked={linked} base={base} onRecord={list.canRecord && h.count > 0 ? () => { setNotice(null); setRecording(true); } : null} onAsk={(x) => { setNotice(null); setAsking(x); }} />
         </>
       ) : (
         <div className="card empty">
@@ -121,13 +123,14 @@ export default function PayoutsPage() {
 
       {recording && (
         <PayoutSheet companyId={companyId} list={list} onClose={() => setRecording(false)}
-          onRecorded={(net) => { setRecording(false); setNotice(`Recorded: ${kes(net)} from Paystack is in the books.`); reload(); }} />
+          onRecorded={(net) => { setRecording(false); setNotice(`Sent for approval: ${kes(net)} from Paystack. It goes into the books once someone approves it.`); reload(); }} />
       )}
+      {asking && <DecisionSheet companyId={companyId} list={list} ask={asking} onClose={() => setAsking(null)} onDone={(said) => { setAsking(null); setNotice(said); reload(); }} />}
     </main>
   );
 }
 
-function Tables({ list, linked, base, onRecord }: { list: PayoutList; linked: ReturnType<typeof useLinked>; base: string; onRecord: (() => void) | null }) {
+function Tables({ list, linked, base, onRecord, onAsk }: { list: PayoutList; linked: ReturnType<typeof useLinked>; base: string; onRecord: (() => void) | null; onAsk: (ask: PayoutAsk) => void }) {
   const { hover, setHover, setPick } = linked;
   const dates = useMemo(() => new Map(list.payouts.map((p) => [p.id, p.date])), [list.payouts]);
   const all = useMemo(() => [...list.holding.items, ...list.charges].map((c) => ({ ...c, out: c.payoutId ? dates.get(c.payoutId) ?? null : null })), [list, dates]);
@@ -142,7 +145,8 @@ function Tables({ list, linked, base, onRecord }: { list: PayoutList; linked: Re
   const charges = useSort('payout-charges', picked.rows ?? [], CHARGES, { key: 'date', dir: 'desc' });
   const gross = charges.sorted.reduce((t, c) => t + c.amount, 0);
   const fees = charges.sorted.reduce((t, c) => t + (c.fee ?? 0), 0);
-  const show = (p: PayoutRow) => { if (p.payments) setPick({ kind: 'payout', id: p.id, label: payoutLabel(p) }); };
+  const opens = (p: PayoutRow) => p.payments > 0 && !p.holds && p.state !== 'declined';
+  const show = (p: PayoutRow) => { if (opens(p)) setPick({ kind: 'payout', id: p.id, label: payoutLabel(p) }); };
 
   return (
     <>
@@ -166,21 +170,35 @@ function Tables({ list, linked, base, onRecord }: { list: PayoutList; linked: Re
               </tr></thead>
               <tbody>
                 {payouts.sorted.map((p) => {
-                  const s = PAYOUT_STATE[p.state];
+                  const s = payoutState(p);
+                  const w = payoutWords(p, list);
                   return (
                     <Fragment key={p.id}>
-                      <tr className={p.payments ? 'link' : undefined} data-hot={hover === p.id || undefined} onClick={() => show(p)}
+                      <tr className={opens(p) ? 'link' : undefined} data-hot={hover === p.id || undefined} onClick={() => show(p)}
                         onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(p.id); }} onPointerLeave={() => setHover(null)}>
-                        <td>{p.payments ? <button type="button" className="po-open" aria-label={`Show the ${plural(p.payments, 'payment')} in the payout of ${formatDate(p.date)}`} onClick={(e) => { e.stopPropagation(); show(p); }}>{formatDate(p.date)}</button> : formatDate(p.date)}
+                        <td>{opens(p) ? <button type="button" className="po-open" aria-label={`Show the ${plural(p.payments, 'payment')} in the payout of ${formatDate(p.date)}`} onClick={(e) => { e.stopPropagation(); show(p); }}>{formatDate(p.date)}</button> : formatDate(p.date)}
                           {p.entryDate && p.entryDate !== p.date && <span className="small muted" style={{ display: 'block' }}>in the books {formatDate(p.entryDate)}</span>}</td>
-                        <td className="mono">{p.reference ?? '–'}{p.byHand && <span className="small muted" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>recorded by {p.byHand}</span>}</td>
+                        <td className="mono">{p.reference ?? '–'}{p.byHand && <span className="small muted" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>recorded by {p.byHand}{p.soleSigner ? ', who approved it alone' : p.approvedBy ? `, approved by ${p.approvedBy}` : ''}</span>}</td>
                         <td className="num">{p.payments || '–'}</td>
                         <td className="num figure">{money(p.gross)}</td>
                         <td className="num figure">{money(p.fees)}{!!p.deductions && <span className="small" style={{ display: 'block' }}>and took off {kes(p.deductions)}</span>}</td>
                         <td className="num"><span className="figure">{money(p.net)}</span>{p.account && <span className="small muted" style={{ display: 'block' }}>into {p.account}</span>}</td>
                         <td><span className={`chip${s.tone === 'neutral' ? '' : ` tone-${s.tone}`}`}><span className="dot" aria-hidden />{s.label}</span></td>
                       </tr>
-                      {p.reason && <tr className="po-why"><td colSpan={7} className="small"><div><b>{HELD[p.reason].what}</b> {HELD[p.reason].next}</div></td></tr>}
+                      {w && (
+                        <tr className="po-why"><td colSpan={7} className="small"><div>
+                          <span><b>{w.what}</b> {w.next}</span>
+                          {(p.canApprove || p.canTakeBack || p.canSaySame || p.canClose || p.canSayLookedInto) && (
+                            <span className="po-acts">
+                              {p.canApprove && <button type="button" className="btn btn-sm btn-primary" onClick={() => onAsk({ kind: 'approve', payout: p })}>Check and approve</button>}
+                              {p.canTakeBack && <button type="button" className="btn btn-sm" onClick={() => onAsk({ kind: 'take_back', payout: p })}>Take it back</button>}
+                              {p.canSaySame && <button type="button" className="btn btn-sm" onClick={() => onAsk({ kind: 'same', payout: p })}>It’s the same payout</button>}
+                              {p.canClose && <button type="button" className="btn btn-sm" onClick={() => onAsk({ kind: 'closed', payout: p })}>Close it</button>}
+                              {p.canSayLookedInto && p.late && <button type="button" className="btn btn-sm" onClick={() => onAsk({ kind: 'looked_into', payout: p })}>I’ve looked into it</button>}
+                            </span>
+                          )}
+                        </div></td></tr>
+                      )}
                     </Fragment>
                   );
                 })}

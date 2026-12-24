@@ -1,6 +1,6 @@
 /* Paystack payouts (Gate 2, G2-04): the picture, the notices, and the sheet that records one by hand.
-   Owned by app/c/[companyId]/money-in/payouts, components/viz/Payouts.tsx, PayoutSheet.tsx and
-   PaystackLine.tsx. One hue: solid is done, hollow is not yet. Colour is for status only. */
+   Owned by app/c/[companyId]/money-in/payouts, components/viz/Payouts.tsx, PayoutSheet.tsx,
+   PayoutDecision.tsx and PaystackLine.tsx. One hue: solid is done, hollow is not yet. Colour is for status only. */
 
 .po { contain: inline-size; }
 .po-svg { touch-action: pan-y; }
@@ -19,12 +19,19 @@
 .table .po-why td { padding-top: 0; border-top: 0; white-space: normal; color: var(--ink-soft); }
 .table tr:has(+ .po-why) td { border-bottom: 0; }
 
+.po-acts { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+.table .po-why td > div { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.table .po-why td > div > span:first-child { flex: 1 1 320px; }
+
 /* The payments to choose from in the sheet: a list that scrolls by itself, never the sheet sideways. */
 .po-pick { position: relative; display: grid; gap: 2px; max-height: 260px; overflow-y: auto; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--line); border-radius: 14px; }
 .po-pick label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; cursor: pointer; font-size: 14px; }
 .po-pick label:hover { background: var(--surface); }
 .po-pick label:has(input:disabled) { cursor: default; color: var(--ink-muted); }
 .po-pick .po-pick-end { text-align: right; }
+
+.po-read li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; font-size: 14px; }
+.po-facts { margin: 0; }
 
 /* The date that opens a payout's payments: a button that reads as the table's text. */
 .po-open { padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
