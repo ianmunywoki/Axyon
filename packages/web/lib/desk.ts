@@ -44,7 +44,7 @@ export interface RequestDetail {
   events: RequestEvent[];
   /** The statuses it can go to next, for someone who may move it. */
   moves: RequestStatus[];
-  can: { answer: boolean; edit: boolean; removeMessages: boolean; openClient: boolean };
+  can: { answer: boolean; edit: boolean; removeMessages: boolean; /** The request names someone who can be emailed. */ email: boolean; openClient: boolean };
 }
 
 export const PRIORITIES: Priority[] = ['urgent', 'high', 'normal', 'low'];
@@ -62,6 +62,12 @@ export function moveWords(from: RequestStatus, to: RequestStatus): string {
   if (to === 'open') return from === 'resolved' ? 'Reopen' : 'Open';
   return { new: 'New', waiting_client: 'Wait for the client', resolved: 'Resolve', closed: 'Close' }[to];
 }
+
+/** What became of a reply's email, once it is saved. */
+export const mailWords = (mail: 'queued' | 'held' | null, name: string | null) =>
+  mail === 'queued' ? `Saved, and on its way to ${name ?? 'the client'} by email.`
+    : mail === 'held' ? 'Saved, but not emailed: email is off, or too many have gone today. Tell the client yourself.'
+      : 'Saved. There is nobody to email on this request, so tell the client yourself.';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;

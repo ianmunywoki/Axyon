@@ -58,7 +58,7 @@ export default function NewRequestPage() {
         <BackLink fallback={{ href: `/c/${companyId}/help-desk`, label: 'Help desk' }} />
         <h1 className="title">New request</h1>
       </div>
-      <p className="lead">Write down what the client asked for. You can add files once it is saved.</p>
+      <p className="lead">Write down what the client asked for. If they have an email address and your company’s email is on, they are told you have it. You can add files once it is saved.</p>
       <ErrorNote message={problem} />
       <form className="card stack" onSubmit={save}>
         <RequestFields companyId={companyId} form={form} onChange={setForm} autoFocus>

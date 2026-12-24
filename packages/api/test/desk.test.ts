@@ -87,7 +87,7 @@ describe('raising a request', () => {
     const { events, moves, can } = await see(r.id);
     expect(events).toMatchObject([{ kind: 'raised', to: 'staff', by: 'support.agent' }]);
     expect(moves).toEqual(['open', 'waiting_client', 'resolved', 'closed']);
-    expect(can).toEqual({ answer: true, edit: true, removeMessages: true, openClient: true });
+    expect(can).toEqual({ answer: true, edit: true, removeMessages: true, email: true, openClient: true });
     expect((await raise()).number).toMatch(/-0002$/);
   });
 
@@ -202,7 +202,7 @@ describe('who may do what', () => {
     // The one they hold, with the person to answer but not that person's details, which are the client's record.
     const seen = await see(mine.id, e);
     expect(seen.request.contact).toEqual({ id: grace, name: 'Grace' });
-    expect(seen.can).toEqual({ answer: true, edit: false, removeMessages: false, openClient: false });
+    expect(seen.can).toEqual({ answer: true, edit: false, removeMessages: false, email: true, openClient: false });
     for (const [method, path, body] of [['get', '', undefined], ['post', '/messages', { kind: 'reply', body: 'Hi' }]] as const) {
       expect((await (e.c as any)[method](`${base}/desk/requests/${notMine.id}${path}`, body)).status).toBe(404);
     }
@@ -558,7 +558,7 @@ describe('staff notes never leave', () => {
     // A later part that adds one (the portal) must change this list, and choose by kind when it does.
     const { rows: fns } = await kit.pg.query<{ f: string; definer: boolean }>(
       `select p.proname as f, p.prosecdef as definer from pg_proc p join pg_namespace s on s.oid = p.pronamespace where s.nspname = 'public' and p.prosrc like '%ticket_messages%' order by 1`);
-    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket'].map((f) => ({ f, definer: false })));
+    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'desk_mail_for', 'guard_desk_mail', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket'].map((f) => ({ f, definer: false })));
     const { rows: views } = await kit.pg.query(`select 1 from pg_views where schemaname = 'public' and definition like '%ticket%'`);
     expect(views).toEqual([]);
   });

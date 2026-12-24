@@ -3,7 +3,7 @@ import { listContacts } from '../services/contacts.js';
 import { actIn, clientPicker, clientsOf, countFor, ensureStaff, type SeedContext } from './kit.js';
 
 // Sample requests for the help desk (development only): a dozen, across clients, their people,
-// statuses and ages. Made through the same service as the API, once: only while there are none.
+// statuses and ages. Made through the same service as the API, telling nobody, once: only while there are none.
 
 type Who = 'owner' | 'kevin' | 'mercy';
 /** What happened to it, and how many hours after it was raised. */
@@ -56,9 +56,9 @@ export async function addDeskSamples(ctx: SeedContext): Promise<boolean> {
     const { request } = await act(id.owner, async (sql, a) => {
       const { contacts } = await listContacts(sql, a, client.id);
       const asker = contacts.find((c) => c.gets.includes('tickets')) ?? contacts[0];
-      return createRequest(sql, a, {
+      return createRequest(sql, ctx.deps, a, {
         subject: s.subject, description: s.description, clientId: client.id, contactId: asker?.id ?? null, priority: s.priority, category: s.category, group: s.group ?? null,
-      });
+      }, { quiet: true });
     });
     const at = (hours: number) => new Date(Math.min(nowMs, nowMs - (s.hoursAgo - hours) * 3_600_000)).toISOString();
     const times: { hours: number; messageId?: string; events: number }[] = [];
@@ -67,9 +67,9 @@ export async function addDeskSamples(ctx: SeedContext): Promise<boolean> {
     times.push({ hours: 0, events: seen });
     for (const [hours, who, what] of s.steps) {
       const messageId = await act(id[who], async (sql, a) => {
-        if ('assign' in what) await assignRequest(sql, a, request.id, { assigneeId: id[what.assign] });
+        if ('assign' in what) await assignRequest(sql, a, request.id, { assigneeId: id[what.assign] }, { quiet: true });
         else if ('status' in what) await moveRequest(sql, a, request.id, { status: what.status });
-        else return (await addMessage(sql, a, request.id, 'reply' in what ? { kind: 'reply', body: what.reply } : { kind: 'note', body: what.note })).messageId;
+        else return (await addMessage(sql, ctx.deps, a, request.id, 'reply' in what ? { kind: 'reply', body: what.reply } : { kind: 'note', body: what.note }, { quiet: true })).messageId;
         return undefined;
       });
       const total = await eventsSoFar();

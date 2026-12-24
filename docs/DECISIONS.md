@@ -1820,6 +1820,17 @@ Once the request is closed, only `desk:edit` removes a file.
 - **The pages were looked at**, which they had not been. Put right: cramped table rows, labels touching on the clock line on a phone, a client named twice when its contact has no name of their own, an unstyled Details box, no title on a refused request, and a total that didn't say why it differed from the sentence above it.
 - A merge into a request the reader can't see now says "another request".
 
+### Email and notices (added once W2-01 was on main)
+
+- **Two emails**, through `queueMessage` alone: `ticket_received` when a request that names a contact is raised, and `ticket_reply` with each reply. To the contact's own address; none if they have no usable one or are archived. A reply is saved whether or not its email can go, and the page says which.
+- **Writing it is the permission.** `message_kinds` still names no grant for either kind. `guard_outbound_message` (re-created here from 0031, one condition added) lets a person queue the email of the request or reply they have written in the same transaction, so an assignee without `desk:create` can, and can send nothing else.
+- **The database works out the message** (`desk_mail_for`) and takes only that: address, name, subject, text, related record, once. This holds for the owner and system work too (`guard_desk_mail`). The words are therefore in two places, `mail/layouts.ts` and 0044, and `desk-mail.test.ts` fails if they differ.
+- **A staff note has no email to queue**: `desk_mail_for` reads kind `reply` alone.
+- **Removing a reply calls off its email** if it hasn't gone (`cancel_removed_reply_mail`, which runs with its owner's rights and reads no message). The owner can't resend it.
+- **Files don't go with a reply.** Axyon sends plain text only.
+- **A notice**, `request_assigned`, to whoever is given a request, with its number alone and never to oneself. The database takes it only in the transaction that gives them the request.
+- W2-01's own tests used `ticket_received` as their stand-in kind; they use `statement` now.
+
 ### Review and fixes
 
 One independent security review of `7907378` (23 Dec 2026): Critical 0, High 0, Medium 0, Low 8, "merge as is". Fixed in `0044` itself, each with a test:
@@ -1842,7 +1853,7 @@ One independent security review of `7907378` (23 Dec 2026): Critical 0, High 0, 
 
 New: `desk.test.ts` (23: every move allowed and refused, each refusal also as the app role with plain SQL, another company, the Employee's scope, notes searched for in every table and every other answer), `desk.race.test.ts` (4, real PostgreSQL only), the web's `desk.test.ts` (7). Extended: the access matrix, `upgrade-backfill.test.ts` (0044 adds exactly its own grants), `roles.test.ts` (the five `desk` grants and their duty pair), `sample-data.test.ts`, the web's access and attachments tests. In `w2-ground.test.ts`, tickets are no longer an example of a record that takes no files. The access matrix's set-up has 60 seconds instead of 10.
 
-Counts: 1,227 passed and 11 skipped now. Less the 30 tests and 4 race tests added here, that is 1,197 and 7 on W2-00's reviewed head (worked out, not run). The skipped are the race tests: all 11 passed on PostgreSQL 16. Typecheck, build and gitleaks pass.
+Counts: COUNTS2 Typecheck, build and gitleaks pass.
 
 ### For Ian
 
@@ -1852,7 +1863,8 @@ Counts: 1,227 passed and 11 skipped now. Less the 30 tests and 4 race tests adde
 
 - **W2-D8, a Support agent role**: built, as recommended. It sees clients and their people, and no money.
 - **A closed request can't be reopened.** Resolve is the step to use while the client may still answer. Say if you want closing to be undoable.
-- **Replies are not emailed yet.** The reply box says so, and asks staff to tell the client themselves.
+- **Who asked is emailed whatever they are ticked to get.** Someone named on a request is told it was received and gets each reply, even if "Requests" isn't ticked for them on the client's page. That tick is still read by nothing. Say if it should decide.
+- **The emails invite no answer.** Axyon can't read incoming mail, so what a client writes back goes to the company's reply address, not to the request.
 
 ### Not verified
 
@@ -1863,11 +1875,7 @@ Counts: 1,227 passed and 11 skipped now. Less the 30 tests and 4 race tests adde
 
 - **The page gate** on `axyon/click-fixes-2`. When both are on main, `REFUSED` in `lib/access.ts` needs words for `helpDesk` and `newRequest` (its test says so). The list belongs in `SPEAKS_FOR_ITSELF`: it asks the API each time, so a request assigned since the app was opened still shows. The check in New request can then go.
 - **Home's news** (`services/events.ts`, same branch) lists events by area and grant. The help desk writes nothing to `activity_events`, and a test holds it to that. A part that starts to must register `desk` there with `desk:view`.
-- **Email and notices**, once W2-01 is on main with this part. Its helpers exist (`queueMessage`, `notify`) but not in this branch's base:
-  - `ticket_received` when a request with a contact is raised, and `ticket_reply` when a reply is saved. The reply email carries that one reply's text and never the thread or a note.
-  - In `0044`: `update message_kinds` so `ticket_received` needs `desk:create`. An assignee without `desk:create` also replies, so `ticket_reply` needs a rule that lets them queue it: agree it with W2-01.
-  - A notice to a new assignee, and to the assignee when the client writes.
-  - Then change the words under the reply box.
+- **PT-1**, when clients can open their requests: `ticket_received` and `ticket_reply` then carry a link, so `desk_mail_for` and the layouts change together; and the assignee is told when the client writes.
 - **SD-2**: working hours, targets, plans, escalation, Home items, red on the clock line, closing resolved requests by themselves. **SD-3**: canned replies and articles. **SD-4**: time, ratings, the monthly report.
 - **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
 - A client's requests on the client's own page.

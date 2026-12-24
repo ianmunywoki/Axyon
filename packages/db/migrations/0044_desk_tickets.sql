@@ -9,6 +9,8 @@
 --   * Events are the record of every status move, assignment and edit. Triggers write them; nobody else
 --     can, and nobody changes or removes one.
 --   * Files on requests and messages: the foreign keys and the rules 0030 left for this part.
+--   * Email to a request's contact (received, reply), queued only by writing the request or the reply
+--     and saying exactly that, and a notice to whoever is given a request.
 --   * The `desk` area, the standard Support agent role, and view for the Project manager.
 --
 -- Columns that later parts fill (targets and escalation in SD-2, the project for time in SD-4, who
@@ -49,7 +51,7 @@ create table tickets (
                                                  and not has_hidden_characters(subject)),
   -- What was asked, as it was asked: plain text, never changed.
   description            text check (description is null or (length(btrim(description)) > 0 and length(description) <= 10000
-                                                             and description !~ '[\u0001-\u0008\u000B-\u001F\u007F]'
+                                                             and description !~ '[\u0001-\u0008\u000B-\u001F\u007F-\u009F]'
                                                              and not has_hidden_characters(description))),
   source                 text not null default 'staff' check (source in ('staff', 'portal', 'email')),
   priority               text not null default 'normal' check (priority in ('low', 'normal', 'high', 'urgent')),
@@ -104,7 +106,7 @@ create table ticket_messages (
   kind                   text not null check (kind in ('reply', 'note', 'client', 'system')),
   -- Empty once the message is removed: the words move to ticket_removed_words.
   body                   text check (body is null or (length(btrim(body)) > 0 and length(body) <= 10000
-                                                      and body !~ '[\u0001-\u0008\u000B-\u001F\u007F]' and not has_hidden_characters(body))),
+                                                      and body !~ '[\u0001-\u0008\u000B-\u001F\u007F-\u009F]' and not has_hidden_characters(body))),
   author_user_id         uuid references users(id),
   author_portal_user_id  uuid,
   created_at             timestamptz not null default now(),
@@ -583,6 +585,223 @@ language sql stable as $$
     else false
   end
 $$;
+
+-- --------------------------------------------------------- email and notices
+--
+-- Two emails go to the person at the client whom a request names: that it was received, and each reply.
+-- Writing the request or the reply is what allows its email, whoever wrote it, and nothing else does:
+-- message_kinds stays as 0031 left it, so no grant lets anyone queue one by hand. The database works
+-- out the address, the subject and the text itself, and takes a message only if it says exactly that.
+-- A staff note has no row here, so nothing can be queued for one.
+
+-- One line as a message carries it: control characters are spaces, no outer spaces of any kind, and
+-- never the mark that stands for a token.
+create or replace function desk_mail_line(p text) returns text
+language sql immutable as $$
+  select replace(regexp_replace(regexp_replace(p, '[\u0001-\u001F\u007F-\u009F\u2028\u2029]+', ' ', 'g'),
+                 '^[\u0020\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\uFEFF]+|[\u0020\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\uFEFF]+$', '', 'g'),
+                 '[[axyon:secret]]', '[axyon:secret]')
+$$;
+
+/**
+ * The email that goes with a request or a reply the signed-in person has written in this very
+ * transaction (now() is its start, and nobody can write created_at): to whom, and what it says. No row
+ * for anything else: a note, a client's words, somebody else's reply, an older one, or a request whose
+ * contact has no usable address. The words are those of mail/layouts.ts; desk-mail.test.ts holds the
+ * two together. Runs as the caller, under the policies on requests.
+ */
+create or replace function desk_mail_for(p_kind text, p_type text, p_id uuid)
+returns table (to_address text, to_name text, number text, title text, author text, reply text, subject text, body text)
+language sql stable as $$
+  with company as (
+    select desk_mail_line(coalesce(c.trading_name, c.legal_name)) as name from companies c where c.id = app_company_id()
+  ), about as (
+    select t.contact_id, t.client_id, t.number, desk_mail_line(t.subject) as title, null::text as author, null::text as reply
+      from tickets t
+     where p_kind = 'ticket_received' and p_type = 'ticket' and t.id = p_id and t.created_by = app_user_id() and t.created_at = now()
+    union all
+    select t.contact_id, t.client_id, t.number, desk_mail_line(t.subject), desk_mail_line(u.display_name), replace(m.body, '[[axyon:secret]]', '[axyon:secret]')
+      from ticket_messages m join tickets t on t.id = m.ticket_id join users u on u.id = m.author_user_id
+     where p_kind = 'ticket_reply' and p_type = 'ticket_message' and m.id = p_id and m.kind = 'reply' and m.removed_at is null
+       and m.author_user_id = app_user_id() and m.created_at = now()
+  )
+  select k.email, desk_mail_line(k.name), a.number, a.title, a.author, a.reply,
+         case p_kind when 'ticket_reply' then 'Reply from ' || c.name || ' (' || a.number || '): ' || a.title
+                     else 'We have your message (' || a.number || '): ' || a.title end,
+         case p_kind when 'ticket_reply' then a.author || ' at ' || c.name || ' replied:' || E'\n\n' || a.reply
+                     else 'Thank you. ' || c.name || ' has your message “' || a.title || '”. Its number is ' || a.number || '.' end
+           || E'\n\n' || c.name || E'\nSent with Axyon'
+    from about a cross join company c
+    join client_contacts k on k.id = a.contact_id and k.client_id = a.client_id
+   where k.archived_at is null and mail_address_ok(k.email)
+$$;
+
+-- As in 0031, with one more way to be allowed. Whoever re-creates this next starts from here.
+create or replace function guard_outbound_message() returns trigger
+language plpgsql as $$
+declare
+  k message_kinds%rowtype;
+begin
+  if is_schema_admin() then
+    return new;
+  end if;
+  if new.company_id is distinct from app_company_id() then
+    raise exception 'A message belongs to the company that sends it' using errcode = '42501';
+  end if;
+  select * into k from message_kinds where kind = new.kind;
+  if not found then
+    raise exception 'Axyon sends no such message' using errcode = '23514';
+  end if;
+  if app_user_id() is not null and not app_is_company_owner()
+     and not coalesce(app_can(k.person_module, k.person_action), false)
+     -- New here: the message that goes with a request or reply this person has just written (0044).
+     and not (tg_op = 'INSERT' and exists (select 1 from desk_mail_for(new.kind, new.related_type, new.related_id))) then
+    raise exception 'Your role can''t send this kind of message' using errcode = '42501';
+  end if;
+
+  if tg_op = 'INSERT' then
+    -- What the database can judge of the message itself it does here and in the table's checks: the
+    -- kind and its permission, one plain address, one-line names and subject, lengths, plain text.
+    -- Whether the address is one the company knows is for the part whose kind it is (docs/DECISIONS.md).
+    if new.status not in ('draft', 'queued') then
+      raise exception 'A message starts as a draft or queued' using errcode = '42501';
+    end if;
+    -- A test goes to the owner who asks for it, at their own address, and to nobody else.
+    if new.kind = 'mail_test' and not (app_is_company_owner() and new.status = 'queued'
+         and exists (select 1 from users u where u.id = app_user_id() and lower(u.email) = lower(new.to_address))) then
+      raise exception 'A test message goes to the company owner''s own address' using errcode = '42501';
+    end if;
+    new.needs_secret := new.secret_sealed is not null;
+    if (k.secret = 'always' and not new.needs_secret) or (k.secret = 'never' and new.needs_secret) then
+      raise exception 'This kind of message % a token', case when k.secret = 'always' then 'needs' else 'never carries' end using errcode = '23514';
+    end if;
+    if new.needs_secret and new.status = 'draft' then
+      raise exception 'A message with a token is queued at once, never kept as a draft' using errcode = '23514';
+    end if;
+    new.created_by := app_user_id();
+    new.created_at := now();
+    new.attempts := 0;
+    new.next_attempt_at := null;
+    new.claimed_until := null;
+    new.claim_token := null;
+    new.last_error := null;
+    new.held_reason := null;
+    new.queued_at := null;
+    new.tried_at := null;
+    new.sent_at := null;
+  else
+    -- What the app's role may do to a message is move it, and only these ways.
+    if (to_jsonb(new) - 'status') is distinct from (to_jsonb(old) - 'status') then
+      raise exception 'A message keeps what it says and who it is for' using errcode = '42501';
+    end if;
+    if new.status = old.status then
+      return new;
+    end if;
+    if not ((new.status = 'queued' and old.status in ('draft', 'held', 'failed'))
+         or (new.status = 'held' and old.status = 'queued')
+         or (new.status = 'cancelled' and old.status in ('draft', 'queued', 'held', 'failed'))) then
+      raise exception 'A message can''t go from % to %', old.status, new.status using errcode = '42501';
+    end if;
+    if old.claimed_until is not null and old.claimed_until > now() then
+      raise exception 'This message is being sent right now' using errcode = '55006';
+    end if;
+    if new.status = 'queued' and (old.needs_secret or new.kind = 'mail_test') then
+      raise exception 'This message is not sent again: ask for a new one' using errcode = '42501';
+    end if;
+    new.held_reason := case when new.status = 'held' then 'person' end;
+    new.claimed_until := null;
+    new.claim_token := null;
+    new.next_attempt_at := null;
+  end if;
+
+  if new.status = 'queued' then
+    new.held_reason := mail_admit(new.kind, new.to_address);
+    if new.held_reason is not null then
+      new.status := 'held';
+    else
+      new.attempts := 0;
+      new.last_error := null;
+      new.queued_at := now();
+      -- The kind's life, or less when the sender says so (a token that ends sooner). Never more.
+      new.send_before := least(case when tg_op = 'INSERT' then new.send_before end, now() + k.life);
+    end if;
+  end if;
+  if new.status <> 'queued' then
+    new.secret_sealed := null;
+  end if;
+  return new;
+end $$;
+
+-- Holds for everyone, the owner and system work included: a request's or a reply's email is the one
+-- worked out above, once. (Runs after outbound_messages_guard: triggers go by name.)
+create or replace function guard_desk_mail() returns trigger
+language plpgsql as $$
+declare
+  d record;
+begin
+  if is_schema_admin() then
+    return new;
+  end if;
+  if tg_op = 'UPDATE' then
+    if new.status = 'queued' and old.status <> 'queued' and new.kind = 'ticket_reply'
+       and not exists (select 1 from ticket_messages m where m.id = new.related_id and m.kind = 'reply' and m.removed_at is null) then
+      raise exception 'That reply was removed, so it is not sent' using errcode = '42501';
+    end if;
+    return new;
+  end if;
+  select * into d from desk_mail_for(new.kind, new.related_type, new.related_id);
+  if not found or new.status = 'draft' or new.to_address is distinct from d.to_address or new.to_name is distinct from d.to_name
+     or new.body_text is distinct from d.body
+     -- A subject over the length a message can carry ends in "…".
+     or not (new.subject = d.subject or (length(new.subject) >= 100 and right(new.subject, 1) = '…' and left(new.subject, -1) = left(d.subject, length(new.subject) - 1))) then
+    raise exception 'This email goes only with the request or reply it is about, as it was written' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+create trigger outbound_messages_ticket before insert or update on outbound_messages for each row
+  when (new.kind in ('ticket_received', 'ticket_reply')) execute function guard_desk_mail();
+create unique index outbound_messages_ticket_once on outbound_messages (company_id, kind, related_id) where kind in ('ticket_received', 'ticket_reply');
+
+-- A removed reply that hasn't gone yet doesn't go. Whoever removes it may not see the outbox, so this runs
+-- with its owner's rights, through 0031's own policy for that; it reads no message and answers nothing.
+create or replace function cancel_removed_reply_mail() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  kept text := coalesce(current_setting('app.mail', true), '');
+begin
+  perform set_config('app.mail', 'on', true);
+  update outbound_messages
+     set status = 'cancelled', held_reason = null, secret_sealed = null, next_attempt_at = null, claimed_until = null, claim_token = null
+   where company_id = new.company_id and kind = 'ticket_reply' and related_id = new.id
+     and status in ('queued', 'held', 'failed') and (claimed_until is null or claimed_until < now());
+  perform set_config('app.mail', kept, true);
+  return null;
+end $$;
+revoke all on function cancel_removed_reply_mail() from public;
+create trigger ticket_messages_cancel_mail after update on ticket_messages for each row
+  when (old.removed_at is null and new.removed_at is not null) execute function cancel_removed_reply_mail();
+
+-- Telling someone that a request is now theirs: only as it is given to them, and only its number.
+-- 0031 forces its policies on the owner too, and none allows writing a kind: lifted for this one row.
+alter table notice_kinds no force row level security;
+insert into notice_kinds (kind, from_people) values ('request_assigned', true);
+alter table notice_kinds force row level security;
+create or replace function guard_request_notice() returns trigger
+language plpgsql as $$
+begin
+  if is_schema_admin() then
+    return new;
+  end if;
+  if not app_can('desk', 'edit') or new.subject_type is distinct from 'ticket' or not exists (
+       select 1 from tickets t
+        where t.id = new.subject_id and t.assignee_id = new.user_id and t.updated_at = now()
+          and new.params = jsonb_build_object('number', t.number)) then
+    raise exception 'This notice goes only to whoever a request has just been given to' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+create trigger notices_request before insert on notices for each row
+  when (new.kind = 'request_assigned') execute function guard_request_notice();
 
 -- ------------------------------------------------- existing companies today
 --

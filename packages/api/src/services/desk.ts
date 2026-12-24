@@ -1,6 +1,9 @@
 import type { Sql } from '../db.js';
+import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, tooMany } from '../errors.js';
 import { audit, lockCompany } from './books.js';
+import { queueMessage } from './messages.js';
+import { notify } from './notices.js';
 import { assertCan, type Actor } from './permissions.js';
 import { isUuid } from './validate.js';
 
@@ -54,7 +57,7 @@ function text(value: unknown, label: string): string | null {
   // Refused before the clean-up reads it.
   if (value.length > TEXT_MAX * 2) throw badRequest('TOO_LONG', `${label} is too long (keep it under 10,000 characters)`);
   // eslint-disable-next-line no-control-regex
-  const s = value.replace(HIDDEN, '').replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+  const s = value.replace(HIDDEN, '').replace(/\r\n?|[\u0085\u2028\u2029]/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '').trim();
   if (s.length > TEXT_MAX) throw badRequest('TOO_LONG', `${label} is too long (keep it under 10,000 characters)`);
   return s || null;
 }
@@ -78,7 +81,7 @@ const assigneeId = (v: unknown) => optionalId(v, 'INVALID_ASSIGNEE', 'Choose som
 interface Row {
   id: string; number: string; subject: string; description: string | null; source: 'staff' | 'portal' | 'email'; priority: Priority; status: TicketStatus;
   client_id: string | null; client_name: string | null; contact_id: string | null; contact_name: string | null; contact_job: string | null;
-  contact_email: string | null; contact_phone: string | null; assignee_id: string | null; assignee_name: string | null;
+  contact_email: string | null; contact_phone: string | null; emails: boolean | null; assignee_id: string | null; assignee_name: string | null;
   group_name: string | null; category: string | null; created_by: string | null; raised_by: string | null;
   merged_into: string | null; merged_number: string | null; opened_at: Date; first_responded_at: Date | null; resolved_at: Date | null; closed_at: Date | null;
 }
@@ -86,6 +89,7 @@ interface Row {
 const SELECT = `
   select t.id, t.number, t.subject, t.description, t.source, t.priority, t.status, t.client_id, c.name as client_name,
          t.contact_id, k.name as contact_name, k.job_title as contact_job, k.email as contact_email, k.phone as contact_phone,
+         (k.archived_at is null and mail_address_ok(k.email)) as emails,
          t.assignee_id, a.display_name as assignee_name, t.group_name, t.category, t.created_by, r.display_name as raised_by,
          t.merged_into, m.number as merged_number, t.opened_at, t.first_responded_at, t.resolved_at, t.closed_at
     from tickets t
@@ -220,7 +224,7 @@ export async function getRequest(sql: Sql, actor: Actor, id: string) {
     })),
     events: events.map((e) => ({ kind: e.kind, field: e.field, from: e.from_value, to: e.to_value, by: e.actor_id ? (e.actor ?? 'Someone who has left') : null, at: iso(e.at)! })),
     moves: canEdit ? MOVES[r.status] : [],
-    can: { answer: open && answers(actor, r), edit: open && canEdit, removeMessages: canEdit, openClient: actor.can('clients', 'view') },
+    can: { answer: open && answers(actor, r), edit: open && canEdit, removeMessages: canEdit, email: Boolean(r.emails), openClient: actor.can('clients', 'view') },
   };
 }
 
@@ -244,6 +248,37 @@ async function checkAssignee(sql: Sql, id: string) {
   if (!rows[0]) throw badRequest('INVALID_ASSIGNEE', 'Choose someone active in the company');
 }
 
+// ------------------------------------------------------- email and notices
+
+/** Whether an email went into the outbox: `queued`, `held` (email is off, or a limit is reached), or null: the request names nobody with an address. */
+export type RequestMail = 'queued' | 'held' | null;
+
+/**
+ * Email a request's contact about what this person has just written: the request, or one reply. The
+ * database says to whom and with what words (desk_mail_for, 0044), and takes nothing else; for a staff
+ * note it has nothing to say. Needs the company's lock, which the caller already holds.
+ */
+async function tellContact(sql: Sql, deps: Deps, kind: 'ticket_received' | 'ticket_reply', id: string): Promise<RequestMail> {
+  const type = kind === 'ticket_reply' ? 'ticket_message' : 'ticket';
+  const { rows } = await sql.query<{ to_address: string; to_name: string; number: string; title: string; author: string | null; reply: string | null }>(
+    `select to_address, to_name, number, title, author, reply from desk_mail_for($1, $2, $3::uuid)`, [kind, type, id]);
+  const m = rows[0];
+  if (!m) return null;
+  const { status } = await queueMessage(sql, deps, {
+    kind, to: { address: m.to_address, name: m.to_name }, related: { type, id },
+    params: { number: m.number, title: m.title, ...(kind === 'ticket_reply' ? { author: m.author!, reply: m.reply! } : {}) },
+  });
+  return status === 'held' ? 'held' : 'queued';
+}
+
+/** Tell someone a request is now theirs. Nobody is told what they did themselves. */
+async function tellAssignee(sql: Sql, actor: Actor, request: { id: string; number: string }, assignee: string | null) {
+  if (assignee && assignee !== actor.userId) await notify(sql, { userId: assignee, kind: 'request_assigned', subject: { type: 'ticket', id: request.id }, params: { number: request.number } });
+}
+
+/** `quiet`: nobody is emailed or told (sample data). */
+export interface Telling { quiet?: boolean }
+
 // ------------------------------------------------------------------ writes
 
 export interface RequestInput {
@@ -258,7 +293,7 @@ export interface RequestInput {
 }
 
 /** Raise a request. The number and the time are the database's. */
-export async function createRequest(sql: Sql, actor: Actor, input: RequestInput) {
+export async function createRequest(sql: Sql, deps: Deps, actor: Actor, input: RequestInput, { quiet }: Telling = {}) {
   assertCan(actor, 'desk', 'create');
   const i = input ?? {};
   const assignee = assigneeId(i.assigneeId);
@@ -287,7 +322,9 @@ export async function createRequest(sql: Sql, actor: Actor, input: RequestInput)
   const id = row!.id;
   const made = await getRequest(sql, actor, id);
   await audit(sql, actor, 'request.raised', 'ticket', id, { number: made.request.number, priority, clientId: client, assigneeId: assignee });
-  return made;
+  const mail = quiet ? null : await tellContact(sql, deps, 'ticket_received', id);
+  if (!quiet) await tellAssignee(sql, actor, made.request, assignee);
+  return { ...made, mail };
 }
 
 /** Change a request's details. What is left out keeps its value; what was asked (the description) never changes. */
@@ -323,7 +360,7 @@ export async function updateRequest(sql: Sql, actor: Actor, id: string, input: R
 }
 
 /** Give a request to someone, or to nobody. */
-export async function assignRequest(sql: Sql, actor: Actor, id: string, input: { assigneeId?: unknown }) {
+export async function assignRequest(sql: Sql, actor: Actor, id: string, input: { assigneeId?: unknown }, { quiet }: Telling = {}) {
   assertCan(actor, 'desk', 'edit');
   if (input?.assigneeId === undefined) throw badRequest('INVALID_ASSIGNEE', 'Choose someone from the list');
   const to = assigneeId(input.assigneeId);
@@ -336,6 +373,7 @@ export async function assignRequest(sql: Sql, actor: Actor, id: string, input: {
     }
     await sql.query(`update tickets set assignee_id = $2::uuid where id = $1::uuid`, [r.id, to]);
     await audit(sql, actor, 'request.assigned', 'ticket', r.id, { number: r.number, from: r.assignee_id, to });
+    if (!quiet) await tellAssignee(sql, actor, r, to);
   }
   return getRequest(sql, actor, r.id);
 }
@@ -370,9 +408,15 @@ export async function mergeRequest(sql: Sql, actor: Actor, id: string, input: { 
 }
 
 /** Answer the client, or leave a note for staff. The first reply opens a new request (in the database). */
-export async function addMessage(sql: Sql, actor: Actor, id: string, input: { kind?: unknown; body?: unknown }) {
-  const r = await ticketRow(sql, id, true);
-  if (!answers(actor, r)) throw forbidden('You can see this request but not answer it. Ask for it to be assigned to you.');
+export async function addMessage(sql: Sql, deps: Deps, actor: Actor, id: string, input: { kind?: unknown; body?: unknown }, { quiet }: Telling = {}) {
+  const mayAnswer = (x: Row) => {
+    if (!answers(actor, x)) throw forbidden('You can see this request but not answer it. Ask for it to be assigned to you.');
+    return x;
+  };
+  mayAnswer(await ticketRow(sql, id));
+  // The company's lock (a reply's email needs it) before the request's own, as everywhere, so two people can't wait for each other.
+  await lockCompany(sql, actor.companyId);
+  const r = mayAnswer(await ticketRow(sql, id, true));
   // No default: a note sent as a reply by mistake can't be taken back.
   const kind = input?.kind;
   if (kind !== 'reply' && kind !== 'note') throw badRequest('INVALID_KIND', 'Say whether this is a reply to the client or a note for staff');
@@ -386,7 +430,8 @@ export async function addMessage(sql: Sql, actor: Actor, id: string, input: { ki
   const messageId = row!.id;
   // The kind, never the words.
   await audit(sql, actor, kind === 'reply' ? 'request.replied' : 'request.noted', 'ticket', r.id, { number: r.number, messageId });
-  return { messageId, ...(await getRequest(sql, actor, r.id)) };
+  const mail = kind === 'reply' && !quiet ? await tellContact(sql, deps, 'ticket_reply', messageId) : null;
+  return { messageId, mail, ...(await getRequest(sql, actor, r.id)) };
 }
 
 /** Take a message out of the conversation, and its files with it. Its place, author and time stay. */

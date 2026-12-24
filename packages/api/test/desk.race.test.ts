@@ -12,7 +12,7 @@ describe.skipIf(!RACE_PG_URL)('the help desk, used by several at once', () => {
   let companyId: string;
   let userId: string;
   const act = <T>(fn: (sql: Sql, a: Actor) => Promise<T>) => db.deps.db.run('axyon_app', { companyId, userId }, async (sql) => fn(sql, await loadActor(sql, companyId, userId)));
-  const raise = (subject = 'x') => act((sql, a) => createRequest(sql, a, { subject })).then((r) => r.request);
+  const raise = (subject = 'x') => act((sql, a) => createRequest(sql, db.deps, a, { subject })).then((r) => r.request);
   const older = () => db.pool.query(`update tickets set created_at = created_at - interval '2 hours'`);
 
   beforeAll(async () => {
@@ -44,13 +44,36 @@ describe.skipIf(!RACE_PG_URL)('the help desk, used by several at once', () => {
       const r = await raise();
       const results = await Promise.allSettled([
         act((sql, a) => moveRequest(sql, a, r.id, { status: 'closed' })),
-        ...[1, 2, 3].map((n) => act((sql, a) => addMessage(sql, a, r.id, { kind: 'reply', body: `Reply ${n}` }))),
+        ...[1, 2, 3].map((n) => act((sql, a) => addMessage(sql, db.deps, a, r.id, { kind: 'reply', body: `Reply ${n}` }))),
       ]);
       for (const x of results) if (x.status === 'rejected') expect(x.reason).toMatchObject({ code: 'REQUEST_CLOSED' });
       const seen = await act((sql, a) => getRequest(sql, a, r.id));
       expect(seen.request.status).toBe('closed');
       expect(seen.messages).toHaveLength(results.slice(1).filter((x) => x.status === 'fulfilled').length);
     }
+    await older();
+  });
+
+  it('answers, raises and merges at once without anyone waiting for ever, and emails each reply once', async () => {
+    // With email off each message is still written, held: the locks are the same.
+    const { client, contact } = await act(async (sql) => {
+      const { rows: [c] } = await sql.query<{ id: string }>(`insert into clients (company_id, name, contact_name, email, created_by) values ($1, 'Kilima', 'Grace', 'grace@kilima.co.ke', $2) returning id`, [companyId, userId]);
+      const { rows: [k] } = await sql.query<{ id: string }>(`select id from client_contacts where client_id = $1`, [c!.id]);
+      return { client: c!.id, contact: k!.id };
+    });
+    const mine = () => act((sql, a) => createRequest(sql, db.deps, a, { subject: 'x', clientId: client, contactId: contact })).then((r) => r.request);
+    for (let i = 0; i < 4; i++) {
+      const [a, b] = [await mine(), await mine()];
+      const results = await Promise.allSettled([
+        ...[1, 2, 3].map((n) => act((sql, x) => addMessage(sql, db.deps, x, a.id, { kind: 'reply', body: `R${n}` }))),
+        act((sql, x) => mergeRequest(sql, x, a.id, { into: b.id })), act((sql, x) => addMessage(sql, db.deps, x, b.id, { kind: 'reply', body: 'B' })), mine(),
+      ]);
+      for (const r of results) if (r.status === 'rejected') expect(r.reason).toMatchObject({ code: 'REQUEST_CLOSED' });
+    }
+    const { rows: [n] } = await db.pool.query(`select (select count(*)::int from ticket_messages m join tickets t on t.id = m.ticket_id where t.contact_id is not null) as replies, (select count(*)::int from outbound_messages where kind = 'ticket_reply') as emails,
+      (select count(*)::int from tickets where contact_id is not null) as requests, (select count(*)::int from outbound_messages where kind = 'ticket_received') as received`);
+    expect(n.emails).toBe(n.replies);
+    expect(n.received).toBe(n.requests);
     await older();
   });
 

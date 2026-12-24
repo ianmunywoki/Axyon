@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ageWords, eventWords, moveWords, summary, textParts, type RequestEvent } from '@/lib/desk';
+import { ageWords, eventWords, mailWords, moveWords, summary, textParts, type RequestEvent } from '@/lib/desk';
 import { layoutClockLine, spanFor } from '@/lib/viz/clockLine';
 
 // The help desk's words, its picture's layout, and what becomes of text a client wrote.
@@ -39,6 +39,11 @@ describe('the words', () => {
     expect(eventWords(event({ kind: 'something later' }))).toBe('updated it');
     expect(eventWords(event({ from: 'constructor', to: 'closed' }))).toBe('moved it from another status to closed');
     expect([moveWords('resolved', 'open'), moveWords('new', 'open'), moveWords('open', 'closed')]).toEqual(['Reopen', 'Open', 'Close']);
+  });
+
+  it('says plainly whether a reply was emailed', () => {
+    expect(mailWords('queued', 'Grace')).toBe('Saved, and on its way to Grace by email.');
+    for (const m of ['held', null] as const) expect(mailWords(m, 'Grace')).toMatch(/^Saved.*tell the client yourself\.$/i);
   });
 
   it('counts what is open and what has had no reply', () => {

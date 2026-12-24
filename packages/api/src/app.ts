@@ -941,7 +941,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   registerConnectionRoutes(app, deps, inCompany);
   registerContactRoutes(app, deps, inCompany);
   // The help desk (routes/desk.ts).
-  registerDeskRoutes(app, inCompany);
+  registerDeskRoutes(app, deps, inCompany);
   registerRoleRoutes(app, deps, inCompany);
   registerPayrollSettingsRoutes(app, deps, inCompany);
   // eTIMS through KRA (routes/etims.ts).

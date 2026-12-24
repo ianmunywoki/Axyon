@@ -16,7 +16,7 @@ import { RequestFields, type RequestForm } from '@/components/RequestFields';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
 import { type Attachment, type AttachmentList, MAX_PER_POST, prepareFile, problemText, uploadFile, viewable } from '@/lib/attachments';
-import { eventWords, moveWords, PRIORITY_WORDS, STATUS_WORDS, textParts, type RequestDetail, type RequestList, type RequestMessage, type RequestStatus } from '@/lib/desk';
+import { eventWords, mailWords, moveWords, PRIORITY_WORDS, STATUS_WORDS, textParts, type RequestDetail, type RequestList, type RequestMessage, type RequestStatus } from '@/lib/desk';
 import { useApi } from '@/lib/useApi';
 
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -123,7 +123,7 @@ export default function RequestPage() {
                 </li>
               ))}
             </ol>
-            {can.answer && <Composer companyId={companyId} path={path} onSent={(d) => { setProblem(null); setData(d); }} onFiles={reloadFiles} />}
+            {can.answer && <Composer companyId={companyId} path={path} emails={can.email ? r.contact?.name ?? 'the client' : null} onSent={(d) => { setProblem(null); setData(d); }} onFiles={reloadFiles} />}
             {r.status === 'closed' && <p className="small muted" style={{ margin: 0 }}>This request is closed, so nothing more is written here. If something new comes up, raise a new request.</p>}
           </section>
 
@@ -187,7 +187,7 @@ export default function RequestPage() {
           onCancel={() => setAsking(null)} onConfirm={async () => { await post('/status', { status: 'closed' }); setAsking(null); }} />
       )}
       {asking?.kind === 'remove' && (
-        <ConfirmDialog danger title="Remove this message?" body="Its words and files go from the conversation for everyone. That it was here, who wrote it and who removed it stay." confirm="Remove"
+        <ConfirmDialog danger title="Remove this message?" body="Its words and files go from the conversation for everyone. An email that has already gone can’t be called back. That it was here, who wrote it and who removed it stay." confirm="Remove"
           onCancel={() => setAsking(null)} onConfirm={async () => { if (await post(`/messages/${asking.message.id}/remove`, {})) reloadFiles(); setAsking(null); }} />
       )}
       {viewing && <FileViewer companyId={companyId} files={viewing.files} index={viewing.index} onIndex={(index) => setViewing({ ...viewing, index })} onClose={() => setViewing(null)} />}
@@ -199,12 +199,13 @@ export default function RequestPage() {
  * Write a reply or a staff note. The two look different and the button says which is being sent. Files
  * wait here and go up once the message is saved, because they belong to it.
  */
-function Composer({ companyId, path, onSent, onFiles }: { companyId: string; path: string; onSent: (d: RequestDetail) => void; onFiles: () => void }) {
+function Composer({ companyId, path, emails, onSent, onFiles }: { companyId: string; path: string; /** Who a reply is emailed to. */ emails: string | null; onSent: (d: RequestDetail) => void; onFiles: () => void }) {
   const [kind, setKind] = useState<'reply' | 'note'>('reply');
   const [text, setText] = useState('');
   const [picked, setPicked] = useState<{ key: number; file: File; pasted: boolean }[]>([]);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
   const seq = useRef(0);
   const add = (files: File[], pasted = false) => {
     if (picked.length + files.length > MAX_PER_POST) setProblem(`A message can carry up to ${MAX_PER_POST} files.`);
@@ -216,14 +217,16 @@ function Composer({ companyId, path, onSent, onFiles }: { companyId: string; pat
     if (!text.trim()) return setProblem('Write something first.');
     setBusy(true);
     setProblem(null);
+    setSaved(null);
     try {
-      const saved = await api<RequestDetail & { messageId: string }>(`${path}/messages`, { method: 'POST', body: { kind, body: text } });
-      onSent(saved);
+      const sent = await api<RequestDetail & { messageId: string; mail: 'queued' | 'held' | null }>(`${path}/messages`, { method: 'POST', body: { kind, body: text } });
+      onSent(sent);
+      if (kind === 'reply') setSaved(mailWords(sent.mail, emails));
       setText('');
       const failed: string[] = [];
       for (const p of picked) {
         try {
-          await uploadFile(companyId, { on: 'ticket_message', id: saved.messageId }, await prepareFile(p.file, p.pasted), () => undefined).done;
+          await uploadFile(companyId, { on: 'ticket_message', id: sent.messageId }, await prepareFile(p.file, p.pasted), () => undefined).done;
         } catch (err) {
           failed.push(`${p.file.name}: ${problemText(err)}`);
         }
@@ -254,8 +257,9 @@ function Composer({ companyId, path, onSent, onFiles }: { companyId: string; pat
         </ul>
       )}
       <ErrorNote message={problem} />
+      {saved && <p className="small" role="status" style={{ margin: 0 }}>{saved}</p>}
       <div className="desk-composer-foot">
-        <span className="small muted">{kind === 'reply' ? 'Axyon doesn’t send replies by email yet, so tell the client yourself too.' : 'Clients never see staff notes.'}</span>
+        <span className="small muted">{kind === 'reply' ? emails ? `Emailed to ${emails} if your company’s email is on. Files stay here.` : 'This request names nobody with an email address, so tell the client yourself.' : 'Clients never see staff notes.'}</span>
         <div className="row" style={{ gap: 8 }}>
           <AttachButton onFiles={(f) => add(f)} compact disabled={busy} />
           <button className="btn btn-primary btn-sm" disabled={busy}>{busy ? 'Saving…' : kind === 'reply' ? 'Save reply' : 'Save staff note'}</button>
