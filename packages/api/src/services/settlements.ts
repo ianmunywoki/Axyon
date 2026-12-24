@@ -282,7 +282,7 @@ async function takeIn(deps: Deps, companyId: string, s: PaystackSettlement, char
     const locked = await lockedThrough(sql);
     const entryDate = (locked && day <= locked) || day < verdict.newest ? today : day;
     // Prepared in the owner's name with no person set, as every payment a provider confirmed is.
-    const system: Actor = { userId: to[0].owner, companyId, can: () => true, granted: [], isOwner: false, canBrand: false };
+    const system: Actor = { userId: to[0].owner, companyId, can: () => true, granted: [], isOwner: false, canBrand: false, holdsGoods: false };
     await writeParts(sql, companyId, id, verdict.parts);
     const entryId = await postEntry(sql, deps, await ledgerFor(sql, companyId), system, paystackSettlementEntry({
       id, reference: s.id, date: entryDate, gross: s.processed!, fee: s.fees!, net: s.effective!, payoutAccount: to[0].ledger_account, preparedBy: to[0].owner,
