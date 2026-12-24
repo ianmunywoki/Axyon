@@ -342,3 +342,43 @@ describe('the same fault, looked for in every document the guard trusts', () => 
     expect((await credit(40_001))?.code).toBe('23514');
   });
 });
+
+describe('the Lows that are closed here', () => {
+  it('L1: a reserved limit key is not proposed by SQL, shown, or co-signed', async () => {
+    const propose = `insert into approval_limit_changes (id, company_id, key, from_minor, to_minor, reason, proposed_by) values ($1, $2, $3, 500000, 90000000, 'By hand', $4)`;
+    for (const key of ['fx_writeoff', 'bank_charge_kept', 'purchase_order']) {
+      expect((await sql(accountant.id, propose, [randomUUID(), A.companyId, key, accountant.id]))?.message, key).toBe('That limit is not in use yet');
+    }
+    // One that is there all the same (written by the schema's owner) is off the page and can't be co-signed through the API.
+    const id = randomUUID();
+    await kit.pg.query(propose, [id, A.companyId, 'fx_writeoff', accountant.id]);
+    const page = await A.c.get(`${base}/approval-limits`);
+    expect(page.body.pending.map((c: { key: string }) => c.key)).not.toContain('fx_writeoff');
+    expect((await A.c.post(`${base}/approval-limits/changes/${id}/decision`, { approve: true })).status).toBe(404);
+    const applied = await attempt(A.userId, async (q) => {
+      await q(`update approval_limit_changes set status = 'applied', decided_by = $2, decided_at = now() where id = $1`, [id, A.userId]);
+      await q(`insert into approval_limits (company_id, key, amount_minor) values ($1, 'fx_writeoff', 90000000)`, [A.companyId]);
+    });
+    expect(applied?.message).toBe('That limit is not in use yet');
+    // A limit in use is proposed as before.
+    expect((await accountant.c.post(`${base}/approval-limits/petty_cash/changes`, { amount: 600_000, reason: 'Fuel costs more' })).status).toBe(201);
+  });
+
+  it('L2: the books are locked only through days that have passed, and the current month only by the owner', async () => {
+    const lock = `insert into period_locks (company_id, locked_through, locked_by) values ($1, $2::date, $3)
+                  on conflict (company_id) do update set locked_through = excluded.locked_through, locked_by = excluded.locked_by, locked_at = now()`;
+    const { today, month, last } = await one<{ today: string; month: string; last: string }>(
+      `select (now() + interval '3 hours')::date::text as today, date_trunc('month', now() + interval '3 hours')::date::text as month,
+              (date_trunc('month', now() + interval '3 hours') - interval '1 day')::date::text as last`);
+    // The reviewer's: a partner on the Owner role (reports:approve), years ahead; and today.
+    expect((await sql(partner.id, lock, [A.companyId, '2031-12-31', partner.id]))?.message).toBe('Only dates that have passed can be locked');
+    expect((await sql(A.userId, lock, [A.companyId, '2031-12-31', A.userId]))?.message).toBe('Only dates that have passed can be locked');
+    expect((await sql(partner.id, lock, [A.companyId, today, partner.id]))?.message).toBe('Only the company owner can lock the current month');
+    expect((await sql(partner.id, lock, [A.companyId, month, partner.id]))?.message).toBe('Only the company owner can lock the current month');
+    // Through the end of last month a partner may, and the owner through today.
+    expect(await sql(partner.id, lock, [A.companyId, '2026-10-31', partner.id])).toBeNull();
+    expect(last >= '2026-10-31').toBe(true);
+    expect(await sql(A.userId, lock, [A.companyId, today, A.userId])).toBeNull();
+    expect(await sql(A.userId, `update period_locks set locked_through = '2026-09-30', locked_by = $2, locked_at = now() where company_id = $1`, [A.companyId, A.userId])).toBeNull();
+  });
+});

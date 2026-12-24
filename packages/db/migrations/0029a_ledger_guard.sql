@@ -130,10 +130,11 @@ create index capitalised_bill_lines_entry on capitalised_bill_lines (company_id,
 -- shared lock on its company's period until its transaction ends, and moving the period lock
 -- (guard_period_lock, below) takes the same lock alone: it waits for postings under way, and a
 -- posting that waited for it reads the lock again here. Postings never wait for each other.
--- (The two-number advisory lock is a space of its own: lockCompany in the API uses the one-number kind.)
-create or replace function journal_period_key(p_company uuid) returns integer
+-- (A 64-bit key of its own, so two companies do not share one: lockCompany in the API hashes the
+-- company's id alone, this hashes it with a prefix.)
+create or replace function journal_period_key(p_company uuid) returns bigint
 language sql immutable as $$
-  select hashtext(p_company::text)
+  select hashtextextended('period:' || p_company::text, 0)
 $$;
 
 create or replace function guard_journal_entry_insert() returns trigger
@@ -141,7 +142,7 @@ language plpgsql set search_path = public, pg_temp as $$
 declare
   locked date;
 begin
-  perform pg_advisory_xact_lock_shared(29, journal_period_key(new.company_id));
+  perform pg_advisory_xact_lock_shared(journal_period_key(new.company_id));
   select p.locked_through into locked from period_locks p where p.company_id = new.company_id;
   if locked is not null and new.entry_date <= locked then
     raise exception 'Axyon: the books are locked through %', locked using errcode = 'P0003';
@@ -1069,7 +1070,7 @@ language plpgsql set search_path = public, pg_temp as $$
 begin
   -- Alone with the period: postings under way finish first, and those that follow read this lock
   -- (guard_journal_entry_insert). For every role.
-  perform pg_advisory_xact_lock(29, journal_period_key(new.company_id));
+  perform pg_advisory_xact_lock(journal_period_key(new.company_id));
   if is_schema_admin() then
     return new;
   end if;
@@ -1082,6 +1083,12 @@ begin
     end if;
   elsif not app_can('reports', 'approve') then
     raise exception 'Your role does not allow locking the books' using errcode = '42501';
+  -- Review of pull request 59, L2, as the API has it: only days that have passed (in Kenya), and
+  -- the current month only by the company's owner.
+  elsif new.locked_through > ((now() at time zone 'UTC') + interval '3 hours')::date then
+    raise exception 'Only dates that have passed can be locked' using errcode = '23514';
+  elsif new.locked_through >= date_trunc('month', (now() at time zone 'UTC') + interval '3 hours')::date and not app_is_company_owner() then
+    raise exception 'Only the company owner can lock the current month' using errcode = '42501';
   end if;
   return new;
 end $$;
@@ -1388,6 +1395,28 @@ alter table approval_limits add constraint approval_limits_key_check check (key 
 alter table approval_limit_changes drop constraint approval_limit_changes_key_check;
 alter table approval_limit_changes add constraint approval_limit_changes_key_check check (key in
   ('journal', 'stock_adjustment', 'asset_capitalisation', 'petty_cash', 'purchase_order', 'bank_charge_kept', 'fx_writeoff'));
+
+-- A reserved key is not proposed (review of pull request 59, L1: by SQL a pending change to
+-- `fx_writeoff` was written, shown on the page and co-signed through the API). The list is this
+-- function: the migration that switches a key on re-creates it without that key.
+create or replace function approval_limit_reserved_keys() returns text[]
+language sql immutable as $$
+  select array['purchase_order', 'bank_charge_kept', 'fx_writeoff']
+$$;
+
+create or replace function guard_reserved_limit_key() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if new.key = any (approval_limit_reserved_keys()) and not is_schema_admin() then
+    raise exception 'That limit is not in use yet' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+create trigger approval_limit_changes_in_use before insert on approval_limit_changes
+  for each row execute function guard_reserved_limit_key();
+create trigger approval_limits_in_use before insert or update on approval_limits
+  for each row execute function guard_reserved_limit_key();
 
 -- Each company's own amount is carried across as it stands. A company that never set one has no
 -- row in petty_cash_policy and keeps Axyon's KES 5,000 (app_petty_cash_limit, DEFAULT_LIMITS).

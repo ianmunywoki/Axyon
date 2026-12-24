@@ -106,7 +106,9 @@ export async function listLimits(sql: Sql, actor: Actor) {
   if (!canSee(actor)) throw forbidden('Your role does not allow you to see approval limits. Ask your company admin.');
   const limits = [];
   for (const key of await limitsInUse(sql)) limits.push({ key, amount: await approvalLimit(sql, key), recommended: defaultLimit(key) });
-  const { rows } = await sql.query<ChangeRow>(`${CHANGE_SELECT} order by c.proposed_at desc limit 25`);
+  // Only limits in use: a change to a reserved key can't be written (0029a), and one that somehow exists is not shown.
+  const inUse = (await limitsInUse(sql)) as readonly string[];
+  const { rows } = await sql.query<ChangeRow>(`${CHANGE_SELECT} where c.key = any($1::text[]) order by c.proposed_at desc limit 25`, [inUse]);
   const changes = rows.map((r) => changeOut(r, actor));
   return {
     limits,
@@ -171,6 +173,7 @@ export async function decideLimitChange(sql: Sql, actor: Actor, id: string, inpu
   const note = optionalText(input.note, 300, 'Note');
   await lockCompany(sql, actor.companyId);
   const c = await changeFor(sql, id);
+  if (!((await limitsInUse(sql)) as readonly string[]).includes(c.key)) throw notFound('Limit change');
   if (c.status !== 'pending') throw conflict('ALREADY_DECIDED', 'This change has already been decided');
   if (c.proposed_by === actor.userId) throw forbidden('You proposed this change, so someone else must co-sign it.');
   // Co-signing applies the change to the limit it was proposed against; declining always works
