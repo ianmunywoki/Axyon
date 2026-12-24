@@ -2059,7 +2059,7 @@ The second part of the Help desk (design, section 4). Migration 0045. Decisions 
 
 New: `desk-clock.test.ts` (19), `desk-targets.test.ts` (16, as an ordinary database owner; every refusal also by plain SQL), `upgrade-desk-targets.test.ts` (1, 0045 over a help desk in use). Added to: `desk-mail.test.ts` (3), `desk.test.ts` (1), `desk.race.test.ts` (1: eight workers at once, six plans at once), the access matrix, `sample-data.test.ts`, the web's `desk.test.ts`.
 
-COUNTS45
+The count before and after is in pull request 70, from CI, which ran the full suite. All 17 race tests also passed here, on PostgreSQL 16 with UTF-8.
 
 ### For Ian
 
