@@ -5,7 +5,7 @@ import type { Deps } from './deps.js';
 import { ApiError, unauthorised } from './errors.js';
 import { clientAddress, fastifyTrustProxy, parseTrustProxy } from './security/client-address.js';
 import { rateLimiter } from './security/rate-limiter.js';
-import { changePassword, confirmAuthenticatorReplacement, listSessions, login, logout, myCompanies, passwordStatus, recoveryCodeStatus, regenerateRecoveryCodes, resolveSession, signOutOthers, startAuthenticatorReplacement, startTotpEnrollment, verifyMfa, verifyRecoveryCode, type RequestMeta, type Session } from './services/auth.js';
+import { changePassword, confirmAuthenticatorReplacement, listSessions, login, logout, mayKeepPlaces, myCompanies, passwordStatus, recoveryCodeStatus, regenerateRecoveryCodes, resolveSession, signOutOthers, startAuthenticatorReplacement, startTotpEnrollment, verifyMfa, verifyRecoveryCode, type RequestMeta, type Session } from './services/auth.js';
 import { homeSummary } from './services/home.js';
 import { getBackground, getDetails, getLogo, getLook, removeBackground, removeLogo, setBackground, setLogo, updateDetails, updateLook } from './services/settings.js';
 import { getBrandControl, getLetterhead, letterheadImage, listMembers, removeLetterhead, saveLetterhead, setBrandManager } from './services/brand.js';
@@ -234,7 +234,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   app.addHook('onRequest', async (req) => {
     req.session = await resolveSession(deps, tokenFrom(req));
-    if (req.session?.mfaPassed) deps.signInThrottle.signedInFrom(clientAddress(req.ip));
+    if (!req.session?.mfaPassed) return;
+    const client = clientAddress(req.ip);
+    if (!deps.signInThrottle.notedLately(client) && (await mayKeepPlaces(deps, req.session))) deps.signInThrottle.signedInFrom(client);
   });
 
   // Uploads and reports are the costly requests a signed-in person can repeat (Gate 1, A3): each
@@ -273,6 +275,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof ApiError) {
+      // Something of ours went wrong behind an ordinary answer: the log says what, the answer doesn't.
+      if (err.cause) req.log.error(err.cause);
       return reply.status(err.status).send({ error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
     }
     // The database's own brand-control check (see migrations/0004) refused the change.

@@ -569,7 +569,7 @@ sudo journalctl -k --since -7d | grep -i "out of memory"     # nothing
 
 Ten connections serve far more than ten people: each is held for one request's few milliseconds. When all are busy, a request waits up to 10 seconds, then fails with an error that is logged.
 
-**Password checks** (`AXYON_PASSWORD_THREADS`, two): each takes about 0.3 seconds of a processor. They have threads of their own, so nothing else waits behind them. Four for each thread may be running or waiting, eight in all, which clears in two to three seconds; anyone after that is told to wait a few seconds and try again. One address may have two of them (an IPv6 /56 counts as one), and two of the eight are kept for signed-in people and for networks someone has been signed in from in the last 30 days, since the API last started. On a server with more processors, raise the number to match them, with the memory.
+**Password checks** (`AXYON_PASSWORD_THREADS`, two): each takes about 0.3 seconds of a processor. They have threads of their own, so nothing else waits behind them. Four for each thread may be running or waiting, eight in all, which clears in two to three seconds; anyone after that is told to wait a few seconds and try again. One address may have two of them (an IPv6 /56 counts as one), and two of the eight are kept for signed-in people and for networks someone has been signed in from in the last 30 days, since the API last started. (On an open deployment, only people whose company has been here a week count, so a stranger can't sign up and take them.) Nobody waits more than ten seconds: a check with no answer by then is given up, its thread is replaced, and the person is told to try again. If they keep being told so, see [Sign-in is being flooded](#sign-in-is-being-flooded). On a server with more processors, raise the number to match them, with the memory.
 
 ## Updates and rollback
 
@@ -747,6 +747,7 @@ A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault i
 | Containers healthy | `docker compose ps` on the server, or `docker inspect --format '{{.State.Health.Status}}' axyon-api-1` | anything not healthy |
 | Backups ran | `BACKUP_PING_URL` (dead man's switch) and `OnFailure` alerts | no ping for 26 hours, or any failure |
 | Restarts | `docker inspect -f '{{.RestartCount}} {{.State.OOMKilled}}'` for each container, every few minutes | the count goes up. A container that reached its memory ceiling is started again by itself, and the API then forgets its sign-in and request limits |
+| Sign-in flood | `dc logs --since 10m api \| grep -c '"url":"/v1/auth/login"'`, every few minutes | far above an ordinary morning (start at 100). See [Sign-in is being flooded](#sign-in-is-being-flooded) |
 | Swap encrypted | `swapon --show=NAME --noheadings` on the server, daily | anything but one `/dev/dm-…` line |
 | Disk | `df -h /var/lib/docker /var/backups` | above 80% |
 | Refused start-ups and warnings | `dc logs api \| grep -E "will not start\|SECURITY WARNING\|MEMORY WARNING\|private or missing client address"` | any |
@@ -779,6 +780,60 @@ sudo deploy/rotate-db-password.sh axyon_owner         # used by the next migrate
 **If someone may have had the disk, or a snapshot of it**: first check that swap was encrypted (`swapon --show`, and `sudo journalctl -u axyon-swap` for every start since). If it was, `/swapfile` tells them nothing once the server has restarted; while it is still running, whoever is root on it can read everything anyway. If it ever wasn't, treat every secret in `deploy/.env` as exposed, and follow the three parts above.
 
 **When the server is given up**: stop the stack, `sudo systemctl disable --now axyon-swap && sudo shred -u /swapfile`, then remove the server's data and its snapshots with the provider's own tools. `deploy/.env`, the signing key and the database are on that disk too, so ask the provider how the disk is wiped, and note the answer.
+
+### Sign-in is being flooded
+
+Someone sends so many wrong sign-ins that every password-check place is taken, and people who sign in from a network Axyon hasn't seen lately are told "Axyon is busy checking other sign-ins. Wait a few seconds and try again." It gives nobody access and shows no data, and people already signed in carry on. **Don't restart the API to clear it**: a restart forgets which networks are familiar (and the sign-in counts), so the office loses the places kept for it until someone still signed in there opens a page.
+
+**1. See it.** On the server:
+
+```bash
+dc logs --no-log-prefix --since 10m api > /tmp/flood.log; chmod 600 /tmp/flood.log     # a copy: a flood soon rolls the log over
+grep -c '"url":"/v1/auth/login"' /tmp/flood.log          # sign-ins tried in ten minutes
+grep -o '"statusCode":[0-9]*' /tmp/flood.log | sort | uniq -c      # 503: told "busy". 401: wrong password. 429: over a limit
+grep -c 'A password check had no answer' /tmp/flood.log  # above 0: the server itself is struggling (free -m, docker stats)
+# Who sends them: IPv4 addresses, then IPv6 networks (/48), the busiest first
+grep '"url":"/v1/auth/login"' /tmp/flood.log | grep -oE '"ip":"[0-9.]+"' | sort | uniq -c | sort -rn | head -30
+grep '"url":"/v1/auth/login"' /tmp/flood.log | grep -oE '"ip":"[0-9a-f]+:[0-9a-f]+:[0-9a-f]+:' | sort | uniq -c | sort -rn | head -30
+```
+
+A flood is hundreds of tries from networks nobody here uses. A few 503s with few sign-ins are only a busy moment.
+
+**2. Block the networks.** First make sure that your own address, the office's and the phone company's your people use are not in what you are about to block. A phone company puts many customers behind one address, so block the smallest range that does it, and prefer the edge (a) for such a range.
+
+(a) At the edge, sign-in only: people on that network can still open an invoice they were sent. In `deploy/caddy/Caddyfile`, just above `@signup`, with your ranges in place of these examples:
+
+```
+	@flood {
+		path /v1/auth/login*
+		remote_ip 203.0.113.0/24 2001:db8:12::/48
+	}
+	respond @flood "Not now" 429
+```
+
+```bash
+dc exec edge caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile     # "Valid configuration"
+dc restart edge                                       # a few seconds' pause. Only the edge: not the API
+```
+
+(b) At the firewall, everything from that network, SSH too. For a network that nobody here needs, or when the edge itself is overloaded:
+
+```bash
+sudo ufw prepend deny from 203.0.113.0/24
+sudo ufw prepend deny from 2001:db8:12::/48
+sudo ufw status numbered                              # they stand above the "allow" lines
+dc restart edge                                       # ends the connections they already have
+```
+
+The provider's own firewall, if it has one that can refuse a range, does the same before the traffic reaches the server.
+
+**3. Check, and undo it later.** Run step 1 again after five minutes, and sign in from a phone that isn't on the office network. New networks may take over: block those too. When it has been quiet for a day, take the block out (`sudo ufw delete deny from 203.0.113.0/24`, or the lines in the Caddyfile and `dc restart edge`), because addresses change hands. Then delete `/tmp/flood.log`: it holds people's addresses.
+
+**If blocking can't keep up** (hundreds of networks, or more traffic than the line carries), the next step is a protection service in front, such as a CDN with a firewall. It would add room to absorb a large flood, a check that a visitor is a person before the sign-in page, and limits for each network, kept somewhere a restart here doesn't touch. It isn't a switch to throw in the middle of an incident:
+
+- It reads everything that passes, passwords and accounts included, in the clear, and perhaps outside Kenya. That is **Ian's decision**, with the adviser's word on data protection.
+- Its addresses replace the visitors'. Caddy needs `trusted_proxies` and `{client_ip}` first ([Client addresses](#client-addresses)), or every visitor counts as one and sign-in shuts for all.
+- Ports 80 and 443 must then be open to its addresses only, or the flood goes round it. The `CAA` record must allow its certificates.
 
 Keep a record: what happened, when, what was done, by whom.
 
@@ -843,7 +898,7 @@ Tick each item, with the date and who checked it.
 - [ ] Uptime check, certificate expiry, backup ping, disk alerts set up.
 - [ ] Container logs shipped off the server.
 - [ ] Who is called when an alert fires, and their number: ____________________.
-- [ ] The people on call know [In an incident](#in-an-incident): ending every session, rotating database passwords.
+- [ ] The people on call know [In an incident](#in-an-incident): ending every session, rotating database passwords, a flood of sign-ins.
 
 **Sign-off**
 - [ ] Independent security review passed.

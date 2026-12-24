@@ -210,6 +210,29 @@ export async function resolveSession(deps: Deps, token: string | undefined): Pro
   });
 }
 
+/** How long a company must have been here before its people count as familiar. */
+const NEWCOMER_MS = 7 * 86_400_000;
+
+/**
+ * Whether this fully signed-in person may use the password-check places kept from strangers, and make
+ * their network familiar (security/throttle.ts; review of 6503564, N3). They must belong to a company
+ * that has been here a week. "Already there when they signed in" would stop nobody: whoever makes a
+ * company can sign out and in again. Where sign-up is closed no stranger can make one, so everyone may,
+ * the owner on the first day included. It is asked only of someone past both steps of sign-in, so a
+ * visitor learns nothing from it about any account.
+ */
+export async function mayKeepPlaces(deps: Deps, session: Session): Promise<boolean> {
+  if (deps.tenancy.ownerEmail) return true;
+  return deps.db.run('axyon_auth', {}, async (sql) => {
+    const { rows } = await sql.query(
+      `select 1 from memberships m join companies c on c.id = m.company_id
+        where m.user_id = $1::uuid and m.status = 'active' and c.created_at <= $2::timestamptz limit 1`,
+      [session.userId, new Date(deps.now().getTime() - NEWCOMER_MS).toISOString()],
+    );
+    return rows.length > 0;
+  });
+}
+
 /** Start authenticator-app setup. Only for an account without MFA yet. */
 export async function startTotpEnrollment(deps: Deps, session: Session): Promise<{ secret: string; otpauthUri: string }> {
   if (session.mfaEnrolled) throw conflict('MFA_ALREADY_ENABLED', 'Two-step sign-in is already set up');
@@ -526,7 +549,7 @@ export async function startAuthenticatorReplacement(
   // Every way on is refused while sign-in is paused, so say so before any slow work (Fable v6 L3).
   await refuseIfPaused(deps, session);
   // The password first, so a wrong one never spends a recovery code.
-  const release = takePasswordCheckSlot(deps.signInThrottle, meta.client ?? clientAddress(meta.ip), true);
+  const release = takePasswordCheckSlot(deps.signInThrottle, meta.client ?? clientAddress(meta.ip), await mayKeepPlaces(deps, session));
   let attempt: Attempt;
   let passwordOk = false;
   try {
@@ -798,7 +821,7 @@ export async function changePassword(
 
   // The new hash is made whether or not the current password is right, so a wrong one is answered
   // after about the same work as a right one. Both hashes run in one password-check slot.
-  const release = takePasswordCheckSlot(deps.signInThrottle, meta.client ?? clientAddress(meta.ip), true);
+  const release = takePasswordCheckSlot(deps.signInThrottle, meta.client ?? clientAddress(meta.ip), await mayKeepPlaces(deps, session));
   let attempt: Attempt;
   let ok = false;
   let newHash: string;
