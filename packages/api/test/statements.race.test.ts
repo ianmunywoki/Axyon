@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Sql } from '../src/db.js';
 import { loadActor, type Actor } from '../src/services/permissions.js';
+import { clientAddress } from '../src/security/client-address.js';
 import { signUp } from '../src/services/onboarding.js';
 import { importStatement, previewStatement, saveStatementProfile, withdrawStatement } from '../src/services/statements.js';
 import { makeRaceDb, RACE_PG_URL, type RaceDb } from './race-kit.js';
@@ -36,7 +37,7 @@ describe.skipIf(!RACE_PG_URL)('statements imported at once', () => {
 
   beforeAll(async () => {
     db = await makeRaceDb();
-    ({ companyId, userId } = await signUp(db.deps, { companyName: 'Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'race@x.example', password: 'Nairobi rains in November' }));
+    ({ companyId, userId } = await signUp(db.deps, { companyName: 'Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'race@x.example', password: 'Nairobi rains in November' }, clientAddress(undefined)));
   }, 60_000);
   afterAll(async () => {
     await db?.close();
