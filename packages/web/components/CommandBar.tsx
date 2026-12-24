@@ -148,6 +148,7 @@ const GO: CommandDef[] = [
   { title: 'Stock locations', context: 'Stock', icon: MapPin, ...page('stockLocations'), words: ['stores', 'shops', 'warehouse', 'van', 'site', 'stock'] },
   { title: 'Clients', context: 'Everyone you bill', icon: Users, path: '/clients', perm: 'clients:view', words: ['customers', 'contacts'], keys: ['G', 'C'], primary: true },
   { title: 'Help desk', context: 'Clients’ requests', icon: LifeBuoy, ...page('helpDesk'), words: ['requests', 'my requests', 'tickets', 'support', 'issues', 'problems', 'service desk'], primary: true },
+  { title: 'Service reports', context: 'Help desk', icon: ClipboardList, ...page('serviceReports'), words: ['monthly report', 'sla report', 'targets met', 'hours used', 'ratings', 'support report'] },
   { title: 'People', context: 'Employees', icon: Contact, ...page('employees'), words: ['employees', 'staff', 'hr', 'team', 'records'], primary: true },
   { title: 'Leave', context: 'People', icon: CalendarDays, ...page('leave'), words: ['holiday', 'annual leave', 'sick leave', 'time off', 'absence', 'hr'] },
   { title: 'Payroll', context: 'People', icon: Coins, ...page('payroll'), words: ['pay runs', 'salaries', 'wages', 'paye', 'shif', 'nssf', 'payslips', 'housing levy'] },

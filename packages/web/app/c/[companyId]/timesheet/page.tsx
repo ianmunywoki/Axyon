@@ -18,13 +18,19 @@ interface Week {
   userId: string;
   weekStart: string;
   days: string[];
-  rows: { projectId: string; projectCode: string; projectName: string; taskId: string | null; taskTitle: string | null; hours: number[]; total: number }[];
+  rows: { projectId: string; projectCode: string; projectName: string; taskId: string | null; taskTitle: string | null; request: TimeEntry['request']; hours: number[]; total: number }[];
   dayTotals: number[];
   total: number;
   entries: TimeEntry[];
 }
 
 const dayName = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', timeZone: 'UTC' });
+
+/** The task or the help desk request time was spent on. */
+function WorkedOn({ companyId, of }: { companyId: string; of: { taskTitle: string | null; request: TimeEntry['request'] } }) {
+  if (!of.request) return <>{of.taskTitle ?? 'No task'}</>;
+  return of.request.number ? <Link href={`/c/${companyId}/help-desk/${of.request.id}`}>Request {of.request.number}</Link> : <>A request that is no longer yours</>;
+}
 
 export default function TimesheetPage() {
   return <Suspense fallback={<PageSkeleton />}><Timesheet /></Suspense>;
@@ -147,10 +153,10 @@ function Timesheet() {
             <tbody>
               {data.rows.length === 0 && <tr><td colSpan={9} className="muted small">No time this week.</td></tr>}
               {data.rows.map((r) => (
-                <tr key={`${r.projectId}:${r.taskId ?? ''}`}>
+                <tr key={`${r.projectId}:${r.taskId ?? r.request?.id ?? ''}`}>
                   <td>
                     {can('projects:view') ? <Link href={`/c/${companyId}/projects/${r.projectId}`}>{r.projectName}</Link> : r.projectName}
-                    <span className="small muted" style={{ display: 'block' }}>{r.taskTitle ?? 'No task'}</span>
+                    <span className="small muted" style={{ display: 'block' }}><WorkedOn companyId={companyId} of={r} /></span>
                   </td>
                   {r.hours.map((x, i) => <td key={i} className={`day num figure${x ? '' : ' empty-day'}${data.days[i] === today ? ' today' : ''}`}>{x ? hours(x) : '·'}</td>)}
                   <td className="num figure"><b>{hours(r.total)}</b></td>
@@ -178,7 +184,7 @@ function Timesheet() {
                 {data.entries.map((e) => (
                   <tr key={e.id}>
                     <td className="small">{formatDate(e.date)}</td>
-                    <td className="small">{e.projectName}<span className="muted" style={{ display: 'block' }}>{e.taskTitle ?? 'No task'}</span></td>
+                    <td className="small">{e.projectName}<span className="muted" style={{ display: 'block' }}><WorkedOn companyId={companyId} of={e} /></span></td>
                     <td className="small">{e.note ?? <span className="muted">None</span>}</td>
                     <td className="small">{e.billing === 'invoiced' ? `On ${e.invoiceNumber}` : e.billing === 'draft' ? 'On a draft invoice' : e.billable ? 'Billable' : 'Not billable'}</td>
                     <td className="num figure">{hours(e.hours)}</td>

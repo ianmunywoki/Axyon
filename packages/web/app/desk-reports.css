@@ -1,0 +1,52 @@
+/* Service reports, time on a request, and the page where a client rates one. Colour is status only. */
+.mb-hit { fill: transparent; cursor: pointer; }
+.mb-row[data-hot] .mb-hit { fill: var(--surface); }
+.mb-svg .mb-name { font-size: 12.5px; font-weight: 500; fill: var(--ink); pointer-events: none; }
+.mb-svg .ck-mark { cursor: pointer; }
+.sr-month { min-width: 132px; text-align: center; font-weight: 600; }
+.sr-table td { padding-block: 10px; }
+
+/* The sheet a client gets. On paper it stands alone. */
+.sr-sheet { display: grid; gap: 22px; padding: clamp(20px, 5vw, 44px); overflow-wrap: anywhere; }
+.sr-sheet header { display: grid; gap: 4px; }
+.sr-from { margin: 0; font-weight: 600; }
+.sr-title { margin: 0; font-size: clamp(22px, 4vw, 28px); line-height: 1.2; letter-spacing: -0.02em; font-weight: 600; }
+.sr-lead { margin: 0; font-size: 17px; line-height: 1.5; }
+.sr-facts { margin: 0; display: grid; }
+.sr-facts > div { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); gap: 4px 20px; padding: 10px 0; border-top: 1px solid var(--line); }
+.sr-facts dt { color: var(--ink-muted); }
+.sr-facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.sr-requests { width: 100%; }
+.sr-requests th:first-child, .sr-requests td:first-child { padding-left: 0; }
+.sr-foot { margin: 0; padding-top: 14px; border-top: 1px solid var(--line); }
+@media (max-width: 560px) {
+  .sr-facts > div { grid-template-columns: minmax(0, 1fr); }
+  .sr-requests thead { display: none; }
+  .sr-requests tr { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; }
+  .sr-requests td { padding: 0; border: 0; }
+  .sr-requests td:first-child { flex: 1 0 100%; }
+  .sr-requests td:nth-child(2)::before { content: 'Raised '; color: var(--ink-muted); }
+  .sr-requests td:nth-child(3)::before { content: 'Closed '; color: var(--ink-muted); }
+  .sr-requests td:nth-child(4)::before { content: 'Late: '; color: var(--ink-muted); }
+}
+@media print {
+  .sr-page { padding: 0; }
+  .sr-sheet { border: 0; box-shadow: none; padding: 0; background: #fff; }
+  .sr-requests tr { break-inside: avoid; }
+}
+
+.rt-pair { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 10px; }
+.rt-list { list-style: none; margin: 0; padding: 0; display: grid; font-size: 13px; }
+.rt-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+
+.rate-card { width: 100%; max-width: 520px; display: grid; gap: 20px; padding: clamp(20px, 6vw, 36px); }
+.rate-end { max-width: 440px; gap: 12px; text-align: center; justify-items: center; padding: 32px; }
+.rate-end p { margin: 0; }
+.rate-done { color: var(--success); }
+.rate-scale { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.rate-scale label { position: relative; display: grid; gap: 4px; justify-items: center; align-content: center; min-height: 78px; padding: 10px 4px; border: 1px solid var(--line-strong); border-radius: 16px; text-align: center; cursor: pointer; font-size: 12px; line-height: 1.25; color: var(--ink-soft); }
+.rate-scale b { font-size: 20px; color: var(--ink); }
+.rate-scale input { position: absolute; inset: 0; opacity: 0; cursor: pointer; margin: 0; }
+.rate-scale label:hover { border-color: var(--ink-muted); }
+.rate-scale label:has(input:checked) { border-color: var(--action); box-shadow: inset 0 0 0 1.5px var(--action); color: var(--ink); }
+.rate-scale label:has(input:focus-visible) { outline: 2px solid var(--action); outline-offset: 2px; }

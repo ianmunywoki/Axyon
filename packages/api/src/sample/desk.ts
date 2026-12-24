@@ -1,6 +1,9 @@
 import { addMessage, assignRequest, createRequest, moveRequest, type Priority, type TicketStatus } from '../services/desk.js';
 import { listContacts } from '../services/contacts.js';
 import { createPlan } from '../services/desk-plans.js';
+import { getServiceReport, issueServiceReport } from '../services/desk-reports.js';
+import { logRequestTime } from '../services/desk-time.js';
+import { addDays } from '../services/validate.js';
 import { actIn, clientPicker, clientsOf, countFor, ensureStaff, type SeedContext } from './kit.js';
 
 // Sample requests for the help desk (development only): a dozen, across clients, their people,
@@ -54,6 +57,42 @@ export async function addPlanSample(ctx: SeedContext): Promise<boolean> {
     clientId: invoice.client_id, name: 'Managed security', recurringInvoiceId: invoice.id, hoursIncluded: 10, startsOn: invoice.since,
     targets: { urgent: { firstReply: 30, resolve: 180 }, high: { firstReply: 120, resolve: 480 }, normal: { firstReply: 240, resolve: 960 }, low: { firstReply: 480, resolve: 1920 } },
   }));
+  // And one whose time goes to the client's own project, so that hours can be logged and counted.
+  const { rows: [work] } = await ctx.pg.query<{ id: string; client_id: string }>(
+    `select p.id, p.client_id from projects p join clients c on c.id = p.client_id and c.archived_at is null
+      where p.company_id = $1::uuid and p.status = 'active' and p.client_id <> $2::uuid order by c.name ilike '%baraka%' desc, p.created_at limit 1`, [ctx.companyId, invoice.client_id]);
+  if (work) await actIn(ctx)(ctx.owner.id, (sql, a) => createPlan(sql, ctx.deps, a, { clientId: work.client_id, name: 'IT care', projectId: work.id, hoursIncluded: 8, startsOn: addDays(ctx.today, -100) }));
+  return true;
+}
+
+/** Hours on a request, what two clients said of theirs, and last month's report for one: once, and only over requests that are there. */
+export async function addServiceSamples(ctx: SeedContext): Promise<boolean> {
+  if ((await countFor(ctx, 'ticket_ratings')) > 0 || (await countFor(ctx, 'service_reports')) > 0) return false;
+  const { rows: [r] } = await ctx.pg.query<{ id: string; client_id: string; day: string }>(
+    `select t.id, t.client_id, (t.opened_at at time zone 'Africa/Nairobi')::date::text as day from tickets t join support_plans p on p.id = t.plan_id and p.project_id is not null
+      where t.company_id = $1::uuid order by t.opened_at limit 1`, [ctx.companyId]);
+  if (!r) return false;
+  const act = actIn(ctx);
+  const mercy = await ensureStaff(ctx, 'mercy');
+  await act(ctx.owner.id, async (sql, a) => {
+    await logRequestTime(sql, ctx.deps, a, r.id, { date: r.day, hours: 1.5, note: 'Paused the job and read the logs' });
+    await logRequestTime(sql, ctx.deps, a, r.id, { date: r.day, hours: 2.25, note: 'Took it off the old server, tried it twice', userId: mercy });
+  });
+  // Nobody in the company can write a rating, so these go in as the times above do.
+  const { rows: closed } = await ctx.pg.query<{ id: string }>(
+    `select id from tickets where company_id = $1::uuid and status = 'closed' and merged_into is null and closed_at < now() - interval '1 day' order by opened_at desc limit 2`, [ctx.companyId]);
+  await ctx.pg.transaction(async (tx) => {
+    await tx.query(`set local session_replication_role = replica`);
+    for (const [i, t] of closed.entries()) {
+      const [score, comment] = i === 0 ? [5, 'Quick, and they told us what went wrong.'] : [4, null];
+      await tx.query(
+        `insert into ticket_ratings (ticket_id, company_id, token_hash, asked_at, expires_at, score, comment, rated_at, via)
+         select id, company_id, sha256(convert_to(id::text || gen_random_uuid()::text, 'UTF8')), closed_at, closed_at + interval '30 days', $2::int, $3::text, closed_at + interval '3 hours', 'link' from tickets where id = $1::uuid`, [t.id, score, comment]);
+      await tx.query(`insert into ticket_events (company_id, ticket_id, kind, to_value, at) select company_id, id, 'rated', $2::text, closed_at + interval '3 hours' from tickets where id = $1::uuid`, [t.id, String(score)]);
+    }
+  });
+  const month = addDays(`${ctx.today.slice(0, 7)}-01`, -1).slice(0, 7);
+  await act(ctx.owner.id, async (sql, a) => issueServiceReport(sql, ctx.deps, a, r.client_id, month, { seal: (await getServiceReport(sql, ctx.deps, a, r.client_id, month)).seal }));
   return true;
 }
 
