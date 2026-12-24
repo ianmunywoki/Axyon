@@ -73,6 +73,8 @@ export const PAGES = {
   settingsPayments: { path: '/settings/payments' },
   // The eTIMS connection is the company owner's alone (`roles:edit` is how the web knows the owner).
   settingsEtims: { path: '/settings/etims', perm: 'roles:edit' },
+  // The mail server Axyon sends through, and the log of what it sent: the owner's alone too.
+  settingsEmail: { path: '/settings/email', perm: 'roles:edit' },
   etimsQueue: { path: '/invoices/etims', perm: 'invoices:view' },
   assets: { path: '/assets', perm: 'assets:view' },
   // Making an asset starts from a bill line, so it needs sight of bills as well.
@@ -108,7 +110,7 @@ const REFUSED: Partial<Record<PageKey, [title: string, cannot: string]>> = {
   trialBalance: ['Trial balance', 'see reports'], monthEnd: ['Month-end close', 'see the month-end checklist'],
   journals: ['Journals', 'see journals'], newJournal: ['New journal', 'post journals'],
   settingsTeam: ['People', 'see who is on the team'], settingsRoles: ['Roles', 'change what each role can do'], settingsLimits: ['Approval limits', 'see approval limits'],
-  settingsImport: ['Bring in data', 'bring in data'], settingsEtims: ['eTIMS (KRA)', 'connect eTIMS'],
+  settingsImport: ['Bring in data', 'bring in data'], settingsEtims: ['eTIMS (KRA)', 'connect eTIMS'], settingsEmail: ['Email', 'set up the company’s email'],
   assets: ['Assets', 'see the asset register'], newAsset: ['New asset', 'add assets'], equipment: ['Small items', 'see small items'], vehicles: ['Vehicles', 'see vehicles'],
   depreciation: ['Depreciation', 'see depreciation'], assetTax: ['Tax view', 'see the asset register'],
 };

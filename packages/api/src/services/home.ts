@@ -13,6 +13,7 @@ import { purchasingWaiting } from './purchasing.js';
 import { countsWaiting } from './stock.js';
 import { readyDraftsSummary } from './recurring.js';
 import { assetAttention } from './assets.js';
+import { unreadNotices } from './notices.js';
 
 /**
  * Everything the Home page shows, in one request, cut to what this person may see.
@@ -302,6 +303,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     canEditSettings: actor.can('settings', 'edit'),
     receivables,
     attention: orderAttention(attention),
+    // "For you": this member's own unread notices, newest first, at most ten.
+    forYou: await unreadNotices(sql, actor.userId),
     cash,
     flow,
     divisions,
