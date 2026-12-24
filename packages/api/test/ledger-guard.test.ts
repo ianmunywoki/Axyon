@@ -123,8 +123,8 @@ afterAll(async () => {
 });
 
 describe('the ledger guard (0029a): a journal entry needs the thing it records', () => {
-  const RULES = ['invoice', 'receipt', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening', 'petty_cash', 'transfer', 'expense_claim', 'stock', 'asset', 'depreciation', 'settlement', 'other_receipt', 'credit_applied'];
-  const NOT_YET = ['bank_charge', 'refund', 'fx_revaluation'];
+  const RULES = ['invoice', 'receipt', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening', 'petty_cash', 'transfer', 'expense_claim', 'stock', 'asset', 'depreciation', 'settlement', 'other_receipt', 'credit_applied', 'refund'];
+  const NOT_YET = ['bank_charge', 'fx_revaluation'];
 
   it('has a rule for every source type that something posts, and refuses the rest', async () => {
     const { def } = await one<{ def: string }>(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'journal_entries_source_type_check'`);
@@ -134,10 +134,10 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
       `select p.proname as p from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'journal\\_rule\\_%' order by 1`);
     expect(rows.map((r) => r.p.replace('journal_rule_', '')).sort()).toEqual([...RULES].sort());
     // And who may reverse what: a payment, a voucher, a depreciation run, the opening balances, a manual journal;
-    // money that arrived, and credit used, with the decision that is undone (0060).
+    // money that arrived, and credit used, with the decision that is undone (0060) or later use alone (0064); a refund (0064).
     const { rows: rev } = await kit.pg.query<{ p: string }>(
       `select p.proname as p from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'journal\\_reversal\\_rule\\_%' order by 1`);
-    expect(rev.map((r) => r.p.replace('journal_reversal_rule_', ''))).toEqual(['credit_applied', 'depreciation', 'journal', 'opening', 'other_receipt', 'petty_cash', 'receipt']);
+    expect(rev.map((r) => r.p.replace('journal_reversal_rule_', ''))).toEqual(['credit_applied', 'depreciation', 'journal', 'opening', 'other_receipt', 'petty_cash', 'receipt', 'refund']);
   });
 
   it('M4, the reviewer’s proof: an Employee with no grants posts nothing, of any source type, with or without SET CONSTRAINTS', async () => {
@@ -627,7 +627,7 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
     expect(await sql(A.userId, `insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by) select id, company_id, seq, entry_date, 'x', 'stock', source_id, prepared_by from journal_entries where id = $1 on conflict do nothing`, [entry])).toBeNull();
     // The app's role can't switch the check off, write a rule of its own, or change roles on the way out.
     expect((await sql(A.userId, `alter table journal_entries disable trigger journal_entries_source_guard`))?.code).toBe('42501');
-    expect((await sql(A.userId, `create or replace function journal_rule_refund(e journal_entries) returns void language sql as 'select'`))?.code).toBe('42501');
+    expect((await sql(A.userId, `create or replace function journal_rule_bank_charge(e journal_entries) returns void language sql as 'select'`))?.code).toBe('42501');
     expect((await forge(billing.id, 'invoice', randomUUID(), { then: async (q) => { await q(`reset role`); } }))?.code).toBe('23514');
     expect((await forge(employee.id, 'stock', randomUUID(), { then: async (q) => { await q(`set local role axyon_worker`); } }))).not.toBeNull();
     // The check can be made to run early (SET CONSTRAINTS … IMMEDIATE), and a check that has run does not run
@@ -707,12 +707,12 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
         create role guard_stranger nologin;
         grant create, usage on schema public to guard_stranger;
         set role guard_stranger;
-        create function journal_rule_refund(e journal_entries) returns void language sql as 'select';
+        create function journal_rule_bank_charge(e journal_entries) returns void language sql as 'select';
         reset role;
       `);
-      expect((await forge(A.userId, 'refund', randomUUID()))?.message).toMatch(/nothing posts journal entries of type "refund" yet/);
+      expect((await forge(A.userId, 'bank_charge', randomUUID()))?.message).toMatch(/nothing posts journal entries of type "bank_charge" yet/);
     } finally {
-      await kit.pg.exec(`reset role; drop function if exists journal_rule_refund(journal_entries); drop function if exists journal_rule_fx_revaluation(journal_entries);`);
+      await kit.pg.exec(`reset role; drop function if exists journal_rule_bank_charge(journal_entries); drop function if exists journal_rule_fx_revaluation(journal_entries);`);
     }
     expect((await one<{ src: string }>(`select prosrc as src from pg_proc where proname = 'check_journal_entry_source'`)).src).toBe(guardBefore.src);
   });

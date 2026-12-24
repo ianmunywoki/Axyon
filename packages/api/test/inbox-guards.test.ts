@@ -416,12 +416,12 @@ describe('credits', () => {
     const usd = await invoice(co, 100_000);
     await kit.pg.query(`update invoices set currency = 'USD' where id = $1`, [usd.id]);
     expect((await flow(20_000, { amount: 10_000, invoiceId: usd.id }))?.message).toMatch(/Kenya shillings/);
-    // One made earlier, or by someone else, or an old one with no client: not in this part.
+    // One made earlier: only by a request to use it (0064, credit-guards.test.ts).
     const h = await held(kit, co, inv.id, { said: 30_000 });
     await confirm(acc.c, co.base, h.arrival, { outcome: 'client_credit' });
     const credit = (await one<{ id: string }>(`select id from client_credits where arrival_id = $1`, [h.arrival])).id;
     const next = await invoice(co, 100_000);
-    for (const who of [acc.id, co.userId]) expect((await as(who, (q) => useCredit(q, who, credit, next.id, 10_000)))?.message).toMatch(/not open yet/);
+    for (const who of [acc.id, co.userId]) expect((await as(who, (q) => useCredit(q, who, credit, next.id, 10_000)))?.message).toMatch(/by a request for that invoice, made now/);
     expect((await as(viewer.id, (q) => useCredit(q, viewer.id, credit, next.id, 10_000)))?.code).toBe('42501');
   });
 

@@ -232,6 +232,10 @@ describe('the access matrix', () => {
     ['GET', '/arrivals/to-confirm', 'payments:view'], ['GET', `/arrivals/${X}`, 'payments:view'], ['POST', `/arrivals/${X}/plan`, 'payments:create', {}], ['POST', `/arrivals/${X}/confirm`, 'payments:create', {}],
     ['GET', '/arrivals/decided?state=set_aside', 'payments:view'], ['GET', `/arrivals/${X}/choices`, 'payments:create'], ['GET', '/arrivals/decided?state=awaiting_approval', { any: ['payments:view', 'payments:approve'] }],
     ['POST', `/arrivals/${X}/undo/plan`, 'payments:edit', {}], ['POST', `/arrivals/${X}/undo`, 'payments:edit', { reason: 'Wrong invoice' }], ['POST', `/arrivals/${X}/reopen`, 'payments:edit', { reason: 'Not that one' }],
+    // A client's credit, and refunds of it by hand (G2-08): used and asked for by whoever records payments, approved by somebody else, taken back by whoever reverses them.
+    ['GET', `/clients/${X}/credit`, 'payments:view'], ['POST', `/invoices/${X}/credit/plan`, 'payments:create', {}], ['POST', `/invoices/${X}/credit`, 'payments:create', {}], ['POST', `/credit-uses/${X}/take-back`, 'payments:edit', {}],
+    ['GET', '/refunds?state=done', 'payments:view'], ['GET', '/refunds?state=open', { any: ['payments:view', 'payments:approve'] }], ['POST', '/refunds', 'payments:create', {}], ['POST', `/refunds/${X}/approval`, 'payments:approve', {}],
+    ['POST', `/refunds/${X}/withdraw`, { any: ['payments:create', 'payments:approve'] }, {}], ['POST', `/refunds/${X}/paid`, 'payments:create', {}], ['POST', `/refunds/${X}/take-back`, 'payments:edit', {}],
     ['POST', `/arrivals/${X}/set-aside`, { all: ['payments:create', 'banking:edit'] }, { reason: 'test_payment' }],
     ['POST', `/arrivals/${X}/approval`, 'payments:approve', { approve: true, requestKey: X }], ['POST', `/arrivals/${X}/withdraw`, 'payments:create', {}],
     // Spend: suppliers and bills.

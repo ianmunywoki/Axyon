@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, vi } from 'vitest';
-import { makeKit, member, type Client, type Kit } from './gate2-kit.js';
+import { asApp as asAppNow, makeKit, member, type Client, type Kit } from './gate2-kit.js';
 import { company, confirm, held, invoice, openMoney, type Co } from './inbox-kit.js';
 import { tickingDatabase } from './ticking-db.js';
 
@@ -9,7 +9,8 @@ import { tickingDatabase } from './ticking-db.js';
 
 export type Mem = Awaited<ReturnType<typeof member>>;
 /** Real mornings in Nairobi. Call stopClock() when the file is done. */
-export const at = (iso: string) => vi.setSystemTime(new Date(`${iso}T08:00:00Z`));
+let minutes = 0;
+export const at = (iso: string) => vi.setSystemTime(new Date(Date.parse(`${iso}T08:00:00Z`) + ++minutes * 60_000)); // never the same moment twice
 export const stopClock = () => vi.useRealTimers();
 
 export async function creditKit(start: string): Promise<Kit> {
@@ -21,6 +22,9 @@ export async function creditKit(start: string): Promise<Kit> {
   Object.defineProperty(kit.clock, 'ms', { get: () => Date.now(), set: () => undefined });
   return kit;
 }
+
+/** Plain SQL as the app's role, a moment after whatever came before: two transactions never share a now(). */
+export const asApp: typeof asAppNow = (...args) => { vi.advanceTimersByTime(1); return asAppNow(...args); };
 
 const today = () => new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10);
 
