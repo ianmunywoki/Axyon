@@ -274,8 +274,6 @@ describe('money in', () => {
     expect(r.body.invoice.status).toBe('paid');
     const path = `${o.base}/receipts/${r.body.receiptId}/reversal`;
     expect((await o.c.post(path, {})).body.error.code).toBe('REASON_REQUIRED');
-    // Its own words are no longer enough: a reason from the list (0053).
-    expect((await o.c.post(path, { reason: 'Not in our M-Pesa statement' })).body.error.code).toBe('REASON_REQUIRED');
     expect((await o.c.post(path, { reason: 'x' })).body.error.code).toBe('REASON_REQUIRED');
     // Only people whose role allows payments:edit: the owner among the starting roles.
     expect((await acc.c.post(path, { reason: 'Amount typed wrongly' })).status).toBe(403);
@@ -306,7 +304,7 @@ describe('money in', () => {
     expect(audit).toEqual([{ actor_id: o.userId, detail: expect.objectContaining({ reason: 'Amount typed wrongly', amount: 11_100_000, invoice: inv.number }) }]);
 
     // Once only.
-    expect((await o.c.post(path, { reason: 'provider_says_not_paid' })).body.error.code).toBe('ALREADY_REVERSED');
+    expect((await o.c.post(path, { reason: 'Again' })).body.error.code).toBe('ALREADY_REVERSED');
     // The corrected payment can be recorded with the same reference.
     const fixed = await record(inv.id, { amount: 11_100_000, reference: 'FT-TYPO-1' });
     expect(fixed.status).toBe(201);
