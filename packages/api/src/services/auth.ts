@@ -106,13 +106,14 @@ export async function login(deps: Deps, email: string, password: string, meta: R
   const allowed = emailAllowed(deps.tenancy, normalised);
   // A password-check slot first: a flood past the process's limit is refused before it is counted
   // or remembered (Fable v6 L3, L4).
-  const release = takePasswordCheckSlot(deps.signInThrottle);
+  const client = meta.client ?? clientAddress(meta.ip);
+  const release = takePasswordCheckSlot(deps.signInThrottle, client);
   let attempt: Attempt | null = null;
   let row: { id: string; password_hash: string; totp_enabled: boolean } | undefined;
   let ok = false;
   let upgraded: string | null = null;
   try {
-    attempt = deps.signInThrottle.begin(meta.client ?? clientAddress(meta.ip), normalised);
+    attempt = deps.signInThrottle.begin(client, normalised);
     if (!attempt) throw tooMany('Too many sign-in attempts. Wait 15 minutes and try again.');
     row = await deps.db.run('axyon_auth', {}, async (sql) => {
       const { rows } = await sql.query<{ id: string; password_hash: string; totp_enabled: boolean }>(
@@ -523,7 +524,7 @@ export async function startAuthenticatorReplacement(
   // Every way on is refused while sign-in is paused, so say so before any slow work (Fable v6 L3).
   await refuseIfPaused(deps, session);
   // The password first, so a wrong one never spends a recovery code.
-  const release = takePasswordCheckSlot(deps.signInThrottle);
+  const release = takePasswordCheckSlot(deps.signInThrottle, meta.client ?? clientAddress(meta.ip), true);
   let attempt: Attempt;
   let passwordOk = false;
   try {
@@ -795,7 +796,7 @@ export async function changePassword(
 
   // The new hash is made whether or not the current password is right, so a wrong one is answered
   // after about the same work as a right one. Both hashes run in one password-check slot.
-  const release = takePasswordCheckSlot(deps.signInThrottle);
+  const release = takePasswordCheckSlot(deps.signInThrottle, meta.client ?? clientAddress(meta.ip), true);
   let attempt: Attempt;
   let ok = false;
   let newHash: string;

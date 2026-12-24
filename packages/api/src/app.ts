@@ -218,6 +218,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   app.addHook('onRequest', async (req) => {
     req.session = await resolveSession(deps, tokenFrom(req));
+    if (req.session?.mfaPassed) deps.signInThrottle.signedInFrom(clientAddress(req.ip));
   });
 
   // Uploads and reports are the costly requests a signed-in person can repeat (Gate 1, A3): each
@@ -305,7 +306,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   app.get('/v1/auth/options', async () => ({ signUp: deps.tenancy.ownerEmail ? 'closed' : 'open' }));
 
   app.post('/v1/signup', async (req, reply) => {
-    const result = await signUp(deps, req.body as Parameters<typeof signUp>[1]);
+    const result = await signUp(deps, req.body as Parameters<typeof signUp>[1], clientAddress(req.ip));
     return reply.status(201).send(result);
   });
 
@@ -898,7 +899,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     if (req.session?.mfaPassed) {
       return publicHeaders(reply).send(await acceptAsSignedIn(deps, token, { id: req.session.userId, email: req.session.email }));
     }
-    return publicHeaders(reply).status(201).send(await acceptAsNewUser(deps, token, body));
+    return publicHeaders(reply).status(201).send(await acceptAsNewUser(deps, token, body, clientAddress(req.ip)));
   });
 
   // ------------------------------------------------------- online payments
