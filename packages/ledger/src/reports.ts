@@ -54,6 +54,11 @@ export interface ProfitAndLoss {
   tax: Minor;
   profitAfterTax: Minor;
   byAccount: Map<string, Minor>;
+  /**
+   * Cash basis only: money paid back to clients, and paid back by suppliers, that names no document
+   * in the books. Its VAT and its accounts can't be known, so it is in no figure above.
+   */
+  untracedRefunds: { clients: Minor; suppliers: Minor };
 }
 
 /**
@@ -65,7 +70,8 @@ export const CASH_ACCOUNTS: ReadonlySet<string> = new Set(['1010', '1015', '1020
 /**
  * One ledger, two views.
  * - Accrual: income and costs on the date they are invoiced or billed.
- * - Cash: invoice and bill income and costs recognised in proportion to how much of the
+ * - Cash: money paid back takes back income (or a supplier's refund, a cost) when it is paid back, as
+ *   `refundedInPeriod` below says. Invoice and bill income and costs recognised in proportion to how much of the
  *   document was settled in the period (withheld taxes count as settled, because they are
  *   tax credits). Manual entries count only if they touch a cash account (the standard ones and the
  *   company's own, `cashAccounts`), so depreciation and accruals drop out of the cash view.
@@ -77,6 +83,7 @@ export function profitAndLoss(
   const basis = options.basis ?? 'accrual';
   const isCash = (code: string) => CASH_ACCOUNTS.has(code) || !!options.cashAccounts?.has(code);
   const byAccount = new Map<string, Minor>();
+  const untracedRefunds = { clients: 0, suppliers: 0 };
   const add = (line: PostedLine, factor: number) => {
     if (options.filter) {
       for (const [k, v] of Object.entries(options.filter) as [DimensionKey, string][]) {
@@ -135,6 +142,10 @@ export function profitAndLoss(
       const factor = Math.min(1, settled / gross);
       for (const entry of entries) for (const line of entry.lines) add(line, factor);
     }
+    for (const r of refundedInPeriod(ledger, options, isCash)) {
+      if (r.parts.length === 0) untracedRefunds[r.from] += r.amount;
+      for (const p of r.parts) for (const line of p.entry.lines) add(line, p.factor);
+    }
     for (const entry of ledger.journal) {
       if (entry.date < options.from || entry.date > options.to) continue;
       const t = entry.source.type;
@@ -173,7 +184,65 @@ export function profitAndLoss(
     tax,
     profitAfterTax: profitBeforeTax - tax,
     byAccount,
+    untracedRefunds,
   };
+}
+
+/**
+ * Money paid back in the period: to a client (receivables up, cash down) or by a supplier (payables
+ * up, cash up). Undoing one counts the other way. Each comes with the entries it takes back, and how
+ * much of them, so that VAT stays out and the right accounts move:
+ * - it names a credit note: that credit note;
+ * - it names an invoice: its credit notes so far, and the invoice itself for anything beyond them;
+ * - it names a bill: the bill;
+ * - it names nothing in the books: no parts. It is reported apart, never guessed.
+ * A client's overpayment given back is none of these: it was held as their credit, never income.
+ */
+function refundedInPeriod(ledger: Ledger, period: { from: string; to: string }, isCash: (code: string) => boolean) {
+  const documents = new Map<string, PostedEntry>();
+  const notesOf = new Map<string, PostedEntry[]>();
+  for (const e of ledger.journal) {
+    if (e.source.type === 'invoice' || e.source.type === 'bill' || e.source.type === 'credit_note') documents.set(e.source.id, e);
+    if (e.source.type === 'credit_note' && e.source.documentId) notesOf.set(e.source.documentId, [...(notesOf.get(e.source.documentId) ?? []), e]);
+  }
+  const net = (e: PostedEntry, pick: (code: string) => boolean) => e.lines.reduce((a, l) => a + (pick(l.account) ? l.debit - l.credit : 0), 0);
+  const gross = (e: PostedEntry) => Math.abs(net(e, (c) => c === ACCOUNTS.receivables || c === ACCOUNTS.payables));
+
+  const out: { from: 'clients' | 'suppliers'; amount: Minor; parts: { entry: PostedEntry; factor: number }[] }[] = [];
+  for (const e of ledger.journal) {
+    if (e.date < period.from || e.date > period.to) continue;
+    const undoes = e.source.type === 'reversal';
+    if (e.source.type !== 'refund' && e.source.type !== 'journal' && !undoes) continue;
+    const sign = undoes ? -1 : 1;
+    const doc = e.source.documentId ? documents.get(e.source.documentId) : undefined;
+    const cash = sign * net(e, isCash);
+    // What a credit note put into the client's credit was income once, so giving it back counts too.
+    const owed = sign * net(e, (c) => c === ACCOUNTS.receivables || (doc?.source.type === 'credit_note' && c === ACCOUNTS.clientCredits));
+    const owing = -sign * net(e, (c) => c === ACCOUNTS.payables);
+    const from = owed > 0 && cash < 0 ? 'clients' : owing > 0 && cash > 0 ? 'suppliers' : null;
+    if (!from) continue;
+    if (!doc || (doc.source.type === 'bill') !== (from === 'suppliers')) {
+      out.push({ from, amount: sign * Math.min(from === 'clients' ? owed : owing, Math.abs(cash)), parts: [] });
+      continue;
+    }
+    // A credit note's own lines already take income back; an invoice's or a bill's are turned round.
+    const parts: { entry: PostedEntry; factor: number }[] = [];
+    let left = from === 'clients' ? owed : owing;
+    const take = (entries: PostedEntry[], direction: 1 | -1) => {
+      const total = entries.reduce((a, x) => a + gross(x), 0);
+      if (total === 0 || left === 0) return;
+      const now = Math.min(left, total);
+      for (const entry of entries) parts.push({ entry, factor: (sign * direction * now) / total });
+      left -= now;
+    };
+    if (doc.source.type === 'credit_note') take([doc], 1);
+    else {
+      if (doc.source.type === 'invoice') take((notesOf.get(doc.source.id) ?? []).filter((n) => n.date <= e.date), 1);
+      take([doc], -1);
+    }
+    out.push({ from, amount: sign * (from === 'clients' ? owed : owing), parts });
+  }
+  return out;
 }
 
 function isIncome(section: PlSection): boolean {

@@ -108,4 +108,28 @@ describe('money accounts a company adds are money in every report', () => {
     const { notes } = (await two.c.get(`${two.base}/reports/trial-balance?${DAY}`)).body;
     expect(notes.find((n: { account?: string }) => n.account === '1021')).toMatchObject({ tone: 'critical' });
   });
+
+  it('takes money paid back off income, without VAT, when it names its invoice, and shows it apart when it doesn’t', async () => {
+    const before = [await pl(one, 'cash'), await pl(one, 'accrual')];
+    expect(before[0].untracedRefunds).toBeNull();
+    // No page pays a refund yet, so today it is a journal, which names no document.
+    await journal(one, 'Paid back to Jaribio', '1100', '1010', 1_160_000);
+    const cash = await pl(one, 'cash');
+    expect(cash.untracedRefunds).toEqual({ clients: 1_160_000, suppliers: 0, compare: null });
+    expect(cash.totals).toEqual(before[0].totals);
+    expect((await one.c.get(`${one.base}/reports/profit-and-loss?from=2027-01-01&to=2027-01-31&basis=cash&compare=previous`)).body.untracedRefunds).toEqual({ clients: 0, suppliers: 0, compare: { clients: 1_160_000, suppliers: 0 } });
+    // The same money, posted as Gate 2's refund will be: it names the invoice.
+    const entry = randomUUID();
+    await kit.pg.transaction(async (tx) => {
+      await tx.query(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, document_id, prepared_by, is_adjusting)
+        select $1, $2, (select max(seq) + 1 from journal_entries where company_id = $2), '2026-12-07', 'Refund', 'refund', $4, (select id::text from invoices where company_id = $2), $3, false`, [entry, one.companyId, one.userId, entry]);
+      await tx.query(`insert into journal_lines (entry_id, company_id, line_no, account_code, debit_minor, credit_minor) values ($1, $2, 1, '1100', 1160000, 0), ($1, $2, 2, '1010', 0, 1160000)`, [entry, one.companyId]);
+    });
+    const traced = await pl(one, 'cash');
+    expect(traced.untracedRefunds.clients).toBe(1_160_000);
+    expect(traced.totals.revenue).toBe(before[0].totals.revenue - 1_000_000);
+    const accrual = await pl(one, 'accrual');
+    expect(accrual).toEqual(before[1]);
+    expect(accrual.untracedRefunds).toBeNull();
+  });
 });

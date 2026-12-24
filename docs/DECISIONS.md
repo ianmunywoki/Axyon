@@ -2046,13 +2046,26 @@ Home's cash today and cash ahead, Cash flow, the Reports page's glimpse, the bal
 
 For a company like RADD: **only the cash-basis profit and loss, and only once something was posted straight to an added account.** Books that use the standard bank, M-Pesa, Paystack, Wise and petty cash accounts give exactly what they gave. In the test's month, a company that traded through its second bank account showed a cash-basis profit of KES 100,000 and now shows KES 90,000, the same as one that used its first. A past month shown again on the cash basis can change; nothing in the books does. Nobody has looked at RADD's own books for this.
 
+### Money paid back (AP-026, 24 Dec 2026)
+
+- **To a client**: it lowers income in the period it is paid back, without its VAT, on the income accounts (and divisions) of the credit note it names. If it names the invoice: of that invoice's credit notes so far, and of the invoice itself for anything beyond them. The credit note alone moves nothing on the cash basis.
+- **By a supplier**: the same, against the costs of the bill it names. Costs paid back straight into an account were right already.
+- **A client's overpayment given back** changes nothing: it was held as their credit, never income.
+- **With today's data a refund can't be traced.** Axyon has no page that pays one, and a credit note is refused on a paid invoice, so a refund is a journal, and a journal names no document. Such money is shown on its own under the profit, "Not in the profit", with one line saying why. It is in no total, so the profit above it is too high by its part before VAT. It is for the whole company, whatever division is chosen, and goes in the Excel file too.
+- A journal that puts the refund straight against income and VAT needs none of this: it counts exactly as written.
+- **For the accountant to confirm** (through Ian):
+  1. Income falls when the money goes back, and not when the credit note is written.
+  2. A refund that names only the invoice follows its credit notes first, in proportion.
+  3. A refund that names nothing is kept out of the profit, and shown, instead of lowering it by the whole amount.
+  4. A journal that gives back a client's credit (2025) is read as an overpayment, so it lowers nothing.
+
 ### Tests and not verified
 
-- New: `cash-basis.test.ts` in the ledger (10; 6 failed before the fix) and `cash-accounts.test.ts` in the API (6; 4 failed before). 1,582 passed and 16 skipped (the race tests, which need a real PostgreSQL). It ran on PGlite only.
+- New: `cash-basis.test.ts` (10; 6 failed before the fix) and `cash-basis-refunds.test.ts` (9) in the ledger, and `cash-accounts.test.ts` in the API (7). 1,592 passed and 16 skipped (the race tests, which need a real PostgreSQL). It ran on PGlite only.
 - The profit and loss on the cash basis, the trial balance and New journal were opened in Chrome at 1440 and 390 wide, from a production build with sample data.
 
 ### Still to do
 
 - **Journals to an added account need a second person**: `CONTROL_ACCOUNTS` still lists fixed codes on main. Pull request 59 fixes it, in the API and the database, so it is not done twice here. New journal will mark them as soon as that is merged.
-- **A refund after a credit note doesn't lower cash-basis income.** The credit note moves no money and the refund touches no income account, so a sale that was paid, credited and given back still counts. True of the standard bank account too, and older than this change. It needs a decision on how the cash basis reads credit notes.
+- **Gate 2's refund** must post with the source `refund` and name the credit note, invoice or bill it pays back (`documentId`). Then it is traced with nothing more to build here. Its page doesn't exist yet.
 - **Bills, salaries, claims, petty cash top-ups and asset sales always post to the standard bank or M-Pesa account.** Only money from clients can name another one. Until then, paying from a second account takes a journal between the two.

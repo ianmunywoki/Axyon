@@ -366,7 +366,12 @@ export async function profitAndLossReport(sql: Sql, deps: Deps, actor: Actor, op
     profitAfterTax: p.profitAfterTax,
   });
   const byDivision = division ? [] : profitabilityBy(ledger, 'division', { from, to, basis, cashAccounts: cash }).filter((d) => d.revenue || d.directCost);
-  return { from, to, basis, division, compare, sections, totals: pick(now), compareTotals: before ? pick(before) : null, byDivision };
+  // Money paid back that names no document: on its own, in no total, for the whole company.
+  const { clients, suppliers } = now.untracedRefunds;
+  const then = before?.untracedRefunds;
+  const untracedRefunds = clients || suppliers || then?.clients || then?.suppliers
+    ? { clients, suppliers, compare: then ? { clients: then.clients, suppliers: then.suppliers } : null } : null;
+  return { from, to, basis, division, compare, sections, untracedRefunds, totals: pick(now), compareTotals: before ? pick(before) : null, byDivision };
 }
 
 // --------------------------------------------------------- aged receivables

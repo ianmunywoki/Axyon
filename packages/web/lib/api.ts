@@ -373,6 +373,8 @@ export interface ProfitAndLoss {
   division: string | null;
   compare: { from: string; to: string } | null;
   sections: { key: string; label: string; accounts: { code: string; name: string; amount: number; compare: number | null }[]; total: number; compareTotal: number | null }[];
+  /** Cash basis: money paid back that names no document. In no total. For the whole company, whatever division is chosen. */
+  untracedRefunds: { clients: number; suppliers: number; compare: { clients: number; suppliers: number } | null } | null;
   totals: { revenue: number; grossProfit: number; operatingProfit: number; profitBeforeTax: number; profitAfterTax: number };
   compareTotals: ProfitAndLoss['totals'] | null;
   byDivision: { key: string; revenue: number; directCost: number; margin: number }[];

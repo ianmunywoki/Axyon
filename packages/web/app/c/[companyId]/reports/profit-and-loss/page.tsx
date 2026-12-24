@@ -27,11 +27,17 @@ export default function ProfitAndLossPage() {
   const before = pl?.compareTotals?.profitAfterTax ?? null;
   const maxDiv = Math.max(1, ...(pl?.byDivision ?? []).map((d) => Math.abs(d.revenue)));
 
+  // Money paid back with no invoice or bill to trace: shown apart, never guessed into the profit.
+  const apart = pl?.untracedRefunds;
+  const refunds = !apart ? [] : ([['clients', 'Paid back to clients'], ['suppliers', 'Paid back by suppliers']] as const)
+    .map(([key, label]) => ({ key, label, now: apart[key], then: apart.compare?.[key] ?? null })).filter((r) => r.now || r.then);
+
   function exportCsv() {
     if (!pl) return;
     const rows: (string | number)[][] = [[`Profit and loss, ${companyName}`], [`${pl.from} to ${pl.to}, ${pl.basis} basis${pl.division ? `, ${pl.division}` : ''}`], [], ['Section', 'Code', 'Account', 'Amount', ...(pl.compare ? ['Compare'] : [])]];
     for (const s of pl.sections) for (const a of s.accounts) rows.push([s.label, a.code, a.name, a.amount / 100, ...(pl.compare ? [(a.compare ?? 0) / 100] : [])]);
     rows.push(['Profit', '', '', pl.totals.profitAfterTax / 100]);
+    for (const r of refunds) rows.push(['Not in the profit', '', r.label, r.now / 100, ...(pl.compare ? [(r.then ?? 0) / 100] : [])]);
     downloadCsv(`profit-and-loss-${pl.to}.csv`, rows);
   }
 
@@ -112,6 +118,13 @@ export default function ProfitAndLossPage() {
               </div>
             ))}
             {pl.sections.length > 0 && <Line label={profit >= 0 ? 'Profit' : 'Loss'} now={pl.totals.profitAfterTax} then={pl.compareTotals?.profitAfterTax} cls="key" />}
+            {refunds.length > 0 && (
+              <div style={{ marginTop: 14 }}>
+                <div className="eyebrow" style={{ padding: '10px 4px 2px' }}>Not in the profit{pl.division ? ', whole company' : ''}</div>
+                {refunds.map((r) => <Line key={r.key} label={r.label} now={r.now} then={r.then} />)}
+                <p className="small muted" style={{ padding: '8px 4px 0', margin: 0 }}>These entries name no invoice or bill, so Axyon can’t tell how much was VAT or which income or cost to lower.</p>
+              </div>
+            )}
           </section>
 
           {pl.byDivision.length > 0 && (
