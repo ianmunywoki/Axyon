@@ -3346,3 +3346,132 @@ One independent security review of `32f953c` (24 Dec 2026): no Critical, no High
 - What an audit line says is its writer's: any member can write one about anything, in their own name.
 - A guard asks the grant and the name. It does not repeat every check the API makes on a record's contents (L7).
 - The owner's removal of the brand manager, and the partner's invitations while goods are off: see "The invitation guard".
+## 2026-12-24 · FX-1 Currency foundation
+
+The first part of foreign currencies (waves 2 and 3 design, 3.5). Migration `0059_fx_foundation.sql`. It lets a company switch US dollars on, keep the day's exchange rates, hold dollars in accounts of their own, and post a journal in dollars. No invoice, payment or statement is in dollars yet. The plan was read by Fable before any code: 21 instructions, 7 of them musts, all followed. They win over the plan where the two differ.
+
+**The rule nothing here breaks: every money column that exists stays KES cents.** A foreign amount is written beside it, on the journal line, and never in its place. FX-1 posts nothing by itself.
+
+### What was built
+
+| Thing | What it holds | Who |
+| --- | --- | --- |
+| `company_currencies` | A row switches USD on: "How to pay", the account that receives dollars, on or off | Read by members. Written by the company's registered owner alone |
+| `fx_rates` | The day's rates, versioned. The highest version is the day's rate. A row never changes, for any role | As the table below |
+| `money_accounts` | `currency` may be `USD`, for a bank or Wise account | The registered owner alone, whatever role writes |
+| `journal_lines` | `fx_currency` and `fx_amount_minor`, both or neither, on the line's own side | With the entry, by the rules below |
+
+**Who may do what with a rate**
+
+| Action | Who |
+| --- | --- |
+| See rates | Whoever sees invoices, money in, the bank or journals |
+| Enter today's first rate | `invoices:create` or `payments:create` |
+| Correct a day's rate | The same, and the company's owner or someone with `journals:approve`. A note |
+| Enter the first rate of an earlier day | As a correction: it moves the rate of up to five days after it |
+| The first rate ever, one over 20% from anything it is compared with, or a past day's with no earlier day before it | The company's owner, typed twice when over 20% |
+| Over 5% from the day's own first or current rate, or the nearest earlier or later day's | Typed twice |
+
+- **`invoices:edit` does not correct a rate** (must 1). It is a sales right, the Accountant holds it with the rights to use the rate, and an owner giving it could not know that it re-rates the books. `journals:approve` is the right that already signs, as second person, journals that touch money. The test is in one place, `fx_may_correct_rate()`, and the API asks that function.
+- Never an AI agent.
+- **5% and 20% are one formula, in whole numbers, in the API and the database**: `|new − ref| × 100 > 5 × ref` is over 5% (and 20 the same). Exactly 5% is not over 5%. What it is compared with is `fx_rate_compared`, asked by both; see "Review and fixes".
+- **A journal's dollars are at the day's rate**: the line's shillings are its dollars × the rate, within one cent. At any other value, or with no rate, only the owner posts it, and only straight away (what dollars already held are carried at).
+- **Whoever entered any version of the rate a journal is judged by does not approve it.** The registered owner may only while no other active person could, with a note, and it is marked `rate_sole_signer`.
+- `cbk` means the Central Bank's rate for the day as the person read it, as invoices use the word already. It is refused for a Saturday or Sunday: the bank publishes none. `fx_rate_for` answers with Friday's.
+
+**`fx_rate_for(currency, date)`** gives the rate in force: the day's, or the newest from up to five days before, or no row. It names its company itself and answers nothing when none is set. It returns the row (id, date, version, rate), so a document can point at it.
+
+**Rounding.** KES cents = foreign cents × rate, half away from zero, once for each line; a total is the sum of its rounded lines. The rate is read as text and held in millionths, multiplied in BigInt. `toKes` (ledger package) and `fx_to_kes` (database) agree over 100,000 pairs, up to the column's limit.
+
+**Which line, and which entry, may carry dollars**
+- A dollar account's line must, in that account's currency, archived or not. Receivables and payables may (FX-2 opens it). Nothing else does. The guard holds for every role and fails closed: a writer who can't see the company's money accounts is refused. **A later migration that writes journal lines as an ordinary schema owner lifts FORCE on `money_accounts` first, as 0024 does.**
+- An entry may carry them when its source type has a `journal_fx_rule_<source type>` made by the schema's owner. Here: `journal` and `reversal`.
+- `journal`: on the company's own live dollar accounts alone, never on 1100 or 2000; above zero; at the day's rate; one way only on each account; and where some dollars leave and some arrive, the same dollars, whatever else is in the entry. An approved request is posted with the dollars asked for.
+- `reversal`: the exact mirror, dollars included. Also on an archived account by this guard, and with USD off.
+
+**A dollar account has a ledger account of its own that never had a line**, so its dollars are whole from the first. A bank takes 1015, or the next free of 1011 to 1014 and 1016 to 1019. Wise takes 1036 to 1039. **1035 stays the KES Wise account**: payments post KES there, and an account keeps one currency for life, for every role.
+
+**Doors closed until their part**: an arrival (FX-3) and a statement (G2-16) on a dollar account. Every route that takes a money account answers a dollar one in words, with 409.
+
+**Reversals are made in one place.** `mirrorLines` in `services/books.ts` replaces the three copies (payments, petty cash and depreciation, opening balances). Only `books.ts` and `fx.ts` may name `fx_amount_minor`, and a test holds the code to that.
+
+**"How to pay" is kept whole in the audit log**, before and after each change: it tells clients where to send money.
+
+### Adding a source type that carries foreign amounts
+
+For FX-2 to FX-4 and G2-17. **Never re-create `check_journal_entry_currency` or a `journal_fx_rule_…` that exists.** In your migration, beside 0029a's `journal_rule_<type>`, create one function: `create function journal_fx_rule_invoice(e journal_entries) returns void language plpgsql …`. It raises to refuse. Every entry of that type calls it, dollars or not, for its last line, at commit. Nothing else is to be registered. It must refuse dollars it does not expect, on 1100 and 2000 too.
+
+What those parts owe this one:
+- Read the rate with `fx_rate_for` inside the company lock, and hold it in the database: the document's row id is what `fx_rate_for` answers at that moment. Point the five-column key at `fx_rates (id, company_id, currency, rate_date, rate)`. Refuse when it answers nothing.
+- **FX-2** closes two older holes: by SQL `invoices.currency` takes any three letters, and `fx_rate` can change after issue until KRA has it. It replaces `Number(rate)` in `services/etims.ts`.
+- **FX-3** refuses to work out an average carrying rate, in words, when an account's dollars are nil and its shillings are not, or the two point opposite ways. A journal or a reversal can leave an account so; Settings › Currencies marks it now. It also widens 0029a's receipt rule and the arrival allocations itself (Theo, 24 Dec), and drops `arrivals_shillings_only`.
+- **FX-4** is the only part to accept a foreign amount of 0 on a line. Its month-end step lists every rate version used in the month and who typed it: the 5% and 20% bands catch slips, and only that list catches intent.
+- **G2-16** drops `statement_profiles_shillings_only`.
+
+### Sources (read 24 Dec 2026 for the plan)
+
+| Source | What it settles |
+| --- | --- |
+| Tax Procedures Act, Cap. 469B, s. 23, KRA's copy as at 1 Sep 2026: https://www.kra.go.ke/images/publications/Tax-Procedures-Act--2026.pdf | Books, returns and tax invoices in KES. It names no exchange rate |
+| KRA, Electronic Tax Invoice, March and May 2022: https://www.kra.go.ke/images/publications/Implementation-of-ETI-Updated-Mrach-2022.pdf and https://www.kra.go.ke/images/publications/Updated-ETI-presentation-May-2022.pdf | Recommends the Central Bank's rate of the day. A presentation, not law |
+| VAT Act, Cap. 476: https://www.kra.go.ke/images/publications/Value-Added-Tax-Act-2026.pdf | No rule found on converting a currency |
+| Income Tax Act, Cap. 470, s. 4A: https://www.kra.go.ke/images/publications/Income-Tax-Act-2026.pdf | Gains and losses count when realised |
+| IAS 21, paras 21 to 28: https://www.ifrs.org/content/dam/ifrs/publications/html-standards/english/2026/issued/ias21.html | The day's rate first; money items restated at each reporting date |
+| Central Bank of Kenya: https://www.centralbank.go.ke/rates/forex-exchange-rates/ | Indicative daily rates. No feed for programs was seen |
+
+**An accountant confirms before the first USD invoice (FX-2), not before FX-1:**
+1. The Central Bank's mean rate as the rate of record, for VAT, income tax and the books alike.
+2. The last published rate for a weekend or holiday, up to five days back.
+3. Which day's rate VAT takes when the tax point comes before the invoice.
+4. That a USD invoice with KES totals, VAT and the rate printed on it satisfies s. 23(2).
+5. When a bank's or Wise's own rate may be used for money received.
+6. That realised (4510, 7010) and unrealised (4515, 7015) differences are kept apart as s. 4A needs, and who tracks its 60-day and interest limits.
+7. Tax withheld on a USD invoice, at the invoice's rate (W2-D4).
+8. IFRS for SMEs or full IFRS.
+9. Whether the average carrying rate is accepted for s. 4A, which measures each balance from the rate when it arose.
+10. Money received before the invoice: the rate for revenue and for VAT on that part (IFRIC 22; VAT Act s. 12).
+11. Whether KES VAT may be the rounded foreign VAT × rate when it differs by a cent from 16% of the KES value, and whether eTIMS accepts it.
+
+### Tests
+
+- `fx.test.ts` (23, through the API), `fx-guard.test.ts` (34, direct SQL as the app's role, a test for each must), `fx.race.test.ts` (8, PostgreSQL), `upgrade-fx.test.ts` (as an ordinary owner, over a company with shillings on 1015 and 1035), `fx-golden.test.ts`, the ledger's and the web's. No existing assertion was changed; the access matrix gained its rows.
+- **Existing figures.** The sample company's twelve reports (trial balance, profit and loss on both bases, balance sheet, cash flow, aged debt, VAT, withholding, payments, every client, Home, month end) were written out by the code before this part (`19d708b`) and by this one: all 2,662 figures are the same, to the cent. Random references and ids, and the order of ties, were set aside. The permanent test holds the same reports equal, byte for byte, before and after USD is switched on.
+
+### Review and fixes
+
+One independent security review of `fd325ea` (24 Dec 2026): 1 High, 3 Low, "not yet". The seven musts and every KES figure held. Each finding has a test with the reviewer's own proof.
+
+- **H1, a rate could be walked without limit.** A correction was compared only with other days' current rates, and those can be corrected too: two days took each other from 129 to 231.40 in twelve steps of 4.99%. A rate is now compared with:
+  - the day's own first version and its current one (5% and 20%);
+  - the nearest earlier and later day, by their current rate and by one that corrections don't move: their first version, or the last the owner entered (5% and 20%);
+  - every day within 30 days either side, both ways (20%);
+  - the nearest earlier and later day typed on the day itself, or by the owner (20%). Found while testing: days filled in late, over 30 days apart, could otherwise stand on each other. A past day with no such day before it is the owner's.
+- **L1, dollars made with a line of one cent beside them.** The equal-dollars rule applied only when every line was in dollars. It now applies whenever dollars leave and arrive in one entry, to the owner as well. And a line's shillings are its dollars at the day's rate within one cent, in place of the 20% band.
+- **L2, who corrects a rate and approves by it** (decided under AP-026): as above. Asked as the approval is written and again at commit, so a rate corrected after it in the same transaction counts.
+- **L3, a rate with more than six decimals** was rounded by SQL. It is refused, for every role.
+
+### For Ian
+
+- **Q4, who may correct a day's rate.** Built as recommended under AP-026: you, or someone who may approve journals. The Accountant can't. If you want them to, the least that is safe is `reports:edit` and not the person who typed the current one. It changes one function.
+- **Q3.** "Central Bank" on a rate means a person read it there. Axyon does not fetch rates.
+- **Q5.** The first rate ever is yours: there is nothing to compare it with. Until a second day has a rate, correcting it is yours too.
+- **If you enter the day's rate, someone else approves a journal that uses it.** With nobody else to, you approve it with a note and it is marked as approved by one signer. If your accountant enters the rates, this never comes up.
+- **Only you post dollars at a value other than the day's rate**, for example dollars held from before.
+- **Q7.** Don't hold dollars in the books over a month's end you report on until FX-4 is in. It is in the go-live checklist.
+- **Q12.** The eleven questions above can go to the accountant now. They hold up FX-2.
+
+### Not verified
+
+- That a person really typed a rate twice: by SQL one can say so. It is kept on the row.
+- PostgreSQL 17, which production runs. The race tests ran on a scratch PostgreSQL 16.
+- The VAT Regulations 2017 and the electronic tax invoice regulations could not be opened.
+- The fixes to the review (below) have not been checked by the reviewer yet.
+
+### Still to do
+
+- **When pull request 73 (Paystack's payouts, `0046`) lands**, whichever merges second adds one trigger, because payouts are in shillings: `create trigger payment_settings_shillings_only before insert or update of paystack_payout_account on payment_settings for each row execute function refuse_foreign_account('paystack_payout_account');` and leaves dollar accounts out of the choice on Settings › Online payments. Until then a payout to one would be held, not lost: the database refuses its entry.
+- **When pull request 75 (Settings › Money accounts, `0052`) lands**: its list shows each account's currency and no "Rename" changes it. Its rule refuses every line on an archived account, a reversal's too: bring the account back, then reverse. Its "last of its kind" counts accounts of any currency, which is harmless while the standard ones stay.
+- **The cash-basis report and the trial balance's credit note** still use a fixed list of cash accounts, so a dollar account on 1011 to 1019 or 1036 to 1039 is missed, as any second bank account is today. `axyon/cash-basis` replaces the list with the money accounts themselves; nothing was added to the list it removes.
+- The dollars of each line on an account's transactions page. Today the balance is shown, and a request's lines.
+- Sample data with a dollar account, with FX-2.
+- SQL as the app's role can hold a company's locks or set another person's id (L9, a go-live requirement).

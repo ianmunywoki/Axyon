@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import type { BalanceSheetData, BsGroup } from '@/lib/api';
-import { todayIso } from '@/lib/money';
+import { todayIso, formatMoney } from '@/lib/money';
 import { downloadCsv } from '@/lib/csv';
 import { amt, shortDate } from '@/lib/periods';
 import { useApi } from '@/lib/useApi';
@@ -104,7 +104,7 @@ function Section({ title, groups, total, totalLabel }: { title: string; groups: 
             <span className="num">{amt(g.total)}</span>
           </button>
           {open[g.line] && g.accounts.map((a) => (
-            <div key={a.code} className="pl-line pl-two bs-account"><span><span className="mono muted">{a.code}</span> {a.name}</span><span className="num muted">{amt(a.amount)}</span></div>
+            <div key={a.code} className="pl-line pl-two bs-account"><span><span className="mono muted">{a.code}</span> {a.name}{a.foreign && <span className="small muted figure" style={{ display: 'block' }}>Holds {formatMoney(a.foreign.amount, a.foreign.currency)}</span>}</span><span className="num muted">{amt(a.amount)}</span></div>
           ))}
         </div>
       ))}
