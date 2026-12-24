@@ -686,7 +686,7 @@ function ServiceInput({ id, label, value, catalogue, onChange, onPick }: {
         aria-controls={`${id}-list`}
         aria-autocomplete="list"
         className="input textarea line-desc"
-        rows={1}
+        rows={Math.min(4, value.split('\n').reduce((t, part) => t + Math.max(1, Math.ceil(part.length / 32)), 0))}
         value={value}
         placeholder="Type, or pick from your services"
         maxLength={500}
