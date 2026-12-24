@@ -123,8 +123,8 @@ afterAll(async () => {
 });
 
 describe('the ledger guard (0029a): a journal entry needs the thing it records', () => {
-  const RULES = ['invoice', 'receipt', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening', 'petty_cash', 'transfer', 'expense_claim', 'stock', 'asset', 'depreciation'];
-  const NOT_YET = ['settlement', 'other_receipt', 'bank_charge', 'refund', 'credit_applied', 'fx_revaluation'];
+  const RULES = ['invoice', 'receipt', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening', 'petty_cash', 'transfer', 'expense_claim', 'stock', 'asset', 'depreciation', 'other_receipt', 'credit_applied'];
+  const NOT_YET = ['settlement', 'bank_charge', 'refund', 'fx_revaluation'];
 
   it('has a rule for every source type that something posts, and refuses the rest', async () => {
     const { def } = await one<{ def: string }>(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'journal_entries_source_type_check'`);

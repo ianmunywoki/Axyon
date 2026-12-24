@@ -274,6 +274,8 @@ describe('money in', () => {
     expect(r.body.invoice.status).toBe('paid');
     const path = `${o.base}/receipts/${r.body.receiptId}/reversal`;
     expect((await o.c.post(path, {})).body.error.code).toBe('REASON_REQUIRED');
+    // Its own words are no longer enough: a reason from the list (0053).
+    expect((await o.c.post(path, { reason: 'Not in our M-Pesa statement' })).body.error.code).toBe('REASON_REQUIRED');
     expect((await o.c.post(path, { reason: 'x' })).body.error.code).toBe('REASON_REQUIRED');
     // Only people whose role allows payments:edit: the owner among the starting roles.
     expect((await acc.c.post(path, { reason: 'Amount typed wrongly' })).status).toBe(403);
@@ -304,7 +306,7 @@ describe('money in', () => {
     expect(audit).toEqual([{ actor_id: o.userId, detail: expect.objectContaining({ reason: 'Amount typed wrongly', amount: 11_100_000, invoice: inv.number }) }]);
 
     // Once only.
-    expect((await o.c.post(path, { reason: 'Again' })).body.error.code).toBe('ALREADY_REVERSED');
+    expect((await o.c.post(path, { reason: 'provider_says_not_paid' })).body.error.code).toBe('ALREADY_REVERSED');
     // The corrected payment can be recorded with the same reference.
     const fixed = await record(inv.id, { amount: 11_100_000, reference: 'FT-TYPO-1' });
     expect(fixed.status).toBe(201);
@@ -512,14 +514,16 @@ describe('online payments held for review (security review M1)', () => {
     const id = await held('SKL9ZZ9ZZ9');
     const path = `${o.base}/payments/review/${id}/dismiss`;
     const viewer = await member(o.companyId, 'view@review.co.ke', 'Viewer');
-    expect((await viewer.c.post(path, { reason: 'Not in our M-Pesa statement' })).status).toBe(403);
+    expect((await viewer.c.post(path, { reason: 'provider_says_not_paid' })).status).toBe(403);
     expect((await o.c.post(path, {})).body.error.code).toBe('REASON_REQUIRED');
+    // Its own words are no longer enough: a reason from the list (0053).
+    expect((await o.c.post(path, { reason: 'Not in our M-Pesa statement' })).body.error.code).toBe('REASON_REQUIRED');
     const acc = await member(o.companyId, 'acc@review.co.ke', 'Accountant');
-    expect((await acc.c.post(path, { reason: 'Not in our M-Pesa statement' })).body).toEqual({ ok: true });
-    expect((await o.c.post(path, { reason: 'Again' })).body.error.code).toBe('NOT_WAITING');
+    expect((await acc.c.post(path, { reason: 'provider_says_not_paid' })).body).toEqual({ ok: true });
+    expect((await o.c.post(path, { reason: 'provider_says_not_paid' })).body.error.code).toBe('NOT_WAITING');
     expect((await pg.query<{ status: string }>(`select status from payment_attempts where id = $1`, [id])).rows[0]!.status).toBe('dismissed');
     expect(await count(`select count(*)::int as n from audit_log where action = 'payment.review_dismissed' and target_id = $1`, [id])).toBe(1);
     const elsewhere = await onboard('owner@notreview.co.ke', 'Not Review Ltd');
-    expect((await elsewhere.c.post(`${elsewhere.base}/payments/review/${id}/dismiss`, { reason: 'Mine now' })).status).toBe(404);
+    expect((await elsewhere.c.post(`${elsewhere.base}/payments/review/${id}/dismiss`, { reason: 'provider_says_not_paid' })).status).toBe(404);
   });
 });
