@@ -17,8 +17,8 @@
 --    open part re-creates it.
 --
 -- New tables, columns, triggers and functions otherwise: 0028, 0029 and 0029a are not edited. No
--- temporary tables. Rollback: see docs/DECISIONS.md (the code of before this migration can't sell
--- stocked goods until two triggers are dropped).
+-- temporary tables. Rollback: the code of before this migration can't sell stocked goods until the
+-- trigger stock_movements_with_lines is dropped (docs/DECISIONS.md).
 
 begin;
 
