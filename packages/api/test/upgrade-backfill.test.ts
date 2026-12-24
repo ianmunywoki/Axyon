@@ -160,9 +160,12 @@ describe('upgrading a database that already holds companies', () => {
     // 0024 had also taken payroll away from the Accountant: 0029a gives the view back.
     const NEW_AREAS: Record<string, string[]> = { '0027': ['banking'], '0028': ['inventory', 'purchasing'], '0029': ['assets'], '0029a': ['payroll'] };
     const newAreas = Object.entries(NEW_AREAS).filter(([number]) => number !== '0029a').flatMap(([, areas]) => areas);
-    const at0024 = SYSTEM_ROLES.filter((r) => r.name !== 'Storekeeper').map((r) => ({
+    // The help desk and its Support agent come later still (0044, below).
+    const beforeDesk = SYSTEM_ROLES.filter((r) => r.name !== 'Support agent').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => m !== 'desk') }));
+    const at0024 = beforeDesk.filter((r) => r.name !== 'Storekeeper').map((r) => ({
       name: r.name, grants: r.grants.filter(([m]) => !newAreas.includes(m) && !(r.name === 'Accountant' && m === 'payroll')),
     }));
+    const wave1Roles = (without: string[] = []) => beforeDesk.filter((r) => !without.includes(r.name)).flatMap((r) => r.grants.map(([m, a]) => `${r.name} ${m}:${a}`)).sort();
     const company = (n: number) => `
       insert into workspaces (id, name) values ('${W(n)}', 'Workspace ${n}');
       insert into subscriptions (id, workspace_id, plan, status, billing_email) values ('${S(n)}', '${W(n)}', 'business', 'active', 'owner${n}@example.org');
@@ -231,11 +234,11 @@ describe('upgrading a database that already holds companies', () => {
        union select privilege_type from information_schema.role_column_grants where table_name = 'petty_cash_policy' and grantee = 'axyon_app' order by 1`);
     expect(rights.map((r) => r.p)).toEqual(['SELECT']);
 
-    // The first company: exactly what a company made today gets, role for role and grant for grant.
-    expect(held[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
+    // The first company: exactly what wave 1 and 0029a give, role for role and grant for grant.
+    expect(held[0]).toEqual(wave1Roles());
     // The second: the same, but the Viewer still has no reports, and its own Storekeeper is untouched (no standard one is made beside it).
     expect(held[1]).toEqual([
-      ...expected(SYSTEM_ROLES.map((r) => r.name).filter((n) => n !== 'Storekeeper')).filter((g) => !g.startsWith('Viewer reports:')),
+      ...wave1Roles(['Storekeeper']).filter((g) => !g.startsWith('Viewer reports:')),
       'own Storekeeper bills:view',
     ].sort());
     const { rows: keepers } = await pg.query<{ company_id: string; is_system: boolean }>(`select company_id, is_system from roles where name = 'Storekeeper' order by company_id`);
@@ -260,6 +263,28 @@ describe('upgrading a database that already holds companies', () => {
     expect(sources).toHaveLength(21);
     expect(sources).toContain('fx_revaluation');
 
+    // The help desk (0044): the Support agent and the desk grants, nothing taken, and the end is exactly
+    // SYSTEM_ROLES. Whatever comes between is applied first. The second company has its own "support agent".
+    await pg.exec(`
+      insert into roles (company_id, name, is_system) values ('${C(2)}', 'support agent', false);
+      insert into role_permissions (company_id, role_id, module, action) select company_id, id, 'clients', 'view' from roles where company_id = '${C(2)}' and name = 'support agent';
+    `);
+    await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0044'), log: quiet }));
+    held = [await grants(1), await grants(2)];
+    const desk = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0045'), log: quiet }));
+    expect(desk.applied).toEqual(['0044_desk_tickets.sql']);
+    const withDesk = [await grants(1), await grants(2)];
+    for (const n of [0, 1]) {
+      expect(held[n]!.filter((g) => !withDesk[n]!.includes(g))).toEqual([]);
+      const added = withDesk[n]!.filter((g) => !held[n]!.includes(g));
+      expect(added.sort()).toEqual([
+        ...['admin', 'approve', 'create', 'delete', 'edit', 'export', 'view'].map((a) => `Owner desk:${a}`), 'Project manager desk:view',
+        // Its own role of that name is kept as it was, and no standard one is made beside it.
+        ...(n === 0 ? ['Support agent clients:view', 'Support agent desk:create', 'Support agent desk:edit', 'Support agent desk:view'] : []),
+      ].sort());
+    }
+    expect(withDesk[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
+
     // Every account the five add, for both companies; and every table forced again.
     const { rows: accounts } = await pg.query<{ code: string; n: number }>(
       `select code, count(*)::int as n from accounts where code in ('2127', '2030', '4590', '2005', '4050', '5050', '5060', '1540', '1545') group by code order by code`);
@@ -271,10 +296,10 @@ describe('upgrading a database that already holds companies', () => {
   }, 60_000);
 
   /**
-   * 0030 and 0031 merged before 0029a did, so a database can hold them and not 0029a. The runner
+   * 0030, 0031 and 0044 merged before 0029a did, so a database can hold them and not 0029a. The runner
    * applies 0029a there (migrator.ts, MAY_FOLLOW), and the schema ends the same as in file order.
    */
-  it('applies 0029a on a database that already has 0030 and 0031, to the same end as in order', async () => {
+  it('applies 0029a on a database that already has 0030, 0031 and 0044, to the same end as in order', async () => {
     const shape = async (pg: PGlite) => {
       const q = async (sql: string) => (await pg.query<{ v: string }>(sql)).rows.map((r) => r.v);
       return {
@@ -300,8 +325,8 @@ describe('upgrading a database that already holds companies', () => {
       `);
       return pg;
     };
-    const files = loadMigrations().filter((f) => f.name < '0032');
-    expect(files.at(-1)!.name).toBe('0031_messages_out.sql');
+    const files = loadMigrations().filter((f) => f.name < '0045');
+    expect(files.at(-1)!.name).toBe('0044_desk_tickets.sql');
     const inOrder = await fresh();
     await as(inOrder, 'axyon_owner', () => applyMigrations(asClient(inOrder), { files, log: quiet }));
 

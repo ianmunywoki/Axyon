@@ -3,7 +3,7 @@
 // (services/permissions.ts and row-level security); packages/api/test/access-matrix.test.ts checks
 // that every page shown here loads for exactly the roles the API lets in, so the two can't drift.
 
-/** "module:action". `brand:edit` is the owner and their brand manager; `roles:edit` the owner alone; `people:me` is a person linked to their own employee record. */
+/** "module:action". `brand:edit` is the owner and their brand manager; `roles:edit` the owner alone; `people:me` is a person linked to their own employee record; `desk:see` someone who sees every request or has one of their own. */
 export type Can = (perm: string) => boolean;
 /** A permission, or a test of several. No rule: anyone in the company. */
 export type Rule = string | ((can: Can) => boolean);
@@ -83,6 +83,9 @@ export const PAGES = {
   vehicles: { path: '/assets/vehicles', perm: 'assets:view' },
   depreciation: { path: '/assets/depreciation', perm: 'assets:view' },
   assetTax: { path: '/assets/tax', perm: 'assets:view' },
+  // The help desk: everyone's requests with desk:view, or one's own (`desk:see`, below).
+  helpDesk: { path: '/help-desk', perm: 'desk:see' },
+  newRequest: { path: '/help-desk/new', perm: 'desk:create' },
 } satisfies Record<string, { path: string; perm?: Rule }>;
 
 export type PageKey = keyof typeof PAGES;
@@ -96,13 +99,15 @@ export const RAIL = [
   { key: 'spend', label: 'Spend', pages: ['bills', 'pettyCash', 'purchaseOrders'], also: ['/spend'] },
   { key: 'stock', label: 'Stock', pages: ['stock', 'stockReceive'] },
   { key: 'clients', label: 'Clients', pages: ['clients'] },
+  // Someone who doesn't see every request has only those assigned to them or raised by them.
+  { key: 'desk', label: 'Help desk', pages: ['helpDesk', 'newRequest'], labelUnless: { perm: 'desk:view', label: 'My requests' } },
   { key: 'people', label: 'People', pages: ['employees', 'payroll', 'myRecord'] },
   { key: 'pipeline', label: 'Pipeline', pages: ['pipeline'] },
   // Everyone has their own tasks and time; people who see projects land on the projects list.
   { key: 'projects', label: 'Projects', pages: ['projects', 'tasks'], also: ['/tasks', '/timesheet'], labelWithout: { projects: 'My tasks' } },
   { key: 'assets', label: 'Assets', pages: ['assets'] },
   { key: 'reports', label: 'Reports', pages: ['reports'] },
-] as const satisfies readonly { key: string; label: string; pages: readonly PageKey[]; exact?: boolean; also?: readonly string[]; labelWithout?: Partial<Record<PageKey, string>> }[];
+] as const satisfies readonly { key: string; label: string; pages: readonly PageKey[]; exact?: boolean; also?: readonly string[]; labelWithout?: Partial<Record<PageKey, string>>; labelUnless?: { perm: string; label: string } }[];
 
 export type RailKey = (typeof RAIL)[number]['key'];
 
@@ -116,7 +121,7 @@ export function railItems(can: Can): { key: RailKey; label: string; path: string
     const missing = item.pages.find((p) => !canOpen(p, can) && without[p]);
     out.push({
       key: item.key,
-      label: missing ? without[missing]! : item.label,
+      label: missing ? without[missing]! : 'labelUnless' in item && !can(item.labelUnless.perm) ? item.labelUnless.label : item.label,
       path: PAGES[first].path,
       exact: 'exact' in item ? Boolean(item.exact) : false,
       also: 'also' in item ? [...item.also] : [],
@@ -136,6 +141,7 @@ export const SEARCH_SOURCES = {
   leads: { perm: 'crm:view', label: 'Leads', api: '/crm/leads' },
   projects: { perm: 'projects:view', label: 'Projects', api: '/projects' },
   tasks: { perm: undefined, label: 'Tasks', api: '/tasks?open=true' },
+  requests: { perm: 'desk:see', label: 'Requests', api: '/desk/requests' },
   bills: { perm: 'bills:view', label: 'Bills', api: '/bills' },
   clients: { perm: 'clients:view', label: 'Clients', api: '/clients?archived=true&limit=500' },
   people: { perm: 'hr:view', label: 'People', api: '/people/employees' },
@@ -158,6 +164,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   claims: { area: 'Everyone’s claims', actions: { view: 'See everyone’s expense claims', approve: 'Approve and pay expense claims' } },
   crm: { area: 'Pipeline', actions: { view: 'See leads, deals and follow-ups', create: 'Add leads, deals and follow-ups', edit: 'Move deals and turn leads into clients', admin: 'Change the pipeline’s stages' } },
   projects: { area: 'Projects', actions: { view: 'See every project, task and timesheet', create: 'Add projects and give out tasks', edit: 'Change projects, and anyone’s tasks and time' } },
+  desk: { area: 'Help desk', actions: { view: 'See every request from clients, with its messages, staff notes and files', create: 'Raise requests, reply to clients and write staff notes', edit: 'Assign, change, merge and close requests, remove messages, and write help articles', approve: 'Publish help articles to clients', admin: 'Set working hours, reply targets and support plans' } },
   hr: { area: 'People', actions: { view: 'See employee records and leave', create: 'Add employees and record leave', edit: 'Change employee records', approve: 'Approve or decline leave' } },
   payroll: { area: 'Payroll', actions: { view: 'See pay runs and salaries', create: 'Prepare pay runs and set pay', approve: 'Approve pay runs and record paying them', export: 'Download the PAYE, SHIF and NSSF files' } },
   reports: { area: 'Reports', actions: { view: 'Open the reports and the month-end checklist', edit: 'Tick off accounts and month-end steps', approve: 'Lock the books and close a month' } },
@@ -186,6 +193,7 @@ export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:expo
 export const EVERYONE_CAN = [
   'See and move along their own tasks, and log their own time',
   'Claim expenses and follow their own claims',
+  'See and answer the clients’ requests assigned to them',
   'See their own employee record, payslips and leave, once the owner links it',
   'See the company equipment they hold, once the owner links their record',
 ];
@@ -208,14 +216,15 @@ export const ROLE_SUMMARY: Record<string, string> = {
   Purchases: 'Recording supplier bills and adding suppliers, and raising purchase orders. Paying and approving stay with the owner.',
   Storekeeper: 'Receives goods, moves stock and counts it. No approvals and no prices.',
   HR: 'Employee records and leave, and preparing payroll. Approving pay stays with the owner.',
-  'Project manager': 'Projects, tasks and everyone’s time, and starting a project from a won deal. No money.',
+  'Project manager': 'Projects, tasks and everyone’s time, starting a project from a won deal, and seeing clients’ requests. No money.',
+  'Support agent': 'Answers clients’ requests and keeps the help articles. No money.',
   Sales: 'Leads, deals and follow-ups, and adding clients. No invoices, money or books.',
   Viewer: 'Reads the books and the asset register, for an auditor or adviser. Changes nothing; no pipeline, people or pay.',
-  Employee: 'Only their own record, payslips, leave, tasks, time and claims. A free seat.',
+  Employee: 'Only their own record, payslips, leave, tasks, time and claims, and requests assigned to them. A free seat.',
 };
 
 /** The order the standard roles are listed in. */
-export const ROLE_ORDER = ['Owner', 'Accountant', 'Billing', 'Purchases', 'Storekeeper', 'HR', 'Project manager', 'Sales', 'Viewer', 'Employee'];
+export const ROLE_ORDER = ['Owner', 'Accountant', 'Billing', 'Purchases', 'Storekeeper', 'HR', 'Project manager', 'Support agent', 'Sales', 'Viewer', 'Employee'];
 
 /** The areas and actions the owner can give a role, in the order the role editor shows them, with their words. */
 export function grantChoices(editable: Record<string, readonly string[]>): { module: string; area: string; actions: { grant: string; action: string; words: string }[] }[] {

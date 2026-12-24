@@ -56,6 +56,11 @@ describe('the rail and the command bar, by role', () => {
     expect(railItems(can([])).map((i) => [i.label, i.path])).toEqual([['Home', ''], ['My tasks', '/tasks']]);
     expect(railItems(can(['pettycash:view'])).map((i) => i.path)).toEqual(['', '/spend/petty-cash', '/tasks']);
     expect(railItems(can(['payments:view'])).map((i) => i.path)).toEqual(['', '/money-in', '/tasks']);
+    // The help desk: everyone's requests, or one's own under its own name.
+    expect(railItems(can(['desk:view', 'desk:see'])).map((i) => [i.label, i.path])).toContainEqual(['Help desk', '/help-desk']);
+    expect(railItems(can(['desk:see'])).map((i) => [i.label, i.path])).toContainEqual(['My requests', '/help-desk']);
+    expect(railItems(can(['desk:create'])).map((i) => [i.label, i.path])).toContainEqual(['My requests', '/help-desk/new']);
+    expect(searchSources(can(['desk:see']))).toEqual(['tasks', 'requests']);
     expect(searchSources(can([]))).toEqual(['tasks']);
     expect(searchSources(can(['hr:view']))).toEqual(['tasks', 'people']);
   });

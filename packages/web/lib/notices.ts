@@ -24,6 +24,12 @@ const WORDS: Record<string, (n: Notice) => NoticeWords> = {
     verb: 'See why',
     path: '/settings/email',
   }),
+  request_assigned: (n) => ({
+    title: 'A request was given to you',
+    detail: String(n.params.number ?? 'At the help desk'),
+    verb: 'Open it',
+    path: n.subject ? `/help-desk/${n.subject.id}` : '/help-desk',
+  }),
   mail_failed: () => ({
     title: 'An email couldn’t be delivered',
     detail: 'Axyon has stopped trying · the log says why',

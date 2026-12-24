@@ -39,7 +39,7 @@ const row = (id: string) => one<{ status: string; held_reason: string | null; at
 /** Queue as a person, or (null) as system work. */
 const queue = (co: Co, userId: string | null, m: Partial<OutgoingMessage> = {}) =>
   kit.deps.db.run('axyon_app', { companyId: co.companyId, ...(userId ? { userId } : {}) }, (sql) =>
-    queueMessage(sql, kit.deps, { kind: 'ticket_received', to: { address: `client${Math.random().toString(36).slice(2)}@client.co.ke`, name: 'Wanjiru' }, params: { number: 'T-1', title: 'Printer' }, ...m }));
+    queueMessage(sql, kit.deps, { kind: 'statement', to: { address: `client${Math.random().toString(36).slice(2)}@client.co.ke`, name: 'Wanjiru' }, params: { period: 'June' }, ...m }));
 const signIn = (co: Co, secret = token()) => ({ secret, q: queue(co, null, { kind: 'portal_sign_in', params: { minutes: 15 }, path: '/portal/sign-in/', secret }) });
 const work = () => runJobBody(kit.deps, mailOutJob);
 const asWorker = <T>(companyId: string, sql: string, params: unknown[] = []) => kit.deps.db.run('axyon_worker', { companyId }, async (tx) => (await tx.query<T>(sql, params)).rows);
@@ -487,7 +487,7 @@ describe('what the app’s role may do to the outbox', () => {
     const code = async (m: Partial<OutgoingMessage>) => (await refusal(() => queue(a, null, m)))?.code;
     expect(await code({ to: { address: 'a@b.co.ke\r\nBcc: c@d.co.ke' } })).toBe('INVALID_EMAIL');
     expect(await code({ to: { address: 'a@b.co.ke', name: 'A\r\nBcc: c@d.co.ke' } })).toBe('INVALID_TEXT');
-    expect(await code({ params: { number: 'T-1', title: 'x\nBcc: c@d.co.ke' } })).toBe('INVALID_TEXT');
+    expect(await code({ params: { period: 'x\nBcc: c@d.co.ke' } })).toBe('INVALID_TEXT');
     await expect(queue(a, null, { path: '//evil.co.ke/?x=' })).rejects.toThrow('plain path');
     await expect(queue(a, null, { kind: 'portal_sign_in', params: { minutes: 5 }, path: '/p/', secret: 'has spaces and more' })).rejects.toThrow('token');
     expect(await all(`select id from outbound_messages`)).toEqual([]);
@@ -565,13 +565,13 @@ describe('a message’s time', () => {
   it('is the kind’s own, shorter if the sender says so, never longer, and starts again when the owner sends it again', async () => {
     const left = async (id: string) => Math.round((await one<{ m: number }>(`select extract(epoch from send_before - now())::float / 60 as m from outbound_messages where id = $1`, [id])).m);
     expect(await left((await queue(a, null, { sendBefore: new Date(Date.now() + 60 * MIN) })).id)).toBe(60);
-    expect(await left((await queue(a, null, { sendBefore: new Date(Date.now() + 60 * 24 * 60 * MIN) })).id)).toBe(24 * 60);
+    expect(await left((await queue(a, null, { sendBefore: new Date(Date.now() + 60 * 24 * 60 * MIN) })).id)).toBe(48 * 60);
     expect(await refused(a, a.userId, `update outbound_messages set send_before = now() + interval '10 years'`)).toBe('42501');
     await age('30 days');
     await work();
     const { id } = await one<{ id: string }>(`select id from outbound_messages limit 1`);
     expect((await a.c.post(`${a.base}/settings/email/messages/${id}/send`)).body.status).toBe('queued');
-    expect(await left(id)).toBe(24 * 60);
+    expect(await left(id)).toBe(48 * 60);
     await clear();
   });
 

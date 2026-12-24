@@ -83,14 +83,15 @@ export interface SchemaPlan {
 
 /**
  * The one way a migration goes in after a later number: it is named here, with every later
- * migration it was written to follow. 0030_w2_ground.sql and 0031_messages_out.sql merged before
- * 0029a_ledger_guard.sql did, so a database can hold them without it. They touch nothing in common
- * with it (0030 adds a journal source type by its constraint, which 0029a never re-creates, and
- * 0029a refuses that type until a rule is added for it; 0031 is outgoing mail and notices), so
+ * migration it was written to follow. 0030_w2_ground.sql, 0031_messages_out.sql and
+ * 0044_desk_tickets.sql merged before 0029a_ledger_guard.sql did, so a database can hold them
+ * without it. They touch nothing in common with it (0030 adds a journal source type by its
+ * constraint, which 0029a never re-creates, and 0029a refuses that type until a rule is added for
+ * it; 0031 is outgoing mail and notices; 0044 is the help desk and its own grants), so
  * either order ends in the same schema: tested in upgrade-backfill. A database with any other
  * later migration and no 0029a is still refused. Nothing is added to this list once 0029a has merged.
  */
-const MAY_FOLLOW: Record<string, readonly string[]> = { '0029a_ledger_guard.sql': ['0030_w2_ground.sql', '0031_messages_out.sql'] };
+const MAY_FOLLOW: Record<string, readonly string[]> = { '0029a_ledger_guard.sql': ['0030_w2_ground.sql', '0031_messages_out.sql', '0044_desk_tickets.sql'] };
 function mayFollow(name: string, applied: Set<string>): boolean {
   const later = MAY_FOLLOW[name];
   return later !== undefined && [...applied].filter((a) => a > name).every((a) => later.includes(a));

@@ -6,6 +6,7 @@ import {
   SquareKanban, Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
 import { Armchair, CalendarClock, CalendarDays, Car, ClipboardCheck, ClipboardList, Coins, FolderKanban, HandCoins, ListChecks, MapPin, Package, PackageCheck, PackagePlus, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
+import { LifeBuoy, MessageSquarePlus } from 'lucide-react';
 import { File as FileGeneric, FileSpreadsheet, Mail, Presentation } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -13,6 +14,7 @@ import { useCompany } from '@/components/Shell';
 import { PAGES, pageRule, type PageKey, SEARCH_ORDER, SEARCH_SOURCES, searchSources, type SearchSource } from '@/lib/access';
 import { api, type BillSummary, type ClientSummary, type InvoiceSummary, type QuoteSummary, type SupplierSummary } from '@/lib/api';
 import type { Deal, LeadSummary } from '@/lib/crm';
+import { ageWords, STATUS_WORDS as REQUEST_STATUS, type RequestSummary } from '@/lib/desk';
 import type { Project, Task } from '@/lib/projects';
 import { fromHref, fromText, type FileKind, type FoundFile } from '@/lib/attachments';
 import { formatMoney, todayIso } from '@/lib/money';
@@ -59,7 +61,7 @@ export function characterShortcutsOn() {
 
 /* ------------------------------------------------------------------- model */
 
-type Kind = 'invoice' | 'quote' | 'bill' | 'client' | 'supplier' | 'deal' | 'lead' | 'project' | 'task' | 'person';
+type Kind = 'invoice' | 'quote' | 'bill' | 'client' | 'supplier' | 'deal' | 'lead' | 'project' | 'task' | 'person' | 'request';
 type Source = SearchSource;
 type Tone = 'critical' | 'success' | 'warning';
 type Range = [number, number];
@@ -97,7 +99,7 @@ interface Group { id: string; label: string; rows: Row[] }
 // What is searched, and who may search it, is decided in lib/access.ts (checked against the API by
 // the access matrix test): a list the person may not open is never fetched.
 const SOURCE_KIND: Record<Source, Kind> = {
-  invoices: 'invoice', quotes: 'quote', bills: 'bill', clients: 'client', suppliers: 'supplier', deals: 'deal', leads: 'lead', projects: 'project', tasks: 'task', people: 'person',
+  invoices: 'invoice', quotes: 'quote', bills: 'bill', clients: 'client', suppliers: 'supplier', deals: 'deal', leads: 'lead', projects: 'project', tasks: 'task', people: 'person', requests: 'request',
 };
 const SOURCES = Object.fromEntries(SEARCH_ORDER.map((s) => [s, {
   kind: SOURCE_KIND[s],
@@ -106,10 +108,10 @@ const SOURCES = Object.fromEntries(SEARCH_ORDER.map((s) => [s, {
 }])) as Record<Source, { kind: Kind; label: string; url: (companyId: string) => string }>;
 const SOURCE_ORDER: Source[] = SEARCH_ORDER;
 const KIND_ICON: Record<Kind, LucideIcon> = {
-  invoice: FileText, quote: FileSignature, bill: ReceiptText, client: Building2, supplier: Store, deal: SquareKanban, lead: Contact, project: FolderKanban, task: ListChecks, person: UserRound,
+  invoice: FileText, quote: FileSignature, bill: ReceiptText, client: Building2, supplier: Store, deal: SquareKanban, lead: Contact, project: FolderKanban, task: ListChecks, person: UserRound, request: LifeBuoy,
 };
 const KIND_PATH: Record<Kind, string> = {
-  invoice: 'invoices', quote: 'quotes', bill: 'spend/bills', client: 'clients', supplier: 'spend/suppliers', deal: 'pipeline/deals', lead: 'pipeline/leads', project: 'projects', task: 'tasks', person: 'people',
+  invoice: 'invoices', quote: 'quotes', bill: 'spend/bills', client: 'clients', supplier: 'spend/suppliers', deal: 'pipeline/deals', lead: 'pipeline/leads', project: 'projects', task: 'tasks', person: 'people', request: 'help-desk',
 };
 const hrefFor = (companyId: string, kind: Kind, id: string) => `/c/${companyId}/${KIND_PATH[kind]}/${encodeURIComponent(id)}`;
 
@@ -145,6 +147,7 @@ const GO: CommandDef[] = [
   { title: 'Stock movements', context: 'Stock', icon: ArrowLeftRight, ...page('stockMovements'), words: ['transfers', 'moved', 'received', 'sold', 'history', 'stock'] },
   { title: 'Stock locations', context: 'Stock', icon: MapPin, ...page('stockLocations'), words: ['stores', 'shops', 'warehouse', 'van', 'site', 'stock'] },
   { title: 'Clients', context: 'Everyone you bill', icon: Users, path: '/clients', perm: 'clients:view', words: ['customers', 'contacts'], keys: ['G', 'C'], primary: true },
+  { title: 'Help desk', context: 'Clients’ requests', icon: LifeBuoy, ...page('helpDesk'), words: ['requests', 'my requests', 'tickets', 'support', 'issues', 'problems', 'service desk'], primary: true },
   { title: 'People', context: 'Employees', icon: Contact, ...page('employees'), words: ['employees', 'staff', 'hr', 'team', 'records'], primary: true },
   { title: 'Leave', context: 'People', icon: CalendarDays, ...page('leave'), words: ['holiday', 'annual leave', 'sick leave', 'time off', 'absence', 'hr'] },
   { title: 'Payroll', context: 'People', icon: Coins, ...page('payroll'), words: ['pay runs', 'salaries', 'wages', 'paye', 'shif', 'nssf', 'payslips', 'housing levy'] },
@@ -199,6 +202,7 @@ const CREATE: CommandDef[] = [
   { title: 'New purchase order', context: 'Spend', icon: ClipboardList, ...page('newPurchaseOrder'), words: ['raise an order', 'order goods', 'po', 'lpo', 'buy'] },
   { title: 'New item', context: 'Stock', icon: PackagePlus, ...page('newStockItem'), words: ['add item', 'add goods', 'product', 'sku', 'stock'] },
   { title: 'New asset', context: 'Assets', icon: Armchair, ...page('newAsset'), words: ['add asset', 'make this an asset', 'capitalise', 'equipment', 'register'] },
+  { title: 'New request', context: 'Help desk', icon: MessageSquarePlus, ...page('newRequest'), words: ['raise a request', 'log a ticket', 'new ticket', 'support', 'report a problem', 'issue'] },
   { title: 'New project', context: 'Projects', icon: FolderKanban, path: '/projects/new', perm: 'projects:create', words: ['add project', 'create project', 'job'] },
   { title: 'New employee', context: 'People', icon: UserRoundPlus, ...page('newEmployee'), words: ['add employee', 'hire', 'new staff', 'onboard'] },
   { title: 'New claim', context: 'Expense claims', icon: HandCoins, ...page('claims', '?new=1'), words: ['claim expenses', 'expense claim', 'reimburse', 'receipt'] },
@@ -399,8 +403,8 @@ const LEAD_STATUS: Record<string, string> = { new: 'New lead', contacted: 'Conta
 const PROJECT_STATUS_WORDS: Record<string, string> = { planned: 'Planned', active: 'Active', on_hold: 'On hold', done: 'Done', cancelled: 'Cancelled' };
 
 function shape(source: Source, rows: unknown, companyId: string, today: string): Entry[] {
-  // Two lists come wrapped in an object (deals with their stages, people with what the viewer may do).
-  if (!Array.isArray(rows) && !(rows && typeof rows === 'object' && (source === 'deals' || source === 'people'))) return [];
+  // Three lists come wrapped in an object (deals with their stages, people and requests with what the viewer may do).
+  if (!Array.isArray(rows) && !(rows && typeof rows === 'object' && (source === 'deals' || source === 'people' || source === 'requests'))) return [];
   const kind = SOURCES[source].kind;
   const href = (id: string) => hrefFor(companyId, kind, id);
   /** Add a detail segment and return its index, so a match in it can be emphasised. */
@@ -469,6 +473,14 @@ function shape(source: Source, rows: unknown, companyId: string, today: string):
         if (t.dueDate) detail.push(t.dueDate < today ? { text: `Late, due ${shortDate(t.dueDate, today)}`, tone: 'critical' } : { text: `Due ${shortDate(t.dueDate, today)}` });
         if (t.assigneeName) detail.push({ text: t.assigneeName });
         return { kind, id: t.id, title: t.title, date: t.dueDate ?? '', href: href(t.id), detail, fields };
+      });
+    case 'requests':
+      return ((rows as { requests?: RequestSummary[] }).requests ?? []).map((r) => {
+        const detail: Seg[] = [{ text: r.number }];
+        const fields = [field(r.subject, 'name', 1, 'title'), field(r.number, 'code', 1, 0)];
+        if (r.client) fields.push(field(r.client.name ?? '', 'name', 0.92, add(detail, { text: r.client.name ?? '' })));
+        detail.push({ text: `${REQUEST_STATUS[r.status].label}, opened ${ageWords(r.openedAt, Date.now())}` });
+        return { kind, id: r.id, title: r.subject, date: r.openedAt.slice(0, 10), href: href(r.id), detail, fields };
       });
     case 'people': {
       const list = (rows as unknown as { employees?: { id: string; number: string; name: string; jobTitle: string | null; status: string }[] }).employees ?? [];
