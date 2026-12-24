@@ -3719,9 +3719,18 @@ An undo of something recorded in a locked month is refused, for the owner too, u
 
 ### Tests
 
-New: `inbox-undo.test.ts` (14), `inbox-other.test.ts` (16), `inbox-2-guards.test.ts` (18, plain SQL as the app's role), `inbox-2.race.test.ts` (6, PostgreSQL only; every race test passes on PostgreSQL 16) and `upgrade-inbox-2.test.ts` (2). One test was added to `inbox.test.ts` or `arrivals.test.ts` for each of the two last Lows of pull request 80.
+New: `inbox-undo.test.ts` (14), `inbox-other.test.ts` (16), `inbox-2-guards.test.ts` (29, plain SQL as the app's role), `inbox-2.race.test.ts` (6, PostgreSQL only; every race test passes on PostgreSQL 16) and `upgrade-inbox-2.test.ts` (2). One test was added to `inbox.test.ts` or `arrivals.test.ts` for each of the two last Lows of pull request 80.
 
-Each new refusal in the migration was taken out in turn. 76 changes in all; 52 made a test fail, some after a test was added for them. The other 24 made none: by reading, each stands behind another rule that refuses the same move, or can't be reached. They are kept as second lines.
+Each new refusal in the migration was taken out in turn. 76 changes in all. Until the security review, 24 of them made no test fail, and this note said that each stood behind another rule. **That was wrong: it was read, not tried.** Six are the only thing that stops their forgery: other money goes to its reason's account; a transfer comes from the account asked; the ask is of the kind that is posted; a share's entry is its own; a receipt "from credit" is taken back on its own day; and money counts as reported only with its evidence. The review found the first five. Now 60 make a test fail. For 13 of the other 16 the forgery was tried with the rule gone, and another rule refused it. Three can't be reached today: the last branch of `guard_arrival`'s way back to waiting; the control accounts in `money_in_account` (none is an expense account); and the approver's part of `guard_activity_event` (someone who only approves can write no other receipt). **Whoever copies one of these functions whole runs `inbox-2-guards.test.ts`.** G2-08 opens credit used later, and brings the test for "that credit has been used".
+
+**The security review of `d003742`** found nothing Critical or High, one Medium and three Low. All four are closed:
+
+| Finding | Closed by |
+| --- | --- |
+| **Medium** Five rules that alone stop a forgery had no test | The note above, and a forgery for each |
+| **L1** A parked payment could be marked undone and stay parked | An undo leaves a payment parked only as it is parked now (`check_decision_whole`) |
+| **L2** One person as asker and approver: no test of the constraint | A test |
+| **L3** Setting aside a payment that waits for approval: no test | A test |
 
 Changed because the rule changed: the bank charge limit is in use (`ledger-guard`, `controls-review`, `roles`, `stock`), one reference in two bank accounts asks first (`arrivals`, `inbox`), and part 1's upgrade test reads its list on the newest migration. The payout tests' held payment now carries a reason part 1 accepts. The sample-data tests set the clock, and it now moves a millisecond between transactions: the database takes everything with one `now()` for one transaction (`ticking-db.ts`).
 
