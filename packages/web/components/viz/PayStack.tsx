@@ -210,7 +210,7 @@ export function PayStack({ runs, linked, onPick, runHref }: {
           let x = 2;
           const on = key === r.id;
           const draft = r.status === 'draft';
-          const right = fig(runCost(r)).replace('KES ', '');
+          const right = fig(runCost(r)).replace(/KES\s/, '');
           return (
             <g key={r.id} className="viz-mark ps-col" data-id={keyOf('run', r.id)} data-hot={on ? '' : undefined} data-picked={ownPick?.id === r.id ? '' : undefined} data-draft={draft ? '' : undefined}>
               <rect className="ps-hit" x={0} y={y} width={W} height={RH - 2} rx={8} />
