@@ -24,5 +24,5 @@ export const kmText = (n: number) => `${n.toLocaleString('en-KE')} km`;
 /** What a mileage line says to the client: the vehicle and project, then the trips. It can be changed. */
 export function mileageWords(t: Pick<TripLine, 'vehicle' | 'project' | 'from' | 'to'> & { trips: unknown[] }): string {
   const when = t.from === t.to ? formatDate(t.from) : `${formatDate(t.from)} to ${formatDate(t.to)}`;
-  return `Mileage, ${t.vehicle}: ${t.project}\n${t.trips.length} ${t.trips.length === 1 ? 'trip' : 'trips'} in km, ${when}`;
+  return `Mileage, ${t.vehicle}: ${t.project}\n${t.trips.length} ${t.trips.length === 1 ? 'trip' : 'trips'}, ${when}. Quantity in km`;
 }
