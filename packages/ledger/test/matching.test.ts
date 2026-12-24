@@ -135,6 +135,11 @@ describe('step 1: already in the books', () => {
       ['the first instalment, whose reference is the invoice number', { description: 'TRF INV-2026-0041', date: '2026-12-12' }, { entries: [entry('e1', { references: bk('INV-2026-0041') })] }, 'strong', 'entry:e1', 'reference_typed'],
       ['the same, from the reference column', { references: bk('INV-2026-0041'), date: '2026-12-12' }, { entries: [entry('e1', { references: bk('INV-2026-0041') })] }, 'strong', 'entry:e1', 'reference_typed'],
       ['a number of our own kind that the entry paid', { references: bk('MLIMA/0041') }, { entries: [entry('e1', { references: bk('MLIMA/0041'), invoiceNumbers: ['MLIMA-0041'] })] }, 'strong', 'entry:e1', 'reference_typed'],
+      // Fix check N2: the same with other words around it.
+      ...['PAYMENT INV 0041', 'PAYMENT FOR INVOICE NO. 41', 'INV-2026-0041 BALANCE', '0712345678 JANE', 'JANE 0712 345 678', 'JANE254712345678', 'DEC 2 0712345678']
+        .map((v): Case => [`"${v}" in the reference column`, { references: bk(v) }, { entries: [entry('e1', { references: bk(v) })] }, 'strong', 'entry:e1', 'reference_typed']),
+      ['our own kind of number with a word before it', { references: bk('PAYMENT AX-2026-0041') }, { entries: [entry('e1', { references: bk('PAYMENT AX-2026-0041') })], invoices: [inv('0041', { number: 'AX-2026-0041', net: 1_000, vat: 0 })] }, 'strong', 'entry:e1', 'reference_typed'],
+      ['the entry’s own invoice with a word before it', { references: bk('PAYMENT AX-2026-0041') }, { entries: [entry('e1', { references: bk('PAYMENTAX20260041'), invoiceNumbers: ['AX-2026-0041'] })] }, 'strong', 'entry:e1', 'reference_typed'],
       ['a phone number, and another client', { description: 'MPESA 0712345678 MLIMA AAEC TRADERS' }, { invoices: [inv('0042')], entries: [entry('e1', { references: bk('0712345678'), clientId: 'c0041' })] }, ...at('entry:e1', 'text_says_otherwise')],
       ['a phone number held as an M-Pesa code', { description: 'MPESA 254712345678' }, { entries: [entry('e1', { references: mp('254712345678') })] }, 'strong', 'entry:e1', 'reference_typed'],
       ['a phone number in the reference column', { references: bk('0712 345 678') }, { entries: [entry('e1', { references: bk('0712345678') })] }, 'strong', 'entry:e1', 'reference_typed'],
@@ -756,6 +761,8 @@ describe('Certain: every near miss of every condition', () => {
   const typed: Break[] = [
     ['the reference is an invoice number', retyped(() => `INV-2026-${digits(4)}`)],
     ['the reference is a phone number', retyped(() => `07${digits(8)}`)],
+    ['the reference is a payment for an invoice', retyped(() => `PAYMENT INV ${digits(4)}`)],
+    ['the reference is a phone number and a name', retyped(() => `07${digits(8)} JANE`)],
     ['the reference is too short', retyped(() => digits(4))],
   ];
   // Somebody or something the engine has never heard of.

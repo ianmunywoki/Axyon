@@ -1,5 +1,5 @@
 import { closest, nearest, placeOf, workingDaysApart } from './days.js';
-import { doubt, isMpesaCode, isPhone, isTypedNumber, mpesaLike, notPaystack, saysBack, saysPaystack, speaksAgainst, unexplained } from './doubts.js';
+import { doubt, edgesPhone, isMpesaCode, isTypedNumber, mpesaLike, notPaystack, saysBack, saysPaystack, speaksAgainst, unexplained } from './doubts.js';
 import { amountKey, isGenericMpesa, refKey, type BookItem, type Dated, type Hint, type Prepared } from './prepare.js';
 import { PAYOUT_WORKING_DAYS, WINDOW_DAYS, claim, freeOf, hold, isProof, settle, type Control, type Draft, type Reading } from './reading.js';
 import { LETTERS_AND_DIGITS, hasDigit, holds, isDigits, nearlySame, order, slips } from './text.js';
@@ -80,7 +80,7 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
       const scopes = held.map((x) => x.scope);
       hits.set(item, {
         value: said, where: byBank.has(said) ? 'text' : 'payer', proof: true, bank: scopes.every((x) => x.startsWith('bank:')),
-        typed: isPhone(said) || held.some((x) => isTypedNumber(x, p, item)) || (scopes.every((x) => x === 'mpesa') && !isMpesaCode(said)),
+        typed: held.some((x) => edgesPhone(x.value) || isTypedNumber(x, p, item)) || (scopes.every((x) => x === 'mpesa') && !isMpesaCode(said)),
         // The line has an M-Pesa code of its own, and it is not this one.
         otherCode: scopes.includes('mpesa') && codes.length > 0 && !codes.includes(said),
       });

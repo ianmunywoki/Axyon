@@ -3,7 +3,7 @@ import { assertMinor, type Minor } from '../money.js';
 import { MAX_BLIND_SETS, clientSums, expectedAmounts, lowerBound, mergeSums, setCost, setsFor, tolerance, type FoundSets, type OpenInvoice, type Sums } from './amounts.js';
 import { dayNumber } from './days.js';
 import { indexNumbers, type NumberIndex } from './numbers.js';
-import { compact, indexNames, memoryPattern, nameWords, order, type NameIndex } from './text.js';
+import { compact, indexNames, memoryPattern, nameWords, order, readText, type NameIndex } from './text.js';
 import type { BookEntry, EarlierMoney, MatchAccount, MatchBill, MatchContext, MatchedLine, MatchSettlement, MirrorLine, ScopedReference } from './types.js';
 
 /** The most of any one kind of candidate that is compared: the newest. Beyond it nothing rises above Possible. */
@@ -15,6 +15,8 @@ export const MAX_SETS_SHOWN = 5;
 export interface Ref {
   scope: string;
   value: string;
+  /** As it was written, in words. */
+  words: string[];
 }
 
 /** One real movement in the books: an entry, or the entries of one group taken together. */
@@ -113,7 +115,7 @@ export const amountKey = (account: string, currency: string, amount: Minor) => `
 export const refKey = (value: string, i: { moneyAccountId: string; currency: string; amount: Minor }) => `${value}\n${amountKey(i.moneyAccountId, i.currency, i.amount)}`;
 export const clientKey = (client: string, currency: string) => `${client}\n${currency}`;
 export const cleanRefs = (refs: readonly ScopedReference[] | undefined): Ref[] =>
-  (refs ?? []).map((r) => ({ scope: r.scope, value: compact(r.value) })).filter((r) => r.value.length >= 3);
+  (refs ?? []).map((r) => ({ scope: r.scope, words: readText(r.value).words })).map((r) => ({ ...r, value: r.words.join('') })).filter((r) => r.value.length >= 3);
 
 const push = <V>(map: Map<string, V[]>, key: string, value: V) => {
   const list = map.get(key);

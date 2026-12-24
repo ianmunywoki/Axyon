@@ -1,6 +1,6 @@
 import type { BookItem, Prepared, Ref } from './prepare.js';
 import type { Draft, Reading } from './reading.js';
-import { NAME_NOISE, cover, hasDigit, hasLetter, holds, isDigits } from './text.js';
+import { NAME_NOISE, cover, hasDigit, hasLetter, holds, isDigits, joins } from './text.js';
 import type { MatchReason } from './types.js';
 
 /**
@@ -20,6 +20,7 @@ export function doubt(d: Draft, reason: MatchReason): boolean {
 
 const INVOICE_WORD = /^INV(?:OICES?)?$/;
 const INVOICE_NUMBER = /^INV(?:OICES?)?(?:NO)?([0-9].*)$/;
+const TYPED_INVOICE = /INV(?:OICES?)?(?:NO|NUMBER|NUM|REF)?[0-9]/;
 const NUMBER_WORDS = new Set(['NO', 'NUMBER', 'NUM', 'REF']);
 const digitsOf = (s: string) => s.replace(/[^0-9]/g, '');
 
@@ -60,15 +61,29 @@ export const mpesaLike = (r: Reading): string[] => r.fields.flatMap((f) => f.wor
 /** A Kenyan mobile number, however it is written: 0712..., 254712..., 712... */
 export const isPhone = (s: string): boolean => /^(?:0|(?:00)?254)?[17][0-9]{8}$/.test(s);
 
+/** A phone number anywhere in a reference: beside other words, split by spaces, or run together with a name. */
+const holdsPhone = (ref: Ref): boolean =>
+  [ref.value, ...ref.words].some((w) => w.split(/[^0-9]+/).some(isPhone)) || joins(ref.words).some((j) => isPhone(j.text));
+
+/** The same at either end only. Our own Paystack references are long mixes of digits and letters, with any digits in the middle. */
+export const edgesPhone = (value: string): boolean => {
+  const runs = value.split(/[^0-9]+/);
+  return isPhone(runs[0]!) || isPhone(runs[runs.length - 1]!);
+};
+
 /**
  * A reference that is really an invoice number or a phone number. People type both into a reference
  * box, and both come back with the next payment, so holding one proves nothing about this one.
  */
 export function isTypedNumber(ref: Ref, p: Prepared, item?: BookItem): boolean {
-  if (INVOICE_NUMBER.test(ref.value) || item?.invoices.has(ref.value)) return true;
-  if (p.invoiceNumbers.byKey.has(ref.value)) return true;
+  // Anywhere in it: people write "PAYMENT INV 0041" and "0712345678 JANE".
+  if (TYPED_INVOICE.test(ref.value)) return true;
+  if (item && [...item.invoices].some((n) => n.length >= 5 && ref.value.includes(n))) return true;
+  if (item?.invoices.has(ref.value) || p.invoiceNumbers.byKey.has(ref.value)) return true;
+  if (ref.words.length > 1 && joins(ref.words).some((j) => j.text.length >= 5 && p.invoiceNumbers.byKey.has(j.text))) return true;
   // Paystack's and Wise's own ids are digits too, and nobody types those columns.
-  return (ref.scope === 'mpesa' || ref.scope.startsWith('bank:')) && isPhone(ref.value);
+  if (ref.scope !== 'mpesa' && !ref.scope.startsWith('bank:')) return false;
+  return holdsPhone(ref);
 }
 
 /** Shaped like an M-Pesa code, as a whole reference. */
