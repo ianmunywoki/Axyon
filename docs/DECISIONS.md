@@ -2772,9 +2772,9 @@ An undo of something recorded in a locked month is refused, for the owner too, u
 
 ### Tests
 
-New: `inbox-undo.test.ts` (14), `inbox-other.test.ts` (16), `inbox-2-guards.test.ts` (18, plain SQL as the app's role), `inbox-2.race.test.ts` (6, PostgreSQL only) and `upgrade-inbox-2.test.ts` (2). One test was added to `inbox.test.ts` or `arrivals.test.ts` for each of the two last Lows of pull request 80.
+New: `inbox-undo.test.ts` (14), `inbox-other.test.ts` (16), `inbox-2-guards.test.ts` (18, plain SQL as the app's role), `inbox-2.race.test.ts` (6, PostgreSQL only; every race test passes on PostgreSQL 16) and `upgrade-inbox-2.test.ts` (2). One test was added to `inbox.test.ts` or `arrivals.test.ts` for each of the two last Lows of pull request 80.
 
-Each new refusal in the migration was taken out in turn. Where no test failed, the rule was either given a test of its own or found to stand behind another that refuses the same move; those are kept as second lines.
+Each new refusal in the migration was taken out in turn. 76 changes in all; 52 made a test fail, some after a test was added for them. The other 24 made none: by reading, each stands behind another rule that refuses the same move, or can't be reached. They are kept as second lines.
 
 Changed because the rule changed: the bank charge limit is in use (`ledger-guard`, `controls-review`), one reference in two bank accounts asks first (`arrivals`, `inbox`), and part 1's upgrade test reads its list on the newest migration.
 
