@@ -65,9 +65,33 @@ function drawWhenSeen(frame: HTMLElement): () => void {
   return stop;
 }
 
+/** Whether the visitor paused the picture. Kept on the page itself, so the next page of the visit knows. */
+export function isHeldStill(): boolean {
+  return document.documentElement.getAttribute('data-motion') === 'still';
+}
+
+/** Pause the picture (it becomes the whole still, whatever it was in the middle of) or let it move again. */
+export function setHeldStill(frame: HTMLElement, held: boolean): void {
+  if (held) {
+    for (const a of frame.getAnimations({ subtree: true })) a.cancel();
+    document.documentElement.setAttribute('data-motion', 'still');
+  } else {
+    // It is already there: it goes on, and doesn't arrive again.
+    frame.setAttribute('data-arrived', '');
+    document.documentElement.removeAttribute('data-motion');
+  }
+  try {
+    // A convenience for this device and nothing more: no person, no company.
+    document.cookie = `axyon_motion=${held ? 'still' : 'moving'}; path=/; max-age=${held ? 31536000 : 0}; samesite=lax`;
+  } catch {
+    // Not remembered; it still holds for this visit.
+  }
+}
+
 /** Start listening on one frame; the function returned stops it all. */
 export function startAuthMotion(frame: HTMLElement): () => void {
-  const still = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const less = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const still = () => less.matches || isHeldStill();
   const mouse = window.matchMedia('(hover: hover) and (pointer: fine)');
   // The mark first, then outwards.
   const sheets = [...frame.querySelectorAll<HTMLElement>('.auth-sheet')].reverse();
@@ -80,7 +104,7 @@ export function startAuthMotion(frame: HTMLElement): () => void {
 
   function ripple() {
     const now = performance.now();
-    if (still.matches || document.hidden || !band?.animate || now - last < RIPPLE_GAP) return;
+    if (still() || document.hidden || !band?.animate || now - last < RIPPLE_GAP) return;
     last = now;
     sheets.forEach((sheet, i) => sheet.animate(dipFrames(Number(sheet.dataset.dip)), { duration: 1200, delay: i * 95 }));
     // One band of light at a time: an echo far from the mark fades, and the next one waits for this.
@@ -95,7 +119,7 @@ export function startAuthMotion(frame: HTMLElement): () => void {
   }
 
   function onPointerMove(e: PointerEvent) {
-    if (waiting || still.matches || !mouse.matches) return;
+    if (waiting || still() || !mouse.matches) return;
     // One style change for each frame drawn, however fast the pointer moves.
     waiting = requestAnimationFrame(() => {
       waiting = 0;

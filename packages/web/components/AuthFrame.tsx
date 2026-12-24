@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { startAuthMotion } from '@/lib/authMotion';
 import { AuthInk } from './AuthInk';
 import { AxyonLogo } from './AxyonLogo';
+import { MotionToggle } from './MotionToggle';
 import '@/app/auth.css';
 import '@/app/auth-motion.css';
 
@@ -40,6 +41,7 @@ export function AuthFrame({ children }: { children: React.ReactNode }) {
         <div className="auth-card">{children}</div>
         <p className="auth-by">Axyon by RADD</p>
       </main>
+      <MotionToggle />
     </div>
   );
 }

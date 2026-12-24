@@ -1743,7 +1743,8 @@ Ian chose the design for the pages before the app, "Ink and Echo" with the motio
 **Decided**
 - **Fixed colours.** The frame sets every colour token itself, so no company's colours and neither the light nor the dark setting reach these pages. The redrawn mark is used here and nowhere else.
 - **Motion says nothing.** The script hears pointer moves, focus, clicks, and the page being hidden or brought back. It hears no key or input event and sees no value, error or answer. Tests hold this.
-- **Less motion** gets the approved still. A hidden tab pauses. Before any script loads, the page is whole and the form is there.
+- **A pause button** (AP-026, RADD-DIR-01): the motion goes on for as long as the page is open, and WCAG 2.2.2 asks for a way to stop it. A small button in the picture's bottom right corner, after the form in tab order, holds the whole still and plays it again. The choice is remembered in this browser (cookie `axyon_motion`, sent back so the page arrives still; it says nothing about the person).
+- **Less motion** gets the approved still, and no button. A hidden tab pauses. Before any script loads, the page is whole and the form is there.
 - **The security policy is unchanged.** There is no library and no outside request.
 - Styles are in `app/auth.css` (layout, colours, still) and `app/auth-motion.css`. The old frame's rules left `globals.css`.
 
@@ -1763,9 +1764,6 @@ Ian chose the design for the pages before the app, "Ink and Echo" with the motio
 **Checked** in Chrome at 1440 x 900, 1280 x 720 and 390 x 844. Frames of the motion taken at the same moments as the reference match it.
 
 **Not verified**: Safari, Firefox, a real phone, a screen reader, and power use on a real graphics card. On a machine with no graphics card, the moving page took about one whole processor core in Chrome (96%; the designer's reference 104% in the same run); still or hidden, about 1%.
-
-**Still to do (for Ian)**
-- The drift never stops while the page is in view. WCAG 2.2.2 asks for a way to pause motion that lasts more than five seconds; the device's reduce-motion setting is the only one here. A small pause button, or letting the drift come to rest, would settle it.
 ## 2026-12-23 · G2-11 the matching engine
 
 A pure module in the ledger package that suggests what a bank statement line or a money arrival is, how sure that is, and why. It reads no database and no clock, posts nothing and changes nothing. Nothing calls it yet: G2-12 applies its suggestions. The specification is the Gate 2 design of 10 Dec, sections 5.6 and 5.7, with 3.3 and 3.5 of the waves 2 and 3 design.

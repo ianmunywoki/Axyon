@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthFrame } from '../components/AuthFrame';
-import { BEAT, dipFrames, leanOf, mayShine, RIPPLE_GAP, START, startAuthMotion } from '../lib/authMotion';
+import { BEAT, dipFrames, leanOf, mayShine, RIPPLE_GAP, START, setHeldStill, startAuthMotion } from '../lib/authMotion';
 
 // The frame of sign-in, two-step sign-in, sign-up and invitations (Ink and Echo, Layered Ink).
 // How it looks and moves was checked in Chrome (docs/DECISIONS.md, 23 Dec 2026); here, its promises.
@@ -94,7 +94,7 @@ describe('the sign-in frame: less motion', () => {
 });
 
 /** Just enough of a browser to hear what the script listens to. */
-function fakeBrowser({ reduce = false, mouse = true, echoAt = START + 3000 } = {}) {
+function fakeBrowser({ reduce = false, mouse = true, echoAt = START + 3000, held = false } = {}) {
   const beat = { currentTime: echoAt };
   const breath = { currentTime: echoAt };
   let fade: { onfinish: (() => void) | null; cancel: () => void } | undefined;
@@ -114,7 +114,11 @@ function fakeBrowser({ reduce = false, mouse = true, echoAt = START + 3000 } = {
   const parts: Record<string, unknown> = { '.auth-sheet-0': {}, '.auth-mark-x': { addEventListener: (type: string, fn: () => void) => { if (type === 'animationend') drawn = fn; } }, '.auth-echo-ripple': { animate: () => played.push('band') },
     '.auth-echo-beat': { getAnimations: () => [beat], animate: () => { played.push('echo fades'); return (fade = { onfinish: null, cancel: () => undefined }); } },
     '.auth-breath': { getAnimations: () => [breath] }, '.auth-stage': { style: { setProperty: (k: string, v: string) => style.set(k, v) } } };
-  const doc = { hidden: false, addEventListener: on, removeEventListener: off };
+  const html = new Map<string, string>(held ? [['data-motion', 'still']] : []);
+  const doc = {
+    hidden: false, cookie: '',
+    documentElement: { getAttribute: (k: string) => html.get(k) ?? null, setAttribute: (k: string, v: string) => html.set(k, v), removeAttribute: (k: string) => html.delete(k) },
+    addEventListener: on, removeEventListener: off };
   vi.stubGlobal('document', doc);
   vi.stubGlobal('window', { IntersectionObserver: Watch, innerWidth: 1000, innerHeight: 500, addEventListener: on, removeEventListener: off, matchMedia: (q: string) => ({ matches: q.includes('reduce') ? reduce : mouse }) });
   vi.stubGlobal('requestAnimationFrame', (fn: () => void) => { fn(); return 0; });
@@ -204,6 +208,49 @@ describe('the sign-in frame: motion says nothing about what is typed or how it w
     b.heard.pointermove!({ clientX: 1000, clientY: 0 });
     expect(b.played).toEqual([]);
     expect(b.style.size).toBe(0);
+  });
+
+  it('paused by the visitor: no lean and no ripple, and nothing half done is left', () => {
+    const b = fakeBrowser({ held: true });
+    b.heard.focusin!(field);
+    b.heard.click!(button);
+    b.heard.pointermove!({ clientX: 1000, clientY: 0 });
+    expect(b.played).toEqual([]);
+    expect(b.style.size).toBe(0);
+    let cancelled = 0;
+    const running = { getAnimations: () => [{ cancel: () => cancelled++ }, { cancel: () => cancelled++ }], setAttribute: () => undefined } as unknown as HTMLElement;
+    setHeldStill(running, false);
+    b.heard.focusin!(field);
+    expect(b.played).not.toEqual([]);
+    expect(b.doc.cookie).toMatch(/^axyon_motion=moving;.*max-age=0/);
+    setHeldStill(running, true);
+    expect(cancelled).toBe(2);
+    expect(b.doc.cookie).toMatch(/^axyon_motion=still; path=\/; max-age=31536000; samesite=lax$/);
+    // A browser that refuses to remember still pauses.
+    Object.defineProperty(b.doc, 'cookie', { set: () => { throw new Error('blocked'); } });
+    expect(() => setHeldStill(running, false)).not.toThrow();
+    expect(b.doc.documentElement.getAttribute('data-motion')).toBeNull();
+  });
+
+  it('paused is the same still as less motion: every moving part is stopped and put back', () => {
+    const rules = motion.split('\n').filter((l) => l.includes("[data-motion='still']")).join('\n');
+    const moving = new Set([...motion.matchAll(/^ {2}(\.auth-[\w-]+)[^{]*\{[^}]*(?:animation|translate|transform): /gm)].map((m) => m[1]!.replace(/-\d$/, '')));
+    for (const part of moving) if (!part.startsWith('.auth-echo')) expect(rules, part).toContain(part);
+    for (const n of ['1', '2']) {
+      const at = css.match(new RegExp(`\\.auth-light-${n} \\{.*(transform: translate\\([^)]*\\))`))![1]!;
+      expect(rules).toContain(at);
+    }
+    expect(rules).toContain(`opacity: ${css.match(/\.auth-breath \{ [^}]*opacity: ([\d.]+)/)?.[1] ?? '0.3'}`);
+  });
+
+  it('the pause button waits for a script, comes after the form, and is large enough', () => {
+    expect(markup).not.toContain('auth-motion-toggle');
+    const frame = read('components/AuthFrame.tsx');
+    expect(frame.indexOf('<MotionToggle />')).toBeGreaterThan(frame.indexOf('{children}'));
+    const sizes = [...css.matchAll(/\.auth-motion-toggle \{[^}]*width: (\d+)px; height: (\d+)px/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    expect(sizes).toEqual([[28, 28], [44, 44], [44, 44]]);
+    const toggle = read('components/MotionToggle.tsx');
+    expect(toggle).toContain("'Pause the animation' : 'Play the animation'");
   });
 
   it('pauses while the tab is hidden', () => {

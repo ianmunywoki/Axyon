@@ -82,6 +82,16 @@
   .auth[data-mark-waits] .auth-mark-x { animation: none; stroke-dashoffset: 1.25; }
   .auth[data-mark-waits] .auth-mark-dot { animation: none; opacity: 0; }
 
+  /* Paused by the visitor (MotionToggle): the whole still of auth.css, and nothing left running. */
+  :root[data-motion='still'] .auth :is(.auth-under, .auth-light, .auth-breath, .auth-sheet, .auth-card, .auth-mark-x, .auth-mark-dot) { animation: none; translate: none; transition: none; }
+  :root[data-motion='still'] .auth :is(.auth-lamp, .auth-bands) { display: none; }
+  :root[data-motion='still'] .auth .auth-under { transform: none; }
+  :root[data-motion='still'] .auth .auth-light-1 { transform: translate(-400px, -140px); }
+  :root[data-motion='still'] .auth .auth-light-2 { transform: translate(740px, -60px); }
+  :root[data-motion='still'] .auth .auth-breath { opacity: 0.3; }
+  :root[data-motion='still'] .auth .auth-mark-x { stroke-dasharray: none; stroke-dashoffset: 0; }
+  :root[data-motion='still'] .auth .auth-mark-dot { opacity: 1; }
+
   /* The tab is out of sight. */
   .auth[data-paused] * { animation-play-state: paused; }
 

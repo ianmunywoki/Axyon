@@ -87,6 +87,13 @@ html:has(.auth), html:has(.auth) body { background: #080d2b; }
 .auth-card:has(> .auth-form:empty) { visibility: hidden; }
 .auth-by { font-size: 13px; line-height: 18px; color: var(--ink-muted); }
 
+/* Pause and play for the picture: in the margin beside the card, on the line of "Axyon by RADD". */
+.auth-motion-toggle { position: fixed; right: 18px; bottom: 31px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 999px; background: none; color: var(--ink-muted); cursor: pointer; transition: color 120ms var(--ease), background 120ms var(--ease); }
+.auth-motion-toggle:hover { color: var(--ink); background: var(--surface); }
+@media (pointer: coarse) {
+  .auth-motion-toggle { right: 10px; bottom: 23px; width: 44px; height: 44px; }
+}
+
 .auth-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
 .auth-form > .stack:first-child:not(:last-child), .auth-form > .steps + .stack { margin-bottom: 8px; }
 .auth-form p.muted { font-size: 14px; line-height: 20px; }
@@ -118,6 +125,7 @@ html:has(.auth), html:has(.auth) body { background: #080d2b; }
   .auth-brand { --logo-gap: 36px; }
   .auth-pitch { --pitch-gap: 80px; }
   .auth-main { padding: 28px 64px 10px; }
+  .auth-motion-toggle { bottom: 5px; }
   .auth-card:has(.auth-form-long, .qr, .steps) { --space-4: 12px; padding: 20px 40px; }
   .auth-card:has(.auth-form-long, .qr, .steps) .auth-form { gap: 12px; }
   .auth-card .qr { width: 160px; height: 160px; }
@@ -144,6 +152,7 @@ html:has(.auth), html:has(.auth) body { background: #080d2b; }
   .auth-main { flex: 1; min-height: 0; align-items: center; padding: 84px 24px 388px; }
   .auth-card { width: 100%; max-width: 432px; margin: 0; padding: 0; border-radius: 0; background: none; box-shadow: none; }
   .auth-by { position: absolute; left: 24px; bottom: 22px; }
+  .auth-motion-toggle { position: absolute; right: 14px; bottom: 9px; width: 44px; height: 44px; }
   /* 16px, or an iPhone zooms the page in when a field is tapped. */
   .auth-form .input:not(.code-input), .auth-form .select { font-size: 16px; }
 }
