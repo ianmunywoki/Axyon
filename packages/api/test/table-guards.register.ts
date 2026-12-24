@@ -23,7 +23,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app arrival_allocations':
     'INSERT arrival_allocations_guard [oneself, payments:approve, payments:create, payments:edit] + arrival_allocations_posted [oneself] · UPDATE (reversed_by_entry reversed_at) arrival_allocations_guard [oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #a0b79612',
   'axyon_app arrival_decisions':
-    'INSERT arrival_decisions_guard [oneself, owner, payments:approve, payments:create, payments:edit] · ROWS HELD #72610889',
+    'INSERT arrival_decisions_guard [oneself, owner, payments:approve, payments:create, payments:edit] · ROWS HELD #06854841',
   'axyon_app arrival_evidence':
     'INSERT arrival_evidence_guard [oneself, payments:create] · ROWS HELD #92b8dd0a',
   'axyon_app arrival_refs':
