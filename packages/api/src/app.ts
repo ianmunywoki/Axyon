@@ -31,7 +31,7 @@ import { registerConnectionRoutes } from './routes/connections.js';
 import { registerContactRoutes } from './routes/contacts.js';
 import { registerDeskRoutes } from './routes/desk.js';
 import { registerAttachmentRoutes } from './routes/attachments.js';
-import { registerDocumentRoutes } from './routes/documents.js';
+import { registerDocumentRoutes } from './routes/document-store.js';
 import { registerRoleRoutes } from './routes/roles.js';
 import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
 import { registerEtimsRoutes } from './routes/etims.js';

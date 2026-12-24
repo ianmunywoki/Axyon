@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
-import { archiveFolder, createFolder, fileDetails, holdFile, keepFile, listFiles, moveFile, renameFolder, retentionRules, setRetentionRule } from '../services/documents.js';
+import { archiveFolder, createFolder, fileDetails, holdFile, keepFile, listFiles, moveFile, renameFolder, retentionRules, setRetentionRule } from '../services/document-store.js';
 import type { Actor } from '../services/permissions.js';
 
 type InCompany = <T>(req: FastifyRequest, fn: (sql: Sql, actor: Actor) => Promise<T>) => Promise<T>;

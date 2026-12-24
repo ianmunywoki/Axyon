@@ -10,7 +10,7 @@ import { isUuid } from './validate.js';
 // Files on tasks and their comments, on projects, on CRM leads, deals and their notes, and on clients,
 // invoices, quotes, bills and suppliers, and on help desk requests and their messages, and in the
 // company's library: one shared feature. Row-level security (migrations 0020, 0030, 0044 and 0050) checks
-// the same rules again. Folders, versions and how long files are kept: services/documents.ts.
+// the same rules again. Folders, versions and how long files are kept: services/document-store.ts.
 
 /** The largest file, in bytes. */
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
