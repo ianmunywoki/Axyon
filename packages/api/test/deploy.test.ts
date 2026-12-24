@@ -24,6 +24,7 @@ import {
   checkEnvironment,
   clientAddressWatch,
   databaseRoleProblems,
+  temporaryTableProblems,
   databaseTlsProblem,
   deploymentSettingsProblems,
   describeDatabaseUrl,
@@ -586,6 +587,18 @@ describe('the database role at start-up', () => {
 
   it('accepts the documented login role', async () => {
     expect(await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg)))).toEqual([]);
+  });
+
+  it('refuses to start while the app’s roles may create temporary tables, and says how to take the right away', async () => {
+    // The question, asked of the database: who holds TEMP here? The embedded database can't revoke rights on a
+    // database, so there everyone holds it (PostgreSQL's default), which is the case to refuse. The answer after
+    // bootstrap.sql's REVOKE is tested on PostgreSQL itself (startup-temp.race.test.ts).
+    const problems = await as(pg, 'axyon_api', () => temporaryTableProblems(query(pg)));
+    expect(problems).toEqual([expect.stringMatching(/^axyon_api, axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker may create temporary tables in this database.*REVOKE ALL ON DATABASE "\w+" FROM PUBLIC;/)]);
+    // What is done with the answer: nobody named, nothing to say; one role named, that role.
+    const answer = (rows: object[]) => ({ query: async () => ({ rows }) }) as never;
+    expect(await temporaryTableProblems(answer([]))).toEqual([]);
+    expect(await temporaryTableProblems(answer([{ rolname: 'axyon_worker', db: 'axyon' }]))).toEqual([expect.stringMatching(/^axyon_worker may create temporary tables.*REVOKE TEMPORARY ON DATABASE "axyon" FROM/)]);
   });
 
   it('refuses a superuser with one clear sentence', async () => {
