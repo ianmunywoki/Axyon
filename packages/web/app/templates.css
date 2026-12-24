@@ -1,5 +1,5 @@
 /* Templates and documents made from them. Colour is for status only. */
-.tpl-table .tpl-name { font-weight: 600; overflow-wrap: anywhere; }
+.tpl-table .tpl-name { display: inline-block; min-width: 150px; font-weight: 600; overflow-wrap: anywhere; }
 .tpl-table .tag { white-space: nowrap; }
 .tpl-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .starter-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }

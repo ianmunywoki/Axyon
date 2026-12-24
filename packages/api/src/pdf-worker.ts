@@ -52,10 +52,12 @@ const LABEL = '#6b6e76';
 const BUILT_IN: Margins = { top: 16, right: 16, bottom: 22, left: 16 };
 const BODY = 10;
 const GAP = 3.2;
-/** Letters as typed: Inter would otherwise draw "->" as an arrow. Figures all of one width. */
 /** The file's own details (its title) hold plain words only: they are written into the file outside its pages. */
 const detail = (s: string) => s.replace(/[<>()[\]{}\\/%&"'\u0000-\u001f\u200b]+/g, ' ').replace(/ +/g, ' ').trim();
-const FEATURES = { calt: false, clig: false, dlig: false, tnum: true } as unknown as PDFKit.Mixins.OpenTypeFeatures[];
+/** Letters as typed: Inter would otherwise draw "->" as an arrow. */
+const FEATURES = { calt: false, clig: false, dlig: false } as unknown as PDFKit.Mixins.OpenTypeFeatures[];
+/** Figures in the table are all of one width, so they line up. (In a sentence that would also widen every hyphen.) */
+const FIGURES = { calt: false, clig: false, dlig: false, tnum: true } as unknown as PDFKit.Mixins.OpenTypeFeatures[];
 
 class TooLong extends Error {}
 type Image = { type: string; data: Uint8Array };
@@ -317,7 +319,7 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
     const right4 = [['quantity', 'Qty', 16], ['rate', 'Rate', 29], ['vat', 'VAT', 16], ['amount', 'Amount', 31]] as const;
     // A figure is never cut: a column grows to its widest.
     style('body', BODY - 0.5);
-    const widths = right4.map(([key, , mm]) => Math.max(mm * MM, ...b.rows.map((r) => pdf.widthOfString(r[key], { features: FEATURES }) + pad)));
+    const widths = right4.map(([key, , mm]) => Math.max(mm * MM, ...b.rows.map((r) => pdf.widthOfString(r[key], { features: FIGURES }) + pad)));
     const descW = width - widths.reduce((a, c) => a + c, 0);
     const xs = widths.map((_, k) => left + descW + widths.slice(0, k).reduce((a, c) => a + c, 0));
     const rule = (y: number, color: string, w: number) => pdf.moveTo(left, y).lineTo(left + width, y).lineWidth(w).strokeColor(color).stroke();
@@ -338,7 +340,7 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
       if (pdf.y + Math.min(h, full) > bottom()) { pdf.addPage(); head(); }
       const y = pdf.y;
       style('body', BODY - 0.5);
-      right4.forEach(([key], k) => pdf.text(r[key], xs[k]!, y, { width: widths[k]!, align: 'right', lineBreak: false, features: FEATURES }));
+      right4.forEach(([key], k) => pdf.text(r[key], xs[k]!, y, { width: widths[k]!, align: 'right', lineBreak: false, features: FIGURES }));
       // One description longer than a page runs on to the next by itself.
       pdf.text(r.description, left, y, cell);
       const end = pdf.y + 1.4 * MM;
@@ -347,7 +349,7 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
     }
     const totals: [string, string, boolean][] = [['Subtotal', b.net, false], ['VAT', b.vat, false], [`Total ${b.currency}`, b.total, true]];
     style('strong', 11);
-    const totalW = Math.max(66 * MM, pdf.widthOfString(b.total, { features: FEATURES }) + pdf.widthOfString(totals[2]![0], { features: FEATURES }) + 6 * MM);
+    const totalW = Math.max(66 * MM, pdf.widthOfString(b.total, { features: FIGURES }) + pdf.widthOfString(totals[2]![0], { features: FEATURES }) + 6 * MM);
     room(3 * 17 + 8);
     pdf.y += 2;
     for (const [word, amount, strong] of totals) {
@@ -356,7 +358,7 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
       const y = pdf.y;
       style(strong ? 'strong' : 'body', strong ? 11 : BODY - 0.5);
       pdf.text(word, x, y, { width: totalW, lineBreak: false, features: FEATURES });
-      pdf.text(amount, x, y, { width: totalW, align: 'right', lineBreak: false, features: FEATURES });
+      pdf.text(amount, x, y, { width: totalW, align: 'right', lineBreak: false, features: FIGURES });
       pdf.y = y + 17;
     }
     pdf.y += 8;
