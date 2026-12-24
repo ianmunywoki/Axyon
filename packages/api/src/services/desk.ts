@@ -41,7 +41,7 @@ const LIST_LIMIT = 500;
 const HIDDEN = /[\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 
 /** One line of text: control characters become spaces. */
-function line(value: unknown, max: number, label: string): string | null {
+export function line(value: unknown, max: number, label: string): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') throw badRequest('INVALID_FIELD', `${label} must be text`);
   // eslint-disable-next-line no-control-regex
@@ -51,14 +51,15 @@ function line(value: unknown, max: number, label: string): string | null {
 }
 
 /** Text of several lines, kept as typed. Only characters no keyboard types are taken out. */
-function text(value: unknown, label: string): string | null {
+export function text(value: unknown, label: string, max = TEXT_MAX): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') throw badRequest('INVALID_FIELD', `${label} must be text`);
   // Refused before the clean-up reads it.
-  if (value.length > TEXT_MAX * 2) throw badRequest('TOO_LONG', `${label} is too long (keep it under 10,000 characters)`);
+  const tooLong = () => badRequest('TOO_LONG', `${label} is too long (keep it under ${max.toLocaleString('en-GB')} characters)`);
+  if (value.length > max * 2) throw tooLong();
   // eslint-disable-next-line no-control-regex
   const s = value.replace(HIDDEN, '').replace(/\r\n?|[\u0085\u2028\u2029]/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '').trim();
-  if (s.length > TEXT_MAX) throw badRequest('TOO_LONG', `${label} is too long (keep it under 10,000 characters)`);
+  if (s.length > max) throw tooLong();
   return s || null;
 }
 
