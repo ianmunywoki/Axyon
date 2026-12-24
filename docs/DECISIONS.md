@@ -2606,6 +2606,9 @@ So it is reversed, on Theo's instruction of 24 Dec 2026:
 - **Paystack's own word is needed after that.** It is matched only when the number, the amount (what clients paid, the fees, what arrived), the day, the account the owner chose and the payments are all the same. If any one differs, both sides are shown and it waits for a person. Someone who didn't record it may say "it's the same payout" when only the number, the day or the account differs. When the sum or the payments differ, or Paystack says it failed, that is refused.
 - **Paystack is asked from the oldest payout it hasn't shown**, for 90 days. While Paystack is connected, one it hasn't shown after five working days from its date goes to the owner's Home. One that Paystack reports with something different is not called missing: it is under "to look at".
 - **If Paystack reports the payments before anyone has approved**, Axyon books Paystack's own payout, and the one recorded by hand is closed.
+## 2026-12-24 · DOC-1 document store
+
+Part 1 of Documents and signing (waves 2 and 3 design, section 5). Migration 0050. Folders, versions, how long files are kept, legal holds, "opened by", the company library, and one page with every file a person can see. **No PDF or Office file is ever opened on the server**: files are told apart by their outer bytes, as before, and shown by the viewer in the browser.
 
 ### Who may do what
 
@@ -2774,3 +2777,114 @@ One independent review of `6f61afe` (24 Dec 2026): Critical 0, High 0, Medium 0,
 - Pictures in articles, from Axyon's own files. Finding an article by the words inside it, and from the command bar's search. Putting a link to an article into a reply.
 - A race test on PostgreSQL for version numbers and the two limits.
 - Seen, older than this part: on a phone, a page with almost nothing on it stretches the top bar (`.shell` in `globals.css`).
+| Files on a record: see, add, remove | That record's own permissions, as before |
+| A new version, moving a file to a folder | Whoever first added the file (a version) or added it (a move), or someone who edits its record. A version also needs the right to add files there |
+| Folders on a record | Make: whoever may add files there. Rename or remove when empty: whoever made it, or someone who edits the record |
+| The library and the Files page | `documents:view` |
+| Add to the library | `documents:create` |
+| Remove from the library, and its folders | `documents:edit`, one's own files included |
+| How long files are kept, what a file is kept as, holds | `documents:admin`, on files they can see |
+| Who opened a file | Whoever edits the record it is on |
+
+Starting grants, as 5.4 says: Owner all; Accountant, Billing, Sales, Project manager and Support agent `view` and `create`; Viewer `view`; the rest none. The duty pair `prepare-and-sign` is in (watch).
+
+### How long files are kept
+
+- **A file that is being kept can't be removed in the ordinary way, by anyone, the company's owner included**: its date is still to come, it is a contract with no end date yet, or it is on hold. The database refuses it too, and freeing space skips such files. The one exception is a file added by mistake, below.
+- **A date once set only ever moves later.** Changing a rule moves no date: it is for files added or marked from then on.
+- Files on invoices and bills are tax records from the moment they are added. Those already there are dated from the day they were added.
+- A contract or staff file is kept with no date until someone says when it ends or they leave; then the years are counted from that day. **A day already past can free the file at once, so only the owner gives one, with a reason** that stays on record (`file_past_ends`) and shows in the file's details. No date can be endless.
+- Every file already on an invoice or bill gets the starting 7 years when 0050 runs. One already removed gets no date, so its contents can still be deleted.
+- A hold is on every version of a file, however it is set. A hold and lifting it each need a reason, kept in the audit log. A help desk message can't be removed while a file on it is kept.
+
+| Kind | Starts at | Least allowed | From |
+| --- | --- | --- | --- |
+| Tax record | 7 years | 5 | The day added |
+| Contract | 7 years | 1 | The day it ends |
+| Signed document | 7 years | 1 | The day added |
+| Staff file | 5 years | 5 | The day they leave |
+| Everything else | none | none | The day added |
+
+### A file added by mistake (AP-026, 24 Dec 2026)
+
+Personal data put in by mistake must be removable. **This differs from the design**, whose 5.3 (and the DOC-1 brief) refuses removal under a retention date "for every role". It holds for every kind of kept file, one version at a time.
+
+| When | Who | Refused |
+| --- | --- | --- |
+| Within 24 hours: "Take back" | Whoever added it, or the company's owner | On hold; or a client has it |
+| At any time: "Take out" | The company's registered owner alone, with a reason, after confirming it is not a record the company must keep | On hold |
+
+- **The contents are deleted from the live database at once.** They can stay in backups until those expire: the server keeps 14 daily and 8 weekly backups, about two months (`docs/DEPLOY.md`, Backups). A backup made by hand stays until ten newer ones are made, and a copy off the server for as long as that store keeps it. The database's write-ahead log holds them until it is recycled. The pages say so.
+- What stays is a row in `file_erasures` that no role can write, change or clear: name, size, fingerprint (SHA-256), who added it, who took it out, when and why. It shows in the record's Files card and in the file's own details, and there is an entry in the audit log.
+- **The owner may have the name removed too**, in the same step or later, for a file taken back as for one taken out. It is the one change the record allows, once, and it says who did it, when and why. Then the record says "Name removed". To make that true, the audit log no longer keeps file names at all, because it can't be changed: it names the file by its id, and the name is on the file. Entries written before 0050 still hold names; there is no live data yet.
+- **A tax record must not go this way.** The confirming step says "Tax records must be kept for at least five years" and the owner ticks that the file was added by mistake and is no such record. Axyon can't check that it is true: the reason and the fingerprint are what an auditor has.
+- **The 24 hours run on the database's clock** (`attachments.added_at`), which nobody can set.
+- **"A client has it"** means it shows in their portal, or it is on a help desk message that isn't a staff note. Axyon sends files to clients in no other way today. PT-2 and DOC-3 must widen `attachment_sent()` when they add one.
+- A version number is never used again.
+
+### Sources, all checked 24 Dec 2026. For the accountant and an advocate to confirm
+
+| Rule | Source | How it was read |
+| --- | --- | --- |
+| Documents required under a tax law are kept for five years from the end of the reporting period they relate to; longer for an amended assessment or a case already begun | [Tax Procedures Act, Cap. 469B, section 23(1)(c) and (3), as at 1 September 2026](https://www.kra.go.ke/images/publications/Tax-Procedures-Act--2026.pdf) | KRA's own copy, published by Kenya Law |
+| A company preserves its accounting records for at least seven years from the date they were created | [Companies Act, 2015 (No. 17 of 2015), section 630(2)](https://www.kpda.or.ke/documents/Policies/The%20Companies%20Act%202015.pdf) | **The Gazette text as passed in 2015, on another body's site. Kenya Law's [current text](https://new.kenyalaw.org/akn/ke/act/2015/17/eng@2023-09-15) would not load, so later amendments are not checked** |
+| An employer keeps an employee's written particulars for five years after employment ends | [Employment Act, Cap. 226, section 10(6)](https://www.asi.it/wp-content/uploads/2022/11/1_EmploymentAct.pdf) | **Kenya Law's 2012 revision, on another body's site. The [current text](https://new.kenyalaw.org/akn/ke/act/2007/11/eng@2024-04-26) would not load** |
+
+Seven years from the day a file is added covers both the first and the second, as long as papers are added within a year or so of the period they belong to. No law was found or looked for behind the 7 years for contracts and signed documents: they are the design's figures.
+
+To confirm: whether seven years suits every company (a sole trader has no Companies Act duty); whether contracts should wait on the time allowed for claims under the Limitation of Actions Act, whose text could not be opened; which papers on a staff file fall under section 10; and how keeping a file sits with someone's right under the Data Protection Act, 2019 to have personal data erased.
+
+### What was decided while building
+
+- **The database gives the version number, the date and the folder of a later version**, whatever the statement says. The versions of a file are removed together, or not at all.
+- **Folders and versions are for files on the record itself**, not in a comment, a note or a help desk message.
+- **A record holds up to 200 folders, and one person makes up to 200 in 24 hours.** Far more than anyone needs; it stops the table being filled.
+- **A folder never moves**, so it can't end up inside itself. Files move freely. Only an empty folder can be removed.
+- **Opened by** counts what the audit log already counted: opening a document and downloading anything. Looking at a picture is not counted. One row for each person, file and day; the database writes the day and the count.
+- **`guard_attachment_update` is re-created here**, as the design plans. SD-1's own trigger for closed requests is untouched. Nobody else should re-create it from the 0044 text.
+- **`portal_visible` is made now with no grant**: nobody can set it until PT-2. `file_opens.portal_user_id` waits for PT-1 in the same way.
+- **W2-00's open point L4 is closed**: the `documents` area now exists, and what each grant opens is tested.
+- The access matrix now moves its data to a fresh database part-way through. PGlite 0.3.7 never gives back the memory a statement used, and the longer table reached the limit. The move can go once `axyon/memory` (0.3.16) is in.
+
+### Review and fixes
+
+One independent security review at `ae2abd1` (24 Dec 2026): Critical 0, High 0, Medium 1, Low 5. All fixed in 0050 itself, each with a test:
+
+- **M1.** The name of a file taken back could never be removed. The owner now can.
+- **L1.** `take_back_file()` told anyone in the company which ids were files, and which were on hold. No such file, somebody else's and one on hold now answer the same.
+- **L2.** An old end date freed an open contract at once, with no trace by SQL, and the database took endless dates. See "How long files are kept".
+- **L3.** A hold set by SQL sat on one version. It now spreads to all, and none is taken out while any is held.
+- **L4.** Folders had no limit. **L5.** "Gone for good, at once" said more than is true of backups.
+
+### Tests
+
+New: `document-store.test.ts` (29: each rule in the API and by plain SQL as the app role), `document-store.race.test.ts` (6, real PostgreSQL only), `upgrade-documents.test.ts` (1: files already there), the web's `documents.test.ts` (8). Extended: the access matrix, `upgrade-backfill.test.ts`, `sample-data.test.ts`, `attachments.test.ts`, the web's access and attachments tests. `w2-ground.test.ts` now expects files on invoices and bills to stay.
+
+### For Ian
+
+- **Only you can take out a wrong file after 24 hours**, not someone else who holds the Owner role. A record of it always stays. Leave names out of the reason: it can't be changed.
+- **Only you can say what a file is kept as, and put files on hold**, to start with. You can give that to someone else in Settings › Roles.
+- **Everyone with Documents sees the whole library**: the Accountant, Billing, Sales, Project manager, Support agent and Viewer. The page says to keep pay and personal papers out.
+- **"Sign documents for the company" can be given to a role now and does nothing until part 3** (DOC-3).
+- **The least allowed**: 5 years for tax records and staff files. A company can't choose less.
+
+### Not verified
+
+- **Two statutory periods were read only on other bodies' copies, not on an official site:**
+  - Accounting records, 7 years: Companies Act, 2015, section 630(2), from the 2015 Gazette text on the Kenya Property Developers Association's site.
+  - An employee's particulars, 5 years after they leave: Employment Act, section 10(6), from the 2012 revision on a copy hosted by asi.it.
+  - Whether either has been amended since is not known. (The 5 years for tax records was read on KRA's own site.)
+- PostgreSQL 17 has not run this. The tests ran on PGlite, the new ones with the migrations applied by an ordinary owner, as in production; the race tests on a scratch PostgreSQL 16.
+- The pages were opened in Chrome only, at 1440 and 390 wide, with sample data: Files (dark too), Library, Keeping, a file's details, and the Files card on a client, invoice, quote, bill, project, task and deal, as the Owner; some as the Accountant, Viewer and Employee. Not in Safari or Firefox, or on a real phone. The full click-through was not run.
+
+### Still to do
+
+- The accountant's and the advocate's answers to the points under Sources.
+- **When pull request 62 (the page gate) is in**: `REFUSED` in `lib/access.ts` needs words for `documents`, `library` and `keepingFiles`; its test says so.
+- **PT-1** adds the key for `file_opens.portal_user_id`. **PT-2** gives a way to set `portal_visible`, and must show only the newest version unless it says otherwise. **DOC-3** marks what it seals as `signed`.
+- Staff files have no home yet: HR records take no files (17 Dec 2026).
+- Files over 1,000 on the Files page are found by name only. Moving many files at once. Removing a file from the Files page itself.
+- **Restoring a backup brings back files taken out since it was made**, with their names. The restore steps should say to take them out again; `file_erasures` in the newer database is the list.
+- A file removed in the ordinary way keeps its name in its row, which no page shows. Its contents go when the owner frees the space.
+- When a file's date has passed, nothing happens by itself. A list of files that may now go would help with the Data Protection Act.
+- Purging the bytes of files removed long ago is still the owner's button. No virus scan.

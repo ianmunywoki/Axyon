@@ -12,7 +12,9 @@ export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals'
   // Fixed assets, equipment and vehicles (migration 0029).
   'assets',
   // The help desk: clients' requests (migration 0044).
-  'desk'] as const;
+  'desk',
+  // Documents: the company library, every file one can see, and how long files are kept (migration 0050).
+  'documents'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -60,6 +62,7 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       ['inventory', 'view'], ['purchasing', 'view'],
       // The asset register: capitalising, depreciation and asking to dispose. Approving a disposal stays with the owner.
       ['assets', 'view'], ['assets', 'create'], ['assets', 'edit'],
+      ['documents', 'view'], ['documents', 'create'],
       // Pay runs, payslips and salaries, to check the payroll journals and file the returns (Ian, 23 Dec
       // 2026, AP-017: given back, view only). Not hr: the Accountant reads pay runs, never people's
       // records. Not the export of the PAYE, SHIF and NSSF files, which stays with the owner.
@@ -71,7 +74,7 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
   // take a payment and write the invoice off.
   {
     name: 'Billing',
-    grants: [['invoices', 'view'], ['invoices', 'create'], ['clients', 'view'], ['clients', 'create'], ['payments', 'view'], ['projects', 'view']],
+    grants: [['invoices', 'view'], ['invoices', 'create'], ['clients', 'view'], ['clients', 'create'], ['payments', 'view'], ['projects', 'view'], ['documents', 'view'], ['documents', 'create']],
   },
   // Supplier bills only (accounts payable): record bills and add suppliers. Paying stays with the owner.
   // Raises purchase orders and sees stock levels to know what to order; approving orders stays with the owner.
@@ -86,18 +89,18 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
   // Delivery: projects, tasks and everyone's time, starting a project from a won deal, and seeing clients' requests. No money.
   {
     name: 'Project manager',
-    grants: [['projects', 'view'], ['projects', 'create'], ['projects', 'edit'], ['clients', 'view'], ['crm', 'view'], ['desk', 'view']],
+    grants: [['projects', 'view'], ['projects', 'create'], ['projects', 'edit'], ['clients', 'view'], ['crm', 'view'], ['desk', 'view'], ['documents', 'view'], ['documents', 'create']],
   },
   // Answers clients' requests: raises, assigns, replies and closes them, and sees whose they are. No money.
-  { name: 'Support agent', grants: [['desk', 'view'], ['desk', 'create'], ['desk', 'edit'], ['clients', 'view']] },
+  { name: 'Support agent', grants: [['desk', 'view'], ['desk', 'create'], ['desk', 'edit'], ['clients', 'view'], ['documents', 'view'], ['documents', 'create']] },
   // Leads, deals and follow-ups, and turning a qualified lead into a client. No invoices, money or books.
-  { name: 'Sales', grants: [['crm', 'view'], ['crm', 'create'], ['crm', 'edit'], ['clients', 'view'], ['clients', 'create']] },
+  { name: 'Sales', grants: [['crm', 'view'], ['crm', 'create'], ['crm', 'edit'], ['clients', 'view'], ['clients', 'create'], ['documents', 'view'], ['documents', 'create']] },
   // Read-only books for an auditor, adviser or investor. No pipeline, projects, people or pay, and so no
   // bank statement lines, which show both (AP-025): the money accounts by name and last four digits.
   {
     name: 'Viewer',
     grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['bills', 'view'], ['pettycash', 'view'], ['claims', 'view'], ['journals', 'view'], ['reports', 'view'], ['banking', 'view'],
-      ['inventory', 'view'], ['assets', 'view']],
+      ['inventory', 'view'], ['assets', 'view'], ['documents', 'view']],
   },
   // No permissions: a seat for an employee who only sees their own record, payslips and leave.
   { name: 'Employee', grants: [] },
@@ -136,6 +139,8 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   // As the design sets them (4.3). `approve` (publishing help articles, SD-3) and `admin` (hours, targets
   // and plans, SD-2) are checked once those parts are built; until then `admin` is all of the others.
   desk: ['view', 'create', 'edit', 'approve', 'admin'],
+  // As the design sets them (5.4). `approve` (signing for the company) is checked once DOC-3 is built.
+  documents: ['view', 'create', 'edit', 'approve', 'admin'],
 };
 
 /** Grants that open nothing without another one, from a different area. The role editor ticks it too. */
@@ -164,6 +169,7 @@ export const DUTY_CONFLICTS: { id: string; needs: string[]; level: 'stopped' | '
   { id: 'dispose-own-assets', needs: ['assets:edit', 'assets:approve'], level: 'stopped', words: 'Asks to sell or write off assets and approves it. Axyon stops anyone approving their own.' },
   { id: 'publish-own-articles', needs: ['desk:edit', 'desk:approve'], level: 'watch', words: 'Writes help articles and publishes them to clients.' },
   { id: 'approve-own-payouts', needs: ['banking:edit', 'banking:approve'], level: 'stopped', words: 'Records Paystack payouts by hand and approves them. Axyon stops anyone approving their own.' },
+  { id: 'prepare-and-sign', needs: ['documents:create', 'documents:approve'], level: 'watch', words: 'Prepares contracts and signs them for the company.' },
   { id: 'manage-people', needs: ['users:edit'], level: 'privileged', words: 'Changes who can do what: give it to as few people as possible.' },
   { id: 'invite-people', needs: ['users:create'], level: 'privileged', words: 'Brings new people into the company.' },
   { id: 'company-settings', needs: ['settings:edit'], level: 'privileged', words: 'Changes company details and brings in data, opening balances included.' },

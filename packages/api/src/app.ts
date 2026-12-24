@@ -33,6 +33,7 @@ import { registerContactRoutes } from './routes/contacts.js';
 import { registerDeskRoutes } from './routes/desk.js';
 import { registerDeskKnowledgeRoutes } from './routes/desk-knowledge.js';
 import { registerAttachmentRoutes } from './routes/attachments.js';
+import { registerDocumentRoutes } from './routes/document-store.js';
 import { registerRoleRoutes } from './routes/roles.js';
 import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
 import { registerEtimsRoutes } from './routes/etims.js';
@@ -741,6 +742,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   registerPettyCashRoutes(app, deps, { inCompany, fullSession, rateLimiter });
   registerCrmRoutes(app, deps, { inCompany });
   registerAttachmentRoutes(app, deps, { inCompany, fullSession, rateLimiter });
+  registerDocumentRoutes(app, deps, inCompany);
 
   // ------------------------------------------------------------------ quotes
 
