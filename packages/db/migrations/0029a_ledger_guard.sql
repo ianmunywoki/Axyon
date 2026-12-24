@@ -144,6 +144,13 @@ language plpgsql set search_path = public, pg_temp as $$
 declare
   locked date;
 begin
+  -- Fix check of pull request 59, M2. What follows reads the lock as it stands now, which only a READ
+  -- COMMITTED transaction does: a REPEATABLE READ or SERIALIZABLE session begun before the books were
+  -- locked would read them as still open, and the rules would read their documents as of then too.
+  -- The API posts at read committed, always. The schema's owner (a restore, a migration) is not held to it.
+  if current_setting('transaction_isolation') <> 'read committed' and not journal_writer_is_admin() then
+    raise exception 'Axyon: journal entries are posted in a read committed transaction' using errcode = '25001';
+  end if;
   perform pg_advisory_xact_lock_shared(journal_period_key(new.company_id));
   select p.locked_through into locked from period_locks p where p.company_id = new.company_id;
   if locked is not null and new.entry_date <= locked then
@@ -1111,6 +1118,18 @@ create trigger period_locks_guard before insert or update on period_locks
 -- nothing decided, and it is decided once, by the person signed in, who is someone else wherever
 -- the API asks for someone else. These are the API's rules (services/claims.ts, pettycash.ts).
 
+/**
+ * Fix check, FL1: a claim, a voucher or a count is marked paid with the entry that records it, not
+ * with any entry: one of this company, of the record's kind, naming the record, written in this
+ * transaction. (Otherwise a record could say "paid" with nothing posted, and could never then be paid.)
+ */
+create or replace function journal_entry_is_for(p_entry uuid, p_company uuid, p_type text, p_record uuid) returns boolean
+language plpgsql stable set search_path = public, pg_temp as $$
+begin
+  return exists (select 1 from journal_entries e where e.id = p_entry and e.company_id = p_company
+                    and e.source_type = p_type and e.source_id = p_record::text and e.posted_at = now());
+end $$;
+
 create or replace function guard_expense_claim() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 declare
@@ -1140,6 +1159,9 @@ begin
     if new.paid_by is distinct from me or new.paid_at is null or new.journal_entry_id is null
        or (new.decided_by, new.decided_at) is distinct from (old.decided_by, old.decided_at) or new.reject_reason is distinct from old.reject_reason then
       raise exception 'An approved claim is paid by the person paying it, and its approval stays as it was' using errcode = '42501';
+    end if;
+    if not journal_entry_is_for(new.journal_entry_id, new.company_id, 'expense_claim', new.id) then
+      raise exception 'A record is marked paid with the journal entry that records it, written now' using errcode = '23514';
     end if;
   else
     raise exception 'A claim is approved or turned down once, and paid once after it is approved' using errcode = '42501';
@@ -1185,6 +1207,9 @@ begin
       end if;
     elsif new.approved_by is distinct from me or old.created_by = me or new.approved_at is distinct from now() or not app_can('pettycash', 'approve') then
       raise exception 'A voucher is approved by someone else, allowed to approve petty cash, now' using errcode = '42501';
+    end if;
+    if not journal_entry_is_for(new.journal_entry_id, new.company_id, 'petty_cash', new.id) then
+      raise exception 'A record is marked paid with the journal entry that records it, written now' using errcode = '23514';
     end if;
   elsif old.status = 'awaiting_approval' and new.status = 'rejected' then
     if new.rejected_by is distinct from me or old.created_by = me or not app_can('pettycash', 'approve')
@@ -1233,6 +1258,9 @@ begin
   if (old.created_by = me and not (new.status = 'booked' and app_is_company_owner() and app_can('pettycash', 'create')))
      or (old.created_by <> me and not app_can('pettycash', 'approve')) then
     raise exception 'A cash count is booked by someone else, allowed to approve petty cash' using errcode = '42501';
+  end if;
+  if new.status = 'booked' and not journal_entry_is_for(new.journal_entry_id, new.company_id, 'petty_cash', new.id) then
+    raise exception 'A record is marked paid with the journal entry that records it, written now' using errcode = '23514';
   end if;
   return new;
 end $$;

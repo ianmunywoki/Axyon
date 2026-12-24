@@ -1961,3 +1961,8 @@ Nothing found needed a change to who may do what.
 - L5's other half: the advisory locks are open to any SQL as the app's role.
 - A payroll payment is held to an approved run and to its channel, not to what the run still owes.
 - Not verified this round: PostgreSQL 17 beyond CI's `races` job; the forgeries the reviewer read and did not run (`asset`, `depreciation`, `bill_payment`, `payroll`, `opening`, `transfer` by a person who holds the grant) are now partly tests here (`bill_payment`, `payroll`), the rest as before.
+
+**The fix check (24 Dec, head `2708327`).** All ten fixes held. One new Medium and three Lows, closed:
+- **M2** (also on main before this part). A posting reads the period lock after taking the period key, but a `REPEATABLE READ` or `SERIALIZABLE` session reads its old snapshot: one begun before the books were locked posted into the locked month. Journal entries from anyone but the schema's owner are now refused unless the transaction is read committed (`guard_journal_entry_insert`, error 25001). The API posts at read committed everywhere (no service sets another level). The reviewer's proof is a race test. This also closes FL2 (the credit note bound read from an old snapshot).
+- **FL1.** A claim, a voucher or a count is marked paid only with the entry that records it: of that kind, naming it, written in the same transaction (`journal_entry_is_for`).
+- **FL3.** `docs/DEPLOY.md` lists the start-up refusal over the TEMP right, and what to run.

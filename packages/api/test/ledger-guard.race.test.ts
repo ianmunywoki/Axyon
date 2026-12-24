@@ -210,4 +210,35 @@ describe.skipIf(!RACE_PG_URL)('the ledger guard with two sessions at once, on Po
     await journal(c, s2 + 1, '2026-12-08');
     expect([await settle(b, Promise.resolve()), await settle(c, Promise.resolve())]).toEqual(['posted', 'posted']);
   });
+
+  // The fix check of pull request 59, M2 (also on main before it). The posting reads the lock after taking the
+  // period key, but a REPEATABLE READ or SERIALIZABLE session reads its old snapshot: one begun before the
+  // books were locked posted into the locked month. Postings by the app's role are read committed, like the API's.
+  it('refuses a posting from a session that began, at another isolation level, before the books were locked', async () => {
+    for (const level of ['repeatable read', 'serializable']) {
+      const a = await db.pool.connect();
+      await a.query(`begin isolation level ${level}`);
+      await a.query('set local role axyon_app');
+      await a.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [companyId, writer]);
+      await a.query('select count(*) from period_locks'); // its snapshot is taken here, with the books open past 5 December
+      const before = await lockedThrough();
+      // The owner locks one day further, and commits.
+      const through = level === 'serializable' ? '2026-12-07' : '2026-12-06';
+      const o = await session(owner);
+      await o.query(lock, [companyId, through, owner]);
+      expect(await settle(o, Promise.resolve())).toBe('posted');
+      expect([before! < through, await lockedThrough()]).toEqual([true, through]);
+      // The old session posts into the day just locked.
+      const seq = await nextSeq();
+      expect(await settle(a, journal(a, seq, through)), level).toBe('25001');
+      expect((await db.pool.query(`select count(*)::int as n from journal_entries where company_id = $1 and seq >= $2 and entry_date <= $3`, [companyId, seq, through])).rows[0]).toEqual({ n: 0 });
+    }
+    // Read committed, begun before a lock and posting after it, is refused by the lock itself, as before.
+    const a = await session(writer);
+    await a.query('select count(*) from period_locks');
+    const o = await session(owner);
+    await o.query(lock, [companyId, '2026-12-08', owner]);
+    expect(await settle(o, Promise.resolve())).toBe('posted');
+    expect(await settle(a, journal(a, await nextSeq(), '2026-12-08'))).toBe('P0003');
+  });
 });

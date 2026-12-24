@@ -408,3 +408,30 @@ describe('a bank or mobile money account added later is a control account (Ian, 
     expect((await A.c.post(`${base}/journals/requests/${j.body.requestId}/decision`, { approve: true })).status).toBe(200);
   });
 });
+
+describe('the fix check of 2708327', () => {
+  it('FL1: a claim, a voucher or a count is marked paid only with the entry that records it', async () => {
+    const other = (await one<{ id: string }>(`select id from journal_entries where company_id = $1 and source_type = 'invoice' limit 1`, [A.companyId])).id;
+    // An approved claim, marked paid by SQL naming an old entry: nothing would be posted, and it could never then be paid.
+    const claim = await employee.c.post(`${base}/claims`, { title: 'Taxi', lines: [{ date: TODAY, description: 'Taxi', account: '6400', amount: 30_000 }] });
+    expect((await A.c.post(`${base}/claims/${claim.body.id}/decision`, { approve: true })).status).toBe(200);
+    const paid = await sql(accountant.id, `update expense_claims set status = 'paid', paid_by = $2, paid_at = now(), payment_date = $3, channel = 'bank', journal_entry_id = $4 where id = $1`, [claim.body.id, accountant.id, TODAY, other]);
+    expect([paid?.code, paid?.message]).toEqual(['23514', 'A record is marked paid with the journal entry that records it, written now']);
+    expect((await accountant.c.post(`${base}/claims/${claim.body.id}/payment`, { date: TODAY, channel: 'bank' })).status).toBe(201);
+    // The same for a small voucher of one's own, and for a count the owner books.
+    const id = randomUUID();
+    const voucher = await attempt(accountant.id, async (q) => {
+      await q(`insert into petty_cash_vouchers (id, company_id, box_id, number, voucher_date, payee, description, expense_account, amount_minor, status, created_by)
+               values ($1, $2, $3, 'PCV-2026-9900', $4, 'Boda', 'Deliveries', '6400', 100000, 'awaiting_approval', $5)`, [id, A.companyId, box, TODAY, accountant.id]);
+      await q(`update petty_cash_vouchers set status = 'posted', journal_entry_id = $2 where id = $1`, [id, other]);
+    });
+    expect(voucher?.message).toBe('A record is marked paid with the journal entry that records it, written now');
+    const count = await attempt(A.userId, async (q) => {
+      const c = randomUUID();
+      await q(`insert into petty_cash_counts (id, company_id, box_id, count_date, counted_minor, book_minor, difference_minor, reason, status, created_by)
+               values ($1, $2, $3, $4, 0, 100, -100, 'Short', 'awaiting_approval', $5)`, [c, A.companyId, box, TODAY, A.userId]);
+      await q(`update petty_cash_counts set status = 'booked', approved_by = $2, approved_at = now(), journal_entry_id = $3 where id = $1`, [c, A.userId, other]);
+    });
+    expect(count?.message).toBe('A record is marked paid with the journal entry that records it, written now');
+  });
+});
