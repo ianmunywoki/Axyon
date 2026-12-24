@@ -71,6 +71,8 @@ export const PAGES = {
   settingsImport: { path: '/settings/import', perm: 'settings:edit' },
   settingsLetterhead: { path: '/settings/letterhead' },
   settingsPayments: { path: '/settings/payments' },
+  // Where the company holds its money. Seeing the accounts is a grant; adding and changing them is the company's owner alone.
+  settingsMoneyAccounts: { path: '/settings/money-accounts', perm: (can) => can('payments:view') || can('banking:view') },
   // The eTIMS connection is the company owner's alone (`roles:edit` is how the web knows the owner).
   settingsEtims: { path: '/settings/etims', perm: 'roles:edit' },
   // The mail server Axyon sends through, and the log of what it sent: the owner's alone too.

@@ -42,13 +42,15 @@ export interface MoneyAccount {
   hintWords: string[];
   openingDate: string | null;
   archived: boolean;
+  /** The one of its kind Axyon posts to unless told otherwise. It stays: see updateMoneyAccount. */
+  standard: boolean;
 }
 
 interface Row { id: string; kind: MoneyKind; name: string; ledger_account: string; currency: string; last_four: string | null; hint_words: string[]; opening_date: string | null; archived_at: string | null }
 const COLUMNS = `id, kind, name, ledger_account, currency, last_four, hint_words, opening_date::text as opening_date, to_json(archived_at)#>>'{}' as archived_at`;
 const shape = (r: Row): MoneyAccount => ({
   id: r.id, kind: r.kind, name: r.name, ledgerAccount: r.ledger_account, currency: r.currency, lastFour: r.last_four, hintWords: r.hint_words,
-  openingDate: r.opening_date, archived: r.archived_at !== null,
+  openingDate: r.opening_date, archived: r.archived_at !== null, standard: r.ledger_account === STANDARD_CODE[r.kind],
 });
 
 /** A new company's four standard money accounts. Called as the company is created (the provisioner), after its chart. */
@@ -130,7 +132,7 @@ export async function createMoneyAccount(sql: Sql, deps: Deps, actor: Actor, inp
   if (!code) {
     throw unprocessable('NO_ROOM', kind === 'paystack' || kind === 'wise'
       ? `A company has one ${kind === 'wise' ? 'Wise' : 'Paystack'} account in Axyon. Nothing was added.`
-      : 'There is no room for another account of this kind. Archive one you no longer use, or ask your accountant. Nothing was added.');
+      : 'There is no room for another account of this kind. Bring back an archived one and rename it. Nothing was added.');
   }
   if (!used.has(code)) {
     await sql.query(
@@ -149,7 +151,12 @@ export async function createMoneyAccount(sql: Sql, deps: Deps, actor: Actor, inp
   return shape((await sql.query<Row>(`select ${COLUMNS} from money_accounts where id = $1::uuid`, [id])).rows[0]!);
 }
 
-/** Change a money account's name, last four digits, hint words or opening date, or archive it. Owner only. */
+/**
+ * Change a money account's name, last four digits, hint words or opening date, archive it, or bring
+ * it back. Owner only. Archiving is refused where the books would still post to it: while it holds
+ * money, while something waiting would put money through it, and for the standard account of a kind,
+ * which bills, salaries, petty cash, asset sales and online payments go through by themselves.
+ */
 export async function updateMoneyAccount(sql: Sql, actor: Actor, id: string, input: Record<string, unknown>) {
   assertOwner(actor);
   if (!isUuid(id)) throw notFound('Money account');
@@ -163,7 +170,8 @@ export async function updateMoneyAccount(sql: Sql, actor: Actor, id: string, inp
   const hints = input.hintWords === undefined ? cur.hint_words : cleanHints(input.hintWords);
   const opening = input.openingDate === undefined ? cur.opening_date : cleanOpening(input.openingDate);
   const archived = input.archived === undefined ? cur.archived_at !== null : input.archived;
-  if (name.toLowerCase() !== cur.name.toLowerCase()) {
+  // Also when one comes back: another may have taken its name since.
+  if (name.toLowerCase() !== cur.name.toLowerCase() || (cur.archived_at !== null && !archived)) {
     const { rows: sameName } = await sql.query(`select 1 from money_accounts where lower(name) = lower($1) and archived_at is null and id <> $2::uuid`, [name, id]);
     if (sameName[0]) throw conflict('NAME_TAKEN', `There is already an account called ${name}. Nothing was changed.`);
   }
@@ -174,6 +182,17 @@ export async function updateMoneyAccount(sql: Sql, actor: Actor, id: string, inp
     if (Number(bal[0]!.v) !== 0) throw conflict('NOT_EMPTY', `${cur.name} still holds money in the books, so it can’t be archived. Nothing was changed.`);
     const { rows: others } = await sql.query(`select 1 from money_accounts where kind = $1 and archived_at is null and id <> $2::uuid`, [cur.kind, id]);
     if (!others[0]) throw conflict('LAST_OF_KIND', `${cur.name} is the only ${cur.kind === 'mpesa' ? 'M-Pesa' : cur.kind} account, so it stays. Nothing was changed.`);
+    if (cur.ledger_account === STANDARD_CODE[cur.kind]) {
+      throw conflict('STANDARD_ACCOUNT', `Bills, salaries and online payments go through ${cur.name} by themselves, so it stays. You can rename it. Nothing was changed.`);
+    }
+    const { rows: waiting } = await sql.query<{ journals: boolean; money: boolean }>(
+      `select exists (select 1 from journal_requests r where r.status = 'pending'
+                         and exists (select 1 from jsonb_array_elements(r.lines) l where l->>'account' = $2)) as journals,
+              exists (select 1 from arrivals a where a.money_account_id = $1::uuid and a.state in ('to_confirm', 'awaiting_approval', 'parked')) as money`,
+      [id, cur.ledger_account],
+    );
+    if (waiting[0]!.journals) throw conflict('STILL_IN_USE', `A journal that touches ${cur.name} is waiting for approval. Decide it first. Nothing was changed.`);
+    if (waiting[0]!.money) throw conflict('STILL_IN_USE', `Money that came into ${cur.name} is still waiting to be recorded. Deal with it first. Nothing was changed.`);
   }
   await sql.query(
     `update money_accounts set name = $2, last_four = $3, hint_words = $4::text[], opening_date = $5::date,
@@ -181,6 +200,10 @@ export async function updateMoneyAccount(sql: Sql, actor: Actor, id: string, inp
       where id = $1::uuid`,
     [id, name, lastFour, hints, opening, archived, actor.userId],
   );
+  // An added account's line in the reports carries its name. The standard ones keep the chart's.
+  if (name !== cur.name && cur.ledger_account !== STANDARD_CODE[cur.kind]) {
+    await sql.query(`update accounts set name = $2 where code = $1`, [cur.ledger_account, name]);
+  }
   const after = shape((await sql.query<Row>(`select ${COLUMNS} from money_accounts where id = $1::uuid`, [id])).rows[0]!);
   const before = shape(cur);
   // Before and after, without the digits themselves.

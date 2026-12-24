@@ -41,6 +41,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
     {
       title: 'Money',
       items: [
+        ...(canOpen('settingsMoneyAccounts', can) ? [{ href: `${base}/money-accounts`, label: 'Money accounts', meta: '' }] : []),
         { href: `${base}/payments`, label: 'Online payments', meta: '' },
         // The eTIMS connection to KRA: the company's owner alone.
         ...(canOpen('settingsEtims', can) ? [{ href: `${base}/etims`, label: 'eTIMS (KRA)', meta: '' }] : []),
