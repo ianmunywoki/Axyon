@@ -1,4 +1,4 @@
-import { fxBeyond, kesBeyond, rateMillionths, toKes } from '@axyon/ledger';
+import { kesBeyond, toKes } from '@axyon/ledger';
 import { formatDate } from './money';
 
 // Foreign money on screen (part FX-1). The sums are the ledger package's own, so a figure shown before
@@ -39,9 +39,6 @@ export function kesAt(dollars: number, rate: string): number | null {
 
 /** Are a line's shillings more than 5% away from its dollars at the day's rate? */
 export const farFromRate = (kes: number, dollars: number, rate: string): boolean => kesBeyond(kes, dollars, rate, 5);
-
-/** Is a typed rate more than 5% from another? */
-export const farApart = (a: string, b: string): boolean => fxBeyond(rateMillionths(a.trim()), rateMillionths(b.trim()), 5);
 
 /** The shillings to the dollar that a line's two amounts imply, for reading, to four decimals. */
 export function impliedRate(kes: number, dollars: number): string {
