@@ -87,7 +87,7 @@ export function startAuthMotion(frame: HTMLElement): () => void {
     // One band of light at a time: an echo far from the mark fades, and the next one waits for this.
     const beats = [echo, breath].flatMap((e) => e?.getAnimations() ?? []);
     if (!echo || !mayShine(Number(beats[0]?.currentTime ?? 0))) return;
-    const fade = echo.animate({ opacity: [getComputedStyle(echo).opacity, 0] }, { duration: FADES, fill: 'forwards' });
+    const fade = echo.animate({ opacity: [Number(getComputedStyle(echo).opacity), 0] }, { duration: FADES, fill: 'forwards' });
     fade.onfinish = () => {
       for (const beat of beats) beat.currentTime = START - (LEAVES + TRAVELS - FADES);
       fade.cancel();
