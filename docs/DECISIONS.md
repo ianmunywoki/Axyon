@@ -2021,3 +2021,52 @@ Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tes
 - **SD-2**: working hours, targets, plans, escalation, Home items, red on the clock line, closing resolved requests by themselves. **SD-3**: canned replies and articles. **SD-4**: time, ratings, the monthly report.
 - **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
 - A client's requests on the client's own page.
+
+## 2026-12-24 · Memory: the development database, the request limits and the containers
+
+The API failed after about 7,400 requests in development. The question was whether production would too. It would not. Branch `axyon/memory`, no migration.
+
+### What was found
+
+- **The leak was PGlite 0.3.7, the development and test database, alone.** It never emptied one of PostgreSQL's working areas (`MessageContext`), so every statement stayed in memory. It happens with no Axyon code at all.
+- **The API does not leak.** 32,000 requests over 155 addresses, with writes and the background worker, on PostgreSQL 16: 27.3 MB of JavaScript memory at request 1,000 and at 32,000; 140 MB in all, then 151. One database connection used without a break settled at 50 MB.
+
+### PGlite 0.3.7 → 0.3.16
+
+- **Why it was held, and what answers it.** The one reason recorded (17 Dec 2026) is that the tests must run the same PostgreSQL major as production, 17, and 0.6.1 embeds 19. 0.3.16 embeds 17.5, as 0.3.7 did. The hold on 0.4 and later stays, in `.github/dependabot.yml`.
+- **0.3.16 does not leak**: 209 MB for the database at the first request and at the 32,000th.
+- **The package**: development only, so not in the production images. No install script and no dependencies. The lock file's SHA-512 is the registry's and the downloaded file's.
+- **A folder made by 0.3.7 opens with its data intact.** A sample company, 123 tables and 2,911 rows: a hash of every table was the same. After 0.3.16 had written to it, 0.3.7 opened it again, all tables the same, and could write.
+- **Back up the folder first all the same**: stop `dev:api`, then copy `.axyon-dev` whole. It holds the key as well as the data, so keep the copy as private as the original. Going back was tried once, on sample data, after a clean stop.
+
+### A ceiling on the request limits (`security/rate-limiter.ts`)
+
+- **100,000 keys for each limiter**, about 20 MB. Before, the number grew with the traffic of the last minute: a million keys took 193 MB.
+- **When it is full, a new key takes the place of the oldest one still under its limit.** A key at its limit is never pushed out before its minute is over, so a flood can't free an address that is held back. Only if all 100,000 are at their limit is a new one refused.
+- **The trade.** In a flood of more than 100,000 new keys a minute, a visitor still under their limit may start again at one, so an attacker with that many addresses gets some requests more. The other choice was to refuse every new key once full, as sign-in does. That suits passwords, but here it would let the flood shut out every client opening an invoice.
+- **Addresses, public links and signed-in people are now counted apart.** A first version kept addresses and links together, and a test showed one address pushing out its own count by naming many links. Nothing done without signing in can now touch the counts of people who have.
+- **The address is counted before the link**, so one that is over its limit adds nothing more to remember. An address is therefore also charged for requests refused because the link itself is over its limit.
+- **Sign-in's own counts are unchanged**: they already stop at 200,000.
+
+### Memory in production (docs/DEPLOY.md, "Memory", with the sums)
+
+- **A ceiling for every container**: postgres 1,024 MB, api 896, web 512, edge 192, migrate 256. The containers don't use swap.
+- **Database connections: 20 → 10**, now a setting, `AXYON_DB_CONNECTIONS` (2 to 50, anything else stops the API). Twenty at 50 MB would have been 1 GB for connections alone.
+- **Password checks run two at a time, not four.** Each takes 128 MB. On two processors 16 checks took as long either way and peaked at 297 MB, not 552. This is set in the compose file; how strong the check is has not changed.
+- **A 2 GB swap file is now part of setting up the server**, for building images while Axyon runs.
+- **The web server's cache folder went from 256 MB to 64.** It is held in memory, and no page uses it.
+
+### Tests
+
+New: `rate-limiter.test.ts` (9), `deploy-memory.test.ts` (7, which hold the guide's sums to the compose file), and one more in `server-startup.test.ts`. Counts are in the commit that closes this part.
+
+### Not verified
+
+- **PostgreSQL 17 and Node 26.** The measurements ran on PostgreSQL 16 and Node 22.
+- **The ceilings on a real server.** There was no Docker here, only a check that the compose file reads as meant. The figures for the system, Caddy, the health check and autovacuum are estimates.
+- CI has not run on this branch.
+
+### Still to do
+
+- At first deployment, run the checks under "Memory" in `docs/DEPLOY.md` during a build and again after a week, and correct the sums.
+- The click-through's advice to restart the API part-way (`axyon/click-fixes-2`) is no longer needed once both are on `main`.

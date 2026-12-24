@@ -37,6 +37,11 @@ x-logging: &logging
     max-size: 10m
     max-file: "5"
 
+# Memory: every container has a ceiling, so that one that runs away is stopped and started again by
+# itself and never takes the server down with it. Sized for 4 GB; the sums are in docs/DEPLOY.md,
+# "Memory", and deploy/.env can change them. memswap_limit equal to mem_limit keeps a container out of
+# swap: what it holds (keys, passwords being checked) is never written to the server's disk that way.
+
 # The web server's fixed address on "backend". The API trusts X-Forwarded-For from this address
 # only (AXYON_TRUST_PROXY), and the edge overwrites that header, so it always holds the real client.
 x-web-address: &web-address 172.30.10.10
@@ -62,6 +67,8 @@ services:
       - ./postgres/restore-role.sql:/docker-entrypoint-initdb.d/20-axyon-restore-role.sql:ro
     networks: [db]
     shm_size: 256mb
+    mem_limit: ${AXYON_POSTGRES_MEMORY:-1024m}
+    memswap_limit: ${AXYON_POSTGRES_MEMORY:-1024m}
     healthcheck:
       # Over TCP: during first-time set-up the server listens on its socket only, so this stays
       # "starting" until the roles exist.
@@ -86,6 +93,8 @@ services:
     networks: [db]
     depends_on:
       postgres: { condition: service_healthy }
+    mem_limit: 256m
+    memswap_limit: 256m
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -118,6 +127,14 @@ services:
       # off, the public pay routes and both webhooks are not served and no provider keys can be saved.
       AXYON_ONLINE_PAYMENTS: ${AXYON_ONLINE_PAYMENTS:-off}
       AXYON_WORKER: ${AXYON_WORKER:-on}
+      # Database connections to open at most. Each can hold about 50 MB in postgres, so raise
+      # AXYON_POSTGRES_MEMORY with it.
+      AXYON_DB_CONNECTIONS: ${AXYON_DB_CONNECTIONS:-10}
+      # JavaScript's own share of the memory below. Node must stay under the ceiling, not find it.
+      NODE_OPTIONS: --max-old-space-size=${AXYON_API_HEAP_MB:-384}
+      # Password checks run on these threads, 128 MB each while they last. Two is as fast as Node's
+      # usual four on two processors, and needs half the memory.
+      UV_THREADPOOL_SIZE: "2"
       # AXYON_PAYMENTS_DEMO must never be set here: the API refuses to start if it is.
     networks:
       backend: {}
@@ -126,6 +143,8 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
+    mem_limit: ${AXYON_API_MEMORY:-896m}
+    memswap_limit: ${AXYON_API_MEMORY:-896m}
     read_only: true
     tmpfs: ["/tmp:size=64m"]
     cap_drop: [ALL]
@@ -145,6 +164,8 @@ services:
       args:
         # Fixed into the image at build time (Next.js rewrites). Internal, not a secret.
         AXYON_API_URL: http://api:8080
+    environment:
+      NODE_OPTIONS: --max-old-space-size=${AXYON_WEB_HEAP_MB:-256}
     networks:
       edge:
         ipv4_address: *web-edge-address
@@ -152,10 +173,13 @@ services:
         ipv4_address: *web-address
     depends_on:
       api: { condition: service_healthy }
+    mem_limit: ${AXYON_WEB_MEMORY:-512m}
+    memswap_limit: ${AXYON_WEB_MEMORY:-512m}
     read_only: true
     tmpfs:
       - "/tmp:size=64m"
-      - "/app/packages/web/.next/cache:size=256m,uid=1000,gid=1000,mode=0700"
+      # Held in memory, so inside the ceiling above. No page keeps anything here today.
+      - "/app/packages/web/.next/cache:size=64m,uid=1000,gid=1000,mode=0700"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     init: true
@@ -169,6 +193,7 @@ services:
     environment:
       AXYON_DOMAIN: ${AXYON_DOMAIN:-axyon.radd.co.ke}
       AXYON_WEB_HOST: *web-edge-address
+      GOMEMLIMIT: 160MiB
     volumes:
       # The folder, not the file, so an edited Caddyfile is seen when the edge restarts.
       - ./caddy:/etc/caddy:ro
@@ -176,6 +201,8 @@ services:
       - caddy_config:/config
     depends_on:
       web: { condition: service_healthy }
+    mem_limit: 192m
+    memswap_limit: 192m
     read_only: true
     tmpfs: ["/tmp:size=16m"]
     cap_drop: [ALL]

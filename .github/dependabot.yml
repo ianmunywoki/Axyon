@@ -9,7 +9,7 @@ updates:
       dev-dependencies:
         dependency-type: development
     ignore:
-      # The test database must run the same PostgreSQL major as production (17). PGlite 0.4 and later
+      # The test database must run the same PostgreSQL major as production (17), as 0.3.16 does. PGlite 0.4 and later
       # embed a newer PostgreSQL (0.6.1 runs 19.0). Lift this when production moves (docs/DECISIONS.md, 17 Dec 2026).
       - dependency-name: "@electric-sql/pglite"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
