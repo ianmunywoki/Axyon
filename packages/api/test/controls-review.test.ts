@@ -179,3 +179,35 @@ describe('C1: the second person on a claim, a voucher and a cash count is not wh
     expect(owners.body.status, JSON.stringify(owners.body)).toBe('booked');
   });
 });
+
+describe('H1: a voucher is booked to an expense account, and to nothing else', () => {
+  it('refuses a voucher whose "expense account" is payables, receivables, the bank, VAT, net pay or capital', async () => {
+    const insert = `insert into petty_cash_vouchers (id, company_id, box_id, number, voucher_date, payee, description, expense_account, amount_minor, status, created_by)
+                    values ($1, $2, $3, $4, $5, 'Boda', 'Deliveries', $6, 400000, 'awaiting_approval', $7)`;
+    let n = 9500;
+    // The reviewer's: the Accountant alone, under the limit (KES 4,000), with the entry to match.
+    const voucherOn = (account: string) => attempt(accountant.id, async (q) => {
+      const id = randomUUID();
+      await q(insert, [id, A.companyId, box, `PCV-2026-${++n}`, TODAY, account, accountant.id]);
+      const e = await entry(q, accountant.id, 'petty_cash', id, { lines: [[account, 400_000, 0], ['1030', 0, 400_000]] });
+      await q(`update petty_cash_vouchers set status = 'posted', journal_entry_id = $2 where id = $1`, [id, e]);
+    });
+    const before = await Promise.all(['2000', '1100', '1010', '2100', '2150', '3000', '1030'].map(balance));
+    for (const account of ['2000', '1100', '1010', '2100', '2150', '3000', '4000', '1200']) {
+      const r = await voucherOn(account);
+      expect([r?.code, r?.message], account).toEqual(['23514', 'A voucher is booked to an expense account in use']);
+    }
+    expect(await Promise.all(['2000', '1100', '1010', '2100', '2150', '3000', '1030'].map(balance))).toEqual(before);
+    // The API's answer, as before; and the same voucher on an expense account is the Accountant's to pay.
+    expect((await accountant.c.post(`${base}/petty-cash/boxes/${box}/vouchers`, { date: TODAY, payee: 'Boda', description: 'Deliveries', account: '2000', amount: 400_000 })).status).toBe(400);
+    expect(await voucherOn('6400')).toBeNull();
+    // A real voucher with an entry that also reaches a control account: lines left over, off payables.
+    const real = await accountant.c.post(`${base}/petty-cash/boxes/${box}/vouchers`, { date: TODAY, payee: 'Boda', description: 'More deliveries', account: '6400', amount: 900_000 });
+    expect(real.body.status, JSON.stringify(real.body)).toBe('awaiting_approval');
+    const padded = await attempt(A.userId, async (q) => {
+      const e = await entry(q, A.userId, 'petty_cash', real.body.id, { preparedBy: accountant.id, approvedBy: A.userId, lines: [['6400', 900_000, 0], ['1030', 0, 900_000], ['2000', 5_000_000, 0], ['1010', 0, 5_000_000]] });
+      await q(`update petty_cash_vouchers set status = 'posted', journal_entry_id = $2, approved_by = $3, approved_at = now() where id = $1`, [real.body.id, e, A.userId]);
+    });
+    expect(padded?.code).toBe('23514');
+  });
+});

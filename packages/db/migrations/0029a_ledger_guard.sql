@@ -585,7 +585,10 @@ begin
   if vch.id is not null then
     if vch.journal_entry_id is distinct from e.id or vch.status <> 'posted' or e.prepared_by is distinct from vch.created_by
        or e.approved_by is distinct from vch.approved_by or journal_total(e.id) <> vch.amount_minor
-       or journal_side(e.id, array['1030']) <> -vch.amount_minor or journal_side(e.id, array[vch.expense_account, '1160']) <> vch.amount_minor then
+       or journal_side(e.id, array['1030']) <> -vch.amount_minor or journal_side(e.id, array[vch.expense_account, '1160']) <> vch.amount_minor
+       -- H1: an expense account (a voucher written before the guard on its table could name any), and no other control account.
+       or journal_side(e.id, array['1160']) <> vch.vat_minor or journal_strays(e.id, array['1030', '1160'])
+       or not exists (select 1 from accounts a where a.company_id = e.company_id and a.code = vch.expense_account and a.type = 'expense' and not a.is_contra) then
       raise exception 'Axyon: a petty cash entry records a voucher paid now, for its amount' using errcode = '23514';
     end if;
     if vch.approved_by is null then
@@ -601,7 +604,8 @@ begin
   select * into cnt from petty_cash_counts where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if cnt.id is null or cnt.journal_entry_id is distinct from e.id or cnt.status <> 'booked' or e.prepared_by is distinct from cnt.created_by
      or journal_total(e.id) <> abs(cnt.difference_minor)
-     or journal_side(e.id, array['1030']) <> cnt.difference_minor or journal_side(e.id, array['6330']) <> -cnt.difference_minor then
+     or journal_side(e.id, array['1030']) <> cnt.difference_minor or journal_side(e.id, array['6330']) <> -cnt.difference_minor
+     or journal_strays(e.id, array['1030']) then
     raise exception 'Axyon: a petty cash entry records a voucher paid or a count booked now, for its amount' using errcode = '23514';
   end if;
   if cnt.approved_by is distinct from me
@@ -1131,6 +1135,11 @@ begin
     if new.status <> 'awaiting_approval' or new.journal_entry_id is not null or new.approved_by is not null or new.approved_at is not null
        or new.rejected_by is not null or new.voided_by is not null or new.voided_at is not null or new.void_entry_id is not null then
       raise exception 'A new voucher waits to be paid or approved' using errcode = '42501';
+    end if;
+    -- Review of pull request 59, H1: the column took any account, so a voucher moved payables, the bank or VAT.
+    if not exists (select 1 from accounts a where a.company_id = new.company_id and a.code = new.expense_account
+                      and a.type = 'expense' and not a.is_contra and a.is_active) then
+      raise exception 'A voucher is booked to an expense account in use' using errcode = '23514';
     end if;
     return new;
   end if;
