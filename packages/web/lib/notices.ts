@@ -32,8 +32,8 @@ const WORDS: Record<string, (n: Notice) => NoticeWords> = {
   request_assigned: (n) => request(n, 'A request was given to you'),
   request_reply_soon: (n) => request(n, 'A first reply is due soon'),
   request_due_soon: (n) => request(n, 'A request is due to be resolved soon'),
-  request_reply_late: (n) => request(n, 'A client is still waiting for a first reply'),
-  request_late: (n) => request(n, 'A request is past its target'),
+  request_reply_late: (n) => request(n, 'A first reply missed its target'),
+  request_late: (n) => request(n, 'A request missed its target'),
   request_unassigned: (n) => request(n, 'A request has nobody yet'),
   mail_failed: () => ({
     title: 'An email couldn’t be delivered',

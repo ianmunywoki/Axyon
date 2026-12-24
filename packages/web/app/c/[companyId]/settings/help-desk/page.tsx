@@ -163,7 +163,8 @@ function HoursCard({ setup, save }: { setup: DeskSetup; save: (body: object) => 
       void s.run(() => save({ hours, autoCloseDays: Number(close) }));
     }}>
       <h2 className="heading" id="hours-h" style={{ fontSize: 15 }}>Working hours</h2>
-      <p className="small muted" style={{ margin: 0 }}>Targets count only these hours, Nairobi time. Kenyan public holidays never count.</p>
+      <p className="small muted" style={{ margin: 0 }}>Targets count only these hours, Nairobi time. Kenyan public holidays never count. Axyon knows them up to the end of {setup.holidays.through}.</p>
+      {setup.holidays.runningOut && <p className="note note-warning" role="note" style={{ margin: 0 }}>Axyon has no list of public holidays after {setup.holidays.through}. Until it has one, a holiday counts as a working day, so a request can look late when it isn’t. Ask whoever looks after Axyon for the update.</p>}
       <ul className="desk-days">
         {days.map((d, i) => (
           <li key={DAY_NAMES[i]}>

@@ -123,17 +123,17 @@ async function backdate(ctx: SeedContext, ticketId: string, steps: { at: string;
     // The clock, as if it had run since then: how long it stood still, when things were due, and what was missed.
     // The marks are set too, so that the worker's first look doesn't tell anyone about the sample past.
     await tx.query(
-      `update tickets t set paused_since = case when t.status in ('waiting_client', 'resolved') then m.last end, paused_minutes = m.paused
-         from (select (select max(e.at) from ticket_events e where e.ticket_id = $1::uuid and e.kind = 'status') as last, desk_paused_minutes($1::uuid, h.opens, h.closes) as paused from desk_hours($2::uuid) h) m
+      `update tickets t set paused_since = case when t.status in ('waiting_client', 'resolved') then m.last end, paused_time = m.paused, paused_minutes = floor(extract(epoch from m.paused) / 60)::int
+         from (select (select max(e.at) from ticket_events e where e.ticket_id = $1::uuid and e.kind = 'status') as last, desk_paused_time($1::uuid, h.opens, h.closes) as paused from desk_hours($2::uuid) h) m
         where t.id = $1::uuid`, [ticketId, ctx.companyId]);
     await tx.query(
-      `update tickets t set first_response_due = desk_work_add(t.opened_at, t.first_response_minutes, h.opens, h.closes), resolution_due = desk_work_add(t.opened_at, t.resolution_minutes + t.paused_minutes, h.opens, h.closes),
-              first_response_warn_at = desk_work_add(t.opened_at, ceil(t.first_response_minutes * 0.75)::int, h.opens, h.closes), resolution_warn_at = desk_work_add(t.opened_at, ceil(t.resolution_minutes * 0.75)::int + t.paused_minutes, h.opens, h.closes),
+      `update tickets t set first_response_due = desk_work_add(t.opened_at, t.first_response_minutes, h.opens, h.closes), resolution_due = desk_work_add(t.opened_at, make_interval(mins => t.resolution_minutes) + t.paused_time, h.opens, h.closes),
+              first_response_warn_at = desk_work_add(t.opened_at, ceil(t.first_response_minutes * 0.75)::int, h.opens, h.closes), resolution_warn_at = desk_work_add(t.opened_at, make_interval(mins => ceil(t.resolution_minutes * 0.75)::int) + t.paused_time, h.opens, h.closes),
               unassigned_warn_at = case when t.assignee_id is null then desk_work_add(t.opened_at, 30, h.opens, h.closes) end
          from desk_hours($2::uuid) h where t.id = $1::uuid`, [ticketId, ctx.companyId]);
     await tx.query(
       `update tickets t set breached_response = x.reply, breached_resolution = x.done, escalation_level = case when x.reply or x.done then 2 else 0 end,
-              warned_response = true, warned_resolution = true, told_unassigned = true
+              warned_response = true, warned_resolution = true, told_unassigned = true, told_late_response = true, told_late_resolution = true
          from (select id, coalesce(first_responded_at, closed_at, now()) > first_response_due as reply, coalesce(resolved_at, closed_at, paused_since, now()) > resolution_due as done from tickets where id = $1::uuid) x where t.id = x.id`, [ticketId]);
     await tx.query(
       `insert into ticket_events (company_id, ticket_id, kind, to_value, at)

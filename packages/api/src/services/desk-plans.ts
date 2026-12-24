@@ -103,11 +103,14 @@ export async function getDeskSetup(sql: Sql, deps: Deps, actor: Actor) {
   const { rows: [s] } = await sql.query<{ opens: (number | null)[]; closes: (number | null)[]; auto_close_days: number }>(`select to_jsonb(opens) as opens, to_jsonb(closes) as closes, auto_close_days from desk_settings`);
   const { rows: targets } = await sql.query<TargetRow>(`select plan_id, priority, first_response_minutes, resolution_minutes from desk_targets`);
   const { rows: plans } = await sql.query<PlanRow>(`${PLANS} order by p.status, lower(c.name), p.starts_on desc, p.id limit 500`);
+  const { rows: [list] } = await sql.query<{ through: number }>(`select max(extract(year from day))::int as through from kenya_holidays`);
   const today = kenyaDate(deps.now());
   const own = targetsFrom(targets.filter((t) => t.plan_id === null), STARTING_TARGETS);
   return {
     hours: s ? weekOf(s.opens, s.closes) : DEFAULT_HOURS,
     autoCloseDays: s?.auto_close_days ?? 7,
+    /** The last year whose public holidays Axyon knows, and whether it is in its last quarter or past: long targets then run beyond the list. */
+    holidays: { through: list!.through, runningOut: today > `${list!.through}-09-30` },
     targets: own,
     plans: plans.map((p) => {
       const mine = targets.filter((t) => t.plan_id === p.id);

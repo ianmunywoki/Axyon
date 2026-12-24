@@ -53,10 +53,10 @@ it('gives open requests their targets, and leaves closed ones, their words and e
   const f = await row(fresh);
   expect(f).toMatchObject({ first_response_minutes: 480, resolution_minutes: 1440, breached_response: false, breached_resolution: false, paused_minutes: 0, escalation_level: 0 });
   expect(f.first_response_due).toEqual(addWorkingMinutes(f.opened_at, 480, DEFAULT_HOURS));
-  expect(await row(old)).toMatchObject({ breached_response: true, breached_resolution: true, escalation_level: 2 });
+  expect(await row(old)).toMatchObject({ breached_response: true, breached_resolution: true, escalation_level: 2, told_late_response: true, told_late_resolution: true });
   const p = await row(paused);
   expect(Math.abs(p.paused_minutes - workingMinutesBetween(ago(29.5), ago(1), DEFAULT_HOURS))).toBeLessThanOrEqual(1);
-  expect(p.resolution_due).toEqual(addWorkingMinutes(p.opened_at, 1440 + p.paused_minutes, DEFAULT_HOURS));
+  expect(Math.abs(p.resolution_due.getTime() - addWorkingMinutes(p.opened_at, 1440 + p.paused_minutes, DEFAULT_HOURS).getTime())).toBeLessThan(60_000);
   expect(p.breached_resolution).toBe(false);
   const still = await row(waiting);
   expect(Math.abs(still.paused_since.getTime() - ago(29.9).getTime())).toBeLessThan(5000);

@@ -6,7 +6,8 @@
 --     request that now names someone else, calls it off.
 --   * F2: the mark that stands for a token can no longer fold back together out of typed text.
 --   * F3: "a request was given to you" is said only when it was, and once.
---   * F4: replies and notes are limited in the database too: 200 an hour for one person.
+--   * F4: replies and notes are limited in the database too: 200 an hour for one person, on every request
+--     together.
 --   * F5: whoever wrote a request or reply may call off its email while it waits.
 --
 -- Forward-safe. Rollback: revert the code; leaving 0045 applied is harmless.
@@ -214,6 +215,8 @@ declare
   kept text := coalesce(current_setting('app.mail', true), '');
   go_to text;
   their_name text;
+  o record;
+  held text;
 begin
   -- Apart, because a request's row has none of a contact's columns.
   if tg_table_name = 'client_contacts' then
@@ -223,14 +226,23 @@ begin
     end if;
   end if;
   perform set_config('app.mail', 'on', true);
-  update outbound_messages o
-     set to_address = coalesce(go_to, o.to_address),
-         to_name = case when go_to is null then o.to_name else their_name end,
-         status = case when go_to is null then 'cancelled' else o.status end,
-         held_reason = case when go_to is null then null else o.held_reason end,
-         next_attempt_at = case when go_to is null then null else o.next_attempt_at end
-   where o.company_id = new.company_id and o.status in ('queued', 'held', 'failed') and (o.claimed_until is null or o.claimed_until < now())
-     and case tg_table_name when 'tickets' then o.desk_ticket_id = new.id else o.desk_contact_id = new.id end;
+  for o in
+    select m.id, m.kind, m.status from outbound_messages m
+     where m.company_id = new.company_id and m.status in ('queued', 'held', 'failed') and (m.claimed_until is null or m.claimed_until < now())
+       and case tg_table_name when 'tickets' then m.desk_ticket_id = new.id else m.desk_contact_id = new.id end
+     order by m.queued_at, m.id for update
+  loop
+    if go_to is null then
+      update outbound_messages set status = 'cancelled', held_reason = null, next_attempt_at = null where id = o.id;
+      continue;
+    end if;
+    -- One in the queue joins the new address's queue as any message would, one at a time: past ten in an
+    -- hour, it is held and the owner is told.
+    held := case when o.status = 'queued' then mail_admit(o.kind, go_to) end;
+    update outbound_messages
+       set to_address = go_to, to_name = their_name, status = case when held is null then status else 'held' end, held_reason = coalesce(held, held_reason)
+     where id = o.id;
+  end loop;
   perform set_config('app.mail', kept, true);
   return null;
 end $$;
@@ -242,6 +254,24 @@ create trigger tickets_desk_mail after update on tickets for each row
 
 -- F4. The API holds a person to 20 a minute; this is the ceiling whatever writes. Counted under a lock of
 -- their own, so two at once can't both be the last.
+--
+-- How many the signed-in person has written in the last hour, on requests they no longer see as well. It runs
+-- with its owner's rights, and answers with that number and nothing else.
+create policy desk_count on ticket_messages for select to current_user using (current_setting('app.desk_count', true) = 'on');
+create or replace function desk_messages_lately() returns int
+language plpgsql volatile security definer set search_path = public, pg_temp as $$
+declare
+  n int;
+begin
+  perform set_config('app.desk_count', 'on', true);
+  select count(*) into n from ticket_messages m
+   where m.company_id = app_company_id() and m.author_user_id = app_user_id() and m.created_at > now() - interval '1 hour';
+  perform set_config('app.desk_count', '', true);
+  return n;
+end $$;
+revoke all on function desk_messages_lately() from public;
+grant execute on function desk_messages_lately() to axyon_app;
+
 create or replace function limit_ticket_messages() returns trigger
 language plpgsql as $$
 begin
@@ -249,7 +279,7 @@ begin
     return new;
   end if;
   perform pg_advisory_xact_lock(hashtextextended('desk-messages:' || new.company_id || ':' || app_user_id(), 0));
-  if (select count(*) from ticket_messages m where m.company_id = new.company_id and m.author_user_id = app_user_id() and m.created_at > now() - interval '1 hour') >= 200 then
+  if desk_messages_lately() >= 200 then
     raise exception 'One person can write 200 replies and notes in an hour' using errcode = 'P0001';
   end if;
   return new;
@@ -305,12 +335,12 @@ language sql immutable as $$
             from unnest(p_opens, p_closes) as h(o, c))
 $$;
 
-/** The moment `p_minutes` of working time after `p_from`. */
-create or replace function desk_work_add(p_from timestamptz, p_minutes int, p_opens int[], p_closes int[]) returns timestamptz
+/** The moment `p_time` of working time after `p_from`. */
+create or replace function desk_work_add(p_from timestamptz, p_time interval, p_opens int[], p_closes int[]) returns timestamptz
 language plpgsql stable as $$
 declare
   that date := (p_from at time zone 'Africa/Nairobi')::date;
-  left_over interval := make_interval(mins => p_minutes);
+  left_over interval := p_time;
   starts timestamptz;
   ends timestamptz;
   n int;
@@ -332,16 +362,23 @@ begin
   raise exception 'Axyon: no due time within twenty years' using errcode = '22008';
 end $$;
 
-/** Minutes of working time between two moments, part of a minute counted as one. */
-create or replace function desk_work_between(p_from timestamptz, p_to timestamptz, p_opens int[], p_closes int[]) returns int
+create or replace function desk_work_add(p_from timestamptz, p_minutes int, p_opens int[], p_closes int[]) returns timestamptz
+language sql stable as $$ select desk_work_add(p_from, make_interval(mins => p_minutes), p_opens, p_closes) $$;
+
+/** The working time between two moments, exactly: added up over many short stops, nothing is gained. */
+create or replace function desk_work_time(p_from timestamptz, p_to timestamptz, p_opens int[], p_closes int[]) returns interval
 language sql stable as $$
-  select coalesce(ceil(sum(greatest(0, extract(epoch from
+  select coalesce(sum(greatest(interval '0',
            least(p_to, (d.day + make_interval(mins => p_closes[d.n])) at time zone 'Africa/Nairobi')
-           - greatest(p_from, (d.day + make_interval(mins => p_opens[d.n])) at time zone 'Africa/Nairobi')))) / 60), 0)::int
+           - greatest(p_from, (d.day + make_interval(mins => p_opens[d.n])) at time zone 'Africa/Nairobi'))), interval '0')
     from (select g::date as day, extract(isodow from g)::int as n
             from generate_series((p_from at time zone 'Africa/Nairobi')::date::timestamp, (p_to at time zone 'Africa/Nairobi')::date::timestamp, interval '1 day') g) d
    where p_opens[d.n] is not null and not exists (select 1 from kenya_holidays h where h.day = d.day)
 $$;
+
+/** The same in minutes, part of a minute counted as one: for showing, never for adding up. */
+create or replace function desk_work_between(p_from timestamptz, p_to timestamptz, p_opens int[], p_closes int[]) returns int
+language sql stable as $$ select ceil(extract(epoch from desk_work_time(p_from, p_to, p_opens, p_closes)) / 60)::int $$;
 
 -- ------------------------------------------------------------------ tables
 
@@ -520,6 +557,11 @@ alter table tickets
   add column resolution_minutes      int check (resolution_minutes > 0),
   -- Since when it has been waiting for the client, or resolved: the clock stands still.
   add column paused_since            timestamptz,
+  -- How long it has stood still, exactly. paused_minutes (0044) is the same in whole minutes.
+  add column paused_time             interval not null default interval '0' check (paused_time >= interval '0'),
+  -- The working hours it was raised under. It keeps them, whatever the company's hours become.
+  add column clock_opens             int[],
+  add column clock_closes            int[],
   -- When 75% of each target is used, and when it will have lain unassigned for 30 working minutes.
   add column first_response_warn_at  timestamptz,
   add column resolution_warn_at      timestamptz,
@@ -527,13 +569,19 @@ alter table tickets
   add column warned_response         boolean not null default false,
   add column warned_resolution       boolean not null default false,
   add column told_unassigned         boolean not null default false,
+  -- Whether the help desk has been told of each miss, whoever marked it.
+  add column told_late_response      boolean not null default false,
+  add column told_late_resolution    boolean not null default false,
+  add constraint tickets_clock_hours check (clock_opens is null or coalesce(desk_hours_ok(clock_opens, clock_closes), false)),
   add constraint tickets_plan foreign key (plan_id, company_id) references support_plans (id, company_id);
-create index tickets_watch on tickets (company_id, least(first_response_warn_at, resolution_warn_at, unassigned_warn_at, resolved_at)) where status <> 'closed';
+-- What the worker looks through: open requests, and closed ones with a miss not told yet.
+create index tickets_watch on tickets (company_id, opened_at)
+  where status <> 'closed' or (breached_response and not told_late_response) or (breached_resolution and not told_late_resolution);
 
 /** How long a request has stood still so far, from its own record of moves. Used once for older requests, and by the sample data. */
-create or replace function desk_paused_minutes(p_ticket uuid, p_opens int[], p_closes int[]) returns int
+create or replace function desk_paused_time(p_ticket uuid, p_opens int[], p_closes int[]) returns interval
 language sql stable as $$
-  select coalesce(sum(desk_work_between(m.at, m.until, p_opens, p_closes)), 0)::int
+  select coalesce(sum(desk_work_time(m.at, m.until, p_opens, p_closes)), interval '0')
     from (select e.at, e.to_value, lead(e.at) over (order by e.seq) as until from ticket_events e where e.ticket_id = p_ticket and e.kind = 'status') m
    where m.to_value in ('waiting_client', 'resolved') and m.until is not null
 $$;
@@ -552,18 +600,30 @@ begin
   if tg_op = 'UPDATE' and old.status = 'closed' then
     return new;
   end if;
-  select * into h from desk_hours(new.company_id);
   -- No due time yet: a new request, or one from before there were targets.
   afresh := new.resolution_due is null;
+  if new.clock_opens is null then
+    select * into h from desk_hours(new.company_id);
+    new.clock_opens := h.opens;
+    new.clock_closes := h.closes;
+  else
+    select new.clock_opens as opens, new.clock_closes as closes into h;
+  end if;
   retarget := afresh or new.priority <> old.priority or new.client_id is distinct from old.client_id;
 
-  if tg_op = 'UPDATE' and new.status <> old.status then
-    -- What was missed before the clock stopped is missed.
-    if not old.breached_resolution and old.paused_since is null and now() > old.resolution_due then
+  -- What was missed before this change is missed, whatever the change does to the due times.
+  if tg_op = 'UPDATE' and not afresh then
+    if old.first_responded_at is null and coalesce(new.first_responded_at, now()) > old.first_response_due then
+      new.breached_response := true;
+    end if;
+    if old.paused_since is null and now() > old.resolution_due then
       new.breached_resolution := true;
     end if;
+  end if;
+  if tg_op = 'UPDATE' and new.status <> old.status then
     if old.paused_since is not null and not (new.status = any (still)) then
-      new.paused_minutes := old.paused_minutes + desk_work_between(old.paused_since, now(), h.opens, h.closes);
+      new.paused_time := old.paused_time + desk_work_time(old.paused_since, now(), h.opens, h.closes);
+      new.paused_minutes := floor(extract(epoch from new.paused_time) / 60)::int;
       new.paused_since := null;
     elsif old.paused_since is null and new.status = any (still) then
       new.paused_since := now();
@@ -584,9 +644,9 @@ begin
       new.first_response_warn_at := desk_work_add(new.opened_at, ceil(p.first_minutes * 0.75)::int, h.opens, h.closes);
     end if;
   end if;
-  if retarget or new.paused_minutes <> old.paused_minutes then
-    new.resolution_due := desk_work_add(new.opened_at, new.resolution_minutes + new.paused_minutes, h.opens, h.closes);
-    new.resolution_warn_at := desk_work_add(new.opened_at, ceil(new.resolution_minutes * 0.75)::int + new.paused_minutes, h.opens, h.closes);
+  if retarget or new.paused_time <> old.paused_time then
+    new.resolution_due := desk_work_add(new.opened_at, make_interval(mins => new.resolution_minutes) + new.paused_time, h.opens, h.closes);
+    new.resolution_warn_at := desk_work_add(new.opened_at, make_interval(mins => ceil(new.resolution_minutes * 0.75)::int) + new.paused_time, h.opens, h.closes);
   end if;
   if new.assignee_id is not null then
     new.unassigned_warn_at := null;
@@ -640,9 +700,10 @@ alter table notice_kinds force row level security;
 /** Whether a request needs something from the worker now. */
 create or replace function desk_due(t tickets, p_now timestamptz, p_close_days int) returns boolean
 language sql immutable as $$
-  select (t.status = 'resolved' and t.resolved_at <= p_now - make_interval(days => p_close_days))
-      or (t.first_responded_at is null and ((not t.warned_response and not t.breached_response and t.first_response_warn_at <= p_now) or (not t.breached_response and t.first_response_due <= p_now)))
-      or (t.paused_since is null and ((not t.warned_resolution and not t.breached_resolution and t.resolution_warn_at <= p_now) or (not t.breached_resolution and t.resolution_due <= p_now)
+  select (t.breached_response and not t.told_late_response) or (t.breached_resolution and not t.told_late_resolution)
+      or (t.status = 'resolved' and t.resolved_at <= p_now - make_interval(days => p_close_days))
+      or (t.status <> 'closed' and t.first_responded_at is null and ((not t.warned_response and not t.breached_response and t.first_response_warn_at <= p_now) or (not t.breached_response and t.first_response_due <= p_now)))
+      or (t.status <> 'closed' and t.paused_since is null and ((not t.warned_resolution and not t.breached_resolution and t.resolution_warn_at <= p_now) or (not t.breached_resolution and t.resolution_due <= p_now)
                                       or (not t.told_unassigned and t.assignee_id is null and t.unassigned_warn_at <= p_now)))
 $$;
 
@@ -661,13 +722,15 @@ begin
   perform set_config('app.desk_watch', 'on', true);
   return query
     select t.company_id from tickets t left join desk_settings s on s.company_id = t.company_id
-     where t.status <> 'closed' and desk_due(t, p_now, coalesce(s.auto_close_days, 7))
+     where (t.status <> 'closed' or (t.breached_response and not t.told_late_response) or (t.breached_resolution and not t.told_late_resolution))
+       and desk_due(t, p_now, coalesce(s.auto_close_days, 7))
      group by t.company_id order by min(least(t.first_response_warn_at, t.resolution_warn_at, t.unassigned_warn_at, t.resolved_at)), t.company_id
      limit 5000;
   perform set_config('app.desk_watch', '', true);
 end $$;
 
--- One notice to one person, or to everyone who runs the help desk: active people whose role has desk:edit.
+-- One notice to one person, or to everyone who runs the help desk: active people whose role has desk:edit,
+-- and sees every request, so that the notice can be opened.
 create or replace function desk_tell(p_ticket tickets, p_kind text, p_user uuid) returns void
 language plpgsql as $$
 begin
@@ -677,7 +740,9 @@ begin
    where m.company_id = p_ticket.company_id and m.status = 'active' and not u.is_agent
      and case when p_user is not null then m.user_id = p_user
               else exists (select 1 from role_permissions rp where rp.company_id = m.company_id and rp.role_id = m.role_id and rp.scope = 'all'
-                             and rp.module = 'desk' and rp.action in ('edit', 'admin')) end;
+                             and rp.module = 'desk' and rp.action in ('edit', 'admin'))
+                   and exists (select 1 from role_permissions rp where rp.company_id = m.company_id and rp.role_id = m.role_id and rp.scope = 'all'
+                             and rp.module = 'desk' and rp.action in ('view', 'admin')) end;
 end $$;
 revoke all on function desk_tell(tickets, text, uuid) from public;
 
@@ -704,23 +769,22 @@ begin
   perform set_config('app.desk_watch', 'on', true);
   days := coalesce((select s.auto_close_days from desk_settings s where s.company_id = app_company_id()), 7);
   for t in
-    select * from tickets x where x.company_id = app_company_id() and x.status <> 'closed' and desk_due(x, p_now, days)
+    select * from tickets x
+     where x.company_id = app_company_id() and (x.status <> 'closed' or (x.breached_response and not x.told_late_response) or (x.breached_resolution and not x.told_late_resolution))
+       and desk_due(x, p_now, days)
      order by x.opened_at, x.id limit p_limit for update skip locked
   loop
     done := done + 1;
-    if t.status = 'resolved' and t.resolved_at <= p_now - make_interval(days => days) then
-      update tickets set status = 'closed' where id = t.id;
-      continue;
-    end if;
-    late_reply := not t.breached_response and t.first_responded_at is null and t.first_response_due <= p_now;
-    late_end := not t.breached_resolution and t.paused_since is null and t.resolution_due <= p_now;
-    soon_reply := not late_reply and not t.breached_response and not t.warned_response and t.first_responded_at is null and t.first_response_warn_at <= p_now;
-    soon_end := not late_end and not t.breached_resolution and not t.warned_resolution and t.paused_since is null and t.resolution_warn_at <= p_now;
-    alone := not t.told_unassigned and t.assignee_id is null and t.paused_since is null and t.unassigned_warn_at <= p_now;
+    -- Missed now, or marked already by whatever change came before this look, and not told yet.
+    late_reply := not t.told_late_response and (t.breached_response or (t.status <> 'closed' and t.first_responded_at is null and t.first_response_due <= p_now));
+    late_end := not t.told_late_resolution and (t.breached_resolution or (t.status <> 'closed' and t.paused_since is null and t.resolution_due <= p_now));
+    soon_reply := t.status <> 'closed' and not late_reply and not t.breached_response and not t.warned_response and t.first_responded_at is null and t.first_response_warn_at <= p_now;
+    soon_end := t.status <> 'closed' and not late_end and not t.breached_resolution and not t.warned_resolution and t.paused_since is null and t.resolution_warn_at <= p_now;
+    alone := t.status <> 'closed' and not t.told_unassigned and t.assignee_id is null and t.paused_since is null and t.unassigned_warn_at <= p_now;
     update tickets
        set breached_response = breached_response or late_reply, breached_resolution = breached_resolution or late_end,
            warned_response = warned_response or late_reply or soon_reply, warned_resolution = warned_resolution or late_end or soon_end,
-           told_unassigned = told_unassigned or alone,
+           told_unassigned = told_unassigned or alone, told_late_response = told_late_response or late_reply, told_late_resolution = told_late_resolution or late_end,
            escalation_level = greatest(escalation_level, case when late_reply or late_end then 2 when soon_reply or soon_end then 1 else 0 end)
      where id = t.id;
     if soon_reply then perform desk_tell(t, 'request_reply_soon', t.assignee_id); end if;
@@ -728,6 +792,9 @@ begin
     if late_reply then perform desk_tell(t, 'request_reply_late', null); end if;
     if late_end then perform desk_tell(t, 'request_late', null); end if;
     if alone then perform desk_tell(t, 'request_unassigned', null); end if;
+    if t.status = 'resolved' and t.resolved_at <= p_now - make_interval(days => days) then
+      update tickets set status = 'closed' where id = t.id;
+    end if;
   end loop;
   perform set_config('app.desk_watch', '', true);
   return done;
@@ -746,8 +813,11 @@ begin
   alter table ticket_events no force row level security;
   update tickets t
      set paused_since = case when t.status in ('waiting_client', 'resolved') then coalesce((select max(e.at) from ticket_events e where e.ticket_id = t.id and e.kind = 'status'), now()) end,
-         paused_minutes = desk_paused_minutes(t.id, (desk_hours(t.company_id)).opens, (desk_hours(t.company_id)).closes)
-   where t.status <> 'closed';
+         paused_time = p.stood, paused_minutes = floor(extract(epoch from p.stood) / 60)::int
+    from (select x.id, desk_paused_time(x.id, (desk_hours(x.company_id)).opens, (desk_hours(x.company_id)).closes) as stood from tickets x where x.status <> 'closed') p
+   where p.id = t.id;
+  update tickets set told_late_response = breached_response, told_late_resolution = breached_resolution, told_unassigned = true
+   where status <> 'closed' and (breached_response or breached_resolution);
   alter table tickets force row level security;
   alter table ticket_events force row level security;
 end $$;

@@ -96,10 +96,9 @@ const SELECT = `
          t.contact_id, k.name as contact_name, k.job_title as contact_job, k.email as contact_email, k.phone as contact_phone,
          (k.archived_at is null and mail_address_ok(k.email)) as emails,
          t.assignee_id, a.display_name as assignee_name, t.group_name, t.category, t.created_by, r.display_name as raised_by,
-         t.merged_into, m.number as merged_number, now() as at, to_jsonb(h.opens) as opens, to_jsonb(h.closes) as closes, t.plan_id, t.first_response_minutes, t.resolution_minutes,
+         t.merged_into, m.number as merged_number, now() as at, to_jsonb(t.clock_opens) as opens, to_jsonb(t.clock_closes) as closes, t.plan_id, t.first_response_minutes, t.resolution_minutes,
          t.first_response_due, t.resolution_due, t.paused_minutes, t.paused_since, t.breached_response, t.breached_resolution, t.opened_at, t.first_responded_at, t.resolved_at, t.closed_at
     from tickets t
-    cross join lateral desk_hours(t.company_id) h
     left join clients c on c.id = t.client_id
     left join client_contacts k on k.id = t.contact_id
     left join users a on a.id = t.assignee_id
@@ -494,7 +493,7 @@ export async function addMessage(sql: Sql, deps: Deps, actor: Actor, id: string,
   const body = text(input?.body, 'The message');
   if (!body) throw badRequest('INVALID_MESSAGE', 'Write something first');
   if (r.status === 'closed') throw conflict('REQUEST_CLOSED', `${r.number} is closed and takes no more messages. Raise a new request instead.`);
-  const { rows: lately } = await sql.query<{ n: number }>(`select count(*)::int as n from ticket_messages where author_user_id = $1::uuid and created_at > now() - interval '1 hour'`, [actor.userId]);
+  const { rows: lately } = await sql.query<{ n: number }>(`select desk_messages_lately() as n`);
   if (lately[0]!.n >= MESSAGES_PER_HOUR) throw tooMany(`You’ve written ${MESSAGES_PER_HOUR} replies and notes in the last hour, the most one person can. Try again later.`);
   const { rows: [row] } = await sql.query<{ id: string }>(
     `insert into ticket_messages (company_id, ticket_id, kind, body, author_user_id) values ($1::uuid, $2::uuid, $3, $4, $5::uuid) returning id`,

@@ -229,6 +229,18 @@ describe('an email that is still waiting', () => {
     expect(await code(A.userId, (q) => q(`update outbound_messages set desk_contact_id = $1`, [grace]))).toBe('42501');
   });
 
+  it('moved to another address, joins the ten an hour that address may get (review of SD-2, L3)', async () => {
+    const [from, to] = [await person('From', 'from@kilima.co.ke'), await person('To', 'to@kilima.co.ke')];
+    const seven = async (contact: string) => { for (let i = 0; i < 7; i++) await raise({ contactId: contact }); };
+    await seven(from);
+    await seven(to);
+    expect((await A.c.put(`${base}/clients/${client}/contacts/${to}`, { name: 'To', email: null })).status).toBe(200);
+    await kit.pg.exec(`alter table outbound_messages disable trigger user; update outbound_messages set status = 'queued' where status = 'cancelled'; alter table outbound_messages enable trigger user;`);
+    expect((await A.c.put(`${base}/clients/${client}/contacts/${from}`, { name: 'From', email: 'to@kilima.co.ke' })).status).toBe(200);
+    const by = await all(`select status, held_reason, count(*)::int as n from outbound_messages where to_address = 'to@kilima.co.ke' group by 1, 2 order by 1`);
+    expect(by).toEqual([{ status: 'held', held_reason: 'address_limit', n: 4 }, { status: 'queued', held_reason: null, n: 10 }]);
+  });
+
   it('is called off by whoever wrote it, and by nobody else but the owner (F5)', async () => {
     const { request, messageId } = await reply(grace);
     const path = `${base}/desk/requests/${request.id}/messages/${messageId}/cancel-email`;

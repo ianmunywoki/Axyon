@@ -458,6 +458,15 @@ describe('what is written in a request', () => {
     expect((await sql(agent().id, insertMessage, [A.companyId, r.id, 'note', 'one more', agent().id]))?.message).toMatch(/200/);
     expect((await say(r.id, 'note', 'one more')).status).toBe(429);
     expect((await say(r.id, 'note', 'mine', A)).status).toBe(201);
+    // On requests they no longer see as well (review of SD-2, L4).
+    const e = who.Employee!;
+    const [first, second] = [await raise(), await raise()];
+    await assign(first.id, e.id);
+    await rows(e.id, `insert into ticket_messages (company_id, ticket_id, kind, body, author_user_id) select $1, $2, 'note', 'n' || i, $3 from generate_series(1, 200) i`, [A.companyId, first.id, e.id]);
+    await assign(first.id, null);
+    await assign(second.id, e.id);
+    expect((await sql(e.id, insertMessage, [A.companyId, second.id, 'note', 'one more', e.id]))?.message).toMatch(/200/);
+    expect((await say(second.id, 'note', 'one more', e)).status).toBe(429);
     await kit.pg.query(`update ticket_messages set created_at = created_at - interval '2 hours'`);
   });
 
@@ -569,7 +578,9 @@ describe('staff notes never leave', () => {
     // A later part that adds one (the portal) must change this list, and choose by kind when it does.
     const { rows: fns } = await kit.pg.query<{ f: string; definer: boolean }>(
       `select p.proname as f, p.prosecdef as definer from pg_proc p join pg_namespace s on s.oid = p.pronamespace where s.nspname = 'public' and p.prosrc like '%ticket_messages%' order by 1`);
-    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'desk_mail_for', 'guard_desk_mail', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket', 'limit_ticket_messages'].map((f) => ({ f, definer: false })));
+    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'desk_mail_for', 'guard_desk_mail', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket'].map((f) => ({ f, definer: false })).concat({ f: 'desk_messages_lately', definer: true }).sort((a, b) => (a.f < b.f ? -1 : 1)));
+    // That one answers with a number: how many one has written oneself in the last hour (0045).
+    expect((await rows(agent().id, `select pg_typeof(desk_messages_lately())::text as t`))[0].t).toBe('integer');
     const { rows: views } = await kit.pg.query(`select 1 from pg_views where schemaname = 'public' and definition like '%ticket%'`);
     expect(views).toEqual([]);
   });

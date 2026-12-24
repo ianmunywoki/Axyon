@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { addWorkingMinutes, DEFAULT_HOURS, workingMinutesBetween } from '../src/services/desk-clock.js';
-import { deskWatchJob, STARTING_TARGETS } from '../src/services/desk-plans.js';
+import { deskWatchJob, getDeskSetup, STARTING_TARGETS } from '../src/services/desk-plans.js';
+import { loadActor } from '../src/services/permissions.js';
 import { registerJob, runJobBody } from '../src/worker.js';
 import { asApp, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
 
@@ -138,7 +139,7 @@ describe('what is promised', () => {
   it('is written by nobody: not a due time, a miss, a mark or a plan, by any role', async () => {
     const r = await raise();
     for (const set of ['first_response_due = null', `resolution_due = now() + interval '1 year'`, 'first_response_minutes = 9', 'resolution_minutes = 9', 'paused_minutes = 900', 'paused_since = now()', 'breached_response = false', 'breached_resolution = false',
-      'escalation_level = 0', 'warned_response = true', 'warned_resolution = true', 'told_unassigned = true', 'first_response_warn_at = null', 'resolution_warn_at = null', 'unassigned_warn_at = null', 'plan_id = null']) {
+      'escalation_level = 0', 'warned_response = true', 'warned_resolution = true', 'told_unassigned = true', 'told_late_response = true', 'told_late_resolution = true', `paused_time = '1 day'`, 'clock_opens = null', 'clock_closes = null', 'first_response_warn_at = null', 'resolution_warn_at = null', 'unassigned_warn_at = null', 'plan_id = null']) {
       expect(await code(A.userId, `update tickets set ${set} where id = $1`, [r.id]), set).toBe('42501');
     }
     for (const col of ['first_response_due', 'paused_since', 'resolution_warn_at']) expect(await code(A.userId, `insert into tickets (company_id, subject, created_by, ${col}) values ($1, 'x', $2, now())`, [A.companyId, A.userId]), col).toBe('42501');
@@ -175,7 +176,57 @@ describe('the clock on a request', () => {
     const stood = workingMinutesBetween(since, new Date(), DEFAULT_HOURS);
     expect(Math.abs(t.paused_minutes - stood)).toBeLessThanOrEqual(1);
     expect(t.paused_since).toBeNull();
-    expect(t.resolution_due).toEqual(addWorkingMinutes(opened, 1440 + t.paused_minutes, DEFAULT_HOURS));
+    expect(Math.abs(t.resolution_due.getTime() - addWorkingMinutes(opened, 1440 + t.paused_minutes, DEFAULT_HOURS).getTime())).toBeLessThan(60_000);
+  });
+
+  it('gains nothing from being flicked to waiting and back (review, M1)', async () => {
+    const r = await raise({ priority: 'urgent' });
+    await post(r.id, 'messages', { kind: 'reply', body: 'Hello' });
+    const before = await row(r.id);
+    const started = Date.now();
+    for (let i = 0; i < 40; i++) for (const s of ['waiting_client', 'open']) await asApp(kit, A.companyId, agent.id, (q) => q(`update tickets set status = $2 where id = $1`, [r.id, s]));
+    const after = await row(r.id);
+    // No more than the time that really went by, where a minute for each used to be forty.
+    const gained = after.resolution_due.getTime() - before.resolution_due.getTime();
+    expect(gained).toBeGreaterThanOrEqual(0);
+    expect(gained).toBeLessThanOrEqual(Date.now() - started);
+    expect(after.resolution_warn_at.getTime() - before.resolution_warn_at.getTime()).toBeLessThanOrEqual(Date.now() - started);
+    expect(after.paused_minutes).toBeLessThanOrEqual(1);
+  });
+
+  it('keeps a miss that was due before the priority or client changed, though nobody had marked it (review, L1)', async () => {
+    await A.c.post(`${base}/desk/plans`, plan({ clientId: simba, targets: { ...STARTING_TARGETS, urgent: { firstReply: 9000, resolve: 14_400 } } }));
+    const past = new Date(Date.now() - 60_000);
+    for (const change of [{ priority: 'low' }, { clientId: simba }]) {
+      const r = await raise({ priority: 'urgent', clientId: kilima });
+      await rewrite(r.id, 'first_response_due = $2, resolution_due = $2', [past]);
+      const res = await agent.c.put(`${base}/desk/requests/${r.id}`, change);
+      expect(res.body.request.missed, JSON.stringify(change)).toEqual({ firstReply: true, resolution: true });
+      expect(res.body.events.filter((e: any) => e.kind === 'target_missed')).toHaveLength(2);
+      expect((await row(r.id)).first_response_due.getTime()).toBeGreaterThan(Date.now());
+    }
+    // One lowered in good time has missed nothing.
+    const ok = await raise({ priority: 'urgent' });
+    expect((await agent.c.put(`${base}/desk/requests/${ok.id}`, { priority: 'low' })).body.request.missed).toEqual({ firstReply: false, resolution: false });
+  });
+
+  it('keeps the hours it was raised under, whatever they become (review, L2)', async () => {
+    const always = Array.from({ length: 7 }, () => ({ opens: 0, closes: 1440 }));
+    await A.c.put(`${base}/desk/settings`, { hours: always, autoCloseDays: 7 });
+    const r = await raise();
+    await post(r.id, 'messages', { kind: 'reply', body: 'Hello' });
+    const before = await row(r.id);
+    await A.c.put(`${base}/desk/settings`, { hours: DEFAULT_HOURS, autoCloseDays: 7 });
+    for (const status of ['waiting_client', 'open']) await post(r.id, 'status', { status });
+    const after = await row(r.id);
+    expect(after.resolution_due.getTime() - before.resolution_due.getTime()).toBeLessThan(5000);
+    await agent.c.put(`${base}/desk/requests/${r.id}`, { priority: 'high' });
+    const high = await row(r.id);
+    expect(Math.abs(high.resolution_due.getTime() - high.opened_at.getTime() - 480 * 60_000)).toBeLessThan(5000);
+    expect((await see(r.id)).request.timing.left).toBeGreaterThan(470);
+    // One raised from now on has the new ones.
+    const next = await row((await raise()).id);
+    expect(next.first_response_due).toEqual(addWorkingMinutes(next.opened_at, 480, DEFAULT_HOURS));
   });
 
   it('marks a miss as it happens, once, and a later change never clears it', async () => {
@@ -237,6 +288,37 @@ describe('the worker’s watch', () => {
     await watch((await row(waits.id)).resolution_due.getTime() + 86_400_000);
     expect((await told()).filter((x) => x.endsWith(waits.number))).toEqual([]);
     expect(await row(waits.id)).toMatchObject({ escalation_level: 0, breached_resolution: false });
+  });
+
+  it('tells of every miss once, whoever marked it, and of one on a request closed since (review, M2)', async () => {
+    const past = new Date(Date.now() - 60_000);
+    const clear = () => kit.pg.exec(`set session_replication_role = replica; delete from notices; set session_replication_role = origin`);
+    // Marked by a change of subject; by the late reply itself; by raising the priority late; by closing it.
+    const [edited, replied, raised, closed] = [await raise({ assigneeId: employee.id }), await raise({ assigneeId: employee.id }), await raise({ assigneeId: employee.id, priority: 'low' }), await raise({ assigneeId: employee.id })];
+    for (const r of [edited, replied, closed]) await rewrite(r.id, 'first_response_due = $2', [past]);
+    await rewrite(raised.id, 'opened_at = $2', [new Date(Date.now() - 21 * 86_400_000)]);
+    await agent.c.put(`${base}/desk/requests/${edited.id}`, { subject: 'Edited' });
+    await post(replied.id, 'messages', { kind: 'reply', body: 'Late' }, employee);
+    await agent.c.put(`${base}/desk/requests/${raised.id}`, { priority: 'urgent' });
+    await post(closed.id, 'status', { status: 'closed' });
+    for (const r of [edited, replied, closed]) expect(await row(r.id), r.number).toMatchObject({ breached_response: true, told_late_response: false });
+    await clear();
+    await watch(Date.now());
+    const want = (r: any, kind: string) => [`agent ${kind} ${r.number}`, `ian ${kind} ${r.number}`];
+    const expected = [...want(edited, 'request_reply_late'), ...want(replied, 'request_reply_late'), ...want(raised, 'request_reply_late'), ...want(raised, 'request_late'), ...want(closed, 'request_reply_late')].sort();
+    expect((await told()).sort()).toEqual(expected);
+    for (let i = 1; i <= 3; i++) expect(await watch(Date.now() + i * 1000)).toMatchObject({ companies: 0 });
+    expect(await told()).toHaveLength(expected.length);
+    expect((await see(closed.id)).request.status).toBe('closed');
+  });
+
+  it('tells only people who can open the request', async () => {
+    const [role] = await all(`insert into roles (company_id, name, is_system) values ($1, 'Editor only', false) returning id`, [A.companyId]);
+    await kit.pg.query(`insert into role_permissions (company_id, role_id, module, action) values ($1, $2, 'desk', 'edit')`, [A.companyId, role.id]);
+    await member(kit, A.companyId, 'editor@duka.example', 'Editor only');
+    const r = await raise();
+    await watch((await row(r.id)).first_response_due);
+    expect((await told()).filter((x) => x.includes('late')).map((x) => x.split(' ')[0])).toEqual(['agent', 'ian']);
   });
 
   it('says once that a request has lain with nobody for 30 working minutes', async () => {
@@ -330,6 +412,13 @@ describe('setting it up', () => {
     expect(await code(A.userId, `delete from support_plans`)).toBe('42501');
     expect(await code(A.userId, `update support_plans set client_id = $1`, [simba])).toBe('42501');
     expect((await refusal(() => kit.pg.query(`truncate support_plans cascade`)))?.code).toBe('P0001');
+  });
+
+  it('says how far the public holidays are known, and warns before they run out (review, L5)', async () => {
+    const on = (day: string) => kit.deps.db.run('axyon_app', { companyId: A.companyId, userId: A.userId }, async (sql) =>
+      (await getDeskSetup(sql, { ...kit.deps, now: () => new Date(`${day}T09:00:00Z`) }, await loadActor(sql, A.companyId, A.userId))).holidays);
+    expect(await on('2027-09-30')).toEqual({ through: 2027, runningOut: false });
+    for (const day of ['2027-10-01', '2028-06-01']) expect(await on(day), day).toEqual({ through: 2027, runningOut: true });
   });
 
   it('refuses what makes no sense', async () => {
