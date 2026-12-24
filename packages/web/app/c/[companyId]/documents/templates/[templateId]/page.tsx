@@ -153,7 +153,7 @@ export default function TemplatePage() {
           </div>
         )}
       </section>
-      {canEdit && <p className="small muted" style={{ margin: 0 }}>“Ask each time” is a question for whoever makes the document: what they write goes in its place. Changing the text makes a new version. Documents already made stay as they are.</p>}
+      {canEdit && <p className="small muted" style={{ margin: 0 }}>“Ask each time” is a question for whoever makes the document: what they write goes in its place. Changing the text makes a new version. Documents already made stay as they are.{data.review === undefined ? ' Only contracts and NDAs carry the advocate’s mark: if this sets terms for someone to sign, start it as one of those.' : ' What comes from a record is underlined on the document, so nobody takes it for a term.'}</p>}
 
       {data.versions.length > 1 && !draft && (
         <section className="card stack" style={{ gap: 6 }} aria-labelledby="v-t">

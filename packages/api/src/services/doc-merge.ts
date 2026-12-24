@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.js';
-import type { DrawInput, DrawnBlock, DrawnDoc, Margins } from '../pdf-worker.js';
-import { type Attachment, MAX_FILE_BYTES, parentFor, type ParentType, rowsWhere, uploadAttachment } from './attachments.js';
+import type { DrawInput, DrawnBlock, DrawnDoc, Margins, Run } from '../pdf-worker.js';
+import { type Attachment, parentFor, type ParentType, rowsWhere, uploadAttachment } from './attachments.js';
 import { audit } from './books.js';
 import { letterheadImage } from './brand.js';
 import { type Block, FIELD, LEGAL_KINDS, SOURCES, type SourceArea } from './doc-fields.js';
@@ -138,27 +138,46 @@ const tooLong = () => new ApiError(422, 'DOCUMENT_TOO_LONG', 'This document is t
 /**
  * The template's blocks with every field filled in. Each field is replaced once, in one pass: what a
  * record or an answer says is text, whatever it looks like, and is never searched for fields itself.
+ *
+ * `legal`, for a contract or an NDA: an advocate read the template, not the records. So what comes from a
+ * record is always on one line, and is underlined, as a form filled in by hand would be: it can't pass
+ * for a term of its own (review of 6e5988d, M2).
  */
-export function fillBlocks(blocks: readonly Block[], values: Record<string, string | null>, answers: readonly string[], lines: Extract<DrawnBlock, { type: 'lines' }> | null) {
+export function fillBlocks(blocks: readonly Block[], values: Record<string, string | null>, answers: readonly string[], lines: Extract<DrawnBlock, { type: 'lines' }> | null, legal = false) {
   const missing = new Set<string>();
   let letters = 0;
   const count = (text: string) => { if ((letters += text.length) > DOCUMENT_LETTERS) throw tooLong(); return text; };
+  /** What a field says: on one line, unless it has a line to itself in a letter or a proposal. Never an empty line. */
   const value = (key: string, line: boolean) => {
     const raw = values[key];
-    const text = raw === undefined || raw === null ? '' : line ? oneLine(raw) : cleanText(raw);
+    const text = raw === undefined || raw === null ? '' : line || legal ? oneLine(raw) : cleanText(raw).replace(/\n{2,}/g, '\n');
     if (!text) missing.add(key);
     return count(text || BLANK);
   };
-  const fill = (text: string, line: boolean) => {
+  const fill = (text: string, line: boolean): { text: string; runs?: Run[] } => {
     count(text);
-    return text.replace(/\{\{([a-z_.]+)\}\}/g, (_, key: string) => value(key, line));
+    const runs: Run[] = [];
+    let at = 0;
+    for (const m of text.matchAll(/\{\{([a-z_.]+)\}\}/g)) {
+      const end = m.index + m[0].length;
+      const alone = (m.index === 0 || text[m.index - 1] === '\n') && (end === text.length || text[end] === '\n');
+      if (m.index > at) runs.push({ text: text.slice(at, m.index), filled: false });
+      runs.push({ text: value(m[1]!, line || !alone), filled: true });
+      at = end;
+    }
+    if (at < text.length) runs.push({ text: text.slice(at), filled: false });
+    const whole = runs.map((r) => r.text).join('');
+    return legal && runs.some((r) => r.filled) ? { text: whole, runs } : { text: whole };
   };
   let asked = 0;
   const out: DrawnBlock[] = [];
   for (const b of blocks) {
-    if (b.type === 'heading') out.push({ type: 'heading', level: b.level, text: fill(b.text, true) });
-    else if (b.type === 'paragraph') out.push({ type: 'paragraph', text: fill(b.text, false) });
-    else if (b.type === 'list') out.push({ type: 'list', ordered: b.ordered, items: b.items.map((x) => fill(x, true)) });
+    if (b.type === 'heading') out.push({ type: 'heading', level: b.level, ...fill(b.text, true) });
+    else if (b.type === 'paragraph') out.push({ type: 'paragraph', ...fill(b.text, false) });
+    else if (b.type === 'list') {
+      const items = b.items.map((x) => fill(x, true));
+      out.push({ type: 'list', ordered: b.ordered, items: items.map((x) => x.text), ...(items.some((x) => x.runs) ? { runs: items.map((x) => x.runs ?? null) } : {}) });
+    }
     else if (b.type === 'page_break') out.push({ type: 'page_break' });
     else if (b.type === 'signature') out.push({ type: 'signature', party: b.party, for: value(b.party === 'client' ? 'client.name' : 'company.legal_name', true) });
     else if (b.type === 'quote_lines') { if (lines) { lines.rows.forEach((r) => count(r.description)); out.push(lines); } }
@@ -205,10 +224,10 @@ async function prepare(sql: Sql, deps: Deps, actor: Actor, input: MakeInput) {
   const today = kenyaDate(deps.now());
   const lines: Extract<DrawnBlock, { type: 'lines' }> | null = s.quote && {
     type: 'lines', currency: 'KES',
-    rows: s.quote.lines.map((l) => ({ description: cleanText(l.description) || '–', quantity: quantity(l.quantity ?? 1), rate: figure(l.rate ?? l.net), vat: VAT_WORD[l.vat] ?? '', amount: figure(l.net) })),
+    rows: s.quote.lines.map((l) => ({ description: (LEGAL_KINDS.includes(t.kind) ? oneLine : cleanText)(l.description) || '–', quantity: quantity(l.quantity ?? 1), rate: figure(l.rate ?? l.net), vat: VAT_WORD[l.vat] ?? '', amount: figure(l.net) })),
     net: figure(Number(s.quote.net)), vat: figure(Number(s.quote.vat)), total: figure(Number(s.quote.gross)),
   };
-  const { blocks, missing } = fillBlocks(t.blocks, valuesOf(company, today, s), answers, lines);
+  const { blocks, missing } = fillBlocks(t.blocks, valuesOf(company, today, s), answers, lines, LEGAL_KINDS.includes(t.kind));
 
   const whom = s.client?.name ?? s.quote?.client_details.name ?? s.deal?.company ?? s.deal?.person ?? s.project?.name ?? null;
   let title = typeof input.title === 'string' ? oneLine(input.title) : '';
@@ -241,7 +260,7 @@ async function prepare(sql: Sql, deps: Deps, actor: Actor, input: MakeInput) {
     from: { client: s.client?.id ?? null, quote: s.quote?.id ?? null, deal: s.deal?.id ?? null, project: s.project?.id ?? null },
   };
   return {
-    t, s, title, doc, resolved, missing, fingerprint: sha256(inOrder(resolved)).toString('hex'),
+    companyId: actor.companyId, t, s, title, doc, resolved, missing, fingerprint: sha256(inOrder(resolved)).toString('hex'),
     pictures: { logo: letterhead ? null : logo, letterhead },
     unreviewed: LEGAL_KINDS.includes(t.kind) && !t.advocate, places: await placesFor(sql, actor, s),
   };
@@ -265,7 +284,7 @@ type InCompany = <T>(fn: (sql: Sql, actor: Actor) => Promise<T>) => Promise<T>;
  */
 export async function previewDocument(deps: Deps, inCompany: InCompany, input: MakeInput) {
   const p = await inCompany((sql, actor) => prepare(sql, deps, actor, input));
-  const { pdf, pages } = await drawPdf(p.doc, p.pictures);
+  const { pdf, pages } = await drawPdf(p.companyId, p.doc, p.pictures);
   return {
     title: p.title, pages, pdf: pdf.toString('base64'), fingerprint: p.fingerprint, missing: p.missing, unreviewed: p.unreviewed, places: p.places,
     /** Who will be able to open the file, wherever it is filed. */
@@ -288,8 +307,7 @@ export async function makeDocument(deps: Deps, inCompany: InCompany, input: File
     return { p, place };
   };
   const { p: shown } = await inCompany(check);
-  const { pdf, pages } = await drawPdf(shown.doc, shown.pictures);
-  if (pdf.length > MAX_FILE_BYTES) throw tooLong();
+  const { pdf, pages } = await drawPdf(shown.companyId, shown.doc, shown.pictures);
   return inCompany(async (sql, actor) => {
     // Nobody saves or puts away the template meanwhile. Then read again: only what was drawn is filed.
     await sql.query(`select pg_advisory_xact_lock(hashtext('doc_templates:' || $1::text))`, [actor.companyId]);
@@ -320,8 +338,14 @@ export async function listMade(sql: Sql, actor: Actor) {
   return { documents: list.filter((r) => files.has(r.attachment_id)).map((r) => ({ ...made(r), file: files.get(r.attachment_id)! })), more: rows.length > 200 };
 }
 
-/** For a file's details: the template it was made from. Null for any other file. */
+/**
+ * For a file's details: the template this version was made from. Only the first version is Axyon's own
+ * drawing. A later one was added by someone and may say anything, so it is told apart by who added it,
+ * and nothing is said of an advocate (review of 6e5988d, M1). Null for any other file.
+ */
 export async function madeFrom(sql: Sql, attachmentId: string) {
-  const { rows } = await sql.query<MadeRow>(`${MADE} join attachments a on a.version_of = g.attachment_id and a.company_id = g.company_id where a.id = $1::uuid`, [attachmentId]);
-  return rows[0] ? made(rows[0]) : null;
+  const { rows } = await sql.query<MadeRow & { added_by: string | null }>(
+    `select m.*, case when a.version_of <> a.id then u.display_name end as added_by from (${MADE}) m join attachments a on a.version_of = m.attachment_id join users u on u.id = a.uploaded_by where a.id = $1::uuid`, [attachmentId]);
+  const r = rows[0];
+  return r ? { ...made(r), unreviewed: r.added_by ? null : r.unreviewed, addedBy: r.added_by } : null;
 }

@@ -1,6 +1,6 @@
 import type { Attachment, Erased, FileKind, Keep, KeepKind } from './attachments';
 import { formatDate } from './money';
-import type { MadeFrom } from './templates';
+import type { VersionMadeFrom } from './templates';
 
 // Words and groups for the Documents pages, and for a file's folders, versions and keeping.
 
@@ -19,7 +19,7 @@ export interface FileDetails {
   /** Null for someone who doesn't edit the record the file is on. */
   opens: Opened[] | null;
   /** The template it was made from. Null for a file someone added. */
-  madeFrom: MadeFrom | null;
+  madeFrom: VersionMadeFrom | null;
   canKeep: boolean;
   canVersion: boolean;
   folders: { id: string; name: string; parentId: string | null; canEdit: boolean }[];

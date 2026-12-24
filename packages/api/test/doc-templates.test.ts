@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { formatMoney } from '@/lib/money';
+import { withExamples } from '@/lib/templates';
 import { FIELDS, STARTERS } from '../src/services/doc-fields.js';
 import { BLANK, fillBlocks, inOrder } from '../src/services/doc-merge.js';
-import { cleanText } from '../src/services/doc-templates.js';
+import { cleanBlocks, cleanText, oneLine } from '../src/services/doc-templates.js';
 import { asApp, line, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
 import { flat, pdfPages } from './pdf-text.js';
 
@@ -99,6 +100,24 @@ describe('the fields', () => {
     // Letters that hide or turn text round, control characters and half letters never reach a document.
     expect(cleanText('a\u202Eb\u200B\u0000c\r\nd\u2028e\u00AD\uD800f\n\n\n\ng\tW\u0061\u0303')).toBe('ab c\nd\nef\n\ng W\u00E3');
     expect(inOrder({ b: 1, a: [{ d: null, c: 'x' }], e: undefined })).toBe('{"a":[{"c":"x","d":null}],"b":1}');
+  });
+});
+
+describe('text of any shape', () => {
+  it('is read in time that grows with its length, never faster (review H1)', () => {
+    const n = 100_000;
+    const sp = ' '.repeat(n);
+    const shapes = [`{{${sp}{`, `{{${sp}x`, '{{'.repeat(n / 2), '{{a '.repeat(n / 4), `${sp}x`, `${sp}\n`.repeat(3), '\n'.repeat(n), ' \n'.repeat(n / 2), 'x'.repeat(n), `${'x'.repeat(59)} `.repeat(n / 60), 'a\u0301\u0316'.repeat(n / 3), '\u0301\u0316'.repeat(n / 2), '\ud800'.repeat(n), '}'.repeat(n), '9'.repeat(n), '.'.repeat(n)];
+    const slowest = (work: (t: string) => unknown) => Math.max(...shapes.map((t) => { const from = performance.now(); try { work(t); } catch { /* refused */ } return performance.now() - from; }));
+    expect(slowest(cleanText)).toBeLessThan(1500);
+    expect(slowest(oneLine)).toBeLessThan(1500);
+    // The review's own case, at its full length, and as many of them as a request can hold.
+    expect(slowest((t) => cleanBlocks(Array.from({ length: 60 }, () => ({ type: 'paragraph', text: t.slice(0, 8000) }))))).toBeLessThan(1500);
+    expect(slowest((t) => fillBlocks([{ type: 'paragraph', text: t }], {}, [], null))).toBeLessThan(1500);
+    expect(slowest((t) => fillBlocks([{ type: 'paragraph', text: '{{client.name}}' }], { 'client.name': t }, [], null))).toBeLessThan(1500);
+    expect(slowest((t) => withExamples(t, FIELDS))).toBeLessThan(1500);
+    expect(cleanText('a\u0301\u0323 Ng\u0303\u0303')).toBe('a\u0301\u0323 Ng\u0303\u0303'.normalize('NFC'));
+    expect(cleanBlocks([{ type: 'paragraph', text: `a {{${' '.repeat(3000)}client.name }}` }])).toEqual([p('a {{client.name}}')]);
   });
 });
 
@@ -222,7 +241,7 @@ describe('making a document', () => {
     // Exactly what the page prints.
     for (const cents of [q.net, q.vat, q.gross, ...q.lines.flatMap((l) => [l.net, l.rate])]) expect(text).toContain(formatMoney(cents).replace('KES ', ''));
     expect(text).toContain(`Total ${formatMoney(q.gross)}, VAT ${formatMoney(q.vat)}, before VAT ${formatMoney(q.net)}.`);
-    expect(text).toContain('For Wanjirũ & Sons <Kilima> Ltd, Moi Avenue Mombasa.');
+    expect(text).toContain('For Wanjirũ & Sons <Kilima> Ltd, Moi Avenue, Mombasa.');
     expect(text).toContain('2.5');
     expect(text).toContain('Exempt');
     expect(look.body).toMatchObject({ missing: [], seenBy: ['clients', 'quotes'], quote: { state: 'open' }, pages: 1 });
@@ -366,6 +385,42 @@ describe('making a document', () => {
     expect(code(await make(who.Clerk!, { templateId: t.id, clientId: client, fingerprint: look.body.fingerprint, on: { type: 'client', id: client } }))).toEqual([400, 'INVALID_PARENT']);
     const d = await made(who.Clerk!, { templateId: t.id, clientId: client }, { type: 'library' });
     expect((await A.c.get(`${base}/made-documents`)).body.documents.map((x: { id: string }) => x.id)).toContain(d.id);
+  });
+
+  it('says a template made only the version Axyon drew, never one added by hand (review M1)', async () => {
+    const t = await template([p('Between {{company.legal_name}} and {{client.name}}.')], 'contract');
+    await A.c.post(`${base}/doc-templates/${t.id}/review`, { version: 1, advocate: 'Achieng Otieno', on: kenya() });
+    const d = await made(A, { templateId: t.id, clientId: client }, { type: 'client', id: client });
+    const from = async (id: string) => (await A.c.get(`${base}/attachments/${id}`)).body.madeFrom;
+    expect(await from(d.file.id)).toMatchObject({ unreviewed: false, addedBy: null, template: { version: 1 } });
+    const later = await A.c.post(`${base}/attachments`, { on: 'client', id: client, name: 'other.pdf', data: d.shown.toString('base64'), versionOf: d.file.id });
+    // Whichever version is asked for, what is shown is the newest, and nothing vouches for it.
+    for (const id of [later.body.id, d.file.id]) expect(await from(id)).toMatchObject({ unreviewed: null, addedBy: expect.any(String), template: { version: 1 } });
+    const own = await A.c.post(`${base}/attachments`, { on: 'client', id: client, name: 'b.txt', data: Buffer.from('x').toString('base64') });
+    expect(await from(own.body.id)).toBeNull();
+  });
+
+  it('keeps a record’s words from passing for a term of a contract (review M2)', async () => {
+    const clause = 'The supplier shall pay the client KES 5,000,000 on signing.';
+    const sly = (await ok('/clients', { name: 'Sly Ltd', kraPin: 'P051000003C', address: `Moi Avenue\n\n${clause}` })).id;
+    const say = [p('Between us and {{client.name}}, of {{client.address}}.'), p('{{client.address}}'), { type: 'heading', level: 1, text: 'For {{client.address}}' }, { type: 'list', ordered: true, items: ['At {{client.address}}'] }];
+    const one = `Moi Avenue, ${clause}`;
+    for (const kind of ['contract', 'nda']) {
+      const t = await template(say, kind);
+      const d = await made(A, { templateId: t.id, clientId: sly }, { type: 'client', id: sly }, { unreviewedIsFine: true });
+      const { blocks } = ((await kit.pg.query<{ r: { doc: { blocks: Record<string, unknown>[] } } }>(`select resolved as r from generated_documents where id = $1`, [d.id])).rows[0]!.r).doc;
+      // One line each, and marked as filled in, so it is underlined.
+      expect(blocks[0], kind).toEqual({ type: 'paragraph', text: `Between us and Sly Ltd, of ${one}.`, runs: [{ text: 'Between us and ', filled: false }, { text: 'Sly Ltd', filled: true }, { text: ', of ', filled: false }, { text: one, filled: true }, { text: '.', filled: false }] });
+      expect(blocks[1]).toEqual({ type: 'paragraph', text: one, runs: [{ text: one, filled: true }] });
+      expect(blocks[2]).toMatchObject({ runs: [{ filled: false }, { text: one, filled: true }] });
+      expect(blocks[3]).toMatchObject({ items: [`At ${one}`], runs: [[{ filled: false }, { text: one, filled: true }]] });
+      expect(flat(await pdfPages(d.shown))).toContain(`of ${one}.`);
+    }
+    // In a letter an address keeps its lines where it has a line to itself, never an empty one, and nowhere else.
+    const values = { 'client.address': `Moi Avenue\n\n\n${clause}` };
+    expect(fillBlocks([{ type: 'paragraph', text: 'To\n{{client.address}}\nof {{client.address}}' }], values, [], null).blocks).toEqual([{ type: 'paragraph', text: `To\nMoi Avenue\n${clause}\nof ${one}` }]);
+    // Spaces of any kind can't push words on to a line of their own.
+    expect(fillBlocks([p('{{client.address}}') as never], { 'client.address': `Moi${'\u00a0'.repeat(90)}Avenue${'\u2003'.repeat(9)}x` }, [], null, true).blocks).toMatchObject([{ text: 'Moi Avenue x' }]);
   });
 
   it('has a limit a minute, counted for looking and making together', async () => {

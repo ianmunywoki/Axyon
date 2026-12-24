@@ -12,10 +12,13 @@ import PDFDocument from 'pdfkit';
 // One file, with no imports of ours: the tests run it straight from source.
 
 /** What is drawn: every field already filled in. generated_documents.resolved keeps exactly this. */
+/** A piece of a text, and whether it came from a record. */
+export interface Run { text: string; filled: boolean }
+/** `runs`, in a contract or an NDA: the same text in pieces, so that what came from a record is underlined. */
 export type DrawnBlock =
-  | { type: 'heading'; level: 1 | 2; text: string }
-  | { type: 'paragraph'; text: string }
-  | { type: 'list'; ordered: boolean; items: string[] }
+  | { type: 'heading'; level: 1 | 2; text: string; runs?: Run[] }
+  | { type: 'paragraph'; text: string; runs?: Run[] }
+  | { type: 'list'; ordered: boolean; items: string[]; runs?: (Run[] | null)[] }
   | { type: 'lines'; currency: string; rows: { description: string; quantity: string; rate: string; vat: string; amount: string }[]; net: string; vat: string; total: string }
   | { type: 'signature'; party: 'company' | 'client'; for: string }
   | { type: 'page_break' };
@@ -37,10 +40,13 @@ export interface DrawInput {
   /** The letterhead's pages. With one, the company's name, address and footer are its own. */
   letterhead: { first: { type: string; data: Uint8Array }; next: { type: string; data: Uint8Array } | null } | null;
   maxPages: number;
+  /** Most bytes the finished file may have. */
+  maxBytes: number;
 }
 export type DrawOutput =
   | { ok: true; pdf: Uint8Array; pages: number }
   | { ok: false; reason: 'too_long' }
+  | { ok: false; reason: 'too_big' }
   | { ok: false; reason: 'letterhead' }
   | { ok: false; reason: 'letters'; letters: string[] };
 
@@ -60,7 +66,10 @@ const FEATURES = { calt: false, clig: false, dlig: false } as unknown as PDFKit.
 const FIGURES = { calt: false, clig: false, dlig: false, tnum: true } as unknown as PDFKit.Mixins.OpenTypeFeatures[];
 
 class TooLong extends Error {}
+class TooBig extends Error {}
 type Image = { type: string; data: Uint8Array };
+/** A picture the writer has read. */
+type Opened = { width: number; height: number };
 
 /**
  * A picture the writer can place, or null. JPEGs and plain PNGs go in as they are, never decoded. A
@@ -76,6 +85,7 @@ export function placeable(image: Image | null): Buffer | null {
   const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[kind];
   if (!channels || interlaced || w < 1 || h < 1 || w > 4096 || h > 6000) return null;
   const parts: Buffer[] = [];
+  let whole = false;
   let seeThrough = kind === 4 || kind === 6;
   for (let i = 8; i + 12 <= buf.length;) {
     const len = buf.readUInt32BE(i);
@@ -83,9 +93,11 @@ export function placeable(image: Image | null): Buffer | null {
     if (i + 12 + len > buf.length) return null;
     if (name === 'IDAT') parts.push(buf.subarray(i + 8, i + 8 + len));
     if (name === 'tRNS') seeThrough = true;
+    if (name === 'IEND') whole = true;
     i += 12 + len;
   }
-  if (!seeThrough) return parts.length ? buf : null;
+  if (!whole || !parts.length) return null;
+  if (!seeThrough) return buf;
   if (bits > 8 || w * h > 4_000_000) return null;
   const expected = (Math.ceil((w * channels * bits) / 8) + 1) * h;
   try {
@@ -105,15 +117,17 @@ export function placeable(image: Image | null): Buffer | null {
  */
 const breakable = (s: string) => s.replace(/\S{60,}/g, (run) => (run.match(/.{1,30}/gsu) ?? []).join('\u200b'));
 
+const breakRuns = (runs: Run[] | null | undefined) => runs?.map((r) => ({ ...r, text: breakable(r.text) }));
+
 /** The same document with every text made breakable. */
 function withBreaks(d: DrawnDoc): DrawnDoc {
   return {
     ...d, title: breakable(d.title),
     company: { name: breakable(d.company.name), legalName: d.company.legalName && breakable(d.company.legalName), lines: d.company.lines.map(breakable) },
     blocks: d.blocks.map((b): DrawnBlock => {
-      if (b.type === 'heading') return { ...b, text: breakable(b.text) };
-      if (b.type === 'paragraph') return { ...b, text: breakable(b.text) };
-      if (b.type === 'list') return { ...b, items: b.items.map(breakable) };
+      if (b.type === 'heading') return { ...b, text: breakable(b.text), runs: breakRuns(b.runs) };
+      if (b.type === 'paragraph') return { ...b, text: breakable(b.text), runs: breakRuns(b.runs) };
+      if (b.type === 'list') return { ...b, items: b.items.map(breakable), runs: b.runs?.map((r) => breakRuns(r) ?? null) };
       if (b.type === 'signature') return { ...b, for: breakable(b.for) };
       if (b.type === 'lines') return { ...b, rows: b.rows.map((r) => ({ ...r, description: breakable(r.description) })) };
       return b;
@@ -157,8 +171,15 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
   pdf.registerFont('body', regular);
   pdf.registerFont('strong', font('Inter-SemiBold.otf'));
   const chunks: Buffer[] = [];
-  pdf.on('data', (c: Buffer) => chunks.push(c));
-  const finished = new Promise<void>((resolve, reject) => { pdf.on('end', resolve); pdf.on('error', reject); });
+  let bytes = 0;
+  let tooBig = () => {};
+  const finished = new Promise<void>((resolve, reject) => { pdf.on('end', resolve); pdf.on('error', reject); tooBig = () => reject(new TooBig()); });
+  finished.catch(() => undefined);
+  pdf.on('data', (c: Buffer) => {
+    // Counted as it is written, and let go of as soon as it is too much.
+    if ((bytes += c.length) > input.maxBytes) { chunks.length = 0; tooBig(); } else chunks.push(c);
+  });
+  const fits = () => { if (bytes > input.maxBytes) throw new TooBig(); };
 
   // Letters the font doesn't have would print as empty boxes: say which, rather than send that out.
   const drawn = (pdf.font('body') as unknown as { _font: { font: { hasGlyphForCodePoint(c: number): boolean } } })._font.font;
@@ -166,16 +187,24 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
   for (const text of texts(d)) for (const c of text) if (c !== '\n' && !drawn.hasGlyphForCodePoint(c.codePointAt(0)!)) missing.add(c);
   if (missing.size) return { ok: false, reason: 'letters', letters: [...missing].slice(0, 20) };
 
-  const paper = { first: placeable(lh?.first ?? null), next: placeable(lh?.next ?? lh?.first ?? null) };
+  // Each picture is opened once and that same one is placed on every page it is on: given as bytes, the
+  // writer would store it again each time (review of 6e5988d, H2). One it can't read is left out.
+  const open = (image: Image | null) => {
+    const buf = placeable(image);
+    try { return buf && (pdf as unknown as { openImage(b: Buffer): Opened }).openImage(buf); } catch { return null; }
+  };
+  const first = open(lh?.first ?? null);
+  const paper = { first, next: lh?.next ? open(lh.next) : first };
   const name = d.company.name;
   // Without its letterhead a page would not say who sent it.
   if (lh && !(paper.first && paper.next)) return { ok: false, reason: 'letterhead' };
   let pages = 0;
   pdf.on('pageAdded', () => {
     if (++pages > maxPages) throw new TooLong();
+    fits();
     const { x, y } = pdf;
     const back = pages === 1 ? paper.first : paper.next;
-    if (back) pdf.image(back, 0, 0, { width: PAGE.w, height: PAGE.h });
+    if (back) pdf.image(back as unknown as Buffer, 0, 0, { width: PAGE.w, height: PAGE.h });
     if (!lh) pdf.save().rect(0, 0, PAGE.w, 3 * MM).fill(d.look.color).restore();
     pdf.fillColor(INK);
     pdf.x = x;
@@ -187,6 +216,15 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
   const room = (h: number) => { if (pdf.y + h > bottom() && pdf.y > pdf.page.margins.top + 1) pdf.addPage(); };
   const style = (f: 'body' | 'strong', size: number, color = INK) => pdf.font(f).fontSize(size).fillColor(color);
   const base = { width, lineGap: GAP, features: FEATURES };
+  /** Text, or its pieces one after the other with what came from a record underlined. */
+  const say = (text: string, runs: Run[] | null | undefined, x: number, y: number, o: PDFKit.Mixins.TextOptions) => {
+    const pieces = runs?.filter((r) => r.text) ?? [];
+    if (!pieces.length) { pdf.text(text, x, y, o); return; }
+    pieces.forEach((r, n) => {
+      const how = { ...o, underline: r.filled, continued: n < pieces.length - 1 };
+      if (n === 0) pdf.text(r.text, x, y, how); else pdf.text(r.text, how);
+    });
+  };
 
   try {
     pdf.addPage();
@@ -195,11 +233,10 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
     if (!lh) {
       const top = pdf.y;
       const rightW = width * 0.44;
-      const logo = placeable(input.logo);
+      const img = open(input.logo);
       let nameX = left;
       let brandH = 14 * MM;
-      if (logo) {
-        const img = (pdf as unknown as { openImage(b: Buffer): { width: number; height: number } }).openImage(logo);
+      if (img) {
         const s = Math.min((40 * MM) / img.width, (14 * MM) / img.height);
         pdf.image(img as unknown as Buffer, left, top + (14 * MM - img.height * s) / 2, { width: img.width * s });
         nameX = left + img.width * s + 4 * MM;
@@ -238,12 +275,13 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
         if (pdf.y > pdf.page.margins.top + 1) pdf.y += b.level === 1 ? 10 : 5;
         // Never alone at the foot of a page: two lines of what follows come with it.
         room(h + 5 + 2 * (BODY * 1.21 + GAP));
-        style('strong', size).text(b.text, left, pdf.y, { width, lineGap: 1.5, features: FEATURES });
+        style('strong', size);
+        say(b.text, b.runs, left, pdf.y, { width, lineGap: 1.5, features: FEATURES });
         pdf.y += b.level === 1 ? 5 : 3;
       } else if (b.type === 'paragraph') {
         style('body', BODY);
         room(Math.min(2, Math.ceil(pdf.heightOfString(b.text.slice(0, 400), base) / (BODY * 1.21 + GAP))) * (BODY * 1.21 + GAP) - GAP);
-        pdf.text(b.text, left, pdf.y, base);
+        say(b.text, b.runs, left, pdf.y, base);
         pdf.y += 6;
       } else if (b.type === 'list') {
         style('body', BODY);
@@ -253,7 +291,8 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
           const y = pdf.y;
           if (b.ordered) pdf.text(`${n + 1}.`, left, y, { width: indent, lineBreak: false, features: FEATURES });
           else pdf.circle(left + 4, y + 6.4, 1.5).fill(INK);
-          style('body', BODY).text(item, left + indent, y, { ...base, width: width - indent });
+          style('body', BODY);
+          say(item, b.runs?.[n], left + indent, y, { ...base, width: width - indent });
           pdf.y += 2;
         });
         pdf.x = left;
@@ -285,8 +324,10 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
     }
     pdf.end();
     await finished;
+    fits();
     return { ok: true, pdf: new Uint8Array(Buffer.concat(chunks)), pages: range.count };
   } catch (err) {
+    if (err instanceof TooBig) return { ok: false, reason: 'too_big' };
     if (err instanceof TooLong) return { ok: false, reason: 'too_long' };
     throw err;
   }
@@ -315,6 +356,8 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
   }
 
   function table(b: Extract<DrawnBlock, { type: 'lines' }>) {
+    // Every row takes a line at the least: a table that can't fit is refused before it is measured.
+    if ((b.rows.length * 22) / (PAGE.h - Math.min(margins.next.top + margins.next.bottom, 150) * MM) > maxPages) throw new TooLong();
     const pad = 3 * MM;
     const right4 = [['quantity', 'Qty', 16], ['rate', 'Rate', 29], ['vat', 'VAT', 16], ['amount', 'Amount', 31]] as const;
     // A figure is never cut: a column grows to its widest.
@@ -367,5 +410,5 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
 
 if (!isMainThread && parentPort && (workerData as { axyonDraw?: DrawInput } | null)?.axyonDraw) {
   const port = parentPort;
-  void draw((workerData as { axyonDraw: DrawInput }).axyonDraw).then((out) => port.postMessage(out));
+  void draw((workerData as { axyonDraw: DrawInput }).axyonDraw).then((out) => port.postMessage(out, out.ok ? [out.pdf.buffer as ArrayBuffer] : []));
 }

@@ -100,7 +100,7 @@ export function FileDetails({ companyId, id, onClose, onChange }: { companyId: s
             {data.madeFrom && (
               <section aria-labelledby="fd-from">
                 <h3 id="fd-from">Made from a template</h3>
-                <p className="small" style={{ margin: 0 }}>{data.madeFrom.template.name}, version {data.madeFrom.template.version}. Only people who may see every record it was filled from can open it.</p>
+                <p className="small" style={{ margin: 0 }}>{data.madeFrom.addedBy ? `This is a later version, added by ${data.madeFrom.addedBy}. Axyon did not make it and does not know what it says. The first version was made from ${data.madeFrom.template.name}, version ${data.madeFrom.template.version}.` : `${data.madeFrom.template.name}, version ${data.madeFrom.template.version}.`} Only people who may see every record it was filled from can open it.</p>
                 {data.madeFrom.unreviewed && <span className="tag tag-warning" style={{ justifySelf: 'start' }}>{NOT_REVIEWED}</span>}
               </section>
             )}

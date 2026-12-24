@@ -35,6 +35,8 @@ export interface TemplateDetail extends Template {
 }
 export interface Field { key: string; area: string; label: string; example: string }
 export interface MadeFrom { id: string; template: { id: string; name: string; kind: TemplateKind; version: number }; unreviewed: boolean }
+/** For one version of a file. `addedBy`: a later version, which someone added and Axyon did not draw, so nothing is said of an advocate. */
+export type VersionMadeFrom = Omit<MadeFrom, 'unreviewed'> & { unreviewed: boolean | null; addedBy: string | null };
 export interface MadeList { documents: (MadeFrom & { file: Attachment })[]; more: boolean }
 export interface Place { type: ParentType; id: string | null; label: string }
 export interface Preview {
@@ -62,7 +64,7 @@ export function listWords(items: readonly string[]): string {
 
 /** A template's text with each field shown by an example, so it reads as the document will. */
 export function withExamples(text: string, fields: readonly Field[]): string {
-  return text.replace(/\{\{\s*([^{}]*?)\s*\}\}/g, (whole, key: string) => fields.find((f) => f.key === key)?.example || whole);
+  return text.replace(/\{\{([^{}]*)\}\}/g, (whole, key: string) => fields.find((f) => f.key === key.trim())?.example || whole);
 }
 /** Put a field where the cursor is (or over what is selected); gives the text and where the cursor goes. */
 export function insertField(text: string, start: number, end: number, key: string): { text: string; at: number } {

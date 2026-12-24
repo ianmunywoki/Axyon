@@ -151,6 +151,7 @@ export default function MakeDocumentPage() {
             )))}
             {t?.asks.map((a) => (
               <label key={a.at} className="field"><span className="label">{a.text}</span>
+                {t.review !== undefined && <span className="hint">Your own words: no advocate has read them.</span>}
                 <textarea className="input textarea" rows={4} required maxLength={8000} value={answers[a.at] ?? ''} onChange={(e) => change(() => setAnswers({ ...answers, [a.at]: e.target.value }))} />
               </label>
             ))}

@@ -162,8 +162,8 @@ export async function fileDetails(sql: Sql, actor: Actor, id: string) {
     /** Where the owner said it had ended before that day, and why. */
     pastEnds: await pastEndsOf(sql, id),
     opens: file.canSeeOpens ? await opensOf(sql, actor, id) : null,
-    /** The template it was made from, if it was. */
-    madeFrom: await madeFrom(sql, id),
+    /** The template the version shown was made from, if it was. */
+    madeFrom: await madeFrom(sql, newest.id),
     canKeep: actor.can('documents', 'admin'),
     canVersion: Boolean(parent?.canAdd) && (file.canSeeOpens || first!.mine),
     folders: parent ? (await foldersOn(sql, actor, parent)).folders : [],

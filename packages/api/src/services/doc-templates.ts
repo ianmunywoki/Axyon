@@ -16,26 +16,36 @@ export const TEMPLATE_LIMITS = { blocks: 300, heading: 200, paragraph: 8000, ite
  * none of the unseen ones that hide or turn text round. Line breaks stay, never more than one empty line.
  */
 export function cleanText(value: string): string {
-  return value.normalize('NFC')
+  // At most eight accents on one letter (no writing needs more): putting a long run of them in order takes
+  // time that grows with its square, on the API's own thread.
+  return value.replace(/(\p{M}{8})\p{M}+/gu, '$1').normalize('NFC')
     .replace(/\r\n?|[\u2028\u2029\u0085\u000b\u000c]/g, '\n')
     .replace(/[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufe00-\ufe0f\ufeff\ufff9-\uffff]/g, '')
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u0009\u000e-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/[\u0000-\u0009\u000e-\u001f\u007f-\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, ' ')
     // Half of a letter pair on its own is no letter.
     .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '')
-    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    .split('\n').map((line) => line.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
-export const oneLine = (value: string) => cleanText(value).replace(/\s*\n\s*/g, ', ').replace(/ {2,}/g, ' ');
+export const oneLine = (value: string) => cleanText(value).split('\n').map((line) => line.trim()).filter(Boolean).join(', ').replace(/ {2,}/g, ' ');
 
-const MARK = /\{\{\s*([^{}]*?)\s*\}\}/g;
+/**
+ * A field as people write it. Every pattern run on people's text here and in doc-merge.ts reads each
+ * letter once: two parts that can match the same letters would try every way to share them, and hold
+ * the whole API for minutes over one line of spaces (review of 6e5988d, H1). The key is trimmed after.
+ */
+const MARK = /\{\{([^{}]*)\}\}/g;
 
 /** A piece of a template's text: its fields written {{like.this}}, each one on the list. */
 function templateText(value: unknown, most: number, what: string, lines: boolean): string {
   if (typeof value !== 'string') throw badRequest('INVALID_BLOCK', `${what} needs some text`);
+  // Before anything reads it: cleaning only ever shortens text by its unseen letters and spaces.
+  if (value.length > most * 4) throw badRequest('TOO_LONG', `${what} is too long (keep it under ${most.toLocaleString('en-KE')} characters)`);
   const clean = lines ? cleanText(value) : oneLine(value);
   if (!clean) throw badRequest('INVALID_BLOCK', `${what} is empty. Write something, or take it out.`);
   if (clean.length > most) throw badRequest('TOO_LONG', `${what} is too long (keep it under ${most.toLocaleString('en-KE')} characters)`);
-  const text = clean.replace(MARK, (_, key: string) => {
+  const text = clean.replace(MARK, (_, inside: string) => {
+    const key = inside.trim();
     const known = FIELD.get(key);
     if (!known) throw badRequest('UNKNOWN_FIELD', `“${key}” isn’t a field Axyon can fill. Choose one from the list.`);
     if (key === 'quote.lines') throw badRequest('UNKNOWN_FIELD', 'The quote’s lines go in as a block of their own');
