@@ -116,28 +116,6 @@ export const saysBack = (r: Reading): boolean => r.fields.some((f) => f.words.so
 
 /** What a bank prints on any credit. None of it says who paid. */
 const BANK_WORDS = new Set(['CREDIT', 'CR', 'DIRECT', 'DEPOSIT', 'DEP', 'EFT', 'RTGS', 'PESALINK', 'TRF', 'TFR', 'TRANSFER', 'INWARD', 'INCOMING', 'FUNDS', 'PAYMENT', 'PAYOUT', 'SETTLEMENT', 'BANK', 'KES', 'KSH', 'REF']);
-/** And around a payment by M-Pesa or card, or before a name or a number that has to be explained itself. */
-const PAID_WORDS = new Set(['PAYBILL', 'PAY', 'BILL', 'ONLINE', 'MPS', 'MPESA', 'M', 'PESA', 'CARD', 'CODE', 'RECEIVED', 'PAID', 'FROM', 'TO', 'BY', 'VIA', 'FOR', 'NO', 'NUMBER', 'INV', 'INVOICE', 'INVOICES']);
-/** A phone number the bank has masked: 2547XXXXX345. */
-const MASKED_PHONE = /^(?:0|254)?[17]?[0-9]*X{3,}[0-9]*$/;
-
-/**
- * Is there a word on the line that this entry and its reference do not explain? The engine knows only
- * clients who owe something, so it cannot recognise every name that speaks against a match. It asks
- * the other way round: whatever is left once the bank's own words, the reference, and the entry's own
- * invoices and client are taken away is somebody, or something, that a person has to look at.
- */
-export function unexplained(r: Reading, item: BookItem, reference: string): boolean {
-  const paid = [...item.invoices];
-  const texts = [reference, ...r.refs.map((x) => x.value), ...paid, ...paid.map(digitsOf), ...paid.map((n) => digitsOf(n).slice(-4)).filter((d) => d.length === 4)];
-  const names = new Set([...r.clients].filter(([id]) => item.clients.has(id)).flatMap(([, words]) => words));
-  if (r.linked && r.linked !== reference) return true;
-  return r.fields.slice(0, 3).some(({ words }) => {
-    const used = new Set<number>();
-    for (const t of texts) cover(words, t, used);
-    return words.some((w, i) => !used.has(i) && !BANK_WORDS.has(w) && !PAID_WORDS.has(w) && !NAME_NOISE.has(w) && !names.has(w) && !MASKED_PHONE.test(w));
-  });
-}
 
 const paystackWords = (p: Prepared): string[] => ['PAYSTACK', ...p.hints.filter((h) => h.account.kind === 'paystack').map((h) => h.text)];
 

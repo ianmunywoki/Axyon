@@ -223,7 +223,7 @@ export type MatchReason =
   | { code: 'reference_short'; reference: string }
   /** The reference is an invoice number or a phone number, which come back with the next payment. */
   | { code: 'reference_typed'; reference: string }
-  /** A bank's own reference, seen only in the narration. */
+  /** Seen only in the narration, where a payer can type anything: a person confirms (AP-025). */
   | { code: 'reference_in_text_only' }
   | { code: 'same_amount'; amount: Minor; currency: string }
   | { code: 'amount_differs'; expected: Minor; difference: Minor }
@@ -236,7 +236,7 @@ export type MatchReason =
   | { code: 'settlement_not_booked' }
   /** The line is dated this many days before the payout was made. */
   | { code: 'before_payout_date'; days: number }
-  /** The line does not say Paystack, and an open invoice or another account's line explains the amount as well. */
+  /** An open invoice or another account's line explains the amount as well. */
   | { code: 'may_be_other_money' }
   | { code: 'settlement_figures_differ'; difference: Minor }
   | { code: 'own_account_words'; word: string }

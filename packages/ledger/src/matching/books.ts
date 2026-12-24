@@ -1,5 +1,5 @@
 import { closest, nearest, placeOf, workingDaysApart } from './days.js';
-import { doubt, edgesPhone, isMpesaCode, isTypedNumber, mpesaLike, notPaystack, saysBack, saysPaystack, speaksAgainst, unexplained } from './doubts.js';
+import { doubt, edgesPhone, isMpesaCode, isTypedNumber, mpesaLike, notPaystack, speaksAgainst } from './doubts.js';
 import { amountKey, isGenericMpesa, refKey, type BookItem, type Dated, type Hint, type Prepared } from './prepare.js';
 import { PAYOUT_WORKING_DAYS, WINDOW_DAYS, claim, freeOf, hold, isProof, settle, type Control, type Draft, type Reading } from './reading.js';
 import { LETTERS_AND_DIGITS, hasDigit, holds, isDigits, nearlySame, order, slips } from './text.js';
@@ -28,10 +28,8 @@ export const namesCustomer = (r: Reading): boolean => r.invoices.full.size > 0 |
  * line wanting the same entry). Beyond that it depends on where the reference stands:
  *
  * - in the statement's reference column, in the scope the books hold it in: nothing more (5.6);
- * - in the bank's narration, which carries whatever the payer typed: only an M-Pesa, Paystack or Wise
- *   reference, within the date window, with the whole text read, and no word left on the line that the
- *   bank, the reference or the entry's own client and invoices do not explain. A bank's own reference found there is Strong;
- * - in a field the payer fills in: never.
+ * - in the bank's narration, which carries whatever the payer typed, or in a field the payer fills in:
+ *   never. Strong at most, and a person confirms (Ian, 24 Dec 2026, AP-025, item 4; this replaces 5.6).
  */
 export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
   const { line } = r;
@@ -125,26 +123,26 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
     }
     const near = !hit.bank || days <= window;
     reasons.push({ code: 'same_amount', amount: line.amount, currency: line.currency }, near ? { code: 'days_apart', days } : { code: 'outside_window', days });
-    const d = draft(item, hit.proof && !hit.typed && hit.where !== 'payer' && near && !r.reversalWord ? 'certain' : 'strong', reasons);
+    const d = draft(item, hit.where === 'column' && hit.proof && !hit.typed && near && !r.reversalWord ? 'certain' : 'strong', reasons);
     d.held = isHeld(hit) && against !== 'other';
     if (hit.typed) {
       d.reasons.push({ code: 'reference_typed', reference: hit.value });
       if (days > window) hold(d, { code: 'outside_window', days });
     }
-    // Another movement's own reference stands beside this one. What the payer typed does not count against the bank's column.
-    const another = [...hits.values()].some((h) => h.value !== hit.value && h.proof && !h.typed && (hit.where !== 'column' || h.where === 'column') && !item.refs.some((x) => x.value === h.value))
+    // Another movement's own reference stands beside this one in the line's columns. What the payer typed does not count against it.
+    const another = [...hits.values()].some((h) => h.where === 'column' && h.value !== hit.value && h.proof && !h.typed && !item.refs.some((x) => x.value === h.value))
       || owned.some((v) => v !== hit.value && !item.refs.some((x) => x.value === v));
     if (another) doubt(d, { code: 'text_says_otherwise' });
     if (hit.where !== 'column') {
       const seen = item.refs.filter((x) => x.value === hit.value).flatMap((x) => p.matchedByRef.get(`${x.scope}\n${x.value}`) ?? [])
         .find((m) => m.id !== line.id && m.moneyAccountId === line.moneyAccountId && m.amount === line.amount);
       if (seen) hold(d, { code: 'line_seen_before', lineId: seen.id });
-      // A second code, or money coming back; text nobody read to the end; an old code quoted beside new money.
-      const second = maybeCodes.some((w) => w !== hit.value && !item.refs.some((x) => x.value === w)) || saysBack(r) || unexplained(r, item, hit.value);
       if (against === 'other') hold(d, { code: 'text_says_otherwise' });
-      else if (against || r.cut || second) doubt(d, { code: 'text_says_otherwise' });
-      if (hit.bank) doubt(d, { code: 'reference_in_text_only' });
-      if (days > window) doubt(d, { code: 'outside_window', days });
+      // Strong already, whatever else is said. These tell the person who confirms what to look at.
+      else if (against) d.reasons.push({ code: 'text_says_otherwise' });
+      if (hit.where === 'text') d.reasons.push({ code: 'reference_in_text_only' });
+      if (!hit.bank && !hit.typed && days > window) d.reasons.push({ code: 'outside_window', days });
+      if (d.level === 'strong') d.toRaise = ['person_decides'];
     }
     if (hit.otherCode) hold(d, { code: 'text_says_otherwise' });
     if (count > 1) hold(d, { code: 'several_fit', count });
@@ -215,9 +213,10 @@ const EARLY_DAYS = 1;
  * A Paystack payout whose net is this amount.
  *
  * CERTAIN means all of: it is booked; its own figures add up; no other payout or entry of that amount
- * is near; the line is within five working days after it and at most a day before; and every word on
- * the line is Paystack's, the bank's or its own reference (notPaystack). A line without Paystack's name is
- * Certain only when no open invoice, and no line on another of our accounts, explains the amount too.
+ * is near; no open invoice, and no line on another of our accounts, explains the amount too; the line is
+ * within five working days after it and at most a day before; and every word on the line is Paystack's,
+ * the bank's or its own reference (notPaystack). The proof is Paystack's own figure. Words on the line
+ * can only take away from it: saying Paystack adds nothing, because a payer can type that (AP-025).
  */
 export function fromSettlements(r: Reading, p: Prepared, control: Control): Draft[] {
   const { line } = r;
@@ -228,7 +227,7 @@ export function fromSettlements(r: Reading, p: Prepared, control: Control): Draf
   });
   if (!near.length) return [];
   const against = notPaystack(r, p);
-  const elsewhere = !saysPaystack(r, p) && p.exact(line.currency, line.amount).length > 0
+  const elsewhere = p.exact(line.currency, line.amount).length > 0
     || (p.mirrors.get(amountKey('', line.currency, -line.amount)) ?? []).some((m) => m.moneyAccountId !== line.moneyAccountId && p.accounts.get(m.moneyAccountId)?.kind !== 'paystack' && Math.abs(r.day - m.day) <= WINDOW_DAYS.bank);
   return near.map(({ item: { s, day, claims }, days }) => {
     const deductions = s.deductions ?? 0;

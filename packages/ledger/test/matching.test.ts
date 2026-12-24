@@ -46,8 +46,8 @@ describe('step 1: already in the books', () => {
   table([
     ['an M-Pesa code in its column', { moneyAccountId: 'mpesa', references: mp('TLA1B2C3D4') }, { entries: [entry('e1', { moneyAccountId: 'mpesa', references: mp('tla1 b2c3d4') })] }, 'certain', 'entry:e1', 'reference_held', 'same_amount'],
     ['an M-Pesa code needs no date window', { moneyAccountId: 'mpesa', references: mp('TLA1B2C3D4') }, { entries: [entry('e1', { moneyAccountId: 'mpesa', date: '2026-11-20', references: mp('TLA1B2C3D4') })] }, 'certain', 'entry:e1'],
-    ['an M-Pesa code inside a bank narration', { description: 'MPS 2547XXXXX345 TLA1B2C3D4 PAYBILL' }, { entries: [entry('e1', { references: mp('TLA1B2C3D4') })] }, 'certain', 'entry:e1'],
-    ['our own online reference in the text', { description: 'CARD AXP0123456789ABCDEF0123456789ABCD' }, { entries: [entry('e1', { references: [{ scope: 'paystack', value: 'AXP0123456789ABCDEF0123456789ABCD' }] })] }, 'certain', 'entry:e1'],
+    ['an M-Pesa code inside a bank narration', { description: 'MPS 2547XXXXX345 TLA1B2C3D4 PAYBILL' }, { entries: [entry('e1', { references: mp('TLA1B2C3D4') })] }, 'strong', 'entry:e1', 'reference_held', 'reference_in_text_only'],
+    ['our own online reference in the text', { description: 'CARD AXP0123456789ABCDEF0123456789ABCD' }, { entries: [entry('e1', { references: [{ scope: 'paystack', value: 'AXP0123456789ABCDEF0123456789ABCD' }] })] }, 'strong', 'entry:e1', 'reference_held', 'reference_in_text_only'],
     ['a bank reference inside the window', { references: bk('FT26344ABC12') }, { entries: [entry('e1', { date: '2026-12-07', references: bk('FT26344ABC12') })] }, 'certain', 'entry:e1', 'days_apart'],
     ['a cheque number in its column', { description: 'CHQ DEP', references: bk('000231') }, { entries: [entry('e1', { references: bk('000231') })] }, 'certain', 'entry:e1'],
     ['near miss: a bank reference used again next month', { references: bk('SO44821090') }, { entries: [entry('e1', { date: '2026-11-10', references: bk('SO44821090') })] }, 'strong', 'entry:e1', 'outside_window'],
@@ -126,12 +126,12 @@ describe('step 1: already in the books', () => {
       ['an invoice that is not open', { description: 'INV-2026-0035 TLA1B2C3D4' }, { entries: [held] }, 'strong', 'entry:e1', 'text_says_otherwise'],
       ['its own invoice and another', { description: 'INV-2026-0041 INV-2026-0042 TLA1B2C3D4' }, { entries: [held], invoices: [inv('0041', { outstanding: 100 }), inv('0042')] }, 'strong', 'entry:e1', 'text_says_otherwise'],
       ['a payer taught for another client', { description: 'TLA1B2C3D4', payerText: 'JABALI NURU' }, { entries: [held], memory: [{ kind: 'payer', pattern: 'JABALI NURU', clientId: 'c9' }] }, 'strong', 'entry:e1', 'text_says_otherwise'],
-      ['a second code beside it', { description: 'TLA1B2C3D4 TLZ9Y8X7W6' }, { entries: [held] }, 'strong', 'entry:e1', 'text_says_otherwise'],
+      ['a second code beside it', { description: 'TLA1B2C3D4 TLZ9Y8X7W6' }, { entries: [held] }, 'strong', 'entry:e1', 'reference_in_text_only'],
       ['an old code', { description: 'TLA1B2C3D4', date: '2026-12-14' }, { entries: [held] }, 'strong', 'entry:e1', 'outside_window'],
       ['a code whose line was matched already', { description: 'TLA1B2C3D4' }, { entries: [held], matchedLines: [{ id: 'old', moneyAccountId: 'bank', amount: 11_600_000, references: mp('TLA1B2C3D4') }] }, ...at('entry:e1', 'line_seen_before')],
-      ['a refund', { description: 'REFUND TLA1B2C3D4' }, { entries: [held] }, 'strong', 'entry:e1', 'text_says_otherwise'],
+      ['a refund', { description: 'REFUND TLA1B2C3D4' }, { entries: [held] }, 'strong', 'entry:e1', 'reference_in_text_only'],
       ['two references in the line’s own columns, held by two movements', { references: [...mp('TLA1B2C3D4'), ...bk('FT26344ABC12')] }, { entries: [held, entry('e2', { amount: 5_000, references: bk('FT26344ABC12') })] }, 'strong', 'entry:e1', 'text_says_otherwise'],
-      ['text not read to the end', { description: `TLA1B2C3D4 ${'EFT '.repeat(300)}` }, { entries: [held] }, 'strong', 'entry:e1', 'text_says_otherwise'],
+      ['text not read to the end', { description: `TLA1B2C3D4 ${'EFT '.repeat(300)}` }, { entries: [held] }, 'strong', 'entry:e1', 'reference_in_text_only'],
       ['the first instalment, whose reference is the invoice number', { description: 'TRF INV-2026-0041', date: '2026-12-12' }, { entries: [entry('e1', { references: bk('INV-2026-0041') })] }, 'strong', 'entry:e1', 'reference_typed'],
       ['the same, from the reference column', { references: bk('INV-2026-0041'), date: '2026-12-12' }, { entries: [entry('e1', { references: bk('INV-2026-0041') })] }, 'strong', 'entry:e1', 'reference_typed'],
       ['a number of our own kind that the entry paid', { references: bk('MLIMA/0041') }, { entries: [entry('e1', { references: bk('MLIMA/0041'), invoiceNumbers: ['MLIMA-0041'] })] }, 'strong', 'entry:e1', 'reference_typed'],
@@ -156,13 +156,16 @@ describe('step 1: already in the books', () => {
         ['a second code split by a space', { description: 'TLA1B2C3D4 TLZ9Y 8X7W6' }],
         ['a second reference nobody holds', { description: 'TLA1B2C3D4 AXPTEST9' }],
         ['a linked transaction of another payment', { description: 'TLA1B2C3D4', linkedReference: 'TLZ9Y8X7W6' }],
-      ] satisfies [string, Partial<MatchLine>][]).map(([name, l]): Case => [name, l, { entries: [held] }, 'strong', 'entry:e1', 'text_says_otherwise']),
-      ['a client named, and an entry that does not say whose it is', { description: 'MLIMA AAEC TRADERS TLA1B2C3D4' }, { invoices: [inv('0042', { net: 77_000, vat: 0 })], entries: [entry('e1', { references: mp('TLA1B2C3D4') })] }, 'strong', 'entry:e1', 'text_says_otherwise'],
-      ['money out to another supplier', { amount: -11_600_000, description: 'PAYMENT TO BETA SUPPLIES TLA1B2C3D4' }, { entries: [entry('e1', { amount: -11_600_000, kind: 'bill_payment', references: mp('TLA1B2C3D4') })] }, 'strong', 'entry:e1', 'text_says_otherwise'],
-      // And these stay Certain. The first is what 5.6 asks for; whether it should is with Ian.
-      ['the code alone, and nobody named', { description: 'EFT TLA1B2C3D4' }, { entries: [held] }, 'certain', 'entry:e1'],
-      ['its own invoice by its ending', { description: 'PAYMENT FOR INVOICE 0041 TLA1B2C3D4' }, { entries: [held] }, 'certain', 'entry:e1'],
-      ['its own client and invoice, paid off since', { description: 'MLIMA AAEB TRADERS INV-2026-0041 TLA1B2C3D4' }, { entries: [held], invoices: [inv('0050', { clientId: 'c0041', clientName: 'Mlima AAEB Traders Ltd', net: 1_000, vat: 0 })] }, 'certain', 'entry:e1'],
+      ] satisfies [string, Partial<MatchLine>][]).map(([name, l]): Case => [name, l, { entries: [held] }, 'strong', 'entry:e1', 'reference_in_text_only']),
+      ['a client named, and an entry that does not say whose it is', { description: 'MLIMA AAEC TRADERS TLA1B2C3D4' }, { invoices: [inv('0042', { net: 77_000, vat: 0 })], entries: [entry('e1', { references: mp('TLA1B2C3D4') })] }, 'strong', 'entry:e1', 'reference_in_text_only'],
+      ['money out to another supplier', { amount: -11_600_000, description: 'PAYMENT TO BETA SUPPLIES TLA1B2C3D4' }, { entries: [entry('e1', { amount: -11_600_000, kind: 'bill_payment', references: mp('TLA1B2C3D4') })] }, 'strong', 'entry:e1', 'reference_in_text_only'],
+      // AP-025, item 4: nothing on the line disagrees, and a person still confirms.
+      ['the code alone, and nobody named', { description: 'EFT TLA1B2C3D4' }, { entries: [held] }, 'strong', 'entry:e1', 'reference_held', 'reference_in_text_only'],
+      ['its own invoice by its ending', { description: 'PAYMENT FOR INVOICE 0041 TLA1B2C3D4' }, { entries: [held] }, 'strong', 'entry:e1', 'reference_held', 'reference_in_text_only'],
+      ['its own client and invoice, paid off since', { description: 'MLIMA AAEB TRADERS INV-2026-0041 TLA1B2C3D4' }, { entries: [held], invoices: [inv('0050', { clientId: 'c0041', clientName: 'Mlima AAEB Traders Ltd', net: 1_000, vat: 0 })] }, 'strong', 'entry:e1', 'reference_held', 'reference_in_text_only'],
+      ['a code the payer typed as the account', { description: 'EFT', accountText: 'TLA1B2C3D4' }, { entries: [held] }, 'strong', 'entry:e1', 'reference_held'],
+      // In its own column it stays Certain, also when the narration repeats it.
+      ['the code in its column and in the narration', { description: 'EFT TLA1B2C3D4', references: mp('TLA1B2C3D4') }, { entries: [held] }, 'certain', 'entry:e1'],
       ['a reference in its own column, whatever the text names', { description: 'INV-2026-0042', references: mp('TLA1B2C3D4') }, other, 'certain', 'entry:e1'],
     ]);
   });
@@ -211,7 +214,7 @@ describe('step 1: already in the books', () => {
 describe('step 2: our own money', () => {
   const invoices = [inv('0041')];
   table([
-    ['a booked Paystack payout', { description: 'PAYSTACK PAYOUT' }, { settlements: [payout('s1')], invoices }, 'certain', 'settlement:s1', 'settlement_net', 'working_days_apart'],
+    ['a booked Paystack payout', { description: 'PAYSTACK PAYOUT' }, { settlements: [payout('s1')] }, 'certain', 'settlement:s1', 'settlement_net', 'working_days_apart'],
     ['near miss: a payout not booked yet has nothing to link to', {}, { settlements: [payout('s1', { entryIds: [] })], invoices }, 'strong', 'settlement:s1', 'settlement_not_booked'],
     ['near miss: two payouts of the same net', {}, { settlements: [payout('s1'), payout('s2')], invoices }, 'possible', 'settlement:s1', 'several_fit'],
     ['near miss: figures that do not add up', {}, { settlements: [payout('s1', { fee: 176_649 })] }, 'possible', 'settlement:s1', 'settlement_figures_differ'],
@@ -262,12 +265,14 @@ describe('step 2: our own money', () => {
       ['money a week before the payout', { date: '2026-12-09' }, { settlements: [payout('s1', { date: '2026-12-16' })] }, 'strong', 'settlement:s1', 'before_payout_date'],
       ['two days before', { description: 'PAYSTACK', date: '2026-12-07' }, s1, 'strong', 'settlement:s1', 'before_payout_date'],
       ['a line that says nothing, and an open invoice of that amount', {}, { ...s1, invoices }, 'strong', 'settlement:s1', 'may_be_other_money'],
+      // AP-025 read the same way: a payer can type PAYSTACK, so the word does not settle which it is.
+      ['a line that says Paystack, and an open invoice of that amount', { description: 'PAYSTACK PAYOUT' }, { ...s1, invoices }, 'strong', 'settlement:s1', 'may_be_other_money'],
       ['the same money leaving another of our accounts', { description: 'PAYSTACK' }, { ...s1, mirrorLines: [{ id: 'm1', moneyAccountId: 'mpesa', amount: -11_600_000, currency: 'KES', date: '2026-12-10' }] }, 'strong', 'settlement:s1', 'may_be_other_money'],
       // And these stay Certain.
       ['one day before', { description: 'PAYSTACK', date: '2026-12-08' }, s1, 'certain', 'settlement:s1'],
-      ['Paystack and the line’s own reference', { description: 'PAYSTACK PAYMENTS KENYA LTD FT26344ABC12', references: bk('FT26344ABC12') }, { ...s1, invoices }, 'certain', 'settlement:s1'],
-      ['Paystack is the payer', { payerText: 'Paystack Payments Kenya', description: 'EFT CREDIT' }, { ...s1, invoices }, 'certain', 'settlement:s1'],
-      ['the words the owner taught for the Paystack account', { description: 'PSTK KE' }, { ...s1, invoices, accounts: [BANK, { ...PAYSTACK, hintWords: ['PSTK'] }] }, 'certain', 'settlement:s1'],
+      ['Paystack and the line’s own reference', { description: 'PAYSTACK PAYMENTS KENYA LTD FT26344ABC12', references: bk('FT26344ABC12') }, s1, 'certain', 'settlement:s1'],
+      ['Paystack is the payer', { payerText: 'Paystack Payments Kenya', description: 'EFT CREDIT' }, s1, 'certain', 'settlement:s1'],
+      ['the words the owner taught for the Paystack account', { description: 'PSTK KE' }, { ...s1, accounts: [BANK, { ...PAYSTACK, hintWords: ['PSTK'] }] }, 'certain', 'settlement:s1'],
       ['a line that says nothing', { description: 'EFT CREDIT FT26344ABC12', references: bk('FT26344ABC12') }, s1, 'certain', 'settlement:s1'],
     ]);
   });
@@ -839,18 +844,19 @@ describe('Certain: every near miss of every condition', () => {
     const l = line({ amount: net, date: on(date, rnd.upTo(4) - 1), description });
     return { l, e: entry('e9', { amount: net, date: l.date }), s, more: [], ctx: { entries: [], settlements: [s], invoices: [], mirrorLines: [], matchedLines: [], memory: [] } };
   };
-  const ways: [string, () => World, Break[]][] = [
+  const ways: [string, () => World, Break[], MatchLevel?][] = [
     ['an M-Pesa code in its column', reference('TLA1B2C3D4', 'mpesa', 'column'), [second, ...always, ...byReference, ...typed]],
     ['a bank reference in its column', reference('FT26344ABC12', 'bank:bank', 'column'), [second, ...always, ...byReference, ...typed, ...text.slice(-1)]],
-    ['an M-Pesa code in the text', reference('TLA1B2C3D4', 'mpesa', 'text'), [second, linked, ...always, ...byReference, ...typed, ...text, ...strangers]],
-    ['our Paystack reference in the text', reference('AXPTEST1234', 'paystack', 'text'), [second, linked, ...always, ...byReference, ...typed, ...text, ...strangers]],
-    ['a payout that says Paystack', paidOut('PAYSTACK PAYOUT'), [...always, ...settlement, ...silent.slice(0, 1), ...text, ...strangers]],
+    // AP-025: never Certain, whole or broken.
+    ['an M-Pesa code in the text', reference('TLA1B2C3D4', 'mpesa', 'text'), [second, linked, ...always, ...byReference, ...typed, ...text, ...strangers], 'strong'],
+    ['our Paystack reference in the text', reference('AXPTEST1234', 'paystack', 'text'), [second, linked, ...always, ...byReference, ...typed, ...text, ...strangers], 'strong'],
+    ['a payout that says Paystack', paidOut('PAYSTACK PAYOUT'), [...always, ...settlement, ...silent, ...text, ...strangers]],
     ['a payout that says nothing', paidOut('EFT CREDIT'), [...always, ...settlement, ...silent, ...text, ...strangers]],
   ];
 
-  it.each(ways)('%s', (_way, make, breaks) => {
+  it.each(ways)('%s', (_way, make, breaks, whole = 'certain') => {
     const answer = (w: World) => suggestForAll([w.l, ...w.more], { accounts, ...w.ctx });
-    for (let i = 0; i < 40; i++) expect(answer(make())[0]!.level).toBe('certain');
+    for (let i = 0; i < 40; i++) expect(answer(make())[0]!.level).toBe(whole);
     const wrong = new Set<string>();
     const attempt = (chosen: Break[]) => {
       const w = make();
@@ -863,6 +869,12 @@ describe('Certain: every near miss of every condition', () => {
     expect([...wrong]).toEqual([]);
   });
 });
+
+/** Processor time this test process has used. A clock on the wall also counts the time other programs took. */
+const cpuMs = () => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1_000;
+};
 
 describe('bounds', () => {
   const BUDGET_MS = 30_000;
@@ -877,9 +889,9 @@ describe('bounds', () => {
       // The best of three, so a busy build machine does not fail it.
       let best = Infinity;
       for (let n = 0; n < 3 && best >= 1_000; n++) {
-        const started = performance.now();
+        const started = cpuMs();
         matcher.suggest(l);
-        best = Math.min(best, performance.now() - started);
+        best = Math.min(best, cpuMs() - started);
       }
       expect(best).toBeLessThan(1_000);
       const r = matcher.suggest(l);
@@ -892,7 +904,7 @@ describe('bounds', () => {
 
   // Review M3: school fees and subscriptions put every line and every candidate on one amount. Each of
   // these took minutes (work grew as lines times candidates); they take 1 to 7 seconds on the shared
-  // two-core build machine. The budget is generous for a slow runner, and still far under the old time.
+  // two-core build machine. The budget is processor time, generous for a slow runner, and still far under the old time.
   describe(`5,000 lines against 5,000 of everything, all of one amount, within ${BUDGET_MS / 1_000} seconds`, () => {
     const FEE = 1_500_000;
     const many = <T,>(f: (i: number) => T) => Array.from({ length: MAX_CANDIDATES }, (_, i) => f(i));
@@ -909,9 +921,9 @@ describe('bounds', () => {
       ['codes the books hold', fees((i) => ({ references: mp(code('T', i)) })), { invoices: school(1), entries: booked }, 'certain'],
       ['one reference on every entry', fees(() => ({ description: 'FEES2026 TERM3' })), { invoices: school(1), entries: booked.map((e) => ({ ...e, references: bk('FEES2026TERM3') })) }, 'possible'],
     ])('%s', (_name, lines, c, level) => {
-      const started = performance.now();
+      const started = cpuMs();
       const r = suggestForAll(lines, { accounts, ...c });
-      expect(performance.now() - started).toBeLessThan(BUDGET_MS);
+      expect(cpuMs() - started).toBeLessThan(BUDGET_MS);
       expect(new Set(r.map((x) => x.level))).toEqual(new Set([level]));
       // Counted in full, though only a few are written out.
       if (level === 'possible') expect(Math.max(...r[0]!.suggestions.map((_, i) => reason(r[0]!, 'several_fit', i)?.count ?? 0))).toBeGreaterThanOrEqual(12);
@@ -923,9 +935,9 @@ describe('bounds', () => {
     const FEE = 1_500_000;
     const invoices = Array.from({ length: MAX_CANDIDATES }, (_, i) => inv(String(i).padStart(4, '0'), { clientId: `c${Math.floor(i / 12)}`, clientName: `Shule ${Math.floor(i / 12)}`, net: FEE, vat: 0 }));
     const lines = Array.from({ length: 201 }, (_, i) => line({ id: `l${i}`, amount: 6 * FEE - 100 + i, description: 'EFT CREDIT' }));
-    const started = performance.now();
+    const started = cpuMs();
     const r = suggestForAll(lines, { accounts, invoices });
-    expect(performance.now() - started).toBeLessThan(6_000);
+    expect(cpuMs() - started).toBeLessThan(6_000);
     for (const x of r) {
       expect(x.suggestions.map((s) => (s.target.kind === 'invoices' ? s.target.payments.length : 0))).toEqual([6, 6, 6, 6, 6]);
       // 924 ways to take six of twelve for each client within the ceiling, and 28 for the last one's eight.
@@ -955,9 +967,9 @@ describe('bounds', () => {
 
   it('answers 5,000 lines against 5,000 invoices and 5,000 entries within the budget', () => {
     const lines = Array.from({ length: 5_000 }, (_, i) => line({ id: `l${i}`, amount: 100_000 + i * 37, description: i % 2 ? `INV-2026-${String(i).padStart(4, '0')}` : 'EFT CREDIT' }));
-    const started = performance.now();
+    const started = cpuMs();
     const r = suggestForAll(lines, { accounts, invoices: big, entries });
-    expect(performance.now() - started).toBeLessThan(BUDGET_MS);
+    expect(cpuMs() - started).toBeLessThan(BUDGET_MS);
     expect(r).toHaveLength(5_000);
     expect(r[1]!.notes).not.toContain('candidates_cut');
     // Right, not only quick: every line is offered its own invoice, and first when it names it.

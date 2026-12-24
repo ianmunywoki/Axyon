@@ -1779,10 +1779,9 @@ A pure module in the ledger package that suggests what a bank statement line or 
 5. No reversal word in the text, and the line's own reference has no matched line yet.
 
 **A. By a reference.** 1 to 5, and:
-1. The reference has at least 6 characters with a digit in it, and stands in the statement's reference column, or in the bank's narration. In a field the payer fills in it is Strong at most.
+1. The reference has at least 6 characters with a digit in it, and stands in the statement's reference column. **Found only in the narration, or in a field the payer fills in, it is Strong at most and a person confirms** (Ian, 24 Dec 2026, AP-025, item 4, which replaces that point of 5.6).
 2. It has no invoice number and no phone number in it, alone or beside other words ("PAYMENT INV 0041", "0712345678 JANE").
-3. In the column: it is held in the same scope. A bank's own reference is within the day window (bank 3 days, M-Pesa 1, Wise 2). No second reference of the line's columns belongs to another entry, even one that another line has proved.
-4. In the narration, all of these as well: it is an M-Pesa code, or a Paystack or Wise reference, of 8 characters or more (10 if digits only), never a bank's own reference; it is within the day window; all the text was read; no refund word and no linked transaction of another payment; and its code has no matched line yet. **Every word on the line is explained**: by the bank (EFT, PAYBILL, a masked phone number), by the reference, by the entry's own invoices, or by the entry's own client. Any other word, number or name, in the narration, the payer or the account, makes it Strong.
+3. It is held in the same scope. A bank's own reference is within the day window (bank 3 days, M-Pesa 1, Wise 2). No second reference of the line's columns belongs to another entry, even one that another line has proved.
 
 **B. By the net of a Paystack payout.** 1 to 5, and:
 1. The payout is booked, and gross less fee less deductions is the net. When its entries were passed in, they come to that net on this account.
@@ -1790,10 +1789,10 @@ A pure module in the ledger package that suggests what a bank statement line or 
 3. The line is within five working days after the payout, or at most one day before it.
 4. Nothing on the line is written like an invoice number or an M-Pesa code or a phone number, no client or taught payer is named, none of our other accounts is named, there is no refund word, and all the text was read.
 5. If there is a payer, or something typed as the account, it says Paystack (or the owner's own words for that account).
-6. Every word on the line is Paystack's (or the owner's words for that account), the bank's (EFT, CREDIT, TRANSFER), or the line's own reference. If Paystack is not named, no open invoice is for that amount.
-7. No line on another of our accounts shows the same money leaving.
+6. Every word on the line is Paystack's (or the owner's words for that account), the bank's (EFT, CREDIT, TRANSFER), or the line's own reference.
+7. No open invoice is for that amount, whether or not the line says Paystack. No line on another of our accounts shows the same money leaving.
 
-The test "Certain: every near miss of every condition" builds a Certain line in six ways, breaks each condition by itself, then two and three at a time (1,500 mixes for each way), and expects no Certain. A new way to Certain needs its row there.
+The test "Certain: every near miss of every condition" builds a Certain line in four ways and a code in the narration in two, breaks each condition by itself, then two and three at a time (1,500 mixes for each way), and expects no Certain. A new way to Certain needs its row there.
 
 ### Bounds
 
@@ -1802,7 +1801,7 @@ The test "Certain: every near miss of every condition" builds a Certain line in 
 - Sets: every set when a client has 12 open invoices or fewer. Beyond 12, only runs from the oldest (the oldest two, three, and so on), or the exact set the text names. For a line that names no client, at most 200,000 sets over all clients, those with the fewest invoices first.
 - 10 suggestions for each line, 5 of them sets: the best of all that fit. `several_fit` carries the full count.
 - Candidates are looked up by amount and by reference. Of thousands with one amount, only the ones the text names and the ten nearest in days are written out.
-- Tests hold a 10,000-character line against 5,000 of everything to under 1 second, and 5,000 lines against 5,000 of everything to a budget of 30 seconds, with different amounts and with ONE amount throughout. Measured on the shared build machine: 1 to 7 seconds for one amount, by its load (about five minutes before). It still holds the Node thread for that long, so G2-12 should run it in the worker.
+- Tests hold a 10,000-character line against 5,000 of everything to under 1 second, and 5,000 lines against 5,000 of everything to a budget of 30 seconds of processor time, with different amounts and with ONE amount throughout. Measured on the shared build machine: 1 to 7 seconds for one amount, by its load (about five minutes before). It still holds the Node thread for that long, so G2-12 should run it in the worker.
 
 ### Where the design was silent, or this is stricter
 
@@ -1810,7 +1809,7 @@ The test "Certain: every near miss of every condition" builds a Certain line in 
 - **A code found only in a field the payer fills in is Strong at most.** Otherwise a payer could type somebody else's code and have Axyon link it.
 - **M-Pesa's 12-character form is Likely at most** when our number is longer than 12, because the lost characters are the ones that tell invoices apart. `INV-2026-0041` fits whole, so it counts in full.
 - **An invoice number or a phone number is never proof**, even in the statement's reference column. 5.6 says "bank reference". People type both, and both come back with the next payment.
-- **A bank's own reference in the narration is Strong at most**, and provider codes there need the day window.
+- **Any reference found only in the narration is Strong at most** (AP-025, item 4). 5.6 made a code there Certain.
 - **A payout whose line holds any word that is not Paystack's or the bank's is Strong.** 5.7 says a known net is Certain. A payout worded in a way nobody has seen yet will be one click until the owner adds the bank's words to the Paystack account's hint words.
 - **A named client who is not the invoice's holds number and amount at Likely.** 5.7 allows Strong. A payer Axyon does not know changes nothing.
 - **A number that looks like ours and is not open** (a slip, or a paid invoice) holds invoices found by amount alone at Possible.
@@ -1863,9 +1862,12 @@ The fix check of 9fc9c29 found five more, each fixed with its input as a test an
 - **N4** a person or a bill number after the word Paystack.
 - **N5** ranking the sets of many clients with equal fees, for 201 amounts: 18.6 seconds before and 1.4 after, on the same machine. Which of several equally good sets is shown can differ from before; the levels and counts do not.
 
-What this costs: a line that names the entry's own client is Strong when that client owes nothing now, because the engine cannot tell whose name it is. So is a Paystack payout with a batch number in the narration that is not in the line's reference column. G2-12 could win both back by passing the entry's client name, and by mapping the number to `references`.
+**Decided: AP-025, item 4 (Ian, 24 Dec 2026).** A payment code found only in the narration is never Certain. It is Strong at most, and a person confirms. This replaces that point of 5.6, and closes the copied M-Pesa code.
 
-**Waiting for Ian**: a code alone in the narration, with nobody named, is still Certain, as 5.6 asks. If a payer copies another payment's M-Pesa code into a bank transfer of the same amount within three days, that link is wrong. The alternative is Strong for every code found only in the narration, at one click each.
+- The rule of N1 (every word explained) no longer decided anything for references, since it only ever held Certain back, so it is gone from there. What still separates Strong from Possible is kept: another client or another open invoice named, a second line or entry, a code whose line was already matched.
+- **Payouts, read the same way.** A payout's proof is Paystack's own figure, not the words, so it can still be Certain. Words can only take away from it, so the rule that every word must be explained stays there. One place let them add: a line saying Paystack stayed Certain although an open invoice was for the same amount. A payer can type that word, so such a line is now Strong.
+- An M-Pesa code that the bank prints in its own reference column counts as a column reference only when it is passed with the scope `mpesa`. G2-12 must do that.
+- What it costs: one click for a bank line that carries a code only in its text, and for a payout with a batch number that is not in the reference column. G2-12 could win the second back by mapping that number to `references`.
 
 ### Still to do
 
