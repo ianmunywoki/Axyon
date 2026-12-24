@@ -44,6 +44,9 @@
   .auth-sheet-3 { animation: auth-settle-3 1300ms cubic-bezier(0.16, 1, 0.3, 1) 210ms backwards, auth-drift-3 6s linear 1700ms infinite; }
   .auth-sheet-4 { animation: auth-settle-4 1300ms cubic-bezier(0.16, 1, 0.3, 1) 280ms backwards, auth-drift-4 6s linear 1700ms infinite; }
 
+  /* Layers of their own, so that drawing the X never repaints the ink it lies on (AuthInk.tsx). */
+  .auth-sheet-ink, .auth-mark { will-change: transform; }
+
   .auth-card { animation: auth-rise 1000ms cubic-bezier(0.16, 1, 0.3, 1) 150ms backwards; }
   .auth-mark-x { stroke-dasharray: 1.2 2; animation: auth-mark-x 800ms cubic-bezier(0.3, 0, 0.2, 1) 250ms backwards; }
   .auth-mark-dot { animation: auth-mark-in 500ms cubic-bezier(0.2, 0, 0, 1) 800ms backwards; }

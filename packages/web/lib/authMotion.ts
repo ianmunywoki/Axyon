@@ -71,7 +71,7 @@ export function startAuthMotion(frame: HTMLElement): () => void {
   const still = window.matchMedia('(prefers-reduced-motion: reduce)');
   const mouse = window.matchMedia('(hover: hover) and (pointer: fine)');
   // The mark first, then outwards.
-  const sheets = [...frame.querySelectorAll<SVGElement>('.auth-sheet')].reverse();
+  const sheets = [...frame.querySelectorAll<HTMLElement>('.auth-sheet')].reverse();
   const echo = frame.querySelector<HTMLElement>('.auth-echo-beat');
   const breath = frame.querySelector<HTMLElement>('.auth-breath');
   const band = frame.querySelector<HTMLElement>('.auth-echo-ripple');

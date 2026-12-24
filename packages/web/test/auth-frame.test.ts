@@ -237,6 +237,14 @@ describe('the sign-in frame: motion says nothing about what is typed or how it w
     expect(back.attrs.size).toBe(0);
   });
 
+  it('what redraws while the X is drawn is never the ink over the light', () => {
+    const ink = markup.match(/<svg class="auth-sheet-ink"[\s\S]*?<\/svg>/g)!;
+    expect(ink).toHaveLength(5);
+    expect(ink.join()).not.toMatch(/auth-mark/);
+    expect(markup.match(/<svg class="auth-mark"[\s\S]*?<\/svg>/g)).toHaveLength(1);
+    expect(motion).toMatch(/\.auth-sheet-ink, \.auth-mark \{ will-change: transform; \}/);
+  });
+
   it('a sheet comes back to where it was', () => {
     const f = dipFrames(0.016);
     expect([f[0]!.scale, f.at(-1)!.scale]).toEqual([1, 1]);

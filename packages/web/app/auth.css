@@ -64,7 +64,8 @@ html:has(.auth), html:has(.auth) body { background: #080d2b; }
 .auth-breath, .auth-lamp { position: absolute; left: 101px; top: 585px; width: 660px; height: 660px; border-radius: 50%; background: radial-gradient(closest-side, rgba(232, 237, 255, 0.95) 0, rgba(232, 237, 255, 0.55) 38%, rgba(232, 237, 255, 0) 100%); opacity: 0.3; }
 .auth-lamp { display: none; } /* moving only */
 .auth-bands { display: none; } /* the light that travels: only auth-motion.css shows it */
-.auth-sheets, .auth-sheet, .auth-page { position: absolute; display: block; }
+.auth-sheets, .auth-sheet, .auth-page, .auth-mark { position: absolute; display: block; }
+.auth-sheet-ink { display: block; }
 .auth-sheets { inset: 0; }
 .auth-page { left: 0; top: 0; }
 .auth-horizon { position: absolute; left: 0; right: 0; top: 1022px; height: 1px; background: linear-gradient(to right, rgba(150, 165, 236, 0.5) 0, rgba(150, 165, 236, 0.5) 551px, rgba(150, 165, 236, 0.16) 1331px); }

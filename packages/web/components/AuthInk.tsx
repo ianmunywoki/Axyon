@@ -37,7 +37,6 @@ const HAZE = [[0, 0.3], [0.12, 0.255], [0.25, 0.2], [0.38, 0.15], [0.5, 0.105], 
 
 function Sheet({ sheet }: { sheet: (typeof SHEETS)[number] }) {
   const [x, y, w, h] = sheet.box.split(' ').map(Number) as [number, number, number, number];
-  const mark = sheet.k === 0;
   const ink = (
     <>
       <path d={sheet.d} fillRule="evenodd" fill={INK} />
@@ -45,31 +44,40 @@ function Sheet({ sheet }: { sheet: (typeof SHEETS)[number] }) {
     </>
   );
   return (
-    <svg
+    <div
       className={`auth-sheet auth-sheet-${sheet.k}`}
-      viewBox={sheet.box}
-      width={w}
-      height={h}
-      focusable="false"
       data-dip={sheet.dip}
-      style={{ left: x, top: y, transformOrigin: sheet.origin, '--lean': sheet.lean } as React.CSSProperties}
+      style={{ left: x, top: y, width: w, height: h, transformOrigin: sheet.origin, '--lean': sheet.lean } as React.CSSProperties}
     >
-      {mark ? (
-        <>
-          <defs>
-            <mask id="auth-fold" maskUnits="userSpaceOnUse" x={x} y={y} width={w} height={h}>
-              <path d={sheet.d} fill="#fff" />
-              <path d={FOLD} transform={MARK_AT} fill="none" stroke="#000" strokeWidth={16} strokeLinecap="round" strokeLinejoin="round" />
-            </mask>
-          </defs>
-          <g mask="url(#auth-fold)">{ink}</g>
-          <g transform={MARK_AT} fill="#f2f3f5">
-            <path className="auth-mark-x" d="M148 8L119.5 46L154 92" pathLength={1} fill="none" stroke="#f2f3f5" strokeWidth={16} strokeLinecap="round" strokeLinejoin="round" />
-            <circle className="auth-mark-dot" cx={81} cy={69} r={6.6} />
-            <path className="auth-mark-dot" d="M71.2 98.6L88.2 98.6Q89.2 98.6 89.8 97.8L98.9 85.7Q99.8 84.5 98.9 83.3L92 74.1Q90.6 72.3 89.2 74.1L71.2 98.6Z" />
-          </g>
-        </>
-      ) : ink}
+      <svg className="auth-sheet-ink" viewBox={sheet.box} width={w} height={h} focusable="false">
+        {sheet.k !== 0 ? ink : (
+          <>
+            <defs>
+              <mask id="auth-fold" maskUnits="userSpaceOnUse" x={x} y={y} width={w} height={h}>
+                <path d={sheet.d} fill="#fff" />
+                <path d={FOLD} transform={MARK_AT} fill="none" stroke="#000" strokeWidth={16} strokeLinecap="round" strokeLinejoin="round" />
+              </mask>
+            </defs>
+            <g mask="url(#auth-fold)">{ink}</g>
+          </>
+        )}
+      </svg>
+      {sheet.k === 0 && <Mark left={220 - x} top={762 - y} />}
+    </div>
+  );
+}
+
+/**
+ * The X, the dot and the slash, lying on the innermost sheet. A layer of its own: drawing the X paints
+ * it again on every frame, and the ink under it must never be repainted, or it can arrive a moment
+ * late and leave the light bare.
+ */
+function Mark({ left, top }: { left: number; top: number }) {
+  return (
+    <svg className="auth-mark" viewBox="0 0 163 100" width={423.8} height={260} focusable="false" fill="#f2f3f5" style={{ left, top }}>
+      <path className="auth-mark-x" d="M148 8L119.5 46L154 92" pathLength={1} fill="none" stroke="#f2f3f5" strokeWidth={16} strokeLinecap="round" strokeLinejoin="round" />
+      <circle className="auth-mark-dot" cx={81} cy={69} r={6.6} />
+      <path className="auth-mark-dot" d="M71.2 98.6L88.2 98.6Q89.2 98.6 89.8 97.8L98.9 85.7Q99.8 84.5 98.9 83.3L92 74.1Q90.6 72.3 89.2 74.1L71.2 98.6Z" />
     </svg>
   );
 }
