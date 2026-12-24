@@ -2040,6 +2040,11 @@ The page that the Gate 2 foundation (22 Dec) left for later: see, add, rename, a
 - **Renaming an added account renames its line in the reports.** Before, the reports kept the name it was first given. The standard accounts' lines keep the chart's own names ("Bank, KES current").
 - **No picture.** It is a short settings list like the other Settings pages. Balances are in Cash flow and at month-end, for people who may see reports.
 
+### Tests and not verified
+
+- New: `money-accounts.test.ts` (5). The access matrix knows the page. 1,571 passed and 16 skipped (the race tests, which need a real PostgreSQL). On PGlite only.
+- The page was opened in Chrome at 1440 and 390 wide, from a production build with sample data, as the Owner (dark mode too), the Accountant and HR: adding, a name already taken, renaming, archiving, a refusal to archive, and bringing back. Not in Safari or Firefox, or on a real phone.
+
 ### Still to do
 
 - **Pull request 73** (Paystack payouts) lets the owner choose the account payouts go to. When both are on main, archiving that account must be refused too, or its payouts can't be booked. One more line in `updateMoneyAccount`.
