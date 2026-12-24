@@ -13,6 +13,7 @@ import { FilesSection } from '@/components/FilesSection';
 import { FileViewer } from '@/components/FileViewer';
 import { Chip } from '@/components/ProjectTabs';
 import { RequestFields, type RequestForm } from '@/components/RequestFields';
+import { useCompany } from '@/components/Shell';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
 import { type Attachment, type AttachmentList, MAX_PER_POST, prepareFile, problemText, uploadFile, viewable } from '@/lib/attachments';
@@ -32,6 +33,7 @@ function PlainText({ text }: { text: string }) {
 
 export default function RequestPage() {
   const { companyId, requestId } = useParams<{ companyId: string; requestId: string }>();
+  const { me } = useCompany();
   const path = `/v1/companies/${companyId}/desk/requests/${requestId}`;
   const { data, error, setData } = useApi<RequestDetail>(path);
   const { data: files, error: filesError, reload: reloadFiles } = useApi<AttachmentList>(`/v1/companies/${companyId}/attachments?on=ticket&id=${requestId}`);
@@ -119,6 +121,12 @@ export default function RequestPage() {
                     {can.removeMessages && !m.removed && <button type="button" className="link-btn" onClick={() => setAsking({ kind: 'remove', message: m })}>Remove</button>}
                   </div>
                   {m.removed ? <p className="small muted" style={{ margin: 0 }}>Removed by {m.removed.by}, {when(m.removed.at)}.</p> : m.body && <PlainText text={m.body} />}
+                  {m.email && !m.removed && (
+                    <p className="small muted" style={{ margin: 0 }}>
+                      {m.email === 'sent' ? 'Emailed' : m.email === 'waiting' ? 'Email waiting to go' : 'Not emailed'}
+                      {m.email === 'waiting' && m.author?.id === me.id && <> · <button type="button" className="link-btn" style={{ padding: 0, fontSize: 'inherit' }} onClick={() => void post(`/messages/${m.id}/cancel-email`, {})}>Don’t send it</button></>}
+                    </p>
+                  )}
                   <FileChips companyId={companyId} files={byMessage.get(m.id) ?? []} onOpen={open} />
                 </li>
               ))}
@@ -219,7 +227,7 @@ function Composer({ companyId, path, emails, onSent, onFiles }: { companyId: str
     setProblem(null);
     setSaved(null);
     try {
-      const sent = await api<RequestDetail & { messageId: string; mail: 'queued' | 'held' | null }>(`${path}/messages`, { method: 'POST', body: { kind, body: text } });
+      const sent = await api<RequestDetail & { messageId: string; mail: 'queued' | 'held' | 'failed' | null }>(`${path}/messages`, { method: 'POST', body: { kind, body: text } });
       onSent(sent);
       if (kind === 'reply') setSaved(mailWords(sent.mail, emails));
       setText('');

@@ -33,6 +33,8 @@ export const SUBJECT_MAX = 200;
 export const TEXT_MAX = 10_000;
 /** Requests one person may raise in an hour. */
 export const REQUESTS_PER_HOUR = 30;
+/** Replies and notes one person may write in an hour (limit_ticket_messages, 0045). */
+export const MESSAGES_PER_HOUR = 200;
 const LIST_LIMIT = 500;
 
 // ------------------------------------------------------------------- input
@@ -171,15 +173,20 @@ export async function assignable(sql: Sql, actor: Actor) {
   return { people: rows };
 }
 
-interface MessageRow { id: string; kind: 'reply' | 'note' | 'client' | 'system'; body: string | null; author_user_id: string | null; author: string | null; created_at: Date; removed_at: Date | null; remover: string | null }
+/** What became of an email, as its writer and the owner may see it. */
+const EMAIL_STATE: Record<string, 'waiting' | 'sent' | 'not_sent'> = { queued: 'waiting', sent: 'sent', held: 'not_sent', failed: 'not_sent', cancelled: 'not_sent' };
+
+interface MessageRow { mail_status: string | null; id: string; kind: 'reply' | 'note' | 'client' | 'system'; body: string | null; author_user_id: string | null; author: string | null; created_at: Date; removed_at: Date | null; remover: string | null }
 interface EventRow { kind: string; field: string | null; from_value: string | null; to_value: string | null; actor_id: string | null; actor: string | null; at: Date }
 
 /** One request with its conversation and what has happened to it. */
 export async function getRequest(sql: Sql, actor: Actor, id: string) {
   const r = await ticketRow(sql, id);
   const { rows: messages } = await sql.query<MessageRow>(
-    `select m.id, m.kind, m.body, m.author_user_id, u.display_name as author, m.created_at, m.removed_at, x.display_name as remover
+    `select m.id, m.kind, m.body, m.author_user_id, u.display_name as author, m.created_at, m.removed_at, x.display_name as remover, o.status as mail_status
        from ticket_messages m left join users u on u.id = m.author_user_id left join users x on x.id = m.removed_by
+       -- The outbox shows each person their own messages, and the owner every one.
+       left join outbound_messages o on o.kind = 'ticket_reply' and o.related_id = m.id
       where m.ticket_id = $1::uuid order by m.created_at, m.id`,
     [r.id],
   );
@@ -220,6 +227,7 @@ export async function getRequest(sql: Sql, actor: Actor, id: string) {
       body: m.body,
       author: m.author_user_id ? { id: m.author_user_id, name: m.author ?? 'Someone who has left' } : null,
       at: iso(m.created_at)!,
+      email: m.mail_status ? EMAIL_STATE[m.mail_status] ?? null : null,
       removed: m.removed_at ? { at: iso(m.removed_at)!, by: m.remover ?? 'Someone who has left' } : null,
     })),
     events: events.map((e) => ({ kind: e.kind, field: e.field, from: e.from_value, to: e.to_value, by: e.actor_id ? (e.actor ?? 'Someone who has left') : null, at: iso(e.at)! })),
@@ -250,13 +258,14 @@ async function checkAssignee(sql: Sql, id: string) {
 
 // ------------------------------------------------------- email and notices
 
-/** Whether an email went into the outbox: `queued`, `held` (email is off, or a limit is reached), or null: the request names nobody with an address. */
-export type RequestMail = 'queued' | 'held' | null;
+/** Whether an email went into the outbox: `queued`, `held` (email is off, or a limit is reached), `failed` (it couldn't be written), or null: the request names nobody with an address. */
+export type RequestMail = 'queued' | 'held' | 'failed' | null;
 
 /**
  * Email a request's contact about what this person has just written: the request, or one reply. The
  * database says to whom and with what words (desk_mail_for, 0044), and takes nothing else; for a staff
- * note it has nothing to say. Needs the company's lock, which the caller already holds.
+ * note it has nothing to say. Needs the company's lock, which the caller already holds. Whatever goes
+ * wrong with the email, what was written is saved.
  */
 async function tellContact(sql: Sql, deps: Deps, kind: 'ticket_received' | 'ticket_reply', id: string): Promise<RequestMail> {
   const type = kind === 'ticket_reply' ? 'ticket_message' : 'ticket';
@@ -264,11 +273,18 @@ async function tellContact(sql: Sql, deps: Deps, kind: 'ticket_received' | 'tick
     `select to_address, to_name, number, title, author, reply from desk_mail_for($1, $2, $3::uuid)`, [kind, type, id]);
   const m = rows[0];
   if (!m) return null;
-  const { status } = await queueMessage(sql, deps, {
-    kind, to: { address: m.to_address, name: m.to_name }, related: { type, id },
-    params: { number: m.number, title: m.title, ...(kind === 'ticket_reply' ? { author: m.author!, reply: m.reply! } : {}) },
-  });
-  return status === 'held' ? 'held' : 'queued';
+  await sql.query('savepoint desk_mail');
+  try {
+    const { status } = await queueMessage(sql, deps, {
+      kind, to: { address: m.to_address, name: m.to_name }, related: { type, id },
+      params: { number: m.number, title: m.title, ...(kind === 'ticket_reply' ? { author: m.author!, reply: m.reply! } : {}) },
+    });
+    await sql.query('release savepoint desk_mail');
+    return status === 'held' ? 'held' : 'queued';
+  } catch {
+    await sql.query('rollback to savepoint desk_mail');
+    return 'failed';
+  }
 }
 
 /** Tell someone a request is now theirs. Nobody is told what they did themselves. */
@@ -423,6 +439,8 @@ export async function addMessage(sql: Sql, deps: Deps, actor: Actor, id: string,
   const body = text(input?.body, 'The message');
   if (!body) throw badRequest('INVALID_MESSAGE', 'Write something first');
   if (r.status === 'closed') throw conflict('REQUEST_CLOSED', `${r.number} is closed and takes no more messages. Raise a new request instead.`);
+  const { rows: lately } = await sql.query<{ n: number }>(`select count(*)::int as n from ticket_messages where author_user_id = $1::uuid and created_at > now() - interval '1 hour'`, [actor.userId]);
+  if (lately[0]!.n >= MESSAGES_PER_HOUR) throw tooMany(`You’ve written ${MESSAGES_PER_HOUR} replies and notes in the last hour, the most one person can. Try again later.`);
   const { rows: [row] } = await sql.query<{ id: string }>(
     `insert into ticket_messages (company_id, ticket_id, kind, body, author_user_id) values ($1::uuid, $2::uuid, $3, $4, $5::uuid) returning id`,
     [actor.companyId, r.id, kind, body, actor.userId],
@@ -432,6 +450,23 @@ export async function addMessage(sql: Sql, deps: Deps, actor: Actor, id: string,
   await audit(sql, actor, kind === 'reply' ? 'request.replied' : 'request.noted', 'ticket', r.id, { number: r.number, messageId });
   const mail = kind === 'reply' && !quiet ? await tellContact(sql, deps, 'ticket_reply', messageId) : null;
   return { messageId, mail, ...(await getRequest(sql, actor, r.id)) };
+}
+
+/** Call off the email of one's own reply while it waits. The reply itself stays. */
+export async function cancelReplyMail(sql: Sql, actor: Actor, id: string, messageId: string) {
+  const r = await ticketRow(sql, id);
+  if (!isUuid(messageId)) throw notFound('That email');
+  const { rows } = await sql.query<{ id: string; status: string; sending: boolean }>(
+    `select o.id, o.status, coalesce(o.claimed_until > now(), false) as sending from outbound_messages o join ticket_messages m on m.id = o.related_id
+      where o.kind = 'ticket_reply' and m.id = $1::uuid and m.ticket_id = $2::uuid and o.created_by = $3::uuid for update of o`, [messageId, r.id, actor.userId]);
+  const o = rows[0];
+  if (!o) throw notFound('That email');
+  if (o.status === 'sent' || o.sending) throw conflict('EMAIL_GONE', 'That email has already gone.');
+  if (o.status !== 'cancelled') {
+    await sql.query(`update outbound_messages set status = 'cancelled' where id = $1::uuid`, [o.id]);
+    await audit(sql, actor, 'request.email_called_off', 'ticket', r.id, { number: r.number, messageId });
+  }
+  return getRequest(sql, actor, r.id);
 }
 
 /** Take a message out of the conversation, and its files with it. Its place, author and time stay. */

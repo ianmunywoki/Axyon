@@ -145,6 +145,8 @@ describe('email to a request’s contact', () => {
         ['\u00a0Duka & "Sons"\t', ' Ann\u3000', '😀'.repeat(100), '  [[axyon:secret]]\r\n\r\n.\r\nدعم '],
         ["O'Duka\nLtd", 'Zoë', 'x'.repeat(200), '\u0085a\u0091b\u2028c'],
         ['D', 'A', '[[axyon:secret]] $& \\1 %', '$& \\1 % “quoted”'],
+        // The mark inside brackets of its own (fix check, F2).
+        ['[[[axyon:secret]]]', '[[[[axyon:secret]]]]', '[[[axyon:secret]]]', '[[[[axyon:secret]]]] and [[axyon:[[axyon:secret]]secret]]'],
       ] as const) {
         await names(trading, person);
         const { request, mail: first } = await raise({ subject });
@@ -194,6 +196,69 @@ describe('email to a request’s contact', () => {
   });
 });
 
+describe('an email that is still waiting', () => {
+  const waiting = async (messageId: string) => (await all(`select to_address, to_name, status from outbound_messages where related_id = $1`, [messageId]))[0];
+  const person = async (name: string, email: string) => {
+    expect((await A.c.post(`${base}/clients/${client}/contacts`, { name, email })).status).toBe(201);
+    return (await all(`select id from client_contacts where name = $1`, [name]))[0].id as string;
+  };
+  const reply = async (contactId: string) => {
+    const { request } = await raise({ contactId });
+    return { request, messageId: (await say(request.id, 'reply', 'Coming')).body.messageId as string };
+  };
+
+  it('follows its contact to a new address, and is called off when they are archived or the request names someone else (F1)', async () => {
+    const k = await person('Mover', 'old@kilima.co.ke');
+    const a = await reply(k);
+    expect((await A.c.put(`${base}/clients/${client}/contacts/${k}`, { name: 'Mover', email: 'new@kilima.co.ke' })).status).toBe(200);
+    expect(await waiting(a.messageId)).toEqual({ to_address: 'new@kilima.co.ke', to_name: 'Mover', status: 'queued' });
+    await runJobBody(kit.deps, mailOutJob);
+    expect(gone.map((m) => m.to.address)).toEqual(['new@kilima.co.ke', 'new@kilima.co.ke']);
+
+    const b = await reply(k);
+    expect((await agent.c.put(`${base}/desk/requests/${b.request.id}`, { contactId: grace })).status).toBe(200);
+    expect((await waiting(b.messageId)).status).toBe('cancelled');
+    // Held while email is off, it is not sent later to someone who has left.
+    await mail('off');
+    const c = await reply(k);
+    expect((await waiting(c.messageId)).status).toBe('held');
+    expect((await A.c.post(`${base}/clients/${client}/contacts/${k}/archive`)).status).toBe(200);
+    expect((await waiting(c.messageId)).status).toBe('cancelled');
+    // One that has gone stays as it was sent.
+    expect((await waiting(a.messageId)).status).toBe('sent');
+    expect(await code(A.userId, (q) => q(`update outbound_messages set desk_contact_id = $1`, [grace]))).toBe('42501');
+  });
+
+  it('is called off by whoever wrote it, and by nobody else but the owner (F5)', async () => {
+    const { request, messageId } = await reply(grace);
+    const path = `${base}/desk/requests/${request.id}/messages/${messageId}/cancel-email`;
+    const other = await member(kit, A.companyId, 'second@duka.example', 'Support agent');
+    expect((await other.c.post(path)).status).toBe(404);
+    expect((await employee.c.post(path)).status).toBe(404);
+    expect(await all(`select status from outbound_messages where related_id = $1`, [messageId])).toEqual([{ status: 'queued' }]);
+    // Calling it off is all: not holding it, and not sending it again.
+    expect(await code(agent.id, (q) => q(`update outbound_messages set status = 'held' where related_id = $1`, [messageId]))).toBe('42501');
+    expect((await agent.c.get(`${base}/desk/requests/${request.id}`)).body.messages[0].email).toBe('waiting');
+    expect((await other.c.get(`${base}/desk/requests/${request.id}`)).body.messages[0].email).toBeNull();
+    const done = await agent.c.post(path);
+    expect(done.body.messages[0]).toMatchObject({ body: 'Coming', email: 'not_sent' });
+    expect(await code(agent.id, (q) => q(`update outbound_messages set status = 'queued' where related_id = $1`, [messageId]))).toBe('42501');
+    const sent = await reply(grace);
+    await runJobBody(kit.deps, mailOutJob);
+    expect((await agent.c.post(`${base}/desk/requests/${sent.request.id}/messages/${sent.messageId}/cancel-email`)).status).toBe(409);
+  });
+
+  it('never costs the reply: one that can’t be made is said, and the words are saved (F2)', async () => {
+    const { request } = await raise();
+    await kit.pg.exec(`alter table outbound_messages add constraint broken check (kind <> 'ticket_reply') not valid`);
+    try {
+      expect((await say(request.id, 'reply', 'Still here')).body).toMatchObject({ mail: 'failed', messages: [{ body: 'Still here', email: null }] });
+    } finally {
+      await kit.pg.exec(`alter table outbound_messages drop constraint broken`);
+    }
+  });
+});
+
 describe('telling someone a request is theirs', () => {
   const told = () => all(`select user_id, kind, params, created_by from notices order by created_at`);
   it('tells whoever is given it, by its number alone, and nobody of what they did themselves', async () => {
@@ -222,5 +287,15 @@ describe('telling someone a request is theirs', () => {
     expect(await giving(employee.id, params)).toBe('42501');
     expect(await giving(pm.id, JSON.stringify({ number: request.number, more: 1 }))).toBe('42501');
     expect(await giving(pm.id, params)).toBeUndefined();
+    // Another change to the request is no reason to say it again, and giving it says it once (F3).
+    expect(await code(agent.id, async (q) => {
+      await q(`update tickets set priority = 'low' where id = $1`, [request.id]);
+      await q(NOTICE, [A.companyId, pm.id, request.id, params]);
+    })).toBe('42501');
+    expect(await code(agent.id, async (q) => {
+      await q(`update tickets set assignee_id = $2 where id = $1`, [request.id, employee.id]);
+      await q(NOTICE, [A.companyId, employee.id, request.id, params]);
+      await q(NOTICE, [A.companyId, employee.id, request.id, params]);
+    })).toBe('23505');
   });
 });

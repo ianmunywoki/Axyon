@@ -384,6 +384,7 @@ describe('the access matrix', () => {
     ['PUT', `/desk/requests/${X}`, 'desk:edit', {}], ['PUT', `/desk/requests/${X}`, { all: ['desk:edit', 'clients:view'] }, { clientId: X }],
     ['POST', `/desk/requests/${X}/status`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/assign`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/merge`, 'desk:edit', {}],
     ['POST', `/desk/requests/${X}/messages/${X}/remove`, 'desk:edit'],
+    ['POST', `/desk/requests/${X}/messages/${X}/cancel-email`, 'member'],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {

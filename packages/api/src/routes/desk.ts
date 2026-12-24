@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import {
-  addMessage, assignable, assignRequest, createRequest, getRequest, listRequests, mergeRequest, moveRequest, removeMessage, seesRequests, updateRequest, type RequestInput,
+  addMessage, assignable, assignRequest, cancelReplyMail, createRequest, getRequest, listRequests, mergeRequest, moveRequest, removeMessage, seesRequests, updateRequest, type RequestInput,
 } from '../services/desk.js';
 import type { Actor } from '../services/permissions.js';
 import { queryText } from '../services/validate.js';
@@ -30,5 +30,6 @@ export function registerDeskRoutes(app: FastifyInstance, deps: Deps, inCompany: 
   app.post(`${one}/assign`, async (req) => inCompany(req, (sql, actor) => assignRequest(sql, actor, id(req), body(req))));
   app.post(`${one}/merge`, async (req) => inCompany(req, (sql, actor) => mergeRequest(sql, actor, id(req), body(req))));
   app.post(`${one}/messages`, async (req, reply) => reply.status(201).send(await inCompany(req, (sql, actor) => addMessage(sql, deps, actor, id(req), body(req)))));
+  app.post(`${one}/messages/:messageId/cancel-email`, async (req) => inCompany(req, (sql, actor) => cancelReplyMail(sql, actor, id(req), param(req, 'messageId'))));
   app.post(`${one}/messages/:messageId/remove`, async (req) => inCompany(req, (sql, actor) => removeMessage(sql, actor, id(req), param(req, 'messageId'))));
 }

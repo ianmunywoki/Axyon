@@ -32,6 +32,8 @@ export interface RequestMessage {
   author: { id: string; name: string } | null;
   at: string;
   removed: { at: string; by: string } | null;
+  /** What became of its email: only for who wrote it, and the owner. */
+  email: 'waiting' | 'sent' | 'not_sent' | null;
 }
 export interface RequestEvent { kind: string; field: string | null; from: string | null; to: string | null; by: string | null; at: string }
 export interface RequestDetail {
@@ -64,9 +66,10 @@ export function moveWords(from: RequestStatus, to: RequestStatus): string {
 }
 
 /** What became of a reply's email, once it is saved. */
-export const mailWords = (mail: 'queued' | 'held' | null, name: string | null) =>
+export const mailWords = (mail: 'queued' | 'held' | 'failed' | null, name: string | null) =>
   mail === 'queued' ? `Saved, and on its way to ${name ?? 'the client'} by email.`
     : mail === 'held' ? 'Saved, but not emailed: email is off, or too many have gone today. Tell the client yourself.'
+      : mail === 'failed' ? 'Saved, but the email couldn’t be made. Tell the client yourself.'
       : 'Saved. There is nobody to email on this request, so tell the client yourself.';
 
 const HOUR = 3_600_000;

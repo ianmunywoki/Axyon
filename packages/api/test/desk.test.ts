@@ -450,6 +450,16 @@ describe('what is written in a request', () => {
     expect((await say(r.id, 'note', 'later')).status).toBe(201);
   });
 
+  it('is held to 200 an hour for each person, by plain SQL too (fix check, F4)', async () => {
+    await kit.pg.query(`update ticket_messages set created_at = created_at - interval '2 hours'`);
+    const r = await raise();
+    await rows(agent().id, `insert into ticket_messages (company_id, ticket_id, kind, body, author_user_id) select $1, $2, 'note', 'n' || i, $3 from generate_series(1, 200) i`, [A.companyId, r.id, agent().id]);
+    expect((await sql(agent().id, insertMessage, [A.companyId, r.id, 'note', 'one more', agent().id]))?.message).toMatch(/200/);
+    expect((await say(r.id, 'note', 'one more')).status).toBe(429);
+    expect((await say(r.id, 'note', 'mine', A)).status).toBe(201);
+    await kit.pg.query(`update ticket_messages set created_at = created_at - interval '2 hours'`);
+  });
+
   it('is removed by desk:edit, once, leaving its place and an event', async () => {
     const r = await raise();
     const { messageId } = (await say(r.id, 'reply', 'Wrong client')).body;
@@ -558,7 +568,7 @@ describe('staff notes never leave', () => {
     // A later part that adds one (the portal) must change this list, and choose by kind when it does.
     const { rows: fns } = await kit.pg.query<{ f: string; definer: boolean }>(
       `select p.proname as f, p.prosecdef as definer from pg_proc p join pg_namespace s on s.oid = p.pronamespace where s.nspname = 'public' and p.prosrc like '%ticket_messages%' order by 1`);
-    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'desk_mail_for', 'guard_desk_mail', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket'].map((f) => ({ f, definer: false })));
+    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'desk_mail_for', 'guard_desk_mail', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket', 'limit_ticket_messages'].map((f) => ({ f, definer: false })));
     const { rows: views } = await kit.pg.query(`select 1 from pg_views where schemaname = 'public' and definition like '%ticket%'`);
     expect(views).toEqual([]);
   });
