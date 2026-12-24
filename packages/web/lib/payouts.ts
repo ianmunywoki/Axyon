@@ -48,8 +48,8 @@ export function disputeWords(d: PayoutDispute): { what: string; next: string } {
     next: !d.waitingForYou
       ? 'You have answered, or Paystack is looking at it. There is nothing to do for now.'
       : d.dueAt
-        ? `Answer it in Paystack by ${moment(d.dueAt)}. After that Paystack may give the money back.`
-        : 'Answer it in Paystack today: it allows 16 hours, and then may give the money back.',
+        ? `Answer it in Paystack by ${moment(d.dueAt)}. If nobody answers in time, Paystack gives the money back.`
+        : 'Answer it in Paystack today: it allows 16 hours, and then gives the money back.',
   };
 }
 

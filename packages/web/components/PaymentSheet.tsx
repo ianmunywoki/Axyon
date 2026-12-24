@@ -30,7 +30,7 @@ const ORDER: Channel[] = ['mpesa', 'bank', 'wise', 'paystack'];
 const REFERENCE = /^[A-Z0-9][A-Z0-9 ./_#:-]{2,99}$/;
 const typed = (minor: number) => `${Math.floor(minor / 100).toLocaleString('en-KE')}${minor % 100 ? `.${String(minor % 100).padStart(2, '0')}` : ''}`;
 /** A random UUID (version 4) for each submission. */
-function newKey(): string {
+export function newKey(): string {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   const b = crypto.getRandomValues(new Uint8Array(16));
   b[6] = (b[6]! & 0x0f) | 0x40;

@@ -25,3 +25,8 @@
 .po-pick label:hover { background: var(--surface); }
 .po-pick label:has(input:disabled) { cursor: default; color: var(--ink-muted); }
 .po-pick .po-pick-end { text-align: right; }
+
+/* The date that opens a payout's payments: a button that reads as the table's text. */
+.po-open { padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.po-open:hover { text-decoration: underline; }
+.po-open:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }

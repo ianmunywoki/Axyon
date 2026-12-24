@@ -4,6 +4,7 @@ import { Landmark } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
+import { newKey } from '@/components/PaymentSheet';
 import { api, ApiError, signInRedirect, type PayoutList } from '@/lib/api';
 import { formatDate, parseMoney, todayIso } from '@/lib/money';
 import { kes } from '@/lib/moneyIn';
@@ -21,7 +22,7 @@ export function PayoutSheet({ companyId, list, onClose, onRecorded }: { companyI
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
   const today = todayIso();
-  const [requestKey] = useState(() => crypto.randomUUID());
+  const [requestKey] = useState(newKey);
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(today);
   const [account, setAccount] = useState(list.payoutAccount?.id ?? list.accounts[0]?.id ?? '');

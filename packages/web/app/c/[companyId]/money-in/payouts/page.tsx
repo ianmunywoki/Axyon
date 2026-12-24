@@ -164,7 +164,7 @@ function Tables({ list, linked, base, onRecord }: { list: PayoutList; linked: Re
                     <Fragment key={p.id}>
                       <tr className={p.payments ? 'link' : undefined} data-hot={hover === p.id || undefined} onClick={() => show(p)}
                         onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(p.id); }} onPointerLeave={() => setHover(null)}>
-                        <td>{p.payments ? <button type="button" className="link-button" aria-label={`Show the ${plural(p.payments, 'payment')} in the payout of ${formatDate(p.date)}`} onClick={(e) => { e.stopPropagation(); show(p); }}>{formatDate(p.date)}</button> : formatDate(p.date)}
+                        <td>{p.payments ? <button type="button" className="po-open" aria-label={`Show the ${plural(p.payments, 'payment')} in the payout of ${formatDate(p.date)}`} onClick={(e) => { e.stopPropagation(); show(p); }}>{formatDate(p.date)}</button> : formatDate(p.date)}
                           {p.entryDate && p.entryDate !== p.date && <span className="small muted" style={{ display: 'block' }}>in the books {formatDate(p.entryDate)}</span>}</td>
                         <td className="mono">{p.reference ?? '–'}{p.byHand && <span className="small muted" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>recorded by {p.byHand}</span>}</td>
                         <td className="num">{p.payments || '–'}</td>

@@ -462,8 +462,8 @@ describe('the banking permission', () => {
 
   it('offers only what Axyon checks today in the role editor, and keeps the rest as it is', async () => {
     const roles = (await o.c.get(`${o.base}/roles`)).body;
-    expect(roles.editable.banking).toEqual(['view']);
-    // The owner's own role may be given banking:view, and nothing banking beyond it yet.
+    expect(roles.editable.banking).toEqual(['view', 'edit']);
+    // The owner's own role may be given what is built (edit: recording a Paystack payout, G2-04), and not yet approving.
     expect((await o.c.post(`${o.base}/roles`, { name: 'Bank reader', grants: ['banking:view'] })).status).toBe(201);
     expect((await o.c.post(`${o.base}/roles`, { name: 'Bank approver', grants: ['banking:view', 'banking:approve'] })).status).toBe(400);
   });
