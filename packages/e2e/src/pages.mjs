@@ -47,6 +47,7 @@ const RECORDS = {
   '/people/payroll/[runId]/payslips/[lineId]': ['payroll:view', (i) => i.run && i.line && [i.run, i.line]],
   '/people/me/payslips/[lineId]': ['people:me', (i) => i.ownLine],
   '/help-desk/[requestId]': ['desk:see', (i) => i.request],
+  '/documents/templates/[templateId]': ['documents:view', (i) => i.template],
   '/assets/[assetId]': ['assets:view', (i) => i.asset],
   '/assets/[assetId]/label': ['assets:view', (i) => i.asset],
 };
@@ -112,7 +113,7 @@ export function tabsOf(name, can) {
     Stock: ['stock', 'stockReceive', 'stockCounts', 'stockMovements', 'stockLocations'],
     People: ['employees', 'leave', 'payroll', 'myRecord'],
     Projects: ['projects', 'tasks', 'timesheet'],
-    Documents: ['documents', 'library', 'keepingFiles'],
+    Documents: ['documents', 'library', 'templates', 'keepingFiles'],
     Assets: ['assets', 'equipment', 'vehicles', 'depreciation', 'assetTax'],
     Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsPayments', 'settingsEtims'],
   }[name];
@@ -155,6 +156,7 @@ export async function findIds(owner, sessions, base) {
     project: need((await get(owner, '/projects'))[0], 'project').id,
     asset: need((await get(owner, '/assets')).assets[0], 'asset').id,
     employee: kevin.id,
+    template: need((await get(owner, '/doc-templates')).templates[0], 'template').id,
     run: run.id,
     line: need(lines.find((l) => l.employeeId === kevin.id), 'payslip').id,
     order: await goods('/purchase-orders', 'orders'),

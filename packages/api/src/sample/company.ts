@@ -21,6 +21,7 @@ import { addDays, kenyaDate } from '../services/validate.js';
 import { addContactSamples } from './contacts.js';
 import { addDeskSamples } from './desk.js';
 import { addDocumentSamples } from './documents.js';
+import { addTemplateSamples } from './templates.js';
 import { SeedStop, actIn, assertSeedAllowed, sampleUser, type Owner, type SeedContext } from './kit.js';
 import { addModuleSamples } from './modules.js';
 import { addNoticeSamples } from './notices.js';
@@ -132,6 +133,7 @@ async function topUps(ctx: SeedContext, sampleCompany: boolean, opts: SeedOption
   added.push(...(await addModuleSamples(ctx)));
   if (await addDeskSamples(ctx)) added.push('a dozen requests at the help desk');
   if (await addDocumentSamples(ctx)) added.push('a library, and papers on clients and invoices');
+  if (await addTemplateSamples(ctx)) added.push('templates, and a proposal made from one');
   if (await addRecentActivity(ctx)) added.push('recent invoices, payments, quotes, bills and a credit note');
   added.push(...(await addWave1Samples(ctx, { goods: Boolean(opts.goods) })));
   return added;

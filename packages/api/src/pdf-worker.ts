@@ -40,7 +40,8 @@ export interface DrawInput {
 }
 export type DrawOutput =
   | { ok: true; pdf: Uint8Array; pages: number }
-  | { ok: false; reason: 'too_long' | 'letterhead' }
+  | { ok: false; reason: 'too_long' }
+  | { ok: false; reason: 'letterhead' }
   | { ok: false; reason: 'letters'; letters: string[] };
 
 const MM = 72 / 25.4;

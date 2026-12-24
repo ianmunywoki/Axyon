@@ -191,6 +191,7 @@ const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).
 /** The document as it would be made now: checked, filled in and frozen, but not yet drawn. */
 async function prepare(sql: Sql, deps: Deps, actor: Actor, input: MakeInput) {
   assertCan(actor, 'documents', 'create');
+  if (!input.templateId) throw badRequest('TEMPLATE_NEEDED', 'Choose a template');
   const t = await templateRow(sql, input.templateId);
   if (t.status === 'archived') throw conflict('TEMPLATE_ARCHIVED', 'This template is put away. Choose another, or bring it back first.');
   const s = await readSources(sql, actor, t, input);

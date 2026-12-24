@@ -1,6 +1,6 @@
 'use client';
 
-import { Pencil, Plus } from 'lucide-react';
+import { LayoutTemplate, Pencil, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useMemo, useRef, useState } from 'react';
@@ -73,7 +73,10 @@ export default function ProjectPage() {
         {back}
         <div className="row-between">
           <h1 className="title">{p.name}</h1>
-          {can('projects:edit') && !editing && <button className="btn btn-ghost" onClick={() => setEditing(true)}><Pencil size={16} aria-hidden /> Edit</button>}
+          <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+            {can('documents:create') && !editing && <Link className="btn btn-ghost" href={`/c/${companyId}/documents/new?project=${projectId}`}><LayoutTemplate size={16} aria-hidden /> Make a document</Link>}
+            {can('projects:edit') && !editing && <button className="btn btn-ghost" onClick={() => setEditing(true)}><Pencil size={16} aria-hidden /> Edit</button>}
+          </div>
         </div>
         <div className="row" style={{ gap: 10 }}>
           <span className="code">{p.code}</span>

@@ -6,7 +6,7 @@ import {
   SquareKanban, Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
 import { Armchair, CalendarClock, CalendarDays, Car, ClipboardCheck, ClipboardList, Coins, FolderKanban, HandCoins, ListChecks, MapPin, Package, PackageCheck, PackagePlus, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
-import { Files, Library, LifeBuoy, LockKeyhole, MessageSquarePlus } from 'lucide-react';
+import { Files, LayoutTemplate, Library, LifeBuoy, LockKeyhole, MessageSquarePlus } from 'lucide-react';
 import { File as FileGeneric, FileSpreadsheet, Mail, Presentation } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -150,6 +150,7 @@ const GO: CommandDef[] = [
   { title: 'Help desk', context: 'Clients’ requests', icon: LifeBuoy, ...page('helpDesk'), words: ['requests', 'my requests', 'tickets', 'support', 'issues', 'problems', 'service desk'], primary: true },
   { title: 'Documents', context: 'Every file you can see', icon: Files, ...page('documents'), words: ['files', 'attachments', 'papers', 'uploads', 'all files'], primary: true },
   { title: 'Library', context: 'Documents', icon: Library, ...page('library'), words: ['company files', 'policies', 'folders', 'shared files', 'documents'] },
+  { title: 'Templates', context: 'Documents', icon: LayoutTemplate, ...page('templates'), words: ['proposals', 'contracts', 'agreements', 'nda', 'letters', 'documents'] },
   { title: 'Keeping files', context: 'Documents', icon: LockKeyhole, ...page('keepingFiles'), words: ['retention', 'how long', 'legal hold', 'years', 'records', 'documents'] },
   { title: 'People', context: 'Employees', icon: Contact, ...page('employees'), words: ['employees', 'staff', 'hr', 'team', 'records'], primary: true },
   { title: 'Leave', context: 'People', icon: CalendarDays, ...page('leave'), words: ['holiday', 'annual leave', 'sick leave', 'time off', 'absence', 'hr'] },
@@ -205,6 +206,7 @@ const CREATE: CommandDef[] = [
   { title: 'New purchase order', context: 'Spend', icon: ClipboardList, ...page('newPurchaseOrder'), words: ['raise an order', 'order goods', 'po', 'lpo', 'buy'] },
   { title: 'New item', context: 'Stock', icon: PackagePlus, ...page('newStockItem'), words: ['add item', 'add goods', 'product', 'sku', 'stock'] },
   { title: 'New asset', context: 'Assets', icon: Armchair, ...page('newAsset'), words: ['add asset', 'make this an asset', 'capitalise', 'equipment', 'register'] },
+  { title: 'Make a document', context: 'Documents', icon: FilePen, ...page('newDocument'), words: ['new document', 'write a proposal', 'new contract', 'new nda', 'new letter', 'from a template'] },
   { title: 'New request', context: 'Help desk', icon: MessageSquarePlus, ...page('newRequest'), words: ['raise a request', 'log a ticket', 'new ticket', 'support', 'report a problem', 'issue'] },
   { title: 'New project', context: 'Projects', icon: FolderKanban, path: '/projects/new', perm: 'projects:create', words: ['add project', 'create project', 'job'] },
   { title: 'New employee', context: 'People', icon: UserRoundPlus, ...page('newEmployee'), words: ['add employee', 'hire', 'new staff', 'onboard'] },

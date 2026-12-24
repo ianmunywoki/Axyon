@@ -254,6 +254,8 @@ describe('sample data (npm run dev:seed)', () => {
     expect([await n(pg, `${docs} and in_library`, companyId), await n(pg, `${docs} and version_no > 1`, companyId), await n(pg, `${docs} and client_id is not null`, companyId)]).toEqual([11, 3, 5]);
     expect(await n(pg, `${docs} and invoice_id is not null and retention_kind = 'tax_record' and retention_until > current_date + 2500`, companyId)).toBe(2);
     expect(await n(pg, `${docs} and retention_kind = 'contract' and retention_until is null`, companyId)).toBe(1);
+    // Axyon's four starting templates, and one proposal made from a quote and filed on it.
+    expect([await n(pg, `from doc_templates where company_id = $1`, companyId), await n(pg, `from generated_documents g join attachments a on a.id = g.attachment_id where g.company_id = $1 and a.quote_id = g.quote_id and not g.unreviewed`, companyId)]).toEqual([4, 1]);
 
     const before = await everything(pg, companyId);
     const second = await seedSample(pg, deps);
