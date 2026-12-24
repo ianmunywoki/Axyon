@@ -2058,7 +2058,7 @@ The API failed after about 7,400 requests in development. The question was wheth
 
 ### Tests
 
-New: `rate-limiter.test.ts` (9), `deploy-memory.test.ts` (7, which hold the guide's sums to the compose file), and one more in `server-startup.test.ts`. Counts are in the commit that closes this part.
+New: `rate-limiter.test.ts` (9), `deploy-memory.test.ts` (7, which hold the guide's sums to the compose file), and one more in `server-startup.test.ts`. Counts: 1,566 passed and 16 skipped (the race tests, which need a real PostgreSQL and did not run here) before; 1,583 and 16 after. Typecheck, build and gitleaks pass.
 
 ### Not verified
 
