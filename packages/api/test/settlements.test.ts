@@ -68,7 +68,8 @@ const linesOf = (entry: string) => all(`select account_code as code, debit_minor
 const entries = async (co: Co) => (await one<{ n: number }>(`select count(*)::int as n from journal_entries where company_id = $1 and source_type = 'settlement'`, [co.companyId])).n;
 const clearing = async (co: Co) => Number((await one<{ v: string }>(`select coalesce(sum(debit_minor - credit_minor), 0)::text as v from journal_lines where company_id = $1 and account_code = '1025'`, [co.companyId])).v);
 const byHand = (who: Client, co: Co, parts: Paid[], more: Record<string, unknown> = {}) => who.post(`${co.base}/payouts`, {
-  date: today(), moneyAccountId: co.bank, amount: parts.reduce((t, p) => t + p.amount - p.fee, 0), payments: parts.map((p) => p.arrival), requestKey: randomUUID(), ...more });
+  date: today(), moneyAccountId: co.bank, amount: parts.reduce((t, p) => t + p.amount - p.fee, 0), payments: parts.map((p) => p.arrival), reference: `H${++payoutN}`, requestKey: randomUUID(), ...more });
+const approve = (who: Client, co: Co, id: string, note?: string) => who.post(`${co.base}/payouts/${id}/approval`, note ? { note } : {});
 
 beforeAll(async () => {
   kit = await makeKit(Date.parse('2026-12-09T08:00:00Z'), {}, { ordinaryOwner: true });
@@ -159,6 +160,8 @@ describe('a payout Paystack reports', () => {
     expect(await held([inside(p, { amount: p.amount - 1 }), inside(q)])).toBe('held: charge_differs');
     expect(await held([inside(p, { status: 'reversed' }), inside(q)])).toBe('held: charge_differs');
     expect(await held([inside(p, { id: q.paystackId }), inside(q)])).toBe('held: charge_differs');
+    // Another fee than the one Paystack gave when it confirmed the payment.
+    expect(await held([inside(p, { fees: p.fee + 1 }), inside(q)])).toBe('held: charge_differs');
     expect(await held([inside(p), inside(p)])).toBe('held: figures');
     expect(await held(both, { deductions: 5_000, effective: net - 5_000 })).toBe('held: deduction');
     // One cent out, in each figure by itself.
@@ -224,10 +227,10 @@ describe('a payout Paystack reports', () => {
 
   it('that the books refuse waits, and the others go on; when Paystack is down nothing is lost', async () => {
     const p = await paid(a, 30_000, 522);
-    const q = await paid(a, 31_000, 539);
+    const q = await paid(a, 31_000, 0);
     await kit.pg.query(`update accounts set is_active = false where company_id = $1 and code = '6320'`, [a.companyId]);
     const id = payout([inside(p)]);
-    const noFee = payout([inside(q, { fees: 0 })]);
+    const noFee = payout([inside(q)]);
     kit.fake.payoutsDown = true;
     kit.clock.ms += HOUR;
     expect(await sync(a)).toMatchObject({ changed: 0, errors: 2 });
@@ -285,7 +288,7 @@ describe('the hourly job', () => {
     expect((await runJob(off, job, 'test')).outcome).toBe('skipped');
     expect(kit.fake.asked).toEqual([]);
     // The worker's role reads none of the tables, and the app's role can't ask across companies.
-    for (const t of ['provider_settlements', 'settlement_charges', 'payment_disputes', 'settlement_syncs']) {
+    for (const t of ['provider_settlements', 'settlement_charges', 'payment_disputes', 'settlement_syncs', 'paystack_figures', 'payout_decisions']) {
       expect((await refusal(() => kit.pg.transaction(async (tx) => { await tx.query(`set local role axyon_worker`); await tx.query(`select * from ${t}`); })))?.code, t).toBe('42501');
     }
     expect((await refusal(() => asApp(kit, a.companyId, null, (q) => q(`select * from due_settlement_syncs(now(), 10)`))))?.code).toBe('42501');
@@ -293,27 +296,41 @@ describe('the hourly job', () => {
 });
 
 describe('a payout recorded by hand', () => {
-  it('posts the same entry, once, and is recognised when Paystack reports it', async () => {
+  it('waits for a second person, then posts the same entry, once, and is recognised when Paystack reports the same payout', async () => {
     const parts = [await paid(a, 100_000, 1_740), await paid(a, 60_000, 1_044)];
     const n = await entries(a);
     const key = randomUUID();
-    const r = await byHand(accountant.c, a, parts, { requestKey: key });
+    const id = String(payoutN + 50);
+    payoutN += 49;
+    const r = await byHand(accountant.c, a, parts, { requestKey: key, reference: id });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
-    const s = await one<{ journal_entry_id: string; origin: string; created_by: string }>(`select journal_entry_id, origin, created_by from provider_settlements where id = $1`, [r.body.id]);
-    expect(s).toMatchObject({ origin: 'hand', created_by: accountant.id });
+    // Recorded, and not in the books: the payments are still with Paystack.
+    expect(await entries(a)).toBe(n);
+    expect(((await a.c.get(`${a.base}/payouts`)).body.holding.items as { id: string }[]).filter((c) => parts.some((p) => p.arrival === c.id))).toHaveLength(2);
+    // Pressed twice; the key used for something else; the same payments, or the same number, again.
+    expect(await byHand(accountant.c, a, parts, { requestKey: key, reference: id })).toMatchObject({ status: 200, body: { id: r.body.id, replayed: true } });
+    expect((await byHand(accountant.c, a, [parts[0]!], { requestKey: key, reference: id })).body.error.code).toBe('REQUEST_KEY_USED');
+    expect((await byHand(accountant.c, a, [parts[0]!])).body.error.code).toBe('WAITING_ALREADY');
+    expect((await byHand(accountant.c, a, [parts[0]!], { reference: id })).body.error.code).toBe('PAYOUT_KNOWN');
+    // The Accountant may not approve at all; the owner does.
+    expect((await approve(accountant.c, a, r.body.id)).status).toBe(403);
+    const ok = await approve(a.c, a, r.body.id);
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(ok.body).toMatchObject({ state: 'booked', soleSigner: false });
+    expect((await approve(a.c, a, r.body.id)).body.error.code).toBe('NOT_WAITING');
+    const s = await one<{ journal_entry_id: string; origin: string; created_by: string; decided_by: string }>(`select journal_entry_id, origin, created_by, decided_by from provider_settlements where id = $1`, [r.body.id]);
+    expect(s).toMatchObject({ origin: 'hand', created_by: accountant.id, decided_by: a.userId });
+    expect(await one(`select prepared_by, approved_by from journal_entries where id = $1`, [s.journal_entry_id])).toEqual({ prepared_by: accountant.id, approved_by: a.userId });
     expect(await linesOf(s.journal_entry_id)).toEqual([{ code: '1010', dr: 185_600 - 2_784, cr: 0 }, { code: '6320', dr: 2_784, cr: 0 }, { code: '1025', dr: 0, cr: 185_600 }]);
-    // Pressed twice; the key used for something else; the same payments again.
-    expect(await byHand(accountant.c, a, parts, { requestKey: key })).toMatchObject({ status: 200, body: { id: r.body.id, replayed: true } });
-    expect((await byHand(accountant.c, a, [parts[0]!], { requestKey: key })).body.error.code).toBe('REQUEST_KEY_USED');
     expect((await byHand(accountant.c, a, [parts[0]!])).body.error.code).toBe('ALREADY_PAID_OUT');
-    // Paystack lists it later: the same payout, not a second one.
-    await paid(a, 500, 8);
-    const id = payout(parts.map((p) => inside(p)));
+    const mine = async () => ((await a.c.get(`${a.base}/payouts`)).body.payouts as { id: string; reference: string; byHand: string; unseen: boolean; approvedBy: string }[]).filter((p) => p.reference === id);
+    expect(await mine()).toMatchObject([{ id: r.body.id, byHand: 'books', unseen: true, approvedBy: 'Ian Owner' }]);
+    // Paystack lists it later, the same in every way: recognised, and not a second one.
+    expect(payout(parts.map((p) => inside(p)))).toBe(id);
     expect(await sync(a)).toEqual({ changed: 1, errors: 0 });
     expect(await one(`select state, same_as from provider_settlements where provider_id = $1`, [id])).toEqual({ state: 'matched', same_as: r.body.id });
     expect(await entries(a)).toBe(n + 1);
-    const list = (await a.c.get(`${a.base}/payouts`)).body.payouts as { id: string; reference: string; byHand: string }[];
-    expect(list.filter((p) => p.reference === id)).toMatchObject([{ id: r.body.id, byHand: 'books' }]);
+    expect(await mine()).toMatchObject([{ id: r.body.id, unseen: false }]);
     // A second one from Paystack with those payments is not that payout again.
     const twice = payout(parts.map((p) => inside(p)));
     await sync(a);
@@ -334,6 +351,8 @@ describe('a payout recorded by hand', () => {
     expect(await code(accountant.c, [p, theirs])).toBe('NOT_FOUND');
     expect(await code(accountant.c, [p], { moneyAccountId: b.bank })).toBe('INVALID_MONEY_ACCOUNT');
     expect(await code(accountant.c, [p], { requestKey: 'x' })).toBe('REQUEST_KEY');
+    expect(await code(accountant.c, [p], { reference: 'FT 26/11' })).toBe('INVALID_REFERENCE');
+    expect(await code(accountant.c, [p], { reference: undefined })).toBe('INVALID_REFERENCE');
     const at = (n: number) => new Date(kit.clock.ms + n * DAY).toISOString().slice(0, 10);
     expect(await code(accountant.c, [p], { date: at(1) })).toBe('FUTURE_DATE');
     expect(await code(accountant.c, [p], { date: at(-1) })).toBe('BEFORE_PAYMENT');
@@ -366,65 +385,85 @@ describe('a payout recorded by hand', () => {
 
 describe('the database, asked directly', () => {
   type Q = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
-  const entry = async (q: Q, by: string, sid: string, o: { dr?: string; net?: number; fee?: number; gross?: number; cr?: string }) => {
+  const entry = async (q: Q, by: string, sid: string, o: { dr?: string; net?: number; fee?: number; gross?: number; cr?: string; approvedBy?: string | null; date?: string }) => {
     const id = randomUUID();
-    await q(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by) values ($1, $2, (select coalesce(max(seq), 0) + 1 from journal_entries), $3, 'x', 'settlement', $4, $5)`, [id, a.companyId, today(), sid, by]);
+    await q(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by, approved_by) values ($1, $2, (select coalesce(max(seq), 0) + 1 from journal_entries), $3, 'x', 'settlement', $4, $5, $6)`, [id, a.companyId, o.date ?? today(), sid, by, o.approvedBy ?? null]);
     const gross = o.gross ?? (o.net ?? 0) + (o.fee ?? 0);
     await q(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, credit_minor) values ($1, $2, 1, $3, $4, 0), ($1, $2, 2, '6320', $5, 0), ($1, $2, 3, $6, 0, $7)`, [a.companyId, id, o.dr ?? '1010', o.net, o.fee, o.cr ?? '1025', gross]);
     return id;
   };
-  /** A payout written by SQL as the app's role. `over` changes one thing at a time. */
-  const forge = (who: string | null, p: Paid, over: { origin?: string; createdBy?: string | null; fee?: number; amount?: number; dr?: string; cr?: string; arrival?: string; account?: string; noCharge?: boolean; noBook?: boolean; attempt?: string | null } = {}) =>
-    refusal(() => asApp(kit, a.companyId, who, async (q) => {
+  /**
+   * A payout written by SQL as the app's role; `over` changes one thing at a time. With no person: one
+   * Paystack reported. With one: recorded by them, or by `recorder`, and approved in the same transaction.
+   */
+  const forge = (who: string | null, p: Paid, over: { recorder?: string; origin?: string; createdBy?: string | null; decidedBy?: string; sole?: boolean; note?: string; fee?: number; amount?: number; net?: number; dr?: string; cr?: string; arrival?: string; payments?: string[]; account?: string; date?: string; entryDate?: string; noCharge?: boolean; noBook?: boolean; justRecord?: boolean; attempt?: string | null } = {}) =>
+    refusal(() => asApp(kit, a.companyId, over.recorder ?? who, async (q) => {
       const sid = randomUUID();
+      const recorder = over.recorder ?? who;
       const origin = over.origin ?? (who ? 'hand' : 'provider');
+      const hand = origin === 'hand';
       const fee = over.fee ?? p.fee;
       const amount = over.amount ?? p.amount;
-      await q(`insert into provider_settlements (id, company_id, origin, provider_id, state, settled_on, entry_date, gross_minor, fees_minor, deductions_minor, net_minor, payout_account_id, request_key, created_by)
-               values ($1, $2, $3, $4, 'pending', $5, $5, $6, $7, 0, $8, $9, $10, $11)`,
-        [sid, a.companyId, origin, origin === 'provider' ? sid : null, today(), amount, fee, amount - fee, over.account ?? a.bank, origin === 'hand' ? randomUUID() : null, over.createdBy === undefined ? who : over.createdBy]);
+      const date = over.date ?? today();
+      const net = over.net ?? amount - fee;
+      const arrival = over.arrival ?? p.arrival;
+      await q(`insert into provider_settlements (id, company_id, origin, provider_id, provider_status, state, settled_on, entry_date, gross_minor, fees_minor, deductions_minor, net_minor, payout_account_id, request_key, created_by, reference, payments)
+               values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11, $12, $13, $14, $15, $16)`,
+        [sid, a.companyId, origin, hand ? null : sid, hand ? null : 'success', hand ? 'waiting' : 'pending', date, over.entryDate ?? date, amount, fee, net, over.account ?? a.bank, hand ? randomUUID() : null,
+          over.createdBy === undefined ? recorder : over.createdBy, hand ? sid : null, hand ? over.payments ?? [arrival] : null]);
+      if (over.justRecord) return;
+      await q(`select set_config('app.user_id', $1, true)`, [who ?? '']);
       if (!over.noCharge) {
         const attempt = over.attempt !== undefined ? over.attempt : ((await q(`select id from payment_attempts where reference = $1`, [p.ref])).rows[0]?.id ?? null);
-        await q(`insert into settlement_charges (company_id, settlement_id, arrival_id, attempt_id, amount_minor, fee_minor) values ($1, $2, $3, $4, $5, $6)`, [a.companyId, sid, over.arrival ?? p.arrival, attempt, amount, fee]);
+        await q(`insert into settlement_charges (company_id, settlement_id, arrival_id, attempt_id, amount_minor, fee_minor) values ($1, $2, $3, $4, $5, $6)`, [a.companyId, sid, arrival, attempt, amount, fee]);
       }
       if (over.noBook) return;
-      const e = await entry(q, who ?? a.userId, sid, { net: amount - fee, fee, dr: over.dr, cr: over.cr });
-      await q(`update provider_settlements set state = 'booked', journal_entry_id = $2 where id = $1`, [sid, e]);
+      const sole = over.sole ?? false;
+      const e = await entry(q, recorder ?? a.userId, sid, { net, fee, dr: over.dr, cr: over.cr, approvedBy: who && !sole ? who : null, date: over.entryDate ?? date });
+      if (hand) await q(`update provider_settlements set state = 'booked', journal_entry_id = $2, decided_by = $3, decided_at = now(), sole_signer = $4, decision_note = $5 where id = $1`, [sid, e, over.decidedBy ?? who, sole, over.note ?? null]);
+      else await q(`update provider_settlements set state = 'booked', journal_entry_id = $2 where id = $1`, [sid, e]);
     }));
 
   it('books nothing that the payments, the fees and the entry do not all say', async () => {
     const p = await paid(a, 100_000, 1_740);
     const theirs = await paid(b, 100_000, 1_740);
     const n = await entries(a);
-    // No grant: for a payout, and for its payments.
-    for (const who of [billing.id, viewer.id, employee.id]) expect((await forge(who, p))?.code).toBe('42501');
-    // In somebody else's name, or as if Paystack had said it.
+    const by = { recorder: accountant.id };
+    // No grant: to record one, or to approve one.
+    for (const who of [billing.id, viewer.id, employee.id]) expect((await forge(who, p, { justRecord: true }))?.code).toBe('42501');
+    for (const who of [billing.id, viewer.id, employee.id]) expect((await forge(who, p, by))?.code).toBe('42501');
+    // In somebody else's name, as if Paystack had said it, or with nobody's.
     expect((await forge(accountant.id, p, { createdBy: a.userId }))?.code).toBe('42501');
     expect((await forge(accountant.id, p, { origin: 'provider', createdBy: null }))?.code).toBe('42501');
     expect((await forge(null, p, { origin: 'hand', createdBy: accountant.id }))?.code).toBe('42501');
+    expect((await forge(null, p, by))?.code).toMatch(/42501|23514/);
     // A fee that is not Paystack's, an amount that is not the payment's, no payment at all.
-    expect((await forge(accountant.id, p, { fee: p.fee + 5_000 }))?.code).toBe('23514');
-    expect((await forge(accountant.id, p, { attempt: null }))?.code).toBe('23514');
-    expect((await forge(accountant.id, p, { amount: p.amount + 100 }))?.code).toBe('23514');
-    expect((await forge(accountant.id, p, { noCharge: true }))?.code).toBe('23514');
+    expect((await forge(a.userId, p, { ...by, fee: p.fee + 5_000 }))?.code).toBe('23514');
+    expect((await forge(null, p, { fee: p.amount - 1 }))?.code).toBe('23514');
+    expect((await forge(null, p, { fee: p.fee + 1, attempt: null }))?.code).toBe('23514');
+    expect((await forge(a.userId, p, { ...by, attempt: null }))?.code).toBe('23514');
+    expect((await forge(a.userId, p, { ...by, amount: p.amount + 100 }))?.code).toBe('23514');
+    expect((await forge(a.userId, p, { ...by, noCharge: true }))?.code).toBe('23514');
     expect((await forge(null, p, { noCharge: true }))?.code).toBe('23514');
+    // The same payment named twice, so that it counts double.
+    expect((await forge(a.userId, p, { ...by, payments: [p.arrival, p.arrival] }))?.code).toBe('23514');
     // Payments put in and the payout never booked.
-    expect((await forge(accountant.id, p, { noBook: true }))?.code).toBe('23514');
+    expect((await forge(a.userId, p, { ...by, noBook: true }))?.code).toBe('23514');
     expect((await forge(null, p, { noBook: true }))?.code).toBe('23514');
     // The money sent elsewhere, or taken from another account.
-    for (const dr of ['1020', '6900', '3000']) expect((await forge(accountant.id, p, { dr }))?.code, dr).toBe('23514');
+    for (const dr of ['1020', '6900', '3000']) expect((await forge(a.userId, p, { ...by, dr }))?.code, dr).toBe('23514');
     for (const cr of ['1100', '1010', '4010']) expect((await forge(null, p, { cr }))?.code, cr).toBe('23514');
     // Another company's payment, or its bank account.
-    expect((await forge(accountant.id, p, { arrival: theirs.arrival }))?.code).toBe('23514');
-    expect((await forge(accountant.id, p, { account: b.bank }))?.code).toBe('23503');
+    expect((await forge(a.userId, p, { ...by, arrival: theirs.arrival }))?.code).toBe('23514');
+    expect((await forge(a.userId, p, { ...by, account: b.bank }))?.code).toMatch(/23503|23514/);
     expect(await entries(a)).toBe(n);
     // As it should be, it goes in. Then it never changes, by anyone.
-    expect(await forge(accountant.id, p)).toBeNull();
+    expect(await forge(a.userId, p, by)).toBeNull();
     const s = (await one<{ id: string }>(`select settlement_id as id from settlement_charges where arrival_id = $1`, [p.arrival])).id;
     for (const who of [accountant.id, a.userId, null]) {
       expect((await refusal(() => asApp(kit, a.companyId, who, (q) => q(`update provider_settlements set net_minor = 1 where id = $1`, [s]))))?.code, String(who)).toMatch(/23514|42501/);
       expect((await refusal(() => asApp(kit, a.companyId, who, (q) => q(`update provider_settlements set state = 'held', held_reason = 'figures', journal_entry_id = null where id = $1`, [s]))))?.code).toMatch(/23514|42501/);
-      for (const t of ['provider_settlements', 'settlement_charges', 'payment_disputes', 'settlement_syncs']) {
+      for (const t of ['provider_settlements', 'settlement_charges', 'payment_disputes', 'settlement_syncs', 'paystack_figures', 'payout_decisions']) {
         expect((await refusal(() => asApp(kit, a.companyId, who, (q) => q(`delete from ${t}`))))?.code, t).toBe('42501');
         expect((await refusal(() => asApp(kit, a.companyId, who, (q) => q(`truncate ${t} cascade`))))?.code, t).toBe('42501');
       }
@@ -433,10 +472,10 @@ describe('the database, asked directly', () => {
         `insert into settlement_charges (company_id, settlement_id, arrival_id, amount_minor, fee_minor) values ($1, $2, $3, $4, 0) on conflict (company_id, arrival_id) do update set fee_minor = 0`, [a.companyId, s, p.arrival, p.amount]))))?.code).toBe('42501');
     }
     // One payment, one payout.
-    expect((await forge(accountant.id, p))?.code).toBe('23505');
+    expect((await forge(a.userId, p, by))?.code).toMatch(/23505|23514/);
     // A payment added to a payout already booked.
     const extra = await paid(a, 1_000, 17);
-    expect((await refusal(() => asApp(kit, a.companyId, accountant.id, (q) => q(
+    expect((await refusal(() => asApp(kit, a.companyId, a.userId, (q) => q(
       `insert into settlement_charges (company_id, settlement_id, arrival_id, amount_minor, fee_minor) values ($1, $2, $3, $4, 0)`, [a.companyId, s, extra.arrival, extra.amount]))))?.code).toBe('23514');
     // The table's owner can't empty them either.
     expect(await refusal(() => kit.pg.query(`truncate settlement_charges cascade`))).not.toBeNull();

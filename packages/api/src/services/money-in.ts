@@ -118,8 +118,8 @@ async function receiptRow(sql: Sql, id: string, forUpdate = false): Promise<Rece
             i.gross_minor::text as gross_minor, i.client, i.client_details, i.issuer_details as invoice_issuer, i.letterhead_id as invoice_letterhead,
             exists (select 1 from payment_attempts a where a.receipt_id = r.id and a.status = 'succeeded') as online,
             exists (select 1 from wht_certificates w where w.receipt_id = r.id) as certificate, r.arrival_id,
-            coalesce(c.fee_minor::text, (select case when a.detail->>'fees' ~ '^[0-9]{1,15}$' then a.detail->>'fees' end from arrival_evidence x join payment_attempts a on a.id = x.attempt_id
-                                          where x.arrival_id = r.arrival_id and a.provider = 'paystack' limit 1)) as paystack_fee,
+            coalesce(c.fee_minor::text, (select f.fee_minor::text from arrival_evidence x join paystack_figures f on f.attempt_id = x.attempt_id and f.company_id = x.company_id
+                                          where x.arrival_id = r.arrival_id and x.kind = 'provider' limit 1)) as paystack_fee,
             s.settled_on::text as paid_out_on, pm.name as paid_out_to
        from receipts r join invoices i on i.id = r.invoice_id
        left join settlement_charges c on c.arrival_id = r.arrival_id

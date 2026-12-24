@@ -484,14 +484,20 @@ export async function paystackWebhook(deps: Deps, hookId: string, raw: Buffer, h
     });
   }
   // A client's bank questions a payment. Reminders and the outcome come under their own names, so
-  // each is taken as a reason to ask Paystack again, which costs one question and posts nothing.
+  // each is taken as a reason to ask Paystack again, which posts nothing. The same message sent again
+  // costs one question in five minutes at most, and none once Paystack has said it is resolved.
   if (DISPUTE_EVENTS.has(name)) {
-    deps.later(async () => {
-      const outcome = await disputeFromPaystack(deps, companyId, data.id);
-      await inCompany(deps, companyId, (sql) => sql.query(
-        `update payment_events set processed_at = now(), outcome = $2 where provider = 'paystack' and event_key = $1`, [key, outcome],
-      ));
-    });
+    const ask = await inCompany(deps, companyId, async (sql) => (await sql.query(
+      `update payment_events set processed_at = now() where provider = 'paystack' and event_key = $1
+          and (processed_at is null or processed_at < now() - interval '5 minutes') and outcome is distinct from 'dispute resolved' returning id`, [key])).rows.length > 0);
+    if (ask) {
+      deps.later(async () => {
+        const outcome = await disputeFromPaystack(deps, companyId, data.id);
+        await inCompany(deps, companyId, (sql) => sql.query(
+          `update payment_events set processed_at = now(), outcome = $2 where provider = 'paystack' and event_key = $1`, [key, outcome],
+        ));
+      });
+    }
   }
   return 200;
 }
@@ -887,6 +893,8 @@ async function settle(
           where id = $1::uuid`,
         [attemptId, applied > 0 ? receiptId : null, p.reference, JSON.stringify({ ...p.detail, applied, excess })],
       );
+      // What Paystack said, its fee above all, kept once where nobody can change it (0046).
+      if (p.channel === 'paystack') await keepPaystackFigures(sql, companyId, attemptId, p.amount, p.detail);
       await auditSystem(sql, null, 'payment.online_received', 'invoice', inv.id, { invoice: inv.number, channel: p.channel, amount: p.amount, applied, excess, reference: p.reference, arrival: arrivalId });
       return 'succeeded';
     });
@@ -904,6 +912,15 @@ async function settle(
     await review(deps, companyId, attemptId, { reason: 'could not be posted', error: err instanceof Error ? err.message.slice(0, 200) : 'unknown' });
     return 'needs_review';
   }
+}
+
+async function keepPaystackFigures(sql: Sql, companyId: string, attemptId: string, amount: number, detail: Record<string, unknown>) {
+  const fee = detail.fees;
+  const id = detail.paystackId;
+  await sql.query(
+    `insert into paystack_figures (attempt_id, company_id, provider_id, amount_minor, fee_minor) values ($1::uuid, $2::uuid, $3, $4::bigint, $5::bigint)`,
+    [attemptId, companyId, typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : null, amount,
+      typeof fee === 'number' && Number.isSafeInteger(fee) && fee >= 0 && fee <= amount ? fee : null]);
 }
 
 /** Online payments that need a person: amounts that didn't match, or a payment recorded twice. */
@@ -973,7 +990,7 @@ export async function sweepAttempt(deps: Deps, companyId: string, attemptId: str
       await auditSystem(sql, null, 'payment.swept', 'payment_attempt', a.id, { provider: a.provider, from: a.status, to: after });
     } else {
       // Touched, so the attempts least recently looked at come first next time.
-      await sql.query(`update payment_attempts set detail = detail || $2::jsonb, updated_at = now() where id = $1::uuid`, [a.id, JSON.stringify({ sweptAt: deps.now().toISOString() })]);
+      await sql.query(`update payment_attempts set detail = detail || $2::jsonb, updated_at = now() where id = $1::uuid and status <> 'succeeded'`, [a.id, JSON.stringify({ sweptAt: deps.now().toISOString() })]);
     }
   });
   return { before: a.status, after };
