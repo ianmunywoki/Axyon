@@ -116,8 +116,8 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   settings: ['edit'],
   users: ['view', 'create', 'edit', 'delete'],
   controls: ['edit', 'approve'],
-  // Importing and matching statements, and checking against the bank, are offered as they are built.
-  banking: ['view'],
+  // Edit: recording a Paystack payout by hand (G2-04). Importing statements, and checking against the bank, are offered as they are built.
+  banking: ['view', 'edit'],
   inventory: ['view', 'create', 'edit', 'approve'],
   purchasing: ['view', 'create', 'approve'],
   assets: ['view', 'create', 'edit', 'approve'],
@@ -127,7 +127,7 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
 };
 
 /** Held by standard roles but checked nowhere yet. Kept as they are when the owner edits a role. */
-export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit', 'banking:create', 'banking:edit'];
+export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit', 'banking:create'];
 
 /**
  * Pairs of grants that let one person do both sides of a job (separation of duties). `stopped`: Axyon

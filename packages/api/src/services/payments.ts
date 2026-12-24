@@ -10,6 +10,7 @@ import { moneyAccountFor } from './money-accounts.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { isUuid, kenyaDate, optionalText } from './validate.js';
+import { disputeFromPaystack } from './settlements.js';
 import { runJobBody, type DueItem, type JobResult, type JobSpec, type RunBudget } from '../worker.js';
 
 // Clients paying an invoice online, from their document link: Paystack (cards, M-Pesa through
@@ -39,6 +40,7 @@ const MPESA_FINAL_CODES = new Set(['1', '17', '1019', '1025', '1032', '1037', '2
 const RECEIPT_WAIT_MS = 120_000;
 // A webhook already handled with one of these outcomes is not handled again when it is resent.
 const FINAL_OUTCOMES = new Set(['succeeded', 'needs_review', 'resolved', 'dismissed', 'failed', 'expired', 'no matching payment']);
+const DISPUTE_EVENTS = new Set(['charge.dispute.create', 'charge.dispute.remind', 'charge.dispute.resolve']);
 // An attempt a person has dealt with, or that was posted: nothing automatic changes it again.
 const SETTLED = new Set(['succeeded', 'needs_review', 'resolved', 'dismissed']);
 
@@ -70,6 +72,7 @@ interface SettingsRow {
   mpesa_secret_sealed: string | null;
   mpesa_passkey_sealed: string | null;
   mpesa_key_last4: string | null;
+  paystack_payout_account: string | null;
 }
 
 async function settingsRow(sql: Sql): Promise<SettingsRow | null> {
@@ -91,6 +94,8 @@ export async function getPaymentSettings(sql: Sql, deps: Deps, actor: Actor) {
     return { available, canEdit: false, paystack: { enabled: available && !!s?.paystack_enabled }, mpesa: { enabled: available && !!s?.mpesa_enabled } };
   }
   const https = deps.publicUrl.startsWith('https://');
+  // Where Paystack may pay out: the company's bank and M-Pesa accounts in use (settlements.ts).
+  const { rows: accounts } = await sql.query<{ id: string; name: string }>(`select id, name from money_accounts where kind in ('bank', 'mpesa') and archived_at is null order by ledger_account`);
   return {
     available,
     canEdit: true,
@@ -103,6 +108,8 @@ export async function getPaymentSettings(sql: Sql, deps: Deps, actor: Actor) {
       secretLast4: s?.paystack_secret_last4 ?? null,
       hasSigningSecret: !!s?.paystack_signing_sealed,
       webhookUrl: s ? `${deps.publicUrl}/v1/webhooks/paystack/${s.hook_id}` : null,
+      payoutAccountId: accounts.some((a) => a.id === s?.paystack_payout_account) ? s!.paystack_payout_account : null,
+      payoutAccounts: accounts,
     },
     mpesa: {
       enabled: available && !!s?.mpesa_enabled,
@@ -443,7 +450,9 @@ export async function paystackWebhook(deps: Deps, hookId: string, raw: Buffer, h
   }
   const name = String(event.event ?? '').slice(0, 60);
   const data = event.data && typeof event.data === 'object' ? event.data : {};
-  const reference = typeof data.reference === 'string' ? data.reference : '';
+  // A dispute names the payment it is about inside `transaction`.
+  const about = data.transaction && typeof data.transaction === 'object' ? (data.transaction as Record<string, unknown>).reference : undefined;
+  const reference = typeof data.reference === 'string' ? data.reference : typeof about === 'string' ? about.slice(0, 100) : '';
   const key = `${name}:${String(data.id ?? reference).slice(0, 100)}`;
   // Kept as evidence, without the payer's card, email or phone.
   const kept = {
@@ -469,6 +478,16 @@ export async function paystackWebhook(deps: Deps, hookId: string, raw: Buffer, h
         `select id from payment_attempts where reference = $1 and provider = 'paystack'`, [reference],
       )).rows[0]);
       const outcome = a ? await confirmPaystack(deps, companyId, a.id) : 'no matching payment';
+      await inCompany(deps, companyId, (sql) => sql.query(
+        `update payment_events set processed_at = now(), outcome = $2 where provider = 'paystack' and event_key = $1`, [key, outcome],
+      ));
+    });
+  }
+  // A client's bank questions a payment. Reminders and the outcome come under their own names, so
+  // each is taken as a reason to ask Paystack again, which costs one question and posts nothing.
+  if (DISPUTE_EVENTS.has(name)) {
+    deps.later(async () => {
+      const outcome = await disputeFromPaystack(deps, companyId, data.id);
       await inCompany(deps, companyId, (sql) => sql.query(
         `update payment_events set processed_at = now(), outcome = $2 where provider = 'paystack' and event_key = $1`, [key, outcome],
       ));

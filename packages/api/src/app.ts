@@ -35,6 +35,7 @@ import { registerRoleRoutes } from './routes/roles.js';
 import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
 import { registerEtimsRoutes } from './routes/etims.js';
 import { registerBankingRoutes } from './routes/banking.js';
+import { registerPayoutRoutes } from './routes/payouts.js';
 import { registerStockRoutes } from './routes/stock.js';
 import { registerAssetRoutes } from './routes/assets.js';
 import { registerMessageRoutes } from './routes/messages.js';
@@ -272,6 +273,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     // The database's own brand-control check (see migrations/0004) refused the change.
     if (pgCode(err) === '42501') {
       return reply.status(403).send({ error: { code: 'FORBIDDEN', message: 'Your role does not allow this' } });
+    }
+    // The database (0046): a payment Paystack has paid out stays as it is.
+    if (pgCode(err) === 'P0046') {
+      return reply.status(409).send({ error: { code: 'PAID_OUT', message: 'Paystack has already paid this payment out to your account, so it can’t be changed. Nothing was changed.' } });
     }
     const status = (err as { statusCode?: number }).statusCode;
     if (status === 413) {
@@ -947,6 +952,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   // eTIMS through KRA (routes/etims.ts).
   registerEtimsRoutes(app, deps, inCompany);
   registerBankingRoutes(app, deps, inCompany);
+  registerPayoutRoutes(app, deps, inCompany);
   registerStockRoutes(app, deps, inCompany);
   registerAssetRoutes(app, deps, inCompany);
   // Settings › Email and the notices on Home (routes/messages.ts).
