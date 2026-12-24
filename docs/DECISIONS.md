@@ -1424,7 +1424,7 @@ One security review of the joined branch at 369a877 (22 Dec 2026): no Critical, 
 - **N2 (opened by the M2 fix).** One document KRA kept answering "try again" to held a company's whole queue, and "Send now" put every document off by a day. A failure is now its own document's: it keeps its own next try and the pass goes on. Only when KRA gives no answer at all does the pass end, for that run only. A document that never gets an answer goes after the others. "Send now" tries every queued document once and lengthens nobody's wait: only the worker's own tries set the back-off.
 - **N3.** Companies take turns: each gets an even share of a run, longest-waiting first.
 - **N6.** A claim is cut to five minutes by the database's clock instead of being refused when the API's clock runs ahead. Recording what KRA accepted refuses nothing: who may send is checked before sending.
-- **N4, the owner's dead end after L6.** Ian approved the way out on 23 Dec 2026 (approval AP-019): the registered owner may approve the match of a bill they recorded themselves only while no other active person holds `purchasing:approve`, with a note, recorded and shown as approved by one signer. Where another approver exists the owner is refused like anyone.
+- **N4, the owner's dead end after L6.** Ian approved the way out on 23 Dec 2026 (approval AP-020; first cited here, and still in a comment in `0028_stock.sql`, as AP-019, which is a different approval: merged migrations are not edited, so read that comment as AP-020): the registered owner may approve the match of a bill they recorded themselves only while no other active person holds `purchasing:approve`, with a note, recorded and shown as approved by one signer. Where another approver exists the owner is refused like anyone.
 - **L8.** As above: the name was not enough, so the seed now goes by who made the company.
 - The second review's own checks ran on PostgreSQL 16.16 set up like production. The follow-up's tests ran the same way once, and on PGlite.
 
@@ -1442,7 +1442,7 @@ Done differently from the review's suggestion:
 
 ### For Ian
 
-- **A bill you record yourself that differs from its order needs a second approver (L6), unless you are the only person who could approve it (AP-019, approved 23 Dec 2026).** Then you approve it alone, with a note, and it is kept as approved by one signer. Once anyone else may approve orders, that person must.
+- **A bill you record yourself that differs from its order needs a second approver (L6), unless you are the only person who could approve it (AP-020, approved 23 Dec 2026).** Then you approve it alone, with a note, and it is kept as approved by one signer. Once anyone else may approve orders, that person must.
 - **Someone who only sees assets no longer creates the standard categories (L1).** If a Viewer opens the register before anyone who keeps it, they see an empty list until the Accountant or you open it once.
 - Depreciation is never posted by itself. Axyon reminds whoever may run it, on Home, once a month has ended.
 - An invoice with goods on it waits for eTIMS until the goods have KRA codes. Nothing is guessed for them.
@@ -1455,7 +1455,7 @@ Done differently from the review's suggestion:
 - **No call was made to KRA**, Paystack or Safaricom. KRA is a function in the joined test.
 - **The `bootstrap.sql` command in DEPLOY.md was not run** against a real container. It is written from reading the file and the compose set-up.
 - **Money from selling an asset** goes to the bank or M-Pesa account by journal (source `asset`), with no receipt and so no arrival. 0027's guards cover receipts and client credits, and are not broken by it, but that money is not yet in Money in's record of what arrived.
-- The security design of the joined branch was reviewed once, and the fix commits a second time (Review and fixes, above). The follow-up to the second review (N1 to N6, AP-019, L8) has not been reviewed.
+- The security design of the joined branch was reviewed once, and the fix commits a second time (Review and fixes, above). The follow-up to the second review (N1 to N6, AP-020, L8) has not been reviewed.
 - Whether the real KRA ever answers one document "try again" every time, or times out on one, is not known: KRA has never been called. N2's handling is tested against a made-up KRA.
 - The review ran on PostgreSQL 16. The fixes ran on PGlite, and once on a scratch PostgreSQL 16 set up like production (schema owned by a role that is not a superuser, the API on its own login). PostgreSQL 17 runs only the race tests, in CI.
 - M2 was found by reading and is tested on a test clock with a made-up KRA. No real slow provider was used.
@@ -1480,6 +1480,109 @@ Collected from the five parts, without repeats. What this joining did is left ou
   - Approving a purchase order or a count names the version the approver saw. Today a draft changed between reading and approving is approved as changed; the last changer is on record and can't be the approver.
   - A process killed while the seed has the books open leaves them open (L8). Development only; the unlock is in the audit log.
 - **Running it**: PostgreSQL 17 for the whole suite, not only the races. A browser pass over every new page. The CI database image is pinned by hand to the one `deploy/docker-compose.yml` uses: move both together. Theo closes Dependabot's pull requests 40 to 45 once this is merged (41 only in part: PGlite is held).
+
+## 2026-12-23 · W2-00 shared ground
+
+The first part of wave 2 (design, section 2.3). Migration 0030. Every other wave 2 part starts from it. Built on `axyon/w2-ground-pre`, from wave 1's head, before wave 1 merged.
+
+### The plan (written before the code)
+
+**Tables**
+- `client_contacts` (new): company, client (composite key), name (1 to 120), email (lower case, optional), phone, job title, `is_primary`, `gets` (a set from `quotes`, `invoices`, `statements`, `tickets`), `archived_at`, `created_by`, times. One live primary for each client. No email twice among a client's live contacts.
+- `attachments` gains `client_id`, `invoice_id`, `quote_id`, `bill_id`, `supplier_id` (composite keys), `ticket_id` and `ticket_message_id` (columns only: SD-1 adds the keys with its tables) and `in_library`. A file hangs on exactly one of the eleven records, or is in the library.
+- `journal_entries_source_type_check`: wave 1's 20 values and `fx_revaluation`; `SourceType` the same.
+- The approval limit keys are **not** touched here: branch `axyon/controls-pre` owns them.
+
+**Guards and grants**
+- `client_contacts`: row-level security enabled and forced, `company_isolation`; `axyon_app` may select, insert, and update only the columns that change. No delete, and `TRUNCATE` refused.
+- `guard_client_contact`: adding needs `clients:create`, as oneself; changing needs `clients:edit`; whose record it is never changes; an archived contact never changes; making someone the main contact, or choosing what they get, needs `clients:edit`, except for the contact the mirror writes for a client created in the same transaction.
+- `keep_primary_contact`: choosing a new main contact steps the old one down in the same statement; the main contact can't be archived while the client has other people.
+- **The mirror is in the database, both ways**: `clients.contact_name`, `email` and `phone` follow the main contact, and editing them on the client changes the main contact. So the client form, an import, a converted lead and the seed all keep working, and none can drift.
+- `attachment_parent_visible`, `_addable`, `_editable` take every parent; the three policies use them. The old four-parent versions go. `guard_attachment_update` is re-created once: as before, and the record a file is on never changes.
+
+| File on | See | Add | Remove |
+| --- | --- | --- | --- |
+| Client | `clients:view` | `clients:edit` | whoever added it, or `clients:edit` |
+| Invoice, quote | `invoices:view` | `invoices:create` | whoever added it, or `invoices:edit` |
+| Bill, supplier | `bills:view` | `bills:create` | whoever added it, or `bills:edit` |
+| Ticket, ticket message | nobody until SD-1 | nobody until SD-1 | nobody until SD-1 |
+| Library | `documents:view` | `documents:create` | `documents:edit`: nobody holds these until DOC-1 |
+
+**Routes** (under `/v1/companies/:companyId`)
+
+| Route | `assertCan` |
+| --- | --- |
+| `GET /clients/:clientId/contacts` | `clients:view` |
+| `POST /clients/:clientId/contacts` | `clients:create` (and `clients:edit` to make them the main contact or choose what they get) |
+| `PUT /clients/:clientId/contacts/:contactId` | `clients:edit` |
+| `POST /clients/:clientId/contacts/:contactId/primary` | `clients:edit` |
+| `POST /clients/:clientId/contacts/:contactId/archive` | `clients:edit` |
+| `GET`, `POST /attachments` with `on` = client, invoice, quote, bill, supplier | as the table above |
+
+**Backfill**: one main contact for each client with a contact name or an email, FORCE on `clients` lifted inside the transaction as 0024 does, no temporary table. With an email and no name, the contact carries the client's own name and the client's `contact_name` stays empty, so nothing printed changes. A check stops the migration if any such client ends without its main contact.
+
+### What was built
+
+- **People at a client.** The "People" card on the client page: name, job title, email, phone, what they get, and which one is the main contact. Add, change, make main contact, archive. Each change is in the audit log.
+- **Files** on the client, invoice, quote, bill and supplier pages, with the same card as projects and deals. The command bar finds them and opens the record. The three limits (10 MB a file, 250 MB a person a day, 2 GB a company) count them like any other file.
+- **Journal source types**: 21 values in the check and in `SourceType`. Nothing posts `fx_revaluation`.
+- **Sample data**: two or three people at each of the sample company's twelve clients, added once.
+
+### Decided while building
+
+- **The mirror is a pair of database triggers, not code in the API.** Four places write clients today (the form, the import, a converted lead, the seed). One rule in the database covers them all, and any part that comes later.
+- **What the main contact gets, to start**: quotes, invoices and statements, which is what the client's one contact is sent today. Support requests are left off. Anyone added starts with nothing ticked. Nothing reads `gets` yet.
+- **A client with only a phone number gets no contact**, as the design says. Their first person takes that number unless given another, so it is not lost.
+- **The main contact is archived last.** While the client has others, someone else is chosen first. When the only person is archived, the client's contact name, email and phone go empty with them; the page says so before it happens.
+- **Archived is final.** Someone who comes back is added again, and the old row stays as the record.
+- **Someone who may add clients but not edit them** (Billing, Sales) can add people, who get nothing until someone who edits clients says so. They can't choose the main contact or what anyone gets, because both decide where a client's papers go. The contact that comes with a client they create is its main contact.
+- **A client's email can't be set to one that another of its people already has**: Axyon says who has it, and to make them the main contact.
+- **`PUT /clients/:id` now holds the client's row while it reads and writes it**, so saving the form can't write over a main contact chosen at the same moment.
+- **A file on a client, invoice, quote, bill or supplier is posted at once.** Drafts stay for comments and notes; the check on the table now names the three records that take them.
+- **The guard on files also refuses moving a file to another record**, though no role may write those columns today. SD-1 and DOC-1 will add grants near them.
+
+### Review and fixes
+
+One independent security review at dab322d (23 Dec 2026): no Critical, no High, 1 Medium, 8 Low; "merge after M1". A commit for each fix (M1 and L1 share one), each with a test that failed before it (`w2-ground-review.test.ts`, `upgrade-w2-ground.test.ts`, the web's `contacts.test.ts`). Migration 0030 was changed in place, before any merge.
+
+- **M1, what people get.** Someone who adds clients but can't edit them could add any address to an existing client and tick everything. The API and the database now refuse any `gets` from them. The audit log keeps the email and phone of a person added, and of both people when the main contact changes.
+- **L1, the "new client" exception** is now only the mirror's own row, for a client created in the same transaction.
+- **L3, emails.** The database takes one plain address, in lower case, by the rule the API uses. That rule (`EMAIL`) is stricter than it was: commas, semicolons, quotes and angle brackets are refused everywhere it is used (clients, their people, imports, leads, employees, invitations). An older client email that is not one plain address stays on the client, its contact starts without one, and the migration says how many. `npm run migrate` now prints a migration's warnings.
+- **L5, a client with no readable name** gets a main contact called "Main contact", and the migration says how many.
+- **L6, clearing clears.** Clearing the contact's name on the client archives that person as they were. An email left behind stays the client's, under the client's own name, and gets what it got before. With name and email both cleared, nobody is the main contact, and the client's other people stay.
+- **L7, an old form.** The client form sends only what was changed, and what it was opened with. If the main contact has changed since, a change to the contact, email or phone is refused, and the message says to open the client again. A caller that doesn't say what it read is taken at its word, as before.
+- **L2, L4 and L8** change no behaviour: see For Ian and Still to do.
+
+### Different from the design, section 2.3
+
+- The approval limit keys, their defaults, page and tests are left to `axyon/controls-pre` (decided 23 Dec).
+- The race-test CI job (C7) already exists. This part adds one file to it, `contacts.race.test.ts`.
+
+### Tests
+
+New: `w2-ground.test.ts` (people and files, by role, in the API and by direct SQL as the app role, and across companies), `upgrade-w2-ground.test.ts` (the backfill and its count check on a database at 0029, as an ordinary owner), `contacts.race.test.ts` (real PostgreSQL only). Extended: `upgrade-backfill.test.ts` (0030 changes no grant and no limit key), the access matrix (every new route and every new kind of file), `sample-data.test.ts`, the web's attachments test. In `attachments.test.ts`, the example of a record that takes no files was an invoice, which now does; it is a receipt now.
+
+The full suite runs in CI on the pull request's head, with the race tests on PostgreSQL 17 there. The fix check of the review's fixes found one regression (N1: clearing the email of a main contact who goes by the client's own name answered 404, and by direct SQL archived that person). It is fixed: the "clearing clears" branch of `mirror_client_to_contact` runs only for a change made on the client itself, and `w2-ground-review.test.ts` holds the case.
+
+### For Ian
+
+- **Billing and Sales can add people to a client, but not choose the main contact or what anyone is sent.** Only someone who may edit clients can (you and the Accountant to start with), because the main contact's email is where invoices go.
+- **Anyone who sees an invoice, bill or client sees the files on it.** The Accountant and the Viewer see all three. The Project manager and Sales also see and download every client's files, and so does Billing, with those on invoices and quotes. Purchases sees those on bills and suppliers. Something only you should see does not belong there.
+
+### Not verified
+
+- Nothing was opened in a browser. The pages typecheck and build.
+- PostgreSQL 17 has not run this. On a scratch PostgreSQL 16, migration 0030 ran over 300 clients as an ordinary owner with no TEMP right, and the race tests passed. Everything else ran on PGlite.
+
+### Still to do
+
+- **The `clients` table has no permission guard in the database** (found by the review, older than this part). By direct SQL as the app role, a Viewer or an Employee can rename a client, change its payment terms and withholding flags, and add a client: proven. The API refuses all of it. It is taken up as its own security change: an audit that every table the app role can write has a permission guard, with a test that lists the tables.
+- **L2: `client_contacts` can be read in the database by every member of the company**, like `clients` today. The API asks for `clients:view`. Both tables should be settled together, in that same change.
+- **L4: the library is closed only because nobody holds a `documents` grant yet.** The grants table takes any area's name, so the owner could give one by direct SQL (the API refuses it). DOC-1 must close it properly when it adds the area.
+- **FX-4**, the part that first posts `fx_revaluation`, registers its rule with the ledger guard being built on `axyon/controls-pre` (its heading here will be "Adding a journal source type").
+- **SD-1** adds the foreign keys for `ticket_id` and `ticket_message_id`, their lines in the three `attachment_parent_*` functions (which say no until then), and decides how a file waits as a draft on a ticket.
+- **DOC-1** adds the `documents` area, the library's pages, `library` to the API's list of what a file can be on, and re-creates `guard_attachment_update` next.
+- Bringing in more than one contact for each client from a file; one place to see every file under a client (its invoices' and quotes' files are on their own pages).
 
 ## 2026-12-23 · G2-11 the matching engine
 
