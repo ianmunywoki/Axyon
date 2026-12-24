@@ -2401,13 +2401,14 @@ The first part of foreign currencies (waves 2 and 3 design, 3.5). Migration `005
 | Enter today's first rate | `invoices:create` or `payments:create` |
 | Correct a day's rate | The same, and the company's owner or someone with `journals:approve`. A note |
 | Enter the first rate of an earlier day | As a correction: it moves the rate of up to five days after it |
-| The first rate ever, or one over 20% from any day within 30 days | The company's owner, typed twice when over 20% |
-| Over 5% from the nearest earlier or later day | Typed twice |
+| The first rate ever, one over 20% from anything it is compared with, or a past day's with no earlier day before it | The company's owner, typed twice when over 20% |
+| Over 5% from the day's own first or current rate, or the nearest earlier or later day's | Typed twice |
 
 - **`invoices:edit` does not correct a rate** (must 1). It is a sales right, the Accountant holds it with the rights to use the rate, and an owner giving it could not know that it re-rates the books. `journals:approve` is the right that already signs, as second person, journals that touch money. The test is in one place, `fx_may_correct_rate()`, and the API asks that function.
 - Never an AI agent.
-- **5% and 20% are one formula, in whole numbers, in the API and the database**: `|new − ref| × 100 > 5 × ref` is over 5% (and 20 the same). Exactly 5% is not over 5%. The other days are what a rate is compared with, never the version it replaces, so a rate can't be walked up in small corrections.
-- **The journal yardstick is the same formula**: a dollar line's KES cents × 1,000,000 against its dollar cents × the day's rate in millionths. Over 20%, or with no rate, only the owner posts it, and only straight away.
+- **5% and 20% are one formula, in whole numbers, in the API and the database**: `|new − ref| × 100 > 5 × ref` is over 5% (and 20 the same). Exactly 5% is not over 5%. What it is compared with is `fx_rate_compared`, asked by both; see "Review and fixes".
+- **A journal's dollars are at the day's rate**: the line's shillings are its dollars × the rate, within one cent. At any other value, or with no rate, only the owner posts it, and only straight away (what dollars already held are carried at).
+- **Whoever entered any version of the rate a journal is judged by does not approve it.** The registered owner may only while no other active person could, with a note, and it is marked `rate_sole_signer`.
 - `cbk` means the Central Bank's rate for the day as the person read it, as invoices use the word already. It is refused for a Saturday or Sunday: the bank publishes none. `fx_rate_for` answers with Friday's.
 
 **`fx_rate_for(currency, date)`** gives the rate in force: the day's, or the newest from up to five days before, or no row. It names its company itself and answers nothing when none is set. It returns the row (id, date, version, rate), so a document can point at it.
@@ -2417,7 +2418,7 @@ The first part of foreign currencies (waves 2 and 3 design, 3.5). Migration `005
 **Which line, and which entry, may carry dollars**
 - A dollar account's line must, in that account's currency, archived or not. Receivables and payables may (FX-2 opens it). Nothing else does. The guard holds for every role and fails closed: a writer who can't see the company's money accounts is refused. **A later migration that writes journal lines as an ordinary schema owner lifts FORCE on `money_accounts` first, as 0024 does.**
 - An entry may carry them when its source type has a `journal_fx_rule_<source type>` made by the schema's owner. Here: `journal` and `reversal`.
-- `journal`: on the company's own live dollar accounts alone, never on 1100 or 2000; above zero; near the day's rate; one way only on each account; and between dollar accounts alone, the same dollars out and in. An approved request is posted with the dollars asked for.
+- `journal`: on the company's own live dollar accounts alone, never on 1100 or 2000; above zero; at the day's rate; one way only on each account; and where some dollars leave and some arrive, the same dollars, whatever else is in the entry. An approved request is posted with the dollars asked for.
 - `reversal`: the exact mirror, dollars included. Also on an archived account by this guard, and with USD off.
 
 **A dollar account has a ledger account of its own that never had a line**, so its dollars are whole from the first. A bank takes 1015, or the next free of 1011 to 1014 and 1016 to 1019. Wise takes 1036 to 1039. **1035 stays the KES Wise account**: payments post KES there, and an account keeps one currency for life, for every role.
@@ -2465,14 +2466,29 @@ What those parts owe this one:
 
 ### Tests
 
-- `fx.test.ts` (21, through the API), `fx-guard.test.ts` (30, direct SQL as the app's role, a test for each must), `fx.race.test.ts` (8, PostgreSQL), `upgrade-fx.test.ts` (as an ordinary owner, over a company with shillings on 1015 and 1035), `fx-golden.test.ts`, the ledger's and the web's. No existing assertion was changed; the access matrix gained its rows.
+- `fx.test.ts` (23, through the API), `fx-guard.test.ts` (34, direct SQL as the app's role, a test for each must), `fx.race.test.ts` (8, PostgreSQL), `upgrade-fx.test.ts` (as an ordinary owner, over a company with shillings on 1015 and 1035), `fx-golden.test.ts`, the ledger's and the web's. No existing assertion was changed; the access matrix gained its rows.
 - **Existing figures.** The sample company's twelve reports (trial balance, profit and loss on both bases, balance sheet, cash flow, aged debt, VAT, withholding, payments, every client, Home, month end) were written out by the code before this part (`19d708b`) and by this one: all 2,662 figures are the same, to the cent. Random references and ids, and the order of ties, were set aside. The permanent test holds the same reports equal, byte for byte, before and after USD is switched on.
+
+### Review and fixes
+
+One independent security review of `fd325ea` (24 Dec 2026): 1 High, 3 Low, "not yet". The seven musts and every KES figure held. Each finding has a test with the reviewer's own proof.
+
+- **H1, a rate could be walked without limit.** A correction was compared only with other days' current rates, and those can be corrected too: two days took each other from 129 to 231.40 in twelve steps of 4.99%. A rate is now compared with:
+  - the day's own first version and its current one (5% and 20%);
+  - the nearest earlier and later day, by their current rate and by one that corrections don't move: their first version, or the last the owner entered (5% and 20%);
+  - every day within 30 days either side, both ways (20%);
+  - the nearest earlier and later day typed on the day itself, or by the owner (20%). Found while testing: days filled in late, over 30 days apart, could otherwise stand on each other. A past day with no such day before it is the owner's.
+- **L1, dollars made with a line of one cent beside them.** The equal-dollars rule applied only when every line was in dollars. It now applies whenever dollars leave and arrive in one entry, to the owner as well. And a line's shillings are its dollars at the day's rate within one cent, in place of the 20% band.
+- **L2, who corrects a rate and approves by it** (decided under AP-026): as above. Asked as the approval is written and again at commit, so a rate corrected after it in the same transaction counts.
+- **L3, a rate with more than six decimals** was rounded by SQL. It is refused, for every role.
 
 ### For Ian
 
 - **Q4, who may correct a day's rate.** Built as recommended under AP-026: you, or someone who may approve journals. The Accountant can't. If you want them to, the least that is safe is `reports:edit` and not the person who typed the current one. It changes one function.
 - **Q3.** "Central Bank" on a rate means a person read it there. Axyon does not fetch rates.
 - **Q5.** The first rate ever is yours: there is nothing to compare it with. Until a second day has a rate, correcting it is yours too.
+- **If you enter the day's rate, someone else approves a journal that uses it.** With nobody else to, you approve it with a note and it is marked as approved by one signer. If your accountant enters the rates, this never comes up.
+- **Only you post dollars at a value other than the day's rate**, for example dollars held from before.
 - **Q7.** Don't hold dollars in the books over a month's end you report on until FX-4 is in. It is in the go-live checklist.
 - **Q12.** The eleven questions above can go to the accountant now. They hold up FX-2.
 
@@ -2481,7 +2497,7 @@ What those parts owe this one:
 - That a person really typed a rate twice: by SQL one can say so. It is kept on the row.
 - PostgreSQL 17, which production runs. The race tests ran on a scratch PostgreSQL 16.
 - The VAT Regulations 2017 and the electronic tax invoice regulations could not be opened.
-- No independent review of the code yet.
+- The fixes to the review (below) have not been checked by the reviewer yet.
 
 ### Still to do
 

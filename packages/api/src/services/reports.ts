@@ -3,7 +3,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, ledgerFor, lockCompany, NOT_BROUGHT_FORWARD, postEntry } from './books.js';
-import { assertJournalForeign, foreignHeld, rateFor } from './fx.js';
+import { assertJournalForeign, foreignHeld, rateApproval, rateFor } from './fx.js';
 import { approvalLimit, DEFAULT_LIMITS } from './limits.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
@@ -508,8 +508,8 @@ export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: Jou
 
 export async function listJournalRequests(sql: Sql, actor: Actor) {
   assertCan(actor, 'journals', 'view');
-  const { rows } = await sql.query<{ id: string; entry_date: string; memo: string; lines: unknown; total_minor: string; reason: string; status: string; prepared_by: string; preparer: string; prepared_at: string; decider: string | null; decided_at: string | null; decision_note: string | null }>(
-    `select r.id, r.entry_date::text as entry_date, r.memo, r.lines, r.total_minor::text as total_minor, r.reason, r.status, r.prepared_by,
+  const { rows } = await sql.query<{ id: string; entry_date: string; memo: string; lines: unknown; total_minor: string; reason: string; status: string; prepared_by: string; preparer: string; prepared_at: string; decider: string | null; decided_at: string | null; decision_note: string | null; rate_sole_signer: boolean }>(
+    `select r.id, r.entry_date::text as entry_date, r.memo, r.rate_sole_signer, r.lines, r.total_minor::text as total_minor, r.reason, r.status, r.prepared_by,
             p.display_name as preparer, r.prepared_at::text as prepared_at, d.display_name as decider, r.decided_at::text as decided_at, r.decision_note
        from journal_requests r join users p on p.id = r.prepared_by left join users d on d.id = r.decided_by
       order by (r.status = 'pending') desc, r.prepared_at desc limit 100`,
@@ -518,6 +518,10 @@ export async function listJournalRequests(sql: Sql, actor: Actor) {
   const names = new Map(acc.map((a) => [a.code, a.name]));
   // For one waiting with dollars in it: the day's rate, to read beside the rate its lines imply.
   const rates = new Map<string, Awaited<ReturnType<typeof rateFor>>>();
+  const approval = new Map<string, Awaited<ReturnType<typeof rateApproval>>>();
+  if (actor.can('journals', 'approve')) {
+    for (const r of rows) if (r.status === 'pending' && r.prepared_by !== actor.userId && (r.lines as { fx?: unknown }[]).some((l) => l.fx)) approval.set(r.id, await rateApproval(sql, actor, r.entry_date, r.prepared_by));
+  }
   for (const r of rows) if (r.status === 'pending' && !rates.has(r.entry_date) && (r.lines as { fx?: unknown }[]).some((l) => l.fx)) rates.set(r.entry_date, await rateFor(sql, r.entry_date));
   return rows.map((r) => ({
     id: r.id, date: r.entry_date, memo: r.memo,
@@ -526,6 +530,9 @@ export async function listJournalRequests(sql: Sql, actor: Actor) {
     total: Number(r.total_minor), reason: r.reason, status: r.status,
     preparedBy: r.preparer, preparedAt: r.prepared_at, decidedBy: r.decider, decidedAt: r.decided_at, note: r.decision_note,
     canDecide: r.status === 'pending' && actor.can('journals', 'approve') && r.prepared_by !== actor.userId,
+    // In dollars, for someone who entered the rate it uses: 'no' (someone else approves it), or 'note' (the owner, with nobody else to).
+    ...(approval.has(r.id) && approval.get(r.id) !== 'yes' ? { rateApproval: approval.get(r.id) } : {}),
+    ...(r.rate_sole_signer ? { oneSigner: true } : {}),
   }));
 }
 
@@ -548,6 +555,11 @@ export async function decideJournal(sql: Sql, deps: Deps, actor: Actor, id: stri
   if (input.approve) {
     const j = cleanJournal({ date: r.entry_date, memo: r.memo, lines: (r.lines as { account: string; debit?: number; credit?: number; dimensions?: { division?: string }; memo?: string; fx?: { currency: string; amount: number } }[]).map((l) => ({ account: l.account, debit: l.debit, credit: l.credit, division: l.dimensions?.division, memo: l.memo, foreign: l.fx })) }, kenyaDate(deps.now()));
     await assertJournalForeign(sql, j.date, j.lines, false);
+    if (j.lines.some((l) => l.fx)) {
+      const may = await rateApproval(sql, actor, j.date, r.prepared_by);
+      if (may === 'no') throw forbidden('You entered the exchange rate this journal uses, so someone else who may approve journals approves it.');
+      if (may === 'note' && (note ?? '').length < 3) throw badRequest('NOTE_REQUIRED', 'You entered the exchange rate this journal uses, and nobody else can approve it. Say why it is right: it is kept as approved by one signer.');
+    }
     entryId = await postChecked(sql, deps, actor, j, r.prepared_by, actor.userId);
   }
   await sql.query(

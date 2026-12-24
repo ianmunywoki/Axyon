@@ -359,6 +359,10 @@ export interface JournalRequest {
   lines: { account: string; name: string; debit?: number; credit?: number; dimensions?: { division?: string }; foreign?: { currency: string; amount: number } }[];
   /** For one waiting with dollars in it: the day's rate, to read beside the rate its lines imply. */
   dayRate?: { date: string; rate: string } | null;
+  /** The reader entered the rate it uses: someone else approves it ('no'), or the owner with a note while nobody else can. */
+  rateApproval?: 'no' | 'note';
+  /** Approved by the owner alone, who had also entered its rate. */
+  oneSigner?: boolean;
   total: number;
   reason: 'control_account' | 'over_limit';
   status: 'pending' | 'approved' | 'rejected';

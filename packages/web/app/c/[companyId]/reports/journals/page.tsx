@@ -39,10 +39,12 @@ function Journals() {
   const { data, error, reload } = useApi<JournalRequest[]>(`/v1/companies/${companyId}/journals/requests`);
   const [problem, setProblem] = useState<string | null>(null);
 
+  const [notes, setNotes] = useState<Record<string, string>>({});
+
   async function decide(j: JournalRequest, approve: boolean) {
     setProblem(null);
     try {
-      await api(`/v1/companies/${companyId}/journals/requests/${j.id}/decision`, { method: 'POST', body: { approve } });
+      await api(`/v1/companies/${companyId}/journals/requests/${j.id}/decision`, { method: 'POST', body: { approve, note: notes[j.id]?.trim() || null } });
       reload();
     } catch (err) {
       setProblem(err instanceof ApiError ? err.message : 'Could not save the decision.');
@@ -83,10 +85,18 @@ function Journals() {
               <tbody>{j.lines.map((l, i) => <tr key={i}><td><span className="code">{l.account}</span> {l.name}{l.dimensions?.division ? <span className="small muted"> · {l.dimensions.division}</span> : ''}{l.foreign && <span className="small figure" style={{ display: 'block' }}>{formatMoney(l.foreign.amount, l.foreign.currency)} <span className="muted">at {impliedRate((l.debit ?? l.credit)!, l.foreign.amount)} to the dollar</span></span>}</td><td className="num figure">{l.debit ? amt(l.debit) : ''}</td><td className="num figure">{l.credit ? amt(l.credit) : ''}</td></tr>)}</tbody>
             </table>
             {j.dayRate !== undefined && <p className="small muted" style={{ margin: 0 }}>{j.dayRate ? `The day’s rate is ${showRate(j.dayRate.rate)}${j.dayRate.date === j.date ? '' : `, from ${shortDate(j.dayRate.date)}`}. Read it beside the rate each line implies.` : 'There is no rate for that day, so this can’t be approved until one is entered.'}</p>}
+            {j.canDecide && j.rateApproval === 'no' && <p className="small" style={{ margin: 0 }}>You entered the exchange rate this uses, so someone else who may approve journals approves it.</p>}
+            {j.canDecide && j.rateApproval === 'note' && (
+              <div className="field">
+                <label htmlFor={`note-${j.id}`}>Why it is right</label>
+                <input id={`note-${j.id}`} className="input" maxLength={300} value={notes[j.id] ?? ''} onChange={(e) => setNotes((n) => ({ ...n, [j.id]: e.target.value }))} />
+                <span className="hint">You entered the exchange rate it uses, and nobody else can approve it. It is kept as approved by one signer.</span>
+              </div>
+            )}
             {j.canDecide ? (
               <div className="row" style={{ justifyContent: 'flex-end' }}>
                 <button className="btn" onClick={() => decide(j, false)}><X size={15} aria-hidden /> Reject</button>
-                <button className="btn btn-primary" onClick={() => decide(j, true)}><Check size={15} aria-hidden /> Approve and post</button>
+                <button className="btn btn-primary" disabled={j.rateApproval === 'no' || (j.rateApproval === 'note' && (notes[j.id] ?? '').trim().length < 3)} onClick={() => decide(j, true)}><Check size={15} aria-hidden /> Approve and post</button>
               </div>
             ) : (
               <p className="small muted">Waiting for someone else to approve.</p>
@@ -112,7 +122,7 @@ function Journals() {
                   <tr key={j.id} data-key={j.id}>
                     <td>{j.memo}<span className="small muted" style={{ display: 'block' }}>{shortDate(j.date)}</span></td>
                     <td>{j.preparedBy}</td>
-                    <td><span className={`tag ${j.status === 'approved' ? 'tag-success' : 'tag-critical'}`}>{j.status === 'approved' ? 'Approved' : 'Rejected'}</span> <span className="small muted">by {j.decidedBy}</span></td>
+                    <td><span className={`tag ${j.status === 'approved' ? 'tag-success' : 'tag-critical'}`}>{j.status === 'approved' ? 'Approved' : 'Rejected'}</span> <span className="small muted">by {j.decidedBy}{j.oneSigner ? ', one signer' : ''}</span></td>
                     <td className="num figure">{amt(j.total)}</td>
                   </tr>
                 ))}

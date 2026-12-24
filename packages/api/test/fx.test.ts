@@ -104,8 +104,10 @@ describe('the day’s rate', () => {
     expect(rows.map((r) => [r.action, r.detail.before])).toEqual([['fx_rate.corrected', null], ['fx_rate.entered', null], ['fx_rate.corrected', '129.123456'], ['fx_rate.corrected', '129.200000']]);
   });
 
-  it('a first rate for a past day is a correction (must 2)', async () => {
+  it('a first rate for a past day is a correction (must 2), and needs an earlier day to stand on', async () => {
     await co.rate('129');
+    expect((await type(co.partner, '129.1', { date: kenyaDay(-1) })).status).toBe(403);
+    await co.rate('129', kenyaDay(-7));
     expect((await type(co.billing, '129.1', { date: kenyaDay(-1) })).status).toBe(403);
     expect((await type(co.accountant, '129.1', { date: kenyaDay(-1) })).status).toBe(403);
     // And it needs a note, whatever its source: Monday to Friday, from the Central Bank.
@@ -129,7 +131,9 @@ describe('the day’s rate', () => {
     // The correction is compared with the other days, not with the version it replaces: 126 is 5% from 120, and 26% from 100.
     expect(refused(await type(co.owner, '126', { seenVersion: 1 }))).toEqual([422, 'TYPE_IT_AGAIN']);
     expect((await type(co.partner, '126', { seenVersion: 1, rateAgain: '126' })).status).toBe(403);
-    expect((await type(co.owner, '105', { seenVersion: 1 })).status).toBe(201);
+    // And with the version it replaces, and the day's first: 105 is 12.5% from 120.
+    expect(refused(await type(co.owner, '105', { seenVersion: 1 }))).toEqual([422, 'TYPE_IT_AGAIN']);
+    expect((await type(co.partner, '105', { seenVersion: 1, rateAgain: '105' })).status).toBe(201);
   });
 
   it('small steps over neighbouring days are stopped by the month around them', async () => {
@@ -141,6 +145,25 @@ describe('the day’s rate', () => {
     // 119.25 is 4.5% from the day before it, and 19% from the first: the next step passes 20%.
     expect((await type(co.partner, '119.25', { date: kenyaDay(-2) })).status).toBe(201);
     expect((await type(co.partner, '124.60', { date: kenyaDay(-1), rateAgain: '124.60' })).status).toBe(403);
+  });
+
+  it('two days can’t walk each other up: the reviewer’s 129 to 231.40 (review of pull request 79, H1)', async () => {
+    await co.rate('129', kenyaDay(-3));
+    await co.rate('129');
+    const now: Record<string, { rate: number; v: number }> = { [kenyaDay(-3)]: { rate: 129, v: 1 }, [TODAY]: { rate: 129, v: 1 } };
+    const statuses: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const [day, from] = i % 2 ? [kenyaDay(-3), TODAY] : [TODAY, kenyaDay(-3)];
+      const next = (now[from!]!.rate * 1.0499).toFixed(4);
+      // First once, as the reviewer sent it; then typed twice, as a determined person would.
+      let r = await type(co.partner, next, { date: day, seenVersion: now[day!]!.v });
+      if (r.status === 422) r = await type(co.partner, next, { date: day, seenVersion: now[day!]!.v, rateAgain: next });
+      statuses.push(r.status);
+      if (r.status === 201) now[day!] = { rate: Number(next), v: r.body.rate.version };
+    }
+    expect(statuses.filter((s) => s === 201).length).toBeLessThan(6);
+    expect(statuses.at(-1)).toBe(403);
+    expect(Math.max(...Object.values(now).map((x) => x.rate))).toBeLessThanOrEqual(154.8);
   });
 
   it('the same rate twice writes one row, and an old page is told what changed', async () => {
@@ -281,10 +304,14 @@ describe('journals in dollars', () => {
     expect((await co.ok(co.owner.c.get(`${co.usd}/balances`))).items).toMatchObject([{ code: '1015', foreign: 500_000, kes: 64_500_000, uneven: false }]);
     const asked = await co.ok(co.accountant.c.post(`${co.base}/journals`, { date: TODAY, memo: 'More dollars', lines: lines(1_290_000, 10_000) }), 202);
     expect(asked.status).toBe('pending');
-    const seen = (await co.ok(co.owner.c.get(`${co.base}/journals/requests`)))[0];
+    const seen = (await co.ok(co.partner.c.get(`${co.base}/journals/requests`)))[0];
     expect(seen.lines[0]).toMatchObject({ account: usd, debit: 1_290_000, foreign: { currency: 'USD', amount: 10_000 } });
     expect(seen.dayRate).toMatchObject({ rate: '129.000000', date: TODAY });
-    await co.ok(co.owner.c.post(`${co.base}/journals/requests/${asked.requestId}/decision`, { approve: true }));
+    expect('rateApproval' in seen).toBe(false);
+    // The owner entered the day's rate, and a partner may approve journals: so the partner does.
+    expect((await co.ok(co.owner.c.get(`${co.base}/journals/requests`)))[0].rateApproval).toBe('no');
+    expect((await co.owner.c.post(`${co.base}/journals/requests/${asked.requestId}/decision`, { approve: true, note: 'Mine' })).status).toBe(403);
+    await co.ok(co.partner.c.post(`${co.base}/journals/requests/${asked.requestId}/decision`, { approve: true }));
     expect((await co.ok(co.viewer.c.get(`${co.usd}/balances`))).items[0]).toMatchObject({ foreign: 510_000, kes: 65_790_000 });
   });
 
@@ -300,11 +327,34 @@ describe('journals in dollars', () => {
     const second = (await co.account('KCB dollars')).ledgerAccount;
     expect(refused(await post(co.owner, [{ account: second, debit: 129_000, ...fx(1000) }, { account: usd, credit: 129_000, ...fx(800) }]))).toEqual([422, 'DOLLARS_DIFFER']);
     expect((await post(co.owner, [{ account: second, debit: 129_000, ...fx(1000) }, { account: usd, credit: 129_000, ...fx(1000) }])).status).toBe(201);
-    // 20% from the day's rate: asked for by the Accountant, refused; posted by the owner, allowed.
-    expect(refused(await post(co.accountant, lines(12_900_000, 10_000)))).toEqual([422, 'FAR_FROM_RATE']);
-    expect((await post(co.accountant, lines(154_800, 1000))).status).toBe(202);
-    expect(refused(await post(co.accountant, lines(154_801, 1000)))).toEqual([422, 'FAR_FROM_RATE']);
+    // The same with a line of one cent beside them (review of pull request 79, L1).
+    expect(refused(await post(co.owner, [{ account: second, debit: 12_900_000, ...fx(100_000) }, { account: usd, credit: 12_899_999, ...fx(84_000) }, { account: '3400', credit: 1 }]))).toEqual([422, 'DOLLARS_DIFFER']);
+    // The day's rate, within one cent: anything else is the owner's alone, posted straight away. One cent of dollars too.
+    for (const [kes, dollars] of [[129_000, 1000], [129_001, 1000], [128_999, 1000], [129, 1]]) expect((await post(co.accountant, lines(kes!, dollars!))).status).toBe(202);
+    for (const [kes, dollars] of [[129_002, 1000], [128_998, 1000], [1, 1], [12_900_000, 10_000]]) expect(refused(await post(co.accountant, lines(kes!, dollars!)))).toEqual([422, 'NOT_AT_RATE']);
     expect((await post(co.owner, lines(154_801, 1000))).status).toBe(201);
+  });
+
+  it('the owner approves by a rate they entered only while nobody else could, with a note, and it is marked', async () => {
+    const c = await fresh();
+    await c.on();
+    await c.rate('129');
+    const code = (await c.account()).ledgerAccount;
+    const ask = async () => (await c.ok(c.accountant.c.post(`${c.base}/journals`, { date: TODAY, memo: 'Dollars', lines: [{ account: code, debit: 129_000, foreign: { currency: 'USD', amount: 1000 } }, { account: '3400', credit: 129_000 }] }), 202)).requestId as string;
+    const decide = (who: { c: FxCompany['owner']['c'] }, id: string, note?: string) => who.c.post(`${c.base}/journals/requests/${id}/decision`, { approve: true, note });
+    const first = await ask();
+    // The partner corrects the rate: now neither of them approves by it, and no third person could.
+    await c.ok(c.partner.c.post(`${c.usd}/rates`, { rate: '129.5', date: TODAY, ...FROM_BANK, seenVersion: 1 }), 403);
+    await c.rate('129.2', kenyaDay(-1));
+    await c.ok(c.partner.c.post(`${c.usd}/rates`, { rate: '129.001', date: TODAY, ...FROM_BANK, seenVersion: 1 }), 201);
+    expect((await decide(c.partner, first)).status).toBe(403);
+    const seen = (await c.ok(c.owner.c.get(`${c.base}/journals/requests`)))[0];
+    expect(seen).toMatchObject({ canDecide: true, rateApproval: 'note' });
+    expect(refused(await decide(c.owner, first))).toEqual([400, 'NOTE_REQUIRED']);
+    await c.ok(decide(c.owner, first, 'Checked against the bank’s advice'));
+    expect((await c.ok(c.owner.c.get(`${c.base}/journals/requests`)))[0]).toMatchObject({ status: 'approved', oneSigner: true });
+    // Turning one down needs nothing.
+    await c.ok(c.partner.c.post(`${c.base}/journals/requests/${await ask()}/decision`, { approve: false }));
   });
 
   it('a request made before the account held dollars is refused in words, not posted without them', async () => {

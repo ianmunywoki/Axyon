@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { fxBeyond, rateMillionths, toKes } from '@axyon/ledger';
 import { fxCompany, fxKit, kenyaDay, type FxCompany } from './fx-kit.js';
-import type { Kit } from './gate2-kit.js';
+import { member, type Kit } from './gate2-kit.js';
 
 // Part FX-1 in the database (migration 0059): each refusal by direct SQL as the app's own role, past the
 // API. The musts of the plan's review are named where they are held.
@@ -13,6 +13,8 @@ let co: FxCompany;
 let other: FxCompany;
 let usd: string;
 let usdId: string;
+/** May approve journals and never enters a rate. The owner and the partner both do, below. */
+let chair: string;
 const TODAY = kenyaDay();
 const code = async (r: Promise<{ code: string | undefined } | null>) => (await r)?.code ?? null;
 
@@ -26,6 +28,7 @@ beforeAll(async () => {
     await c.rate('129', kenyaDay(-3));
     await c.rate('129');
   }
+  chair = (await member(kit, co.companyId, 'chair@guardltd.example', 'Owner')).id;
   const a = await co.account();
   [usd, usdId] = [a.ledgerAccount, a.id];
 }, 180_000);
@@ -168,9 +171,61 @@ describe('fx_rates', () => {
     expect(await add(c.billing.id, 120, { date: t, twice: true }, c)).toBeNull();
     // Small corrections of one day don't walk: each is compared with the other days.
     expect(await add(c.partner.id, 125, { date: t, twice: true }, c)).toBe('42501');
-    expect(await add(c.partner.id, 105, { date: t }, c)).toBeNull();
+    // Nor from the version it replaces: 12.5% down is typed twice.
+    expect(await add(c.partner.id, 105, { date: t }, c)).toBe('P0059');
+    expect(await add(c.partner.id, 105, { date: t, twice: true }, c)).toBeNull();
     // 19.99 and 1,000.01, whoever types them.
     for (const r of [19.99, 1000.01, 'NaN', 0, -129]) expect(await add(c.owner.userId, r, { date: kenyaDay(-3), twice: true }, c)).toBe('23514');
+  });
+
+  /** The day's rates as SQL sees them now. */
+  const highest = async (c: FxCompany) => Number((await c.one<{ m: string }>(`select max(rate)::text as m from fx_rates where company_id = $1`, [c.companyId])).m);
+
+  it('H1: neither two days, nor a row of neighbouring days, nor days filled in late, walk a rate past 20%', async () => {
+    const c = await fxCompany(kit, 'Walk Ltd');
+    await c.on();
+    await c.rate('129', kenyaDay(-3));
+    await c.rate('129');
+    const rates = new Map([[-3, 129], [0, 129]]);
+    /** One step as the reviewer took it, then typed twice. */
+    const step = async (day: number, value: number) => {
+      const v = Number(value.toFixed(6));
+      for (const twice of [false, true]) {
+        const r = await add(c.partner.id, v, { date: kenyaDay(day), note: 'Corrected', twice }, c);
+        if (r === null) { rates.set(day, v); return true; }
+      }
+      return false;
+    };
+    // The reviewer's proof: 129 to 231.40 in twelve corrections, each 4.99% from the other day.
+    for (let i = 0; i < 12; i++) await step(i % 2 ? -3 : 0, rates.get(i % 2 ? 0 : -3)! * 1.0499);
+    expect(await highest(c)).toBeLessThanOrEqual(154.8);
+    // Across neighbouring days, corrected and new, round and round, as far as each day will go.
+    for (let round = 0; round < 4; round++) {
+      for (const d of [-1, -2, -1, 0, -2, -3]) for (const by of [1.2, 1.1, 1.0499, 1.01]) await step(d, Math.max(...rates.values()) * by);
+    }
+    expect(await highest(c)).toBeLessThanOrEqual(154.8);
+    // Days filled in late, over a month apart, so no other day is near enough to hold them but the firm ones.
+    const far = await fxCompany(kit, 'Late Ltd');
+    await far.on();
+    await far.rate('129', kenyaDay(-200));
+    await far.rate('129');
+    let top = 129;
+    for (const d of [-40, -80, -120, -160, -60, -100, -140]) {
+      if ((await add(far.partner.id, Number((top * 1.19).toFixed(6)), { date: kenyaDay(d), note: 'Late', twice: true }, far)) === null) top *= 1.19;
+    }
+    expect(await highest(far)).toBeLessThanOrEqual(154.8);
+    // Nor backwards from the first day: that is the owner's.
+    expect(await add(far.partner.id, 129, { date: kenyaDay(-201), note: 'Before' }, far)).toBe('42501');
+    expect(await add(far.owner.userId, 129, { date: kenyaDay(-201), note: 'Before' }, far)).toBeNull();
+    // The owner may still set a rate anywhere it belongs, typed twice.
+    expect(await add(far.owner.userId, 170, { twice: true }, far)).toBeNull();
+  }, 60_000);
+
+  it('L3: a rate with more than six decimals is refused, never rounded', async () => {
+    for (const r of ['129.0000004', '129.4999999']) {
+      expect(await add(co.owner.userId, r)).toBe('P0059');
+      await expect(kit.pg.query(`insert into fx_rates (company_id, currency, rate_date, version, rate, source, note, entered_by) values ($1, 'USD', '2020-01-01', 1, $2, 'entered', 'x y z', $3)`, [co.companyId, r, co.owner.userId])).rejects.toMatchObject({ code: '23514' });
+    }
   });
 
   it('is for a day that has come, in open books, with the currency on, and never the Central Bank’s for a weekend', async () => {
@@ -329,14 +384,16 @@ describe('journal lines', () => {
 describe('a journal in dollars', () => {
   const me = () => co.owner.userId;
   /** What an approver posts: the request, written by the Accountant, decided by the owner in one step. */
-  async function approved(asked: object[], posted: L[], by = me()): Promise<string | null> {
+  async function approved(asked: object[], posted: L[], by = chair, o: { note?: string; also?: (q: Q) => Promise<unknown> } = {}): Promise<string | null> {
     const req = randomUUID();
     const total = (asked as { debit?: number }[]).reduce((t, l) => t + (l.debit ?? 0), 0);
     expect(await code(co.sql(co.accountant.id, (q) => q(
       `insert into journal_requests (id, company_id, entry_date, memo, lines, total_minor, reason, prepared_by) values ($1, $2, $3, 'Asked', $4, $5, 'control_account', $6)`,
       [req, co.companyId, TODAY, JSON.stringify(asked), total, co.accountant.id])))).toBeNull();
-    return post(by, { lines: posted, preparedBy: co.accountant.id, approvedBy: by, then: (q, id) =>
-      q(`update journal_requests set status = 'approved', decided_by = $2, decided_at = now(), entry_id = $3 where id = $1`, [req, by, id]) });
+    return post(by, { lines: posted, preparedBy: co.accountant.id, approvedBy: by, then: async (q, id) => {
+      await q(`update journal_requests set status = 'approved', decided_by = $2, decided_at = now(), entry_id = $3, decision_note = $4 where id = $1`, [req, by, id, o.note ?? null]);
+      await o.also?.(q);
+    } });
   }
   const ask = (dollars: number, kes = 12_900) => [{ account: usd, debit: kes, fx: { currency: 'USD', amount: dollars } }, { account: '3400', credit: kes }];
 
@@ -350,11 +407,10 @@ describe('a journal in dollars', () => {
     expect(await approved(two, [[usd, 12_900, 0, 95], [usd, 12_000, 0, 100], ['3400', 0, 24_900]])).toBe('23514');
   });
 
-  it('stays within 20% of the day’s rate, unless the owner posts it straight away', async () => {
-    // 129 x 1.2 = 154.80 to the dollar, exactly.
-    expect(await approved(ask(100, 15_480), [[usd, 15_480, 0, 100], ['3400', 0, 15_480]])).toBeNull();
-    expect(await approved(ask(100, 15_481), [[usd, 15_481, 0, 100], ['3400', 0, 15_481]])).toBe('P0059');
-    expect(await approved(ask(1000), [[usd, 12_900, 0, 1000], ['3400', 0, 12_900]])).toBe('P0059');
+  it('L1: is at the day’s rate, within one cent, unless the owner posts it straight away', async () => {
+    const at = (kes: number, dollars: number) => approved(ask(dollars, kes), [[usd, kes, 0, dollars], ['3400', 0, kes]]);
+    for (const [kes, dollars] of [[12_900, 100], [12_901, 100], [12_899, 100], [129, 1]]) expect(await at(kes!, dollars!)).toBeNull();
+    for (const [kes, dollars] of [[12_902, 100], [12_898, 100], [1, 1], [12_900, 1000]]) expect(await at(kes!, dollars!)).toBe('P0059');
     expect(await post(me(), { lines: [[usd, 15_481, 0, 100], ['3400', 0, 15_481]] })).toBeNull();
     // No rate at all, 40 days back: the owner's alone.
     expect(await post(me(), { date: kenyaDay(-40), lines: [[usd, 12_900, 0, 100], ['3400', 0, 12_900]] })).toBeNull();
@@ -368,6 +424,33 @@ describe('a journal in dollars', () => {
     const second = (await co.account('Second')).ledgerAccount;
     expect(await post(me(), { lines: [[usd, 129_000, 0, 1000], [second, 0, 129_000, 800]] })).toBe('P0059');
     expect(await post(me(), { lines: [[usd, 129_000, 0, 1000], [second, 0, 129_000, 1000]] })).toBeNull();
+  });
+
+  it('L1: dollars are not made with a line of one cent beside them, by anyone', async () => {
+    const third = (await co.account('Third')).ledgerAccount;
+    const posted: L[] = [[usd, 12_900_000, 0, 100_000], [third, 0, 12_899_999, 84_000], ['3400', 0, 1]];
+    expect(await post(me(), { lines: posted })).toBe('P0059');
+    expect(await approved([{ account: usd, debit: 12_900_000, fx: { currency: 'USD', amount: 100_000 } }, { account: third, credit: 12_899_999, fx: { currency: 'USD', amount: 84_000 } }, { account: '3400', credit: 1 }], posted)).toBe('P0059');
+  });
+
+  it('L2: whoever entered the rate it uses, any version of it, does not approve it', async () => {
+    // The owner and the partner each entered a version of it, and the chair could approve: refused, with a note or a forged mark or neither.
+    expect(await approved(ask(100), [[usd, 12_900, 0, 100], ['3400', 0, 12_900]], me())).toBe('42501');
+    expect(await approved(ask(100), [[usd, 12_900, 0, 100], ['3400', 0, 12_900]], me(), { note: 'I checked it' })).toBe('42501');
+    expect(await approved(ask(100), [[usd, 12_900, 0, 100], ['3400', 0, 12_900]], co.partner.id)).toBe('42501');
+    expect(await code(co.sql(co.accountant.id, (q) => q(
+      `insert into journal_requests (company_id, entry_date, memo, lines, total_minor, reason, prepared_by, rate_sole_signer) values ($1, $2, 'x', $3, 12900, 'control_account', $4, true)`,
+      [co.companyId, TODAY, JSON.stringify(ask(100)), co.accountant.id])))).toBeNull();
+    expect((await co.one<{ n: number }>(`select count(*)::int as n from journal_requests where company_id = $1 and rate_sole_signer`, [co.companyId])).n).toBe(0);
+    // Approved first and corrected after, in the one transaction: asked again at commit.
+    expect(await approved(ask(100), [[usd, 12_900, 0, 100], ['3400', 0, 12_900]], chair, { also: (q) =>
+      q(`insert into fx_rates (company_id, currency, rate_date, rate, source, note) values ($1, 'USD', $2, 129.001, 'entered', 'By hand')`, [co.companyId, TODAY]) })).toBe('42501');
+    // The owner, once nobody else could: with a note, and marked by the database.
+    await kit.pg.query(`update memberships set status = 'removed' where company_id = $1 and user_id = $2`, [co.companyId, chair]);
+    expect(await approved(ask(100), [[usd, 12_900, 0, 100], ['3400', 0, 12_900]], me())).toBe('42501');
+    expect(await approved(ask(100), [[usd, 12_900, 0, 100], ['3400', 0, 12_900]], me(), { note: 'I checked it' })).toBeNull();
+    expect((await co.one<{ n: number }>(`select count(*)::int as n from journal_requests where company_id = $1 and rate_sole_signer and status = 'approved'`, [co.companyId])).n).toBe(1);
+    await kit.pg.query(`update memberships set status = 'active' where company_id = $1 and user_id = $2`, [co.companyId, chair]);
   });
 
   it('is refused with the currency off, or on an archived account', async () => {

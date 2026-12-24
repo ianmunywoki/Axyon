@@ -94,7 +94,8 @@ create table fx_rates (
   -- The day's rate is the highest version. Given by the database.
   version      int not null check (version > 0),
   -- KES for one unit. The narrower bounds catch 12.9, 1290 and a rate typed upside down.
-  rate         numeric(18,6) not null check (rate > 0 and rate < 1000000),
+  -- Up to six decimals. Not numeric(18,6), which rounds a longer one without a word: it is refused.
+  rate         numeric not null check (rate > 0 and rate < 1000000),
   -- cbk: the Central Bank's rate for the day, as the person read it. entered: any other. The same two
   -- words, with the same meaning, as invoices.fx_rate_source (0026).
   source       text not null check (source in ('cbk', 'entered')),
@@ -108,6 +109,7 @@ create table fx_rates (
   unique (id, company_id, currency, rate_date, rate),
   foreign key (company_id, currency) references company_currencies (company_id, currency),
   constraint fx_rates_usd_range check (currency <> 'USD' or rate between 20 and 1000),
+  constraint fx_rates_six_decimals check (scale(rate) <= 6),
   constraint fx_rates_note_needed check (note is not null or (source = 'cbk' and version = 1)),
   -- The Central Bank publishes none on a Saturday or a Sunday.
   constraint fx_rates_cbk_weekday check (source <> 'cbk' or extract(isodow from rate_date) < 6)
@@ -155,26 +157,65 @@ begin
 end $$;
 
 /**
- * What a rate for a day is compared with: the current rate of the nearest earlier date and of the
- * nearest later one (`nearest`), and of every other date within 30 days either side. Never the day's
- * own, so a rate can't be walked up in small corrections. The API asks this too, for its words.
+ * What a rate for a day is compared with (review of pull request 79, H1). Corrections can be corrected,
+ * so comparing with other days' current rates alone lets two days walk each other up, 5% a step. Every
+ * day therefore also counts by a rate that does not move with corrections: its first version, or the
+ * last one the company's owner entered.
+ *   * the day's own first version and its current one (`own`, `near`);
+ *   * the nearest earlier and the nearest later day: current and fixed (`near`);
+ *   * every day within 30 days either side: current and fixed;
+ *   * the nearest earlier and later day that is `firm`: its fixed rate was typed on the day itself, or by
+ *     the owner. Days filled in late can't then be compared only with other days filled in late.
+ * `near` is held to 5% and 20%, the rest to 20%. The API asks this too, for its words.
  */
-create or replace function fx_rate_neighbours(p_currency text, p_date date)
-returns table (rate_date date, rate numeric, nearest boolean)
+create or replace function fx_rate_compared(p_currency text, p_date date)
+returns table (rate_date date, rate numeric, near boolean, own boolean, firm boolean)
 language plpgsql stable set search_path = public, pg_temp as $$
+declare
+  owner uuid;
 begin
   if app_company_id() is null then
     return;
   end if;
+  select c.owner_user_id into owner from companies c where c.id = app_company_id();
   return query
-    with cur as (
-      select distinct on (r.rate_date) r.rate_date as d, r.rate as v from fx_rates r
-       where r.company_id = app_company_id() and r.currency = p_currency::char(3) and r.rate_date <> p_date
-       order by r.rate_date, r.version desc
-    ), ends as (select max(c.d) filter (where c.d < p_date) as before, min(c.d) filter (where c.d > p_date) as after from cur c)
-    select c.d, c.v, coalesce(c.d = e.before or c.d = e.after, false) from cur c cross join ends e
-     where c.d = e.before or c.d = e.after or c.d between p_date - 30 and p_date + 30
-     order by c.d;
+    with r as (
+      select x.rate_date as d, x.version as v, x.rate as k, x.entered_by is not distinct from owner as by_owner,
+             x.entered_by is not distinct from owner or ((x.entered_at at time zone 'UTC') + interval '3 hours')::date = x.rate_date as on_time
+        from fx_rates x where x.company_id = app_company_id() and x.currency = p_currency::char(3)
+    ), cur as (select distinct on (r.d) r.d, r.k from r order by r.d, r.v desc),
+    fixed as (select distinct on (r.d) r.d, r.k, r.on_time from r where r.v = 1 or r.by_owner order by r.d, r.by_owner desc, r.v desc),
+    ends as (
+      select max(f.d) filter (where f.d < p_date) as before, min(f.d) filter (where f.d > p_date) as after,
+             max(f.d) filter (where f.d < p_date and f.on_time) as firm_before, min(f.d) filter (where f.d > p_date and f.on_time) as firm_after
+        from fixed f)
+    select a.d, a.k, coalesce(a.d = p_date or a.d = e.before or a.d = e.after, false), a.d = p_date,
+           a.is_fixed and coalesce(a.d = e.firm_before or a.d = e.firm_after, false)
+      from (select c.d, c.k, false as is_fixed from cur c
+            union all select f.d, f.k, true from fixed f where f.d <> p_date
+            union all select r.d, r.k, true from r where r.d = p_date and r.v = 1) a cross join ends e
+     where a.d in (p_date, e.before, e.after, e.firm_before, e.firm_after) or a.d between p_date - 30 and p_date + 30
+     order by a.d, a.is_fixed;
+end $$;
+
+/** Did this person enter any version of the rate in force on a day? Whoever set the rate a journal is judged by does not approve that journal. */
+create or replace function fx_rate_set_by(p_currency text, p_date date, p_user uuid) returns boolean
+language plpgsql stable set search_path = public, pg_temp as $$
+begin
+  return exists (select 1 from fx_rate_for(p_currency, p_date) f
+                   join fx_rates r on r.company_id = app_company_id() and r.currency = p_currency::char(3) and r.rate_date = f.rate_date
+                  where r.entered_by = p_user);
+end $$;
+
+/** Anyone else who could approve a journal p_preparer asked for, judged by that day's rate: active, not an AI agent, and not one who set the rate. */
+create or replace function fx_other_journal_approvers(p_currency text, p_date date, p_preparer uuid) returns integer
+language plpgsql stable set search_path = public, pg_temp as $$
+begin
+  return (select count(distinct m.user_id)::int
+            from memberships m join role_permissions rp on rp.role_id = m.role_id and rp.company_id = m.company_id and rp.scope = 'all'
+            join users u on u.id = m.user_id
+           where m.company_id = app_company_id() and m.status = 'active' and m.user_id not in (app_user_id(), p_preparer) and not u.is_agent
+             and rp.module = 'journals' and rp.action in ('approve', 'admin') and not fx_rate_set_by(p_currency, p_date, m.user_id));
 end $$;
 
 /**
@@ -244,6 +285,7 @@ declare
   today date := ((now() at time zone 'UTC') + interval '3 hours')::date;
   n record;
   compared boolean := false;
+  earlier boolean := false;
   over5 boolean := false;
   over20 boolean := false;
 begin
@@ -260,6 +302,10 @@ begin
   if not (app_can('invoices', 'create') or app_can('payments', 'create')) then
     raise exception 'Your role does not allow entering exchange rates' using errcode = '42501';
   end if;
+  if new.rate <> round(new.rate, 6) then
+    raise exception 'Axyon: a rate has up to six decimals' using errcode = 'P0059';
+  end if;
+  new.rate := round(new.rate, 6);
   perform pg_advisory_xact_lock(hashtextextended(new.company_id::text, 0));
   perform pg_advisory_xact_lock_shared(journal_period_key(new.company_id));
 
@@ -289,12 +335,14 @@ begin
     end if;
   end if;
 
-  for n in select * from fx_rate_neighbours(new.currency, new.rate_date) loop
-    compared := true;
-    over5 := over5 or (n.nearest and fx_beyond(new.rate, n.rate, 5));
+  for n in select * from fx_rate_compared(new.currency, new.rate_date) loop
+    compared := compared or not n.own;
+    earlier := earlier or (n.firm and n.rate_date < new.rate_date);
+    over5 := over5 or (n.near and fx_beyond(new.rate, n.rate, 5));
     over20 := over20 or fx_beyond(new.rate, n.rate, 20);
   end loop;
-  if (not compared or over20) and not app_is_company_owner() then
+  -- A past day's first rate also needs an earlier day to stand on, or rates could be walked backwards.
+  if (not compared or over20 or (latest is null and new.rate_date < today and not earlier)) and not app_is_company_owner() then
     raise exception 'Only the company owner enters the first rate, or one more than 20%% away from the others' using errcode = '42501';
   end if;
   if (over5 or over20) and not new.typed_twice then
@@ -450,8 +498,9 @@ create constraint trigger journal_lines_source_guard_fx after insert on journal_
 /**
  * `journal`: a manual journal. Who may post it is 0029a's. Here: dollars only on the company's own live
  * foreign accounts, with the currency on; never on receivables or payables, where they belong to a
- * document; near the day's rate, unless the owner posts it straight away; and an approved request is
- * posted with the dollars that were asked for.
+ * document; at the day's rate, to the cent, unless the owner posts it straight away; the same dollars
+ * out as in where both move; and an approved request is posted with the dollars that were asked for, and
+ * not by anyone who set the rate it is judged by.
  */
 create or replace function journal_fx_rule_journal(e journal_entries) returns void
 language plpgsql set search_path = public, pg_temp as $$
@@ -490,21 +539,27 @@ begin
       if l.amount <= 0 then
         raise exception 'Axyon: a foreign amount in a journal is above zero' using errcode = 'P0059';
       end if;
-      -- 20%, as a product and never a division.
-      if (day_rate is null or fx_beyond(l.kes::numeric, l.amount * day_rate, 20))
+      -- Its shillings are its dollars at the day's rate, within one cent (review of pull request 79, L1).
+      if (day_rate is null or abs(l.kes - fx_to_kes(l.amount, day_rate)) > 1)
          and not (app_is_company_owner() and e.approved_by is null and req.id is null) then
-        raise exception 'Axyon: a journal''s shillings are within 20%% of its foreign amount at the day''s rate' using errcode = 'P0059';
+        raise exception 'Axyon: a journal''s shillings are its foreign amount at the day''s rate' using errcode = 'P0059';
       end if;
     end loop;
-    -- Dollars are never made between two foreign lines: not in and out of one account, and not between
-    -- accounts of one currency when nothing else is in the entry.
+    -- Dollars are never made between two foreign lines: not in and out of one account, and where some
+    -- leave and some arrive, whatever else is in the entry, they are the same dollars. For everyone.
     if exists (select 1 from journal_lines x where x.entry_id = e.id and x.fx_currency = used
                 group by x.account_code having count(*) filter (where x.debit_minor > 0) > 0 and count(*) filter (where x.credit_minor > 0) > 0) then
       raise exception 'Axyon: a journal moves a foreign account one way' using errcode = 'P0059';
     end if;
-    if not exists (select 1 from journal_lines x where x.entry_id = e.id and x.fx_currency is distinct from used)
-       and (select sum(case when x.debit_minor > 0 then x.fx_amount_minor else -x.fx_amount_minor end) from journal_lines x where x.entry_id = e.id) <> 0 then
+    if exists (select 1 from journal_lines x where x.entry_id = e.id and x.fx_currency = used
+                having count(*) filter (where x.debit_minor > 0) > 0 and count(*) filter (where x.credit_minor > 0) > 0
+                   and sum(case when x.debit_minor > 0 then x.fx_amount_minor else -x.fx_amount_minor end) <> 0) then
       raise exception 'Axyon: what leaves one foreign account arrives in the other' using errcode = 'P0059';
+    end if;
+    -- Asked again here, at commit: a rate corrected after the approval was written counts too.
+    if req.id is not null and fx_rate_set_by(used, e.entry_date, app_user_id())
+       and not (req.rate_sole_signer and app_is_company_owner() and fx_other_journal_approvers(used, e.entry_date, req.prepared_by) = 0) then
+      raise exception 'Whoever set the rate a journal uses does not approve it' using errcode = '42501';
     end if;
   end loop;
 end $$;
@@ -526,6 +581,40 @@ begin
     raise exception 'Axyon: a reversal takes back the same foreign amounts as the entry it reverses' using errcode = '23514';
   end if;
 end $$;
+
+-- ------------------------------------------------------------------ who set the rate, and who approves
+--
+-- Whoever entered any version of the day's rate a journal is judged by does not approve that journal.
+-- One way out, as for approval limits and orders: the registered owner, only while no other active
+-- person could, with a note, and it is marked. The database works the mark out, whatever was sent.
+alter table journal_requests add column rate_sole_signer boolean not null default false;
+
+create or replace function guard_journal_request_rate() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+declare
+  used text;
+begin
+  if is_schema_admin() then
+    return new;
+  end if;
+  new.rate_sole_signer := false;
+  if tg_op = 'INSERT' or new.status <> 'approved' then
+    return new;
+  end if;
+  for used in select distinct x->'fx'->>'currency' from jsonb_array_elements(new.lines) x where x->'fx'->>'currency' is not null loop
+    if fx_rate_set_by(used, new.entry_date, app_user_id()) then
+      if not app_is_company_owner() or fx_other_journal_approvers(used, new.entry_date, new.prepared_by) > 0
+         or length(btrim(coalesce(new.decision_note, ''))) < 3 then
+        raise exception 'Whoever set the rate a journal uses does not approve it' using errcode = '42501';
+      end if;
+      new.rate_sole_signer := true;
+    end if;
+  end loop;
+  return new;
+end $$;
+
+create trigger journal_requests_rate before insert or update on journal_requests
+  for each row execute function guard_journal_request_rate();
 
 -- ------------------------------------------------------------------ doors closed until their part
 --

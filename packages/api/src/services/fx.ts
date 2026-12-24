@@ -1,4 +1,4 @@
-import { fxBeyond, kesBeyond, LedgerError, rateMillionths, type LineInput } from '@axyon/ledger';
+import { fxBeyond, LedgerError, rateMillionths, toKes, type LineInput } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
@@ -160,8 +160,9 @@ const dayWords = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateStrin
 /**
  * Enter a day's rate, or correct it. Today's first rate needs a right to issue invoices or record
  * payments. A correction, and a first rate for a past day (it moves the days after it), needs the owner
- * or someone who may approve journals, and a note. Over 5% from the nearest days it is typed twice;
- * over 20% from any day in the month around it, the owner enters it. The first rate ever is the owner's.
+ * or someone who may approve journals, and a note. It is compared with the day's own
+ * first and current rate and with the days around it (fx_rate_compared says which): over 5% it is typed
+ * twice, over 20% the owner enters it. The first rate ever is the owner's.
  */
 export async function enterRate(sql: Sql, deps: Deps, actor: Actor, code: string, input: Record<string, unknown>) {
   if (!mayType(actor)) throw forbidden('Your role does not allow you to enter exchange rates. Ask your company admin.');
@@ -209,14 +210,18 @@ export async function enterRate(sql: Sql, deps: Deps, actor: Actor, code: string
     }
     if (note === null) throw badRequest('NOTE_REQUIRED', cur ? 'Say why the rate is being corrected.' : 'Say why an earlier day’s rate is being entered now.');
   }
-  const { rows: near } = await sql.query<{ date: string; rate: string; nearest: boolean }>(`select rate_date::text as date, rate::text as rate, nearest from fx_rate_neighbours($1, $2::date)`, [CURRENCY, date]);
-  const over = (percent: number, only: (n: { nearest: boolean }) => boolean) => near.find((n) => only(n) && fxBeyond(value, millionths(n.rate), percent));
+  const { rows: compared } = await sql.query<{ date: string; rate: string; near: boolean; own: boolean; firm: boolean }>(
+    `select rate_date::text as date, rate::text as rate, near, own, firm from fx_rate_compared($1, $2::date)`, [CURRENCY, date]);
+  const over = (percent: number, only: (n: { near: boolean }) => boolean) => compared.find((n) => only(n) && fxBeyond(value, millionths(n.rate), percent));
   const far = over(FAR, () => true);
-  if (!actor.isOwner && near.length === 0) throw forbidden('The first rate is entered by the company’s owner: there is nothing to compare it with yet.');
-  if (!actor.isOwner && far) throw forbidden(`${rate} is more than ${FAR}% away from ${shown(far.rate)}, the rate on ${dayWords(far.date)}. Only the company’s owner can enter it.`);
-  const off = far ?? over(NEAR, (n) => n.nearest);
+  if (!actor.isOwner) {
+    if (!compared.some((n) => !n.own)) throw forbidden('The company’s owner enters this one: there is no other day’s rate to compare it with yet.');
+    if (!cur && date < today && !compared.some((n) => n.firm && n.date < date)) throw forbidden('The company’s owner enters this one: there is no earlier day’s rate to compare it with.');
+    if (far) throw forbidden(`${rate} is more than ${FAR}% away from ${shown(far.rate)}, entered for ${dayWords(far.date)}. Only the company’s owner can enter it.`);
+  }
+  const off = far ?? over(NEAR, (n) => n.near);
   if (off && again === null) {
-    throw new ApiError(422, 'TYPE_IT_AGAIN', `${rate} is more than ${far ? FAR : NEAR}% away from ${shown(off.rate)}, the rate on ${dayWords(off.date)}. If it is right, type it a second time.`, { compared: { date: off.date, rate: off.rate } });
+    throw new ApiError(422, 'TYPE_IT_AGAIN', `${rate} is more than ${far ? FAR : NEAR}% away from ${shown(off.rate)}, entered for ${dayWords(off.date)}. If it is right, type it a second time.`, { compared: { date: off.date, rate: off.rate } });
   }
   if (again !== null && millionths(again) !== value) throw unprocessable('RATES_DIFFER', 'The two rates you typed are not the same. Nothing was recorded.');
 
@@ -287,7 +292,7 @@ export const accountIsUsd = (name: string) =>
 
 /**
  * What a manual journal must keep about foreign amounts, in words: the database holds the same rules
- * (journal_fx_rule_journal). `straight`: the owner posts it at once, so the 20% rule leaves it to them.
+ * (journal_fx_rule_journal). `straight`: the owner posts it at once, so what the dollars are carried at is theirs to say.
  */
 export async function assertJournalForeign(sql: Sql, date: string, lines: LineInput[], straight: boolean): Promise<void> {
   const { rows } = await sql.query<{ code: string; name: string; archived: boolean }>(
@@ -306,15 +311,26 @@ export async function assertJournalForeign(sql: Sql, date: string, lines: LineIn
     const mine = used.filter((l) => l.account === code);
     if (mine.some((l) => l.debit) && mine.some((l) => l.credit)) throw unprocessable('ONE_WAY', `This journal puts dollars into ${foreign.get(code)!.name} and takes them out again. Use one line for the difference.`);
   }
-  if (used.length === lines.length && used.reduce((t, l) => t + (l.debit ? 1 : -1) * l.fx!.amount, 0) !== 0) {
+  if (used.some((l) => l.debit) && used.some((l) => l.credit) && used.reduce((t, l) => t + (l.debit ? 1 : -1) * l.fx!.amount, 0) !== 0) {
     throw unprocessable('DOLLARS_DIFFER', 'The dollars that leave one account must be the dollars that reach the other.');
   }
   if (straight) return;
   const rate = await rateFor(sql, date);
   if (!rate) throw unprocessable('RATE_NEEDED', `There is no rate for ${dayWords(date)}, or the five days before it. Enter the day’s rate first, in Settings › Currencies.`);
-  const off = used.find((l) => kesBeyond((l.debit || l.credit)!, l.fx!.amount, rate.rate, FAR));
+  const off = used.find((l) => Math.abs((l.debit || l.credit)! - toKes(l.fx!.amount, rate.rate)) > 1);
   if (off) {
-    throw unprocessable('FAR_FROM_RATE', `The shillings on account ${off.account} are more than ${FAR}% away from its dollars at ${shown(rate.rate)}, the rate on ${dayWords(rate.date)}. Check both amounts.`);
+    const kes = (toKes(off.fx!.amount, rate.rate) / 100).toLocaleString('en-KE', { minimumFractionDigits: 2 });
+    throw unprocessable('NOT_AT_RATE', `The shillings on account ${off.account} are not its dollars at ${shown(rate.rate)}, the rate on ${dayWords(rate.date)}: they would be KES ${kes}. Only the company’s owner posts dollars at another value.`);
   }
+}
+
+/**
+ * May this person approve a journal in dollars for that day? Not when they entered its rate, whichever
+ * version. The owner may only while nobody else could, with a note (guard_journal_request_rate, 0059).
+ */
+export async function rateApproval(sql: Sql, actor: Actor, date: string, preparedBy: string): Promise<'yes' | 'note' | 'no'> {
+  const { rows } = await sql.query<{ mine: boolean; others: number }>(
+    `select fx_rate_set_by($1, $2::date, $3::uuid) as mine, fx_other_journal_approvers($1, $2::date, $4::uuid) as others`, [CURRENCY, date, actor.userId, preparedBy]);
+  return !rows[0]!.mine ? 'yes' : actor.isOwner && rows[0]!.others === 0 ? 'note' : 'no';
 }
 

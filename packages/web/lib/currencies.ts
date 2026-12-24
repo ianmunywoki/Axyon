@@ -37,6 +37,12 @@ export function kesAt(dollars: number, rate: string): number | null {
   }
 }
 
+/** Are a line's shillings its dollars at the day's rate, within one cent? */
+export function atRate(kes: number, dollars: number, rate: string): boolean {
+  const v = kesAt(dollars, rate);
+  return v !== null && Math.abs(kes - v) <= 1;
+}
+
 /** Are a line's shillings more than 5% away from its dollars at the day's rate? */
 export const farFromRate = (kes: number, dollars: number, rate: string): boolean => kesBeyond(kes, dollars, rate, 5);
 

@@ -10,7 +10,7 @@ import { useCompany } from '@/components/Shell';
 import { api, ApiError, type LimitsData } from '@/lib/api';
 import { DIVISIONS } from '@/lib/labels';
 import { initials } from '@/lib/brand';
-import { farFromRate, impliedRate, kesAt, type RateRow, showRate } from '@/lib/currencies';
+import { atRate, farFromRate, impliedRate, kesAt, type RateRow, showRate } from '@/lib/currencies';
 import { addDaysIso, formatDate, formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 
@@ -25,7 +25,9 @@ const blank = (): Row => ({ key: k++, account: '', debit: '', credit: '', divisi
 export default function NewJournalPage() {
   const { companyId } = useParams<{ companyId: string }>();
   const router = useRouter();
-  const { me } = useCompany();
+  const { me, can } = useCompany();
+  // The owner alone posts dollars at a value of their own. For anyone else the shillings are the dollars at the day's rate.
+  const owner = can('roles:edit');
   const { data: chart } = useApi<{ code: string; name: string; type: string; control: boolean; currency?: string }[]>(`/v1/companies/${companyId}/accounts`);
   const { data: limits } = useApi<LimitsData>(`/v1/companies/${companyId}/approval-limits`);
   const LIMIT = limits?.limits.find((l) => l.key === 'journal')?.amount ?? DEFAULT_LIMIT;
@@ -61,6 +63,7 @@ export default function NewJournalPage() {
   const older = !rates || (rates.more && date < rates.items.at(-1)!.date);
   const dollarsOf = (r: Row) => (foreign.has(r.account) ? parseMoney(r.dollars.replace(/^\s*(USD|US\$|\$)\s*/i, '')) : null);
   const kesOf = (r: Row) => parseMoney(r.debit || r.credit) ?? 0;
+  const off = (r: Row) => { const d = dollarsOf(r); return !!rate && d !== null && kesOf(r) > 0 && !atRate(kesOf(r), d, rate.rate); };
   const far = (r: Row) => { const d = dollarsOf(r); return !!rate && d !== null && kesOf(r) > 0 && farFromRate(kesOf(r), d, rate.rate); };
   const big = sums.dr >= LIMIT;
   const needsApproval = control || big;
@@ -75,6 +78,7 @@ export default function NewJournalPage() {
     for (const r of lines) {
       const at = rows.indexOf(r) + 1;
       if (foreign.has(r.account) && dollarsOf(r) === null) return setError(`Line ${at} is on a dollar account. Say how many dollars it moves.`);
+      if (!owner && off(r)) return setError(`Line ${at}: its shillings are not its dollars at the day’s rate. Only the company’s owner posts dollars at another value.`);
       if (far(r) && !r.sure) return setError(`Line ${at}: its shillings are more than 5% from its dollars at the day’s rate. Check them, or tick that they are right.`);
     }
     setBusy(true);
@@ -128,7 +132,7 @@ export default function NewJournalPage() {
                 {DIVISIONS.map((d) => <option key={d} value={d}>{d}</option>)}
               </select>
               <button type="button" className="btn btn-ghost btn-icon" aria-label={`Remove line ${i + 1}`} disabled={rows.length <= 2} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}><Trash2 size={16} /></button>
-              {foreign.has(r.account) && <Dollars n={i + 1} row={r} rate={rate} older={older} dollars={dollarsOf(r)} far={far(r)} set={(patch) => set(r.key, patch)} />}
+              {foreign.has(r.account) && <Dollars n={i + 1} row={r} rate={rate} older={older} dollars={dollarsOf(r)} off={!owner && off(r)} far={owner && far(r)} set={(patch) => set(r.key, patch)} />}
             </div>
           ))}
           <div className="jrow jfoot">
@@ -160,7 +164,7 @@ export default function NewJournalPage() {
 }
 
 /** The dollars on a dollar account's line, with the shillings they come to at the day's rate. */
-function Dollars({ n, row, rate, older, dollars, far, set }: { n: number; row: Row; rate: RateRow | undefined; older: boolean; dollars: number | null; far: boolean; set: (patch: Partial<Row>) => void }) {
+function Dollars({ n, row, rate, older, dollars, off, far, set }: { n: number; row: Row; rate: RateRow | undefined; older: boolean; dollars: number | null; off: boolean; far: boolean; set: (patch: Partial<Row>) => void }) {
   const kes = dollars !== null && rate ? kesAt(dollars, rate.rate) : null;
   const typed = parseMoney(row.debit || row.credit);
   const use = (side: 'debit' | 'credit') => {
@@ -172,7 +176,7 @@ function Dollars({ n, row, rate, older, dollars, far, set }: { n: number; row: R
       <label className="field"><span className="label">US dollars</span><input className="input mono num" inputMode="decimal" placeholder="0.00" aria-label={`Line ${n} US dollars`} value={row.dollars} onChange={(e) => set({ dollars: e.target.value, sure: false })} /></label>
       {!rate && !older && <span className="small muted">There is no rate for this day. Enter it in Settings › Currencies.</span>}
       {rate && dollars === null && <span className="small muted">{showRate(rate.rate)} to the dollar, {formatDate(rate.date)}</span>}
-      {kes !== null && typed === null && (
+      {kes !== null && (typed === null || off) && (
         <span className="small">{formatMoney(kes)} at {showRate(rate!.rate)}. <button type="button" className="link-btn" onClick={() => use('debit')}>Use as debit</button> or <button type="button" className="link-btn" onClick={() => use('credit')}>credit</button></span>
       )}
       {dollars !== null && typed !== null && <span className="small muted">That is {impliedRate(typed, dollars)} to the dollar{rate ? `. The day’s rate is ${showRate(rate.rate)}` : ''}.</span>}
