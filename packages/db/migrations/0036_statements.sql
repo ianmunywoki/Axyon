@@ -33,15 +33,19 @@
 -- and the amount: M-Pesa writes a payment and its charge under one receipt number. The company's
 -- posting lock is taken here too, so two imports at once wait for each other whoever sends them.
 --
--- Reading: these five tables can be read only by someone with banking:view (a row policy beside the
+-- Reading: these five tables can be read only by someone with statements:view (a row policy beside the
 -- company's own). With no person set, the server's own work reads its one company, as elsewhere.
 --
 -- Withdrawing (banking:edit, with a reason) marks the import and those of its lines that no other
 -- live import holds. statement_import_held() says why one can't be withdrawn: today, a matched line.
 -- G2-14 adds a checked period to it.
 --
--- Nothing here posts to the books. Money accounts and the banking permission are 0027's; no grant
--- changes. Forward-safe: five new tables and their functions, nothing existing altered. Rollback:
+-- Seeing statement lines is a grant of its own, statements:view, apart from banking:view (the money
+-- accounts): a line can show a salary or who paid. The Owner and the Accountant start with it, and the
+-- Viewer does not (Ian, 24 Dec 2026, AP-025). Added here to the standard roles that lack it, nothing
+-- taken away. Importing, mapping and withdrawing need it beside their banking grant.
+--
+-- Nothing here posts to the books. Money accounts and the banking permission are 0027's. Forward-safe: five new tables and their functions, nothing existing altered but the new grant. Rollback:
 -- drop them (statements brought in are lost; the books are not touched).
 
 begin;
@@ -183,7 +187,7 @@ begin
   if is_schema_admin() then
     return new;
   end if;
-  if not (app_can('banking', 'edit') and app_can('banking', 'view')) then
+  if not (app_can('banking', 'edit') and app_can('statements', 'view')) then
     raise exception 'Your role does not allow changing how statements are read' using errcode = '42501';
   end if;
   perform pg_advisory_xact_lock(hashtextextended(new.company_id::text, 0));
@@ -330,7 +334,7 @@ begin
   -- One import at a time for a company, whoever sends it: the same lock every posting takes.
   perform pg_advisory_xact_lock(hashtextextended(new.company_id::text, 0));
   if tg_op = 'INSERT' then
-    if not (app_can('banking', 'create') and app_can('banking', 'view')) then
+    if not (app_can('banking', 'create') and app_can('statements', 'view')) then
       raise exception 'Your role does not allow importing statements' using errcode = '42501';
     end if;
     if new.status <> 'loading' or new.withdrawn_at is not null then
@@ -499,10 +503,10 @@ begin
     execute format('alter table %I enable row level security', t);
     execute format('alter table %I force row level security', t);
     execute format('create policy company_isolation on %I using (company_id = app_company_id()) with check (company_id = app_company_id())', t);
-    -- A line can show a salary or who paid, so seeing one takes banking:view here too, not only in the
+    -- A line can show a salary or who paid, so seeing one takes statements:view here too, not only in the
     -- API. Asked once a query, not once a row. With no person set (the worker, and work later parts do
     -- for a company), the company alone decides, as for every other table.
-    execute format('create policy banking_view on %I as restrictive for select using ((select app_user_id() is null or app_can(''banking'', ''view'')))', t);
+    execute format('create policy statements_view on %I as restrictive for select using ((select app_user_id() is null or app_can(''statements'', ''view'')))', t);
     -- A record: kept, never removed. The app role has no DELETE; TRUNCATE skips row triggers.
     execute format('create trigger %I before delete on %I for each row execute function forbid_change()', t || '_no_delete', t);
     execute format('create trigger %I before truncate on %I for each statement execute function forbid_change()', t || '_no_truncate', t);
@@ -512,5 +516,24 @@ end $$;
 grant select, insert on statement_profiles, statement_imports, statement_lines, statement_line_seen, statement_import_rows to axyon_app;
 grant update (status, withdrawn_reason, withdrawn_by, withdrawn_at) on statement_imports to axyon_app;
 grant update (state) on statement_lines to axyon_app;
+
+-- ------------------------------------------------- who starts with seeing statements
+
+-- Insert only. FORCE is lifted only inside this transaction, as 0024 to 0029 do, with no temporary table.
+do $$
+begin
+  alter table roles no force row level security;
+  alter table role_permissions no force row level security;
+  insert into role_permissions (company_id, role_id, module, action)
+  select r.company_id, r.id, 'statements', g.action
+    from roles r
+    join (values
+      ('Owner', 'view'), ('Owner', 'create'), ('Owner', 'edit'), ('Owner', 'approve'), ('Owner', 'export'), ('Owner', 'delete'), ('Owner', 'admin'),
+      ('Accountant', 'view')
+    ) as g(role_name, action) on g.role_name = r.name and r.is_system
+   where not exists (select 1 from role_permissions p where p.role_id = r.id and p.module = 'statements' and p.action = g.action);
+  alter table roles force row level security;
+  alter table role_permissions force row level security;
+end $$;
 
 commit;

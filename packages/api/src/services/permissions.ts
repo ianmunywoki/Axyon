@@ -4,6 +4,9 @@ import { forbidden, notFound } from '../errors.js';
 export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills', 'pettycash', 'claims', 'hr', 'payroll', 'crm', 'projects', 'controls',
   // The bank side of the books (migration 0027).
   'banking',
+  // Seeing bank and M-Pesa statements and their lines (migration 0036): apart from `banking`, because a
+  // line can show a salary or who paid (AP-025). Importing and mapping need it as well as `banking`.
+  'statements',
   // Goods and stock, and purchase orders (migration 0028). Live only once the company holds goods.
   'inventory', 'purchasing',
   // Fixed assets, equipment and vehicles (migration 0029).
@@ -47,10 +50,10 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       ['projects', 'view'],
       // Proposing a change to an approval limit; a second person (the owner by default) co-signs it.
       ['controls', 'edit'],
-      // The bank side of the books (Gate 2): seeing the money accounts and statements, bringing statements
+      // The bank side of the books (Gate 2): seeing the money accounts and statement lines, bringing statements
       // in, and saying how a bank's file is read (matching lines comes with its part). Marking a period as checked against the bank (approve)
       // stays with the owner, and so does adding or changing a money account.
-      ['banking', 'view'], ['banking', 'create'], ['banking', 'edit'],
+      ['banking', 'view'], ['banking', 'create'], ['banking', 'edit'], ['statements', 'view'],
       // Stock and purchase orders, to see what the books hold (17 Dec 2026, brief W1-D).
       ['inventory', 'view'], ['purchasing', 'view'],
       // The asset register: capitalising, depreciation and asking to dispose. Approving a disposal stays with the owner.
@@ -81,7 +84,8 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
   },
   // Leads, deals and follow-ups, and turning a qualified lead into a client. No invoices, money or books.
   { name: 'Sales', grants: [['crm', 'view'], ['crm', 'create'], ['crm', 'edit'], ['clients', 'view'], ['clients', 'create']] },
-  // Read-only books for an auditor, adviser or investor. No pipeline, projects, people or pay.
+  // Read-only books for an auditor, adviser or investor. No pipeline, projects, people or pay, and so no
+  // bank statement lines, which show both (AP-025): the money accounts by name and last four digits.
   {
     name: 'Viewer',
     grants: [['invoices', 'view'], ['clients', 'view'], ['payments', 'view'], ['bills', 'view'], ['pettycash', 'view'], ['claims', 'view'], ['journals', 'view'], ['reports', 'view'], ['banking', 'view'],
@@ -114,10 +118,14 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   controls: ['edit', 'approve'],
   // Marking an account as checked against the bank (approve) is offered when it is built (G2-14).
   banking: ['view', 'create', 'edit'],
+  statements: ['view'],
   inventory: ['view', 'create', 'edit', 'approve'],
   purchasing: ['view', 'create', 'approve'],
   assets: ['view', 'create', 'edit', 'approve'],
 };
+
+/** Grants that open nothing without another one, from a different area. The role editor ticks it too. */
+export const GRANT_NEEDS: Record<string, string> = { 'banking:create': 'statements:view', 'banking:edit': 'statements:view' };
 
 /** Held by standard roles but checked nowhere yet. Kept as they are when the owner edits a role. */
 export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'];

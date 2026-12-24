@@ -11,8 +11,8 @@ type InCompany = <T>(req: FastifyRequest, fn: (sql: Sql, actor: Actor) => Promis
 export const STATEMENTS_PER_MINUTE = { check: 20, import: 6 } as const;
 
 /**
- * Statement import (Gate 2, part G2-10). Seen with banking:view; imported with banking:create; how a
- * file is read, and withdrawing an import, with banking:edit. Every route runs in the company's
+ * Statement import (Gate 2, part G2-10). Seen with statements:view; imported with banking:create; how a
+ * file is read, and withdrawing an import, with banking:edit; both of those need statements:view too. Every route runs in the company's
  * row-level security through `inCompany`; the service checks first, and the database checks again
  * (migration 0036). The two routes that take rows read a larger body, so who is asking, and how
  * often, is settled before the body is read (`count`).

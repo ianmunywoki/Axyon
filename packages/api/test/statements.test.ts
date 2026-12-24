@@ -67,11 +67,13 @@ beforeAll(async () => {
   A = await onboard(kit, 'ian@duka.example', 'Duka Ltd');
   B = await onboard(kit, 'boss@other.example', 'Other Ltd');
   base = A.base;
-  for (const [name, grants] of [['Importer', ['view', 'create']], ['Fixer', ['view', 'edit']], ['Blind importer', ['create']], ['Blind fixer', ['edit']]] as const) {
+  // Blind: may import, or map, and see the accounts, but not a line. Reader: sees statements and does nothing.
+  for (const [name, grants] of [['Importer', ['banking:view', 'banking:create', 'statements:view']], ['Fixer', ['banking:view', 'banking:edit', 'statements:view']],
+    ['Blind importer', ['banking:view', 'banking:create']], ['Blind fixer', ['banking:view', 'banking:edit']], ['Reader', ['statements:view']]] as const) {
     const { rows } = await kit.pg.query<{ id: string }>(`insert into roles (company_id, name, is_system) values ($1, $2, false) returning id`, [A.companyId, name]);
-    for (const a of grants) await kit.pg.query(`insert into role_permissions (company_id, role_id, module, action) values ($1, $2, 'banking', $3)`, [A.companyId, rows[0]!.id, a]);
+    for (const g of grants) await kit.pg.query(`insert into role_permissions (company_id, role_id, module, action) values ($1, $2, split_part($3, ':', 1), split_part($3, ':', 2))`, [A.companyId, rows[0]!.id, g]);
   }
-  for (const role of ['Accountant', 'Viewer', 'Billing', 'Importer', 'Fixer', 'Blind importer', 'Blind fixer']) who[role] = await member(kit, A.companyId, `${role.toLowerCase().replace(' ', '-')}@duka.example`, role);
+  for (const role of ['Accountant', 'Viewer', 'Billing', 'Importer', 'Fixer', 'Blind importer', 'Blind fixer', 'Reader']) who[role] = await member(kit, A.companyId, `${role.toLowerCase().replace(' ', '-')}@duka.example`, role);
 }, 120_000);
 afterAll(async () => {
   await kit?.close();
@@ -97,7 +99,7 @@ describe('importing a statement', () => {
     const done = await who.Accountant!.c.post(url, { file: file('Statement 0110123456789.csv'), rows, digest: p.body.digest });
     expect(done.status, JSON.stringify(done.body)).toBe(201);
     expect(done.body).toMatchObject({ already: false, import: { fileName: 'Statement ***6789.csv', from: '2026-12-01', to: '2026-12-03', lines: 3, added: 3, seen: 0, by: 'accountant', status: 'live', withdrawn: null } });
-    const one = await who.Viewer!.c.get(`${base}/statements/${done.body.import.id}`);
+    const one = await who.Reader!.c.get(`${base}/statements/${done.body.import.id}`);
     expect(one.body.lines.map((l: { row: number; date: string; amount: number; balance: number; reference: string | null }) => [l.row, l.date, l.amount, l.balance, l.reference])).toEqual([
       [3, '2026-12-01', 4_640_000, 4_740_000, 'FT1'], [4, '2026-12-03', -5_500, 4_734_500, null], [5, '2026-12-03', -5_500, 4_729_000, null]]);
     expect([one.body.canWithdraw, one.body.held]).toEqual([false, null]);
@@ -350,7 +352,7 @@ describe('the mapping', () => {
   it('is a new version each time, says who, and doesn’t write over somebody else’s', async () => {
     const id = await account(A, null);
     const url = `${base}/money-accounts/${id}/statement-profile`;
-    expect((await who.Viewer!.c.get(url)).body).toMatchObject({ profile: null, canImport: false, canMap: false });
+    expect((await who.Reader!.c.get(url)).body).toMatchObject({ profile: null, canImport: false, canMap: false });
     const one = await who.Fixer!.c.put(url, { headings: [...HEAD, ''], mapping: MAP, version: 0 });
     expect(one.body.profile).toMatchObject({ version: 1, headings: HEAD, savedBy: 'fixer', mapping: MAP });
     expect((await A.c.put(url, { headings: HEAD, mapping: { ...MAP, reference: null }, version: 0 })).body.error.code).toBe('MAPPING_CHANGED');
@@ -423,21 +425,48 @@ describe('who may do what', () => {
     const done = await ok(id, rows);
     const next = sheet(100, [[2, 100]]);
     const calls: [string, 'GET' | 'POST' | 'PUT', string, object | undefined, string[]][] = [
-      ['list', 'GET', '/statements', undefined, ['Accountant', 'Viewer', 'Importer', 'Fixer']],
-      ['open', 'GET', `/statements/${done.id}`, undefined, ['Accountant', 'Viewer', 'Importer', 'Fixer']],
-      ['mapping', 'GET', `/money-accounts/${id}/statement-profile`, undefined, ['Accountant', 'Viewer', 'Importer', 'Fixer']],
+      ['list', 'GET', '/statements', undefined, ['Accountant', 'Reader', 'Importer', 'Fixer']],
+      ['open', 'GET', `/statements/${done.id}`, undefined, ['Accountant', 'Reader', 'Importer', 'Fixer']],
+      ['mapping', 'GET', `/money-accounts/${id}/statement-profile`, undefined, ['Accountant', 'Reader', 'Importer', 'Fixer']],
       ['map', 'PUT', `/money-accounts/${id}/statement-profile`, { headings: HEAD, mapping: MAP, version: 1 }, ['Accountant', 'Fixer']],
       ['check', 'POST', `/money-accounts/${id}/statements/preview`, { file: file(), rows: next }, ['Accountant', 'Importer']],
       ['import', 'POST', `/money-accounts/${id}/statements`, { file: file(), rows }, ['Accountant', 'Importer']],
       ['withdraw', 'POST', `/statements/${NONE}/withdraw`, { reason: 'A good reason' }, ['Accountant', 'Fixer']],
     ];
     for (const [what, method, path, body, allowed] of calls) {
-      // Create or edit without view opens nothing: the answers tell what the account already holds.
-      for (const role of ['Accountant', 'Viewer', 'Billing', 'Importer', 'Fixer', 'Blind importer', 'Blind fixer']) {
+      // Create or edit without seeing lines opens nothing: the answers tell what the account already holds.
+      for (const role of ['Accountant', 'Viewer', 'Billing', 'Importer', 'Fixer', 'Blind importer', 'Blind fixer', 'Reader']) {
         const { status } = await who[role]!.c.req(method, `${base}${path}`, body);
         expect(status === 403, `${role} ${what}: ${status}`).toBe(!allowed.includes(role));
       }
     }
+  });
+
+  it('the Viewer sees the money accounts, and no statement (AP-025)', async () => {
+    const id = await account();
+    const done = await ok(id, sheet(0, [[1, 100, 'BULK SALARY PAYMENT']]));
+    const v = who.Viewer!.c;
+    const accounts = await v.get(`${base}/money-accounts`);
+    expect(accounts.status).toBe(200);
+    expect(JSON.stringify(accounts.body)).toContain('Test bank');
+    for (const path of ['/statements', `/statements/${done.id}`, `/money-accounts/${id}/statement-profile`]) {
+      const res = await v.get(`${base}${path}`);
+      expect([res.status, JSON.stringify(res.body).includes('SALARY')], path).toEqual([403, false]);
+    }
+    expect((await v.get(`${base}/access`)).body.permissions).toContain('banking:view');
+    expect((await v.get(`${base}/access`)).body.permissions).not.toContain('statements:view');
+    // The owner may give it, on the Roles page, and take it away again.
+    const role = (await A.c.get(`${base}/roles`)).body.roles.find((r: { name: string }) => r.name === 'Viewer');
+    expect((await A.c.put(`${base}/roles/${role.id}`, { grants: [...role.grants, 'statements:view'] })).status).toBe(200);
+    expect((await v.get(`${base}/statements/${done.id}`)).status).toBe(200);
+    expect((await A.c.post(`${base}/roles/${role.id}/reset`)).status).toBe(200);
+    expect((await v.get(`${base}/statements/${done.id}`)).status).toBe(403);
+    // Importing or mapping without seeing lines can't be given: it would open nothing.
+    for (const g of ['banking:create', 'banking:edit']) {
+      const res = await A.c.post(`${base}/roles`, { name: `Half ${g.slice(8)}`, grants: ['banking:view', g] });
+      expect([res.status, res.body.error?.message], g).toEqual([400, expect.stringMatching(/see bank statement lines/)]);
+    }
+    expect((await A.c.post(`${base}/roles`, { name: 'Statement clerk', grants: ['banking:view', 'banking:create', 'statements:view'] })).status).toBe(201);
   });
 
   it('never across companies: not found, and nothing learned', async () => {
@@ -561,8 +590,8 @@ describe('the database, called directly as the app’s role', () => {
     const saved = await asApp(kit, A.companyId, who.Fixer!.id, async (q) => (await q(map, [A.companyId, id, A.userId])).rows[0]);
     expect(saved).toEqual({ version: 2, saved_by: who.Fixer!.id });
     const out = `update statement_imports set status = 'withdrawn', withdrawn_reason = 'A good reason' where id = $1`;
-    // (Billing can't see it, so for them there is nothing to withdraw: the test on seeing, below.)
-    for (const role of ['Viewer', 'Importer']) expect(await sql(who[role]!.id, out, [done.id]), role).toMatchObject({ code: '42501' });
+    // (Billing and the Viewer can't see it, so for them there is nothing to withdraw: the test on seeing, below.)
+    for (const role of ['Reader', 'Importer']) expect(await sql(who[role]!.id, out, [done.id]), role).toMatchObject({ code: '42501' });
     expect(await sql(A.userId, `update statement_imports set status = 'withdrawn' where id = $1`, [done.id])).toMatchObject({ code: '23514' });
     // Another company's account, mapping or line can't be named, from either side.
     expect(await make({ co: B, user: B.userId })).toMatchObject({ code: '23503' });
@@ -578,7 +607,7 @@ describe('the database, called directly as the app’s role', () => {
     expect(await make({ account: mine, profile: p })).toMatchObject({ code: 'P0036', message: expect.stringMatching(/archived/) });
   });
 
-  it('shows statements only to someone who may see banking, whatever the query', async () => {
+  it('shows statements only to someone who may see statement lines, whatever the query', async () => {
     const tables = ['statement_profiles', 'statement_imports', 'statement_lines', 'statement_line_seen', 'statement_import_rows'];
     // Something in each table: an overlap makes a line seen again.
     const own = await account();
@@ -589,8 +618,10 @@ describe('the database, called directly as the app’s role', () => {
       for (const t of tables) n.push((await q(`select count(*)::int as n from ${t}`)).rows[0]!.n as number);
       return n;
     });
-    for (const role of ['Accountant', 'Viewer', 'Importer', 'Fixer']) expect(Math.min(...await counts(who[role]!.id)), role).toBeGreaterThan(0);
-    for (const role of ['Billing', 'Blind importer', 'Blind fixer']) expect(await counts(who[role]!.id), role).toEqual([0, 0, 0, 0, 0]);
+    for (const role of ['Accountant', 'Importer', 'Fixer', 'Reader']) expect(Math.min(...await counts(who[role]!.id)), role).toBeGreaterThan(0);
+    for (const role of ['Viewer', 'Billing', 'Blind importer', 'Blind fixer']) expect(await counts(who[role]!.id), role).toEqual([0, 0, 0, 0, 0]);
+    // The Viewer still sees the accounts themselves: the name and the last four digits.
+    expect((await asApp(kit, A.companyId, who.Viewer!.id, async (q) => (await q(`select name, last_four from money_accounts`)).rows)).length).toBeGreaterThan(3);
     // Someone of another company, and nobody's company.
     expect(await counts(B.userId)).toEqual([0, 0, 0, 0, 0]);
     // Work the server does for a company with no person set (the worker, later parts) still reads that company's.
@@ -598,7 +629,7 @@ describe('the database, called directly as the app’s role', () => {
     expect(await counts(null, B.companyId)).toEqual([0, 0, 0, 0, 0]);
     // Nothing is learned by writing either: no row comes back, none is changed, and none is left half made.
     const l = (await kit.pg.query<{ id: string }>(`select id from statement_lines limit 1`)).rows[0]!.id;
-    for (const role of ['Billing', 'Blind importer', 'Blind fixer']) {
+    for (const role of ['Viewer', 'Billing', 'Blind importer', 'Blind fixer']) {
       const got = await asApp(kit, A.companyId, who[role]!.id, async (q) => [(await q(`update statement_lines set state = 'withdrawn' where id = $1 returning description`, [l])).rows,
         (await q(`update statement_imports set status = 'withdrawn', withdrawn_reason = 'A good reason' where id = $1 returning id`, [done.id])).rows]);
       expect(got, role).toEqual([[], []]);

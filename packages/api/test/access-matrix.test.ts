@@ -334,9 +334,9 @@ describe('the access matrix', () => {
     // Money accounts (Gate 2, G2-01): seen with money in or banking; added and changed by the company's owner alone.
     ['GET', '/money-accounts', { any: ['payments:view', 'banking:view'] }], ['POST', '/money-accounts', 'owner', {}], ['PUT', `/money-accounts/${X}`, 'owner', {}],
     // Statements (G2-10): seen, imported, and read and withdrawn, each with its own grant.
-    ['GET', '/statements', 'banking:view'], ['GET', `/statements/${X}`, 'banking:view'], ['POST', `/statements/${X}/withdraw`, 'banking:edit', {}],
-    ['GET', `/money-accounts/${X}/statement-profile`, 'banking:view'], ['PUT', `/money-accounts/${X}/statement-profile`, 'banking:edit', {}],
-    ['POST', `/money-accounts/${X}/statements/preview`, 'banking:create', {}], ['POST', `/money-accounts/${X}/statements`, 'banking:create', {}],
+    ['GET', '/statements', 'statements:view'], ['GET', `/statements/${X}`, 'statements:view'], ['POST', `/statements/${X}/withdraw`, { all: ['banking:edit', 'statements:view'] }, {}],
+    ['GET', `/money-accounts/${X}/statement-profile`, 'statements:view'], ['PUT', `/money-accounts/${X}/statement-profile`, { all: ['banking:edit', 'statements:view'] }, {}],
+    ['POST', `/money-accounts/${X}/statements/preview`, { all: ['banking:create', 'statements:view'] }, {}], ['POST', `/money-accounts/${X}/statements`, { all: ['banking:create', 'statements:view'] }, {}],
     // Goods and stock (0028). Whether the company holds goods: read by everyone, switched by company-settings admins.
     ['GET', '/stock/settings', 'member'], ['PUT', '/stock/settings', 'settings:edit', { enabled: 'maybe' }],
     ['GET', '/stock/items', 'inventory:view'], ['GET', `/stock/items/${X}`, 'inventory:view'], ['POST', '/stock/items', 'inventory:edit', {}],

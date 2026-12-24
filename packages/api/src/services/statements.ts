@@ -68,7 +68,7 @@ const profileView = (p: Profile | null) => (p ? { version: p.version, headings: 
 
 /** How this account's file is read, if anybody has said. */
 export async function getStatementProfile(sql: Sql, actor: Actor, accountId: string) {
-  assertCan(actor, 'banking', 'view');
+  assertCan(actor, 'statements', 'view');
   const account = await accountFor(sql, accountId);
   return { account, profile: profileView(await latestProfile(sql, account.id)), canImport: actor.can('banking', 'create'), canMap: actor.can('banking', 'edit') };
 }
@@ -76,7 +76,7 @@ export async function getStatementProfile(sql: Sql, actor: Actor, accountId: str
 /** Save how this account's file is read: a new version, kept beside the ones before it. */
 export async function saveStatementProfile(sql: Sql, actor: Actor, accountId: string, body: Record<string, unknown>) {
   assertCan(actor, 'banking', 'edit');
-  assertCan(actor, 'banking', 'view');
+  assertCan(actor, 'statements', 'view');
   const account = await accountFor(sql, accountId);
   assertTakesStatements(account);
   const raw = body.headings;
@@ -297,7 +297,7 @@ const importedBefore = async (sql: Sql, accountId: string, rowsHash: string) =>
 export async function previewStatement(sql: Sql, deps: Deps, actor: Actor, accountId: string, body: Record<string, unknown>) {
   assertCan(actor, 'banking', 'create');
   // The answer says what the account already holds, so it needs seeing as well.
-  assertCan(actor, 'banking', 'view');
+  assertCan(actor, 'statements', 'view');
   const account = await accountFor(sql, accountId);
   assertTakesStatements(account);
   const input = takeRows(body);
@@ -326,7 +326,7 @@ export async function previewStatement(sql: Sql, deps: Deps, actor: Actor, accou
 export async function importStatement(sql: Sql, deps: Deps, actor: Actor, accountId: string, body: Record<string, unknown>) {
   assertCan(actor, 'banking', 'create');
   // The answer says what the account already holds, so it needs seeing as well.
-  assertCan(actor, 'banking', 'view');
+  assertCan(actor, 'statements', 'view');
   const account = await accountFor(sql, accountId);
   assertTakesStatements(account);
   const input = takeRows(body);
@@ -450,7 +450,7 @@ export function coverageOf(held: readonly HeldImport[], shares: readonly Share[]
 
 /** Every account that takes statements, the dates its statements cover, and the imports themselves. */
 export async function listStatements(sql: Sql, deps: Deps, actor: Actor) {
-  assertCan(actor, 'banking', 'view');
+  assertCan(actor, 'statements', 'view');
   const { rows: accounts } = await sql.query<{ id: string; kind: MoneyKind; name: string; last_four: string | null; archived: boolean; mapped: boolean }>(
     `select m.id, m.kind, m.name, m.last_four, m.archived_at is not null as archived, exists (select 1 from statement_profiles p where p.money_account_id = m.id) as mapped
        from money_accounts m where m.kind <> 'paystack' order by m.archived_at is not null, m.ledger_account`);
@@ -484,7 +484,7 @@ export async function listStatements(sql: Sql, deps: Deps, actor: Actor) {
 
 /** One import and its lines, in order. A line first brought by an earlier statement says so. */
 export async function getStatement(sql: Sql, actor: Actor, importId: string) {
-  assertCan(actor, 'banking', 'view');
+  assertCan(actor, 'statements', 'view');
   return readImport(sql, actor, importId, true);
 }
 
@@ -517,7 +517,7 @@ async function readImport(sql: Sql, actor: Actor, importId: string, withLines: b
 /** Take a whole import back, with the reason. Its lines go with it, except those another statement still holds. */
 export async function withdrawStatement(sql: Sql, actor: Actor, importId: string, body: Record<string, unknown>) {
   assertCan(actor, 'banking', 'edit');
-  assertCan(actor, 'banking', 'view');
+  assertCan(actor, 'statements', 'view');
   if (!isUuid(importId)) throw notFound('That statement');
   const reason = typeof body.reason === 'string' ? cleanStatementText(body.reason) : '';
   if (reason.length < 5 || reason.length > 300) throw badRequest('REASON_REQUIRED', 'Say why, in 5 to 300 characters.');

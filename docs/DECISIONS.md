@@ -1750,27 +1750,27 @@ Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axy
 - `statement_import_rows`: the rows an import was read from, those left out included (design 9.1 and D5), cleaned as a line's text is. Phone numbers keep three digits, and account numbers four. No page or route shows them.
 
 **Guards** (all as the app role; whoever did it and when are stamped by the database)
-- Reading any of the five tables needs `banking:view`, by a row policy beside the company's own.
-- A profile needs `banking:edit`. An import and its lines need `banking:create`. Both need `banking:view` as well. Withdrawing needs `banking:edit` and a reason.
+- Reading any of the five tables needs `statements:view`, by a row policy beside the company's own.
+- A profile needs `banking:edit`. An import and its lines need `banking:create`. Both need `statements:view` as well. Withdrawing needs `banking:edit` and a reason.
 - An import is written as `loading`, filled, then made `live`. At that step the database checks the counts, that the rows are kept, that every balance follows from the one before, that the file joins what the account already holds, and that no overlap disagrees. After it, nothing can be added. A `loading` import can't be committed.
 - The database works out each line's fingerprint. Unique while live: account, fingerprint, occurrence; and account, rows hash. The company lock is taken by the database too, so two imports at once queue.
 - A line never changes. Its only move is `open` to `withdrawn`, when no live import holds it any more.
 - Hook for G2-12 and G2-14: `statement_import_held(import)` says why an import can't be withdrawn. It knows matched lines now; the checked period is added there.
 
 **Grants**: `axyon_app` may select and insert on the five tables, update an import's status, counts and withdrawal columns, and a line's state. Nobody else.
-`banking:create` and `banking:edit` leave the reserved list and appear in the role editor. No default changes: Accountant view, create and edit; Viewer view; approve the Owner's alone.
+`banking:create` and `banking:edit` leave the reserved list and appear in the role editor. Their defaults do not change: Accountant view, create and edit; Viewer view; approve the Owner's alone. `statements:view` is new (AP-025, under "Decided while building").
 
 **Routes** (under `/v1/companies/:companyId`)
 
 | Route | `assertCan` |
 | --- | --- |
-| `GET /statements` | `banking:view` |
-| `GET /statements/:importId` | `banking:view` |
-| `GET /money-accounts/:accountId/statement-profile` | `banking:view` |
-| `PUT /money-accounts/:accountId/statement-profile` | `banking:edit` and `banking:view` |
-| `POST /money-accounts/:accountId/statements/preview` | `banking:create` and `banking:view` |
-| `POST /money-accounts/:accountId/statements` | `banking:create` and `banking:view` |
-| `POST /statements/:importId/withdraw` | `banking:edit` and `banking:view` |
+| `GET /statements` | `statements:view` |
+| `GET /statements/:importId` | `statements:view` |
+| `GET /money-accounts/:accountId/statement-profile` | `statements:view` |
+| `PUT /money-accounts/:accountId/statement-profile` | `banking:edit` and `statements:view` |
+| `POST /money-accounts/:accountId/statements/preview` | `banking:create` and `statements:view` |
+| `POST /money-accounts/:accountId/statements` | `banking:create` and `statements:view` |
+| `POST /statements/:importId/withdraw` | `banking:edit` and `statements:view` |
 
 **The parser** (in the browser, in a Web Worker, no dependency): comma, semicolon or tab, guessed and changeable; quoted fields with line breaks and doubled quotes; all line endings; UTF-8 with or without its mark, else Windows-1252. Refused by content: PDF, Excel, anything binary. Limits: 10 MB a file, 5,000 rows, 40 columns, 500 characters a cell, 20 seconds.
 **The server** checks again as if there were no browser: 5,000 rows, 40 columns, 500 characters a cell, 2 MB a body on two routes, signed in before the body is read; 20 checks and 6 imports a minute, and 10 imports an hour, for each person in each company.
@@ -1789,6 +1789,11 @@ Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axy
 
 ### Decided while building
 
+- **Who sees statement lines: the Owner and the Accountant, not the Viewer** (Ian, 24 Dec 2026, AP-025, item 1). A line can show a salary or who paid.
+  - It is a grant of its own, `statements:view`, in an area of its own as petty cash and approval limits are. The Roles page calls it "See bank statement lines", and the owner can give it or take it away.
+  - Every statement route, page and command, the Sales tab, and the row policy on the five tables ask for it. `banking:view` now means the money accounts by name and last four digits, which the Viewer keeps (AP-017).
+  - Importing, mapping and withdrawing need it beside `banking:create` or `banking:edit`. The Roles page ticks it with them, and the API refuses a role that has one without it.
+  - Migration 0036 gives it to the standard Owner and Accountant roles of every company, and takes nothing away. A role of the owner's own does not get it.
 - **Who may do what.** Importing needs `banking:create`. Saying how a file is read needs `banking:edit`, the first time too (the design's table said `banking:create`). So a role with only "import" can use a saved layout but not set one. The Accountant has both.
 - **A first statement may start anywhere. After that each must join.** With balances, a new statement shares lines with one already held, or starts exactly where one ends (or ends where one starts). If not, Axyon says which days are missing and imports nothing. Withdrawing one from the middle can leave a gap; the picture shows it.
 - **Where two statements overlap, the shared lines must be one unbroken run where they join.** Anything else means the bank changed something or it is the wrong account, and is refused.
@@ -1821,17 +1826,14 @@ One independent security review at 2404a66 (23 Dec 2026): no Critical, no High, 
 - **S-L3.** Account numbers are cut to four digits in every kept row, not only above the headings. Dates, amounts, the bank's reference and the transaction id stay whole.
 - **S-L4.** Phone numbers with dots or brackets, in pairs, or with no 0 in front are cut too. A 10-digit number starting 01 stays when the text calls it a reference ("Ref 0100012345"). In M-Pesa's own reference column it is still cut, because there it is more likely a phone.
 - **S-L5.** Characters that show nothing (the tag block, Hangul fillers, the blank Braille cell, variation selectors) leave the stored text, and count as spaces before a sign in a CSV.
-- **S-L6.** Importing, checking, mapping and withdrawing need `banking:view` as well, because their answers say what the account holds.
-- **S-L7, further than the review asked.** Reading the five statement tables needs `banking:view` in the database, not only in the API: a line can show a salary. Work done for a company with no person set (the worker, and links Axyon makes in G2-12) still reads that company's lines and no other's. A later part that reads lines for a person needs that person to hold `banking:view`. To keep the largest import as quick as before (under a second on a scratch PostgreSQL 16), lines are checked once for each statement that writes them, not once each.
-
-Which roles see statement lines has not changed: that is Ian's to answer (below).
+- **S-L6.** Importing, checking, mapping and withdrawing need the grant to see statements as well (`statements:view` since AP-025), because their answers say what the account holds.
+- **S-L7, further than the review asked.** Reading the five statement tables needs that grant in the database, not only in the API: a line can show a salary. Work done for a company with no person set (the worker, and links Axyon makes in G2-12) still reads that company's lines and no other's. A later part that reads lines for a person needs that person to hold `statements:view`. To keep the largest import as quick as before (under a second on a scratch PostgreSQL 16), lines are checked once for each statement that writes them, not once each.
 
 ### For Ian
 
 - **A transaction id may appear twice at the bank.** The design makes it unique for each account. Axyon makes the id and the amount unique together, because M-Pesa is understood to show a payment and its charge under one receipt number. Recommended: keep, and check it on a real export.
 - **Changing how a file is read needs `banking:edit`,** the first time too. The design's table gave it to anyone who imports. The Accountant has both.
 - **A gap stops an import.** With balances, December can't go in before November is complete if October is already there. Recommended: keep. It is the design's rule.
-- **Anyone with "see bank accounts" now sees statement lines**, and a bank statement shows salary payments and who paid. Today that is you, the Accountant and the Viewer. Recommended: keep, and give Viewer only to people who may see that.
 - **A statement is what somebody imported, not proof from the bank.** A CSV can be edited before it is imported. Axyon checks that the balances follow and records who imported it.
 - **PDF and Excel files are refused**, with what to do instead. Excel comes with G2-15.
 - **Settings › Money accounts still has no page.** The design gave it to this part once and to wave 1 once. Until it is built, a second bank account can be added only through the API.

@@ -20,8 +20,8 @@ export const PAGES = {
   newQuote: { path: '/quotes/new', perm: 'invoices:create' },
   moneyIn: { path: '/money-in', perm: 'payments:view' },
   // Bank and M-Pesa statements (Gate 2, G2-10).
-  statements: { path: '/money-in/statements', perm: 'banking:view' },
-  importStatement: { path: '/money-in/statements/import', perm: (can) => can('banking:view') && can('banking:create') },
+  statements: { path: '/money-in/statements', perm: 'statements:view' },
+  importStatement: { path: '/money-in/statements/import', perm: (can) => can('statements:view') && can('banking:create') },
   recurring: { path: '/recurring', perm: 'invoices:view' },
   bills: { path: '/spend', perm: 'bills:view' },
   newBill: { path: '/spend/bills/new', perm: 'bills:create' },
@@ -169,7 +169,8 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
   assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal someone else asked for' } },
   controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
-  banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts, and their statements', create: 'Import bank and M-Pesa statements', edit: 'Say how a bank’s file is read, and withdraw a statement' } },
+  banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts, by name and last four digits', create: 'Import bank and M-Pesa statements', edit: 'Say how a bank’s file is read, and withdraw a statement' } },
+  statements: { area: 'Bank statements', actions: { view: 'See bank statement lines, which can show salaries and who paid' } },
   inventory: { area: 'Stock', actions: { view: 'See goods and how many are where', create: 'Receive goods, move stock and count it', edit: 'Add and change goods, their prices and locations', approve: 'Approve stock counts and adjustments' } },
   purchasing: { area: 'Purchase orders', actions: { view: 'See purchase orders and their prices', create: 'Raise and send purchase orders', approve: 'Approve purchase orders someone else raised, and bills that don’t match their order' } },
 };
@@ -213,7 +214,7 @@ export const ROLE_SUMMARY: Record<string, string> = {
   HR: 'Employee records and leave, and preparing payroll. Approving pay stays with the owner.',
   'Project manager': 'Projects, tasks and everyone’s time, and starting a project from a won deal. No money.',
   Sales: 'Leads, deals and follow-ups, and adding clients. No invoices, money or books.',
-  Viewer: 'Reads the books and the asset register, for an auditor or adviser. Changes nothing; no pipeline, people or pay.',
+  Viewer: 'Reads the books and the asset register, for an auditor or adviser. Changes nothing; no bank statement lines, pipeline, people or pay.',
   Employee: 'Only their own record, payslips, leave, tasks, time and claims. A free seat.',
 };
 

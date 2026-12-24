@@ -153,7 +153,9 @@ describe('upgrading a database that already holds companies', () => {
     // Companies as 0024 left them: every standard role but the Storekeeper, with no grant in the areas wave 1 adds.
     const NEW_AREAS: Record<string, string[]> = { '0027': ['banking'], '0028': ['inventory', 'purchasing'], '0029': ['assets'] };
     const newAreas = Object.values(NEW_AREAS).flat();
-    const at0024 = SYSTEM_ROLES.filter((r) => r.name !== 'Storekeeper').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => !newAreas.includes(m)) }));
+    // Seeing statement lines came later (0036): checked at the end.
+    const at0024 = SYSTEM_ROLES.filter((r) => r.name !== 'Storekeeper').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => !newAreas.includes(m) && m !== 'statements') }));
+    const at0029 = (names: string[]) => expected(names).filter((g) => !g.includes(' statements:'));
     const company = (n: number) => `
       insert into workspaces (id, name) values ('${W(n)}', 'Workspace ${n}');
       insert into subscriptions (id, workspace_id, plan, status, billing_email) values ('${S(n)}', '${W(n)}', 'business', 'active', 'owner${n}@example.org');
@@ -197,11 +199,11 @@ describe('upgrading a database that already holds companies', () => {
       held = now;
     }
 
-    // The first company: exactly what a company made today gets, role for role and grant for grant.
-    expect(held[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
+    // The first company: exactly what a company made then got, role for role and grant for grant.
+    expect(held[0]).toEqual(at0029(SYSTEM_ROLES.map((r) => r.name)));
     // The second: the same, but the Viewer still has no reports, and its own Storekeeper is untouched (no standard one is made beside it).
     expect(held[1]).toEqual([
-      ...expected(SYSTEM_ROLES.map((r) => r.name).filter((n) => n !== 'Storekeeper')).filter((g) => !g.startsWith('Viewer reports:')),
+      ...at0029(SYSTEM_ROLES.map((r) => r.name).filter((n) => n !== 'Storekeeper')).filter((g) => !g.startsWith('Viewer reports:')),
       'own Storekeeper bills:view',
     ].sort());
     const { rows: keepers } = await pg.query<{ company_id: string; is_system: boolean }>(`select company_id, is_system from roles where name = 'Storekeeper' order by company_id`);
@@ -222,6 +224,15 @@ describe('upgrading a database that already holds companies', () => {
     const sources = await def('journal_entries_source_type_check');
     expect(sources).toHaveLength(21);
     expect(sources).toContain('fx_revaluation');
+
+    // The rest: what a company made today gets. Seeing statement lines (0036, AP-025) goes to the Owner and the Accountant alone.
+    await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files, log: quiet }));
+    const end = [await grants(1), await grants(2)];
+    expect(end[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
+    for (const n of [0, 1]) {
+      expect(held[n]!.filter((g) => !end[n]!.includes(g))).toEqual([]);
+      expect(new Set(end[n]!.filter((g) => !held[n]!.includes(g)).map((g) => g.split(':')[0]))).toEqual(new Set(['Accountant statements', 'Owner statements']));
+    }
 
     // Every account the five add, for both companies; and every table forced again.
     const { rows: accounts } = await pg.query<{ code: string; n: number }>(

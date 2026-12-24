@@ -4,7 +4,7 @@ import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { audit, lockCompany } from './books.js';
 import {
-  conflictsOf, DUTY_CONFLICTS, EDITABLE_GRANTS, GOODS_MODULES, MODULES, RESERVED_GRANTS, SYSTEM_ROLES,
+  conflictsOf, DUTY_CONFLICTS, EDITABLE_GRANTS, GRANT_NEEDS, GOODS_MODULES, MODULES, RESERVED_GRANTS, SYSTEM_ROLES,
   type Action, type Actor, type Module,
 } from './permissions.js';
 import { isUuid } from './validate.js';
@@ -79,6 +79,7 @@ export async function listRoles(sql: Sql, actor: Actor) {
     }),
     // Stock and purchase orders are offered only once the company holds goods (migration 0028).
     editable: Object.fromEntries(MODULES.filter((m) => goods || !GOODS_MODULES.has(m)).map((m) => [m, EDITABLE_GRANTS[m]])),
+    grantNeeds: GRANT_NEEDS,
     // So the editor can show, as boxes are ticked, which duties a role would join.
     conflictRules: DUTY_CONFLICTS.filter((c) => goods || !c.needs.some((n) => GOODS_MODULES.has(n.split(':')[0]!))),
     lastReview: review[0] ? { at: review[0].at, by: review[0].by ?? 'Someone who has left' } : null,
@@ -108,13 +109,16 @@ function cleanGrants(input: unknown): string[] {
       throw badRequest('INVALID_GRANTS', `A role that can do things in ${AREA[m]} must also be able to see it`);
     }
   }
+  for (const [g, needs] of Object.entries(GRANT_NEEDS)) {
+    if (out.has(g) && !out.has(needs)) throw badRequest('INVALID_GRANTS', 'A role that imports statements, or says how they are read, must also be able to see bank statement lines');
+  }
   return [...out].sort();
 }
 
 const AREA: Record<Module, string> = {
   invoices: 'Sales', payments: 'Money in', clients: 'Clients', bills: 'Spend', pettycash: 'Petty cash', claims: 'Claims',
   crm: 'Pipeline', projects: 'Projects', hr: 'People', payroll: 'Payroll', reports: 'Reports', journals: 'Journals',
-  settings: 'Settings', users: 'Team', controls: 'Approval limits', banking: 'Bank and money accounts',
+  settings: 'Settings', users: 'Team', controls: 'Approval limits', banking: 'Bank and money accounts', statements: 'Bank statements',
   inventory: 'Stock', purchasing: 'Purchase orders', assets: 'Assets',
 };
 
