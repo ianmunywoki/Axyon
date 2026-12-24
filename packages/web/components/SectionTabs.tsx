@@ -16,8 +16,16 @@ export function SectionTabs({ name, tabs }: { name: string; tabs: SectionTab[] }
   const at = tabs.find((t) => t.on)?.href;
   useEffect(() => {
     const box = strip.current;
-    const tab = box?.querySelector<HTMLElement>('[aria-current="page"]');
-    if (box && tab) box.scrollLeft = tab.offsetLeft - (box.clientWidth - tab.offsetWidth) / 2;
+    if (!box) return;
+    const show = () => {
+      const tab = box.querySelector<HTMLElement>('[aria-current="page"]');
+      if (tab) box.scrollLeft = tab.offsetLeft - (box.clientWidth - tab.offsetWidth) / 2;
+    };
+    show();
+    // A phone turned on its side, or a window made narrower.
+    const size = new ResizeObserver(show);
+    size.observe(box);
+    return () => size.disconnect();
   }, [at, tabs.length]);
   if (tabs.length < 2) return null;
   return (

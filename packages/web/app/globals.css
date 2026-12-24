@@ -785,6 +785,7 @@ dialog.dialog-wide { width: min(620px, calc(100vw - 32px)); }
 .segmented button[aria-pressed='true'] { background: var(--surface-raised); color: var(--ink); box-shadow: 0 1px 2px rgba(10, 10, 12, 0.08), 0 2px 8px rgba(10, 10, 12, 0.06); font-weight: 600; }
 .segmented .count { font-size: 11px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--critical-soft); color: var(--critical); display: inline-flex; align-items: center; justify-content: center; }
 .search { width: min(320px, 100%); }
+@media (max-width: 640px) { .search { width: 100%; } }
 
 .client-stats { display: flex; gap: 48px; flex-wrap: wrap; align-items: flex-start; }
 .client-facts > div, .crm-facts > div, .kv > div { min-width: 0; overflow-wrap: anywhere; }

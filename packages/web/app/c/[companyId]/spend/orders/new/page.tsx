@@ -105,7 +105,7 @@ export default function NewOrderPage() {
                   </label>
                   <label className="field"><span className="label">Quantity{item?.unit ? ` (${item.unit})` : ''}</span><input className="input mono num" inputMode="decimal" aria-label={`Line ${n + 1} quantity`} value={l.quantity} onChange={(e) => set(l.key, { quantity: e.target.value })} /></label>
                   <label className="field"><span className="label">Price each, before VAT</span><input className="input mono num" inputMode="decimal" aria-label={`Line ${n + 1} price`} value={l.price} onChange={(e) => set(l.key, { price: e.target.value })} placeholder="0.00" /></label>
-                  <div className="field"><span className="label">Amount</span><span className="figure num" style={{ minHeight: 40, display: 'grid', alignItems: 'center' }}>{amount(Math.round((parseQuantity(l.quantity) ?? 0) * (parseMoney(l.price) ?? 0)))}</span></div>
+                  <div className="field st-amount"><span className="label">Amount</span><span className="figure num" style={{ minHeight: 40, display: 'grid', alignItems: 'center' }}>{amount(Math.round((parseQuantity(l.quantity) ?? 0) * (parseMoney(l.price) ?? 0)))}</span></div>
                   <button type="button" className="btn btn-ghost btn-icon" aria-label={`Remove line ${n + 1}`} disabled={lines.length === 1} onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}><Trash2 size={16} /></button>
                   {!l.itemId && (
                     <div className="st-extra">
