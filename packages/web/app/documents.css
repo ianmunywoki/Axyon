@@ -18,7 +18,7 @@
 .doc-filters .select { max-width: 220px; }
 
 /* The card takes the width it is given (beside an invoice's preview, half a page): its table scrolls inside it. */
-.files-section { contain: inline-size; min-width: 0; }
+.files-section { contain: inline-size; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .files-section .segmented { max-width: 100%; overflow-x: auto; }
 .files-section .segmented button { white-space: nowrap; }
 .files-table .num.figure { white-space: nowrap; }
