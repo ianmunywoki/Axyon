@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { holdLeftOver, lateWord } from '../src/services/inbox.js';
 import { Client, line, makeKit, SK, stkCallback, type Kit, type member } from './gate2-kit.js';
 import { company, confirm, customRole, entriesOf, held, invoice, team, type Co } from './inbox-kit.js';
@@ -36,6 +36,11 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => {
   await kit.close();
+});
+
+// The inbox takes 60 requests a minute from one person: each test starts in a minute of its own.
+beforeEach(() => {
+  kit.clock.ms += 61_000;
 });
 
 describe('what a waiting payment was for', () => {
@@ -497,6 +502,16 @@ describe('who may do what', () => {
     // Looking changes nothing.
     expect((await one<{ s: string }>(`select state as s from arrivals where id = $1`, [h.arrival])).s).toBe('to_confirm');
     await confirm(acc.c, co.base, h.arrival, { outcome: 'client_credit' });
+  });
+});
+
+describe('limits', () => {
+  it('takes 60 plans a minute from one person, and deciding is counted apart', async () => {
+    const path = `${co.base}/arrivals/${randomUUID()}`;
+    for (let i = 0; i < 60; i++) expect((await acc.c.post(`${path}/plan`, { outcome: 'client_credit' })).status).toBe(404);
+    expect((await acc.c.post(`${path}/plan`, { outcome: 'client_credit' })).status).toBe(429);
+    expect((await acc.c.post(`${path}/confirm`, { outcome: 'client_credit', stamp: 'a'.repeat(64), requestKey: randomUUID() })).status).toBe(404);
+    expect((await co.c.get(`${co.base}/arrivals/to-confirm`)).status).toBe(200);
   });
 });
 
