@@ -66,7 +66,7 @@ async function member(companyId: string, email: string, roleName: string) {
 
 /** A rule as the API reads it. `owner`: the person who registered the company, whatever their role. */
 type ApiRule = 'member' | 'owner' | string | { all: string[] } | { any: string[] } | ((r: Role) => boolean);
-interface Role { name: string; grants: Set<string>; isOwner: boolean; linked: boolean; c: Client; id: string }
+interface Role { name: string; grants: Set<string>; isOwner: boolean; linked: boolean; desk?: boolean; c: Client; id: string }
 const has = (r: Role, p: string) => r.grants.has(p) || r.grants.has(`${p.split(':')[0]}:admin`);
 function expected(rule: ApiRule, r: Role): boolean {
   if (rule === 'member') return true;
@@ -77,7 +77,7 @@ function expected(rule: ApiRule, r: Role): boolean {
   return rule.any.some((p) => has(r, p));
 }
 /** What the web's `can` answers for this person, as Shell builds it. */
-const webCan = (r: Role): Can => (p) => (p === 'brand:edit' || p === 'roles:edit' ? r.isOwner : p === 'people:me' ? r.linked : has(r, p));
+const webCan = (r: Role): Can => (p) => (p === 'brand:edit' || p === 'roles:edit' ? r.isOwner : p === 'people:me' ? r.linked : p === 'desk:see' ? has(r, 'desk:view') || Boolean(r.desk) : has(r, p));
 
 beforeAll(async () => {
   pg = new PGlite();
@@ -89,7 +89,8 @@ beforeAll(async () => {
     if (typeof row === 'string') reached.set(row, `${req.method} ${req.routeOptions.url ?? '(no route)'}`);
   });
   await app.ready();
-});
+  // Every migration, on a machine others are using too.
+}, 60_000);
 afterAll(async () => {
   await app.close();
   await pg.close();
@@ -133,6 +134,7 @@ describe('the access matrix', () => {
       ['Purchases', 'Purchases', grantsOf('Purchases')],
       ['Storekeeper', 'Storekeeper', grantsOf('Storekeeper')],
       ['Project manager', 'Project manager', grantsOf('Project manager')],
+      ['Support agent', 'Support agent', grantsOf('Support agent')],
       ['Project lead', 'Project lead', new Set(CUSTOM)],
     ];
     for (const [name, role, grants] of people) {
@@ -145,6 +147,9 @@ describe('the access matrix', () => {
     const employee = roles.find((r) => r.name === 'Employee')!;
     expect((await owner.req('PUT', `${base}/people/employees/${emp.body.employee.id}/account`, { userId: employee.id })).status).toBe(200);
     employee.linked = true;
+    // And one request is assigned to them, so they have "My requests". The database counts requests by its own clock.
+    expect((await owner.req('POST', `${base}/desk/requests`, { subject: 'Printer is stuck', assigneeId: employee.id })).status).toBe(201);
+    employee.desk = true;
   });
 
   it('gives each role exactly its grants, and counts a grant scoped to "own" for nothing', async () => {
@@ -373,6 +378,16 @@ describe('the access matrix', () => {
     ['GET', '/custody/people', 'assets:view'], ['GET', '/custody/mine', 'member'],
     ['GET', `/custody/employees/${X}`, { any: ['hr:view', 'assets:view'] }],
     ['POST', '/custody', 'assets:edit', {}], ['POST', `/custody/${X}/return`, 'assets:edit', {}],
+    // The help desk (0044). The list: everyone's with desk:view, or one's own, if there is one. One request, its
+    // messages and its files are cut to the person by the policy on requests: someone else's is 404, never 403.
+    ['GET', '/desk/requests', (r) => has(r, 'desk:view') || Boolean(r.desk)], ['GET', '/desk/mine', 'member'], ['GET', '/desk/people', 'desk:edit'],
+    ['GET', `/desk/requests/${X}`, 'member'], ['POST', `/desk/requests/${X}/messages`, 'member', { kind: 'reply', body: 'Hi' }],
+    ['GET', `/attachments?on=ticket&id=${X}`, 'member'], ['POST', '/attachments', 'member', { on: 'ticket_message', id: X, name: 'a.txt', data: 'aGk=' }],
+    ['POST', '/desk/requests', 'desk:create', {}], ['POST', '/desk/requests', { all: ['desk:create', 'desk:edit'] }, { assigneeId: X }],
+    ['POST', '/desk/requests', { all: ['desk:create', 'clients:view'] }, { clientId: X }],
+    ['PUT', `/desk/requests/${X}`, 'desk:edit', {}], ['PUT', `/desk/requests/${X}`, { all: ['desk:edit', 'clients:view'] }, { clientId: X }],
+    ['POST', `/desk/requests/${X}/status`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/assign`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/merge`, 'desk:edit', {}],
+    ['POST', `/desk/requests/${X}/messages/${X}/remove`, 'desk:edit'],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
@@ -446,6 +461,7 @@ describe('the access matrix', () => {
     stockMovements: ['GET', '/stock/movements'], stockLocations: ['GET', '/stock/locations'],
     assets: ['GET', '/assets'], newAsset: ['POST', '/assets', {}], equipment: ['GET', '/equipment'], vehicles: ['GET', '/assets/vehicles'],
     depreciation: ['GET', '/assets/depreciation'], assetTax: ['GET', '/assets/tax'],
+    helpDesk: ['GET', '/desk/requests'], newRequest: ['POST', '/desk/requests', {}],
   };
   const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
 
@@ -477,7 +493,7 @@ describe('the access matrix', () => {
 
   it('labels the rail by what each role has', () => {
     const rail = (name: string) => railItems(webCan(roles.find((r) => r.name === name)!)).map((i) => `${i.label} ${i.path}`);
-    expect(rail('Employee')).toEqual(['Home ', 'People /people/me', 'My tasks /tasks']);
+    expect(rail('Employee')).toEqual(['Home ', 'My requests /help-desk', 'People /people/me', 'My tasks /tasks']);
     expect(rail('Sales')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'My tasks /tasks']);
     expect(rail('HR')).toEqual(['Home ', 'People /people', 'My tasks /tasks']);
     // No pay, people or pipeline for the Accountant (Kenya Data Protection Act minimisation; 17 Dec 2026).
@@ -486,7 +502,8 @@ describe('the access matrix', () => {
     expect(rail('Purchases')).toEqual(['Home ', 'Spend /spend', 'Stock /stock', 'My tasks /tasks']);
     // The storekeeper has the store and nothing of the books.
     expect(rail('Storekeeper')).toEqual(['Home ', 'Stock /stock', 'My tasks /tasks']);
-    expect(rail('Project manager')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'Projects /projects']);
+    expect(rail('Support agent')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'My tasks /tasks']);
+    expect(rail('Project manager')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'Pipeline /pipeline', 'Projects /projects']);
     expect(rail('Viewer')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'My tasks /tasks', 'Assets /assets', 'Reports /reports']);
     expect(rail('Project lead')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'Projects /projects']);
   });
@@ -550,9 +567,10 @@ describe('the access matrix', () => {
     }
     expect(wrong).toEqual([]);
     const names = (name: string) => searchSources(webCan(roles.find((r) => r.name === name)!));
-    expect(names('Employee')).toEqual(['tasks']);
+    expect(names('Employee')).toEqual(['tasks', 'requests']);
+    expect(names('Support agent')).toEqual(['tasks', 'requests', 'clients']);
     expect(names('HR')).toEqual(['tasks', 'people']);
     expect(names('Sales')).toEqual(['deals', 'leads', 'tasks', 'clients']);
-    expect(names('Owner')).toEqual(['invoices', 'quotes', 'deals', 'leads', 'projects', 'tasks', 'bills', 'clients', 'people', 'suppliers']);
+    expect(names('Owner')).toEqual(['invoices', 'quotes', 'deals', 'leads', 'projects', 'tasks', 'requests', 'bills', 'clients', 'people', 'suppliers']);
   });
 });

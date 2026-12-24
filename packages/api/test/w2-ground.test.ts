@@ -326,8 +326,8 @@ describe('files on clients, invoices, quotes, bills and suppliers', () => {
       expect((await upload(A, on, NONE)).status, on).toBe(404);
       expect((await sql(A.userId, insert(`draft, ${on}_id`).replace('$2,', 'true, $2,'), [A.companyId, id[on], A.userId]))?.code, on).toBe('23514');
     }
-    // Tickets and the library are for later parts: the API doesn't know them, and the database lets nobody in.
-    for (const on of ['ticket', 'ticket_message', 'library', 'toString', '__proto__']) expect((await upload(A, on, NONE)).body.error.code, on).toBe('INVALID_PARENT');
+    // The library is for a later part: the API doesn't know them, and the database lets nobody in.
+    for (const on of ['library', 'toString', '__proto__']) expect((await upload(A, on, NONE)).body.error.code, on).toBe('INVALID_PARENT');
     for (const column of ['ticket_id', 'ticket_message_id']) expect((await sql(A.userId, insert(column), [A.companyId, NONE, A.userId]))?.code, column).toBe('42501');
     expect((await sql(A.userId, insert('in_library'), [A.companyId, true, A.userId]))?.code).toBe('42501');
   });

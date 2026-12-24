@@ -47,6 +47,7 @@ const RECORDS = {
   '/people/payroll/[runId]': ['payroll:view', (i) => i.run],
   '/people/payroll/[runId]/payslips/[lineId]': ['payroll:view', (i) => i.run && i.line && [i.run, i.line]],
   '/people/me/payslips/[lineId]': ['people:me', (i) => i.ownLine],
+  '/help-desk/[requestId]': ['desk:see', (i) => i.request],
   '/assets/[assetId]': ['assets:view', (i) => i.asset],
   '/assets/[assetId]/label': ['assets:view', (i) => i.asset],
 };
@@ -94,10 +95,10 @@ const record = (path, rule, id) => ({
 export const GOODS_PAGES = /^$|^\/(stock|spend|invoices|quotes|settings\/(company|limits|roles|import|people)|reports)(\/|$)/;
 
 /** What this person can do, as the web app works it out, but from the standard roles in the code. */
-export function canOf(role, { goods, linked }) {
+export function canOf(role, { goods, linked, desk }) {
   const grants = new Set(SYSTEM_ROLES.find((r) => r.name === role).grants.map(([m, a]) => `${m}:${a}`).filter((g) => goods || !GOODS_MODULES.has(g.split(':')[0])));
   const isOwner = role === 'Owner';
-  return (p) => (p === 'brand:edit' || p === 'roles:edit' ? isOwner : p === 'people:me' ? linked : grants.has(p) || grants.has(`${p.split(':')[0]}:admin`));
+  return (p) => (p === 'brand:edit' || p === 'roles:edit' ? isOwner : p === 'people:me' ? linked : p === 'desk:see' ? desk : grants.has(p) || grants.has(`${p.split(':')[0]}:admin`));
 }
 export { allows };
 
@@ -120,7 +121,7 @@ export function tabsOf(name, can) {
 
 export const moduleOf = (path) => {
   const top = path.split('/')[1] ?? '';
-  return { '': 'Home', invoices: 'Sales', quotes: 'Sales', 'credit-notes': 'Sales', 'money-in': 'Sales', recurring: 'Sales', spend: 'Spend', claims: 'Claims', tasks: 'Projects', timesheet: 'Projects' }[top] ?? top[0].toUpperCase() + top.slice(1);
+  return { '': 'Home', 'help-desk': 'Help desk', invoices: 'Sales', quotes: 'Sales', 'credit-notes': 'Sales', 'money-in': 'Sales', recurring: 'Sales', spend: 'Spend', claims: 'Claims', tasks: 'Projects', timesheet: 'Projects' }[top] ?? top[0].toUpperCase() + top.slice(1);
 };
 
 /** Real records to open, found by the Owner; each person's own come from their own session. */
@@ -166,9 +167,12 @@ export async function findIds(owner, sessions, base) {
     const me = await s.ok('GET', '/v1/me');
     const mine = await get(s, '/tasks');
     const linked = (await get(s, '/people/me/linked')).linked;
+    // Every request with desk:view, or one's own: whoever has none has no help desk.
+    const desk = (await get(s, '/desk/mine')).any;
     const record = linked ? await get(s, '/people/me') : null;
     byRole[role] = {
-      ...shared, linked,
+      ...shared, linked, desk,
+      request: desk ? need((await get(s, '/desk/requests')).requests[0], `request for ${role}`).id : undefined,
       ownTask: need(mine.find((t) => t.assigneeId === me.id), `task for ${role}`).id,
       othersTask: need(tasks.find((t) => t.assigneeId && t.assigneeId !== me.id && !t.title.startsWith('Check the')), 'task').id,
       ownLine: record?.payslips?.[0]?.id,
