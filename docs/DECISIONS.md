@@ -1678,6 +1678,8 @@ For any later migration (wave 2's first is `fx_revaluation`). **Do not re-create
 
 Until a type has its function, every entry of that type from the app's role is refused, with "nothing posts journal entries of type … yet".
 
+**Switching on a reserved limit key** (`purchase_order`, `bank_charge_kept`, `fx_writeoff`): re-create `approval_limit_reserved_keys()` without the key (`create or replace function`, an immutable SQL function returning `text[]`), and take the key out of `RESERVED_LIMIT_KEYS` in `services/limits.ts`. Until then the database refuses a change to it, and the API neither shows nor co-signs one.
+
 ### Stock: a movement agrees with its document
 
 What the second review left "partly closed" (same class as L7). 0028 checks that the document a movement names exists; a real id then stood in for a made-up one. New deferred trigger `stock_movements_with_document` (0028 is not edited; its own checks still run first, in their own words):
@@ -1738,7 +1740,8 @@ Measured on PostgreSQL 16.16 on the build machine, which was shared and loaded (
 
 - **Your accountant can see pay runs and salaries again, and nothing else about staff.** They still can't download the PAYE, SHIF and NSSF files: that was yours alone before as well. Say if you want it given.
 - **The petty cash limit now takes two people to change**, in Settings › Approval limits, like the journal limit. On your own, with nobody else able to co-sign, you still change it alone, and it is marked so. Companies keep the amount they had.
-- **A second bank account is not yet a "control account".** A journal that touches the bank needs a second person, but the list behind that rule has only the standard accounts, so an Accountant can post a journal under the limit against a bank or M-Pesa account you added later, alone. Closing it changes what the Accountant may do, so it was left for you: say yes and it is a small change.
+- **Done under your rule of 17 Dec (AP-014, the journal limit is fine "if it doesn't touch bank"):** a bank or M-Pesa account you add later now counts as a control account, so a journal that touches it needs a second person whatever its size.
+- **Should journals against payroll liabilities, stock and goods received not invoiced also always need a second person?** Today PAYE, NSSF, SHIF, housing levy and net pay owed (2120 to 2150), inventory (1200) and goods received not invoiced (2005) are not control accounts, so an Accountant posts a journal under KES 250,000 against them alone. The record has never called them control accounts, so nothing was changed.
 - **"Everything in petty cash" (`pettycash:admin`) is still offered on the Roles page** though its one job, setting the limit, has moved. It should be retired; that touches roles that hold it, so it waits for your word.
 
 ### Not verified
@@ -1755,7 +1758,56 @@ Measured on PostgreSQL 16.16 on the build machine, which was shared and loaded (
 
 - Separate database logins for the worker and the app (L9, already a go-live requirement): then tie the no-person `receipt` rule to the worker's role, and the person to something the app's role can't set.
 - The rest of L7: rules on the documents themselves (a count's value per line, the value of a stock movement, a bill's `match_status` on insert, a capitalised line's cost, a disposal's and a run's own figures, the eTIMS sequence tables), and the amounts listed under "What the guard does not do".
-- Money accounts added later as control accounts (for Ian, above).
+- Payroll liabilities, inventory and goods received not invoiced as control accounts, if Ian says so (above).
 - Retire `pettycash:admin` from the role editor (for Ian, above).
 - Wave 2: a rule for each source type it starts posting (`settlement`, `other_receipt`, `bank_charge`, `refund`, `credit_applied`, `fx_revaluation`), and switching on its three limit keys.
 - A credit note does not record the quantities returned; if it did, returns could be held to it exactly.
+
+### The review of the ledger guard (24 Dec 2026)
+
+An independent security review of pull request 59 at `a9d0d9c`: Critical 1, High 2, Medium 1, Low 8. None was a regression (on main the same people post anything at all), and the guard held against everyone without the grant. What was open: for three older documents the "second person" and the "right state" a rule checked were written by the forger in the same transaction. Each finding below is a permanent test, the reviewer's forgery by SQL as the app's role (`test/controls-review.test.ts`), written first and seen to fail.
+
+- **C1, closed.** `expense_claims`, `petty_cash_vouchers` and `petty_cash_counts` (0015) had nothing but row-level security: an Accountant approved and paid their own claim, wrote a voucher above the limit "in the owner's name" and approved it, and booked a count "the owner made". Now each has a guard (`guard_expense_claim`, `guard_petty_cash_voucher`, `guard_petty_cash_count`): the writer is the person signed in, a record starts in its first state with nothing decided, and it is decided once, by the person signed in, who is someone else wherever the API asks for someone else (the owner approves their own claim and books their own count, as in the API). The voucher guard holds the limit too. The claim rule wants a decider other than the claimant.
+- **H1, closed.** A voucher's "expense account" took any account. The guard wants an expense account in use; the rule wants it too (for vouchers written before), holds input VAT to the voucher's VAT, and ends with `journal_strays`. A cash count's entry also ends with it.
+- **H2, closed.** A goods received note was held only to "an approved order still waiting". `guard_goods_receipt_within_order`: each line is a line of its order, for the order's item; received so far, this note included, is no more than ordered; its value is the quantity at the order's price. And goods go into stock for no more than the note's value for the item.
+- **M1, closed.** `journal_entries_reversal_named`: only a `reversal` names the entry it reverses, so no other entry uses up an entry's one reversal. `NOT VALID`, so it holds for every entry from now on and an old row can't stop an upgrade.
+- **L1, closed.** A reserved limit key can't be proposed or written by SQL (`approval_limit_reserved_keys`), and the API neither lists nor co-signs a change to one.
+- **L2, closed.** By SQL too, the books are locked only through days that have passed in Kenya, and the current month only by the company's owner.
+- **L3, closed.** Credit notes never add up to more than their invoice.
+- **L4, part closed.** Money accounts added later are control accounts (For Ian, above). Payroll liabilities, 1200 and 2005 are for Ian.
+- **L5, part closed.** The period key is 64 bits, so two companies no longer share one. Any SQL as the app's role can still hold it and delay postings (as it can the API's company lock).
+- **L6, L7, L8: not changed.** See Still to do, below.
+
+**The same fault, looked for in every document a rule trusts.** For each source type: the tables its rule reads, and what stops someone who holds the grant writing a false name or state into them.
+
+| Source type | Tables the rule trusts | Who is named, and what holds it |
+| --- | --- | --- |
+| `invoice`, `opening` (invoice) | `invoices`, `import_batches` | Only the writer (`created_by` must be the person signed in). No second person |
+| `credit_note` | `credit_notes`, `invoices` | Only the writer. The total credited is held to the invoice (L3) |
+| `receipt` | `receipts`, `arrivals`, `arrival_allocations`, `money_accounts`, `payment_attempts` | The writer: `guard_receipt_insert` (0012), the arrival guards (0027). **With no person: rows the app's role can write itself (L8), closed by separate logins** |
+| `bill` | `bills` | The writer. **Had the fault:** nothing held `created_by`, which 0024's "whoever recorded a bill doesn't pay it" reads. Closed: `guard_bill_recorded_by` |
+| `bill_payment` | `bill_payments`, `bills` | Payer is not the recorder (0024), the match is approved (0028), and now the payment is the bill's total |
+| `payroll` | `pay_runs`, `payroll_payments` | Preparer: 0016's insert policy and no right to change it. Approver: `pay_run_guard` and a table check (not the preparer unless the owner, marked). **Had a gap:** a payment against a run not yet approved. Closed in the rule |
+| `journal` | `journal_requests`, `wht_certificates`, `receipts` | Preparer and decider: `guard_journal_request` (0029a). Certificate: only the writer |
+| `reversal` | `receipts`, `petty_cash_vouchers`, `depreciation_runs`, `import_batches` | Reverser: `guard_receipt_reversal` (0012), the voucher guard (C1), `guard_depreciation_run` (0029), owner only for opening balances |
+| `opening` (balances) | `import_batches` | The owner alone, as the writer |
+| `petty_cash` | `petty_cash_vouchers`, `petty_cash_counts` | **Had the fault (C1).** Closed |
+| `transfer` | `petty_cash_topups` | Only the writer |
+| `expense_claim` | `expense_claims` | **Had the fault (C1).** Closed |
+| `stock` | `stock_movements`, `goods_receipts`, `stock_counts`, `invoices`, `credit_notes`, `bills`, `purchase_orders` | Counter and approver: `guard_stock_count` (0028). Receiver: `guard_goods_receipt` (0028). **Had the fault for quantity and cost (H2).** Closed |
+| `asset` | `asset_disposals`, `fixed_assets`, `capitalised_bill_lines`, `asset_categories` | Asker and approver: `guard_asset_disposal` (0029). Others: only the writer, by row policy |
+| `depreciation` | `depreciation_runs` | Only the writer: `guard_depreciation_run` (0029) |
+
+Nothing found needed a change to who may do what.
+
+**Also in this round.**
+- **0029a after 0030.** `0030_w2_ground.sql` merged first, so a database can hold 0030 without 0029a, and the runner refused any file numbered before the newest applied. It now lets this one file follow that one, by name (`MAY_FOLLOW` in `migrator.ts`): the two touch nothing in common, and a test applies them in both orders on an ordinary owner role and compares constraints, triggers, functions and grants. After any other later migration 0029a is still refused, and so is any other late file.
+- **The TEMP right.** Several protections in the database (the roles' grants read by `app_can`, the approval limits, the trigger-depth checks) rest on the app's roles not being able to create temporary tables, which only `deploy/postgres/bootstrap.sql` takes away. In production the API, and the worker inside it, now refuse to start while the login role or any role it switches to holds TEMP on the database, and say what to run (`temporaryTableProblems`). Tested on the embedded database (which can't revoke it, so the refusal) and on PostgreSQL (before and after the revoke).
+
+**Still to do, from the review.**
+- L6: two SQL sessions that each post and then each move the period lock deadlock (one is refused after the deadlock timeout). Not reachable through the API, which takes the company lock first.
+- L7: between migrating and deploying, the previous API on this schema: `PUT /petty-cash/policy` fails, and a bulk import fails if its lines arrive out of order. Deploy the API straight after migrating; DELIVERY's rollback note says the same.
+- L8 and L9: a payment with no person set rests on rows the app's role writes itself. Separate database logins for the worker and the app.
+- L5's other half: the advisory locks are open to any SQL as the app's role.
+- A payroll payment is held to an approved run and to its channel, not to what the run still owes.
+- Not verified this round: PostgreSQL 17 beyond CI's `races` job; the forgeries the reviewer read and did not run (`asset`, `depreciation`, `bill_payment`, `payroll`, `opening`, `transfer` by a person who holds the grant) are now partly tests here (`bill_payment`, `payroll`), the rest as before.
