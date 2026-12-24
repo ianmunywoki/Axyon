@@ -1,3 +1,4 @@
+import { CASH_ACCOUNTS } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
@@ -70,6 +71,16 @@ export async function listMoneyAccounts(sql: Sql, actor: Actor) {
   if (!actor.can('payments', 'view') && !actor.can('banking', 'view')) throw forbidden('Your role does not allow you to see money accounts. Ask your company admin.');
   const { rows } = await sql.query<Row>(`select ${COLUMNS} from money_accounts order by archived_at is not null, ledger_account`);
   return { items: rows.map(shape), canEdit: actor.isOwner };
+}
+
+/**
+ * Every ledger account that holds the company's money: the chart's own (petty cash and the USD bank
+ * account have no money account) and the one behind each money account, archived ones too, because
+ * what went through them stays in the books. Reports ask this, and never a list of codes.
+ */
+export async function cashAccounts(sql: Sql): Promise<ReadonlySet<string>> {
+  const { rows } = await sql.query<{ code: string }>(`select ledger_account as code from money_accounts`);
+  return new Set([...CASH_ACCOUNTS, ...rows.map((r) => r.code)]);
 }
 
 function cleanName(value: unknown): string {
