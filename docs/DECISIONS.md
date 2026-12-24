@@ -2067,6 +2067,10 @@ No role's grants change: 0044 gave the `desk` grants already.
 - **The guards name their search path**, so a temporary table can't stand in for a real one (review of SD-1, L1).
 - `textParts` (`lib/desk.ts`) finds the end of an address by counting back, not by a pattern that slowed sharply on a long run of dots.
 
+### Tests
+
+New: `desk-knowledge.test.ts` (21: each rule through the API and, as the app role, by plain SQL; another company; drafts looked for in every answer a reader gets) and the web's `article.test.ts` (9: the marks, HTML that stays text, links, fifty thousand awkward characters). Extended: the access matrix (every new route and page) and `sample-data.test.ts`. 1,566 passed before, 1,596 now, with 16 race tests skipped here as before (they need PostgreSQL). Typecheck, the full suite, the build and gitleaks ran on the build machine, because GitHub Actions had no minutes left on 24 Dec.
+
 ### For Ian
 
 - **One person can write an article for clients and publish it**, if their role has both grants. The design has this as a pair to watch, not one to stop, and both names are kept on every version. Recommended: keep while the team is small.
@@ -2084,3 +2088,4 @@ No role's grants change: 0044 gave the `desk` grants already.
 - **PT-2**: clients read articles that are published and for clients, through the portal's own function, which must read the published version alone.
 - Pictures in articles, from Axyon's own files. Finding an article by the words inside it, and from the command bar's search. Putting a link to an article into a reply.
 - A race test on PostgreSQL for version numbers and the two limits.
+- Seen, older than this part: on a phone, a page with almost nothing on it stretches the top bar (`.shell` in `globals.css`).
