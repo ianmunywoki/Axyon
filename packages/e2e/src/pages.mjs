@@ -31,6 +31,7 @@ const RECORDS = {
   '/credit-notes/[noteId]/print': ['invoices:view', (i) => i.creditNote],
   '/money-in/[receiptId]': ['payments:view', (i) => i.receipt],
   '/money-in/[receiptId]/print': ['payments:view', (i) => i.receipt],
+  '/money-in/statements/[importId]': ['banking:view', (i) => i.statement],
   '/recurring/[scheduleId]': ['invoices:view', (i) => i.schedule],
   '/clients/[clientId]': ['clients:view', (i) => i.client],
   '/spend/bills/[billId]': ['bills:view', (i) => i.bill],
@@ -106,7 +107,7 @@ const open = (key, can) => allows(PAGES[key].perm, can);
 /** The tabs each group of pages shows, by the name of the group, from lib/access.ts. */
 export function tabsOf(name, can) {
   const keys = {
-    Sales: ['quotes', 'invoices', 'moneyIn', 'recurring'],
+    Sales: ['quotes', 'invoices', 'moneyIn', 'statements', 'recurring'],
     Spend: ['bills', 'purchaseOrders', 'suppliers', 'pettyCash'],
     Stock: ['stock', 'stockReceive', 'stockCounts', 'stockMovements', 'stockLocations'],
     People: ['employees', 'leave', 'payroll', 'myRecord'],
@@ -144,6 +145,7 @@ export async function findIds(owner, sessions, base) {
     quote: need((await get(owner, '/quotes'))[0], 'quote').id,
     creditNote: need(creditNote, 'credit note'),
     receipt: need((await get(owner, '/payments')).items[0], 'payment').id,
+    statement: need((await get(owner, '/statements')).imports[0], 'bank statement').id,
     schedule: need((await get(owner, '/recurring-invoices'))[0], 'repeating invoice').id,
     client: invoices[0].clientId,
     bill: need((await get(owner, '/bills'))[0], 'bill').id,
