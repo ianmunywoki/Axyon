@@ -86,6 +86,8 @@ export interface InvoiceSummary {
 }
 
 export type Channel = 'mpesa' | 'bank' | 'wise' | 'paystack';
+/** How a receipt settled its invoice: a way of paying, or the client's credit used on it. */
+export type ReceiptChannel = Channel | 'credit';
 
 export interface InvoiceLine {
   description: string;
@@ -106,7 +108,7 @@ export interface Receipt {
   id: string;
   number: string | null;
   date: string;
-  channel: Channel;
+  channel: ReceiptChannel;
   reference: string | null;
   amount: number;
   withheldIncomeTax: number;
@@ -118,6 +120,8 @@ export interface Receipt {
 /** One line of Money in › Received. */
 export interface ReceivedItem {
   id: string;
+  /** `credit`: kept as the client's credit, so it has no invoice and no receipt of its own. */
+  kind: 'invoice' | 'credit';
   number: string | null;
   date: string;
   channel: Channel;
@@ -125,7 +129,7 @@ export interface ReceivedItem {
   amount: number;
   withheld: number;
   match: string;
-  invoice: { id: string; number: string };
+  invoice: { id: string; number: string } | null;
   client: string;
   clientCode: string | null;
   clientId: string | null;
@@ -147,6 +151,40 @@ export interface ReceivedList {
   arrivals: { from: string; to: string; byDay: { date: string; channel: ReceivedItem['channel']; amount: number; count: number }[] };
 }
 
+/** What a person can do with a payment that waits for them (services/inbox.ts says when). */
+export type InboxAction = 'record' | 'same_payment' | 'reverse_first' | 'owner' | 'test_payment' | 'provider_says_not_paid';
+export type WaitingCase = 'amount_differs' | 'mode_differs' | 'test_payment' | 'already_recorded' | 'could_not_post' | 'provider_disagrees' | 'not_confirmed' | 'unknown_charge';
+
+/** A payment that arrived and waits for a person to say what it was for. */
+export interface WaitingPayment {
+  id: string;
+  amount: number;
+  arrivedOn: string;
+  case: WaitingCase | null;
+  account: { id: string; kind: Channel; name: string };
+  reference: string | null;
+  attemptId: string | null;
+  asked: { invoice: { id: string; number: string }; amount: number; client: string; clientId: string | null } | null;
+  holder: { arrivalId: string; state: string; amount: number; date: string; receipt: { id: string; number: string | null } | null } | null;
+  providerConfirmed: boolean;
+}
+
+export interface ToConfirm {
+  canConfirm: boolean;
+  canSetAside: boolean;
+  count: number;
+  amount: number;
+  truncated: boolean;
+  items: (WaitingPayment & { actions: InboxAction[]; couldBe: { arrivalId: string; date: string; receipt: { id: string; number: string | null } | null }[] })[];
+  /** Held with no amount in shillings, or before Axyon could give it a place. */
+  held: { attemptId: string; provider: 'mpesa' | 'paystack'; reference: string; asked: number; currency: string | null; at: string; reasons: ('test_payment' | 'provider_says_not_paid')[]; invoice: { id: string; number: string }; client: string }[];
+  /** Set aside as never paid, and confirmed by the provider since. */
+  confirmedSince: (WaitingPayment & { decidedBy: string | null; decidedAt: string | null })[];
+}
+
+/** What a decision would do, in words, and the stamp that says it is what was shown. */
+export interface ArrivalPlan { arrivalId: string; outcome: string; amount: number; rest: number; needsCheck: boolean; lines: string[]; stamp: string }
+
 /** What the payment sheet's API answers. */
 export interface RecordedPayment {
   receiptId: string;
@@ -163,7 +201,7 @@ export interface ReceiptDetail {
   id: string;
   number: string | null;
   date: string;
-  channel: Channel;
+  channel: ReceiptChannel;
   reference: string | null;
   amount: number;
   withheldIncomeTax: number;
@@ -569,7 +607,7 @@ export interface OpenInvoice {
 }
 
 export interface Attention {
-  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts'
+  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'arrivals_to_confirm' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts'
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
     | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
     | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'

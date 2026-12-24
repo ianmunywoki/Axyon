@@ -172,10 +172,10 @@ function Invoice() {
                         <Link href={`${base}/money-in/${r.id}`} style={{ color: 'inherit' }}>
                           <b className="figure" style={r.reversed ? { textDecoration: 'line-through', color: 'var(--ink-muted)' } : undefined}>{formatMoney(r.amount)}</b>
                         </Link>{' '}
-                        by {CHANNELS[r.channel]} <span className="muted">· {formatDate(r.date)}</span>
+                        {r.channel === 'credit' ? 'from the client’s credit' : `by ${CHANNELS[r.channel]}`} <span className="muted">· {formatDate(r.date)}</span>
                       </div>
                       <div className="small muted">
-                        {r.reference ? <span className="mono">{r.reference}</span> : 'No reference'}
+                        {r.reference ? <span className="mono">{r.reference}</span> : r.channel === 'credit' ? 'The money came before the invoice' : 'No reference'}
                         {r.number && <> · receipt <span className="mono">{r.number}</span></>}
                         {r.withheldIncomeTax + r.withheldVat > 0 && ` · ${formatMoney(r.withheldIncomeTax + r.withheldVat)} tax withheld`}
                       </div>

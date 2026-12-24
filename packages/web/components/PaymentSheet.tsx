@@ -9,6 +9,7 @@ import { useApi } from '@/lib/useApi';
 import { CHANNEL_SHORT, MATCH, REFERENCE_LABEL } from '@/lib/labels';
 import { formatDate, parseMoney, todayIso } from '@/lib/money';
 import { kes, matchFor, reasonFor, whatWillHappen } from '@/lib/moneyIn';
+import { newKey } from '@/lib/requestKey';
 
 /** What the sheet needs to know about the invoice: from the invoice page or from the unpaid list. */
 export interface SheetInvoice {
@@ -29,16 +30,6 @@ export interface SheetInvoice {
 const ORDER: Channel[] = ['mpesa', 'bank', 'wise', 'paystack'];
 const REFERENCE = /^[A-Z0-9][A-Z0-9 ./_#:-]{2,99}$/;
 const typed = (minor: number) => `${Math.floor(minor / 100).toLocaleString('en-KE')}${minor % 100 ? `.${String(minor % 100).padStart(2, '0')}` : ''}`;
-/** A random UUID (version 4) for each submission. */
-export function newKey(): string {
-  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  const b = crypto.getRandomValues(new Uint8Array(16));
-  b[6] = (b[6]! & 0x0f) | 0x40;
-  b[8] = (b[8]! & 0x3f) | 0x80;
-  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
-}
-
 /** Whether any field has something wrong with it. A field that was corrected stays as a key with nothing in it. */
 export const anyProblem = (fields: Record<string, string | undefined>) => Object.values(fields).some(Boolean);
 
@@ -52,7 +43,7 @@ interface Problem { message: string; code?: string; details?: Record<string, unk
 export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, onRecorded }: {
   companyId: string;
   invoice: SheetInvoice;
-  initial?: { amount?: number; reference?: string; channel?: Channel };
+  initial?: { amount?: number; reference?: string; channel?: Channel; /** Empty: the person says what reached the account. */ noAmount?: boolean };
   /** Offer Paystack as a way it was paid: only while Paystack is connected and switched on. */
   paystack: boolean;
   onClose: () => void;
@@ -65,7 +56,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
   const channels = ORDER.filter((c) => c !== 'paystack' || paystack);
   const first = initial?.amount ?? invoice.expected ?? invoice.outstanding;
   const startChannel = [initial?.channel, invoice.lastChannel].find((c): c is Channel => !!c && channels.includes(c)) ?? 'mpesa';
-  const [amount, setAmount] = useState(first > 0 ? typed(first) : '');
+  const [amount, setAmount] = useState(first > 0 && !initial?.noAmount ? typed(first) : '');
   const [channel, setChannel] = useState<Channel>(startChannel);
   const [date, setDate] = useState(todayIso());
   const [reference, setReference] = useState(initial?.reference ?? '');
@@ -73,6 +64,8 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
   const [requestKey, setRequestKey] = useState(newKey);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [fields, setFields] = useState<{ amount?: string; date?: string; reference?: string }>({});
+  // More than is owed: what is beyond is kept as the client's credit, when the person says so.
+  const [keep, setKeep] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<RecordedPayment | null>(null);
   const today = todayIso();
@@ -88,6 +81,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
 
   const cents = parseMoney(amount);
   const preview = useMemo(() => (cents === null ? null : whatWillHappen(cents, invoice, channel)), [cents, invoice, channel]);
+  const over = preview?.kind === 'overpayment';
   const filledIn = invoice.expected && cents === invoice.expected && initial?.amount === undefined
     ? `Filled in for you: ${reasonFor(matchFor(invoice.expected, invoice).kind, invoice)}.`
     : null;
@@ -95,7 +89,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
   function check() {
     const f: typeof fields = {};
     if (cents === null) f.amount = 'Enter the amount received, for example 111,000.';
-    else if (preview && !preview.ok) f.amount = preview.lines[0];
+    else if (over && !keep) f.amount = `${preview!.lines[0]} Check it, or keep the rest as ${invoice.client}’s credit.`;
     if (date > today) f.date = 'A payment can’t be dated in the future.';
     else if (date < invoice.issueDate) f.date = `A payment can’t be dated before the invoice (${formatDate(invoice.issueDate)}).`;
     const r = reference.trim().toUpperCase().replace(/\s+/g, ' ');
@@ -112,7 +106,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
     try {
       const r = await api<RecordedPayment>(`/v1/companies/${companyId}/invoices/${invoice.id}/receipts`, {
         method: 'POST',
-        body: { date, channel, amount: cents, reference: reference.trim(), requestKey, ...(opts.sameTransfer ? { sameTransfer: true } : {}) },
+        body: { date, channel, amount: cents, reference: reference.trim(), requestKey, ...(opts.sameTransfer ? { sameTransfer: true } : {}), ...(over && keep ? { rest: 'client_credit' } : {}) },
       });
       setDone(r);
       setRequestKey(newKey());
@@ -135,7 +129,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
   }
 
   const close = () => ref.current?.close();
-  const dup = problem?.code === 'DUPLICATE_PAYMENT' ? problem.details as { receiptId?: string; sameInvoice?: boolean } | undefined : undefined;
+  const dup = problem?.code === 'DUPLICATE_PAYMENT' ? problem.details as { receiptId?: string; sameInvoice?: boolean; otherMethod?: boolean } | undefined : undefined;
   // Said only after an attempt that was stopped here: correcting a field clears it, and typing alone never shows it.
   const refused = anyProblem(fields);
   const owed = problem?.code === 'OVERPAYMENT' ? Number(problem.details?.owed) : null;
@@ -174,7 +168,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
               {(dup || owed || problem?.code === 'PERIOD_LOCKED' || problem?.code === 'ALREADY_PAID') && (
                 <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                   {dup?.receiptId && <Link className="btn btn-sm" href={`/c/${companyId}/money-in/${dup.receiptId}`}>Open that payment</Link>}
-                  {dup && !dup.sameInvoice && <button type="button" className="btn btn-sm" onClick={() => void submit({ sameTransfer: true })}>It also pays {invoice.number}</button>}
+                  {dup && !dup.sameInvoice && !dup.otherMethod && <button type="button" className="btn btn-sm" onClick={() => void submit({ sameTransfer: true })}>It also pays {invoice.number}</button>}
                   {owed ? <button type="button" className="btn btn-sm" onClick={() => { setAmount(typed(owed)); setProblem(null); }}>Record {kes(owed)}</button> : null}
                   {problem?.code === 'PERIOD_LOCKED' && <button type="button" className="btn btn-sm" onClick={() => { setDate(today); setProblem(null); }}>Use today’s date</button>}
                   {problem?.code === 'ALREADY_PAID' && <Link className="btn btn-sm" href={`/c/${companyId}/invoices/${invoice.id}`}>Open the invoice</Link>}
@@ -221,6 +215,20 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
             </div>
           </div>
 
+          {over && cents !== null && (
+            <label className="row small" style={{ gap: 8, alignItems: 'flex-start' }}>
+              <input type="checkbox" checked={keep} onChange={(e) => { setKeep(e.target.checked); setFields((f) => ({ ...f, amount: undefined })); }} style={{ marginTop: 3 }} />
+              <span>{kes(cents - invoice.outstanding)} is more than is owed. Keep it as {invoice.client}’s credit.</span>
+            </label>
+          )}
+          {over && keep && cents !== null && (
+            <section className="soft-box" aria-label="What will happen">
+              <div className="small" style={{ fontWeight: 600, marginBottom: 4 }}>What will happen</div>
+              <div className="small" style={{ color: 'var(--ink-soft)' }}>{invoice.number} is paid in full with {kes(invoice.outstanding)}.</div>
+              <div className="small" style={{ color: 'var(--ink-soft)' }}>{kes(cents - invoice.outstanding)} is kept as {invoice.client}’s credit. It can’t be taken back here yet.</div>
+            </section>
+          )}
+
           {preview?.ok && (
             <section className="soft-box" aria-label="What will happen">
               <div className="small" style={{ fontWeight: 600, marginBottom: 4 }}>What will happen</div>
@@ -254,7 +262,7 @@ export function sheetInvoiceFrom(inv: InvoiceDetail): SheetInvoice {
     gross: inv.gross,
     outstanding: inv.outstanding,
     expected: untouched && inv.expected ? inv.expected.receive : inv.outstanding,
-    lastChannel: live.at(-1)?.channel ?? null,
+    lastChannel: live.map((r) => r.channel).filter((c): c is Channel => c !== 'credit').at(-1) ?? null,
   };
 }
 
