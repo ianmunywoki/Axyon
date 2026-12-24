@@ -265,7 +265,7 @@ describe('the worker’s database role', () => {
     // And one that writes: recording what KRA returned for an eTIMS submission, which the app's role must not be able to do (review of pull request 52, M3).
     // And email going out (0031): what is due, taking one message, and how it went.
     // And the help desk's targets (0045): which companies have something due, and looking at one company's requests.
-    expect(functions.map((f) => f.f)).toEqual(['depreciation_due_companies', 'desk_watch', 'desk_watch_companies', 'due_payment_checks', 'etims_companies_due', 'etims_record_sent', 'mail_claim', 'mail_companies_due', 'mail_record_failed', 'mail_record_sent', 'recurring_due_companies', 'worker_claim', 'worker_finish']);
+    expect(functions.map((f) => f.f)).toEqual(['depreciation_due_companies', 'desk_rating_ask', 'desk_rating_companies', 'desk_watch', 'desk_watch_companies', 'due_payment_checks', 'etims_companies_due', 'etims_record_sent', 'mail_claim', 'mail_companies_due', 'mail_record_failed', 'mail_record_sent', 'recurring_due_companies', 'worker_claim', 'worker_finish']);
     expect((await refusal(() => asWorker((q) => q(`select payment_hook_company('${'x'.repeat(32)}')`))))?.code).toBe('42501');
     // It is no member of any other role, and has no power of its own.
     expect(await one(`select rolcanlogin, rolsuper, rolbypassrls, rolcreaterole, (select count(*)::int from pg_auth_members m where m.member = r.oid) as memberships from pg_roles r where rolname = 'axyon_worker'`))
