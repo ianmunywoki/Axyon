@@ -15,8 +15,8 @@ import { ConfigError } from './tenancy.js';
 //     lease runs out and another process takes the job.
 //   * Least privilege. Claiming, finishing and "what is due" run as axyon_worker, a database role
 //     that can read no table and may only call narrow SECURITY DEFINER functions that answer with
-//     ids (and one that records KRA's answer for an eTIMS submission, which no signed-in person's
-//     SQL may do). The handler then works inside one company at a time through `inCompany` (axyon_app, that
+//     ids (and the few that record what the outside said: KRA's answer for an eTIMS submission, and
+//     the trying of an email, which no signed-in person's SQL may do). The handler then works inside one company at a time through `inCompany` (axyon_app, that
 //     company's row-level security, no person set), so the database lets it do only what system work
 //     may. It is given `inCompany` rather than one open transaction because some handlers ask a
 //     payment provider between steps, and a transaction must never wait on the network.
@@ -34,8 +34,8 @@ import { ConfigError } from './tenancy.js';
 //     recorded by kind only (the error's name and code), never a message, so nothing private or secret
 //     reaches the table or the logs.
 //
-// Jobs are listed in jobs.ts: repeating invoice drafts, the sweep of open payments, the eTIMS sender
-// and the note that a month of depreciation is ready, each with its own definer function for "what
+// Jobs are listed in jobs.ts: repeating invoice drafts, the sweep of open payments, the eTIMS sender,
+// email going out, and the note that a month of depreciation is ready, each with its own definer function for "what
 // is due".
 
 /** One thing that is due: the company, and (when the job works item by item) the item's id. */
@@ -45,7 +45,11 @@ export interface HandlerResult { changed?: number; errors?: number }
 /** Run a unit of work inside one company, as the app role with no person set. */
 export type InCompany = <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>;
 /** A company's share of a run's time budget: whether it is spent. A handler asks between its own items, and stops when it is. */
-export interface RunBudget { expired: () => boolean }
+export interface RunBudget {
+  expired: () => boolean;
+  /** How much of the share is left, for a handler that must decide how long to wait for someone. */
+  leftMs: () => number;
+}
 
 export interface JobSpec {
   /** Lower-case, like `payments.sweep`. The job's row in worker_jobs. */
@@ -127,7 +131,7 @@ export const budgetSecondsOf = (job: JobSpec): number =>
 export async function runJobBody(deps: Deps, job: JobSpec, onCompanyError?: (companyId: string, err: unknown) => void): Promise<JobResult> {
   if (job.off?.(deps)) return { companies: 0, items: 0, changed: 0, errors: 0, skipped: true };
   const deadline = deps.now().getTime() + budgetSecondsOf(job) * 1000;
-  const budget: RunBudget = { expired: () => deps.now().getTime() >= deadline };
+  const budget = { expired: () => deps.now().getTime() >= deadline };
   const due = (await deps.db.run('axyon_worker', {}, (sql) => job.due(sql, deps))).filter((d) => UUID.test(d.companyId));
   const byCompany = new Map<string, string[]>();
   for (const d of due) {
@@ -144,7 +148,8 @@ export async function runJobBody(deps: Deps, job: JobSpec, onCompanyError?: (com
     // queue leaves the others theirs. What a company doesn't use goes to those after it.
     const now = deps.now().getTime();
     const until = now + (deadline - now) / (byCompany.size - reached);
-    const share: RunBudget = { expired: () => deps.now().getTime() >= Math.min(deadline, until) };
+    const end = Math.min(deadline, until);
+    const share: RunBudget = { expired: () => deps.now().getTime() >= end, leftMs: () => Math.max(0, end - deps.now().getTime()) };
     reached += 1;
     try {
       const r = await job.handle(deps, companyId, items, (fn) => deps.db.run('axyon_app', { companyId }, fn), share);
@@ -280,5 +285,5 @@ export function workerFromEnv(env: Record<string, string | undefined>): boolean 
 
 export const describeWorker = (on: boolean) =>
   on
-    ? 'Background worker: on (repeating invoice drafts every 15 minutes; open online payments re-checked every 5; eTIMS documents sent every minute; depreciation due noted four times a day).'
-    : 'Background worker: OFF (AXYON_WORKER=off). This process makes no repeating invoice drafts, re-checks no open online payments and sends nothing to eTIMS by itself.';
+    ? 'Background worker: on (repeating invoice drafts every 15 minutes; open online payments re-checked every 5; eTIMS documents and email sent every minute; depreciation due noted four times a day).'
+    : 'Background worker: OFF (AXYON_WORKER=off). This process makes no repeating invoice drafts, re-checks no open online payments and sends no email, and nothing to eTIMS, by itself.';
