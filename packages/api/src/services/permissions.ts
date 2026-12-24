@@ -7,7 +7,9 @@ export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals'
   // Goods and stock, and purchase orders (migration 0028). Live only once the company holds goods.
   'inventory', 'purchasing',
   // Fixed assets, equipment and vehicles (migration 0029).
-  'assets'] as const;
+  'assets',
+  // The help desk: clients' requests (migration 0044).
+  'desk'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -74,11 +76,13 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
     name: 'HR',
     grants: [['hr', 'view'], ['hr', 'create'], ['hr', 'edit'], ['hr', 'approve'], ['payroll', 'view'], ['payroll', 'create']],
   },
-  // Delivery: projects, tasks and everyone's time, starting a project from a won deal. No money.
+  // Delivery: projects, tasks and everyone's time, starting a project from a won deal, and seeing clients' requests. No money.
   {
     name: 'Project manager',
-    grants: [['projects', 'view'], ['projects', 'create'], ['projects', 'edit'], ['clients', 'view'], ['crm', 'view']],
+    grants: [['projects', 'view'], ['projects', 'create'], ['projects', 'edit'], ['clients', 'view'], ['crm', 'view'], ['desk', 'view']],
   },
+  // Answers clients' requests: raises, assigns, replies and closes them, and sees whose they are. No money.
+  { name: 'Support agent', grants: [['desk', 'view'], ['desk', 'create'], ['desk', 'edit'], ['clients', 'view']] },
   // Leads, deals and follow-ups, and turning a qualified lead into a client. No invoices, money or books.
   { name: 'Sales', grants: [['crm', 'view'], ['crm', 'create'], ['crm', 'edit'], ['clients', 'view'], ['clients', 'create']] },
   // Read-only books for an auditor, adviser or investor. No pipeline, projects, people or pay.
@@ -117,6 +121,9 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   inventory: ['view', 'create', 'edit', 'approve'],
   purchasing: ['view', 'create', 'approve'],
   assets: ['view', 'create', 'edit', 'approve'],
+  // As the design sets them (4.3). `approve` (publishing help articles, SD-3) and `admin` (hours, targets
+  // and plans, SD-2) are checked once those parts are built; until then `admin` is all of the others.
+  desk: ['view', 'create', 'edit', 'approve', 'admin'],
 };
 
 /** Held by standard roles but checked nowhere yet. Kept as they are when the owner edits a role. */
@@ -140,6 +147,7 @@ export const DUTY_CONFLICTS: { id: string; needs: string[]; level: 'stopped' | '
   { id: 'approve-own-counts', needs: ['inventory:create', 'inventory:approve'], level: 'watch', words: 'Counts stock and approves the differences. Axyon stops it above the stock adjustment limit, not below.' },
   { id: 'order-and-receive', needs: ['purchasing:create', 'inventory:create'], level: 'watch', words: 'Orders goods and records them as received.' },
   { id: 'dispose-own-assets', needs: ['assets:edit', 'assets:approve'], level: 'stopped', words: 'Asks to sell or write off assets and approves it. Axyon stops anyone approving their own.' },
+  { id: 'publish-own-articles', needs: ['desk:edit', 'desk:approve'], level: 'watch', words: 'Writes help articles and publishes them to clients.' },
   { id: 'manage-people', needs: ['users:edit'], level: 'privileged', words: 'Changes who can do what: give it to as few people as possible.' },
   { id: 'invite-people', needs: ['users:create'], level: 'privileged', words: 'Brings new people into the company.' },
   { id: 'company-settings', needs: ['settings:edit'], level: 'privileged', words: 'Changes company details and brings in data, opening balances included.' },

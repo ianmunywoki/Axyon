@@ -17,6 +17,8 @@ test('the app’s refusals are recognised, alone or among a page’s other words
     'Your role doesn’t include payroll. Ask your company admin.',
     'Your role doesn’t include petty cash. Ask your company admin.',
     'Your role can’t make what this step brings in. Ask the company owner.',
+    'New request Your role can’t raise requests. Ask your company admin if you need to.',
+    'My requests Your role does not show clients’ requests, and none is assigned to you.',
     'You can see bills but not record them.',
     'You can’t see payments',
     'My tasks Task was not found',
