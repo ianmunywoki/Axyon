@@ -23,7 +23,7 @@
   .sr-facts > div { grid-template-columns: minmax(0, 1fr); }
   .sr-requests thead { display: none; }
   .sr-requests tr { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; }
-  .sr-requests td { padding: 0; border: 0; }
+  .sr-requests td { padding: 0; border: 0; height: auto; }
   .sr-requests td:first-child { flex: 1 0 100%; }
   .sr-requests td:nth-child(2)::before { content: 'Raised '; color: var(--ink-muted); }
   .sr-requests td:nth-child(3)::before { content: 'Closed '; color: var(--ink-muted); }

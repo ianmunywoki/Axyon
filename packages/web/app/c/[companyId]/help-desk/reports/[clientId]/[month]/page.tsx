@@ -11,7 +11,7 @@ import { useCompany } from '@/components/Shell';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
 import { formatDate } from '@/lib/money';
-import { hoursWords, lateWords, monthName, reportWords, type MonthFigures, type ServiceReport, targetWords } from '@/lib/serviceReports';
+import { dayOfMoment, hoursWords, lateWords, monthName, reportWords, type MonthFigures, type ServiceReport, targetWords } from '@/lib/serviceReports';
 import { useApi } from '@/lib/useApi';
 
 export default function ServiceReportPage() {
@@ -81,7 +81,7 @@ function Report() {
           </div>
         </div>
         <p className="small muted" style={{ margin: 0 }}>
-          {issued ? `Issued ${formatDate(issued.at)} by ${issued.by}, and kept as it was. Save it as a PDF and send it to the client yourself.`
+          {issued ? `Issued ${formatDate(dayOfMoment(issued.at))} by ${issued.by}, and kept as it was. Save it as a PDF and send it to the client yourself.`
             : !data.over ? 'The month isn’t over, so these figures still change. A report is issued once it ends.'
               : canIssue ? 'Not issued yet. Issuing keeps these figures as they are now, for good. Axyon doesn’t send the report: save it as a PDF and send it yourself.'
                 : latest ? 'The figures as they stand now.' : 'Not issued yet. Someone who may publish to clients can issue it.'}
@@ -89,7 +89,7 @@ function Report() {
         {versions.length > 1 && (
           <label className="row small" style={{ gap: 8 }}>Showing
             <select className="select select-sm" value={issued ? String(issued.version) : 'now'} onChange={(e) => router.replace(e.target.value === String(latest!.version) ? here : `${here}?version=${e.target.value}`)}>
-              {versions.map((v) => <option key={v.version} value={v.version}>Report {v.version}, {formatDate(v.at)}</option>)}
+              {versions.map((v) => <option key={v.version} value={v.version}>Report {v.version}, {formatDate(dayOfMoment(v.at))}</option>)}
               {data.changed && <option value="now">The figures now</option>}
             </select>
           </label>
@@ -107,7 +107,7 @@ function Report() {
         </p>
       )}
       {issued && !issued.intact && <p className="note note-warning no-print" role="alert" style={{ margin: 0 }}><span>These figures are not the ones that were sealed when the report was issued. Don’t send it, and tell whoever looks after Axyon.</span></p>}
-      <Sheet f={f} month={month} over={data.over} foot={issued ? `Report ${issued.version}, issued ${formatDate(issued.at)}` : 'Not issued: these figures can still change'} />
+      <Sheet f={f} month={month} over={data.over} foot={issued ? `Report ${issued.version}, issued ${formatDate(dayOfMoment(issued.at))}` : 'Not issued: these figures can still change'} />
     </main>
   );
 }

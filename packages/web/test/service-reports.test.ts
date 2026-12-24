@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { eventWords } from '@/lib/desk';
-import { hoursWords, isMonth, lastDay, lateWords, monthName, monthShift, monthSummary, reportWords, targetWords, type MonthFigures, type ReportRequest } from '@/lib/serviceReports';
+import { dayOfMoment, hoursWords, isMonth, lastDay, lateWords, monthName, monthShift, monthSummary, reportWords, targetWords, type MonthFigures, type ReportRequest } from '@/lib/serviceReports';
 import { layoutMonthBand } from '@/lib/viz/monthBand';
 
 // The service report's words and the month band's layout.
@@ -15,6 +15,8 @@ const row = (clientId: string, requests: ReportRequest[]) => ({ clientId, figure
 describe('the words', () => {
   it('moves by whole months and takes only a month from the address', () => {
     expect([monthShift('2026-01', -1), monthShift('2026-12', 1), monthName('2026-11'), lastDay('2028-02')]).toEqual(['2025-12', '2027-01', 'November 2026', '2028-02-29']);
+    // Issued at one in the morning in Nairobi: that day, not the day before.
+    expect(dayOfMoment('2026-11-30T22:00:00.000Z')).toBe('2026-12-01');
     for (const v of [null, '', '2026-13', '2026-1', '1999-01', '2026-11-01', '<b>']) expect(isMonth(v), String(v)).toBe(false);
   });
   it('says how the month went in one or two sentences', () => {

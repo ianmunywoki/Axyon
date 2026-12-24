@@ -34,6 +34,8 @@ export function monthShift(month: string, by: number): string {
   d.setUTCMonth(d.getUTCMonth() + by);
   return d.toISOString().slice(0, 7);
 }
+/** The day a moment fell on in Kenya. */
+export const dayOfMoment = (at: string) => new Date(Date.parse(at) + 3 * 3_600_000).toISOString().slice(0, 10);
 export const isMonth = (v: string | null): v is string => !!v && /^20[2-9]\d-(0[1-9]|1[0-2])$/.test(v);
 export const monthName = (month: string) => new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 export const lastDay = (month: string) => { const d = new Date(`${monthShift(month, 1)}-01T00:00:00Z`); d.setUTCDate(0); return d.toISOString().slice(0, 10); };

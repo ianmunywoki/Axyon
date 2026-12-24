@@ -3,6 +3,7 @@
 import { Trash2 } from 'lucide-react';
 import Link from 'next/link';
 import { useState } from 'react';
+import '@/app/desk-reports.css';
 import { ErrorNote } from '@/components/ErrorNote';
 import { api, ApiError } from '@/lib/api';
 import type { RequestDetail, RequestTime } from '@/lib/desk';
@@ -63,7 +64,7 @@ export function RequestTimeCard({ companyId, path, time, onSaved }: { companyId:
           <select className="select" disabled={busy || !choices} value={time.project?.id ?? ''} onChange={async (e) => {
             if (await run(() => api<RequestDetail>(`${path}/project`, { method: 'PUT', body: { projectId: e.target.value || null } }), 'The project could not be changed.')) setChoosing(false);
           }}>
-            <option value="">{choices && choices.projects.length === 0 ? 'This client has no open project' : 'As the support plan says'}</option>
+            <option value="">{choices && choices.projects.length === 0 ? 'This client has no open project' : time.project ? 'As the support plan says' : 'Choose a project'}</option>
             {time.project?.id && !choices?.projects.some((p) => p.id === time.project!.id) && <option value={time.project.id}>{time.project.name}</option>}
             {choices?.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
