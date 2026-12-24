@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Sql } from '../src/db.js';
 import { createClient } from '../src/services/clients.js';
 import { addMessage, createRequest, getRequest, mergeRequest, moveRequest } from '../src/services/desk.js';
+import { createPlan } from '../src/services/desk-plans.js';
 import { clientAddress } from '../src/security/client-address.js';
 import { signUp } from '../src/services/onboarding.js';
 import { loadActor, type Actor } from '../src/services/permissions.js';
