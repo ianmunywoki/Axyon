@@ -1,0 +1,154 @@
+// The help desk in the web app: what the API sends, the words for it, and text from outside the
+// company made safe to show. "Ticket" is the code's word; on screen it is always "request".
+
+export type Priority = 'urgent' | 'high' | 'normal' | 'low';
+export type RequestStatus = 'new' | 'open' | 'waiting_client' | 'resolved' | 'closed';
+
+export interface RequestSummary {
+  id: string;
+  number: string;
+  subject: string;
+  source: 'staff' | 'portal' | 'email';
+  priority: Priority;
+  status: RequestStatus;
+  client: { id: string; name: string | null } | null;
+  contact: { id: string; name: string | null } | null;
+  assignee: { id: string; name: string } | null;
+  group: string | null;
+  category: string | null;
+  raisedBy: { id: string; name: string } | null;
+  openedAt: string;
+  firstRespondedAt: string | null;
+  resolvedAt: string | null;
+  closedAt: string | null;
+}
+export interface RequestList { requests: RequestSummary[]; more: boolean; seesAll: boolean }
+
+export interface RequestMessage {
+  id: string;
+  kind: 'reply' | 'note' | 'client' | 'system';
+  /** Null once removed. */
+  body: string | null;
+  author: { id: string; name: string } | null;
+  at: string;
+  removed: { at: string; by: string } | null;
+}
+export interface RequestEvent { kind: string; field: string | null; from: string | null; to: string | null; by: string | null; at: string }
+export interface RequestDetail {
+  request: Omit<RequestSummary, 'contact'> & {
+    description: string | null;
+    contact: { id: string; name: string | null; jobTitle?: string | null; email?: string | null; phone?: string | null } | null;
+    mergedInto: { id: string | null; number: string | null } | null;
+  };
+  messages: RequestMessage[];
+  events: RequestEvent[];
+  /** The statuses it can go to next, for someone who may move it. */
+  moves: RequestStatus[];
+  can: { answer: boolean; edit: boolean; removeMessages: boolean; /** The request names someone who can be emailed. */ email: boolean; openClient: boolean };
+}
+
+export const PRIORITIES: Priority[] = ['urgent', 'high', 'normal', 'low'];
+export const PRIORITY_WORDS: Record<Priority, string> = { urgent: 'Urgent', high: 'High', normal: 'Normal', low: 'Low' };
+export const STATUSES: RequestStatus[] = ['new', 'open', 'waiting_client', 'resolved', 'closed'];
+export const STATUS_WORDS: Record<RequestStatus, { label: string; tone: 'axis' | 'neutral' | 'warning' | 'success' }> = {
+  new: { label: 'New', tone: 'axis' },
+  open: { label: 'Open', tone: 'neutral' },
+  waiting_client: { label: 'Waiting for the client', tone: 'warning' },
+  resolved: { label: 'Resolved', tone: 'success' },
+  closed: { label: 'Closed', tone: 'neutral' },
+};
+/** What each move is called on its button. Resolved to open is a reopening. */
+export function moveWords(from: RequestStatus, to: RequestStatus): string {
+  if (to === 'open') return from === 'resolved' ? 'Reopen' : 'Open';
+  return { new: 'New', waiting_client: 'Wait for the client', resolved: 'Resolve', closed: 'Close' }[to];
+}
+
+/** What became of a reply's email, once it is saved. */
+export const mailWords = (mail: 'queued' | 'held' | null, name: string | null) =>
+  mail === 'queued' ? `Saved, and on its way to ${name ?? 'the client'} by email.`
+    : mail === 'held' ? 'Saved, but not emailed: email is off, or too many have gone today. Tell the client yourself.'
+      : 'Saved. There is nobody to email on this request, so tell the client yourself.';
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+/** Whole days since it was opened. */
+export const ageDays = (openedAt: string, now: number) => Math.max(0, (now - Date.parse(openedAt)) / DAY);
+
+/** "just now", "20 minutes ago", "3 hours ago", "yesterday", "5 days ago". */
+export function ageWords(at: string, now: number): string {
+  const ms = Math.max(0, now - Date.parse(at));
+  const some = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'} ago`;
+  if (ms < 60_000) return 'just now';
+  if (ms < HOUR) return some(Math.floor(ms / 60_000), 'minute');
+  if (ms < DAY) return some(Math.floor(ms / HOUR), 'hour');
+  const days = Math.floor(ms / DAY);
+  return days === 1 ? 'yesterday' : some(days, 'day');
+}
+
+const NUMBERS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
+const count = (n: number) => NUMBERS[n] ?? String(n);
+
+/** The page's one sentence: "Seven requests are open. Two have had no reply yet." */
+export function summary(rows: readonly Pick<RequestSummary, 'status' | 'firstRespondedAt'>[]): string {
+  const open = rows.filter((r) => r.status !== 'closed' && r.status !== 'resolved');
+  if (open.length === 0) return 'No requests are open.';
+  const quiet = open.filter((r) => !r.firstRespondedAt).length;
+  const first = `${count(open.length)} ${open.length === 1 ? 'request is' : 'requests are'} open.`;
+  return quiet === 0 ? `${first} Each has had a reply.` : `${first} ${count(quiet)} ${quiet === 1 ? 'has' : 'have'} had no reply yet.`;
+}
+
+const STATUS_LOWER = (s: string | null) => (s && Object.hasOwn(STATUS_WORDS, s) ? STATUS_WORDS[s as RequestStatus].label.toLowerCase() : 'another status');
+const PRIORITY_LOWER = (s: string | null) => (s && Object.hasOwn(PRIORITY_WORDS, s) ? PRIORITY_WORDS[s as Priority].toLowerCase() : 'another priority');
+
+/** One line of the history, after the person's name: "gave it to Kevin", "moved it from open to resolved". */
+export function eventWords(e: RequestEvent): string {
+  switch (e.kind) {
+    case 'raised': return e.to === 'portal' ? 'sent it from the client’s own page' : 'raised it';
+    case 'status': return `moved it from ${STATUS_LOWER(e.from)} to ${STATUS_LOWER(e.to)}`;
+    case 'assignment': return e.to ? (e.from ? `moved it from ${e.from} to ${e.to}` : `gave it to ${e.to}`) : `took it off ${e.from ?? 'its assignee'}`;
+    case 'priority': return `changed the priority from ${PRIORITY_LOWER(e.from)} to ${PRIORITY_LOWER(e.to)}`;
+    case 'edited':
+      if (e.field === 'subject') return `changed the subject from “${e.from}”`;
+      if (!e.to) return `took off the ${e.field}${e.from ? ` ${e.from}` : ''}`;
+      return e.from ? `changed the ${e.field} from ${e.from} to ${e.to}` : `set the ${e.field} to ${e.to}`;
+    case 'merged': return e.to ? `merged it into ${e.to}` : `merged ${e.from ?? 'another request'} into it`;
+    case 'message_removed': return `removed a ${e.from === 'note' ? 'staff note' : e.from === 'client' ? 'message from the client' : 'reply'}`;
+    default: return 'updated it';
+  }
+}
+
+export type TextPart = { text: string } | { href: string; text: string };
+
+/**
+ * Text someone typed, cut into plain pieces and web addresses. Only an address that starts with
+ * https:// becomes a link, and what it opens is exactly what is written: one that hides its real
+ * host behind a name (https://radd.co.ke@elsewhere) stays plain text. Every piece is shown by React
+ * as text, so nothing a client writes is ever read as HTML or Markdown.
+ */
+export function textParts(text: string): TextPart[] {
+  const parts: TextPart[] = [];
+  const plain = (t: string) => {
+    if (!t) return;
+    const last = parts.at(-1);
+    if (last && !('href' in last)) last.text += t;
+    else parts.push({ text: t });
+  };
+  for (const piece of text.split(/(https:\/\/[^\s<>"'`]+)/)) {
+    if (!piece.startsWith('https://')) {
+      plain(piece);
+      continue;
+    }
+    const address = piece.replace(/[.,;:!?)\]}]+$/, '');
+    let ok = false;
+    try {
+      const u = new URL(address);
+      ok = u.protocol === 'https:' && !u.username && !u.password && u.hostname.includes('.');
+    } catch {
+      /* not an address after all */
+    }
+    if (ok) parts.push({ href: address, text: address });
+    else plain(address);
+    plain(piece.slice(address.length));
+  }
+  return parts;
+}

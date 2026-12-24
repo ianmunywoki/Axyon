@@ -7,6 +7,7 @@ const notice = (kind: string, params: Notice['params'] = {}): Notice => ({ id: '
 describe('"For you" on Home', () => {
   it('has words for every kind the API can send, and leaves out one it doesn’t know', () => {
     for (const kind of NOTICE_KINDS) expect(noticeWords(notice(kind)), kind).toMatchObject({ title: expect.stringMatching(/\S/), path: expect.stringMatching(/^\/[a-z/-]+$/) });
+    expect(noticeWords({ ...notice('request_assigned', { number: 'TKT-2026-0001' }), subject: { type: 'ticket', id: 'r1' } })).toMatchObject({ detail: 'TKT-2026-0001', path: '/help-desk/r1' });
     expect(noticeWords(notice('not_yet'))).toBeNull();
     expect(noticeWords(notice('constructor'))).toBeNull();
     expect(noticeWords(notice('mail_over_limit', { limit: 10 }))!.detail).toMatch(/one address/);

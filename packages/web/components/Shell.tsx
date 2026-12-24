@@ -1,6 +1,6 @@
 'use client';
 
-import { Armchair, BarChart3, Building2, Check, Contact, FileText, FolderKanban, HandCoins, Home, LogOut, Package, Receipt, Search, Settings, ShieldCheck, SquareKanban, Users } from 'lucide-react';
+import { Armchair, BarChart3, Building2, Check, Contact, FileText, FolderKanban, HandCoins, Home, LifeBuoy, LogOut, Package, Receipt, Search, Settings, ShieldCheck, SquareKanban, Users } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
@@ -29,7 +29,7 @@ interface CompanyCtx {
 }
 
 const RAIL_ICONS: Record<RailKey, typeof Home> = {
-  home: Home, sales: FileText, spend: Receipt, stock: Package, clients: Users, people: Contact, pipeline: SquareKanban, projects: FolderKanban, assets: Armchair, reports: BarChart3,
+  home: Home, sales: FileText, spend: Receipt, stock: Package, clients: Users, desk: LifeBuoy, people: Contact, pipeline: SquareKanban, projects: FolderKanban, assets: Armchair, reports: BarChart3,
 };
 
 const Ctx = createContext<CompanyCtx | null>(null);
@@ -63,13 +63,15 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   useEffect(() => {
     Promise.all([api<Me>('/v1/me'), api<Look>(`/v1/companies/${companyId}/settings/look`), api<{ permissions: string[] }>(`/v1/companies/${companyId}/access`),
       // Someone linked to an employee record sees People for their own record, whatever their role.
-      api<{ linked: boolean }>(`/v1/companies/${companyId}/people/me/linked`).catch(() => ({ linked: false }))])
-      .then(([m, l, a, own]) => {
+      api<{ linked: boolean }>(`/v1/companies/${companyId}/people/me/linked`).catch(() => ({ linked: false })),
+      // Someone with a request of their own sees it, whatever their role.
+      api<{ any: boolean }>(`/v1/companies/${companyId}/desk/mine`).catch(() => ({ any: false }))])
+      .then(([m, l, a, own, desk]) => {
         if (!m.companies.some((c) => c.id === companyId)) return router.replace('/');
         setMe(m);
         setLook(l);
         applyLook(l);
-        setPerms(new Set([...a.permissions, ...(own.linked ? ['people:me'] : [])]));
+        setPerms(new Set([...a.permissions, ...(own.linked ? ['people:me'] : []), ...(desk.any ? ['desk:see'] : [])]));
       })
       .catch((err) => router.replace(signInRedirect(err) ?? '/sign-in'));
   }, [companyId, router]);

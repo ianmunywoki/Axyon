@@ -28,7 +28,7 @@ describe.skipIf(!RACE_PG_URL)('email out, on PostgreSQL', () => {
   afterAll(async () => { await db?.close(); });
 
   const queue = (address: string) => db.deps.db.run('axyon_app', { companyId }, (sql) =>
-    queueMessage(sql, db.deps, { kind: 'ticket_received', to: { address }, params: { number: 'T-1', title: 'x' } }));
+    queueMessage(sql, db.deps, { kind: 'statement', to: { address }, params: { period: 'x' } }));
 
   it('sends each message once with several workers going at the same moment', async () => {
     const ids = [];
