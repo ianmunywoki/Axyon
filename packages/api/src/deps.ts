@@ -1,6 +1,8 @@
 import { realProviders, type PaymentProviders } from './payments/providers.js';
 import { randomUUID } from 'node:crypto';
 import type { Database } from './db.js';
+import { dnsResolver, type ResolveHost } from './mail/address.js';
+import { smtpSender, type MailSender } from './mail/sender.js';
 import type { SecretBox } from './security/crypto.js';
 import { DEFAULT_PARAMS, type HashParams } from './security/password.js';
 import { signInThrottle, type SignInThrottle } from './security/throttle.js';
@@ -53,6 +55,10 @@ export interface Deps {
    * that answers from a local mock, so no test ever calls KRA.
    */
   etimsFetch?: (url: string, init: RequestInit) => Promise<Response>;
+  /** Hands one message to the company's own mail server (mail/sender.ts). Tests pass a fake: no test ever reaches one. */
+  mail: MailSender;
+  /** The addresses a mail server's name has now. Asked when the settings are saved, and by the sender at every send. */
+  resolveHost: ResolveHost;
 }
 
 export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Deps> = {}): Deps {
@@ -77,6 +83,8 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     // Read only when the caller has not already read it (the server reads it first, more strictly).
     tenancy: overrides.tenancy ?? tenancyFromEnv(process.env),
     settingsMismatch: (message) => console.error(message),
+    mail: smtpSender({ resolve: (host) => deps.resolveHost(host) }),
+    resolveHost: dnsResolver(),
     ...overrides,
   };
   return deps;
