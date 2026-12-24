@@ -60,7 +60,7 @@ export default function KeepingPage() {
       )}
       <section className="card stack" style={{ gap: 8 }} aria-labelledby="k-law">
         <h2 id="k-law" className="heading" style={{ fontSize: 15 }}>Where the figures come from</h2>
-        <p className="small" style={{ margin: 0 }}>Kenya’s Tax Procedures Act (section 23) asks for tax documents for 5 years after the period they belong to. The Companies Act, 2015 (section 630) asks a company for its accounting records for 7 years. The Employment Act (section 10) asks for an employee’s particulars for 5 years after they leave. Axyon starts at 7, 7 and 5 years, and lets you go no lower than 5 for tax records and staff files.</p>
+        <p className="small" style={{ margin: 0 }}>Kenya’s Tax Procedures Act (section 23) asks for tax documents for 5 years after the period they belong to. The Companies Act, 2015 (section 630) asks a company for its accounting records for 7 years. The Employment Act (section 10) asks for an employee’s particulars for 5 years after they leave. Axyon starts at 7 years for tax records and 5 for staff files, and goes no lower than 5 for either. The 7 years for contracts and signed documents are Axyon’s own suggestion.</p>
         <p className="small muted" style={{ margin: 0 }}>Your accountant or advocate should confirm what your company needs. Some work, such as a claim in court, can need longer: put those files on hold.</p>
       </section>
       <section className="card stack" style={{ gap: 8 }} aria-labelledby="k-hold">
@@ -96,7 +96,7 @@ function Rule({ rule: r, most, onSave }: { rule: KeepRule; most: number; onSave:
       <td>
         <form className="keep-years" onSubmit={async (e) => { e.preventDefault(); if (!valid) return; setBusy(true); await onSave(r, years); setBusy(false); }}>
           <input className="input" inputMode="numeric" value={text} aria-label={`Years to keep ${w.title.toLowerCase()}`} aria-invalid={!valid} placeholder={r.kind === 'general' ? 'None' : undefined} onChange={(e) => setText(e.target.value)} />
-          <span className="small">years</span>
+          {text.trim() !== '' && <span className="small">{years === 1 ? 'year' : 'years'}</span>}
           {years !== r.years && <button className="btn btn-sm btn-primary" disabled={busy || !valid}>Save</button>}
         </form>
         <span className="small muted">{!valid ? `Between ${r.least} and ${most} years${r.kind === 'general' ? ', or empty for no set time' : ''}` : years === null ? 'No set time' : w.from}{valid && r.years !== r.start && ` · Axyon’s figure is ${r.start === null ? 'none' : r.start}`}</span>

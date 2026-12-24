@@ -17,6 +17,12 @@
 .doc-filters .segmented button { white-space: nowrap; }
 .doc-filters .select { max-width: 220px; }
 
+/* The card takes the width it is given (beside an invoice's preview, half a page): its table scrolls inside it. */
+.files-section { contain: inline-size; min-width: 0; }
+.files-section .segmented { max-width: 100%; overflow-x: auto; }
+.files-section .segmented button { white-space: nowrap; }
+.files-table .num.figure { white-space: nowrap; }
+
 /* Folders on a record's Files card. */
 .folder-bar { display: grid; gap: 10px; }
 .folder-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 13px; min-width: 0; }
@@ -37,6 +43,7 @@
 
 /* A file's details. */
 .file-details { gap: 20px; }
+.file-details .btn-icon { flex: none; width: 36px; min-height: 36px; padding: 0; }
 .file-details h2 { overflow-wrap: anywhere; unicode-bidi: isolate; }
 .file-details section { display: grid; gap: 8px; min-width: 0; }
 .file-details h3 { margin: 0; font-size: 14px; font-weight: 600; }
@@ -60,7 +67,7 @@
   .keep-table, .keep-table tbody, .keep-table tr, .keep-table td { display: block; }
   .keep-table tr { padding: 12px 0; border-top: 1px solid var(--line); }
   .keep-table tr:first-child { border-top: 0; }
-  .keep-table td { border: 0; padding: 4px 16px; height: auto; text-align: left; }
+  .keep-table td, .keep-table td.num { border: 0; padding: 4px 16px; height: auto; text-align: left; }
   .detail-list li { flex-direction: column; gap: 2px; }
   .detail-list .when { text-align: left; }
 }

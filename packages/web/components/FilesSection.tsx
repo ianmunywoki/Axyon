@@ -93,7 +93,7 @@ export function FilesSection({ companyId, on, list, loadError, onChange, here, d
     <section className="card stack files-section" aria-labelledby={`files-${on.id}`}>
       <div className="row-between">
         <h2 id={`files-${on.id}`} className="heading" style={{ fontSize: 16 }}>
-          Files {files.length > 0 && <span className="code" style={{ fontSize: 13 }}>{files.length}</span>}
+          Files {files.length > 0 && <span className="code" style={{ fontSize: 13 }}>{inFolder ? placed.length : files.length}</span>}
         </h2>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
           {present.length > 1 && (

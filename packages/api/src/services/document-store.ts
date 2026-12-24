@@ -188,11 +188,16 @@ export async function moveFile(sql: Sql, actor: Actor, id: string, input: { fold
 
 // ---------------------------------------------------------------- keeping
 
+/** documents:admin, refused in words of its own. */
+function assertKeeper(actor: Actor): void {
+  if (!actor.can('documents', 'admin')) throw forbidden('Your role does not allow you to say how long files are kept. Ask your company admin.');
+}
+
 const isKind = (v: unknown): v is KeepKind => typeof v === 'string' && (KEEP_KINDS as readonly string[]).includes(v);
 
 /** How long the company keeps each kind of file: its own figure, the one Axyon starts with, and the least allowed. */
 export async function retentionRules(sql: Sql, actor: Actor) {
-  assertCan(actor, 'documents', 'admin');
+  assertKeeper(actor);
   const { rows } = await sql.query<{ kind: KeepKind; keep_years: number | null; by: string; updated_at: string }>(
     `select r.kind, r.keep_years, u.display_name as by, to_char(r.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as updated_at from retention_rules r join users u on u.id = r.updated_by`);
   const held = await sql.query<{ kind: KeepKind; files: number; holds: number }>(
@@ -213,7 +218,7 @@ export async function retentionRules(sql: Sql, actor: Actor) {
 
 /** Change how long one kind of file is kept, for files added or marked from now on. No date already set moves. */
 export async function setRetentionRule(sql: Sql, actor: Actor, kind: string, input: { years?: unknown }) {
-  assertCan(actor, 'documents', 'admin');
+  assertKeeper(actor);
   if (!isKind(kind)) throw notFound('Kind of file');
   const years = input.years;
   if (years === null ? kind !== 'general' : typeof years !== 'number' || !Number.isInteger(years) || years < KEEP_LEAST[kind] || years > KEEP_MOST) {
@@ -233,7 +238,7 @@ export async function setRetentionRule(sql: Sql, actor: Actor, kind: string, inp
  * date already set only ever moves later.
  */
 export async function keepFile(sql: Sql, deps: Deps, actor: Actor, id: string, input: { kind?: unknown; endsOn?: unknown }) {
-  assertCan(actor, 'documents', 'admin');
+  assertKeeper(actor);
   const file = await fileFor(sql, actor, id);
   const kind = input.kind;
   if (!isKind(kind)) throw badRequest('INVALID_KIND', 'Choose what kind of file this is');
@@ -262,7 +267,7 @@ export async function keepFile(sql: Sql, deps: Deps, actor: Actor, id: string, i
 
 /** Put a file on hold, every version of it, or lift the hold: always with a reason, which the audit trail keeps. */
 export async function holdFile(sql: Sql, actor: Actor, id: string, input: { on?: unknown; reason?: unknown }) {
-  assertCan(actor, 'documents', 'admin');
+  assertKeeper(actor);
   const file = await fileFor(sql, actor, id);
   if (typeof input.on !== 'boolean') throw badRequest('INVALID_FIELD', 'Say whether to put the file on hold or lift the hold');
   const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
