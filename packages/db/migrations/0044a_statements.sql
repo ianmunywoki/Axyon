@@ -1,4 +1,4 @@
--- 0036: statement import (part G2-10 of the Gate 2 design, 10 Dec 2026, sections 5.3 to 5.5 and 9).
+-- 0044a: statement import (part G2-10 of the Gate 2 design, 10 Dec 2026, sections 5.3 to 5.5 and 9).
 --
 -- A person picks a bank or M-Pesa statement; the browser reads it into rows; the server turns rows
 -- into statement lines with the account's own mapping. This migration holds what is kept, and the

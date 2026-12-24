@@ -6,7 +6,7 @@ import { signUp } from '../src/services/onboarding.js';
 import { importStatement, previewStatement, saveStatementProfile, withdrawStatement } from '../src/services/statements.js';
 import { makeRaceDb, RACE_PG_URL, type RaceDb } from './race-kit.js';
 
-// Statements imported at the same moment, on real PostgreSQL (design section 10, R3; migration 0036):
+// Statements imported at the same moment, on real PostgreSQL (design section 10, R3; migration 0044a):
 // one line at the bank is one line here, whoever sends it and however.
 
 const HEAD = ['Date', 'Details', 'Amount', 'Balance'];

@@ -153,7 +153,7 @@ describe('upgrading a database that already holds companies', () => {
     // Companies as 0024 left them: every standard role but the Storekeeper, with no grant in the areas wave 1 adds.
     const NEW_AREAS: Record<string, string[]> = { '0027': ['banking'], '0028': ['inventory', 'purchasing'], '0029': ['assets'] };
     const newAreas = Object.values(NEW_AREAS).flat();
-    // Seeing statement lines (0036), and the help desk and its Support agent (0044), come later still (below).
+    // The help desk and its Support agent (0044), and seeing statement lines (0044a), come later still (below).
     const beforeDesk = SYSTEM_ROLES.filter((r) => r.name !== 'Support agent').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => m !== 'desk' && m !== 'statements') }));
     const at0024 = beforeDesk.filter((r) => r.name !== 'Storekeeper').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => !newAreas.includes(m)) }));
     const wave1Roles = (without: string[] = []) => beforeDesk.filter((r) => !without.includes(r.name)).flatMap((r) => r.grants.map(([m, a]) => `${r.name} ${m}:${a}`)).sort();
@@ -233,14 +233,8 @@ describe('upgrading a database that already holds companies', () => {
       insert into role_permissions (company_id, role_id, module, action) select company_id, id, 'clients', 'view' from roles where company_id = '${C(2)}' and name = 'support agent';
     `);
     await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0044'), log: quiet }));
-    // Seeing statement lines (0036, AP-025) goes to the Owner and the Accountant alone, and takes nothing.
-    const before36 = held.map((h, n) => [...h, ...(n === 1 ? ['own support agent clients:view'] : [])]);
     held = [await grants(1), await grants(2)];
-    for (const n of [0, 1]) {
-      expect(before36[n]!.filter((g) => !held[n]!.includes(g))).toEqual([]);
-      expect(held[n]!.filter((g) => !before36[n]!.includes(g)).sort()).toEqual(['Accountant statements:view', ...['admin', 'approve', 'create', 'delete', 'edit', 'export', 'view'].map((a) => `Owner statements:${a}`)]);
-    }
-    const desk = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0045'), log: quiet }));
+    const desk = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0044a'), log: quiet }));
     expect(desk.applied).toEqual(['0044_desk_tickets.sql']);
     const withDesk = [await grants(1), await grants(2)];
     for (const n of [0, 1]) {
@@ -252,7 +246,17 @@ describe('upgrading a database that already holds companies', () => {
         ...(n === 0 ? ['Support agent clients:view', 'Support agent desk:create', 'Support agent desk:edit', 'Support agent desk:view'] : []),
       ].sort());
     }
-    expect(withDesk[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
+
+    // Seeing statement lines (0044a, AP-025) goes to the Owner and the Accountant alone, and takes nothing.
+    // With it, the standard roles are exactly SYSTEM_ROLES.
+    const lines = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0045'), log: quiet }));
+    expect(lines.applied).toEqual(['0044a_statements.sql']);
+    const withLines = [await grants(1), await grants(2)];
+    for (const n of [0, 1]) {
+      expect(withDesk[n]!.filter((g) => !withLines[n]!.includes(g))).toEqual([]);
+      expect(withLines[n]!.filter((g) => !withDesk[n]!.includes(g)).sort()).toEqual(['Accountant statements:view', ...['admin', 'approve', 'create', 'delete', 'edit', 'export', 'view'].map((a) => `Owner statements:${a}`)]);
+    }
+    expect(withLines[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
 
     // Every account the five add, for both companies; and every table forced again.
     const { rows: accounts } = await pg.query<{ code: string; n: number }>(

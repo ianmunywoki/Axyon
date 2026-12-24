@@ -1736,7 +1736,7 @@ The full suite runs in CI on the pull request's head, with the race tests on Pos
 
 ## 2026-12-23 · G2-10 statement import
 
-Part G2-10 of the Gate 2 design (10 Dec 2026, sections 5.1 to 5.5 and 9), as corrected by the waves 2 and 3 design (section 3.3). Migration `0036_statements.sql`. Nothing here posts to the books or matches anything.
+Part G2-10 of the Gate 2 design (10 Dec 2026, sections 5.1 to 5.5 and 9), as corrected by the waves 2 and 3 design (section 3.3). Migration `0044a_statements.sql`. Nothing here posts to the books or matches anything. The design reserved 0036; it became 0044a on 24 Dec because the help desk (0044) merged first and the runner refuses a file that sorts before one already applied. From here on, migration numbers follow the order of merging.
 
 Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axyon/gate2-statements-2` (from W2-00's head 54920e5), and from there to `axyon/gate2-statements` once W2-00 was on main, where it was checked against the design again and put right: the rows are now kept, a file is read before the company's lock, a closed page says so at once, and the pages were looked at on a phone and a desktop.
 
@@ -1793,7 +1793,7 @@ Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axy
   - It is a grant of its own, `statements:view`, in an area of its own as petty cash and approval limits are. The Roles page calls it "See bank statement lines", and the owner can give it or take it away.
   - Every statement route, page and command, the Sales tab, and the row policy on the five tables ask for it. `banking:view` now means the money accounts by name and last four digits, which the Viewer keeps (AP-017).
   - Importing, mapping and withdrawing need it beside `banking:create` or `banking:edit`. The Roles page ticks it with them, and the API refuses a role that has one without it.
-  - Migration 0036 gives it to the standard Owner and Accountant roles of every company, and takes nothing away. A role of the owner's own does not get it.
+  - Migration 0044a gives it to the standard Owner and Accountant roles of every company, and takes nothing away. A role of the owner's own does not get it.
 - **Who may do what.** Importing needs `banking:create`. Saying how a file is read needs `banking:edit`, the first time too (the design's table said `banking:create`). So a role with only "import" can use a saved layout but not set one. The Accountant has both.
 - **A first statement may start anywhere. After that each must join.** With balances, a new statement shares lines with one already held, or starts exactly where one ends (or ends where one starts). If not, Axyon says which days are missing and imports nothing. Withdrawing one from the middle can leave a gap; the picture shows it.
 - **Where two statements overlap, the shared lines must be one unbroken run where they join.** Anything else means the bank changed something or it is the wrong account, and is refused.
@@ -1814,7 +1814,7 @@ Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axy
 
 ### Review and fixes
 
-One independent security review at 2404a66 (23 Dec 2026): no Critical, no High, 2 Medium, 7 Low; "merge after S-M1 and S-M2". A commit for each, each with a test that failed before it. Migration 0036 was changed in place, before any merge.
+One independent security review at 2404a66 (23 Dec 2026): no Critical, no High, 2 Medium, 7 Low; "merge after S-M1 and S-M2". A commit for each, each with a test that failed before it. Migration 0044a was changed in place, before any merge.
 
 - **S-M1, the bank's id without balances.** Where a file has no balance column, nothing else catches a line the bank changed.
   - An id already held with another amount, on days the file covers, is now a problem named by its row, and the database refuses it too. The way out is to withdraw the earlier statement. Only when the file no longer shows the held line: a charge added under the id of a line that is still there goes in (the reviewer's follow-up).

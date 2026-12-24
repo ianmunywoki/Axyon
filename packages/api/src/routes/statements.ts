@@ -14,7 +14,7 @@ export const STATEMENTS_PER_MINUTE = { check: 20, import: 6 } as const;
  * Statement import (Gate 2, part G2-10). Seen with statements:view; imported with banking:create; how a
  * file is read, and withdrawing an import, with banking:edit; both of those need statements:view too. Every route runs in the company's
  * row-level security through `inCompany`; the service checks first, and the database checks again
- * (migration 0036). The two routes that take rows read a larger body, so who is asking, and how
+ * (migration 0044a). The two routes that take rows read a larger body, so who is asking, and how
  * often, is settled before the body is read (`count`).
  */
 export function registerStatementRoutes(app: FastifyInstance, deps: Deps, inCompany: InCompany, count: (req: FastifyRequest, family: string, limit: number) => boolean): void {

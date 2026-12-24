@@ -10,14 +10,14 @@ import type { MoneyKind } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
 import { isUuid, kenyaDate } from './validate.js';
 
-// Statement import (Gate 2 design, 5.3 to 5.5; migration 0036). The browser reads a CSV file and
+// Statement import (Gate 2 design, 5.3 to 5.5; migration 0044a). The browser reads a CSV file and
 // sends rows of text; the file never comes here. Everything in a row is untrusted: it is bounded,
 // read with the account's own saved mapping (packages/ledger/src/statement.ts), checked against what
 // the account already holds, shown, and only then kept. A statement is the importer's claim, not
 // proof from the bank (design 2.3), so who imported it is always kept. Nothing here posts to the
 // books or matches a line.
 //
-// The database holds the same rules on its own (0036): what is worked out here is for saying what is
+// The database holds the same rules on its own (0044a): what is worked out here is for saying what is
 // wrong in words, before anything is written.
 
 const L = STATEMENT_LIMITS;
@@ -196,7 +196,7 @@ async function otherAmounts(sql: Sql, accountId: string, r: StatementReading, li
   return out;
 }
 
-/** What stops this file from joining what the account holds, in words. The database checks the same (0036). */
+/** What stops this file from joining what the account holds, in words. The database checks the same (0044a). */
 async function joinProblems(sql: Sql, accountId: string, r: StatementReading, lines: PlannedLine[]): Promise<string[]> {
   const held = await liveImports(sql, accountId);
   const from = r.from!;
@@ -352,7 +352,7 @@ export async function importStatement(sql: Sql, deps: Deps, actor: Actor, accoun
   const added = lines.filter((l) => !l.lineId);
   const seen = lines.filter((l) => l.lineId);
   try {
-    // Who and when are the database's; it also refuses the last step unless every rule holds (0036).
+    // Who and when are the database's; it also refuses the last step unless every rule holds (0044a).
     await sql.query(
       `insert into statement_imports (id, company_id, money_account_id, profile_id, file_name, file_size, file_hash, rows_hash, row_count, line_count, new_count, seen_count, left_out_count,
                                       first_date, last_date, opening_minor, closing_minor, imported_by)

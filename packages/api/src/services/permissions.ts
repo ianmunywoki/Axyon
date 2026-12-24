@@ -4,7 +4,7 @@ import { forbidden, notFound } from '../errors.js';
 export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals', 'settings', 'users', 'bills', 'pettycash', 'claims', 'hr', 'payroll', 'crm', 'projects', 'controls',
   // The bank side of the books (migration 0027).
   'banking',
-  // Seeing bank and M-Pesa statements and their lines (migration 0036): apart from `banking`, because a
+  // Seeing bank and M-Pesa statements and their lines (migration 0044a): apart from `banking`, because a
   // line can show a salary or who paid (AP-025). Importing and mapping need it as well as `banking`.
   'statements',
   // Goods and stock, and purchase orders (migration 0028). Live only once the company holds goods.

@@ -4,7 +4,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { applyMigrations, loadMigrations, type MigrationClient } from '../src/migrator.js';
 
 /**
- * Migration 0036 the way production is upgraded: by the migration runner, as an ordinary owner role
+ * Migration 0044a the way production is upgraded: by the migration runner, as an ordinary owner role
  * (no superuser, no BYPASSRLS), over a company that already has its money accounts and roles. It adds
  * its five tables and one grant (statements:view, for the Owner and the Accountant alone), and changes
  * nothing that was there: no money account, no function of another part.
@@ -23,7 +23,7 @@ const state = async () => ({
   tables: (await pg.query<{ t: string }>(`select relname as t from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and relkind = 'r' order by 1`)).rows.map((r) => r.t),
 });
 
-describe('0036: statements, added by an ordinary owner', () => {
+describe('0044a: statements, added by an ordinary owner', () => {
   it('adds five tables, forced, and changes nothing else', async () => {
     await pg.exec(`
       create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
@@ -31,8 +31,8 @@ describe('0036: statements, added by an ordinary owner', () => {
       alter schema public owner to axyon_owner;
     `);
     const client: MigrationClient = { query: (t, p) => pg.query(t, p) as never, exec: (s) => pg.exec(s) };
-    const files = loadMigrations().filter((f) => f.name <= '0036_statements.sql');
-    expect(files.at(-1)!.name).toBe('0036_statements.sql');
+    const files = loadMigrations().filter((f) => f.name <= '0044a_statements.sql');
+    expect(files.at(-1)!.name).toBe('0044a_statements.sql');
     const migrate = async (f: typeof files) => {
       await pg.exec('set role axyon_owner');
       try {
@@ -56,7 +56,7 @@ describe('0036: statements, added by an ordinary owner', () => {
       insert into money_accounts (id, company_id, kind, name, ledger_account) values ('${id(6)}', '${id(4)}', 'bank', 'Bank', '1010');
     `);
     const before = await state();
-    expect((await migrate(files)).applied).toEqual(['0036_statements.sql']);
+    expect((await migrate(files)).applied).toEqual(['0044a_statements.sql']);
     const after = await state();
     expect(after.tables.filter((t) => !before.tables.includes(t))).toEqual(NEW);
     expect({ ...after, tables: 0, grants: 0 }).toEqual({ ...before, tables: 0, grants: 0 });

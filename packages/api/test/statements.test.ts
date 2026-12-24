@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { coverageOf } from '../src/services/statements.js';
 import { asApp, Client, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
 
-// Statement import (G2-10, migration 0036): in the API, and each rule again as the app's own database
+// Statement import (G2-10, migration 0044a): in the API, and each rule again as the app's own database
 // role with direct SQL. Every name, number and bank layout is invented.
 
 const TODAY = '2026-12-23';
