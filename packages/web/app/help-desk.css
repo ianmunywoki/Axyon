@@ -5,7 +5,10 @@
 .ck-tick { stroke: var(--line-strong); stroke-width: 1; }
 .ck-svg .ck-label { font-size: 11px; fill: var(--ink-muted); }
 .ck-hit { fill: transparent; }
-.ck-dot { fill: var(--axis); stroke: var(--axis); stroke-width: 1.5px; }
+.ck-due { stroke: var(--ink-soft); stroke-width: 1; shape-rendering: crispEdges; }
+.ck-svg .ck-label-due { fill: var(--ink); font-weight: 600; }
+.ck-dot { fill: var(--ink-soft); stroke: var(--ink-soft); stroke-width: 1.5px; }
+.ck-dot.ck-late { fill: var(--critical); stroke: var(--critical); }
 .ck-dot.ck-quiet { fill: var(--surface-raised); }
 .ck-svg .ck-mark[data-picked] { stroke: none; }
 .ck-svg .ck-mark[data-picked] .ck-dot { stroke: var(--ink); stroke-width: 2.5px; }
@@ -17,6 +20,7 @@
 .desk-table td { padding-block: 10px; }
 .desk-table .desk-client { min-width: 170px; }
 .desk-table .desk-age { white-space: nowrap; }
+.desk-late { color: var(--critical); font-weight: 600; }
 
 .desk-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
 .desk-main { display: grid; gap: 20px; min-width: 0; }

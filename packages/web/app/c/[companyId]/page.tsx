@@ -204,6 +204,16 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/people/leave`,
       });
     }
+    if (a.kind === 'requests_late') {
+      out.push({
+        id: 'requests_late',
+        tone: 'critical',
+        title: `${counted(a.count!, a.mine ? 'request of yours' : 'request', a.mine ? 'requests of yours' : 'requests')} past ${a.count === 1 ? 'its' : 'their'} target`,
+        detail: a.count === 1 ? a.request!.number : `${a.request!.number} the longest · the clients are waiting`,
+        verb: a.count === 1 ? 'Open it' : 'See requests',
+        href: a.count === 1 ? `${base}/help-desk/${a.request!.id}` : `${base}/help-desk`,
+      });
+    }
     if (a.kind === 'limit_change_waiting') {
       out.push({
         id: 'limit_change_waiting',

@@ -11,6 +11,11 @@ export interface Notice {
 }
 export interface NoticeWords { title: string; detail: string; verb: string; path: string }
 
+/** About one help desk request: its number, and the way to it. */
+const request = (n: Notice, title: string): NoticeWords => ({
+  title, detail: String(n.params.number ?? 'At the help desk'), verb: 'Open it', path: n.subject ? `/help-desk/${n.subject.id}` : '/help-desk',
+});
+
 const WORDS: Record<string, (n: Notice) => NoticeWords> = {
   mail_over_limit: (n) => ({
     title: 'Some email is being held back',
@@ -24,12 +29,12 @@ const WORDS: Record<string, (n: Notice) => NoticeWords> = {
     verb: 'See why',
     path: '/settings/email',
   }),
-  request_assigned: (n) => ({
-    title: 'A request was given to you',
-    detail: String(n.params.number ?? 'At the help desk'),
-    verb: 'Open it',
-    path: n.subject ? `/help-desk/${n.subject.id}` : '/help-desk',
-  }),
+  request_assigned: (n) => request(n, 'A request was given to you'),
+  request_reply_soon: (n) => request(n, 'A first reply is due soon'),
+  request_due_soon: (n) => request(n, 'A request is due to be resolved soon'),
+  request_reply_late: (n) => request(n, 'A client is still waiting for a first reply'),
+  request_late: (n) => request(n, 'A request is past its target'),
+  request_unassigned: (n) => request(n, 'A request has nobody yet'),
   mail_failed: () => ({
     title: 'An email couldn’t be delivered',
     detail: 'Axyon has stopped trying · the log says why',

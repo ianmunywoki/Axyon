@@ -75,6 +75,8 @@ export const PAGES = {
   settingsEtims: { path: '/settings/etims', perm: 'roles:edit' },
   // The mail server Axyon sends through, and the log of what it sent: the owner's alone too.
   settingsEmail: { path: '/settings/email', perm: 'roles:edit' },
+  // The help desk's working hours, targets and support plans.
+  settingsDesk: { path: '/settings/help-desk', perm: 'desk:admin' },
   etimsQueue: { path: '/invoices/etims', perm: 'invoices:view' },
   assets: { path: '/assets', perm: 'assets:view' },
   // Making an asset starts from a bill line, so it needs sight of bills as well.

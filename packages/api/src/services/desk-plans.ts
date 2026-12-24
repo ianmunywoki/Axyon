@@ -262,6 +262,19 @@ export async function endPlan(sql: Sql, deps: Deps, actor: Actor, id: string) {
   return getDeskSetup(sql, deps, actor);
 }
 
+// ----------------------------------------------------------------- Home
+
+/** Requests past their target: every one for people who run the help desk, their own for everyone else. Null when there is none. */
+export async function lateRequests(sql: Sql, actor: Actor) {
+  const mine = !actor.can('desk', 'edit');
+  const { rows } = await sql.query<{ id: string; number: string }>(
+    `select id, number from tickets
+      where status <> 'closed' and ((first_responded_at is null and first_response_due < now()) or (paused_since is null and resolution_due < now()))
+        and ($1::uuid is null or assignee_id = $1::uuid) order by least(first_response_due, resolution_due), id`, [mine ? actor.userId : null]);
+  if (!rows[0]) return null;
+  return { kind: 'requests_late' as const, tone: 'critical' as const, count: rows.length, mine, request: { id: rows[0].id, number: rows[0].number } };
+}
+
 // ------------------------------------------------------------- the worker
 
 const WATCH_BATCH = 100;

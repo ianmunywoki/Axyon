@@ -385,6 +385,10 @@ describe('the access matrix', () => {
     ['POST', `/desk/requests/${X}/status`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/assign`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/merge`, 'desk:edit', {}],
     ['POST', `/desk/requests/${X}/messages/${X}/remove`, 'desk:edit'],
     ['POST', `/desk/requests/${X}/messages/${X}/cancel-email`, 'member'],
+    // Hours, targets and support plans (0045).
+    ['GET', '/desk/setup', 'desk:view'], ['PUT', '/desk/settings', 'desk:admin', {}], ['PUT', '/desk/targets', 'desk:admin', {}],
+    ['GET', '/desk/plans/choices', { all: ['desk:admin', 'clients:view'] }], ['POST', '/desk/plans', { all: ['desk:admin', 'clients:view'] }, {}],
+    ['PUT', `/desk/plans/${X}`, 'desk:admin', {}], ['POST', `/desk/plans/${X}/end`, 'desk:admin'],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
@@ -451,7 +455,7 @@ describe('the access matrix', () => {
     monthEnd: ['GET', '/month-end/2026-11'], journals: ['GET', '/journals/requests'], newJournal: ['POST', '/journals', {}],
     settingsSecurity: null, settingsKeyboard: null, settingsCompany: ['GET', '/settings/company'], settingsLook: ['GET', '/settings/look'],
     settingsTeam: ['GET', '/team'], settingsRoles: ['GET', '/roles'], settingsLimits: ['GET', '/approval-limits'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
-    settingsPayments: ['GET', '/settings/payments'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], etimsQueue: ['GET', '/etims/submissions'],
+    settingsPayments: ['GET', '/settings/payments'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], settingsDesk: ['PUT', '/desk/settings', {}], etimsQueue: ['GET', '/etims/submissions'],
     purchaseOrders: ['GET', '/purchase-orders'], newPurchaseOrder: ['POST', '/purchase-orders', {}], stock: ['GET', '/stock/items'],
     newStockItem: ['POST', '/stock/items', {}], stockReceive: ['GET', '/stock/receiving'], stockCounts: ['GET', '/stock/counts'],
     stockMovements: ['GET', '/stock/movements'], stockLocations: ['GET', '/stock/locations'],

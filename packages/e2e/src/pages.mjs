@@ -113,7 +113,7 @@ export function tabsOf(name, can) {
     People: ['employees', 'leave', 'payroll', 'myRecord'],
     Projects: ['projects', 'tasks', 'timesheet'],
     Assets: ['assets', 'equipment', 'vehicles', 'depreciation', 'assetTax'],
-    Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsPayments', 'settingsEtims'],
+    Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsPayments', 'settingsEtims', 'settingsDesk'],
   }[name];
   return keys?.filter((k) => open(k, can)).map((k) => PAGES[k].path);
 }

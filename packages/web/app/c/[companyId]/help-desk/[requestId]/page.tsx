@@ -17,7 +17,7 @@ import { useCompany } from '@/components/Shell';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
 import { type Attachment, type AttachmentList, MAX_PER_POST, prepareFile, problemText, uploadFile, viewable } from '@/lib/attachments';
-import { eventWords, mailWords, moveWords, PRIORITY_WORDS, STATUS_WORDS, textParts, type RequestDetail, type RequestList, type RequestMessage, type RequestStatus } from '@/lib/desk';
+import { eventWords, mailWords, moveWords, PRIORITY_WORDS, STATUS_WORDS, textParts, timingWords, type RequestDetail, type RequestList, type RequestMessage, type RequestStatus } from '@/lib/desk';
 import { useApi } from '@/lib/useApi';
 
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -152,6 +152,7 @@ export default function RequestPage() {
             </section>
           )}
           <section className="card stack" aria-label="About this request">
+            {r.timing && <p className={r.timing.late ? 'desk-late' : undefined} style={{ margin: 0, fontWeight: 600 }} title={r.timing.dueAt ? `By ${when(r.timing.dueAt)}` : undefined}>{timingWords(r.timing)}{r.timing.dueAt && !r.timing.late && <span className="small muted" style={{ display: 'block', fontWeight: 400 }}>By {when(r.timing.dueAt)}</span>}</p>}
             {can.edit ? (
               <label className="field"><span className="label">Assigned to</span>
                 <select className="select" value={r.assignee?.id ?? ''} onChange={(e) => void post('/assign', { assigneeId: e.target.value || null })}>
@@ -173,10 +174,18 @@ export default function RequestPage() {
                   </dd>
                 </div>
               )}
+              {r.plan && (
+                <div><dt>Support plan</dt>
+                  <dd>
+                    Covered by {r.plan.name}{r.plan.invoiceRepeats ? ` (invoice repeats ${r.plan.invoiceRepeats})` : ''}
+                    {r.plan.owesLate && <span className="note note-warning" role="note" style={{ marginTop: 8 }}>This client has an invoice more than 30 days late. Help them as usual, and let whoever looks after their account know.</span>}
+                  </dd>
+                </div>
+              )}
               <div><dt>Priority</dt><dd>{PRIORITY_WORDS[r.priority]}</dd></div>
               {r.category && <div><dt>Category</dt><dd>{r.category}</dd></div>}
               {r.group && <div><dt>Group</dt><dd>{r.group}</dd></div>}
-              <div><dt>First reply</dt><dd>{r.firstRespondedAt ? when(r.firstRespondedAt) : 'Not yet'}</dd></div>
+              <div><dt>First reply</dt><dd>{r.firstRespondedAt ? when(r.firstRespondedAt) : 'Not yet'}{r.missed.firstReply && r.firstRespondedAt && <span className="desk-late small" style={{ display: 'block' }}>Past its target</span>}</dd></div>
               {r.resolvedAt && <div><dt>Resolved</dt><dd>{when(r.resolvedAt)}</dd></div>}
               {r.closedAt && <div><dt>Closed</dt><dd>{when(r.closedAt)}</dd></div>}
             </dl>
@@ -184,7 +193,8 @@ export default function RequestPage() {
           <section className="card stack" aria-labelledby="hist-h">
             <h2 id="hist-h" className="heading" style={{ fontSize: 16 }}>What has happened</h2>
             <ol className="desk-events">
-              {[...events].reverse().map((e, i) => <li key={events.length - i}><span><b>{e.by ?? 'Axyon'}</b> {eventWords(e)}</span><span className="small muted">{when(e.at)}</span></li>)}
+              {/* The second step of an escalation is the miss, which has a line of its own. */}
+              {events.filter((e) => e.kind !== 'escalation' || e.to === '1').reverse().map((e, i) => <li key={events.length - i}><span><b>{e.kind === 'target_missed' || e.kind === 'escalation' ? 'Axyon' : e.by ?? 'Axyon'}</b> {eventWords(e)}</span><span className="small muted">{when(e.at)}</span></li>)}
             </ol>
           </section>
         </aside>
