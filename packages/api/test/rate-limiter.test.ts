@@ -75,6 +75,43 @@ describe('the request limiter', () => {
   });
 });
 
+describe('what a new key costs once the limiter is full (review of 2529817, M1)', () => {
+  it('stays within a few times the normal work through 300,000 of them', () => {
+    const { limiter } = clocked();
+    let i = 0;
+    /** Processor time for each of `n` new keys, in microseconds. */
+    const cost = (n: number) => {
+      const from = process.cpuUsage();
+      for (const end = i + n; i < end; i++) limiter.allow(`f:${i}`, 600);
+      const { user, system } = process.cpuUsage(from);
+      return (user + system) / n;
+    };
+    const median = (all: number[]) => all.sort((a, b) => a - b)[Math.floor(all.length / 2)]!;
+    const normal = median(Array.from({ length: 5 }, () => cost(20_000)));
+    expect(limiter.size()).toBe(MAX_LIMITER_KEYS);
+    const full = median(Array.from({ length: 15 }, () => cost(20_000)));
+    console.log(`a new key: ${normal.toFixed(2)} µs below the ceiling, ${full.toFixed(2)} µs at it`);
+    expect(full).toBeLessThan(5 * normal); // it was 150 times
+    expect(limiter.size()).toBe(MAX_LIMITER_KEYS);
+  }, 60_000);
+
+  it('keeps the oldest first whatever leaves the middle of the queue', () => {
+    const { clock, limiter } = clocked(4);
+    for (const k of ['a', 'b', 'c', 'd']) limiter.allow(k, 3);
+    // "b" reaches its limit and leaves the middle; "e" then takes the place of "a", and "f" that of "c".
+    for (let i = 0; i < 2; i++) limiter.allow('b', 3);
+    limiter.allow('e', 3);
+    limiter.allow('f', 3);
+    expect(limiter.size()).toBe(4);
+    expect(limiter.allow('b', 3)).toBe(false);
+    for (let i = 0; i < 2; i++) expect(limiter.allow('d', 3)).toBe(true);
+    expect(limiter.allow('d', 3)).toBe(false); // still remembered: its fourth
+    clock.ms += 60_001;
+    limiter.allow('g', 3);
+    expect(limiter.size()).toBe(1);
+  });
+});
+
 describe('a flood of public addresses, with room for 50 counts', () => {
   let kit: Kit;
   let app: FastifyInstance;

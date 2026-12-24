@@ -74,7 +74,7 @@ Why it is laid out this way:
 | `deploy/caddy/Caddyfile` | The edge. |
 | `deploy/postgres/bootstrap.sql`, `restore-role.sql` | Create the database roles. Run by themselves on the bundled Postgres's first start. |
 | `deploy/backup.sh`, `deploy/restore.sh` | Encrypted, signed backups; verified restores and the restore drill. |
-| `deploy/alert.sh`, `deploy/systemd/*` | The nightly backup timer, and an alert to a person when it fails. |
+| `deploy/alert.sh`, `deploy/systemd/*` | The nightly backup timer, an alert to a person when it fails, and the encrypted swap. |
 | `deploy/rotate-db-password.sh` | A new password for `axyon_api` or `axyon_owner`, in Postgres and `.env` together. |
 | `packages/api/src/migrate.ts` | The migration runner (`npm run migrate`, or the `migrate` service). |
 | `packages/api/src/provision.ts` | The set-up command (`npm run provision`) that creates the deployment's one company and its owner's account, once (step 12). |
@@ -85,7 +85,7 @@ Why it is laid out this way:
 
 What you need before you start:
 
-- **A server**: Ubuntu 24.04 LTS or Debian 12, 64-bit, at least 2 vCPUs, **4 GB RAM** with a 2 GB swap file (made in step 2; the sums are under [Memory](#memory)) and 40 GB of SSD. In Kenya if possible (see [Where backups are kept](#where-backups-are-kept)).
+- **A server**: Ubuntu 24.04 LTS or Debian 12, 64-bit, at least 2 vCPUs, **4 GB RAM** with 2 GB of encrypted swap (step 2; the sums are under [Memory](#memory)) and 40 GB of SSD. In Kenya if possible (see [Where backups are kept](#where-backups-are-kept)).
 - **SSH access** with a key, as a user that can use `sudo`.
 - **DNS control** for `radd.co.ke`.
 - **An offline machine** you trust (a laptop that stays with you) for the backup key and the offline copies.
@@ -121,13 +121,32 @@ sudo dpkg-reconfigure -plow unattended-upgrades
 timedatectl            # "System clock synchronized: yes" and "NTP service: active"
 ```
 
-**A swap file**, so that building new images while Axyon runs can't use up the memory ([Memory](#memory)):
+**Encrypted swap**, so that building new images while Axyon runs can't use up the memory ([Memory](#memory)).
+
+Linux moves to swap whatever it chooses, and on this server that can be a password or a key: `docker compose` reads every secret in `deploy/.env`, and a restore holds a one-off key in memory. (The containers themselves are kept out of swap.) In a plain swap file it would lie readable on the disk, in the provider's snapshots, and on a disk handed back. So the file is encrypted with a random key that is made new at each start and never written down: after a restart, nobody can read what was there, and nothing needs it.
+
+The unit file is `deploy/systemd/axyon-swap.service`, in the code. The code comes in step 4, so do this part straight after it, **before** step 5 makes any secret:
 
 ```bash
-sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
-echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-free -m          # Swap: 2047
+sudo apt -y install cryptsetup-bin
+sudo swapoff -a                                              # nothing uses plain swap from now on
+grep -nE '^[^#].*\sswap\s' /etc/fstab                        # must print nothing: remove any line it prints (sudoedit /etc/fstab)
+if [ -e /swapfile ]; then sudo shred -u /swapfile; fi        # an old plain one: overwritten, not just deleted
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+sudo cp /opt/axyon/deploy/systemd/axyon-swap.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now axyon-swap.service
 ```
+
+Check it now, and again after a restart of the server (`sudo reboot`):
+
+```bash
+free -m                              # Swap: 2047 (or 2048)
+swapon --show=NAME --noheadings      # exactly one line, /dev/dm-…: never /swapfile or a disk partition
+sudo cryptsetup status axyon-swap    # "is active and is in use", type: PLAIN, cipher: aes-xts-plain64, keysize: 512 bits
+grep -cE '^[^#].*\sswap\s' /etc/fstab   # 0
+```
+
+If `swapon --show` names anything but `/dev/dm-…`, stop: secrets could be written to the disk in the clear. If it prints nothing, there is no swap: `systemctl status axyon-swap` says why. Axyon runs without it, but don't build images beside it until it is back.
 
 **SSH by key only.** First make sure your key works (`ssh -i ~/.ssh/id_ed25519 you@server`), then create `/etc/ssh/sshd_config.d/10-axyon.conf`:
 
@@ -202,6 +221,8 @@ alias dc='sudo docker compose -f deploy/docker-compose.yml'
 ```
 
 (Put the `alias` line in your `~/.bashrc` to keep it.)
+
+Now set up the encrypted swap (step 2), before any secret exists.
 
 ### 5. Generate the secrets
 
@@ -319,6 +340,13 @@ dc ps            # postgres, api, web, edge "healthy" or "running"; migrate "exi
 ```
 
 `up` always runs `migrate` first; the API starts only if it succeeds, and the web server only once the API is healthy. The edge then asks Let's Encrypt for the certificate; watch it with `dc logs -f edge`.
+
+**Check that the containers are kept out of swap.** Where the kernel can't enforce it, Docker only warns:
+
+```bash
+sudo docker info 2>&1 | grep -i "swap limit"           # must print nothing ("No swap limit support" is the warning)
+for s in postgres api web edge; do dc exec -T $s cat /sys/fs/cgroup/memory.swap.max; done     # 0, four times
+```
 
 If the API keeps restarting, it is refusing to start: `dc logs api` says why, in plain sentences, each with the fix.
 
@@ -441,7 +469,7 @@ Sign-in limits (wrong passwords per address and email, and per address), the lim
 2. Caddy deletes any `X-Forwarded-For`, `Forwarded`, `X-Real-IP` and similar header the visitor sent, and sets `X-Forwarded-For` to `{remote_host}`.
 3. Caddy proxies to the web server at its fixed address on the `edge` network, `172.30.20.10:3000`. Nothing is published.
 4. Next.js passes `X-Forwarded-For` on unchanged (it only adds the header when it is missing).
-5. The API trusts `X-Forwarded-For` only from the web server's fixed address on the `backend` network (`AXYON_TRUST_PROXY=172.30.10.10`), and counts an IPv6 address by its /64.
+5. The API trusts `X-Forwarded-For` only from the web server's fixed address on the `backend` network (`AXYON_TRUST_PROXY=172.30.10.10`), and counts an IPv6 address by its /64 (and, for sign-in, its /56 too: 200 wrong passwords in 15 minutes, and two password checks at a time).
 
 What the API's tests prove for this layout (`packages/api/test/deploy.test.ts`, "client addresses in the deployed layout"): requests arrive from `172.30.10.10` carrying the visitor's IPv4 or IPv6 address; a stranger's wrong passwords for the owner's email hold back only the stranger; a stranger rotating addresses inside one IPv6 /64 and through many emails is one address, capped at 50; a public-link visitor's 600 requests a minute are theirs alone; and if the edge ever passes a private address instead, there is no shared per-address bucket for one visitor to fill for everyone, and the API logs a warning ("private or missing client address") at once and every 15 minutes.
 
@@ -475,6 +503,7 @@ Whatever `NODE_ENV` says, the API refuses to start, and says why, if:
 - `AXYON_ONLINE_PAYMENTS` is anything other than `on`, `off` or unset (unset is off).
 - `AXYON_WORKER` is anything other than `on`, `off` or unset (unset is on).
 - `AXYON_DB_CONNECTIONS` is anything other than a whole number from 2 to 50, or unset (unset is 10).
+- `AXYON_PASSWORD_THREADS` is anything other than a whole number from 1 to 8, or unset (unset is 2).
 - its settings disagree with the database's own record (written by the set-up command in step 12): the database belongs to a private deployment and the settings don't say private, or name another owner; or the settings say private and the database holds a company the set-up command didn't make; or the database can't be read, or lacks migration 0010.
 
 Unless `NODE_ENV` is `development` or `test` (a typo, "staging" or no `NODE_ENV` at all gets the checks; the image sets `production`), it also refuses to start, and says why, if:
@@ -511,21 +540,21 @@ To use a managed PostgreSQL 17 (in Kenya, if the provider has one):
 
 ## Memory
 
-Every container has a ceiling, set in `deploy/docker-compose.yml` and changed in `deploy/.env`. One that passes it is stopped and started again by itself; without a ceiling, Linux picks what to stop on the whole server, and that could be the database. The containers don't use swap.
+Every container has a ceiling, set in `deploy/docker-compose.yml` and changed in `deploy/.env`. One that passes it is stopped and started again by itself; without a ceiling, Linux picks what to stop on the whole server, and that could be the database. The containers don't use swap, and the server's own is encrypted ([step 2](#2-harden-the-server)).
 
 The sums, in MB, for a server with 4 GB (about 3,900 usable):
 
 | Container | Ceiling | What it is made of |
 | --- | --- | --- |
-| `postgres` | 1,024 | 10 API connections × 50 = 500; shared buffers 128; up to three autovacuum workers × 64 = 192; the backup, `migrate` and the server's own processes about 100. 920 in all, 104 spare. |
-| `api` | 896 | JavaScript 384; two password checks at once × 128 = 256; Node itself about 120; the health check, a second Node, about 45. 805 in all, 91 spare. |
-| `web` | 512 | JavaScript 256; Node and Next.js about 130; the health check about 45; its cache at most 64. 495 in all. |
+| `postgres` | 1,024 | 10 API connections × 50 = 500; shared buffers 128; up to three autovacuum workers × 64 = 192; the backup, `migrate` and the server's own processes about 100; `/dev/shm` at most 64. 984 in all, 40 spare. Queries are not split between processes, which would take more. |
+| `api` | 896 | JavaScript 384 (the request limits are inside it: at most about 40 for each limiter that is full); two password threads × 140 = 280; Node itself about 120; the health check, a second Node, about 45; `/tmp` at most 16. 845 in all, 51 spare. |
+| `web` | 512 | JavaScript 256; Node and Next.js about 130; the health check about 45; its cache at most 32 and `/tmp` 16. 479 in all, 33 spare. |
 | `edge` | 192 | Caddy is told to stay under 160. |
 | **All four** | **2,624** | |
 
 - **Every ceiling reached at once**: 2,624 + 350 for the system = 2,974. That leaves about 900.
 - **An ordinary day** is far lower: postgres about 430, api 200, web 190, edge 50, the system 350. About 1,220, which leaves about 2,680.
-- **Building the images** (step 7, and every update) needs about 1,200 at once, and 2,000 when the packages have changed, because both images then install theirs together. On an ordinary day that fits in memory. With every ceiling reached it does not (2,974 + 2,000 = 4,974), which is what the 2 GB swap file is for: 3,900 + 2,048 = 5,948.
+- **Building the images** (step 7, and every update) needs about 1,200 at once, and 2,000 when the packages have changed, because both images then install theirs together. On an ordinary day that fits in memory. With every ceiling reached it does not (2,974 + 2,000 = 4,974), which is what the 2 GB of swap is for: 3,900 + 2,048 = 5,948.
 - `migrate` (256) runs on its own, before the new API starts and never during a build.
 
 Measured on 24 Dec 2026, outside Docker: a connection held 50 after 6,000 requests on PostgreSQL 16; the API 151 after 32,000; 16 password checks sent at once peaked at 297 on two threads, 552 on four, and took as long either way; the web server 190 after 1,500 pages; the web build 748, the API's compile 418, one package install 979. The system, Caddy, the health check and the autovacuum figures are estimates. Compare with the real server in its first week, and after a build:
@@ -536,9 +565,11 @@ for s in postgres api web edge; do sudo docker inspect -f '{{.Name}} stopped for
 sudo journalctl -k --since -7d | grep -i "out of memory"     # nothing
 ```
 
-**To change one**: work the sum through again first. `AXYON_DB_CONNECTIONS` and `AXYON_POSTGRES_MEMORY` go together (50 MB for each connection). A `_HEAP_MB` is only JavaScript's share: raise the container's ceiling by as much. Then `dc up -d`; changing `postgres` restarts the database, a few seconds' pause.
+**To change one**: work the sum through again first. `AXYON_DB_CONNECTIONS` and `AXYON_POSTGRES_MEMORY` go together (50 MB for each connection). So do `AXYON_PASSWORD_THREADS` and `AXYON_API_MEMORY` (140 MB for each thread). A `_HEAP_MB` is only JavaScript's share: raise the container's ceiling by as much. The API works the postgres and api sums through at every start and logs a `MEMORY WARNING` when they don't fit. Then `dc up -d`; changing `postgres` restarts the database, a few seconds' pause.
 
 Ten connections serve far more than ten people: each is held for one request's few milliseconds. When all are busy, a request waits up to 10 seconds, then fails with an error that is logged.
+
+**Password checks** (`AXYON_PASSWORD_THREADS`, two): each takes about 0.3 seconds of a processor. They have threads of their own, so nothing else waits behind them. Four for each thread may be running or waiting, eight in all, which clears in two to three seconds; anyone after that is told to wait a few seconds and try again. One address may have two of them (an IPv6 /56 counts as one), and two of the eight are kept for signed-in people and for networks someone has been signed in from in the last 30 days, since the API last started. On a server with more processors, raise the number to match them, with the memory.
 
 ## Updates and rollback
 
@@ -715,8 +746,10 @@ A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault i
 | Certificate | the same check's certificate expiry | under 14 days (Caddy renews at 30) |
 | Containers healthy | `docker compose ps` on the server, or `docker inspect --format '{{.State.Health.Status}}' axyon-api-1` | anything not healthy |
 | Backups ran | `BACKUP_PING_URL` (dead man's switch) and `OnFailure` alerts | no ping for 26 hours, or any failure |
+| Restarts | `docker inspect -f '{{.RestartCount}} {{.State.OOMKilled}}'` for each container, every few minutes | the count goes up. A container that reached its memory ceiling is started again by itself, and the API then forgets its sign-in and request limits |
+| Swap encrypted | `swapon --show=NAME --noheadings` on the server, daily | anything but one `/dev/dm-…` line |
 | Disk | `df -h /var/lib/docker /var/backups` | above 80% |
-| Refused start-ups and warnings | `dc logs api \| grep -E "will not start\|SECURITY WARNING\|private or missing client address"` | any |
+| Refused start-ups and warnings | `dc logs api \| grep -E "will not start\|SECURITY WARNING\|MEMORY WARNING\|private or missing client address"` | any |
 
 Decide **who is called** when an alert fires, and write the name and number in the go-live checklist.
 
@@ -742,6 +775,10 @@ sudo deploy/rotate-db-password.sh axyon_owner         # used by the next migrate
 **If `AXYON_SECRET_KEY` may have leaked**, every sealed value (authenticator keys, payment provider keys) must be treated as exposed: there is no re-sealing tool yet. Rotate the payment providers' keys at Paystack and Safaricom, and ask everyone to move two-step sign-in to a new authenticator (Settings › Sign-in and security).
 
 **If the backup signing key may have leaked**, make a new one (`sudo mv /etc/axyon/backup-signing.key /etc/axyon/backup-signing.key.old && sudo deploy/gen-secrets.sh`), keep its new public half offline, and treat backups made after the suspected leak as unverified.
+
+**If someone may have had the disk, or a snapshot of it**: first check that swap was encrypted (`swapon --show`, and `sudo journalctl -u axyon-swap` for every start since). If it was, `/swapfile` tells them nothing once the server has restarted; while it is still running, whoever is root on it can read everything anyway. If it ever wasn't, treat every secret in `deploy/.env` as exposed, and follow the three parts above.
+
+**When the server is given up**: stop the stack, `sudo systemctl disable --now axyon-swap && sudo shred -u /swapfile`, then remove the server's data and its snapshots with the provider's own tools. `deploy/.env`, the signing key and the database are on that disk too, so ask the provider how the disk is wiped, and note the answer.
 
 Keep a record: what happened, when, what was done, by whom.
 
@@ -771,6 +808,7 @@ Tick each item, with the date and who checked it.
 **Server and network**
 - [ ] Server in Kenya (or the adviser has confirmed otherwise); disk encryption at rest confirmed with the provider.
 - [ ] SSH by key only; root login off; password login off; unattended security updates on; clock synchronised.
+- [ ] **Swap encrypted**: after a restart of the server, the four checks in step 2 pass. The containers are kept out of it (step 10).
 - [ ] Firewall: only 22, 80 and 443 open, at the server and at the provider, for IPv4 and IPv6; ports 3000, 8080 and 5432 not reachable from outside (step 11).
 - [ ] Docker Engine 28.0 or later, no `firewall-backend` set; the `DOCKER-USER` rule for `axyon-edge` listed once and `FORWARD` jumping to it, after two `ufw reload`s (step 10). From another machine with a route to `172.30.20.0/24`, neither `.10` nor `.99` answers, and Docker's raw-table counter and the Axyon rule's counter each show a drop, or "not carried by the provider's network" is written here (step 11). Nothing else runs on the server.
 - [ ] DNS `A` (and `AAAA`) for `axyon.radd.co.ke` points at the server; `CAA` allows only Let's Encrypt; certificate issued; http redirects to https; HSTS header present.
@@ -827,6 +865,7 @@ Tick each item, with the date and who checked it.
 | `AXYON_ONLINE_PAYMENTS` | `.env` | `off` (the default, and Gate 1's setting): clients pay by the details on their invoice and payments are recorded in Money in; the public pay routes and both webhooks are not served, and no provider keys can be saved. `on` only for the online-payments phase. Anything else stops the API. |
 | `AXYON_WORKER` | `.env` (optional) | Unset or `on`: this API process runs the background worker, which makes repeating invoice drafts on their dates, re-checks open online payments every 5 minutes (it asks no provider anything while `AXYON_ONLINE_PAYMENTS` is off), sends invoices and credit notes to eTIMS every minute for companies that have turned it on, watches the help desk's targets every 5 minutes, and notes when a month of depreciation is ready (it never posts one). `off`: it runs no background jobs, so run at least one API process with it on; while it is off everywhere, documents reach eTIMS only when someone presses Send now, and nobody is told that a help desk target is near or missed. With several API processes the database lets one run a job at a time, so leaving it on everywhere is safe. |
 | `AXYON_DB_CONNECTIONS` | `.env` (optional) | Database connections the API opens at most, 2 to 50. Unset: 10. Anything else stops the API. See [Memory](#memory). |
+| `AXYON_PASSWORD_THREADS` | `.env` (optional) | Password checks that run at once, 1 to 8, 140 MB each. Unset: 2. Anything else stops the API. See [Memory](#memory). |
 | `AXYON_POSTGRES_MEMORY`, `AXYON_API_MEMORY`, `AXYON_WEB_MEMORY` | `.env` (optional) | Each container's ceiling. Unset: `1024m`, `896m`, `512m`. See [Memory](#memory). |
 | `AXYON_API_HEAP_MB`, `AXYON_WEB_HEAP_MB` | `.env` (optional) | JavaScript's share of the ceiling, in MB. Unset: 384 and 256. |
 | `AXYON_OWNER_EMAIL` | `.env` | The owner's address (`ian@radd.co.ke`). Filled in by you (step 5), never by `gen-secrets.sh`. The company is created for it in step 12, for good. |

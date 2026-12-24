@@ -1,4 +1,4 @@
-/** Keys one limiter remembers at once: about 20 MB. */
+/** Keys one limiter remembers at once: about 20 MB, or 40 when every key is a long link name. */
 export const MAX_LIMITER_KEYS = 100_000;
 const WINDOW_MS = 60_000;
 
@@ -9,7 +9,7 @@ export interface RateLimiter {
   size(): number;
 }
 
-interface Hit { start: number; n: number }
+interface Hit { key: string; start: number; n: number; older: Hit | null; newer: Hit | null }
 
 /**
  * At most `limit` requests a minute for each key, in memory, for at most `maxKeys` keys.
@@ -24,28 +24,44 @@ interface Hit { start: number; n: number }
  * the flood lock out every visitor who came after it.
  */
 export function rateLimiter(now: () => Date, maxKeys = MAX_LIMITER_KEYS): RateLimiter {
-  // Both in the order they were put in. A count is put in when its minute starts, so the first is the oldest.
+  // Oldest first: a count joins the end when its minute starts. Kept as a chain of its own, because taking
+  // the first key of a Map walks over every place freed before it, which made each new key of a flood
+  // cost some 150 times the normal work (review of 2529817, M1).
   const counting = new Map<string, Hit>();
+  let oldest: Hit | null = null;
+  let newest: Hit | null = null;
   const limited = new Map<string, Hit>();
   let lastSweep = -Infinity;
   const over = (h: Hit, t: number) => t - h.start > WINDOW_MS;
 
+  function join(h: Hit): void {
+    h.older = newest;
+    if (newest) newest.newer = h;
+    else oldest = h;
+    newest = h;
+    counting.set(h.key, h);
+  }
+  function leave(h: Hit): void {
+    if (h.older) h.older.newer = h.newer;
+    else oldest = h.newer;
+    if (h.newer) h.newer.older = h.older;
+    else newest = h.older;
+    h.older = h.newer = null;
+    counting.delete(h.key);
+  }
+
   /** Make room for one more key. False when every place is held by a key at its limit. */
   function room(t: number): boolean {
     // The expired ones at the front go first: each key is dropped once, so this costs nothing over time.
-    for (const [k, h] of counting) {
-      if (!over(h, t)) break;
-      counting.delete(k);
-    }
+    while (oldest && over(oldest, t)) leave(oldest);
     // Those at their limit are in the order they reached it, so all are looked at: at most once a second.
     if (limited.size > 0 && t - lastSweep >= 1000) {
       lastSweep = t;
       for (const [k, h] of limited) if (over(h, t)) limited.delete(k);
     }
     if (counting.size + limited.size < maxKeys) return true;
-    const oldest = counting.keys().next();
-    if (oldest.done) return false;
-    counting.delete(oldest.value);
+    if (!oldest) return false;
+    leave(oldest);
     return true;
   }
 
@@ -59,17 +75,17 @@ export function rateLimiter(now: () => Date, maxKeys = MAX_LIMITER_KEYS): RateLi
       }
       let h = counting.get(key);
       if (h && over(h, t)) {
-        counting.delete(key);
+        leave(h);
         h = undefined;
       }
       if (!h) {
         if (!room(t)) return false;
-        h = { start: t, n: 0 };
-        counting.set(key, h);
+        h = { key, start: t, n: 0, older: null, newer: null };
+        join(h);
       }
       h.n += 1;
       if (h.n >= limit) {
-        counting.delete(key);
+        leave(h);
         limited.set(key, h);
       }
       return true;
