@@ -77,6 +77,16 @@ describe('an article’s text', () => {
   });
 });
 
+describe('an address typed as it is', () => {
+  const site = (t: string) => inlineParts(t).flatMap((p) => (p.kind === 'link' ? [p.site] : []));
+  it('shows its real site when it reads as another', () => {
+    expect(site('https://evil.example\\@radd.co.ke/pay')).toEqual(['evil.example']);
+    expect(site('https://radd.co.ke%2Eevil.example/pay')).toEqual(['radd.co.ke.evil.example']);
+    expect(site('https://radd.co.ke/pay?a=1')).toEqual([null]);
+    expect(site('https://RADD.co.ke')).toEqual([null]);
+  });
+});
+
 describe('writing', () => {
   it('puts a mark where the selection is', () => {
     expect(applyMark('make this bold', 5, 9, 'bold')).toEqual({ text: 'make **this** bold', start: 7, end: 11 });

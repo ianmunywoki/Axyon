@@ -80,7 +80,11 @@ function safeHref(url: string): string | null {
  * letters, as the browser asks for it (xn--… for others), so no look-alike letter hides in it.
  */
 function linkTo(text: string, href: string): Inline {
-  return { kind: 'link', text, href, site: text === href && /^[!-~]+$/.test(href) ? null : new URL(href).host };
+  // The words already name the site only when they are the address, and the site as written is the one
+  // a browser opens: `https://evil.example\@radd.co.ke` reads as one and opens the other.
+  const { host } = new URL(href);
+  const written = href.slice('https://'.length).split(/[/?#]/)[0]!.toLowerCase();
+  return { kind: 'link', text, href, site: text === href && /^[!-~]+$/.test(href) && written === host ? null : host };
 }
 
 /**
