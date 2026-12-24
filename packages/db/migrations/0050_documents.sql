@@ -717,6 +717,8 @@ begin
   perform set_config('app.attachment_usage', '', true);
   return hit;
 end $$;
+revoke all on function folder_ceiling(file_folders) from public;
+grant execute on function folder_ceiling(file_folders) to axyon_app;
 
 create or replace function guard_file_folder() returns trigger
 language plpgsql as $$
