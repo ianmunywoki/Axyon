@@ -19,6 +19,8 @@ export const PAGES = {
   quotes: { path: '/quotes', perm: 'invoices:view' },
   newQuote: { path: '/quotes/new', perm: 'invoices:create' },
   moneyIn: { path: '/money-in', perm: 'payments:view' },
+  // What Paystack holds and has paid out (Gate 2, G2-04).
+  payouts: { path: '/money-in/payouts', perm: 'payments:view' },
   recurring: { path: '/recurring', perm: 'invoices:view' },
   bills: { path: '/spend', perm: 'bills:view' },
   newBill: { path: '/spend/bills/new', perm: 'bills:create' },
@@ -173,7 +175,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
   assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal someone else asked for' } },
   controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
-  banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts' } },
+  banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts', edit: 'Record a Paystack payout by hand', approve: 'Approve a Paystack payout someone else recorded, and settle one that doesn’t agree' } },
   inventory: { area: 'Stock', actions: { view: 'See goods and how many are where', create: 'Receive goods, move stock and count it', edit: 'Add and change goods, their prices and locations', approve: 'Approve stock counts and adjustments' } },
   purchasing: { area: 'Purchase orders', actions: { view: 'See purchase orders and their prices', create: 'Raise and send purchase orders', approve: 'Approve purchase orders someone else raised, and bills that don’t match their order' } },
 };
@@ -187,7 +189,7 @@ const ACTION_ORDER = ['view', 'create', 'edit', 'approve', 'export', 'delete', '
  * anyone may claim expenses, and a claim is never edited. Left out of a role's description, so the
  * page never promises what Axyon can't do (or suggests a role is needed for what everyone may do).
  */
-export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit', 'banking:create', 'banking:edit'];
+export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit', 'banking:create'];
 
 /** Everyone has these, whatever their role. */
 export const EVERYONE_CAN = [

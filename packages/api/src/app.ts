@@ -36,6 +36,7 @@ import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
 import { registerEtimsRoutes } from './routes/etims.js';
 import { registerBankingRoutes } from './routes/banking.js';
 import { registerInboxRoutes } from './routes/inbox.js';
+import { registerPayoutRoutes } from './routes/payouts.js';
 import { registerStockRoutes } from './routes/stock.js';
 import { registerAssetRoutes } from './routes/assets.js';
 import { registerMessageRoutes } from './routes/messages.js';
@@ -286,6 +287,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     // Two people's changes stood in each other's way, and this one was stopped. Nothing of it was kept.
     if (pgCode(err) === '40P01') {
       return reply.status(409).send({ error: { code: 'TRY_AGAIN', message: 'Someone else was changing the same thing. Nothing was changed. Try again.' } });
+    }
+    // The database (0046): a payment Paystack has paid out stays as it is.
+    if (pgCode(err) === 'P0046') {
+      return reply.status(409).send({ error: { code: 'PAID_OUT', message: 'Paystack has already paid this payment out to your account, so it can’t be changed. Nothing was changed.' } });
     }
     const status = (err as { statusCode?: number }).statusCode;
     if (status === 413) {
@@ -957,6 +962,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   registerBankingRoutes(app, deps, inCompany);
   // The payments inbox: what waits for a person (routes/inbox.ts).
   registerInboxRoutes(app, deps, inCompany);
+  registerPayoutRoutes(app, deps, inCompany);
   registerStockRoutes(app, deps, inCompany);
   registerAssetRoutes(app, deps, inCompany);
   // Settings › Email and the notices on Home (routes/messages.ts).

@@ -12,6 +12,7 @@ import { purchasingWaiting } from './purchasing.js';
 import { countsWaiting } from './stock.js';
 import { readyDraftsSummary } from './recurring.js';
 import { assetAttention } from './assets.js';
+import { payoutAttention } from './settlements.js';
 import { unreadNotices } from './notices.js';
 import { waitingCount } from './inbox.js';
 
@@ -288,6 +289,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   // A change to an approval limit waiting for this person's co-signature.
   const limitChanges = await limitChangesWaiting(sql, actor);
   if (limitChanges > 0) attention.push({ kind: 'limit_change_waiting', tone: 'warning', count: limitChanges });
+  // Paystack: payments a client's bank disputes, payouts that wait for a person, and for the owner one recorded by hand that Paystack hasn't shown.
+  attention.push(...(await payoutAttention(sql, deps, actor)));
   // Invoices and credit notes that haven't reached KRA through eTIMS.
   attention.push(...(await etimsAttention(sql, deps, actor)));
   // Stock and purchase orders (0028), for a company that holds goods: what waits for this person, never their own.
@@ -323,9 +326,9 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
  * late or unexplained, then your own late work, then what waits for your decision, then what is coming.
  */
 export const ATTENTION_ORDER = [
-  'arrivals_to_confirm', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
+  'arrivals_to_confirm', 'payment_disputed', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
   'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting',
-  'orders_to_approve', 'bills_to_match', 'stock_counts_waiting',
+  'orders_to_approve', 'bills_to_match', 'stock_counts_waiting', 'payouts_to_approve', 'settlement_held', 'payout_unseen',
   'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'depreciation_ready', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
 ] as const;
 
