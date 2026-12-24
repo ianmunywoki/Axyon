@@ -100,9 +100,8 @@ describe('visuals, part V1: the API additions', () => {
     // People records only: hr:view and nothing about pay.
     hrOnly = await member(owner.companyId, 'njeri@radd.co.ke', 'People viewer', [['hr', 'view']]);
     accountant = await member(owner.companyId, 'faith@radd.co.ke', 'Accountant');
-    // The owner gives this company's Accountant payroll view (Settings › Roles); the Viewer here also
-    // sees projects, as an owner may set it. Neither is the default since 17 Dec 2026.
-    await pg.query(`insert into role_permissions (company_id, role_id, module, action) select $1, id, 'payroll', 'view' from roles where company_id = $1 and name = 'Accountant'`, [owner.companyId]);
+    // The standard Accountant has payroll view (AP-017, 23 Dec 2026). The Viewer here also sees
+    // projects, as an owner may set it: that is not the default since 17 Dec 2026.
     await pg.query(`insert into role_permissions (company_id, role_id, module, action) select $1, id, 'projects', 'view' from roles where company_id = $1 and name = 'Viewer'`, [owner.companyId]);
     viewer = await member(owner.companyId, 'wanja@radd.co.ke', 'Viewer');
     staff = await member(owner.companyId, 'kevin@radd.co.ke', 'Employee');
