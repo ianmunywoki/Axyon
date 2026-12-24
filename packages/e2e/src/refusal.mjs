@@ -16,6 +16,8 @@ const SENTENCES = [
   /Your role doesn’t include [^.]+\. Ask your company admin\./,
   /Your role can’t make what this step brings in\. Ask the company owner\./,
   /Only your company’s owners and admins can [^.]+\./,
+  /Your role can’t raise requests\. Ask your company admin if you need to\./,
+  /Your role does not show clients’ requests, and none is assigned to you\./,
   /You can see bills but not record them\./,
   /Your account isn’t linked to an employee record here\./,
 ];

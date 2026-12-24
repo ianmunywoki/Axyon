@@ -1734,6 +1734,294 @@ The full suite runs in CI on the pull request's head, with the race tests on Pos
 - **DOC-1** adds the `documents` area, the library's pages, `library` to the API's list of what a file can be on, and re-creates `guard_attachment_update` next.
 - Bringing in more than one contact for each client from a file; one place to see every file under a client (its invoices' and quotes' files are on their own pages).
 
+## 2026-12-23 · G2-11 the matching engine
+
+A pure module in the ledger package that suggests what a bank statement line or a money arrival is, how sure that is, and why. It reads no database and no clock, posts nothing and changes nothing. Nothing calls it yet: G2-12 applies its suggestions. The specification is the Gate 2 design of 10 Dec, sections 5.6 and 5.7, with 3.3 and 3.5 of the waves 2 and 3 design.
+
+### What goes in and what comes out
+
+- `suggestForAll(lines, context)` answers a whole statement and notices lines that compete. It is the only call that can say Certain. `suggestMatches(line, context)` answers one line for a page, Strong at best. `createMatcher(context)` reads the candidates once for many calls. `memoryPattern(text)` is the form in which a payer or a charge is remembered.
+- **In**: a `MatchLine` (signed whole cents, currency, date, the text fields, scoped references, M-Pesa's linked transaction) and a `MatchContext` (our accounts with hint words and short code, unmatched book entries, Paystack payouts, open invoices, open bills, lines on our other accounts, earlier money, lines already matched, memory, the bank-charge limit). The caller loads one company's rows only: the engine cannot tell companies apart.
+- **Out**: a `MatchResult` with the suggestions, best first. Each has a level, a target, a closed list of reason codes with their values, and what would raise it a level. The result also says why invoices were not offered, and which bounds were reached.
+- Code: `packages/ledger/src/matching.ts` and the folder `matching/` beside it.
+
+### The rules and their levels
+
+| Question, in this order | Level |
+| --- | --- |
+| 1. In the books: a reference we hold and the same amount | Certain, on the conditions below; otherwise Strong or Possible |
+| 1. In the books: the only entry of that amount within the days allowed | Strong; several: Possible |
+| 1. In the books: the reference fits and the amount does not | Possible |
+| 2. A booked Paystack payout with this net, within five working days | Certain, on the conditions below; otherwise, or not booked yet: Strong |
+| 2. A transfer: our account's words and the other half | Strong; one of the two: Likely; several: Possible |
+| 3. A reversal: linked by its code | Strong; the word and one amount: Likely; several, or part: Possible |
+| 4. Invoice number in full, an exact amount, and no other open invoice fits | Strong; another fits too, or another client of ours is named: Likely |
+| 4. Exact amount for one invoice only, payer agrees or is not named | Likely; another payer: Possible |
+| 4. Invoice number in full with part of the money, too much, or a small bank charge missing | Likely |
+| 4. Several invoices of one client that add up; a name only; two invoices of one amount | Possible |
+| 5. A charge with words booked before | Likely; over twice the largest before: Possible |
+| 5. An open bill with the same amount and the supplier's name or number | Likely; the amount alone: Possible |
+
+- **What makes a match Certain** is listed in full below, with a test that breaks every condition. Both ways point at an entry that already exists.
+- An invoice, bill, transfer, charge or reversal is never Certain. Neither is a line asked about on its own.
+- **Memory** lifts one suggestion by one level, never to Certain, and never decides between two invoices of one amount.
+- **Money in KES** is explained by `matchPayment`, the rule behind `matchReceipt`, and nothing else. A test compares the two over 3,000 made-up amounts.
+- **USD**: the caller passes the invoice's own foreign amounts. KES for a USD invoice is shown only when the text names the invoice, with no amount: the engine holds no rate.
+- **Ties** are broken by level, kind, amount before name, nearness in days, date, then id. The order the caller used never matters.
+
+### What makes a match Certain: every condition
+
+**For both ways**
+1. The line is answered as part of the whole statement (`suggestForAll`), and no other line wants the same entry.
+2. The same amount to the cent, the same direction, currency and money account.
+3. Exactly one movement in the books fits. An entry that another line has proved is that line's, and is not counted.
+4. No list was longer than 5,000, so everything was compared.
+5. No reversal word in the text, and the line's own reference has no matched line yet.
+
+**A. By a reference.** 1 to 5, and:
+1. The reference has at least 6 characters with a digit in it, and stands in the statement's reference column. **Found only in the narration, or in a field the payer fills in, it is Strong at most and a person confirms** (Ian, 24 Dec 2026, AP-025, item 4, which replaces that point of 5.6).
+2. It has no invoice number and no phone number in it, alone or beside other words ("PAYMENT INV 0041", "0712345678 JANE").
+3. It is held in the same scope. A bank's own reference is within the day window (bank 3 days, M-Pesa 1, Wise 2). No second reference of the line's columns belongs to another entry, even one that another line has proved.
+
+**B. By the net of a Paystack payout.** 1 to 5, and:
+1. The payout is booked, and gross less fee less deductions is the net. When its entries were passed in, they come to that net on this account.
+2. No other payout with that net is within five working days, and no other entry of that amount is near.
+3. The line is within five working days after the payout, or at most one day before it.
+4. Nothing on the line is written like an invoice number or an M-Pesa code or a phone number, no client or taught payer is named, none of our other accounts is named, there is no refund word, and all the text was read.
+5. If there is a payer, or something typed as the account, it says Paystack (or the owner's own words for that account).
+6. Every word on the line is Paystack's (or the owner's words for that account), the bank's (EFT, CREDIT, TRANSFER), or the line's own reference.
+7. No open invoice is for that amount, whether or not the line says Paystack. No line on another of our accounts shows the same money leaving.
+
+The test "Certain: every near miss of every condition" builds a Certain line in four ways and a code in the narration in two, breaks each condition by itself, then two and three at a time (1,500 mixes for each way), and expects no Certain. A new way to Certain needs its row there.
+
+### Bounds
+
+- 1,000 characters are read of each text field, and a word standing at the cut is dropped. At most five neighbouring words are joined, except for an owner's hint words, which may be longer. No pattern is built from statement text.
+- 5,000 candidates of each kind, the newest. Beyond that nothing rises above Possible.
+- Sets: every set when a client has 12 open invoices or fewer. Beyond 12, only runs from the oldest (the oldest two, three, and so on), or the exact set the text names. For a line that names no client, at most 200,000 sets over all clients, those with the fewest invoices first.
+- 10 suggestions for each line, 5 of them sets: the best of all that fit. `several_fit` carries the full count.
+- Candidates are looked up by amount and by reference. Of thousands with one amount, only the ones the text names and the ten nearest in days are written out.
+- Tests hold a 10,000-character line against 5,000 of everything to under 1 second, and 5,000 lines against 5,000 of everything to a budget of 30 seconds of processor time, with different amounts and with ONE amount throughout. Measured on the shared build machine: 1 to 7 seconds for one amount, by its load (about five minutes before). It still holds the Node thread for that long, so G2-12 should run it in the worker.
+
+### Where the design was silent, or this is stricter
+
+- **Bank references need the day window to be Certain.** 5.6 asks for no window. Banks repeat a standing order's reference each month.
+- **A code found only in a field the payer fills in is Strong at most.** Otherwise a payer could type somebody else's code and have Axyon link it.
+- **M-Pesa's 12-character form is Likely at most** when our number is longer than 12, because the lost characters are the ones that tell invoices apart. `INV-2026-0041` fits whole, so it counts in full.
+- **An invoice number or a phone number is never proof**, even in the statement's reference column. 5.6 says "bank reference". People type both, and both come back with the next payment.
+- **Any reference found only in the narration is Strong at most** (AP-025, item 4). 5.6 made a code there Certain.
+- **A payout whose line holds any word that is not Paystack's or the bank's is Strong.** 5.7 says a known net is Certain. A payout worded in a way nobody has seen yet will be one click until the owner adds the bank's words to the Paystack account's hint words.
+- **A named client who is not the invoice's holds number and amount at Likely.** 5.7 allows Strong. A payer Axyon does not know changes nothing.
+- **A number that looks like ours and is not open** (a slip, or a paid invoice) holds invoices found by amount alone at Possible.
+- **Every invoice of a set named in the text** makes the set Likely. 5.7 puts sets at Possible and does not mention this case.
+- **Bills** are offered from amount, name and number. 5.6 offers none; the brief for this part asks for them.
+- **Own-money words and a named client: both are offered.** 5.6 offers no invoice once step 2 fires. When the text also names a client, an open invoice or a payer Axyon was taught, the engine offers the transfer or payout and the invoice, all at Possible, so nothing is preselected and no money is counted twice without a person choosing. Hiding the invoice would leave "our own money" as the only answer for a client who pays through Wise or Paystack. For Theo: to follow 5.6 to the letter, drop the `namesCustomer` test in `matching.ts`.
+- **USD rounding is one cent.** `matchReceipt` allows 100 minor units, which is KES 1 but a whole dollar.
+- **Too much money for a named invoice**, the levels of transfers and reversals, and money that came before the invoice (Likely at most) are not in 5.7. The more careful level was taken.
+
+### Deliberately not attempted
+
+- Converting currencies, or guessing an exchange rate.
+- Sets across clients, sets that mix full and less tax, and sets with a bank charge missing.
+- Guessing which words mean a bank charge, before a person has booked one.
+- Finding a phone number in the text. The caller passes the last three digits if it has them.
+- Pairing two halves of a transfer whose amounts differ, or whose currencies differ.
+
+### For Ian
+
+- **What a person will see.** Beside each bank line, what Axyon thinks it is and why, in words: "Same amount, INV-2026-0041 is in the text, 2 days after the due date". Two or more possible answers are shown as choices with none picked.
+- **Why it never acts by itself.** The engine only suggests. In G2-12 the one thing done without a person is linking a bank line to a payment that is already in your books, which moves no money and can be undone with a click. Recording a payment always waits for a person.
+- **When Axyon thinks money is your own** (a Paystack payout, M-Pesa to the bank), it does not offer invoices, so the same money is not counted as income twice. If the line also names one of your clients, both answers are shown and neither is picked. A client whose bank text says only "Wise" or "Paystack" will look like that until a person chooses "Something else".
+
+### Not verified
+
+- **No real statement from RADD's bank or M-Pesa portal has been seen.** These are assumptions: how M-Pesa words paybill, till, reversal, charge and business-to-bank lines; that a charge carries its payment's code; that an M-Pesa code is ten letters and digits starting with a letter; the wording of EFT, RTGS, PesaLink, cheque and returned-cheque lines; that banks cut long names; the reversal words. Every sample in the tests is made up.
+- The day windows are the design's, not measured. How often Strong is right is not known.
+- Public holidays are known for 2026 and 2027 only. In other years only weekends are skipped.
+
+### Review and fixes
+
+The independent review of 88ea3cd found High 2, Medium 3, Low 9. Each has its commit and tests; the tests that prove a fault fail on 88ea3cd.
+
+- **H1** a payout stayed Certain on a line that said something else: list B above.
+- **H2** a reference in free text was Certain with nothing else checked: list A above. The same hole in the reference column (a typed invoice or phone number) is closed too.
+- **M1** a reference held with another amount hid the right entry and the invoice: the amount is now tried as well, and only the line's own reference withholds invoices.
+- **M2** a payment and its charge share a code: only entries of the line's own amount compete.
+- **M3** repeated amounts: looked up, counted, and only the nearest few written out. Checked against the slow version over 24,000 made-up lines: the same answers.
+- **L1** another client named: Likely. **L2** invoices beside own money: recorded above, not changed. **L3** the newest 5,000 are kept.
+- **L4** a line asked about on its own is never Certain, so a caller that forgets the rest of the statement cannot link a repeat. The review asked for a note only.
+- **L5** a line that cannot be read gets no suggestion and a `problem`; the others are answered. A bad candidate still throws, because leaving it out could make another look like the only one.
+- **L6** a letter of another alphabet stays in its word. **L7** sets are all ranked, then cut. **L8** long hint words match. **L9** the missing tests.
+- Found while looking for more of the same, and fixed: two references of one line held by two entries; a code in the narration whose line was already matched; a payout whose entries in the books come to another amount; refund words.
+
+The fix check of 9fc9c29 found five more, each fixed with its input as a test and added to the near-miss test:
+
+- **N1** a code in the narration stayed Certain beside a payer, a supplier or a second invoice the engine had never heard of. It knows only clients who owe something, so it now asks the other way round: is any word left unexplained?
+- **N2** an invoice or phone number in the reference column with other words around it.
+- **N3** a second reference was forgotten once another line had proved its entry.
+- **N4** a person or a bill number after the word Paystack.
+- **N5** ranking the sets of many clients with equal fees, for 201 amounts: 18.6 seconds before and 1.4 after, on the same machine. Which of several equally good sets is shown can differ from before; the levels and counts do not.
+
+**Decided: AP-025, item 4 (Ian, 24 Dec 2026).** A payment code found only in the narration is never Certain. It is Strong at most, and a person confirms. This replaces that point of 5.6, and closes the copied M-Pesa code.
+
+- The rule of N1 (every word explained) no longer decided anything for references, since it only ever held Certain back, so it is gone from there. What still separates Strong from Possible is kept: another client or another open invoice named, a second line or entry, a code whose line was already matched.
+- **Payouts, read the same way.** A payout's proof is Paystack's own figure, not the words, so it can still be Certain. Words can only take away from it, so the rule that every word must be explained stays there. One place let them add: a line saying Paystack stayed Certain although an open invoice was for the same amount. A payer can type that word, so such a line is now Strong.
+- An M-Pesa code that the bank prints in its own reference column counts as a column reference only when it is passed with the scope `mpesa`. G2-12 must do that.
+- What it costs: one click for a bank line that carries a code only in its text, and for a payout with a batch number that is not in the reference column. G2-12 could win the second back by mapping that number to `references`.
+
+### Still to do
+
+- G2-12: call `suggestForAll` with every line of the account still waiting, not only the new file's; show `problem`; put only columns the bank or provider writes in `references`, and a column the payer fills in `accountText`.
+- G2-12: apply the suggestions, and turn the reason codes into words on the page. It must pass one group for all entries of one arrival, only what is still unmatched, and memory patterns made by `memoryPattern`.
+- FX-3 must decide on USD rounding. If it books with `matchReceipt` as it stands, up to one dollar short counts as paid in full there and as a part payment here.
+- Check every assumed wording against RADD's samples in G2-15, and add each real shape (names and numbers replaced) to the tests.
+- The "What arrived?" field on Money in still has its own small search (`packages/web/lib/moneyIn.ts`). The design wants it on this engine.
+## 2026-12-23 · SD-1 help desk tickets
+
+The first part of the Help desk (design, section 4). Migration 0044. On screen the module is "Help desk" and a ticket is a "request". Built first on `axyon/desk-tickets-pre`, then carried to `axyon/desk-tickets-2`, on W2-00 as reviewed (54920e5), checked there line by line against section 4, and moved to `axyon/desk-tickets` on main (755bb21) once W2-00 had merged. The click-through knows the new pages. What that check changed is under "The check against section 4".
+
+### The plan (written before the code)
+
+**Tables** (each with `company_id`, row-level security forced, composite keys, no `DELETE`, `TRUNCATE` refused)
+
+| Table | What the app role may do |
+| --- | --- |
+| `desk_counters` | Nothing directly: the last number of each year, moved up by the trigger that numbers a request |
+| `tickets` | Read in scope. Insert the columns a person fills in. Update subject, priority, status, assignee, group, category, client, contact, `merged_into` |
+| `ticket_messages` | Read in scope. Insert `reply` and `note`. Update `removed_at` and `removed_by`, once |
+| `ticket_events` | Read in scope. Rows come from triggers alone |
+
+The columns SD-2, SD-4 and the portal will fill (due times, breach flags, `paused_minutes`, `escalation_level`, `plan_id`, `project_id`, `created_by_portal_user`) are made now with **no grant**: nobody can set them by any path.
+
+**Scope, in the policy**: `desk:view`, or assigned to me, or raised by me. Messages, events and files ask the request, so they follow it.
+
+**Guards** (each also stops direct SQL)
+- `guard_ticket`: raising needs `desk:create`, as oneself, source `staff`; changing needs `desk:edit`; so does choosing an assignee, who must be an active person of the company. Naming a client needs `clients:view`. The client and contact must not be archived; the contact is the client's (composite key).
+- `keep_ticket`, for every writer: the number, the database's own times, the fixed table of status moves, and nothing changed once closed. 30 requests an hour for each member.
+- `guard_ticket_message`: `desk:create`, or the assignee; the author is the current person; kinds `client` and `system` refused; a closed request takes none. Removing needs `desk:edit`; the text is never changed.
+- `record_ticket_events` writes the events; `guard_ticket_event` refuses a row that no trigger wrote.
+- A first `reply` moves `new` to `open` and stamps `first_responded_at`, by trigger.
+
+**Status moves**: new → open, waiting, resolved, closed · open → waiting, resolved, closed · waiting → open, resolved, closed · resolved → open, closed · closed is final.
+
+**Files**: the foreign keys on `attachments`, and the ticket lines in the three `attachment_parent_*` functions, whose bodies W2-00 left for this part. No policy and no other function is re-created.
+
+| File on | See | Add | Remove |
+| --- | --- | --- | --- |
+| Request | whoever sees it | `desk:create` or the assignee, until closed | whoever added it, or `desk:edit` |
+| Message | whoever sees the request, unless removed | its author, until closed; five each | whoever added it, or `desk:edit` |
+
+Once the request is closed, only `desk:edit` removes a file.
+
+**Grants**: Support agent (new) `desk:view`, `create`, `edit`, `clients:view`; Project manager `desk:view`; Owner all. Insert-only backfill.
+
+**Routes** (under `/v1/companies/:companyId/desk`)
+
+| Route | Check |
+| --- | --- |
+| `GET /requests`, `GET /requests/:id`, `GET /mine` | member; the policy decides which |
+| `POST /requests` | `desk:create` (`desk:edit` with an assignee, `clients:view` with a client) |
+| `PUT /requests/:id`, `POST /requests/:id/status`, `/assign`, `/merge` | `desk:edit` |
+| `POST /requests/:id/messages` | `desk:create`, or the assignee |
+| `POST /requests/:id/messages/:messageId/remove` | `desk:edit` |
+| `GET /people` (who can be assigned) | `desk:edit` |
+| `GET`, `POST /attachments` with `on` = ticket, ticket_message | as the table above |
+
+### What was built
+
+- **Requests**: raise, assign, change, move along, merge and close them, with a number (TKT-2026-0001) for each company and year.
+- **The conversation**: replies to the client and staff notes, kept apart by a tinted ground and the words "Staff only". A removed message keeps its place, author and time, and loses its words and files.
+- **What has happened**: every move, assignment, edit, merge and removal, written by the database.
+- **Files** on a request and on each message, in the same card, viewer and command-bar search as everywhere else, under the same three limits.
+- **Pages**: Help desk (the list, with the clock line), a request, and New request. In the rail and the command bar for those who may open them. Someone without `desk:view` who has a request of their own sees "My requests".
+- **The `desk` area** in Settings › Roles, and the Support agent role in every company.
+- **Sample data**: twelve requests from the twelve sample clients, from two hours to a month old, in every status, added once.
+
+### Decided while building
+
+- **The database gives the number, not the API.** The trigger that saves a request takes it, so no statement can choose, skip or repeat one, and a request that fails gives its number back. The API also takes the company's lock, as the design says. The year is Nairobi's.
+- **All times are the database's.** Nobody can backdate a request or a reply, which the targets (SD-2) will be measured against.
+- **Closed is final.** Nothing is written, added or changed after it, except that `desk:edit` can still remove a message or a file. Resolved can be reopened. The page says so before closing.
+- **What was asked never changes.** The subject can be corrected, and the old one stays in the history. The description can't be edited at all.
+- **Whoever a request is assigned to can answer it**, write notes and add files, whatever their role. Changing its status, assignee or details needs `desk:edit`. Whoever only raised one reads it.
+- **An assignee sees the client's and contact's names.** The contact's job title, email and phone need `clients:view`.
+- **A reply or a note must be chosen**; the API has no default, because a note sent as a reply can't be taken back.
+- **Merging closes one request and points it to the other.** Messages are not moved, so nothing one person wrote turns up in another's thread. Both must be the same client's.
+- **Files on a message are added after it is saved**, by its author. No drafts, so `guard_attachment_update` did not need to change.
+- **A file on the request itself is for staff.** The portal (PT-2, PT-3) must show only files on `reply` and `client` messages.
+- **The clock line shows time since opened**: solid once answered, hollow until then. No red until there are targets to miss.
+- **The list answers 403** to someone with neither `desk:view` nor a request of their own. A single request that isn't theirs is always 404.
+
+### The check against section 4
+
+- **A bug, fixed.** If a request was moved along before anyone had replied, its first reply was refused when it came from an assignee without `desk:edit` (an Employee): the database took timing that first reply for a change of their own. It is allowed now, and nothing else is. Tested from each status, and with plain SQL.
+- **All five `desk` grants are offered to roles**, and the duty pair `publish-own-articles` (watch) is in, as 4.3 says. The first build had left out `approve`, `admin` and the pair.
+- **The Support agent's words are 4.3's own**: "Answers clients' requests and keeps the help articles. No money."
+- **A page opened by address by someone who may not use it says so, and shows nothing else.** New request used to show them its form, and the list its filters.
+- **The first build didn't typecheck**, though its notes said so: Settings › Roles had no name for the help desk. It has one now.
+- **The pages were looked at**, which they had not been. Put right: cramped table rows, labels touching on the clock line on a phone, a client named twice when its contact has no name of their own, an unstyled Details box, no title on a refused request, and a total that didn't say why it differed from the sentence above it.
+- A merge into a request the reader can't see now says "another request".
+
+### Email and notices (added once W2-01 was on main)
+
+- **Two emails**, through `queueMessage` alone: `ticket_received` when a request that names a contact is raised, and `ticket_reply` with each reply. To the contact's own address; none if they have no usable one or are archived. A reply is saved whether or not its email can go, and the page says which.
+- **Writing it is the permission.** `message_kinds` still names no grant for either kind. `guard_outbound_message` (re-created here from 0031, one condition added) lets a person queue the email of the request or reply they have written in the same transaction, so an assignee without `desk:create` can, and can send nothing else.
+- **The database works out the message** (`desk_mail_for`) and takes only that: address, name, subject, text, related record, once. This holds for the owner and system work too (`guard_desk_mail`). The words are therefore in two places, `mail/layouts.ts` and 0044, and `desk-mail.test.ts` fails if they differ.
+- **A staff note has no email to queue**: `desk_mail_for` reads kind `reply` alone.
+- **Removing a reply calls off its email** if it hasn't gone (`cancel_removed_reply_mail`, which runs with its owner's rights and reads no message). The owner can't resend it.
+- **Files don't go with a reply.** Axyon sends plain text only.
+- **A notice**, `request_assigned`, to whoever is given a request, with its number alone and never to oneself. The database takes it only in the transaction that gives them the request.
+- W2-01's own tests used `ticket_received` as their stand-in kind; they use `statement` now.
+
+### Review and fixes
+
+One independent security review of `7907378` (23 Dec 2026): Critical 0, High 0, Medium 0, Low 8, "merge as is". Fixed in `0044` itself, each with a test:
+
+- **L2.** The counter of requests is readable only with `desk:create` or `desk:view`.
+- **L3 and L5.** The app role can't name the id of a request or a message; the database gives it. So no insert can use up a number, or tell whether an id exists in another company.
+- **L4.** The one change allowed without `desk:edit` is allowed only until the first reply is timed. After that not even `updated_at` moves.
+- **L6.** A removed message's words leave `ticket_messages` for `ticket_removed_words`, which no role of the app can read. They are kept as the record of what was removed. A closed request keeps its files, but for `desk:edit`.
+- **L7.** Characters that turn text round or hide in it are taken out by the API and refused by the database. The joiners that emoji and some scripts need stay. Typed text on the help desk's pages keeps its direction to itself.
+- **L8.** 20 replies and notes a minute for each person in a company, in the same limiter as uploads and reports.
+- **L1** (a right to make temporary tables, which `bootstrap.sql` takes away and nothing checks) is about the whole base, not this part. Theo has it as a change of its own; it is not in this one.
+
+### Different from the design, section 4
+
+- `ticket_events` also has the kinds `raised`, `edited` (with the field) and `message_removed`: the brief asks for every edit to be recorded.
+- `paused_minutes` is not counted yet. The status events hold the exact times, so SD-2 can work it out for older requests too.
+- `project_id` is on the table but nobody can set it until SD-4 uses it.
+
+### Tests
+
+New: `desk.test.ts` (23: every move allowed and refused, each refusal also as the app role with plain SQL, another company, the Employee's scope, notes searched for in every table and every other answer), `desk.race.test.ts` (5, real PostgreSQL only), the web's `desk.test.ts` (7). Extended: the access matrix, `upgrade-backfill.test.ts` (0044 adds exactly its own grants), `roles.test.ts` (the five `desk` grants and their duty pair), `sample-data.test.ts`, the web's access and attachments tests. In `w2-ground.test.ts`, tickets are no longer an example of a record that takes no files. The access matrix's set-up has 60 seconds instead of 10.
+
+Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tests: all 16 passed on PostgreSQL 16 with UTF-8. `desk-mail.test.ts` (9) is new, and runs as an ordinary database owner. Typecheck, build and gitleaks pass.
+
+### For Ian
+
+- **Two grants ahead of their use.** The role editor offers "Publish help articles to clients" and "Set working hours, reply targets and support plans", and the Support agent "keeps the help articles". Section 4 sets these words and grants now, and SD-2 and SD-3 build what they are for. The code's own older rule is to offer only grants already in use. I followed section 4. Until then `approve` does nothing, and `admin`, as in every area, includes the four others.
+- **Which status may follow which.** Section 4 asks for a fixed table and doesn't give it. The one built is under "Status moves" above.
+- **An event for every edit.** Section 4 lists the kinds of event without edits; the brief asks for them, so there are three more kinds (above).
+
+- **W2-D8, a Support agent role**: built, as recommended. It sees clients and their people, and no money.
+- **A closed request can't be reopened.** Resolve is the step to use while the client may still answer. Say if you want closing to be undoable.
+- **Who asked is emailed whatever they are ticked to get.** Someone named on a request is told it was received and gets each reply, even if "Requests" isn't ticked for them on the client's page. That tick is still read by nothing. Say if it should decide.
+- **The emails invite no answer.** Axyon can't read incoming mail, so what a client writes back goes to the company's reply address, not to the request.
+
+### Not verified
+
+- The pages were opened in Chrome only, at 1440 and 390 wide, from a production build with sample data: the list, New request and a request, as the Owner (dark mode too), Support agent, Project manager, Employee and HR. Not in Safari or Firefox, or on a real phone. No file was added and no message sent by hand in the browser; the tests do both through the API.
+- PostgreSQL 17 has not run this. The race tests passed on a scratch PostgreSQL 16; the rest ran on PGlite.
+
+### Still to do
+
+- **The page gate** on `axyon/click-fixes-2`. When both are on main, `REFUSED` in `lib/access.ts` needs words for `helpDesk` and `newRequest` (its test says so). The list belongs in `SPEAKS_FOR_ITSELF`: it asks the API each time, so a request assigned since the app was opened still shows. The check in New request can then go.
+- **Home's news** (`services/events.ts`, same branch) lists events by area and grant. The help desk writes nothing to `activity_events`, and a test holds it to that. A part that starts to must register `desk` there with `desk:view`.
+- **PT-1**, when clients can open their requests: `ticket_received` and `ticket_reply` then carry a link, so `desk_mail_for` and the layouts change together; and the assignee is told when the client writes.
+- **SD-2**: working hours, targets, plans, escalation, Home items, red on the clock line, closing resolved requests by themselves. **SD-3**: canned replies and articles. **SD-4**: time, ratings, the monthly report.
+- **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
+- A client's requests on the client's own page.
+
 ## 2026-12-23 · Click-through fixes
 
 The browser test of 23 Dec 2026 (pull request 58, `docs/reviews/click-through-2026-12-23.md` there) opened every page as every role and found 5 things broken, 4 access findings and 57 addresses where something looked wrong. This part fixes them. No new feature, no migration, no new dependency, and no change to who may do what beyond closing the four access findings.
@@ -1746,6 +2034,8 @@ The browser test of 23 Dec 2026 (pull request 58, `docs/reviews/click-through-20
 - **A page you may not open says so at once, alone (Access 2 and 3).** One gate around every page (`components/PageGate.tsx`, words in `lib/access.ts`) shows the page's name and one sentence, instead of an empty list or a form filled in for nothing. The API refuses exactly as before; the page only says it sooner.
 - **Goods switched off is given as the reason.** The API and the page both say the company holds no goods, not that the person's role lacks something. Any member may already read that setting.
 - **Journals shows New journal only to those who may post one (Access 4).**
+
+- **Pages that came in while this was built** follow the same rules: the help desk, Settings › Email, and the People and Files cards. The help desk's New request had a refusal of its own; the shared gate says the same words now. No help desk or email event reaches Recent, because neither has been given a place in the list.
 
 ### Broken
 

@@ -55,7 +55,7 @@ export async function clickThrough({ set, goods, people, idsByRole, sessions, co
 
   async function oneRole(role) {
     const ids = idsByRole[role];
-    const can = canOf(role, { goods, linked: ids.linked });
+    const can = canOf(role, { goods, linked: ids.linked, desk: ids.desk });
     const ctx = await browserFor(browser, sessions[role], { calm: role !== 'Owner' });
     let tab = await watched(ctx);
     for (const p of pages) {
@@ -201,7 +201,7 @@ const NEWS = { invoice: 'invoices:view', payment: 'payments:view', asset: 'asset
 /** Home sends each person the latest news: only of areas they may see, whatever the page then draws. */
 export async function homeNews({ set, goods, idsByRole, sessions, base, report, roles }) {
   for (const role of roles) {
-    const can = canOf(role, { goods, linked: idsByRole[role].linked });
+    const can = canOf(role, { goods, linked: idsByRole[role].linked, desk: idsByRole[role].desk });
     const { recent } = await sessions[role].ok('GET', `${base}/home`);
     const where = { set, role, path: '/ (Home)', module: 'Home' };
     const kinds = new Map(recent.map((e) => [e.type, e]));

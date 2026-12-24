@@ -150,6 +150,11 @@ describe('roles', () => {
       expect(r.status, JSON.stringify(grants)).toBe(400);
     }
     expect((await owner.put(`${base}/roles/${id}`, { grants: ['bills:approve'] })).body.error.code).toBe('INVALID_GRANTS');
+    // The help desk, all five as the design has them, and the pair to watch: writing and publishing articles.
+    expect((await owner.put(`${base}/roles/${id}`, { grants: ['desk:create'] })).body.error.message).toBe('A role that can do things in Help desk must also be able to see it');
+    const desk = ['desk:admin', 'desk:approve', 'desk:create', 'desk:edit', 'desk:view'];
+    const given = await owner.put(`${base}/roles/${id}`, { grants: desk });
+    expect([given.status, given.body.grants, given.body.conflicts.map((c: { id: string; level: string }) => `${c.id} ${c.level}`)]).toEqual([200, desk, ['publish-own-articles watch']]);
     expect((await owner.put(`${base}/roles/${id}`, { grants: ['settings:edit'] })).status).toBe(200);
     await owner.post(`${base}/roles/${id}/reset`);
 
