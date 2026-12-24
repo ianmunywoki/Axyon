@@ -76,6 +76,11 @@ beforeAll(async () => {
     insert into memberships (company_id, user_id, role_id) values
       ('${ID.a}', '${ID.ian}', '${ID.roleA}'), ('${ID.a}', '${ID.fm}', '${ID.roleA}'),
       ('${ID.b}', '${ID.other}', '${ID.roleB}');
+    -- What every real company's Owner role holds for the ledger: since 0029a the database lets a manual
+    -- journal through only for someone who may post one, and the books be locked only by someone who may.
+    insert into role_permissions (company_id, role_id, module, action) values
+      ('${ID.a}', '${ID.roleA}', 'journals', 'create'), ('${ID.a}', '${ID.roleA}', 'reports', 'approve'),
+      ('${ID.b}', '${ID.roleB}', 'journals', 'create'), ('${ID.b}', '${ID.roleB}', 'reports', 'approve');
     insert into accounts (company_id, code, name, type, statement_line) values
       ('${ID.a}', '1010', 'Bank', 'asset', 'Cash'), ('${ID.a}', '3000', 'Share capital', 'equity', 'Share capital'),
       ('${ID.a}', '6700', 'Depreciation', 'expense', 'Depreciation'),

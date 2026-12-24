@@ -29,6 +29,11 @@ const LIMITS: Record<string, { title: string; short: string; explain: (amount: s
     explain: (a) => `Equipment that cost more than ${a} is an asset: it goes in the register and is depreciated. Anything at or under ${a} is a small item, expensed when bought. A change applies to what is added from then on.`,
     placeholder: '5,000', why: 'Chairs and screens are small items for us',
   },
+  petty_cash: {
+    title: 'Petty cash vouchers', short: 'Petty cash',
+    explain: (a) => `A petty cash voucher above ${a} waits for someone else, allowed to approve petty cash, before the cash leaves the box. The owner’s own vouchers are paid at once.`,
+    placeholder: '5,000', why: 'Fuel and deliveries cost more this year',
+  },
 };
 const wordsFor = (key: string) => LIMITS[key] ?? { title: key, short: key, explain: (a: string) => `Set at ${a}.`, placeholder: '', why: '' };
 
@@ -36,7 +41,7 @@ const wordsFor = (key: string) => LIMITS[key] ?? { title: key, short: key, expla
  * Settings › Approval limits: the amounts above which a second person must check a transaction.
  * A change is proposed by one person and takes effect only when someone else co-signs it; everyone
  * who works with journals can see the limits and their history (services/limits.ts, migrations 0024
- * and 0029). Each limit has its words in LIMITS; the journal limit and the asset limit are the two so far.
+ * 0029 and 0029a). Each limit has its words in LIMITS: journals, stock, assets and petty cash so far.
  */
 export default function LimitsPage() {
   const { companyId } = useCompany();

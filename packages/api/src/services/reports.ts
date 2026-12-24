@@ -454,6 +454,10 @@ export interface JournalInput {
  * Accounts that hold money or mirror documents. A manual journal touching them can hide a cash
  * shortfall or write off what a client owes, so it needs a second person unless the owner posts it.
  */
+/**
+ * The standard control accounts. A company's own are these and the ledger account of every money
+ * account it has added since (a second bank account, another till): controlAccounts, below.
+ */
 export const CONTROL_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1035', '1100', '1140', '1145', '1150', '1160', '2000', '2025', '2030', '2100', '2105', '2110', '2115']);
 /** Axyon's starting journal limit (KES 250,000); each company's own is in services/limits.ts. */
 export const JOURNAL_APPROVAL_LIMIT = DEFAULT_LIMITS.journal;
@@ -502,7 +506,8 @@ export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: Jou
     if (err instanceof LedgerError) throw unprocessable(err.code, err.message);
     throw err;
   }
-  const touchesControl = j.lines.some((l) => CONTROL_ACCOUNTS.has(l.account));
+  const control = await controlAccounts(sql);
+  const touchesControl = j.lines.some((l) => control.has(l.account));
   const limit = await approvalLimit(sql, 'journal');
   const reason = !actor.isOwner && touchesControl ? 'control_account' : !actor.isOwner && j.total >= limit ? 'over_limit' : null;
   if (reason) {
@@ -797,13 +802,24 @@ export async function recordCertificate(sql: Sql, deps: Deps, actor: Actor, rece
   return { ok: true };
 }
 
+/**
+ * Every account a manual journal may not touch without a second person: the standard ones, and
+ * any bank or mobile money account the company added later (Ian, 17 Dec 2026, AP-014: the journal
+ * limit is fine "if it doesn't touch bank"). The database holds the same rule (0029a).
+ */
+export async function controlAccounts(sql: Sql): Promise<Set<string>> {
+  const { rows } = await sql.query<{ code: string }>(`select ledger_account as code from money_accounts`);
+  return new Set([...CONTROL_ACCOUNTS, ...rows.map((r) => r.code)]);
+}
+
 // ------------------------------------------------------------- chart of accounts
 
 /** Every active account, for choosing one in a journal. */
 export async function listAccounts(sql: Sql, actor: Actor) {
   if (!actor.can('journals', 'view') && !actor.can('reports', 'view') && !actor.can('bills', 'view')) assertCan(actor, 'journals', 'view');
   const { rows } = await sql.query<{ code: string; name: string; type: string; contra: boolean }>(`select code, name, type, is_contra as contra from accounts where is_active order by code`);
-  return rows.map((r) => ({ ...r, control: CONTROL_ACCOUNTS.has(r.code) }));
+  const control = await controlAccounts(sql);
+  return rows.map((r) => ({ ...r, control: control.has(r.code) }));
 }
 
 // ------------------------------------------------------------------ cash flow
