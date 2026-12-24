@@ -5,7 +5,7 @@ export interface ReportRequest { number: string; title: string; raisedOn: string
 /** One client's month: exactly what the client is told. */
 export interface MonthFigures {
   month: string; company: string; client: string; plan: string | null;
-  raised: number; closed: number; merged: number; stillOpen: number; reopened: number; lowered: number;
+  raised: number; closed: number; merged: number; stillOpen: number; own: number; reopened: number; lowered: number;
   firstReply: { met: number; missed: number }; resolution: { met: number; missed: number };
   hours: { used: number; included: number } | null;
   ratings: { count: number; average: number } | null;
@@ -23,6 +23,8 @@ export interface ServiceReport {
   /** Null: the figures as they stand, not a report. */
   issued: (Issued & { intact: boolean }) | null;
   versions: Issued[];
+  /** For staff: the address each rating of the month was asked at. */
+  askedAt: { id: string; number: string; score: number; to: string | null }[];
   changed: boolean;
   seal: string | null;
   can: { issue: boolean };
@@ -56,6 +58,9 @@ export function targetWords(t: { met: number; missed: number }): string | null {
   return all === 0 ? null : t.missed === 0 ? (all === 1 ? 'Met' : `All ${all} met`) : `${t.met} of ${all} met`;
 }
 export const hoursWords = (h: { used: number; included: number }) => `${h.used} of ${h.included}`;
+
+/** What is said of requests staff raised themselves, which no other figure counts. */
+export const ownWords = (f: Pick<MonthFigures, 'own' | 'hours'>) => `${f.own}, not counted in the other figures${f.hours ? '. Time on them is in the hours used' : ''}`;
 
 /** The list's one sentence: "Five clients had requests in November 2026. Two targets were missed." */
 export function monthSummary(month: string, over: boolean, rows: readonly Pick<ReportRow, 'figures'>[]): string {

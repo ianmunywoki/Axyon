@@ -187,7 +187,7 @@ function HoursCard({ setup, save }: { setup: DeskSetup; save: (body: object) => 
       </label>
       <div className="field">
         <label className="check"><input type="checkbox" checked={rating} onChange={(e) => { s.touched(); setRating(e.target.checked); }} /> Ask clients how it went</label>
-        <span className="hint">When a request is closed, whoever asked gets one email with a link to rate it from 1 to 5. It needs your company’s email to be on, and nobody is asked more than once a day.</span>
+        <span className="hint">When a request is closed, whoever asked gets one email with a link to rate it from 1 to 5, at the address they had when the request was raised. It needs your company’s email to be on, and nobody is asked more than once a day.</span>
       </div>
       <ErrorNote message={s.problem} />
       <SaveRow busy={s.busy} saved={s.saved} label="Save hours" />

@@ -113,7 +113,7 @@ function ServiceReports() {
                 <tr key={clientId} data-key={clientId} data-hot={linked.hover === clientId || undefined} style={{ cursor: 'pointer' }}
                   onPointerEnter={(e) => { if (e.pointerType !== 'touch') linked.setHover(clientId); }} onPointerLeave={() => linked.setHover(null)}
                   onClick={(e) => { if (!(e.target as HTMLElement).closest('a')) router.push(href(clientId)); }}>
-                  <td><span className="desk-subject"><Link href={href(clientId)} onFocus={() => linked.setHover(clientId)} onBlur={() => linked.setHover(null)}>{f.client}</Link>{f.plan && <span className="small muted">{f.plan}</span>}{targetWords(targets(f)) && <span className={`desk-narrow${targets(f).missed ? ' desk-late' : ' muted'}`}>Targets: {targetWords(targets(f))!.toLowerCase()}</span>}</span></td>
+                  <td><span className="desk-subject"><Link href={href(clientId)} onFocus={() => linked.setHover(clientId)} onBlur={() => linked.setHover(null)}>{f.client}</Link>{f.plan && <span className="small muted">{f.plan}</span>}{f.own > 0 && <span className="small muted">{f.own} raised by staff, not counted</span>}{targetWords(targets(f)) && <span className={`desk-narrow${targets(f).missed ? ' desk-late' : ' muted'}`}>Targets: {targetWords(targets(f))!.toLowerCase()}</span>}</span></td>
                   <td className="num figure">{f.raised}</td>
                   <td className="num figure">{f.closed}</td>
                   <td className="desk-age"><span className={targets(f).missed ? 'desk-late' : undefined}>{targetWords(targets(f)) ?? <span className="muted">None settled</span>}</span></td>

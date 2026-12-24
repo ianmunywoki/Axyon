@@ -2343,14 +2343,21 @@ The fourth part of the Help desk (design, section 4). Migration 0061.
 - **Nobody in the company can rate, or make a link.** The app's database role can't write `ticket_ratings` at all. Only the worker's role can keep a link's hash, and only the public page's function can take an answer. The token exists in the email, and sealed in the outbox until it goes. So there is no "Copy link" when email is off, unlike elsewhere: whoever could copy one could rate as the client. While email is off, nobody is asked.
 - **One nothing for every dead link**: unknown, used and expired answer the same 404. Opening the page uses nothing up, so mail scanners do no harm. Ten tries a minute for a link; the limits of the other public pages.
 - **The page shows the company's name and colour and the request's number.** Not the subject, the client or a name.
-- **Who isn't asked**: about a merged request, a request closed over three days ago, a contact without an address or with the address of someone in the company, or anyone asked in the last day.
+- **The link goes only to the address the contact had when the request was raised** (`ticket_askers`, written by a trigger alone), or when the client last wrote through their own sign-in (PT-3). If the contact or the address has changed since, nobody is asked, and the request says why. A waiting email is called off when the address changes, never re-addressed. Never to a mailbox of someone in the company, with or without a "+tag". The request, and staff beside the report, see the address asked, shortened, if they may see the contact.
+- **Who else isn't asked**: about a merged request, a request closed over three days ago, a contact without an address, or anyone asked in the last day.
+- **An ask that fails says so on the request**, by its code, and is tried again for three days.
+- **A request staff raised about a client, naming nobody there, isn't in the client's report.** It is in no count but one line that says so ("Work we raised ourselves"). Taking the contact off a request later doesn't move it there, so a miss can't be hidden that way.
 - **The database works out every figure** (`desk_month`), for the list, the sheet and the report. Issuing sends only the client, the month and the mark (SHA-256) of the figures on the page; if they have moved, nothing is issued. The database writes the figures into the report itself, and no role can change or delete one.
 - **A month is reported once it is over.** A correction (time logged late, say) is a new report beside the old one, never a change to it. The page says when the figures have moved since.
 - **A target counts in the month it was settled**: met when the reply went or the request closed in time, missed when it was marked missed. So a miss is always in exactly one month, however late the request is closed.
 - **Reopened requests and lowered priorities are counted in the report**, as the review of SD-2 asked, because both can win time.
 - **What the client never gets**: messages, staff notes, who worked on what or for how long, notes about time, or what was written in a rating. **Hours appear as one total, and only where the plan includes hours.** Billable or not makes no difference to it.
-- `guard_outbound_message` is untouched. `desk_mail_follow` is re-created from 0045 with one change: a message called off or held gives up its token, which 0031's own check asks for.
+- `guard_outbound_message` is untouched. `desk_mail_follow` is re-created from 0045 with two changes: a rating email is called off and not re-addressed, and a message called off or held gives up its token, which 0031's own check asks for.
 - Found on the way: a test of SD-2 ("keeps the hours it was raised under") failed whenever a public holiday fell in the next days, as on 24 December. It now counts by the clock.
+
+### Review and fixes
+
+One independent security review of `181ef56` (25 Dec 2026): Critical 0, High 0, Medium 1, Low 2. Fixed in `0061` itself, each with a test, as decided under AP-026: M1 (the link followed the contact's address), L1 (the report named requests staff raised about a client) and L2 (a failed ask was silent).
 
 ### Different from the design, section 4
 
@@ -2359,7 +2366,7 @@ The fourth part of the Help desk (design, section 4). Migration 0061.
 
 ### Tests
 
-New: `desk-reports.test.ts` (24, as an ordinary database owner; refusals also by plain SQL), the web's `service-reports.test.ts` (6). Added to: `desk.race.test.ts` (1: eight workers ask, eight answers to one link, six people issue), the access matrix, `sample-data.test.ts`, `worker.test.ts`. The race tests passed on PostgreSQL 16. The counts are in the pull request.
+New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by plain SQL), the web's `service-reports.test.ts` (7). Added to: `desk.race.test.ts` (1: eight workers ask, eight answers to one link, six people issue), the access matrix, `sample-data.test.ts`, `worker.test.ts`. The race tests passed on PostgreSQL 16. The counts are in the pull request.
 
 ### For Ian
 
@@ -2377,5 +2384,6 @@ New: `desk-reports.test.ts` (24, as an ordinary database owner; refusals also by
 
 - **The register of table guards** (pull request 81): the lines for this part are in its pull request, tried against 81 with the register's own test.
 - **Pull request 72** adds `DeskTabs.tsx` as well: keep both sets of tabs. **Pull request 62**: `REFUSED` needs words for `serviceReports`.
-- **Someone with `clients:edit` could change a contact's address to one of their own outside the company** just before a request closes, and get the link. The change is in the audit log. PT-3's rating, from the client's own sign-in, has no such gap.
+- **What is left of the review's M1.** Someone with `clients:create` or `clients:edit` could still put an outside address of their own on a contact before the request is raised. The shortened address stands beside every such rating. PT-3's rating, from the client's own sign-in, has no such gap.
+- **PT-3** must check that whoever writes as the client is the request's contact, because their message renews the address asked.
 - **PT-3**: rating from the portal (`via` is ready for it), and service reports there.

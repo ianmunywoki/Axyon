@@ -1,6 +1,7 @@
 'use client';
 
 import { Lock, Printer } from 'lucide-react';
+import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import '@/app/help-desk.css';
@@ -11,7 +12,7 @@ import { useCompany } from '@/components/Shell';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
 import { formatDate } from '@/lib/money';
-import { dayOfMoment, hoursWords, lateWords, monthName, reportWords, type MonthFigures, type ServiceReport, targetWords } from '@/lib/serviceReports';
+import { dayOfMoment, hoursWords, lateWords, monthName, ownWords, reportWords, type MonthFigures, type ServiceReport, targetWords } from '@/lib/serviceReports';
 import { useApi } from '@/lib/useApi';
 
 export default function ServiceReportPage() {
@@ -107,6 +108,13 @@ function Report() {
         </p>
       )}
       {issued && !issued.intact && <p className="note note-warning no-print" role="alert" style={{ margin: 0 }}><span>These figures are not the ones that were sealed when the report was issued. Don’t send it, and tell whoever looks after Axyon.</span></p>}
+      {data.askedAt.length > 0 && (
+        <section className="card stack no-print" aria-labelledby="asked-h">
+          <h2 id="asked-h" className="heading" style={{ fontSize: 16 }}>Who the ratings came from</h2>
+          <p className="small muted" style={{ margin: 0 }}>For staff: the client’s copy doesn’t have this. The address each link was sent to.</p>
+          <ul className="rt-list">{data.askedAt.map((a) => <li key={a.id}><span><Link href={`/c/${companyId}/help-desk/${a.id}`}>{a.number}</Link>, {a.score} of 5</span><span>{a.to}</span></li>)}</ul>
+        </section>
+      )}
       <Sheet f={f} month={month} over={data.over} foot={issued ? `Report ${issued.version}, issued ${formatDate(dayOfMoment(issued.at))}` : 'Not issued: these figures can still change'} />
     </main>
   );
@@ -123,6 +131,7 @@ function Sheet({ f, month, over, foot }: { f: MonthFigures; month: string; over:
   if (f.ratings) facts.push(['How you rated us', `${f.ratings.average} of 5, from ${f.ratings.count} ${f.ratings.count === 1 ? 'answer' : 'answers'}`]);
   if (f.reopened) facts.push(['Reopened after being resolved', String(f.reopened)]);
   if (f.lowered) facts.push(['Given a lower priority', String(f.lowered)]);
+  if (f.own) facts.push(['Work we raised ourselves', ownWords(f)]);
   if (f.merged) facts.push(['Joined with another request', String(f.merged)]);
   return (
     <article className="card sr-sheet" aria-label={`Service report for ${f.client}, ${monthName(month)}`}>

@@ -78,7 +78,7 @@ afterAll(async () => { await kit?.close(); });
 beforeEach(async () => {
   kit.clock.ms += 61_000;
   gone.length = 0;
-  await kit.pg.exec(`set session_replication_role = replica; delete from service_reports; delete from ticket_ratings; delete from outbound_messages; delete from notices; delete from time_entries; delete from time_bills;
+  await kit.pg.exec(`set session_replication_role = replica; delete from service_reports; delete from ticket_askers; delete from ticket_ratings; delete from outbound_messages; delete from notices; delete from time_entries; delete from time_bills;
     delete from ticket_events; delete from ticket_removed_words; delete from ticket_messages; delete from tickets; delete from desk_targets; delete from support_plans; delete from desk_settings;
     update client_contacts set email = 'grace@kilima.co.ke', archived_at = null where id = '${grace}'; update mail_settings set mode = 'smtp'; set session_replication_role = origin;`);
 });
@@ -259,7 +259,7 @@ describe('how did we do?', () => {
     expect(page.body).toEqual({ company: 'Duka Ltd', number: r.number, actionColor: null });
     await kit.pg.query(`insert into company_branding (company_id, primary_color, secondary_color) values ($1, '#0B5D3B', '#FFE680') on conflict (company_id) do nothing`, [A.companyId]);
     expect((await c.get(`/v1/public/ratings/${token}`)).body.actionColor).toMatch(/^#[0-9A-F]{6}$/i);
-    expect((await see(r.id)).rating).toEqual({ askedAt: expect.any(String), until: expect.any(String), given: null });
+    expect((await see(r.id)).rating).toEqual({ askedAt: expect.any(String), until: expect.any(String), given: null, to: 'gr…@kilima.co.ke', waiting: false, problem: null });
     for (const bad of [{}, { score: 0 }, { score: 6 }, { score: 2.5 }, { score: '5' }, { score: 5, comment: 'x'.repeat(1001) }, { score: 5, comment: 7 }]) expect((await c.post(`/v1/public/ratings/${token}`, bad)).status).toBe(400);
     expect((await c.post(`/v1/public/ratings/${token}`, { score: 4, comment: ' Quick.\u202e Thank you ' })).body).toEqual({ rated: true });
 
@@ -297,6 +297,7 @@ describe('how did we do?', () => {
       [`insert into ticket_ratings (ticket_id, company_id, token_hash) values ($1, $2, $3::bytea) on conflict (ticket_id) do update set token_hash = excluded.token_hash`, [ticket, A.companyId, hash]],
       [`delete from ticket_ratings where ticket_id = $1`, [ticket]], [`truncate ticket_ratings`, []],
       [`select * from desk_rating_ask($1::bytea)`, [hash]], [`select desk_rating_companies()`, []], [`select public_rate($1::bytea, 5, null)`, [hash]], [`select public_rating($1::bytea)`, [hash]],
+      [`select desk_rating_failed($1, 'X')`, [ticket]], [`update ticket_askers set address = 'x@x.example' where ticket_id = $1`, [ticket]], [`insert into ticket_askers (ticket_id, company_id, contact_id, address) values ($1, $2, $3, 'x@x.example')`, [ticket, A.companyId, grace]], [`delete from ticket_askers where ticket_id = $1`, [ticket]],
       [`select * from desk_ratings_due(null)`, []], [`select * from desk_rating_mail($1)`, [ticket]],
       [`insert into ticket_events (company_id, ticket_id, kind, to_value) values ($2, $1, 'rated', '5')`, [ticket, A.companyId]],
     ];
@@ -330,7 +331,7 @@ describe('how did we do?', () => {
     expect((await visitor().get(`/v1/public/r%61tings/${token}`)).status).toBe(404);
   });
 
-  it('asks nobody while ratings or email are off, about a merged request, or without an address, nor its own people', async () => {
+  it('asks nobody while ratings or email are off, too late, or about a merged request', async () => {
     const quiet = async () => { await ask(); expect(await all(`select ticket_id from ticket_ratings`)).toEqual([]); };
     const r = await raise();
     await close(r.id);
@@ -341,11 +342,6 @@ describe('how did we do?', () => {
     await kit.pg.query(`update mail_settings set mode = 'off'`);
     await quiet();
     await kit.pg.query(`update mail_settings set mode = 'smtp'`);
-    await past(`update client_contacts set email = null where id = $1`, [grace]);
-    await quiet();
-    await past(`update client_contacts set email = 'agent@duka.example' where id = $1`, [grace]);
-    await quiet();
-    await past(`update client_contacts set email = 'grace@kilima.co.ke' where id = $1`, [grace]);
     await past(`update tickets set closed_at = now() - interval '4 days'`);
     await quiet();
     const [a, b] = [await raise(), await raise()];
@@ -359,6 +355,110 @@ describe('how did we do?', () => {
     expect((await A.c.put(`${base}/desk/settings`, { hours: set.hours, autoCloseDays: 9 })).body).toMatchObject({ autoCloseDays: 9, ratingOn: true });
   });
 
+  const email = (address: string | null) => A.c.put(`${base}/clients/${kilima}/contacts/${grace}`, { email: address });
+  it('sends the link only to the address the request was raised with, and says why when it can’t (review, M1)', async () => {
+    await askOn();
+    /** Raise, do something, close, let the worker look: nothing goes, and the request says why for good. */
+    const refused = async (reason: string, words: RegExp, during: (id: string) => Promise<unknown>, fields: object = {}) => {
+      const r = await raise(fields);
+      await during(r.id);
+      await close(r.id);
+      await ask();
+      expect(await all(`select not_asked, token_hash from ticket_ratings where ticket_id = $1`, [r.id]), reason).toEqual([{ not_asked: reason, token_hash: null }]);
+      expect((await see(r.id)).rating).toMatchObject({ given: null, to: null, waiting: false, problem: expect.stringMatching(words) });
+      await past(`update client_contacts set email = 'grace@kilima.co.ke', archived_at = null, is_primary = true where id = $1`, [grace]);
+      await ask();
+      expect(await send()).toEqual([]);
+      expect(await all(`select id from outbound_messages where kind = 'ticket_rating'`)).toEqual([]);
+    };
+    // The review's proof: the address changed to one's own before closing, tag and all.
+    await refused('address_changed', /email address changed after/, () => email('agent+me@duka.example'));
+    await refused('address_changed', /email address changed after/, () => email('friend@elsewhere.example'));
+    await refused('contact_changed', /names someone else/, (id) => agent.c.put(`${base}/desk/requests/${id}`, { clientId: simba, contactId: null }));
+    await refused('contact_changed', /names someone else/, (id) => agent.c.put(`${base}/desk/requests/${id}`, { contactId: grace }), { contactId: null });
+    await refused('no_address', /nobody to email/, async () => undefined, { contactId: null });
+    await refused('archived', /archived/, () => past(`update client_contacts set is_primary = false, archived_at = now() where id = $1`, [grace]));
+    // Raised for one of the company's own mailboxes, however it is written.
+    for (const own of ['agent@duka.example', 'agent+client@duka.example']) {
+      await past(`update client_contacts set email = $2 where id = $1`, [grace, own]);
+      await refused('own_people', /someone in your company/, async () => undefined);
+    }
+  });
+
+  it('calls a waiting link off when the address changes, and never sends it anywhere else (review, M1)', async () => {
+    await askOn();
+    const r = await raise();
+    await close(r.id);
+    await ask();
+    expect((await see(r.id)).rating).toMatchObject({ waiting: true, problem: null });
+    expect((await email('agent@duka.example')).status).toBe(200);
+    expect(await all(`select to_address, status, secret_sealed from outbound_messages where kind = 'ticket_rating'`)).toEqual([{ to_address: 'grace@kilima.co.ke', status: 'cancelled', secret_sealed: null }]);
+    expect(await all(`select not_asked, token_hash from ticket_ratings`)).toEqual([{ not_asked: 'address_changed', token_hash: null }]);
+    expect((await see(r.id)).rating.problem).toMatch(/changed after/);
+    await email('grace@kilima.co.ke');
+    await ask();
+    expect(await send()).toEqual([]);
+    // A reply still follows its contact, as before.
+    const other = await raise();
+    await post(other.id, 'messages', { kind: 'reply', body: 'Hello' });
+    await email('new@kilima.co.ke');
+    expect((await all(`select distinct to_address from outbound_messages where status = 'queued'`))).toEqual([{ to_address: 'new@kilima.co.ke' }]);
+  });
+
+  it('takes the address anew when the client writes through their own sign-in', async () => {
+    await askOn();
+    const r = await raise();
+    await email('grace.new@kilima.co.ke');
+    // What the portal's own function will write (PT-3). No role of the app can.
+    await kit.pg.query(`insert into ticket_messages (company_id, ticket_id, kind, body, author_portal_user_id) values ($1, $2, 'client', 'Any news?', gen_random_uuid())`, [A.companyId, r.id]);
+    await close(r.id);
+    await ask();
+    const [m] = await send();
+    expect(m!.to.address).toBe('grace.new@kilima.co.ke');
+  });
+
+  it('shows the address asked, shortened, to those who may see the contact, on the request and beside the report', async () => {
+    const { r, token } = await asked();
+    await visitor().post(`/v1/public/ratings/${token}`, { score: 5 });
+    expect((await see(r.id)).rating.to).toBe('gr…@kilima.co.ke');
+    const month = kenyaDate(new Date()).slice(0, 7);
+    const page = async () => (await agent.c.get(`${base}/desk/reports/${kilima}/${month}`)).body;
+    expect((await page()).askedAt).toEqual([{ id: r.id, number: r.number, score: 5, to: 'gr…@kilima.co.ke' }]);
+    expect(JSON.stringify((await page()).figures)).not.toContain('kilima.co.ke');
+    // Without clients:view: the score, and not where it was asked, in the database too.
+    await kit.pg.query(`delete from role_permissions where module = 'clients' and role_id = (select role_id from memberships where user_id = $1)`, [agent.id]);
+    try {
+      expect((await see(r.id)).rating).toMatchObject({ to: null, given: { score: 5 } });
+      expect((await page()).askedAt).toEqual([]);
+      expect(await asApp(kit, A.companyId, agent.id, async (q) => (await q(`select address from ticket_askers`)).rows)).toEqual([]);
+    } finally {
+      await kit.pg.query(`insert into role_permissions (company_id, role_id, module, action) select company_id, role_id, 'clients', 'view' from memberships where user_id = $1`, [agent.id]);
+    }
+    expect(await asApp(kit, B.companyId, B.userId, async (q) => (await q(`select address from ticket_askers`)).rows)).toEqual([]);
+  });
+
+  it('shows on the request why an ask failed, and tries again (review, L2)', async () => {
+    await askOn();
+    const r = await raise();
+    await close(r.id);
+    await kit.pg.exec(`create function broken_outbox() returns trigger language plpgsql as $$ begin raise exception 'secret words' using errcode = '53100'; end $$; create trigger broken_outbox before insert on outbound_messages for each row execute function broken_outbox();`);
+    try { await ask(); } finally { await kit.pg.exec(`drop trigger broken_outbox on outbound_messages; drop function broken_outbox();`); }
+    const problem = (await see(r.id)).rating.problem;
+    expect(problem).toMatch(/couldn’t be made \([A-Za-z0-9_ ]*53100\)/);
+    expect(problem).not.toContain('secret words');
+    await past(`update ticket_ratings set asked_at = now() - interval '11 minutes', expires_at = now() + interval '1 day'`);
+    await ask();
+    expect(await send()).toHaveLength(1);
+    expect((await see(r.id)).rating).toMatchObject({ problem: null, waiting: false });
+    // Held or failed on its way: the reason, to someone who can't see the outbox; nothing to someone who can't see the request.
+    for (const [set, words] of [[`status = 'held', held_reason = 'address_limit', sent_at = null`, /ten in an hour/], [`status = 'failed', held_reason = null, last_error = 'SMTP_550'`, /reply 550/], [`status = 'cancelled'`, /called off/]] as const) {
+      await past(`update outbound_messages set ${set} where kind = 'ticket_rating'`);
+      expect((await see(r.id)).rating.problem).toMatch(words);
+    }
+    const mail = (who: string) => asApp(kit, A.companyId, who, async (q) => (await q(`select status from desk_rating_email($1)`, [r.id])).rows);
+    expect([await mail(agent.id), await mail(accountant.id)]).toEqual([[{ status: 'cancelled' }], []]);
+  });
+
   it('asks one person at most once a day, however many of their requests are closed', async () => {
     await askOn();
     const [a, b] = [await raise(), await raise()];
@@ -368,6 +468,7 @@ describe('how did we do?', () => {
     await ask();
     expect(await send()).toHaveLength(1);
     await past(`update ticket_ratings set asked_at = asked_at - interval '25 hours', expires_at = expires_at - interval '25 hours'`);
+    await past(`update outbound_messages set created_at = created_at - interval '25 hours'`);
     await ask();
     expect(await send()).toHaveLength(2);
   });
@@ -405,18 +506,6 @@ describe('how did we do?', () => {
       { body: body('Click https://evil.example https://axyon.example.test/rate/[[axyon:secret]]') }, { id: (await raise()).id }, { type: 'invoice' }]) expect(await out(null, over), JSON.stringify(over)).toBe('42501');
     expect(await out(null)).toBeUndefined();
     expect(await out(null)).toBe('23505');
-  });
-
-  it('follows a contact’s new address while it waits, and is called off with its token when they are archived', async () => {
-    await askOn();
-    const r = await raise();
-    await close(r.id);
-    await ask();
-    expect((await A.c.put(`${base}/clients/${kilima}/contacts/${grace}`, { email: 'new@kilima.co.ke' })).status).toBe(200);
-    expect(await all(`select to_address, status, secret_sealed is not null as holds from outbound_messages where kind = 'ticket_rating'`)).toEqual([{ to_address: 'new@kilima.co.ke', status: 'queued', holds: true }]);
-    const archived = await refusal(() => asApp(kit, A.companyId, A.userId, (q) => q(`update client_contacts set is_primary = false, archived_at = now() where id = $1`, [grace])));
-    expect(archived).toBeNull();
-    expect(await all(`select status, secret_sealed from outbound_messages where kind = 'ticket_rating'`)).toEqual([{ status: 'cancelled', secret_sealed: null }]);
   });
 
   it('is seen by whoever sees the request, and by no other company', async () => {
@@ -479,7 +568,7 @@ describe('the monthly service report', () => {
     const { figures } = await report();
     expect(figures).toEqual({
       v: 1, month: NOV, company: 'Duka Ltd', client: 'Kilima', plan: 'Managed IT',
-      raised: 3, closed: 2, merged: 0, stillOpen: 2, reopened: 1, lowered: 1,
+      raised: 3, closed: 2, merged: 0, stillOpen: 2, own: 0, reopened: 1, lowered: 1,
       firstReply: { met: 1, missed: 1 }, resolution: { met: 1, missed: 1 }, hours: { used: 3.75, included: 10 }, ratings: { count: 2, average: 3.5 },
       requests: [
         { number: old.number, title: 'Printer jams', raisedOn: '2026-10-28', closedOn: '2026-11-03', lateReply: false, lateEnd: true },
@@ -584,6 +673,20 @@ describe('the monthly service report', () => {
     const b = await lived({ raised: '2026-11-04T08:00Z', answered: '2026-11-04T09:00Z' });
     await past(`update tickets set merged_into = $2 where id = $1`, [a.id, b.id]);
     expect((await report()).figures).toMatchObject({ plan: null, hours: null, ratings: null, closed: 1, merged: 1, stillOpen: 1, resolution: { met: 0, missed: 0 }, firstReply: { met: 2, missed: 0 } });
+  });
+
+  it('names no request staff raised about a client, and counts it only on a line that says so (review, L1)', async () => {
+    await newPlan();
+    const named = await lived({ raised: '2026-11-04T08:00Z', lateEnd: '2026-11-05T08:00Z' });
+    const own = await lived({ raised: '2026-11-06T08:00Z', lateEnd: '2026-11-07T08:00Z', client: kilima, subject: 'Chase overdue invoice' });
+    await spent(own.id, '2026-11-06', 1);
+    const { figures } = await report();
+    expect(figures).toMatchObject({ raised: 1, stillOpen: 1, own: 1, resolution: { met: 0, missed: 1 }, hours: { used: 1 }, requests: [{ number: named.number }] });
+    expect(figures.requests).toHaveLength(1);
+    expect(JSON.stringify([await report(), await list()])).not.toContain('Chase');
+    // Taking the contact off a request doesn't put its miss out of sight.
+    await agent.c.put(`${base}/desk/requests/${named.id}`, { contactId: null });
+    expect((await report()).figures).toEqual(figures);
   });
 
   it('lists a client with a plan and a quiet month, by the plan that covered them', async () => {

@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { eventWords } from '@/lib/desk';
-import { dayOfMoment, hoursWords, isMonth, lastDay, lateWords, monthName, monthShift, monthSummary, reportWords, targetWords, type MonthFigures, type ReportRequest } from '@/lib/serviceReports';
+import { askedWords, eventWords } from '@/lib/desk';
+import { dayOfMoment, hoursWords, isMonth, lastDay, lateWords, monthName, monthShift, monthSummary, ownWords, reportWords, targetWords, type MonthFigures, type ReportRequest } from '@/lib/serviceReports';
 import { layoutMonthBand } from '@/lib/viz/monthBand';
 
 // The service report's words and the month band's layout.
 
 const req = (number: string, raisedOn: string, over: Partial<ReportRequest> = {}): ReportRequest => ({ number, title: 'x', raisedOn, closedOn: null, lateReply: false, lateEnd: false, ...over });
 const figures = (over: Partial<MonthFigures> = {}): MonthFigures => ({
-  month: '2026-11', company: 'Duka', client: 'Kilima', plan: null, raised: 0, closed: 0, merged: 0, stillOpen: 0, reopened: 0, lowered: 0,
+  month: '2026-11', company: 'Duka', client: 'Kilima', plan: null, raised: 0, closed: 0, merged: 0, stillOpen: 0, own: 0, reopened: 0, lowered: 0,
   firstReply: { met: 0, missed: 0 }, resolution: { met: 0, missed: 0 }, hours: null, ratings: null, requests: [], notListed: 0, ...over,
 });
 const row = (clientId: string, requests: ReportRequest[]) => ({ clientId, figures: figures({ client: clientId, requests }) });
@@ -31,6 +31,13 @@ describe('the words', () => {
     expect([targetWords({ met: 0, missed: 0 }), targetWords({ met: 1, missed: 0 }), targetWords({ met: 4, missed: 0 }), targetWords({ met: 4, missed: 2 }), targetWords({ met: 0, missed: 1 })]).toEqual([null, 'Met', 'All 4 met', '4 of 6 met', '0 of 1 met']);
     expect([lateWords(req('1', 'x')), lateWords(req('1', 'x', { lateReply: true })), lateWords(req('1', 'x', { lateReply: true, lateEnd: true }))]).toEqual([null, 'First reply', 'First reply and resolving it']);
     expect(hoursWords({ used: 3.75, included: 10 })).toBe('3.75 of 10');
+  });
+  it('says what no other figure counts, and why someone wasn’t asked', () => {
+    expect([ownWords({ own: 2, hours: null }), ownWords({ own: 1, hours: { used: 1, included: 8 } })]).toEqual(['2, not counted in the other figures', '1, not counted in the other figures. Time on them is in the hours used']);
+    const r = { askedAt: 'then', until: '2026-12-31T00:00:00Z', given: null, to: 'gr…@kilima.co.ke', waiting: false, problem: null };
+    const at = Date.parse('2026-12-25T00:00:00Z');
+    expect([askedWords(r, String, at), askedWords({ ...r, to: null }, String, at + 9e8), askedWords({ ...r, waiting: true }, String, at), askedWords({ ...r, problem: 'Because.' }, String, at)])
+      .toEqual(['Asked then at gr…@kilima.co.ke. No answer yet.', 'Asked then. No answer came.', 'The email asking them is waiting to go.', 'Because.']);
   });
   it('names a rating and a project in a request’s history', () => {
     const e = { field: null, from: null, by: null, at: '' };

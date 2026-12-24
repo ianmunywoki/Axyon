@@ -2,6 +2,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { audit, lockCompany } from './books.js';
+import { ratingsIn } from './desk-ratings.js';
 import { assertCan, type Actor } from './permissions.js';
 import { isUuid, kenyaDate } from './validate.js';
 
@@ -12,7 +13,7 @@ import { isUuid, kenyaDate } from './validate.js';
 /** What a client is told: figures, and each request by its number and subject. No message, no note, nobody's name or time. */
 export interface MonthFigures {
   v: 1; month: string; company: string; client: string; plan: string | null;
-  raised: number; closed: number; merged: number; stillOpen: number; reopened: number; lowered: number;
+  raised: number; closed: number; merged: number; stillOpen: number; /** Raised by staff about the client, naming nobody there: in no other count. */ own: number; reopened: number; lowered: number;
   firstReply: { met: number; missed: number }; resolution: { met: number; missed: number };
   hours: { used: number; included: number } | null;
   ratings: { count: number; average: number } | null;
@@ -68,6 +69,8 @@ export async function getServiceReport(sql: Sql, deps: Deps, actor: Actor, clien
     /** Null: not a report, but the figures as they stand. `intact`: they are still what was sealed. */
     issued: asked ? { ...issue(asked), intact: asked.intact } : null,
     versions: sent.map(issue),
+    /** For staff, beside the report: which address each rating of the month was asked at. */
+    askedAt: await ratingsIn(sql, client, month),
     /** The figures have moved since the latest report, so it can be put right with a new one. */
     changed: Boolean(sent[0] && now && sent[0].seal !== now.seal),
     /** The mark of the figures as they stand: sent back when issuing, so that what is issued is what was read. */

@@ -71,8 +71,8 @@ export interface RequestDetail {
   messages: RequestMessage[];
   events: RequestEvent[];
   time: RequestTime;
-  /** What the client said when asked how it went. Null: they haven’t been asked. */
-  rating: { askedAt: string; until: string; given: { score: number; comment: string | null; at: string } | null } | null;
+  /** What the client said when asked how it went. Null: they haven’t been asked. `to`: the address asked, shortened, for someone who may see the contact. `problem`: why no link reached them. */
+  rating: { askedAt: string; until: string; given: { score: number; comment: string | null; at: string } | null; to: string | null; waiting: boolean; problem: string | null } | null;
   /** The statuses it can go to next, for someone who may move it. */
   moves: RequestStatus[];
   can: { answer: boolean; edit: boolean; removeMessages: boolean; /** The request names someone who can be emailed. */ email: boolean; openClient: boolean };
@@ -210,4 +210,11 @@ export function textParts(text: string): TextPart[] {
     plain(piece.slice(address.length));
   }
   return parts;
+}
+
+/** Where a request's rating stands, when there is no answer. */
+export function askedWords(r: NonNullable<RequestDetail['rating']>, when: (iso: string) => string, now: number): string {
+  if (r.problem) return r.problem;
+  if (r.waiting) return 'The email asking them is waiting to go.';
+  return `Asked ${when(r.askedAt)}${r.to ? ` at ${r.to}` : ''}. ${Date.parse(r.until) > now ? 'No answer yet.' : 'No answer came.'}`;
 }

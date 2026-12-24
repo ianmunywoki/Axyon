@@ -18,7 +18,7 @@ import { useCompany } from '@/components/Shell';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
 import { type Attachment, type AttachmentList, MAX_PER_POST, prepareFile, problemText, uploadFile, viewable } from '@/lib/attachments';
-import { eventWords, mailWords, moveWords, PRIORITY_WORDS, SCORE_WORDS, STATUS_WORDS, textParts, timingWords, type RequestDetail, type RequestList, type RequestMessage, type RequestStatus } from '@/lib/desk';
+import { askedWords, eventWords, mailWords, moveWords, PRIORITY_WORDS, SCORE_WORDS, STATUS_WORDS, textParts, timingWords, type RequestDetail, type RequestList, type RequestMessage, type RequestStatus } from '@/lib/desk';
 import { useApi } from '@/lib/useApi';
 
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -192,7 +192,8 @@ export default function RequestPage() {
               {rating && (
                 <div><dt>How the client says it went</dt>
                   <dd>
-                    {rating.given ? `${SCORE_WORDS[rating.given.score]} (${rating.given.score} of 5), ${when(rating.given.at)}` : Date.parse(rating.until) > Date.now() ? `Asked ${when(rating.askedAt)}. No answer yet.` : `Asked ${when(rating.askedAt)}. No answer came.`}
+                    {rating.given ? `${SCORE_WORDS[rating.given.score]} (${rating.given.score} of 5), ${when(rating.given.at)}` : askedWords(rating, when, Date.now())}
+                    {rating.given && rating.to && <span className="small muted" style={{ display: 'block' }}>Asked at {rating.to}</span>}
                     {rating.given?.comment && <PlainText text={rating.given.comment} />}
                   </dd>
                 </div>
