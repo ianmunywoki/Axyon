@@ -100,7 +100,7 @@ const PLANS = `
 /** Hours, targets and plans, as set now. */
 export async function getDeskSetup(sql: Sql, deps: Deps, actor: Actor) {
   assertCan(actor, 'desk', 'view');
-  const { rows: [s] } = await sql.query<{ opens: (number | null)[]; closes: (number | null)[]; auto_close_days: number }>(`select opens, closes, auto_close_days from desk_settings`);
+  const { rows: [s] } = await sql.query<{ opens: (number | null)[]; closes: (number | null)[]; auto_close_days: number }>(`select to_jsonb(opens) as opens, to_jsonb(closes) as closes, auto_close_days from desk_settings`);
   const { rows: targets } = await sql.query<TargetRow>(`select plan_id, priority, first_response_minutes, resolution_minutes from desk_targets`);
   const { rows: plans } = await sql.query<PlanRow>(`${PLANS} order by p.status, lower(c.name), p.starts_on desc, p.id limit 500`);
   const today = kenyaDate(deps.now());

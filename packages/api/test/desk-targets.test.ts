@@ -84,7 +84,8 @@ describe('what is promised', () => {
 
   it('follows the company’s own hours and targets, then a plan’s, and not one that has ended or not begun', async () => {
     const week = [null, null, null, null, null, { opens: 540, closes: 1020 }, { opens: 540, closes: 1020 }];
-    expect((await A.c.put(`${base}/desk/settings`, { hours: week, autoCloseDays: 3 })).status).toBe(200);
+    expect((await A.c.put(`${base}/desk/settings`, { hours: week, autoCloseDays: 3 })).body).toMatchObject({ hours: week, autoCloseDays: 3 });
+    expect((await setup(agent)).hours).toEqual(week);
     const mine = { ...STARTING_TARGETS, normal: { firstReply: 45, resolve: 90 } };
     expect((await A.c.put(`${base}/desk/targets`, { targets: mine })).body.targets).toEqual(mine);
     const a = await row((await raise({ clientId: kilima })).id);

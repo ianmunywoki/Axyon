@@ -96,7 +96,7 @@ const SELECT = `
          t.contact_id, k.name as contact_name, k.job_title as contact_job, k.email as contact_email, k.phone as contact_phone,
          (k.archived_at is null and mail_address_ok(k.email)) as emails,
          t.assignee_id, a.display_name as assignee_name, t.group_name, t.category, t.created_by, r.display_name as raised_by,
-         t.merged_into, m.number as merged_number, now() as at, h.opens, h.closes, t.plan_id, t.first_response_minutes, t.resolution_minutes,
+         t.merged_into, m.number as merged_number, now() as at, to_jsonb(h.opens) as opens, to_jsonb(h.closes) as closes, t.plan_id, t.first_response_minutes, t.resolution_minutes,
          t.first_response_due, t.resolution_due, t.paused_minutes, t.paused_since, t.breached_response, t.breached_resolution, t.opened_at, t.first_responded_at, t.resolved_at, t.closed_at
     from tickets t
     cross join lateral desk_hours(t.company_id) h
