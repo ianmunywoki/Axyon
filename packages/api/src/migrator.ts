@@ -17,7 +17,17 @@ import { migrations as migrationSources } from '@axyon/db';
 export const MIGRATIONS_TABLE = 'axyon_schema_migrations';
 /** Session-level advisory lock taken for the whole run. */
 const LOCK_KEY_SQL = `hashtextextended('axyon:schema-migrations', 0)`;
-const NAME = /^\d{4}_[a-z0-9_]+\.sql$/;
+/**
+ * Four digits, then a short name. One lower-case letter may follow the digits (0029a_ledger_guard.sql)
+ * for a migration that has to run between two numbers already given out; it sorts after the plain
+ * number and before the next one, in JavaScript, in the shell and in every database collation that
+ * matters here, because the comparison is settled by the digits or by "_" against a letter.
+ */
+const NAME = /^\d{4}[a-z]?_[a-z0-9_]+\.sql$/;
+/** The part that must be unique: 0029 and 0029a are two different numbers. */
+const numberOf = (name: string) => name.slice(0, name.indexOf('_'));
+/** By code unit, like packages/db's readdir().sort() and planMigrations' own comparisons, whatever the process's locale. */
+const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
 export interface MigrationFile {
   name: string;
@@ -48,13 +58,13 @@ export function checksum(sql: string): string {
 /** The migration files shipped with this build, in order, with their checksums. */
 export function loadMigrations(source: { name: string; sql: string }[] = migrationSources()): MigrationFile[] {
   const files = source.map((m) => {
-    if (!NAME.test(m.name)) throw new Error(`Migration file name "${m.name}" must look like 0009_short_name.sql`);
+    if (!NAME.test(m.name)) throw new Error(`Migration file name "${m.name}" must look like 0009_short_name.sql (or 0009a_short_name.sql)`);
     return { name: m.name, sql: m.sql, checksum: checksum(m.sql) };
   });
-  const numbers = files.map((f) => f.name.slice(0, 4));
+  const numbers = files.map((f) => numberOf(f.name));
   const repeated = numbers.filter((n, i) => numbers.indexOf(n) !== i);
   if (repeated.length) throw new Error(`Two migration files share the number ${repeated.join(', ')}`);
-  return [...files].sort((a, b) => a.name.localeCompare(b.name));
+  return [...files].sort(byName);
 }
 
 // ------------------------------------------------------------------ plan
@@ -71,6 +81,22 @@ export interface SchemaPlan {
   outOfOrder: string[];
 }
 
+/**
+ * The one way a migration goes in after a later number: it is named here, with every later
+ * migration it was written to follow. 0030_w2_ground.sql, 0031_messages_out.sql and
+ * 0044_desk_tickets.sql merged before 0029a_ledger_guard.sql did, so a database can hold them
+ * without it. They touch nothing in common with it (0030 adds a journal source type by its
+ * constraint, which 0029a never re-creates, and 0029a refuses that type until a rule is added for
+ * it; 0031 is outgoing mail and notices; 0044 is the help desk and its own grants), so
+ * either order ends in the same schema: tested in upgrade-backfill. A database with any other
+ * later migration and no 0029a is still refused. Nothing is added to this list once 0029a has merged.
+ */
+const MAY_FOLLOW: Record<string, readonly string[]> = { '0029a_ledger_guard.sql': ['0030_w2_ground.sql', '0031_messages_out.sql', '0044_desk_tickets.sql'] };
+function mayFollow(name: string, applied: Set<string>): boolean {
+  const later = MAY_FOLLOW[name];
+  return later !== undefined && [...applied].filter((a) => a > name).every((a) => later.includes(a));
+}
+
 export function planMigrations(files: MigrationFile[], applied: AppliedMigration[]): SchemaPlan {
   const byName = new Map(files.map((f) => [f.name, f]));
   const done = new Set(applied.map((a) => a.name));
@@ -80,7 +106,7 @@ export function planMigrations(files: MigrationFile[], applied: AppliedMigration
   const unknown = applied.filter((a) => !byName.has(a.name)).map((a) => a.name).sort();
   const pending = files.filter((f) => !done.has(f.name));
   const newest = [...done].sort().at(-1);
-  const outOfOrder = newest ? pending.filter((f) => f.name < newest).map((f) => f.name) : [];
+  const outOfOrder = newest ? pending.filter((f) => f.name < newest && !mayFollow(f.name, done)).map((f) => f.name) : [];
   return { applied, pending, changed, unknown, outOfOrder };
 }
 

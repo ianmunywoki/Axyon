@@ -1,6 +1,7 @@
 'use client';
 
 import { Coins, Plus, X } from 'lucide-react';
+import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
@@ -167,7 +168,12 @@ export default function PettyCashPage() {
             {box.toTopUp > 0 ? <>, so a top-up of <span className="figure">{formatMoney(box.toTopUp)}</span> fills it again.</> : '.'}
             {lastCount && <> Last counted {formatDate(lastCount.date)}: {lastCount.difference === 0 ? 'it matched the books' : `${formatMoney(Math.abs(lastCount.difference))} ${lastCount.difference < 0 ? 'short' : 'over'}`}.</>}
           </p>
-          <p className="small muted">Vouchers above {formatMoney(box.approvalThreshold)} need someone else’s approval.{boxes.length === 1 && can('pettycash:create') && <> <button className="link-btn" onClick={() => setSheet('box')}>Add another box</button></>}</p>
+          {/* The limit is one of the co-signed approval limits (23 Dec 2026): changed in Settings, by two people. */}
+          <p className="small muted">
+            Vouchers above {formatMoney(box.approvalThreshold)} need someone else’s approval.
+            {(can('controls:edit') || can('controls:approve')) && <> <Link href={`/c/${companyId}/settings/limits`}>Change this limit</Link> in Settings: one person proposes, another co-signs.</>}
+            {boxes.length === 1 && can('pettycash:create') && <> <button className="link-btn" onClick={() => setSheet('box')}>Add another box</button></>}
+          </p>
 
           <FloatLine box={box} today={todayIso()} linked={linked} onPick={setPick} onShowVoucher={(v) => setSheet({ voucher: v })}
             topUp={can('pettycash:create') ? () => setSheet('topup') : null} />
@@ -268,7 +274,6 @@ export default function PettyCashPage() {
             </div>
           )}
 
-          {can('pettycash:admin') && <ThresholdForm companyId={companyId} value={box.approvalThreshold} onSaved={(t) => refresh(`Vouchers above ${formatMoney(t)} now need approval.`)} />}
         </>
       )}
 
@@ -535,29 +540,5 @@ function RejectSheet({ companyId, voucher, onClose, onDone }: { companyId: strin
       <label className="field"><span className="label">Why</span><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} minLength={3} required /></label>
       <Buttons busy={s.busy} label="Turn down" onClose={onClose} />
     </Sheet>
-  );
-}
-
-function ThresholdForm({ companyId, value, onSaved }: { companyId: string; value: number; onSaved: (t: number) => void }) {
-  const [amount, setAmount] = useState((value / 100).toFixed(0));
-  const s = useSubmit();
-  return (
-    <form className="card row" style={{ flexWrap: 'wrap' }} onSubmit={(e) => {
-      e.preventDefault();
-      const cents = amount.trim() === '0' ? 0 : parseMoney(amount);
-      if (cents === null) return s.setError('Enter an amount.');
-      void s.run(async () => {
-        const r = await api<{ approvalThreshold: number }>(`/v1/companies/${companyId}/petty-cash/policy`, { method: 'PUT', body: { approvalThreshold: cents } });
-        onSaved(r.approvalThreshold);
-      });
-    }}>
-      <label className="row" style={{ flex: 1, minWidth: 260 }}>
-        <span className="small">Vouchers above KES</span>
-        <input className="input mono" style={{ width: 120 }} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} aria-label="Approval limit in KES" />
-        <span className="small">need someone else’s approval.</span>
-      </label>
-      <button className="btn" disabled={s.busy}>Save</button>
-      <ErrorNote message={s.error} />
-    </form>
   );
 }
