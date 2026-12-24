@@ -62,7 +62,7 @@ export const insertAt = (text: string, start: number, end: number, insert: strin
 
 // --------------------------------------------------------- an article's text
 
-export type Inline = { kind: 'text'; text: string } | { kind: 'code'; text: string } | { kind: 'link'; text: string; href: string } | { kind: 'strong' | 'em'; parts: Inline[] };
+export type Inline = { kind: 'text'; text: string } | { kind: 'code'; text: string } | { kind: 'link'; text: string; href: string; /** The site it opens, shown after its words; null when the words are the address. */ site: string | null } | { kind: 'strong' | 'em'; parts: Inline[] };
 export type Block =
   | { kind: 'heading'; level: 2 | 3; parts: Inline[] }
   | { kind: 'text'; parts: Inline[] }
@@ -75,15 +75,12 @@ function safeHref(url: string): string | null {
   return only && rest.length === 0 && 'href' in only ? only.href : null;
 }
 /**
- * Whether a link's words name a site other than the one it opens. Every address anywhere in them counts,
- * whatever stands around it: "Sign in at https://radd.co.ke", "(radd.co.ke)", "radd.co.ke:443".
+ * A link, with the site it really opens to show beside it. Its words are never judged: they can be made to
+ * look like any address, so the site always shows, unless the words are exactly the address. In plain
+ * letters, as the browser asks for it (xn--… for others), so no look-alike letter hides in it.
  */
-function namesAnotherSite(label: string, href: string): boolean {
-  const bare = (host: string) => host.toLowerCase().replace(/^www\./, '');
-  const opens = bare(new URL(href).hostname);
-  const named = label.normalize('NFKC').replace(/[\u3002\u2024]/g, '.').match(/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu) ?? [];
-  // "2.10" and "e.g." are not sites; "192.168.1.1" is.
-  return named.some((n) => (/\.[\p{L}\p{N}_-]*\p{L}[\p{L}\p{N}_-]+$|\.[\p{N}_-]+\p{L}$/u.test(n) || /^\d+(?:\.\d+){3}$/.test(n)) && bare(n) !== opens);
+function linkTo(text: string, href: string): Inline {
+  return { kind: 'link', text, href, site: text === href && /^[!-~]+$/.test(href) ? null : new URL(href).host };
 }
 
 /**
@@ -102,7 +99,7 @@ export function inlineParts(text: string, depth = 0): Inline[] {
   };
   let plain = 0;
   const flush = (to: number) => {
-    if (to > plain) for (const p of textParts(text.slice(plain, to))) out.push('href' in p ? { kind: 'link', text: p.text, href: p.href } : { kind: 'text', text: p.text });
+    if (to > plain) for (const p of textParts(text.slice(plain, to))) out.push('href' in p ? linkTo(p.text, p.href) : { kind: 'text', text: p.text });
   };
   let i = 0;
   const take = (from: number, to: number, part: Inline) => {
@@ -137,14 +134,7 @@ export function inlineParts(text: string, depth = 0): Inline[] {
       if (end > -1 && mid - i <= 300 && end - mid <= 2000) {
         const label = text.slice(i + 1, mid);
         const href = safeHref(text.slice(mid + 2, end));
-        if (href && label.trim() && !label.includes('[')) {
-          if (!namesAnotherSite(label, href)) { take(i, end + 1, { kind: 'link', text: label, href }); continue; }
-          // The words stay words, and the link shows where it really goes.
-          flush(i);
-          out.push({ kind: 'text', text: `${label} (` }, { kind: 'link', text: href, href }, { kind: 'text', text: ')' });
-          plain = i = end + 1;
-          continue;
-        }
+        if (href && label.trim() && !label.includes('[')) { take(i, end + 1, linkTo(label, href)); continue; }
       }
     }
     i++;

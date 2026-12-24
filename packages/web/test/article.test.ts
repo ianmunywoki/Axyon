@@ -36,23 +36,33 @@ describe('an article’s text', () => {
   });
 
   it('links only to https:// addresses that are what they say', () => {
-    const link = 'title="https://radd.co.ke/a" target="_blank" rel="noopener noreferrer nofollow"';
-    expect(inner('[our site](https://radd.co.ke/a)')).toBe(`<p><a href="https://radd.co.ke/a" ${link}>our site</a></p>`);
-    expect(inner('See https://radd.co.ke/a.')).toBe(`<p>See <a href="https://radd.co.ke/a" ${link}>https://radd.co.ke/a</a>.</p>`);
-    expect(inner('[radd.co.ke](https://radd.co.ke/a)')).toContain('<a href="https://radd.co.ke/a"');
+    const a = (words: string) => `<a href="https://radd.co.ke/a" title="https://radd.co.ke/a" target="_blank" rel="noopener noreferrer nofollow"><bdi>${words}</bdi></a>`;
+    const site = '<bdi class="article-site"> (radd.co.ke)</bdi>';
+    expect(inner('[our site](https://radd.co.ke/a)')).toBe(`<p>${a('our site')}${site}</p>`);
+    expect(inner('See https://radd.co.ke/a.')).toBe(`<p>See ${a('https://radd.co.ke/a')}.</p>`);
+    expect(inner('[https://radd.co.ke/a](https://radd.co.ke/a)')).toBe(`<p>${a('https://radd.co.ke/a')}</p>`);
+    expect(inner('**[radd.co.ke](https://radd.co.ke/a)**')).toBe(`<p><strong>${a('radd.co.ke')}${site}</strong></p>`);
     for (const t of [
       '[x](javascript:alert(1))', '[x](data:text/html,hi)', '[x](http://radd.co.ke)', '[x](//radd.co.ke)', '[x](https://radd.co.ke@evil.example)', '[x](https://localhost)', '[x](JAVASCRIPT:alert(1))',
       '[x](https://radd.co.ke" onclick="alert(1))', '[x]( https://radd.co.ke)',
     ]) expect(articleBlocks(t).flatMap((b) => ('parts' in b ? b.parts : [])).filter((p) => p.kind === 'link' && p.text === 'x'), t).toEqual([]);
-    // Words that name one site and open another.
+  });
+
+  it('always shows the site a link opens, whatever its words look like (review, Low 1)', () => {
+    const invisible = ['\u200C', '\u200D', '\u034F', '\uFE0F', '\u{E0001}'].map((c) => `radd${c}.co${c}.ke`);
     for (const label of ['radd.co.ke', 'https://radd.co.ke', 'www.radd.co.ke', 'radd.co.ke/pay', 'radd.co.ke.', '(radd.co.ke)', 'radd.co.ke:443', 'Sign in at https://radd.co.ke', 'evil.example or radd.co.ke',
-      'info@radd.co.ke', 'RADD．co．ke', 'radd。co。ke', 'рadd.co.ke', '192.168.1.1', 'http://radd.co.ke']) {
-      // The words are only words, and the link shows where it goes.
-      expect(inlineParts(`[${label}](https://evil.example/x)`), label).toEqual([{ kind: 'text', text: `${label} (` }, { kind: 'link', text: 'https://evil.example/x', href: 'https://evil.example/x' }, { kind: 'text', text: ')' }]);
+      'info@radd.co.ke', 'RADD．co．ke', 'radd。co。ke', 'рadd.co.ke', '192.168.1.1', 'http://radd.co.ke', ...invisible, 'radd·co·ke', 'radd\uA4F8co\uA4F8ke', 'radd\u2027co\u2027ke', 'our site (radd.co.ke)',
+      'our site', 'Version 2.10', 'evil.example', 'https://evil.example', 'https://evil.example/x ', 'https://evil.example/x\u200C']) {
+      expect(inlineParts(`[${label}](https://evil.example/x)`), label).toEqual([{ kind: 'link', text: label, href: 'https://evil.example/x', site: 'evil.example' }]);
     }
-    for (const label of ['our site', 'Version 2.10', 'e.g. this', 'evil.example', 'www.evil.example', 'https://evil.example/x', 'Read it. Then call', '10.30 a.m.']) {
-      expect(inlineParts(`[${label}](https://evil.example/x)`), label).toEqual([{ kind: 'link', text: label, href: 'https://evil.example/x' }]);
+    expect(inlineParts('[https://evil.example/x](https://evil.example/x)')).toEqual([{ kind: 'link', text: 'https://evil.example/x', href: 'https://evil.example/x', site: null }]);
+    // Letters of another alphabet in the address itself: shown as the browser asks for it, written out or not.
+    const cyrillic = 'https://р\u0430dd.co.ke/x';
+    for (const t of [`[radd](${cyrillic})`, `[${cyrillic}](${cyrillic})`, cyrillic]) {
+      const [p] = inlineParts(t);
+      expect(p, t).toMatchObject({ kind: 'link', site: expect.stringMatching(/^xn--[a-z0-9-]+\.co\.ke$/) });
     }
+    expect(inlineParts('[x](https://evil.example:8443/x)')).toMatchObject([{ site: 'evil.example:8443' }]);
   });
 
   it('reads fifty thousand awkward characters quickly', () => {

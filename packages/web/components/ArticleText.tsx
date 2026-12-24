@@ -7,7 +7,13 @@ const inline = (parts: Inline[]): React.ReactNode[] => parts.map((p, i) => {
     case 'strong': return <strong key={i}>{inline(p.parts)}</strong>;
     case 'em': return <em key={i}>{inline(p.parts)}</em>;
     case 'code': return <code key={i}>{p.text}</code>;
-    case 'link': return <a key={i} href={p.href} title={p.href} target="_blank" rel="noopener noreferrer nofollow">{p.text}</a>;
+    case 'link': return (
+      // The words keep their direction to themselves, so they can't move the site after them.
+      <Fragment key={i}>
+        <a href={p.href} title={p.href} target="_blank" rel="noopener noreferrer nofollow"><bdi>{p.text}</bdi></a>
+        {p.site && <bdi className="article-site">{` (${p.site})`}</bdi>}
+      </Fragment>
+    );
     default: return <Fragment key={i}>{p.text}</Fragment>;
   }
 });

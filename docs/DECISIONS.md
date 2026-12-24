@@ -2060,7 +2060,7 @@ No role's grants change: 0044 gave the `desk` grants already.
 - **Whoever may write or publish may take an article down.** Taking wrong words away should be quick.
 - **Two writers at once**: the second to save is told, and nothing is written over.
 - **A shared reply stays shared.** Its writer can't take it from the others; someone with `desk:edit` can remove it.
-- **An article's text is a small set of marks**: headings, lists, steps, bold, italic, code, and `https://` links. The web app turns them into React elements; HTML is shown as the characters typed. When a link's words name another site, wherever in them, they stay plain words and the link beside them shows the address it opens. **No pictures yet**: files hang on eleven kinds of record, and an article isn't one.
+- **An article's text is a small set of marks**: headings, lists, steps, bold, italic, code, and `https://` links. The web app turns them into React elements; HTML is shown as the characters typed. Every link shows the site it really opens after its words, as in "our site (radd.co.ke)", unless the words are exactly the address. **No pictures yet**: files hang on eleven kinds of record, and an article isn't one.
 - **Three names are filled in, on the server**: `{{client.name}}`, `{{ticket.number}}`, `{{my.name}}`. Any other double curly brackets are refused by the API and the database. A name there is none of stays marked, and neither the reply box nor the API sends it.
 - **Opens are counted by day, never by person.** The picture shows 13 weeks (91 days) where section 4.6 says 90 days, so that every bar is a whole week. The design's `opens` column is this table's sum.
 - **Limits**, in the API and the database: 200 saved replies for each person (1,000 ever made, counting removed ones, which are kept), 60 versions an hour. In the API: 30 counted opens a minute.
@@ -2075,7 +2075,7 @@ New: `desk-knowledge.test.ts` (24: each rule through the API and, as the app rol
 
 One independent review of `6f61afe` (24 Dec 2026): Critical 0, High 0, Medium 0, Low 4, "fit to merge". All four are fixed on the branch, 0049 included (not merged yet), each with a test:
 
-- **Low 1.** A link's words could still name another site ("radd.co.ke.", "Sign in at https://radd.co.ke"). Every address in the words is now looked at, and one that differs shows the real address. Shown, not refused at saving: the writer sees it in the preview and has no error to work out.
+- **Low 1.** A link's words could still name another site ("radd.co.ke.", "Sign in at https://radd.co.ke"). A rule that looked for addresses in the words was tried, and invisible characters got past it (fix check at `817e29b`), so the words are no longer judged at all: the real site always shows, in plain letters (`xn--…` for other alphabets).
 - **Low 2.** The API refuses a reply with a name still to be filled in.
 - **Low 3.** Removed saved replies count toward a limit of 1,000 made by one person.
 - **Low 4.** An article and its versions are read in one statement, so a reader gets a whole answer while someone publishes. The test reproduces the fault on the old code.
