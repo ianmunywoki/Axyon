@@ -1876,3 +1876,148 @@ The fix check of 9fc9c29 found five more, each fixed with its input as a test an
 - FX-3 must decide on USD rounding. If it books with `matchReceipt` as it stands, up to one dollar short counts as paid in full there and as a part payment here.
 - Check every assumed wording against RADD's samples in G2-15, and add each real shape (names and numbers replaced) to the tests.
 - The "What arrived?" field on Money in still has its own small search (`packages/web/lib/moneyIn.ts`). The design wants it on this engine.
+## 2026-12-23 · SD-1 help desk tickets
+
+The first part of the Help desk (design, section 4). Migration 0044. On screen the module is "Help desk" and a ticket is a "request". Built first on `axyon/desk-tickets-pre`, then carried to `axyon/desk-tickets-2`, on W2-00 as reviewed (54920e5), checked there line by line against section 4, and moved to `axyon/desk-tickets` on main (755bb21) once W2-00 had merged. The click-through knows the new pages. What that check changed is under "The check against section 4".
+
+### The plan (written before the code)
+
+**Tables** (each with `company_id`, row-level security forced, composite keys, no `DELETE`, `TRUNCATE` refused)
+
+| Table | What the app role may do |
+| --- | --- |
+| `desk_counters` | Nothing directly: the last number of each year, moved up by the trigger that numbers a request |
+| `tickets` | Read in scope. Insert the columns a person fills in. Update subject, priority, status, assignee, group, category, client, contact, `merged_into` |
+| `ticket_messages` | Read in scope. Insert `reply` and `note`. Update `removed_at` and `removed_by`, once |
+| `ticket_events` | Read in scope. Rows come from triggers alone |
+
+The columns SD-2, SD-4 and the portal will fill (due times, breach flags, `paused_minutes`, `escalation_level`, `plan_id`, `project_id`, `created_by_portal_user`) are made now with **no grant**: nobody can set them by any path.
+
+**Scope, in the policy**: `desk:view`, or assigned to me, or raised by me. Messages, events and files ask the request, so they follow it.
+
+**Guards** (each also stops direct SQL)
+- `guard_ticket`: raising needs `desk:create`, as oneself, source `staff`; changing needs `desk:edit`; so does choosing an assignee, who must be an active person of the company. Naming a client needs `clients:view`. The client and contact must not be archived; the contact is the client's (composite key).
+- `keep_ticket`, for every writer: the number, the database's own times, the fixed table of status moves, and nothing changed once closed. 30 requests an hour for each member.
+- `guard_ticket_message`: `desk:create`, or the assignee; the author is the current person; kinds `client` and `system` refused; a closed request takes none. Removing needs `desk:edit`; the text is never changed.
+- `record_ticket_events` writes the events; `guard_ticket_event` refuses a row that no trigger wrote.
+- A first `reply` moves `new` to `open` and stamps `first_responded_at`, by trigger.
+
+**Status moves**: new → open, waiting, resolved, closed · open → waiting, resolved, closed · waiting → open, resolved, closed · resolved → open, closed · closed is final.
+
+**Files**: the foreign keys on `attachments`, and the ticket lines in the three `attachment_parent_*` functions, whose bodies W2-00 left for this part. No policy and no other function is re-created.
+
+| File on | See | Add | Remove |
+| --- | --- | --- | --- |
+| Request | whoever sees it | `desk:create` or the assignee, until closed | whoever added it, or `desk:edit` |
+| Message | whoever sees the request, unless removed | its author, until closed; five each | whoever added it, or `desk:edit` |
+
+Once the request is closed, only `desk:edit` removes a file.
+
+**Grants**: Support agent (new) `desk:view`, `create`, `edit`, `clients:view`; Project manager `desk:view`; Owner all. Insert-only backfill.
+
+**Routes** (under `/v1/companies/:companyId/desk`)
+
+| Route | Check |
+| --- | --- |
+| `GET /requests`, `GET /requests/:id`, `GET /mine` | member; the policy decides which |
+| `POST /requests` | `desk:create` (`desk:edit` with an assignee, `clients:view` with a client) |
+| `PUT /requests/:id`, `POST /requests/:id/status`, `/assign`, `/merge` | `desk:edit` |
+| `POST /requests/:id/messages` | `desk:create`, or the assignee |
+| `POST /requests/:id/messages/:messageId/remove` | `desk:edit` |
+| `GET /people` (who can be assigned) | `desk:edit` |
+| `GET`, `POST /attachments` with `on` = ticket, ticket_message | as the table above |
+
+### What was built
+
+- **Requests**: raise, assign, change, move along, merge and close them, with a number (TKT-2026-0001) for each company and year.
+- **The conversation**: replies to the client and staff notes, kept apart by a tinted ground and the words "Staff only". A removed message keeps its place, author and time, and loses its words and files.
+- **What has happened**: every move, assignment, edit, merge and removal, written by the database.
+- **Files** on a request and on each message, in the same card, viewer and command-bar search as everywhere else, under the same three limits.
+- **Pages**: Help desk (the list, with the clock line), a request, and New request. In the rail and the command bar for those who may open them. Someone without `desk:view` who has a request of their own sees "My requests".
+- **The `desk` area** in Settings › Roles, and the Support agent role in every company.
+- **Sample data**: twelve requests from the twelve sample clients, from two hours to a month old, in every status, added once.
+
+### Decided while building
+
+- **The database gives the number, not the API.** The trigger that saves a request takes it, so no statement can choose, skip or repeat one, and a request that fails gives its number back. The API also takes the company's lock, as the design says. The year is Nairobi's.
+- **All times are the database's.** Nobody can backdate a request or a reply, which the targets (SD-2) will be measured against.
+- **Closed is final.** Nothing is written, added or changed after it, except that `desk:edit` can still remove a message or a file. Resolved can be reopened. The page says so before closing.
+- **What was asked never changes.** The subject can be corrected, and the old one stays in the history. The description can't be edited at all.
+- **Whoever a request is assigned to can answer it**, write notes and add files, whatever their role. Changing its status, assignee or details needs `desk:edit`. Whoever only raised one reads it.
+- **An assignee sees the client's and contact's names.** The contact's job title, email and phone need `clients:view`.
+- **A reply or a note must be chosen**; the API has no default, because a note sent as a reply can't be taken back.
+- **Merging closes one request and points it to the other.** Messages are not moved, so nothing one person wrote turns up in another's thread. Both must be the same client's.
+- **Files on a message are added after it is saved**, by its author. No drafts, so `guard_attachment_update` did not need to change.
+- **A file on the request itself is for staff.** The portal (PT-2, PT-3) must show only files on `reply` and `client` messages.
+- **The clock line shows time since opened**: solid once answered, hollow until then. No red until there are targets to miss.
+- **The list answers 403** to someone with neither `desk:view` nor a request of their own. A single request that isn't theirs is always 404.
+
+### The check against section 4
+
+- **A bug, fixed.** If a request was moved along before anyone had replied, its first reply was refused when it came from an assignee without `desk:edit` (an Employee): the database took timing that first reply for a change of their own. It is allowed now, and nothing else is. Tested from each status, and with plain SQL.
+- **All five `desk` grants are offered to roles**, and the duty pair `publish-own-articles` (watch) is in, as 4.3 says. The first build had left out `approve`, `admin` and the pair.
+- **The Support agent's words are 4.3's own**: "Answers clients' requests and keeps the help articles. No money."
+- **A page opened by address by someone who may not use it says so, and shows nothing else.** New request used to show them its form, and the list its filters.
+- **The first build didn't typecheck**, though its notes said so: Settings › Roles had no name for the help desk. It has one now.
+- **The pages were looked at**, which they had not been. Put right: cramped table rows, labels touching on the clock line on a phone, a client named twice when its contact has no name of their own, an unstyled Details box, no title on a refused request, and a total that didn't say why it differed from the sentence above it.
+- A merge into a request the reader can't see now says "another request".
+
+### Email and notices (added once W2-01 was on main)
+
+- **Two emails**, through `queueMessage` alone: `ticket_received` when a request that names a contact is raised, and `ticket_reply` with each reply. To the contact's own address; none if they have no usable one or are archived. A reply is saved whether or not its email can go, and the page says which.
+- **Writing it is the permission.** `message_kinds` still names no grant for either kind. `guard_outbound_message` (re-created here from 0031, one condition added) lets a person queue the email of the request or reply they have written in the same transaction, so an assignee without `desk:create` can, and can send nothing else.
+- **The database works out the message** (`desk_mail_for`) and takes only that: address, name, subject, text, related record, once. This holds for the owner and system work too (`guard_desk_mail`). The words are therefore in two places, `mail/layouts.ts` and 0044, and `desk-mail.test.ts` fails if they differ.
+- **A staff note has no email to queue**: `desk_mail_for` reads kind `reply` alone.
+- **Removing a reply calls off its email** if it hasn't gone (`cancel_removed_reply_mail`, which runs with its owner's rights and reads no message). The owner can't resend it.
+- **Files don't go with a reply.** Axyon sends plain text only.
+- **A notice**, `request_assigned`, to whoever is given a request, with its number alone and never to oneself. The database takes it only in the transaction that gives them the request.
+- W2-01's own tests used `ticket_received` as their stand-in kind; they use `statement` now.
+
+### Review and fixes
+
+One independent security review of `7907378` (23 Dec 2026): Critical 0, High 0, Medium 0, Low 8, "merge as is". Fixed in `0044` itself, each with a test:
+
+- **L2.** The counter of requests is readable only with `desk:create` or `desk:view`.
+- **L3 and L5.** The app role can't name the id of a request or a message; the database gives it. So no insert can use up a number, or tell whether an id exists in another company.
+- **L4.** The one change allowed without `desk:edit` is allowed only until the first reply is timed. After that not even `updated_at` moves.
+- **L6.** A removed message's words leave `ticket_messages` for `ticket_removed_words`, which no role of the app can read. They are kept as the record of what was removed. A closed request keeps its files, but for `desk:edit`.
+- **L7.** Characters that turn text round or hide in it are taken out by the API and refused by the database. The joiners that emoji and some scripts need stay. Typed text on the help desk's pages keeps its direction to itself.
+- **L8.** 20 replies and notes a minute for each person in a company, in the same limiter as uploads and reports.
+- **L1** (a right to make temporary tables, which `bootstrap.sql` takes away and nothing checks) is about the whole base, not this part. Theo has it as a change of its own; it is not in this one.
+
+### Different from the design, section 4
+
+- `ticket_events` also has the kinds `raised`, `edited` (with the field) and `message_removed`: the brief asks for every edit to be recorded.
+- `paused_minutes` is not counted yet. The status events hold the exact times, so SD-2 can work it out for older requests too.
+- `project_id` is on the table but nobody can set it until SD-4 uses it.
+
+### Tests
+
+New: `desk.test.ts` (23: every move allowed and refused, each refusal also as the app role with plain SQL, another company, the Employee's scope, notes searched for in every table and every other answer), `desk.race.test.ts` (5, real PostgreSQL only), the web's `desk.test.ts` (7). Extended: the access matrix, `upgrade-backfill.test.ts` (0044 adds exactly its own grants), `roles.test.ts` (the five `desk` grants and their duty pair), `sample-data.test.ts`, the web's access and attachments tests. In `w2-ground.test.ts`, tickets are no longer an example of a record that takes no files. The access matrix's set-up has 60 seconds instead of 10.
+
+Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tests: all 16 passed on PostgreSQL 16 with UTF-8. `desk-mail.test.ts` (9) is new, and runs as an ordinary database owner. Typecheck, build and gitleaks pass.
+
+### For Ian
+
+- **Two grants ahead of their use.** The role editor offers "Publish help articles to clients" and "Set working hours, reply targets and support plans", and the Support agent "keeps the help articles". Section 4 sets these words and grants now, and SD-2 and SD-3 build what they are for. The code's own older rule is to offer only grants already in use. I followed section 4. Until then `approve` does nothing, and `admin`, as in every area, includes the four others.
+- **Which status may follow which.** Section 4 asks for a fixed table and doesn't give it. The one built is under "Status moves" above.
+- **An event for every edit.** Section 4 lists the kinds of event without edits; the brief asks for them, so there are three more kinds (above).
+
+- **W2-D8, a Support agent role**: built, as recommended. It sees clients and their people, and no money.
+- **A closed request can't be reopened.** Resolve is the step to use while the client may still answer. Say if you want closing to be undoable.
+- **Who asked is emailed whatever they are ticked to get.** Someone named on a request is told it was received and gets each reply, even if "Requests" isn't ticked for them on the client's page. That tick is still read by nothing. Say if it should decide.
+- **The emails invite no answer.** Axyon can't read incoming mail, so what a client writes back goes to the company's reply address, not to the request.
+
+### Not verified
+
+- The pages were opened in Chrome only, at 1440 and 390 wide, from a production build with sample data: the list, New request and a request, as the Owner (dark mode too), Support agent, Project manager, Employee and HR. Not in Safari or Firefox, or on a real phone. No file was added and no message sent by hand in the browser; the tests do both through the API.
+- PostgreSQL 17 has not run this. The race tests passed on a scratch PostgreSQL 16; the rest ran on PGlite.
+
+### Still to do
+
+- **The page gate** on `axyon/click-fixes-2`. When both are on main, `REFUSED` in `lib/access.ts` needs words for `helpDesk` and `newRequest` (its test says so). The list belongs in `SPEAKS_FOR_ITSELF`: it asks the API each time, so a request assigned since the app was opened still shows. The check in New request can then go.
+- **Home's news** (`services/events.ts`, same branch) lists events by area and grant. The help desk writes nothing to `activity_events`, and a test holds it to that. A part that starts to must register `desk` there with `desk:view`.
+- **PT-1**, when clients can open their requests: `ticket_received` and `ticket_reply` then carry a link, so `desk_mail_for` and the layouts change together; and the assignee is told when the client writes.
+- **SD-2**: working hours, targets, plans, escalation, Home items, red on the clock line, closing resolved requests by themselves. **SD-3**: canned replies and articles. **SD-4**: time, ratings, the monthly report.
+- **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
+- A client's requests on the client's own page.

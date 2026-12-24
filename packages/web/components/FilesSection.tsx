@@ -108,7 +108,7 @@ export function FilesSection({ companyId, on, list, loadError, onChange, here, d
         <p className="small muted" style={{ margin: 0 }}>Loading files…</p>
       ) : files.length === 0 ? (
         <p className="small muted" style={{ margin: 0 }}>
-          No files yet.{canAdd ? ` Drop screenshots, documents or emails here to add them to ${here}${direct ? '' : ', or add them to a comment or note'}.` : ''}
+          No files yet.{canAdd ? ` Drop screenshots, documents or emails here to add them to ${here}${direct ? '' : `, or add them to a ${on.on === 'ticket' ? 'reply' : 'comment'} or note`}.` : ''}
         </p>
       ) : (
         <div className="table-wrap files-table" style={{ boxShadow: 'none' }}>
