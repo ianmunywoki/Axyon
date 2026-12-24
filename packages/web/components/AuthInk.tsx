@@ -74,6 +74,10 @@ function Sheet({ sheet }: { sheet: (typeof SHEETS)[number] }) {
   );
 }
 
+function Band({ className }: { className: string }) {
+  return <div className={`auth-echo ${className}`}><i className="arc" /><i className="leg leg-l" /><i className="leg leg-r" /></div>;
+}
+
 export function AuthInk() {
   return (
     <>
@@ -83,7 +87,11 @@ export function AuthInk() {
           <div className="auth-light auth-light-1" />
           <div className="auth-light auth-light-2" />
           <div className="auth-breath" />
-          <div className="auth-echo"><i className="arc" /><i className="leg leg-l" /><i className="leg leg-r" /></div>
+          <div className="auth-lamp" />
+          <div className="auth-bands">
+            <Band className="auth-echo-beat" />
+            <Band className="auth-echo-ripple" />
+          </div>
         </div>
         <div className="auth-sheets">
           <svg width={0} height={0} focusable="false" style={{ position: 'absolute' }}>

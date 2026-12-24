@@ -61,8 +61,9 @@ html:has(.auth), html:has(.auth) body { background: #080d2b; }
 .auth-light { position: absolute; left: -19px; top: 385px; width: 900px; height: 900px; border-radius: 50%; }
 .auth-light-1 { background: radial-gradient(closest-side, rgba(200, 210, 255, 0.62) 0, rgba(150, 168, 255, 0.36) 36%, rgba(125, 147, 255, 0) 100%); transform: translate(-400px, -140px); }
 .auth-light-2 { background: radial-gradient(closest-side, rgba(150, 168, 255, 0.55) 0, rgba(93, 116, 240, 0.28) 40%, rgba(45, 75, 216, 0) 100%); transform: translate(740px, -60px); }
-.auth-breath { position: absolute; left: 101px; top: 585px; width: 660px; height: 660px; border-radius: 50%; background: radial-gradient(closest-side, rgba(232, 237, 255, 0.95) 0, rgba(232, 237, 255, 0.55) 38%, rgba(232, 237, 255, 0) 100%); opacity: 0.3; }
-.auth-echo { display: none; } /* a ripple's own light: only auth-motion.css shows it */
+.auth-breath, .auth-lamp { position: absolute; left: 101px; top: 585px; width: 660px; height: 660px; border-radius: 50%; background: radial-gradient(closest-side, rgba(232, 237, 255, 0.95) 0, rgba(232, 237, 255, 0.55) 38%, rgba(232, 237, 255, 0) 100%); opacity: 0.3; }
+.auth-lamp { display: none; } /* moving only */
+.auth-bands { display: none; } /* the light that travels: only auth-motion.css shows it */
 .auth-sheets, .auth-sheet, .auth-page { position: absolute; display: block; }
 .auth-sheets { inset: 0; }
 .auth-page { left: 0; top: 0; }

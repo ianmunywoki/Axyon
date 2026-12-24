@@ -1597,7 +1597,12 @@ Ian chose the design for the pages before the app, "Ink and Echo" with the motio
 - **The security policy is unchanged.** There is no library and no outside request.
 - Styles are in `app/auth.css` (layout, colours, still) and `app/auth-motion.css`. The old frame's rules left `globals.css`.
 
+- **The lines light outwards from the mark** (Ian, 24 Dec 2026, 08:15): as in the first motion, "Calm", with its own values. When the X and the dot are done, the mark takes a breath of light and one band of light leaves it, ring after ring; then every five seconds. The light is under the ink, so it shows through each ring wherever the ring has drifted.
+
 **Where the design did not say, the closest choice**
+- The lamp that crosses under the mark is dimmed from 0.5 to 0.2, so the outward light leads.
+- The outward light fades out before the card. In Calm it also reached the rings above and beside it; Ian asked for nothing beside the form.
+- One band of light at a time. If a field takes focus or Continue is pressed while an echo is at the mark, only the sheets give. Later than that, the old echo fades, the ripple goes out, and the next echo waits for it.
 - In a big window the picture grows and the form keeps its size. The reference enlarges the whole page, which would work against a visitor who zooms in.
 - Up to 900px wide (the reference says 760px) the page takes the phone layout, as before: the words and the card no longer fit side by side.
 - In a window up to 800px tall, the words under the mark sit 12 to 20px higher, for a margin at the foot.

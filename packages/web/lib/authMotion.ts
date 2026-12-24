@@ -12,6 +12,23 @@
 /** At most one ripple in this time (ms). */
 export const RIPPLE_GAP = 1600;
 
+/** The echo that leaves the mark by itself (auth-motion.css): the first after START, then one every BEAT (ms). */
+export const START = 1300;
+export const BEAT = 5000;
+/** A ripple's band of light: when it leaves after the press, and how long it travels (ms). */
+const LEAVES = 140;
+const TRAVELS = 2100;
+/** How long an echo already on its way takes to make room for it (ms). */
+const FADES = 300;
+
+/**
+ * May a ripple send its own light, `now` ms into the echo's animation? Not while an echo is about to
+ * leave or is still at the mark: the two would add up to a flash. The echo is then the light.
+ */
+export function mayShine(now: number): boolean {
+  return now >= START && (now - START) % BEAT >= 1500;
+}
+
 /** The band of light a ripple sends out, by equal steps. */
 const BAND: Keyframe[] = ([
   [0.2, 0], [0.2505, 0.667], [0.3137, 0.8], [0.393, 0.8], [0.4922, 0.8], [0.6164, 0.667],
@@ -55,7 +72,9 @@ export function startAuthMotion(frame: HTMLElement): () => void {
   const mouse = window.matchMedia('(hover: hover) and (pointer: fine)');
   // The mark first, then outwards.
   const sheets = [...frame.querySelectorAll<SVGElement>('.auth-sheet')].reverse();
-  const band = frame.querySelector<HTMLElement>('.auth-echo');
+  const echo = frame.querySelector<HTMLElement>('.auth-echo-beat');
+  const breath = frame.querySelector<HTMLElement>('.auth-breath');
+  const band = frame.querySelector<HTMLElement>('.auth-echo-ripple');
   const stage = frame.querySelector<HTMLElement>('.auth-stage');
   let last = -Infinity;
   let waiting = 0;
@@ -65,7 +84,15 @@ export function startAuthMotion(frame: HTMLElement): () => void {
     if (still.matches || document.hidden || !band?.animate || now - last < RIPPLE_GAP) return;
     last = now;
     sheets.forEach((sheet, i) => sheet.animate(dipFrames(Number(sheet.dataset.dip)), { duration: 1200, delay: i * 95 }));
-    band.animate(BAND, { duration: 2100, delay: 140, easing: 'linear' });
+    // One band of light at a time: an echo far from the mark fades, and the next one waits for this.
+    const beats = [echo, breath].flatMap((e) => e?.getAnimations() ?? []);
+    if (!echo || !mayShine(Number(beats[0]?.currentTime ?? 0))) return;
+    const fade = echo.animate({ opacity: [getComputedStyle(echo).opacity, 0] }, { duration: FADES, fill: 'forwards' });
+    fade.onfinish = () => {
+      for (const beat of beats) beat.currentTime = START - (LEAVES + TRAVELS - FADES);
+      fade.cancel();
+    };
+    band.animate(BAND, { duration: TRAVELS, delay: LEAVES, easing: 'linear' });
   }
 
   function onPointerMove(e: PointerEvent) {

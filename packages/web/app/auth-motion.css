@@ -28,7 +28,10 @@
   }
   .auth-light-1 { transform: translate(60px, -170px); animation: auth-tilt-1 6s linear 1700ms infinite; }
   .auth-light-2 { transform: translate(430px, -90px); animation: auth-tilt-2 6s linear 1700ms infinite; }
-  .auth-breath { opacity: 0.5; will-change: transform; animation: auth-lamp 6s linear 1700ms infinite; }
+  /* The lamp crosses the mark as the sheets drift. The reference has it at 0.5, where it vied with the
+     echo for the eye; at 0.2 the echo leads. The breath stays on the mark. */
+  .auth-lamp { display: block; opacity: 0.2; will-change: transform; animation: auth-lamp 6s linear 1700ms infinite; }
+  .auth-breath { opacity: 0.12; will-change: opacity; animation: auth-breath 5s linear 1300ms infinite; }
 
   .auth-sheet {
     will-change: transform;
@@ -45,17 +48,30 @@
   .auth-mark-x { stroke-dasharray: 1.2 2; animation: auth-mark-x 800ms cubic-bezier(0.3, 0, 0.2, 1) 250ms backwards; }
   .auth-mark-dot { animation: auth-mark-in 500ms cubic-bezier(0.2, 0, 0, 1) 800ms backwards; }
 
-  /* The band of light a ripple sends out under the ink: unseen until the script plays it. */
+  /* A band of light in the shape of the A's fold, under the ink: the rings are cut in the ink, so it
+     lights each one it passes wherever that ring has drifted to. One is the echo, every five seconds;
+     the other is a ripple's, unseen until the script plays it. They fade out short of the form. */
+  .auth-bands {
+    --form-x: calc((100vw - 496px) / var(--fit));
+    position: absolute; left: 0; top: 0; display: block; width: var(--form-x); height: 1022px; overflow: hidden;
+    -webkit-mask: linear-gradient(to right, #000 calc(100% - 214px), transparent calc(100% - 59px));
+    mask: linear-gradient(to right, #000 calc(100% - 214px), transparent calc(100% - 59px));
+  }
+  @media (max-width: 900px) {
+    .auth-bands { width: 1840px; -webkit-mask: none; mask: none; }
+  }
   .auth-echo { position: absolute; left: 430.6px; top: 834.8px; width: 0; height: 0; display: block; opacity: 0; transform: scale(0.2); will-change: transform, opacity; }
   .auth-echo .arc { position: absolute; left: -493.5px; top: -493.5px; width: 987.0px; height: 987.0px; border-radius: 50%; clip-path: polygon(50% 50%, 0 12.5%, 0 0, 100% 0, 100% 12.5%); background: radial-gradient(closest-side, rgba(232, 237, 255, 0) 36.99%, rgba(232, 237, 255, 0.05) 44.55%, rgba(232, 237, 255, 0.16) 53.37%, rgba(232, 237, 255, 0.33) 62.19%, rgba(232, 237, 255, 0.56) 69.75%, rgba(232, 237, 255, 0.82) 76.05%, rgba(232, 237, 255, 1) 81.10%, rgba(232, 237, 255, 0.9) 86.14%, rgba(232, 237, 255, 0.55) 91.18%, rgba(232, 237, 255, 0.2) 95.59%, rgba(232, 237, 255, 0) 100.00%); }
   .auth-echo .leg { position: absolute; top: -202.8px; width: 311.0px; height: 1150px; transform-origin: 50% 0; }
   .auth-echo .leg-l { left: -425.9px; transform: rotate(36.87deg); background: linear-gradient(to right, rgba(232, 237, 255, 0) 0.00%, rgba(232, 237, 255, 0.2) 7.00%, rgba(232, 237, 255, 0.55) 14.00%, rgba(232, 237, 255, 0.9) 22.00%, rgba(232, 237, 255, 1) 30.00%, rgba(232, 237, 255, 0.82) 38.00%, rgba(232, 237, 255, 0.56) 48.00%, rgba(232, 237, 255, 0.33) 60.00%, rgba(232, 237, 255, 0.16) 74.00%, rgba(232, 237, 255, 0.05) 88.00%, rgba(232, 237, 255, 0) 100.00%); }
   .auth-echo .leg-r { left: 114.9px; transform: rotate(-36.87deg); background: linear-gradient(to right, rgba(232, 237, 255, 0) 0.00%, rgba(232, 237, 255, 0.05) 12.00%, rgba(232, 237, 255, 0.16) 26.00%, rgba(232, 237, 255, 0.33) 40.00%, rgba(232, 237, 255, 0.56) 52.00%, rgba(232, 237, 255, 0.82) 62.00%, rgba(232, 237, 255, 1) 70.00%, rgba(232, 237, 255, 0.9) 78.00%, rgba(232, 237, 255, 0.55) 86.00%, rgba(232, 237, 255, 0.2) 93.00%, rgba(232, 237, 255, 0) 100.00%); }
 
+  .auth-echo-beat { animation: auth-echo 5s linear 1300ms infinite; }
+
   /* The next page of the same visit (sign-in, then the code): the picture is already there, so the
      sheets and the card don't arrive a second time. The X of the mark draws itself on every page. */
   .auth[data-arrived] :is(.auth-under, .auth-sheet) { animation-duration: 0s, 6s; animation-delay: 0s, 0s; }
-  .auth[data-arrived] :is(.auth-light, .auth-breath) { animation-delay: 0s; }
+  .auth[data-arrived] :is(.auth-light, .auth-lamp) { animation-delay: 0s; }
   .auth[data-arrived] .auth-card { animation: none; }
 
   /* The mark is below the fold, under a long form on a phone: the X waits, and draws itself once the
@@ -161,6 +177,28 @@
     91.67% { transform: translate(335.0px, -90px); }
     95.83% { transform: translate(380.8px, -90px); }
     100.00% { transform: translate(430.0px, -90px); }
+  }
+  @keyframes auth-echo {
+    0.00% { transform: scale(0.2000); opacity: 0.000; }
+    7.50% { transform: scale(0.2526); opacity: 0.860; }
+    15.00% { transform: scale(0.3191); opacity: 0.860; }
+    22.50% { transform: scale(0.4031); opacity: 0.860; }
+    30.00% { transform: scale(0.5092); opacity: 0.860; }
+    37.50% { transform: scale(0.6432); opacity: 0.860; }
+    45.00% { transform: scale(0.8124); opacity: 0.860; }
+    52.50% { transform: scale(1.0262); opacity: 0.717; }
+    60.00% { transform: scale(1.2962); opacity: 0.573; }
+    67.50% { transform: scale(1.6374); opacity: 0.430; }
+    75.00% { transform: scale(2.0682); opacity: 0.287; }
+    82.50% { transform: scale(2.6125); opacity: 0.143; }
+    90.00% { transform: scale(3.3000); opacity: 0.000; }
+    100% { transform: scale(3.3); opacity: 0; }
+  }
+  @keyframes auth-breath {
+    0% { opacity: 0.12; }
+    9% { opacity: 0.6; }
+    38% { opacity: 0.12; }
+    100% { opacity: 0.12; }
   }
   @keyframes auth-lamp {
     0.00% { transform: translate(0.0px, 0px); }

@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthFrame } from '../components/AuthFrame';
-import { dipFrames, leanOf, RIPPLE_GAP, startAuthMotion } from '../lib/authMotion';
+import { BEAT, dipFrames, leanOf, mayShine, RIPPLE_GAP, START, startAuthMotion } from '../lib/authMotion';
 
 // The frame of sign-in, two-step sign-in, sign-up and invitations (Ink and Echo, Layered Ink).
 // How it looks and moves was checked in Chrome (docs/DECISIONS.md, 23 Dec 2026); here, its promises.
@@ -94,7 +94,10 @@ describe('the sign-in frame: less motion', () => {
 });
 
 /** Just enough of a browser to hear what the script listens to. */
-function fakeBrowser({ reduce = false, mouse = true, markTop = 100 } = {}) {
+function fakeBrowser({ reduce = false, mouse = true, markTop = 100, echoAt = START + 3000 } = {}) {
+  const beat = { currentTime: echoAt };
+  const breath = { currentTime: echoAt };
+  let fade: { onfinish: (() => void) | null; cancel: () => void } | undefined;
   const heard: Record<string, (e: unknown) => void> = {};
   const on = (type: string, fn: (e: unknown) => void) => { heard[type] = fn; };
   const off = (type: string) => { delete heard[type]; };
@@ -106,18 +109,21 @@ function fakeBrowser({ reduce = false, mouse = true, markTop = 100 } = {}) {
   const seen: ((entries: { isIntersecting: boolean }[]) => void)[] = [];
   class Watch { constructor(fn: (typeof seen)[number]) { seen.push(fn); } observe() {} disconnect() {} }
   vi.stubGlobal('IntersectionObserver', Watch);
-  const parts: Record<string, unknown> = { '.auth-sheet-0': { getBoundingClientRect: () => ({ top: markTop, height: 200 }) }, '.auth-echo': { animate: () => played.push('band') }, '.auth-stage': { style: { setProperty: (k: string, v: string) => style.set(k, v) } } };
+  const parts: Record<string, unknown> = { '.auth-sheet-0': { getBoundingClientRect: () => ({ top: markTop, height: 200 }) }, '.auth-echo-ripple': { animate: () => played.push('band') },
+    '.auth-echo-beat': { getAnimations: () => [beat], animate: () => { played.push('echo fades'); return (fade = { onfinish: null, cancel: () => undefined }); } },
+    '.auth-breath': { getAnimations: () => [breath] }, '.auth-stage': { style: { setProperty: (k: string, v: string) => style.set(k, v) } } };
   const doc = { hidden: false, addEventListener: on, removeEventListener: off };
   vi.stubGlobal('document', doc);
   vi.stubGlobal('window', { IntersectionObserver: Watch, innerWidth: 1000, innerHeight: 500, addEventListener: on, removeEventListener: off, matchMedia: (q: string) => ({ matches: q.includes('reduce') ? reduce : mouse }) });
   vi.stubGlobal('requestAnimationFrame', (fn: () => void) => { fn(); return 0; });
+  vi.stubGlobal('getComputedStyle', () => ({ opacity: '0.4' }));
   vi.stubGlobal('cancelAnimationFrame', () => undefined);
   const frame = {
     hasAttribute: (name: string) => attrs.has(name), setAttribute: (name: string) => { attrs.add(name); set.push(name); }, removeAttribute: (name: string) => attrs.delete(name),
     addEventListener: on, removeEventListener: off, querySelectorAll: () => sheets, querySelector: (s: string) => parts[s],
     toggleAttribute: (name: string, on: boolean) => (on ? attrs.add(name) : attrs.delete(name)),
   };
-  return { heard, played, style, attrs, set, doc, seen, stop: startAuthMotion(frame as unknown as HTMLElement) };
+  return { heard, played, style, attrs, set, doc, seen, beat, breath, endFade: () => fade?.onfinish?.(), stop: startAuthMotion(frame as unknown as HTMLElement) };
 }
 const field = { target: { matches: () => true, closest: () => null } };
 const button = { target: { matches: () => false, closest: (s: string) => (s === '.btn-primary' ? {} : null) } };
@@ -145,15 +151,38 @@ describe('the sign-in frame: motion says nothing about what is typed or how it w
   it('one ripple for a field or the main button, mark first, and no more than one at a time', () => {
     const b = fakeBrowser();
     b.heard.focusin!(field);
-    expect(b.played).toEqual(['sheet 0', 'sheet 1', 'sheet 2', 'sheet 3', 'sheet 4', 'band']);
+    expect(b.played).toEqual(['sheet 0', 'sheet 1', 'sheet 2', 'sheet 3', 'sheet 4', 'echo fades', 'band']);
     b.heard.click!(button);
-    expect(b.played).toHaveLength(6);
+    expect(b.played).toHaveLength(7);
     vi.advanceTimersByTime(RIPPLE_GAP);
     b.heard.click!(button);
-    expect(b.played).toHaveLength(12);
+    expect(b.played).toHaveLength(14);
     vi.advanceTimersByTime(RIPPLE_GAP);
     b.heard.click!(field); // a click that isn't on the button
-    expect(b.played).toHaveLength(12);
+    expect(b.played).toHaveLength(14);
+  });
+
+  it('a ripple and the echo are never both at the mark', () => {
+    expect([0, START - 1, START, START + 1499, START + BEAT, START + 2 * BEAT + 1000].map(mayShine)).toEqual(Array(6).fill(false));
+    expect([START + 1500, START + BEAT - 1, START + 2 * BEAT + 3000].map(mayShine)).toEqual([true, true, true]);
+    // The echo has only just left: it is the light, and only the sheets give.
+    const early = fakeBrowser({ echoAt: START + 200 });
+    early.heard.focusin!(field);
+    expect(early.played).toEqual(['sheet 0', 'sheet 1', 'sheet 2', 'sheet 3', 'sheet 4']);
+    // Later: the old echo fades, and the next leaves as the ripple ends (2,240 ms after the press, 300 of them gone).
+    const late = fakeBrowser();
+    late.heard.focusin!(field);
+    late.endFade();
+    expect([late.beat.currentTime, late.breath.currentTime]).toEqual([START - 1940, START - 1940]);
+    expect(mayShine(late.beat.currentTime)).toBe(false);
+  });
+
+  it('the echo leaves the mark when the X and the dot are done, every five seconds, with its breath, short of the form', () => {
+    expect(motion).toContain(`.auth-echo-beat { animation: auth-echo ${BEAT / 1000}s linear ${START}ms infinite; }`);
+    expect(motion).toContain(`animation: auth-breath ${BEAT / 1000}s linear ${START}ms infinite; }`);
+    expect(motion).toMatch(/\.auth-bands \{[^}]*overflow: hidden;[^}]*mask: linear-gradient/);
+    expect(motion).not.toMatch(/data-arrived\][^{]*(echo|breath)/);
+    expect(css).toMatch(/\.auth-bands \{ display: none; \}/);
   });
 
   it('leans with a mouse only', () => {
