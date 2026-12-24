@@ -129,18 +129,21 @@ describe('migration files', () => {
     const plan = planMigrations(loadMigrations(), loadMigrations().filter((f) => f.name <= '0029_assets.sql').map((f) => ({ name: f.name, checksum: f.checksum })));
     expect(plan.pending[0]!.name).toBe('0029a_ledger_guard.sql');
     expect(plan.outOfOrder).toEqual([]);
-    // 0030_w2_ground.sql merged first, so a database may hold it without 0029a: that one late arrival is
-    // allowed by name (MAY_FOLLOW), and planned to apply.
-    const upTo = (last: string) => loadMigrations().filter((f) => f.name <= last && f.name !== '0029a_ledger_guard.sql').map((f) => ({ name: f.name, checksum: f.checksum }));
-    const after0030 = planMigrations(loadMigrations(), upTo('0030_w2_ground.sql'));
-    expect([after0030.outOfOrder, after0030.pending[0]!.name]).toEqual([[], '0029a_ledger_guard.sql']);
-    expect(planProblems(planMigrations(loadMigrations().filter((f) => f.name < '0031'), upTo('0030_w2_ground.sql')), 'apply')).toEqual([]);
+    // 0030_w2_ground.sql and 0031_messages_out.sql merged first, so a database may hold them without 0029a:
+    // that one late arrival is allowed by name (MAY_FOLLOW), and planned to apply.
+    const known = loadMigrations().filter((f) => f.name < '0032');
+    const upTo = (last: string) => known.filter((f) => f.name <= last && f.name !== '0029a_ledger_guard.sql').map((f) => ({ name: f.name, checksum: f.checksum }));
+    for (const last of ['0030_w2_ground.sql', '0031_messages_out.sql']) {
+      const plan2 = planMigrations(known, upTo(last));
+      expect([plan2.outOfOrder, plan2.pending[0]!.name], last).toEqual([[], '0029a_ledger_guard.sql']);
+      expect(planProblems(planMigrations(known.filter((f) => f.name <= last), upTo(last)), 'apply'), last).toEqual([]);
+    }
     // After any other later number it is refused, like every out-of-order file, and so is any other lettered file.
-    const next = { name: '0031_next.sql', sql: '', checksum: 'a'.repeat(64) };
-    const late = planMigrations([...loadMigrations(), next], [...upTo('0030_w2_ground.sql'), { name: next.name, checksum: next.checksum }]);
+    const next = { name: '0032_next.sql', sql: '', checksum: 'a'.repeat(64) };
+    const late = planMigrations([...known, next], [...upTo('0031_messages_out.sql'), { name: next.name, checksum: next.checksum }]);
     expect(late.outOfOrder).toEqual(['0029a_ledger_guard.sql']);
     const other = { name: '0029b_other.sql', sql: '', checksum: 'b'.repeat(64) };
-    expect(planMigrations([...loadMigrations(), other], loadMigrations().filter((f) => f.name < '0031').map((f) => ({ name: f.name, checksum: f.checksum }))).outOfOrder).toEqual(['0029b_other.sql']);
+    expect(planMigrations([...known, other], known.map((f) => ({ name: f.name, checksum: f.checksum }))).outOfOrder).toEqual(['0029b_other.sql']);
   });
 });
 

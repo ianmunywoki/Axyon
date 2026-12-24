@@ -271,10 +271,10 @@ describe('upgrading a database that already holds companies', () => {
   }, 60_000);
 
   /**
-   * 0030 merged before 0029a did, so a database can hold 0030 and not 0029a. The runner applies
-   * 0029a there (migrator.ts, MAY_FOLLOW), and the schema ends the same as in file order.
+   * 0030 and 0031 merged before 0029a did, so a database can hold them and not 0029a. The runner
+   * applies 0029a there (migrator.ts, MAY_FOLLOW), and the schema ends the same as in file order.
    */
-  it('applies 0029a on a database that already has 0030, to the same end as in order', async () => {
+  it('applies 0029a on a database that already has 0030 and 0031, to the same end as in order', async () => {
     const shape = async (pg: PGlite) => {
       const q = async (sql: string) => (await pg.query<{ v: string }>(sql)).rows.map((r) => r.v);
       return {
@@ -300,7 +300,8 @@ describe('upgrading a database that already holds companies', () => {
       `);
       return pg;
     };
-    const files = loadMigrations().filter((f) => f.name < '0031');
+    const files = loadMigrations().filter((f) => f.name < '0032');
+    expect(files.at(-1)!.name).toBe('0031_messages_out.sql');
     const inOrder = await fresh();
     await as(inOrder, 'axyon_owner', () => applyMigrations(asClient(inOrder), { files, log: quiet }));
 
