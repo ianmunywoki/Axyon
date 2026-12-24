@@ -2323,3 +2323,59 @@ The count before and after is in pull request 70, from CI, which ran the full su
 - **SD-3** (articles) and **SD-4** (time, ratings, the monthly report: hours used against `hours_included`, and `rating_on`).
 - **Pull request 62** (Home's news and the page gate): the help desk still writes nothing to `activity_events`, so there is no event to allow there. Its `REFUSED` list needs words for `helpDesk`, `newRequest` and `settingsDesk`.
 - **PT-3**: what a client's own message does to a request that waits for them, and its clock.
+
+## 2026-12-25 · SD-4 time on requests, ratings and the monthly service report
+
+The fourth part of the Help desk (design, section 4). Migration 0061.
+
+### What was built
+
+- **Time on a request**, on its page. It is ordinary time in the request's project, so it is on the timesheet, in the project and in a time bill. The project is the support plan's, or one chosen on the request.
+- **"How did we do?"** Ten minutes or less after a request is closed, the worker (`desk.ratings`) emails whoever asked one link. The page behind it takes a score from 1 to 5 and a comment, once. The answer shows on the request. Off until someone with `desk:admin` ticks it in Settings › Help desk.
+- **Service reports**: a page for each month with the month band and a table, and a sheet for each client to print or save as a PDF. Issuing one (`desk:approve`) keeps it for good.
+- **Sample data**: a second support plan, with a project; time on one request; two ratings; one report.
+
+### Decided while building
+
+- **Whose time.** One's own, by whoever may answer the request (`desk:create`, or the assignee). Somebody else's needs `projects:edit`. Also on a closed request, since work is often written down after. The entry stays with its request and project; to move it, delete it and log it again.
+- **A Support agent can't see projects, and still logs time.** They are told the project's name and nothing else: never its budget or rates. They see their own hours; everyone's needs `projects:view`.
+- **Choosing a project** on a request needs `desk:edit` and `projects:view`, and it must be an open project of the same client.
+- **Nobody in the company can rate, or make a link.** The app's database role can't write `ticket_ratings` at all. Only the worker's role can keep a link's hash, and only the public page's function can take an answer. The token exists in the email, and sealed in the outbox until it goes. So there is no "Copy link" when email is off, unlike elsewhere: whoever could copy one could rate as the client. While email is off, nobody is asked.
+- **One nothing for every dead link**: unknown, used and expired answer the same 404. Opening the page uses nothing up, so mail scanners do no harm. Ten tries a minute for a link; the limits of the other public pages.
+- **The page shows the company's name and colour and the request's number.** Not the subject, the client or a name.
+- **Who isn't asked**: about a merged request, a request closed over three days ago, a contact without an address or with the address of someone in the company, or anyone asked in the last day.
+- **The database works out every figure** (`desk_month`), for the list, the sheet and the report. Issuing sends only the client, the month and the mark (SHA-256) of the figures on the page; if they have moved, nothing is issued. The database writes the figures into the report itself, and no role can change or delete one.
+- **A month is reported once it is over.** A correction (time logged late, say) is a new report beside the old one, never a change to it. The page says when the figures have moved since.
+- **A target counts in the month it was settled**: met when the reply went or the request closed in time, missed when it was marked missed. So a miss is always in exactly one month, however late the request is closed.
+- **Reopened requests and lowered priorities are counted in the report**, as the review of SD-2 asked, because both can win time.
+- **What the client never gets**: messages, staff notes, who worked on what or for how long, notes about time, or what was written in a rating. **Hours appear as one total, and only where the plan includes hours.** Billable or not makes no difference to it.
+- `guard_outbound_message` is untouched. `desk_mail_follow` is re-created from 0045 with one change: a message called off or held gives up its token, which 0031's own check asks for.
+- Found on the way: a test of SD-2 ("keeps the hours it was raised under") failed whenever a public holiday fell in the next days, as on 24 December. It now counts by the clock.
+
+### Different from the design, section 4
+
+- `service_reports` has a `version`. `ticket_ratings` has `expires_at`.
+- `ticket_events` can name `project` as the detail an edit changed.
+
+### Tests
+
+New: `desk-reports.test.ts` (24, as an ordinary database owner; refusals also by plain SQL), the web's `service-reports.test.ts` (6). Added to: `desk.race.test.ts` (1: eight workers ask, eight answers to one link, six people issue), the access matrix, `sample-data.test.ts`, `worker.test.ts`. The race tests passed on PostgreSQL 16. The counts are in the pull request.
+
+### For Ian
+
+- **Hours on the client's report.** The total is shown only where a plan includes hours. Say if clients without such a plan should see one too.
+- **Lowered priorities and reopenings are on the client's own copy.** It is the open choice; they could be for staff alone.
+- **Only the Owner can issue a report** until you give a role `desk:approve`, which also publishes help articles to clients.
+- **A Support agent can't log time where the client has no plan with a project.** Someone who sees projects chooses one first.
+- **Axyon doesn't send the report.** The design has no email kind for it: save it as a PDF and send it, until the portal shows it.
+
+### Not verified
+
+- Chrome only, at 1440 and 390 wide. PostgreSQL 17 has not run this. No real email was sent: the mail server in the tests is a fake.
+
+### Still to do
+
+- **The register of table guards** (pull request 81): the lines for this part are in its pull request, tried against 81 with the register's own test.
+- **Pull request 72** adds `DeskTabs.tsx` as well: keep both sets of tabs. **Pull request 62**: `REFUSED` needs words for `serviceReports`.
+- **Someone with `clients:edit` could change a contact's address to one of their own outside the company** just before a request closes, and get the link. The change is in the audit log. PT-3's rating, from the client's own sign-in, has no such gap.
+- **PT-3**: rating from the portal (`via` is ready for it), and service reports there.
