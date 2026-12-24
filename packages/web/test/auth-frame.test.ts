@@ -101,6 +101,7 @@ function fakeBrowser({ reduce = false, mouse = true, markTop = 100 } = {}) {
   const played: string[] = [];
   const style = new Map<string, string>();
   const attrs = new Set<string>();
+  const set: string[] = [];
   const sheets = [4, 3, 2, 1, 0].map((k) => ({ dataset: { dip: '0.01' }, animate: () => played.push(`sheet ${k}`) }));
   const seen: ((entries: { isIntersecting: boolean }[]) => void)[] = [];
   class Watch { constructor(fn: (typeof seen)[number]) { seen.push(fn); } observe() {} disconnect() {} }
@@ -112,11 +113,11 @@ function fakeBrowser({ reduce = false, mouse = true, markTop = 100 } = {}) {
   vi.stubGlobal('requestAnimationFrame', (fn: () => void) => { fn(); return 0; });
   vi.stubGlobal('cancelAnimationFrame', () => undefined);
   const frame = {
-    setAttribute: (name: string) => attrs.add(name), removeAttribute: (name: string) => attrs.delete(name),
+    hasAttribute: (name: string) => attrs.has(name), setAttribute: (name: string) => { attrs.add(name); set.push(name); }, removeAttribute: (name: string) => attrs.delete(name),
     addEventListener: on, removeEventListener: off, querySelectorAll: () => sheets, querySelector: (s: string) => parts[s],
-    toggleAttribute: (name: string, set: boolean) => (set ? attrs.add(name) : attrs.delete(name)),
+    toggleAttribute: (name: string, on: boolean) => (on ? attrs.add(name) : attrs.delete(name)),
   };
-  return { heard, played, style, attrs, doc, seen, stop: startAuthMotion(frame as unknown as HTMLElement) };
+  return { heard, played, style, attrs, set, doc, seen, stop: startAuthMotion(frame as unknown as HTMLElement) };
 }
 const field = { target: { matches: () => true, closest: () => null } };
 const button = { target: { matches: () => false, closest: (s: string) => (s === '.btn-primary' ? {} : null) } };
@@ -125,9 +126,9 @@ describe('the sign-in frame: motion says nothing about what is typed or how it w
   beforeEach(() => { vi.useFakeTimers({ toFake: ['performance'] }); });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-  it('listens to the pointer, focus, clicks and the tab being hidden, and to nothing else', () => {
+  it('listens to the pointer, focus, clicks and the page being hidden or brought back, and to nothing else', () => {
     const b = fakeBrowser();
-    expect(Object.keys(b.heard).sort()).toEqual(['click', 'focusin', 'pointermove', 'visibilitychange']);
+    expect(Object.keys(b.heard).sort()).toEqual(['click', 'focusin', 'pageshow', 'pointermove', 'visibilitychange']);
     b.stop();
     expect(b.heard).toEqual({});
   });
@@ -199,6 +200,12 @@ describe('the sign-in frame: motion says nothing about what is typed or how it w
     expect(below.attrs.size).toBe(1);
     below.seen[0]!([{ isIntersecting: true }]);
     expect(below.attrs.size).toBe(0);
+    const back = fakeBrowser();
+    back.heard.pageshow!({ persisted: false });
+    expect(back.set).toEqual([]);
+    back.heard.pageshow!({ persisted: true }); // Back to a page the browser kept: held, then let go, which starts it again
+    expect(back.set).toEqual(['data-mark-waits']);
+    expect(back.attrs.size).toBe(0);
   });
 
   it('a sheet comes back to where it was', () => {

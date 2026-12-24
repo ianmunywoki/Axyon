@@ -5,7 +5,7 @@
  * Everything else is CSS (app/auth-motion.css), and the page is complete without this file.
  *
  * What it must never do: say anything about what is typed, or about how a sign-in went. So it hears
- * pointer moves, focus, clicks and the tab being hidden, and nothing else: no key or input events, no
+ * pointer moves, focus, clicks, and the page being hidden or brought back, and nothing else: no key or input events, no
  * field's value, no error, no request. Focus and a press of the button come before any answer.
  */
 
@@ -88,7 +88,15 @@ export function startAuthMotion(frame: HTMLElement): () => void {
     frame.toggleAttribute('data-paused', document.hidden);
   }
 
+  // The browser kept the page and brings it back as it was left (Back from another site): draw the X again.
+  function onPageShow(e: PageTransitionEvent) {
+    if (!e.persisted || frame.hasAttribute('data-mark-waits')) return;
+    frame.setAttribute('data-mark-waits', '');
+    requestAnimationFrame(() => requestAnimationFrame(() => frame.removeAttribute('data-mark-waits')));
+  }
+
   window.addEventListener('pointermove', onPointerMove, { passive: true });
+  window.addEventListener('pageshow', onPageShow);
   frame.addEventListener('focusin', onFocusIn);
   frame.addEventListener('click', onClick);
   document.addEventListener('visibilitychange', onVisibility);
@@ -97,6 +105,7 @@ export function startAuthMotion(frame: HTMLElement): () => void {
   return () => {
     stopWaiting();
     window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pageshow', onPageShow);
     frame.removeEventListener('focusin', onFocusIn);
     frame.removeEventListener('click', onClick);
     document.removeEventListener('visibilitychange', onVisibility);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getsText } from '../lib/contacts';
 import { fileUrl, formatSize, fromHref, fromText, viewable } from '../lib/attachments';
 
 describe('attachments: how files read and where they link', () => {
@@ -25,7 +26,22 @@ describe('attachments: how files read and where they link', () => {
     expect(fromHref('c1', { type: 'activity', id: 'a1', leadId: null, dealId: 'd1', label: 'Sent it', on: 'Telemetry' })).toBe('/c/c1/pipeline/deals/d1');
     expect(fromHref('c1', { type: 'activity', id: 'a1', leadId: 'l1', dealId: null, label: 'Called', on: 'Kisima' })).toBe('/c/c1/pipeline/leads/l1');
     expect(fromHref('c1', { type: 'project', id: 'p1', label: 'Fleet' })).toBe('/c/c1/projects/p1');
+    expect(fromHref('c1', { type: 'client', id: 'k1', label: 'Kilima' })).toBe('/c/c1/clients/k1');
+    expect(fromHref('c1', { type: 'invoice', id: 'i1', label: 'INV-2026-0001' })).toBe('/c/c1/invoices/i1');
+    expect(fromHref('c1', { type: 'quote', id: 'q1', label: 'QUO-2026-0001' })).toBe('/c/c1/quotes/q1');
+    expect(fromHref('c1', { type: 'bill', id: 'b1', label: 'BILL-2026-0001' })).toBe('/c/c1/spend/bills/b1');
+    expect(fromHref('c1', { type: 'supplier', id: 's1', label: 'Paper Mills' })).toBe('/c/c1/spend/suppliers/s1');
+    expect(fromText({ type: 'invoice', id: 'i1', label: 'INV-2026-0001' })).toBe('Invoice INV-2026-0001');
+    expect(fromText({ type: 'supplier', id: 's1', label: 'Paper Mills' })).toBe('Paper Mills');
     expect(fromText({ type: 'comment', id: 'm1', taskId: 't1', label: 'Trip history', detail: null })).toBe('Comment on Trip history');
     expect(fromText({ type: 'activity', id: 'a1', leadId: null, dealId: 'd1', label: 'Sent the proposal', on: null })).toBe('Note: Sent the proposal');
+  });
+});
+
+describe('contacts: what they get, in words', () => {
+  it('lists it the way people say it', () => {
+    expect(getsText([])).toBe('Gets nothing by default');
+    expect(getsText(['tickets'])).toBe('Gets support requests');
+    expect(getsText(['statements', 'quotes', 'invoices'])).toBe('Gets quotes, invoices and statements');
   });
 });
