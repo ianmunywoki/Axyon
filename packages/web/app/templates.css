@@ -16,7 +16,7 @@
 .tpl-block > .kind { font-size: 12px; line-height: 20px; color: var(--ink-muted); padding-top: 9px; }
 .tpl-block .body { display: grid; gap: 8px; min-width: 0; }
 .tpl-block .input { width: 100%; }
-.tpl-block textarea.input { resize: none; overflow: hidden; line-height: 1.55; font-size: 14px; }
+.tpl-block textarea.input { min-height: 40px; resize: none; overflow: hidden; line-height: 1.55; font-size: 14px; }
 .tpl-block .as-heading { font-weight: 600; font-size: 16px; }
 .tpl-block .as-heading[data-level='2'] { font-size: 14px; }
 .tpl-block .under { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

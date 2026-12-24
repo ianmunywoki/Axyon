@@ -69,6 +69,7 @@ export default function TemplatePage() {
 
   const canEdit = data.canEdit && !data.archived && !old;
   const now = draft ?? { name: data.name, parts: data.blocks.map((block, i) => ({ key: -1 - i, block })) };
+  const gaps = now.parts.filter((x) => x.block.type === 'gap').length;
   const change = (parts: Keyed[]) => { setDone(null); setDraft({ name: now.name, parts }); };
   const setBlock = (i: number, block: Block) => change(now.parts.map((x, n) => (n === i ? { ...x, block } : x)));
 
@@ -114,7 +115,7 @@ export default function TemplatePage() {
       <ErrorNote message={problem ?? error} />
       {done && <div className="alert alert-success" role="status"><Check size={16} aria-hidden /><span>{done}</span></div>}
       {old && <p className="note note-info" role="status" style={{ margin: 0 }}><span>This is version {data.version}, kept as it was. <button type="button" className="link-btn" style={{ padding: 0 }} onClick={() => setVersion(null)}>Show the newest, version {data.newest}</button></span></p>}
-      {data.gaps > 0 && !old && <p className="note note-warning" style={{ margin: 0 }}>Nobody can make a document from this yet: {data.gaps === 1 ? 'one part is' : `${data.gaps} parts are`} still to write.{canEdit ? ' Change each to “Text” and write it, or take it out.' : ''}</p>}
+      {gaps > 0 && !old && <p className="note note-warning" style={{ margin: 0 }}>Nobody can make a document from this yet: {gaps === 1 ? 'one part is' : `${gaps} parts are`} still to write.{canEdit ? ' Press “Write it here” on each, or take it out.' : ''}</p>}
       {data.review === null && !old && (
         <div className="note note-warning" style={{ margin: 0, justifyContent: 'space-between', flexWrap: 'wrap' }}>
           <span style={{ flex: '1 1 320px' }}><b>{NOT_REVIEWED}.</b> Have one read this version before anyone signs it. The mark is for your team: it never prints on the document.</span>

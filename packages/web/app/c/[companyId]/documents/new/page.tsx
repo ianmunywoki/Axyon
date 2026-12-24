@@ -140,7 +140,7 @@ export default function MakeDocumentPage() {
             )}
             {t?.review === null && <span className="tag tag-warning" style={{ justifySelf: 'start' }}>{NOT_REVIEWED}</span>}
             {t && shown.map((s) => (s === 'client' && theirs ? (
-              <p key={s} className="small muted" style={{ margin: 0 }}>Client: <b style={{ color: 'var(--ink)', fontWeight: 600 }}>{theirName}</b>, from the record above or below.</p>
+              <p key={s} className="small muted" style={{ margin: 0 }}>Client: <b style={{ color: 'var(--ink)', fontWeight: 600 }}>{theirName}</b>, from the record below.</p>
             ) : (
               <label key={s} className="field"><span className="label">{WORDS[s]}</span>
                 <select className="select" required={t.from.includes(s)} value={ids[s]} onChange={(e) => change(() => setIds({ ...ids, [s]: e.target.value }))}>
