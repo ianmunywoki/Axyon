@@ -222,7 +222,7 @@ describe('the clock on a request', () => {
     expect(after.resolution_due.getTime() - before.resolution_due.getTime()).toBeLessThan(5000);
     await agent.c.put(`${base}/desk/requests/${r.id}`, { priority: 'high' });
     const high = await row(r.id);
-    // By the same clock, so a public holiday today or tomorrow doesn't count here either.
+    // Round the clock, but for public holidays: raised the evening before one, it is due after it.
     expect(Math.abs(high.resolution_due.getTime() - addWorkingMinutes(high.opened_at, 480, always).getTime())).toBeLessThan(5000);
     expect((await see(r.id)).request.timing.left).toBeGreaterThan(470);
     // One raised from now on has the new ones.
