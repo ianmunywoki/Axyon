@@ -32,6 +32,7 @@ import { registerContactRoutes } from './routes/contacts.js';
 import { registerDeskRoutes } from './routes/desk.js';
 import { registerAttachmentRoutes } from './routes/attachments.js';
 import { registerDocumentRoutes } from './routes/document-store.js';
+import { registerTemplateRoutes } from './routes/doc-templates.js';
 import { registerRoleRoutes } from './routes/roles.js';
 import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
 import { registerEtimsRoutes } from './routes/etims.js';
@@ -102,6 +103,9 @@ export const DESK_MESSAGES_PER_MINUTE = 20;
 /** Times one person may save the email settings or send themselves a test in a minute, the two together and across every company: each asks a name server, and a test a mail server. */
 export const MAIL_CHECKS_PER_MINUTE = 10;
 
+/** Documents one person may look at or make from a template in a minute, per company: each draws a PDF. */
+export const DOCUMENTS_PER_MINUTE = 20;
+
 const COMPANY_ROUTE = '/v1/companies/:companyId';
 /** Every route that takes an image upload (a PUT with a large body). */
 export const UPLOAD_ROUTES: ReadonlySet<string> = new Set(['logo', 'letterhead', 'background'].map((s) => `${COMPANY_ROUTE}/settings/${s}`));
@@ -111,7 +115,7 @@ const companyKey = (companyId: string) => (UUID.test(companyId) ? companyId.toLo
 
 /**
  * Which per-person limit a request counts against, from the route it matched (never the address as
- * typed): every upload, every report, the glimpse on its own, help desk messages, and the email settings. Null for everything else.
+ * typed): every upload, every report, the glimpse on its own, help desk messages, documents made from templates, and the email settings. Null for everything else.
  */
 function personLimit(method: string, route: string | undefined): { family: string; limit: number; message: string; everyCompany?: boolean } | null {
   if (!route?.startsWith(`${COMPANY_ROUTE}/`)) return null;
@@ -120,6 +124,9 @@ function personLimit(method: string, route: string | undefined): { family: strin
   }
   if (method === 'POST' && route === `${COMPANY_ROUTE}/desk/requests/:requestId/messages`) {
     return { family: 'dm', limit: DESK_MESSAGES_PER_MINUTE, message: 'That’s a lot of messages in one minute. Wait a minute and try again.' };
+  }
+  if (method === 'POST' && (route === `${COMPANY_ROUTE}/made-documents` || route === `${COMPANY_ROUTE}/made-documents/preview`)) {
+    return { family: 'pdf', limit: DOCUMENTS_PER_MINUTE, message: 'That’s a lot of documents in one minute. Wait a minute and try again.' };
   }
   // Only the company's owner gets further, so a limit on the person is a limit on the company too.
   if ((method === 'PUT' && route === `${COMPANY_ROUTE}/settings/email`) || (method === 'POST' && route === `${COMPANY_ROUTE}/settings/email/test`)) {
@@ -742,6 +749,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   registerCrmRoutes(app, deps, { inCompany });
   registerAttachmentRoutes(app, deps, { inCompany, fullSession, rateLimiter });
   registerDocumentRoutes(app, deps, inCompany);
+  registerTemplateRoutes(app, deps, inCompany);
 
   // ------------------------------------------------------------------ quotes
 

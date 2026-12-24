@@ -3,6 +3,7 @@ import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { COLUMN, erasedWhere, foldersOn, keptError, NEWEST, parentFor, rowsWhere, type Attachment, type KeepKind } from './attachments.js';
 import { audit } from './books.js';
+import { madeFrom } from './doc-merge.js';
 import { assertCan, type Actor } from './permissions.js';
 import { assertDate, isUuid, kenyaDate } from './validate.js';
 
@@ -161,6 +162,8 @@ export async function fileDetails(sql: Sql, actor: Actor, id: string) {
     /** Where the owner said it had ended before that day, and why. */
     pastEnds: await pastEndsOf(sql, id),
     opens: file.canSeeOpens ? await opensOf(sql, actor, id) : null,
+    /** The template it was made from, if it was. */
+    madeFrom: await madeFrom(sql, id),
     canKeep: actor.can('documents', 'admin'),
     canVersion: Boolean(parent?.canAdd) && (file.canSeeOpens || first!.mine),
     folders: parent ? (await foldersOn(sql, actor, parent)).folders : [],
