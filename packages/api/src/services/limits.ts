@@ -13,32 +13,56 @@ import { assertAmount, isUuid, optionalText } from './validate.js';
 // change applies at once and is marked, everywhere it shows, as made by one person. Every step is in
 // the audit log; the database refuses a limit that no co-signed change stands behind (migration 0024).
 
-// The same three keys in every wave-1 migration that touches them (17 Dec 2026): stock adjustments
-// (migration 0028) and what counts as an asset rather than a small item (0029).
-export const LIMIT_KEYS = ['journal', 'stock_adjustment', 'asset_capitalisation'] as const;
+// The keys, in the database's two check constraints (approval_limits and approval_limit_changes,
+// migration 0029a) and here, are exactly these seven. Wave 1 added stock adjustments (0028) and what
+// counts as an asset rather than a small item (0029). 23 Dec 2026 (AP-017): petty cash joins them,
+// and three keys are reserved for wave 2.
+export const LIMIT_KEYS = ['journal', 'stock_adjustment', 'asset_capitalisation', 'petty_cash', 'purchase_order', 'bank_charge_kept', 'fx_writeoff'] as const;
 export type LimitKey = (typeof LIMIT_KEYS)[number];
 /**
- * Axyon's starting amounts, in cents: a manual journal of KES 250,000 or more needs a second person;
- * a stock count's differences over KES 10,000 need someone other than the counter;
- * anything costing more than KES 5,000 is an asset, and the rest a small item (Ian, 17 Dec 2026).
+ * Axyon's starting amounts, in cents:
+ *   - a manual journal of KES 250,000 or more needs a second person;
+ *   - a stock count's differences over KES 10,000 need someone other than the counter;
+ *   - anything costing more than KES 5,000 is an asset, and the rest a small item (Ian, 17 Dec 2026);
+ *   - a petty cash voucher above KES 5,000 needs someone else's approval (as it has since 0015);
+ *   - wave 2, not in use yet: a bank charge of up to KES 500 kept without asking, and an exchange
+ *     difference of up to KES 5,000 written off without a second person. Purchase orders have no
+ *     starting amount yet (null): the part that switches that limit on sets one.
  */
-export const DEFAULT_LIMITS: Record<LimitKey, number> = { journal: 25_000_000, stock_adjustment: 1_000_000, asset_capitalisation: 500_000 };
+export const DEFAULT_LIMITS = {
+  journal: 25_000_000, stock_adjustment: 1_000_000, asset_capitalisation: 500_000, petty_cash: 500_000,
+  purchase_order: null, bank_charge_kept: 50_000, fx_writeoff: 500_000,
+} as const satisfies Record<LimitKey, number | null>;
+/**
+ * Keys the database takes and nothing uses yet. They are not on the Approval limits page and can't
+ * be proposed through the API (limitsInUse). The wave 2 part that first uses one takes it out of
+ * this list, and gives `purchase_order` its starting amount.
+ */
+export const RESERVED_LIMIT_KEYS: readonly LimitKey[] = ['purchase_order', 'bank_charge_kept', 'fx_writeoff'];
 /** The highest limit a company may set: KES 100 million. Zero means every journal waits for a second person. */
 const MAX_LIMIT = 10_000_000_000;
+
+/** Axyon's starting amount for a limit. A key with none yet is not in use, and asking for it is a mistake in the code. */
+export function defaultLimit(key: LimitKey): number {
+  const amount: number | null = DEFAULT_LIMITS[key];
+  if (amount === null) throw new Error(`The ${key} limit has no starting amount yet`);
+  return amount;
+}
 
 /** The company's current limit for `key`: its own, once a change has been co-signed, or Axyon's. */
 export async function approvalLimit(sql: Sql, key: LimitKey): Promise<number> {
   const { rows } = await sql.query<{ a: string }>(`select amount_minor::text as a from approval_limits where key = $1`, [key]);
-  return rows[0] ? Number(rows[0].a) : DEFAULT_LIMITS[key];
+  return rows[0] ? Number(rows[0].a) : defaultLimit(key);
 }
 
 /**
- * Limits this company has a use for: the journal limit and the asset limit (0029) always; the stock
- * adjustment limit once the company holds goods (0028).
+ * Limits this company has a use for: the journal limit, the asset limit (0029) and the petty cash
+ * limit (0029a) always; the stock adjustment limit once the company holds goods (0028). Never a
+ * reserved key.
  */
 async function limitsInUse(sql: Sql): Promise<LimitKey[]> {
   const { rows } = await sql.query<{ on: boolean }>(`select coalesce((select enabled from stock_settings), false) as on`);
-  return LIMIT_KEYS.filter((k) => k !== 'stock_adjustment' || rows[0]!.on);
+  return LIMIT_KEYS.filter((k) => !RESERVED_LIMIT_KEYS.includes(k) && (k !== 'stock_adjustment' || rows[0]!.on));
 }
 
 const canSee = (a: Actor) => a.can('controls', 'edit') || a.can('controls', 'approve') || a.can('journals', 'view') || a.can('journals', 'create');
@@ -81,8 +105,10 @@ async function otherCosigners(sql: Sql, userId: string): Promise<number> {
 export async function listLimits(sql: Sql, actor: Actor) {
   if (!canSee(actor)) throw forbidden('Your role does not allow you to see approval limits. Ask your company admin.');
   const limits = [];
-  for (const key of await limitsInUse(sql)) limits.push({ key, amount: await approvalLimit(sql, key), recommended: DEFAULT_LIMITS[key] });
-  const { rows } = await sql.query<ChangeRow>(`${CHANGE_SELECT} order by c.proposed_at desc limit 25`);
+  for (const key of await limitsInUse(sql)) limits.push({ key, amount: await approvalLimit(sql, key), recommended: defaultLimit(key) });
+  // Only limits in use: a change to a reserved key can't be written (0029a), and one that somehow exists is not shown.
+  const inUse = (await limitsInUse(sql)) as readonly string[];
+  const { rows } = await sql.query<ChangeRow>(`${CHANGE_SELECT} where c.key = any($1::text[]) order by c.proposed_at desc limit 25`, [inUse]);
   const changes = rows.map((r) => changeOut(r, actor));
   return {
     limits,
@@ -147,6 +173,7 @@ export async function decideLimitChange(sql: Sql, actor: Actor, id: string, inpu
   const note = optionalText(input.note, 300, 'Note');
   await lockCompany(sql, actor.companyId);
   const c = await changeFor(sql, id);
+  if (!((await limitsInUse(sql)) as readonly string[]).includes(c.key)) throw notFound('Limit change');
   if (c.status !== 'pending') throw conflict('ALREADY_DECIDED', 'This change has already been decided');
   if (c.proposed_by === actor.userId) throw forbidden('You proposed this change, so someone else must co-sign it.');
   // Co-signing applies the change to the limit it was proposed against; declining always works

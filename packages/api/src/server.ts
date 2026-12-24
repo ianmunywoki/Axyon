@@ -9,7 +9,7 @@ import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './te
 import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
 import { registerStandardJobs } from './jobs.js';
 import { describeWorker, startWorker, workerFromEnv } from './worker.js';
-import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectionsFromEnv, describeDatabaseUrl, schemaState, startupChecksApply } from './startup.js';
+import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectionsFromEnv, describeDatabaseUrl, schemaState, startupChecksApply, temporaryTableProblems } from './startup.js';
 
 /**
  * Production entry point.
@@ -114,6 +114,7 @@ if (checked) {
   const problems: string[] = [];
   try {
     problems.push(...(await databaseRoleProblems(pool)));
+    problems.push(...(await temporaryTableProblems(pool)));
     const schema = await schemaState(db);
     problems.push(...schema.problems);
     notes.push(...schema.notes);

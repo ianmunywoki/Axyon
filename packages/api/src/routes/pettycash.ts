@@ -6,7 +6,7 @@ import type { Session } from '../services/auth.js';
 import { claimAccounts, createClaim, decideClaim, getClaim, listClaims, payClaim } from '../services/claims.js';
 import type { Actor } from '../services/permissions.js';
 import {
-  countCash, createBox, createVoucher, custodians, decideCount, decideVoucher, getBox, getReceipt, listBoxes, setPolicy, topUp, updateBox,
+  countCash, createBox, createVoucher, custodians, decideCount, decideVoucher, getBox, getReceipt, listBoxes, topUp, updateBox,
   uploadReceipt, voidVoucher,
 } from '../services/pettycash.js';
 import { queryText } from '../services/validate.js';
@@ -35,7 +35,7 @@ export function registerPettyCashRoutes(app: FastifyInstance, deps: Deps, h: Rou
 
   app.get(`${base}/petty-cash`, async (req) => inCompany(req, (sql, actor) => listBoxes(sql, actor)));
   app.get(`${base}/petty-cash/custodians`, async (req) => inCompany(req, (sql, actor) => custodians(sql, actor)));
-  app.put(`${base}/petty-cash/policy`, async (req) => inCompany(req, (sql, actor) => setPolicy(sql, actor, body(req))));
+  // The approval limit is changed on Settings › Approval limits, co-signed (routes/roles.ts, key petty_cash).
 
   app.post(`${base}/petty-cash/boxes`, async (req, reply) => created(reply, await inCompany(req, (sql, actor) => createBox(sql, deps, actor, body(req)))));
   app.get(`${base}/petty-cash/boxes/:boxId`, async (req) => inCompany(req, (sql, actor) => getBox(sql, actor, param(req, 'boxId'))));

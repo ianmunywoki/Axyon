@@ -133,7 +133,7 @@ describe('products and stock', () => {
       expect((await o.c.get(`${base}${path}`)).status, path).toBe(403);
     }
     expect((await o.c.post(`${base}/stock/items`, { name: 'Paper' })).status).toBe(403);
-    expect((await o.c.get(`${base}/approval-limits`)).body.limits.map((l: { key: string }) => l.key)).toEqual(['journal', 'asset_capitalisation']);
+    expect((await o.c.get(`${base}/approval-limits`)).body.limits.map((l: { key: string }) => l.key)).toEqual(['journal', 'asset_capitalisation', 'petty_cash']);
     // The database refuses goods too, whatever the app does.
     await expect(asApp(o.companyId, o.userId, (q) =>
       q(`insert into catalogue_items (company_id, name, unit_price_minor, created_by, kind, inventory_account, cost_account) values ($1, 'Smuggled', 0, $2, 'stocked', '1200', '5050')`, [o.companyId, o.userId]),
