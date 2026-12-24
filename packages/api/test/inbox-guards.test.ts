@@ -319,6 +319,11 @@ describe('what a payment was for is posted, now, for the same amounts', () => {
     const small = await invoice(co, 100_000);
     const base = (o: { entry: string; channel: string }) => [randomUUID(), co.companyId, small.id, D, o.channel, 116_000, o.entry, acc.id];
     expect((await sql(acc.id, `insert into receipts (id, company_id, invoice_id, receipt_date, channel, amount_minor, withheld_income_tax_minor, withheld_vat_minor, match_kind, journal_entry_id, created_by) values ($1, $2, $3, $4, $5, $6, 0, 0, 'full', $7, $8)`, base({ entry: old, channel: 'credit' })))?.message).toMatch(new RegExp(`a credit the client had|${NOT_NOW.source}`));
+    // The same on an entry written now, so what refuses it is this part's own check of the receipt (0053).
+    expect((await as(acc.id, async (q) => {
+      await useCredit(q, acc.id, randomUUID(), small.id, 116_000, { noUse: true });
+      await q('set constraints receipts_backed immediate');
+    }))?.message).toMatch(/a credit the client had/);
     // KES 1 of money, and the rest of the invoice "kept back as tax".
     expect((await pay({ cash: 100, wht: 115_900, invoiceId: small.id }))?.message).toMatch(/not tax/);
     expect((await pay({ cash: 95_000, wht: 5_000, whvat: 16_000, invoiceId: small.id }))).toBeNull();
