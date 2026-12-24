@@ -73,16 +73,18 @@ begin
 end $$;
 
 /**
- * Does an entry touch a control account (journal_control_accounts, below) other than the ones its
- * kind of posting always uses? Money, receivables, payables and tax are what the journal rule
+ * Does an entry touch a control account other than the ones its kind of posting always uses? A
+ * control account is one of the standard ones (journal_control_accounts, below) or the ledger
+ * account of a bank or mobile money account the company added later (money_accounts, 0027). Money, receivables, payables and tax are what the journal rule
  * keeps for a second person, so no other kind of entry reaches them except in its own way: an
  * invoice touches receivables and output VAT and never the bank. PL/pgSQL for the same reason.
  */
 create or replace function journal_strays(p_entry uuid, p_allowed text[]) returns boolean
 language plpgsql stable set search_path = public, pg_temp as $$
 begin
-  return exists (select 1 from journal_lines l where l.entry_id = p_entry
-                    and l.account_code = any (journal_control_accounts()) and l.account_code <> all (p_allowed));
+  return exists (select 1 from journal_lines l where l.entry_id = p_entry and l.account_code <> all (p_allowed)
+                    and (l.account_code = any (journal_control_accounts())
+                         or exists (select 1 from money_accounts m where m.company_id = l.company_id and m.ledger_account = l.account_code)));
 end $$;
 
 /**
@@ -538,7 +540,9 @@ begin
   end if;
   if not app_is_company_owner() and (
        journal_total(e.id) >= app_journal_limit()
-       or exists (select 1 from journal_lines l where l.entry_id = e.id and l.account_code = any (journal_control_accounts()))) then
+       -- A control account: the standard ones, and any bank or mobile money account the company added
+       -- later (Ian, 17 Dec 2026, AP-014: the limit is fine "if it doesn't touch bank").
+       or journal_strays(e.id, array[]::text[])) then
     raise exception 'A journal at or above the limit, or touching a control account, waits for a second person' using errcode = '42501';
   end if;
 end $$;

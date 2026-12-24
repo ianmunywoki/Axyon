@@ -382,3 +382,29 @@ describe('the Lows that are closed here', () => {
     expect(await sql(A.userId, `update period_locks set locked_through = '2026-09-30', locked_by = $2, locked_at = now() where company_id = $1`, [A.companyId, A.userId])).toBeNull();
   });
 });
+
+describe('a bank or mobile money account added later is a control account (Ian, 17 Dec 2026, AP-014)', () => {
+  it('a journal that touches it needs a second person whatever its size, in the API and by SQL', async () => {
+    const added = await A.c.post(`${base}/money-accounts`, { kind: 'bank', name: 'Savings at KCB' });
+    expect(added.status, JSON.stringify(added.body)).toBe(201);
+    const code = added.body.ledgerAccount as string;
+    expect(['1010', '1020', '1025', '1035']).not.toContain(code);
+    // KES 100 against the new account: it waits, as a journal against the first bank account always has.
+    const j = await accountant.c.post(`${base}/journals`, { date: '2026-12-16', memo: 'Bank charge', lines: [{ account: '6100', debit: 10_000 }, { account: code, credit: 10_000 }] });
+    expect(j.body, JSON.stringify(j.body)).toMatchObject({ status: 'pending', reason: 'control_account' });
+    const direct = await attempt(accountant.id, (q) => entry(q, accountant.id, 'journal', randomUUID(), { date: '2026-12-16', lines: [['6100', 10_000, 0], [code, 0, 10_000]] }));
+    expect([direct?.code, direct?.message]).toEqual(['42501', 'A journal at or above the limit, or touching a control account, waits for a second person']);
+    // The list of accounts marks it; and no other kind of entry reaches it: an invoice that credits it is refused.
+    const listed = (await accountant.c.get(`${base}/accounts`)).body as { code: string; control: boolean }[];
+    expect(listed.find((a) => a.code === code)?.control).toBe(true);
+    const invoiceOnIt = await attempt(billing.id, async (q) => {
+      const id = randomUUID();
+      const e = await entry(q, billing.id, 'invoice', id, { date: '2026-12-16', lines: [['1100', 50_000, 0], [code, 0, 50_000]] });
+      await q(`insert into invoices (id, company_id, number, issue_date, due_date, client, lines, net_minor, vat_minor, gross_minor, journal_entry_id, created_by)
+               values ($1, $2, 'INV-2026-9901', '2026-12-16', '2026-12-16', 'Mto Water Services', '[]', 50000, 0, 50000, $3, $4)`, [id, A.companyId, e, billing.id]);
+    });
+    expect(invoiceOnIt?.code).toBe('23514');
+    // The owner posts against it alone, and a second person approves the Accountant's.
+    expect((await A.c.post(`${base}/journals/requests/${j.body.requestId}/decision`, { approve: true })).status).toBe(200);
+  });
+});
