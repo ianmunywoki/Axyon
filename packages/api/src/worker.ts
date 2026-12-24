@@ -35,7 +35,7 @@ import { ConfigError } from './tenancy.js';
 //     reaches the table or the logs.
 //
 // Jobs are listed in jobs.ts: repeating invoice drafts, the sweep of open payments, the eTIMS sender,
-// email going out, and the note that a month of depreciation is ready, each with its own definer function for "what
+// email going out, the help desk's targets, and the note that a month of depreciation is ready, each with its own definer function for "what
 // is due".
 
 /** One thing that is due: the company, and (when the job works item by item) the item's id. */
@@ -285,5 +285,5 @@ export function workerFromEnv(env: Record<string, string | undefined>): boolean 
 
 export const describeWorker = (on: boolean) =>
   on
-    ? 'Background worker: on (repeating invoice drafts every 15 minutes; open online payments re-checked every 5; eTIMS documents and email sent every minute; depreciation due noted four times a day).'
-    : 'Background worker: OFF (AXYON_WORKER=off). This process makes no repeating invoice drafts, re-checks no open online payments and sends no email, and nothing to eTIMS, by itself.';
+    ? 'Background worker: on (repeating invoice drafts every 15 minutes; open online payments re-checked every 5; eTIMS documents and email sent every minute; help desk targets watched every 5; depreciation due noted four times a day).'
+    : 'Background worker: OFF (AXYON_WORKER=off). This process makes no repeating invoice drafts, re-checks no open online payments and sends no email, and nothing to eTIMS, by itself, and nobody is told of a help desk target.';

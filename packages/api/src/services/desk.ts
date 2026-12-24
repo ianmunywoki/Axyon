@@ -2,6 +2,7 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, tooMany } from '../errors.js';
 import { audit, lockCompany } from './books.js';
+import { workingMinutesBetween, type WeekHours } from './desk-clock.js';
 import { queueMessage } from './messages.js';
 import { notify } from './notices.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -33,6 +34,8 @@ export const SUBJECT_MAX = 200;
 export const TEXT_MAX = 10_000;
 /** Requests one person may raise in an hour. */
 export const REQUESTS_PER_HOUR = 30;
+/** Replies and notes one person may write in an hour (limit_ticket_messages, 0045). */
+export const MESSAGES_PER_HOUR = 200;
 const LIST_LIMIT = 500;
 
 // ------------------------------------------------------------------- input
@@ -83,7 +86,9 @@ interface Row {
   client_id: string | null; client_name: string | null; contact_id: string | null; contact_name: string | null; contact_job: string | null;
   contact_email: string | null; contact_phone: string | null; emails: boolean | null; assignee_id: string | null; assignee_name: string | null;
   group_name: string | null; category: string | null; created_by: string | null; raised_by: string | null;
-  merged_into: string | null; merged_number: string | null; opened_at: Date; first_responded_at: Date | null; resolved_at: Date | null; closed_at: Date | null;
+  merged_into: string | null; merged_number: string | null; opens: (number | null)[]; closes: (number | null)[]; at: Date;
+  plan_id: string | null; first_response_minutes: number; resolution_minutes: number; first_response_due: Date; resolution_due: Date; paused_minutes: number; paused_since: Date | null;
+  breached_response: boolean; breached_resolution: boolean; opened_at: Date; first_responded_at: Date | null; resolved_at: Date | null; closed_at: Date | null;
 }
 
 const SELECT = `
@@ -91,7 +96,8 @@ const SELECT = `
          t.contact_id, k.name as contact_name, k.job_title as contact_job, k.email as contact_email, k.phone as contact_phone,
          (k.archived_at is null and mail_address_ok(k.email)) as emails,
          t.assignee_id, a.display_name as assignee_name, t.group_name, t.category, t.created_by, r.display_name as raised_by,
-         t.merged_into, m.number as merged_number, t.opened_at, t.first_responded_at, t.resolved_at, t.closed_at
+         t.merged_into, m.number as merged_number, now() as at, to_jsonb(t.clock_opens) as opens, to_jsonb(t.clock_closes) as closes, t.plan_id, t.first_response_minutes, t.resolution_minutes,
+         t.first_response_due, t.resolution_due, t.paused_minutes, t.paused_since, t.breached_response, t.breached_resolution, t.opened_at, t.first_responded_at, t.resolved_at, t.closed_at
     from tickets t
     left join clients c on c.id = t.client_id
     left join client_contacts k on k.id = t.contact_id
@@ -100,6 +106,36 @@ const SELECT = `
     left join tickets m on m.id = t.merged_into`;
 
 const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOString());
+
+/** A company's hours as the database keeps them, as the clock reads them. */
+export const weekOf = (opens: (number | null)[], closes: (number | null)[]): WeekHours => opens.map((o, i) => (o === null ? null : { opens: o, closes: closes[i]! }));
+
+/**
+ * How a request stands against its targets now. `next`: the first reply until there is one, then resolving
+ * it. Minutes are working minutes. Time waiting for the client, or resolved, doesn't count toward resolving.
+ * The due times and the misses are the database's (time_ticket, 0045); this only measures against them.
+ */
+function timing(r: Row) {
+  if (r.status === 'closed' || !r.resolution_due) return null;
+  const week = weekOf(r.opens, r.closes);
+  const now = new Date(r.at);
+  const reply = !r.first_responded_at;
+  const paused = !reply && r.paused_since !== null;
+  const until = paused ? new Date(r.paused_since!) : now;
+  const due = new Date(reply ? r.first_response_due : r.resolution_due);
+  const target = reply ? r.first_response_minutes : r.resolution_minutes;
+  const spent = workingMinutesBetween(new Date(r.opened_at), until, week) - (reply ? 0 : r.paused_minutes);
+  const late = paused ? r.breached_resolution : now > due;
+  return {
+    next: reply ? ('first_reply' as const) : ('resolution' as const),
+    // While it stands still the due time moves with the clock, so none is given.
+    dueAt: paused ? null : due.toISOString(),
+    /** Working minutes left; below zero, how far past. */
+    left: paused ? Math.max(0, target - spent) * (late ? 0 : 1) : late ? -Math.max(1, workingMinutesBetween(due, now, week)) : workingMinutesBetween(now, due, week),
+    used: Math.round((late ? Math.max(1.001, spent / target) : Math.min(1, Math.max(0, spent / target))) * 1000) / 1000,
+    paused, late,
+  };
+}
 
 const shape = (r: Row) => ({
   id: r.id,
@@ -118,6 +154,8 @@ const shape = (r: Row) => ({
   firstRespondedAt: iso(r.first_responded_at),
   resolvedAt: iso(r.resolved_at),
   closedAt: iso(r.closed_at),
+  timing: timing(r),
+  missed: { firstReply: r.breached_response, resolution: r.breached_resolution },
 });
 
 /** Whether this person may answer a request they can see. */
@@ -171,15 +209,36 @@ export async function assignable(sql: Sql, actor: Actor) {
   return { people: rows };
 }
 
-interface MessageRow { id: string; kind: 'reply' | 'note' | 'client' | 'system'; body: string | null; author_user_id: string | null; author: string | null; created_at: Date; removed_at: Date | null; remover: string | null }
+/** What became of an email, as its writer and the owner may see it. */
+const EMAIL_STATE: Record<string, 'waiting' | 'sent' | 'not_sent'> = { queued: 'waiting', sent: 'sent', held: 'not_sent', failed: 'not_sent', cancelled: 'not_sent' };
+
+interface MessageRow { mail_status: string | null; id: string; kind: 'reply' | 'note' | 'client' | 'system'; body: string | null; author_user_id: string | null; author: string | null; created_at: Date; removed_at: Date | null; remover: string | null }
 interface EventRow { kind: string; field: string | null; from_value: string | null; to_value: string | null; actor_id: string | null; actor: string | null; at: Date }
+
+/**
+ * The plan a request is covered by, for people who see the whole help desk. `owesLate`: the client has an
+ * invoice more than 30 days late. Staff are told, and nothing is refused (decision W2-D9). Never which one
+ * or how much: that needs invoices:view, on the client's own page.
+ */
+async function coverOf(sql: Sql, id: string) {
+  const { rows } = await sql.query<{ name: string; frequency: 'monthly' | 'quarterly' | 'yearly' | null; owes_late: boolean }>(
+    `select p.name, i.frequency,
+            exists (select 1 from invoices v
+                     where v.client_id = p.client_id and v.status in ('issued', 'part_paid') and v.due_date < (now() at time zone 'Africa/Nairobi')::date - 30
+                       and v.gross_minor - v.credited_minor > (select coalesce(sum(x.amount_minor + x.withheld_income_tax_minor + x.withheld_vat_minor), 0) from receipts x where x.invoice_id = v.id and x.reversed_at is null)) as owes_late
+       from support_plans p left join recurring_invoices i on i.id = p.recurring_invoice_id where p.id = $1::uuid`, [id]);
+  const p = rows[0];
+  return p ? { name: p.name, invoiceRepeats: p.frequency, owesLate: p.owes_late } : null;
+}
 
 /** One request with its conversation and what has happened to it. */
 export async function getRequest(sql: Sql, actor: Actor, id: string) {
   const r = await ticketRow(sql, id);
   const { rows: messages } = await sql.query<MessageRow>(
-    `select m.id, m.kind, m.body, m.author_user_id, u.display_name as author, m.created_at, m.removed_at, x.display_name as remover
+    `select m.id, m.kind, m.body, m.author_user_id, u.display_name as author, m.created_at, m.removed_at, x.display_name as remover, o.status as mail_status
        from ticket_messages m left join users u on u.id = m.author_user_id left join users x on x.id = m.removed_by
+       -- The outbox shows each person their own messages, and the owner every one.
+       left join outbound_messages o on o.kind = 'ticket_reply' and o.related_id = m.id
       where m.ticket_id = $1::uuid order by m.created_at, m.id`,
     [r.id],
   );
@@ -197,9 +256,10 @@ export async function getRequest(sql: Sql, actor: Actor, id: string) {
                  when e.field = 'contact' then (select name from client_contacts where id = e.to_value::uuid)
                  else e.to_value end as to_value
        from ticket_events e left join users u on u.id = e.actor_id
-      where e.ticket_id = $1::uuid order by e.seq`,
+      where e.ticket_id = $1::uuid order by e.at, e.seq`,
     [r.id],
   );
+  const plan = r.plan_id && actor.can('desk', 'view') ? await coverOf(sql, r.plan_id) : null;
   const canEdit = actor.can('desk', 'edit');
   const open = r.status !== 'closed';
   return {
@@ -210,6 +270,7 @@ export async function getRequest(sql: Sql, actor: Actor, id: string) {
       contact: r.contact_id
         ? { id: r.contact_id, name: r.contact_name, ...(actor.can('clients', 'view') ? { jobTitle: r.contact_job, email: r.contact_email, phone: r.contact_phone } : {}) }
         : null,
+      plan,
       // Named only to someone who can see that one too.
       mergedInto: r.merged_into ? { id: r.merged_number ? r.merged_into : null, number: r.merged_number } : null,
     },
@@ -220,6 +281,7 @@ export async function getRequest(sql: Sql, actor: Actor, id: string) {
       body: m.body,
       author: m.author_user_id ? { id: m.author_user_id, name: m.author ?? 'Someone who has left' } : null,
       at: iso(m.created_at)!,
+      email: m.mail_status ? EMAIL_STATE[m.mail_status] ?? null : null,
       removed: m.removed_at ? { at: iso(m.removed_at)!, by: m.remover ?? 'Someone who has left' } : null,
     })),
     events: events.map((e) => ({ kind: e.kind, field: e.field, from: e.from_value, to: e.to_value, by: e.actor_id ? (e.actor ?? 'Someone who has left') : null, at: iso(e.at)! })),
@@ -250,13 +312,14 @@ async function checkAssignee(sql: Sql, id: string) {
 
 // ------------------------------------------------------- email and notices
 
-/** Whether an email went into the outbox: `queued`, `held` (email is off, or a limit is reached), or null: the request names nobody with an address. */
-export type RequestMail = 'queued' | 'held' | null;
+/** Whether an email went into the outbox: `queued`, `held` (email is off, or a limit is reached), `failed` (it couldn't be written), or null: the request names nobody with an address. */
+export type RequestMail = 'queued' | 'held' | 'failed' | null;
 
 /**
  * Email a request's contact about what this person has just written: the request, or one reply. The
  * database says to whom and with what words (desk_mail_for, 0044), and takes nothing else; for a staff
- * note it has nothing to say. Needs the company's lock, which the caller already holds.
+ * note it has nothing to say. Needs the company's lock, which the caller already holds. Whatever goes
+ * wrong with the email, what was written is saved.
  */
 async function tellContact(sql: Sql, deps: Deps, kind: 'ticket_received' | 'ticket_reply', id: string): Promise<RequestMail> {
   const type = kind === 'ticket_reply' ? 'ticket_message' : 'ticket';
@@ -264,11 +327,18 @@ async function tellContact(sql: Sql, deps: Deps, kind: 'ticket_received' | 'tick
     `select to_address, to_name, number, title, author, reply from desk_mail_for($1, $2, $3::uuid)`, [kind, type, id]);
   const m = rows[0];
   if (!m) return null;
-  const { status } = await queueMessage(sql, deps, {
-    kind, to: { address: m.to_address, name: m.to_name }, related: { type, id },
-    params: { number: m.number, title: m.title, ...(kind === 'ticket_reply' ? { author: m.author!, reply: m.reply! } : {}) },
-  });
-  return status === 'held' ? 'held' : 'queued';
+  await sql.query('savepoint desk_mail');
+  try {
+    const { status } = await queueMessage(sql, deps, {
+      kind, to: { address: m.to_address, name: m.to_name }, related: { type, id },
+      params: { number: m.number, title: m.title, ...(kind === 'ticket_reply' ? { author: m.author!, reply: m.reply! } : {}) },
+    });
+    await sql.query('release savepoint desk_mail');
+    return status === 'held' ? 'held' : 'queued';
+  } catch {
+    await sql.query('rollback to savepoint desk_mail');
+    return 'failed';
+  }
 }
 
 /** Tell someone a request is now theirs. Nobody is told what they did themselves. */
@@ -423,6 +493,8 @@ export async function addMessage(sql: Sql, deps: Deps, actor: Actor, id: string,
   const body = text(input?.body, 'The message');
   if (!body) throw badRequest('INVALID_MESSAGE', 'Write something first');
   if (r.status === 'closed') throw conflict('REQUEST_CLOSED', `${r.number} is closed and takes no more messages. Raise a new request instead.`);
+  const { rows: lately } = await sql.query<{ n: number }>(`select desk_messages_lately() as n`);
+  if (lately[0]!.n >= MESSAGES_PER_HOUR) throw tooMany(`You’ve written ${MESSAGES_PER_HOUR} replies and notes in the last hour, the most one person can. Try again later.`);
   const { rows: [row] } = await sql.query<{ id: string }>(
     `insert into ticket_messages (company_id, ticket_id, kind, body, author_user_id) values ($1::uuid, $2::uuid, $3, $4, $5::uuid) returning id`,
     [actor.companyId, r.id, kind, body, actor.userId],
@@ -432,6 +504,23 @@ export async function addMessage(sql: Sql, deps: Deps, actor: Actor, id: string,
   await audit(sql, actor, kind === 'reply' ? 'request.replied' : 'request.noted', 'ticket', r.id, { number: r.number, messageId });
   const mail = kind === 'reply' && !quiet ? await tellContact(sql, deps, 'ticket_reply', messageId) : null;
   return { messageId, mail, ...(await getRequest(sql, actor, r.id)) };
+}
+
+/** Call off the email of one's own reply while it waits. The reply itself stays. */
+export async function cancelReplyMail(sql: Sql, actor: Actor, id: string, messageId: string) {
+  const r = await ticketRow(sql, id);
+  if (!isUuid(messageId)) throw notFound('That email');
+  const { rows } = await sql.query<{ id: string; status: string; sending: boolean }>(
+    `select o.id, o.status, coalesce(o.claimed_until > now(), false) as sending from outbound_messages o join ticket_messages m on m.id = o.related_id
+      where o.kind = 'ticket_reply' and m.id = $1::uuid and m.ticket_id = $2::uuid and o.created_by = $3::uuid for update of o`, [messageId, r.id, actor.userId]);
+  const o = rows[0];
+  if (!o) throw notFound('That email');
+  if (o.status === 'sent' || o.sending) throw conflict('EMAIL_GONE', 'That email has already gone.');
+  if (o.status !== 'cancelled') {
+    await sql.query(`update outbound_messages set status = 'cancelled' where id = $1::uuid`, [o.id]);
+    await audit(sql, actor, 'request.email_called_off', 'ticket', r.id, { number: r.number, messageId });
+  }
+  return getRequest(sql, actor, r.id);
 }
 
 /** Take a message out of the conversation, and its files with it. Its place, author and time stay. */

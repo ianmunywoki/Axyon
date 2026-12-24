@@ -2511,3 +2511,72 @@ New: `rate-limiter.test.ts` (9), `deploy-memory.test.ts` (7, which hold the guid
 
 - At first deployment, run the checks under "Memory" in `docs/DEPLOY.md` during a build and again after a week, and correct the sums.
 - The click-through's advice to restart the API part-way (`axyon/click-fixes-2`) is no longer needed once both are on `main`.
+## 2026-12-24 · SD-2 targets and support plans
+
+The second part of the Help desk (design, section 4). Migration 0045. Decisions W2-D9 (a client who owes late still gets help, with a word to staff) and W2-D10 (the starting targets and hours) are Ian's, approved as recommended (AP-026). The first commit fixes the five Lows from the fix check of SD-1.
+
+### What was built
+
+- **Working hours, targets and support plans**, in Settings › Help desk, for `desk:admin`. A plan ties a client to a repeating invoice and a project, with hours included and, if wanted, targets of its own. One active plan for each client; ended, never deleted.
+- **The clock.** Each request has a time its first reply is due and a time it is due to be resolved, in working time: no nights, closed days or Kenyan public holidays. Waiting for the client doesn't count toward resolving.
+- **The worker's watch** (`desk.watch`, every five minutes): tells the assignee at 75% of a target, marks a miss and tells the people with `desk:edit`, says when a request has lain unassigned for 30 working minutes, and closes what has stayed resolved. Each once.
+- **On screen**: the clock line now runs from opened to due, past due in red and no other colour. The list has a Target column and opens with the most urgent first. The request says "First reply due in 2 working hours", its plan, and whether the client has an invoice more than 30 days late. Home lists requests past their target.
+- **Sample data**: one plan, and the dozen requests stand on both sides of their targets.
+
+### Decided while building
+
+- **The database keeps the clock.** The design puts it in `services/desk-clock.ts`. That module is there, pure and table-tested, and the screens use it. But a due time written by the API could be written by any SQL the API's role runs, so `time_ticket` (a trigger) works out due times, stops and misses itself, and no role has a grant on those columns. The two clocks are held together by a test: 15 named cases and 400 picked at random.
+- **The holidays are a table** (`kenya_holidays`), the ledger's list copied, and a test compares them. When the ledger's list gains a day or a year, a migration adds it here too, or the test fails. A year without a list has no holidays, which can only make a due time earlier.
+- **A promise is kept as it was made.** New targets or plans count for requests raised, or given another priority or client, from then on. New hours count only for requests raised from then on: a request keeps the hours it was raised under.
+- **A change of priority or client counts from when the request was raised**, not from the change. So a request made urgent late may be past its target at once. This is what other help desks do. Lowering a priority does give more time; it is in the request's history, and SD-4's report should count it.
+- **A miss stays a miss**, whatever the request becomes afterwards.
+- **The clock also stands still while a request is resolved**, so one reopened after three days isn't late for those days.
+- **Each target is warned about once.** The design has one escalation level for both. A request warned about its first reply would then never be warned about being resolved, so each target has its own mark, and the level (1 warned, 2 missed) is the higher of the two.
+- **With nobody assigned, the 75% warning goes to the people with `desk:edit`.**
+- **The late-invoice word** goes to people with `desk:view`, on requests a plan covers. It never says which invoice or how much.
+- **An email still waiting follows its contact** (F1): to a new address, or nowhere if they are archived or the request now names someone else.
+- **200 replies and notes an hour for each person** in the database (F4), over the API's 20 a minute, on every request together.
+- **Whoever wrote a reply can stop its email** while it waits (F5), on the request's page.
+
+### Review and fixes
+
+One independent security review of `5d3d363` (24 Dec 2026): Critical 0, High 0, Medium 2, Low 6, "merge as is". Fixed in `0045` itself, each with a test:
+
+- **M1.** Time stood still is kept exactly, so moving a request to waiting and back many times gains only the time that really went by.
+- **M2.** Every miss is told once, whoever marked it: the worker, or a change that came first. One on a request closed since is told too.
+- **L1.** A change of priority or client first marks what was already missed.
+- **L2.** A request keeps the working hours it was raised under.
+- **L3.** Waiting email whose contact changes address joins the new address's ten an hour. What is over is held.
+- **L4.** The 200 an hour counts messages on requests the writer no longer sees. The count is one function that answers with a number.
+- **L5.** Settings › Help desk says up to which year the holidays are known, and warns from October of that year.
+- **L6, in part.** A miss is told only to people who can open the request, and the worker's index holds only the requests it may need. Left as they are: any member can read the company's hours and targets by SQL (the clock runs as whoever changes a request), and being given a request again is said again.
+
+### Different from the design, section 4
+
+- **The starting targets are not rows.** No row means the starting value (`desk_promise`), so a company that never opens the page has them, and there is nothing to add for new companies.
+- More columns on `tickets` than listed: what was promised, when 75% is reached, since when it stands still, and what has been said.
+- `rating_on` is on `desk_settings`, off, with nothing on screen until SD-4.
+
+### Tests
+
+New: `desk-clock.test.ts` (19), `desk-targets.test.ts` (22, as an ordinary database owner; every refusal also by plain SQL), `upgrade-desk-targets.test.ts` (1, 0045 over a help desk in use). Added to: `desk-mail.test.ts` (4), `desk.test.ts` (1), `desk.race.test.ts` (1: eight workers at once, six plans at once), the access matrix, `sample-data.test.ts`, the web's `desk.test.ts`.
+
+The count before and after is in pull request 70, from CI, which ran the full suite. All 17 race tests also passed here, on PostgreSQL 16 with UTF-8.
+
+### For Ian
+
+- **A late change of priority can be late at once** (above). The other choice is to count from the change.
+- **Reopening after "resolved" doesn't count the days between.** The design says only that waiting for the client doesn't count.
+- **The Support agent can't set hours, targets or plans.** Only the Owner can, until you give a role that right.
+- **2027's Idd days and the election day are not counted** until they are gazetted and added, as with the housing levy.
+
+### Not verified
+
+- Chrome only, at 1440 and 390 wide. PostgreSQL 17 runs only the race tests, in CI.
+
+### Still to do
+
+- **The holiday list for 2028** (the ledger's, and `kenya_holidays` with it), before October 2027.
+- **SD-3** (articles) and **SD-4** (time, ratings, the monthly report: hours used against `hours_included`, and `rating_on`).
+- **Pull request 62** (Home's news and the page gate): the help desk still writes nothing to `activity_events`, so there is no event to allow there. Its `REFUSED` list needs words for `helpDesk`, `newRequest` and `settingsDesk`.
+- **PT-3**: what a client's own message does to a request that waits for them, and its clock.
