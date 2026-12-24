@@ -23,8 +23,9 @@
 --                creating them here means axyon_owner never needs that power.
 --                axyon_worker (migration 0027) is the background worker's: it can read no table
 --                and may only call a few narrow functions (claim a job, finish it, one "what is
---                due" question per job, and recording what KRA returned for an eTIMS submission,
---                which SQL run as axyon_app can't do). A database made before 0027 gets it by running this
+--                due" question per job, recording what KRA returned for an eTIMS submission, and
+--                taking and recording an email it sends (0031), which SQL run as axyon_app can't
+--                do). A database made before 0027 gets it by running this
 --                file again, before that migration (docs/DEPLOY.md, Updating).
 --   axyon_api    LOGIN NOINHERIT, a member of those five and of nothing else. The API's login
 --                (DATABASE_URL). It holds no rights of its own: every query runs after SET LOCAL ROLE.

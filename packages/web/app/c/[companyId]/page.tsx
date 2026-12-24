@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronUp } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
+import { ForYou } from '@/components/ForYou';
 import { useCompany } from '@/components/Shell';
 import { PageSkeleton } from '@/components/Skeleton';
 import type { Attention, HomeData, OpenInvoice } from '@/lib/api';
@@ -336,7 +337,7 @@ function saveSnoozed(today: string, ids: Record<string, true>) {
 export default function HomePage() {
   const { companyId, me, companyName, can, look } = useCompany();
   const base = `/c/${companyId}`;
-  const { data: h, error } = useApi<HomeData>(`/v1/companies/${companyId}/home`);
+  const { data: h, error, reload } = useApi<HomeData>(`/v1/companies/${companyId}/home`);
   const [snoozed, setSnoozed] = useState<Record<string, true>>({});
   // Wide screens show every widget at once; narrower ones keep the flip-through stack.
   const wide = useMedia('(min-width: 1280px)');
@@ -414,6 +415,7 @@ export default function HomePage() {
               ),
             )}
           </div>
+          <ForYou companyId={companyId} notices={h.forYou} onChanged={reload} />
           {wide && (
             <div className="stack" style={{ gap: 10, marginTop: 10 }}>
               <h2 className="heading" style={{ fontSize: 16 }}>Recent</h2>

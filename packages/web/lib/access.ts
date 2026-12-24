@@ -73,6 +73,8 @@ export const PAGES = {
   settingsPayments: { path: '/settings/payments' },
   // The eTIMS connection is the company owner's alone (`roles:edit` is how the web knows the owner).
   settingsEtims: { path: '/settings/etims', perm: 'roles:edit' },
+  // The mail server Axyon sends through, and the log of what it sent: the owner's alone too.
+  settingsEmail: { path: '/settings/email', perm: 'roles:edit' },
   etimsQueue: { path: '/invoices/etims', perm: 'invoices:view' },
   assets: { path: '/assets', perm: 'assets:view' },
   // Making an asset starts from a bill line, so it needs sight of bills as well.

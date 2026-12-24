@@ -22,6 +22,7 @@ import { addContactSamples } from './contacts.js';
 import { addDeskSamples } from './desk.js';
 import { SeedStop, actIn, assertSeedAllowed, sampleUser, type Owner, type SeedContext } from './kit.js';
 import { addModuleSamples } from './modules.js';
+import { addNoticeSamples } from './notices.js';
 import { addRecentActivity } from './recent.js';
 import { addWave1Samples } from './wave1.js';
 
@@ -125,6 +126,7 @@ async function topUps(ctx: SeedContext, sampleCompany: boolean, opts: SeedOption
     if (await addContactSamples(ctx)) added.push('two or three people at each client');
     if (await addSalesSamples(ctx)) added.push('quotes, credit notes, certificates and an invitation');
     if (await addSpendSamples(ctx)) added.push('suppliers, bills and online payments');
+    if (await addNoticeSamples(ctx)) added.push('two notices on Home');
   }
   added.push(...(await addModuleSamples(ctx)));
   if (await addDeskSamples(ctx)) added.push('a dozen requests at the help desk');

@@ -37,6 +37,7 @@ import { registerEtimsRoutes } from './routes/etims.js';
 import { registerBankingRoutes } from './routes/banking.js';
 import { registerStockRoutes } from './routes/stock.js';
 import { registerAssetRoutes } from './routes/assets.js';
+import { registerMessageRoutes } from './routes/messages.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -97,6 +98,9 @@ export const UPLOADS_PER_MINUTE = 10;
 /** Replies and notes one person may write at the help desk in a minute, per company. */
 export const DESK_MESSAGES_PER_MINUTE = 20;
 
+/** Times one person may save the email settings or send themselves a test in a minute, the two together and across every company: each asks a name server, and a test a mail server. */
+export const MAIL_CHECKS_PER_MINUTE = 10;
+
 const COMPANY_ROUTE = '/v1/companies/:companyId';
 /** Every route that takes an image upload (a PUT with a large body). */
 export const UPLOAD_ROUTES: ReadonlySet<string> = new Set(['logo', 'letterhead', 'background'].map((s) => `${COMPANY_ROUTE}/settings/${s}`));
@@ -106,15 +110,19 @@ const companyKey = (companyId: string) => (UUID.test(companyId) ? companyId.toLo
 
 /**
  * Which per-person limit a request counts against, from the route it matched (never the address as
- * typed): every upload, every report, the glimpse on its own, and help desk messages. Null for everything else.
+ * typed): every upload, every report, the glimpse on its own, help desk messages, and the email settings. Null for everything else.
  */
-function personLimit(method: string, route: string | undefined): { family: string; limit: number; message: string } | null {
+function personLimit(method: string, route: string | undefined): { family: string; limit: number; message: string; everyCompany?: boolean } | null {
   if (!route?.startsWith(`${COMPANY_ROUTE}/`)) return null;
   if (method === 'PUT' && UPLOAD_ROUTES.has(route)) {
     return { family: 'u', limit: UPLOADS_PER_MINUTE, message: 'That’s a lot of uploads in one minute. Wait a minute and try again.' };
   }
   if (method === 'POST' && route === `${COMPANY_ROUTE}/desk/requests/:requestId/messages`) {
     return { family: 'dm', limit: DESK_MESSAGES_PER_MINUTE, message: 'That’s a lot of messages in one minute. Wait a minute and try again.' };
+  }
+  // Only the company's owner gets further, so a limit on the person is a limit on the company too.
+  if ((method === 'PUT' && route === `${COMPANY_ROUTE}/settings/email`) || (method === 'POST' && route === `${COMPANY_ROUTE}/settings/email/test`)) {
+    return { family: 'm', limit: MAIL_CHECKS_PER_MINUTE, message: 'That’s a lot of tries in one minute. Wait a minute and try again.', everyCompany: true };
   }
   // HEAD too: Fastify answers it by running the GET handler.
   if ((method === 'GET' || method === 'HEAD') && route.startsWith(`${COMPANY_ROUTE}/reports/`)) {
@@ -232,7 +240,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     if (!rule) return;
     const session = fullSession(req);
     const { companyId } = req.params as { companyId: string };
-    if (!limiter.allow(`${rule.family}:${session.userId}:${companyKey(companyId)}`, rule.limit)) {
+    if (!limiter.allow(`${rule.family}:${session.userId}:${rule.everyCompany ? '*' : companyKey(companyId)}`, rule.limit)) {
       throw new ApiError(429, 'TOO_MANY_REQUESTS', rule.message);
     }
   });
@@ -941,6 +949,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   registerBankingRoutes(app, deps, inCompany);
   registerStockRoutes(app, deps, inCompany);
   registerAssetRoutes(app, deps, inCompany);
+  // Settings › Email and the notices on Home (routes/messages.ts).
+  registerMessageRoutes(app, deps, inCompany);
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.
   app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'No such endpoint' } }));
