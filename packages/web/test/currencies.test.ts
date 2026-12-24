@@ -1,3 +1,4 @@
+import { kindOf, usedFor } from '@/lib/moneyAccounts';
 import { describe, expect, it } from 'vitest';
 import { atRate, farFromRate, impliedRate, isRate, isWeekend, kesAt, showRate } from '@/lib/currencies';
 
@@ -17,5 +18,13 @@ describe('dollars on screen', () => {
     expect(impliedRate(1000, 3)).toBe('333.3333');
     expect(isWeekend('2026-12-26')).toBe(true);
     expect(isWeekend('2026-12-24')).toBe(false);
+  });
+});
+
+describe('Settings › Money accounts', () => {
+  it('says which accounts hold dollars', () => {
+    expect(kindOf({ kind: 'bank', currency: 'USD' })).toBe('Bank account, in US dollars');
+    expect(kindOf({ kind: 'bank', currency: 'KES' })).toBe('Bank account');
+    expect(usedFor({ kind: 'bank', standard: false, currency: 'USD' })).toContain('dollars');
   });
 });

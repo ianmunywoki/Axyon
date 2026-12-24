@@ -27,7 +27,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app arrival_refs':
     'INSERT arrival_refs_guard [oneself, payments:create, payments:edit] · UPDATE (released_at released_by) arrival_refs_guard [oneself, payments:create, payments:edit] · ROWS HELD #6042ae5e',
   'axyon_app arrivals':
-    'INSERT arrivals_guard [banking:edit, oneself, payments:create, payments:edit] · UPDATE (amount_minor state client_id confirmed_by confirmed_at set_aside_reason duplicate_of reversed_by reversed_at updated_at clash_arrival_id confirm_key confirm_digest set_aside_by set_aside_at) arrivals_by [oneself, payments:create, payments:edit] + arrivals_guard [banking:edit, oneself, payments:create, payments:edit] · ROWS HELD #cd71e992',
+    'INSERT arrivals_guard [banking:edit, oneself, payments:create, payments:edit] · UPDATE (amount_minor state client_id confirmed_by confirmed_at set_aside_reason duplicate_of reversed_by reversed_at updated_at clash_arrival_id confirm_key confirm_digest set_aside_by set_aside_at) arrivals_by [oneself, payments:create, payments:edit] + arrivals_guard [banking:edit, oneself, payments:create, payments:edit] · ROWS HELD #e8f912c5',
   'axyon_app asset_categories':
     'INSERT asset_categories_add [assets:edit, oneself] · UPDATE (name method life_months rate_bp asset_account accum_account expense_account tax_class archived_at updated_at) asset_categories_change [assets:edit] · ROWS HELD #66f0ddbc',
   'axyon_app asset_custody':
@@ -64,6 +64,8 @@ export const REGISTER: Record<string, string> = {
     'UPDATE (legal_name kra_pin trading_name vat_registered address phone email website brand_manager_id payment_instructions) companies_brand_manager [oneself, owner] + companies_details [oneself, settings:edit] · ROWS HELD #6026db87',
   'axyon_app company_branding':
     'INSERT company_branding_keeper [brand keeper] · UPDATE company_branding_keeper [brand keeper] · ROWS HELD #d27a8435',
+  'axyon_app company_currencies':
+    'INSERT company_currencies_guard [oneself, owner] · UPDATE (payment_instructions default_money_account_id disabled_at) company_currencies_guard [oneself, owner] · ROWS HELD #b50e8bf8',
   'axyon_app credit_notes':
     'INSERT credit_notes_guard [invoices:edit, oneself] · UPDATE (etims_number etims_number_at etims_number_by) credit_notes_etims_number_guard [invoices:create, invoices:edit, oneself] · ROWS HELD #0173c390',
   'axyon_app crm_activities':
@@ -126,6 +128,8 @@ export const REGISTER: Record<string, string> = {
     'INSERT company_isolation [oneself, owner] · UPDATE company_isolation [oneself, owner] · ROWS HELD #69eb59b2',
   'axyon_app fixed_assets':
     'INSERT fixed_assets_guard [oneself, owner] + fixed_assets_add [assets:create] · UPDATE (tag name serial_number residual_minor location condition warranty_end insurance_end notes status disposed_on accumulated_minor depreciated_through updated_at) fixed_assets_guard [oneself, owner] + fixed_assets_change [assets:approve, assets:edit] · ROWS HELD #51058e3a',
+  'axyon_app fx_rates':
+    'INSERT fx_rates_guard [invoices:create, journals:approve, oneself, owner, payments:create] · ROWS HELD #c7dcb932',
   'axyon_app goods_receipts':
     'INSERT goods_receipts_guard [inventory:create, oneself] · ROWS HELD #fa607df6',
   'axyon_app import_batches':
@@ -137,9 +141,9 @@ export const REGISTER: Record<string, string> = {
   'axyon_app journal_entries':
     'INSERT journal_entries_source_guard [assets:approve, assets:create, assets:edit, banking:approve, bills:approve, bills:create, claims:approve, inventory:approve, inventory:create, invoices:create, invoices:edit, journals:approve, journals:create, oneself, owner, payments:create, payments:edit, payroll:approve, pettycash:approve, pettycash:create, pettycash:edit, settings:edit] · ROWS HELD #862e60b0',
   'axyon_app journal_lines':
-    'INSERT journal_lines_source_guard [assets:approve, assets:create, assets:edit, banking:approve, bills:approve, bills:create, claims:approve, inventory:approve, inventory:create, invoices:create, invoices:edit, journals:approve, journals:create, oneself, owner, payments:create, payments:edit, payroll:approve, pettycash:approve, pettycash:create, pettycash:edit, settings:edit] · ROWS HELD #ff227517',
+    'INSERT journal_lines_source_guard [assets:approve, assets:create, assets:edit, banking:approve, bills:approve, bills:create, claims:approve, inventory:approve, inventory:create, invoices:create, invoices:edit, journals:approve, journals:create, oneself, owner, payments:create, payments:edit, payroll:approve, pettycash:approve, pettycash:create, pettycash:edit, settings:edit] · ROWS HELD #6a9907d2',
   'axyon_app journal_requests':
-    'INSERT journal_requests_guard [journals:approve, journals:create, oneself] · UPDATE (status decided_by decided_at decision_note entry_id) journal_requests_guard [journals:approve, journals:create, oneself] · ROWS HELD #2fea56d9',
+    'INSERT journal_requests_guard [journals:approve, journals:create, oneself] + journal_requests_rate [oneself, owner] · UPDATE (status decided_by decided_at decision_note entry_id) journal_requests_guard [journals:approve, journals:create, oneself] + journal_requests_rate [oneself, owner] · ROWS HELD #aba5667e',
   'axyon_app kb_article_versions':
     'INSERT kb_article_versions_guard [desk:edit, oneself] + company_isolation [desk:approve, desk:edit] · ROWS HELD #170b9371',
   'axyon_app kb_articles':
@@ -155,7 +159,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app memberships':
     'UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #bdbf16b9',
   'axyon_app money_accounts':
-    'INSERT money_accounts_owner [oneself, owner] · UPDATE (name last_four hint_words opening_date archived_at updated_by updated_at) money_accounts_owner [oneself, owner] · ROWS HELD #1f585a20',
+    'INSERT money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · UPDATE (name last_four hint_words opening_date archived_at updated_by updated_at) money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · ROWS HELD #dc172a95',
   'axyon_app month_end_steps':
     'INSERT month_end_steps_guard [oneself, reports:edit] · UPDATE (state figures note done_by done_at) month_end_steps_guard [oneself, reports:edit] · DELETE month_end_steps_guard [oneself, reports:edit] · ROWS HELD #ee04016b',
   'axyon_app notices':
@@ -175,7 +179,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app payment_events':
     'INSERT payment_events_guard [oneself] · UPDATE (processed_at outcome) payment_events_guard [oneself] · ROWS HELD #986339a0',
   'axyon_app payment_settings':
-    'INSERT payment_settings_owner [oneself, owner] · UPDATE payment_settings_owner [oneself, owner] · DELETE payment_settings_owner [oneself, owner] · ROWS HELD #9c7e9ca7',
+    'INSERT payment_settings_owner [oneself, owner] · UPDATE payment_settings_owner [oneself, owner] · DELETE payment_settings_owner [oneself, owner] · ROWS HELD #2c846cbc',
   'axyon_app payout_decisions':
     'INSERT payout_decisions_guard [banking:approve, oneself, owner] + company_isolation [banking:approve, banking:edit, banking:view, oneself, payments:create, payments:edit, payments:view] · ROWS HELD #b5ab0e7c',
   'axyon_app payroll_payments':
@@ -229,7 +233,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app statement_lines':
     'INSERT statement_lines_added [oneself] · UPDATE (state) statement_lines_by [banking:edit, oneself] · ROWS HELD #2a9d8923',
   'axyon_app statement_profiles':
-    'INSERT statement_profiles_guard [banking:edit, oneself, statements:view] · ROWS HELD #8bee86f7',
+    'INSERT statement_profiles_guard [banking:edit, oneself, statements:view] · ROWS HELD #f379508d',
   'axyon_app stock_counts':
     'INSERT stock_counts_guard [inventory:approve, inventory:create, oneself, owner] · UPDATE (status counted_on reason lines value_minor net_value_minor submitted_at decided_by decided_at decision_note journal_entry_id) stock_counts_guard [inventory:approve, inventory:create, oneself, owner] · ROWS HELD #ff8b4f8d',
   'axyon_app stock_locations':
@@ -287,7 +291,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_provisioner memberships':
     'INSERT memberships_guard [oneself, owner, users:delete, users:edit] · UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #69a830b8',
   'axyon_provisioner money_accounts':
-    'INSERT money_accounts_founding [a new company] + money_accounts_owner [oneself, owner] + money_accounts_rules [a new company] · ROWS HELD #28097a3f',
+    'INSERT money_accounts_founding [a new company] + money_accounts_owner [oneself, owner] + money_accounts_rules [a new company] · ROWS HELD #d8e93957',
   'axyon_provisioner private_deployment':
     'INSERT NOTHING · ROWS OPEN #25035b3e',
   'axyon_provisioner role_permissions':
@@ -441,6 +445,7 @@ export const ROWS: Record<string, Make> = {
   capitalised_bill_lines: ({ company, owner }) => ({ company_id: company, bill_id: id, line_no: 1, cost_minor: 100, created_by: owner }),
   client_credit_uses: ({ company, owner }) => ({ company_id: company, credit_id: id, kind: 'applied', receipt_id: id, amount_minor: 100, journal_entry_id: id, created_by: owner }),
   client_credits: ({ company }) => ({ company_id: company, client_id: id, channel: 'paystack', amount_minor: 100, journal_entry_id: id, arrival_id: id }),
+  company_currencies: ({ company, owner }) => ({ company_id: company, currency: 'USD', enabled_by: owner, updated_by: owner }),
   custody_leaver_overrides: ({ company, owner }) => ({ company_id: company, employee_id: id, reason: 'For the probe', holding: 'A laptop', created_by: owner }),
   desk_settings: ({ company, owner }) => ({ company_id: company, opens: [480, 480, 480, 480, 480, null, null], closes: [1020, 1020, 1020, 1020, 1020, null, null], updated_by: owner }),
   document_number_floors: ({ company, owner }) => ({ company_id: company, doc_type: 'invoice', year: 2025, last_used: 5, updated_by: owner }),
@@ -454,6 +459,7 @@ export const ROWS: Record<string, Make> = {
   expense_receipts: ({ company, owner }) => ({ company_id: company, kind: 'claim', image: bytes(120), width: 200, height: 200, uploaded_by: owner }),
   file_opens: ({ company, owner }) => ({ company_id: company, attachment_id: id, user_id: owner, day: '2026-12-01' }),
   file_space_policy: ({ company, owner }) => ({ company_id: company, person_daily_bytes: 20_000_000, updated_by: owner }),
+  fx_rates: ({ company, owner }) => ({ company_id: company, currency: 'USD', rate_date: '2026-12-01', version: 1, rate: 129, source: 'cbk', entered_by: owner }),
   import_batches: ({ company, owner }) => ({ company_id: company, kind: 'clients', file_sha256: bytes(32), row_count: 1, added: 1, skipped: 0, created_by: owner }),
   letterhead_images: ({ company }) => ({ company_id: company, sha256: bytes(32), image: bytes(10), type: 'image/png' }),
   letterheads: ({ company, owner }) => ({ company_id: company, version: 1, first_hash: bytes(32), margins: {}, created_by: owner }),

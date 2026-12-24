@@ -3,7 +3,7 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, lockCompany } from './books.js';
-import { accountIsUsd, currencyOn, foreignHeld } from './fx.js';
+import { accountIsUsd, currencyOn } from './fx.js';
 import type { Actor } from './permissions.js';
 import { assertDate, isUuid } from './validate.js';
 
@@ -32,10 +32,11 @@ const EXTRA_CODES: Record<MoneyKind, string[]> = {
   paystack: [],
   wise: [],
 };
-/** Why an account can't be archived (money_account_stays, 0052), in words. */
-const STAYS: Record<'not_empty' | 'last_of_kind' | 'standard' | 'journal_waiting' | 'money_waiting' | 'payouts', { code: string; words: (a: { name: string; kind: MoneyKind }) => string }> = {
+/** Why an account can't be archived (money_account_stays, 0052 and 0059), in words. */
+const STAYS: Record<'not_empty' | 'last_of_kind' | 'receives_foreign' | 'standard' | 'journal_waiting' | 'money_waiting' | 'payouts', { code: string; words: (a: { name: string; kind: MoneyKind }) => string }> = {
   not_empty: { code: 'NOT_EMPTY', words: (a) => `${a.name} still holds money in the books, so it can’t be archived.` },
   last_of_kind: { code: 'LAST_OF_KIND', words: (a) => `${a.name} is the only ${a.kind === 'mpesa' ? 'M-Pesa' : a.kind} account, so it stays.` },
+  receives_foreign: { code: 'STILL_DEFAULT', words: (a) => `${a.name} is the account that receives US dollars. Choose another in Settings › Currencies first.` },
   standard: { code: 'STANDARD_ACCOUNT', words: (a) => `Bills, salaries and online payments go through ${a.name} by themselves, so it stays. You can rename it.` },
   journal_waiting: { code: 'STILL_IN_USE', words: (a) => `A journal that touches ${a.name} is waiting for approval. Decide it first.` },
   money_waiting: { code: 'STILL_IN_USE', words: (a) => `Money that came into ${a.name} is still waiting to be recorded. Deal with it first.` },
@@ -211,6 +212,7 @@ async function createUsdAccount(sql: Sql, deps: Deps, actor: Actor, a: { kind: M
        from accounts c where c.code = any($1::text[])`, [codes]);
   const code = codes.find((c) => held.find((h) => h.code === c)?.free ?? true);
   if (!code) throw unprocessable('NO_ROOM', 'There is no room for another US dollar account of this kind. Nothing was added.');
+  await assertNameFree(sql, a.name, code, 'Nothing was added.');
   if (!held.some((h) => h.code === code)) {
     await sql.query(
       `insert into accounts (company_id, code, name, type, statement_line) values ($1::uuid, $2, $3, 'asset', 'Cash and cash equivalents')`,

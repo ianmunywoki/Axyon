@@ -6,7 +6,8 @@ import { applyMigrations, loadMigrations, type MigrationClient } from '../src/mi
 /**
  * Migration 0059 the way production is upgraded: by the migration runner, as an ordinary owner role (no
  * superuser, no BYPASSRLS, no TEMP), over a company that already has shillings on 1015 and 1035. It posts
- * nothing, changes no figure, no grant, no money account and no function that was there.
+ * nothing, changes no figure, no grant, no money account and no function that was there, but for 0052's two
+ * rules of money accounts, which it gives currencies.
  */
 const NAME = '0059_fx_foundation.sql';
 const made = new Map<number, string>();
@@ -21,7 +22,7 @@ const state = async () => ({
   entries: (await pg.query(`select * from journal_entries order by id`)).rows,
   lines: (await pg.query(`select entry_id, line_no, account_code, debit_minor, credit_minor, memo from journal_lines order by 1, 2`)).rows,
   trial: (await pg.query(`select account_code, sum(debit_minor - credit_minor)::text as v from journal_lines group by 1 order by 1`)).rows,
-  functions: (await pg.query(`select p.oid::regprocedure::text as f, md5(p.prosrc) as body from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.oid::regprocedure::text !~ '^(fx_|journal_fx_|guard_(journal_request_rate|company_currency|fx_rate_entry|foreign_money_account|journal_line_currency)|check_journal_entry_currency|refuse_foreign_account)' order by 1`)).rows,
+  functions: (await pg.query(`select p.oid::regprocedure::text as f, md5(p.prosrc) as body from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.oid::regprocedure::text !~ '^(fx_|journal_fx_|guard_(journal_request_rate|company_currency|fx_rate_entry|foreign_money_account|journal_line_currency)|check_journal_entry_currency|refuse_foreign_account|money_account_stays|guard_money_account_rules)' order by 1`)).rows,
   // What each role may do on every table that was there.
   rights: (await pg.query(`select grantee, table_name, privilege_type from information_schema.table_privileges where table_schema = 'public' and table_name <> all($1) order by 1, 2, 3`, [NEW])).rows,
   columns: (await pg.query(`select grantee, table_name, column_name, privilege_type from information_schema.column_privileges where table_schema = 'public' and table_name <> all($1) and column_name !~ '^(fx_(currency|amount_minor)|rate_sole_signer)$' order by 1, 2, 3, 4`, [NEW])).rows,
