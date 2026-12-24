@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Sql } from '../src/db.js';
+import { createClient } from '../src/services/clients.js';
 import { addMessage, createRequest, getRequest, mergeRequest, moveRequest } from '../src/services/desk.js';
 import { signUp } from '../src/services/onboarding.js';
 import { loadActor, type Actor } from '../src/services/permissions.js';
@@ -56,10 +57,10 @@ describe.skipIf(!RACE_PG_URL)('the help desk, used by several at once', () => {
 
   it('answers, raises and merges at once without anyone waiting for ever, and emails each reply once', async () => {
     // With email off each message is still written, held: the locks are the same.
-    const { client, contact } = await act(async (sql) => {
-      const { rows: [c] } = await sql.query<{ id: string }>(`insert into clients (company_id, name, contact_name, email, created_by) values ($1, 'Kilima', 'Grace', 'grace@kilima.co.ke', $2) returning id`, [companyId, userId]);
-      const { rows: [k] } = await sql.query<{ id: string }>(`select id from client_contacts where client_id = $1`, [c!.id]);
-      return { client: c!.id, contact: k!.id };
+    const { client, contact } = await act(async (sql, a) => {
+      const c = await createClient(sql, db.deps, a, { name: 'Kilima', kraPin: 'P051000001A', contactName: 'Grace', email: 'grace@kilima.co.ke' });
+      const { rows: [k] } = await sql.query<{ id: string }>(`select id from client_contacts where client_id = $1`, [c.id]);
+      return { client: c.id, contact: k!.id };
     });
     const mine = () => act((sql, a) => createRequest(sql, db.deps, a, { subject: 'x', clientId: client, contactId: contact })).then((r) => r.request);
     for (let i = 0; i < 4; i++) {

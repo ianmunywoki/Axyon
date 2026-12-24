@@ -1851,9 +1851,9 @@ One independent security review of `7907378` (23 Dec 2026): Critical 0, High 0, 
 
 ### Tests
 
-New: `desk.test.ts` (23: every move allowed and refused, each refusal also as the app role with plain SQL, another company, the Employee's scope, notes searched for in every table and every other answer), `desk.race.test.ts` (4, real PostgreSQL only), the web's `desk.test.ts` (7). Extended: the access matrix, `upgrade-backfill.test.ts` (0044 adds exactly its own grants), `roles.test.ts` (the five `desk` grants and their duty pair), `sample-data.test.ts`, the web's access and attachments tests. In `w2-ground.test.ts`, tickets are no longer an example of a record that takes no files. The access matrix's set-up has 60 seconds instead of 10.
+New: `desk.test.ts` (23: every move allowed and refused, each refusal also as the app role with plain SQL, another company, the Employee's scope, notes searched for in every table and every other answer), `desk.race.test.ts` (5, real PostgreSQL only), the web's `desk.test.ts` (7). Extended: the access matrix, `upgrade-backfill.test.ts` (0044 adds exactly its own grants), `roles.test.ts` (the five `desk` grants and their duty pair), `sample-data.test.ts`, the web's access and attachments tests. In `w2-ground.test.ts`, tickets are no longer an example of a record that takes no files. The access matrix's set-up has 60 seconds instead of 10.
 
-Counts: COUNTS2 Typecheck, build and gitleaks pass.
+Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tests: all 16 passed on PostgreSQL 16 with UTF-8. `desk-mail.test.ts` (9) is new, and runs as an ordinary database owner. Typecheck, build and gitleaks pass.
 
 ### For Ian
 
