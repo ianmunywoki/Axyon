@@ -10,6 +10,8 @@ export const ROLES = ['axyon_app', 'axyon_provisioner', 'axyon_auth', 'axyon_pub
 
 /** Asking who the person is. (activity_event_allowed and the rest are reached through the functions they call.) */
 const PERSON = /\b(app_can|app_user_can|app_is_company_owner|app_user_id|app_is_brand_keeper|app_is_member)\s*\(/;
+/** The role that writes a new company and joins people to it acts for nobody: for it, a guard names the role itself. */
+const JOINING = /current_user = 'axyon_provisioner'/;
 
 interface Fn { name: string; src: string }
 interface Cover { name: string; asks: string[] }
@@ -46,6 +48,7 @@ export async function whatTheDatabaseSays(pg: PGlite) {
     if (/app_is_brand_keeper\s*\(/.test(text)) out.add('brand keeper');
     if (/app_is_member\s*\(/.test(text)) out.add('member');
     if (/app_user_id\s*\(/.test(text)) out.add('oneself');
+    if (!out.size && JOINING.test(text)) out.add('a new company');
     return [...out].sort();
   };
 
@@ -77,7 +80,8 @@ export async function whatTheDatabaseSays(pg: PGlite) {
     for (const t of triggers) {
       // Enabled, and for the command. (A statement trigger is asked once, whatever the rows: it covers them all.)
       if (t.tbl !== g.tbl || !t.on || !(t.type & EVENT[command])) continue;
-      if (PERSON.test(reached(fns.get(t.fn) ?? ''))) covers.push({ name: t.name, asks: asks(fns.get(t.fn)!, t.args.split('\\000').filter(Boolean)) });
+      const src = reached(fns.get(t.fn) ?? '');
+      if (g.role === 'axyon_provisioner' ? JOINING.test(src) : PERSON.test(src)) covers.push({ name: t.name, asks: asks(fns.get(t.fn)!, t.args.split('\\000').filter(Boolean)) });
     }
     // Permissive policies let a row through when any one does: they cover only when every one of them asks.
     const mine = policies.filter((p) => p.tbl === g.tbl && p.permissive && (p.cmd === '*' || p.cmd === POLICY[command]) && p.roles.some((r) => r === 'public' || r === g.role));

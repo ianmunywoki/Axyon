@@ -51,7 +51,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app client_contacts':
       'INSERT client_contacts_1_guard [clients:create, clients:edit, oneself] · UPDATE (name email phone job_title is_primary gets archived_at updated_at) client_contacts_1_guard [clients:create, clients:edit, oneself]',
   'axyon_app client_credits':
-      'INSERT client_credits_guard [oneself, payments:create]',
+      'INSERT client_credits_recorded [oneself, payments:create]',
   'axyon_app clients':
       'INSERT clients_guard [clients:create, clients:edit, oneself] + clients_mirror_contact [clients:edit, oneself] · UPDATE (name country kra_pin tax_id email phone address contact_name payment_terms_days default_division withholds_income_tax withholds_vat notes archived_at updated_at) clients_guard [clients:create, clients:edit, oneself] + clients_mirror_contact [clients:edit, oneself]',
   'axyon_app companies':
@@ -151,7 +151,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app pay_runs':
       'INSERT pay_runs_add [oneself, payroll:create] · UPDATE (pay_date rule_pack status approved_by approved_at self_approved journal_entry_id totals) pay_runs_guard [oneself, owner] + pay_runs_change [payroll:approve, payroll:create]',
   'axyon_app payment_attempts':
-      'INSERT payment_attempts_guard [oneself, payments:create] · UPDATE (status checkout_id provider_reference detail receipt_id queries last_query_at updated_at) payment_attempts_guard [oneself, payments:create]',
+      'INSERT payment_attempts_moves [oneself, payments:create] · UPDATE (status checkout_id provider_reference detail receipt_id queries last_query_at updated_at) payment_attempts_moves [oneself, payments:create]',
   'axyon_app payment_events':
       'INSERT payment_events_guard [oneself] · UPDATE (processed_at outcome) payment_events_guard [oneself]',
   'axyon_app payment_settings':
@@ -243,7 +243,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_provisioner memberships':
       'INSERT memberships_guard [oneself, owner, users:delete, users:edit] · UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit]',
   'axyon_provisioner money_accounts':
-      'INSERT money_accounts_owner [oneself, owner]',
+      'INSERT money_accounts_founding [a new company] + money_accounts_owner [oneself, owner]',
   'axyon_provisioner private_deployment':
       'INSERT NOTHING',
   'axyon_provisioner role_permissions':

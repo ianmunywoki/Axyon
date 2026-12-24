@@ -630,7 +630,7 @@ create trigger import_batches_by before insert or update on import_batches for e
  * invoice's client; and at commit its arrival's allocation names it, for its amount, in the same entry.
  * journal_rule_receipt (0029a) then holds that entry to the allocations. It never looked at the credit.
  */
-create or replace function guard_client_credit() returns trigger
+create or replace function guard_credit_recorded() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
   if journal_writer_is_admin() then
@@ -659,7 +659,7 @@ begin
   return null;
 end $$;
 
-create trigger client_credits_guard before insert on client_credits for each row execute function guard_client_credit();
+create trigger client_credits_recorded before insert on client_credits for each row execute function guard_credit_recorded();
 create constraint trigger client_credits_allocated after insert on client_credits
   deferrable initially deferred for each row
   when (not journal_writer_is_admin())
@@ -871,7 +871,7 @@ begin
   foreach t in array array['activity_events', 'document_events', 'petty_cash_movements', 'petty_cash_topups', 'month_end_steps', 'account_reviews',
                            'wht_certificates', 'import_batches', 'client_credits', 'invoices', 'credit_notes', 'receipts', 'bills', 'bill_payments',
                            'payroll_payments', 'goods_receipts', 'stock_movements'] loop
-    execute format('create trigger %I before truncate on %I for each statement execute function forbid_change()', t || '_no_truncate', t);
+    execute format('create trigger %I before truncate on %I for each statement execute function forbid_change()', t || '_kept_whole', t);
   end loop;
 end $$;
 
@@ -938,7 +938,7 @@ create trigger etims_registered_items_guard before insert or update on etims_reg
  * one becomes so only with the money that arrived (its arrival's evidence names it). One held for a
  * person is closed by a person with payments:create: recorded by hand, or nothing to record.
  */
-create or replace function guard_payment_attempt() returns trigger
+create or replace function guard_attempt_moves() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 declare
   me uuid := app_user_id();
@@ -973,7 +973,7 @@ begin
   return new;
 end $$;
 
-create trigger payment_attempts_guard before insert or update on payment_attempts for each row execute function guard_payment_attempt();
+create trigger payment_attempts_moves before insert or update on payment_attempts for each row execute function guard_attempt_moves();
 
 /** What a provider sent, as it was sent: taken in by Axyon itself, never by a person. */
 create or replace function guard_payment_event() returns trigger
