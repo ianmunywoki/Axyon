@@ -442,7 +442,7 @@ describe('products and stock', () => {
     expect(moves.every((m: { value?: number }) => typeof m.value === 'number')).toBe(true);
     expect((await keeper.c.get(`${base}/stock/movements?itemId=${paper}`)).body.some((m: object) => 'value' in m)).toBe(false);
     // The invoice says what it took out of stock (quantities only).
-    expect((await billing.c.get(`${base}/invoices/${inv.body.id}`)).body.goods).toEqual([{ itemId: paper, name: 'Copy paper A4', unit: 'ream', sold: 12, returned: 0 }]);
+    expect((await billing.c.get(`${base}/invoices/${inv.body.id}`)).body.goods).toEqual([{ itemId: paper, name: 'Copy paper A4', unit: 'ream', sold: 12, returned: 0, places: [{ locationId: main, name: 'Main store', sold: 12, returned: 0, serials: [] }] }]);
     // Days left: 108 on hand at 12 sold in 90 days.
     expect((await o.c.get(`${base}/stock/items`)).body.items.find((i: { id: string }) => i.id === paper)).toMatchObject({ daysLeft: 810, belowReorder: false });
 
@@ -491,7 +491,7 @@ describe('products and stock', () => {
     expect(await bal('5050') - cogs).toBe(-78_333);
     expect(await item(paper)).toMatchObject({ onHand: 110, value: 4_308_333, soldInWindow: 10 });
     expect((await viewer.c.get(`${base}/stock/movements?itemId=${paper}`)).body[0]).toMatchObject({ kind: 'returned', quantity: 2, value: 78_333, sourceType: 'credit_note' });
-    expect((await billing.c.get(`${base}/invoices/${inv.id}`)).body.goods).toEqual([{ itemId: paper, name: 'Copy paper A4', unit: 'ream', sold: 12, returned: 2 }]);
+    expect((await billing.c.get(`${base}/invoices/${inv.id}`)).body.goods).toMatchObject([{ itemId: paper, name: 'Copy paper A4', unit: 'ream', sold: 12, returned: 2 }]);
     // A credit with no return (a price allowance) moves nothing; and never more comes back than went out.
     const allowance = await credit({ lines: [{ line: 0, net: 10_000 }] });
     expect(allowance.status).toBe(201);
