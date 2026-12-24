@@ -391,7 +391,7 @@ export function fileIds(ids: unknown): string[] {
 /**
  * Every file on a record and what hangs under it: a project and its tasks and their comments; a task
  * and its comments; a deal and its notes; a lead, its notes, and its deals and theirs. A client, invoice,
- * quote, bill or supplier: its own files alone. A request and its messages. Never the bytes.
+ * quote, bill or supplier, and the library: its own files alone. A request and its messages. Never the bytes.
  * `drafts` are this person's own files waiting for a comment or note on the record.
  */
 export async function listAttachments(sql: Sql, actor: Actor, q: { on?: unknown; id?: unknown }) {
@@ -401,7 +401,7 @@ export async function listAttachments(sql: Sql, actor: Actor, q: { on?: unknown;
     lead: `(a.lead_id = $1::uuid or a.deal_id in (select id from crm_deals where lead_id = $1::uuid))`,
     ticket: `(a.ticket_id = $1::uuid or a.ticket_message_id in (select id from ticket_messages where ticket_id = $1::uuid))`,
   };
-  const where = nested[parent.type] ?? `a.${COLUMN[parent.type]} = $1::uuid`;
+  const where = nested[parent.type] ?? `a.${COLUMN[parent.type]} = $1::${parent.type === 'library' ? 'boolean' : 'uuid'}`;
   const files = await rowsWhere(sql, actor, `${where} and not a.draft and a.deleted_at is null and ${NEWEST}`, [parent.id]);
   const drafts = !TAKES_DRAFTS.includes(parent.type) ? [] : await rowsWhere(sql, actor, `a.${COLUMN[parent.type]} = $1::uuid and a.draft and a.deleted_at is null and a.uploaded_by = $2::uuid`, [parent.id, actor.userId], MAX_FILES_PER_POST * 4);
   return { files, drafts, canAdd: parent.canAdd, ...(await foldersOn(sql, actor, parent)), maxBytes: MAX_FILE_BYTES, maxPerPost: MAX_FILES_PER_POST };

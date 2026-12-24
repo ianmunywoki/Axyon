@@ -384,6 +384,15 @@ describe('the access matrix', () => {
     ['PUT', `/desk/requests/${X}`, 'desk:edit', {}], ['PUT', `/desk/requests/${X}`, { all: ['desk:edit', 'clients:view'] }, { clientId: X }],
     ['POST', `/desk/requests/${X}/status`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/assign`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/merge`, 'desk:edit', {}],
     ['POST', `/desk/requests/${X}/messages/${X}/remove`, 'desk:edit'],
+    // Documents (0050). The list and the library; folders by their record's own rules; one file is found first, through its
+    // record's rules, so it is 404 and never 403; how long files are kept, and holds, are documents:admin's.
+    ['GET', '/files', 'documents:view'], ['GET', '/attachments?on=library', 'documents:view'], ['POST', '/attachments', { all: ['documents:view', 'documents:create'] }, { on: 'library', name: 'a.txt', data: '' }],
+    ['POST', '/file-folders', 'documents:edit', { on: 'library' }], ['POST', '/file-folders', { all: ['clients:view', 'clients:edit'] }, { on: 'client', id: X, name: 'A' }],
+    ['POST', '/file-folders', { all: ['invoices:view', 'invoices:create'] }, { on: 'invoice', id: X, name: 'A' }], ['POST', '/file-folders', 'member', { on: 'task', id: X, name: 'A' }],
+    ['PUT', `/file-folders/${X}`, 'member', {}], ['POST', `/file-folders/${X}/archive`, 'member'],
+    ['GET', `/attachments/${X}`, 'member'], ['PUT', `/attachments/${X}/folder`, 'member', {}],
+    ['PUT', `/attachments/${X}/keeping`, 'documents:admin', {}], ['PUT', `/attachments/${X}/hold`, 'documents:admin', {}],
+    ['GET', '/retention-rules', 'documents:admin'], ['PUT', '/retention-rules/contract', 'documents:admin', {}],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
@@ -457,6 +466,7 @@ describe('the access matrix', () => {
     assets: ['GET', '/assets'], newAsset: ['POST', '/assets', {}], equipment: ['GET', '/equipment'], vehicles: ['GET', '/assets/vehicles'],
     depreciation: ['GET', '/assets/depreciation'], assetTax: ['GET', '/assets/tax'],
     helpDesk: ['GET', '/desk/requests'], newRequest: ['POST', '/desk/requests', {}],
+    documents: ['GET', '/files'], library: ['GET', '/attachments?on=library'], keepingFiles: ['GET', '/retention-rules'],
   };
   const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
 
@@ -488,17 +498,17 @@ describe('the access matrix', () => {
   it('labels the rail by what each role has', () => {
     const rail = (name: string) => railItems(webCan(roles.find((r) => r.name === name)!)).map((i) => `${i.label} ${i.path}`);
     expect(rail('Employee')).toEqual(['Home ', 'My requests /help-desk', 'People /people/me', 'My tasks /tasks']);
-    expect(rail('Sales')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'My tasks /tasks']);
+    expect(rail('Sales')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'My tasks /tasks', 'Documents /documents']);
     expect(rail('HR')).toEqual(['Home ', 'People /people', 'My tasks /tasks']);
     // No pay, people or pipeline for the Accountant (Kenya Data Protection Act minimisation; 17 Dec 2026).
-    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'Projects /projects', 'Assets /assets', 'Reports /reports']);
-    expect(rail('Billing')).toEqual(['Home ', 'Sales /invoices', 'Clients /clients', 'Projects /projects']);
+    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'Projects /projects', 'Assets /assets', 'Documents /documents', 'Reports /reports']);
+    expect(rail('Billing')).toEqual(['Home ', 'Sales /invoices', 'Clients /clients', 'Projects /projects', 'Documents /documents']);
     expect(rail('Purchases')).toEqual(['Home ', 'Spend /spend', 'Stock /stock', 'My tasks /tasks']);
     // The storekeeper has the store and nothing of the books.
     expect(rail('Storekeeper')).toEqual(['Home ', 'Stock /stock', 'My tasks /tasks']);
-    expect(rail('Support agent')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'My tasks /tasks']);
-    expect(rail('Project manager')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'Pipeline /pipeline', 'Projects /projects']);
-    expect(rail('Viewer')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'My tasks /tasks', 'Assets /assets', 'Reports /reports']);
+    expect(rail('Support agent')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'My tasks /tasks', 'Documents /documents']);
+    expect(rail('Project manager')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'Pipeline /pipeline', 'Projects /projects', 'Documents /documents']);
+    expect(rail('Viewer')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'My tasks /tasks', 'Assets /assets', 'Documents /documents', 'Reports /reports']);
     expect(rail('Project lead')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'Projects /projects']);
   });
 

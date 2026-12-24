@@ -443,6 +443,10 @@ export async function removeMessage(sql: Sql, actor: Actor, id: string, messageI
     `select kind, removed_at from ticket_messages where id = $1::uuid and ticket_id = $2::uuid for update`, [messageId, r.id]);
   if (!rows[0]) throw notFound('Message');
   if (rows[0].removed_at) throw conflict('ALREADY_REMOVED', 'That message has already been removed');
+  // Its files go with it, so it waits while one of them must stay (guard_message_with_kept_files, 0050).
+  const { rows: kept } = await sql.query(
+    `select 1 from attachments where ticket_message_id = $1::uuid and deleted_at is null and attachment_kept(retention_kind, retention_until, legal_hold) limit 1`, [messageId]);
+  if (kept[0]) throw conflict('FILE_KEPT', 'A file on this message is being kept, so the message can’t be removed yet');
   const { rows: files } = await sql.query(
     `update attachments set deleted_at = now(), deleted_by = $2::uuid where ticket_message_id = $1::uuid and deleted_at is null returning id`, [messageId, actor.userId]);
   await sql.query(`update ticket_messages set removed_at = now(), removed_by = $2::uuid where id = $1::uuid`, [messageId, actor.userId]);

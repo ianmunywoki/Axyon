@@ -919,6 +919,8 @@ describe('attachments', () => {
     const { rows: cols } = await pg.query<{ table_name: string; column_name: string }>(
       `select table_name, column_name from information_schema.column_privileges where table_name in ('attachments', 'attachment_blobs') and grantee = 'axyon_app' and privilege_type = 'UPDATE'`,
     );
-    expect(cols.map((c) => `${c.table_name}.${c.column_name}`).sort()).toEqual(['attachments.activity_id', 'attachments.comment_id', 'attachments.deleted_at', 'attachments.deleted_by', 'attachments.draft']);
+    expect(cols.map((c) => `${c.table_name}.${c.column_name}`).sort()).toEqual(['attachments.activity_id', 'attachments.comment_id', 'attachments.deleted_at', 'attachments.deleted_by', 'attachments.draft',
+      // Moving into a folder, and how long it is kept: each guarded (0050; document-store.test.ts).
+      'attachments.folder_id', 'attachments.legal_hold', 'attachments.retention_kind', 'attachments.retention_until']);
   });
 });
