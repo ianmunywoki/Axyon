@@ -4,10 +4,9 @@ import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, ledgerFor, lockCompany, NOT_BROUGHT_FORWARD, postEntry } from './books.js';
 import { approvalLimit, DEFAULT_LIMITS } from './limits.js';
+import { cashAccounts } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
-
-const CASH_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1035']);
 
 const monthStart = (date: string) => `${date.slice(0, 8)}01`;
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
@@ -196,8 +195,9 @@ async function trialBalanceNotes(sql: Sql, lines: TrialBalanceRow[], to: string,
       invoices: rows,
     });
   }
+  const cash = await cashAccounts(sql);
   for (const l of lines) {
-    if (CASH_ACCOUNTS.has(l.code) && l.closing < 0) {
+    if (cash.has(l.code) && l.closing < 0) {
       notes.push({ tone: 'critical', account: l.code, text: `${l.name} shows a credit balance of ${kes(l.closing)}: more paid out than came in. Check for a missing receipt or a payment posted twice.` });
     }
   }
@@ -337,8 +337,9 @@ export async function profitAndLossReport(sql: Sql, deps: Deps, actor: Actor, op
 
   const ledger = await loadLedger(sql, actor.companyId, to);
   const filter = division ? { division } : undefined;
-  const now = profitAndLoss(ledger, { from, to, basis, ...(filter ? { filter } : {}) });
-  const before = compare ? profitAndLoss(ledger, { from: compare.from, to: compare.to, basis, ...(filter ? { filter } : {}) }) : null;
+  const cash = await cashAccounts(sql);
+  const now = profitAndLoss(ledger, { from, to, basis, cashAccounts: cash, ...(filter ? { filter } : {}) });
+  const before = compare ? profitAndLoss(ledger, { from: compare.from, to: compare.to, basis, cashAccounts: cash, ...(filter ? { filter } : {}) }) : null;
   const names = new Map(ledger.chart.map((a) => [a.code, a.name]));
 
   const sections = PL_SECTIONS.map((s) => {
@@ -364,7 +365,7 @@ export async function profitAndLossReport(sql: Sql, deps: Deps, actor: Actor, op
     profitBeforeTax: p.profitBeforeTax,
     profitAfterTax: p.profitAfterTax,
   });
-  const byDivision = division ? [] : profitabilityBy(ledger, 'division', { from, to, basis }).filter((d) => d.revenue || d.directCost);
+  const byDivision = division ? [] : profitabilityBy(ledger, 'division', { from, to, basis, cashAccounts: cash }).filter((d) => d.revenue || d.directCost);
   return { from, to, basis, division, compare, sections, totals: pick(now), compareTotals: before ? pick(before) : null, byDivision };
 }
 

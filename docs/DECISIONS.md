@@ -2021,3 +2021,33 @@ Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tes
 - **SD-2**: working hours, targets, plans, escalation, Home items, red on the clock line, closing resolved requests by themselves. **SD-3**: canned replies and articles. **SD-4**: time, ratings, the monthly report.
 - **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
 - A client's requests on the client's own page.
+
+## 2026-12-24 · Cash-basis profit knows every account that holds money
+
+Reported by reading, not proven: the cash-basis profit and loss counts money only on fixed account codes, so a second bank account (1011 onward, added under money accounts) is missed. Branch `axyon/cash-basis`. No migration, no new permission.
+
+### What was proven, by tests that failed first
+
+- **True for entries posted straight to an added account**: a cost or income put through a journal, a refund, a supplier's refund, a bank charge, and the reversal of any of these. On the cash basis they were left out, in the totals and in margin by division. On the standard bank account the same entries counted.
+- **Not true for invoices and bills.** They were right already, withholding tax and reversed payments included, because the cash basis counts them by how much of the document was settled (receivables and payables), not by where the money went. Tests now hold them to it.
+- **The trial balance's warning** ("more paid out than came in") was missing for added accounts: the same list of codes, copied.
+
+### What was decided
+
+- **What counts as money**: the chart's six cash accounts (1010, 1015, 1020, 1025, 1030, 1035) and the ledger account behind every money account, archived ones included. One question, `cashAccounts()` in `services/money-accounts.ts`; no report keeps a list of its own. The ledger package reads no database, so `profitAndLoss` and `profitabilityBy` take the company's accounts as `cashAccounts`.
+- **Accrual figures cannot move**: the accrual path never looks at the accounts. The tests compare it before and after.
+- **New journal** (the page) had a third copy of the list, out of date: Wise, client credits and unidentified money were not marked as needing a second person, though the server did ask for one. It now shows what the server says.
+
+### Checked, and right already
+
+Home's cash today and cash ahead, Cash flow, the Reports page's glimpse, the balance sheet and month-end's bank step. They go by the account's line in the statements ("Cash and cash equivalents"), which every added account has. A test now holds all of them to one figure for a company with a second bank account.
+
+### Which figures change
+
+For a company like RADD: **only the cash-basis profit and loss, and only once something was posted straight to an added account.** Books that use the standard bank, M-Pesa, Paystack, Wise and petty cash accounts give exactly what they gave. In the test's month, a company that traded through its second bank account showed a cash-basis profit of KES 100,000 and now shows KES 90,000, the same as one that used its first. A past month shown again on the cash basis can change; nothing in the books does. Nobody has looked at RADD's own books for this.
+
+### Still to do
+
+- **Journals to an added account need a second person**: `CONTROL_ACCOUNTS` still lists fixed codes on main. Pull request 59 fixes it, in the API and the database, so it is not done twice here. New journal will mark them as soon as that is merged.
+- **A refund after a credit note doesn't lower cash-basis income.** The credit note moves no money and the refund touches no income account, so a sale that was paid, credited and given back still counts. True of the standard bank account too, and older than this change. It needs a decision on how the cash basis reads credit notes.
+- **Bills, salaries, claims, petty cash top-ups and asset sales always post to the standard bank or M-Pesa account.** Only money from clients can name another one. Until then, paying from a second account takes a journal between the two.

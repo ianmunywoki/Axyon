@@ -56,21 +56,26 @@ export interface ProfitAndLoss {
   byAccount: Map<string, Minor>;
 }
 
-const CASH_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1035']);
+/**
+ * The chart's own cash accounts. A company can hold money in others too: every bank account or till
+ * it adds posts to a ledger account of its own. The caller passes those as `cashAccounts`.
+ */
+export const CASH_ACCOUNTS: ReadonlySet<string> = new Set(['1010', '1015', '1020', '1025', '1030', '1035']);
 
 /**
  * One ledger, two views.
  * - Accrual: income and costs on the date they are invoiced or billed.
  * - Cash: invoice and bill income and costs recognised in proportion to how much of the
  *   document was settled in the period (withheld taxes count as settled, because they are
- *   tax credits). Manual entries count only if they touch a cash account, so depreciation and
- *   accruals drop out of the cash view.
+ *   tax credits). Manual entries count only if they touch a cash account (the standard ones and the
+ *   company's own, `cashAccounts`), so depreciation and accruals drop out of the cash view.
  */
 export function profitAndLoss(
   ledger: Ledger,
-  options: { from: string; to: string; basis?: Basis; filter?: Partial<Record<DimensionKey, string>> },
+  options: { from: string; to: string; basis?: Basis; filter?: Partial<Record<DimensionKey, string>>; cashAccounts?: ReadonlySet<string> },
 ): ProfitAndLoss {
   const basis = options.basis ?? 'accrual';
+  const isCash = (code: string) => CASH_ACCOUNTS.has(code) || !!options.cashAccounts?.has(code);
   const byAccount = new Map<string, Minor>();
   const add = (line: PostedLine, factor: number) => {
     if (options.filter) {
@@ -137,7 +142,7 @@ export function profitAndLoss(
       // A reversal of an invoice or bill is counted with its document above; any other reversal (a
       // voided petty cash voucher) counts like the entry it reverses: in full, if it touches cash.
       if (t === 'reversal' && (!entry.source.documentId || documents.has(entry.source.documentId))) continue;
-      if (!entry.lines.some((l) => CASH_ACCOUNTS.has(l.account))) continue;
+      if (!entry.lines.some((l) => isCash(l.account))) continue;
       for (const line of entry.lines) add(line, 1);
     }
   }
@@ -179,7 +184,7 @@ function isIncome(section: PlSection): boolean {
 export function profitabilityBy(
   ledger: Ledger,
   dimension: DimensionKey,
-  options: { from: string; to: string; basis?: Basis },
+  options: { from: string; to: string; basis?: Basis; cashAccounts?: ReadonlySet<string> },
 ): { key: string; revenue: Minor; directCost: Minor; margin: Minor }[] {
   const keys = new Set<string>();
   for (const entry of ledger.journal) for (const l of entry.lines) if (l.dimensions[dimension]) keys.add(l.dimensions[dimension]!);
