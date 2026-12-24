@@ -2,7 +2,7 @@ import { Ledger, LedgerError, whtCertificateEntry, plSection, profitAndLoss, pro
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
-import { audit, ledgerFor, lockCompany, NOT_BROUGHT_FORWARD, postEntry } from './books.js';
+import { assertAccountsInUse, audit, ledgerFor, lockCompany, NOT_BROUGHT_FORWARD, postEntry } from './books.js';
 import { approvalLimit, DEFAULT_LIMITS } from './limits.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
@@ -475,6 +475,8 @@ export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: Jou
   const limit = await approvalLimit(sql, 'journal');
   const reason = !actor.isOwner && touchesControl ? 'control_account' : !actor.isOwner && j.total >= limit ? 'over_limit' : null;
   if (reason) {
+    // Posting asks this itself; one that waits would only be refused later.
+    await assertAccountsInUse(sql, j.lines.map((l) => l.account));
     const id = deps.newId();
     await sql.query(
       `insert into journal_requests (id, company_id, entry_date, memo, lines, total_minor, reason, prepared_by)
