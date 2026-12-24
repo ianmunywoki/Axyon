@@ -90,6 +90,47 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/invoices`,
       });
     }
+    if (a.kind === 'payment_disputed') {
+      const by = a.dueAt ? new Date(a.dueAt).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' }) : null;
+      out.push({
+        id: 'payment_disputed',
+        tone: 'critical',
+        title: a.count === 1 ? 'A client’s bank is disputing a payment' : `${words[a.count!] ?? a.count} payments are being disputed`,
+        detail: `KES ${amount(a.amount)} paid through Paystack · ${by ? `answer in Paystack by ${by}` : 'answer in Paystack today'}`,
+        verb: 'See it',
+        href: `${base}/money-in/payouts`,
+      });
+    }
+    if (a.kind === 'settlement_held') {
+      out.push({
+        id: 'settlement_held',
+        tone: 'warning',
+        title: `${words[a.count!] ?? a.count} Paystack payout${a.count === 1 ? '' : 's'} to look at`,
+        detail: `${a.amount > 0 ? `KES ${amount(a.amount)}, where ` : ''}what Paystack says and the books don’t agree`,
+        verb: 'See why',
+        href: `${base}/money-in/payouts`,
+      });
+    }
+    if (a.kind === 'payouts_to_approve') {
+      out.push({
+        id: 'payouts_to_approve',
+        tone: 'warning',
+        title: `${words[a.count!] ?? a.count} Paystack payout${a.count === 1 ? '' : 's'} to approve`,
+        detail: `KES ${amount(a.amount)} recorded by hand, not in the books until you approve ${a.count === 1 ? 'it' : 'them'}`,
+        verb: 'Check it',
+        href: `${base}/money-in/payouts`,
+      });
+    }
+    if (a.kind === 'payout_unseen') {
+      out.push({
+        id: 'payout_unseen',
+        tone: 'warning',
+        title: `Paystack hasn’t shown ${a.count === 1 ? 'a payout' : `${words[a.count!]?.toLowerCase() ?? a.count} payouts`} recorded by hand`,
+        detail: `KES ${amount(a.amount)}, more than five working days on. The money may not have come`,
+        verb: 'See it',
+        href: `${base}/money-in/payouts`,
+      });
+    }
     if (a.kind === 'bills_due') {
       out.push({
         id: 'bills_due',

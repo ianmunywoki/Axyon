@@ -182,6 +182,106 @@ export interface ReceiptDetail {
   journalEntryId: string;
   reversible: { ok: true } | { ok: false; code: string; why: string };
   canReverse: boolean;
+  /** Paid through Paystack: its fee on the whole payment (null when it isn't known), and when and where it paid the rest out. */
+  paystack: { fee: number | null; paidOutOn: string | null; paidOutTo: string | null } | null;
+}
+
+export type HeldReason = 'hand_differs' | 'changed_since' | 'unknown_charge' | 'charge_waiting' | 'charge_differs' | 'charge_settled' | 'deduction' | 'figures' | 'currency' | 'too_many' | 'no_payout_account' | 'not_posted';
+
+/** What is not the same between a payout Paystack reports and the one recorded by hand. */
+export type PayoutDifference = 'reference' | 'amount' | 'date' | 'account' | 'payments' | 'status';
+
+/** One payment through Paystack, and the payout it went out in. */
+export interface PayoutCharge {
+  id: string;
+  date: string;
+  amount: number;
+  /** Paystack's fee; null for a payment typed in by hand, until Paystack pays it out. */
+  fee: number | null;
+  reference: string | null;
+  client: string | null;
+  receiptId: string | null;
+  invoice: string | null;
+  payoutId: string | null;
+}
+
+export interface PayoutRow {
+  id: string;
+  /** Paystack's own number for it. */
+  reference: string | null;
+  state: 'pending' | 'held' | 'booked' | 'failed' | 'matched' | 'waiting' | 'declined';
+  reason: HeldReason | null;
+  date: string;
+  entryDate: string | null;
+  gross: number | null;
+  fees: number | null;
+  deductions: number | null;
+  net: number | null;
+  account: string | null;
+  payments: number;
+  /** Who recorded it, when a person did. */
+  byHand: string | null;
+  /** Recorded by hand and waiting for a second person: the payments it would hold. */
+  holds: string[] | null;
+  approvedBy: string | null;
+  soleSigner: boolean;
+  declined: { by: string | null; note: string | null } | null;
+  /** Recorded by hand, and Paystack hasn't shown it yet; late after five working days while Paystack is asked. */
+  unseen: boolean;
+  /** Paystack reports one like it, and something differs: it waits for a person. */
+  compared: boolean;
+  late: boolean;
+  /** A payout Paystack reports that is like one recorded by hand, and what differs. */
+  differs: PayoutDifference[] | null;
+  like: { id: string; date: string; net: number; account: string; reference: string; byHand: string | null } | null;
+  /** What a person decided about it, with their note. */
+  word: { kind: 'same' | 'closed' | 'looked_into'; note: string; by: string; on: string } | null;
+  canApprove: boolean;
+  /** Approving it would be the owner's own signature alone. */
+  approvesOwn: boolean;
+  canTakeBack: boolean;
+  canSaySame: boolean;
+  canClose: boolean;
+  canSayLookedInto: boolean;
+}
+
+/** A payment a client's bank is questioning. */
+export interface PayoutDispute {
+  id: string;
+  amount: number | null;
+  currency: string | null;
+  waitingForYou: boolean;
+  dueAt: string | null;
+  openedAt: string;
+  reference: string | null;
+  paidOn: string | null;
+  receiptId: string | null;
+  client: string | null;
+}
+
+export interface PayoutList {
+  asOf: string;
+  from: string;
+  holding: { count: number; amount: number; net: number | null; expectedBy: string | null; late: { count: number; amount: number }; items: PayoutCharge[] };
+  payouts: PayoutRow[];
+  truncated: boolean;
+  /** The payments inside the payouts listed. */
+  charges: PayoutCharge[];
+  disputes: PayoutDispute[];
+  connected: boolean;
+  /** When Paystack was last asked, and last answered; null while it is never asked. */
+  asked: { at: string; answeredAt: string | null } | null;
+  payoutAccount: { id: string; name: string } | null;
+  canRecord: boolean;
+  accounts: { id: string; name: string }[];
+}
+
+/** The line on Money in. */
+export interface PayoutsGlance {
+  show: boolean;
+  holding: { count: number; amount: number; expectedBy: string | null };
+  held: number;
+  disputes: PayoutDispute[];
 }
 
 export interface Margins {
@@ -462,7 +562,8 @@ export interface Attention {
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
     | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
     | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
-    | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready' | 'requests_late';
+    | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready' | 'requests_late'
+    | 'settlement_held' | 'payment_disputed' | 'payouts_to_approve' | 'payout_unseen';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
@@ -479,6 +580,8 @@ export interface Attention {
   /** etims_waiting: how many of the count failed, and how many reached KRA today. */
   failed?: number;
   sentToday?: number;
+  /** payment_disputed: the first answer Paystack is waiting for, when it says. */
+  dueAt?: string | null;
   /** roles_review: when the owner last reviewed who can do what, if ever. */
   lastAt?: string | null;
   invoices?: { id: string; number: string; client: string; days: number; outstanding: number }[];
