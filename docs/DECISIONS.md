@@ -2373,3 +2373,81 @@ New: `document-store.test.ts` (29: each rule in the API and by plain SQL as the 
 - A file removed in the ordinary way keeps its name in its row, which no page shows. Its contents go when the owner frees the space.
 - When a file's date has passed, nothing happens by itself. A list of files that may now go would help with the Data Protection Act.
 - Purging the bytes of files removed long ago is still the owner's button. No virus scan.
+
+## 2026-12-25 · DOC-2 templates, and documents made from records
+
+Part 2 of Documents and signing (waves 2 and 3 design, section 5). Migration 0062. Templates for proposals, contracts, NDAs and letters; a closed list of fields; a PDF writer on the server; and documents filled from a client, a quote, a deal or a project. **Nothing here sends anything to a client.**
+
+### Who may do what
+
+| Action | Needs |
+| --- | --- |
+| See templates, and documents one may open | `documents:view` |
+| Write a template, put one away | `documents:edit` |
+| Make a document | `documents:create`, and the right to see every record it is filled from |
+| File it on a record | The right to add files there; otherwise the library |
+| Say that an advocate has read a contract or an NDA | The company's registered owner alone |
+
+No new grant: 0050 gave them all.
+
+### What holds, in the API and the database
+
+- **Fields come from a closed list**, kept in both (a test compares them). A field from a record the person may not see is refused before the record is looked for.
+- **The file stays closed too.** The design says who may make a document, not who may then open it. A proposal filed on a client would show a quote's prices to everyone who sees clients. So the file carries the kinds of record it was filled from (`attachments.drawn_from`), and opens only for people who may see all of them, wherever it is filed. A later version, such as a signed copy, is as closed as the first. Nobody can change it.
+- **All records in one document belong to one client.**
+- **A document never changes once made.** Its words are frozen (`generated_documents.resolved`), with a fingerprint, and the PDF is stored. The person first looks at the very PDF. If the template, a record, the company's look or the date changes before they press "Make", it is refused and they look again.
+- **One exception, for AP-026**: when the file's contents are deleted (taken back, taken out as a mistake, or removed and its space freed), the frozen words go in the same step. The design says "insert only"; otherwise personal data would stay readable after the owner was told it was gone.
+- **What a record says is only text.** Fields are filled in one pass and never searched again. The writer draws letters and reads no markup. Characters that hide or reverse text are taken out.
+- **Empty fields** are listed, and print as a line to fill in by hand, only after the person agrees.
+- **Figures** are the quote's own stored ones, written as its page writes them.
+
+### Contracts and NDAs
+
+- **Axyon ships headings and blanks, no legal wording** (W2-D14), and none of RADD's own contracts were copied in. Where a term belongs there is a "still to write" part. No document can be made until each is written or taken out.
+- **"Not reviewed by an advocate"** shows on the list, the template, the page that makes the document, and the file's details. It is never in the PDF, its name or its hidden details, so a client can't receive it.
+- Making a document from an unread contract or NDA takes a tick. The mark stays on that document for good. A new version of the template has to be read again.
+
+### The PDF writer
+
+**`pdfkit` 0.21.0**, pinned exactly (20 Nov 2026, MIT). Maintainers on npm: blikblum-dev, devongovett, diegomura, liborm85. 4.8 MB unpacked, 11 packages under it, about 12 MB together, all MIT, held by the lockfile. Read in the installed packages: none has an install script, and the files Node loads open no network connection (`png-js` also ships an old browser file that does; nothing loads it). It cannot open a PDF.
+
+| Passed over | Why |
+| --- | --- |
+| `pdfmake` 0.3.16, the runner-up | It is `pdfkit` with an XML and an SVG reader on top: more code, and parsers we don't want |
+| `pdf-lib` 1.17.1 | No release since November 2021, and it opens PDFs |
+| `@cantoo/pdf-lib` 2.11.1 | Opens PDFs; brings an HTML parser |
+| `jspdf` 4.2.1 | 30 MB, made for browsers, one maintainer |
+| `@libpdf/core` 0.5.4 | Opens PDFs, one maintainer, still 0.x |
+
+- **It runs in a thread of its own**, with none of the server's settings: 15 seconds, 256 MB and 100 pages at most, two at a time, ten waiting. No database connection is held meanwhile. A person makes or looks at 20 a minute, and makes 200 a day.
+- **The same document gives the same bytes**, so DOC-3 can draw a file again and compare. `DRAWING` in `services/doc-merge.ts` goes up when the drawing changes.
+- **Letters**: Inter 4.0 (SIL Open Font License), two unmodified files in `packages/api/assets/fonts`, from Debian's package. Latin (Kiswahili, Gĩkũyũ, Vietnamese), Greek and Cyrillic. Any other letter, such as Arabic or Chinese, is refused by name: the font would print empty boxes.
+- **Pictures** are the company's own logo and letterhead. JPEGs and plain PNGs go in undecoded. A see-through PNG is unpacked in the thread, after a check that it is no bigger than its header says.
+
+### Tests
+
+New: `doc-templates.test.ts` (16), `pdf.test.ts` (7), `doc-templates.race.test.ts` (2, real PostgreSQL only), the web's `templates.test.ts` (4). Extended: the access matrix, the sample data, the web's access words. With each of four controls taken out of 0062 in turn, a test failed.
+
+### For Ian
+
+- **An advocate should write or read the terms of the services agreement and the NDA.** Until then neither can be used as it comes.
+- **A document made from a quote opens only for people who can see quotes**, even in the library. Recommended.
+- **Everyone who can add to the library can now make documents**: the Accountant, Billing, Sales, Project manager and Support agent, each only from records they see. Only you write templates to start with.
+- **A contract you make isn't kept as a contract by itself**: until it is signed it can be removed like any file. Mark it under the file's details. DOC-3 will mark what is signed.
+
+### Not verified
+
+- On the web: `pdfkit`'s and `fontkit`'s release notes, open issues and known weaknesses. Neither package ships a changelog. **`fontkit` 3.1.1 was ten days old** when this was built.
+- The PDFs were checked with Poppler and pdf.js, not in Adobe Acrobat or on paper. They are not tagged for screen readers.
+- Pages opened in Chrome only, at 1440 and 390 wide. Not in Safari or Firefox, or on a real phone.
+- PostgreSQL 17, and the container image with the new font files. The race tests ran on PostgreSQL 16.
+
+### Still to do
+
+- **Table guards (0058)**: once both are in, the register needs this part's lines; they are in the pull request.
+- **The page gate (pull request 62)**: `REFUSED` in `lib/access.ts` needs words for `templates` and `newDocument`.
+- **FX-2**: a quote in another currency. The figures here are KES, as every quote is today.
+- **DOC-3**: draw from `resolved`, and check the drawing against the file before anyone signs. `resolved` names the logo by its fingerprint: a logo changed since must be handled. `attachment_sent()` must count a document sent for signing.
+- **PT-2**: a file with `drawn_from` shown to a client is a decision for the person sharing it.
+- A WebP logo doesn't print on a PDF (the name does). Bold or linked words inside a paragraph. Other scripts.
+- By plain SQL as the app's role, a person could store words that differ from their PDF. They could upload any PDF anyway; DOC-3's check above closes it for signing.
