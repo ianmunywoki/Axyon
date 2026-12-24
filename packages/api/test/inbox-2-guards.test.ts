@@ -122,6 +122,8 @@ describe('an undo, by SQL', () => {
   it('M8: a move without its decision, a decision without its move, and one that names another', async () => {
     const [w, x] = [await decided(), await decided()];
     expect((await sql(co.userId, WAIT, [w.arrival]))?.message).toMatch(/with the decision that sends it there/);
+    const theirs = (await one<{ id: string }>(`select id from arrival_decisions where arrival_id = $1`, [x.arrival])).id;
+    expect((await sql(co.userId, `insert into arrival_decisions (company_id, arrival_id, kind, about, words, decided_by) values ($1, $2, 'undone', $3, 'Mixed up', $4)`, [co.companyId, w.arrival, theirs, co.userId]))?.message).toMatch(/not a decision about this payment/);
     expect((await as(co.userId, (q) => say(q, co.userId, w.arrival, 'undone')))?.message).toMatch(/carried out as it is made/);
     expect((await as(co.userId, (q) => say(q, co.userId, w.arrival, 'undone', null)))?.message).toMatch(/say why/);
     expect((await as(co.userId, (q) => say(q, co.userId, w.arrival, 'reopened')))?.code).toBe('P0027');
@@ -253,6 +255,11 @@ describe('other money in, by SQL', () => {
     expect((await as(acc.id, async (q) => { await ask(q, acc.id, id, 5_000); await into(q, id); }))?.code).toBe('P0027');
     expect((await as(acc.id, async (q) => { await ask(q, acc.id, id, 5_000); }))?.message).toMatch(/not posted/);
     expect((await as(null, async (q) => { await ask(q, acc.id, id, 5_000); }))?.code).toBe('42501');
+    // Two amounts taken as one payment: the owner's word alone, with a reason, and nothing to post.
+    const same = (who: string, words: string, plan: string | null = null) => as(who, (q) => q(`insert into arrival_decisions (company_id, arrival_id, kind, outcome, words, plan, decided_by) values ($1, $2, 'asked', 'same_payment_other', $3, $4, $5)`, [co.companyId, id, words, plan, who]));
+    expect((await same(acc.id, WORDS))?.message).toMatch(/Only the company owner/);
+    expect((await same(co.userId, 'Short'))?.message).toMatch(/Only the company owner/);
+    expect((await same(co.userId, WORDS, '[]'))?.message).toMatch(/nothing is posted for the same payment/);
     expect(await go(acc.id)).toBeNull();
     expect(await one(`select state, confirmed_by, approved_by from arrivals where id = $1`, [id])).toEqual({ state: 'confirmed', confirmed_by: acc.id, approved_by: null });
   });
@@ -304,7 +311,14 @@ describe('parked money, by SQL', () => {
     expect((await identify({ stay: true }))?.code, 'in the books twice').toMatch(/P0027|23514/);
     expect((await identify({ only: true }))?.code, 'out of 2030 and nowhere').toMatch(/P0027|42501/);
     expect((await identify({ date: '2026-12-09' }))?.code, 'on another day').toBe('P0027');
+    // An ask on it waits alone: no second one, and nobody takes it back meanwhile.
+    expect((await as(acc.id, async (q) => { await ask(q, acc.id, id, 6_000, { reason: 'director', account: '2400' }); }))).toBeNull();
+    expect((await as(co.userId, (q) => ask(q, co.userId, id, 6_000)))?.message).toMatch(/waiting for a second person already/);
+    expect((await as(co.userId, (q) => say(q, co.userId, id, 'undone')))?.message).toMatch(/waiting for a second person/);
+    const waits = (await one<{ id: string }>(`select id from arrival_decisions where arrival_id = $1 and kind = 'asked'`, [id])).id;
+    expect(await as(acc.id, (q) => q(`insert into arrival_decisions (company_id, arrival_id, kind, about, decided_by) values ($1, $2, 'withdrawn', $3, $4)`, [co.companyId, id, waits, acc.id]))).toBeNull();
     expect(await identify()).toBeNull();
+    expect((await as(acc.id, (q) => ask(q, acc.id, id, 6_000)))?.message).toMatch(/decided already/);
   });
 
   it('is never a test, or beside a payment that holds its reference', async () => {

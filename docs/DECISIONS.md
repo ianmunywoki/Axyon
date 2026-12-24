@@ -2696,3 +2696,86 @@ For the accountant, through Ian: whether any of Paystack's fee carries VAT or ex
 - **G2-03**: charges Axyon did not start become arrivals; until then a payout that holds one waits. Showing "last ran" for this job in the go-live checklist.
 - The cash flow report puts Paystack's fee under transfers between accounts, where `settlement` was filed before this part.
 - L9 (one login for every database role) applies here too: what Paystack reported is known by there being no person set.
+
+## 2026-12-25 · G2-06 the payments inbox, part 2
+
+Part G2-06 of the Gate 2 design, as corrected by the waves 2 and 3 design. Migration `0060_inbox_2.sql`. Fable read the plan before any code was written: ten musts and nine shoulds, all taken. Theo answered the plan's questions on 24 Dec 2026 under AP-026. The two last Lows of pull request 80's review are closed here too.
+
+### What was built
+
+- **Undo.** Any decision a person made about a payment can be taken back, whole, with a reason: every receipt, the tax with it, credit and its use, a bank's charge. Each reversing entry carries its original's own day. The payment then waits again; one typed by hand is reversed, as before.
+- **Open again.** Something set aside comes back to the list. A test payment doesn't.
+- **Park.** Money nobody knows yet goes to 2030, "money received, not yet identified", so the account agrees with the bank. It isn't income. Once somebody says what it was, that entry is reversed and the real one posted, both on the same day, so the bank moves once.
+- **Other money in**, by reason; **a transfer** between the company's own accounts; and **a charge the bank kept**, with the invoice paid in full.
+- **A second person**, where one is needed, approves exactly what was asked, or declines it with a reason. Whoever asked can withdraw it.
+- **The same reference in two bank accounts** is a warning that names the first payment. The person says it is a different one, and their word is kept in the audit log. It is never a refusal: two banks do give two payments one reference.
+- On screen: "Undo" on a payment's page, a note on Money in with what waits, what is parked and what was set aside, and "Not sure yet" on the Invoices page's note. G2-07 gives To confirm its own page and takes these in.
+
+### Who decides
+
+| What | Needs a second person |
+| --- | --- |
+| Interest, other income, a supplier's refund | At the journal limit or above |
+| A director's money, a loan, share capital, a refund from KRA | Always |
+| A transfer between own accounts | Always (as any journal that touches the bank, AP-014) |
+| A charge the bank kept | Above the company's limit (KES 500 to start), or above 1% of the payment |
+| An invoice, a client's credit, parking, undo, opening again | No |
+
+- `payments:approve` is new for a role to have. Someone with it alone can approve. Approving your own is refused, for the owner too. "Records payments, and approves money in" is on the list of duties that don't go together.
+- **What the registered owner does alone**: all of the above without a second person (AP-014: the owner posts directly); says that two provider reports of one reference with two amounts are one payment, with a reason (Q9); says that a payment which was in the books once never came (Fable, S2); and takes back what a second person approved for them.
+- Undo needs `payments:edit`. Whoever asked can't take back alone what somebody else approved.
+- **A charge is never more than a tenth** of what the invoice owed, whoever approves (Fable, S4). A shortfall that is exactly the tax a client may keep back is refused as a charge.
+
+### What the database holds (each tested by SQL as the app's role)
+
+- **`arrival_decisions`** is written once and never changed: who, when, why, and what was asked. A payment moves only with its decision, and a decision only with its move, both checked at commit. Axyon writes the plain ones itself, whichever code moves the payment. A one-time key stays spent after an undo.
+- What is posted is what was asked, line for line, in the asker's name and the approver's. Whether a second person is needed is worked out again as it is posted.
+- Money from a client's payment link is that client's: it is never other income, a transfer or short by a charge. Neither is money typed by hand.
+- An undo leaves nothing behind, never passes a recorded withholding certificate, and never touches what Axyon recorded by itself: nobody decided that.
+- Money that Paystack has paid out can't go back to waiting, because it has left the Paystack account. Its undo parks it.
+- "Before the opening balances" needs opening balances that are in the books, and a payment from before their date.
+- 0060 re-creates guards of 0012, 0027, 0029a, 0046, 0053 and 0058, each whole with its change named above it. In 0058, someone approving a charge may write that receipt's timeline and news, and nothing else.
+
+### Locked months: refused
+
+An undo of something recorded in a locked month is refused, for the owner too, until the books are reopened (approved correction A5). `undoDate` is the one place that says so. The recommended change is on Ian's list below.
+
+### Decided while building
+
+- The note on Money in, not the Invoices page as the plan said: a person who only approves may not see invoices.
+- A fourth list, "Recorded without an invoice". Other money, transfers and credit have no receipt page, so without it nothing on screen would lead to their undo.
+- Parked money that waits for a second person stays parked. Declined, it is still parked.
+- After an undo the client's link shows the invoice as unpaid. The undo says so before it is done.
+- `limits` lists the bank charge limit from now on; `purchase_order` and `fx_writeoff` stay reserved.
+- The embedded test database is at 0.3.16, and tests start with a minute for setup, both taken as they are on `axyon/memory`: the older one ran out of memory on this many tables.
+
+### For Ian
+
+- **Undo in a locked month.** Refused today. Recommended: allow it for the owner alone, dated today, with the page saying "December is closed, so this is put right in January."
+- **The ceiling of a tenth on a bank's charge.** Recommended: keep.
+- **A client's payment put against another client's invoice** (a parent paying for a subsidiary): still refused, from part 1.
+- **A payment Axyon recorded by itself** can't be undone here. The way out is a journal by the accountant.
+
+### For the accountant
+
+- Axyon books no VAT in other money in or in a supplier's refund. The screen says to ask you.
+- A withholding certificate can't be taken back, so a payment with one can't be undone. The correction is a journal.
+- A bank's charge goes to 6310, dated the day the money came.
+
+### For the parts that follow
+
+- **G2-03** writes the waiting payment for a charge Axyon did not start. This part already takes it as other money, parked or a client's.
+- **G2-08** adds refunds to `check_allocation_reversed`, and finds credit used later: an undo refuses while any is used.
+- **G2-12** makes the waiting payments from statement lines, with a `statement` reference and evidence of rank 2. It matches a transfer's outgoing line to the one entry, and treats an undo followed by a new decision as one movement of the account. Its statement may show the same reference in two bank accounts: `inAnotherBank` in `invoicing.ts` is the warning a person gets when typing one.
+- **M-A** shows an open dispute in the undo's plan.
+- **G2-07** replaces both notes.
+
+### Tests
+
+@@TESTS@@
+
+### Not verified
+
+- PostgreSQL 17, which production runs. The races ran on 16.
+- No real statement line or bank charge has been through it. Statement payments in the tests are written by hand, as G2-12 will write them.
+- Whether KRA wants VAT on any of the "other money" reasons.

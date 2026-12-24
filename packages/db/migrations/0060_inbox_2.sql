@@ -686,6 +686,64 @@ begin
   return new;
 end $$;
 
+-- 0053's, whole, but for one case: a held online payment is closed as its money is parked too.
+
+create or replace function guard_payment_attempt() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+declare
+  person uuid := app_user_id();
+  a arrivals;
+  f record;
+begin
+  if is_schema_admin() or person is null then
+    return new;
+  end if;
+  if tg_op = 'INSERT' or old.status <> 'needs_review' or new.status not in ('resolved', 'dismissed')
+     or (new.checkout_id, new.provider_reference, new.queries, new.last_query_at) is distinct from (old.checkout_id, old.provider_reference, old.queries, old.last_query_at)
+     -- What the provider said stays: a person's words are added to it.
+     or exists (select 1 from jsonb_each(old.detail) d where new.detail->d.key is distinct from d.value) then
+    raise exception 'Axyon: a person closes a held online payment, and changes nothing else about one' using errcode = '42501';
+  end if;
+  if not app_can('payments', 'create') then
+    raise exception 'Your role does not allow recording payments' using errcode = '42501';
+  end if;
+  if new.receipt_id is not null and not exists (
+       select 1 from receipts r where r.id = new.receipt_id and r.company_id = new.company_id and r.invoice_id = new.invoice_id and r.reversed_at is null) then
+    raise exception 'Axyon: an online payment''s receipt is for the invoice it was paying' using errcode = '23514';
+  end if;
+  select * into a from arrivals where attempt_id = old.id and company_id = old.company_id;
+  if new.status = 'resolved' then
+    if a.id is not null then
+      if not ((a.state in ('confirmed', 'parked') and a.confirmed_at = now()) or (a.state = 'set_aside' and a.set_aside_reason = 'duplicate_of' and a.set_aside_at = now())) then
+        raise exception 'Axyon: a held payment is closed as its money is decided' using errcode = '23514';
+      end if;
+    elsif not exists (select 1 from receipts r join journal_entries e on e.id = r.journal_entry_id and e.company_id = r.company_id
+                       where r.id = new.receipt_id and r.company_id = new.company_id and r.created_by = person and e.posted_at = now()) then
+      raise exception 'Axyon: a held payment is closed with the receipt that records it' using errcode = '23514';
+    end if;
+    return new;
+  end if;
+  if not app_can('banking', 'edit') then
+    raise exception 'Your role does not allow setting payments aside' using errcode = '42501';
+  end if;
+  if new.receipt_id is not null
+     or (a.id is not null and not (a.state = 'set_aside' and a.set_aside_at = now()))
+     or (a.id is null and coalesce(new.detail->>'dismissed', '') not in ('test_payment', 'provider_says_not_paid')) then
+    raise exception 'Axyon: a held payment is set aside for one of the reasons on the list' using errcode = '23514';
+  end if;
+  -- With no arrival, the reason is held to what the provider said. One whose amount is known gets its
+  -- arrival first; one the provider confirmed is real money, in whatever currency.
+  if a.id is null then
+    select * into f from held_payment_facts(old);
+    if f.held_amount is not null
+       or (new.detail->>'dismissed' = 'test_payment' and f.held_case is distinct from 'test_payment')
+       or (new.detail->>'dismissed' = 'provider_says_not_paid' and f.held_case is not null and f.held_rank = 1) then
+      raise exception 'Axyon: that is not what the provider said about this payment' using errcode = '23514';
+    end if;
+  end if;
+  return new;
+end $$;
+
 -- ------------------------------------------------------------------- one writer for what a move means
 
 /**

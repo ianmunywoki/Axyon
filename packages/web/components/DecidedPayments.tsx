@@ -61,7 +61,7 @@ export function DecidedPayments({ companyId, onChanged }: { companyId: string; o
 
   return (
     <section className="card held-payments" aria-labelledby={`${id}-h`}>
-      <h2 className="heading" id={`${id}-h`}>Not on an invoice</h2>
+      <h2 className="heading" id={`${id}-h`}>Waiting, parked and set aside</h2>
       <p className="small" role="status" style={{ margin: 0 }}>{said}</p>
       {asks.length > 0 && (
         <>

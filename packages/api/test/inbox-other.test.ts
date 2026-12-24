@@ -264,6 +264,26 @@ describe('money nobody knows yet', () => {
     }
   });
 
+  it('a client’s payment through a link is parked too; it is then theirs alone, and an undo puts it back', async () => {
+    const inv = await invoice(co, 10_000);
+    const h = await held(kit, co, inv.id, { said: 4_000 });
+    const was = await books();
+    const { done } = await say(acc.c, h.arrival, { outcome: 'park' });
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    expect(moved(was, await books())).toEqual({ '1020': 4_000, '2030': -4_000 });
+    expect((await say(acc.c, h.arrival, { outcome: 'other', reason: 'interest' })).plan.body.error.code).toBe('CLIENTS_MONEY');
+    expect((await undo(h.arrival)).body.state).toBe('to_confirm');
+    await say(acc.c, h.arrival, { outcome: 'park' });
+    expect((await say(acc.c, h.arrival, { outcome: 'invoices', invoiceIds: [inv.id] })).done.status).toBe(201);
+    expect(moved(was, await books())).toEqual({ '1020': 4_000, '1100': -4_000 });
+    // One the provider never confirmed is parked by somebody who found it, and only so.
+    const n = await held(kit, co, (await invoice(co, 10_000)).id, { said: 3_000, reason: 'paid but not confirmed in time' });
+    expect((await say(acc.c, n.arrival, { outcome: 'park' })).done.body.error.code).toBe('CHECK_REQUIRED');
+    expect((await confirm(acc.c, co.base, n.arrival, { outcome: 'park' }, { checked: true })).done.status).toBe(201);
+    expect(await one(`select kind, added_by from arrival_evidence where arrival_id = $1 and added_by is not null`, [n.arrival])).toEqual({ kind: 'typed', added_by: acc.id });
+    expect((await undo(n.arrival)).body.state).toBe('to_confirm');
+  });
+
   it('F9: waits parked for a second person, and stays so when declined; S1: and can be put back', async () => {
     const id = await openMoney(kit, co, 116_000);
     await say(acc.c, id, { outcome: 'park' });

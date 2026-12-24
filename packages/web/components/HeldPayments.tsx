@@ -64,8 +64,8 @@ export function HeldPayments({ companyId }: { companyId: string }) {
 
   return (
     <section className="card held-payments" aria-labelledby={`${id}-h`}>
-      <h2 className="heading" id={`${id}-h`}>Online payments to check</h2>
-      <p className="muted" style={{ margin: 0 }}>{inboxLine(data)} Nothing is in the books until you say what it was for.</p>
+      <h2 className="heading" id={`${id}-h`}>Payments to check</h2>
+      <p className="muted" style={{ margin: 0 }}>{inboxLine(data)} Nothing is in the books until you say what they were for.</p>
       <p className="sr-only" role="status">{said}</p>
       <ErrorNote message={error} />
       <ul>
