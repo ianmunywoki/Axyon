@@ -285,10 +285,11 @@ export async function employeeConnections(sql: Sql, deps: Deps, actor: Actor, em
     };
 
     const { rows: time } = await sql.query<{ project_id: string; code: string; name: string; hours: string; billable: string }>(
-      `select p.id as project_id, p.code, p.name, sum(te.hours)::text as hours, coalesce(sum(te.hours) filter (where te.billable), 0)::text as billable
-         from time_entries te join projects p on p.id = te.project_id
-        where te.user_id = $1::uuid and te.entry_date >= $2::date and te.entry_date <= $3::date
-        group by p.id, p.code, p.name order by sum(te.hours) desc`,
+      `select te.project_id, coalesce(p.code, o.code) as code, coalesce(p.name, o.name) as name, sum(te.hours)::text as hours, coalesce(sum(te.hours) filter (where te.billable), 0)::text as billable
+         from time_entries te left join projects p on p.id = te.project_id
+         left join desk_my_time_projects() o on o.id = te.project_id and te.ticket_id is not null and te.user_id = app_user_id()
+        where te.user_id = $1::uuid and te.entry_date >= $2::date and te.entry_date <= $3::date and coalesce(p.id, o.id) is not null
+        group by 1, 2, 3 order by sum(te.hours) desc`,
       [userId, monthStart, today],
     );
     const byProject = time.map((r) => ({ projectId: r.project_id, code: r.code, name: r.name, hours: Number(r.hours), billable: Number(r.billable) }));

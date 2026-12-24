@@ -1,5 +1,6 @@
 import { depreciationReminderJob } from './services/assets.js';
 import { deskWatchJob } from './services/desk-plans.js';
+import { deskRatingsJob } from './services/desk-ratings.js';
 import { etimsSenderJob } from './services/etims.js';
 import { mailOutJob } from './services/messages.js';
 import { paymentSweepJob } from './services/payments.js';
@@ -17,6 +18,7 @@ import { registerJob } from './worker.js';
  *   assets.depreciation  four times a day   notes a month of depreciation that is ready to run; posts nothing
  *   mail.out             every minute       email waiting to go out through each company's own mail server
  *   desk.watch           every 5 minutes    help desk targets: warnings, misses, unassigned requests, closing
+ *   desk.ratings         every 10 minutes   "how did we do?" to whoever asked, once their request is closed
  */
 export function registerStandardJobs(): void {
   registerJob(recurringDraftsJob);
@@ -25,4 +27,5 @@ export function registerStandardJobs(): void {
   registerJob(depreciationReminderJob);
   registerJob(mailOutJob);
   registerJob(deskWatchJob);
+  registerJob(deskRatingsJob);
 }

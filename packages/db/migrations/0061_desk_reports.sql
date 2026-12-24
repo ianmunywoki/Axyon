@@ -37,12 +37,12 @@ create policy desk_time on time_entries for select to current_user using (curren
  * for whoever sees the request, who may not see projects or plans: never its budget or rates. No row when
  * there is none, or when the project has since gone to another client.
  */
-create or replace function desk_time_project(p_ticket uuid, out id uuid, out code text, out name text, out is_open boolean) returns setof record
+create or replace function desk_time_project(p_ticket uuid, out id uuid, out code text, out name text, out is_open boolean, out is_billable boolean) returns setof record
 language plpgsql volatile security definer set search_path = public, pg_temp as $$
 begin
   perform set_config('app.desk_time', 'on', true);
   return query
-    select p.id, p.code, p.name, p.status not in ('done', 'cancelled')
+    select p.id, p.code, p.name, p.status not in ('done', 'cancelled'), p.billing_type <> 'not_billable'
       from tickets t left join support_plans s on s.id = t.plan_id and s.company_id = t.company_id
       join projects p on p.id = coalesce(t.project_id, s.project_id) and p.company_id = t.company_id and p.client_id is not distinct from t.client_id
      where t.id = p_ticket and t.company_id = app_company_id()
@@ -210,8 +210,8 @@ grant insert (rating_on), update (rating_on) on desk_settings to axyon_app;
 
 /**
  * Closed requests whose contact has yet to be asked. In the last three days, and not one merged into
- * another; while ratings and email are both on; a contact with a usable address, and nobody more than once
- * a day. One asked whose email was never made (the process stopped in between) comes round again after ten
+ * another; while ratings and email are both on; a contact with a usable address who is not one of the
+ * company's own people, and nobody more than once a day. One asked whose email was never made (the process stopped in between) comes round again after ten
  * minutes. For the two functions below, which open the policies it reads through.
  */
 create or replace function desk_ratings_due(p_company uuid) returns table (company_id uuid, ticket_id uuid, contact_id uuid)
@@ -223,6 +223,7 @@ language sql stable set search_path = public, pg_temp as $$
     join client_contacts k on k.id = t.contact_id and k.company_id = t.company_id and k.client_id = t.client_id and k.archived_at is null and mail_address_ok(k.email)
    where (p_company is null or t.company_id = p_company)
      and t.status = 'closed' and t.closed_at > now() - interval '3 days' and t.merged_into is null
+     and not exists (select 1 from memberships b join users u on u.id = b.user_id where b.company_id = t.company_id and b.status = 'active' and lower(u.email) = lower(k.email))
      and not exists (select 1 from ticket_ratings r where r.ticket_id = t.id and (r.rated_at is not null or r.asked_at > now() - interval '10 minutes'))
      and not exists (select 1 from outbound_messages o where o.company_id = t.company_id and o.related_id = t.id and o.kind = 'ticket_rating')
      and not exists (select 1 from ticket_ratings r join tickets o on o.id = r.ticket_id
