@@ -339,6 +339,10 @@ describe('the access matrix', () => {
     ['PUT', `/invoices/${X}/etims-number`, 'invoices:create', {}], ['PUT', `/invoices/${X}/etims-rate`, 'invoices:create', {}],
     ['PUT', `/credit-notes/${X}/etims-number`, 'invoices:edit', {}],
     // Money accounts (Gate 2, G2-01): seen with money in or banking; added and changed by the company's owner alone.
+    // Currencies (FX-1). A correction asks more than the route does: fx.test.ts.
+    ['GET', '/currencies', { any: ['invoices:view', 'payments:view', 'banking:view', 'journals:view'] }], ['GET', '/currencies/USD/rates', { any: ['invoices:view', 'payments:view', 'banking:view', 'journals:view'] }],
+    ['PUT', '/currencies/USD', 'owner', { on: 'maybe' }], ['POST', '/currencies/USD/off', 'owner'], ['POST', '/currencies/USD/rates', { any: ['invoices:create', 'payments:create'] }, {}],
+    ['GET', '/currencies/USD/balances', { any: ['banking:view', 'reports:view'] }],
     ['GET', '/money-accounts', { any: ['payments:view', 'banking:view'] }], ['POST', '/money-accounts', 'owner', {}], ['PUT', `/money-accounts/${X}`, 'owner', {}],
     // Statements (G2-10): seen, imported, and read and withdrawn, each with its own grant.
     ['GET', '/statements', 'statements:view'], ['GET', `/statements/${X}`, 'statements:view'], ['POST', `/statements/${X}/withdraw`, { all: ['banking:edit', 'statements:view'] }, {}],
@@ -457,7 +461,7 @@ describe('the access matrix', () => {
     monthEnd: ['GET', '/month-end/2026-11'], journals: ['GET', '/journals/requests'], newJournal: ['POST', '/journals', {}],
     settingsSecurity: null, settingsKeyboard: null, settingsCompany: ['GET', '/settings/company'], settingsLook: ['GET', '/settings/look'],
     settingsTeam: ['GET', '/team'], settingsRoles: ['GET', '/roles'], settingsLimits: ['GET', '/approval-limits'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
-    settingsPayments: ['GET', '/settings/payments'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], etimsQueue: ['GET', '/etims/submissions'],
+    settingsPayments: ['GET', '/settings/payments'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], settingsCurrencies: ['GET', '/currencies'], etimsQueue: ['GET', '/etims/submissions'],
     purchaseOrders: ['GET', '/purchase-orders'], newPurchaseOrder: ['POST', '/purchase-orders', {}], stock: ['GET', '/stock/items'],
     newStockItem: ['POST', '/stock/items', {}], stockReceive: ['GET', '/stock/receiving'], stockCounts: ['GET', '/stock/counts'],
     stockMovements: ['GET', '/stock/movements'], stockLocations: ['GET', '/stock/locations'],
