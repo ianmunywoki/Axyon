@@ -1,0 +1,181 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { asApp, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
+
+// The independent security review of pull request 59 (head a9d0d9c, 23 Dec 2026): Critical 1,
+// High 2, Medium 1, Low 8. Each finding as the reviewer proved it, by SQL as the app's own
+// database role, inside one company, as one person; refused now. docs/DECISIONS.md, "The review
+// of the ledger guard".
+
+const nowMs = Date.parse('2026-12-17T08:00:00Z');
+const TODAY = '2026-12-17';
+
+let kit: Kit;
+type Co = Awaited<ReturnType<typeof onboard>>;
+type Mem = Awaited<ReturnType<typeof member>>;
+let A: Co;
+let base: string;
+let accountant: Mem;
+let billing: Mem;
+let buyer: Mem;
+let keeper: Mem;
+let partner: Mem;
+let employee: Mem;
+let box: string;
+
+type Q = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
+const one = async <T = Record<string, unknown>>(sql: string, params: unknown[] = []) => (await kit.pg.query<T>(sql, params)).rows[0]!;
+const balance = async (account: string) => Number((await one<{ b: string }>(`select coalesce(sum(debit_minor - credit_minor), 0)::text as b from journal_lines where company_id = $1 and account_code = $2`, [A.companyId, account])).b);
+const sql = (who: string, text: string, params: unknown[] = []) => refusal(() => asApp(kit, A.companyId, who, (q) => q(text, params)));
+
+interface Entry { preparedBy?: string; approvedBy?: string | null; date?: string; documentId?: string | null; reversalOf?: string | null; lines: [account: string, debit: number, credit: number][] }
+/** Inside a transaction as the app's role: an entry and its lines, written by SQL. */
+async function entry(q: Q, who: string, sourceType: string, sourceId: string, o: Entry): Promise<string> {
+  const e = randomUUID();
+  await q(
+    `insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by, reversal_of)
+     values ($1::uuid, $2::uuid, (select coalesce(max(seq), 0) + 1 from journal_entries), $3::date, 'by hand', $4, $5, $6, $7::uuid, $8::uuid, $9::uuid)`,
+    [e, A.companyId, o.date ?? TODAY, sourceType, sourceId, o.documentId ?? null, o.preparedBy ?? who, o.approvedBy ?? null, o.reversalOf ?? null]);
+  let n = 0;
+  for (const [account, debit, credit] of o.lines) {
+    await q(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, credit_minor) values ($1::uuid, $2::uuid, $3, $4, $5, $6)`, [A.companyId, e, ++n, account, debit, credit]);
+  }
+  return e;
+}
+/** The refusal of a whole transaction as `who`, or null if it committed. */
+const attempt = (who: string, work: (q: Q) => Promise<unknown>) => refusal(() => asApp(kit, A.companyId, who, work));
+
+beforeAll(async () => {
+  kit = await makeKit(nowMs);
+  A = await onboard(kit, 'ian@review59.example', 'Review Ltd');
+  base = A.base;
+  accountant = await member(kit, A.companyId, 'books@review59.example', 'Accountant');
+  billing = await member(kit, A.companyId, 'billing@review59.example', 'Billing');
+  buyer = await member(kit, A.companyId, 'buyer@review59.example', 'Purchases');
+  keeper = await member(kit, A.companyId, 'store@review59.example', 'Storekeeper');
+  partner = await member(kit, A.companyId, 'partner@review59.example', 'Owner');
+  employee = await member(kit, A.companyId, 'staff@review59.example', 'Employee');
+  const made = await A.c.post(`${base}/petty-cash/boxes`, { name: 'Office', custodianId: accountant.id, float: 5_000_000 });
+  expect(made.status, JSON.stringify(made.body)).toBe(201);
+  box = made.body.id;
+  expect((await accountant.c.post(`${base}/petty-cash/boxes/${box}/top-ups`, { date: TODAY, channel: 'bank', amount: 5_000_000 })).status).toBe(201);
+}, 120_000);
+
+afterAll(async () => {
+  await kit?.close();
+});
+
+describe('C1: the second person on a claim, a voucher and a cash count is not whatever the writer types', () => {
+  const voucher = `insert into petty_cash_vouchers (id, company_id, box_id, number, voucher_date, payee, description, expense_account, amount_minor, status, journal_entry_id, approved_by, approved_at, created_by)
+                   values ($1, $2, $3, $4, $5, 'Boda', 'Deliveries', $6, $7, $8, $9, $10, case when $10::uuid is null then null else now() end, $11)`;
+  let n = 9000;
+  const number = () => `PCV-2026-${++n}`;
+
+  it('a claim: nobody approves their own by SQL, names another approver, or pays one nobody approved', async () => {
+    const bank = await balance('1010');
+    const claim = async (amount: number) => {
+      const r = await accountant.c.post(`${base}/claims`, { title: 'Travel', lines: [{ date: TODAY, description: 'Flights', account: '6400', amount }] });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      return r.body.id as string;
+    };
+    const own = await claim(50_000_000);
+    // The API's answers, as before.
+    expect((await accountant.c.post(`${base}/claims/${own}/decision`, { approve: true })).status).toBe(403);
+    expect((await accountant.c.post(`${base}/claims/${own}/payment`, { date: TODAY, channel: 'bank' })).status).toBe(409);
+    // The reviewer's two: approved and paid by the claimant in one statement; and the owner named as the approver.
+    const paid = (decider: string, approvedBy: string | null) => attempt(accountant.id, async (q) => {
+      const e = await entry(q, accountant.id, 'expense_claim', own, { approvedBy, lines: [['6400', 50_000_000, 0], ['1010', 0, 50_000_000]] });
+      await q(`update expense_claims set status = 'paid', decided_by = $2, decided_at = now(), paid_by = $3, paid_at = now(), payment_date = $4, channel = 'bank', journal_entry_id = $5 where id = $1`,
+        [own, decider, accountant.id, TODAY, e]);
+    });
+    expect((await paid(accountant.id, null))?.code).toBe('42501');
+    expect((await paid(A.userId, A.userId))?.code).toBe('42501');
+    // In two steps: approving it themselves, or in the owner's name.
+    const approve = `update expense_claims set status = 'approved', decided_by = $2, decided_at = now() where id = $1`;
+    expect((await sql(accountant.id, approve, [own, accountant.id]))?.message).toBe('Someone else must approve your own claim');
+    expect((await sql(accountant.id, approve, [own, A.userId]))?.code).toBe('42501');
+    // Someone who may not approve claims changes nothing (0015's row policy shows them no claim to decide).
+    expect(await sql(employee.id, approve, [own, employee.id])).toBeNull();
+    expect((await one<{ status: string }>(`select status from expense_claims where id = $1`, [own])).status).toBe('submitted');
+    // A claim written as already approved, or in someone else's name.
+    const insert = `insert into expense_claims (id, company_id, number, claimant_id, title, lines, total_minor, status, decided_by, decided_at)
+                    values (gen_random_uuid(), $1, 'CLM-2026-9001', $2, 'x', '[{"date":"2026-12-17","description":"x","account":"6400","amount":100}]', 100, $3, $4, case when $4::uuid is null then null else now() end)`;
+    expect((await sql(accountant.id, insert, [A.companyId, accountant.id, 'approved', A.userId]))?.code).toBe('42501');
+    expect((await sql(accountant.id, insert, [A.companyId, accountant.id, 'submitted', A.userId]))?.code).toBe('42501');
+    expect((await sql(accountant.id, insert, [A.companyId, A.userId, 'submitted', null]))?.code).toBe('42501');
+    expect(await balance('1010')).toBe(bank);
+
+    // The real path still works: the owner approves, the Accountant pays; and a decision is made once.
+    expect((await A.c.post(`${base}/claims/${own}/decision`, { approve: true })).status).toBe(200);
+    expect((await sql(partner.id, `update expense_claims set status = 'rejected', decided_by = $2, decided_at = now(), reject_reason = 'No' where id = $1`, [own, partner.id]))?.code).toBe('42501');
+    expect((await accountant.c.post(`${base}/claims/${own}/payment`, { date: TODAY, channel: 'bank' })).status).toBe(201);
+    expect(await balance('1010')).toBe(bank - 50_000_000);
+    expect((await sql(accountant.id, `update expense_claims set status = 'approved', journal_entry_id = null where id = $1`, [own]))?.code).toBe('42501');
+    // The owner's own claim is the owner's to approve, as in the API.
+    const owners = await A.c.post(`${base}/claims`, { title: 'Parking', lines: [{ date: TODAY, description: 'Parking', account: '6400', amount: 20_000 }] });
+    expect((await A.c.post(`${base}/claims/${owners.body.id}/decision`, { approve: true })).status).toBe(200);
+    expect((await A.c.post(`${base}/claims/${owners.body.id}/payment`, { date: TODAY, channel: 'bank' })).status).toBe(201);
+  });
+
+  it('a voucher: its writer is the person signed in, it starts waiting, and above the limit someone else approves it', async () => {
+    const cash = await balance('1030');
+    const forged = (createdBy: string, approvedBy: string | null, amount: number, status = 'posted') => attempt(accountant.id, async (q) => {
+      const id = randomUUID();
+      const e = await entry(q, accountant.id, 'petty_cash', id, { preparedBy: createdBy, approvedBy, lines: [['6400', amount, 0], ['1030', 0, amount]] });
+      await q(voucher, [id, A.companyId, box, number(), TODAY, '6400', amount, status, e, approvedBy, createdBy]);
+    });
+    // The reviewer's: KES 15,000, "written by the owner" or by an Employee, approved by the Accountant.
+    expect((await forged(A.userId, accountant.id, 1_500_000))?.code).toBe('42501');
+    expect((await forged(employee.id, accountant.id, 1_500_000))?.code).toBe('42501');
+    // Their own, written as already paid; and written waiting in a colleague's name.
+    expect((await forged(accountant.id, null, 1_500_000))?.code).toBe('42501');
+    expect((await forged(accountant.id, null, 100_000))?.message).toBe('A new voucher waits to be paid or approved');
+    expect((await sql(accountant.id, voucher, [randomUUID(), A.companyId, box, number(), TODAY, '6400', 1_500_000, 'awaiting_approval', null, null, A.userId]))?.code).toBe('42501');
+    expect((await sql(employee.id, voucher, [randomUUID(), A.companyId, box, number(), TODAY, '6400', 100_000, 'awaiting_approval', null, null, employee.id]))?.code).toBe('42501');
+    // A real voucher above the limit, waiting: its writer can't mark it paid, approve it as themselves or in the owner's name, or turn it down.
+    const big = await accountant.c.post(`${base}/petty-cash/boxes/${box}/vouchers`, { date: TODAY, payee: 'Boda', description: 'Deliveries for the month', account: '6400', amount: 900_000 });
+    expect(big.body.status, JSON.stringify(big.body)).toBe('awaiting_approval');
+    const post = `update petty_cash_vouchers set status = 'posted', journal_entry_id = (select id from journal_entries limit 1), approved_by = $2, approved_at = case when $2::uuid is null then null else now() end where id = $1`;
+    for (const approver of [null, accountant.id, A.userId]) expect((await sql(accountant.id, post, [big.body.id, approver]))?.code, String(approver)).toBe('42501');
+    expect((await sql(accountant.id, `update petty_cash_vouchers set status = 'rejected', rejected_by = $2, reject_reason = 'No' where id = $1`, [big.body.id, accountant.id]))?.code).toBe('42501');
+    expect((await sql(employee.id, post, [big.body.id, employee.id]))?.code).toBe('42501');
+    expect(await balance('1030')).toBe(cash);
+    // The real paths: the owner approves it; a small one is its writer's to pay; a paid one is voided once, by someone who may.
+    expect((await A.c.post(`${base}/petty-cash/vouchers/${big.body.id}/decision`, { approve: true })).status).toBe(200);
+    const small = await accountant.c.post(`${base}/petty-cash/boxes/${box}/vouchers`, { date: TODAY, payee: 'Mama Njeri', description: 'Tea', account: '6040', amount: 85_000 });
+    expect(small.body.status, JSON.stringify(small.body)).toBe('posted');
+    expect((await sql(buyer.id, `update petty_cash_vouchers set status = 'void', voided_by = $2, voided_at = now(), void_reason = 'No' where id = $1`, [small.body.id, buyer.id]))?.code).toBe('42501');
+    expect((await sql(accountant.id, `update petty_cash_vouchers set status = 'awaiting_approval' where id = $1`, [small.body.id]))?.code).toBe('42501');
+    expect((await accountant.c.post(`${base}/petty-cash/vouchers/${small.body.id}/void`, { reason: 'Entered twice' })).status).toBe(200);
+    expect(await balance('1030')).toBe(cash - 900_000);
+  });
+
+  it('a cash count: counted by the person signed in, and its difference booked by someone else', async () => {
+    const cash = await balance('1030');
+    const count = `insert into petty_cash_counts (id, company_id, box_id, count_date, counted_minor, book_minor, difference_minor, reason, status, approved_by, approved_at, journal_entry_id, created_by)
+                   values ($1, $2, $3, $4, 0, 1000000, -1000000, 'Short', $5, $6, case when $6::uuid is null then null else now() end, $7, $8)`;
+    // The reviewer's: short by KES 10,000, "counted by the owner", booked by the Accountant.
+    const forged = (createdBy: string, approvedBy: string | null) => attempt(accountant.id, async (q) => {
+      const id = randomUUID();
+      const e = await entry(q, accountant.id, 'petty_cash', id, { preparedBy: createdBy, approvedBy: approvedBy === createdBy ? null : approvedBy, lines: [['6330', 1_000_000, 0], ['1030', 0, 1_000_000]] });
+      await q(count, [id, A.companyId, box, TODAY, 'booked', approvedBy, e, createdBy]);
+    });
+    expect((await forged(A.userId, accountant.id))?.code).toBe('42501');
+    expect((await forged(accountant.id, accountant.id))?.code).toBe('42501');
+    expect((await sql(accountant.id, count, [randomUUID(), A.companyId, box, TODAY, 'awaiting_approval', null, null, A.userId]))?.code).toBe('42501');
+    // A real count that is short: the counter can't book it or turn it down, as themselves or in the owner's name.
+    const held = Number((await one<{ b: string }>(`select coalesce(sum(amount_minor), 0)::text as b from petty_cash_movements where box_id = $1`, [box])).b);
+    const real = await accountant.c.post(`${base}/petty-cash/boxes/${box}/counts`, { date: TODAY, counted: held - 5_000, reason: 'A coin short' });
+    expect(real.body.status, JSON.stringify(real.body)).toBe('awaiting_approval');
+    const book = `update petty_cash_counts set status = $3, approved_by = $2, approved_at = now(), journal_entry_id = case when $3 = 'booked' then (select id from journal_entries limit 1) end where id = $1`;
+    for (const [approver, status] of [[accountant.id, 'booked'], [A.userId, 'booked'], [accountant.id, 'rejected']]) expect((await sql(accountant.id, book, [real.body.id, approver, status]))?.code).toBe('42501');
+    expect(await balance('1030')).toBe(cash);
+    expect((await A.c.post(`${base}/petty-cash/counts/${real.body.id}/decision`, { approve: true })).status).toBe(200);
+    expect(await balance('1030')).toBe(cash - 5_000);
+    // Decided once.
+    expect((await sql(partner.id, book, [real.body.id, partner.id, 'rejected']))?.code).toBe('42501');
+    // The owner's own count is booked at once, as in the API.
+    const owners = await A.c.post(`${base}/petty-cash/boxes/${box}/counts`, { date: TODAY, counted: held - 5_000 - 2_000, reason: 'Two shillings short' });
+    expect(owners.body.status, JSON.stringify(owners.body)).toBe('booked');
+  });
+});

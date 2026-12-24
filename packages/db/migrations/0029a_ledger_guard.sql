@@ -642,6 +642,8 @@ begin
   end if;
   select * into claim from expense_claims where id = journal_uuid(e.source_id) and company_id = e.company_id;
   if claim.id is null or claim.journal_entry_id is distinct from e.id or claim.status <> 'paid' or claim.decided_by is null
+     -- Approved by someone other than the claimant; the company's owner approves their own (guard_expense_claim holds who decided).
+     or (claim.decided_by = claim.claimant_id and not exists (select 1 from companies c where c.id = e.company_id and c.owner_user_id = claim.decided_by))
      or claim.paid_by is distinct from me or e.prepared_by is distinct from me
      or (e.approved_by is not null and (e.approved_by is distinct from claim.decided_by or e.approved_by = me))
      or journal_total(e.id) <> claim.total_minor
@@ -1063,6 +1065,141 @@ end $$;
 
 create trigger period_locks_guard before insert or update on period_locks
   for each row execute function guard_period_lock();
+
+-- ------------------------------------------------------------------ claims, vouchers and cash counts
+--
+-- The security review of pull request 59, C1. The rules for `expense_claim` and `petty_cash` read
+-- who wrote, who approved and what state from these three tables (0015), and nothing but
+-- row-level security stood between a person with the grant and those columns: an Accountant
+-- approved and paid their own claim in one statement, wrote a voucher above the limit "in the
+-- owner's name" and approved it, and booked a count "the owner made". Now, as wave 1 does for its
+-- own documents: the writer is the person signed in, a record starts in its first state with
+-- nothing decided, and it is decided once, by the person signed in, who is someone else wherever
+-- the API asks for someone else. These are the API's rules (services/claims.ts, pettycash.ts).
+
+create or replace function guard_expense_claim() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+declare
+  me uuid := app_user_id();
+begin
+  if is_schema_admin() then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    -- Whose claim it is and that it starts as submitted is 0015's row policy (claims_submit), which answers after this.
+    if new.decided_by is not null or new.decided_at is not null or new.paid_by is not null or new.paid_at is not null or new.journal_entry_id is not null then
+      raise exception 'A claim is handed in with nothing decided' using errcode = '42501';
+    end if;
+    return new;
+  end if;
+  if not app_can('claims', 'approve') then
+    raise exception 'Your role does not allow approving or paying claims' using errcode = '42501';
+  end if;
+  if old.status = 'submitted' and new.status in ('approved', 'rejected') then
+    if new.decided_by is distinct from me or new.decided_at is null or new.paid_by is not null or new.paid_at is not null or new.journal_entry_id is not null then
+      raise exception 'A claim is decided by the person deciding it, and paid afterwards' using errcode = '42501';
+    end if;
+    if old.claimant_id = me and not app_is_company_owner() then
+      raise exception 'Someone else must approve your own claim' using errcode = '42501';
+    end if;
+  elsif old.status = 'approved' and new.status = 'paid' then
+    if new.paid_by is distinct from me or new.paid_at is null or new.journal_entry_id is null
+       or (new.decided_by, new.decided_at) is distinct from (old.decided_by, old.decided_at) or new.reject_reason is distinct from old.reject_reason then
+      raise exception 'An approved claim is paid by the person paying it, and its approval stays as it was' using errcode = '42501';
+    end if;
+  else
+    raise exception 'A claim is approved or turned down once, and paid once after it is approved' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+create trigger expense_claims_guard before insert or update on expense_claims
+  for each row execute function guard_expense_claim();
+
+create or replace function guard_petty_cash_voucher() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+declare
+  me uuid := app_user_id();
+begin
+  if is_schema_admin() then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    if new.created_by is distinct from me or not app_can('pettycash', 'create') then
+      raise exception 'A voucher is written by the person signed in, allowed to write vouchers' using errcode = '42501';
+    end if;
+    if new.status <> 'awaiting_approval' or new.journal_entry_id is not null or new.approved_by is not null or new.approved_at is not null
+       or new.rejected_by is not null or new.voided_by is not null or new.voided_at is not null or new.void_entry_id is not null then
+      raise exception 'A new voucher waits to be paid or approved' using errcode = '42501';
+    end if;
+    return new;
+  end if;
+  if old.status = 'awaiting_approval' and new.status = 'posted' then
+    if new.journal_entry_id is null or new.rejected_by is not null or new.voided_by is not null or new.void_entry_id is not null then
+      raise exception 'A voucher is paid with its journal entry' using errcode = '42501';
+    end if;
+    if new.approved_by is null then
+      -- Paid by its writer alone: at or under the co-signed limit, or the company's owner.
+      if new.approved_at is not null or old.created_by is distinct from me or not app_can('pettycash', 'create')
+         or (old.amount_minor > app_petty_cash_limit() and not app_is_company_owner()) then
+        raise exception 'A voucher above the petty cash limit waits for a second person' using errcode = '42501';
+      end if;
+    elsif new.approved_by is distinct from me or old.created_by = me or new.approved_at is distinct from now() or not app_can('pettycash', 'approve') then
+      raise exception 'A voucher is approved by someone else, allowed to approve petty cash, now' using errcode = '42501';
+    end if;
+  elsif old.status = 'awaiting_approval' and new.status = 'rejected' then
+    if new.rejected_by is distinct from me or old.created_by = me or not app_can('pettycash', 'approve')
+       or new.journal_entry_id is not null or new.approved_by is not null or new.voided_by is not null or new.void_entry_id is not null then
+      raise exception 'A voucher is turned down by someone else, allowed to approve petty cash' using errcode = '42501';
+    end if;
+  elsif old.status in ('awaiting_approval', 'posted') and new.status = 'void' then
+    if new.voided_by is distinct from me or new.voided_at is distinct from now() or not app_can('pettycash', 'edit')
+       or (old.status = 'posted') <> (new.void_entry_id is not null)
+       or (new.journal_entry_id, new.approved_by, new.approved_at, new.rejected_by) is distinct from (old.journal_entry_id, old.approved_by, old.approved_at, old.rejected_by) then
+      raise exception 'A voucher is voided by the person voiding it, allowed to void vouchers, with its reversal if it was paid' using errcode = '42501';
+    end if;
+  else
+    raise exception 'A voucher is paid or turned down once, and voided once' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+create trigger petty_cash_vouchers_guard before insert or update on petty_cash_vouchers
+  for each row execute function guard_petty_cash_voucher();
+
+create or replace function guard_petty_cash_count() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+declare
+  me uuid := app_user_id();
+begin
+  if is_schema_admin() then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    if new.created_by is distinct from me or not app_can('pettycash', 'create') then
+      raise exception 'Cash is counted by the person signed in, allowed to count it' using errcode = '42501';
+    end if;
+    if new.status not in ('balanced', 'awaiting_approval') or new.approved_by is not null or new.approved_at is not null or new.journal_entry_id is not null then
+      raise exception 'A new count balances, or waits for its difference to be booked' using errcode = '42501';
+    end if;
+    return new;
+  end if;
+  if old.status <> 'awaiting_approval' or new.status not in ('booked', 'rejected') then
+    raise exception 'A count''s difference is booked or turned down once' using errcode = '42501';
+  end if;
+  if new.approved_by is distinct from me or new.approved_at is distinct from now() or (new.status = 'booked') <> (new.journal_entry_id is not null) then
+    raise exception 'A count is decided by the person deciding it, now, and booked with its journal entry' using errcode = '42501';
+  end if;
+  -- Someone else, allowed to approve; the owner books their own count (and has no need to turn it down).
+  if (old.created_by = me and not (new.status = 'booked' and app_is_company_owner() and app_can('pettycash', 'create')))
+     or (old.created_by <> me and not app_can('pettycash', 'approve')) then
+    raise exception 'A cash count is booked by someone else, allowed to approve petty cash' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+create trigger petty_cash_counts_guard before insert or update on petty_cash_counts
+  for each row execute function guard_petty_cash_count();
 
 -- ============================================================================================
 -- Stock: a movement agrees with the document it names (M4, stock half, what was left)
