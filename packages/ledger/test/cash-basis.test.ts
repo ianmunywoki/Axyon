@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ACCOUNTS, KENYA_SERVICES_CHART } from '../src/chart/kenya-services.js';
 import { Ledger } from '../src/ledger.js';
 import { billEntry, billPaymentEntry, invoiceEntry, receiptEntry } from '../src/posting.js';
-import { CASH_ACCOUNTS, profitabilityBy, profitAndLoss } from '../src/reports.js';
+import { CASH_ACCOUNTS } from '../src/cash-basis.js';
+import { profitabilityBy, profitAndLoss } from '../src/reports.js';
 import type { Account, EntryInput } from '../src/types.js';
 
 // A company may hold money in more places than the standard ones: a second bank account posts to a

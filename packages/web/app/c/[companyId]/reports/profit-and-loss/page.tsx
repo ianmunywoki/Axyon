@@ -27,17 +27,17 @@ export default function ProfitAndLossPage() {
   const before = pl?.compareTotals?.profitAfterTax ?? null;
   const maxDiv = Math.max(1, ...(pl?.byDivision ?? []).map((d) => Math.abs(d.revenue)));
 
-  // Money paid back with no invoice or bill to trace: shown apart, never guessed into the profit.
-  const apart = pl?.untracedRefunds;
-  const refunds = !apart ? [] : ([['clients', 'Paid back to clients'], ['suppliers', 'Paid back by suppliers']] as const)
-    .map(([key, label]) => ({ key, label, now: apart[key], then: apart.compare?.[key] ?? null })).filter((r) => r.now || r.then);
+  // Money Axyon can't trace to an income or a cost: one line, in less out, never guessed into the profit.
+  const loose = pl?.untraced;
+  const looseNow = loose ? loose.in - loose.out : 0;
+  const looseThen = loose?.compare ? loose.compare.in - loose.compare.out : null;
 
   function exportCsv() {
     if (!pl) return;
     const rows: (string | number)[][] = [[`Profit and loss, ${companyName}`], [`${pl.from} to ${pl.to}, ${pl.basis} basis${pl.division ? `, ${pl.division}` : ''}`], [], ['Section', 'Code', 'Account', 'Amount', ...(pl.compare ? ['Compare'] : [])]];
     for (const s of pl.sections) for (const a of s.accounts) rows.push([s.label, a.code, a.name, a.amount / 100, ...(pl.compare ? [(a.compare ?? 0) / 100] : [])]);
     rows.push(['Profit', '', '', pl.totals.profitAfterTax / 100]);
-    for (const r of refunds) rows.push(['Not in the profit', '', r.label, r.now / 100, ...(pl.compare ? [(r.then ?? 0) / 100] : [])]);
+    if (loose) rows.push(['Not in the profit', '', 'Money that can’t be traced', looseNow / 100, ...(pl.compare ? [(looseThen ?? 0) / 100] : [])]);
     downloadCsv(`profit-and-loss-${pl.to}.csv`, rows);
   }
 
@@ -118,11 +118,11 @@ export default function ProfitAndLossPage() {
               </div>
             ))}
             {pl.sections.length > 0 && <Line label={profit >= 0 ? 'Profit' : 'Loss'} now={pl.totals.profitAfterTax} then={pl.compareTotals?.profitAfterTax} cls="key" />}
-            {refunds.length > 0 && (
+            {loose && (
               <div style={{ marginTop: 14 }}>
                 <div className="eyebrow" style={{ padding: '10px 4px 2px' }}>Not in the profit{pl.division ? ', whole company' : ''}</div>
-                {refunds.map((r) => <Line key={r.key} label={r.label} now={r.now} then={r.then} />)}
-                <p className="small muted" style={{ padding: '8px 4px 0', margin: 0 }}>These entries name no invoice or bill, so Axyon can’t tell how much was VAT or which income or cost to lower.</p>
+                <Line label="Money that can’t be traced" now={looseNow} then={looseThen} />
+                <p className="small muted" style={{ padding: '8px 4px 0', margin: 0 }}>KES {amt(loose.in)} came in and KES {amt(loose.out)} went out with no invoice, bill or pay run named, or for goods kept in stock, so the profit above leaves it out.</p>
               </div>
             )}
           </section>

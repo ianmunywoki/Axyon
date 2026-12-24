@@ -279,8 +279,8 @@ export async function accountTransactions(sql: Sql, deps: Deps, actor: Actor, co
 async function loadLedger(sql: Sql, companyId: string, to: string): Promise<Ledger> {
   const base = await ledgerFor(sql, companyId);
   const ledger = new Ledger({ companyId, accounts: base.chart.map((a) => ({ ...a, active: true })) });
-  const { rows: entries } = await sql.query<{ id: string; entry_date: string; memo: string; source_type: SourceType; source_id: string; document_id: string | null; prepared_by: string; approved_by: string | null }>(
-    `select id, entry_date::text as entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by
+  const { rows: entries } = await sql.query<{ id: string; entry_date: string; memo: string; source_type: SourceType; source_id: string; document_id: string | null; prepared_by: string; approved_by: string | null; reversal_of: string | null }>(
+    `select id, entry_date::text as entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by, reversal_of
        from journal_entries where entry_date <= $1::date order by seq`,
     [to],
   );
@@ -295,8 +295,11 @@ async function loadLedger(sql: Sql, companyId: string, to: string): Promise<Ledg
     if (list) list.push(l);
     else byEntry.set(l.entry_id, [l]);
   }
+  // The ledger names its own entries: which of them each of ours became, to link a reversal to its original.
+  const posted = new Map<string, string>();
   for (const e of entries) {
-    ledger.post({
+    const original = e.reversal_of ? posted.get(e.reversal_of) : undefined;
+    posted.set(e.id, ledger.post({
       date: e.entry_date,
       memo: e.memo,
       source: { type: e.source_type, id: e.source_id, ...(e.document_id ? { documentId: e.document_id } : {}) },
@@ -312,7 +315,7 @@ async function loadLedger(sql: Sql, companyId: string, to: string): Promise<Ledg
           ...(l.service ? { service: l.service } : {}),
         },
       })),
-    });
+    }, original ? { reversalOf: original } : {}).id);
   }
   return ledger;
 }
@@ -366,12 +369,10 @@ export async function profitAndLossReport(sql: Sql, deps: Deps, actor: Actor, op
     profitAfterTax: p.profitAfterTax,
   });
   const byDivision = division ? [] : profitabilityBy(ledger, 'division', { from, to, basis, cashAccounts: cash }).filter((d) => d.revenue || d.directCost);
-  // Money paid back that names no document: on its own, in no total, for the whole company.
-  const { clients, suppliers } = now.untracedRefunds;
-  const then = before?.untracedRefunds;
-  const untracedRefunds = clients || suppliers || then?.clients || then?.suppliers
-    ? { clients, suppliers, compare: then ? { clients: then.clients, suppliers: then.suppliers } : null } : null;
-  return { from, to, basis, division, compare, sections, untracedRefunds, totals: pick(now), compareTotals: before ? pick(before) : null, byDivision };
+  // Money that can't be traced to an income or a cost: on its own, in no total, for the whole company.
+  const then = before?.untraced;
+  const untraced = now.untraced.in || now.untraced.out || then?.in || then?.out ? { ...now.untraced, compare: then ?? null } : null;
+  return { from, to, basis, division, compare, sections, untraced, totals: pick(now), compareTotals: before ? pick(before) : null, byDivision };
 }
 
 // --------------------------------------------------------- aged receivables
