@@ -1472,6 +1472,32 @@ begin
   return new;
 end $$;
 
+-- 0058's, whole, with the same case: the news of the receipt that this person's approval records now.
+
+create or replace function guard_activity_event() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if journal_writer_is_admin() then
+    return new;
+  end if;
+  if app_user_id() is null or not (activity_event_allowed(new.type) or (new.type = 'payment.received' and new.subject_type = 'receipt' and exists (
+       select 1 from receipts r where r.id = journal_uuid(new.subject_id) and r.company_id = new.company_id and r.created_at = now() and approving_now(r.arrival_id, r.company_id)))) or new.published_at is not null then
+    raise exception 'News is written by the person who made it, allowed to' using errcode = '42501';
+  end if;
+  -- About something of this company that is there (review of pull request 81, L1). What it says of it is still its writer's.
+  if journal_uuid(new.subject_id) is null or not (case new.subject_type
+       when 'invoice' then new.type like 'invoice.%' and exists (select 1 from invoices d where d.id = journal_uuid(new.subject_id) and d.company_id = new.company_id)
+       when 'receipt' then new.type like 'payment.%' and exists (select 1 from receipts d where d.id = journal_uuid(new.subject_id) and d.company_id = new.company_id)
+       when 'asset' then new.type like 'asset.%' and exists (select 1 from fixed_assets d where d.id = journal_uuid(new.subject_id) and d.company_id = new.company_id)
+       when 'bill' then new.type = 'asset.added' and exists (select 1 from bills d where d.id = journal_uuid(new.subject_id) and d.company_id = new.company_id)
+       when 'depreciation_run' then new.type = 'asset.depreciated' and exists (select 1 from depreciation_runs d where d.id = journal_uuid(new.subject_id) and d.company_id = new.company_id)
+       else false end) then
+    raise exception 'News is about something this company has' using errcode = '23514';
+  end if;
+  new.occurred_at := now();
+  return new;
+end $$;
+
 -- ------------------------------------------------------------------- payouts (0046)
 
 -- 0046's three, whole. A payment that was paid out may move between confirmed and parked, both in the books

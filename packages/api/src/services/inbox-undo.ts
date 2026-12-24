@@ -8,6 +8,7 @@ import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { addEvent } from './documents.js';
 import { lockedThrough } from './invoicing.js';
 import { assertCan, type Actor } from './permissions.js';
+import { OTHER_REASONS, type OtherReason } from './inbox-other.js';
 import { reverseEntry } from './reverse-entry.js';
 import { isUuid, optionalText } from './validate.js';
 
@@ -208,17 +209,19 @@ export async function reopenArrival(sql: Sql, deps: Deps, actor: Actor, id: stri
 
 /** Decided payments of one kind, newest first: what can be opened again, identified or answered. */
 export async function listDecided(sql: Sql, actor: Actor, state: unknown) {
-  if (state !== 'set_aside' && state !== 'parked' && state !== 'awaiting_approval') throw badRequest('INVALID_STATE', 'state must be set_aside, parked or awaiting_approval');
+  if (state !== 'set_aside' && state !== 'parked' && state !== 'awaiting_approval' && state !== 'without_invoice') throw badRequest('INVALID_STATE', 'state must be set_aside, parked, awaiting_approval or without_invoice');
   // Someone who may only approve sees what waits for them, and nothing else here.
   if (!(state === 'awaiting_approval' && actor.can('payments', 'approve'))) assertCan(actor, 'payments', 'view');
   const { rows } = await sql.query<{
     id: string; amount: string; date: string; account_kind: string; account_name: string; reason: string | null; words: string | null; by: string | null; by_me: boolean; at: string; twin: string | null; twin_receipt: string | null; twin_number: string | null;
-    ask: string | null; outcome: string | null; reason_code: string | null; account_code: string | null; account_label: string | null; other_name: string | null; invoice: string | null; charge: string | null; paid_out: boolean; can_reopen: boolean;
+    ask: string | null; outcome: string | null; reason_code: string | null; account_code: string | null; account_label: string | null; other_name: string | null; invoice: string | null; charge: string | null; paid_out: boolean; can_reopen: boolean; became: string | null;
   }>(
     `select a.id, a.amount_minor::text as amount, a.arrived_on::text as date, m.kind as account_kind, m.name as account_name, a.set_aside_reason as reason, coalesce(q.words, d.words) as words, u.display_name as by,
             coalesce(q.decided_by, d.decided_by) = app_user_id() as by_me, to_json(coalesce(q.decided_at, d.decided_at))#>>'{}' as at, a.duplicate_of as twin, r.id as twin_receipt, r.number as twin_number,
             q.id as ask, q.outcome, q.reason_code, q.account_code, c.name as account_label, o.name as other_name,
             (select i.number from jsonb_array_elements(q.plan) p join invoices i on i.id = (p->>'invoice')::uuid limit 1) as invoice, (select p->>'amount' from jsonb_array_elements(q.plan) p where p->>'kind' = 'charge' limit 1) as charge,
+            (select coalesce('Credit for ' || k.name, case l.kind when 'transfer' then 'Transfer from ' || x.name else x.name end) from arrival_allocations l left join client_credits g on g.id = l.credit_id left join clients k on k.id = g.client_id
+               left join accounts x on x.code = l.account_code where l.arrival_id = a.id and l.reversed_at is null order by l.created_at, l.id limit 1) as became,
             arrival_paid_out(a.id, a.company_id) as paid_out, a.set_aside_reason is distinct from 'test_payment' as can_reopen
        from arrivals a join money_accounts m on m.id = a.money_account_id
        left join lateral (select * from open_ask(a.id, a.company_id) x where x.id is not null) q on true
@@ -226,14 +229,17 @@ export async function listDecided(sql: Sql, actor: Actor, state: unknown) {
        left join users u on u.id = coalesce(q.decided_by, d.decided_by)
        left join accounts c on c.code = q.account_code left join money_accounts o on o.id = q.other_account_id
        left join lateral (select x.id, x.number from receipts x where x.arrival_id = a.duplicate_of and x.reversed_at is null order by x.created_at, x.id limit 1) r on true
-      where case $1 when 'awaiting_approval' then q.id is not null else a.state = $1 end
+      -- Without an invoice: in the books by somebody's decision, as other money, a transfer or a client's credit, so with no receipt to open.
+      where case $1 when 'awaiting_approval' then q.id is not null
+                    when 'without_invoice' then a.state = 'confirmed' and a.confirmed_by is not null and arrival_is_evidenced(a.id, a.company_id) and not exists (select 1 from arrival_allocations l where l.arrival_id = a.id and l.kind = 'invoice' and l.reversed_at is null)
+                    else a.state = $1 end
       order by coalesce(q.decided_at, d.decided_at) desc, a.id limit 200`, [state]);
   return {
     canUndo: actor.can('payments', 'edit'), canApprove: actor.can('payments', 'approve'), canConfirm: actor.can('payments', 'create'),
     items: rows.map((r) => ({
-      id: r.id, amount: Number(r.amount), date: r.date, account: { kind: r.account_kind, name: r.account_name }, by: r.by ?? 'Someone who has left', mine: r.by_me, at: r.at, words: r.words, paidOut: r.paid_out,
+      id: r.id, amount: Number(r.amount), date: r.date, account: { kind: r.account_kind, name: r.account_name }, by: r.by ?? 'Someone who has left', mine: r.by_me, at: r.at, words: r.words, paidOut: r.paid_out, ...(state === 'without_invoice' ? { became: r.became } : {}),
       ...(state === 'set_aside' ? { reason: r.reason, sameAs: r.twin ? { arrivalId: r.twin, receipt: r.twin_receipt ? { id: r.twin_receipt, number: r.twin_number } : null } : null, canReopen: r.can_reopen } : {}),
-      ask: r.ask ? { id: r.ask, outcome: r.outcome, reason: r.reason_code, account: r.account_code ? { code: r.account_code, name: r.other_name ?? r.account_label } : null, invoice: r.invoice, charge: r.charge ? -Number(r.charge) : null } : null,
+      ask: r.ask ? { id: r.ask, outcome: r.outcome, reason: r.reason_code, reasonWords: r.reason_code ? OTHER_REASONS[r.reason_code as OtherReason]?.words ?? null : null, account: r.account_code ? { code: r.account_code, name: r.other_name ?? r.account_label } : null, invoice: r.invoice, charge: r.charge ? -Number(r.charge) : null } : null,
     })),
   };
 }

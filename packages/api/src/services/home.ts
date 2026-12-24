@@ -15,6 +15,7 @@ import { assetAttention } from './assets.js';
 import { payoutAttention } from './settlements.js';
 import { unreadNotices } from './notices.js';
 import { waitingCount } from './inbox.js';
+import { askedAndParked } from './inbox-other.js';
 
 /**
  * Everything the Home page shows, in one request, cut to what this person may see.
@@ -328,7 +329,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
 export const ATTENTION_ORDER = [
   'arrivals_to_confirm', 'payment_disputed', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
   'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting',
-  'orders_to_approve', 'bills_to_match', 'stock_counts_waiting', 'payouts_to_approve', 'settlement_held', 'payout_unseen',
+  'orders_to_approve', 'bills_to_match', 'stock_counts_waiting', 'money_in_waiting_approval', 'payouts_to_approve', 'settlement_held', 'payout_unseen', 'money_parked',
   'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'depreciation_ready', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
 ] as const;
 
@@ -362,6 +363,13 @@ async function moduleAttention(sql: Sql, actor: Actor, today: string): Promise<R
   if (actor.can('payments', 'view')) {
     const w = await waitingCount(sql);
     if (w.count > 0) out.push({ kind: 'arrivals_to_confirm', tone: 'critical', count: w.count, amount: w.amount });
+  }
+
+  // Money in that somebody else asked about, and money parked for over a month.
+  if (actor.can('payments', 'approve') || actor.can('payments', 'create')) {
+    const w = await askedAndParked(sql, actor);
+    if (w.asks > 0) out.push({ kind: 'money_in_waiting_approval', tone: 'warning', count: w.asks, amount: w.asked });
+    if (w.parked > 0) out.push({ kind: 'money_parked', tone: 'warning', count: w.parked, amount: w.amount });
   }
 
   // Supplier bills due within a week, or overdue (Spend).

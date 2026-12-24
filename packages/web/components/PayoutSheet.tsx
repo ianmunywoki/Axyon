@@ -4,7 +4,7 @@ import { Landmark } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
-import { newKey } from '@/components/PaymentSheet';
+import { newKey } from '@/lib/requestKey';
 import { api, ApiError, signInRedirect, type PayoutList } from '@/lib/api';
 import { formatDate, parseMoney, todayIso } from '@/lib/money';
 import { kes } from '@/lib/moneyIn';

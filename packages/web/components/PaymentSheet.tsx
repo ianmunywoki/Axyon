@@ -30,16 +30,6 @@ export interface SheetInvoice {
 const ORDER: Channel[] = ['mpesa', 'bank', 'wise', 'paystack'];
 const REFERENCE = /^[A-Z0-9][A-Z0-9 ./_#:-]{2,99}$/;
 const typed = (minor: number) => `${Math.floor(minor / 100).toLocaleString('en-KE')}${minor % 100 ? `.${String(minor % 100).padStart(2, '0')}` : ''}`;
-/** A random UUID (version 4) for each submission. */
-export function newKey(): string {
-  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  const b = crypto.getRandomValues(new Uint8Array(16));
-  b[6] = (b[6]! & 0x0f) | 0x40;
-  b[8] = (b[8]! & 0x3f) | 0x80;
-  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
-}
-
 interface Problem { message: string; code?: string; details?: Record<string, unknown> }
 
 /**
@@ -106,14 +96,14 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
     return Object.keys(f).length === 0;
   }
 
-  async function submit(opts: { sameTransfer?: boolean } = {}) {
+  async function submit(opts: { sameTransfer?: boolean; sameReference?: boolean } = {}) {
     if (busy || !check() || cents === null) return;
     setBusy(true);
     setProblem(null);
     try {
       const r = await api<RecordedPayment>(`/v1/companies/${companyId}/invoices/${invoice.id}/receipts`, {
         method: 'POST',
-        body: { date, channel, amount: cents, reference: reference.trim(), requestKey, ...(opts.sameTransfer ? { sameTransfer: true } : {}), ...(over && keep ? { rest: 'client_credit' } : {}) },
+        body: { date, channel, amount: cents, reference: reference.trim(), requestKey, ...(opts.sameTransfer ? { sameTransfer: true } : {}), ...(opts.sameReference ? { sameReference: true } : {}), ...(over && keep ? { rest: 'client_credit' } : {}) },
       });
       setDone(r);
       setRequestKey(newKey());
@@ -137,6 +127,8 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
 
   const close = () => ref.current?.close();
   const dup = problem?.code === 'DUPLICATE_PAYMENT' ? problem.details as { receiptId?: string; sameInvoice?: boolean; otherMethod?: boolean } | undefined : undefined;
+  // The same reference in another bank account: a question, not a refusal.
+  const twin = problem?.code === 'SAME_REFERENCE' ? problem.details as { receiptId?: string | null } | undefined : undefined;
   const owed = problem?.code === 'OVERPAYMENT' ? Number(problem.details?.owed) : null;
 
   return (
@@ -168,12 +160,14 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
           </div>
 
           {(problem || Object.values(fields).some(Boolean)) && (
-            <div className="alert alert-critical" role="alert" style={{ display: 'grid', gap: 8, color: 'var(--ink)' }}>
-              <span style={{ color: 'var(--critical)' }}>{problem?.message ?? 'Nothing was recorded. Check the fields marked below.'}</span>
-              {(dup || owed || problem?.code === 'PERIOD_LOCKED' || problem?.code === 'ALREADY_PAID') && (
+            <div className={`alert ${twin ? 'alert-warning' : 'alert-critical'}`} role="alert" style={{ display: 'grid', gap: 8, color: 'var(--ink)' }}>
+              <span style={{ color: twin ? 'var(--ink)' : 'var(--critical)' }}>{problem?.message ?? 'Nothing was recorded. Check the fields marked below.'}</span>
+              {(dup || twin || owed || problem?.code === 'PERIOD_LOCKED' || problem?.code === 'ALREADY_PAID') && (
                 <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                   {dup?.receiptId && <Link className="btn btn-sm" href={`/c/${companyId}/money-in/${dup.receiptId}`}>Open that payment</Link>}
                   {dup && !dup.sameInvoice && !dup.otherMethod && <button type="button" className="btn btn-sm" onClick={() => void submit({ sameTransfer: true })}>It also pays {invoice.number}</button>}
+                  {twin?.receiptId && <Link className="btn btn-sm" href={`/c/${companyId}/money-in/${twin.receiptId}`}>Open that payment</Link>}
+                  {twin && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void submit({ sameReference: true })}>It’s a different payment</button>}
                   {owed ? <button type="button" className="btn btn-sm" onClick={() => { setAmount(typed(owed)); setProblem(null); }}>Record {kes(owed)}</button> : null}
                   {problem?.code === 'PERIOD_LOCKED' && <button type="button" className="btn btn-sm" onClick={() => { setDate(today); setProblem(null); }}>Use today’s date</button>}
                   {problem?.code === 'ALREADY_PAID' && <Link className="btn btn-sm" href={`/c/${companyId}/invoices/${invoice.id}`}>Open the invoice</Link>}
@@ -230,7 +224,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
             <section className="soft-box" aria-label="What will happen">
               <div className="small" style={{ fontWeight: 600, marginBottom: 4 }}>What will happen</div>
               <div className="small" style={{ color: 'var(--ink-soft)' }}>{invoice.number} is paid in full with {kes(invoice.outstanding)}.</div>
-              <div className="small" style={{ color: 'var(--ink-soft)' }}>{kes(cents - invoice.outstanding)} is kept as {invoice.client}’s credit. It can’t be taken back here yet.</div>
+              <div className="small" style={{ color: 'var(--ink-soft)' }}>{kes(cents - invoice.outstanding)} is kept as {invoice.client}’s credit.</div>
             </section>
           )}
 

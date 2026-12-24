@@ -334,7 +334,7 @@ describe('whose money it is (M5)', () => {
     await kit.pg.query(`update invoices set currency = 'USD' where id = $1`, [usd.id]);
     expect((await acc.c.post(`${co.base}/arrivals/${h.arrival}/plan`, { outcome: 'invoices', invoiceIds: [usd.id] })).body.error.code).toBe('NOT_KES');
     expect((await acc.c.post(`${co.base}/arrivals/${h.arrival}/plan`, { outcome: 'invoices', invoiceIds: [randomUUID()] })).status).toBe(404);
-    expect((await acc.c.post(`${co.base}/arrivals/${h.arrival}/plan`, { outcome: 'park' })).body.error.code).toBe('INVALID_OUTCOME');
+    expect((await acc.c.post(`${co.base}/arrivals/${h.arrival}/plan`, { outcome: 'a_gift' })).body.error.code).toBe('INVALID_OUTCOME');
     await confirm(acc.c, co.base, h.arrival, { outcome: 'client_credit' });
   });
 });
@@ -488,7 +488,8 @@ describe('one code is one payment, whatever way it is typed', () => {
     const made = await co.c.post(`${co.base}/money-accounts`, { kind: 'bank', name: 'Second bank' });
     expect(made.status, JSON.stringify(made.body)).toBe(201);
     expect((await typeIn(inv.id, { channel: 'bank', amount: 1_000, reference: 'CHQ 000123' })).status).toBe(201);
-    expect((await typeIn(inv.id, { channel: 'bank', amount: 2_000, reference: 'CHQ 000123', moneyAccountId: made.body.id })).status).toBe(201);
+    expect((await typeIn(inv.id, { channel: 'bank', amount: 2_000, reference: 'CHQ 000123', moneyAccountId: made.body.id })).body.error.code).toBe('SAME_REFERENCE');
+    expect((await typeIn(inv.id, { channel: 'bank', amount: 2_000, reference: 'CHQ 000123', moneyAccountId: made.body.id, sameReference: true })).status).toBe(201);
   });
 });
 

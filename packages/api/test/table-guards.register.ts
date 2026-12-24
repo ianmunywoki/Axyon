@@ -15,7 +15,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app accounts':
     'INSERT accounts_guard [owner] · UPDATE (name) accounts_guard [owner] · ROWS HELD #71f1c4a8',
   'axyon_app activity_events':
-    'INSERT activity_events_guard [assets:approve, assets:create, assets:edit, invoices:create, oneself, payments:create, payments:edit] · ROWS HELD #4d1b95ff',
+    'INSERT activity_events_guard [assets:approve, assets:create, assets:edit, invoices:create, oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #9c3f07d3',
   'axyon_app approval_limit_changes':
     'INSERT approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · UPDATE approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · ROWS HELD #a3653c83',
   'axyon_app approval_limits':

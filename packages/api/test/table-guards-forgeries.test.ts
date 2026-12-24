@@ -258,7 +258,7 @@ describe('links, details, the pipeline and what waits', () => {
   it('an online payment never begins as paid, and never becomes so without the money', async () => {
     const i = await invoice();
     const start = (status: string) => [`insert into payment_attempts (company_id, invoice_id, provider, reference, amount_minor, status) values ($1, $2, 'paystack', $3, 100, $4)`, [A.companyId, i.id, `AXP-${randomBytes(6).toString('hex')}`, status]] as const;
-    for (const who of [null, accountant.id, viewer.id]) expect(await code(who, ...start('succeeded'))).toBe('42501');
+    for (const who of [null, accountant.id, viewer.id]) expect(await code(who, ...start('succeeded'))).toMatch(/42501|23514/);
     expect(await code(viewer.id, ...start('created'))).toBe('42501');
     expect(await code(null, ...start('created'))).toBe('let in');
     for (const who of [null, accountant.id]) expect(await code(who, `update payment_attempts set status = 'succeeded' where invoice_id = $1`, [i.id])).toMatch(/42501|23514/); // 0046's guard asks for Paystack's figures first

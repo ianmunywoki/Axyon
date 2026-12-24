@@ -69,6 +69,8 @@ export interface ReceiptInput {
    * this invoice too. Without it, such a reference is refused as a payment counted twice.
    */
   sameTransfer?: boolean;
+  /** Another of the company's bank accounts holds a payment with this reference, and the person says this is a different one. */
+  sameReference?: boolean;
   /**
    * Which of the company's money accounts it arrived in, when there is more than one for this way of
    * paying (a second bank account). Left out: the standard one. It must be the company's own, live,
@@ -417,6 +419,22 @@ async function alreadyHeld(sql: Sql, reference: string, first: HeldRef): Promise
 }
 
 /**
+ * A live payment with this reference in another of the company's bank accounts. Two banks can give two
+ * payments one reference (a cheque number, "INV 001"), so it is a warning and never a refusal.
+ */
+async function inAnotherBank(sql: Sql, scope: string, reference: string): Promise<{ id: string; amount: number; date: string; account: string; client: string | null; receipt: string | null; receiptId: string | null } | null> {
+  if (!scope.startsWith('bank:')) return null;
+  const { rows } = await sql.query<{ id: string; amount: string; date: string; account: string; client: string | null; receipt: string | null; receipt_id: string | null }>(
+    `select a.id, a.amount_minor::text as amount, a.arrived_on::text as date, m.name as account, k.name as client, r.number as receipt, r.id as receipt_id
+       from arrival_refs f join arrivals h on h.id = f.arrival_id join arrivals a on a.id = coalesce(h.duplicate_of, h.id) join money_accounts m on m.id = a.money_account_id
+       left join clients k on k.id = a.client_id
+       left join lateral (select x.id, x.number from receipts x where x.arrival_id = a.id and x.reversed_at is null order by x.created_at, x.id limit 1) r on true
+      where f.reference = $2 and f.scope like 'bank:%' and f.scope <> $1 and f.released_at is null order by f.added_at, f.id limit 1`, [scope, reference]);
+  const r = rows[0];
+  return r ? { id: r.id, amount: Number(r.amount), date: r.date, account: r.account, client: r.client, receipt: r.receipt, receiptId: r.receipt_id } : null;
+}
+
+/**
  * Record a payment by hand: the payment sheet, wherever it opens. Refusals say what happened and
  * that nothing was recorded. The same submission sent twice (a double press, a retry after a
  * dropped connection) records once: the second answers as the first did, marked `replayed`.
@@ -443,6 +461,7 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
     throw badRequest('INVALID_REFERENCE', `The ${REFERENCE_NAME[input.channel].toLowerCase()} needs at least 3 letters or digits.`);
   }
   if (input.sameTransfer !== undefined && typeof input.sameTransfer !== 'boolean') throw badRequest('INVALID_FIELD', 'sameTransfer must be true or false');
+  if (input.sameReference !== undefined && typeof input.sameReference !== 'boolean') throw badRequest('INVALID_FIELD', 'sameReference must be true or false');
   if (input.moneyAccountId !== undefined && input.moneyAccountId !== null && !isUuid(input.moneyAccountId)) {
     throw badRequest('INVALID_MONEY_ACCOUNT', 'That is not one of your money accounts.');
   }
@@ -555,6 +574,13 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
       `Nothing was recorded. That transfer is in the books as arriving on ${day(same[0].receipt_date)}. Use the same date for this invoice’s part of it.`,
       { date: same[0].receipt_date });
   }
+  const twin = held ? null : await inAnotherBank(sql, scope, cleaned);
+  if (twin && input.sameReference !== true) {
+    const sees = actor.can('payments', 'view');
+    throw new ApiError(409, 'SAME_REFERENCE',
+      `Nothing was recorded yet. A payment with reference ${reference} is already in the books: ${kes(twin.amount)}${sees && twin.client ? ` from ${twin.client}` : ''} on ${day(twin.date)}, in ${twin.account}. If this is a different payment, say so and it is recorded.`,
+      { amount: twin.amount, date: twin.date, ...(sees ? { client: twin.client, receiptId: twin.receiptId } : {}) });
+  }
 
   const match = matchReceipt(amount, invoice, { outstanding });
   const over = match.kind === 'overpayment';
@@ -605,13 +631,15 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
     if (pgCode(err) === '23505') throw conflict('DUPLICATE_PAYMENT', `Nothing was recorded. Payment ${reference} has already been recorded.`);
     throw err;
   }
-  await addArrivalEvent(sql, arrivalId, 'confirmed', actor.userId, { invoice: row.number, receipt: number, amount, channel: input.channel, ...(over ? { credit: amount - paid } : {}), ...(held ? { sameTransfer: true } : {}) });
+  await addArrivalEvent(sql, arrivalId, 'confirmed', actor.userId, { invoice: row.number, receipt: number, amount, channel: input.channel, ...(over ? { credit: amount - paid } : {}), ...(held ? { sameTransfer: true } : {}), ...(twin ? { sameReferenceAs: twin.id } : {}) });
   const remaining = outstanding - (paid + match.withheldIncomeTax + match.withheldVat);
   await sql.query(`update invoices set status = $2 where id = $1::uuid`, [row.id, remaining <= 0 ? 'paid' : 'part_paid']);
   await addEvent(sql, actor, 'invoice', row.id, remaining <= 0 ? 'paid' : 'part_paid', { detail: { amount: paid, channel: input.channel, reference, receiptId, receipt: number } });
   await audit(sql, actor, 'payment.recorded', 'receipt', receiptId,
     { invoice: row.number, client: row.client, amount: paid, channel: input.channel, match: kind, reference, number, arrival: arrivalId,
-      ...(account.standard ? {} : { moneyAccount: account.id }), ...(same[0] ? { sameTransferAs: same.map((r) => r.number) } : {}) },
+      ...(account.standard ? {} : { moneyAccount: account.id }), ...(same[0] ? { sameTransferAs: same.map((r) => r.number) } : {}),
+      // The person was shown the other payment, and said that this is a different one.
+      ...(twin ? { differentPaymentConfirmed: { sameReferenceAs: twin.id, amount: twin.amount, date: twin.date } } : {}) },
     'payment.received');
   const review = online[0]?.review;
   if (review) {
