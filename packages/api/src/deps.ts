@@ -37,6 +37,8 @@ export interface Deps {
    * both webhooks and the demo checkout are not served at all, and no provider keys can be saved.
    */
   onlinePayments: boolean;
+  /** Whether this server runs companies' own rules. Off unless it is started with AXYON_RULES=on (rules-switch.ts). */
+  rules: boolean;
   /** The address clients and providers reach Axyon on (for payment return pages and M-Pesa callbacks). */
   publicUrl: string;
   /** Work started after a reply has gone (webhook processing). Tests wait on it. */
@@ -74,6 +76,7 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     signInThrottle: signInThrottle(() => deps.now()),
     providers: realProviders(),
     onlinePayments: false,
+    rules: false,
     publicUrl: process.env.AXYON_PUBLIC_URL ?? 'http://localhost:3000',
     later: (job) => {
       setImmediate(() => {
