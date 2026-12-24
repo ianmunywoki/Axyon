@@ -1,5 +1,6 @@
 import { addMessage, assignRequest, createRequest, moveRequest, type Priority, type TicketStatus } from '../services/desk.js';
 import { listContacts } from '../services/contacts.js';
+import { createPlan } from '../services/desk-plans.js';
 import { actIn, clientPicker, clientsOf, countFor, ensureStaff, type SeedContext } from './kit.js';
 
 // Sample requests for the help desk (development only): a dozen, across clients, their people,
@@ -40,6 +41,21 @@ const SAMPLES: Sample[] = [
   { client: 'Pwani Fresh', hoursAgo: 700, priority: 'normal', category: 'Email', subject: 'Add two people to the exports mailbox',
     description: 'Ali and Fatuma should both see it and reply from it.', steps: [[6, 'owner', { assign: 'mercy' }], [8, 'mercy', { reply: 'Done. It will show in their mail within the hour.' }], [9, 'owner', { status: 'resolved' }], [177, 'owner', { status: 'closed' }]] },
 ];
+
+/** One support plan, paid for by one of the sample company's repeating invoices, with targets of its own. */
+export async function addPlanSample(ctx: SeedContext): Promise<boolean> {
+  if ((await countFor(ctx, 'support_plans')) > 0) return false;
+  const { rows: [invoice] } = await ctx.pg.query<{ id: string; client_id: string; since: string }>(
+    // A client with a request open, so the plan is seen on its page.
+    `select r.id, r.client_id, (least(r.start_date, current_date) - 90)::text as since from recurring_invoices r join clients c on c.id = r.client_id
+      where r.company_id = $1::uuid and r.status = 'active' order by c.name ilike '%amani%' desc, r.created_at limit 1`, [ctx.companyId]);
+  if (!invoice) return false;
+  await actIn(ctx)(ctx.owner.id, (sql, a) => createPlan(sql, ctx.deps, a, {
+    clientId: invoice.client_id, name: 'Managed security', recurringInvoiceId: invoice.id, hoursIncluded: 10, startsOn: invoice.since,
+    targets: { urgent: { firstReply: 30, resolve: 180 }, high: { firstReply: 120, resolve: 480 }, normal: { firstReply: 240, resolve: 960 }, low: { firstReply: 480, resolve: 1920 } },
+  }));
+  return true;
+}
 
 export async function addDeskSamples(ctx: SeedContext): Promise<boolean> {
   if ((await countFor(ctx, 'tickets')) > 0) return false;
@@ -104,5 +120,24 @@ async function backdate(ctx: SeedContext, ticketId: string, steps: { at: string;
         where t.id = $1::uuid`,
       [ticketId, steps[0]!.at, steps.at(-1)!.at],
     );
+    // The clock, as if it had run since then: how long it stood still, when things were due, and what was missed.
+    // The marks are set too, so that the worker's first look doesn't tell anyone about the sample past.
+    await tx.query(
+      `update tickets t set paused_since = case when t.status in ('waiting_client', 'resolved') then m.last end, paused_minutes = m.paused
+         from (select (select max(e.at) from ticket_events e where e.ticket_id = $1::uuid and e.kind = 'status') as last, desk_paused_minutes($1::uuid, h.opens, h.closes) as paused from desk_hours($2::uuid) h) m
+        where t.id = $1::uuid`, [ticketId, ctx.companyId]);
+    await tx.query(
+      `update tickets t set first_response_due = desk_work_add(t.opened_at, t.first_response_minutes, h.opens, h.closes), resolution_due = desk_work_add(t.opened_at, t.resolution_minutes + t.paused_minutes, h.opens, h.closes),
+              first_response_warn_at = desk_work_add(t.opened_at, ceil(t.first_response_minutes * 0.75)::int, h.opens, h.closes), resolution_warn_at = desk_work_add(t.opened_at, ceil(t.resolution_minutes * 0.75)::int + t.paused_minutes, h.opens, h.closes),
+              unassigned_warn_at = case when t.assignee_id is null then desk_work_add(t.opened_at, 30, h.opens, h.closes) end
+         from desk_hours($2::uuid) h where t.id = $1::uuid`, [ticketId, ctx.companyId]);
+    await tx.query(
+      `update tickets t set breached_response = x.reply, breached_resolution = x.done, escalation_level = case when x.reply or x.done then 2 else 0 end,
+              warned_response = true, warned_resolution = true, told_unassigned = true
+         from (select id, coalesce(first_responded_at, closed_at, now()) > first_response_due as reply, coalesce(resolved_at, closed_at, paused_since, now()) > resolution_due as done from tickets where id = $1::uuid) x where t.id = x.id`, [ticketId]);
+    await tx.query(
+      `insert into ticket_events (company_id, ticket_id, kind, to_value, at)
+       select t.company_id, t.id, 'target_missed', x.what, x.at from tickets t, lateral (values ('first_reply', t.breached_response, t.first_response_due), ('resolution', t.breached_resolution, t.resolution_due)) as x(what, missed, at)
+        where t.id = $1::uuid and x.missed`, [ticketId]);
   });
 }

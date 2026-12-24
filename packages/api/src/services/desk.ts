@@ -257,7 +257,7 @@ export async function getRequest(sql: Sql, actor: Actor, id: string) {
                  when e.field = 'contact' then (select name from client_contacts where id = e.to_value::uuid)
                  else e.to_value end as to_value
        from ticket_events e left join users u on u.id = e.actor_id
-      where e.ticket_id = $1::uuid order by e.seq`,
+      where e.ticket_id = $1::uuid order by e.at, e.seq`,
     [r.id],
   );
   const plan = r.plan_id && actor.can('desk', 'view') ? await coverOf(sql, r.plan_id) : null;

@@ -223,7 +223,7 @@ describe('sample data (npm run dev:seed)', () => {
     const { pg, owner, deps } = await database();
     const first = await seedSample(pg, deps);
     expect(first.kind).toBe('created');
-    expect(first.added).toHaveLength(16);
+    expect(first.added).toHaveLength(17);
     expect(first.added).toContain('two notices on Home');
     // Two or three people at each of the twelve clients: one main contact, whose details are the client's, and what each gets.
     const people = await one<{ n: number; mains: number; same: boolean }>(pg,
@@ -239,6 +239,13 @@ describe('sample data (npm run dev:seed)', () => {
     const companyId = rows[0]!.id;
     await expectModules(pg, companyId, owner);
 
+    // A support plan, and requests on both sides of their targets.
+    expect(await n(pg, `from support_plans where company_id = $1 and recurring_invoice_id is not null and status = 'active'`, companyId)).toBe(1);
+    expect(await n(pg, `from tickets t join support_plans p on p.id = t.plan_id where t.company_id = $1 and p.client_id = t.client_id`, companyId)).toBeGreaterThan(0);
+    const late = await n(pg, `from tickets where company_id = $1 and status <> 'closed' and (breached_response or breached_resolution)`, companyId);
+    expect(late).toBeGreaterThan(0);
+    expect(late).toBeLessThan(9);
+    expect(await n(pg, `from tickets where company_id = $1 and (first_response_due < opened_at or resolution_due < first_response_due)`, companyId)).toBe(0);
     // A dozen requests at the help desk: every status, several clients and ages, and times that agree with each other.
     const desk = await one<{ status: string; n: number }>(pg, `select status, count(*)::int as n from tickets where company_id = $1 group by 1 order by 1`, companyId);
     expect(desk).toEqual([{ status: 'closed', n: 3 }, { status: 'new', n: 3 }, { status: 'open', n: 3 }, { status: 'resolved', n: 1 }, { status: 'waiting_client', n: 2 }]);
@@ -285,7 +292,7 @@ describe('sample data (npm run dev:seed)', () => {
 
     const first = await seedSample(pg, deps, { company: 'RADD ltd' });
     expect(first.kind).toBe('topped-up');
-    expect(first.added).toHaveLength(13);
+    expect(first.added).toHaveLength(14);
     expect(first.added.at(-3)).toMatch(/recent invoices/);
     // RADD is a services firm: no goods unless the seed is told to (expectModules checks there are none).
     expect(first.added.some((a) => a.startsWith('goods'))).toBe(false);
@@ -379,7 +386,7 @@ describe('sample data (npm run dev:seed)', () => {
     const { pg, owner, deps } = await database(false);
     const first = await seedSample(pg, deps, { goods: true });
     expect(first.kind).toBe('created');
-    expect(first.added).toHaveLength(17);
+    expect(first.added).toHaveLength(18);
     const companyId = (await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME])).rows[0]!.id;
     // No provider keys were saved, and money in still has its accounts and its payments.
     expect(await n(pg, `from payment_settings where company_id = $1`, companyId)).toBe(0);
