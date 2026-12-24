@@ -6,7 +6,7 @@ import { audit, lockCompany } from './books.js';
 import { PRIORITIES, weekOf, type Priority } from './desk.js';
 import { DEFAULT_HOURS } from './desk-clock.js';
 import { assertCan, type Actor } from './permissions.js';
-import { isUuid, kenyaDate } from './validate.js';
+import { isUuid, kenyaDate, optionalBool } from './validate.js';
 
 // What a company promises at the help desk (migration 0045): its working hours, how soon a request is
 // answered and resolved by priority, and the support plans that promise a client something of their own.
@@ -100,7 +100,7 @@ const PLANS = `
 /** Hours, targets and plans, as set now. */
 export async function getDeskSetup(sql: Sql, deps: Deps, actor: Actor) {
   assertCan(actor, 'desk', 'view');
-  const { rows: [s] } = await sql.query<{ opens: (number | null)[]; closes: (number | null)[]; auto_close_days: number }>(`select to_jsonb(opens) as opens, to_jsonb(closes) as closes, auto_close_days from desk_settings`);
+  const { rows: [s] } = await sql.query<{ opens: (number | null)[]; closes: (number | null)[]; auto_close_days: number; rating_on: boolean }>(`select to_jsonb(opens) as opens, to_jsonb(closes) as closes, auto_close_days, rating_on from desk_settings`);
   const { rows: targets } = await sql.query<TargetRow>(`select plan_id, priority, first_response_minutes, resolution_minutes from desk_targets`);
   const { rows: plans } = await sql.query<PlanRow>(`${PLANS} order by p.status, lower(c.name), p.starts_on desc, p.id limit 500`);
   const { rows: [list] } = await sql.query<{ through: number }>(`select max(extract(year from day))::int as through from kenya_holidays`);
@@ -109,6 +109,8 @@ export async function getDeskSetup(sql: Sql, deps: Deps, actor: Actor) {
   return {
     hours: s ? weekOf(s.opens, s.closes) : DEFAULT_HOURS,
     autoCloseDays: s?.auto_close_days ?? 7,
+    /** Whether a client is asked how it went, once a request is closed. */
+    ratingOn: s?.rating_on ?? false,
     /** The last year whose public holidays Axyon knows, and whether it is in its last quarter or past: long targets then run beyond the list. */
     holidays: { through: list!.through, runningOut: today > `${list!.through}-09-30` },
     targets: own,
@@ -144,17 +146,18 @@ export async function planChoices(sql: Sql, actor: Actor, client: unknown) {
 
 // ---------------------------------------------------------------- changing
 
-/** The company's working hours, and when a resolved request closes by itself. */
+/** The company's working hours, when a resolved request closes by itself, and whether clients are asked how it went (left out: as it was). */
 export async function saveDeskSettings(sql: Sql, deps: Deps, actor: Actor, input: Record<string, unknown>) {
   assertCan(actor, 'desk', 'admin');
   const { opens, closes } = readHours(input.hours);
   const days = input.autoCloseDays;
   if (!whole(days) || days < 1 || days > 90) throw badRequest('INVALID_DAYS', 'A resolved request closes by itself after 1 to 90 days');
+  const rating = optionalBool(input.ratingOn, 'Asking clients how it went') ?? null;
   await lockCompany(sql, actor.companyId);
   await sql.query(
-    `insert into desk_settings (company_id, opens, closes, auto_close_days) values (app_company_id(), $1::int[], $2::int[], $3::int)
-     on conflict (company_id) do update set opens = excluded.opens, closes = excluded.closes, auto_close_days = excluded.auto_close_days`, [opens, closes, days]);
-  await audit(sql, actor, 'desk.settings_changed', 'company', actor.companyId, { opens, closes, autoCloseDays: days });
+    `insert into desk_settings (company_id, opens, closes, auto_close_days, rating_on) values (app_company_id(), $1::int[], $2::int[], $3::int, coalesce($4::boolean, false))
+     on conflict (company_id) do update set opens = excluded.opens, closes = excluded.closes, auto_close_days = excluded.auto_close_days, rating_on = coalesce($4::boolean, desk_settings.rating_on)`, [opens, closes, days, rating]);
+  await audit(sql, actor, 'desk.settings_changed', 'company', actor.companyId, { opens, closes, autoCloseDays: days, ...(rating === null ? {} : { ratingOn: rating }) });
   return getDeskSetup(sql, deps, actor);
 }
 

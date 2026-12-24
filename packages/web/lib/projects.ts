@@ -73,6 +73,8 @@ export interface TimeEntry {
   projectName: string;
   taskId: string | null;
   taskTitle: string | null;
+  /** The help desk request it was spent on. No number: this person no longer sees it. */
+  request: { id: string; number: string | null } | null;
   date: string;
   hours: number;
   note: string | null;

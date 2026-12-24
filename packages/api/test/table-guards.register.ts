@@ -55,7 +55,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app catalogue_items':
     'INSERT catalogue_items_added [inventory:edit, invoices:edit, oneself] + catalogue_items_stock_guard [inventory:edit, invoices:edit] · UPDATE (name description unit unit_price_minor vat revenue_account division active updated_at etims_item_class etims_item_type etims_pkg_unit etims_qty_unit etims_tax_type etims_origin etims_item_code kind sku inventory_account cost_account purchase_price_minor reorder_level reorder_qty track_batches track_expiry track_serials) catalogue_items_stock_guard [inventory:edit, invoices:edit] · ROWS HELD #613630fd',
   'axyon_app client_contacts':
-    'INSERT client_contacts_1_guard [clients:create, clients:edit, oneself] · UPDATE (name email phone job_title is_primary gets archived_at updated_at) client_contacts_1_guard [clients:create, clients:edit, oneself] · ROWS HELD #d8ca7e15',
+    'INSERT client_contacts_1_guard [clients:create, clients:edit, oneself] · UPDATE (name email phone job_title is_primary gets archived_at updated_at) client_contacts_1_guard [clients:create, clients:edit, oneself] · ROWS HELD #a4aacadd',
   'axyon_app client_credit_uses':
     'INSERT client_credit_uses_guard [oneself, payments:create] · ROWS HELD #e30e2fd1',
   'axyon_app client_credits':
@@ -85,7 +85,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app desk_counters':
     'INSERT company_isolation [desk:create, desk:view] · UPDATE (last) company_isolation [desk:create, desk:view] · ROWS HELD #39a278db',
   'axyon_app desk_settings':
-    'INSERT desk_settings_guard [desk:admin, oneself] · UPDATE (opens closes auto_close_days) desk_settings_guard [desk:admin, oneself] · ROWS HELD #154e4eef',
+    'INSERT desk_settings_guard [desk:admin, oneself] · UPDATE (opens closes auto_close_days rating_on) desk_settings_guard [desk:admin, oneself] · ROWS HELD #154e4eef',
   'axyon_app desk_targets':
     'INSERT desk_targets_guard [desk:admin, oneself] · UPDATE (first_response_minutes resolution_minutes) desk_targets_guard [desk:admin, oneself] · DELETE desk_targets_guard [desk:admin, oneself] · ROWS HELD #8cc28f81',
   'axyon_app document_events':
@@ -167,7 +167,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app notices':
     'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] · UPDATE (read_at) notices_guard [oneself] + own_notices_read [oneself] · ROWS HELD #e7b354a7',
   'axyon_app outbound_messages':
-    'INSERT outbound_messages_guard [oneself, owner] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · UPDATE (status) outbound_messages_guard [oneself, owner] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · ROWS HELD #f30ad58d',
+    'INSERT outbound_messages_guard [oneself, owner] + outbound_messages_rating [oneself] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · UPDATE (status) outbound_messages_guard [oneself, owner] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · ROWS HELD #44911f51',
   'axyon_app pay_run_items':
     'INSERT pay_run_items_not_own [owner] + pay_run_items_add [payroll:create] · DELETE pay_run_items_not_own [owner] + pay_run_items_remove [payroll:create] · ROWS HELD #1f1314d9',
   'axyon_app pay_run_lines':
@@ -222,6 +222,8 @@ export const REGISTER: Record<string, string> = {
     'INSERT role_permissions_owner_only [owner] · UPDATE role_permissions_owner_only [owner] · DELETE role_permissions_owner_only [owner] · ROWS HELD #1d666dd5',
   'axyon_app roles':
     'INSERT roles_owner_only [owner] · UPDATE roles_owner_only [owner] · DELETE roles_owner_only [owner] · ROWS HELD #b3f05ce8',
+  'axyon_app service_reports':
+    'INSERT service_reports_guard [desk:approve, desk:view, oneself] + company_isolation [desk:approve, desk:view] · ROWS HELD #2ec45c1f',
   'axyon_app settlement_charges':
     'INSERT settlement_charges_guard [banking:approve, oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #bb874456',
   'axyon_app settlement_syncs':
@@ -257,15 +259,15 @@ export const REGISTER: Record<string, string> = {
   'axyon_app ticket_events':
     'INSERT ticket_events_guard [oneself] · ROWS HELD #e69503b3',
   'axyon_app ticket_messages':
-    'INSERT ticket_messages_guard [desk:create, desk:edit, oneself] + ticket_messages_limit [oneself] · UPDATE (removed_at removed_by) ticket_messages_guard [desk:create, desk:edit, oneself] + ticket_messages_removed [oneself] · ROWS HELD #f0c3f12c',
+    'INSERT ticket_messages_guard [desk:create, desk:edit, oneself] + ticket_messages_limit [oneself] · UPDATE (removed_at removed_by) ticket_messages_guard [desk:create, desk:edit, oneself] + ticket_messages_removed [oneself] · ROWS HELD #1701ab13',
   'axyon_app ticket_removed_words':
     'INSERT NOTHING · ROWS HELD #98dabcb2',
   'axyon_app tickets':
-    'INSERT tickets_1_guard [clients:view, desk:create, desk:edit, oneself] + tickets_2_keep [oneself] + tickets_events [oneself] + tickets_events_targets [oneself] + company_isolation [desk:view, oneself] · UPDATE (client_id contact_id subject priority status assignee_id group_name category merged_into) tickets_1_guard [clients:view, desk:create, desk:edit, oneself] + tickets_2_keep [oneself] + tickets_events [oneself] + tickets_events_targets [oneself] + company_isolation [desk:view, oneself] · ROWS HELD #ef439457',
+    'INSERT tickets_1_guard [clients:view, desk:create, desk:edit, oneself] + tickets_2_keep [oneself] + tickets_events [oneself] + tickets_events_targets [oneself] + company_isolation [desk:view, oneself] · UPDATE (client_id contact_id subject priority status assignee_id group_name category merged_into project_id) tickets_1_guard [clients:view, desk:create, desk:edit, oneself] + tickets_1_project [desk:edit, projects:view] + tickets_2_keep [oneself] + tickets_events [oneself] + tickets_events_project [oneself] + tickets_events_targets [oneself] + company_isolation [desk:view, oneself] · ROWS HELD #b1b6cfef',
   'axyon_app time_bills':
     'INSERT time_bill_access [invoices:create] · UPDATE (status invoice_id) time_bill_access [invoices:create] · DELETE time_bill_access [invoices:create] · ROWS HELD #4e56a4bd',
   'axyon_app time_entries':
-    'INSERT time_create [oneself, projects:edit] · UPDATE (project_id task_id entry_date hours note billable time_bill_id invoice_id updated_at) time_entries_guard [invoices:create, oneself, projects:edit] + time_update [invoices:create, oneself, projects:edit] · DELETE time_entries_guard [invoices:create, oneself, projects:edit] + time_delete [oneself, projects:edit] · ROWS HELD #659627cd',
+    'INSERT time_entries_request_add [desk:create, desk:view, oneself, projects:edit] + time_create [oneself, projects:edit] + time_on_request [oneself, projects:edit] · UPDATE (project_id task_id entry_date hours note billable time_bill_id invoice_id updated_at) time_entries_guard [invoices:create, oneself, projects:edit] + time_entries_request_keep [desk:create, desk:view, oneself, projects:edit] + time_update [invoices:create, oneself, projects:edit] · DELETE time_entries_guard [invoices:create, oneself, projects:edit] + time_delete [oneself, projects:edit] · ROWS HELD #87b39c3a',
   'axyon_app vehicle_fuel':
     'INSERT vehicle_fuel_add [assets:create, oneself] · ROWS HELD #e66b769e',
   'axyon_app vehicle_trips':
@@ -395,8 +397,16 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'check_period_open()': { says: 'with its owner’s rights, for a trigger #8302b369', why: 'Refuses an entry in a month that is locked (0001). Reads.' },
   'count_article_read(uuid)': { says: 'with its owner’s rights, for axyon_app #54e2710e', why: 'Counts that a published help article was opened today, never by whom; asks for desk:view itself (0049).' },
   'depreciation_due_companies(date)': { says: 'with its owner’s rights, for axyon_worker #40756fd3', why: 'Which companies have a month to depreciate, for the worker (0029). Reads.' },
-  'desk_mail_follow()': { says: 'with its owner’s rights, for a trigger #9ac8dd25', why: 'Sends a request’s waiting email to its contact’s new address, or holds it (0045).' },
+  'desk_mail_follow()': { says: 'with its owner’s rights, for a trigger #271d5642', why: 'Moves a waiting email with its contact’s address, or calls it off (always, for one that asks for a rating), whoever changes them (0045, 0061). Answers nothing.' },
   'desk_messages_lately()': { says: 'with its owner’s rights, for axyon_app #fca0c492', why: 'How many replies and notes the person signed in wrote in the last hour: a number only (0045). Reads.' },
+  'desk_month(date,uuid)': { says: 'with its owner’s rights, for axyon_app #6c0a0ab4', why: 'One month’s figures for each client, the same for everyone with desk:view, which it asks for first. No message, name or note (0061).' },
+  'desk_my_time_projects()': { says: 'with its owner’s rights, for axyon_app #cbd22a54', why: 'The names of the projects one has logged time on through a request: one’s own only (0061).' },
+  'desk_rating_ask(bytea)': { says: 'with its owner’s rights, for axyon_worker #2ef6ff85', why: 'Keeps the hash for the next closed request to be asked about: the worker’s alone (0061).' },
+  'desk_rating_companies()': { says: 'with its owner’s rights, for axyon_worker #a26e2197', why: 'Which companies have a client to ask: ids only, the worker’s alone (0061).' },
+  'desk_rating_email(uuid)': { says: 'with its owner’s rights, for axyon_app #4da1640c', why: 'How the email that asks is getting on, as a status and a code, for whoever sees the request. Never where it goes (0061).' },
+  'desk_rating_failed(uuid,text)': { says: 'with its owner’s rights, for axyon_worker #7cf0873a', why: 'Notes the code of what stopped the email that asks: the worker’s alone (0061).' },
+  'desk_rating_mail(uuid)': { says: 'with its owner’s rights, for axyon_app #de1279f6', why: 'What the email that asks must say, for its guard: refused outside a trigger (0061).' },
+  'desk_time_project(uuid)': { says: 'with its owner’s rights, for axyon_app #e621052f', why: 'The code and name of the project a request’s time goes to, for whoever sees the request (0061).' },
   'desk_watch(timestamp with time zone,integer)': { says: 'with its owner’s rights, for axyon_worker #f9c4432f', why: 'Marks what is near or past its target, tells people, and closes what has stayed resolved, for the worker (0045).' },
   'desk_watch_companies(timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #c0a9ae12', why: 'Which companies have a help desk request to look at, for the worker (0045). Reads.' },
   'due_held_payments(integer,integer)': { says: 'with its owner’s rights, for axyon_worker #03b130de', why: 'Which held online payments still have no place in To confirm, for the worker (0053). Reads.' },
@@ -410,6 +420,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'folder_ceiling(file_folders)': { says: 'with its owner’s rights, for axyon_app #88cacc6a', why: 'Whether the caller’s own new folder is one too many; answers about nobody else’s (0050). Reads.' },
   'free_attachment_space(timestamp with time zone)': { says: 'with its owner’s rights, for axyon_app #ca02ca91', why: 'Empties files removed long ago, never one that is being kept; asks for the company’s owner itself (0023, 0050).' },
   'hold_mail_when_off()': { says: 'with its owner’s rights, for a trigger #e5e63ebd', why: 'Holds what waits to be sent when email is switched off (0031).' },
+  'keep_asker()': { says: 'with its owner’s rights, for a trigger #93b3ec33', why: 'Keeps the contact and address a request was raised with, for the rating link (0061). A trigger; answers nothing.' },
   'link_for(bytea)': { says: 'with its owner’s rights, for other functions #211d82f1', why: 'Finds a client’s link by its token, for the public functions alone (0005). Reads.' },
   'mail_admit(text,text)': { says: 'with its owner’s rights, for axyon_app #974e0054', why: 'Whether one more email may go now, by the day’s limits (0031). Reads.' },
   'mail_claim(timestamp with time zone,uuid,uuid[])': { says: 'with its owner’s rights, for axyon_worker #889226eb', why: 'Takes the next message to send, for the worker (0031).' },
@@ -424,6 +435,8 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'public_image(bytea,text)': { says: 'with its owner’s rights, for axyon_public #1338f776', why: 'The pictures on a document a client opened by its link (0005). Reads.' },
   'public_invitation(bytea)': { says: 'with its owner’s rights, for axyon_provisioner, axyon_public #b192b564', why: 'An invitation, by its token, for the page that joins people (0005). Reads.' },
   'public_link_target(bytea)': { says: 'with its owner’s rights, for axyon_public #28991bed', why: 'The invoice a client’s link is for, before paying it (0006). Reads.' },
+  'public_rate(bytea,integer,text)': { says: 'with its owner’s rights, for axyon_public #cd9a0edb', why: 'Takes the one rating a link is good for, found by its token’s hash (0061).' },
+  'public_rating(bytea)': { says: 'with its owner’s rights, for axyon_public #82b2d539', why: 'The company’s name and the request’s number behind a live link (0061).' },
   'public_respond_quote(bytea,boolean,text,jsonb)': { says: 'with its owner’s rights, for axyon_public #4bbd75cf', why: 'A client’s answer to a quote, by its link (0005).' },
   'recurring_due_companies(date)': { says: 'with its owner’s rights, for axyon_worker #f06e0aae', why: 'Which companies have repeating invoices due, for the worker (0019). Reads.' },
   'refuse_company_beside_private()': { says: 'with its owner’s rights, for a trigger #6d9809a0', why: 'Refuses a second company beside a private deployment’s (0010). Reads.' },
@@ -452,7 +465,7 @@ export const ROWS: Record<string, Make> = {
   client_credits: ({ company }) => ({ company_id: company, client_id: id, channel: 'paystack', amount_minor: 100, journal_entry_id: id, arrival_id: id }),
   company_currencies: ({ company, owner }) => ({ company_id: company, currency: 'USD', enabled_by: owner, updated_by: owner }),
   custody_leaver_overrides: ({ company, owner }) => ({ company_id: company, employee_id: id, reason: 'For the probe', holding: 'A laptop', created_by: owner }),
-  desk_settings: ({ company, owner }) => ({ company_id: company, opens: [480, 480, 480, 480, 480, null, null], closes: [1020, 1020, 1020, 1020, 1020, null, null], updated_by: owner }),
+  desk_settings: ({ company, owner }) => ({ company_id: company, opens: [480, 480, 480, 480, 480, null, null], closes: [1020, 1020, 1020, 1020, 1020, null, null], auto_close_days: 7, rating_on: false, updated_by: owner }),
   document_number_floors: ({ company, owner }) => ({ company_id: company, doc_type: 'invoice', year: 2025, last_used: 5, updated_by: owner }),
   etims_code_fetches: ({ company }) => ({ company_id: company, list: 'codes', mode: 'sandbox', fetched_at: at, rows_kept: 1 }),
   etims_codes: ({ company }) => ({ company_id: company, cls: '10', code: 'U', name: 'Piece' }),

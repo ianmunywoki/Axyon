@@ -104,6 +104,7 @@ export const PAGES = {
   documents: { path: '/documents', perm: 'documents:view' },
   library: { path: '/documents/library', perm: 'documents:view' },
   keepingFiles: { path: '/documents/keeping', perm: 'documents:admin' },
+  serviceReports: { path: '/help-desk/reports', perm: 'desk:view' },
 } satisfies Record<string, { path: string; perm?: Rule }>;
 
 export type PageKey = keyof typeof PAGES;
@@ -115,7 +116,7 @@ export const canOpen = (key: PageKey, can: Can) => allows(pageRule(key), can);
 /** What each page is called, and what someone who may not open it is told they can't do. Pages open to everyone have none. */
 const REFUSED: Partial<Record<PageKey, [title: string, cannot: string]>> = {
   newRequest: ['New request', 'raise requests'],
-  helpArticles: ['Help articles', 'read help articles'], newArticle: ['New article', 'write help articles'], savedReplies: ['Saved replies', 'keep saved replies'],
+  helpArticles: ['Help articles', 'read help articles'], newArticle: ['New article', 'write help articles'], savedReplies: ['Saved replies', 'keep saved replies'], serviceReports: ['Service reports', 'see service reports'],
   invoices: ['Invoices', 'see invoices'], newInvoice: ['New invoice', 'make invoices'], services: ['Services', 'see the services list'],
   quotes: ['Quotes', 'see quotes'], newQuote: ['New quote', 'make quotes'], moneyIn: ['Money in', 'see money received'],
   payouts: ['Paystack payouts', 'see money received'],
@@ -238,7 +239,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   claims: { area: 'Everyone’s claims', actions: { view: 'See everyone’s expense claims', approve: 'Approve and pay expense claims' } },
   crm: { area: 'Pipeline', actions: { view: 'See leads, deals and follow-ups', create: 'Add leads, deals and follow-ups', edit: 'Move deals and turn leads into clients', admin: 'Change the pipeline’s stages' } },
   projects: { area: 'Projects', actions: { view: 'See every project, task and timesheet', create: 'Add projects and give out tasks', edit: 'Change projects, and anyone’s tasks and time' } },
-  desk: { area: 'Help desk', actions: { view: 'See every request from clients, with its messages, staff notes and files, and read help articles', create: 'Raise requests, reply to clients, write staff notes and keep saved replies', edit: 'Assign, change, merge and close requests, remove messages, share saved replies, and write help articles', approve: 'Publish help articles to clients', admin: 'Set working hours, reply targets and support plans' } },
+  desk: { area: 'Help desk', actions: { view: 'See every request from clients, with its messages, staff notes and files, and read help articles', create: 'Raise requests, reply to clients, write staff notes, log time and keep saved replies', edit: 'Assign, change, merge and close requests, remove messages, share saved replies, and write help articles', approve: 'Publish help articles to clients, and issue service reports', admin: 'Set working hours, reply targets and support plans, and whether clients are asked how it went' } },
   documents: { area: 'Documents', actions: { view: 'See the company library, and in one list every file on records they can see', create: 'Add files to the library', edit: 'Make folders in the library, and move and remove its files', approve: 'Sign documents for the company', admin: 'Set how long files are kept, and put files on hold' } },
   hr: { area: 'People', actions: { view: 'See employee records and leave', create: 'Add employees and record leave', edit: 'Change employee records', approve: 'Approve or decline leave' } },
   payroll: { area: 'Payroll', actions: { view: 'See pay runs and salaries', create: 'Prepare pay runs and set pay', approve: 'Approve pay runs and record paying them', export: 'Download the PAYE, SHIF and NSSF files' } },
