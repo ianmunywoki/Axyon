@@ -40,7 +40,7 @@ export interface DrawInput {
 }
 export type DrawOutput =
   | { ok: true; pdf: Uint8Array; pages: number }
-  | { ok: false; reason: 'too_long' }
+  | { ok: false; reason: 'too_long' | 'letterhead' }
   | { ok: false; reason: 'letters'; letters: string[] };
 
 const MM = 72 / 25.4;
@@ -52,6 +52,8 @@ const BUILT_IN: Margins = { top: 16, right: 16, bottom: 22, left: 16 };
 const BODY = 10;
 const GAP = 3.2;
 /** Letters as typed: Inter would otherwise draw "->" as an arrow. Figures all of one width. */
+/** The file's own details (its title) hold plain words only: they are written into the file outside its pages. */
+const detail = (s: string) => s.replace(/[<>()[\]{}\\/%&"'\u0000-\u001f\u200b]+/g, ' ').replace(/ +/g, ' ').trim();
 const FEATURES = { calt: false, clig: false, dlig: false, tnum: true } as unknown as PDFKit.Mixins.OpenTypeFeatures[];
 
 class TooLong extends Error {}
@@ -84,7 +86,10 @@ export function placeable(image: Image | null): Buffer | null {
   if (bits > 8 || w * h > 4_000_000) return null;
   const expected = (Math.ceil((w * channels * bits) / 8) + 1) * h;
   try {
-    if (inflateSync(Buffer.concat(parts), { maxOutputLength: expected }).length !== expected) return null;
+    const raw = inflateSync(Buffer.concat(parts), { maxOutputLength: expected });
+    if (raw.length !== expected) return null;
+    // Each row begins with one of five filters: the writer stops at any other.
+    for (let y = 0; y < h; y++) if (raw[y * (expected / h)]! > 4) return null;
   } catch {
     return null;
   }
@@ -143,7 +148,7 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
   const options = {
     size: 'A4', margins: box(margins.first), autoFirstPage: false, bufferPages: true, pdfVersion: '1.7', lang: 'en-GB', displayTitle: true,
     font: regular as unknown as string,
-    info: { Title: input.doc.title, Author: input.doc.company.name, Creator: 'Axyon', Producer: 'Axyon', CreationDate: at, ModDate: at },
+    info: { Title: detail(input.doc.title), Author: detail(input.doc.company.name), Creator: 'Axyon', Producer: 'Axyon', CreationDate: at, ModDate: at },
   } as PDFKit.PDFDocumentOptions;
   const pdf = new PDFDocument(options);
   pdf.registerFont('body', regular);
@@ -160,6 +165,8 @@ export async function draw(input: DrawInput): Promise<DrawOutput> {
 
   const paper = { first: placeable(lh?.first ?? null), next: placeable(lh?.next ?? lh?.first ?? null) };
   const name = d.company.name;
+  // Without its letterhead a page would not say who sent it.
+  if (lh && !(paper.first && paper.next)) return { ok: false, reason: 'letterhead' };
   let pages = 0;
   pdf.on('pageAdded', () => {
     if (++pages > maxPages) throw new TooLong();

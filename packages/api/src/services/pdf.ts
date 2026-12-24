@@ -55,6 +55,7 @@ export async function drawPdf(doc: DrawnDoc, pictures: Pick<DrawInput, 'logo' | 
     });
     if (out.ok) return { pdf: Buffer.from(out.pdf), pages: out.pages };
     if (out.reason === 'too_long') throw tooLong();
+    if (out.reason === 'letterhead') throw new ApiError(422, 'LETTERHEAD_NOT_USABLE', 'Your letterhead’s picture can’t be put in a PDF. Upload it again under Settings › Letterhead.');
     throw new ApiError(422, 'LETTERS_NOT_SUPPORTED', `The PDF can’t show these letters yet: ${out.letters.join(' ')}. It covers Latin, Greek and Cyrillic writing, Kiswahili and Kenya’s other languages included. Change them in the template or the record.`);
   } finally {
     done();
