@@ -61,6 +61,10 @@ begin
   if journal_writer_is_admin() then
     return new;
   end if;
+  -- Another company's row: the row policy refuses it, in its own words, straight after this.
+  if tg_op = 'INSERT' and new.company_id is distinct from app_company_id() then
+    return new;
+  end if;
   -- A client's name, email and phone follow its main contact (0030), whose own guard has asked already.
   if tg_op = 'UPDATE' and tg_table_name = 'clients' and pg_trigger_depth() > 1 then
     return new;
@@ -368,9 +372,13 @@ begin
     return new;
   end if;
   if tg_op = 'INSERT' then
-    if me is null or new.created_by is distinct from me or not app_can('invoices', 'create')
+    if me is null or not app_can('invoices', 'create')
        or (new.import_batch_id is not null and not (app_is_company_owner() or app_can('settings', 'edit'))) then
-      raise exception 'An invoice is issued by the person signed in, allowed to issue invoices' using errcode = '42501';
+      raise exception 'Your role does not allow issuing invoices' using errcode = '42501';
+    end if;
+    -- 23514 here, as journal_rule_invoice (0029a) says it: they may issue invoices, in their own name.
+    if new.created_by is distinct from me then
+      raise exception 'An invoice is issued in the name of the person issuing it' using errcode = '23514';
     end if;
     if new.status <> 'issued' or new.credited_minor <> 0 then
       raise exception 'A new invoice is unpaid' using errcode = '42501';
@@ -650,15 +658,19 @@ end $$;
 create trigger audit_log_who before insert on audit_log for each row execute function guard_audit_line();
 
 /**
- * What Home shows as news: a payment recorded (payments:create) or reversed (payments:edit). The kinds
- * are activity_event_allowed(): a part that adds one re-creates it. Never changed: nothing did.
+ * What Home shows as news, each kind by whoever may do what it tells of. The kinds are
+ * activity_event_allowed(): a part that adds one re-creates it. A line of news is never changed.
  */
 create or replace function activity_event_allowed(p_type text) returns boolean
 language plpgsql stable set search_path = public, pg_temp as $$
 begin
   return case p_type
+    when 'invoice.issued' then app_can('invoices', 'create')
     when 'payment.received' then app_can('payments', 'create')
     when 'payment.reversed' then app_can('payments', 'edit')
+    when 'asset.added' then app_can('assets', 'create')
+    when 'asset.depreciated' then app_can('assets', 'edit')
+    when 'asset.disposed' then app_can('assets', 'approve')
     else false end;
 end $$;
 
@@ -815,7 +827,7 @@ end $$;
 -- ============================================================================================
 
 /** The number Axyon counts on from: raised by bringing in earlier records (settings:edit or the owner, and leave to issue or change invoices), in the raiser's name. 0013 keeps it from going down. */
-create or replace function guard_number_floor() returns trigger
+create or replace function guard_number_floor_by() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
   if journal_writer_is_admin() then
@@ -829,7 +841,7 @@ begin
   return new;
 end $$;
 
-create trigger document_number_floors_guard before insert or update on document_number_floors for each row execute function guard_number_floor();
+create trigger document_number_floors_guard before insert or update on document_number_floors for each row execute function guard_number_floor_by();
 
 /** A counter goes up by one, for someone who may use the number: any member's own claim; KRA's item codes with invoices:edit or inventory:edit. */
 create or replace function guard_counter() returns trigger
