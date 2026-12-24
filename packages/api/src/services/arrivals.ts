@@ -169,3 +169,26 @@ export async function addArrivalEvent(sql: Sql, arrivalId: string, kind: 'arrive
     [arrivalId, kind, JSON.stringify(detail), person],
   );
 }
+
+/** The details of each line that are sent; nothing outside this list is, as on a document's own timeline (documents.ts). */
+const ARRIVAL_DETAIL: Record<string, readonly string[]> = {
+  arrived: ['amount', 'channel', 'case'],
+  confirmed: ['amount', 'channel', 'invoice', 'invoices', 'receipt', 'credit', 'via'],
+  reversed: ['amount', 'receipt', 'whole'],
+  evidence_added: ['kind', 'channel'],
+  set_aside: ['reason', 'sameAs'],
+};
+
+/** What happened to an arrival, oldest first. For people who may see Money in: the caller asks. */
+export async function arrivalTimeline(sql: Sql, arrivalId: string) {
+  const { rows } = await sql.query<{ kind: string; channel: string | null; detail: Record<string, unknown>; at: string; who: string | null }>(
+    `select e.kind, e.channel, e.detail, e.at::text as at, u.display_name as who
+       from document_events e left join users u on u.id = e.actor_id
+      where e.doc_type = 'arrival' and e.doc_id = $1::uuid and e.kind = any($2::text[]) order by e.at, e.id`,
+    [arrivalId, Object.keys(ARRIVAL_DETAIL)],
+  );
+  return rows.map((r) => ({
+    kind: r.kind, channel: r.channel, at: r.at, by: r.who,
+    detail: Object.fromEntries(ARRIVAL_DETAIL[r.kind]!.filter((k) => r.detail[k] !== undefined).map((k) => [k, r.detail[k]])),
+  }));
+}

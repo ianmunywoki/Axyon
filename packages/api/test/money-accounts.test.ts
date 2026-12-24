@@ -78,7 +78,7 @@ describe('money accounts, for the page', () => {
     const arrival = randomUUID();
     await kit.pg.query(`insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin) values ($1, $2, $3, 5000, '2026-12-08', 'to_confirm', 'statement')`, [arrival, o.companyId, kcb.id]);
     expect(await put(kcb.id, { archived: true })).toMatchObject({ code: 'STILL_IN_USE', message: expect.stringContaining('waiting to be recorded') });
-    await kit.pg.query(`update arrivals set state = 'set_aside', set_aside_reason = 'test_payment' where id = $1`, [arrival]);
+    await kit.pg.query(`update arrivals set state = 'set_aside', set_aside_reason = 'test_payment', set_aside_by = $2, set_aside_at = now() where id = $1`, [arrival, o.userId]);
     expect(await put(kcb.id, { archived: true })).toMatchObject({ archived: true });
   });
 
@@ -186,7 +186,7 @@ describe('the rules hold in the database, as the app role', () => {
     const arrival = randomUUID();
     await kit.pg.query(`insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin) values ($1, $2, $3, 5000, '2026-12-08', 'to_confirm', 'statement')`, [arrival, o.companyId, till.id]);
     expect(await archive(till.id)).toMatchObject({ message: expect.stringContaining('money_waiting') });
-    await kit.pg.query(`update arrivals set state = 'set_aside', set_aside_reason = 'test_payment' where id = $1`, [arrival]);
+    await kit.pg.query(`update arrivals set state = 'set_aside', set_aside_reason = 'test_payment', set_aside_by = $2, set_aside_at = now() where id = $1`, [arrival, o.userId]);
     expect(await archive(till.id, acc.id)).toMatchObject({ code: '42501' });
     // Not by the way of an upsert either.
     const upsert = `insert into money_accounts (id, company_id, kind, name, ledger_account, created_by, updated_by) select id, company_id, kind, name, ledger_account, $2, $2 from money_accounts where id = $1 on conflict (id) do update set archived_at = now(), updated_by = $2`;

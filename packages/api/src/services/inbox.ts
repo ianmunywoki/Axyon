@@ -4,9 +4,9 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { runJobBody, type DueItem, type JobResult, type JobSpec, type RunBudget } from '../worker.js';
-import { addArrivalEvent, addEvidence, allocate, arrivalByRef, arrivalElsewhere, cleanRef, type ArrivalOrigin } from './arrivals.js';
+import { addArrivalEvent, addEvidence, allocate, arrivalByRef, arrivalElsewhere, arrivalTimeline, cleanRef, type ArrivalOrigin } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
-import { activeLetterheadId, addEvent, issuerSnapshot, nextNumber, ruleDate, timeline } from './documents.js';
+import { activeLetterheadId, addEvent, issuerSnapshot, nextNumber, ruleDate } from './documents.js';
 import { lockedThrough } from './invoicing.js';
 import type { MoneyKind } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -348,7 +348,7 @@ export async function getArrival(sql: Sql, actor: Actor, id: string) {
     canConfirm: actor.can('payments', 'create'),
     decided: a.decided_at ? { at: a.decided_at, by: a.decided_by, reason: a.set_aside_reason, sameAs: a.duplicate_of } : null,
     parts: parts.map((p) => ({ kind: p.kind, amount: Number(p.amount), client: p.client, receipt: p.receipt_id ? { id: p.receipt_id, number: p.receipt_number } : null, invoice: p.invoice_id ? { id: p.invoice_id, number: p.number! } : null })),
-    timeline: await timeline(sql, 'arrival' as never, a.id),
+    timeline: await arrivalTimeline(sql, a.id),
   };
 }
 
