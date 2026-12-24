@@ -282,6 +282,26 @@ describe('the worker’s watch', () => {
   });
 });
 
+describe('Home', () => {
+  it('lists what is past its target: everything for whoever runs the desk, one’s own for everyone else', async () => {
+    const late = async (who: { c: Mem['c'] }) => (await who.c.get(`${base}/home`)).body.attention.find((a: any) => a.kind === 'requests_late');
+    const [mine, notMine] = [await raise({ assigneeId: employee.id }), await raise()];
+    for (const who of [A, agent, pm, employee]) expect(await late(who)).toBeUndefined();
+    const past = new Date(Date.now() - 60_000);
+    for (const r of [mine, notMine]) await rewrite(r.id, 'first_response_due = $2', [past]);
+    expect(await late(A)).toMatchObject({ tone: 'critical', count: 2, mine: false });
+    expect(await late(agent)).toMatchObject({ count: 2, mine: false });
+    expect(await late(employee)).toEqual({ kind: 'requests_late', tone: 'critical', count: 1, mine: true, request: { id: mine.id, number: mine.number } });
+    // Whoever only looks, or has nothing to do with it, is not chased.
+    for (const who of [pm, other]) expect(await late(who)).toBeUndefined();
+    // Not while it waits for the client, once answered.
+    await post(mine.id, 'messages', { kind: 'reply', body: 'Which one?' }, employee);
+    await post(mine.id, 'status', { status: 'waiting_client' });
+    await rewrite(mine.id, 'resolution_due = $2', [past]);
+    expect(await late(employee)).toBeUndefined();
+  });
+});
+
 describe('setting it up', () => {
   it('is for desk:admin, in the API and the database; seeing it for desk:view', async () => {
     for (const who of [agent, pm]) {

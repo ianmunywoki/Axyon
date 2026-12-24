@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Sql } from '../src/db.js';
 import { createClient } from '../src/services/clients.js';
 import { addMessage, createRequest, getRequest, mergeRequest, moveRequest } from '../src/services/desk.js';
+import { createPlan } from '../src/services/desk-plans.js';
 import { signUp } from '../src/services/onboarding.js';
 import { loadActor, type Actor } from '../src/services/permissions.js';
 import { makeRaceDb, RACE_PG_URL, type RaceDb } from './race-kit.js';
@@ -76,6 +77,22 @@ describe.skipIf(!RACE_PG_URL)('the help desk, used by several at once', () => {
     expect(n.emails).toBe(n.replies);
     expect(n.received).toBe(n.requests);
     await older();
+  });
+
+  it('warns once however many workers look at the same moment, and gives a client one plan', async () => {
+    const r = await raise();
+    await db.pool.query(`update tickets set assignee_id = null where id = $1`, [r.id]);
+    const { rows: [due] } = await db.pool.query<{ at: string }>(`select max(first_response_due)::text as at from tickets where status <> 'closed'`);
+    await Promise.all(Array.from({ length: 8 }, () => db.deps.db.run('axyon_worker', { companyId }, (sql) => sql.query(`select desk_watch($1::timestamptz + interval '1 minute', 1000)`, [due!.at]))));
+    const { rows } = await db.pool.query(`select kind, count(*)::int as n from notices where subject_id = $1 group by 1 order by 1`, [r.id]);
+    expect(rows).toEqual([{ kind: 'request_reply_late', n: 1 }, { kind: 'request_unassigned', n: 1 }]);
+    const { rows: events } = await db.pool.query(`select count(*)::int as n from ticket_events where ticket_id = $1 and kind = 'target_missed'`, [r.id]);
+    expect(events).toEqual([{ n: 1 }]);
+
+    const client = await act(async (sql, a) => (await createClient(sql, db.deps, a, { name: 'Plan', kraPin: 'P051000002A' })).id);
+    const made = await Promise.allSettled(Array.from({ length: 6 }, () => act((sql, a) => createPlan(sql, db.deps, a, { clientId: client, name: 'Care', startsOn: '2026-01-01' }))));
+    expect(made.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    for (const x of made) if (x.status === 'rejected') expect(x.reason).toMatchObject({ code: 'PLAN_EXISTS' });
   });
 
   it('never merges two requests into each other', async () => {
