@@ -2256,7 +2256,7 @@ Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tes
 
 ## 2026-12-24 · Settings › Money accounts
 
-The page that the Gate 2 foundation (22 Dec) left for later: see, add, rename, archive and bring back the company's bank, M-Pesa, card and Wise accounts. Branch `axyon/money-accounts-page`, migration `0052_money_accounts_rules.sql`. No new route and no new permission: it uses `GET`, `POST` and `PUT /money-accounts` as they were. **It merges after pull requests 59 and 74** (review, H1, below).
+The page that the Gate 2 foundation (22 Dec) left for later: see, add, rename, archive and bring back the company's bank, M-Pesa, card and Wise accounts. Branch `axyon/money-accounts-page`, migration `0052_money_accounts_rules.sql`. No new route and no new permission: it uses `GET`, `POST` and `PUT /money-accounts` as they were. Pull requests 59 and 74 are merged into it (review, H1, below), so 74 goes to main first.
 
 ### What was built
 
@@ -2276,16 +2276,20 @@ The page that the Gate 2 foundation (22 Dec) left for later: see, add, rename, a
 
 One independent review of pull request 75 at `3dfc3b6` (24 Dec 2026): 1 High, 2 Medium, 4 Low. Nobody but the owner could change an account, and nothing crossed between companies.
 
-- **H1, added accounts were not treated as cash or control accounts.** Older than this page, but the page puts such accounts in people's hands. Closed in two other pull requests, which is why this one merges after them. 59: a journal touching an added account waits for a second person, in the API and the database. 74: the cash-basis profit and the overdrawn warning know every added account. The reviewer's three proofs are tests there.
+- **H1, added accounts were not treated as cash or control accounts.** Older than this page, but the page puts such accounts in people's hands. Closed in two other pull requests, both merged into this one. 59: a journal touching an added account waits for a second person, in the API and the database. 74: the cash-basis profit and the overdrawn warning know every added account. The reviewer's three proofs are tests there.
 - **M1, an archived account still took money.** Now nothing can be posted to it: no journal, no journal sent for approval, and no payment taken back out of it. The answer names the account to bring back first. The database holds it for every kind of entry.
 - **M2, the archive rules were the API's alone.** `money_account_stays` in the database is now the one rule: the trigger enforces it, and the API asks it for the reason to show. By SQL the owner can't get round it.
 - **An account can't be archived while something is being posted.** Changing a money account takes the company's lock alone, by SQL as in the API. Posting takes the same lock shared, so postings never wait for each other. It comes before the period lock of 0029a, always in that order, so the two can't block each other.
-- **Paystack's payouts (pull request 73).** The account that payouts go to can't be archived. The rule looks for that setting each time it is asked, so 0046 and 0052 can come in either order.
+- **Paystack's payouts (pull request 73).** The account that payouts go to can't be archived. The rule looks for that setting each time it is asked. **Pull request 73 (0046) still merges first, or takes a number above 0052**: the runner refuses a file numbered below one a database already holds. So does any other open branch numbered below 0052.
 - **Names two accounts share already.** The review proposed a unique index. It can't be made where a company has two of one name, and the upgrade would fail, so the rule is a trigger, under the same lock. Nothing is renamed: the upgrade says how many there are, they keep working, and the owner renames one. It also says how many archived accounts are standard ones or still hold money: those take nothing until they are brought back.
 - **L1.** By SQL anyone in the company could rename a line of the chart. Now the owner alone can, and nothing but its name changes.
-- **L2.** A name or hint word that looks like a whole account number is refused: seven digits in a row, or nine with spaces or dashes between. A till number of seven digits is refused too: its last four go in their own box.
+- **L2.** A name or hint word that looks like a whole account number is refused, in the API and the database: seven digits in a row, or nine with spaces, dots, dashes or strokes between. A till number of seven digits is refused too: its last four go in their own box.
 - **L3.** The sentence on who sees the page is corrected above: Billing does too.
 - **L4.** An account can't take the name of another line in the books.
+
+The fix check of `f8a2bab` (24 Dec 2026) approved it on conditions, with one Medium and one Low opened by the fix:
+- **N1**, the order of merging with 0046: said right above and in 0052's header.
+- **N2.** The owner, by SQL, could make an account already archived, on any ledger account: receivables made a money account and shut stopped the next invoice. A new account now starts in use, and only on a ledger account of its own kind.
 
 ### For Ian
 
@@ -2294,8 +2298,8 @@ One independent review of pull request 75 at `3dfc3b6` (24 Dec 2026): 1 High, 2 
 
 ### Tests and not verified
 
-- New: `money-accounts.test.ts` (13: the page's rules, each also by direct SQL as the app role, and an upgrade of a company that breaks them) and `money-accounts.race.test.ts` (3, real PostgreSQL only). The access matrix knows the page. 1,579 passed and 19 skipped; the skipped are the race tests, and all 19 passed on PostgreSQL 16.
-- Run once merged with pull requests 59, 73 and 74, on a branch thrown away afterwards: 1,662 passed, and all 30 race tests on PostgreSQL 16. Migrations 0029a, 0046 and 0052 end in the same triggers and functions in every order tried. Two tests failed, and fail without this part too: 59's `ledger-guard.test.ts` lists `settlement` as a source nobody posts, and 73 posts it. Whichever of the two merges second changes that list.
+- New: `money-accounts.test.ts` (14: the page's rules, each also by direct SQL as the app role, and an upgrade of a company that breaks them) and `money-accounts.race.test.ts` (3, real PostgreSQL only). The access matrix knows the page. With 59 and 74 merged in: 1,654 passed and 26 skipped, the race tests.
+- At `f8a2bab`, merged with 59, 73 and 74 on a branch thrown away afterwards: all 30 race tests passed on PostgreSQL 16, and 0029a, 0046 and 0052 ended in the same triggers and functions in every order. Two tests of `ledger-guard.test.ts` fail when 59 and 73 meet, with or without this part: it lists `settlement` as a source nobody posts, and 73 posts it. Pull request 73 changes that list.
 - The page was opened in Chrome at 1440 and 390 wide, from a production build with sample data, as the Owner (dark mode too), the Accountant and HR: adding, a name already taken, renaming, archiving, a refusal to archive, and bringing back. Not in Safari or Firefox, or on a real phone.
 
 ### Still to do
@@ -2305,7 +2309,7 @@ One independent review of pull request 75 at `3dfc3b6` (24 Dec 2026): 1 High, 2 
 - Choosing the account when recording a payment, a bill's payment or salaries (the API takes it for client payments only).
 - Hint words and the opening date, which the API takes: with matching (G2-12), which reads them.
 - **Anyone in the company can still add a line to the chart by SQL** (`accounts` has had no guard on adding since 0001; the API lets the owner alone). It belongs with the audit of every table the app role can write.
-- New journal still lists archived accounts; choosing one is refused, with the reason. Leave them out of the list once pull request 59, which changes the same function, is on main.
+- New journal still lists archived accounts; choosing one is refused, with the reason. Leave them out of the list.
 ## 2026-12-24 · Cash-basis profit knows every account that holds money
 
 Reported by reading, not proven: the cash-basis profit and loss counts money only on fixed account codes, so a second bank account (1011 onward, added under money accounts) is missed. Branch `axyon/cash-basis`. No migration, no new permission.

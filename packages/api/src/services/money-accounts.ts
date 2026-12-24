@@ -40,8 +40,8 @@ const STAYS: Record<'not_empty' | 'last_of_kind' | 'standard' | 'journal_waiting
   money_waiting: { code: 'STILL_IN_USE', words: (a) => `Money that came into ${a.name} is still waiting to be recorded. Deal with it first.` },
   payouts: { code: 'STILL_IN_USE', words: (a) => `Paystack pays out to ${a.name}. Choose another account for payouts first.` },
 };
-/** Seven digits in a row, or nine with spaces or dashes between: an account number, not a name. */
-const WHOLE_NUMBER = /\d{7}|\d(?:[ -]?\d){8}/;
+/** Seven digits in a row, or nine with spaces, dots, dashes or strokes between: an account number, not a name. As in 0052. */
+const WHOLE_NUMBER = /[0-9]{7}|[0-9](?:[ ./-]?[0-9]){8}/;
 const HINT = /^[A-Z0-9][A-Z0-9 -]{1,39}$/;
 
 export interface MoneyAccount {

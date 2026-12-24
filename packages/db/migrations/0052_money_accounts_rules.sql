@@ -6,6 +6,8 @@
 --   * An account is archived only when the books can do without it (money_account_stays): it is empty,
 --     is not a standard account or the last of its kind, nothing waiting would post to it, and
 --     Paystack does not pay out to it.
+--   * A new account is in use from the start, never made already archived, and only on a ledger account of
+--     its own kind: otherwise a line like receivables could be made a money account and shut.
 --   * Names: no two accounts in use share one, and none takes the name of another line of the chart.
 --     Never a whole account number, in a name or a hint word.
 --   * The chart: an account's name is changed by the company's owner alone, and nothing else of it.
@@ -21,7 +23,8 @@
 -- keep it and stay usable; this file renames nothing, says how many there are, and the owner renames
 -- them in Settings › Money accounts. The same for accounts archived against today's rules.
 --
--- Stands on its own: with or without 0029a (the ledger guard) and 0046 (Paystack's payouts) before it.
+-- Reads right with or without 0046 (Paystack's payouts) before it. The runner, though, refuses a file
+-- numbered below one a database already holds: 0046 merges first, or takes a number above this one.
 -- Forward-safe: functions and triggers only; no table, column or grant changes. No temporary tables.
 
 begin;
@@ -129,6 +132,16 @@ begin
   if is_schema_admin() or (tg_op = 'INSERT' and current_user = 'axyon_provisioner') then
     return new;
   end if;
+  if tg_op = 'INSERT' then
+    if new.archived_at is not null then
+      raise exception 'Axyon: a new money account starts in use' using errcode = 'P0052';
+    end if;
+    -- The same codes as services/money-accounts.ts gives out. 1015 is the chart's USD bank account, 1030 petty cash.
+    if not (case new.kind when 'bank' then new.ledger_account ~ '^101[0-46-9]$' when 'mpesa' then new.ledger_account ~ '^102[0-4]$'
+                          when 'paystack' then new.ledger_account = '1025' when 'wise' then new.ledger_account = '1035' else false end) then
+      raise exception 'Axyon: that ledger account is not for this kind of money account' using errcode = 'P0052';
+    end if;
+  end if;
   if tg_op = 'UPDATE' and old.archived_at is null and new.archived_at is not null then
     why := money_account_stays(new.id);
     if why is not null then
@@ -143,8 +156,9 @@ begin
        select 1 from accounts c where c.company_id = new.company_id and c.code <> new.ledger_account and lower(c.name) = lower(new.name)) then
     raise exception 'Axyon: another account in the books has that name' using errcode = 'P0052';
   end if;
-  if (named and new.name ~ '[0-9]{7}')
-     or ((tg_op = 'INSERT' or new.hint_words is distinct from old.hint_words) and exists (select 1 from unnest(new.hint_words) w where w ~ '[0-9]{7}')) then
+  -- Seven digits in a row, or nine with spaces, dots, dashes or strokes between.
+  if (named and new.name ~ '[0-9]{7}|[0-9]([ ./-]?[0-9]){8}')
+     or ((tg_op = 'INSERT' or new.hint_words is distinct from old.hint_words) and exists (select 1 from unnest(new.hint_words) w where w ~ '[0-9]{7}|[0-9]([ ./-]?[0-9]){8}')) then
     raise exception 'Axyon: only the last four digits of an account number are kept' using errcode = 'P0052';
   end if;
   return new;

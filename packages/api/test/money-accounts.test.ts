@@ -99,7 +99,7 @@ describe('money accounts, for the page', () => {
   it('refuses names that would mislead: another line of the books, or a whole account number', async () => {
     const kcb = await find('KCB first');
     for (const name of ['bank, KES current', 'Trade receivables', 'M-Pesa paybill and till']) expect(await put(kcb.id, { name }), name).toMatchObject({ code: 'NAME_TAKEN' });
-    for (const name of ['Equity 0123456789012', 'Till 5225331', 'Equity 0123 456 789 012']) expect(await put(kcb.id, { name }), name).toMatchObject({ status: 400, code: 'WHOLE_NUMBER' });
+    for (const name of ['Equity 0123456789012', 'Till 5225331', 'Equity 0123 456 789 012', 'Equity 0123.456.789']) expect(await put(kcb.id, { name }), name).toMatchObject({ status: 400, code: 'WHOLE_NUMBER' });
     expect(await put(kcb.id, { hintWords: ['0123456789012'] })).toMatchObject({ code: 'WHOLE_NUMBER' });
     for (const name of ['KCB 2026-2027', 'Paybill 522522', 'KCB first']) expect(await put(kcb.id, { name }), name).toMatchObject({ name });
   });
@@ -204,8 +204,27 @@ describe('the rules hold in the database, as the app role', () => {
     const rename = (name: string, more = '') => change(`update money_accounts set name = $2, updated_by = $3${more} where id = $1`, [till.id, name, o.userId]);
     expect(await rename('kcb MAIN', ', archived_at = null')).toMatchObject({ code: 'P0052' });
     expect(await rename('Trade receivables')).toMatchObject({ code: 'P0052' });
-    expect(await rename('Till 5225331')).toMatchObject({ code: 'P0052' });
+    for (const name of ['Till 5225331', 'Acc 0123 456 789', 'Acc 0123.456.789']) expect(await rename(name), name).toMatchObject({ code: 'P0052' });
     expect(await change(`update money_accounts set hint_words = array['0123456789012'], updated_by = $2 where id = $1`, [till.id, o.userId])).toMatchObject({ code: 'P0052' });
+  });
+
+  it('makes no account already archived, nor on a ledger account that is not for its kind, for the owner either', async () => {
+    const insert = (kind: string, code: string, shut: boolean, more = '') => change(
+      `insert into money_accounts (company_id, kind, name, ledger_account, archived_at, created_by, updated_by) values ($1, $2, $3, $4, ${shut ? 'now()' : 'null'}, $5, $5)${more}`, [o.companyId, kind, `By SQL ${code}`, code, o.userId]);
+    const lines = async () => (await kit.pg.query(`select ledger_account, archived_at from money_accounts where company_id = $1 order by 1`, [o.companyId])).rows;
+    const before = await lines();
+    // The reviewer's proof: receivables made a money account and shut, and the next invoice refused.
+    expect(await insert('bank', '1100', true)).toMatchObject({ code: 'P0052', message: expect.stringContaining('starts in use') });
+    await kit.pg.query(`insert into accounts (company_id, code, name, type, statement_line) values ($1, '1019', 'Spare', 'asset', 'Cash and cash equivalents')`, [o.companyId]);
+    expect(await insert('bank', '1019', true)).toMatchObject({ code: 'P0052', message: expect.stringContaining('starts in use') });
+    expect(await insert('bank', '1019', true, ' on conflict do nothing')).toMatchObject({ code: 'P0052' });
+    for (const [kind, code] of [['bank', '1100'], ['bank', '1015'], ['mpesa', '1030'], ['mpesa', '1019'], ['paystack', '1019'], ['wise', '2000']] as const) {
+      expect(await insert(kind, code, false), `${kind} ${code}`).toMatchObject({ code: 'P0052', message: expect.stringContaining('not for this kind') });
+    }
+    expect(await lines()).toEqual(before);
+    expect((await paidInto((await find('KCB main')).id, 'AFTER1')).receipt.status).toBe(201);
+    // In use and on a code of its kind, the owner's own insert stands.
+    expect(await insert('bank', '1019', false)).toBeNull();
   });
 
   it('lets the owner alone rename a line of the chart, and nobody change the rest of it', async () => {
