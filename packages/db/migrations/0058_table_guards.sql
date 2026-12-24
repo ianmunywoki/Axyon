@@ -531,12 +531,16 @@ end $$;
 create trigger bills_with_entry before insert or update on bills for each row execute function guard_bill_entry();
 create trigger bill_payments_with_entry before insert on bill_payments for each row execute function guard_bill_entry();
 
-/** A payment received names an entry of its own kind, written now. Who records it: 0012's guard. One entry may carry several receipts, so not "for this receipt". */
+/**
+ * A payment received names an entry of its own kind, written now. Who records it: 0012's guard. One
+ * entry may carry several receipts, so not "for this receipt". `credit_applied` here, and
+ * `other_receipt` for a credit below, are reserved kinds that 0029a refuses until a part adds their rule.
+ */
 create or replace function guard_receipt_entry() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
   if not journal_writer_is_admin()
-     and not exists (select 1 from journal_entries e where e.id = new.journal_entry_id and e.company_id = new.company_id and e.source_type = 'receipt' and e.posted_at = now()) then
+     and not exists (select 1 from journal_entries e where e.id = new.journal_entry_id and e.company_id = new.company_id and e.source_type in ('receipt', 'credit_applied') and e.posted_at = now()) then
     raise exception 'A payment is recorded with the journal entry that records it, written now' using errcode = '23514';
   end if;
   return new;
@@ -639,7 +643,7 @@ begin
   if app_user_id() is not null and not app_can('payments', 'create') then
     raise exception 'Your role does not allow recording payments' using errcode = '42501';
   end if;
-  if not exists (select 1 from journal_entries e where e.id = new.journal_entry_id and e.company_id = new.company_id and e.source_type = 'receipt' and e.posted_at = now())
+  if not exists (select 1 from journal_entries e where e.id = new.journal_entry_id and e.company_id = new.company_id and e.source_type in ('receipt', 'other_receipt') and e.posted_at = now())
      or (new.invoice_id is not null and not exists (
            select 1 from invoices i where i.id = new.invoice_id and i.company_id = new.company_id and i.client_id is not distinct from new.client_id)) then
     raise exception 'A credit is recorded with the payment it came from, for that payment''s client' using errcode = '23514';
