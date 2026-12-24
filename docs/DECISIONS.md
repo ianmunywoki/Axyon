@@ -1812,7 +1812,7 @@ Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axy
 One independent security review at 2404a66 (23 Dec 2026): no Critical, no High, 2 Medium, 7 Low; "merge after S-M1 and S-M2". A commit for each, each with a test that failed before it. Migration 0036 was changed in place, before any merge.
 
 - **S-M1, the bank's id without balances.** Where a file has no balance column, nothing else catches a line the bank changed.
-  - An id already held with another amount, on days the file covers, is now a problem named by its row, and the database refuses it too. The way out is to withdraw the earlier statement. This also stops an honest file that shows a charge the earlier one left out under the same id.
+  - An id already held with another amount, on days the file covers, is now a problem named by its row, and the database refuses it too. The way out is to withdraw the earlier statement. Only when the file no longer shows the held line: a charge added under the id of a line that is still there goes in (the reviewer's follow-up).
   - On other days it goes in, with a note naming the row and the earlier line.
   - A line with a bank id on the file's first or last day that looks already held is shown for the person to confirm, as lines without an id are.
 - **S-M2, the payroll returns.** The PAYE, SHIF, NSSF and housing levy files are main's bytes again: no byte-order mark, quotes only where a cell needs them. `csvText` has an `upload` option for it, which only `payrollReturn` uses. The guard against formulas is the helper's own, which also catches a sign after a space; main's caught only a first character.

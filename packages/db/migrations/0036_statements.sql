@@ -23,7 +23,8 @@
 --     (or ends) exactly where one ends (or starts); and any two that share lines share one unbroken
 --     run of them, at the end of one and the start of the other (or the whole of one);
 --   * without balances, no line the account holds between its first and last day is missing from it,
---     and no transaction id held on its days comes with another amount;
+--     and no transaction id held on its days comes with another amount
+--     in place of the line that is held;
 --   * a line it shows n times is there n times: its occurrences are 1 to n.
 --
 -- Duplicates: the database works out each line's fingerprint. The same fingerprint twice in one day
@@ -278,12 +279,13 @@ begin
                   and not exists (select 1 from statement_line_seen s where s.line_id = l.id and s.import_id = i.id)) then
       raise exception 'Axyon: this statement leaves out lines the account already holds' using errcode = 'P0036';
     end if;
-    -- An id held with another amount, on this file's own days: the bank changed the line, and keeping
-    -- both would count one payment twice. With balances, the chain says so.
+    -- An id held with another amount, on this file's own days, by a line the file no longer shows: the
+    -- bank changed it, and keeping both would count one payment twice. With balances, the chain says so.
     if exists (select 1 from statement_lines n join statement_lines l
                  on l.company_id = n.company_id and l.money_account_id = n.money_account_id and l.bank_id = n.bank_id
                 where n.import_id = i.id and l.import_id <> i.id and l.state <> 'withdrawn' and l.amount_minor <> n.amount_minor
-                  and l.line_date between i.first_date and i.last_date) then
+                  and l.line_date between i.first_date and i.last_date
+                  and not exists (select 1 from statement_line_seen s where s.line_id = l.id and s.import_id = i.id)) then
       raise exception 'Axyon: this statement shows a transaction id the account holds with another amount' using errcode = 'P0036';
     end if;
     return;

@@ -170,7 +170,9 @@ async function placeLines(sql: Sql, accountId: string, lines: StatementLine[]): 
 
 /**
  * Without a balance column nothing else catches a line the bank changed: an id already held with
- * another amount. Within the file's own days that is a problem; for other days it is pointed out.
+ * another amount. Within the file's own days, when the file no longer shows the held line, that is a
+ * problem; when it still does, this is another line under the same id (a charge). For other days it is
+ * pointed out.
  */
 async function otherAmounts(sql: Sql, accountId: string, r: StatementReading, lines: PlannedLine[]): Promise<{ problems: { row: number; message: string }[]; notes: string[] }> {
   const fresh = lines.filter((l) => !l.lineId && l.bankId);
@@ -179,8 +181,9 @@ async function otherAmounts(sql: Sql, accountId: string, r: StatementReading, li
     `select distinct on (x.n) x.n as row, l.bank_id as id, l.line_date::text as d, l.amount_minor::text as a
        from jsonb_to_recordset($2::jsonb) as x(n int, k text, a bigint)
        join statement_lines l on l.money_account_id = $1::uuid and l.state <> 'withdrawn' and l.bank_id = x.k and l.amount_minor <> x.a
+        and not (l.id = any($5::uuid[]))
       order by x.n, (l.line_date between $3::date and $4::date) desc, l.line_date desc, l.id`,
-    [accountId, JSON.stringify(fresh.map((l) => ({ n: l.row, k: l.bankId, a: l.amount }))), r.from, r.to]);
+    [accountId, JSON.stringify(fresh.map((l) => ({ n: l.row, k: l.bankId, a: l.amount }))), r.from, r.to, lines.flatMap((l) => l.lineId ?? [])]);
   const said = (cents: number) => `${formatKes(Math.abs(cents))} ${cents < 0 ? 'out' : 'in'}`;
   const out = { problems: [] as { row: number; message: string }[], notes: [] as string[] };
   for (const h of rows) {

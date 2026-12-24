@@ -298,6 +298,10 @@ describe('the balance chain, statement to statement', () => {
     const p = await check(id, corrected);
     expect(p.body).toMatchObject({ canImport: false, problems: [{ row: 3, message: expect.stringMatching(/^R1 is already here for 5 Dec 2026 with KES 300\.00 out, and this file says KES 310\.00 out\./) }] });
     expect((await bring(id, corrected)).status).toBe(422);
+    // A charge the bank added under the same id, with the held line still there: nothing was changed, so it goes in.
+    const charged = sheet(0, [[5, -30_000, 'Supplier', 'R1'], [5, -1_000, 'Charge', 'R1'], [5, 20_000, 'Till sale A', 'R2']], false);
+    expect((await check(id, charged)).body).toMatchObject({ canImport: true, problems: [], repeats: [3, 5], counts: { seen: 2, added: 1 } });
+    await ok(id, charged, { repeatsChecked: true });
     // The same id and amount on the first day may be another customer's: the person looks, as without an id.
     const again = sheet(0, [[5, 20_000, 'Till sale B', 'R2'], [6, 5_000, 'x', 'R3']], false);
     expect((await check(id, again)).body).toMatchObject({ canImport: true, repeats: [3], counts: { seen: 1, added: 1 } });
@@ -305,7 +309,7 @@ describe('the balance chain, statement to statement', () => {
     await ok(id, again, { repeatsChecked: true });
     // On days this file doesn't cover, the same id with another amount goes in, and is pointed out.
     const later = await check(id, sheet(0, [[9, 700, 'Later', 'R1']], false));
-    expect(later.body).toMatchObject({ canImport: true, problems: [], notes: expect.arrayContaining([expect.stringMatching(/^Row 3: R1 is also on an earlier statement, for 5 Dec 2026 with KES 300\.00 out\./)]) });
+    expect(later.body).toMatchObject({ canImport: true, problems: [], notes: expect.arrayContaining([expect.stringMatching(/^Row 3: R1 is also on an earlier statement, for 5 Dec 2026 with KES (300|10)\.00 out\./)]) });
     // By SQL as the app's role, the corrected line is refused too.
     const profile = (await kit.pg.query<{ id: string }>(`select id from statement_profiles where money_account_id = $1`, [id])).rows[0]!.id;
     const byHand = (amount: number, bankId: string) => refusal(() => asApp(kit, A.companyId, A.userId, async (q) => {
