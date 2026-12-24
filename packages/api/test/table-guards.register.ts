@@ -15,11 +15,11 @@ export const REGISTER: Record<string, string> = {
   'axyon_app accounts':
     'INSERT accounts_guard [owner] · UPDATE (name) accounts_guard [owner] + accounts_owner_renames [owner] · ROWS HELD #c893623f',
   'axyon_app activity_events':
-    'INSERT activity_events_guard [assets:approve, assets:create, assets:edit, invoices:create, oneself, payments:create, payments:edit] · ROWS HELD #4d1b95ff',
+    'INSERT activity_events_guard [assets:approve, assets:create, assets:edit, invoices:create, oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #9c3f07d3',
   'axyon_app approval_limit_changes':
-    'INSERT approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · UPDATE approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · ROWS HELD #e1621bf3',
+    'INSERT approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · UPDATE approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · ROWS HELD #a3653c83',
   'axyon_app approval_limits':
-    'INSERT approval_limits_guard [oneself] · UPDATE approval_limits_guard [oneself] · ROWS HELD #e0d46baa',
+    'INSERT approval_limits_guard [oneself] · UPDATE approval_limits_guard [oneself] · ROWS HELD #a5aa1509',
   'axyon_app arrival_allocations':
     'INSERT arrival_allocations_guard [oneself, payments:create, payments:edit] + arrival_allocations_posted [oneself] · UPDATE (reversed_by_entry reversed_at) arrival_allocations_guard [oneself, payments:create, payments:edit] · ROWS HELD #d69733ed',
   'axyon_app arrival_evidence':
@@ -87,7 +87,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app desk_targets':
     'INSERT desk_targets_guard [desk:admin, oneself] · UPDATE (first_response_minutes resolution_minutes) desk_targets_guard [desk:admin, oneself] · DELETE desk_targets_guard [desk:admin, oneself] · ROWS HELD #8cc28f81',
   'axyon_app document_events':
-    'INSERT document_events_guard [invoices:create, invoices:edit, oneself, payments:create, payments:edit] · ROWS HELD #0fd97170',
+    'INSERT document_events_guard [invoices:create, invoices:edit, oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #9e95e8a3',
   'axyon_app document_links':
     'INSERT document_links_guard [invoices:create, invoices:edit, oneself] · UPDATE (revoked_at) document_links_guard [invoices:create, invoices:edit, oneself] · ROWS HELD #910365d1',
   'axyon_app document_number_floors':
@@ -137,7 +137,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app invitations':
     'INSERT invitations_guard [oneself, owner, users:create, users:delete, users:edit] · UPDATE (revoked_at) invitations_guard [oneself, owner, users:create, users:delete, users:edit] · ROWS HELD #e9d0ca8a',
   'axyon_app invoices':
-    'INSERT invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:create, payments:edit, settings:edit] · UPDATE (status credited_minor etims_number etims_number_at etims_number_by fx_rate fx_rate_source fx_rate_date fx_rate_by) invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:create, payments:edit, settings:edit] · ROWS HELD #c884e9d7',
+    'INSERT invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · UPDATE (status credited_minor etims_number etims_number_at etims_number_by fx_rate fx_rate_source fx_rate_date fx_rate_by) invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · ROWS HELD #6cc1cb4f',
   'axyon_app journal_entries':
     'INSERT journal_entries_source_guard [assets:approve, assets:create, assets:edit, banking:approve, bills:approve, bills:create, claims:approve, inventory:approve, inventory:create, invoices:create, invoices:edit, journals:approve, journals:create, oneself, owner, payments:create, payments:edit, payroll:approve, pettycash:approve, pettycash:create, pettycash:edit, settings:edit] · ROWS HELD #862e60b0',
   'axyon_app journal_lines':
@@ -356,6 +356,8 @@ export const PROBE: Record<string, { pick?: string; with?: Record<string, unknow
   statement_lines: { with: { position: 4_999, row_no: 4_999, occurrence: 99 }, says: /only while their import is being made/ },
   statement_line_seen: { with: { position: 4_999, row_no: 4_999 }, ask: { line_id: `select l.id as v from statement_lines l join statement_line_seen s on s.money_account_id = l.money_account_id where not exists (select 1 from statement_line_seen x where x.line_id = l.id) limit 1` }, says: /only while their import is being made/ },
   receipts: { pick: 'reversed_at is null', says: /a payment is reversed once, and a reversal stays/ },
+  // Every credit has a payment behind it, looked at first. The grant behind that: inbox-guards.test.ts, F-a.
+  client_credits: { says: /a credit names its client and the payment it came from/ },
   asset_custody: { pick: 'returned_on is null', says: /Someone who has left can't be given equipment/ },
   journal_entries: { with: { entry_date: new Date().toISOString().slice(0, 10), seq: 999_999 }, says: /needs at least two lines/ },
 };
@@ -366,6 +368,7 @@ export const PROBE: Record<string, { pick?: string; with?: Record<string, unknow
  */
 export const TRUSTED: Record<string, { says: string; why: string }> = {
   'app_asset_threshold()': { says: 'asked by the guards #8b081004', why: 'The cost from which a bill line is an asset (0029).' },
+  'app_bank_charge_limit()': { says: 'asked by the guards #897a1099', why: 'The charge the bank kept above which a second person approves (0060).' },
   'app_can(text,text)': { says: 'asked by the guards #be4be95f', why: 'The person signed in holds this grant here (0021). Every guard rests on it.' },
   'app_company_id()': { says: 'asked by the guards #f492108d', why: 'The company this work is for: a setting of the session (0001).' },
   'app_day_is_open(uuid,date)': { says: 'asked by the guards #dec30053', why: 'The books are not locked over a day (0058).' },

@@ -175,7 +175,7 @@ export interface ToConfirm {
   count: number;
   amount: number;
   truncated: boolean;
-  items: (WaitingPayment & { actions: InboxAction[]; couldBe: { arrivalId: string; date: string; receipt: { id: string; number: string | null } | null }[] })[];
+  items: (WaitingPayment & { actions: InboxAction[]; /** No client's payment link behind it. */ open: boolean; /** Two amounts with one reference: this person, the owner, may say which stands. */ ownerSays: boolean; couldBe: { arrivalId: string; date: string; receipt: { id: string; number: string | null } | null }[] })[];
   /** Held with no amount in shillings, or before Axyon could give it a place. */
   held: { attemptId: string; provider: 'mpesa' | 'paystack'; reference: string; asked: number; currency: string | null; at: string; reasons: ('test_payment' | 'provider_says_not_paid')[]; invoice: { id: string; number: string }; client: string }[];
   /** Set aside as never paid, and confirmed by the provider since. */
@@ -183,7 +183,34 @@ export interface ToConfirm {
 }
 
 /** What a decision would do, in words, and the stamp that says it is what was shown. */
-export interface ArrivalPlan { arrivalId: string; outcome: string; amount: number; rest: number; needsCheck: boolean; lines: string[]; stamp: string }
+export interface ArrivalPlan { arrivalId: string; outcome: string; amount: number; rest: number; needsCheck: boolean; needsWords: boolean; /** It would wait for a second person. */ waits: boolean; lines: string[]; stamp: string }
+
+/** What the form that says what a payment was can offer. */
+export interface ArrivalChoices {
+  open: boolean;
+  parked: boolean;
+  bank: boolean;
+  reasons: { key: string; words: string; accounts: { code: string; name: string }[] | null }[];
+  from: { id: string; name: string }[];
+  clients: { id: string; name: string }[];
+  invoices: { id: string; number: string; client: string; owed: number }[];
+}
+
+/** Payments somebody has decided: waiting for a second person, parked, set aside, or recorded with no invoice. */
+export interface DecidedPayments {
+  canUndo: boolean;
+  canApprove: boolean;
+  canConfirm: boolean;
+  items: {
+    id: string; amount: number; date: string; account: { kind: Channel; name: string }; by: string; mine: boolean; at: string; words: string | null; paidOut: boolean;
+    became?: string | null;
+    reason?: 'duplicate_of' | 'test_payment' | 'provider_says_not_paid' | 'before_opening_date';
+    sameAs?: { arrivalId: string; receipt: { id: string; number: string | null } | null } | null;
+    canReopen?: boolean;
+    ask: { id: string; outcome: 'other' | 'transfer' | 'bank_charge'; reasonWords: string | null; account: { code: string; name: string } | null; invoice: string | null; charge: number | null } | null;
+  }[];
+}
+export interface UndoPlan { goes: 'to_confirm' | 'parked' | 'reversed'; amount: number; lines: string[]; stamp: string }
 
 /** What the payment sheet's API answers. */
 export interface RecordedPayment {
@@ -220,6 +247,8 @@ export interface ReceiptDetail {
   journalEntryId: string;
   reversible: { ok: true } | { ok: false; code: string; why: string };
   canReverse: boolean;
+  /** The payment to undo whole, when this can't be reversed by itself. */
+  undo: string | null;
   /** Paid through Paystack: its fee on the whole payment (null when it isn't known), and when and where it paid the rest out. */
   paystack: { fee: number | null; paidOutOn: string | null; paidOutTo: string | null } | null;
 }
@@ -622,7 +651,8 @@ export interface Attention {
     | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
     | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
     | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready' | 'requests_late'
-    | 'settlement_held' | 'payment_disputed' | 'payouts_to_approve' | 'payout_unseen';
+    | 'settlement_held' | 'payment_disputed' | 'payouts_to_approve' | 'payout_unseen'
+    | 'money_in_waiting_approval' | 'money_parked';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;

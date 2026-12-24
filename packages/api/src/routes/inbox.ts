@@ -1,7 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
-import { confirmArrival, getArrival, listToConfirm, makeArrival, needsArrival, planConfirmation, setAside } from '../services/inbox.js';
+import { confirmArrival, getArrival, listToConfirm, makeArrival, needsArrival, planConfirmation, setArrivalAside, setAside } from '../services/inbox.js';
+import { decideAsk, decisionChoices, withdrawAsk } from '../services/inbox-other.js';
+import { listDecided, planUndo, reopenArrival, undoArrival } from '../services/inbox-undo.js';
 import type { Actor } from '../services/permissions.js';
 
 type InCompany = <T>(req: FastifyRequest, fn: (sql: Sql, actor: Actor) => Promise<T>) => Promise<T>;
@@ -33,8 +35,18 @@ export function registerInboxRoutes(app: FastifyInstance, deps: Deps, inCompany:
   // The same decision sent again (same requestKey) answers 200 and records nothing.
   app.post(`${base}/arrivals/:arrivalId/confirm`, async (req, reply) => {
     const result = await again(() => inCompany(req, (sql, actor) => confirmArrival(sql, deps, actor, param(req, 'arrivalId'), body(req))));
-    return reply.status(result.replayed ? 200 : 201).send(result);
+    // 202: it waits for a second person, and nothing is recorded yet.
+    return reply.status('waiting' in result ? 202 : result.replayed ? 200 : 201).send(result);
   });
+  app.get(`${base}/arrivals/:arrivalId/choices`, async (req) => inCompany(req, (sql, actor) => decisionChoices(sql, actor, param(req, 'arrivalId'))));
+  // Part 2 (migration 0060): what was decided, and taking it back.
+  app.get(`${base}/arrivals/decided`, async (req) => inCompany(req, (sql, actor) => listDecided(sql, actor, (req.query as Record<string, unknown>).state)));
+  app.post(`${base}/arrivals/:arrivalId/undo/plan`, async (req) => inCompany(req, (sql, actor) => planUndo(sql, actor, param(req, 'arrivalId'))));
+  app.post(`${base}/arrivals/:arrivalId/undo`, async (req) => again(() => inCompany(req, (sql, actor) => undoArrival(sql, deps, actor, param(req, 'arrivalId'), body(req)))));
+  app.post(`${base}/arrivals/:arrivalId/set-aside`, async (req) => again(() => inCompany(req, (sql, actor) => setArrivalAside(sql, deps, actor, param(req, 'arrivalId'), body(req)))));
+  app.post(`${base}/arrivals/:arrivalId/approval`, async (req) => again(() => inCompany(req, (sql, actor) => decideAsk(sql, deps, actor, param(req, 'arrivalId'), body(req)))));
+  app.post(`${base}/arrivals/:arrivalId/withdraw`, async (req) => again(() => inCompany(req, (sql, actor) => withdrawAsk(sql, deps, actor, param(req, 'arrivalId'), body(req)))));
+  app.post(`${base}/arrivals/:arrivalId/reopen`, async (req) => again(() => inCompany(req, (sql, actor) => reopenArrival(sql, deps, actor, param(req, 'arrivalId'), body(req)))));
   // From before the inbox: close one held online payment with nothing to record, for a reason on the list.
   app.post(`${base}/payments/review/:attemptId/dismiss`, async (req) => {
     const id = param(req, 'attemptId');

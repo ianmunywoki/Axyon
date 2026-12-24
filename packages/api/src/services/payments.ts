@@ -4,7 +4,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { newToken, tokenHash } from '../security/crypto.js';
-import { addArrivalEvent, allocate, arrivalByRef, cleanRef, createArrival, refScope, type RefKind } from './arrivals.js';
+import { addArrivalEvent, allocate, arrivalByRef, cleanRef, createArrival, refScope, type RefKind, arrivalElsewhere } from './arrivals.js';
 import { addEvent, nextNumber, ruleDate } from './documents.js';
 import { moneyAccountFor } from './money-accounts.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
@@ -805,7 +805,12 @@ export async function mpesaCallback(deps: Deps, callbackToken: string, body: unk
       if (a.status === 'succeeded') {
         // The arrival gains the code too, so the same code from any source is caught as this payment.
         const { rows: ev } = await sql.query<{ arrival_id: string }>(`select arrival_id from arrival_evidence where attempt_id = $1::uuid limit 1`, [a.id]);
-        if (ev[0] && cleanRef(receipt)) {
+        // Typed already under another way of paying (as a bank reference, say), it stays with that payment
+        // (0053 lets no code stand twice): the same money may be in the books twice, so a person is told.
+        const typed = ev[0] ? await arrivalElsewhere(sql, hit.company_id, 'mpesa', cleanRef(receipt), ev[0].arrival_id) : null;
+        if (ev[0] && typed) {
+          await auditSystem(sql, null, 'payment.possible_duplicate', 'arrival', ev[0].arrival_id, { otherArrival: typed.arrivalId, attempt: a.id });
+        } else if (ev[0] && cleanRef(receipt)) {
           const { rows: added } = await sql.query<{ id: string }>(
             `insert into arrival_refs (company_id, arrival_id, scope, reference, kind) values ($1::uuid, $2::uuid, 'mpesa', $3, 'mpesa_code')
              on conflict (company_id, scope, reference) where released_at is null do nothing returning id`,
@@ -865,7 +870,7 @@ async function settle(
       if (SETTLED.has(a.status)) return a.status;
       // The same M-Pesa code or Paystack reference already in the books (typed in by hand): it's one payment, not two.
       const { rows: seen } = await sql.query<{ n: number }>(
-        `select ((select count(*) from receipts where reference = $1 and reversed_at is null) + (select count(*) from client_credits where reference = $1))::int as n`,
+        `select ((select count(*) from receipts where reference = $1 and reversed_at is null) + (select count(*) from client_credits c where c.reference = $1 and credit_is_live(c.id)))::int as n`,
         [p.reference.toUpperCase()],
       );
       if (seen[0]!.n > 0) throw Object.assign(new Error('already recorded'), { code: '23505' });

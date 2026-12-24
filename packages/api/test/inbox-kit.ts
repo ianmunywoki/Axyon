@@ -45,6 +45,29 @@ export async function held(kit: Kit, co: Co, invoiceId: string, o: { reason?: st
   return { attempt, arrival: arrival ?? '', reference: provider === 'mpesa' ? code ?? checkout : reference };
 }
 
+let m = 0;
+/**
+ * Money that came through no client's payment link, waiting: a line of the bank's statement, or a charge
+ * Paystack reports that Axyon did not start. Written as system work writes it (G2-12 and G2-03 will).
+ */
+export async function openMoney(kit: Kit, co: Co, amount: number, o: { on?: string; kind?: 'bank' | 'mpesa' | 'paystack' } = {}): Promise<string> {
+  m += 1;
+  const id = randomUUID();
+  const kind = o.kind ?? 'bank';
+  const account = (await kit.pg.query<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = $2 order by created_at limit 1`, [co.companyId, kind])).rows[0]!.id;
+  const paystack = kind === 'paystack';
+  await kit.deps.db.run('axyon_app', { companyId: co.companyId }, async (sql) => {
+    await sql.query(`insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin, review_case) values ($1::uuid, $2::uuid, $3::uuid, $4::bigint, $5::date, 'to_confirm', $6, $7)`,
+      [id, co.companyId, account, amount, o.on ?? '2026-12-08', paystack ? 'paystack' : 'statement', paystack ? 'unknown_charge' : null]);
+    await sql.query(`insert into arrival_refs (company_id, arrival_id, scope, reference, kind) values ($1::uuid, $2::uuid, $3, $4, $5)`, [co.companyId, id, kind === 'bank' ? `bank:${account}` : kind, `STMT${String(m).padStart(6, '0')}`, paystack ? 'provider_id' : 'statement']);
+    if (paystack) {
+      const event = (await sql.query<{ id: string }>(`insert into payment_events (company_id, provider, event_key, body) values ($1::uuid, 'paystack', $2, '{}'::jsonb) returning id::text`, [co.companyId, `open:${id}`])).rows[0]!.id;
+      await sql.query(`insert into arrival_evidence (company_id, arrival_id, kind, rank, event_id) values ($1::uuid, $2::uuid, 'provider', 1, $3::bigint)`, [co.companyId, id, event]);
+    } else await sql.query(`insert into arrival_evidence (company_id, arrival_id, kind, rank) values ($1::uuid, $2::uuid, 'statement', 2)`, [co.companyId, id]);
+  });
+  return id;
+}
+
 /** Ask for the plan, then confirm exactly it. */
 export async function confirm(c: Client, base: string, arrival: string, body: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   const plan = await c.post(`${base}/arrivals/${arrival}/plan`, body);

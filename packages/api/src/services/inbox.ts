@@ -4,13 +4,16 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { runJobBody, type DueItem, type JobResult, type JobSpec, type RunBudget } from '../worker.js';
+import { invoiceRows, postOpen, workOpen, writeAsk, type OpenOutcome, type OpenWork } from './inbox-other.js';
+import { park } from './inbox-undo.js';
+import { reverseEntry } from './reverse-entry.js';
 import { addArrivalEvent, addEvidence, allocate, arrivalByRef, arrivalElsewhere, arrivalTimeline, cleanRef, type ArrivalOrigin } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { activeLetterheadId, addEvent, issuerSnapshot, nextNumber, ruleDate } from './documents.js';
 import { lockedThrough } from './invoicing.js';
 import type { MoneyKind } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
-import { isUuid, kenyaDate } from './validate.js';
+import { isUuid, kenyaDate, optionalText } from './validate.js';
 
 // The payments inbox, part 1 (Gate 2 design, sections 3 and 4; migration 0053). An online payment
 // Axyon could not post by itself is an arrival waiting in To confirm. A person says what it was for:
@@ -19,15 +22,17 @@ import { isUuid, kenyaDate } from './validate.js';
 // request, and what is confirmed is what was shown: the plan carries a stamp, and a plan that would
 // come out differently now is refused and shown again. The database holds every rule here too.
 
-const kes = (minor: number) => `KES ${Math.floor(minor / 100).toLocaleString('en-KE')}${minor % 100 ? `.${String(minor % 100).padStart(2, '0')}` : ''}`;
-const day = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+export const kes = (minor: number) => `KES ${Math.floor(minor / 100).toLocaleString('en-KE')}${minor % 100 ? `.${String(minor % 100).padStart(2, '0')}` : ''}`;
+export const day = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
 /** The most waiting payments one request lists, oldest first. */
 export const INBOX_LIMIT = 200;
 /** Days between two reports of one payment when they share no reference. */
 const SAME_PAYMENT_DAYS = 7;
 export const SET_ASIDE_REASONS = ['test_payment', 'provider_says_not_paid'] as const;
-export type SetAsideReason = (typeof SET_ASIDE_REASONS)[number];
+/** Fewest letters where a decision has to say why. */
+const WORDS = 10;
+export type SetAsideReason = (typeof SET_ASIDE_REASONS)[number] | 'before_opening_date';
 
 // ------------------------------------------------------------- making a waiting arrival
 
@@ -129,7 +134,7 @@ export const holdLeftOver = (deps: Deps): Promise<JobResult> => runJobBody(deps,
 
 // ------------------------------------------------------------- reading arrivals
 
-interface ArrivalRow {
+export interface ArrivalRow {
   id: string; amount: string; arrived_on: string; state: string; origin: ArrivalOrigin; review_case: string | null; client_id: string | null; created_at: string;
   account_id: string; account_kind: MoneyKind; account_name: string; ledger_account: string;
   attempt_id: string | null; reference: string | null; asked: string | null;
@@ -137,27 +142,34 @@ interface ArrivalRow {
   clash_id: string | null; clash_state: string | null; clash_amount: string | null; clash_on: string | null; clash_account: string | null; clash_typed: boolean; clash_receipt: string | null; clash_receipt_number: string | null;
   confirmed_by: string | null; decided_by: string | null; decided_at: string | null; set_aside_reason: string | null; duplicate_of: string | null;
   confirm_key: string | null; confirm_digest: Buffer | null; provider_confirmed: boolean;
+  /** It came through no client's payment link, so it can be the company's own money, a transfer, or short by a bank charge. */
+  open_money: boolean;
+  /** Parked: the entry that holds it in 2030, its share and its day. And whether an ask is waiting. */
+  park_entry: string | null; park_share: string | null; park_day: string | null; asked_by: string | null;
 }
 
 // The payment that holds this one's reference now: the clash, or whoever has the reference since.
 const ARRIVAL = `
   select a.id, a.amount_minor::text as amount, a.arrived_on::text as arrived_on, a.state, a.origin, a.review_case, a.client_id, to_json(a.created_at)#>>'{}' as created_at,
          m.id as account_id, m.kind as account_kind, m.name as account_name, m.ledger_account,
-         p.id as attempt_id, coalesce(p.provider_reference, p.reference) as reference, p.amount_minor::text as asked,
+         p.id as attempt_id, coalesce(p.provider_reference, p.reference, (select f.reference from arrival_refs f where f.arrival_id = a.id and f.released_at is null order by f.added_at, f.id limit 1)) as reference, p.amount_minor::text as asked,
          i.id as invoice_id, i.number as invoice_number, i.client_id as payer_id, i.client as payer,
          c.id as clash_id, c.state as clash_state, c.amount_minor::text as clash_amount, c.arrived_on::text as clash_on, c.money_account_id as clash_account,
-         coalesce(c.origin in ('hand', 'paste') and not arrival_is_evidenced(c.id, c.company_id)
-                  and not exists (select 1 from arrival_allocations l where l.arrival_id = c.id and l.kind = 'client_credit'), false) as clash_typed,
+         coalesce(c.origin in ('hand', 'paste') and not arrival_is_evidenced(c.id, c.company_id), false) as clash_typed,
          (select r.id from receipts r where r.arrival_id = c.id and r.reversed_at is null order by r.created_at, r.id limit 1) as clash_receipt,
          (select r.number from receipts r where r.arrival_id = c.id and r.reversed_at is null order by r.created_at, r.id limit 1) as clash_receipt_number,
          a.confirmed_by, coalesce(uc.display_name, us.display_name) as decided_by, to_json(coalesce(a.confirmed_at, a.set_aside_at))#>>'{}' as decided_at, a.set_aside_reason, a.duplicate_of,
-         a.confirm_key, a.confirm_digest, exists (select 1 from arrival_evidence e where e.arrival_id = a.id and e.rank = 1) as provider_confirmed
+         a.confirm_key, a.confirm_digest, exists (select 1 from arrival_evidence e where e.arrival_id = a.id and e.rank = 1) as provider_confirmed,
+         arrival_is_open_money(a) as open_money, k.journal_entry_id as park_entry, k.id as park_share, k.day as park_day, (open_ask(a.id, a.company_id)).decided_by as asked_by
     from arrivals a
+    left join lateral (select l.id, l.journal_entry_id, e.entry_date::text as day from arrival_allocations l join journal_entries e on e.id = l.journal_entry_id
+                        where l.arrival_id = a.id and l.kind = 'unidentified' and l.reversed_at is null) k on true
     join money_accounts m on m.id = a.money_account_id
-    left join payment_attempts p on p.id = a.attempt_id
+    -- The online payment behind it, its own or that of a payment set aside as its double: whose link was opened.
+    left join payment_attempts p on p.id = coalesce(a.attempt_id, (select d.attempt_id from arrivals d where d.duplicate_of = a.id and d.attempt_id is not null order by d.created_at, d.id limit 1))
     left join invoices i on i.id = p.invoice_id
     left join arrivals c on c.id = (
-      select x.id from arrivals x where x.state <> 'reversed' and x.id <> a.id and a.clash_arrival_id is not null
+      select x.id from arrivals x where x.state <> 'reversed' and x.id <> a.id and x.duplicate_of is distinct from a.id and a.clash_arrival_id is not null
          and (x.id = a.clash_arrival_id or (x.duplicate_of is null and arrival_shares_ref(a.clash_arrival_id, x.id, a.company_id)))
        order by x.id = a.clash_arrival_id desc, x.id limit 1)
     left join users uc on uc.id = a.confirmed_by
@@ -274,6 +286,10 @@ export async function listToConfirm(sql: Sql, deps: Deps, actor: Actor) {
       return {
         ...shape(r),
         actions: actionsFor(r),
+        /** The bank's or the provider's word alone: it can be the company's own money too. */
+        open: r.open_money,
+        /** One reference, two amounts: the owner may say which stands. */
+        ownerSays: actor.isOwner && actionsFor(r).includes('owner') && (r.clash_state === 'confirmed' || r.clash_state === 'to_confirm'),
         couldBe,
         ...(seesInvoices ? {
           openInvoices: open.filter((i) => i.clientId === r.payer_id).slice(0, 100).map(({ id, number, issueDate, dueDate, outstanding }) => ({ id, number, issueDate, dueDate, outstanding })),
@@ -326,7 +342,7 @@ function suggest(rows: ArrivalRow[], open: Awaited<ReturnType<typeof openInvoice
   return out;
 }
 
-async function arrivalRow(sql: Sql, id: string): Promise<ArrivalRow> {
+export async function arrivalRow(sql: Sql, id: string): Promise<ArrivalRow> {
   if (!isUuid(id)) throw notFound('Payment');
   const { rows } = await sql.query<ArrivalRow>(`${ARRIVAL} where a.id = $1::uuid`, [id]);
   if (!rows[0]) throw notFound('Payment');
@@ -365,31 +381,41 @@ export interface DecisionInput {
   sameAs?: unknown;
   stamp?: unknown;
   requestKey?: unknown;
+  /** Other money in: a reason from the list, and the account where the reason leaves a choice. A transfer: the account it came from. */
+  reason?: unknown;
+  account?: unknown;
+  otherAccountId?: unknown;
+  /** Why, in the person's own words: where a decision needs them. */
+  words?: unknown;
   /** The provider didn't confirm this money: the person says they found it in the account. */
   checked?: unknown;
 }
-interface Decision { outcome: 'invoices' | 'client_credit' | 'same_payment'; invoiceIds: string[]; part: boolean; clientId: string | null; sameAs: string | null }
+const OUTCOMES = ['invoices', 'client_credit', 'same_payment', 'park', 'other', 'transfer', 'bank_charge'] as const;
+interface Decision { outcome: (typeof OUTCOMES)[number]; invoiceIds: string[]; part: boolean; clientId: string | null; sameAs: string | null; words?: string; open?: { reason: string | null; account: string | null; otherAccountId: string | null } }
+const isOpen = (o: Decision['outcome']): o is OpenOutcome => o === 'other' || o === 'transfer' || o === 'bank_charge';
 
 function readDecision(input: DecisionInput): Decision {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw badRequest('INVALID_DECISION', 'Send the decision as JSON');
-  const outcome = input.outcome;
-  if (outcome !== 'invoices' && outcome !== 'client_credit' && outcome !== 'same_payment') throw badRequest('INVALID_OUTCOME', 'Choose what this payment was for.');
+  const outcome = input.outcome as Decision['outcome'];
+  if (!OUTCOMES.includes(outcome)) throw badRequest('INVALID_OUTCOME', 'Choose what this payment was for.');
   const uuid = (v: unknown, what: string) => {
     if (v === undefined || v === null) return null;
     if (!isUuid(v)) throw badRequest('INVALID_FIELD', `${what} is not one of yours.`);
     return v.toLowerCase();
   };
   let invoiceIds: string[] = [];
-  if (outcome === 'invoices') {
+  if (outcome === 'invoices' || outcome === 'bank_charge') {
     if (!Array.isArray(input.invoiceIds) || input.invoiceIds.length === 0 || !input.invoiceIds.every(isUuid)) throw badRequest('INVOICES_REQUIRED', 'Choose at least one invoice.');
     invoiceIds = [...new Set(input.invoiceIds.map((x: string) => x.toLowerCase()))];
     if (invoiceIds.length > MAX_PLAN_INVOICES) throw badRequest('TOO_MANY_INVOICES', `One payment can be put against ${MAX_PLAN_INVOICES} invoices at most.`);
   }
   if (input.treat !== undefined && input.treat !== 'as_computed' && input.treat !== 'part') throw badRequest('INVALID_FIELD', 'treat must be as_computed or part');
-  return { outcome, invoiceIds, part: input.treat === 'part', clientId: uuid(input.clientId, 'That client'), sameAs: uuid(input.sameAs, 'That payment') };
+  const words = input.words === undefined || input.words === null ? '' : optionalText(input.words, 500, 'The reason') ?? '';
+  return { outcome, invoiceIds, part: input.treat === 'part', clientId: uuid(input.clientId, 'That client'), sameAs: uuid(input.sameAs, 'That payment'), ...(words ? { words } : {}),
+    ...(isOpen(outcome) ? { open: { reason: typeof input.reason === 'string' ? input.reason.slice(0, 40) : null, account: typeof input.account === 'string' ? input.account.slice(0, 10) : null, otherAccountId: uuid(input.otherAccountId, 'That account') } } : {}) };
 }
 
-interface InvoiceRow { id: string; number: string; status: string; currency: string; issue_date: string; client: string; client_id: string | null; code: string; created_by: string; lines: Invoice['lines']; net: string; vat: string; gross: string; credited: string; settled: string }
+export interface InvoiceRow { id: string; number: string; status: string; currency: string; issue_date: string; client: string; client_id: string | null; code: string; created_by: string; lines: Invoice['lines']; net: string; vat: string; gross: string; credited: string; settled: string }
 
 interface Worked {
   decision: Decision;
@@ -402,26 +428,44 @@ interface Worked {
   same: { id: string; date: string; receipt: string | null } | null;
   stamp: string;
   lines: string[];
+  /** The person has to say why, in a few words. */
+  needsWords?: boolean;
+  /** Not a client's money: what it is, and whether somebody else has to approve it. */
+  open?: OpenWork;
+  waits?: boolean;
 }
 
 /** Work out, from Axyon's own records alone, what this decision would do now. `lock`: the invoices are held until the transaction ends. */
-async function work(sql: Sql, deps: Deps, a: ArrivalRow, d: Decision, lock: boolean): Promise<Worked> {
+async function work(sql: Sql, deps: Deps, actor: Actor, a: ArrivalRow, d: Decision, lock: boolean): Promise<Worked> {
   const amount = Number(a.amount);
   if (a.review_case === 'test_payment') throw conflict('TEST_PAYMENT', 'This was a test payment: no money moved. Set it aside instead.');
 
+  if (a.state === 'parked' && (d.outcome === 'same_payment' || d.outcome === 'park')) throw conflict('PARKED', 'This payment is parked in the books already. Say what it was for.');
   if (d.outcome === 'same_payment') {
     const target = d.sameAs ?? a.clash_id;
     if (!target) throw badRequest('PAYMENT_REQUIRED', 'Choose the payment this one is.');
-    const { rows } = await sql.query<{ id: string; state: string; amount: string; account: string; date: string; typed: boolean; client_id: string | null; shared: boolean; receipt: string | null }>(
-      `select t.id, t.state, t.amount_minor::text as amount, t.money_account_id as account, t.arrived_on::text as date, t.client_id,
+    const { rows } = await sql.query<{ id: string; state: string; amount: string; account: string; date: string; typed: boolean; client_id: string | null; shared: boolean; waits_with: boolean; receipt: string | null }>(
+      `select t.id, t.state, t.state = 'to_confirm' and t.clash_arrival_id = s.id as waits_with, t.amount_minor::text as amount, t.money_account_id as account, t.arrived_on::text as date, t.client_id,
               t.origin in ('hand', 'paste') and not arrival_is_evidenced(t.id, t.company_id) as typed,
               (t.id is not distinct from s.clash_arrival_id or arrival_shares_ref(s.clash_arrival_id, t.id, s.company_id)) as shared,
               (select r.number from receipts r where r.arrival_id = t.id and r.reversed_at is null order by r.created_at, r.id limit 1) as receipt
          from arrivals t join arrivals s on s.id = $2::uuid where t.id = $1::uuid and t.id <> s.id`, [target, a.id]);
     const t = rows[0];
     if (!t) throw notFound('That payment');
-    if (t.state !== 'confirmed') throw conflict('NOT_THE_SAME', 'That payment isn’t in the books. Nothing was changed.');
-    if (t.account !== a.account_id || Number(t.amount) !== amount) throw conflict('NOT_THE_SAME', `That payment is ${kes(Number(t.amount))}${t.account === a.account_id ? '' : ' into another account'}, and this one is ${kes(amount)}. They can’t be the same payment.`);
+    if (t.state !== 'confirmed' && !t.waits_with) throw conflict('NOT_THE_SAME', 'That payment isn’t in the books. Nothing was changed.');
+    const differs = t.account !== a.account_id || Number(t.amount) !== amount;
+    // One reference, reported by a provider twice with two amounts (or on two accounts): the owner says
+    // which stands. The other way round, the one in the books was undone and gives way to the waiting one.
+    if (t.waits_with || (differs && t.shared && !t.typed)) {
+      if (!actor.isOwner) throw new ApiError(403, 'OWNER_DECIDES', 'These two have one reference and different amounts, so only the owner can say they are one payment.');
+      return {
+        decision: d, client: null, shares: [], rest: 0, credit: 0, postedOn: t.date, same: { id: t.id, date: t.date, receipt: t.receipt }, needsWords: true,
+        lines: [`Nothing new is recorded. ${kes(amount)} of ${day(a.arrived_on)} and ${kes(Number(t.amount))} of ${day(t.date)} carry one reference, so they are one payment.`,
+          t.waits_with ? `${kes(Number(t.amount))} stands, and can then be recorded.` : `${kes(Number(t.amount))}${t.receipt ? `, receipt ${t.receipt},` : ''} stands as it is in the books.`],
+        stamp: stampOf([a.id, amount, a.account_id, a.arrived_on, 'same_payment_other', t.id, t.state, t.amount]),
+      };
+    }
+    if (differs) throw conflict('NOT_THE_SAME', `That payment is ${kes(Number(t.amount))}${t.account === a.account_id ? '' : ' into another account'}, and this one is ${kes(amount)}. They can’t be the same payment.`);
     if (!t.shared) {
       if (a.clash_id) throw conflict('NOT_THE_SAME', 'Another payment holds this one’s reference, so it can only be that one.');
       const apart = Math.abs(Date.parse(t.date) - Date.parse(a.arrived_on)) / 86_400_000;
@@ -438,10 +482,18 @@ async function work(sql: Sql, deps: Deps, a: ArrivalRow, d: Decision, lock: bool
       `Nothing was recorded. This payment’s reference is already held by ${a.clash_receipt_number ? `receipt ${a.clash_receipt_number}` : 'another payment'} of ${kes(Number(a.clash_amount))} on ${day(a.clash_on!)}. If that one was typed wrongly, it has to be reversed first.`,
       { arrivalId: a.clash_id });
   }
+  if (isOpen(d.outcome)) {
+    const open = await workOpen(sql, deps, a, d.outcome, { reason: d.open?.reason ?? null, account: d.open?.account ?? null, otherAccountId: d.open?.otherAccountId ?? null, invoiceIds: d.invoiceIds }, lock, (ids, l) => invoiceRows(sql, ids, l));
+    const waits = open.second && !actor.isOwner;
+    return { decision: d, client: null, shares: [], rest: 0, credit: 0, postedOn: open.postedOn, same: null, stamp: open.stamp, open, waits, needsWords: d.outcome === 'other',
+      lines: waits ? [...open.lines, 'This waits for a second person. Nothing is recorded until they approve it.'] : open.lines };
+  }
   const today = kenyaDate(deps.now());
-  const locked = await lockedThrough(sql);
-  const postedOn = locked && a.arrived_on <= locked ? today : a.arrived_on;
-  if (locked && postedOn <= locked) throw unprocessable('PERIOD_LOCKED', `The books are locked to ${day(locked)}. Nothing was recorded. Ask the owner to reopen them.`);
+  const postedOn = await dayToPost(sql, deps, a);
+  if (d.outcome === 'park') {
+    return { decision: d, client: null, shares: [], rest: 0, credit: 0, postedOn, same: null, stamp: stampOf([a.id, amount, a.account_id, a.arrived_on, 'park', postedOn]),
+      lines: [`${kes(amount)} arrived ${ARRIVES[a.account_kind]} on ${day(a.arrived_on)}, and nobody knows yet what it was for.`, 'It is recorded as money not yet identified, so the account agrees with the bank. It isn’t income, and it isn’t any client’s, until somebody says what it was.'] };
+  }
 
   // Whose money it is: the payer opened one client's invoice to pay.
   const bound = a.attempt_id !== null;
@@ -450,11 +502,7 @@ async function work(sql: Sql, deps: Deps, a: ArrivalRow, d: Decision, lock: bool
   let rest = amount;
   let client: Worked['client'] = null;
   if (d.outcome === 'invoices') {
-    const { rows } = await sql.query<InvoiceRow>(
-      `select i.id, i.number, i.status, i.currency, i.issue_date::text as issue_date, i.client, i.client_id, coalesce(i.client_details->>'code', i.client) as code, i.created_by, i.lines,
-              i.net_minor::text as net, i.vat_minor::text as vat, i.gross_minor::text as gross, i.credited_minor::text as credited,
-              (i.credited_minor + coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id and r.reversed_at is null), 0))::text as settled
-         from invoices i where i.id = any($1::uuid[]) order by i.id${lock ? ' for update of i' : ''}`, [d.invoiceIds]);
+    const rows = await invoiceRows(sql, d.invoiceIds, lock);
     if (rows.length !== d.invoiceIds.length) throw notFound('Invoice');
     const invoices = d.invoiceIds.map((id) => rows.find((r) => r.id === id)!);
     for (const i of invoices) {
@@ -495,8 +543,24 @@ async function work(sql: Sql, deps: Deps, a: ArrivalRow, d: Decision, lock: bool
   };
 }
 
+/** The day a decision about a payment is recorded: the day it came, or today when that day is locked. Parked money: the day it was parked, by the same rule, so its account moves once. */
+export async function dayToPost(sql: Sql, deps: Deps, a: ArrivalRow): Promise<string> {
+  const locked = await lockedThrough(sql);
+  const from = a.park_day ?? a.arrived_on;
+  const on = locked && from <= locked ? kenyaDate(deps.now()) : from;
+  if (locked && on <= locked) throw unprocessable('PERIOD_LOCKED', `The books are locked to ${day(locked)}. Nothing was recorded. Ask the owner to reopen them.`);
+  return on;
+}
+
+/** Take parked money out of 2030, as somebody says what it was: its entry is reversed on the day the real one is posted. */
+export async function leaveParked(sql: Sql, deps: Deps, actor: Actor, a: ArrivalRow, on: string): Promise<void> {
+  if (!a.park_entry) return;
+  const entry = await reverseEntry(sql, deps, actor, await ledgerFor(sql, actor.companyId), { entryId: a.park_entry, date: on, sourceId: a.park_share!, memo: 'Parked money identified' });
+  await sql.query(`update arrival_allocations set reversed_at = now(), reversed_by_entry = $2::uuid where id = $1::uuid`, [a.park_share, entry]);
+}
+
 /** Proves what was shown. Not a secret and never a permission: anyone who may confirm can ask for one. */
-const stampOf = (parts: unknown[]): string => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+export const stampOf = (parts: unknown[]): string => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 
 const ARRIVES: Record<MoneyKind, string> = { bank: 'in the bank', mpesa: 'on M-Pesa', wise: 'in Wise', paystack: 'through Paystack' };
 function words(a: ArrivalRow, amount: number, shares: Worked['shares'], rest: number, client: string, postedOn: string): string[] {
@@ -521,6 +585,9 @@ const planShape = (a: ArrivalRow, w: Worked) => ({
   sameAs: w.same,
   postedOn: w.postedOn,
   needsCheck: needsCheck(a),
+  needsWords: w.needsWords === true,
+  /** It would wait for a second person: this person can't do it alone. */
+  waits: w.waits === true,
   lines: w.lines,
   stamp: w.stamp,
 });
@@ -529,7 +596,8 @@ const planShape = (a: ArrivalRow, w: Worked) => ({
 const needsCheck = (a: ArrivalRow) => (a.review_case === 'provider_disagrees' || a.review_case === 'not_confirmed') && !a.provider_confirmed;
 
 function assertWaiting(a: ArrivalRow): void {
-  if (a.state !== 'to_confirm') {
+  if (a.asked_by) throw conflict('WAITING_FOR_APPROVAL', 'This payment is waiting for a second person. It can be decided again once they have answered, or the ask is withdrawn.');
+  if (a.state !== 'to_confirm' && a.state !== 'parked') {
     throw conflict('ALREADY_DECIDED', a.decided_at
       ? `This payment was already ${a.state === 'set_aside' ? 'set aside' : 'confirmed'}${a.decided_by ? ` by ${a.decided_by}` : ''} on ${day(kenyaDate(new Date(a.decided_at)))}.`
       : 'This payment has already been dealt with.');
@@ -542,13 +610,13 @@ export async function planConfirmation(sql: Sql, deps: Deps, actor: Actor, id: s
   const d = readDecision(input);
   const a = await arrivalRow(sql, id);
   assertWaiting(a);
-  return planShape(a, await work(sql, deps, a, d, false));
+  return planShape(a, await work(sql, deps, actor, a, d, false));
 }
 
 // ------------------------------------------------------------- confirming
 
 const digestOf = (actor: Actor, id: string, d: Decision, stamp: string | null, checked: boolean): Buffer =>
-  createHash('sha256').update(JSON.stringify([actor.userId, id, d.outcome, d.invoiceIds, d.part, d.clientId, d.sameAs, stamp, checked])).digest();
+  createHash('sha256').update(JSON.stringify([actor.userId, id, d.outcome, d.invoiceIds, d.part, d.clientId, d.sameAs, stamp, checked, ...(d.words ? [d.words] : []), ...(d.open ? [d.open.reason, d.open.account, d.open.otherAccountId] : [])])).digest();
 
 /**
  * Confirm what a waiting payment was for. One transaction: the company's lock, the arrival's row,
@@ -570,23 +638,28 @@ async function decide(sql: Sql, deps: Deps, actor: Actor, id: string, d: Decisio
   const { rows: held } = await sql.query(`select id from arrivals where id = $1::uuid for update`, [id]);
   if (!held[0]) throw notFound('Payment');
   const digest = digestOf(actor, id.toLowerCase(), d, o.stamp, o.checked);
-  const { rows: used } = await sql.query<{ id: string; confirm_digest: Buffer }>(`select id, confirm_digest from arrivals where confirm_key = $1::uuid`, [o.key]);
+  const { rows: used } = await sql.query<{ id: string; confirm_digest: Buffer; undone: boolean }>(`select arrival_id as id, digest as confirm_digest, exists (select 1 from arrival_decisions u where u.about = d.id and u.kind in ('undone', 'reopened')) as undone from arrival_decisions d where key = $1::uuid`, [o.key]);
   if (used[0]) {
     if (!Buffer.from(used[0].confirm_digest).equals(digest)) throw conflict('REQUEST_KEY_USED', 'This form was already used to decide another payment. Nothing was changed. Close it and start again.');
+    if (used[0].undone) throw conflict('UNDONE_SINCE', 'This was done, and has been undone since. Nothing was changed. Look at the payment again.');
     return { ...(await outcomeOf(sql, used[0].id)), replayed: true };
   }
   const a = await arrivalRow(sql, id);
   assertWaiting(a);
-  const w = await work(sql, deps, a, d, true);
+  const w = await work(sql, deps, actor, a, d, true);
   if (o.stamp !== null && w.stamp !== o.stamp) {
     throw new ApiError(409, 'CHANGED_LOOK_AGAIN', 'Something changed since you looked: another payment, a credit note or the books’ lock. Nothing was recorded. Look at it again.', { plan: planShape(a, w) });
   }
-  if (w.decision.outcome !== 'same_payment' && needsCheck(a) && !o.checked) {
+  if (w.decision.outcome !== 'same_payment' && a.state !== 'parked' && needsCheck(a) && !o.checked) {
     throw unprocessable('CHECK_REQUIRED', `${a.account_kind === 'mpesa' ? 'M-Pesa' : 'Paystack'} hasn’t confirmed this payment. Find it in your account first, then say so.`);
   }
   const now = deps.now().toISOString();
+  if (w.needsWords && (d.words ?? '').length < WORDS) throw badRequest('WORDS_REQUIRED', `Say why, in at least ${WORDS} letters. It stays on the record.`);
 
   if (w.same) {
+    if (w.needsWords) {
+      await sql.query(`insert into arrival_decisions (company_id, arrival_id, kind, outcome, words, decided_by) values ($1::uuid, $2::uuid, 'asked', 'same_payment_other', $3, $4::uuid)`, [actor.companyId, a.id, d.words, actor.userId]);
+    }
     await sql.query(
       `update arrivals set state = 'set_aside', set_aside_reason = 'duplicate_of', duplicate_of = $2::uuid, set_aside_by = $3::uuid, set_aside_at = now(), confirm_key = $4::uuid, confirm_digest = $5::bytea, updated_at = $6::timestamptz where id = $1::uuid`,
       [a.id, w.same.id, actor.userId, o.key, digest, now]);
@@ -597,10 +670,39 @@ async function decide(sql: Sql, deps: Deps, actor: Actor, id: string, d: Decisio
     return { ...(await outcomeOf(sql, a.id)), replayed: false };
   }
 
+  if (d.outcome === 'park') {
+    await sql.query(
+      `update arrivals set state = 'parked', confirmed_by = $2::uuid, confirmed_at = now(), confirm_key = $3::uuid, confirm_digest = $4::bytea, updated_at = $5::timestamptz where id = $1::uuid`, [a.id, actor.userId, o.key, digest, now]);
+    if (needsCheck(a)) await addEvidence(sql, actor.companyId, a.id, 'typed', actor.userId, now);
+    await park(sql, deps, actor, await ledgerFor(sql, actor.companyId), { arrivalId: a.id, amount: Number(a.amount), date: w.postedOn, ledgerAccount: a.ledger_account });
+    await closeAttempt(sql, a.attempt_id, 'resolved', null, { resolved: 'parked', arrival: a.id });
+    await addArrivalEvent(sql, a.id, 'parked', actor.userId, { amount: Number(a.amount) });
+    await audit(sql, actor, 'arrival.parked', 'arrival', a.id, { amount: Number(a.amount), channel: a.account_kind, case: a.review_case });
+    return { ...(await outcomeOf(sql, a.id)), replayed: false };
+  }
+  if (w.open) {
+    const waits = w.open.second && !actor.isOwner;
+    await writeAsk(sql, actor, a, w.open, { words: d.words ?? null, key: o.key, digest, waits });
+    if (waits) {
+      if (a.state === 'to_confirm') await sql.query(`update arrivals set state = 'awaiting_approval', updated_at = $2::timestamptz where id = $1::uuid`, [a.id, now]);
+      await audit(sql, actor, 'arrival.asked', 'arrival', a.id, { outcome: d.outcome, amount: Number(a.amount), reason: w.open.reason, account: w.open.account, charge: w.open.charge });
+      return { ...(await outcomeOf(sql, a.id)), waiting: true, replayed: false };
+    }
+    await sql.query(
+      `update arrivals set state = 'confirmed', client_id = $2::uuid, confirmed_by = $3::uuid, confirmed_at = now(), confirm_key = $4::uuid, confirm_digest = $5::bytea, updated_at = $6::timestamptz where id = $1::uuid`,
+      [a.id, w.open.invoice?.client_id ?? null, actor.userId, o.key, digest, now]);
+    await leaveParked(sql, deps, actor, a, w.postedOn);
+    await postOpen(sql, deps, actor, a, w.open, actor.userId);
+    await addArrivalEvent(sql, a.id, 'confirmed', actor.userId, { amount: Number(a.amount), outcome: d.outcome });
+    await audit(sql, actor, 'arrival.confirmed', 'arrival', a.id, { outcome: d.outcome, amount: Number(a.amount), reason: w.open.reason, account: w.open.account, charge: w.open.charge });
+    return { ...(await outcomeOf(sql, a.id)), replayed: false };
+  }
+
   await sql.query(
     `update arrivals set state = 'confirmed', client_id = $2::uuid, confirmed_by = $3::uuid, confirmed_at = now(), confirm_key = $4::uuid, confirm_digest = $5::bytea, updated_at = $6::timestamptz where id = $1::uuid`,
     [a.id, w.client!.id, actor.userId, o.key, digest, now]);
   if (needsCheck(a)) await addEvidence(sql, actor.companyId, a.id, 'typed', actor.userId, now);
+  await leaveParked(sql, deps, actor, a, w.postedOn);
   const ledger = await ledgerFor(sql, actor.companyId);
   const channel = a.account_kind as Channel;
   const reference = a.reference?.toUpperCase() ?? null;
@@ -729,8 +831,10 @@ export async function confirmTyped(sql: Sql, deps: Deps, actor: Actor, w: { arri
 
 /** The arrival a payment sheet's key already decided, if any: the sheet sent twice answers as the first time did. */
 export async function decidedByKey(sql: Sql, actor: Actor, key: string, invoiceId: string): Promise<{ arrivalId: string; receiptId: string } | null> {
-  const { rows } = await sql.query<{ id: string; confirm_digest: Buffer }>(`select id, confirm_digest from arrivals where confirm_key = $1::uuid`, [key]);
+  const { rows } = await sql.query<{ id: string; confirm_digest: Buffer; undone: boolean }>(
+    `select arrival_id as id, digest as confirm_digest, exists (select 1 from arrival_decisions u where u.about = d.id and u.kind in ('undone', 'reopened')) as undone from arrival_decisions d where key = $1::uuid`, [key]);
   if (!rows[0]) return null;
+  if (rows[0].undone) throw conflict('UNDONE_SINCE', 'This payment was recorded, and has been undone since. Nothing was recorded now. Close this and start again.');
   const same = Buffer.from(rows[0].confirm_digest).equals(digestOf(actor, rows[0].id, { outcome: 'invoices', invoiceIds: [invoiceId], part: false, clientId: null, sameAs: null }, null, true));
   const receipt = same ? (await outcomeOf(sql, rows[0].id)).receipts.find((r) => r.invoice.id === invoiceId) : undefined;
   if (!receipt) throw conflict('REQUEST_KEY_USED', 'This form was already used to record another payment. Nothing was recorded. Close it and start again.');
@@ -763,7 +867,7 @@ export async function setAside(sql: Sql, deps: Deps, actor: Actor, attemptId: st
   assertCan(actor, 'payments', 'create');
   assertCan(actor, 'banking', 'edit');
   if (!isUuid(attemptId)) throw notFound('Payment to check');
-  const reason = input?.reason as SetAsideReason;
+  const reason = input?.reason as (typeof SET_ASIDE_REASONS)[number];
   if (!SET_ASIDE_REASONS.includes(reason)) throw badRequest('REASON_REQUIRED', 'Say which it is: a test payment, or money that never reached your account.');
   await lockCompany(sql, actor.companyId);
   const { rows } = await sql.query<{ id: string; status: string }>(`select id, status from payment_attempts where id = $1::uuid for update`, [attemptId]);
@@ -771,17 +875,7 @@ export async function setAside(sql: Sql, deps: Deps, actor: Actor, attemptId: st
   if (rows[0].status !== 'needs_review') throw conflict('NOT_WAITING', 'This payment has already been dealt with.');
   const { rows: arr } = await sql.query<{ id: string }>(`select id from arrivals where attempt_id = $1::uuid for update`, [attemptId]);
   if (arr[0]) {
-    const a = await arrivalRow(sql, arr[0].id);
-    assertWaiting(a);
-    if (!actionsFor(a).includes(reason)) {
-      throw conflict('REASON_DOES_NOT_FIT', reason === 'test_payment'
-        ? 'This wasn’t a test payment. Say what it was for instead.'
-        : `${a.account_kind === 'mpesa' ? 'M-Pesa' : 'Paystack'} confirmed ${kes(Number(a.amount))} arrived, so it can’t be set aside as not paid. Say what it was for instead.`);
-    }
-    await sql.query(
-      `update arrivals set state = 'set_aside', set_aside_reason = $2, set_aside_by = $3::uuid, set_aside_at = now(), confirm_key = $4::uuid, confirm_digest = $5::bytea, updated_at = $6::timestamptz where id = $1::uuid`,
-      [a.id, reason, actor.userId, deps.newId(), createHash('sha256').update(`${a.id}:${reason}`).digest(), deps.now().toISOString()]);
-    await addArrivalEvent(sql, a.id, 'set_aside', actor.userId, { reason });
+    await asideOne(sql, deps, actor, arr[0].id, reason);
   } else {
     const h = (await heldWithout(sql)).find((x) => x.id === attemptId.toLowerCase())!;
     if (!heldReasons(h).includes(reason)) {
@@ -792,6 +886,50 @@ export async function setAside(sql: Sql, deps: Deps, actor: Actor, attemptId: st
   }
   await closeAttempt(sql, attemptId, 'dismissed', null, { dismissed: reason, dismissedBy: actor.userId });
   await audit(sql, actor, 'payment.review_dismissed', 'payment_attempt', attemptId, { reason, ...(arr[0] ? { arrival: arr[0].id } : {}) });
+  return { ok: true };
+}
+
+/** Set a waiting payment aside for one of the reasons; the database holds each to the facts. */
+async function asideOne(sql: Sql, deps: Deps, actor: Actor, id: string, reason: SetAsideReason): Promise<void> {
+  const a = await arrivalRow(sql, id);
+  assertWaiting(a);
+  const before = reason === 'before_opening_date' ? await openingDate(sql) : null;
+  if (reason === 'before_opening_date' ? !before || a.arrived_on >= before : !actionsFor(a).includes(reason)) {
+    throw conflict('REASON_DOES_NOT_FIT', reason === 'before_opening_date'
+      ? (before ? `Your opening balances are of ${day(before)}, and this money came on ${day(a.arrived_on)}, so they don’t hold it. Say what it was for instead.` : 'You have no opening balances in Axyon, so nothing holds this money yet. Say what it was for instead.')
+      : reason === 'test_payment' ? 'This wasn’t a test payment. Say what it was for instead.'
+        : `${a.account_kind === 'mpesa' ? 'M-Pesa' : 'Paystack'} confirmed ${kes(Number(a.amount))} arrived, so it can’t be set aside as not paid. Say what it was for instead.`);
+  }
+  const { rows: twin } = await sql.query(`select 1 from arrivals where duplicate_of = $1::uuid limit 1`, [id]);
+  if (twin[0]) throw conflict('HAS_A_DOUBLE', 'Another payment was set aside as the same as this one. Open that one again first.');
+  // It was in the books once, on somebody's word that they found it: hiding it now is the owner's to say.
+  const { rows: once } = await sql.query(`select 1 from arrival_decisions where arrival_id = $1::uuid and kind in ('confirmed', 'approved', 'parked') limit 1`, [id]);
+  if (reason === 'provider_says_not_paid' && once[0] && !actor.isOwner) throw new ApiError(403, 'OWNER_DECIDES', 'This payment was in the books before, so only the owner can say it never came.');
+  await sql.query(
+    `update arrivals set state = 'set_aside', set_aside_reason = $2, set_aside_by = $3::uuid, set_aside_at = now(), confirm_key = $4::uuid, confirm_digest = $5::bytea, updated_at = $6::timestamptz where id = $1::uuid`,
+    [a.id, reason, actor.userId, deps.newId(), createHash('sha256').update(`${a.id}:${reason}`).digest(), deps.now().toISOString()]);
+  await addArrivalEvent(sql, a.id, 'set_aside', actor.userId, { reason });
+}
+
+/** The date of the opening balances that stand (brought in with their entry, and not reversed since). */
+async function openingDate(sql: Sql): Promise<string | null> {
+  const { rows } = await sql.query<{ d: string }>(`select opening_date::text as d from import_batches where kind = 'opening_balances' and journal_entry_id is not null and reversed_at is null order by created_at desc limit 1`);
+  return rows[0]?.d ?? null;
+}
+
+/** Set aside a payment that waits in To confirm, by itself: also one whose online attempt is long closed. */
+export async function setArrivalAside(sql: Sql, deps: Deps, actor: Actor, id: string, input: { reason?: unknown }) {
+  assertCan(actor, 'payments', 'create');
+  assertCan(actor, 'banking', 'edit');
+  const reason = input?.reason as SetAsideReason;
+  if (reason !== 'before_opening_date' && !(SET_ASIDE_REASONS as readonly unknown[]).includes(reason)) throw badRequest('REASON_REQUIRED', 'Say why nothing is recorded: a test, money that never came, or money your opening balances hold already.');
+  if (!isUuid(id)) throw notFound('Payment');
+  await lockCompany(sql, actor.companyId);
+  const { rows } = await sql.query<{ id: string; attempt_id: string | null }>(`select id, attempt_id from arrivals where id = $1::uuid for update`, [id]);
+  if (!rows[0]) throw notFound('Payment');
+  await asideOne(sql, deps, actor, rows[0].id, reason);
+  await closeAttempt(sql, rows[0].attempt_id, 'dismissed', null, { dismissed: reason, dismissedBy: actor.userId });
+  await audit(sql, actor, 'arrival.set_aside', 'arrival', rows[0].id, { reason });
   return { ok: true };
 }
 

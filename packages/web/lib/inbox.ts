@@ -23,7 +23,7 @@ export function whyItWaits(p: Pick<WaitingPayment, 'case' | 'amount' | 'account'
     case 'provider_disagrees': return p.providerConfirmed ? `${from} has since confirmed it.` : `${from} told us two different things. Check your ${from} statement.`;
     case 'not_confirmed': return p.providerConfirmed ? `${from} has since confirmed it.` : `${from} said it was paid and never confirmed it. Check your ${from} statement.`;
     case 'already_recorded': return 'It can be recorded now.';
-    default: return 'Say what it was for.';
+    default: return 'It came with no invoice or client on it.';
   }
 }
 
