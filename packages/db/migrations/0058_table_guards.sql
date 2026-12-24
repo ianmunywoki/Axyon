@@ -124,6 +124,18 @@ end $$;
 
 create trigger accounts_guard before insert or update on accounts for each row execute function guard_account();
 
+/** Where a company holds money is written by the joining role with a new company, and never for one that is there already (0027 let that role through). */
+create or replace function guard_founding() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if current_user = 'axyon_provisioner' and not exists (select 1 from companies c where c.id = new.company_id and c.created_at = now()) then
+    raise exception 'This is written with a new company' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+create trigger money_accounts_founding before insert on money_accounts for each row execute function guard_founding();
+
 -- No route writes which fields a role doesn't see, and nothing reads them yet. The part that builds
 -- this gives the grant back, with its guard.
 revoke insert, update on masked_fields from axyon_app;
@@ -336,6 +348,47 @@ begin
 end $$;
 
 create trigger recurring_invoice_drafts_guard before insert or update on recurring_invoice_drafts for each row execute function guard_recurring_draft();
+
+/**
+ * The three that had a guard with a way round it, found by the register's probes: a guard that asks
+ * about some changes and lets the rest through. Someone with no grants could add a service to the
+ * price list, and touch an order or money that arrived without changing what the guard looked at.
+ */
+create or replace function guard_catalogue_added() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  -- Services are kept with invoices:edit, goods with inventory:edit (0028 also wants stock switched on).
+  if not journal_writer_is_admin()
+     and (new.created_by is distinct from app_user_id() or not app_can(case new.kind when 'service' then 'invoices' else 'inventory' end, 'edit')) then
+    raise exception 'The list is added to by the person signed in, allowed to keep it' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+create trigger catalogue_items_added before insert on catalogue_items for each row execute function guard_catalogue_added();
+
+/** Whatever is changed, a person holds at least one of these grants ("area:action"). What each may change is the table's own guard. */
+create or replace function guard_holds_one() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+declare
+  g text;
+begin
+  -- With no person (a provider, the worker), the table's own guard says what may change.
+  if journal_writer_is_admin() or app_user_id() is null then
+    return new;
+  end if;
+  foreach g in array tg_argv loop
+    if app_can(split_part(g, ':', 1), split_part(g, ':', 2)) then
+      return new;
+    end if;
+  end loop;
+  raise exception 'Your role does not allow changing this (%)', tg_table_name using errcode = '42501';
+end $$;
+
+create trigger arrivals_by before update on arrivals
+  for each row execute function guard_holds_one('payments:create', 'payments:edit');
+create trigger purchase_orders_by before update on purchase_orders
+  for each row execute function guard_holds_one('purchasing:create', 'purchasing:approve', 'inventory:create', 'bills:create');
 
 -- ============================================================================================
 -- 3. Documents in the books
