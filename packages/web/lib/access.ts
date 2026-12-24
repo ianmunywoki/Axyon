@@ -160,7 +160,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   payments: { area: 'Money in', actions: { view: 'See money received', create: 'Record payments from clients', edit: 'Reverse a payment recorded by mistake' } },
   clients: { area: 'Clients', actions: { view: 'See clients, their people and their files', create: 'Add clients and their people', edit: 'Change and archive clients and their people, and add files to clients' } },
   bills: { area: 'Spend', actions: { view: 'See bills and suppliers', create: 'Record bills and add suppliers', edit: 'Change suppliers', approve: 'Record paying a bill' } },
-  pettycash: { area: 'Petty cash', actions: { view: 'See petty cash', create: 'Write vouchers, top up and count cash', edit: 'Change boxes and void vouchers', approve: 'Approve vouchers and counts someone else made', admin: 'Set the petty cash approval limit' } },
+  pettycash: { area: 'Petty cash', actions: { view: 'See petty cash', create: 'Write vouchers, top up and count cash', edit: 'Change boxes and void vouchers', approve: 'Approve vouchers and counts someone else made', admin: 'Everything above (the approval limit is now under Approval limits)' } },
   claims: { area: 'Everyone’s claims', actions: { view: 'See everyone’s expense claims', approve: 'Approve and pay expense claims' } },
   crm: { area: 'Pipeline', actions: { view: 'See leads, deals and follow-ups', create: 'Add leads, deals and follow-ups', edit: 'Move deals and turn leads into clients', admin: 'Change the pipeline’s stages' } },
   projects: { area: 'Projects', actions: { view: 'See every project, task and timesheet', create: 'Add projects and give out tasks', edit: 'Change projects, and anyone’s tasks and time' } },
@@ -211,7 +211,7 @@ export const OWNER_ALONE = [
 /** One line for each standard role, shown wherever a role is chosen. */
 export const ROLE_SUMMARY: Record<string, string> = {
   Owner: 'Everything. A few things stay with the company’s owner alone.',
-  Accountant: 'The books: sales, money in and the money accounts, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Not people’s pay.',
+  Accountant: 'The books: sales, money in and the money accounts, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Sees pay runs and salaries, not people’s records.',
   Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant.',
   Purchases: 'Recording supplier bills and adding suppliers, and raising purchase orders. Paying and approving stay with the owner.',
   Storekeeper: 'Receives goods, moves stock and counts it. No approvals and no prices.',

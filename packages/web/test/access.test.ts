@@ -33,10 +33,15 @@ describe('role words (Settings › People)', () => {
       'See employee records and leave', 'Add employees and record leave', 'Change employee records', 'Approve or decline leave',
       'See pay runs and salaries', 'Prepare pay runs and set pay',
     ]);
-    // Since 17 Dec 2026 the Accountant sees neither people's records nor their pay (minimisation).
+    // The Accountant never sees people's records. Pay runs and salaries: taken away on 17 Dec 2026,
+    // given back to read on 23 Dec 2026 (AP-017), and nothing more than read.
     const acc = describeRole(grants('Accountant'));
-    expect(acc.cannotSee).toEqual(expect.arrayContaining(['People', 'Payroll', 'Pipeline']));
-    expect(acc.can).not.toContain('See pay runs and salaries');
+    expect(acc.cannotSee).toEqual(expect.arrayContaining(['People', 'Pipeline']));
+    expect(acc.cannotSee).not.toContain('Payroll');
+    expect(acc.can).toContain('See pay runs and salaries');
+    for (const more of ['Prepare pay runs and set pay', 'Approve pay runs and record paying them', 'Download the PAYE, SHIF and NSSF files', 'See employee records and leave']) {
+      expect(acc.can).not.toContain(more);
+    }
     expect(acc.can).not.toContain('Record paying a bill');
   });
 
