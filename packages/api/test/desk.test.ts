@@ -111,7 +111,8 @@ describe('raising a request', () => {
     const r = await raise({ number: 'TKT-1', status: 'closed', source: 'portal', openedAt: '2020-01-01', firstResponseDue: '2020-01-01', breachedResponse: true, escalationLevel: 2, createdBy: A.userId });
     expect(r).toMatchObject({ status: 'new', source: 'staff', raisedBy: { id: agent().id } });
     const { rows: [row] } = await kit.pg.query<any>(`select first_response_due, breached_response, escalation_level from tickets where id = $1`, [r.id]);
-    expect(row).toEqual({ first_response_due: null, breached_response: false, escalation_level: 0 });
+    expect(row).toMatchObject({ breached_response: false, escalation_level: 0 });
+    expect(row.first_response_due.getTime()).toBeGreaterThan(Date.now() - 60_000);
   });
 
   it('stops one person at thirty in an hour, in the API and the database', async () => {

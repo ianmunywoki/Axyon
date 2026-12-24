@@ -2,6 +2,7 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, tooMany } from '../errors.js';
 import { audit, lockCompany } from './books.js';
+import { workingMinutesBetween, type WeekHours } from './desk-clock.js';
 import { queueMessage } from './messages.js';
 import { notify } from './notices.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -85,7 +86,9 @@ interface Row {
   client_id: string | null; client_name: string | null; contact_id: string | null; contact_name: string | null; contact_job: string | null;
   contact_email: string | null; contact_phone: string | null; emails: boolean | null; assignee_id: string | null; assignee_name: string | null;
   group_name: string | null; category: string | null; created_by: string | null; raised_by: string | null;
-  merged_into: string | null; merged_number: string | null; opened_at: Date; first_responded_at: Date | null; resolved_at: Date | null; closed_at: Date | null;
+  merged_into: string | null; merged_number: string | null; opens: (number | null)[]; closes: (number | null)[]; at: Date;
+  plan_id: string | null; first_response_minutes: number; resolution_minutes: number; first_response_due: Date; resolution_due: Date; paused_minutes: number; paused_since: Date | null;
+  breached_response: boolean; breached_resolution: boolean; opened_at: Date; first_responded_at: Date | null; resolved_at: Date | null; closed_at: Date | null;
 }
 
 const SELECT = `
@@ -93,8 +96,10 @@ const SELECT = `
          t.contact_id, k.name as contact_name, k.job_title as contact_job, k.email as contact_email, k.phone as contact_phone,
          (k.archived_at is null and mail_address_ok(k.email)) as emails,
          t.assignee_id, a.display_name as assignee_name, t.group_name, t.category, t.created_by, r.display_name as raised_by,
-         t.merged_into, m.number as merged_number, t.opened_at, t.first_responded_at, t.resolved_at, t.closed_at
+         t.merged_into, m.number as merged_number, now() as at, h.opens, h.closes, t.plan_id, t.first_response_minutes, t.resolution_minutes,
+         t.first_response_due, t.resolution_due, t.paused_minutes, t.paused_since, t.breached_response, t.breached_resolution, t.opened_at, t.first_responded_at, t.resolved_at, t.closed_at
     from tickets t
+    cross join lateral desk_hours(t.company_id) h
     left join clients c on c.id = t.client_id
     left join client_contacts k on k.id = t.contact_id
     left join users a on a.id = t.assignee_id
@@ -102,6 +107,36 @@ const SELECT = `
     left join tickets m on m.id = t.merged_into`;
 
 const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOString());
+
+/** A company's hours as the database keeps them, as the clock reads them. */
+export const weekOf = (opens: (number | null)[], closes: (number | null)[]): WeekHours => opens.map((o, i) => (o === null ? null : { opens: o, closes: closes[i]! }));
+
+/**
+ * How a request stands against its targets now. `next`: the first reply until there is one, then resolving
+ * it. Minutes are working minutes. Time waiting for the client, or resolved, doesn't count toward resolving.
+ * The due times and the misses are the database's (time_ticket, 0045); this only measures against them.
+ */
+function timing(r: Row) {
+  if (r.status === 'closed' || !r.resolution_due) return null;
+  const week = weekOf(r.opens, r.closes);
+  const now = new Date(r.at);
+  const reply = !r.first_responded_at;
+  const paused = !reply && r.paused_since !== null;
+  const until = paused ? new Date(r.paused_since!) : now;
+  const due = new Date(reply ? r.first_response_due : r.resolution_due);
+  const target = reply ? r.first_response_minutes : r.resolution_minutes;
+  const spent = workingMinutesBetween(new Date(r.opened_at), until, week) - (reply ? 0 : r.paused_minutes);
+  const late = paused ? r.breached_resolution : now > due;
+  return {
+    next: reply ? ('first_reply' as const) : ('resolution' as const),
+    // While it stands still the due time moves with the clock, so none is given.
+    dueAt: paused ? null : due.toISOString(),
+    /** Working minutes left; below zero, how far past. */
+    left: paused ? Math.max(0, target - spent) * (late ? 0 : 1) : late ? -Math.max(1, workingMinutesBetween(due, now, week)) : workingMinutesBetween(now, due, week),
+    used: Math.round((late ? Math.max(1.001, spent / target) : Math.min(1, Math.max(0, spent / target))) * 1000) / 1000,
+    paused, late,
+  };
+}
 
 const shape = (r: Row) => ({
   id: r.id,
@@ -120,6 +155,8 @@ const shape = (r: Row) => ({
   firstRespondedAt: iso(r.first_responded_at),
   resolvedAt: iso(r.resolved_at),
   closedAt: iso(r.closed_at),
+  timing: timing(r),
+  missed: { firstReply: r.breached_response, resolution: r.breached_resolution },
 });
 
 /** Whether this person may answer a request they can see. */
@@ -179,6 +216,22 @@ const EMAIL_STATE: Record<string, 'waiting' | 'sent' | 'not_sent'> = { queued: '
 interface MessageRow { mail_status: string | null; id: string; kind: 'reply' | 'note' | 'client' | 'system'; body: string | null; author_user_id: string | null; author: string | null; created_at: Date; removed_at: Date | null; remover: string | null }
 interface EventRow { kind: string; field: string | null; from_value: string | null; to_value: string | null; actor_id: string | null; actor: string | null; at: Date }
 
+/**
+ * The plan a request is covered by, for people who see the whole help desk. `owesLate`: the client has an
+ * invoice more than 30 days late. Staff are told, and nothing is refused (decision W2-D9). Never which one
+ * or how much: that needs invoices:view, on the client's own page.
+ */
+async function coverOf(sql: Sql, id: string) {
+  const { rows } = await sql.query<{ name: string; frequency: 'monthly' | 'quarterly' | 'yearly' | null; owes_late: boolean }>(
+    `select p.name, i.frequency,
+            exists (select 1 from invoices v
+                     where v.client_id = p.client_id and v.status in ('issued', 'part_paid') and v.due_date < (now() at time zone 'Africa/Nairobi')::date - 30
+                       and v.gross_minor - v.credited_minor > (select coalesce(sum(x.amount_minor + x.withheld_income_tax_minor + x.withheld_vat_minor), 0) from receipts x where x.invoice_id = v.id and x.reversed_at is null)) as owes_late
+       from support_plans p left join recurring_invoices i on i.id = p.recurring_invoice_id where p.id = $1::uuid`, [id]);
+  const p = rows[0];
+  return p ? { name: p.name, invoiceRepeats: p.frequency, owesLate: p.owes_late } : null;
+}
+
 /** One request with its conversation and what has happened to it. */
 export async function getRequest(sql: Sql, actor: Actor, id: string) {
   const r = await ticketRow(sql, id);
@@ -207,6 +260,7 @@ export async function getRequest(sql: Sql, actor: Actor, id: string) {
       where e.ticket_id = $1::uuid order by e.seq`,
     [r.id],
   );
+  const plan = r.plan_id && actor.can('desk', 'view') ? await coverOf(sql, r.plan_id) : null;
   const canEdit = actor.can('desk', 'edit');
   const open = r.status !== 'closed';
   return {
@@ -217,6 +271,7 @@ export async function getRequest(sql: Sql, actor: Actor, id: string) {
       contact: r.contact_id
         ? { id: r.contact_id, name: r.contact_name, ...(actor.can('clients', 'view') ? { jobTitle: r.contact_job, email: r.contact_email, phone: r.contact_phone } : {}) }
         : null,
+      plan,
       // Named only to someone who can see that one too.
       mergedInto: r.merged_into ? { id: r.merged_number ? r.merged_into : null, number: r.merged_number } : null,
     },

@@ -309,17 +309,17 @@ $$;
 create or replace function desk_work_add(p_from timestamptz, p_minutes int, p_opens int[], p_closes int[]) returns timestamptz
 language plpgsql stable as $$
 declare
-  day date := (p_from at time zone 'Africa/Nairobi')::date;
+  that date := (p_from at time zone 'Africa/Nairobi')::date;
   left_over interval := make_interval(mins => p_minutes);
   starts timestamptz;
   ends timestamptz;
   n int;
 begin
   for i in 0..7300 loop
-    n := extract(isodow from day)::int;
-    if p_opens[n] is not null and not exists (select 1 from kenya_holidays h where h.day = desk_work_add.day) then
-      starts := greatest(p_from, (day + make_interval(mins => p_opens[n])) at time zone 'Africa/Nairobi');
-      ends := (day + make_interval(mins => p_closes[n])) at time zone 'Africa/Nairobi';
+    n := extract(isodow from that)::int;
+    if p_opens[n] is not null and not exists (select 1 from kenya_holidays h where h.day = that) then
+      starts := greatest(p_from, (that + make_interval(mins => p_opens[n])) at time zone 'Africa/Nairobi');
+      ends := (that + make_interval(mins => p_closes[n])) at time zone 'Africa/Nairobi';
       if starts < ends then
         if left_over <= ends - starts then
           return starts + left_over;
@@ -327,7 +327,7 @@ begin
         left_over := left_over - (ends - starts);
       end if;
     end if;
-    day := day + 1;
+    that := that + 1;
   end loop;
   raise exception 'Axyon: no due time within twenty years' using errcode = '22008';
 end $$;
@@ -572,6 +572,9 @@ begin
 
   if retarget then
     select * into p from desk_promise(new.company_id, new.client_id, new.priority);
+    if p.first_minutes is null then
+      return new; -- No such priority: the table's own check refuses it next.
+    end if;
     new.plan_id := p.plan;
     new.resolution_minutes := p.resolution_minutes;
     -- Once answered, the first reply's target is settled.
