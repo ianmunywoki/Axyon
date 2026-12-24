@@ -50,20 +50,19 @@ export function leanOf(x: number, y: number, width: number, height: number): [st
   return [((x / width) * 2 - 1).toFixed(3), ((y / height) * 2 - 1).toFixed(3)];
 }
 
-/** If the mark isn't in the window yet, hold its X back until it is; then the CSS draws it from the start. */
+/**
+ * Until the X has been drawn once in view, hold it back whenever the mark is out of the window; the CSS
+ * then draws it from the start. (Sign-up's form arrives after the page and pushes the mark down.)
+ */
 function drawWhenSeen(frame: HTMLElement): () => void {
   const mark = frame.querySelector('.auth-sheet-0');
-  if (!mark || !('IntersectionObserver' in window)) return () => undefined;
-  const box = mark.getBoundingClientRect();
-  if (box.top + box.height / 2 < window.innerHeight) return () => undefined;
-  frame.setAttribute('data-mark-waits', '');
-  const watch = new IntersectionObserver((seen) => {
-    if (!seen.some((s) => s.isIntersecting)) return;
-    frame.removeAttribute('data-mark-waits');
-    watch.disconnect();
-  }, { threshold: 0.5 });
+  const x = frame.querySelector('.auth-mark-x');
+  if (!mark || !x || !('IntersectionObserver' in window)) return () => undefined;
+  const watch = new IntersectionObserver((seen) => frame.toggleAttribute('data-mark-waits', !seen.at(-1)!.isIntersecting), { threshold: 0.5 });
+  const stop = () => watch.disconnect();
   watch.observe(mark);
-  return () => watch.disconnect();
+  x.addEventListener('animationend', stop, { once: true });
+  return stop;
 }
 
 /** Start listening on one frame; the function returned stops it all. */

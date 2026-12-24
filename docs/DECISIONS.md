@@ -1762,7 +1762,7 @@ Ian chose the design for the pages before the app, "Ink and Echo" with the motio
 
 **Checked** in Chrome at 1440 x 900, 1280 x 720 and 390 x 844. Frames of the motion taken at the same moments as the reference match it.
 
-**Not verified**: Safari, Firefox, a real phone, a screen reader, and power use on a real graphics card. On a machine with no graphics card, the moving page took about one whole processor core in Chrome (the reference: 71% and 98% in two runs); still or hidden, about 1%.
+**Not verified**: Safari, Firefox, a real phone, a screen reader, and power use on a real graphics card. On a machine with no graphics card, the moving page took about one whole processor core in Chrome (96%; the designer's reference 104% in the same run); still or hidden, about 1%.
 
 **Still to do (for Ian)**
 - The drift never stops while the page is in view. WCAG 2.2.2 asks for a way to pause motion that lasts more than five seconds; the device's reduce-motion setting is the only one here. A small pause button, or letting the drift come to rest, would settle it.

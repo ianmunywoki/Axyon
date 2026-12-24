@@ -94,7 +94,7 @@ describe('the sign-in frame: less motion', () => {
 });
 
 /** Just enough of a browser to hear what the script listens to. */
-function fakeBrowser({ reduce = false, mouse = true, markTop = 100, echoAt = START + 3000 } = {}) {
+function fakeBrowser({ reduce = false, mouse = true, echoAt = START + 3000 } = {}) {
   const beat = { currentTime: echoAt };
   const breath = { currentTime: echoAt };
   let fade: { onfinish: (() => void) | null; cancel: () => void } | undefined;
@@ -106,10 +106,12 @@ function fakeBrowser({ reduce = false, mouse = true, markTop = 100, echoAt = STA
   const attrs = new Set<string>();
   const set: string[] = [];
   const sheets = [4, 3, 2, 1, 0].map((k) => ({ dataset: { dip: '0.01' }, animate: () => played.push(`sheet ${k}`) }));
+  let watching = true;
+  let drawn = () => undefined as void;
   const seen: ((entries: { isIntersecting: boolean }[]) => void)[] = [];
-  class Watch { constructor(fn: (typeof seen)[number]) { seen.push(fn); } observe() {} disconnect() {} }
+  class Watch { constructor(fn: (typeof seen)[number]) { seen.push(fn); } observe() {} disconnect() { watching = false; } }
   vi.stubGlobal('IntersectionObserver', Watch);
-  const parts: Record<string, unknown> = { '.auth-sheet-0': { getBoundingClientRect: () => ({ top: markTop, height: 200 }) }, '.auth-echo-ripple': { animate: () => played.push('band') },
+  const parts: Record<string, unknown> = { '.auth-sheet-0': {}, '.auth-mark-x': { addEventListener: (type: string, fn: () => void) => { if (type === 'animationend') drawn = fn; } }, '.auth-echo-ripple': { animate: () => played.push('band') },
     '.auth-echo-beat': { getAnimations: () => [beat], animate: () => { played.push('echo fades'); return (fade = { onfinish: null, cancel: () => undefined }); } },
     '.auth-breath': { getAnimations: () => [breath] }, '.auth-stage': { style: { setProperty: (k: string, v: string) => style.set(k, v) } } };
   const doc = { hidden: false, addEventListener: on, removeEventListener: off };
@@ -123,7 +125,7 @@ function fakeBrowser({ reduce = false, mouse = true, markTop = 100, echoAt = STA
     addEventListener: on, removeEventListener: off, querySelectorAll: () => sheets, querySelector: (s: string) => parts[s],
     toggleAttribute: (name: string, on: boolean) => (on ? attrs.add(name) : attrs.delete(name)),
   };
-  return { heard, played, style, attrs, set, doc, seen, beat, breath, endFade: () => fade?.onfinish?.(), stop: startAuthMotion(frame as unknown as HTMLElement) };
+  return { heard, played, style, attrs, set, doc, seen, watching: () => watching, drawn: () => drawn(), beat, breath, endFade: () => fade?.onfinish?.(), stop: startAuthMotion(frame as unknown as HTMLElement) };
 }
 const field = { target: { matches: () => true, closest: () => null } };
 const button = { target: { matches: () => false, closest: (s: string) => (s === '.btn-primary' ? {} : null) } };
@@ -222,13 +224,16 @@ describe('the sign-in frame: motion says nothing about what is typed or how it w
     expect(motion).toMatch(/\.auth-mark-x \{ stroke-dasharray: 1\.2 2; animation: auth-mark-x 800ms cubic-bezier\(0\.3, 0, 0\.2, 1\) 250ms backwards; \}/);
     expect(motion).toMatch(/\.auth-mark-dot \{ animation: auth-mark-in 500ms cubic-bezier\(0\.2, 0, 0, 1\) 800ms backwards; \}/);
     expect(motion).not.toMatch(/data-arrived\][^{]*auth-mark/);
-    expect(fakeBrowser().attrs.size).toBe(0);
-    const below = fakeBrowser({ markTop: 600 });
-    expect([...below.attrs]).toEqual(['data-mark-waits']);
-    below.seen[0]!([{ isIntersecting: false }]);
-    expect(below.attrs.size).toBe(1);
-    below.seen[0]!([{ isIntersecting: true }]);
-    expect(below.attrs.size).toBe(0);
+    const b = fakeBrowser();
+    b.seen[0]!([{ isIntersecting: true }]);
+    expect(b.attrs.size).toBe(0);
+    b.seen[0]!([{ isIntersecting: false }]); // the form arrived and pushed the mark down before the X was done
+    expect([...b.attrs]).toEqual(['data-mark-waits']);
+    b.seen[0]!([{ isIntersecting: true }]);
+    expect(b.attrs.size).toBe(0);
+    expect(b.watching()).toBe(true);
+    b.drawn(); // once drawn in view, scrolling away and back changes nothing
+    expect(b.watching()).toBe(false);
     const back = fakeBrowser();
     back.heard.pageshow!({ persisted: false });
     expect(back.set).toEqual([]);
