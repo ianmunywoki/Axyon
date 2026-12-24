@@ -2253,3 +2253,100 @@ Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tes
 - **SD-2**: working hours, targets, plans, escalation, Home items, red on the clock line, closing resolved requests by themselves. **SD-3**: canned replies and articles. **SD-4**: time, ratings, the monthly report.
 - **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
 - A client's requests on the client's own page.
+
+## 2026-12-24 · G2-05 the payments inbox, part 1
+
+Part G2-05 of the Gate 2 design (10 Dec 2026, sections 2 to 4, 10 and 11.2), as corrected by the waves 2 and 3 design (3.2 and 3.3). Migration `0053_inbox.sql`. The plan was read by Fable before any code was written: no redesign, twelve musts, all built, each with a test that fails without it.
+
+An online payment Axyon can't record by itself used to be a status on an attempt. It is now an **arrival waiting for a person**, with the amount the provider gave, and a person says what it was for.
+
+### What a person can say
+
+| Answer | What is posted | Needs |
+| --- | --- | --- |
+| One invoice, or several of one client | One entry for each invoice: Dr the account it arrived in, Dr 1145 and 1150 for tax the client kept, Cr 1100 | `payments:create` |
+| The client's credit, whole or what is left over | Dr the account, Cr 2025 (source `other_receipt`) | `payments:create` |
+| An invoice issued after the money came | Credit on the day it came, then Dr 2025, Cr 1100 on the invoice's date (source `credit_applied`) | `payments:create` |
+| "Same payment": it is in the books already | Nothing. It is set aside and points at that payment | `payments:create` |
+| Nothing to record: a test, or money the provider says never came | Nothing | `payments:create` and `banking:edit` |
+
+- **What is confirmed is what was shown.** The plan carries a stamp. If an invoice, a credit note or the books' lock changed since, it is refused and shown again. Amounts, accounts and dates never come from the request. A decision sent twice is made once.
+- **Nothing here posts without a person, and nothing here needs a second person** (3.2). Other money in, parking, bank charges, approval, undo and reopening are G2-06. The database refuses each of those moves until then.
+- **Provider money never vanishes.** It can't be deleted or reversed, and it is set aside only for a reason that is true of it.
+
+### The rules that are easy to miss
+
+- **One reference is one payment.** A payment whose code is in the books can't be confirmed beside the one that holds it. If that one was typed wrongly, the owner reverses it, and its code passes to the waiting payment in the same transaction. It can't be typed in again in between.
+- **"Same payment" with no shared code** needs the same account, amount and client, within 7 days, and a payment typed by hand that no provider has reported. One typed payment takes in one online payment, so two real payments of one amount are never folded into one.
+- **The money belongs to the client whose invoice link was opened.** Another client is refused for now.
+- **A payment M-Pesa never confirmed** is confirmed only by someone who says they found it in the account, and that is kept as their evidence.
+- **Set aside as never paid, then confirmed**: when a late code comes, Axyon asks Safaricom again. If it was paid, it is listed again.
+- **In another currency, or with no amount given**: it is listed without an amount. Recording by hand the shillings that reached the bank, with the payment's own reference, closes it.
+- **An invoice is never settled beyond its total.** What is over goes to credit, to the cent.
+- **Tax on money that came before its invoice** is booked only when the whole payment went to invoices.
+
+### In the database
+
+Until now, SQL run as the app's own role could do these; each is refused, and tested as a forgery in `inbox-guards.test.ts`:
+- write a client's credit, or a receipt, on an old journal entry, or for more than its share of the money;
+- mark an invoice paid "from credit" with no credit, or with one shilling and the rest as made-up tax;
+- post a receipt against client credits and leave the invoice's debt standing;
+- set a waiting payment's client, release any payment's reference, mark any share as taken back, or close a held payment, with no right to.
+
+`guard_arrival` and `guard_arrival_ref` (0027) are re-created with every rule they had. New: `client_credit_uses`; guards on client credits, their uses and payment attempts; checks at commit that tie an allocation, its receipt or credit, its entry and its invoice together. Who confirmed, who set aside and who made a credit are written by the database, because refunds (G2-08) will lean on them.
+
+**Ledger sources.** `other_receipt` asks `arrival_posting_rule_<kind>` for the kind of use. G2-06 adds functions and re-creates none. `credit_applied` is complete for G2-08. Neither has a reversal rule, so neither can be reversed yet.
+
+**The ceiling on tax**: income tax kept back is at most a fifth of the invoice before VAT, and VAT kept back at most its VAT. That is a ceiling in the database, not the rate: the rate is the rule pack's. For the accountant to confirm.
+
+### Decided while building
+
+- **One SQL function says what a held payment is worth** (`held_payment_facts`). The migration, the API and the retry use it, and the guard holds every waiting payment to it.
+- **Retrying is a job of its own**, `payments.held`, every 5 minutes. The sweep belongs to another part, and asks providers; this asks nobody.
+- **Suggestions only suggest.** The matching engine's Certain is shown as Strong and does nothing by itself. Nothing is chosen for the person when a payment typed by hand could be the same one, or when the plan explains the money another way.
+- **The note on the Invoices page stays** until To confirm has its page (G2-07), on the new routes. It gained "Same payment" and "Keep as their credit", because its two old buttons no longer cover those.
+- **Money in shows what was kept as credit**, as rows of its own and in its totals. Credit used on an invoice is not money received a second time.
+- **Cash basis**: credit used on an invoice counts as income then. **Cash flow**: money kept as credit came "from clients".
+- **Arrivals can be read, in the database, only by people who work with money** (and by system work): a row policy, the narrow half of the table audit.
+
+### Different from the design
+
+- One plan for several invoices: all in full, all less 5%, or filled in the order chosen. Two rates of tax are never mixed.
+- "Set aside" for a duplicate needs no `banking:edit`: 3.2 lists "same payment" under `payments:create`.
+- The engine isn't given entries already in the books. The list finds look-alike payments by the same rule the database holds.
+- `payments:approve` and the four duty pairs are not offered yet: each comes with the part that makes its words true.
+
+### Not until G2-06 (don't deploy one without the other)
+
+- A typed payment above what was owed, once its rest is kept as credit, can't be taken back.
+- Money M-Pesa never confirmed, once confirmed by a person, can't be taken back.
+- Something set aside by mistake, or confirmed by its provider afterwards, can't be brought back.
+- A payment whose code is on another provider payment of another amount waits for the owner, with no way out yet.
+
+### For Ian
+
+- **"Nothing to record" now needs the right to work with the bank as well** (`banking:edit`). You and the Accountant have it. A role of your own with only "Record payments" loses that button.
+- **A client's payment can't be put against another client's invoice yet**, even when a parent company pays for its subsidiary through the link.
+- Recommended for both: keep.
+
+### For the accountant
+
+- Tax kept back on money that came before its invoice is booked when the credit is used.
+- **VAT on money received before an invoice.** The time of supply may be the day the money came. Axyon books no VAT until the invoice. This is not checked, and nothing here should be called compliant on that point until it is.
+- The ceiling on tax, above.
+
+### For the parts that follow
+
+- **G2-03** writes the waiting arrival for a charge Axyon did not start: case `unknown_charge`, evidence by `event_id`, no attempt. The database already takes it. It should also remove `dismissReview` from `payments.ts`, which nothing calls now. A test-mode payment that can't be posted for another reason is still a waiting payment: finding F1 is G2-03's.
+- **G2-08**: widen `client_credit_uses.kind`, and open `guard_client_credit_use` to credits made earlier. A credit that rests only on a payment typed by hand is the kind that can be made up: a refund should treat it more strictly than one a provider confirmed.
+- **G2-12**: arrivals show to anyone with `payments:view`. Statement text must not be stored on them before a rule keeps it to `statements:view` (AP-025).
+
+### Tests
+
+New: `inbox.test.ts` (31), `inbox-guards.test.ts` (21, plain SQL as the app's role), `inbox.race.test.ts` (PostgreSQL only), `upgrade-inbox.test.ts` (2), `arrival-plan.test.ts` (3) and the web's `inbox.test.ts` (4). Each rule in the migration was also taken out in turn, to see its test fail. Changed because the rule changed: a person can't write a waiting arrival (`arrivals.test.ts`), dismissing takes a reason from the list (`money-in.test.ts`), the worker's functions, the ledger's two new sources and the access matrix.
+
+### Not verified
+
+- No provider was called. How often Safaricom's callback and its status query disagree is not known.
+- PostgreSQL 17 has not run this. The races ran on 16; everything else on PGlite.
+- SQL run as the app's role with no person set still counts as system work, and an invoice's status has no guard. Both were known, and neither is this part's (separate logins, and the table audit).

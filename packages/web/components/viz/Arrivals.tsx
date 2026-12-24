@@ -147,8 +147,8 @@ export function Arrivals({ list, linked, onPick, receiptHref }: {
   function receiptRead(r: ReceivedItem): Read {
     return {
       title: `${r.number ?? 'Payment'} · ${r.client}`,
-      detail: `${kes(r.amount)} by ${CHANNEL_SHORT[r.channel].replace(/^Bank$/, 'bank')} · invoice ${r.invoice.number} · ${shortDate(r.date)}`,
-      action: { label: 'Open receipt', href: receiptHref(r.id) },
+      detail: `${kes(r.amount)} by ${CHANNEL_SHORT[r.channel].replace(/^Bank$/, 'bank')} · ${r.invoice ? `invoice ${r.invoice.number}` : 'kept as the client’s credit'} · ${shortDate(r.date)}`,
+      action: r.invoice ? { label: 'Open receipt', href: receiptHref(r.id) } : null,
     };
   }
   function groupRead(id: string): Read {

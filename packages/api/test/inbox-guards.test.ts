@@ -423,6 +423,13 @@ describe('credits', () => {
     const old = (await one<{ e: string }>(`select id as e from journal_entries where company_id = $1 and source_type = 'invoice' limit 1`, [co.companyId])).e;
     const back = (receipt: string, e: string) => sql(co.userId, `update arrival_allocations set reversed_at = now(), reversed_by_entry = $2 where receipt_id = $1`, [receipt, e]);
     expect((await back(paid.receiptId, old))?.code).toBe('P0027');
+    // Everything else done as a reversal does it, but naming an entry that reverses nothing of it: the
+    // money's record would be gone, and its reference free, with its entry still in the books.
+    expect((await as(co.userId, async (q) => {
+      await q(`update arrival_allocations set reversed_at = now(), reversed_by_entry = $2 where receipt_id = $1`, [paid.receiptId, old]);
+      await q(`update arrivals set state = 'reversed', reversed_by = $2, reversed_at = now() where id = $1`, [paid.arrivalId, co.userId]);
+      await q(`update arrival_refs set released_at = now(), released_by = $2 where arrival_id = $1`, [paid.arrivalId, co.userId]);
+    }))?.message).toMatch(/reversal of its own entry/);
     const over = await typed((await invoice(co, 10_000)).id, 20_000, 'GBACK002', { rest: 'client_credit' });
     const c = await one<{ id: string; e: string }>(`select id, journal_entry_id as e from client_credits where arrival_id = $1`, [over.arrivalId]);
     expect((await sql(co.userId, `update arrival_allocations set reversed_at = now(), reversed_by_entry = $2 where credit_id = $1`, [c.id, old]))?.code).toBe('P0027');
