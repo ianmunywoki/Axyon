@@ -102,16 +102,16 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
 /**
  * What the owner can give a role in Settings › Roles: every grant Axyon checks, and nothing else.
  * `admin` is offered only where it means one thing (the pipeline's stages); it also covers every
- * other action of its module, as `can` reads it. Petty cash's `admin` used to set the voucher limit.
- * Since 23 Dec 2026 that limit is co-signed (`controls`), so there `admin` is only "every other
- * action": still offered, because roles hold it; retiring it is under Still to do in DECISIONS.
+ * other action of its module, as `can` reads it. Petty cash's `admin` used to set the voucher limit;
+ * that limit is co-signed now, so the grant was retired (Ian, 24 Dec 2026, AP-025 item 3; migration
+ * 0056 turned it into the four plain grants on every role that held it).
  */
 export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   invoices: ['view', 'create', 'edit'],
   payments: ['view', 'create', 'edit'],
   clients: ['view', 'create', 'edit'],
   bills: ['view', 'create', 'edit', 'approve'],
-  pettycash: ['view', 'create', 'edit', 'approve', 'admin'],
+  pettycash: ['view', 'create', 'edit', 'approve'],
   claims: ['view', 'approve'],
   crm: ['view', 'create', 'edit', 'admin'],
   projects: ['view', 'create', 'edit'],

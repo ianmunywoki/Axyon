@@ -2381,3 +2381,201 @@ A trial merge with G2-10, G2-04 and the cash-basis fix (pull requests 61, 73 and
 - PostgreSQL 17 has not run this. The races ran on 16; everything else on PGlite.
 - On a phone, the sales tabs are wider than the screen and table amounts break after KES. Both are on `main` already, and the click-through fixes (pull request 62) mend them.
 - SQL run as the app's role with no person set still counts as system work, and an invoice's status has no guard. Both were known, and neither is this part's (separate logins, and the table audit).
+## 2026-12-24 · Petty cash without "Everything", and more accounts a journal can't touch alone (AP-025, items 3 and 6)
+
+Two decisions Ian took on 24 Dec 2026 (approval AP-025), in migration `0056_controls_2.sql`. Both were listed for him in "The ledger guard" (23 Dec) and its review.
+
+### Item 6: payroll liabilities, stock and goods received not invoiced
+
+- A manual journal that touches what payroll owes (2120 PAYE, 2125 NSSF, 2127 the pension scheme, 2130 SHIF, 2135 housing levy, 2140 NITA, 2145 HELB, 2150 net pay), stock (1200) or goods received not invoiced (2005) now always waits for a second person, whatever its size, like one that touches the bank. The company's owner still posts alone. This closes L4 of the review of pull request 59.
+- In the API (`SECOND_PERSON_ACCOUNTS` in `services/reports.ts`; the account list marks them as needing a second person) and in the database (`journal_second_person_accounts()`, read by `journal_rule_journal`). A test compares the two lists.
+- **Not added to `journal_control_accounts()`.** That list also keeps every other kind of entry away from control accounts, and stock and payroll post to these accounts every day. So they are a list of their own that only the manual journal's rule reads.
+- **`journal_rule_journal` is re-created in 0056**, whole, with the one condition added. 0029a asks later migrations not to re-create a rule; this is the same part changing its own rule, and nothing else in it differs.
+- **Not covered:** an inventory account a company adds beside 1200 for some of its items. Stock lets an item name its own inventory account, and only 1200 is on the list. Under Still to do.
+
+### Item 3: "Everything in petty cash" is gone
+
+- `pettycash:admin` did one thing, setting the voucher limit alone. Since 0029a that limit is co-signed, so the grant only stood for "every other petty cash action".
+- It is no longer offered on Settings › Roles and can't be given through the API.
+- **Roles that held it lose nothing.** 0056 gives each such role the four plain grants (see, write, change, approve) where it lacks them, then takes `admin` away. Nobody can do less or more than before. Tested on a database with three such roles.
+- **The standard Owner role keeps it.** That role holds every action of every area, and "holds everything" is read from that; taking one row out would make every company's Owner role read as incomplete. It is not shown as a choice anywhere.
+- The database refuses the grant for any other role from now on (`guard_petty_cash_admin_grant`).
+- A role given "Everything" and nothing else used to approve vouchers; it now holds `pettycash:approve` and `pettycash:create` in plain sight, so the Roles page shows the "writes and approves vouchers" warning for it, as it always applied.
+
+### Tests
+
+`test/controls-2.test.ts` (4): the two lists agree; each of the ten accounts, by the Accountant, in the API (waits) and by SQL as the app's role (refused), with the owner's own journal and the owner's approval still working; the grant off the page and refused by the API; the upgrade.
+
+### Not verified
+
+- Nothing was opened in a browser (one line of wording removed from the Roles page's list).
+- PostgreSQL itself: this part ran on the embedded database only. GitHub's CI had no minutes when it was pushed.
+
+### Still to do
+
+- Inventory accounts a company adds beside 1200 as accounts a journal can't touch alone.
+## 2026-12-24 · The invitation guard
+
+The first part of the table guards (the go-live audit: every table the app's role can write checks who the person is). Migration `0057_invite_guard.sql`. On its own and first, because it was the worst of them.
+
+### What was open
+
+`invitations` had only the company check. By SQL as the app's own role, an Employee wrote an invitation to the Owner role, to their own address, with a link they chose, opened the link and accepted it. They then held every grant in the company. Proven on the embedded database and on PostgreSQL 16 set up like production, and now a test. The API never allowed it.
+
+### What holds now
+
+- **Inviting** follows `services/team.ts`, rule for rule: by the person signed in, in their own name, with `users:create`; for a role whose every grant they hold; the Owner role by the company's owner alone; one plain address, not someone already here; open, for seven days at most, stamped by the database.
+- **Calling off**: by whoever may invite, or, in the same transaction, by the person who has just changed the sender's role or taken them out. Once. An invitation called off or accepted never comes back.
+- **Accepting** runs as `axyon_provisioner` with no person set, as before. It takes only an open invitation, for the account whose address it was sent to.
+- **Joining**: `axyon_provisioner` was let through whatever it wrote to `memberships`. Now it adds only the person an invitation accepted in that transaction names, in its role, or a new company's owner as the first person in it.
+- A test asks the API and the database about every role, for the owner, a partner on the Owner role and someone who may only invite, with goods off and on. The answers are the same.
+
+### The neighbours
+
+| Table | What was found |
+| --- | --- |
+| `memberships` | Any member could rewrite when another had joined. Closed: the app's role may write `role_id` and `status` only, and an update that changes neither needs `users:edit` or `users:delete`. `guard_membership` (0024) is re-created whole for this and for joining; what it asks of a person who changes a role is unchanged |
+| `roles`, `role_permissions` | Closed since 0024: the company's owner alone, never the Owner role. Tested |
+| `companies.owner_user_id` | The app's role can't write it, and 0004's guard refuses it. Tested. The company's other columns come with the table guards |
+| `users`, `sessions`, `user_credentials` | The app's role can't write them, and can't read the last two. Tested |
+
+### Decided while building
+
+- **The deployment's allowed email domains are not in the guard.** They are a setting of the API, which the database doesn't hold. Someone who may invite could, by SQL, invite an address outside them; the join page still refuses it.
+- **Changing a role by SQL does not count dormant stock grants.** While a company holds no goods, the API lets nobody but the owner give a role that has stock grants. The invitation guard says the same. `guard_membership` never has, and an existing test relies on it. Nobody gives more than they hold either way, so it was left.
+
+### Tests
+
+`test/invite-guard.test.ts` (12). No existing test was changed. The upgrade was also run once on a scratch PostgreSQL 16 (ordinary owner role, the API on its own login): the forgery is let in at 0044 and refused at 0057, and an invitation sent before the upgrade is accepted after it.
+
+### Review and fixes
+
+One independent security review of `9832f2c` (24 Dec 2026): no Critical, no High, 1 Medium, 3 Low, "may merge". Where the text above says otherwise, this holds.
+
+- **M1, what came through the hole before.** An invitation forged before the upgrade still let its writer in. `0057` now calls off every open invitation its own rules would refuse, each with a line in the audit log that says why, and the migration's output says how many. One forged in someone else's name breaks no other rule, so it is known by its missing "team.invited" line. A real one called off by mistake is sent again. One longer than seven days is not accepted either.
+- **L1.** A membership update that changes nothing writes nothing, so it no longer lets someone call off the invitations of a person they may not change. In the API, giving someone the role they already have now does nothing: before, it called off their invitations and recorded a change of role.
+- **L2.** Inviting takes the company's lock and holds the sender's membership. Someone being removed can't leave an invitation behind, by SQL either.
+- **L3.** An email address is compared without a dot at the end of its domain, on the open platform too: signing up, signing in, inviting and accepting. A new account is refused where only that dot tells it from another. Accounts already there are left alone and still sign in; where two differ by the dot, the one spelled as typed. The dot no longer gives a second count of wrong passwords.
+
+Tests: `invite-guard.test.ts` (4 more), `upgrade-invite-guard.test.ts` (1), and `invite-guard.race.test.ts` (3, run on PostgreSQL 16). All fail on `9832f2c`.
+
+### For Ian
+
+Both are how Axyon works today. Nothing was changed.
+- **A partner on the Owner role can't invite an Accountant or a Viewer while the company holds no goods**, because those roles carry stock grants that count for nobody until goods are switched on. You, the registered owner, can.
+- **Only you can remove the person who is brand manager.** Anyone else allowed to remove people gets "Your role does not allow this", without the reason.
+
+### Not verified
+
+- PostgreSQL 17. GitHub's CI had no minutes.
+
+### Still to do
+
+- The rest of the table guards: the register as a test, then the other tables (`0058`).
+- **Separate database logins (L9, already a go-live requirement).** SQL on the API's login can still set the person to anyone, or take the sign-in or joining role: with the joining role it could make an account for an address that has an open invitation, and accept it.
+- Any member can read a company's invitations by SQL (addresses and roles, and the links' hashes, which open nothing). The API asks for `users:view`. Reads are the other half of this audit.
+
+## 2026-12-24 · Table guards: every table the app can write checks who the person is
+
+The go-live audit's second part, after the invitation guard (`0057`). Migration `0058_table_guards.sql`. It also closes M1 of the review of pull request 77, and the inventory accounts left open there. Nobody can do more or less in the app than before.
+
+### What was open
+
+Run without `0058`, the new test's probes got a row into, or changed one in, **31 tables**, as a person with no grants, by SQL as the app's own role. Among them the chart of accounts, clients, suppliers, the company's details, quotes, the pipeline, public links, sign-offs and online payments. The API refused all of it.
+
+Three more had a guard that asked about some changes and let the rest through: `catalogue_items` (adding a service), `arrivals` and `purchase_orders`. They were counted as covered before; the probes found them. And the role that joins people could add a money account to a company that was already there.
+
+### The register
+
+`test/table-guards.register.ts` lists, for every role in the database, every table or view it can write, each command (with its columns), the trigger or row policy that covers it, the grants that cover names, whether rows are held to their policies, and a mark that changes with any of it. **It is read from the database, not claimed**: `test/table-guards.test.ts` works each line out from the catalogue and compares.
+
+- It fails when a table or a grant is added, a column is opened, a guard is dropped, disabled or changed, or a policy that lets anyone through is put beside one that doesn't. Each is tested.
+- Something with no cover needs a reason and who accepted it. There are 11, all but one of them sign-in and sign-up, which happen before anyone is known. The security review accepted each.
+- **The probes**: as someone with no grants, against a real row in every table, adding (in one's own name and in the owner's), changing every column, removing, and `ON CONFLICT`. The refusal must be the guard's own, never a missing grant or a constraint.
+- `test/table-guards-forgeries.test.ts` does the same for people who hold some grants.
+- **Every function that runs with its owner's rights is listed** by name, with who may call it, its reason and its mark, whether or not it looks as if it writes. So are the functions the guards themselves ask, `app_can` first.
+- No role holds the rights of another.
+
+**It is about writing only.** Who may read is the other half of the audit.
+
+### Adding a table, or changing a guard
+
+1. Write the guard from the check the route makes. For a record whose only rule is a grant and a name, one line does it: `create trigger x_guard before insert or update on x for each row execute function guard_plain_record('clients', 'create', 'edit', 'created_by');`
+2. Run `table-guards.test.ts`. It prints the lines to put in the register. Read each against its route first.
+   Where only the mark (`#1a2b3c4d`) differs, a guard, a function it calls or a policy changed: read what.
+3. If the sample company leaves the table empty, add a row to `ROWS`. If any member may write their own, say so in `MEMBERS`.
+4. A new kind of news (`activity_events`): re-create `activity_event_allowed()`. A new way to settle an invoice other than a receipt: re-create `invoice_settled_minor()`.
+5. A guard's function needs a name no other migration uses. `create or replace` puts a new body in place of the old one without a word; it happened once while building this, and a test caught it.
+
+### What each open part needs
+
+Each was merged onto this one and its own tests run. Whichever merges second adds these.
+
+| Part | Its tests on top of this | To add to the register |
+| --- | --- | --- |
+| 0044a statements | pass | Five new tables. **`statement_lines`, changing `state`, has no guard: it needs one** |
+| 0045 desk targets | pass | `desk_settings`, `desk_targets`, `support_plans`; new lines for `notices`, `tickets`, `ticket_messages` |
+| 0046 settlements | pass | Six new tables; new lines for the journal's two tables and `payment_attempts` |
+| 0049 saved replies, articles | pass | `canned_replies`, `kb_articles`, `kb_article_versions` |
+| 0050 documents | pass | `file_folders`, `file_opens`, `retention_rules`; a new line for `attachments` |
+| 0052 money accounts | pass | A new line for `accounts`: its own guard and this one ask the same |
+| 0053 inbox | all but 4 of 54 | `client_credit_uses`; new lines for `arrivals`, `arrival_allocations`, `client_credits`, `payment_attempts`. The 4 expect the inbox's own words and now get this guard's: still refused |
+| 0059 currencies | pass | `company_currencies`, `fx_rates`; new lines for `money_accounts` (two roles) |
+
+New tables the sample company leaves empty also need a row in `ROWS`. Since the review a line also carries a mark, so a part that changes a guard another table shares gets a new line for that table too: the test prints them all.
+
+### Decided while building
+
+- **A document names its own entry, written now.** The ledger guard holds an entry to its document; the other way round was open, so a bill could be "paid" by last month's rent. Now invoices, credit notes, bills, their payments, top-ups, certificates, receipts, imports and credits are held to theirs.
+- **An invoice's state follows the books**: paid, part paid or credited only as its payments and credit notes add up.
+- **A client's credit** is held to the arrival's own allocation, for its amount, and to its invoice's client. The ledger rule never looked at the credit.
+- **The chart**: only the owner adds to it, and only an account that holds money, because that is the one route there is. Its name can follow the money account's (0052).
+- **Hidden fields (`masked_fields`)**: nothing writes or reads them, so the app's role lost the right to. Whoever builds them gives it back with a guard.
+- **The audit log** is stamped with the person signed in and the database's time. A draft that a repeating invoice makes as someone sets it up or resumes it now carries that person's name; it used to carry nobody's.
+- **A sign-off** can't be added, changed or removed once the books are locked over its month.
+- **An online payment** never begins as succeeded, and becomes so only with the money that arrived. The rows behind it can still be written with no person set, so this waits for separate logins to be complete.
+- **M1**: an invoice, a credit note, a bill or a claim no longer reaches payroll liabilities, stock or goods received not invoiced. A bill from an order may still settle 2005. The four rules of 0029a and the journal's of 0056 are re-created whole, with that one condition added.
+- **An inventory account beside 1200** counts like 1200, in the API and the database: any asset account on the Inventories line.
+
+### Speed
+
+On PostgreSQL 16, two runs each way. Bringing in 5,000 clients: about 220 ms before and 350 after. 5,000 unpaid invoices: 6.3 and 9.3 seconds before, 8.1 and 7.0 after. One invoice through the API: 13 ms before, 12 to 14 after. Only the clients differ by more than the runs do between themselves.
+
+### Tests
+
+`table-guards.test.ts` (8) and `table-guards-forgeries.test.ts` (19). At `32f953c`, before the review, all 17 forgeries' tests there were then failed without `0058`. No existing test was changed. On PostgreSQL 16 set up like production: the migration on a database with 10,000 records, and the 23 race tests.
+
+### Review and fixes
+
+One independent security review of `32f953c` (24 Dec 2026): no Critical, no High, 1 Medium, 3 Low, "may merge, after 78". It found nothing the API allows that now fails. Where the text above says otherwise, this holds.
+
+- **M1, what the register did not notice.** Closed, and every change the reviewer tried is in the test:
+  - a view over a table, with write rights (it writes with its owner's rights, past the guard);
+  - a role that is new, or given the rights of another;
+  - a function with its owner's rights that writes by `MERGE` or by text it runs;
+  - a guard whose grants are swapped or whose limit is loosened, and `app_can` itself;
+  - row-level security switched off or not forced, a policy opened, a trigger with `when (false)` or held to one column.
+- **Beside it, by hand**: people who hold only the grant for adding, or only the one for changing, in each table with the plain rule.
+- **L1.** News on Home is about something the company has, of the kind it tells of. The figures in it are still its writer's.
+- **Sessions.** The role that signs people in can only end a session or note its last use. It could move one to another person.
+- **L2 and L3** change no behaviour: see Still to do.
+
+### For Ian
+
+- **Nothing to decide.** Where the app had no way to write something, no rule was invented: the right was taken away (hidden fields, and changing an account's type, line or whether it is in use).
+
+### Not verified
+
+- PostgreSQL 17. GitHub's CI had no minutes.
+- The open parts were merged by git alone, taking their side where both changed a line, and only their own new test files were run.
+
+### Still to do
+
+- **Reads.** Any member can read by SQL much that the API hides from them. The other half of this audit.
+- **Separate database logins (L9, a go-live requirement).** Until then the person is a setting that SQL on the API's login can choose, and the work done with no person is open to it.
+- **What was written before the upgrade stays** (L2): client links longer than 180 days, accounts added or renamed, sign-offs and audit lines in another's name. Before go-live, on any database that was in use before `0058`, list them for Ian to read. (Invitations are different: `0057` calls the forged ones off.)
+- **With no person set, three things are still let in** (L3), until separate logins: a "paid" line on any invoice's timeline, an audit line in nobody's name, and, by the joining role, a "team.joined" line about any active member.
+- A guard's line names its grants together, not command by command. The mark, the half-a-grant test and the probes stand in for that.
+- What an audit line says is its writer's: any member can write one about anything, in their own name.
+- A guard asks the grant and the name. It does not repeat every check the API makes on a record's contents (L7).
+- The owner's removal of the brand manager, and the partner's invitations while goods are off: see "The invitation guard".
