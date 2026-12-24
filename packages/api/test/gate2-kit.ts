@@ -57,9 +57,19 @@ export class Client {
   put = (url: string, body: unknown = {}) => this.req('PUT', url, body);
 }
 
-export async function makeKit(startMs: number, overrides: Partial<Deps> = {}): Promise<Kit> {
+/**
+ * `ordinaryOwner`: run the migrations as production does, as axyon_owner, a role that is no
+ * superuser. The SECURITY DEFINER functions then run under row-level security like anyone else, so a
+ * policy they lack shows up here and not first in production.
+ */
+export async function makeKit(startMs: number, overrides: Partial<Deps> = {}, opts: { ordinaryOwner?: boolean } = {}): Promise<Kit> {
   const pg = new PGlite();
+  if (opts.ordinaryOwner) {
+    await pg.exec(`create role axyon_owner nosuperuser nocreatedb nocreaterole nobypassrls; create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin;
+                   create role axyon_public nologin; create role axyon_worker nologin; alter schema public owner to axyon_owner; set role axyon_owner;`);
+  }
   for (const m of migrations()) await pg.exec(m.sql);
+  await pg.exec('reset role');
   const clock = { ms: startMs };
   const jobs: (() => Promise<void>)[] = [];
   const fake: Kit['fake'] = { paystack: new Map(), paystackDown: null, stk: [], query: '0', asked: [] };

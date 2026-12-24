@@ -323,6 +323,10 @@ describe('the access matrix', () => {
     // with the invoices; codes on services are kept with invoices:edit; sending and the manual number need invoices:create.
     ['GET', '/settings/etims', 'owner'], ['PUT', '/settings/etims', 'owner', { mode: 'unknown' }], ['PUT', '/settings/etims/key', 'owner', {}],
     ['POST', '/settings/etims/initialise', 'owner', {}], ['POST', '/settings/etims/test', 'owner', {}],
+    // Settings › Email and its log are the owner's; a notice is the member's own (services/messages.ts, notices.ts).
+    ['GET', '/settings/email', 'owner'], ['PUT', '/settings/email', 'owner', { mode: 'unknown' }], ['POST', '/settings/email/test', 'owner', {}],
+    ['GET', '/settings/email/messages', 'owner'], ['POST', `/settings/email/messages/${X}/send`, 'owner', {}], ['POST', `/settings/email/messages/${X}/cancel`, 'owner', {}],
+    ['POST', `/notices/${X}/read`, 'member', {}],
     ['GET', '/etims/codes', 'invoices:view'], ['GET', '/etims/item-classes?q=software', 'invoices:view'],
     ['POST', '/etims/codes/refresh', (r) => r.isOwner || has(r, 'invoices:edit')],
     ['PUT', `/catalogue/${X}/etims`, 'invoices:edit', {}], ['POST', `/catalogue/${X}/etims/register`, 'invoices:edit'],
@@ -433,7 +437,7 @@ describe('the access matrix', () => {
     monthEnd: ['GET', '/month-end/2026-11'], journals: ['GET', '/journals/requests'], newJournal: ['POST', '/journals', {}],
     settingsSecurity: null, settingsKeyboard: null, settingsCompany: ['GET', '/settings/company'], settingsLook: ['GET', '/settings/look'],
     settingsTeam: ['GET', '/team'], settingsRoles: ['GET', '/roles'], settingsLimits: ['GET', '/approval-limits'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
-    settingsPayments: ['GET', '/settings/payments'], settingsEtims: ['GET', '/settings/etims'], etimsQueue: ['GET', '/etims/submissions'],
+    settingsPayments: ['GET', '/settings/payments'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], etimsQueue: ['GET', '/etims/submissions'],
     purchaseOrders: ['GET', '/purchase-orders'], newPurchaseOrder: ['POST', '/purchase-orders', {}], stock: ['GET', '/stock/items'],
     newStockItem: ['POST', '/stock/items', {}], stockReceive: ['GET', '/stock/receiving'], stockCounts: ['GET', '/stock/counts'],
     stockMovements: ['GET', '/stock/movements'], stockLocations: ['GET', '/stock/locations'],

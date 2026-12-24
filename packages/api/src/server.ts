@@ -98,7 +98,8 @@ if (checked) {
 const trust = process.env.AXYON_TRUST_PROXY;
 // Read before the database is touched: a missing or malformed key stops the server here.
 const box = SecretBox.fromBase64(process.env.AXYON_SECRET_KEY);
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 20, application_name: 'axyon-api' });
+// A connection that can't be had in ten seconds is an error to report, never a request that hangs.
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 20, connectionTimeoutMillis: 10_000, application_name: 'axyon-api' });
 // An idle connection that drops (database restart) must not take the process down with it.
 pool.on('error', (err) => console.error('Database connection lost:', err.message));
 const db = pgDatabase(pool);
