@@ -106,6 +106,7 @@ const REFUSED: Partial<Record<PageKey, [title: string, cannot: string]>> = {
   newRequest: ['New request', 'raise requests'],
   invoices: ['Invoices', 'see invoices'], newInvoice: ['New invoice', 'make invoices'], services: ['Services', 'see the services list'],
   quotes: ['Quotes', 'see quotes'], newQuote: ['New quote', 'make quotes'], moneyIn: ['Money in', 'see money received'],
+  payouts: ['Paystack payouts', 'see money received'],
   statements: ['Statements', 'see bank and M-Pesa statements'], importStatement: ['Import a statement', 'import statements'],
   recurring: ['Repeating invoices', 'see repeating invoices'], etimsQueue: ['eTIMS', 'see what is sent to KRA'],
   bills: ['Bills', 'see bills'], newBill: ['Record a bill', 'record bills'], suppliers: ['Suppliers', 'see suppliers'],

@@ -25,12 +25,12 @@ describe('which payments a payout holds', () => {
 describe('the words', () => {
   it('say what Paystack holds, and stop naming a day once it has passed', () => {
     expect(holdingWords({ count: 0, amount: 0, expectedBy: null }, '2026-12-10')).toBe('Paystack holds nothing for you right now.');
-    expect(holdingWords({ count: 2, amount: 11_430_400, expectedBy: '2026-12-14' }, '2026-12-10')).toMatch(/^Paystack holds KES 114,304(\.00)? from 2 payments, usually in your account by Mon,? 14 Dec\.$/);
+    expect(holdingWords({ count: 2, amount: 11_430_400, expectedBy: '2026-12-14' }, '2026-12-10')).toMatch(/^Paystack holds KES\u00a0114,304(\.00)? from 2 payments, usually in your account by Mon,? 14 Dec\.$/);
     expect(holdingWords({ count: 1, amount: 100, expectedBy: '2026-12-14' }, '2026-12-15')).not.toMatch(/Dec/);
   });
   it('of a dispute say who must answer and by when', () => {
     const d: PayoutDispute = { id: '1', amount: 5_800_000, currency: 'KES', waitingForYou: true, dueAt: '2026-12-24T09:00:00Z', openedAt: '2026-12-23T17:00:00Z', reference: null, paidOn: '2026-12-03', receiptId: null, client: null };
-    expect(disputeWords(d).what).toMatch(/^A client’s bank is disputing KES 58,000(\.00)? paid on 3 Dec 2026\.$/);
+    expect(disputeWords(d).what).toMatch(/^A client’s bank is disputing KES\u00a058,000(\.00)? paid on 3 Dec 2026\.$/);
     expect(disputeWords(d).next).toMatch(/^Answer it in Paystack by Thu,? 24 Dec.* 12:00/);
     expect(disputeWords({ ...d, dueAt: null }).next).toMatch(/16 hours/);
     expect(disputeWords({ ...d, waitingForYou: false }).next).toMatch(/nothing to do/);
@@ -63,7 +63,7 @@ describe('a payout recorded by hand', () => {
     const h: PayoutRow = { ...p('309', '2026-12-09', 5_900, 'held'), reason: 'hand_differs', like, differs: ['reference', 'amount', 'date', 'account'] };
     const w = payoutWords(h, list)!;
     expect(w.what).toMatch(/Faith recorded by hand on 8 Dec 2026/);
-    expect(w.next).toMatch(/^Paystack’s number is 309, not H1; Paystack paid out KES 59(\.00)?, not KES 59\.10; Paystack dates it 9 Dec 2026, not 8 Dec 2026; and Paystack pays into Bank, and it was recorded into M-Pesa\.$/);
+    expect(w.next).toMatch(/^Paystack’s number is 309, not H1; Paystack paid out KES\u00a059(\.00)?, not KES\u00a059\.10; Paystack dates it 9 Dec 2026, not 8 Dec 2026; and Paystack pays into Bank, and it was recorded into M-Pesa\.$/);
     expect(payoutWords({ ...h, differs: ['account'] }, { ...list, payoutAccount: null })!.next).toMatch(/owner hasn’t said/);
     expect(payoutWords({ ...h, reason: null, word: { kind: 'same', note: 'Same money', by: 'Ian', on: '2026-12-10' } }, list)).toEqual({ what: 'Ian marked it as the same payout as the one recorded by hand on 10 Dec 2026.', next: '“Same money”' });
   });
