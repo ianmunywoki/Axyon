@@ -3,10 +3,10 @@
 -- database). `packages/api/test/table-guards.test.ts` is the register: it lists every table and
 -- every command each role of the app holds, what covers it, and fails when one has no cover.
 --
--- Until now about thirty tables had only the company check, so any member could write them by SQL
--- as the app's own role: an Employee renamed account 2150 and switched it off, which can stop
--- payroll; recorded a supplier's bill as paid; changed the company's KRA PIN; made a public link to an invoice; signed off
--- a month in someone else's name. The API never allowed any of it.
+-- Until now 31 tables let someone with no grants at all write them, by SQL as the app's own role
+-- (the register's probes, run without this file). An Employee could rename account 2150 and switch it
+-- off, which can stop payroll; change the company's KRA PIN; make a public link to an invoice; mark an
+-- online payment as succeeded; sign off a month in someone else's name. The API never allowed any of it.
 --
 --   1. ACCOUNTS AND WHAT ELSE CHANGES THE MEANING OF THINGS: the chart, hidden fields, client links,
 --      the company's details.
