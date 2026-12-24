@@ -2697,3 +2697,80 @@ For the accountant, through Ian: whether any of Paystack's fee carries VAT or ex
 - **G2-03**: charges Axyon did not start become arrivals; until then a payout that holds one waits. Showing "last ran" for this job in the go-live checklist.
 - The cash flow report puts Paystack's fee under transfers between accounts, where `settlement` was filed before this part.
 - L9 (one login for every database role) applies here too: what Paystack reported is known by there being no person set.
+## 2026-12-24 · SD-3 saved replies and help articles
+
+Part SD-3 of the Help desk (design, section 4). Branch `axyon/desk-knowledge`, migration `0049_desk_knowledge.sql`. On screen a canned reply is a "saved reply".
+
+### What was built
+
+- **Saved replies.** One's own, or shared with everyone who answers requests. Picked in the reply box on a request, changed as the writer likes, then sent. Never in a staff note.
+- **Help articles**, for staff or for clients: write, save versions, publish, take down, archive, bring back. An article is read on its own page.
+- **Pages**: Help desk › Help articles (with the picture, Reads), an article, New article, and Saved replies. Tabs join them to Requests. All are in the command bar.
+- **Sample data**: seven articles and four saved replies, added once.
+
+| Table | What the app role may do |
+| --- | --- |
+| `canned_replies` | Read one's own and the shared ones. Insert in one's own name. Update title, text, `shared` and `archived_at` |
+| `kb_articles` | Read what is published with `desk:view`; drafts and archived ones with `desk:edit` or `desk:approve`. Update audience, status and the version shown |
+| `kb_article_versions` | Read the published version, or every version with `desk:edit` or `desk:approve`. Insert. **No update and no delete** |
+| `kb_article_reads` | Read. Written only by `count_article_read` |
+
+| Route (under `/v1/companies/:companyId/desk`) | Check |
+| --- | --- |
+| `GET /canned`, `PUT /canned/:id`, `POST /canned/:id/archive` | `desk:create` or `desk:edit`; a shared one is changed with `desk:edit` |
+| `POST /canned` | `desk:create`, and `desk:edit` to share it |
+| `GET /requests/:id/canned/:id` (filled in) | `desk:create`, on a request one can see |
+| `GET /articles`, `GET /articles/:id`, `POST /articles/:id/read` | `desk:view` |
+| `POST /articles`, `POST /articles/:id/versions`, `PUT /articles/:id/audience` | `desk:edit` |
+| `POST /articles/:id/publish` | for clients `desk:approve`, for staff `desk:edit` |
+| `GET /articles/:id/versions/:id`, `POST /articles/:id/status` | `desk:edit` or `desk:approve` |
+
+No role's grants change: 0044 gave the `desk` grants already.
+
+### What was decided
+
+- **The title and category belong to the version, not the article** (section 4.2 puts them on the article). Otherwise someone who may not publish to clients could change what clients read, by changing a title.
+- **Publishing names the version that was read.** A newer version saved a moment later stays unpublished. The permission goes by the audience the person was shown; if that has changed, nothing is published.
+- **Who an article is for changes only while it is a draft.** So a published staff article can't become a client one without someone publishing it to clients.
+- **Whoever may write or publish may take an article down.** Taking wrong words away should be quick.
+- **Two writers at once**: the second to save is told, and nothing is written over.
+- **A shared reply stays shared.** Its writer can't take it from the others; someone with `desk:edit` can remove it.
+- **An article's text is a small set of marks**: headings, lists, steps, bold, italic, code, and `https://` links. The web app turns them into React elements; HTML is shown as the characters typed. Every link shows the site it really opens after its words, as in "our site (radd.co.ke)", unless the words are exactly the address. **No pictures yet**: files hang on eleven kinds of record, and an article isn't one.
+- **Three names are filled in, on the server**: `{{client.name}}`, `{{ticket.number}}`, `{{my.name}}`. Any other double curly brackets are refused by the API and the database. A name there is none of stays marked, and neither the reply box nor the API sends it.
+- **Opens are counted by day, never by person.** The picture shows 13 weeks (91 days) where section 4.6 says 90 days, so that every bar is a whole week. The design's `opens` column is this table's sum.
+- **Limits**, in the API and the database: 200 saved replies for each person (1,000 ever made, counting removed ones, which are kept), 60 versions an hour. In the API: 30 counted opens a minute.
+- **The guards name their search path**, so a temporary table can't stand in for a real one (review of SD-1, L1).
+- `textParts` (`lib/desk.ts`) finds the end of an address by counting back, not by a pattern that slowed sharply on a long run of dots.
+
+### Tests
+
+New: `desk-knowledge.test.ts` (24: each rule through the API and, as the app role, by plain SQL; another company; drafts looked for in every answer a reader gets) and the web's `article.test.ts` (9: the marks, HTML that stays text, links, fifty thousand awkward characters). Extended: the access matrix (every new route and page) and `sample-data.test.ts`. 1,566 passed before, 1,596 at the review and three more since, with 16 race tests skipped here as before (they need PostgreSQL). Typecheck, the full suite, the build and gitleaks ran on the build machine, because GitHub Actions had no minutes left on 24 Dec.
+
+### Review and fixes
+
+One independent review of `6f61afe` (24 Dec 2026): Critical 0, High 0, Medium 0, Low 4, "fit to merge". All four are fixed on the branch, 0049 included (not merged yet), each with a test:
+
+- **Low 1.** A link's words could still name another site ("radd.co.ke.", "Sign in at https://radd.co.ke"). A rule that looked for addresses in the words was tried, and invisible characters got past it (fix check at `817e29b`), so the words are no longer judged at all: the real site always shows, in plain letters (`xn--…` for other alphabets).
+- **Low 2.** The API refuses a reply with a name still to be filled in.
+- **Low 3.** Removed saved replies count toward a limit of 1,000 made by one person.
+- **Low 4.** An article and its versions are read in one statement, so a reader gets a whole answer while someone publishes. The test reproduces the fault on the old code.
+
+### For Ian
+
+- **One person can write an article for clients and publish it**, if their role has both grants. The design has this as a pair to watch, not one to stop, and both names are kept on every version. Recommended: keep while the team is small.
+- **Clients can't read any article yet.** That needs their sign-in (PT-2). The article page says so.
+- **An Employee who is given a request has no saved replies or articles**, because both follow the help desk's grants. Say if they should.
+
+### Not verified
+
+- The pages were opened in Chrome only, at 1440 and 390 wide, on sample data. Not in Safari, Firefox or on a real phone.
+- PostgreSQL 17 has not run this. The tests ran on PGlite, with the migrations applied by an ordinary role as in production. Two people saving at the same moment is guarded by locks but has no race test.
+- The fixes made after the review have not been reviewed.
+
+### Still to do
+
+- **PT-2**: clients read articles that are published and for clients, through the portal's own function, which must read the published version alone.
+- A limit on how many articles a company keeps. Today only the 60 versions an hour hold them back.
+- Pictures in articles, from Axyon's own files. Finding an article by the words inside it, and from the command bar's search. Putting a link to an article into a reply.
+- A race test on PostgreSQL for version numbers and the two limits.
+- Seen, older than this part: on a phone, a page with almost nothing on it stretches the top bar (`.shell` in `globals.css`).

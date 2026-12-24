@@ -31,6 +31,7 @@ import { registerRecurringAndMonthEnd } from './routes/recurring-month-end.js';
 import { registerConnectionRoutes } from './routes/connections.js';
 import { registerContactRoutes } from './routes/contacts.js';
 import { registerDeskRoutes } from './routes/desk.js';
+import { registerDeskKnowledgeRoutes } from './routes/desk-knowledge.js';
 import { registerAttachmentRoutes } from './routes/attachments.js';
 import { registerRoleRoutes } from './routes/roles.js';
 import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
@@ -81,6 +82,8 @@ export const REPORTS_PER_MINUTE = 60;
 export const UPLOADS_PER_MINUTE = 10;
 /** Replies and notes one person may write at the help desk in a minute, per company. */
 export const DESK_MESSAGES_PER_MINUTE = 20;
+/** Help articles one person may open in a minute and have counted, in each company. */
+export const ARTICLE_READS_PER_MINUTE = 30;
 
 /** Times one person may save the email settings or send themselves a test in a minute, the two together and across every company: each asks a name server, and a test a mail server. */
 export const MAIL_CHECKS_PER_MINUTE = 10;
@@ -94,7 +97,7 @@ const companyKey = (companyId: string) => (UUID.test(companyId) ? companyId.toLo
 
 /**
  * Which per-person limit a request counts against, from the route it matched (never the address as
- * typed): every upload, every report, the glimpse on its own, help desk messages, and the email settings. Null for everything else.
+ * typed): every upload, every report, the glimpse on its own, help desk messages, help articles opened, and the email settings. Null for everything else.
  */
 function personLimit(method: string, route: string | undefined): { family: string; limit: number; message: string; everyCompany?: boolean } | null {
   if (!route?.startsWith(`${COMPANY_ROUTE}/`)) return null;
@@ -103,6 +106,9 @@ function personLimit(method: string, route: string | undefined): { family: strin
   }
   if (method === 'POST' && route === `${COMPANY_ROUTE}/desk/requests/:requestId/messages`) {
     return { family: 'dm', limit: DESK_MESSAGES_PER_MINUTE, message: 'That’s a lot of messages in one minute. Wait a minute and try again.' };
+  }
+  if (method === 'POST' && route === `${COMPANY_ROUTE}/desk/articles/:articleId/read`) {
+    return { family: 'ar', limit: ARTICLE_READS_PER_MINUTE, message: 'That’s a lot of articles in one minute. Wait a minute and try again.' };
   }
   // Only the company's owner gets further, so a limit on the person is a limit on the company too.
   if ((method === 'PUT' && route === `${COMPANY_ROUTE}/settings/email`) || (method === 'POST' && route === `${COMPANY_ROUTE}/settings/email/test`)) {
@@ -937,6 +943,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   registerContactRoutes(app, deps, inCompany);
   // The help desk (routes/desk.ts).
   registerDeskRoutes(app, deps, inCompany);
+  registerDeskKnowledgeRoutes(app, inCompany);
   registerRoleRoutes(app, deps, inCompany);
   registerPayrollSettingsRoutes(app, deps, inCompany);
   // eTIMS through KRA (routes/etims.ts).
