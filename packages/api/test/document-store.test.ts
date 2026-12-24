@@ -638,6 +638,12 @@ describe('after the security review of ae2abd1', () => {
     expect(code(await who.Accountant!.c.post(`${base}/file-folders`, { on: 'quote', id: q1, name: 'One more' }))).toEqual([409, 'TOO_MANY_FOLDERS']);
     // The function that counts reads past the policies: for the app alone.
     expect((await kit.pg.query(`select r.rolname from pg_roles r where r.rolname like 'axyon_%' and r.rolname <> 'axyon_owner' and has_function_privilege(r.oid, 'folder_ceiling(file_folders)', 'execute')`)).rows).toEqual([{ rolname: 'axyon_app' }]);
+    // And it answers about the caller's own folder only: not another company's record or people, nor a colleague's day (review, N1).
+    const asks = async (user: string, company: string, by: string, q: string) => asApp(kit, company, user, async (query) =>
+      (await query(`select folder_ceiling(jsonb_populate_record(null::file_folders, jsonb_build_object('company_id', $1::text, 'quote_id', $2::text, 'created_by', $3::text, 'in_library', false))) as c`, [A.companyId, q, by])).rows[0].c);
+    expect(await asks(b.id, A.companyId, b.id, q1)).toBe('record');
+    expect(await asks(b.id, A.companyId, b.id, q2)).toBe('person');
+    expect([await asks(B.userId, B.companyId, b.id, q1), await asks(B.userId, B.companyId, B.userId, q1), await asks(who.Viewer!.id, A.companyId, b.id, q2)]).toEqual([null, null, null]);
     // Elsewhere, the person has had their day's worth, whatever time they say it is.
     const late = await sql(b.id, `insert into file_folders (id, company_id, quote_id, name, created_by, created_at) values (gen_random_uuid(), $1, $2, 'Next', $3, now() - interval '9 days')`, [A.companyId, q2, b.id]);
     expect(late?.message).toMatch(/in a day/);
