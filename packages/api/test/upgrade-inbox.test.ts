@@ -46,9 +46,9 @@ async function before() {
   const o = await onboard({ app, clock, pg } as unknown as Kit, 'ian@held.co.ke', 'Held Ltd');
   const clientId = (await o.c.post(`${o.base}/clients`, { name: 'Jaribio Clinic', kraPin: 'P051400012B' })).body.id;
   // Today's API writes a line's foreign amount (0059), which this older database has no place for: lent for the one invoice.
-  await pg.exec(`alter table journal_lines add column fx_currency char(3), add column fx_amount_minor bigint`);
+  await pg.exec(`alter table journal_lines add column fx_currency char(3), add column fx_amount_minor bigint; alter table journal_entries add column fx_value_reason text`);
   const inv = (await o.c.post(`${o.base}/invoices`, { clientId, issueDate: '2026-12-01', termsDays: 14, lines: [{ description: 'Support', quantity: 1, rate: 100_000, vat: 'standard', account: '4010' }] })).body;
-  await pg.exec(`alter table journal_lines drop column fx_currency, drop column fx_amount_minor`);
+  await pg.exec(`alter table journal_lines drop column fx_currency, drop column fx_amount_minor; alter table journal_entries drop column fx_value_reason`);
   // A payment typed by hand under the old rules, holding the code one of the held ones came with.
   const mpesa = (await pg.query<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'mpesa'`, [o.companyId])).rows[0]!.id;
   const hand = randomUUID();

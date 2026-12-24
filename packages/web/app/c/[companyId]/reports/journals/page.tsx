@@ -115,7 +115,7 @@ function Journals() {
           {own.items.map((e) => (
             <article key={e.id} className="card stack" style={{ gap: 6 }}>
               <div><b>{e.memo}</b><div className="small muted">{shortDate(e.date)} · posted by {e.by}</div></div>
-              {e.lines.map((l, i) => <div key={i} className="small figure"><span className="code">{l.account}</span> {l.name}: {l.kes < 0 ? 'out ' : ''}{formatMoney(l.dollars, 'USD')} at KES {l.rate} to the dollar</div>)}
+              {e.lines.map((l, i) => <div key={i} className="small figure"><span className="code">{l.account}</span> {l.name}: {l.kes < 0 ? 'out ' : ''}{formatMoney(l.dollars, 'USD')} at KES&nbsp;{l.rate} to the dollar</div>)}
               <p className="small" style={{ margin: 0, overflowWrap: 'anywhere' }}>{e.reason}</p>
             </article>
           ))}
