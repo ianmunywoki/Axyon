@@ -39,3 +39,11 @@ export function fxBeyond(value: bigint, ref: bigint, percent: number): boolean {
 /** The same for a line: are its KES cents more than `percent` away from its foreign cents at a rate? */
 export const kesBeyond = (kes: Minor, foreign: Minor, rate: string, percent: number): boolean =>
   fxBeyond(BigInt(kes) * MILLION, BigInt(foreign) * rateMillionths(rate), percent);
+
+/** The KES for one unit that a line's two amounts imply, to so many decimals, half up. For reading: nothing is worked out from it. */
+export function impliedRate(kes: Minor, foreign: Minor, decimals = 4): string {
+  if (foreign <= 0) return '';
+  const scale = BigInt(10) ** BigInt(decimals);
+  const v = (BigInt(kes) * scale * BigInt(2) + BigInt(foreign)) / (BigInt(2) * BigInt(foreign));
+  return `${v / scale}.${String(v % scale).padStart(decimals, '0')}`;
+}

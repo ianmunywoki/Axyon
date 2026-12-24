@@ -1,4 +1,4 @@
-import { fxBeyond, LedgerError, rateMillionths, toKes, type LineInput } from '@axyon/ledger';
+import { fxBeyond, impliedRate, LedgerError, rateMillionths, toKes, type LineInput } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
@@ -290,11 +290,16 @@ export async function foreignBalances(sql: Sql, actor: Actor, code: string) {
 export const accountIsUsd = (name: string) =>
   conflict('ACCOUNT_IS_USD', `${name} holds US dollars. Recording dollars here comes in a later step. Nothing was recorded.`);
 
+/** Dollars a journal posts at a value of their own: why, and the rate its lines imply beside the day's. Kept in the audit log. */
+export interface OwnValue { reason: string; dayRate: { date: string; rate: string } | null; lines: { account: string; dollars: number; kes: number; rate: string }[] }
+
 /**
  * What a manual journal must keep about foreign amounts, in words: the database holds the same rules
- * (journal_fx_rule_journal). `straight`: the owner posts it at once, so what the dollars are carried at is theirs to say.
+ * (journal_fx_rule_journal). `straight`: the owner posts it at once. Only then may dollars the company
+ * already held go in at another value than the day's, against opening balance equity or its own KES money
+ * accounts, with a reason. Answers that reason when it is needed, and null when the day's rate is kept.
  */
-export async function assertJournalForeign(sql: Sql, date: string, lines: LineInput[], straight: boolean): Promise<void> {
+export async function assertJournalForeign(sql: Sql, date: string, lines: LineInput[], straight: boolean, why?: unknown): Promise<OwnValue | null> {
   const { rows } = await sql.query<{ code: string; name: string; archived: boolean }>(
     `select ledger_account as code, name, archived_at is not null as archived from money_accounts where currency <> 'KES' and ledger_account = any($1::text[])`, [lines.map((l) => l.account)]);
   const foreign = new Map(rows.map((r) => [r.code, r]));
@@ -305,7 +310,7 @@ export async function assertJournalForeign(sql: Sql, date: string, lines: LineIn
     if (a?.archived) throw conflict('ACCOUNT_ARCHIVED', `${a.name} is archived, so nothing can go through it. Nothing was recorded.`);
   }
   const used = lines.filter((l) => l.fx);
-  if (used.length === 0) return;
+  if (used.length === 0) return null;
   if (!(await currencyOn(sql))) throw conflict('CURRENCY_OFF', 'US dollars are off. The company’s owner switches them on in Settings › Currencies. Nothing was recorded.');
   for (const code of new Set(used.map((l) => l.account))) {
     const mine = used.filter((l) => l.account === code);
@@ -314,14 +319,41 @@ export async function assertJournalForeign(sql: Sql, date: string, lines: LineIn
   if (used.some((l) => l.debit) && used.some((l) => l.credit) && used.reduce((t, l) => t + (l.debit ? 1 : -1) * l.fx!.amount, 0) !== 0) {
     throw unprocessable('DOLLARS_DIFFER', 'The dollars that leave one account must be the dollars that reach the other.');
   }
-  if (straight) return;
   const rate = await rateFor(sql, date);
-  if (!rate) throw unprocessable('RATE_NEEDED', `There is no rate for ${dayWords(date)}, or the five days before it. Enter the day’s rate first, in Settings › Currencies.`);
-  const off = used.find((l) => Math.abs((l.debit || l.credit)! - toKes(l.fx!.amount, rate.rate)) > 1);
-  if (off) {
+  const off = used.find((l) => !rate || Math.abs((l.debit || l.credit)! - toKes(l.fx!.amount, rate.rate)) > 1);
+  if (!off) return null;
+  if (!straight) {
+    if (!rate) throw unprocessable('RATE_NEEDED', `There is no rate for ${dayWords(date)}, or the five days before it. Enter the day’s rate first, in Settings › Currencies.`);
     const kes = (toKes(off.fx!.amount, rate.rate) / 100).toLocaleString('en-KE', { minimumFractionDigits: 2 });
     throw unprocessable('NOT_AT_RATE', `The shillings on account ${off.account} are not its dollars at ${shown(rate.rate)}, the rate on ${dayWords(rate.date)}: they would be KES ${kes}. Only the company’s owner posts dollars at another value.`);
   }
+  const { rows: kesAccounts } = await sql.query<{ code: string }>(`select ledger_account as code from money_accounts where currency = 'KES'`);
+  const allowed = new Set(['3400', ...kesAccounts.map((k) => k.code)]);
+  const others = lines.filter((l) => !l.fx);
+  const stray = others.find((l) => !allowed.has(l.account));
+  if (stray || others.length === 0) {
+    throw unprocessable('NOT_AT_RATE', `${rate ? `The dollars here are not at ${shown(rate.rate)}, the rate on ${dayWords(rate.date)}` : `There is no rate for ${dayWords(date)}`}. Another value is only for dollars you already held: against opening balance equity (3400) or one of your shilling accounts${stray ? `, not account ${stray.account}` : ''}. Otherwise use the day’s rate.`);
+  }
+  const reason = optionalText(why, 300, 'The reason');
+  if (!reason || reason.length < 10 || /[\u0000-\u001f\u007f-\u009f]/.test(reason) || HIDDEN.test(reason)) {
+    throw unprocessable('VALUE_REASON', 'These dollars are not at the day’s rate. Say why, in at least 10 plain characters: it stays with the entry for good.');
+  }
+  return {
+    reason, dayRate: rate ? { date: rate.date, rate: rate.rate } : null,
+    lines: used.map((l) => ({ account: l.account, dollars: l.fx!.amount, kes: (l.debit || l.credit)!, rate: impliedRate((l.debit || l.credit)!, l.fx!.amount, 6) })),
+  };
+}
+
+/** Journals posted with dollars at a value of their own, newest first, with why. For whoever sees journals. */
+export async function ownValueJournals(sql: Sql, actor: Actor, code: string) {
+  if (!actor.can('journals', 'view')) throw forbidden('Your role does not allow you to view journals. Ask your company admin.');
+  known(code);
+  const { rows } = await sql.query<{ id: string; date: string; memo: string; reason: string; by: string; lines: { account: string; name: string; dollars: number; kes: number }[] }>(
+    `select e.id, e.entry_date::text as date, e.memo, e.fx_value_reason as reason, coalesce(u.display_name, 'Someone who has left') as by,
+            (select jsonb_agg(jsonb_build_object('account', l.account_code, 'name', a.name, 'dollars', l.fx_amount_minor, 'kes', l.debit_minor - l.credit_minor) order by l.line_no)
+               from journal_lines l join accounts a on a.company_id = l.company_id and a.code = l.account_code where l.entry_id = e.id and l.fx_currency = $1) as lines
+       from journal_entries e left join users u on u.id = e.prepared_by where e.fx_value_reason is not null order by e.entry_date desc, e.seq desc limit 100`, [CURRENCY]);
+  return { items: rows.map((r) => ({ ...r, lines: r.lines.map((l) => ({ ...l, rate: impliedRate(Math.abs(l.kes), l.dollars) })) })) };
 }
 
 /**

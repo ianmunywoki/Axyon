@@ -484,6 +484,8 @@ export interface AccountTransactions {
   closing: number;
   transactions: {
     entryId: string; seq: number; date: string; memo: string; entryMemo: string; source: string; adjusting: boolean;
+    /** Why the entry's dollars are not at the day's rate. */
+    valueReason?: string;
     invoice: { id: string; number: string } | null; client: { code: string; name: string } | null; division: string | null;
     debit: number; credit: number; balance: number;
   }[];

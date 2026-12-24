@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { tooMany } from '../errors.js';
-import { enterRate, foreignBalances, listCurrencies, listRates, setCurrency, switchOff } from '../services/fx.js';
+import { enterRate, foreignBalances, listCurrencies, listRates, ownValueJournals, setCurrency, switchOff } from '../services/fx.js';
 import type { Actor } from '../services/permissions.js';
 
 type InCompany = <T>(req: FastifyRequest, fn: (sql: Sql, actor: Actor) => Promise<T>) => Promise<T>;
@@ -33,5 +33,6 @@ export function registerFxRoutes(app: FastifyInstance, deps: Deps, inCompany: In
     const r = await inCompany(req, (sql, actor) => enterRate(sql, deps, actor, code(req), body(req)));
     return reply.status(r.entered ? 201 : 200).send(r);
   });
+  app.get(`${one}/own-value-journals`, async (req) => inCompany(req, (sql, actor) => ownValueJournals(sql, actor, code(req))));
   app.get(`${one}/balances`, async (req) => inCompany(req, (sql, actor) => foreignBalances(sql, actor, code(req))));
 }

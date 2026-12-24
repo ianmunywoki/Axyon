@@ -90,12 +90,12 @@ describe.skipIf(!RACE_PG_URL)('currencies with two sessions at once, on PostgreS
   const account = (c: pg.PoolClient, code: string, name = code) =>
     c.query(`insert into money_accounts (company_id, kind, name, ledger_account, currency, created_by, updated_by) values ($1, 'bank', $2, $3, 'USD', $4, $4)`, [companyId, name, code, owner]);
   const chart = (code: string) => db.pool.query(`insert into accounts (company_id, code, name, type, statement_line) values ($1, $2, $2, 'asset', 'Cash and cash equivalents') on conflict do nothing`, [companyId, code]);
-  /** A journal by the owner: `dollars` null writes the line without any. */
+  /** A journal by the owner, at 129.80, the day's rate once X1 has run: `dollars` null writes the line without any. */
   async function journal(c: pg.PoolClient, code: string, dollars: number | null) {
     const e = randomUUID();
     await c.query(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by) values ($1, $2, $3, $4, 'by hand', 'journal', $5, $6)`, [e, companyId, ++seq, TODAY, e, owner]);
-    await c.query(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, fx_currency, fx_amount_minor) values ($1, $2, 1, $3, 12900, $4, $5)`, [companyId, e, code, dollars === null ? null : 'USD', dollars]);
-    await c.query(`insert into journal_lines (company_id, entry_id, line_no, account_code, credit_minor) values ($1, $2, 2, '3400', 12900)`, [companyId, e]);
+    await c.query(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, fx_currency, fx_amount_minor) values ($1, $2, 1, $3, 12980, $4, $5)`, [companyId, e, code, dollars === null ? null : 'USD', dollars]);
+    await c.query(`insert into journal_lines (company_id, entry_id, line_no, account_code, credit_minor) values ($1, $2, 2, '3400', 12980)`, [companyId, e]);
   }
 
   it('should 11: the guards wait for lockCompany, and it for them: one key', async () => {

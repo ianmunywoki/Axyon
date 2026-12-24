@@ -446,6 +446,12 @@ alter table journal_lines add constraint journal_lines_fx_whole check ((fx_curre
 alter table journal_lines add constraint journal_lines_fx_known check (fx_currency is null or fx_currency = 'USD');
 alter table journal_lines add constraint journal_lines_fx_amount check (fx_amount_minor is null or fx_amount_minor between 0 and 1000000000000);
 
+-- Why a journal's dollars are at a value of their own and not the day's (fix check of pull request 79, N1).
+-- Kept on the entry, which never changes, and read wherever the entry is.
+alter table journal_entries add column fx_value_reason text;
+alter table journal_entries add constraint journal_entries_fx_value_reason check (fx_value_reason is null
+  or (source_type = 'journal' and length(btrim(fx_value_reason)) >= 10 and length(fx_value_reason) <= 300 and fx_value_reason !~ '[[:cntrl:]]' and not has_hidden_characters(fx_value_reason)));
+
 -- For every role. A foreign account's line always says how many dollars, archived or not; receivables
 -- and payables may (FX-2); nothing else does. It fails closed: a writer who can't see the company's
 -- money accounts is refused, not taken to be writing to an ordinary account.
@@ -513,9 +519,12 @@ create constraint trigger journal_lines_source_guard_fx after insert on journal_
 /**
  * `journal`: a manual journal. Who may post it is 0029a's. Here: dollars only on the company's own live
  * foreign accounts, with the currency on; never on receivables or payables, where they belong to a
- * document; at the day's rate, to the cent, unless the owner posts it straight away; the same dollars
+ * document; at the day's rate, to the cent; the same dollars
  * out as in where both move; and an approved request is posted with the dollars that were asked for, and
  * not by anyone who set the rate it is judged by.
+ * One way to another value than the day's: dollars the company already held. The registered owner posts it
+ * straight away, against opening balance equity or the company's own KES money accounts and nothing else,
+ * and says why; the reason stays on the entry. A reason on any other journal is refused, so it means this.
  */
 create or replace function journal_fx_rule_journal(e journal_entries) returns void
 language plpgsql set search_path = public, pg_temp as $$
@@ -524,6 +533,7 @@ declare
   l record;
   used char(3);
   day_rate numeric;
+  own_value boolean := false;
 begin
   select * into req from journal_requests where company_id = e.company_id and entry_id = e.id;
   if req.id is not null and exists (
@@ -555,10 +565,7 @@ begin
         raise exception 'Axyon: a foreign amount in a journal is above zero' using errcode = 'P0059';
       end if;
       -- Its shillings are its dollars at the day's rate, within one cent (review of pull request 79, L1).
-      if (day_rate is null or abs(l.kes - fx_to_kes(l.amount, day_rate)) > 1)
-         and not (app_is_company_owner() and e.approved_by is null and req.id is null) then
-        raise exception 'Axyon: a journal''s shillings are its foreign amount at the day''s rate' using errcode = 'P0059';
-      end if;
+      own_value := own_value or day_rate is null or abs(l.kes - fx_to_kes(l.amount, day_rate)) > 1;
     end loop;
     -- Dollars are never made between two foreign lines: not in and out of one account, and where some
     -- leave and some arrive, whatever else is in the entry, they are the same dollars. For everyone.
@@ -577,6 +584,16 @@ begin
       raise exception 'Whoever set the rate a journal uses does not approve it' using errcode = '42501';
     end if;
   end loop;
+
+  if own_value and not (app_is_company_owner() and e.approved_by is null and req.id is null and e.fx_value_reason is not null
+       and exists (select 1 from journal_lines x where x.entry_id = e.id and x.fx_currency is null)
+       and not exists (select 1 from journal_lines x where x.entry_id = e.id and x.fx_currency is null and x.account_code <> '3400'
+                          and not exists (select 1 from money_accounts k where k.company_id = x.company_id and k.ledger_account = x.account_code and k.currency = 'KES'))) then
+    raise exception 'Axyon: a journal''s shillings are its foreign amount at the day''s rate' using errcode = 'P0059';
+  end if;
+  if e.fx_value_reason is not null and not own_value then
+    raise exception 'Axyon: this journal is at the day''s rate, so it carries no reason for another value' using errcode = 'P0059';
+  end if;
 end $$;
 
 /**

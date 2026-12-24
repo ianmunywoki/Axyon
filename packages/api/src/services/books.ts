@@ -47,15 +47,15 @@ export async function assertAccountsInUse(sql: Sql, codes: string[]): Promise<vo
 }
 
 /** Validate with the ledger engine, then write the entry. The database checks balance and period again. */
-export async function postEntry(sql: Sql, deps: Deps, ledger: Ledger, actor: Actor, input: EntryInput, opts: { adjusting?: boolean; reversalOf?: string; id?: string } = {}): Promise<string> {
+export async function postEntry(sql: Sql, deps: Deps, ledger: Ledger, actor: Actor, input: EntryInput, opts: { adjusting?: boolean; reversalOf?: string; id?: string; fxValueReason?: string } = {}): Promise<string> {
   const checked = checkEntry(ledger, input);
   await assertAccountsInUse(sql, checked.lines.map((l) => l.account));
   const id = opts.id ?? deps.newId();
   const { rows } = await sql.query<{ next: string }>(`select (coalesce(max(seq), 0) + 1)::text as next from journal_entries`);
   await sql.query(
-    `insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by, is_adjusting, reversal_of)
-     values ($1::uuid, $2::uuid, $3::bigint, $4::date, $5, $6, $7, $8, $9::uuid, $10::uuid, $11, $12::uuid)`,
-    [id, actor.companyId, rows[0]!.next, input.date, input.memo, checked.source.type, checked.source.id, checked.source.documentId ?? null, input.preparedBy, input.approvedBy ?? null, opts.adjusting ?? false, opts.reversalOf ?? null],
+    `insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by, is_adjusting, reversal_of, fx_value_reason)
+     values ($1::uuid, $2::uuid, $3::bigint, $4::date, $5, $6, $7, $8, $9::uuid, $10::uuid, $11, $12::uuid, $13)`,
+    [id, actor.companyId, rows[0]!.next, input.date, input.memo, checked.source.type, checked.source.id, checked.source.documentId ?? null, input.preparedBy, input.approvedBy ?? null, opts.adjusting ?? false, opts.reversalOf ?? null, opts.fxValueReason ?? null],
   );
   let n = 0;
   for (const l of checked.lines) {

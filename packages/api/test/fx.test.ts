@@ -332,7 +332,35 @@ describe('journals in dollars', () => {
     // The day's rate, within one cent: anything else is the owner's alone, posted straight away. One cent of dollars too.
     for (const [kes, dollars] of [[129_000, 1000], [129_001, 1000], [128_999, 1000], [129, 1]]) expect((await post(co.accountant, lines(kes!, dollars!))).status).toBe(202);
     for (const [kes, dollars] of [[129_002, 1000], [128_998, 1000], [1, 1], [12_900_000, 10_000]]) expect(refused(await post(co.accountant, lines(kes!, dollars!)))).toEqual([422, 'NOT_AT_RATE']);
-    expect((await post(co.owner, lines(154_801, 1000))).status).toBe(201);
+  });
+
+  it('N1: another value than the day’s is the owner’s, for dollars already held, with a reason that stays with the entry', async () => {
+    const post = (who: { c: FxCompany['owner']['c'] }, ls: object[], valueReason?: string, date = TODAY) => who.c.post(`${co.base}/journals`, { date, memo: 'Held before', lines: ls, valueReason });
+    const at = (account: string, kes = 100_000, side = 'debit') => [{ account: usd, [side]: kes, foreign: { currency: 'USD', amount: 100_000 } }, { account, [side === 'debit' ? 'credit' : 'debit']: kes }];
+    const WHY = 'Bought in March at the bank’s own rate';
+    // The reviewer's case: USD 1,000.00 at KES 1.00 to the dollar against revenue. With a reason or without.
+    for (const why of [undefined, WHY]) expect(refused(await post(co.owner, at('4010'), why))).toEqual([422, 'NOT_AT_RATE']);
+    for (const other of ['1100', '1030', '3000', '6400']) expect(refused(await post(co.owner, at(other), WHY)), other).toEqual([422, 'NOT_AT_RATE']);
+    // Partly against revenue is no better, and neither is dollars against dollars alone.
+    expect(refused(await post(co.owner, [at('3400')[0]!, { account: '3400', credit: 50_000 }, { account: '4010', credit: 50_000 }], WHY))).toEqual([422, 'NOT_AT_RATE']);
+    for (const why of [undefined, '', 'too short', 'hidden \u202e words here']) expect(refused(await post(co.owner, at('3400'), why))).toEqual([422, 'VALUE_REASON']);
+    for (const who of [co.accountant, co.partner]) expect(refused(await post(who, at('3400'), WHY))).toEqual([422, 'NOT_AT_RATE']);
+    // Against revenue on a day with no rate: refused too.
+    expect(refused(await post(co.owner, at('4010'), WHY, kenyaDay(-40)))).toEqual([422, 'NOT_AT_RATE']);
+
+    const held = await co.ok(post(co.owner, at('3400', 13_120_000), WHY), 201);
+    await co.ok(post(co.owner, at('1010', 13_120_000, 'credit'), WHY), 201);
+    const list = (await co.ok(co.viewer.c.get(`${co.usd}/own-value-journals`))).items;
+    expect(list.find((e: { id: string }) => e.id === held.id)).toMatchObject({ reason: WHY, lines: [{ account: usd, dollars: 100_000, kes: 13_120_000, rate: '131.2000' }] });
+    for (const account of [usd, '3400']) {
+      const seen = await co.ok(co.viewer.c.get(`${co.base}/reports/accounts/${account}`));
+      expect(seen.transactions.find((x: { entryId: string }) => x.entryId === held.id).valueReason).toBe(WHY);
+    }
+    expect((await co.one<{ detail: object }>(`select detail from audit_log where action = 'journal.posted' and target_id = $1`, [held.id])).detail)
+      .toMatchObject({ ownValue: { reason: WHY, dayRate: { rate: '129.000000' }, lines: [{ account: usd, rate: '131.200000' }] } });
+    // At the day's rate no reason is kept, whatever was sent.
+    const plain = await co.ok(post(co.owner, at('3400', 12_900_000), WHY), 201);
+    expect((await co.one<{ r: string | null }>(`select fx_value_reason as r from journal_entries where id = $1`, [plain.id])).r).toBeNull();
   });
 
   it('the owner approves by a rate they entered only while nobody else could, with a note, and it is marked', async () => {

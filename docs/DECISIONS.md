@@ -3404,7 +3404,8 @@ The first part of foreign currencies (waves 2 and 3 design, 3.5). Migration `005
 - **`invoices:edit` does not correct a rate** (must 1). It is a sales right, the Accountant holds it with the rights to use the rate, and an owner giving it could not know that it re-rates the books. `journals:approve` is the right that already signs, as second person, journals that touch money. The test is in one place, `fx_may_correct_rate()`, and the API asks that function.
 - Never an AI agent.
 - **5% and 20% are one formula, in whole numbers, in the API and the database**: `|new − ref| × 100 > 5 × ref` is over 5% (and 20 the same). Exactly 5% is not over 5%. What it is compared with is `fx_rate_compared`, asked by both; see "Review and fixes".
-- **A journal's dollars are at the day's rate**: the line's shillings are its dollars × the rate, within one cent. At any other value, or with no rate, only the owner posts it, and only straight away (what dollars already held are carried at).
+- **A journal's dollars are at the day's rate**: the line's shillings are its dollars × the rate, within one cent. One way to another value, below.
+- **Dollars already held may go in at a value of their own** (or on a day with no rate): posted straight away by the registered owner, with every other line on opening balance equity (3400) or one of the company's own KES money accounts, and a reason of at least ten characters. The reason is kept on the entry (`journal_entries.fx_value_reason`, which never changes) and shown on the Journals page and in an account's transactions; the audit row also holds the rate each line implies and the day's. A reason on any other journal is refused, so finding one always means this. FX-4's month-end list reads the same column.
 - **Whoever entered any version of the rate a journal is judged by does not approve it.** The registered owner may only while no other active person could, with a note, and it is marked `rate_sole_signer`.
 - `cbk` means the Central Bank's rate for the day as the person read it, as invoices use the word already. It is refused for a Saturday or Sunday: the bank publishes none. `fx_rate_for` answers with Friday's.
 
@@ -3463,7 +3464,7 @@ What those parts owe this one:
 
 ### Tests
 
-- `fx.test.ts` (23, through the API), `fx-guard.test.ts` (34, direct SQL as the app's role, a test for each must), `fx.race.test.ts` (8, PostgreSQL), `upgrade-fx.test.ts` (as an ordinary owner, over a company with shillings on 1015 and 1035), `fx-golden.test.ts`, the ledger's and the web's. No existing assertion was changed; the access matrix gained its rows.
+- `fx.test.ts` (24, through the API), `fx-guard.test.ts` (35, direct SQL as the app's role, a test for each must), `fx.race.test.ts` (8, PostgreSQL), `upgrade-fx.test.ts` (as an ordinary owner, over a company with shillings on 1015 and 1035), `fx-golden.test.ts`, the ledger's and the web's. No existing assertion was changed; the access matrix gained its rows.
 - **Existing figures.** The sample company's twelve reports (trial balance, profit and loss on both bases, balance sheet, cash flow, aged debt, VAT, withholding, payments, every client, Home, month end) were written out by the code before this part (`19d708b`) and by this one: all 2,662 figures are the same, to the cent. Random references and ids, and the order of ties, were set aside. The permanent test holds the same reports equal, byte for byte, before and after USD is switched on.
 
 ### Review and fixes
@@ -3479,13 +3480,18 @@ One independent security review of `fd325ea` (24 Dec 2026): 1 High, 3 Low, "not 
 - **L2, who corrects a rate and approves by it** (decided under AP-026): as above. Asked as the approval is written and again at commit, so a rate corrected after it in the same transaction counts.
 - **L3, a rate with more than six decimals** was rounded by SQL. It is refused, for every role.
 
+The fix check of `b038cc0` (25 Dec) cleared it, with two Low notes:
+- **N1, closed.** The owner could post USD 1,000.00 at KES 1.00 to the dollar against revenue, with no reason and no mark. Narrowed as above, in the API and the database.
+- **N2, open.** Under Still to do.
+
 ### For Ian
 
 - **Q4, who may correct a day's rate.** Built as recommended under AP-026: you, or someone who may approve journals. The Accountant can't. If you want them to, the least that is safe is `reports:edit` and not the person who typed the current one. It changes one function.
 - **Q3.** "Central Bank" on a rate means a person read it there. Axyon does not fetch rates.
 - **Q5.** The first rate ever is yours: there is nothing to compare it with. Until a second day has a rate, correcting it is yours too.
 - **If you enter the day's rate, someone else approves a journal that uses it.** With nobody else to, you approve it with a note and it is marked as approved by one signer. If your accountant enters the rates, this never comes up.
-- **Only you post dollars at a value other than the day's rate**, for example dollars held from before.
+- **Only you post dollars at a value other than the day's rate**, only for dollars already held, and with a reason that everyone who sees the entry can read.
+- **N2.** Whoever asks for a journal may be the one who typed the day's rate, up to 20% away and typed twice; the approver then sees the same rate on both sides. Recommended: the approval screen names who typed the rate, and when, if it is over 5% from the days around it.
 - **Q7.** Don't hold dollars in the books over a month's end you report on until FX-4 is in. It is in the go-live checklist.
 - **Q12.** The eleven questions above can go to the accountant now. They hold up FX-2.
 
@@ -3494,13 +3500,14 @@ One independent security review of `fd325ea` (24 Dec 2026): 1 High, 3 Low, "not 
 - That a person really typed a rate twice: by SQL one can say so. It is kept on the row.
 - PostgreSQL 17, which production runs. The race tests ran on a scratch PostgreSQL 16.
 - The VAT Regulations 2017 and the electronic tax invoice regulations could not be opened.
-- The fixes to the review (below) have not been checked by the reviewer yet.
+- N1's change came after the fix check and has not been read by the reviewer.
 
 ### Still to do
 
 - **When pull request 73 (Paystack's payouts, `0046`) lands**, whichever merges second adds one trigger, because payouts are in shillings: `create trigger payment_settings_shillings_only before insert or update of paystack_payout_account on payment_settings for each row execute function refuse_foreign_account('paystack_payout_account');` and leaves dollar accounts out of the choice on Settings › Online payments. Until then a payout to one would be held, not lost: the database refuses its entry.
 - **When pull request 75 (Settings › Money accounts, `0052`) lands**: its list shows each account's currency and no "Rename" changes it. Its rule refuses every line on an archived account, a reversal's too: bring the account back, then reverse. Its "last of its kind" counts accounts of any currency, which is harmless while the standard ones stay.
 - **The cash-basis report and the trial balance's credit note** still use a fixed list of cash accounts, so a dollar account on 1011 to 1019 or 1036 to 1039 is missed, as any second bank account is today. `axyon/cash-basis` replaces the list with the money accounts themselves; nothing was added to the list it removes.
+- N2 of the fix check: the approval screen says who typed the day's rate when it is over 5% from the days around it.
 - The dollars of each line on an account's transactions page. Today the balance is shown, and a request's lines.
 - Sample data with a dollar account, with FX-2.
 - SQL as the app's role can hold a company's locks or set another person's id (L9, a go-live requirement).

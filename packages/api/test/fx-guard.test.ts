@@ -37,7 +37,7 @@ afterAll(async () => {
 });
 
 type L = [account: string, debit: number, credit: number, dollars?: number | null, currency?: string | null];
-interface Entry { type?: string; date?: string; lines: L[]; approvedBy?: string; preparedBy?: string; reversalOf?: string; between?: string; then?: (q: Q, id: string) => Promise<unknown>; more?: L[] }
+interface Entry { type?: string; date?: string; lines: L[]; approvedBy?: string; preparedBy?: string; reversalOf?: string; why?: string; between?: string; then?: (q: Q, id: string) => Promise<unknown>; more?: L[] }
 /** An entry written by SQL as one person. The refusal's code, or null when it committed. */
 async function post(who: string | null, e: Entry): Promise<string | null> {
   const id = randomUUID();
@@ -45,9 +45,9 @@ async function post(who: string | null, e: Entry): Promise<string | null> {
     q(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, credit_minor, fx_currency, fx_amount_minor) values ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [co.companyId, id, n, account, debit, credit, currency === undefined ? (dollars === undefined || dollars === null ? null : 'USD') : currency, dollars ?? null]);
   return code(co.sql(who, async (q) => {
-    await q(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by, approved_by, reversal_of)
-             values ($1, $2, (select coalesce(max(seq), 0) + 1 from journal_entries), $3, 'by hand', $4, $5, $6, $7, $8)`,
-      [id, co.companyId, e.date ?? TODAY, e.type ?? 'journal', randomUUID(), e.preparedBy ?? who ?? co.owner.userId, e.approvedBy ?? null, e.reversalOf ?? null]);
+    await q(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by, approved_by, reversal_of, fx_value_reason)
+             values ($1, $2, (select coalesce(max(seq), 0) + 1 from journal_entries), $3, 'by hand', $4, $5, $6, $7, $8, $9)`,
+      [id, co.companyId, e.date ?? TODAY, e.type ?? 'journal', randomUUID(), e.preparedBy ?? who ?? co.owner.userId, e.approvedBy ?? null, e.reversalOf ?? null, e.why ?? null]);
     let n = 0;
     for (const l of e.lines) await line(q, ++n, l);
     if (e.then) await e.then(q, id);
@@ -327,7 +327,7 @@ describe('foreign money accounts', () => {
     await c.dollarsIn(a.ledgerAccount, 1290, 10);
     expect(await shut()).toBe('P0059');
     // Shillings at nil, dollars not.
-    await c.ok(c.owner.c.post(`${c.base}/journals`, { date: TODAY, memo: 'Out', lines: [{ account: '3400', debit: 1290 }, { account: a.ledgerAccount, credit: 1290, foreign: { currency: 'USD', amount: 9 } }] }), 201);
+    await c.ok(c.owner.c.post(`${c.base}/journals`, { date: TODAY, memo: 'Out', lines: [{ account: '3400', debit: 1290 }, { account: a.ledgerAccount, credit: 1290, foreign: { currency: 'USD', amount: 9 } }], valueReason: 'To leave a cent of dollars' }), 201);
     expect((await c.ok(c.owner.c.get(`${c.usd}/balances`))).items[0]).toMatchObject({ foreign: 1, kes: 0, uneven: true });
     expect(await shut()).toBe('P0059');
     const b = await c.account('Empty', 'wise');
@@ -383,6 +383,7 @@ describe('journal lines', () => {
 
 describe('a journal in dollars', () => {
   const me = () => co.owner.userId;
+  const WHY = 'Held since before Axyon';
   /** What an approver posts: the request, written by the Accountant, decided by the owner in one step. */
   async function approved(asked: object[], posted: L[], by = chair, o: { note?: string; also?: (q: Q) => Promise<unknown> } = {}): Promise<string | null> {
     const req = randomUUID();
@@ -411,9 +412,9 @@ describe('a journal in dollars', () => {
     const at = (kes: number, dollars: number) => approved(ask(dollars, kes), [[usd, kes, 0, dollars], ['3400', 0, kes]]);
     for (const [kes, dollars] of [[12_900, 100], [12_901, 100], [12_899, 100], [129, 1]]) expect(await at(kes!, dollars!)).toBeNull();
     for (const [kes, dollars] of [[12_902, 100], [12_898, 100], [1, 1], [12_900, 1000]]) expect(await at(kes!, dollars!)).toBe('P0059');
-    expect(await post(me(), { lines: [[usd, 15_481, 0, 100], ['3400', 0, 15_481]] })).toBeNull();
+    expect(await post(me(), { why: WHY, lines: [[usd, 15_481, 0, 100], ['3400', 0, 15_481]] })).toBeNull();
     // No rate at all, 40 days back: the owner's alone.
-    expect(await post(me(), { date: kenyaDay(-40), lines: [[usd, 12_900, 0, 100], ['3400', 0, 12_900]] })).toBeNull();
+    expect(await post(me(), { why: WHY, date: kenyaDay(-40), lines: [[usd, 12_900, 0, 100], ['3400', 0, 12_900]] })).toBeNull();
     expect(await post(co.accountant.id, { lines: [[usd, 12_900, 0, 100], ['3400', 0, 12_900]] })).toBe('42501');
   });
 
@@ -424,6 +425,24 @@ describe('a journal in dollars', () => {
     const second = (await co.account('Second')).ledgerAccount;
     expect(await post(me(), { lines: [[usd, 129_000, 0, 1000], [second, 0, 129_000, 800]] })).toBe('P0059');
     expect(await post(me(), { lines: [[usd, 129_000, 0, 1000], [second, 0, 129_000, 1000]] })).toBeNull();
+  });
+
+  it('N1: another value than the day’s is the owner’s, against opening equity or a KES money account, with a reason', async () => {
+    const at = (other: string, why?: string): Entry => ({ ...(why === undefined ? {} : { why }), lines: [[usd, 100_000, 0, 100_000], [other, 0, 100_000]] });
+    // USD 1,000.00 at KES 1.00 against revenue, as the reviewer posted it: refused now, reason or none.
+    for (const why of [undefined, WHY]) expect(await post(me(), at('4010', why))).toBe('P0059');
+    for (const other of ['1030', '3000', '1100']) expect(await post(me(), at(other, WHY))).toBe('P0059');
+    expect(await post(me(), { why: WHY, lines: [[usd, 100_000, 0, 100_000], ['3400', 0, 99_999], ['4010', 0, 1]] })).toBe('P0059');
+    expect(await post(me(), at('3400'))).toBe('P0059');
+    for (const why of ['too short', '   short   ', 'hidden \u202e words here', 'x'.repeat(301)]) expect(await post(me(), at('3400', why))).toBe('23514');
+    for (const other of ['3400', '1010', '1035']) expect(await post(me(), at(other, WHY))).toBeNull();
+    // Nor by an approver, nor on a journal that needs none, nor on another kind of entry; and it never changes.
+    expect(await post(co.partner.id, at('3400', WHY))).not.toBeNull();
+    expect(await post(me(), { why: WHY, lines: [[usd, 12_900, 0, 100], ['3400', 0, 12_900]] })).toBe('P0059');
+    expect(await post(me(), { why: WHY, lines: [['6400', 100, 0], ['3400', 0, 100]] })).toBe('P0059');
+    expect(await post(me(), { type: 'bill', why: WHY, lines: [['6400', 100, 0], ['2000', 0, 100]] })).toBe('23514');
+    for (const between of EARLY) expect(await post(me(), { ...at('3400', WHY), between, more: [['6400', 1, 0], ['4010', 0, 1]] })).toBe('P0059');
+    await expect(kit.pg.query(`update journal_entries set fx_value_reason = null where company_id = $1`, [co.companyId])).rejects.toThrow(/not allowed/);
   });
 
   it('L1: dollars are not made with a line of one cent beside them, by anyone', async () => {
