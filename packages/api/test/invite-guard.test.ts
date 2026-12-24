@@ -249,8 +249,6 @@ describe('the neighbours', () => {
     expect((await set(employee.id, `created_at = '2001-01-01'`, viewer.id))?.code).toBe('42501');
     expect((await set(A.userId, `created_at = '2001-01-01'`, viewer.id))?.code).toBe('42501');
     expect((await set(employee.id, `status = status`, viewer.id))?.code).toBe('42501');
-    expect((await set(partner.id, `role_id = '${await roleId('Storekeeper')}'`, viewer.id))?.code).toBe('42501'); // the API's answer while goods are off
-    expect((await partner.c.put(`${A.base}/team/members/${viewer.id}`, { roleId: await roleId('Storekeeper') })).status).toBe(403);
     expect((await app(employee.id, (q) => q(`insert into memberships (company_id, user_id, role_id) values ($1, $2, $3)`, [A.companyId, B.userId, owner])))?.code).toBe('42501');
     expect((await app(A.userId, (q) => q(`delete from memberships where user_id = $1`, [viewer.id])))?.code).toBe('42501');
   });

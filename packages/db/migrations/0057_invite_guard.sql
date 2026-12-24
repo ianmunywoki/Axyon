@@ -118,8 +118,8 @@ create trigger invitations_no_truncate before truncate on invitations
 --     in its Owner role; or whoever an invitation accepted in this transaction names, in its role;
 --   * an update that changes neither role nor status needs users:edit or users:delete (it used to
 --     be let through for anyone, and 0001 granted every column, so any member could rewrite when
---     another had joined);
---   * reach is app_role_within_reach, so it counts stock and purchase orders as the API does.
+--     another had joined).
+-- What it asks of a person who changes a role or takes someone out is 0024's, word for word.
 revoke update on memberships from axyon_app;
 grant update (role_id, status) on memberships to axyon_app;
 
@@ -166,7 +166,7 @@ begin
   end if;
   if not app_is_company_owner() and (
        exists (select 1 from roles r where r.id in (old.role_id, new.role_id) and r.is_system and r.name = 'Owner')
-       or not app_role_within_reach(old.role_id) or not app_role_within_reach(new.role_id)) then
+       or exists (select 1 from role_permissions rp where rp.role_id in (old.role_id, new.role_id) and not app_can(rp.module, rp.action))) then
     raise exception 'That role can do things your role cannot. Ask the owner.' using errcode = '42501';
   end if;
   return new;

@@ -2253,3 +2253,53 @@ Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tes
 - **SD-2**: working hours, targets, plans, escalation, Home items, red on the clock line, closing resolved requests by themselves. **SD-3**: canned replies and articles. **SD-4**: time, ratings, the monthly report.
 - **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
 - A client's requests on the client's own page.
+
+## 2026-12-24 · The invitation guard
+
+The first part of the table guards (the go-live audit: every table the app's role can write checks who the person is). Migration `0057_invite_guard.sql`. On its own and first, because it was the worst of them.
+
+### What was open
+
+`invitations` had only the company check. By SQL as the app's own role, an Employee wrote an invitation to the Owner role, to their own address, with a link they chose, opened the link and accepted it. They then held every grant in the company. Proven on the embedded database and on PostgreSQL 16 set up like production, and now a test. The API never allowed it.
+
+### What holds now
+
+- **Inviting** follows `services/team.ts`, rule for rule: by the person signed in, in their own name, with `users:create`; for a role whose every grant they hold; the Owner role by the company's owner alone; one plain address, not someone already here; open, for seven days at most, stamped by the database.
+- **Calling off**: by whoever may invite, or, in the same transaction, by the person who has just changed the sender's role or taken them out. Once. An invitation called off or accepted never comes back.
+- **Accepting** runs as `axyon_provisioner` with no person set, as before. It takes only an open invitation, for the account whose address it was sent to.
+- **Joining**: `axyon_provisioner` was let through whatever it wrote to `memberships`. Now it adds only the person an invitation accepted in that transaction names, in its role, or a new company's owner as the first person in it.
+- A test asks the API and the database about every role, for the owner, a partner on the Owner role and someone who may only invite, with goods off and on. The answers are the same.
+
+### The neighbours
+
+| Table | What was found |
+| --- | --- |
+| `memberships` | Any member could rewrite when another had joined. Closed: the app's role may write `role_id` and `status` only, and an update that changes neither needs `users:edit` or `users:delete`. `guard_membership` (0024) is re-created whole for this and for joining; what it asks of a person who changes a role is unchanged |
+| `roles`, `role_permissions` | Closed since 0024: the company's owner alone, never the Owner role. Tested |
+| `companies.owner_user_id` | The app's role can't write it, and 0004's guard refuses it. Tested. The company's other columns come with the table guards |
+| `users`, `sessions`, `user_credentials` | The app's role can't write them, and can't read the last two. Tested |
+
+### Decided while building
+
+- **The deployment's allowed email domains are not in the guard.** They are a setting of the API, which the database doesn't hold. Someone who may invite could, by SQL, invite an address outside them; the join page still refuses it.
+- **Changing a role by SQL does not count dormant stock grants.** While a company holds no goods, the API lets nobody but the owner give a role that has stock grants. The invitation guard says the same. `guard_membership` never has, and an existing test relies on it. Nobody gives more than they hold either way, so it was left.
+
+### Tests
+
+`test/invite-guard.test.ts` (12). No existing test was changed. The upgrade was also run once on a scratch PostgreSQL 16 (ordinary owner role, the API on its own login): the forgery is let in at 0044 and refused at 0057, and an invitation sent before the upgrade is accepted after it.
+
+### For Ian
+
+Both are how Axyon works today. Nothing was changed.
+- **A partner on the Owner role can't invite an Accountant or a Viewer while the company holds no goods**, because those roles carry stock grants that count for nobody until goods are switched on. You, the registered owner, can.
+- **Only you can remove the person who is brand manager.** Anyone else allowed to remove people gets "Your role does not allow this", without the reason.
+
+### Not verified
+
+- PostgreSQL 17. GitHub's CI had no minutes.
+
+### Still to do
+
+- The rest of the table guards: the register as a test, then the other tables (`0058`).
+- **Separate database logins (L9, already a go-live requirement).** SQL on the API's login can still set the person to anyone, or take the sign-in or joining role: with the joining role it could make an account for an address that has an open invitation, and accept it.
+- Any member can read a company's invitations by SQL (addresses and roles, and the links' hashes, which open nothing). The API asks for `users:view`. Reads are the other half of this audit.
