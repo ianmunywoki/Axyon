@@ -2888,6 +2888,62 @@ New: `document-store.test.ts` (29: each rule in the API and by plain SQL as the 
 - A file removed in the ordinary way keeps its name in its row, which no page shows. Its contents go when the owner frees the space.
 - When a file's date has passed, nothing happens by itself. A list of files that may now go would help with the Data Protection Act.
 - Purging the bytes of files removed long ago is still the owner's button. No virus scan.
+## 2026-12-24 · Settings › Money accounts
+
+The page that the Gate 2 foundation (22 Dec) left for later: see, add, rename, archive and bring back the company's bank, M-Pesa, card and Wise accounts. Branch `axyon/money-accounts-page`, migration `0052_money_accounts_rules.sql`. No new route and no new permission: it uses `GET`, `POST` and `PUT /money-accounts` as they were. Pull requests 59 and 74 are merged into it (review, H1, below), so 74 goes to main first.
+
+### What was built
+
+- **The page**, under Settings › Money and in the command bar, for whoever may already see the accounts (`payments:view` or `banking:view`: Owner, Accountant, Billing and Viewer to start with). Only the company's owner gets buttons, as the API and `guard_money_account` hold.
+- **Adding** a bank account or an M-Pesa till or paybill: what it is, a name, and the last four digits if wanted. Paystack and Wise are one each and are there from the start.
+- **Each account says what it is used for**, because an added account is not yet offered where people record payments.
+
+### What was decided
+
+- **The standard accounts stay.** Bills, salaries, claims, petty cash top-ups, asset sales and online payments post to the standard Bank or M-Pesa account whatever else the company has. Before, Bank could be archived once a second bank account existed, and the next bill would have been paid out of an archived account. Now it is refused, with the reason; it can be renamed.
+- **An account that something waiting would post to stays** until that is decided: a journal waiting for approval, or money waiting to be recorded. An account that holds money stayed already.
+- **Bringing one back** is refused while another account in use has its name. Before, there would have been two of one name. An archived account keeps its name to itself while it is away.
+- **Renaming an added account renames its line in the reports.** Before, the reports kept the name it was first given. The standard accounts' lines keep the chart's own names ("Bank, KES current").
+- **No picture.** It is a short settings list like the other Settings pages. Balances are in Cash flow and at month-end, for people who may see reports.
+
+### Review and fixes
+
+One independent review of pull request 75 at `3dfc3b6` (24 Dec 2026): 1 High, 2 Medium, 4 Low. Nobody but the owner could change an account, and nothing crossed between companies.
+
+- **H1, added accounts were not treated as cash or control accounts.** Older than this page, but the page puts such accounts in people's hands. Closed in two other pull requests, both merged into this one. 59: a journal touching an added account waits for a second person, in the API and the database. 74: the cash-basis profit and the overdrawn warning know every added account. The reviewer's three proofs are tests there.
+- **M1, an archived account still took money.** Now nothing can be posted to it: no journal, no journal sent for approval, and no payment taken back out of it. The answer names the account to bring back first. The database holds it for every kind of entry.
+- **M2, the archive rules were the API's alone.** `money_account_stays` in the database is now the one rule: the trigger enforces it, and the API asks it for the reason to show. By SQL the owner can't get round it.
+- **An account can't be archived while something is being posted.** Changing a money account takes the company's lock alone, by SQL as in the API. Posting takes the same lock shared, so postings never wait for each other. It comes before the period lock of 0029a, always in that order, so the two can't block each other.
+- **Paystack's payouts (pull request 73).** The account that payouts go to can't be archived. The rule looks for that setting each time it is asked. **Pull request 73 (0046) still merges first, or takes a number above 0052**: the runner refuses a file numbered below one a database already holds. So does any other open branch numbered below 0052.
+- **Names two accounts share already.** The review proposed a unique index. It can't be made where a company has two of one name, and the upgrade would fail, so the rule is a trigger, under the same lock. Nothing is renamed: the upgrade says how many there are, they keep working, and the owner renames one. It also says how many archived accounts are standard ones or still hold money: those take nothing until they are brought back.
+- **L1.** By SQL anyone in the company could rename a line of the chart. Now the owner alone can, and nothing but its name changes.
+- **L2.** A name or hint word that looks like a whole account number is refused, in the API and the database: seven digits in a row, or nine with spaces, dots, dashes or strokes between. A till number of seven digits is refused too: its last four go in their own box.
+- **L3.** The sentence on who sees the page is corrected above: Billing does too.
+- **L4.** An account can't take the name of another line in the books.
+
+The fix check of `f8a2bab` (24 Dec 2026) approved it on conditions, with one Medium and one Low opened by the fix:
+- **N1**, the order of merging with 0046: said right above and in 0052's header.
+- **N2.** The owner, by SQL, could make an account already archived, on any ledger account: receivables made a money account and shut stopped the next invoice. A new account now starts in use, and only on a ledger account of its own kind.
+
+### For Ian
+
+- **Billing sees the money accounts and their last four digits**, because it sees money in. Recommended: keep. They help to tell which account a client paid.
+- **Payouts, bills and salaries stop if the standard account is archived**, so it can't be. A company that archived one before this gets the message above until its owner brings it back.
+
+### Tests and not verified
+
+- New: `money-accounts.test.ts` (14: the page's rules, each also by direct SQL as the app role, and an upgrade of a company that breaks them) and `money-accounts.race.test.ts` (3, real PostgreSQL only). The access matrix knows the page. With 59 and 74 merged in: 1,654 passed and 26 skipped, the race tests.
+- At `f8a2bab`, merged with 59, 73 and 74 on a branch thrown away afterwards: all 30 race tests passed on PostgreSQL 16, and 0029a, 0046 and 0052 ended in the same triggers and functions in every order. Two tests of `ledger-guard.test.ts` fail when 59 and 73 meet, with or without this part: it lists `settlement` as a source nobody posts, and 73 posts it. Pull request 73 changes that list.
+- The page was opened in Chrome at 1440 and 390 wide, from a production build with sample data, as the Owner (dark mode too), the Accountant and HR: adding, a name already taken, renaming, archiving, a refusal to archive, and bringing back. Not in Safari or Firefox, or on a real phone.
+
+### Still to do
+
+- **Pull request 62** (the page gate) needs words for `settingsMoneyAccounts` in `REFUSED`: "Money accounts", "see the money accounts". Its test says so.
+- **Pull request 61** (statements): an archived account takes no statements, and says so. Nothing here changes that.
+- Choosing the account when recording a payment, a bill's payment or salaries (the API takes it for client payments only).
+- Hint words and the opening date, which the API takes: with matching (G2-12), which reads them.
+- **Anyone in the company can still add a line to the chart by SQL** (`accounts` has had no guard on adding since 0001; the API lets the owner alone). It belongs with the audit of every table the app role can write.
+- New journal still lists archived accounts; choosing one is refused, with the reason. Leave them out of the list.
 ## 2026-12-24 · Cash-basis profit knows every account that holds money
 
 Reported by reading, not proven: the cash-basis profit and loss counts money only on fixed account codes, so a second bank account (1011 onward, added under money accounts) is missed. Branch `axyon/cash-basis`. No migration, no new permission.
