@@ -464,6 +464,14 @@ describe('what the review of 7f00992 proved open', () => {
     for (const to of [theirs.id, mine.id]) expect(await move(w.arrival, to), to).toMatchObject({ code: 'P0027' });
     expect(await move(w.arrival, inv.id, { credit: co.otherClientId })).toMatchObject({ code: 'P0027' });
     expect(await one(`select count(*)::int as n from receipts r where r.arrival_id = $1`, [w.arrival])).toEqual({ n: 1 });
+    // The two rules stand alone: with the one that keeps it from being taken back out of the way, its new share is still refused.
+    await kit.pg.exec('alter table arrival_allocations disable trigger arrival_allocations_taken_back');
+    try {
+      expect(await move(w.arrival, theirs.id)).toMatchObject({ code: 'P0027', message: expect.stringContaining('another client') });
+      expect(await move(w.arrival, inv.id, { credit: co.otherClientId })).toMatchObject({ code: 'P0027', message: expect.stringContaining('another client') });
+    } finally {
+      await kit.pg.exec('alter table arrival_allocations enable trigger arrival_allocations_taken_back');
+    }
     // A payment typed by hand that the provider has reported since is held as fast.
     const t = await co.c.post(`${co.base}/invoices/${mine.id}/receipts`, { date: D, channel: 'mpesa', amount: 116_000, reference: 'SKH1TYPED1', requestKey: randomUUID() });
     const twin = await held(kit, co, mine.id, { reason: 'already recorded', asked: 116_000, code: 'SKH1TYPED1' });
@@ -546,6 +554,9 @@ describe('attempts, evidence and the tables themselves', () => {
     const unsaid = await held(kit, co, inv.id, { reason: 'callback and status query disagree' });
     for (const id of [bare.attempt, known.attempt]) for (const reason of ['test_payment', 'provider_says_not_paid']) expect((await dismiss(id, reason))?.code, reason).toBe('23514');
     expect((await dismiss(foreignTest.attempt, 'provider_says_not_paid'))?.code).toBe('23514');
+    // One whose amount is known gets its arrival first, whatever the reason.
+    const said = await held(kit, co, inv.id, { reason: 'callback and status query disagree', said: 5_000, arrive: false });
+    expect((await dismiss(said.attempt, 'provider_says_not_paid'))?.code).toBe('23514');
     expect((await dismiss(unsaid.attempt, 'test_payment'))?.code).toBe('23514');
     // L1: nor can what the provider said be rewritten on the way.
     expect((await set(acc.id, unsaid.attempt, 'dismissed', `, detail = '{"dismissed":"provider_says_not_paid"}'::jsonb`))?.code).toBe('42501');

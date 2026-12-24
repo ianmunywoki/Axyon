@@ -2282,6 +2282,8 @@ An online payment Axyon can't record by itself used to be a status on an attempt
 - **A payment M-Pesa never confirmed** is confirmed only by someone who says they found it in the account, and that is kept as their evidence.
 - **Set aside as never paid, then confirmed**: when a late code comes, Axyon asks Safaricom again. If it was paid, it is listed again.
 - **In another currency, or with no amount given**: it is listed without an amount. Recording by hand the shillings that reached the bank, with the payment's own reference, closes it.
+- **One code is one payment, whatever way it is typed**: bank, M-Pesa, Wise or Paystack, in any case, with any spaces. The second is refused and the refusal names the first. Two bank accounts may still each have a reference that reads the same, unless a provider reported one of them.
+- **Money a provider confirmed stays where it was put**, until undo comes (G2-06). By SQL too: its share can't be taken back, nor given to another client.
 - **An invoice is never settled beyond its total.** What is over goes to credit, to the cent.
 - **Tax on money that came before its invoice** is booked only when the whole payment went to invoices.
 
@@ -2289,6 +2291,8 @@ An online payment Axyon can't record by itself used to be a status on an attempt
 
 Until now, SQL run as the app's own role could do these; each is refused, and tested as a forgery in `inbox-guards.test.ts`:
 - write a client's credit, or a receipt, on an old journal entry, or for more than its share of the money;
+- mark a credit as used without paying an invoice with it;
+- rewrite what a provider said while closing a held payment;
 - mark an invoice paid "from credit" with no credit, or with one shilling and the rest as made-up tax;
 - post a receipt against client credits and leave the invoice's debt standing;
 - set a waiting payment's client, release any payment's reference, mark any share as taken back, or close a held payment, with no right to.
@@ -2339,11 +2343,31 @@ Until now, SQL run as the app's own role could do these; each is refused, and te
 
 - **G2-03** writes the waiting arrival for a charge Axyon did not start: case `unknown_charge`, evidence by `event_id`, no attempt. The database already takes it. It should also remove `dismissReview` from `payments.ts`, which nothing calls now. A test-mode payment that can't be posted for another reason is still a waiting payment: finding F1 is G2-03's.
 - **G2-08**: widen `client_credit_uses.kind`, and open `guard_client_credit_use` to credits made earlier. A credit that rests only on a payment typed by hand is the kind that can be made up: a refund should treat it more strictly than one a provider confirmed.
+- **G2-06**: Safaricom's status query says that our prompt was paid, not how much. A late "paid" makes the amount in the callback count as confirmed. Compare it with a statement where there is one, before money is undone and decided again.
 - **G2-12**: arrivals show to anyone with `payments:view`. Statement text must not be stored on them before a rule keeps it to `statements:view` (AP-025).
+
+### The security review of `7f00992`, closed
+
+Fable found one High, three Medium and four Low. Each proof is now a test, and each new rule was taken out in turn to see its test fail.
+
+| Finding | Closed by |
+| --- | --- |
+| **H1** Provider money confirmed for one client could be moved to another's invoice by SQL | Its share is never taken back, and any share of it is its payer's (`check_allocation_reversed`, `check_allocation_posted`) |
+| **M1** A waiting payment's code typed under "bank" was recorded as a second payment | `code_held_elsewhere`, asked when a payment is typed, when a reference is written, when a held payment arrives and as it is confirmed. A code that comes late and is typed already now names that payment |
+| **M2** Money the provider confirmed could be closed as a test while it had no arrival | It gets its arrival first. With none, the reason is held to what the provider said |
+| **M3** A credit could be marked used with nothing paid | A check at commit: a use names the receipt "from credit" and the entry that made it |
+| **L1** Rewriting the provider's words | They can only be added to |
+| **L2** The migration stopped on a company with no account in use for a provider | It goes on: the payment stays listed, and arrives once there is one |
+| **L3** Late callbacks trusted too far | At most five codes for each payment, and five questions to Safaricom an hour. The amount: see G2-06 above |
+| **L4** Half a rule that could never be true | Taken out. The other half is a second line behind `guard_arrival`, so no test fails without it |
+
+Found by the builder and closed with them: **reversing the shillings typed for a payment in another currency hid that payment from every list.** It comes back, on Home too, until it is typed again.
+
+What this changes for people: a payment in another currency has no "Nothing to record" once the provider confirmed it. It is closed by recording what reached the bank.
 
 ### Tests
 
-New: `inbox.test.ts` (31), `inbox-guards.test.ts` (21, plain SQL as the app's role), `inbox.race.test.ts` (PostgreSQL only), `upgrade-inbox.test.ts` (2), `arrival-plan.test.ts` (3) and the web's `inbox.test.ts` (4). Each rule in the migration was also taken out in turn, to see its test fail. Changed because the rule changed: a person can't write a waiting arrival (`arrivals.test.ts`), dismissing takes a reason from the list (`money-in.test.ts`), the worker's functions, the ledger's two new sources and the access matrix.
+New: `inbox.test.ts` (38), `inbox-guards.test.ts` (25, plain SQL as the app's role), `inbox.race.test.ts` (14, PostgreSQL only), `upgrade-inbox.test.ts` (3), `arrival-plan.test.ts` (3) and the web's `inbox.test.ts` (4). Each rule in the migration was also taken out in turn, to see its test fail. Changed because the rule changed: a person can't write a waiting arrival (`arrivals.test.ts`), dismissing takes a reason from the list (`money-in.test.ts`), the worker's functions, the ledger's two new sources and the access matrix.
 
 Looked at in Chrome on a production build, at 1440 and 390 wide, and once in the dark: the note with seven kinds of waiting payment, each dialog, the payment sheet with more than is owed, Money in, an invoice paid from credit, Home, and the note as a Viewer. Four faults were found and fixed: a warning that stayed after the field was put right (every field of the payment sheet did this), lines in a dialog drawn as list rows, an amount split over two lines, and invoice numbers broken at the hyphen.
 
@@ -2352,6 +2376,8 @@ A trial merge with G2-10, G2-04 and the cash-basis fix (pull requests 61, 73 and
 ### Not verified
 
 - No provider was called. How often Safaricom's callback and its status query disagree is not known.
+- Money confirmed in another currency that never reaches the bank stays on the list: there is no way to close it yet.
+- One M-Pesa code typed as a reference of two different bank accounts, when no provider has reported it, is still two payments: Axyon can't tell it from two banks' own references.
 - PostgreSQL 17 has not run this. The races ran on 16; everything else on PGlite.
 - On a phone, the sales tabs are wider than the screen and table amounts break after KES. Both are on `main` already, and the click-through fixes (pull request 62) mend them.
 - SQL run as the app's role with no person set still counts as system work, and an invoice's status has no guard. Both were known, and neither is this part's (separate logins, and the table audit).

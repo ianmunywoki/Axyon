@@ -485,8 +485,8 @@ describe('one code is one payment, whatever way it is typed', () => {
 
   it('two bank accounts keep references of their own', async () => {
     const inv = await invoice(co, 100_000);
-    const made = await co.c.post(`${co.base}/money-accounts`, { kind: 'bank', name: 'Second bank', ledgerAccount: '1015' });
-    if (made.status !== 201) return; // Adding one is tested with the money accounts; here only when this build can.
+    const made = await co.c.post(`${co.base}/money-accounts`, { kind: 'bank', name: 'Second bank' });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
     expect((await typeIn(inv.id, { channel: 'bank', amount: 1_000, reference: 'CHQ 000123' })).status).toBe(201);
     expect((await typeIn(inv.id, { channel: 'bank', amount: 2_000, reference: 'CHQ 000123', moneyAccountId: made.body.id })).status).toBe(201);
   });
