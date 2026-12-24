@@ -157,7 +157,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
             <p className="small muted">Still owed <span className="figure" style={{ color: 'var(--ink)' }}>{kes(invoice.outstanding)}</span></p>
           </div>
 
-          {(problem || Object.keys(fields).length > 0) && (
+          {(problem || Object.values(fields).some(Boolean)) && (
             <div className="alert alert-critical" role="alert" style={{ display: 'grid', gap: 8, color: 'var(--ink)' }}>
               <span style={{ color: 'var(--critical)' }}>{problem?.message ?? 'Nothing was recorded. Check the fields marked below.'}</span>
               {(dup || owed || problem?.code === 'PERIOD_LOCKED' || problem?.code === 'ALREADY_PAID') && (

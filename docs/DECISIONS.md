@@ -2345,8 +2345,13 @@ Until now, SQL run as the app's own role could do these; each is refused, and te
 
 New: `inbox.test.ts` (31), `inbox-guards.test.ts` (21, plain SQL as the app's role), `inbox.race.test.ts` (PostgreSQL only), `upgrade-inbox.test.ts` (2), `arrival-plan.test.ts` (3) and the web's `inbox.test.ts` (4). Each rule in the migration was also taken out in turn, to see its test fail. Changed because the rule changed: a person can't write a waiting arrival (`arrivals.test.ts`), dismissing takes a reason from the list (`money-in.test.ts`), the worker's functions, the ledger's two new sources and the access matrix.
 
+Looked at in Chrome on a production build, at 1440 and 390 wide, and once in the dark: the note with seven kinds of waiting payment, each dialog, the payment sheet with more than is owed, Money in, an invoice paid from credit, Home, and the note as a Viewer. Four faults were found and fixed: a warning that stayed after the field was put right (every field of the payment sheet did this), lines in a dialog drawn as list rows, an amount split over two lines, and invoice numbers broken at the hyphen.
+
+A trial merge with G2-10, G2-04 and the cash-basis fix (pull requests 61, 73 and 74) passed the settlement, inbox, guard and race tests, the payout race included.
+
 ### Not verified
 
 - No provider was called. How often Safaricom's callback and its status query disagree is not known.
 - PostgreSQL 17 has not run this. The races ran on 16; everything else on PGlite.
+- On a phone, the sales tabs are wider than the screen and table amounts break after KES. Both are on `main` already, and the click-through fixes (pull request 62) mend them.
 - SQL run as the app's role with no person set still counts as system work, and an invoice's status has no guard. Both were known, and neither is this part's (separate logins, and the table audit).

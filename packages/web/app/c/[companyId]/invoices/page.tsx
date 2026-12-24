@@ -12,7 +12,7 @@ import { SortTh } from '@/components/SortTh';
 import { StatusChip } from '@/components/StatusChip';
 import { INVOICE_PICKS, invoiceInPick, invoiceLit, invoicePickLabel, isUnpaid, lateDays, Lifelines } from '@/components/viz/Lifelines';
 import { PickChip } from '@/components/viz/VizFrame';
-import { type InvoicesTotals, type InvoiceSummary } from '@/lib/api';
+import { api, type InvoicesTotals, type InvoiceSummary } from '@/lib/api';
 import { invoiceStatusRank } from '@/lib/labels';
 import { type Pick, pickMatches, useCheckedPick, useLinked, useReducedMotion } from '@/lib/linked';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';

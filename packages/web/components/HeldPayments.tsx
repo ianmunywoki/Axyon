@@ -185,7 +185,7 @@ function PlanDialog({ companyId, open, onClose, onDone }: { companyId: string; o
         {plan ? (
           <section className="soft-box" aria-label="What will happen">
             <div className="small" style={{ fontWeight: 600, marginBottom: 4 }}>What will happen</div>
-            <ul className="held-plan small" style={{ color: 'var(--ink-soft)' }}>{plan.lines.map((l) => <li key={l}>{l}</li>)}</ul>
+            <ul className="held-plan small" style={{ color: 'var(--ink-soft)' }}>{plan.lines.map((l) => <li key={l}>{l.replace(/KES (?=\d)/g, 'KES\u00a0')}</li>)}</ul>
           </section>
         ) : !error && <p className="small muted">Working it out…</p>}
         {plan?.needsCheck && (
