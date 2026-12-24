@@ -438,6 +438,13 @@ describe('a second person, by SQL', () => {
     expect((await charge(acc.id, { plan: [plan[0], { ...plan[1], amount: -100 }] }))?.code).toMatch(/P0027|23514/);
     expect((await charge(co.userId, { charge: 50_000 }))?.code).toMatch(/P0027|23514/);
     expect(await charge(co.userId)).toBeNull();
+    // Under the limit, and still for two: more than one part in a hundred of what came.
+    const small = await invoice(co, 1_000_000);
+    const part = (cut: number) => [{ ...plan[0], invoice: small.id }, { ...plan[1], amount: -cut }];
+    const came = await openMoney(kit, co, 1_148_000);
+    expect((await charge(acc.id, { charge: 12_000, plan: part(12_000) }, small, came, 1_148_000))?.message).toMatch(/second person/);
+    const fine = await openMoney(kit, co, 1_149_000);
+    expect(await charge(acc.id, { charge: 11_000, plan: part(11_000) }, small, fine, 1_149_000)).toBeNull();
     // More than a tenth of what was owed is no bank's charge, whoever says so and however honest the plan.
     const big = await invoice(co, 1_000_000);
     const over = await openMoney(kit, co, 1_000_000);

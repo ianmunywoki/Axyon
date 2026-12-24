@@ -2772,7 +2772,15 @@ An undo of something recorded in a locked month is refused, for the owner too, u
 
 ### Tests
 
-@@TESTS@@
+New: `inbox-undo.test.ts` (14), `inbox-other.test.ts` (16), `inbox-2-guards.test.ts` (18, plain SQL as the app's role), `inbox-2.race.test.ts` (6, PostgreSQL only) and `upgrade-inbox-2.test.ts` (2). One test was added to `inbox.test.ts` or `arrivals.test.ts` for each of the two last Lows of pull request 80.
+
+Each new refusal in the migration was taken out in turn. Where no test failed, the rule was either given a test of its own or found to stand behind another that refuses the same move; those are kept as second lines.
+
+Changed because the rule changed: the bank charge limit is in use (`ledger-guard`, `controls-review`), one reference in two bank accounts asks first (`arrivals`, `inbox`), and part 1's upgrade test reads its list on the newest migration.
+
+**Rolling back.** Part 1's API works on 0060: its own `inbox`, `arrivals` and `money-in` tests pass on it. Six of its 25 SQL forgeries are refused in other words than they expect.
+
+Looked at in Chrome on a production build, at 1440 and 390 wide, and once in the dark: Home, Money in as the owner and as the Accountant, each dialog, the Invoices page, a payment before and after its undo, the payment sheet's warning, and Approval limits. Found and fixed: parking a client's online payment failed, because 0053's guard on attempts knew only "confirmed"; and the Sales tabs pushed every Sales page sideways at 390, on `main` too.
 
 ### Not verified
 
