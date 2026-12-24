@@ -18,7 +18,7 @@ import { ApiError, badRequest, conflict, notFound, unprocessable } from '../erro
 import { clientForInvoice } from './clients.js';
 import { activeLetterheadId, addEvent, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, ruleDate, timeline, type ClientOnDocument, type LineInput } from './documents.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
-import { addArrivalEvent, addEvidence, allocate, arrivalByRef, cleanRef, createArrival, refScope } from './arrivals.js';
+import { addArrivalEvent, addEvidence, allocate, arrivalByRef, arrivalElsewhere, cleanRef, createArrival, type HeldRef, refScope } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { confirmTyped, decidedByKey, holdAsCredit } from './inbox.js';
 import { moneyAccountFor } from './money-accounts.js';
@@ -399,6 +399,23 @@ export async function paystackOn(sql: Sql, deps: Deps): Promise<boolean> {
   return !!rows[0]?.on;
 }
 
+const METHOD: Record<string, string> = { mpesa: 'M-Pesa', paystack: 'Paystack', wise: 'Wise', bank: 'the bank' };
+
+/** The refusal of a reference another payment holds, naming that payment. */
+async function alreadyHeld(sql: Sql, reference: string, first: HeldRef): Promise<ApiError> {
+  const { rows } = await sql.query<{ kind: string; receipt_id: string | null; receipt: string | null; invoice_id: string | null; invoice: string | null }>(
+    `select m.kind, r.id as receipt_id, r.number as receipt, i.id as invoice_id, i.number as invoice
+       from arrivals a join money_accounts m on m.id = a.money_account_id
+       left join lateral (select x.id, x.number, x.invoice_id from receipts x where x.arrival_id = a.id and x.reversed_at is null order by x.created_at, x.id limit 1) r on true
+       left join invoices i on i.id = r.invoice_id where a.id = $1::uuid`, [first.arrivalId]);
+  const h = rows[0]!;
+  const typed = first.origin === 'hand' || first.origin === 'paste';
+  const where = h.receipt ? `: receipt ${h.receipt}, against ${h.invoice}` : first.state === 'confirmed' ? ', and is kept as the client’s credit' : '';
+  return new ApiError(409, 'DUPLICATE_PAYMENT',
+    `Nothing was recorded. Payment ${reference} was already ${typed ? 'recorded' : 'received online'}, through ${METHOD[h.kind] ?? h.kind} on ${day(first.arrivedOn)}${where}. One code is one payment, whatever way it is typed.`,
+    { otherMethod: true, arrivalId: first.arrivalId, ...(h.receipt_id ? { receiptId: h.receipt_id, invoice: { id: h.invoice_id, number: h.invoice }, date: first.arrivedOn } : {}) });
+}
+
 /**
  * Record a payment by hand: the payment sheet, wherever it opens. Refusals say what happened and
  * that nothing was recorded. The same submission sent twice (a double press, a retry after a
@@ -462,8 +479,12 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   const row = await invoiceRow(sql, invoiceId);
   // The code of a payment that arrived online and waits in To confirm: this is how it is recorded,
   // under the inbox's own rules (inbox.ts, confirmTyped).
-  if (input.channel === 'mpesa' || input.channel === 'paystack') {
-    const waiting = await arrivalByRef(sql, input.channel, cleaned);
+  // Whatever way of paying it is typed under, the code is that payment's.
+  for (const online of ['mpesa', 'paystack'] as const) {
+    const waiting = await arrivalByRef(sql, online, cleaned);
+    if (waiting?.state === 'to_confirm' && online !== input.channel) {
+      throw new ApiError(409, 'WAITING_TO_CONFIRM', `Nothing was recorded. Payment ${reference} arrived through ${online === 'mpesa' ? 'M-Pesa' : 'Paystack'} and is waiting to be confirmed. Record it from there.`, { arrivalId: waiting.arrivalId });
+    }
     if (waiting?.state === 'to_confirm') {
       const r = await confirmTyped(sql, deps, actor, waiting, { invoiceId: row.id, amount, date, reference, requestKey });
       return answer(r.id, waiting.arrivalId, false);
@@ -501,17 +522,16 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
                 and not exists (select 1 from arrivals x where x.attempt_id = p.id) order by p.updated_at limit 1) as review`,
     [reference, row.id],
   );
-  if (online[0]?.credit || online[0]?.succeeded) throw conflict('DUPLICATE_PAYMENT', `Nothing was recorded. Payment ${reference} was already received online.`);
-
   // Where the money landed, and so where its reference must be unique: an M-Pesa code anywhere, a
   // bank reference within the one bank account (design 2.2).
   const account = await moneyAccountFor(sql, input.channel, input.moneyAccountId ?? null);
   const scope = refScope(account);
-  // The same reference already held by a live arrival: the same money.
+  // The same reference already held by a live arrival: the same money. Under another way of paying, or
+  // received online, it is never this one, and the refusal says which payment has it.
   const held = await arrivalByRef(sql, scope, cleaned);
-  if (held && held.origin !== 'hand' && held.origin !== 'paste') {
-    throw conflict('DUPLICATE_PAYMENT', `Nothing was recorded. Payment ${reference} was already received online.`);
-  }
+  const first = held && (held.origin !== 'hand' && held.origin !== 'paste') ? held : await arrivalElsewhere(sql, actor.companyId, scope, cleaned);
+  if (first) throw await alreadyHeld(sql, reference, first);
+  if (online[0]?.credit || online[0]?.succeeded) throw conflict('DUPLICATE_PAYMENT', `Nothing was recorded. Payment ${reference} was already received online.`);
   const { rows: same } = held
     ? await sql.query<{ id: string; invoice_id: string; number: string; receipt_date: string; amount_minor: string }>(
       `select r.id, r.invoice_id, i.number, r.receipt_date::text as receipt_date, r.amount_minor::text as amount_minor

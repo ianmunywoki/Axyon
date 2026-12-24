@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
-import { confirmArrival, getArrival, listToConfirm, planConfirmation, setAside } from '../services/inbox.js';
+import { confirmArrival, getArrival, listToConfirm, makeArrival, needsArrival, planConfirmation, setAside } from '../services/inbox.js';
 import type { Actor } from '../services/permissions.js';
 
 type InCompany = <T>(req: FastifyRequest, fn: (sql: Sql, actor: Actor) => Promise<T>) => Promise<T>;
@@ -36,5 +36,10 @@ export function registerInboxRoutes(app: FastifyInstance, deps: Deps, inCompany:
     return reply.status(result.replayed ? 200 : 201).send(result);
   });
   // From before the inbox: close one held online payment with nothing to record, for a reason on the list.
-  app.post(`${base}/payments/review/:attemptId/dismiss`, async (req) => again(() => inCompany(req, (sql, actor) => setAside(sql, deps, actor, param(req, 'attemptId'), body(req)))));
+  app.post(`${base}/payments/review/:attemptId/dismiss`, async (req) => {
+    const id = param(req, 'attemptId');
+    const company = await inCompany(req, async (sql, actor) => ((await needsArrival(sql, actor, id)) ? actor.companyId : null));
+    if (company) await again(() => makeArrival(deps, company, id));
+    return again(() => inCompany(req, (sql, actor) => setAside(sql, deps, actor, id, body(req))));
+  });
 }

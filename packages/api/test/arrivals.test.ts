@@ -377,9 +377,11 @@ describe('arrivals: the database’s own guards, as the app’s role', () => {
     expect((await as(o.userId, `update arrivals set state = 'reversed', reversed_by = $2, reversed_at = now() where id = $1`, [online, o.userId]))?.code).toBe('P0027');
     expect((await as(o.userId, `update arrivals set state = 'set_aside' where id = $1`, [typed.arrivalId]))?.code).toBe('P0027');
     // Columns the app holds no right to change at all.
-    for (const col of ['origin', 'money_account_id', 'arrived_on', 'prepared_by', 'company_id', 'request_key', 'attempt_id', 'review_case', 'clash_arrival_id']) {
+    for (const col of ['origin', 'money_account_id', 'arrived_on', 'prepared_by', 'company_id', 'request_key', 'attempt_id', 'review_case']) {
       expect((await as(o.userId, `update arrivals set ${col} = ${col} where id = $1`, [typed.arrivalId]))?.code, col).toBe('42501');
     }
+    // Which payment holds its reference is for system work to say, of one still waiting (0053).
+    for (const who of [o.userId, null]) expect((await as(who, `update arrivals set clash_arrival_id = $2 where id = $1`, [typed.arrivalId, online]))?.code).toBe('P0027');
     // Who confirmed it, and when, comes only with confirming it (0053 lets the app write the column).
     expect((await as(o.userId, `update arrivals set confirmed_by = $2 where id = $1`, [typed.arrivalId, other.userId]))?.code).toBe('P0027');
     // Reversing a hand-typed one: payments:edit, in your own name. The Accountant has neither right nor name.

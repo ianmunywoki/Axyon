@@ -48,6 +48,19 @@ export async function arrivalByRef(sql: Sql, scope: string, reference: string): 
   return r ? { arrivalId: r.arrival_id, origin: r.origin, state: r.state, amount: Number(r.amount), arrivedOn: r.arrived_on, moneyAccountId: r.money_account_id } : null;
 }
 
+/**
+ * The payment holding this reference under another way of paying (0053, code_held_elsewhere): an M-Pesa
+ * code typed as a bank reference is still that M-Pesa payment. `except`: the payment being decided.
+ */
+export async function arrivalElsewhere(sql: Sql, companyId: string, scope: string, reference: string, except: string | null = null): Promise<HeldRef | null> {
+  if (!reference) return null;
+  const { rows } = await sql.query<{ arrival_id: string; origin: ArrivalOrigin; state: string; amount: string; arrived_on: string; money_account_id: string }>(
+    `select a.id as arrival_id, a.origin, a.state, a.amount_minor::text as amount, a.arrived_on::text as arrived_on, a.money_account_id
+       from arrivals a where a.id = code_held_elsewhere($1::uuid, $2, $3, $4::uuid)`, [companyId, scope, reference, except]);
+  const r = rows[0];
+  return r ? { arrivalId: r.arrival_id, origin: r.origin, state: r.state, amount: Number(r.amount), arrivedOn: r.arrived_on, moneyAccountId: r.money_account_id } : null;
+}
+
 export interface NewArrival {
   companyId: string;
   moneyAccountId: string;

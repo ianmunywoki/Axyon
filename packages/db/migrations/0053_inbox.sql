@@ -54,7 +54,7 @@ create unique index arrivals_confirm_key on arrivals (company_id, confirm_key) w
 create index arrivals_duplicates on arrivals (company_id, duplicate_of) where duplicate_of is not null;
 create index arrivals_clashing on arrivals (company_id, clash_arrival_id) where clash_arrival_id is not null;
 
-grant update (confirmed_by, confirmed_at, confirm_key, confirm_digest, set_aside_reason, set_aside_by, set_aside_at, duplicate_of) on arrivals to axyon_app;
+grant update (confirmed_by, confirmed_at, confirm_key, confirm_digest, set_aside_reason, set_aside_by, set_aside_at, duplicate_of, clash_arrival_id) on arrivals to axyon_app;
 
 -- A charge Axyon did not start (G2-03) is known by the provider's event and has no attempt.
 do $$
@@ -101,6 +101,26 @@ alter table document_events drop constraint document_events_kind_check;
 alter table document_events add constraint document_events_kind_check check (kind in
   ('issued', 'shared', 'viewed', 'accepted', 'declined', 'converted', 'credited', 'paid', 'part_paid', 'link_revoked', 'payment_reversed',
    'arrived', 'confirmed', 'reversed', 'evidence_added', 'parked', 'set_aside', 'approved', 'undone', 'matched'));
+
+-- ------------------------------------------------------------------- one code is one payment, however it is typed
+
+create index arrival_refs_reference on arrival_refs (company_id, reference) where released_at is null;
+
+/**
+ * The payment that holds this reference, live, under another way of paying: an M-Pesa code typed as a
+ * bank reference is still that M-Pesa payment. Two bank accounts may each have a reference of their own
+ * that reads the same, so between two banks only a provider's payment counts. A payment set aside as
+ * another's double answers for that one. Within one way of paying, arrival_refs_unique holds it.
+ */
+create or replace function code_held_elsewhere(p_company uuid, p_scope text, p_reference text, p_arrival uuid) returns uuid
+language sql stable set search_path = public, pg_temp as $$
+  select coalesce(h.duplicate_of, h.id)
+    from arrival_refs l join arrivals h on h.id = l.arrival_id and h.company_id = l.company_id
+   where l.company_id = p_company and l.reference = p_reference and l.released_at is null and l.scope <> p_scope
+     and h.id is distinct from p_arrival and (h.duplicate_of is null or h.duplicate_of is distinct from p_arrival)
+     and (l.scope !~ '^bank:' or p_scope !~ '^bank:' or h.origin not in ('hand', 'paste'))
+   order by l.added_at, l.id limit 1
+$$;
 
 -- ------------------------------------------------------------------- what a held payment is worth
 
@@ -220,11 +240,11 @@ begin
   end if;
   day := least(coalesce(f.paid_on, p_today), p_today);
 
-  -- Who holds it already: by reference in its scope, or (older payments, another way of paying) by
-  -- the reference written on a receipt or a credit. A payment set aside as another's double stands for that one.
+  -- Who holds it already: by reference, whatever way of paying it was typed under, or (older payments)
+  -- by the reference written on a receipt or a credit. A payment set aside as another's double stands for that one.
   select coalesce(h.duplicate_of, h.id) into clash
     from arrival_refs l join arrivals h on h.id = l.arrival_id and h.company_id = l.company_id
-   where l.company_id = a.company_id and l.scope = sc and l.released_at is null
+   where l.company_id = a.company_id and l.released_at is null
      and l.reference in (select regexp_replace(upper(v), '[^A-Z0-9]', '', 'g') from unnest(array[a.provider_reference, case when a.provider = 'paystack' then a.reference else a.checkout_id end]) v where v is not null)
    order by l.added_at, l.id limit 1;
   if clash is null then
@@ -248,6 +268,7 @@ begin
                      (case when a.provider = 'mpesa' then a.checkout_id else a.detail->>'paystackId' end, case when a.provider = 'mpesa' then 'checkout_id' else 'provider_id' end, 2)) as t(v, k, n)) c
      where cleaned <> '' order by cleaned, n
   loop
+    continue when code_held_elsewhere(a.company_id, sc, r.cleaned, arr) is not null;
     insert into arrival_refs (company_id, arrival_id, scope, reference, kind) values (a.company_id, arr, sc, r.cleaned, r.k)
       on conflict (company_id, scope, reference) where released_at is null do nothing;
   end loop;
@@ -343,8 +364,12 @@ begin
 
   if (new.id, new.company_id, new.money_account_id, new.arrived_on, new.origin, new.created_at, new.request_key)
        is distinct from (old.id, old.company_id, old.money_account_id, old.arrived_on, old.origin, old.created_at, old.request_key)
-     or (new.prepared_by, new.approved_by, new.attempt_id, new.review_case, new.clash_arrival_id)
-       is distinct from (old.prepared_by, old.approved_by, old.attempt_id, old.review_case, old.clash_arrival_id) then
+     or (new.prepared_by, new.approved_by, new.attempt_id, new.review_case)
+       is distinct from (old.prepared_by, old.approved_by, old.attempt_id, old.review_case)
+     -- The provider's code can come late, and be one that is in the books already: system work then
+     -- names the payment that holds it, once, while this one waits.
+     or (new.clash_arrival_id is distinct from old.clash_arrival_id
+         and not (person is null and old.clash_arrival_id is null and old.state = 'to_confirm' and new.state = 'to_confirm')) then
     raise exception 'Axyon: an arrival keeps its money, account, origin and who recorded it' using errcode = 'P0027';
   end if;
   if old.state = 'reversed' then
@@ -429,6 +454,17 @@ begin
          or exists (select 1 from arrivals o where o.company_id = old.company_id and o.id <> old.id and o.id <> old.clash_arrival_id and arrival_shares_ref(old.clash_arrival_id, o.id, old.company_id))) then
       raise exception 'Axyon: this payment''s reference is already in the books' using errcode = 'P0027';
     end if;
+    -- Looked up again now: the clash was worked out when this payment came. Typed under another way of
+    -- paying, or on a receipt or a credit from before references were kept, it is the same money.
+    if exists (
+         select 1 from arrival_refs l
+          where l.arrival_id = old.id and l.company_id = old.company_id and l.released_at is null
+            and (code_held_elsewhere(old.company_id, l.scope, l.reference, old.id) is not null
+                 or exists (select 1 from receipts r where r.company_id = old.company_id and r.reference = l.reference and r.reversed_at is null and r.arrival_id is distinct from old.id)
+                 or exists (select 1 from client_credits c join arrivals h on h.id = c.arrival_id and h.company_id = c.company_id
+                             where c.company_id = old.company_id and c.reference = l.reference and h.state = 'confirmed' and h.id <> old.id))) then
+      raise exception 'Axyon: this payment''s reference is already in the books' using errcode = 'P0027';
+    end if;
     new.confirmed_by := person;
     new.confirmed_at := now();
     return new;
@@ -501,6 +537,10 @@ begin
   if tg_op = 'INSERT' then
     if new.added_by is distinct from person or new.released_at is not null or new.released_by is not null then
       raise exception 'A reference is added live, in the name of the person adding it' using errcode = '42501';
+    end if;
+    -- As the unique index says it within one way of paying, so every caller treats both alike.
+    if code_held_elsewhere(new.company_id, new.scope, new.reference, new.arrival_id) is not null then
+      raise exception 'Axyon: % is already the reference of another payment', new.reference using errcode = '23505', constraint = 'arrival_refs_unique';
     end if;
     if person is null then
       return new;
@@ -612,6 +652,22 @@ begin
 end $$;
 create trigger client_credit_uses_guard before insert on client_credit_uses for each row execute function guard_client_credit_use();
 
+/** A credit counts as used only when it was: by a receipt "from credit" of this person, for this amount, posted now by its own entry. */
+create or replace function check_credit_used() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if not exists (
+       select 1 from receipts r join journal_entries e on e.id = r.journal_entry_id and e.company_id = r.company_id
+        where r.id = new.receipt_id and r.company_id = new.company_id and r.channel = 'credit' and r.reversed_at is null
+          and r.created_by = new.created_by and r.amount_minor = new.amount_minor
+          and e.id = new.journal_entry_id and e.source_type = 'credit_applied' and e.source_id = r.id::text and e.posted_at = now()) then
+    raise exception 'Axyon: a credit is used by paying an invoice with it' using errcode = '23514';
+  end if;
+  return null;
+end $$;
+create constraint trigger client_credit_uses_real after insert on client_credit_uses
+  deferrable initially deferred for each row when (not journal_writer_is_admin()) execute function check_credit_used();
+
 -- Two sessions settling one invoice go one after the other, so the ceiling below holds between them.
 create or replace function lock_company_first() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
@@ -633,6 +689,7 @@ declare
   c client_credits;
   tax bigint;
   credited bigint;
+  whose uuid;
 begin
   select * into a from arrivals where id = new.arrival_id and company_id = new.company_id;
   select * into e from journal_entries where id = new.journal_entry_id and company_id = new.company_id;
@@ -642,6 +699,18 @@ begin
   -- On the day the money arrived; later only when that day's books are locked.
   if e.entry_date < a.arrived_on or (e.entry_date > a.arrived_on and not exists (select 1 from period_locks p where p.company_id = a.company_id and p.locked_through >= a.arrived_on)) then
     raise exception 'Axyon: a payment is posted on the day it arrived' using errcode = 'P0027';
+  end if;
+  -- Money a provider or a statement reported is its client's, now and at any later move. (One transfer
+  -- typed by hand may pay two clients' invoices, as it always could.)
+  if a.origin not in ('hand', 'paste') or arrival_is_evidenced(a.id, a.company_id) then
+    whose := case new.kind when 'invoice' then (select i.client_id from receipts x join invoices i on i.id = x.invoice_id and i.company_id = x.company_id where x.id = new.receipt_id and x.company_id = new.company_id)
+                           else (select x.client_id from client_credits x where x.id = new.credit_id and x.company_id = new.company_id) end;
+    if whose is distinct from a.client_id
+       or exists (select 1 from payment_attempts p join invoices i on i.id = p.invoice_id and i.company_id = p.company_id
+                   where p.company_id = a.company_id and i.client_id is distinct from whose
+                     and (p.id = a.attempt_id or exists (select 1 from arrival_evidence x where x.arrival_id = a.id and x.company_id = a.company_id and x.attempt_id = p.id))) then
+      raise exception 'Axyon: this money was paid by another client' using errcode = 'P0027';
+    end if;
   end if;
   select coalesce(sum(l.amount_minor), 0) into credited
     from arrival_allocations l where l.company_id = e.company_id and l.journal_entry_id = e.id and l.kind = 'client_credit';
@@ -668,11 +737,19 @@ end $$;
 create constraint trigger arrival_allocations_posted after insert on arrival_allocations
   deferrable initially deferred for each row when (not journal_writer_is_admin()) execute function check_allocation_posted();
 
-/** An allocation is taken back only by the reversal of its own entry, written now; never one that is a client's credit, or feeds one. */
+/**
+ * An allocation is taken back only by the reversal of its own entry, written now, and only when the money
+ * was typed by hand and nobody else has reported it: what a provider confirmed stays where it was put. A
+ * client's credit is not taken back yet (guard_arrival refuses the arrival too; this names the reason).
+ */
 create or replace function check_allocation_reversed() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
-  if new.kind = 'client_credit' or exists (select 1 from client_credit_uses u where u.company_id = new.company_id and u.receipt_id = new.receipt_id) then
+  if arrival_is_evidenced(new.arrival_id, new.company_id)
+     or not exists (select 1 from arrivals a where a.id = new.arrival_id and a.company_id = new.company_id and a.origin in ('hand', 'paste')) then
+    raise exception 'Axyon: money a provider or a statement reported is never reversed away' using errcode = 'P0027';
+  end if;
+  if new.kind = 'client_credit' then
     raise exception 'Axyon: money held as a client''s credit can''t be taken back yet' using errcode = 'P0027';
   end if;
   if not exists (select 1 from journal_entries e where e.id = new.reversed_by_entry and e.company_id = new.company_id and e.source_type = 'reversal'
@@ -800,12 +877,15 @@ language plpgsql set search_path = public, pg_temp as $$
 declare
   person uuid := app_user_id();
   a arrivals;
+  f record;
 begin
   if is_schema_admin() or person is null then
     return new;
   end if;
   if tg_op = 'INSERT' or old.status <> 'needs_review' or new.status not in ('resolved', 'dismissed')
-     or (new.checkout_id, new.provider_reference, new.queries, new.last_query_at) is distinct from (old.checkout_id, old.provider_reference, old.queries, old.last_query_at) then
+     or (new.checkout_id, new.provider_reference, new.queries, new.last_query_at) is distinct from (old.checkout_id, old.provider_reference, old.queries, old.last_query_at)
+     -- What the provider said stays: a person's words are added to it.
+     or exists (select 1 from jsonb_each(old.detail) d where new.detail->d.key is distinct from d.value) then
     raise exception 'Axyon: a person closes a held online payment, and changes nothing else about one' using errcode = '42501';
   end if;
   if not app_can('payments', 'create') then
@@ -835,9 +915,36 @@ begin
      or (a.id is null and coalesce(new.detail->>'dismissed', '') not in ('test_payment', 'provider_says_not_paid')) then
     raise exception 'Axyon: a held payment is set aside for one of the reasons on the list' using errcode = '23514';
   end if;
+  -- With no arrival, the reason is held to what the provider said. One whose amount is known gets its
+  -- arrival first; one the provider confirmed is real money, in whatever currency.
+  if a.id is null then
+    select * into f from held_payment_facts(old);
+    if f.held_amount is not null
+       or (new.detail->>'dismissed' = 'test_payment' and f.held_case is distinct from 'test_payment')
+       or (new.detail->>'dismissed' = 'provider_says_not_paid' and f.held_case is not null and f.held_rank = 1) then
+      raise exception 'Axyon: that is not what the provider said about this payment' using errcode = '23514';
+    end if;
+  end if;
   return new;
 end $$;
 create trigger payment_attempts_guard before insert or update on payment_attempts for each row execute function guard_payment_attempt();
+
+/**
+ * An online payment still to be explained that has no arrival: held, or closed by a payment typed by
+ * hand that was reversed since, with nothing live holding its reference. (Money in another currency is
+ * closed that way.) The attempt stays closed; the list and Home ask this.
+ */
+create or replace function held_without_arrival(a payment_attempts) returns boolean
+language plpgsql stable set search_path = public, pg_temp as $$
+begin
+  if a.status not in ('needs_review', 'resolved') or exists (select 1 from arrivals x where x.company_id = a.company_id and x.attempt_id = a.id) then
+    return false;
+  end if;
+  return a.status = 'needs_review' or (
+    exists (select 1 from receipts r where r.id = a.receipt_id and r.company_id = a.company_id and r.reversed_at is not null)
+    and not exists (select 1 from arrival_refs l where l.company_id = a.company_id and l.released_at is null
+                       and l.reference in (regexp_replace(upper(a.reference), '[^A-Z0-9]', '', 'g'), regexp_replace(upper(a.provider_reference), '[^A-Z0-9]', '', 'g'))));
+end $$;
 
 -- ------------------------------------------------------------------- the ledger's rules
 
@@ -975,6 +1082,9 @@ begin
   end loop;
   select count(*) into left_over from payment_attempts x cross join lateral held_payment_facts(x) f
    where x.status = 'needs_review' and f.held_amount is not null
+     -- With no account of that kind in use there is nowhere for it to arrive: it stays listed, and the
+     -- worker makes its arrival once there is one.
+     and exists (select 1 from money_accounts m where m.company_id = x.company_id and m.kind = x.provider and m.archived_at is null)
      and (select count(*) from arrivals r where r.company_id = x.company_id and r.attempt_id = x.id and r.state = 'to_confirm' and r.amount_minor = f.held_amount) <> 1;
   if left_over > 0 then
     raise exception 'Backfill left % held online payments without an arrival', left_over;

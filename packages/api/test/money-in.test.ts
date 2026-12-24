@@ -485,10 +485,10 @@ describe('online payments switched off', () => {
 describe('online payments held for review (security review M1)', () => {
   let o: Awaited<ReturnType<typeof onboard>>;
   let invId: string;
-  const held = async (code: string) => (await pg.query<{ id: string }>(
+  const held = async (code: string, reason = 'amount differs') => (await pg.query<{ id: string }>(
     `insert into payment_attempts (company_id, invoice_id, provider, reference, amount_minor, status, provider_reference, detail)
-     values ($1, $2, 'mpesa', $3, 464000, 'needs_review', $4, '{"reason":"amount differs"}') returning id`,
-    [o.companyId, invId, `AXM${randomBytes(8).toString('hex').toUpperCase()}`, code])).rows[0]!.id;
+     values ($1, $2, 'mpesa', $3, 464000, 'needs_review', $4, jsonb_build_object('reason', $5::text)) returning id`,
+    [o.companyId, invId, `AXM${randomBytes(8).toString('hex').toUpperCase()}`, code, reason])).rows[0]!.id;
 
   beforeAll(async () => {
     o = await onboard('owner@review.co.ke', 'Review Ltd');
@@ -509,7 +509,10 @@ describe('online payments held for review (security review M1)', () => {
   });
 
   it('dismisses one with nothing to record, with a reason, once, for people who may record payments', async () => {
-    const id = await held('SKL9ZZ9ZZ9');
+    // Money M-Pesa confirmed is never closed as nothing (review of 7f00992, M2).
+    const paid = await held('SKL9ZZ9ZZ8');
+    expect((await o.c.post(`${o.base}/payments/review/${paid}/dismiss`, { reason: 'provider_says_not_paid' })).body.error.code).toBe('REASON_DOES_NOT_FIT');
+    const id = await held('SKL9ZZ9ZZ9', 'callback and status query disagree');
     const path = `${o.base}/payments/review/${id}/dismiss`;
     const viewer = await member(o.companyId, 'view@review.co.ke', 'Viewer');
     expect((await viewer.c.post(path, { reason: 'provider_says_not_paid' })).status).toBe(403);

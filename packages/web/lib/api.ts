@@ -177,7 +177,7 @@ export interface ToConfirm {
   truncated: boolean;
   items: (WaitingPayment & { actions: InboxAction[]; couldBe: { arrivalId: string; date: string; receipt: { id: string; number: string | null } | null }[] })[];
   /** Held with no amount in shillings, or before Axyon could give it a place. */
-  held: { attemptId: string; provider: 'mpesa' | 'paystack'; reference: string; asked: number; currency: string | null; at: string; invoice: { id: string; number: string }; client: string }[];
+  held: { attemptId: string; provider: 'mpesa' | 'paystack'; reference: string; asked: number; currency: string | null; at: string; reasons: ('test_payment' | 'provider_says_not_paid')[]; invoice: { id: string; number: string }; client: string }[];
   /** Set aside as never paid, and confirmed by the provider since. */
   confirmedSince: (WaitingPayment & { decidedBy: string | null; decidedAt: string | null })[];
 }

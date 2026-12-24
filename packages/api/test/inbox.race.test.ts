@@ -65,9 +65,28 @@ describe.skipIf(!RACE_PG_URL)('the payments inbox at the same moment, on Postgre
   };
   const plan = (arrival: string, body: object) => run((sql, actor) => planConfirmation(sql, db.deps, actor, arrival, body));
   const confirm = (arrival: string, body: object, stamp: string) => run((sql, actor) => confirmArrival(sql, db.deps, actor, arrival, { ...body, stamp, requestKey: randomUUID() }));
-  const type = (invoiceId: string, amount: number, reference: string) =>
-    run((sql, actor) => recordReceipt(sql, db.deps, actor, invoiceId, { date: '2026-12-10', channel: 'mpesa', amount, reference, requestKey: randomUUID() }));
+  const type = (invoiceId: string, amount: number, reference: string, channel = 'mpesa') =>
+    run((sql, actor) => recordReceipt(sql, db.deps, actor, invoiceId, { date: '2026-12-10', channel, amount, reference, requestKey: randomUUID() }));
   const DECIDED = `confirm_key = gen_random_uuid(), confirm_digest = decode(repeat('ab', 32), 'hex')`;
+
+  it('one code typed under every way of paying at once, and the online payment with it: the money is in the books once', async () => {
+    const [a, b, c] = [await invoice(), await invoice(), await invoice()];
+    const live = (code: string) => one<{ n: number }>(`select count(*)::int as n from receipts where reversed_at is null and regexp_replace(reference, '[^A-Z0-9]', '', 'g') = $1`, [code]);
+    expect(await sum([type(a.id, 1_000, 'SKALL00001'), type(b.id, 1_000, 'sk all 00001', 'bank'), type(c.id, 1_000, 'SKALL 00001', 'wise')])).toEqual(['DUPLICATE_PAYMENT', 'DUPLICATE_PAYMENT', 'done']);
+    expect(await live('SKALL00001')).toEqual({ n: 1 });
+    // The prompt's money and the same code typed as a bank reference: whichever is second gives way.
+    const id = await attempt(a.id, 58_000, { code: 'SKALL00002' });
+    await sum([system((sql) => arriveHeldPayment(sql, db.deps, id)), type(b.id, 58_000, 'SKALL 00002', 'bank')]);
+    const w = await one<{ id: string; clash: string | null }>(`select id, clash_arrival_id as clash from arrivals where attempt_id = $1`, [id]);
+    const typed = (await live('SKALL00002')).n;
+    expect(typed === 1 ? w.clash : w.clash === null).toBeTruthy();
+    // And typed while it is being confirmed.
+    const x = await waiting(a.id, 10_000, { code: 'SKALL00003' });
+    const p = await plan(x.arrival, { outcome: 'client_credit' });
+    const r = await sum([confirm(x.arrival, { outcome: 'client_credit' }, p.stamp), type(b.id, 10_000, 'SKALL00003', 'bank')]);
+    expect(r).toContain('done');
+    expect((await live('SKALL00003')).n).toBe(0);
+  });
 
   it('R1: several people confirm one payment: one does', async () => {
     const inv = await invoice();

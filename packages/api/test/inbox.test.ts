@@ -393,12 +393,23 @@ describe('payments the provider didn’t confirm, tests, and money that isn’t 
     const inv = await invoice(co, 100_000);
     const usd = await held(kit, co, inv.id, { provider: 'paystack', asked: 116_000, detail: { paystack: { currency: 'USD', amount: 900, domain: 'live', expectedDomain: 'live' } } });
     expect(usd.arrival).toBe('');
-    expect((await inbox()).held).toMatchObject([{ attemptId: usd.attempt, currency: 'USD', invoice: { id: inv.id } }]);
+    expect((await inbox()).held).toMatchObject([{ attemptId: usd.attempt, currency: 'USD', reasons: [], invoice: { id: inv.id } }]);
+    for (const reason of ['test_payment', 'provider_says_not_paid']) expect((await co.c.post(`${co.base}/payments/review/${usd.attempt}/dismiss`, { reason })).body.error?.code).toBe('REASON_DOES_NOT_FIT');
     expect((await holdLeftOver(kit.deps)).items).toBe(0);
     const r = await typeIn(inv.id, { channel: 'bank', amount: 115_000, reference: usd.reference });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
     expect(await one(`select status, receipt_id from payment_attempts where id = $1`, [usd.attempt])).toEqual({ status: 'resolved', receipt_id: r.body.receiptId });
     expect((await inbox()).held).toEqual([]);
+    // Typed wrongly and reversed: the payment is on the list again, on Home too, until it is typed again.
+    const home = async () => (await co.c.get(`${co.base}/home`)).body.attention.find((x: { kind: string }) => x.kind === 'arrivals_to_confirm')?.count ?? 0;
+    const before = await home();
+    expect((await reverse(r.body.receiptId)).status).toBe(201);
+    expect((await inbox()).held).toMatchObject([{ attemptId: usd.attempt, currency: 'USD', reasons: [] }]);
+    expect(await home()).toBe(before + 1);
+    const again = await typeIn(inv.id, { channel: 'bank', amount: 114_000, reference: usd.reference.toLowerCase() });
+    expect(again.status, JSON.stringify(again.body)).toBe(201);
+    expect((await inbox()).held).toEqual([]);
+    expect(await home()).toBe(before);
   });
 
   it('M8: a held payment whose arrival could not be made is listed, and the worker makes it', async () => {
@@ -410,6 +421,98 @@ describe('payments the provider didn’t confirm, tests, and money that isn’t 
     const row = (await inbox()).items.find((i: { attemptId: string }) => i.attemptId === h.attempt);
     expect(row).toMatchObject({ amount: 143_144, suggestion: { level: 'strong', preselect: true, invoiceIds: [inv.id] } });
     await confirm(acc.c, co.base, row.id, { outcome: 'client_credit' });
+  });
+});
+
+describe('one code is one payment, whatever way it is typed', () => {
+  it('a waiting payment’s code is refused under every other way, however it is written, and the payment still waits', async () => {
+    const [inv, inv2] = [await invoice(co, 100_000), await invoice(co, 100_000)];
+    const h = await held(kit, co, inv.id, { said: 116_000 });
+    const spaced = ` ${h.reference.slice(0, 3).toLowerCase()} ${h.reference.slice(3)}`;
+    for (const [channel, reference] of [['bank', h.reference], ['bank', spaced], ['wise', h.reference.toLowerCase()], ['wise', spaced]]) {
+      const r = await typeIn(inv.id, { channel, amount: 116_000, reference });
+      expect([r.status, r.body.error?.code], `${channel} ${reference}`).toEqual([409, 'WAITING_TO_CONFIRM']);
+      expect(r.body.error.message).toContain('M-Pesa');
+    }
+    expect((await confirm(co.c, co.base, h.arrival, { outcome: 'invoices', invoiceIds: [inv2.id] })).done.status).toBe(201);
+    // In the books now: refused again, naming it.
+    const r = await typeIn(inv.id, { channel: 'bank', amount: 116_000, reference: spaced });
+    expect([r.status, r.body.error.code]).toEqual([409, 'DUPLICATE_PAYMENT']);
+    expect(r.body.error.message).toContain(inv2.number);
+    expect(r.body.error.details).toMatchObject({ otherMethod: true, invoice: { id: inv2.id } });
+    expect((await one<{ n: number }>(`select count(*)::int as n from receipts where reversed_at is null and regexp_replace(reference, '[^A-Z0-9]', '', 'g') = $1`, [h.reference])).n).toBe(1);
+  });
+
+  it('typed first under one way: the second is refused under another, "same transfer" or not, and names the first', async () => {
+    const [inv, inv2] = [await invoice(co, 100_000), await invoice(co, 100_000)];
+    for (const [first, second, code] of [['bank', 'mpesa', 'SKWAYS0001'], ['mpesa', 'bank', 'SKWAYS0002'], ['wise', 'mpesa', 'SKWAYS0003'], ['bank', 'wise', 'SKWAYS0004']]) {
+      expect((await typeIn(inv.id, { channel: first, amount: 1_000, reference: code })).status).toBe(201);
+      for (const extra of [{}, { sameTransfer: true }]) {
+        const r = await typeIn(inv2.id, { channel: second, amount: 1_000, reference: `${code!.slice(0, 4)} ${code!.slice(4)}`.toLowerCase(), ...extra });
+        expect([r.status, r.body.error?.code], `${first} then ${second}`).toEqual([409, 'DUPLICATE_PAYMENT']);
+        expect(r.body.error.message).toContain(inv.number);
+      }
+    }
+  });
+
+  it('typed under "bank" before the prompt’s money comes: the online one waits and names it, and is confirmed once that is reversed', async () => {
+    const inv = await invoice(co, 100_000);
+    const t = await typeIn(inv.id, { channel: 'bank', amount: 58_000, reference: 'sk early 01' });
+    expect(t.status).toBe(201);
+    const h = await held(kit, co, inv.id, { reason: 'already recorded', asked: 58_000, code: 'SKEARLY01' });
+    expect(await waiting(h.arrival)).toMatchObject({ actions: ['reverse_first'], holder: { arrivalId: t.body.arrivalId } });
+    expect((await confirm(co.c, co.base, h.arrival, { outcome: 'invoices', invoiceIds: [inv.id] })).done.body.error.code).toBe('ALREADY_IN_BOOKS');
+    expect((await reverse(t.body.receiptId)).status).toBe(201);
+    for (const channel of ['bank', 'mpesa', 'wise']) expect((await typeIn(inv.id, { channel, amount: 57_000, reference: 'SKEARLY01' })).status, channel).toBe(409);
+    expect((await confirm(co.c, co.base, h.arrival, { outcome: 'invoices', invoiceIds: [inv.id] })).done.status).toBe(201);
+  });
+
+  it('a code that comes late and is typed already: the waiting payment names the one that holds it', async () => {
+    const inv = await invoice(co, 100_000);
+    const h = await held(kit, co, inv.id, { reason: 'paid but not confirmed in time', said: 58_000, code: null });
+    const t = await typeIn(inv.id, { channel: 'bank', amount: 58_000, reference: 'SKLATE0009' });
+    await lateWord(kit.deps, co.companyId, h.attempt, 'SKLATE0009', async () => '0');
+    expect(await waiting(h.arrival)).toMatchObject({ actions: ['reverse_first'], holder: { arrivalId: t.body.arrivalId } });
+    expect((await reverse(t.body.receiptId)).status).toBe(201);
+    expect((await confirm(co.c, co.base, h.arrival, { outcome: 'invoices', invoiceIds: [inv.id] })).done.status).toBe(201);
+    // Decided before its code came: nothing moves, and it is written down.
+    const d = await held(kit, co, inv.id, { reason: 'paid but not confirmed in time', said: 10_000, code: null });
+    await confirm(co.c, co.base, d.arrival, { outcome: 'client_credit' }, { checked: true });
+    await typeIn((await invoice(co, 100_000)).id, { channel: 'mpesa', amount: 10_000, reference: 'SKLATE0010' });
+    await lateWord(kit.deps, co.companyId, d.attempt, 'SKLATE0010', async () => '0');
+    expect(await one(`select count(*)::int as n from audit_log where action = 'payment.possible_duplicate' and target_id = $1`, [d.arrival])).toEqual({ n: 1 });
+  });
+
+  it('two bank accounts keep references of their own', async () => {
+    const inv = await invoice(co, 100_000);
+    const made = await co.c.post(`${co.base}/money-accounts`, { kind: 'bank', name: 'Second bank', ledgerAccount: '1015' });
+    if (made.status !== 201) return; // Adding one is tested with the money accounts; here only when this build can.
+    expect((await typeIn(inv.id, { channel: 'bank', amount: 1_000, reference: 'CHQ 000123' })).status).toBe(201);
+    expect((await typeIn(inv.id, { channel: 'bank', amount: 2_000, reference: 'CHQ 000123', moneyAccountId: made.body.id })).status).toBe(201);
+  });
+});
+
+describe('nothing to record, for a payment the provider confirmed', () => {
+  it('M2: is refused with no arrival yet: it gets one, and stays on the list', async () => {
+    const inv = await invoice(co, 100_000);
+    const h = await held(kit, co, inv.id, { reason: 'could not be posted', asked: 116_000, arrive: false });
+    for (const reason of ['test_payment', 'provider_says_not_paid']) {
+      const r = await co.c.post(`${co.base}/payments/review/${h.attempt}/dismiss`, { reason });
+      expect([r.status, r.body.error.code]).toEqual([409, 'REASON_DOES_NOT_FIT']);
+    }
+    expect((await billing.c.post(`${co.base}/payments/review/${h.attempt}/dismiss`, { reason: 'test_payment' })).status).toBe(403);
+    const row = (await inbox()).items.find((i: { attemptId: string }) => i.attemptId === h.attempt);
+    expect(row).toMatchObject({ amount: 116_000, actions: ['record'] });
+    await confirm(co.c, co.base, row.id, { outcome: 'client_credit' });
+  });
+
+  it('L3: a late callback is a hint: a few codes and a few questions an hour, no more', async () => {
+    const h = await held(kit, co, (await invoice(co, 100_000)).id, { reason: 'paid but not confirmed in time', said: 116_000, code: null });
+    let asked = 0;
+    for (let i = 0; i < 9; i += 1) await lateWord(kit.deps, co.companyId, h.attempt, `SKHINT000${i}`, async () => { asked += 1; return '1032'; });
+    expect(asked).toBe(5);
+    expect((await one<{ n: number }>(`select count(*)::int as n from arrival_refs where arrival_id = $1 and kind = 'mpesa_code'`, [h.arrival])).n).toBe(5);
+    await confirm(co.c, co.base, h.arrival, { outcome: 'client_credit' }, { checked: true });
   });
 });
 

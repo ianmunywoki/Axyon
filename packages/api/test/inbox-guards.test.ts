@@ -443,6 +443,84 @@ describe('credits', () => {
   });
 });
 
+describe('what the review of 7f00992 proved open', () => {
+  /** The review's probe D: take a payment's receipt back and give its money to this invoice instead. */
+  const move = (arrival: string, to: string, o: { credit?: string } = {}) => as(co.userId, async (q) => {
+    const rec = (await q(`select id, journal_entry_id as e, invoice_id as inv, amount_minor::int as amount from receipts where arrival_id = $1 and reversed_at is null`, [arrival])).rows[0] as { id: string; e: string; inv: string; amount: number };
+    const rev = await entry(q, co.userId, 'reversal', rec.id, [], { doc: rec.inv, reversalOf: rec.e });
+    await q(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, credit_minor, division, client, project, service, person, cost_centre)
+             select company_id, $1, line_no, account_code, credit_minor, debit_minor, division, client, project, service, person, cost_centre from journal_lines where entry_id = $2`, [rev, rec.e]);
+    await q(`update receipts set reversed_at = now(), reversed_by = $2, reversal_reason = 'moved', reversal_entry_id = $3 where id = $1`, [rec.id, co.userId, rev]);
+    await q(`update arrival_allocations set reversed_at = now(), reversed_by_entry = $2 where receipt_id = $1`, [rec.id, rev]);
+    const account = (await q(`select m.ledger_account as a from arrivals x join money_accounts m on m.id = x.money_account_id where x.id = $1`, [arrival])).rows[0]!.a as string;
+    if (o.credit) await creditFor(q, co.userId, arrival, rec.amount, { account, clientId: o.credit });
+    else await receiptFor(q, co.userId, arrival, { cash: rec.amount, invoiceId: to, account });
+  });
+
+  it('H1: money a provider confirmed stays where it was put: no other client, no other invoice, no credit', async () => {
+    const [inv, mine, theirs] = [await invoice(co, 100_000), await invoice(co, 100_000), await invoice(co, 100_000, { clientId: co.otherClientId })];
+    const w = await held(kit, co, inv.id, { said: 116_000 });
+    expect((await confirm(co.c, co.base, w.arrival, { outcome: 'invoices', invoiceIds: [inv.id] })).done.status).toBe(201);
+    for (const to of [theirs.id, mine.id]) expect(await move(w.arrival, to), to).toMatchObject({ code: 'P0027' });
+    expect(await move(w.arrival, inv.id, { credit: co.otherClientId })).toMatchObject({ code: 'P0027' });
+    expect(await one(`select count(*)::int as n from receipts r where r.arrival_id = $1`, [w.arrival])).toEqual({ n: 1 });
+    // A payment typed by hand that the provider has reported since is held as fast.
+    const t = await co.c.post(`${co.base}/invoices/${mine.id}/receipts`, { date: D, channel: 'mpesa', amount: 116_000, reference: 'SKH1TYPED1', requestKey: randomUUID() });
+    const twin = await held(kit, co, mine.id, { reason: 'already recorded', asked: 116_000, code: 'SKH1TYPED1' });
+    expect((await confirm(co.c, co.base, twin.arrival, { outcome: 'same_payment' })).done.status).toBe(201);
+    expect(await move(t.body.arrivalId, theirs.id)).toMatchObject({ code: 'P0027' });
+  });
+
+  it('H1: nor can the share of another client be written as it is confirmed', async () => {
+    const [inv, theirs] = [await invoice(co, 100_000), await invoice(co, 100_000, { clientId: co.otherClientId })];
+    for (const client of [co.clientId, co.otherClientId]) {
+      const w = await held(kit, co, inv.id, { said: 116_000 });
+      const r = await as(co.userId, async (q) => {
+        await q(CONFIRM, [w.arrival, client]);
+        await receiptFor(q, co.userId, w.arrival, { cash: 116_000, invoiceId: theirs.id, account: '1020' });
+      });
+      expect(r).toMatchObject({ code: 'P0027', message: expect.stringMatching(/another client|one client/) });
+    }
+  });
+
+  it('M1: a provider’s code is one payment under any way of paying, by SQL', async () => {
+    const inv = await invoice(co, 100_000);
+    const w = await held(kit, co, inv.id, { said: 116_000 });
+    const add = (scope: string) => as(co.userId, async (q) => {
+      const id = randomUUID();
+      await q(`insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin, client_id, prepared_by, confirmed_by) values ($1, $2, $3, 116000, $4, 'confirmed', 'hand', $5, $6, $6)`, [id, co.companyId, bank, D, co.clientId, co.userId]);
+      await q(`insert into arrival_refs (company_id, arrival_id, scope, reference, kind, added_by) values ($1, $2, $3, $4, 'typed', $5)`, [co.companyId, id, scope, w.reference, co.userId]);
+    });
+    for (const scope of [`bank:${bank}`, 'paystack', 'wise', 'mpesa']) expect((await add(scope))?.code, scope).toBe('23505');
+    // One that was in the books already under another way, from before: the waiting payment can't be confirmed beside it.
+    const old = await typed((await invoice(co, 100_000)).id, 1_000, 'GOLDER0001');
+    await kit.pg.query(`update arrival_refs set reference = $2 where arrival_id = $1`, [old.arrivalId, w.reference]);
+    const r = await as(co.userId, async (q) => {
+      await q(CONFIRM, [w.arrival, co.clientId]);
+      await receiptFor(q, co.userId, w.arrival, { cash: 116_000, invoiceId: inv.id, account: '1020' });
+    });
+    expect(r).toMatchObject({ code: 'P0027', message: expect.stringContaining('already in the books') });
+  });
+
+  it('M3: a credit counts as used only by paying an invoice with it', async () => {
+    const inv = await invoice(co, 100_000);
+    const paid = await typed(inv.id, 5_000, 'GUSED0001');
+    const old = (await one<{ e: string }>(`select journal_entry_id as e from receipts where id = $1`, [paid.receiptId])).e;
+    const use = (receipt: string, amount: number, e: string) => as(co.userId, async (q) => {
+      const a = await arrivalByHand(q, co.userId, 50_000);
+      const c = await creditFor(q, co.userId, a, 50_000);
+      await q(`insert into client_credit_uses (company_id, credit_id, kind, receipt_id, amount_minor, journal_entry_id, created_by) values ($1, $2, 'applied', $3, $4, $5, $6)`, [co.companyId, c.id, receipt, amount, e, co.userId]);
+    });
+    expect(await use(paid.receiptId, 50_000, old)).toMatchObject({ code: '23514', message: expect.stringContaining('by paying an invoice') });
+    expect((await use(paid.receiptId, 5_000, old))?.code).toBe('23514');
+    // The honest one, for the same money.
+    expect(await as(co.userId, async (q) => {
+      const a = await arrivalByHand(q, co.userId, 50_000);
+      await useCredit(q, co.userId, (await creditFor(q, co.userId, a, 50_000)).id, inv.id, 50_000);
+    })).toBeNull();
+  });
+});
+
 describe('attempts, evidence and the tables themselves', () => {
   it('F-h, M8: a held payment is closed only with what closes it', async () => {
     const inv = await invoice(co, 100_000);
@@ -461,7 +539,19 @@ describe('attempts, evidence and the tables themselves', () => {
     const elsewhere = await typed((await invoice(co, 10_000)).id, 1_000, 'GATT0002');
     for (const who of [acc.id, co.userId]) for (const r of [mine, elsewhere]) expect((await set(who, bare.attempt, 'resolved', `, receipt_id = '${r.receiptId}'`))?.code).toBe('23514'); // the owner typed both, earlier
     expect((await set(acc.id, bare.attempt, 'dismissed', `, detail = detail || '{"dismissed":"looks odd"}'::jsonb`))?.code).toBe('23514');
-    expect(await set(acc.id, bare.attempt, 'dismissed', `, detail = detail || '{"dismissed":"provider_says_not_paid"}'::jsonb`)).toBeNull();
+    const dismiss = (id: string, reason: string) => set(acc.id, id, 'dismissed', `, detail = detail || '{"dismissed":"${reason}"}'::jsonb`);
+    // Review of 7f00992, M2: money the provider confirmed is no test and was paid, with no arrival too.
+    const known = await held(kit, co, inv.id, { reason: 'could not be posted', asked: 116_000, arrive: false });
+    const foreignTest = await held(kit, co, inv.id, { provider: 'paystack', detail: { paystack: { currency: 'USD', amount: 900, domain: 'test' } } });
+    const unsaid = await held(kit, co, inv.id, { reason: 'callback and status query disagree' });
+    for (const id of [bare.attempt, known.attempt]) for (const reason of ['test_payment', 'provider_says_not_paid']) expect((await dismiss(id, reason))?.code, reason).toBe('23514');
+    expect((await dismiss(foreignTest.attempt, 'provider_says_not_paid'))?.code).toBe('23514');
+    expect((await dismiss(unsaid.attempt, 'test_payment'))?.code).toBe('23514');
+    // L1: nor can what the provider said be rewritten on the way.
+    expect((await set(acc.id, unsaid.attempt, 'dismissed', `, detail = '{"dismissed":"provider_says_not_paid"}'::jsonb`))?.code).toBe('42501');
+    expect((await set(acc.id, bare.attempt, 'dismissed', `, detail = '{"dismissed":"test_payment","paystack":{"currency":"USD","amount":900,"domain":"test"}}'::jsonb`))?.code).toBe('42501');
+    expect(await dismiss(foreignTest.attempt, 'test_payment')).toBeNull();
+    expect(await dismiss(unsaid.attempt, 'provider_says_not_paid')).toBeNull();
     // And nobody writes one of their own.
     expect((await sql(acc.id, `insert into payment_attempts (company_id, invoice_id, provider, reference, amount_minor, status) values ($1, $2, 'mpesa', 'AXMforged01', 100, 'needs_review')`, [co.companyId, inv.id]))?.code).toBe('42501');
   });

@@ -103,6 +103,17 @@ describe('0053 on a database with online payments held for a person', () => {
     expect([list.count, list.held.length]).toEqual([6, 3]);
   }, 60_000);
 
+  it('goes on when a company has no account in use for that provider: the payment is listed, and arrives once there is one', async () => {
+    const { pg, o, ids } = await before();
+    await pg.query(`update money_accounts set archived_at = now() where company_id = $1 and kind = 'paystack'`, [o.companyId]);
+    await upgrade(pg);
+    const list = (await o.c.get(`${o.base}/arrivals/to-confirm`)).body;
+    expect(list.count).toBe(4);
+    expect(list.held.map((h: { attemptId: string }) => h.attemptId)).toEqual(expect.arrayContaining([ids.differs, ids.test, ids.usd]));
+    const r = await o.c.post(`${o.base}/payments/review/${ids.test}/dismiss`, { reason: 'test_payment' });
+    expect([r.status, r.body.error.code]).toEqual([409, 'REASON_DOES_NOT_FIT']);
+  }, 60_000);
+
   it('stops, changing nothing, if one with a known amount is left without', async () => {
     const { pg } = await before();
     await expect(upgrade(pg, (s) => s.replace(`where status = 'needs_review' order by company_id`, `where status = 'needs_review' and provider = 'paystack' order by company_id`))).rejects.toThrow(/Backfill left 4 held/);

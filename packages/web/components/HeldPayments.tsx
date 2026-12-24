@@ -106,7 +106,7 @@ export function HeldPayments({ companyId }: { companyId: string }) {
             {data.canConfirm && (
               <div className="do">
                 {can('invoices:view') && <button className="btn btn-sm" aria-label={`Record what arrived from ${h.client}`} onClick={() => void byHand(h)}>Record what arrived</button>}
-                {data.canSetAside && <button className="btn btn-sm btn-ghost" aria-label={`Nothing to record for ${h.client}, ${h.reference}`} onClick={() => setOpen({ what: 'aside', attemptId: h.attemptId, kind: h.provider, reasons: ['provider_says_not_paid', 'test_payment'] })}>Nothing to record</button>}
+                {data.canSetAside && h.reasons.length > 0 && <button className="btn btn-sm btn-ghost" aria-label={`Nothing to record for ${h.client}, ${h.reference}`} onClick={() => setOpen({ what: 'aside', attemptId: h.attemptId, kind: h.provider, reasons: h.reasons })}>Nothing to record</button>}
               </div>
             )}
           </li>

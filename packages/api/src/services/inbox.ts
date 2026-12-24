@@ -4,7 +4,7 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { runJobBody, type DueItem, type JobResult, type JobSpec, type RunBudget } from '../worker.js';
-import { addArrivalEvent, addEvidence, allocate, cleanRef, type ArrivalOrigin } from './arrivals.js';
+import { addArrivalEvent, addEvidence, allocate, arrivalByRef, arrivalElsewhere, cleanRef, type ArrivalOrigin } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { activeLetterheadId, addEvent, issuerSnapshot, nextNumber, ruleDate, timeline } from './documents.js';
 import { lockedThrough } from './invoicing.js';
@@ -41,6 +41,12 @@ export async function arriveHeldPayment(sql: Sql, deps: Deps, attemptId: string)
   return rows[0]?.id ?? null;
 }
 
+/** Codes one held payment takes from late callbacks, and times Safaricom is asked again about it in an hour: a callback is only a hint. */
+const LATE_CODES = 5;
+const LATE_ASKS = 5;
+const systemAudit = (sql: Sql, companyId: string, action: string, type: string, id: string, detail: Record<string, unknown>) =>
+  sql.query(`insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, null, $2, $3, $4, $5::jsonb)`, [companyId, action, type, id, JSON.stringify(detail)]);
+
 /**
  * Safaricom's word on a payment that was already being decided, or had been: its code came late. The
  * code goes on the arrival, so it can't be typed in as another payment. Then Safaricom is asked
@@ -55,12 +61,27 @@ export async function lateWord(deps: Deps, companyId: string, attemptId: string,
     const { rows } = await sql.query<{ id: string }>(`select id from arrivals where attempt_id = $1::uuid`, [attemptId]);
     const id = rows[0]?.id;
     if (!id) return null;
-    const { rows: added } = await sql.query<{ id: string }>(
-      `insert into arrival_refs (company_id, arrival_id, scope, reference, kind) values ($1::uuid, $2::uuid, 'mpesa', $3, 'mpesa_code')
-       on conflict (company_id, scope, reference) where released_at is null do nothing returning id`,
-      [companyId, id, cleanRef(code)],
-    );
-    if (added[0]) await addArrivalEvent(sql, id, 'evidence_added', null, { kind: 'mpesa_code' });
+    const cleaned = cleanRef(code);
+    // A code somebody has typed already, whatever way: this payment then waits naming the one that holds it.
+    const other = (await arrivalByRef(sql, 'mpesa', cleaned)) ?? (await arrivalElsewhere(sql, companyId, 'mpesa', cleaned, id));
+    if (other) {
+      const { rows: own } = await sql.query(`select 1 from arrivals where id = $1::uuid and (id = $2::uuid or duplicate_of = $2::uuid)`, [id, other.arrivalId]);
+      if (!own[0]) {
+        const { rows: named } = await sql.query(`update arrivals set clash_arrival_id = $2::uuid, updated_at = $3::timestamptz where id = $1::uuid and state = 'to_confirm' and clash_arrival_id is null returning id`, [id, other.arrivalId, deps.now().toISOString()]);
+        // Decided already: nothing is undone by itself, so it is written down for the owner.
+        if (!named[0]) await systemAudit(sql, companyId, 'payment.possible_duplicate', 'arrival', id, { otherArrival: other.arrivalId, attempt: attemptId });
+      }
+    } else if (cleaned) {
+      const { rows: codes } = await sql.query<{ n: number }>(`select count(*)::int as n from arrival_refs where arrival_id = $1::uuid and kind = 'mpesa_code'`, [id]);
+      if (codes[0]!.n < LATE_CODES) {
+        await sql.query(`insert into arrival_refs (company_id, arrival_id, scope, reference, kind) values ($1::uuid, $2::uuid, 'mpesa', $3, 'mpesa_code')`, [companyId, id, cleaned]);
+        await addArrivalEvent(sql, id, 'evidence_added', null, { kind: 'mpesa_code' });
+      }
+    }
+    const { rows: asked } = await sql.query<{ n: number }>(
+      `select count(*)::int as n from audit_log where target_type = 'payment_attempt' and target_id = $1 and action = 'payment.asked_again' and at > now() - interval '1 hour'`, [attemptId]);
+    if (asked[0]!.n >= LATE_ASKS) return null;
+    await systemAudit(sql, companyId, 'payment.asked_again', 'payment_attempt', attemptId, {});
     return id;
   });
   if (!arrivalId || (await ask().catch(() => null)) !== '0') return;
@@ -70,8 +91,7 @@ export async function lateWord(deps: Deps, companyId: string, attemptId: string,
     if (rows[0]) return;
     await addEvidence(sql, companyId, arrivalId, 'provider', null, deps.now().toISOString(), attemptId);
     await addArrivalEvent(sql, arrivalId, 'evidence_added', null, { kind: 'provider_confirmed' });
-    await sql.query(
-      `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, null, 'arrival.provider_confirmed', 'arrival', $2, '{}'::jsonb)`, [companyId, arrivalId]);
+    await systemAudit(sql, companyId, 'arrival.provider_confirmed', 'arrival', arrivalId, {});
   });
 }
 
@@ -184,11 +204,18 @@ const shape = (a: ArrivalRow) => ({
 
 /** Online payments held with no arrival: their amount in shillings isn't known, or making the arrival failed. */
 async function heldWithout(sql: Sql) {
-  const { rows } = await sql.query<{ id: string; provider: string; reference: string; code: string | null; asked: string; detail: Record<string, unknown>; at: string; invoice_id: string; number: string; client: string; client_id: string | null }>(
-    `select p.id, p.provider, p.reference, p.provider_reference as code, p.amount_minor::text as asked, p.detail, to_json(p.updated_at)#>>'{}' as at, i.id as invoice_id, i.number, i.client, i.client_id
-       from payment_attempts p join invoices i on i.id = p.invoice_id
-      where p.status = 'needs_review' and not exists (select 1 from arrivals a where a.attempt_id = p.id) order by p.updated_at, p.id`);
+  const { rows } = await sql.query<{ id: string; status: string; held_case: string | null; held_amount: string | null; held_rank: number; provider: string; reference: string; code: string | null; asked: string; detail: Record<string, unknown>; at: string; invoice_id: string; number: string; client: string; client_id: string | null }>(
+    `select p.id, p.status, f.held_case, f.held_amount::text as held_amount, f.held_rank, p.provider, p.reference, p.provider_reference as code, p.amount_minor::text as asked, p.detail, to_json(p.updated_at)#>>'{}' as at, i.id as invoice_id, i.number, i.client, i.client_id
+       from payment_attempts p join invoices i on i.id = p.invoice_id cross join lateral held_payment_facts(p) f
+      where p.status in ('needs_review', 'resolved') and held_without_arrival(p) order by p.updated_at, p.id`);
   return rows;
+}
+
+/** Why a held payment with no arrival could be closed with nothing to record: what guard_payment_attempt (0053) allows. */
+function heldReasons(h: { status: string; held_case: string | null; held_amount: string | null; held_rank: number }): SetAsideReason[] {
+  if (h.status !== 'needs_review' || h.held_amount !== null) return [];
+  if (h.held_case === 'test_payment') return ['test_payment'];
+  return h.held_case === null || h.held_rank > 1 ? ['provider_says_not_paid'] : [];
 }
 
 const currencyOf = (detail: Record<string, unknown>): string | null => {
@@ -256,7 +283,7 @@ export async function listToConfirm(sql: Sql, deps: Deps, actor: Actor) {
       };
     }),
     held: held.map((h) => ({
-      attemptId: h.id, provider: h.provider, reference: h.code ?? h.reference, asked: Number(h.asked), currency: currencyOf(h.detail), at: h.at,
+      attemptId: h.id, provider: h.provider, reference: h.code ?? h.reference, asked: Number(h.asked), currency: currencyOf(h.detail), at: h.at, reasons: heldReasons(h),
       invoice: { id: h.invoice_id, number: h.number }, client: h.client,
     })),
     confirmedSince: since.map((r) => ({ ...shape(r), decidedBy: r.decided_by, decidedAt: r.decided_at })),
@@ -713,6 +740,22 @@ export async function decidedByKey(sql: Sql, actor: Actor, key: string, invoiceI
 // ------------------------------------------------------------- setting aside, and the two old routes
 
 /**
+ * A held payment gets its arrival before a person closes it, so its own rules decide. Asked first, by the
+ * route, in a transaction of its own: only system work makes one. True when there is one to make.
+ */
+export async function needsArrival(sql: Sql, actor: Actor, attemptId: string): Promise<boolean> {
+  assertCan(actor, 'payments', 'create');
+  assertCan(actor, 'banking', 'edit');
+  if (!isUuid(attemptId)) throw notFound('Payment to check');
+  const { rows } = await sql.query(
+    `select 1 from payment_attempts p cross join lateral held_payment_facts(p) f
+      where p.id = $1::uuid and p.status = 'needs_review' and f.held_amount is not null and not exists (select 1 from arrivals a where a.attempt_id = p.id)`, [attemptId]);
+  return !!rows[0];
+}
+/** Makes it, with no person set. */
+export const makeArrival = (deps: Deps, companyId: string, attemptId: string) => deps.db.run('axyon_app', { companyId }, (sql) => arriveHeldPayment(sql, deps, attemptId));
+
+/**
  * "Nothing to record": a test, or money the provider says never came. For one online payment held for
  * a person, whether or not it has an arrival. The database holds each reason to the facts.
  */
@@ -739,6 +782,13 @@ export async function setAside(sql: Sql, deps: Deps, actor: Actor, attemptId: st
       `update arrivals set state = 'set_aside', set_aside_reason = $2, set_aside_by = $3::uuid, set_aside_at = now(), confirm_key = $4::uuid, confirm_digest = $5::bytea, updated_at = $6::timestamptz where id = $1::uuid`,
       [a.id, reason, actor.userId, deps.newId(), createHash('sha256').update(`${a.id}:${reason}`).digest(), deps.now().toISOString()]);
     await addArrivalEvent(sql, a.id, 'set_aside', actor.userId, { reason });
+  } else {
+    const h = (await heldWithout(sql)).find((x) => x.id === attemptId.toLowerCase())!;
+    if (!heldReasons(h).includes(reason)) {
+      throw conflict('REASON_DOES_NOT_FIT', h.held_amount === null && h.held_case !== 'test_payment' && reason === 'provider_says_not_paid'
+        ? `${h.provider === 'mpesa' ? 'M-Pesa' : 'Paystack'} confirmed this payment, so it can’t be set aside as not paid. Record what reached your account instead.`
+        : h.held_amount !== null ? 'This payment isn’t ready to be decided yet. Check that its account is in use under Money accounts, then look again.' : 'That isn’t what the provider said about this payment.');
+    }
   }
   await closeAttempt(sql, attemptId, 'dismissed', null, { dismissed: reason, dismissedBy: actor.userId });
   await audit(sql, actor, 'payment.review_dismissed', 'payment_attempt', attemptId, { reason, ...(arr[0] ? { arrival: arr[0].id } : {}) });
@@ -748,7 +798,7 @@ export async function setAside(sql: Sql, deps: Deps, actor: Actor, attemptId: st
 /** What waits, for Home: arrivals, held payments with none, and money set aside that was paid after all. */
 export async function waitingCount(sql: Sql): Promise<{ count: number; amount: number }> {
   const { rows } = await sql.query<{ n: number; v: string }>(
-    `select (count(*) + (select count(*) from payment_attempts p where p.status = 'needs_review' and not exists (select 1 from arrivals x where x.attempt_id = p.id)))::int as n, coalesce(sum(a.amount_minor), 0)::text as v
+    `select (count(*) + (select count(*) from payment_attempts p where p.status in ('needs_review', 'resolved') and held_without_arrival(p)))::int as n, coalesce(sum(a.amount_minor), 0)::text as v
        from arrivals a
       where a.state = 'to_confirm' or (a.state = 'set_aside' and a.set_aside_reason = 'provider_says_not_paid' and exists (select 1 from arrival_evidence e where e.arrival_id = a.id and e.rank = 1))`);
   return { count: rows[0]!.n, amount: Number(rows[0]!.v) };

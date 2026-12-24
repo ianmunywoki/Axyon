@@ -126,7 +126,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
   }
 
   const close = () => ref.current?.close();
-  const dup = problem?.code === 'DUPLICATE_PAYMENT' ? problem.details as { receiptId?: string; sameInvoice?: boolean } | undefined : undefined;
+  const dup = problem?.code === 'DUPLICATE_PAYMENT' ? problem.details as { receiptId?: string; sameInvoice?: boolean; otherMethod?: boolean } | undefined : undefined;
   const owed = problem?.code === 'OVERPAYMENT' ? Number(problem.details?.owed) : null;
 
   return (
@@ -163,7 +163,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
               {(dup || owed || problem?.code === 'PERIOD_LOCKED' || problem?.code === 'ALREADY_PAID') && (
                 <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                   {dup?.receiptId && <Link className="btn btn-sm" href={`/c/${companyId}/money-in/${dup.receiptId}`}>Open that payment</Link>}
-                  {dup && !dup.sameInvoice && <button type="button" className="btn btn-sm" onClick={() => void submit({ sameTransfer: true })}>It also pays {invoice.number}</button>}
+                  {dup && !dup.sameInvoice && !dup.otherMethod && <button type="button" className="btn btn-sm" onClick={() => void submit({ sameTransfer: true })}>It also pays {invoice.number}</button>}
                   {owed ? <button type="button" className="btn btn-sm" onClick={() => { setAmount(typed(owed)); setProblem(null); }}>Record {kes(owed)}</button> : null}
                   {problem?.code === 'PERIOD_LOCKED' && <button type="button" className="btn btn-sm" onClick={() => { setDate(today); setProblem(null); }}>Use today’s date</button>}
                   {problem?.code === 'ALREADY_PAID' && <Link className="btn btn-sm" href={`/c/${companyId}/invoices/${invoice.id}`}>Open the invoice</Link>}
