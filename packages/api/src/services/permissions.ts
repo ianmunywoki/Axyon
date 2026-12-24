@@ -216,8 +216,8 @@ export async function loadActor(sql: Sql, companyId: string, userId: string): Pr
   // (fail closed). app_can() in the database reads grants the same way (migrations 0021 and 0065):
   // a membership past its end counts as none, and an AI agent may view and nothing else, whatever its role.
   const { rows } = await sql.query<{ module: string | null; action: string | null; is_agent: boolean }>(
-    `select rp.module, rp.action, u.is_agent
-       from memberships m join users u on u.id = m.user_id
+    `select rp.module, rp.action, m.is_agent
+       from memberships m
        left join role_permissions rp on rp.role_id = m.role_id and rp.scope = 'all'
       where m.user_id = $1::uuid and m.status = 'active' and (m.expires_at is null or m.expires_at > now())`,
     [userId],

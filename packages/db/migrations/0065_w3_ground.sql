@@ -7,7 +7,9 @@
 --   * app_can() in its last form for wave 3. It counts a grant only while the membership has not
 --     expired, and for an AI agent only `view`. Every condition it had stays, joined by "and": it can
 --     answer no where it said yes, never the other way round. The same for the questions beside it.
+--   * memberships.is_agent: a copy of users.is_agent, kept by the database, so app_can() reads one table less.
 --   * memberships.expires_at: empty for everyone, and nobody can set it yet (part TB-3 will).
+--   * Four lists ask app_can() once and no longer once a row: same answer, sooner.
 --   * audit_log.via_kind and via_id: what acted, beside whose name it acted in. Stamped by the
 --     database, whatever the writer says.
 --   * No AI agent can be brought into a company yet. app_can() alone doesn't hold one: some things any
@@ -17,7 +19,7 @@
 -- axyon_rules is made by deploy/postgres/bootstrap.sql. The migration owner may not create roles in
 -- production, so on a database made before this migration, run bootstrap.sql again first.
 --
--- Forward-safe: two empty columns, functions, triggers, one longer list of keys. No row is changed, and
+-- Forward-safe: new columns, functions, triggers, one longer list of keys. No row is changed, and
 -- for everyone who is there today every answer is what it was (test/upgrade-w3-ground.test.ts).
 -- Rollback: revert the code and leave this in place. FIRST run, as the administrator,
 --   revoke axyon_rules from axyon_api;
@@ -91,19 +93,35 @@ end $$;
 alter table memberships add column expires_at timestamptz;
 comment on column memberships.expires_at is 'After this the person is as someone who left. Empty: no end. Set by nobody yet (TB-3).';
 
-/** Two things no role of the app writes about who is in a company, and no function on its behalf: an end date, and an AI agent. */
+-- Whether this member is an AI agent: users.is_agent, copied here by the database and written by nobody.
+-- app_can() is asked for every row some lists read, and looking the person up in `users` each time made
+-- it half as slow again (measured on PostgreSQL 16: docs/DECISIONS.md).
+alter table memberships add column is_agent boolean not null default false;
+alter table memberships no force row level security;
+alter table users no force row level security;
+update memberships m set is_agent = true from users u where u.id = m.user_id and u.is_agent;
+alter table memberships force row level security;
+alter table users force row level security;
+
+/** Three things no role of the app writes about who is in a company, and no function on its behalf: an end date, an AI agent, and which of the two someone is. */
 create or replace function guard_membership_ground() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
+  -- Someone who can't be seen here counts as an agent. (A function with its owner's rights sees only this
+  -- company's people, so one that brought in anybody new would find nobody, and is refused below.)
+  if tg_op = 'INSERT' then
+    new.is_agent := coalesce((select u.is_agent from users u where u.id = new.user_id), true);
+  end if;
   if app_owner_session() then
     return new;
+  end if;
+  if tg_op = 'UPDATE' and new.is_agent is distinct from old.is_agent then
+    raise exception 'Axyon: whether a member is an AI agent is not changed here' using errcode = '42501';
   end if;
   if new.expires_at is distinct from (case tg_op when 'UPDATE' then old.expires_at end) then
     raise exception 'Axyon: no membership is given an end date yet' using errcode = '42501';
   end if;
-  -- Someone who can be seen to be a person. (A function with its owner's rights sees only this company's
-  -- people, so one that brought in anybody new would find nobody here, and is refused too.)
-  if not exists (select 1 from users u where u.id = new.user_id and not u.is_agent) then
+  if new.is_agent then
     raise exception 'Axyon: no AI agent joins a company yet' using errcode = '42501';
   end if;
   return new;
@@ -111,6 +129,17 @@ end $$;
 
 create trigger memberships_ground before insert or update on memberships
   for each row execute function guard_membership_ground();
+
+/** No role may change users.is_agent. Were the schema's owner to, the copies follow. */
+create or replace function follow_agent() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  update memberships set is_agent = new.is_agent where user_id = new.id;
+  return null;
+end $$;
+
+create trigger users_agent_followed after update of is_agent on users
+  for each row when (old.is_agent is distinct from new.is_agent) execute function follow_agent();
 
 -- ------------------------------------------------------------------ what the guards ask
 --
@@ -134,10 +163,9 @@ language sql stable as $$
     select 1
       from public.memberships m
       join public.role_permissions rp on rp.role_id = m.role_id and rp.company_id = m.company_id
-      join public.users u on u.id = m.user_id
      where m.company_id = public.app_company_id() and m.user_id = public.app_user_id() and m.status = 'active'
        and (m.expires_at is null or m.expires_at > now())
-       and (not u.is_agent or p_action = 'view')
+       and (not m.is_agent or p_action = 'view')
        and rp.module = p_module and rp.action in (p_action, 'admin') and rp.scope = 'all'
   )
 $$;
@@ -161,8 +189,7 @@ language sql stable as $$
   select not public.app_in_rules_role() and exists (
     select 1 from public.companies c
       join public.memberships m on m.company_id = c.id and m.user_id = public.app_user_id() and m.status = 'active'
-       and (m.expires_at is null or m.expires_at > now())
-      join public.users u on u.id = m.user_id and not u.is_agent
+       and (m.expires_at is null or m.expires_at > now()) and not m.is_agent
      where c.id = company and public.app_user_id() in (c.owner_user_id, c.brand_manager_id)
   )
 $$;
@@ -178,11 +205,25 @@ $$;
 create or replace function member_can(p_company uuid, p_user uuid, p_module text, p_action text) returns boolean
 language sql stable set search_path = public, pg_temp as $$
   select exists (
-    select 1 from memberships m join users u on u.id = m.user_id
+    select 1 from memberships m
       join role_permissions rp on rp.role_id = m.role_id and rp.company_id = m.company_id and rp.scope = 'all'
      where m.company_id = p_company and m.user_id = p_user and m.status = 'active' and (m.expires_at is null or m.expires_at > now())
-       and not u.is_agent and rp.module = p_module and rp.action in (p_action, 'admin'))
+       and not m.is_agent and rp.module = p_module and rp.action in (p_action, 'admin'))
 $$;
+
+-- ------------------------------------------------------------------ asked once, not once a row
+--
+-- Four lists asked app_can() again for every row they read. The answer can't differ from row to row, so it
+-- is asked once, as the newer policies do. The words are the same: who sees what is unchanged.
+alter policy company_isolation on tickets
+  using (company_id = app_company_id() and ((select app_can('desk', 'view')) or assignee_id = app_user_id() or created_by = app_user_id()));
+alter policy task_read on tasks
+  using (company_id = app_company_id() and ((select app_can('projects', 'view')) or assignee_id = app_user_id() or created_by = app_user_id()));
+alter policy project_read on projects
+  using (company_id = app_company_id()
+         and ((select app_can('projects', 'view')) or exists (select 1 from tasks t where t.project_id = projects.id and t.assignee_id = app_user_id())));
+alter policy time_read on time_entries
+  using (company_id = app_company_id() and (user_id = app_user_id() or (select app_can('projects', 'view'))));
 
 -- ------------------------------------------------------------------ what acted, on every audit line
 

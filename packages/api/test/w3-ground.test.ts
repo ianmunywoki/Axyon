@@ -222,11 +222,11 @@ describe('a membership that ends', () => {
    * TB-3, which will, settles each first. A new reader fails here until it is put in one list or the other.
    */
   it('is looked at by every reader in these lists, and by none in those: part TB-3 settles the rest first', async () => {
-    const fns = await q<{ name: string; src: string }>(`select proname as name, prosrc as src from pg_proc where pronamespace = 'public'::regnamespace and proname !~ '_00(12|21)$|inside$|^end_it$|^bring_agent$'`);
+    const fns = await q<{ name: string; src: string }>(`select proname as name, prosrc as src from pg_proc where pronamespace = 'public'::regnamespace and proname !~ '_00(12|21)$|inside$|^end_it$|^bring_agent$|^a_person$'`);
     const readers = fns.filter((f) => /\bmemberships\b/.test(f.src.replace(/--.*$/gm, '')));
     expect(readers.filter((f) => /expires_at/.test(f.src) && !/invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual(['app_can', 'app_is_brand_keeper', 'app_is_member', 'member_can']);
     expect(readers.filter((f) => !/expires_at/.test(f.src) || /invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual([
-      'app_other_limit_cosigners', 'app_other_order_approvers', 'app_other_payout_approvers', 'assert_roles_owner', 'desk_tell', 'file_to_erase', 'fx_other_journal_approvers',
+      'app_other_limit_cosigners', 'app_other_order_approvers', 'app_other_payout_approvers', 'assert_roles_owner', 'desk_tell', 'file_to_erase', 'follow_agent', 'fx_other_journal_approvers',
       'guard_audit_line', 'guard_invitation', 'guard_membership', 'guard_notice', 'guard_ticket', 'tell_owner']);
     const dir = new URL('../src/services/', import.meta.url);
     const files = Object.fromEntries(readdirSync(dir).map((f) => [f, readFileSync(new URL(f, dir), 'utf8')]).filter(([, s]) => /(from|join|update|into) memberships\b/.test(s!)));
@@ -285,8 +285,25 @@ describe('an AI agent', () => {
     expect(await refusal(() => as('axyon_provisioner', null, add))).toMatchObject({ code: '42501', message: expect.stringMatching(/no AI agent joins/) });
     await kit.pg.exec(`create function bring_agent() returns void language sql security definer set search_path = public, pg_temp as $$ ${add} $$; alter function bring_agent() owner to axyon_owner`);
     for (const r of ['axyon_app', 'axyon_provisioner', 'axyon_worker']) expect(await refusal(() => as(r, A.userId, 'select bring_agent()')), r).toMatchObject({ code: '42501', message: expect.stringMatching(/no AI agent joins/) });
-    // Nor by calling someone who is already here an agent and touching their row: that column is nobody's.
+    // What someone is, person or agent, is nobody's to write: not in `users`, and not in its copy on the membership.
     expect((await refusal(() => as('axyon_app', A.userId, `update users set is_agent = false where id = $1`, [viewer.id])))?.code).toBe('42501');
+    for (const r of ['axyon_app', 'axyon_provisioner']) expect((await refusal(() => as(r, A.userId, `update memberships set is_agent = false where user_id = $1`, [viewer.id])))?.code, r).toBe('42501');
+    await kit.pg.exec(`create function a_person(p uuid) returns void language sql security definer set search_path = public, pg_temp as $$ update memberships set is_agent = not is_agent where user_id = p $$; alter function a_person(uuid) owner to axyon_owner`);
+    expect(await refusal(() => as('axyon_app', A.userId, 'select a_person($1)', [viewer.id]))).toMatchObject({ code: '42501', message: expect.stringMatching(/is not changed here/) });
+  });
+
+  it('is known by a copy on the membership that follows `users`, whoever writes it', async () => {
+    const [agent, person] = [await someone([['bills', 'edit']], { agent: true }), await someone([['bills', 'edit']])];
+    const copy = async () => (await q(`select user_id = $1 as agent, is_agent from memberships where user_id in ($1, $2) order by 1`, [agent, person]));
+    expect(await copy()).toEqual([{ agent: false, is_agent: false }, { agent: true, is_agent: true }]);
+    await q(`update users set is_agent = not is_agent where id in ($1, $2)`, [agent, person]);
+    expect(await copy()).toEqual([{ agent: false, is_agent: true }, { agent: true, is_agent: false }]);
+    expect(await q(`select 1 from memberships m join users u on u.id = m.user_id where m.is_agent <> u.is_agent`)).toEqual([]);
+    // One written as a person by hand is put right as it goes in.
+    const id = randomUUID();
+    await q(`insert into users (id, email, display_name, is_agent) values ($1, $2, 'Agent', true)`, [id, `${id}@agents.invalid`]);
+    await q(`insert into memberships (company_id, user_id, role_id, is_agent) select $1, $2, id, false from roles where company_id = $1 and name = 'Viewer'`, [A.companyId, id]);
+    expect(await q(`select is_agent from memberships where user_id = $1`, [id])).toEqual([{ is_agent: true }]);
   });
 });
 

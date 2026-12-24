@@ -78,7 +78,7 @@ it('gives everyone who is there the answers they had', async () => {
   const pg = await before(true);
   const people = await fill(pg);
   const rows = async () => (await pg.query(`select (select jsonb_agg(to_jsonb(r) order by r.id) from roles r) as roles, (select jsonb_agg(to_jsonb(p) order by p.role_id, p.module, p.action) from role_permissions p) as grants,
-    (select jsonb_agg(to_jsonb(m) - 'expires_at' order by m.company_id, m.user_id) from memberships m) as memberships`)).rows;
+    (select jsonb_agg(to_jsonb(m) - 'expires_at' - 'is_agent' order by m.company_id, m.user_id) from memberships m) as memberships`)).rows;
   const [was, wereRows] = [await answers(pg, people), await rows()];
   expect(was.filter((r) => r.can).length).toBeGreaterThan(300);
 
@@ -92,8 +92,8 @@ it('gives everyone who is there the answers they had', async () => {
   expect(changed.length).toBeGreaterThan(0);
   expect(changed.every((c) => c.was === true && c.now === false && c.can === false)).toBe(true);
   expect(await rows()).toEqual(wereRows);
-  expect((await pg.query(`select 1 from memberships where expires_at is not null`)).rows).toEqual([]);
-  expect((await pg.query(`select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not (relrowsecurity and relforcerowsecurity) and relname in ('memberships', 'audit_log')`)).rows).toEqual([]);
+  expect((await pg.query(`select 1 from memberships where expires_at is not null or is_agent`)).rows).toEqual([]);
+  expect((await pg.query(`select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not (relrowsecurity and relforcerowsecurity) and relname in ('memberships', 'users', 'audit_log')`)).rows).toEqual([]);
 }, 120_000);
 
 it('stops, changing nothing, when the rules role was not made first, and says what to run', async () => {
