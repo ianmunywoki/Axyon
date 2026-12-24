@@ -2065,6 +2065,10 @@ Gate 2 design, sections 6.5, 7.2 (P5, P7) and 7.4, with the corrections in secti
 - Manage Disputes, https://paystack.com/docs/payments/manage-disputes/ : 16 hours to answer, then Paystack accepts the dispute for the business and refunds the client from its Paystack balance. That is why Home carries it in red, which the design did not ask for.
 - Webhooks, https://paystack.com/docs/payments/webhooks/ : three dispute events, and none for a settlement, so payouts are polled.
 
+### Tests
+
+1,582 on main (this branch's count less its own), 1,609 with this part: 1,589 passed and 20 skipped in the full run. The 20 skipped are the race tests, and all 20 passed on a scratch PostgreSQL 16. New: `settlements.test.ts` (16), `settlements.race.test.ts` (4) and the web's `payouts.test.ts` (7). GitHub Actions had no minutes left on 24 Dec, so typecheck, the full suite, the build and gitleaks ran on the build machine and all passed. PostgreSQL 17 has not run this.
+
 ### Different from the design
 
 - `settlement_charges` names the arrival, and the online attempt behind it, instead of a `settlement_id` on `payment_attempts`. A payment typed in by hand on Paystack has no attempt and is paid out like any other, and G2-05's guard will refuse a person's change to an attempt.
