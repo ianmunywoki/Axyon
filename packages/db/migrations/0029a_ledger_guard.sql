@@ -180,6 +180,13 @@ create trigger journal_lines_with_entry before insert on journal_lines
 create trigger journal_entries_no_truncate before truncate on journal_entries for each statement execute function forbid_change();
 create trigger journal_lines_no_truncate before truncate on journal_lines for each statement execute function forbid_change();
 
+-- Only a reversal names the entry it reverses (review of pull request 59, M1). 0001's index lets an
+-- entry be reversed once, and counts any entry that names it: a one-cent journal naming a
+-- receipt's entry used up that receipt's reversal. NOT VALID: it holds for every entry written
+-- from now on, and an upgrade is not stopped by an entry of long ago.
+alter table journal_entries add constraint journal_entries_reversal_named
+  check ((source_type = 'reversal') = (reversal_of is not null)) not valid;
+
 -- ------------------------------------------------------------------ the guard itself
 --
 -- Runs when the transaction commits, because an entry is written before the document that points

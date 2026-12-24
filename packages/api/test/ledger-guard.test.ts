@@ -168,7 +168,8 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
       // With no person set (system work, or someone who cleared the setting), only a provider's payment could post.
       const system = await forge(null, src, randomUUID());
       expect(system, src).not.toBeNull();
-      expect(system!.code, `${src}: ${system!.message}`).toBe(src === 'receipt' ? '23514' : '42501');
+      // (A reversal that names no entry is refused as it is written, since the review of pull request 59, M1.)
+      expect(system!.code, `${src}: ${system!.message}`).toBe(src === 'receipt' || src === 'reversal' ? '23514' : '42501');
     }
     expect((await forge(null, 'journal', randomUUID()))?.message).toMatch(/posted by a person/);
     expect(await entries()).toBe(before);

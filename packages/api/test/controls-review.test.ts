@@ -251,3 +251,22 @@ describe('H2: goods are received for what was ordered, at the order’s price', 
     expect(await held()).toEqual([start[0]! + 10, start[1]! + 480_000]);
   });
 });
+
+describe('M1: only a reversal names the entry it reverses', () => {
+  it('refuses reversal_of on any other entry, so nobody uses up an entry’s one reversal', async () => {
+    const client = (await A.c.post(`${base}/clients`, { name: 'Mto Water Services', kraPin: 'P051234567A' })).body.id;
+    const inv = await A.c.post(`${base}/invoices`, { clientId: client, issueDate: TODAY, lines: [{ description: 'Advice', quantity: 1, rate: 1_000_000, vat: 'standard', account: '4000' }] });
+    expect(inv.status, JSON.stringify(inv.body)).toBe(201);
+    const paid = await accountant.c.post(`${base}/invoices/${inv.body.id}/receipts`, { date: TODAY, channel: 'bank', amount: 400_000, reference: 'FT-REVIEW-1', requestKey: randomUUID() });
+    expect(paid.status, JSON.stringify(paid.body)).toBe(201);
+    const receiptEntry = (await one<{ e: string }>(`select journal_entry_id as e from receipts where id = $1`, [paid.body.receiptId])).e;
+    // The reviewer's: an allowed KES 0.01 journal of the Accountant's own, naming the receipt's entry.
+    const squat = await attempt(accountant.id, (q) => entry(q, accountant.id, 'journal', randomUUID(), { reversalOf: receiptEntry, lines: [['6100', 1, 0], ['6900', 0, 1]] }));
+    expect([squat?.code, squat?.message]).toEqual(['23514', expect.stringContaining('journal_entries_reversal_named')]);
+    // And a reversal that names nothing.
+    expect((await attempt(A.userId, (q) => entry(q, A.userId, 'reversal', randomUUID(), { lines: [['6100', 1, 0], ['6900', 0, 1]] })))?.code).toBe('23514');
+    // The same journal without it is theirs to post, and the owner's real reversal of the receipt goes through.
+    expect(await attempt(accountant.id, (q) => entry(q, accountant.id, 'journal', randomUUID(), { lines: [['6100', 1, 0], ['6900', 0, 1]] }))).toBeNull();
+    expect((await A.c.post(`${base}/receipts/${paid.body.receiptId}/reversal`, { reason: 'Amount typed wrongly' })).status).toBe(201);
+  });
+});
