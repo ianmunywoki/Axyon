@@ -2047,6 +2047,7 @@ Starting grants, as 5.4 says: Owner all; Accountant, Billing, Sales, Project man
 - **A date once set only ever moves later.** Changing a rule moves no date: it is for files added or marked from then on.
 - Files on invoices and bills are tax records from the moment they are added. Those already there are dated from the day they were added.
 - A contract or staff file is kept with no date until someone says when it ends or they leave; then the years are counted from that day.
+- Every file already on an invoice or bill gets the starting 7 years when 0050 runs, removed ones included, so their bytes are no longer freed.
 - A hold and lifting it each need a reason, kept in the audit log. A help desk message can't be removed while a file on it is kept.
 
 | Kind | Starts at | Least allowed | From |
@@ -2080,6 +2081,10 @@ To confirm: whether seven years suits every company (a sole trader has no Compan
 - **W2-00's open point L4 is closed**: the `documents` area now exists, and what each grant opens is tested.
 - The access matrix now moves its data to a fresh database part-way through. PGlite 0.3.7 never gives back the memory a statement used, and the longer table reached the limit. The move can go once `axyon/memory` (0.3.16) is in.
 
+### Tests
+
+New: `document-store.test.ts` (18: each rule in the API and by plain SQL as the app role), `document-store.race.test.ts` (5, real PostgreSQL only), `upgrade-documents.test.ts` (1: files already there), the web's `documents.test.ts` (7). Extended: the access matrix, `upgrade-backfill.test.ts`, `sample-data.test.ts`, `attachments.test.ts`, the web's access and attachments tests. `w2-ground.test.ts` now expects files on invoices and bills to stay.
+
 ### For Ian
 
 - **A wrong file put on an invoice or bill stays for 7 years.** That is what "for every role" means. The card says so before anyone adds a file, and a new version can take its place in the list. If you would like a short time in which the person who added it can take it back, say how long. Recommended: 24 hours.
@@ -2091,7 +2096,8 @@ To confirm: whether seven years suits every company (a sole trader has no Compan
 ### Not verified
 
 - The current text of the Companies Act and the Employment Act (see Sources).
-- PostgreSQL 17 has not run this. The tests ran on PGlite, most of the new ones with the migrations applied by an ordinary owner, as in production.
+- PostgreSQL 17 has not run this. The tests ran on PGlite, the new ones with the migrations applied by an ordinary owner, as in production; the race tests on a scratch PostgreSQL 16.
+- The pages were opened in Chrome only, at 1440 and 390 wide, with sample data: Files (dark too), Library, Keeping, a file's details, and the Files card on a client, invoice, quote, bill, project, task and deal, as the Owner; some as the Accountant, Viewer and Employee. Not in Safari or Firefox, or on a real phone. The full click-through was not run.
 
 ### Still to do
 
