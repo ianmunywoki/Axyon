@@ -459,7 +459,7 @@ describe('attempts, evidence and the tables themselves', () => {
     // A receipt of long ago, or for another invoice, closes nothing; nor does a reason of one's own.
     const mine = await typed(inv.id, 1_000, 'GATT0001');
     const elsewhere = await typed((await invoice(co, 10_000)).id, 1_000, 'GATT0002');
-    for (const r of [mine, elsewhere]) expect((await set(acc.id, bare.attempt, 'resolved', `, receipt_id = '${r.receiptId}'`))?.code).toBe('23514');
+    for (const who of [acc.id, co.userId]) for (const r of [mine, elsewhere]) expect((await set(who, bare.attempt, 'resolved', `, receipt_id = '${r.receiptId}'`))?.code).toBe('23514'); // the owner typed both, earlier
     expect((await set(acc.id, bare.attempt, 'dismissed', `, detail = detail || '{"dismissed":"looks odd"}'::jsonb`))?.code).toBe('23514');
     expect(await set(acc.id, bare.attempt, 'dismissed', `, detail = detail || '{"dismissed":"provider_says_not_paid"}'::jsonb`)).toBeNull();
     // And nobody writes one of their own.

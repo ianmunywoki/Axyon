@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ACCOUNTS, MAX_PLAN_INVOICES, planArrival, receiptEntry, suggestForAll, type Channel, type EntryInput, type Invoice, type MatchInvoice, type MatchLine, type PlanShare } from '@axyon/ledger';
+import { ACCOUNTS, MAX_PLAN_INVOICES, planArrival, receiptEntry, suggestForAll, type Channel, type EntryInput, type Invoice, type MatchInvoice, type MatchLine, type PlanShare, type ReceiptMatch } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, notFound, unprocessable } from '../errors.js';
@@ -599,7 +599,7 @@ async function decide(sql: Sql, deps: Deps, actor: Actor, id: string, d: Decisio
     const receiptId = deps.newId();
     const invoice: Invoice = { id: s.invoiceId, number: s.number, date: ruleDate(s.invoice.issue_date), client: s.invoice.code, lines: s.invoice.lines, preparedBy: s.invoice.created_by };
     const entryId = await postEntry(sql, deps, ledger, actor, receiptEntry(
-      { id: receiptId, date: s.postedOn, channel, amount: s.cash, cashAccount: a.ledger_account, preparedBy: actor.userId }, invoice, { kind: s.kind, withheldIncomeTax: s.withheldIncomeTax, withheldVat: s.withheldVat }));
+      { id: receiptId, date: s.postedOn, channel, amount: s.cash, cashAccount: a.ledger_account, preparedBy: actor.userId }, invoice, { kind: s.kind, withheldIncomeTax: s.withheldIncomeTax, withheldVat: s.withheldVat } as ReceiptMatch));
     await settle(s, receiptId, await nextNumber(sql, 'receipts', 'RCT', s.postedOn), entryId);
     await allocate(sql, actor.companyId, a.id, { kind: 'invoice', receiptId, amount: s.cash, entryId });
   }
