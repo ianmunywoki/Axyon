@@ -1,210 +1,266 @@
-import { applyRate, KENYA_RULE_PACKS, rulesFor, vatRate, type Account, type Ledger, type VatCode } from '@axyon/ledger';
 import type { Sql } from '../db.js';
-import { badRequest } from '../errors.js';
-import type { Client } from './clients.js';
-import type { Actor } from './permissions.js';
-import { assertAmount, isUuid, lineNet } from './validate.js';
+import type { Deps } from '../deps.js';
+import { badRequest, conflict, forbidden, notFound } from '../errors.js';
+import { COLUMN, NEWEST, parentFor, rowsWhere, type Attachment, type KeepKind } from './attachments.js';
+import { audit } from './books.js';
+import { assertCan, type Actor } from './permissions.js';
+import { assertDate, isUuid, kenyaDate } from './validate.js';
 
-// What invoices, quotes and credit notes share: lines, the client and company as printed, numbering
-// and the timeline of what happened to a document.
+// Documents, part 1 (DOC-1; migration 0050): every file a person can see in one list, folders, a file's
+// versions, how long each file is kept, legal holds, and who opened a file. Adding, reading and removing
+// files stay in services/attachments.ts. The database checks every rule here again, and works out
+// versions and dates itself.
 
-export const VAT_CODES: readonly VatCode[] = ['standard', 'reduced', 'zero', 'exempt'];
-export const MAX_LINES = 200;
-
-export interface LineInput {
-  description: string;
-  /** Quantity, up to two decimal places. With `rate`, the line amount is quantity × rate. */
-  quantity?: number;
-  /** Price per unit before VAT, in cents. */
-  rate?: number;
-  /** Amount before VAT, in cents. Worked out from quantity × rate when a rate is given. */
-  net?: number;
-  vat: VatCode;
-  /** Revenue account code; defaults to 4000. */
-  account?: string;
-  division?: string;
-  project?: string;
-  service?: string;
-  /** The catalogue item sold. Issuing an invoice takes stocked items out of stock (services/stock.ts). */
-  itemId?: string;
-}
-
-export interface CleanLine {
-  description: string;
-  quantity?: number;
-  rate?: number;
-  net: number;
-  vat: VatCode;
-  revenueAccount: string;
-  dimensions: Record<string, string>;
-  itemId?: string;
-}
-
-function lineAmount(l: LineInput, i: number): { quantity?: number; rate?: number; net: number } {
-  if (l.rate !== undefined) {
-    const rate = assertAmount(l.rate, `Line ${i + 1} price`, true);
-    const quantity = l.quantity ?? 1;
-    const net = typeof quantity === 'number' && quantity <= 1_000_000 ? lineNet(quantity, rate) : null;
-    if (net === null) throw badRequest('INVALID_QUANTITY', `Line ${i + 1}: quantity must be above zero, with at most two decimal places`);
-    return { quantity, rate, net: assertAmount(net, `Line ${i + 1} amount`) };
-  }
-  return { net: assertAmount(l.net, `Line ${i + 1} amount`) };
-}
-
-/** Check every line against the company's chart: description, amount, VAT code, a revenue account. */
-export function cleanLines(ledger: Ledger, input: unknown): CleanLine[] {
-  if (!Array.isArray(input) || input.length === 0 || input.length > MAX_LINES) {
-    throw badRequest('INVALID_LINES', `Add between 1 and ${MAX_LINES} lines`);
-  }
-  return (input as LineInput[]).map((l, i) => {
-    if (!l || typeof l !== 'object') throw badRequest('INVALID_LINES', `Line ${i + 1} is not valid`);
-    const description = String(l.description ?? '').trim();
-    if (!description || description.length > 500) throw badRequest('INVALID_LINES', `Line ${i + 1} needs a description`);
-    if (!VAT_CODES.includes(l.vat)) throw badRequest('INVALID_VAT', `Line ${i + 1}: VAT must be one of ${VAT_CODES.join(', ')}`);
-    const account = l.account ?? '4000';
-    let acc: Account;
-    try {
-      acc = ledger.account(account);
-    } catch {
-      throw badRequest('INVALID_ACCOUNT', `Line ${i + 1}: account ${account} does not exist`);
-    }
-    if (acc.type !== 'revenue' || acc.contra) throw badRequest('INVALID_ACCOUNT', `Line ${i + 1}: ${account} is not a revenue account`);
-    const dims: Record<string, string> = {};
-    for (const k of ['division', 'project', 'service'] as const) if (l[k]) dims[k] = String(l[k]).slice(0, 100);
-    if (l.itemId !== undefined && l.itemId !== null && !isUuid(l.itemId)) throw badRequest('INVALID_LINES', `Line ${i + 1}: that item is not in your list`);
-    return { description, ...lineAmount(l, i), vat: l.vat, revenueAccount: account, dimensions: dims, ...(l.itemId ? { itemId: l.itemId } : {}) };
-  });
-}
-
-/** Net, VAT and gross for lines, with the same per-line rounding as posting. */
-export function lineTotals(lines: Pick<CleanLine, 'net' | 'vat'>[], date: string) {
-  const pack = rulesFor(date);
-  let net = 0;
-  let vat = 0;
-  for (const l of lines) {
-    net += l.net;
-    vat += applyRate(l.net, vatRate(pack, l.vat));
-  }
-  return { net, vat, gross: net + vat };
-}
-
-export interface ClientOnDocument {
-  id: string;
-  code: string;
-  name: string;
-  country: string;
-  kraPin: string | null;
-  taxId: string | null;
-  email: string | null;
-  address: string | null;
-  contactName: string | null;
-  withholdsIncomeTax: boolean;
-  withholdsVat: boolean;
-}
-
-export const clientSnapshot = (c: Client): ClientOnDocument => ({
-  id: c.id, code: c.code, name: c.name, country: c.country, kraPin: c.kraPin, taxId: c.taxId, email: c.email,
-  address: c.address, contactName: c.contactName, withholdsIncomeTax: c.withholdsIncomeTax, withholdsVat: c.withholdsVat,
-});
-
+export const KEEP_KINDS: readonly KeepKind[] = ['tax_record', 'contract', 'signed', 'hr', 'general'];
 /**
- * The company as printed today, kept with the document: a later change of address or paybill never
- * rewrites a document that has already gone out.
+ * The figures Axyon starts with, and the least the law allows where it sets one (docs/DECISIONS.md,
+ * 24 Dec 2026, with the sources and what the accountant and advocate must confirm).
  */
-export async function issuerSnapshot(sql: Sql) {
-  const { rows } = await sql.query<Record<string, string | null>>(
-    `select c.legal_name, c.trading_name, c.kra_pin, c.address, c.phone, c.email, c.website, c.payment_instructions, b.document_footer
-       from companies c left join company_branding b on b.company_id = c.id`,
-  );
-  const r = rows[0]!;
+export const KEEP_START: Record<KeepKind, number | null> = { tax_record: 7, contract: 7, signed: 7, hr: 5, general: null };
+export const KEEP_LEAST: Record<KeepKind, number> = { tax_record: 5, contract: 1, signed: 1, hr: 5, general: 1 };
+export const KEEP_MOST = 30;
+/** Files the Files page lists, newest first. */
+export const FILES_LISTED = 1000;
+const FOLDER_DEPTH = 5;
+
+const lockFiles = (sql: Sql, actor: Actor) => sql.query(`select pg_advisory_xact_lock(hashtext('attachments:' || $1::text))`, [actor.companyId]);
+
+// ------------------------------------------------------------------- list
+
+/** Every file this person can see, on any record or in the library, newest first. Never the bytes. */
+export async function listFiles(sql: Sql, actor: Actor) {
+  assertCan(actor, 'documents', 'view');
+  const rows = await rowsWhere(sql, actor, `not a.draft and a.deleted_at is null and ${NEWEST}`, [], FILES_LISTED + 1);
+  return { files: rows.slice(0, FILES_LISTED), more: rows.length > FILES_LISTED };
+}
+
+// ---------------------------------------------------------------- folders
+
+/** One line of text for a folder's name: what the database accepts (file_folders, 0050). */
+function folderName(value: unknown): string {
+  if (typeof value !== 'string') throw badRequest('INVALID_FOLDER', 'Give the folder a name');
+  // eslint-disable-next-line no-control-regex
+  const name = value.replace(/[\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+  if (!name) throw badRequest('INVALID_FOLDER', 'Give the folder a name');
+  if (name.length > 120) throw badRequest('TOO_LONG', 'The folder’s name is too long (keep it under 120 characters)');
+  if (/[/\\]/.test(name)) throw badRequest('INVALID_FOLDER', 'A folder’s name can’t have / or \\ in it');
+  return name;
+}
+
+interface FolderRow { id: string; name: string; parent_folder_id: string | null; created_by: string; in_library: boolean; can_edit: boolean }
+
+async function folderFor(sql: Sql, actor: Actor, id: unknown): Promise<FolderRow> {
+  const { rows } = isUuid(id) ? await sql.query<FolderRow>(
+    `select f.id, f.name, f.parent_folder_id, f.created_by, f.in_library,
+            attachment_parent_editable(f.project_id, f.task_id, f.lead_id, f.deal_id, f.client_id, f.invoice_id, f.quote_id, f.bill_id, f.supplier_id, f.ticket_id, null, f.in_library) as can_edit
+       from file_folders f where f.id = $1::uuid and f.archived_at is null`, [id]) : { rows: [] };
+  const f = rows[0];
+  if (!f) throw notFound('Folder');
+  if (!f.can_edit && (f.in_library || f.created_by !== actor.userId)) throw forbidden('You can change folders you made. Ask someone who can edit this to change others.');
+  return f;
+}
+
+/** Whether a live folder of this name is already in that place (the database's own unique index decides). */
+async function assertFreeName(sql: Sql, column: string, parentId: string | true, up: string | null, name: string, except: string | null) {
+  const { rows } = await sql.query(
+    `select 1 from file_folders where ${column} = $1 and parent_folder_id is not distinct from $2::uuid and lower(name) = lower($3) and archived_at is null and id is distinct from $4::uuid`,
+    [parentId, up, name, except]);
+  if (rows[0]) throw conflict('FOLDER_EXISTS', `There is already a folder called “${name}” here`);
+}
+
+/** Make a folder on a record, or inside one of its folders: whoever may add files there; in the library, documents:edit. */
+export async function createFolder(sql: Sql, deps: Deps, actor: Actor, input: { on?: unknown; id?: unknown; name?: unknown; parentId?: unknown }) {
+  if (input.on === 'library') assertCan(actor, 'documents', 'edit');
+  const parent = await parentFor(sql, actor, input.on, input.id, input.on !== 'library');
+  if (parent.type === 'ticket_message') throw badRequest('INVALID_PARENT', 'Messages have no folders. Make one on the request.');
+  const name = folderName(input.name);
+  const column = COLUMN[parent.type];
+  await lockFiles(sql, actor);
+  let up: string | null = null;
+  if (input.parentId !== undefined && input.parentId !== null) {
+    if (!isUuid(input.parentId)) throw notFound('Folder');
+    up = input.parentId;
+    let at: string | null = up;
+    for (let depth = 2; at; depth++) {
+      const { rows }: { rows: { up: string | null }[] } = await sql.query<{ up: string | null }>(`select parent_folder_id as up from file_folders where id = $1::uuid and ${column} = $2 and archived_at is null`, [at, parent.id]);
+      if (!rows[0]) throw notFound('Folder');
+      if (depth > FOLDER_DEPTH) throw badRequest('TOO_DEEP', `Folders go ${FOLDER_DEPTH} deep at most`);
+      at = rows[0].up;
+    }
+  }
+  await assertFreeName(sql, column, parent.id, up, name, null);
+  const id = deps.newId();
+  await sql.query(
+    `insert into file_folders (id, company_id, ${column}, name, parent_folder_id, created_by) values ($1::uuid, $2::uuid, $3::${parent.type === 'library' ? 'boolean' : 'uuid'}, $4, $5::uuid, $6::uuid)`,
+    [id, actor.companyId, parent.id, name, up, actor.userId]);
+  await audit(sql, actor, 'folder.created', 'file_folder', id, { name, on: parent.type, onId: parent.id === true ? null : parent.id, inside: up });
+  return { id, name, parentId: up, canEdit: true };
+}
+
+/** A folder on one record, whichever column names it. */
+async function placeOf(sql: Sql, id: string): Promise<{ column: string; parentId: string | true }> {
+  const { rows } = await sql.query<Record<string, string | boolean | null>>(`select * from file_folders where id = $1::uuid`, [id]);
+  const column = Object.values(COLUMN).find((c) => rows[0]![c])!;
+  return { column, parentId: rows[0]![column] as string | true };
+}
+
+export async function renameFolder(sql: Sql, actor: Actor, id: string, input: { name?: unknown }) {
+  const f = await folderFor(sql, actor, id);
+  const name = folderName(input.name);
+  await lockFiles(sql, actor);
+  const { column, parentId } = await placeOf(sql, id);
+  await assertFreeName(sql, column, parentId, f.parent_folder_id, name, id);
+  await sql.query(`update file_folders set name = $2 where id = $1::uuid`, [id, name]);
+  if (name !== f.name) await audit(sql, actor, 'folder.renamed', 'file_folder', id, { from: f.name, to: name });
+  return { id, name, parentId: f.parent_folder_id, canEdit: true };
+}
+
+/** Put an empty folder away. Files are never lost with a folder: they are moved out first. */
+export async function archiveFolder(sql: Sql, actor: Actor, id: string) {
+  const f = await folderFor(sql, actor, id);
+  await lockFiles(sql, actor);
+  const { rows } = await sql.query<{ n: number }>(
+    `select (select count(*) from attachments where folder_id = $1::uuid and deleted_at is null)::int + (select count(*) from file_folders where parent_folder_id = $1::uuid and archived_at is null)::int as n`, [id]);
+  if (rows[0]!.n > 0) throw conflict('FOLDER_NOT_EMPTY', 'Move what is in this folder first. Only an empty folder can be removed.');
+  await sql.query(`update file_folders set archived_at = now() where id = $1::uuid`, [id]);
+  await audit(sql, actor, 'folder.archived', 'file_folder', id, { name: f.name });
+  return { id, removed: true };
+}
+
+// --------------------------------------------------------------- one file
+
+/** A posted file this person can see, or "not found". */
+async function fileFor(sql: Sql, actor: Actor, id: unknown): Promise<Attachment> {
+  const [file] = isUuid(id) ? await rowsWhere(sql, actor, `a.id = $1::uuid and a.deleted_at is null and not a.draft`, [id], 1) : [];
+  if (!file) throw notFound('File');
+  return file;
+}
+/** Every version of the file an id belongs to. */
+const VERSIONS = `company_id = $2::uuid and version_of = (select version_of from attachments where id = $1::uuid) and deleted_at is null`;
+
+/** Every version of a file, newest first, and for whoever edits its record, who opened it. */
+export async function fileDetails(sql: Sql, actor: Actor, id: string) {
+  const file = await fileFor(sql, actor, id);
+  const versions = await rowsWhere(sql, actor, `a.company_id = $2::uuid and a.version_of = (select version_of from attachments where id = $1::uuid) and a.deleted_at is null`, [id, actor.companyId]);
+  versions.sort((a, b) => b.version - a.version);
+  return { file: versions[0]!, versions, opens: file.canSeeOpens ? await opensOf(sql, actor, id) : null, canKeep: actor.can('documents', 'admin') };
+}
+
+/** Who opened a file, any version of it, latest first: on how many days, when last, and which version then. */
+async function opensOf(sql: Sql, actor: Actor, id: string) {
+  const { rows } = await sql.query<{ user_id: string; name: string; days: number; last_at: string; version: number }>(
+    `select o.user_id, u.display_name as name, count(distinct o.day)::int as days,
+            to_char(max(o.last_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as last_at, (array_agg(a.version_no order by o.last_at desc))[1] as version
+       from file_opens o join attachments a on a.id = o.attachment_id join users u on u.id = o.user_id
+      where a.company_id = $2::uuid and a.version_of = (select version_of from attachments where id = $1::uuid)
+      group by o.user_id, u.display_name order by max(o.last_at) desc limit 100`, [id, actor.companyId]);
+  return rows.map((r) => ({ id: r.user_id, name: r.name, days: Number(r.days), lastAt: r.last_at, version: Number(r.version) }));
+}
+
+/** Move a file, every version with it, into a folder of the same record, or out of its folder (null). */
+export async function moveFile(sql: Sql, actor: Actor, id: string, input: { folderId?: unknown }) {
+  const file = await fileFor(sql, actor, id);
+  if (!file.direct) throw badRequest('INVALID_FILE', 'Files on comments, notes and messages have no folders');
+  if (!file.canMove) throw forbidden('You can move files you added. Ask someone who can edit this to move others.');
+  const to = input.folderId ?? null;
+  await lockFiles(sql, actor);
+  let name: string | null = null;
+  if (to !== null) {
+    const same = Object.values(COLUMN).filter((c) => c !== 'ticket_message_id').map((c) => `f.${c} is not distinct from a.${c}`).join(' and ');
+    const { rows } = isUuid(to) ? await sql.query<{ name: string }>(
+      `select f.name from file_folders f join attachments a on a.id = $1::uuid where f.id = $2::uuid and f.archived_at is null and ${same}`, [id, to]) : { rows: [] };
+    if (!rows[0]) throw notFound('Folder');
+    name = rows[0].name;
+  }
+  await sql.query(`update attachments set folder_id = $3::uuid where ${VERSIONS}`, [id, actor.companyId, to]);
+  await audit(sql, actor, 'attachment.moved', 'attachment', id, { name: file.name, from: file.folderId, to, folder: name });
+  return fileFor(sql, actor, id);
+}
+
+// ---------------------------------------------------------------- keeping
+
+const isKind = (v: unknown): v is KeepKind => typeof v === 'string' && (KEEP_KINDS as readonly string[]).includes(v);
+
+/** How long the company keeps each kind of file: its own figure, the one Axyon starts with, and the least allowed. */
+export async function retentionRules(sql: Sql, actor: Actor) {
+  assertCan(actor, 'documents', 'admin');
+  const { rows } = await sql.query<{ kind: KeepKind; keep_years: number | null; by: string; updated_at: string }>(
+    `select r.kind, r.keep_years, u.display_name as by, to_char(r.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as updated_at from retention_rules r join users u on u.id = r.updated_by`);
+  const held = await sql.query<{ kind: KeepKind; files: number; holds: number }>(
+    `select a.retention_kind as kind, count(*)::int as files, count(*) filter (where a.legal_hold)::int as holds
+       from attachments a where not a.draft and a.deleted_at is null and ${NEWEST} group by 1`);
   return {
-    legalName: r.legal_name, tradingName: r.trading_name, kraPin: r.kra_pin, address: r.address, phone: r.phone,
-    email: r.email, website: r.website, paymentInstructions: r.payment_instructions, documentFooter: r.document_footer ?? null,
+    most: KEEP_MOST,
+    rules: KEEP_KINDS.map((kind) => {
+      const own = rows.find((r) => r.kind === kind);
+      const n = held.rows.find((r) => r.kind === kind);
+      return {
+        kind, years: own ? own.keep_years : KEEP_START[kind], start: KEEP_START[kind], least: KEEP_LEAST[kind],
+        changed: own ? { by: own.by, at: own.updated_at } : null, files: Number(n?.files ?? 0), holds: Number(n?.holds ?? 0),
+      };
+    }),
   };
 }
 
-/** Documents go out on the letterhead in use today, and keep it for good. */
-export async function activeLetterheadId(sql: Sql): Promise<string | null> {
-  const { rows } = await sql.query<{ id: string }>(
-    `select l.id from letterheads l join company_branding b on b.company_id = l.company_id and b.document_style = 'letterhead' where l.active`,
-  );
-  return rows[0]?.id ?? null;
-}
-
-export type NumberedDoc = 'invoice' | 'quote' | 'credit_note';
-export const NUMBERING: Record<NumberedDoc, { table: 'invoices' | 'quotes' | 'credit_notes'; prefix: 'INV' | 'QUO' | 'CN' }> = {
-  invoice: { table: 'invoices', prefix: 'INV' },
-  quote: { table: 'quotes', prefix: 'QUO' },
-  credit_note: { table: 'credit_notes', prefix: 'CN' },
-};
-
-/** The highest number Axyon has used for this kind of document in a year (0 if none). */
-export async function highestUsed(sql: Sql, doc: NumberedDoc, year: number): Promise<number> {
-  const { table, prefix } = NUMBERING[doc];
-  return highestIn(sql, table, prefix, year);
-}
-
-/**
- * The highest number used in a table for a prefix and year (0 if none). Seven digits are read, so a
- * year that reaches 999,999 carries on to 1,000,000 and beyond instead of handing out that number twice.
- */
-async function highestIn(sql: Sql, table: 'invoices' | 'quotes' | 'credit_notes' | 'receipts', prefix: 'INV' | 'QUO' | 'CN' | 'RCT', year: number): Promise<number> {
-  const { rows } = await sql.query<{ n: number }>(
-    `select coalesce(max(substring(number from '^${prefix}-[0-9]{4}-([0-9]{1,7})$')::int), 0)::int as n from ${table} where number like $1`,
-    [`${prefix}-${year}-%`],
-  );
-  return rows[0]!.n;
-}
-
-/** The last number counted as used: the highest Axyon issued, or a higher one brought in or set in Settings › Bring in data. */
-export async function lastUsedNumber(sql: Sql, doc: NumberedDoc, year: number): Promise<{ used: number; floor: number }> {
-  const used = await highestUsed(sql, doc, year);
-  const { rows } = await sql.query<{ last_used: number }>(`select last_used from document_number_floors where doc_type = $1 and year = $2::int`, [doc, year]);
-  return { used, floor: rows[0]?.last_used ?? 0 };
-}
-
-export const formatNumber = (doc: NumberedDoc, year: number, n: number) => `${NUMBERING[doc].prefix}-${year}-${String(n).padStart(4, '0')}`;
-
-/**
- * Numbers restart each year: INV-2026-0001, QUO-2026-0001, CN-2026-0001, RCT-2026-0001. They continue past any
- * number brought in from earlier records. Call with the company lock held.
- */
-export async function nextNumber(sql: Sql, table: 'invoices' | 'quotes' | 'credit_notes' | 'receipts', prefix: 'INV' | 'QUO' | 'CN' | 'RCT', date: string): Promise<string> {
-  const year = Number(date.slice(0, 4));
-  // Receipts (Money in) are never brought in from earlier records, so they have no floor.
-  if (table === 'receipts') return `RCT-${year}-${String((await highestIn(sql, 'receipts', 'RCT', year)) + 1).padStart(4, '0')}`;
-  const doc = (Object.keys(NUMBERING) as NumberedDoc[]).find((k) => NUMBERING[k].table === table && NUMBERING[k].prefix === prefix)!;
-  const { used, floor } = await lastUsedNumber(sql, doc, year);
-  return formatNumber(doc, year, Math.max(used, floor) + 1);
-}
-
-/**
- * The date whose rule pack applies to a document. An invoice brought in from earlier records can be
- * older than Axyon's first rule pack: it uses the first pack, as withholdingTaxDueDate does for
- * payments. Invoices made in Axyon can't be dated before the first pack, so for them nothing changes.
- */
-export function ruleDate(date: string): string {
-  const first = [...KENYA_RULE_PACKS].map((p) => p.effectiveFrom).sort()[0]!;
-  return date < first ? first : date;
-}
-
-export type DocType = 'invoice' | 'quote' | 'credit_note';
-export type EventKind = 'issued' | 'shared' | 'viewed' | 'accepted' | 'declined' | 'converted' | 'credited' | 'paid' | 'part_paid' | 'link_revoked' | 'payment_reversed';
-
-/** Add a line to a document's timeline. */
-export async function addEvent(sql: Sql, actor: Actor | null, docType: DocType, docId: string, kind: EventKind, opts: { channel?: 'email' | 'whatsapp' | 'link'; detail?: Record<string, unknown> } = {}) {
+/** Change how long one kind of file is kept, for files added or marked from now on. No date already set moves. */
+export async function setRetentionRule(sql: Sql, actor: Actor, kind: string, input: { years?: unknown }) {
+  assertCan(actor, 'documents', 'admin');
+  if (!isKind(kind)) throw notFound('Kind of file');
+  const years = input.years;
+  if (years === null ? kind !== 'general' : typeof years !== 'number' || !Number.isInteger(years) || years < KEEP_LEAST[kind] || years > KEEP_MOST) {
+    throw badRequest('INVALID_YEARS', `Choose between ${KEEP_LEAST[kind]} and ${KEEP_MOST} years`);
+  }
+  const before = (await retentionRules(sql, actor)).rules.find((r) => r.kind === kind)!;
   await sql.query(
-    `insert into document_events (company_id, doc_type, doc_id, kind, channel, detail, actor_id) values (app_company_id(), $1, $2::uuid, $3, $4, $5::jsonb, $6::uuid)`,
-    [docType, docId, kind, opts.channel ?? null, JSON.stringify(opts.detail ?? {}), actor?.userId ?? null],
-  );
+    `insert into retention_rules (company_id, kind, keep_years, updated_by) values ($1::uuid, $2, $3::int, $4::uuid)
+     on conflict (company_id, kind) do update set keep_years = excluded.keep_years`, [actor.companyId, kind, years, actor.userId]);
+  if (before.years !== years) await audit(sql, actor, 'retention.rule_changed', 'company', actor.companyId, { kind, from: before.years, to: years });
+  return retentionRules(sql, actor);
 }
 
-export async function timeline(sql: Sql, docType: DocType, docId: string) {
-  const { rows } = await sql.query<{ kind: string; channel: string | null; detail: Record<string, unknown>; at: string; who: string | null }>(
-    `select e.kind, e.channel, e.detail, e.at::text as at, u.display_name as who
-       from document_events e left join users u on u.id = e.actor_id
-      where e.doc_type = $1 and e.doc_id = $2::uuid order by e.at, e.id`,
-    [docType, docId],
-  );
-  return rows.map((r) => ({ kind: r.kind, channel: r.channel, detail: r.detail, at: r.at, by: r.who }));
+/**
+ * Say what kind of file this is, and so how long it is kept: every version alike. For a contract (or a
+ * staff file), `endsOn` is the day it ended or will end; until that is given it is kept with no date. A
+ * date already set only ever moves later.
+ */
+export async function keepFile(sql: Sql, deps: Deps, actor: Actor, id: string, input: { kind?: unknown; endsOn?: unknown }) {
+  assertCan(actor, 'documents', 'admin');
+  const file = await fileFor(sql, actor, id);
+  const kind = input.kind;
+  if (!isKind(kind)) throw badRequest('INVALID_KIND', 'Choose what kind of file this is');
+  if ((file.from.type === 'invoice' || file.from.type === 'bill') && kind !== 'tax_record') throw conflict('TAX_RECORD', 'Files on invoices and bills are always kept as tax records');
+  const byEnd = kind === 'contract' || kind === 'hr';
+  if (input.endsOn !== undefined && input.endsOn !== null && !byEnd) throw badRequest('INVALID_DATE', 'Only a contract or a staff file has an end date');
+  const endsOn = byEnd && input.endsOn ? assertDate(input.endsOn, 'The end date') : null;
+  if (endsOn && endsOn > `${Number(kenyaDate(deps.now()).slice(0, 4)) + 50}-12-31`) throw badRequest('INVALID_DATE', 'That end date is too far away');
+  const open = file.keep.until === null && (file.keep.kind === 'contract' || file.keep.kind === 'hr');
+  if (open && kind !== file.keep.kind) throw conflict('NO_END_DATE', 'Say when it ends first. It is kept until then.');
+  // With a date already there, "not ended yet" would be lost: the old date would pass and let the file go.
+  if (byEnd && !endsOn && file.keep.until !== null && kind !== file.keep.kind) throw badRequest('END_DATE_NEEDED', 'This file already has a date. Say when the contract ends, or the person leaves.');
+  await lockFiles(sql, actor);
+  // Each version from the day it was added, or all from the end date; never earlier than the date already there.
+  const from = endsOn ? `$4::date` : byEnd ? `null::date` : `(created_at at time zone 'Africa/Nairobi')::date`;
+  const { rows } = await sql.query<{ earlier: boolean }>(
+    `select coalesce(bool_or(retention_until > retention_end($3::date, retention_years($2::uuid, $4))), false) as earlier from attachments where ${VERSIONS}`, [id, actor.companyId, endsOn, kind]);
+  if (endsOn && rows[0]!.earlier) throw conflict('KEPT_LONGER', 'This file already has a later date, and a date only ever moves later.');
+  await sql.query(
+    `update attachments set retention_kind = $3, retention_until = greatest(retention_until, retention_end(${from}, retention_years($2::uuid, $3))) where ${VERSIONS}`,
+    [id, actor.companyId, kind, ...(endsOn ? [endsOn] : [])]);
+  const after = await fileFor(sql, actor, id);
+  await audit(sql, actor, 'attachment.keeping_changed', 'attachment', id, { name: file.name, from: file.keep.kind, to: kind, until: after.keep.until, was: file.keep.until, ...(endsOn ? { endsOn } : {}) });
+  return after;
+}
+
+/** Put a file on hold, every version of it, or lift the hold: always with a reason, which the audit trail keeps. */
+export async function holdFile(sql: Sql, actor: Actor, id: string, input: { on?: unknown; reason?: unknown }) {
+  assertCan(actor, 'documents', 'admin');
+  const file = await fileFor(sql, actor, id);
+  if (typeof input.on !== 'boolean') throw badRequest('INVALID_FIELD', 'Say whether to put the file on hold or lift the hold');
+  const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+  if (!reason) throw badRequest('REASON_NEEDED', 'Say why, for the record');
+  if (reason.length > 500) throw badRequest('TOO_LONG', 'Keep the reason under 500 characters');
+  await lockFiles(sql, actor);
+  await sql.query(`update attachments set legal_hold = $3::boolean where ${VERSIONS}`, [id, actor.companyId, input.on]);
+  await audit(sql, actor, input.on ? 'attachment.held' : 'attachment.hold_lifted', 'attachment', id, { name: file.name, reason });
+  return fileFor(sql, actor, id);
 }
