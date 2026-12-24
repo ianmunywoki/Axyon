@@ -17,17 +17,19 @@ export const REGISTER: Record<string, string> = {
   'axyon_app activity_events':
     'INSERT activity_events_guard [assets:approve, assets:create, assets:edit, invoices:create, oneself, payments:create, payments:edit] · ROWS HELD #4d1b95ff',
   'axyon_app approval_limit_changes':
-    'INSERT approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · UPDATE approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · ROWS HELD #e1621bf3',
+    'INSERT approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · UPDATE approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · ROWS HELD #a3653c83',
   'axyon_app approval_limits':
-    'INSERT approval_limits_guard [oneself] · UPDATE approval_limits_guard [oneself] · ROWS HELD #e0d46baa',
+    'INSERT approval_limits_guard [oneself] · UPDATE approval_limits_guard [oneself] · ROWS HELD #a5aa1509',
   'axyon_app arrival_allocations':
-    'INSERT arrival_allocations_guard [oneself, payments:create, payments:edit] · UPDATE (reversed_by_entry reversed_at) arrival_allocations_guard [oneself, payments:create, payments:edit] · ROWS HELD #225cee33',
+    'INSERT arrival_allocations_guard [oneself, payments:approve, payments:create, payments:edit] + arrival_allocations_posted [oneself] · UPDATE (reversed_by_entry reversed_at) arrival_allocations_guard [oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #a0b79612',
+  'axyon_app arrival_decisions':
+    'INSERT arrival_decisions_guard [oneself, owner, payments:approve, payments:create, payments:edit] · ROWS HELD #72610889',
   'axyon_app arrival_evidence':
     'INSERT arrival_evidence_guard [oneself, payments:create] · ROWS HELD #92b8dd0a',
   'axyon_app arrival_refs':
-    'INSERT arrival_refs_guard [oneself, payments:create, payments:edit] · UPDATE (released_at released_by) arrival_refs_guard [oneself, payments:create, payments:edit] · ROWS HELD #a96323f2',
+    'INSERT arrival_refs_guard [oneself, payments:create, payments:edit] · UPDATE (released_at released_by) arrival_refs_guard [oneself, payments:create, payments:edit] · ROWS HELD #6042ae5e',
   'axyon_app arrivals':
-    'INSERT arrivals_guard [oneself, payments:create, payments:edit] · UPDATE (amount_minor state client_id reversed_by reversed_at updated_at) arrivals_by [oneself, payments:create, payments:edit] + arrivals_guard [oneself, payments:create, payments:edit] · ROWS HELD #6d6127fd',
+    'INSERT arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit] · UPDATE (amount_minor state client_id confirmed_by confirmed_at approved_by set_aside_reason duplicate_of reversed_by reversed_at updated_at clash_arrival_id confirm_key confirm_digest set_aside_by set_aside_at) arrivals_by [oneself, payments:approve, payments:create, payments:edit] + arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit] + arrivals_moved_by_decision [oneself] · ROWS HELD #db756197',
   'axyon_app asset_categories':
     'INSERT asset_categories_add [assets:edit, oneself] · UPDATE (name method life_months rate_bp asset_account accum_account expense_account tax_class archived_at updated_at) asset_categories_change [assets:edit] · ROWS HELD #66f0ddbc',
   'axyon_app asset_custody':
@@ -52,8 +54,10 @@ export const REGISTER: Record<string, string> = {
     'INSERT catalogue_items_added [inventory:edit, invoices:edit, oneself] + catalogue_items_stock_guard [inventory:edit, invoices:edit] · UPDATE (name description unit unit_price_minor vat revenue_account division active updated_at etims_item_class etims_item_type etims_pkg_unit etims_qty_unit etims_tax_type etims_origin etims_item_code kind sku inventory_account cost_account purchase_price_minor reorder_level reorder_qty track_batches track_expiry track_serials) catalogue_items_stock_guard [inventory:edit, invoices:edit] · ROWS HELD #613630fd',
   'axyon_app client_contacts':
     'INSERT client_contacts_1_guard [clients:create, clients:edit, oneself] · UPDATE (name email phone job_title is_primary gets archived_at updated_at) client_contacts_1_guard [clients:create, clients:edit, oneself] · ROWS HELD #44725c57',
+  'axyon_app client_credit_uses':
+    'INSERT client_credit_uses_guard [oneself, payments:create] · ROWS HELD #e30e2fd1',
   'axyon_app client_credits':
-    'INSERT client_credits_recorded [oneself, payments:create] · ROWS HELD #cbb1830d',
+    'INSERT client_credits_guard [oneself, payments:create] + client_credits_recorded [oneself, payments:create] · ROWS HELD #e6898400',
   'axyon_app clients':
     'INSERT clients_guard [clients:create, clients:edit, oneself] + clients_mirror_contact [clients:edit, oneself] · UPDATE (name country kra_pin tax_id email phone address contact_name payment_terms_days default_division withholds_income_tax withholds_vat notes archived_at updated_at) clients_guard [clients:create, clients:edit, oneself] · ROWS HELD #2fb3a70f',
   'axyon_app companies':
@@ -77,7 +81,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app desk_counters':
     'INSERT company_isolation [desk:create, desk:view] · UPDATE (last) company_isolation [desk:create, desk:view] · ROWS HELD #39a278db',
   'axyon_app document_events':
-    'INSERT document_events_guard [invoices:create, invoices:edit, oneself, payments:create, payments:edit] · ROWS HELD #0fd97170',
+    'INSERT document_events_guard [invoices:create, invoices:edit, oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #9e95e8a3',
   'axyon_app document_links':
     'INSERT document_links_guard [invoices:create, invoices:edit, oneself] · UPDATE (revoked_at) document_links_guard [invoices:create, invoices:edit, oneself] · ROWS HELD #910365d1',
   'axyon_app document_number_floors':
@@ -121,11 +125,11 @@ export const REGISTER: Record<string, string> = {
   'axyon_app invitations':
     'INSERT invitations_guard [oneself, owner, users:create, users:delete, users:edit] · UPDATE (revoked_at) invitations_guard [oneself, owner, users:create, users:delete, users:edit] · ROWS HELD #e9d0ca8a',
   'axyon_app invoices':
-    'INSERT invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:create, payments:edit, settings:edit] · UPDATE (status credited_minor etims_number etims_number_at etims_number_by fx_rate fx_rate_source fx_rate_date fx_rate_by) invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:create, payments:edit, settings:edit] · ROWS HELD #c884e9d7',
+    'INSERT invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · UPDATE (status credited_minor etims_number etims_number_at etims_number_by fx_rate fx_rate_source fx_rate_date fx_rate_by) invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · ROWS HELD #6cc1cb4f',
   'axyon_app journal_entries':
-    'INSERT journal_entries_source_guard [assets:approve, assets:create, assets:edit, bills:approve, bills:create, claims:approve, inventory:approve, inventory:create, invoices:create, invoices:edit, journals:approve, journals:create, oneself, owner, payments:create, payments:edit, payroll:approve, pettycash:approve, pettycash:create, pettycash:edit, settings:edit] · ROWS HELD #92b0ba4e',
+    'INSERT journal_entries_source_guard [assets:approve, assets:create, assets:edit, banking:approve, bills:approve, bills:create, claims:approve, inventory:approve, inventory:create, invoices:create, invoices:edit, journals:approve, journals:create, oneself, owner, payments:approve, payments:create, payments:edit, payroll:approve, pettycash:approve, pettycash:create, pettycash:edit, settings:edit] · ROWS HELD #4c499b4f',
   'axyon_app journal_lines':
-    'INSERT journal_lines_source_guard [assets:approve, assets:create, assets:edit, bills:approve, bills:create, claims:approve, inventory:approve, inventory:create, invoices:create, invoices:edit, journals:approve, journals:create, oneself, owner, payments:create, payments:edit, payroll:approve, pettycash:approve, pettycash:create, pettycash:edit, settings:edit] · ROWS HELD #e4e1b464',
+    'INSERT journal_lines_source_guard [assets:approve, assets:create, assets:edit, banking:approve, bills:approve, bills:create, claims:approve, inventory:approve, inventory:create, invoices:create, invoices:edit, journals:approve, journals:create, oneself, owner, payments:approve, payments:create, payments:edit, payroll:approve, pettycash:approve, pettycash:create, pettycash:edit, settings:edit] · ROWS HELD #4e77827f',
   'axyon_app journal_requests':
     'INSERT journal_requests_guard [journals:approve, journals:create, oneself] · UPDATE (status decided_by decided_at decision_note entry_id) journal_requests_guard [journals:approve, journals:create, oneself] · ROWS HELD #4f6a229f',
   'axyon_app leave_requests':
@@ -153,15 +157,21 @@ export const REGISTER: Record<string, string> = {
   'axyon_app pay_runs':
     'INSERT pay_runs_add [oneself, payroll:create] · UPDATE (pay_date rule_pack status approved_by approved_at self_approved journal_entry_id totals) pay_runs_guard [oneself, owner] + pay_runs_change [payroll:approve, payroll:create] · ROWS HELD #11a070d4',
   'axyon_app payment_attempts':
-    'INSERT payment_attempts_moves [oneself, payments:create] · UPDATE (status checkout_id provider_reference detail receipt_id queries last_query_at updated_at) payment_attempts_moves [oneself, payments:create] · ROWS HELD #1854a261',
+    'INSERT payment_attempts_figures [oneself, payments:create] + payment_attempts_guard [banking:edit, oneself, payments:create] + payment_attempts_moves [oneself, payments:create] · UPDATE (status checkout_id provider_reference detail receipt_id queries last_query_at updated_at) payment_attempts_figures [oneself, payments:create] + payment_attempts_guard [banking:edit, oneself, payments:create] + payment_attempts_moves [oneself, payments:create] · ROWS HELD #f077b1c5',
+  'axyon_app payment_disputes':
+    'INSERT payment_disputes_guard [oneself] + company_isolation [banking:approve, banking:edit, banking:view, oneself, payments:create, payments:edit, payments:view] · UPDATE (reference arrival_id amount_minor currency status resolution due_at resolved_at checked_at) payment_disputes_guard [oneself] + company_isolation [banking:approve, banking:edit, banking:view, oneself, payments:create, payments:edit, payments:view] · ROWS HELD #8921cacf',
   'axyon_app payment_events':
     'INSERT payment_events_guard [oneself] · UPDATE (processed_at outcome) payment_events_guard [oneself] · ROWS HELD #986339a0',
   'axyon_app payment_settings':
-    'INSERT payment_settings_owner [oneself, owner] · UPDATE payment_settings_owner [oneself, owner] · DELETE payment_settings_owner [oneself, owner] · ROWS HELD #a3ef7282',
+    'INSERT payment_settings_owner [oneself, owner] · UPDATE payment_settings_owner [oneself, owner] · DELETE payment_settings_owner [oneself, owner] · ROWS HELD #9c7e9ca7',
+  'axyon_app payout_decisions':
+    'INSERT payout_decisions_guard [banking:approve, oneself, owner] + company_isolation [banking:approve, banking:edit, banking:view, oneself, payments:create, payments:edit, payments:view] · ROWS HELD #b5ab0e7c',
   'axyon_app payroll_payments':
     'INSERT payroll_payments_add [payroll:approve] · ROWS HELD #3ed888dc',
   'axyon_app payroll_settings':
     'INSERT payroll_settings_add [oneself, owner] · UPDATE payroll_settings_change [oneself, owner] · ROWS HELD #95ee398b',
+  'axyon_app paystack_figures':
+    'INSERT paystack_figures_guard [oneself] + company_isolation [banking:approve, banking:edit, banking:view, oneself, payments:create, payments:edit, payments:view] · ROWS HELD #1bbab9c9',
   'axyon_app period_locks':
     'INSERT period_locks_guard [oneself, owner, reports:approve] · UPDATE period_locks_guard [oneself, owner, reports:approve] · ROWS HELD #2c235395',
   'axyon_app petty_cash_boxes':
@@ -176,12 +186,14 @@ export const REGISTER: Record<string, string> = {
     'INSERT petty_cash_vouchers_guard [oneself, owner, pettycash:approve, pettycash:create, pettycash:edit] · UPDATE (status journal_entry_id approved_by approved_at rejected_by reject_reason voided_by voided_at void_reason void_entry_id) petty_cash_vouchers_guard [oneself, owner, pettycash:approve, pettycash:create, pettycash:edit] · ROWS HELD #0bd986bc',
   'axyon_app projects':
     'INSERT project_create [projects:create] · UPDATE (name client_id division owner_id start_date end_date status budget_minor billing_type rate_minor person_rates description updated_at) project_edit [projects:edit] · ROWS HELD #05d172eb',
+  'axyon_app provider_settlements':
+    'INSERT provider_settlements_guard [banking:approve, banking:edit, oneself, owner] + company_isolation [banking:approve, banking:edit, banking:view, oneself, payments:create, payments:edit, payments:view] · UPDATE (provider_status state held_reason settled_on entry_date gross_minor fees_minor deductions_minor net_minor payout_account_id journal_entry_id same_as compared_with differs decided_by decided_at decision_note sole_signer checked_at) provider_settlements_guard [banking:approve, banking:edit, oneself, owner] + company_isolation [banking:approve, banking:edit, banking:view, oneself, payments:create, payments:edit, payments:view] · ROWS HELD #b9c79d98',
   'axyon_app purchase_orders':
     'INSERT purchase_orders_guard [bills:create, inventory:create, oneself, owner, purchasing:approve, purchasing:create] · UPDATE (supplier_id location_id status order_date expected_on lines net_minor vat_minor gross_minor notes updated_at approved_by approved_at sent_at cancelled_by cancelled_at cancel_reason) purchase_orders_by [bills:create, inventory:create, oneself, purchasing:approve, purchasing:create] + purchase_orders_guard [bills:create, inventory:create, oneself, owner, purchasing:approve, purchasing:create] · ROWS HELD #8935efc3',
   'axyon_app quotes':
     'INSERT quotes_guard [invoices:create, invoices:edit, oneself] · UPDATE (status responded_at responded_name responded_via invoice_id) quotes_guard [invoices:create, invoices:edit, oneself] · ROWS HELD #a226aa14',
   'axyon_app receipts':
-    'INSERT receipts_recorded_by [oneself, payments:create] · UPDATE (reversed_at reversed_by reversal_reason reversal_entry_id) receipts_reversal [oneself, payments:edit] · ROWS HELD #a697acf5',
+    'INSERT receipts_recorded_by [oneself, payments:approve, payments:create] · UPDATE (reversed_at reversed_by reversal_reason reversal_entry_id) receipts_reversal [oneself, payments:edit] · ROWS HELD #c883e119',
   'axyon_app recurring_invoice_drafts':
     'INSERT recurring_invoice_drafts_guard [invoices:create, invoices:edit, oneself] · UPDATE (status invoice_id decided_by decided_at) recurring_invoice_drafts_guard [invoices:create, invoices:edit, oneself] · ROWS HELD #9e1ec68d',
   'axyon_app recurring_invoices':
@@ -190,6 +202,10 @@ export const REGISTER: Record<string, string> = {
     'INSERT role_permissions_owner_only [owner] · UPDATE role_permissions_owner_only [owner] · DELETE role_permissions_owner_only [owner] · ROWS HELD #1d666dd5',
   'axyon_app roles':
     'INSERT roles_owner_only [owner] · UPDATE roles_owner_only [owner] · DELETE roles_owner_only [owner] · ROWS HELD #b3f05ce8',
+  'axyon_app settlement_charges':
+    'INSERT settlement_charges_guard [banking:approve, oneself] + company_isolation [banking:approve, banking:edit, banking:view, oneself, payments:create, payments:edit, payments:view] · ROWS HELD #f276d7a4',
+  'axyon_app settlement_syncs':
+    'INSERT settlement_syncs_guard [oneself] + company_isolation [banking:approve, banking:edit, banking:view, oneself, payments:create, payments:edit, payments:view] · UPDATE (asked_at answered_at) settlement_syncs_guard [oneself] + company_isolation [banking:approve, banking:edit, banking:view, oneself, payments:create, payments:edit, payments:view] · ROWS HELD #f1c31115',
   'axyon_app stock_counts':
     'INSERT stock_counts_guard [inventory:approve, inventory:create, oneself, owner] · UPDATE (status counted_on reason lines value_minor net_value_minor submitted_at decided_by decided_at decision_note journal_entry_id) stock_counts_guard [inventory:approve, inventory:create, oneself, owner] · ROWS HELD #ff8b4f8d',
   'axyon_app stock_locations':
@@ -303,6 +319,8 @@ export const PROBE: Record<string, { pick?: string; with?: Record<string, unknow
   pay_run_items: { pick: `run_id in (select id from pay_runs where status = 'draft')`, says: /this pay run is no longer a draft/ },
   pay_run_lines: { pick: `run_id in (select id from pay_runs where status = 'draft')`, says: /this pay run is no longer a draft/ },
   receipts: { pick: 'reversed_at is null', says: /a payment is reversed once, and a reversal stays/ },
+  // Every credit has a payment behind it, looked at first. The grant behind that: inbox-guards.test.ts, F-a.
+  client_credits: { says: /a credit names its client and the payment it came from/ },
   asset_custody: { pick: 'returned_on is null', says: /Someone who has left can't be given equipment/ },
   journal_entries: { with: { entry_date: new Date().toISOString().slice(0, 10), seq: 999_999 }, says: /needs at least two lines/ },
 };
@@ -313,6 +331,7 @@ export const PROBE: Record<string, { pick?: string; with?: Record<string, unknow
  */
 export const TRUSTED: Record<string, { says: string; why: string }> = {
   'app_asset_threshold()': { says: 'asked by the guards #8b081004', why: 'The cost from which a bill line is an asset (0029).' },
+  'app_bank_charge_limit()': { says: 'asked by the guards #897a1099', why: 'The charge the bank kept above which a second person approves (0060).' },
   'app_can(text,text)': { says: 'asked by the guards #be4be95f', why: 'The person signed in holds this grant here (0021). Every guard rests on it.' },
   'app_company_id()': { says: 'asked by the guards #f492108d', why: 'The company this work is for: a setting of the session (0001).' },
   'app_day_is_open(uuid,date)': { says: 'asked by the guards #dec30053', why: 'The books are not locked over a day (0058).' },
@@ -323,6 +342,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'app_journal_limit()': { says: 'asked by the guards #90de1939', why: 'The amount above which a journal waits for a second person (0029a).' },
   'app_other_limit_cosigners()': { says: 'asked by the guards #ea20a4e4', why: 'How many others could co-sign a limit (0024).' },
   'app_other_order_approvers()': { says: 'asked by the guards #a9d65d1e', why: 'How many others could approve an order (0028).' },
+  'app_other_payout_approvers()': { says: 'asked by the guards #ed5f39b1', why: 'How many others could approve a payout (0046).' },
   'app_petty_cash_limit()': { says: 'asked by the guards #4e2cc846', why: 'The amount above which a voucher waits for a second person (0029a).' },
   'app_role_within_reach(uuid)': { says: 'asked by the guards #32e599b3', why: 'A role holds nothing the person giving it does not (0057).' },
   'app_stock_limit()': { says: 'asked by the guards #aa06e755', why: 'The amount above which a stock correction waits for a second person (0028).' },
@@ -335,7 +355,9 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'cancel_removed_reply_mail()': { says: 'with its owner’s rights, for a trigger #fcc919df', why: 'Calls off the email of a reply that was removed (0044).' },
   'check_period_open()': { says: 'with its owner’s rights, for a trigger #8302b369', why: 'Refuses an entry in a month that is locked (0001). Reads.' },
   'depreciation_due_companies(date)': { says: 'with its owner’s rights, for axyon_worker #40756fd3', why: 'Which companies have a month to depreciate, for the worker (0029). Reads.' },
+  'due_held_payments(integer,integer)': { says: 'with its owner’s rights, for axyon_worker #03b130de', why: 'Which held online payments still need their arrival, for the worker (0053). Reads.' },
   'due_payment_checks(timestamp with time zone,integer,integer)': { says: 'with its owner’s rights, for axyon_worker #7e1e4c77', why: 'Which online payments to ask about again, for the worker (0027). Reads.' },
+  'due_settlement_syncs(timestamp with time zone,integer)': { says: 'with its owner’s rights, for axyon_worker #35ed9fa5', why: 'Which companies to ask Paystack about, for the worker (0046). Reads.' },
   'etims_companies_due(timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #b86236d9', why: 'Which companies have something to send to KRA, for the worker (0026). Reads.' },
   'etims_record_sent(uuid,bigint,bigint,text,text,text,text,timestamp with time zone,text,jsonb,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #e5acfcbe', why: 'What KRA returned for a document that was sent (0026).' },
   'free_attachment_space(timestamp with time zone)': { says: 'with its owner’s rights, for axyon_app #d1ef1622', why: 'Empties files removed long ago; asks for the company’s owner itself (0023).' },
@@ -374,6 +396,7 @@ export const ROWS: Record<string, Make> = {
   approval_limits: ({ company }) => ({ company_id: company, key: 'journal', amount_minor: 100 }),
   asset_disposals: ({ company, owner }) => ({ company_id: company, asset_id: id, kind: 'write_off', disposal_date: '2026-12-01', proceeds_minor: 0, vat_code: 'exempt', reason: 'For the probe', requested_by: owner }),
   capitalised_bill_lines: ({ company, owner }) => ({ company_id: company, bill_id: id, line_no: 1, cost_minor: 100, created_by: owner }),
+  client_credit_uses: ({ company, owner }) => ({ company_id: company, credit_id: id, kind: 'applied', receipt_id: id, amount_minor: 100, journal_entry_id: id, created_by: owner }),
   client_credits: ({ company }) => ({ company_id: company, client_id: id, channel: 'paystack', amount_minor: 100, journal_entry_id: id, arrival_id: id }),
   custody_leaver_overrides: ({ company, owner }) => ({ company_id: company, employee_id: id, reason: 'For the probe', holding: 'A laptop', created_by: owner }),
   document_number_floors: ({ company, owner }) => ({ company_id: company, doc_type: 'invoice', year: 2025, last_used: 5, updated_by: owner }),
@@ -392,7 +415,13 @@ export const ROWS: Record<string, Make> = {
   mail_settings: ({ company }) => ({ company_id: company }),
   outbound_messages: ({ company, owner }) => ({ company_id: company, kind: 'mail_test', to_address: 'a@b.example', subject: 'Hello', body_text: 'Hello', status: 'draft', created_by: owner }),
   payment_attempts: ({ company }) => ({ company_id: company, invoice_id: id, provider: 'paystack', reference: 'AXP-PROBE-1', amount_minor: 100, status: 'created' }),
+  payment_disputes: ({ company }) => ({ company_id: company, provider: 'paystack', provider_id: 'D1', status: 'awaiting-merchant-feedback', opened_at: at, checked_at: at }),
   payment_events: ({ company }) => ({ company_id: company, provider: 'paystack', event_key: 'probe', body: {} }),
+  payout_decisions: ({ company, owner }) => ({ company_id: company, settlement_id: id, kind: 'closed', note: 'For the probe', decided_by: owner, sole_signer: false, decided_at: at }),
   payroll_settings: ({ company, owner }) => ({ company_id: company, updated_by: owner }),
+  paystack_figures: ({ company }) => ({ company_id: company, attempt_id: id, amount_minor: 100, fee_minor: 1, told_at: at }),
+  provider_settlements: ({ company }) => ({ company_id: company, provider: 'paystack', origin: 'provider', provider_id: 'S1', provider_status: 'success', state: 'pending', settled_on: '2026-12-01' }),
+  settlement_charges: ({ company }) => ({ company_id: company, settlement_id: id, arrival_id: id, amount_minor: 100, fee_minor: 1, added_at: at }),
+  settlement_syncs: ({ company }) => ({ company_id: company, asked_at: at }),
   ticket_removed_words: ({ company }) => ({ company_id: company, message_id: id, body: 'x' }),
 };

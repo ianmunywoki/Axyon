@@ -515,7 +515,7 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   // is the same money: recording it by hand as well would count it twice. An online payment held
   // for review was not recorded, so typing its code in is how it gets recorded; it is then closed.
   const { rows: online } = await sql.query<{ credit: boolean; succeeded: boolean; review: string | null }>(
-    `select exists (select 1 from client_credits where reference = $1) as credit,
+    `select exists (select 1 from client_credits c where c.reference = $1 and credit_is_live(c.id)) as credit,
             exists (select 1 from payment_attempts where status = 'succeeded' and upper(provider_reference) = $1) as succeeded,
             -- Held for this invoice and with no place in To confirm (its amount in shillings isn't known): this records it.
             (select p.id::text from payment_attempts p where p.status = 'needs_review' and p.invoice_id = $2::uuid and $1 in (upper(p.provider_reference), upper(p.reference))

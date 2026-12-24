@@ -291,7 +291,7 @@ describe('the same payment, already in the books', () => {
     expect((await confirm(acc.c, co.base, echo.arrival, { outcome: 'same_payment' })).done.status).toBe(201);
     const odd = await held(kit, co, inv.id, { said: 60_000, code: 'SKTWICE001' });
     expect((await waiting(odd.arrival)).actions).toEqual(['owner']);
-    expect((await confirm(co.c, co.base, odd.arrival, { outcome: 'same_payment' })).plan.body.error.code).toBe('NOT_THE_SAME');
+    expect((await confirm(acc.c, co.base, odd.arrival, { outcome: 'same_payment' })).plan.body.error.code).toBe('OWNER_DECIDES');
     expect((await confirm(co.c, co.base, odd.arrival, { outcome: 'client_credit' })).plan.body.error.code).toBe('ALREADY_IN_BOOKS');
   });
 
