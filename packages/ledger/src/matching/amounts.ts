@@ -1,4 +1,5 @@
 import { LedgerError } from '../errors.js';
+import { dayNumber } from './days.js';
 import { applyRate, type Minor } from '../money.js';
 import { matchPayment } from '../posting.js';
 import { rulesFor } from '../rules/kenya.js';
@@ -113,7 +114,20 @@ export interface InvoiceSet {
 export interface Sums {
   /** Ascending. */
   sums: Float64Array;
+  /** What ranks a set, ready beforehand, so that thousands can be ranked without writing any out: how many invoices, the day of the oldest, and a number no other set has. */
+  size: Uint16Array;
+  oldest: Float64Array;
+  id: Float64Array;
   pick: (at: number) => InvoiceSet;
+}
+
+/** One client's sets are numbered below this: 4,096 of them, or a run and its variant. */
+const IDS = 100_000;
+
+function bits(mask: number): number {
+  let n = 0;
+  for (let m = mask; m; m &= m - 1) n++;
+  return n;
 }
 
 /**
@@ -124,9 +138,9 @@ export interface Sums {
 export function clientSums(open: readonly OpenInvoice[]): Sums[] {
   const out: Sums[] = [];
   for (const variant of ['full', 'full_less_wht'] as const) {
-    const items = open.flatMap((o) => {
+    const items = open.flatMap((o, i) => {
       const e = o.expected.find((x) => x.variant === variant);
-      return e ? [{ o, amount: e.expected }] : [];
+      return e ? [{ o, amount: e.expected, bit: 1 << i, day: dayNumber(o.inv.issueDate) }] : [];
     });
     if (items.length < 2) continue;
     const rows: { sum: Minor; mask: number }[] = [];
@@ -143,12 +157,18 @@ export function clientSums(open: readonly OpenInvoice[]): Sums[] {
     }
     rows.sort((a, b) => a.sum - b.sum || a.mask - b.mask);
     const all = open.length <= MAX_SET_INVOICES;
+    const inSet = (mask: number) => items.filter((_, i) => (all ? mask & (1 << i) : i < mask));
+    // The same invoices have one number in both variants. A run that leaves some out is a set of its own.
+    const whole = items.length === open.length;
+    const same = (mask: number) => (whole ? mask : all ? inSet(mask).reduce((sum, x) => sum | x.bit, 0) : mask + IDS / 2);
     out.push({
       sums: Float64Array.from(rows, (r) => r.sum),
+      size: Uint16Array.from(rows, (r) => (all ? bits(r.mask) : r.mask)),
+      oldest: Float64Array.from(rows, (r) => items[all ? 31 - Math.clz32(r.mask & -r.mask) : 0]!.day),
+      id: Float64Array.from(rows, (r) => same(r.mask)),
       pick: (at) => {
         const { sum, mask } = rows[at]!;
-        const members = items.filter((_, i) => (all ? mask & (1 << i) : i < mask)).map((x) => x.o);
-        return { members, variant, expected: sum };
+        return { members: inSet(mask).map((x) => x.o), variant, expected: sum };
       },
     });
   }
@@ -184,19 +204,30 @@ export function compareSets(a: FoundSets['best'][0], b: FoundSets['best'][0]): n
 
 export const setKey = (s: InvoiceSet): string => `invoices:${s.members.map((m) => m.inv.id).sort().join('+')}`;
 
-/** Every set that adds up to an amount, within the payer's rounding on the whole: all ranked, then the best `keep` kept. */
+/**
+ * Every set that adds up to an amount, within the payer's rounding on the whole: all counted and
+ * ranked by their numbers, and only the best `keep` written out. Thousands of clients with equal fees
+ * have tens of thousands of such sets for one amount.
+ */
 export function setsFor(amount: Minor, currency: string, sums: readonly Sums[], keep: number): FoundSets {
   const near = tolerance(currency);
-  const unique = new Map<string, InvoiceSet>();
+  const seen = new Set<number>();
+  const best: { s: Sums; at: number }[] = [];
+  const before = (a: { s: Sums; at: number }, b: { s: Sums; at: number }) =>
+    a.s.size[a.at]! - b.s.size[b.at]! || a.s.oldest[a.at]! - b.s.oldest[b.at]! || a.s.id[a.at]! - b.s.id[b.at]!;
   for (const s of sums) {
-    for (let i = lowerBound(s.sums, amount - near); i < s.sums.length && s.sums[i]! <= amount + near; i++) {
-      const set = s.pick(i);
-      const key = setKey(set);
-      if (!unique.has(key)) unique.set(key, set);
+    for (let at = lowerBound(s.sums, amount - near); at < s.sums.length && s.sums[at]! <= amount + near; at++) {
+      // A set found in full and again less tax is one set.
+      if (seen.size === seen.add(s.id[at]!).size) continue;
+      const row = { s, at };
+      if (best.length === keep && before(row, best[keep - 1]!) >= 0) continue;
+      let i = best.length;
+      while (i > 0 && before(row, best[i - 1]!) < 0) i--;
+      best.splice(i, 0, row);
+      if (best.length > keep) best.pop();
     }
   }
-  const all = [...unique].map(([key, set]) => ({ key, set })).sort(compareSets);
-  return { best: all.slice(0, keep), count: all.length };
+  return { best: best.map(({ s, at }) => s.pick(at)).map((set) => ({ key: setKey(set), set })), count: seen.size };
 }
 
 /** These invoices together, when they add up to the amount in full or less withholding tax. */
@@ -224,8 +255,14 @@ export function sharesOf(set: InvoiceSet, amount: Minor): InvoicePayment[] {
 }
 
 /** Many clients' sets as one sorted list, for a line that names nobody. */
-export function mergeSums(lists: readonly Sums[]): Sums {
-  const rows = lists.flatMap((list, l) => Array.from(list.sums, (sum, at) => ({ sum, l, at })));
-  rows.sort((a, b) => a.sum - b.sum || a.l - b.l || a.at - b.at);
-  return { sums: Float64Array.from(rows, (r) => r.sum), pick: (i) => lists[rows[i]!.l]!.pick(rows[i]!.at) };
+export function mergeSums(clients: readonly (readonly Sums[])[]): Sums {
+  const rows = clients.flatMap((lists, c) => lists.flatMap((list) => Array.from(list.sums, (sum, at) => ({ sum, list, at, id: c * IDS + list.id[at]! }))));
+  rows.sort((a, b) => a.sum - b.sum || a.id - b.id);
+  return {
+    sums: Float64Array.from(rows, (r) => r.sum),
+    size: Uint16Array.from(rows, (r) => r.list.size[r.at]!),
+    oldest: Float64Array.from(rows, (r) => r.list.oldest[r.at]!),
+    id: Float64Array.from(rows, (r) => r.id),
+    pick: (i) => rows[i]!.list.pick(rows[i]!.at),
+  };
 }

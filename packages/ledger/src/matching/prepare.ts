@@ -276,7 +276,7 @@ export function prepare(ctx: MatchContext): Prepared {
         .sort((a, b) => a.cost - b.cost || order(a.key, b.key));
       let spent = 0;
       const kept = keys.filter((k) => (spent += k.cost) <= MAX_BLIND_SETS);
-      got = { sums: [mergeSums(kept.flatMap((k) => sumsOf(k.key)))], limited: kept.length < keys.length };
+      got = { sums: [mergeSums(kept.map((k) => sumsOf(k.key)))], limited: kept.length < keys.length };
       blindCache.set(currency, got);
     }
     return got;

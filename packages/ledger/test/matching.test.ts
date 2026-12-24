@@ -918,6 +918,22 @@ describe('bounds', () => {
     }, 120_000);
   });
 
+  // Fix check N5: every set of every client written out and ranked, again for each amount. It took 11 seconds.
+  it('ranks the sets of 417 clients with twelve equal fees each, for 201 amounts', () => {
+    const FEE = 1_500_000;
+    const invoices = Array.from({ length: MAX_CANDIDATES }, (_, i) => inv(String(i).padStart(4, '0'), { clientId: `c${Math.floor(i / 12)}`, clientName: `Shule ${Math.floor(i / 12)}`, net: FEE, vat: 0 }));
+    const lines = Array.from({ length: 201 }, (_, i) => line({ id: `l${i}`, amount: 6 * FEE - 100 + i, description: 'EFT CREDIT' }));
+    const started = performance.now();
+    const r = suggestForAll(lines, { accounts, invoices });
+    expect(performance.now() - started).toBeLessThan(6_000);
+    for (const x of r) {
+      expect(x.suggestions.map((s) => (s.target.kind === 'invoices' ? s.target.payments.length : 0))).toEqual([6, 6, 6, 6, 6]);
+      // 924 ways to take six of twelve for each client within the ceiling, and 28 for the last one's eight.
+      expect(reason(x, 'several_fit')!.count % 924).toBe(28);
+    }
+    expect(r[0]!.notes).toContain('sets_limited');
+  }, 60_000);
+
   it('gives the nearest ten of many invoices, and says there were more', () => {
     const r = run({ amount: 300_000 }, { invoices: Array.from({ length: 60 }, (_, i) => inv(`${1_000 + i}`, { net: 300_000, vat: 0, issueDate: '2026-10-01', dueDate: new Date(Date.UTC(2026, 10, 1 + i)).toISOString().slice(0, 10) })) });
     // Due dates run from 1 Nov to 30 Dec; the line is dated 10 Dec.
