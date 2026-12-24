@@ -819,7 +819,9 @@ export async function recordCertificate(sql: Sql, deps: Deps, actor: Actor, rece
  * limit is fine "if it doesn't touch bank"). The database holds the same rule (0029a).
  */
 export async function controlAccounts(sql: Sql): Promise<Set<string>> {
-  const { rows } = await sql.query<{ code: string }>(`select ledger_account as code from money_accounts`);
+  const { rows } = await sql.query<{ code: string }>(
+    // An inventory account the company keeps beside 1200 counts like 1200 (0058, journal_second_person_touched).
+    `select ledger_account as code from money_accounts union select code from accounts where type = 'asset' and statement_line = 'Inventories'`);
   return new Set([...CONTROL_ACCOUNTS, ...SECOND_PERSON_ACCOUNTS, ...rows.map((r) => r.code)]);
 }
 
