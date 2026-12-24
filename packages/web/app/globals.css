@@ -476,14 +476,7 @@ table.table { width: 100%; border-collapse: collapse; }
 
 /* ------------------------------------------------------------- auth */
 
-.auth { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.auth-panel { background: #0a0a0c; color: #fff; padding: var(--space-12); display: flex; flex-direction: column; justify-content: space-between; gap: var(--space-8); position: relative; overflow: hidden; }
-.auth-panel .muted { color: rgba(255, 255, 255, 0.62); }
-.auth-main { display: grid; place-items: center; padding: var(--space-12) var(--space-6); }
-.auth-form { width: 100%; max-width: 380px; display: grid; gap: var(--space-4); }
-.auth-points { display: grid; gap: var(--space-3); max-width: 440px; list-style: none; padding: 0; margin: 0; color: rgba(255, 255, 255, 0.85); }
-.auth-points li { display: flex; gap: var(--space-2); }
-.auth-points svg { color: #8ea0ff; flex: none; margin-top: 3px; }
+/* The frame around sign-in, sign-up and invitations is in auth.css. */
 .wordmark { font-weight: 600; font-size: 18px; letter-spacing: -0.01em; display: flex; align-items: center; gap: var(--space-2); }
 .wordmark-mark { width: 24px; height: 24px; border-radius: 7px; background: #2d4bd8; position: relative; }
 .wordmark-mark::after { content: ''; position: absolute; inset: 6px 10.5px; background: #fff; border-radius: 2px; }
@@ -491,11 +484,6 @@ table.table { width: 100%; border-collapse: collapse; }
 .secret { font-variant-numeric: tabular-nums; letter-spacing: 0.08em; word-break: break-all; }
 .steps { display: flex; gap: var(--space-2); color: var(--ink-muted); font-size: 12px; }
 .steps span[aria-current='step'] { color: var(--ink); font-weight: 600; }
-@media (max-width: 900px) {
-  .auth { grid-template-columns: 1fr; }
-  .auth-panel { display: none; }
-}
-
 /* ----------------------------------------------------------- dialog */
 
 dialog.dialog {
@@ -1145,8 +1133,6 @@ button.pl-line:disabled { cursor: default; }
   :root:not([data-theme='light']) .axyon-logo .on-light { display: none; }
   :root:not([data-theme='light']) .axyon-logo .on-dark { display: block; }
 }
-.auth-mobile-logo { display: none; margin-bottom: var(--space-8); }
-@media (max-width: 900px) { .auth-mobile-logo { display: inline-flex; } }
 
 /* Inside the app the company's logo leads; Axyon signs quietly at the foot of the rail (Ian chose this, 7 Dec). */
 .rail-axyon-wrap { position: relative; margin-top: 2px; }
