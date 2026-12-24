@@ -133,10 +133,11 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
     const { rows } = await kit.pg.query<{ p: string }>(
       `select p.proname as p from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'journal\\_rule\\_%' order by 1`);
     expect(rows.map((r) => r.p.replace('journal_rule_', '')).sort()).toEqual([...RULES].sort());
-    // And who may reverse what: a payment, a voucher, a depreciation run, the opening balances, a manual journal.
+    // And who may reverse what: a payment, a voucher, a depreciation run, the opening balances, a manual journal;
+    // money that arrived, and credit used, with the decision that is undone (0060).
     const { rows: rev } = await kit.pg.query<{ p: string }>(
       `select p.proname as p from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'journal\\_reversal\\_rule\\_%' order by 1`);
-    expect(rev.map((r) => r.p.replace('journal_reversal_rule_', ''))).toEqual(['depreciation', 'journal', 'opening', 'petty_cash', 'receipt']);
+    expect(rev.map((r) => r.p.replace('journal_reversal_rule_', ''))).toEqual(['credit_applied', 'depreciation', 'journal', 'opening', 'other_receipt', 'petty_cash', 'receipt']);
   });
 
   it('M4, the reviewer’s proof: an Employee with no grants posts nothing, of any source type, with or without SET CONSTRAINTS', async () => {

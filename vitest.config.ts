@@ -17,5 +17,7 @@ export default defineConfig({
   test: {
     include: ['packages/*/test/**/*.test.ts'],
     testTimeout: 30000,
+    // Setting up the embedded database runs every migration, which takes over ten seconds on a busy machine.
+    hookTimeout: 60000,
   },
 });

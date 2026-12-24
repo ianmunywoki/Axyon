@@ -1086,6 +1086,9 @@ declare
   n int;
   rule regprocedure;
 begin
+  if app_user_id() is null or not (app_can('payments', 'create') or app_can('payments', 'approve') or app_can('payments', 'edit')) then
+    raise exception 'Your role does not allow recording payments' using errcode = '42501';
+  end if;
   select min(l.kind), count(*), (array_agg(l.arrival_id))[1] into k, n, whose from arrival_allocations l where l.company_id = e.company_id and l.journal_entry_id = e.id;
   if n <> 1 then
     raise exception 'Axyon: this entry records one use of money that arrived' using errcode = '23514';
