@@ -672,6 +672,9 @@ create trigger statement_profiles_shillings_only before insert on statement_prof
 -- Paystack pays shillings out, so never into a foreign account (0046).
 create trigger payment_settings_shillings_only before insert or update of paystack_payout_account on payment_settings
   for each row execute function refuse_foreign_account('paystack_payout_account');
+-- Nor is a payout recorded by hand into one: it could never be approved, and would hold its payments meanwhile.
+create trigger provider_settlements_shillings_only before insert or update of payout_account_id on provider_settlements
+  for each row execute function refuse_foreign_account('payout_account_id');
 
 -- ------------------------------------------------- the rules of money accounts (0052), with currencies
 --
