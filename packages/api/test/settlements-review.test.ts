@@ -153,14 +153,14 @@ describe('H1: what Paystack said about a payment', () => {
 
   it('leaves a person the one thing they do: deal with a payment held for review, once', async () => {
     const p = await paid(a, 3_000, 52);
-    await kit.pg.query(`insert into payment_attempts (company_id, invoice_id, provider, reference, amount_minor, status, detail) select company_id, invoice_id, 'paystack', 'AXPHELD0001', 500, 'needs_review', '{"reason": "amount differs"}' from payment_attempts where id = $1`, [p.attempt]);
+    await kit.pg.query(`insert into payment_attempts (company_id, invoice_id, provider, reference, amount_minor, status, detail) select company_id, invoice_id, 'paystack', 'AXPHELD0001', 500, 'needs_review', '{"reason": "paid but not confirmed in time"}' from payment_attempts where id = $1`, [p.attempt]);
     const held = (await one<{ id: string }>(`select id from payment_attempts where reference = 'AXPHELD0001'`)).id;
     const set = (who: string, text: string) => sql(who, `update payment_attempts set ${text} where id = $1`, [held]);
     expect((await set(viewer.id, `status = 'dismissed'`))?.code).toBe('42501');
     expect((await set(accountant.id, `status = 'succeeded'`))?.code).toBe('42501');
     expect((await set(accountant.id, `status = 'dismissed', detail = '{}'`))?.code).toBe('42501');
     expect((await set(accountant.id, `status = 'dismissed', detail = detail || '{"fees": 9}'`))?.code).toBe('42501');
-    expect((await accountant.c.post(`${a.base}/payments/review/${held}/dismiss`, { reason: 'Not in Paystack' })).status).toBe(200);
+    expect((await accountant.c.post(`${a.base}/payments/review/${held}/dismiss`, { reason: 'provider_says_not_paid' })).status).toBe(200);
     expect((await set(accountant.id, `status = 'resolved'`))?.code).toBe('42501');
     await byHand([p]);
   });

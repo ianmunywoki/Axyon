@@ -2776,7 +2776,7 @@ New: `inbox-undo.test.ts` (14), `inbox-other.test.ts` (16), `inbox-2-guards.test
 
 Each new refusal in the migration was taken out in turn. 76 changes in all; 52 made a test fail, some after a test was added for them. The other 24 made none: by reading, each stands behind another rule that refuses the same move, or can't be reached. They are kept as second lines.
 
-Changed because the rule changed: the bank charge limit is in use (`ledger-guard`, `controls-review`), one reference in two bank accounts asks first (`arrivals`, `inbox`), and part 1's upgrade test reads its list on the newest migration.
+Changed because the rule changed: the bank charge limit is in use (`ledger-guard`, `controls-review`, `roles`, `stock`), one reference in two bank accounts asks first (`arrivals`, `inbox`), and part 1's upgrade test reads its list on the newest migration. The payout tests' held payment now carries a reason part 1 accepts. The sample-data tests set the clock, and it now moves a millisecond between transactions: the database takes everything with one `now()` for one transaction (`ticking-db.ts`).
 
 **Rolling back.** Part 1's API works on 0060: its own `inbox`, `arrivals` and `money-in` tests pass on it. Six of its 25 SQL forgeries are refused in other words than they expect.
 
