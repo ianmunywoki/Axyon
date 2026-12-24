@@ -366,6 +366,9 @@ export interface JournalRequest {
   canDecide: boolean;
 }
 
+/** Untraced money one way, with the entries behind it (the first 200). */
+export interface UntracedSide { amount: number; compare: number | null; count: number; entries: { date: string; memo: string; source: string; amount: number }[] }
+
 export interface ProfitAndLoss {
   from: string;
   to: string;
@@ -373,6 +376,14 @@ export interface ProfitAndLoss {
   division: string | null;
   compare: { from: string; to: string } | null;
   sections: { key: string; label: string; accounts: { code: string; name: string; amount: number; compare: number | null }[]; total: number; compareTotal: number | null }[];
+  /** Cash basis only: what is kept out of the result. For the whole company, whatever division is chosen. */
+  cash: {
+    moneyIn: number;
+    /** Money that can't be traced to an income or a cost. `large`: over 1% of the money that came in. */
+    untraced: { in: UntracedSide; out: UntracedSide; large: boolean } | null;
+    /** A company that has held stock: the result has no cost of goods in it, so it isn't a profit. */
+    goods: { costOfGoodsSold: number; paidForStock: number; comparePaid: number | null } | null;
+  } | null;
   totals: { revenue: number; grossProfit: number; operatingProfit: number; profitBeforeTax: number; profitAfterTax: number };
   compareTotals: ProfitAndLoss['totals'] | null;
   byDivision: { key: string; revenue: number; directCost: number; margin: number }[];

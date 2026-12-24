@@ -12,8 +12,6 @@ import { initials } from '@/lib/brand';
 import { formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 
-// Same rules as the server (services/reports.ts): these need a second person unless the owner posts.
-const CONTROL = new Set(['1010', '1015', '1020', '1025', '1030', '1100', '1140', '1145', '1150', '1160', '2000', '2100', '2105', '2110', '2115']);
 /** Axyon's starting journal limit, used until the company's own has loaded (Settings › Approval limits). */
 const DEFAULT_LIMIT = 25_000_000;
 
@@ -50,7 +48,9 @@ export default function NewJournalPage() {
     }
     return { dr, cr, bad, diff: dr - cr };
   }, [rows]);
-  const control = rows.some((r) => CONTROL.has(r.account));
+  // The server says which accounts need a second person (services/reports.ts), unless the owner posts.
+  const marked = useMemo(() => new Set((chart ?? []).filter((a) => a.control).map((a) => a.code)), [chart]);
+  const control = rows.some((r) => marked.has(r.account));
   const big = sums.dr >= LIMIT;
   const needsApproval = control || big;
 
@@ -101,7 +101,7 @@ export default function NewJournalPage() {
                 <option value="">Choose an account</option>
                 {(['asset', 'liability', 'equity', 'revenue', 'expense'] as const).map((t) => (
                   <optgroup key={t} label={t[0]!.toUpperCase() + t.slice(1) + (t === 'expense' ? 's' : t === 'equity' ? '' : 's')}>
-                    {accounts.filter((a) => a.type === t).map((a) => <option key={a.code} value={a.code}>{a.code} · {a.name}{CONTROL.has(a.code) ? ' ●' : ''}</option>)}
+                    {accounts.filter((a) => a.type === t).map((a) => <option key={a.code} value={a.code}>{a.code} · {a.name}{a.control ? ' ●' : ''}</option>)}
                   </optgroup>
                 ))}
               </select>

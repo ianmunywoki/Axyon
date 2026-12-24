@@ -133,7 +133,8 @@ export class Ledger {
     return { lines, source };
   }
 
-  post(input: EntryInput): PostedEntry {
+  /** `loaded`: only for a ledger rebuilt from the database, where a reversal is already linked to its original. */
+  post(input: EntryInput, loaded: { reversalOf?: string } = {}): PostedEntry {
     const { lines, source } = this.check(input);
     return this.append({
       date: input.date,
@@ -142,6 +143,7 @@ export class Ledger {
       source,
       preparedBy: input.preparedBy,
       ...(input.approvedBy ? { approvedBy: input.approvedBy } : {}),
+      ...(loaded.reversalOf ? { reversalOf: loaded.reversalOf } : {}),
     });
   }
 
