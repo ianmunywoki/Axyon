@@ -340,8 +340,10 @@ describe('the access matrix', () => {
     ['PUT', `/credit-notes/${X}/etims-number`, 'invoices:edit', {}],
     // Money accounts (Gate 2, G2-01): seen with money in or banking; added and changed by the company's owner alone.
     ['GET', '/money-accounts', { any: ['payments:view', 'banking:view'] }], ['POST', '/money-accounts', 'owner', {}], ['PUT', `/money-accounts/${X}`, 'owner', {}],
-    // Paystack's payouts (Gate 2, G2-04): seen with money in; recorded by hand by whoever keeps the bank side; where they go is the owner's.
+    // Paystack's payouts (Gate 2, G2-04): seen with money in; recorded by hand by whoever keeps the bank side, and approved or decided on by someone else; where they go is the owner's.
     ['GET', '/payouts', 'payments:view'], ['GET', '/payouts/glance', 'payments:view'], ['POST', '/payouts', { all: ['banking:edit', 'payments:view'] }, {}],
+    ['POST', `/payouts/${X}/approval`, { all: ['banking:approve', 'payments:view'] }, {}], ['POST', `/payouts/${X}/decline`, { any: ['banking:edit', 'banking:approve'] }, {}],
+    ['POST', `/payouts/${X}/decision`, { all: ['banking:approve', 'payments:view'] }, {}],
     ['PUT', '/settings/payments/payout-account', 'owner', {}],
     // Goods and stock (0028). Whether the company holds goods: read by everyone, switched by company-settings admins.
     ['GET', '/stock/settings', 'member'], ['PUT', '/stock/settings', 'settings:edit', { enabled: 'maybe' }],

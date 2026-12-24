@@ -6,7 +6,7 @@ import { totp } from '../src/security/totp.js';
 import { createInvoice, recordReceipt } from '../src/services/invoicing.js';
 import { reversePayment } from '../src/services/money-in.js';
 import { loadActor } from '../src/services/permissions.js';
-import { recordPayout, syncPayouts } from '../src/services/settlements.js';
+import { approvePayout, recordPayout, syncPayouts } from '../src/services/settlements.js';
 import { makeRaceDb, RACE_PG_URL, raceNowMs, type RaceDb } from './race-kit.js';
 
 // One Paystack payout taken in twice at the same moment (Gate 2 design, section 10, R7 and R20): by two
@@ -81,7 +81,9 @@ describe.skipIf(!RACE_PG_URL)('Paystack payouts at the same moment, on PostgreSQ
   };
   const asOwner = <T>(fn: (sql: Parameters<Parameters<typeof db.deps.db.run>[2]>[0], actor: Awaited<ReturnType<typeof loadActor>>) => Promise<T>) =>
     db.deps.db.run('axyon_app', { companyId, userId }, async (sql) => fn(sql, await loadActor(sql, companyId, userId)));
-  const byHand = (parts: typeof paid) => asOwner((sql, actor) => recordPayout(sql, db.deps, actor, { date: '2026-12-10', moneyAccountId: bank, amount: (AMOUNT - FEE) * parts.length, payments: parts.map((p) => p.arrival), requestKey: randomUUID() }));
+  const byHand = (parts: typeof paid, reference: string) => asOwner((sql, actor) => recordPayout(sql, db.deps, actor, { date: '2026-12-10', moneyAccountId: bank, amount: (AMOUNT - FEE) * parts.length, payments: parts.map((p) => p.arrival), reference, requestKey: randomUUID() }));
+  // The only person in this company, so the owner approves their own, with a note.
+  const approve = (id: string) => asOwner((sql, actor) => approvePayout(sql, db.deps, actor, id, { note: 'Seen in the bank' }));
   const booked = async () => (await db.pool.query(`select count(*)::int as n, count(distinct seq)::int as seqs from journal_entries where source_type = 'settlement'`)).rows[0] as { n: number; seqs: number };
 
   it('books it once when four workers take it in together (R7)', async () => {
@@ -92,12 +94,21 @@ describe.skipIf(!RACE_PG_URL)('Paystack payouts at the same moment, on PostgreSQ
     expect(await booked()).toEqual({ n: 1, seqs: 1 });
   });
 
-  it('books it once when a person records it as the worker takes it in, and twice by hand is once', async () => {
+  it('books it once when a person approves it, twice, as the worker takes it in', async () => {
+    // Recorded twice at the same moment: one of the two is refused, the payments being in the other.
+    const made = await Promise.allSettled([byHand(paid.slice(2, 4), 'H-1'), byHand(paid.slice(2, 4), 'H-2')]);
+    const ids = made.flatMap((r) => (r.status === 'fulfilled' ? [r.value.id] : []));
+    expect(ids).toHaveLength(1);
+    expect((await booked()).n).toBe(1);
     report('9002', paid.slice(2, 4));
-    await Promise.allSettled([syncPayouts(db.deps, companyId), byHand(paid.slice(2, 4)), byHand(paid.slice(2, 4)), syncPayouts(db.deps, companyId)]);
+    await Promise.allSettled([approve(ids[0]!), syncPayouts(db.deps, companyId), approve(ids[0]!), syncPayouts(db.deps, companyId)]);
     expect((await booked()).n).toBe(2);
     await syncPayouts(db.deps, companyId);
-    expect((await db.pool.query(`select state from provider_settlements where provider_id = '9002'`)).rows[0].state).toMatch(/booked|matched/);
+    expect((await booked()).n).toBe(2);
+    // Whichever came first: Paystack's own is booked and the hand one overtaken, or the hand one is, and
+    // Paystack's waits for a person because its number is another.
+    const states = (await db.pool.query(`select origin, state from provider_settlements where provider_id = '9002' or id = $1 order by origin`, [ids[0]])).rows.map((r: { origin: string; state: string }) => `${r.origin} ${r.state}`);
+    expect([['hand booked', 'provider held'], ['hand declined', 'provider booked']]).toContainEqual(states);
     expect((await db.pool.query(`select coalesce(sum(debit_minor - credit_minor), 0)::int as v from journal_lines where account_code = '1025'`)).rows[0].v).toBe(AMOUNT * 2);
   });
 

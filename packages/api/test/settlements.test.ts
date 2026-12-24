@@ -300,8 +300,7 @@ describe('a payout recorded by hand', () => {
     const parts = [await paid(a, 100_000, 1_740), await paid(a, 60_000, 1_044)];
     const n = await entries(a);
     const key = randomUUID();
-    const id = String(payoutN + 50);
-    payoutN += 49;
+    const id = 'P-SEEN-LATER';
     const r = await byHand(accountant.c, a, parts, { requestKey: key, reference: id });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
     // Recorded, and not in the books: the payments are still with Paystack.
@@ -326,7 +325,8 @@ describe('a payout recorded by hand', () => {
     const mine = async () => ((await a.c.get(`${a.base}/payouts`)).body.payouts as { id: string; reference: string; byHand: string; unseen: boolean; approvedBy: string }[]).filter((p) => p.reference === id);
     expect(await mine()).toMatchObject([{ id: r.body.id, byHand: 'books', unseen: true, approvedBy: 'Ian Owner' }]);
     // Paystack lists it later, the same in every way: recognised, and not a second one.
-    expect(payout(parts.map((p) => inside(p)))).toBe(id);
+    payout(parts.map((p) => inside(p)), { id });
+    kit.fake.inside.set(id, parts.map((p) => inside(p)));
     expect(await sync(a)).toEqual({ changed: 1, errors: 0 });
     expect(await one(`select state, same_as from provider_settlements where provider_id = $1`, [id])).toEqual({ state: 'matched', same_as: r.body.id });
     expect(await entries(a)).toBe(n + 1);
