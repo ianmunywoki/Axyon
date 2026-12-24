@@ -77,8 +77,8 @@ export const PAGES = {
   settingsEmail: { path: '/settings/email', perm: 'roles:edit' },
   etimsQueue: { path: '/invoices/etims', perm: 'invoices:view' },
   assets: { path: '/assets', perm: 'assets:view' },
-  // Making an asset starts from a bill line, so it needs sight of bills as well.
-  newAsset: { path: '/assets/new', perm: (can) => can('assets:create') && can('bills:view') },
+  // From a bill's line (which needs sight of bills too), or with no bill.
+  newAsset: { path: '/assets/new', perm: 'assets:create' },
   equipment: { path: '/assets/equipment', perm: 'assets:view' },
   vehicles: { path: '/assets/vehicles', perm: 'assets:view' },
   depreciation: { path: '/assets/depreciation', perm: 'assets:view' },
@@ -171,7 +171,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   journals: { area: 'Journals', actions: { view: 'See journals', create: 'Post journals', approve: 'Approve a journal someone else posted' } },
   settings: { area: 'Company settings', actions: { edit: 'Change company details, and bring in data' } },
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
-  assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal someone else asked for' } },
+  assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal, or an asset with no bill, that someone else asked for' } },
   controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
   banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts' } },
   inventory: { area: 'Stock', actions: { view: 'See goods and how many are where', create: 'Receive goods, move stock and count it', edit: 'Add and change goods, their prices and locations', approve: 'Approve stock counts and adjustments' } },

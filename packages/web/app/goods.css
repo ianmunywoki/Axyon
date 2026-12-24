@@ -1,0 +1,28 @@
+/* Goods and mileage on an invoice: the place and serial numbers under a line, trips to bill, and what
+   comes back on a credit note. */
+.goods-line { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.serials { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.serials legend { padding: 0; margin-bottom: 6px; color: var(--ink-soft); }
+.serial-find { min-height: 32px; max-width: 220px; padding: 0 10px; font-size: 12px; border-radius: 10px; }
+.serial-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 176px; overflow-y: auto; }
+.serial { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; font-size: 12px; border-radius: 10px; background: var(--surface); cursor: pointer; overflow-wrap: anywhere; }
+.serial input { width: 16px; height: 16px; margin: 0; accent-color: var(--axis); flex: none; }
+.serial[data-on] { box-shadow: inset 0 0 0 1px var(--ink); color: var(--ink); }
+.serial:focus-within { outline: 2px solid var(--focus, var(--axis)); outline-offset: 1px; }
+
+.mileage { display: grid; gap: 8px; }
+.mileage ul, .mileage ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.mileage ul > li { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+.mileage ol { flex: 1 0 100%; gap: 4px; }
+.mileage ol li { display: flex; justify-content: space-between; gap: 12px; }
+
+.goods-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.goods-list s { color: var(--ink-muted); }
+
+/* Under a line's description on the document. */
+.doc-detail { color: #5a5d66; font-size: 8.5pt; white-space: pre-line; overflow-wrap: anywhere; margin-top: 0.6mm; }
+
+@media (max-width: 480px) {
+  .serial, .goods-line .select-sm { min-height: 40px; }
+  .goods-line .select-sm { max-width: 100%; }
+}

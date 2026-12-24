@@ -461,7 +461,7 @@ describe('the access matrix', () => {
     purchaseOrders: ['GET', '/purchase-orders'], newPurchaseOrder: ['POST', '/purchase-orders', {}], stock: ['GET', '/stock/items'],
     newStockItem: ['POST', '/stock/items', {}], stockReceive: ['GET', '/stock/receiving'], stockCounts: ['GET', '/stock/counts'],
     stockMovements: ['GET', '/stock/movements'], stockLocations: ['GET', '/stock/locations'],
-    assets: ['GET', '/assets'], newAsset: ['POST', '/assets', {}], equipment: ['GET', '/equipment'], vehicles: ['GET', '/assets/vehicles'],
+    assets: ['GET', '/assets'], newAsset: ['POST', '/assets/additions', {}], equipment: ['GET', '/equipment'], vehicles: ['GET', '/assets/vehicles'],
     depreciation: ['GET', '/assets/depreciation'], assetTax: ['GET', '/assets/tax'],
     helpDesk: ['GET', '/desk/requests'], newRequest: ['POST', '/desk/requests', {}],
   };

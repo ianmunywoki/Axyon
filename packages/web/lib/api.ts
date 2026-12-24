@@ -95,12 +95,20 @@ export interface InvoiceLine {
   vat: VatCode;
   revenueAccount: string;
   dimensions?: Record<string, string>;
-  /** The goods item sold on this line, if any. */
+  /** The goods item sold on this line, if any; where it left from and its serial numbers, as issued. */
   itemId?: string;
+  locationId?: string;
+  location?: string;
+  serials?: string[];
+  /** Printed under the description: serial numbers and place, where the company prints them. */
+  detail?: string;
 }
 
-/** Goods an invoice took out of stock, and how many have come back on credit notes. */
-export interface InvoiceGoods { itemId: string; name: string; unit: string | null; sold: number; returned: number }
+/** Goods an invoice took out of stock, by the place they left from, and how many have come back on credit notes. */
+export interface InvoiceGoods {
+  itemId: string; name: string; unit: string | null; sold: number; returned: number;
+  places: { locationId: string; name: string; sold: number; returned: number; serials: { serial: string; returned: boolean }[] }[];
+}
 
 export interface Receipt {
   id: string;
@@ -232,6 +240,8 @@ export interface InvoiceDetail {
   credited: number;
   creditNotes: { id: string; number: string; date: string; gross: number; reason: string }[];
   goods?: InvoiceGoods[];
+  /** Lines (from 0) that charge for trips; freed once a credit note took the line back. */
+  mileage?: { line: number; trips: number; km: number; amount: number; freed: boolean }[];
   quote: { id: string; number: string } | null;
   timeline: TimelineEvent[];
   outstanding: number;
@@ -462,7 +472,7 @@ export interface Attention {
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
     | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
     | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
-    | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready';
+    | 'asset_renewals' | 'asset_disposals_waiting' | 'asset_additions_waiting' | 'depreciation_ready';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
@@ -653,7 +663,7 @@ export interface PublicDoc {
   poNumber: string | null;
   client: ClientOnInvoice | null;
   issuer: InvoiceDetail['issuer'];
-  lines: { description: string; quantity?: number; rate?: number; net: number; vat: VatCode }[];
+  lines: { description: string; detail?: string; quantity?: number; rate?: number; net: number; vat: VatCode }[];
   net: number;
   vat: number;
   gross: number;

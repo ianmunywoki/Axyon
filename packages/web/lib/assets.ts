@@ -17,7 +17,7 @@ export interface Category {
 
 export interface Asset {
   id: string; tag: string; name: string; categoryId: string; category: string; kind: AssetKind; serialNumber: string | null;
-  cost: number; residual: number; accumulated: number; bookValue: number; acquiredOn: string; origin: 'bill' | 'opening'; location: string | null; condition: Condition;
+  cost: number; residual: number; accumulated: number; bookValue: number; acquiredOn: string; origin: 'bill' | 'opening' | 'owner' | 'paid'; location: string | null; condition: Condition;
   warrantyEnd: string | null; insuranceEnd: string | null; status: 'active' | 'disposed'; disposedOn: string | null; depreciatedThrough: string | null;
   holder: Holder | null; registration: string | null; disposalPending: boolean; renewals: Renewal[];
 }
@@ -34,6 +34,20 @@ export interface AssetList {
   toRegister: BillLineToRegister[];
   disposalsWaiting: number;
   can: { add: boolean; addOpening: boolean; edit: boolean; approve: boolean };
+}
+
+/** An asset with no bill: the owners put it in, or it was paid for straight from a money account. */
+export interface Addition {
+  id: string; kind: 'owner' | 'paid'; name: string; category: string; cost: number; residual: number; acquiredOn: string; entryDate: string; paidFrom: string | null; reference: string | null;
+  reason: string; serialNumber: string | null; status: 'pending' | 'approved' | 'declined' | 'withdrawn'; requestedBy: string; requestedAt: string; decidedBy: string | null; decidedAt: string | null;
+  note: string | null; assetId: string | null; mine: boolean; canDecide: boolean; canWithdraw: boolean;
+}
+export interface AdditionList {
+  additions: Addition[]; accounts: { id: string; name: string }[]; limit: number;
+  /** The first day still open in the books, or null. */
+  openFrom: string | null;
+  /** Recorded at once (the company's owner), or sent for someone else to approve. */
+  alone: boolean; can: { add: boolean };
 }
 
 export interface CategoryList {
@@ -67,6 +81,8 @@ export interface FuelEntry { id: string; date: string; litres: number; amount: n
 export interface Trip {
   id: string; date: string; startKm: number; endKm: number; km: number; purpose: string; driver: string | null; projectId: string | null; project: string | null;
   billable: boolean; ratePerKm: number | null; amount: number;
+  /** On an invoice already; which one, for people who see invoices. */
+  billed: boolean; invoice: { id: string; number: string } | null; clientId: string | null;
 }
 
 export interface AssetDetail {
@@ -80,7 +96,7 @@ export interface AssetDetail {
   disposals: Disposal[];
   vehicle: { details: VehicleDetails | null; fuel: FuelEntry[]; trips: Trip[] } | null;
   isVehicle: boolean;
-  can: { edit: boolean; log: boolean; seeBill: boolean; seeProjects: boolean };
+  can: { edit: boolean; log: boolean; seeBill: boolean; seeProjects: boolean; billMileage: boolean };
 }
 
 export interface DepreciationData {
@@ -121,6 +137,8 @@ export interface VehicleRow {
   id: string; tag: string; name: string; status: 'active' | 'disposed'; registration: string | null; makeModel: string | null; insuranceEnd: string | null; inspectionDue: string | null;
   serviceDueOn: string | null; serviceDueKm: number | null; odometerKm: number | null; holder: string | null;
   fuelThisYear: number; litresThisYear: number; kmThisYear: number; billableThisYear: number;
+  /** Billable trips not on an invoice yet, whatever the year. */
+  toBill: number;
 }
 export interface VehicleList { today: string; vehicles: VehicleRow[]; can: { edit: boolean; log: boolean } }
 

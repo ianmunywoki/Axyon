@@ -157,6 +157,37 @@ function Invoice() {
           </section>
         )}
 
+        {(inv.goods?.length ?? 0) > 0 && (
+          <section className="stack" style={{ gap: 8 }}>
+            <h2 className="heading">Goods</h2>
+            <ul className="goods-list small">
+              {inv.goods!.flatMap((g) => g.places.map((p) => (
+                <li key={`${g.itemId}.${p.locationId}`}>
+                  <b>{g.name}</b>: <span className="figure">{p.sold.toLocaleString('en-KE')}</span>{g.unit ? ` ${g.unit}` : ''} from {p.name}{p.returned > 0 && <>, <span className="figure">{p.returned.toLocaleString('en-KE')}</span> back in stock</>}
+                  {p.serials.length > 0 && (
+                    <span className="muted" style={{ display: 'block', overflowWrap: 'anywhere' }}>
+                      Serial numbers {p.serials.map((s, i) => <span key={s.serial}>{i > 0 && ', '}{s.returned ? <s title="Came back on a credit note">{s.serial}</s> : <span className="mono">{s.serial}</span>}</span>)}
+                    </span>
+                  )}
+                </li>
+              )))}
+            </ul>
+          </section>
+        )}
+        {(inv.mileage?.length ?? 0) > 0 && (
+          <section className="stack" style={{ gap: 8 }}>
+            <h2 className="heading">Mileage</h2>
+            <ul className="goods-list small">
+              {inv.mileage!.map((m) => (
+                <li key={m.line}>
+                  <span className="figure">{m.trips}</span> {m.trips === 1 ? 'trip' : 'trips'}, <span className="figure">{m.km.toLocaleString('en-KE')} km</span>, <span className="figure">{formatMoney(m.amount)}</span>
+                  {m.freed && <span className="muted"> · credited, so these trips can be billed again</span>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         {inv.receipts !== undefined && (
           <section className="stack" style={{ gap: 8 }}>
             <h2 className="heading">Payments</h2>

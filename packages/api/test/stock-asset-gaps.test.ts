@@ -266,6 +266,16 @@ describe('goods on an invoice line', () => {
     expect((await sell([line(laptop, 1, { serials: ['SN-1'] })])).status).toBe(201);
   });
 
+  it('takes goods back on an invoice from before lines kept their place and serial numbers', async () => {
+    const old = (await sell([line(laptop, 1, { serials: ['SN-4'] }), line(paper, 3, { rate: 600_00, stockLocationId: shop })])).body;
+    // As 0028 left them: only the item.
+    await pg.query(`update invoices set lines = (select jsonb_agg(l - 'locationId' - 'location' - 'serials' - 'detail') from jsonb_array_elements(lines) l) where id = $1`, [old.id]);
+    const note = await credit(old.id, [{ line: 0, quantity: 1 }, { line: 1, quantity: 2 }]);
+    expect(note.status, JSON.stringify(note.body)).toBe(201);
+    expect(note.body.lines[0].serials).toEqual(['SN-4']);
+    expect(await held(laptop)).toContain('SN-4@main');
+  });
+
   describe('by SQL, as the app’s own role', () => {
     /** A movement by hand, worth nothing, with the item's quantity kept in step. */
     const move = async (q: Q, o: { by: string; kind: 'sold' | 'returned'; doc: string; serial?: string; qty: number; place: string; item?: string }) => {
