@@ -291,7 +291,8 @@ export async function makeDocument(deps: Deps, inCompany: InCompany, input: File
   const { pdf, pages } = await drawPdf(shown.doc, shown.pictures);
   if (pdf.length > MAX_FILE_BYTES) throw tooLong();
   return inCompany(async (sql, actor) => {
-    // Read again: only what was drawn is filed.
+    // Nobody saves or puts away the template meanwhile. Then read again: only what was drawn is filed.
+    await sql.query(`select pg_advisory_xact_lock(hashtext('doc_templates:' || $1::text))`, [actor.companyId]);
     const { p, place } = await check(sql, actor);
     const file = await uploadAttachment(sql, deps, actor, { on: place.type, id: place.id, name: `${p.title.replace(/\.[A-Za-z0-9]{1,8}$/, '')}.pdf`, data: pdf.toString('base64') }, p.s.areas);
     const id = deps.newId();
