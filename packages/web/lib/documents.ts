@@ -13,6 +13,8 @@ export interface FileDetails {
   versions: Attachment[];
   /** Versions added by mistake and taken out. */
   erased: Erased[];
+  /** Where the owner said it had already ended, and why. */
+  pastEnds: { kind: KeepKind; endsOn: string; reason: string; by: string; at: string }[];
   /** Null for someone who doesn't edit the record the file is on. */
   opens: Opened[] | null;
   canKeep: boolean;
@@ -69,6 +71,12 @@ export function keepSentence(k: Keep): string {
   if (k.kept) return `${what} can’t be removed ${k.until ? `before ${formatDate(k.until)}` : k.kind === 'hr' ? 'yet: say when the person leaves' : 'yet: say when the contract ends'}.`;
   return k.until ? `${what} was kept until ${formatDate(k.until)}, and can be removed now.` : `${what} can be removed at any time.`;
 }
+
+/**
+ * What "deleted" can't reach, said wherever it is offered. The figure is deploy/backup.sh's own (8 weekly
+ * backups; docs/DEPLOY.md), and copies kept elsewhere have a time of their own.
+ */
+export const BACKUP_WORDS = 'Copies can stay in Axyon’s backups until those expire: about two months, or longer in any backup made by hand or kept elsewhere.';
 
 export const yearsWord = (n: number | null) => (n === null ? 'No set time' : `${n} ${n === 1 ? 'year' : 'years'}`);
 

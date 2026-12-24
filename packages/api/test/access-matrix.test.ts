@@ -235,7 +235,9 @@ describe('the access matrix', () => {
     ['POST', `/bills/${X}/payment`, 'bills:approve', {}],
     // Petty cash.
     ['GET', '/petty-cash', 'pettycash:view'], ['GET', '/petty-cash/custodians', 'pettycash:view'], ['GET', `/petty-cash/boxes/${X}`, 'pettycash:view'],
-    ['PUT', '/petty-cash/policy', 'pettycash:admin', {}], ['POST', '/petty-cash/boxes', 'pettycash:create', {}], ['PUT', `/petty-cash/boxes/${X}`, 'pettycash:edit', {}],
+    // The petty cash limit is no longer changed here (PUT /petty-cash/policy is gone, 0029a): it is the
+    // co-signed approval limit `petty_cash`, under /approval-limits below.
+    ['POST', '/petty-cash/boxes', 'pettycash:create', {}], ['PUT', `/petty-cash/boxes/${X}`, 'pettycash:edit', {}],
     ['POST', `/petty-cash/boxes/${X}/vouchers`, 'pettycash:create', {}], ['POST', `/petty-cash/boxes/${X}/top-ups`, 'pettycash:create', {}],
     ['POST', `/petty-cash/boxes/${X}/counts`, 'pettycash:create', {}], ['POST', `/petty-cash/vouchers/${X}/decision`, 'pettycash:approve', {}],
     ['POST', `/petty-cash/vouchers/${X}/void`, 'pettycash:edit', {}], ['POST', `/petty-cash/counts/${X}/decision`, 'pettycash:approve', {}],
@@ -406,7 +408,7 @@ describe('the access matrix', () => {
     ['PUT', `/file-folders/${X}`, 'member', {}], ['POST', `/file-folders/${X}/archive`, 'member'],
     ['GET', `/attachments/${X}`, 'member'], ['PUT', `/attachments/${X}/folder`, 'member', {}],
     ['PUT', `/attachments/${X}/keeping`, 'documents:admin', {}], ['PUT', `/attachments/${X}/hold`, 'documents:admin', {}],
-    ['POST', `/attachments/${X}/take-back`, 'member'], ['POST', `/attachments/${X}/mistake`, 'owner', {}],
+    ['POST', `/attachments/${X}/take-back`, 'member'], ['POST', `/attachments/${X}/mistake`, 'owner', {}], ['POST', `/attachments/${X}/remove-name`, 'owner', {}],
     ['GET', '/retention-rules', 'documents:admin'], ['PUT', '/retention-rules/contract', 'documents:admin', {}],
   ];
 
@@ -518,8 +520,9 @@ describe('the access matrix', () => {
     expect(rail('Employee')).toEqual(['Home ', 'My requests /help-desk', 'People /people/me', 'My tasks /tasks']);
     expect(rail('Sales')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'My tasks /tasks', 'Documents /documents']);
     expect(rail('HR')).toEqual(['Home ', 'People /people', 'My tasks /tasks']);
-    // No pay, people or pipeline for the Accountant (Kenya Data Protection Act minimisation; 17 Dec 2026).
-    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'Projects /projects', 'Assets /assets', 'Documents /documents', 'Reports /reports']);
+    // No people's records or pipeline for the Accountant (Kenya Data Protection Act minimisation; 17 Dec
+    // 2026). Pay runs came back to read on 23 Dec 2026 (AP-017): People opens on Payroll, as it did before.
+    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'People /people/payroll', 'Projects /projects', 'Assets /assets', 'Documents /documents', 'Reports /reports']);
     expect(rail('Billing')).toEqual(['Home ', 'Sales /invoices', 'Clients /clients', 'Projects /projects', 'Documents /documents']);
     expect(rail('Purchases')).toEqual(['Home ', 'Spend /spend', 'Stock /stock', 'My tasks /tasks']);
     // The storekeeper has the store and nothing of the books.

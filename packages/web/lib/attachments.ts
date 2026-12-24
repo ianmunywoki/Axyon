@@ -69,6 +69,8 @@ export interface Erased {
   version: number;
   keptAs: KeepKind;
   reason: string | null;
+  /** Who had the name removed, when and why. */
+  nameRemoved: { by: string; at: string; reason: string } | null;
   addedBy: string;
   addedAt: string;
   removedBy: string;

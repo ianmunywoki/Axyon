@@ -180,7 +180,7 @@ export function FilesSection({ companyId, on, list, loadError, onChange, here, d
         </div>
       )}
 
-      <ErasedFiles files={list?.erased ?? []} />
+      <ErasedFiles companyId={companyId} files={list?.erased ?? []} onChange={onChange} />
 
       {viewing && <FileViewer companyId={companyId} files={viewing.files} index={viewing.index} onIndex={(index) => setViewing({ ...viewing, index })} onClose={() => setViewing(null)} />}
       {details && <FileDetails companyId={companyId} id={details} onClose={() => setDetails(null)} onChange={onChange} />}

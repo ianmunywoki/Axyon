@@ -60,6 +60,10 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       // The asset register: capitalising, depreciation and asking to dispose. Approving a disposal stays with the owner.
       ['assets', 'view'], ['assets', 'create'], ['assets', 'edit'],
       ['documents', 'view'], ['documents', 'create'],
+      // Pay runs, payslips and salaries, to check the payroll journals and file the returns (Ian, 23 Dec
+      // 2026, AP-017: given back, view only). Not hr: the Accountant reads pay runs, never people's
+      // records. Not the export of the PAYE, SHIF and NSSF files, which stays with the owner.
+      ['payroll', 'view'],
     ],
   },
   // Sales invoices only (accounts receivable): quotes, invoices, clients, and billing a project's time.
@@ -100,8 +104,10 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
 
 /**
  * What the owner can give a role in Settings › Roles: every grant Axyon checks, and nothing else.
- * `admin` is offered only where it means one thing (petty cash's limit, the pipeline's stages); it
- * also covers every other action of its module, as `can` reads it.
+ * `admin` is offered only where it means one thing (the pipeline's stages); it also covers every
+ * other action of its module, as `can` reads it. Petty cash's `admin` used to set the voucher limit.
+ * Since 23 Dec 2026 that limit is co-signed (`controls`), so there `admin` is only "every other
+ * action": still offered, because roles hold it; retiring it is under Still to do in DECISIONS.
  */
 export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   invoices: ['view', 'create', 'edit'],

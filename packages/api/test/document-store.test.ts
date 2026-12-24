@@ -280,7 +280,7 @@ describe('how long files are kept', () => {
     expect(code(await keep(f.id, { kind: 'hr' }))).toEqual([400, 'END_DATE_NEEDED']);
     // A contract long over can go.
     const old = await add(A, 'client', client);
-    expect((await keep(old.id, { kind: 'contract', endsOn: '2010-02-28' })).body).toMatchObject({ canRemove: true, keep: { until: '2017-02-28', kept: false } });
+    expect((await keep(old.id, { kind: 'contract', endsOn: '2010-02-28', reason: 'Its own end date' })).body).toMatchObject({ canRemove: true, keep: { until: '2017-02-28', kept: false } });
     expect((await del(A, old.id)).status).toBe(200);
     for (const [body, c] of [[{ kind: 'secret' }, 'INVALID_KIND'], [{ kind: 'signed', endsOn: '2027-01-01' }, 'INVALID_DATE'], [{ kind: 'contract', endsOn: '2027-02-30' }, 'INVALID_DATE'], [{ kind: 'contract', endsOn: '2199-01-01' }, 'INVALID_DATE']] as const) {
       expect(code(await keep(f.id, body)), JSON.stringify(body)).toEqual([400, c]);
@@ -445,7 +445,7 @@ describe('a file added by mistake (AP-026)', () => {
     await A.c.put(`${base}/attachments/${f.id}/hold`, { on: true, reason: 'Audit' });
     expect(code(await back(A, f.id))).toEqual([409, 'FILE_KEPT']);
     expect(code(await mistake(A, f.id))).toEqual([409, 'FILE_KEPT']);
-    expect((await sql(A.userId, takeSql, [f.id]))?.message).toMatch(/on hold/);
+    expect((await sql(A.userId, takeSql, [f.id]))?.message).toMatch(/no such file/);
     expect((await sql(A.userId, eraseSql, [f.id, 'x', false]))?.message).toMatch(/on hold/);
     // Shown in the portal (which only its own part will do), and on a reply to the client.
     const shown = await add(A, 'client', client);
@@ -524,6 +524,127 @@ describe('a file added by mistake (AP-026)', () => {
   });
 });
 
+describe('after the security review of ae2abd1', () => {
+  const back = (m: C, id: string) => m.c.post(`${base}/attachments/${id}/take-back`);
+
+  it('M1: the owner can have the name of a file taken back removed, once, and the rest of the record stays', async () => {
+    const f = await add(who.Billing!, 'invoice', invoice, { name: 'Amina Test result.txt' });
+    expect((await back(who.Billing!, f.id)).status).toBe(200);
+    const url = `${base}/attachments/${f.id}/remove-name`;
+    const record = async () => (await kit.pg.query<Record<string, unknown>>(`select * from file_erasures where attachment_id = $1`, [f.id])).rows[0]!;
+    const before = await record();
+    for (const m of [who.Billing!, who.Accountant!, who.Keeper!]) {
+      expect((await m.c.post(url, { reason: 'x' })).status).toBe(403);
+      expect((await sql(m.id, `select remove_file_name($1, 'x')`, [f.id]))?.code).toBe('42501');
+    }
+    expect((await sql(B.userId, `select remove_file_name($1, 'x')`, [f.id], B.companyId))?.code).toBe('42501');
+    expect(code(await A.c.post(url, { reason: ' ' }))).toEqual([400, 'REASON_NEEDED']);
+    expect((await sql(A.userId, `select remove_file_name($1, ' ')`, [f.id]))?.code).toBe('23514');
+    // Only a file that was taken out.
+    const live = await add(A, 'invoice', invoice);
+    expect((await A.c.post(`${base}/attachments/${live.id}/remove-name`, { reason: 'x' })).status).toBe(404);
+    expect((await sql(A.userId, `select remove_file_name($1, 'x')`, [live.id]))?.code).toBe('42501');
+    expect((await row(live.id)).name).toBe('Paper.txt');
+
+    expect((await A.c.post(url, { reason: 'The name says who' })).body).toMatchObject({ name: null, nameRemoved: { by: 'Ian Owner', reason: 'The name says who' } });
+    const after = await record();
+    expect(after).toEqual({ ...before, name: null, name_removed_by: A.userId, name_removed_at: expect.any(Date), name_reason: 'The name says who' });
+    expect((await row(f.id)).name).toBe('Name removed');
+    expect(JSON.stringify((await A.c.get(`${base}/attachments?on=invoice&id=${invoice}`)).body)).not.toContain('Amina');
+    expect((await kit.pg.query(`select 1 from audit_log where detail::text like '%Amina%'`)).rows).toEqual([]);
+    expect((await kit.pg.query(`select 1 from audit_log where action = 'attachment.name_removed' and target_id = $1`, [f.id])).rows).toHaveLength(1);
+    // Once, and nothing else about it, whoever asks: the tables' own superuser included.
+    expect(code(await A.c.post(url, { reason: 'Again' }))).toEqual([409, 'NAME_REMOVED']);
+    for (const change of [`name = 'Back again'`, `name_reason = 'Other'`, `reason = 'Other'`]) expect((await refusal(() => kit.pg.query(`update file_erasures set ${change} where attachment_id = $1`, [f.id])))?.message, change).toMatch(/not allowed/);
+    const other = await add(A, 'library');
+    await back(A, other.id);
+    expect((await refusal(() => kit.pg.query(`update file_erasures set name = null, name_removed_by = $2, name_removed_at = now(), name_reason = 'x', size_bytes = 1 where attachment_id = $1`, [other.id, A.userId])))?.message).toMatch(/not allowed/);
+  });
+
+  it('L1: taking back says the same of no file, someone else’s, one on hold and another company’s', async () => {
+    const theirs = await add(A, 'invoice', invoice);
+    const held = await add(A, 'invoice', invoice);
+    await A.c.put(`${base}/attachments/${held.id}/hold`, { on: true, reason: 'Audit' });
+    const ownHeld = await add(who.Billing!, 'invoice', invoice);
+    await A.c.put(`${base}/attachments/${ownHeld.id}/hold`, { on: true, reason: 'Audit' });
+    const ask = (user: string, id: string, company = A.companyId) => sql(user, `select take_back_file($1)`, [id], company);
+    const nothing = await ask(who.Employee!.id, NONE);
+    expect(nothing).toMatchObject({ code: '42501' });
+    for (const id of [theirs.id, held.id, ownHeld.id]) expect(await ask(who.Employee!.id, id)).toEqual(nothing);
+    expect(await ask(who.Billing!.id, ownHeld.id)).toEqual(nothing);
+    expect(await ask(A.userId, held.id)).toEqual(nothing);
+    expect(await ask(B.userId, theirs.id, B.companyId)).toEqual(nothing);
+  });
+
+  it('L2: only the owner says a contract ended before today, with a reason that stays on record', async () => {
+    const f = await add(A, 'client', client);
+    const two = await add(A, 'client', client, { versionOf: f.id });
+    const keep = (m: C, body: object) => m.c.put(`${base}/attachments/${two.id}/keeping`, body);
+    await keep(who.Keeper!, { kind: 'contract' });
+    expect((await keep(who.Keeper!, { kind: 'contract', endsOn: '1990-01-01', reason: 'x' })).status).toBe(403);
+    expect(code(await keep(A, { kind: 'contract', endsOn: '1990-01-01' }))).toEqual([400, 'REASON_NEEDED']);
+    // By SQL: not by the keeper, and by the owner only through the one function; and never a date without end.
+    const set = `update attachments set retention_until = $2::date where version_of = $1`;
+    for (const user of [who.Keeper!.id, A.userId]) {
+      for (const d of ['1997-01-01', '-infinity', 'infinity', '2999-01-01']) expect((await sql(user, set, [f.id, d]))?.code, d).toBe('42501');
+    }
+    const say = `select say_it_ended($1, $2, $3::date, $4)`;
+    expect((await sql(who.Keeper!.id, say, [f.id, 'contract', '1990-01-01', 'x']))?.code).toBe('42501');
+    expect((await sql(B.userId, say, [f.id, 'contract', '1990-01-01', 'x'], B.companyId))?.code).toBe('42501');
+    for (const [kind, d, why] of [['contract', '1990-01-01', ' '], ['general', '1990-01-01', 'x'], ['contract', '-infinity', 'x'], ['contract', '2999-01-01', 'x'], ['contract', null, 'x']]) expect((await sql(A.userId, say, [f.id, kind, d, why]))?.code, `${kind} ${d}`).toBe('23514');
+    const onInvoice = await add(A, 'invoice', invoice);
+    expect((await sql(A.userId, say, [onInvoice.id, 'contract', '1990-01-01', 'x']))?.code).toBe('42501');
+    expect((await sql(A.userId, `update attachments set retention_until = 'infinity' where id = $1`, [onInvoice.id]))?.code).toBe('42501');
+    expect((await sql(A.userId, removeSql, [f.id, A.userId]))?.message).toMatch(/being kept/);
+
+    // The keeper may still say it ends today or later.
+    expect((await keep(who.Keeper!, { kind: 'contract', endsOn: inYears(1).replace(/-02-29$/, '-02-28') })).status).toBe(200);
+    const old = await add(A, 'client', client);
+    await A.c.put(`${base}/attachments/${old.id}/keeping`, { kind: 'contract' });
+    expect((await A.c.put(`${base}/attachments/${old.id}/keeping`, { kind: 'contract', endsOn: '2012-05-31', reason: 'Its own end date' })).body.keep).toMatchObject({ until: '2019-05-31', kept: false });
+    expect((await A.c.get(`${base}/attachments/${old.id}`)).body.pastEnds).toEqual([{ kind: 'contract', endsOn: '2012-05-31', reason: 'Its own end date', by: 'Ian Owner', at: expect.any(String) }]);
+    expect((await sql(A.userId, say, [old.id, 'contract', '2011-01-01', 'Earlier']))?.message).toMatch(/never moves earlier/);
+    for (const s of [`update file_past_ends set reason = 'x'`, `delete from file_past_ends`, `truncate file_past_ends`, `insert into file_past_ends select * from file_past_ends`]) expect((await sql(A.userId, s))?.code, s).toBe('42501');
+    for (const s of [`update file_past_ends set reason = 'x'`, `delete from file_past_ends`]) expect((await refusal(() => kit.pg.exec(s)))?.message, s).toMatch(/not allowed/);
+    await asApp(kit, A.companyId, who.Employee!.id, async (q) => expect((await q(`select 1 from file_past_ends`)).rows).toEqual([]));
+    await asApp(kit, B.companyId, B.userId, async (q) => expect((await q(`select 1 from file_past_ends`)).rows).toEqual([]));
+  });
+
+  it('L3: a hold set by SQL on one version holds them all, and lifts from them all', async () => {
+    const one = await add(A, 'invoice', invoice);
+    const two = await add(A, 'invoice', invoice, { versionOf: one.id });
+    const holds = async () => [(await row(one.id)).legal_hold, (await row(two.id)).legal_hold];
+    const hold = `update attachments set legal_hold = $2 where id = $1`;
+    expect(await sql(who.Keeper!.id, hold, [two.id, true])).toBeNull();
+    expect(await holds()).toEqual([true, true]);
+    for (const id of [one.id, two.id]) expect((await sql(A.userId, `select erase_mistaken_file($1, 'x', false)`, [id]))?.message).toMatch(/on hold/);
+    expect(await sql(who.Keeper!.id, hold, [one.id, false])).toBeNull();
+    expect(await holds()).toEqual([false, false]);
+    // Even where a hold sits on one version alone (which only the tables' owner could do).
+    await kit.pg.exec(`set role axyon_owner; alter table attachments disable trigger attachments_hold_spreads; reset role`);
+    await kit.pg.query(hold, [two.id, true]);
+    await kit.pg.exec(`set role axyon_owner; alter table attachments enable trigger attachments_hold_spreads; reset role`);
+    expect((await sql(A.userId, `select erase_mistaken_file($1, 'x', false)`, [one.id]))?.message).toMatch(/on hold/);
+  });
+
+  it('L4: a record holds 200 folders, and one person makes 200 in a day', async () => {
+    const many = `insert into file_folders (id, company_id, quote_id, name, created_by) select gen_random_uuid(), $1, $2, 'F' || g, $3 from generate_series(1, $4::int) g`;
+    const quote = async () => (await A.c.post(`${base}/quotes`, { clientId: client, issueDate: kenya(), validDays: 30, lines: [line('Support', 1_000_00)] })).body.id as string;
+    const [q1, q2] = [await quote(), await quote()];
+    const b = who.Billing!;
+    expect((await sql(b.id, many, [A.companyId, q1, b.id, 201]))?.message).toMatch(/up to 200/);
+    expect(await sql(b.id, many, [A.companyId, q1, b.id, 200])).toBeNull();
+    expect((await sql(who.Accountant!.id, `insert into file_folders (id, company_id, quote_id, name, created_by) values (gen_random_uuid(), $1, $2, 'One more', $3)`, [A.companyId, q1, who.Accountant!.id]))?.message).toMatch(/up to 200 folders/);
+    expect(code(await who.Accountant!.c.post(`${base}/file-folders`, { on: 'quote', id: q1, name: 'One more' }))).toEqual([409, 'TOO_MANY_FOLDERS']);
+    // Elsewhere, the person has had their day's worth, whatever time they say it is.
+    const late = await sql(b.id, `insert into file_folders (id, company_id, quote_id, name, created_by, created_at) values (gen_random_uuid(), $1, $2, 'Next', $3, now() - interval '9 days')`, [A.companyId, q2, b.id]);
+    expect(late?.message).toMatch(/in a day/);
+    const res = await b.c.post(`${base}/file-folders`, { on: 'quote', id: q2, name: 'Next' });
+    expect([...code(res), res.body.error.message]).toEqual([409, 'TOO_MANY_FOLDERS', expect.stringMatching(/tomorrow/)]);
+    expect((await who.Accountant!.c.post(`${base}/file-folders`, { on: 'quote', id: q2, name: 'Next' })).status).toBe(201);
+  });
+});
+
 describe('who opened a file', () => {
   it('counts one row a day for each person, and shows it to whoever edits the record alone', async () => {
     const f = await add(A, 'client', client);
@@ -565,8 +686,8 @@ describe('who opened a file', () => {
 
 describe('the new tables', () => {
   it('hold every row to its company, and give the app no more than it needs', async () => {
-    const { rows } = await kit.pg.query<{ t: string; ok: boolean }>(`select relname as t, relrowsecurity and relforcerowsecurity as ok from pg_class where relname in ('file_folders', 'file_erasures', 'retention_rules', 'file_opens', 'attachments') order by 1`);
-    expect(rows.map((r) => r.ok)).toEqual([true, true, true, true, true]);
+    const { rows } = await kit.pg.query<{ t: string; ok: boolean }>(`select relname as t, relrowsecurity and relforcerowsecurity as ok from pg_class where relname in ('file_folders', 'file_erasures', 'file_past_ends', 'retention_rules', 'file_opens', 'attachments') order by 1`);
+    expect(rows.map((r) => r.ok)).toEqual([true, true, true, true, true, true]);
     const { rows: grants } = await kit.pg.query<{ g: string }>(`select distinct grantee || ' ' || privilege_type as g from information_schema.role_table_grants
       where table_name in ('file_folders', 'retention_rules', 'file_opens') and grantee <> 'axyon_owner' order by 1`);
     expect(grants.map((r) => r.g)).toEqual(['axyon_app INSERT', 'axyon_app SELECT']);

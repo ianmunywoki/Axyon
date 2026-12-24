@@ -286,16 +286,30 @@ describe('petty cash', () => {
     expect((await acc.c.post(`${base}/vouchers/${r.body.id}/void`, { reason: 'Mistake' })).body.error.code).toBe('VOUCHER_REJECTED');
   });
 
-  it('lets only the owner change the approval limit', async () => {
-    expect((await acc.c.put(`${base}/policy`, { approvalThreshold: 10_000_000 })).status).toBe(403);
-    expect((await o.c.put(`${base}/policy`, { approvalThreshold: -1 })).body.error.code).toBe('INVALID_AMOUNT');
-    expect((await o.c.put(`${base}/policy`, { approvalThreshold: 100_000 })).body).toEqual({ approvalThreshold: 100_000 });
+  it('changes the approval limit only through a co-signed change, never by one person on this page', async () => {
+    // Since 23 Dec 2026 (AP-017, migration 0029a) the petty cash limit is one of the co-signed approval
+    // limits. The route a holder of pettycash:admin used alone is gone, for the owner too.
+    expect((await acc.c.put(`${base}/policy`, { approvalThreshold: 10_000_000 })).status).toBe(404);
+    expect((await o.c.put(`${base}/policy`, { approvalThreshold: 100_000 })).status).toBe(404);
+    const limits = `/v1/companies/${o.companyId}/approval-limits`;
+    expect((await o.c.post(`${limits}/petty_cash/changes`, { amount: -1, reason: 'Tighter for a while' })).body.error.code).toBe('INVALID_AMOUNT');
+    // The Accountant proposes (controls:edit); nothing changes until the owner co-signs.
+    const proposed = await acc.c.post(`${limits}/petty_cash/changes`, { amount: 100_000, reason: 'Tighter for a while' });
+    expect(proposed.status, JSON.stringify(proposed.body)).toBe(201);
+    expect(proposed.body.pending).toMatchObject([{ key: 'petty_cash', from: 500_000, to: 100_000 }]);
+    expect((await acc.c.get(base)).body.approvalThreshold).toBe(500_000);
+    expect((await acc.c.post(`${limits}/changes/${proposed.body.pending[0].id}/decision`, { approve: true })).status).toBe(403);
+    expect((await o.c.post(`${limits}/changes/${proposed.body.pending[0].id}/decision`, { approve: true })).status).toBe(200);
+    expect((await acc.c.get(base)).body.approvalThreshold).toBe(100_000);
     const r = await acc.c.post(`${base}/boxes/${box}/vouchers`, { date: '2026-12-06', payee: 'Boda', description: 'Delivery', account: '6400', amount: 150_000 });
     expect(r.body.status).toBe('awaiting_approval');
     // The owner's own vouchers post at once, as the owner's journals do.
     const own = await o.c.post(`${base}/boxes/${box}/vouchers`, { date: '2026-12-06', payee: 'Boda', description: 'Delivery', account: '6400', amount: 150_000 });
     expect(own.body.status).toBe('posted');
-    await o.c.put(`${base}/policy`, { approvalThreshold: 500_000 });
+    // Back to where it was: the Accountant proposes, the owner co-signs.
+    const back = await acc.c.post(`${limits}/petty_cash/changes`, { amount: 500_000, reason: 'Back to the usual limit' });
+    expect((await o.c.post(`${limits}/changes/${back.body.pending[0].id}/decision`, { approve: true })).status).toBe(200);
+    expect((await acc.c.get(base)).body.approvalThreshold).toBe(500_000);
   });
 
   it('voids a paid voucher by reversing it; it is never deleted', async () => {

@@ -7,9 +7,11 @@ import { AttachButton } from '@/components/Attachments';
 import { ErrorNote } from '@/components/ErrorNote';
 import { ErasedFiles, TakeOut } from '@/components/FileMistakes';
 import { FileViewer } from '@/components/FileViewer';
+import { useCompany } from '@/components/Shell';
 import { api } from '@/lib/api';
 import { fileUrl, formatSize, formatWhen, KIND_LABEL, prepareFile, problemText, uploadFile, viewable, type Attachment, type KeepKind } from '@/lib/attachments';
 import { folderPath, KEEP_CHOICE, keepSentence, type FileDetails as Details } from '@/lib/documents';
+import { formatDate, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 
 /**
@@ -94,10 +96,10 @@ export function FileDetails({ companyId, id, onClose, onChange }: { companyId: s
               </section>
             )}
 
-            <Keeping file={file} canKeep={data.canKeep} act={act} base={base} />
+            <Keeping file={file} pastEnds={data.pastEnds} canKeep={data.canKeep} act={act} base={base} />
 
             <TakeOutChoice versions={data.versions} onChoose={(f, how) => setOut({ file: f, how })} />
-            <ErasedFiles files={data.erased} />
+            <ErasedFiles companyId={companyId} files={data.erased} onChange={() => { reload(); onChange(); }} />
 
             {data.opens && (
               <section aria-labelledby="fd-o">
@@ -135,7 +137,7 @@ function TakeOutChoice({ versions, onChoose }: { versions: Attachment[]; onChoos
   return (
     <section aria-labelledby="fd-m">
       <h3 id="fd-m">Added by mistake?</h3>
-      <p className="small muted" style={{ margin: 0 }}>{owner ? 'Take out a file that should not be here, such as someone’s personal papers. Its contents go for good, and a record of it stays.' : 'You can take back what you added for 24 hours. Its contents go for good, and a record of it stays.'}</p>
+      <p className="small muted" style={{ margin: 0 }}>{owner ? 'Take out a file that should not be here, such as someone’s personal papers. Its contents are deleted, and a record of it stays.' : 'You can take back what you added for 24 hours. Its contents are deleted, and a record of it stays.'}</p>
       <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
         {can.map((v) => {
           const which = versions.length > 1 ? ` version ${v.version}` : '';
@@ -152,7 +154,7 @@ function TakeOutChoice({ versions, onChoose }: { versions: Attachment[]; onChoos
 }
 
 /** How long the file is kept, for everyone; and for documents:admin, what kind of file it is, and holds. */
-function Keeping({ file, canKeep, act, base }: { file: Attachment; canKeep: boolean; act: (work: () => Promise<unknown>) => Promise<boolean>; base: string }) {
+function Keeping({ file, pastEnds, canKeep, act, base }: { file: Attachment; pastEnds: Details['pastEnds']; canKeep: boolean; act: (work: () => Promise<unknown>) => Promise<boolean>; base: string }) {
   const taxed = file.from.type === 'invoice' || file.from.type === 'bill';
   const [form, setForm] = useState<'kind' | 'hold' | null>(null);
   const [kind, setKind] = useState<KeepKind>(file.keep.kind);
@@ -160,12 +162,16 @@ function Keeping({ file, canKeep, act, base }: { file: Attachment; canKeep: bool
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const byEnd = kind === 'contract' || kind === 'hr';
+  const { can } = useCompany();
+  // A day already past can let the file go: the owner alone (`roles:edit`), and it stays on record.
+  const past = byEnd && endsOn !== '' && endsOn < todayIso();
+  const owner = can('roles:edit');
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     const ok = await act(() => (form === 'hold'
       ? api(`${base}/hold`, { method: 'PUT', body: { on: !file.keep.hold, reason } })
-      : api(`${base}/keeping`, { method: 'PUT', body: { kind, ...(byEnd && endsOn ? { endsOn } : {}) } })));
+      : api(`${base}/keeping`, { method: 'PUT', body: { kind, ...(byEnd && endsOn ? { endsOn } : {}), ...(past ? { reason } : {}) } })));
     setBusy(false);
     if (ok) { setForm(null); setReason(''); setEndsOn(''); }
   };
@@ -175,10 +181,11 @@ function Keeping({ file, canKeep, act, base }: { file: Attachment; canKeep: bool
       <p className="small" style={{ margin: 0, display: 'flex', gap: 8 }}>
         {file.keep.kept && <LockKeyhole size={15} aria-hidden style={{ flex: 'none', marginTop: 2 }} />}<span>{keepSentence(file.keep)}</span>
       </p>
+      {pastEnds.map((e) => <p key={e.at} className="small muted" style={{ margin: 0, overflowWrap: 'anywhere' }}>{e.by} said on {formatWhen(e.at)} that it ended on {formatDate(e.endsOn)}: {e.reason}</p>)}
       {canKeep && !form && (
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          {!taxed && <button type="button" className="btn btn-sm" onClick={() => { setKind(file.keep.kind); setForm('kind'); }}>{file.keep.kind === 'contract' || file.keep.kind === 'hr' ? 'Say when it ends' : 'Say what it is'}</button>}
-          <button type="button" className="btn btn-sm" onClick={() => setForm('hold')}>{file.keep.hold ? 'Lift the hold' : 'Put on hold'}</button>
+          {!taxed && <button type="button" className="btn btn-sm" onClick={() => { setKind(file.keep.kind); setReason(''); setForm('kind'); }}>{file.keep.kind === 'contract' || file.keep.kind === 'hr' ? 'Say when it ends' : 'Say what it is'}</button>}
+          <button type="button" className="btn btn-sm" onClick={() => { setReason(''); setForm('hold'); }}>{file.keep.hold ? 'Lift the hold' : 'Put on hold'}</button>
         </div>
       )}
       {form && (
@@ -194,6 +201,12 @@ function Keeping({ file, canKeep, act, base }: { file: Attachment; canKeep: bool
                 {byEnd && <label className="field"><span className="label">{kind === 'hr' ? 'The day they leave' : 'The day it ends'}</span><input className="input" type="date" value={endsOn} onChange={(e) => setEndsOn(e.target.value)} /></label>}
               </div>
               <p className="small muted" style={{ margin: 0 }}>{byEnd ? 'Leave the date empty if you don’t know it yet: the file is kept until you do. ' : ''}A date can be made later afterwards, never earlier.</p>
+              {past && (owner ? (
+                <label className="field"><span className="label">Why it ended then</span>
+                  <input className="input" maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Such as: the contract’s own end date" />
+                  <span className="hint">That day has passed, so this can let the file go. Who said so and why stays on record.</span>
+                </label>
+              ) : <p className="note note-info" style={{ margin: 0 }}>Only the company owner can say that it ended before today, because that can let the file go.</p>)}
             </>
           ) : (
             <label className="field"><span className="label">{file.keep.hold ? 'Why the hold can be lifted' : 'Why it must stay'}</span>
@@ -202,7 +215,7 @@ function Keeping({ file, canKeep, act, base }: { file: Attachment; canKeep: bool
             </label>
           )}
           <div className="row" style={{ gap: 8 }}>
-            <button className="btn btn-sm btn-primary" disabled={busy || (form === 'hold' && !reason.trim())}>{form === 'kind' ? 'Save' : file.keep.hold ? 'Lift the hold' : 'Put on hold'}</button>
+            <button className="btn btn-sm btn-primary" disabled={busy || (form === 'hold' && !reason.trim()) || (form === 'kind' && past && (!owner || !reason.trim()))}>{form === 'kind' ? 'Save' : file.keep.hold ? 'Lift the hold' : 'Put on hold'}</button>
             <button type="button" className="btn btn-sm" onClick={() => setForm(null)}>Cancel</button>
           </div>
         </form>

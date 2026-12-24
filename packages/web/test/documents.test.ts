@@ -1,7 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { KEEP_START, KEEP_KINDS } from '../../api/src/services/document-store';
 import type { FileKind, Keep } from '../lib/attachments';
-import { folderPath, GROUPS, KEEP_CHOICE, KEEP_WORDS, keepSentence, keepShort, yearsWord } from '../lib/documents';
+import { BACKUP_WORDS, folderPath, GROUPS, KEEP_CHOICE, KEEP_WORDS, keepSentence, keepShort, yearsWord } from '../lib/documents';
 import { layoutShelf, tintOf, WEEKS, weekOf, weekWords } from '../lib/viz/shelf';
 
 const now = Date.parse('2026-12-24T09:00:00Z'); // a Thursday
@@ -65,6 +66,19 @@ describe('how long a file is kept, in words', () => {
   it('has words for every kind the API knows', () => {
     for (const k of KEEP_KINDS) expect([KEEP_WORDS[k].title, KEEP_CHOICE[k], yearsWord(KEEP_START[k])].every(Boolean), k).toBe(true);
     expect([yearsWord(null), yearsWord(1), yearsWord(7)]).toEqual(['No set time', '1 year', '7 years']);
+  });
+  it('L5: says how long a deleted file can stay in backups, by the backups’ own figures', () => {
+    const script = readFileSync(new URL('../../../deploy/backup.sh', import.meta.url), 'utf8');
+    const weeks = Number(/BACKUP_KEEP_WEEKLY (\d+)\)/.exec(script)![1]);
+    const days = Number(/BACKUP_KEEP_DAILY (\d+)\)/.exec(script)![1]);
+    // "About two months": change the words with the figures.
+    expect(Math.max(weeks * 7, days)).toBe(56);
+    expect(BACKUP_WORDS).toMatch(/backups until those expire: about two months, or longer in any backup made by hand or kept elsewhere/);
+    for (const page of ['FileMistakes', 'FileSpaceCard']) {
+      const text = readFileSync(new URL(`../components/${page}.tsx`, import.meta.url), 'utf8');
+      expect(text, page).toContain('{BACKUP_WORDS}');
+      expect(text, page).not.toMatch(/for good/);
+    }
   });
   it('names a folder with those above it', () => {
     expect(folderPath([{ id: 'a', name: 'Contracts', parentId: null }, { id: 'b', name: '2026', parentId: 'a' }], 'b')).toBe('Contracts › 2026');

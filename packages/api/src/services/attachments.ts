@@ -421,13 +421,14 @@ export async function listAttachments(sql: Sql, actor: Actor, q: { on?: unknown;
  * each was, who added it, who took it out, when and why. Their contents are gone; this can't be changed.
  */
 export async function erasedWhere(sql: Sql, where: string, params: unknown[]) {
-  const { rows } = await sql.query<{ id: string; how: 'taken_back' | 'mistake'; name: string | null; size_bytes: number; sha: string; version_no: number; kept_as: KeepKind; reason: string | null; added_by: string; added_at: string; removed_by: string; removed_at: string }>(
-    `select e.attachment_id as id, e.how, e.name, e.size_bytes, encode(e.sha256, 'hex') as sha, e.version_no, e.kept_as, e.reason, x.display_name as added_by, y.display_name as removed_by,
+  const { rows } = await sql.query<{ id: string; how: 'taken_back' | 'mistake'; name: string | null; size_bytes: number; sha: string; version_no: number; kept_as: KeepKind; reason: string | null; name_by: string | null; name_reason: string | null; name_at: string | null; added_by: string; added_at: string; removed_by: string; removed_at: string }>(
+    `select e.attachment_id as id, e.how, e.name, e.size_bytes, encode(e.sha256, 'hex') as sha, e.version_no, e.kept_as, e.reason, z.display_name as name_by, e.name_reason, to_char(e.name_removed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as name_at, x.display_name as added_by, y.display_name as removed_by,
             to_char(e.added_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as added_at, to_char(e.removed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as removed_at
-       from file_erasures e join attachments a on a.id = e.attachment_id join users x on x.id = e.added_by join users y on y.id = e.removed_by
+       from file_erasures e join attachments a on a.id = e.attachment_id join users x on x.id = e.added_by join users y on y.id = e.removed_by left join users z on z.id = e.name_removed_by
       where ${where} order by e.removed_at desc, e.attachment_id limit 200`, params);
   return rows.map((r) => ({
     id: r.id, how: r.how, name: r.name, size: Number(r.size_bytes), sha256: r.sha, version: Number(r.version_no), keptAs: r.kept_as, reason: r.reason,
+    nameRemoved: r.name_by ? { by: r.name_by, at: r.name_at!, reason: r.name_reason! } : null,
     addedBy: r.added_by, addedAt: r.added_at, removedBy: r.removed_by, removedAt: r.removed_at,
   }));
 }

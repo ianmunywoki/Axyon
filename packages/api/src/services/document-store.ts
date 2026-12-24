@@ -22,6 +22,8 @@ export const KEEP_MOST = 30;
 /** Files the Files page lists, newest first. */
 export const FILES_LISTED = 1000;
 const FOLDER_DEPTH = 5;
+/** Folders on one record, and made by one person in 24 hours (guard_file_folder, 0050). */
+export const FOLDERS_MOST = 200;
 
 const lockFiles = (sql: Sql, actor: Actor) => sql.query(`select pg_advisory_xact_lock(hashtext('attachments:' || $1::text))`, [actor.companyId]);
 
@@ -89,6 +91,11 @@ export async function createFolder(sql: Sql, deps: Deps, actor: Actor, input: { 
     }
   }
   await assertFreeName(sql, column, parent.id, up, name, null);
+  const { rows: [made] } = await sql.query<{ here: number; mine: number }>(
+    `select (select count(*) from file_folders where ${column} = $1 and archived_at is null)::int as here,
+            (select count(*) from file_folders where created_by = $2::uuid and created_at > now() - interval '24 hours')::int as mine`, [parent.id, actor.userId]);
+  if (made!.here >= FOLDERS_MOST) throw conflict('TOO_MANY_FOLDERS', `There are already ${FOLDERS_MOST} folders here, the most there can be. Remove empty ones first.`);
+  if (made!.mine >= FOLDERS_MOST) throw conflict('TOO_MANY_FOLDERS', `You have made ${FOLDERS_MOST} folders in the last 24 hours, the most one person can. Try again tomorrow.`);
   const id = deps.newId();
   await sql.query(
     `insert into file_folders (id, company_id, ${column}, name, parent_folder_id, created_by) values ($1::uuid, $2::uuid, $3::${parent.type === 'library' ? 'boolean' : 'uuid'}, $4, $5::uuid, $6::uuid)`,
@@ -151,11 +158,20 @@ export async function fileDetails(sql: Sql, actor: Actor, id: string) {
     file: newest, versions,
     /** Versions added by mistake and taken out: part of the file's history. */
     erased: await erasedWhere(sql, `a.version_of = (select version_of from attachments where id = $1::uuid)`, [id]),
+    /** Where the owner said it had ended before that day, and why. */
+    pastEnds: await pastEndsOf(sql, id),
     opens: file.canSeeOpens ? await opensOf(sql, actor, id) : null,
     canKeep: actor.can('documents', 'admin'),
     canVersion: Boolean(parent?.canAdd) && (file.canSeeOpens || first!.mine),
     folders: parent ? (await foldersOn(sql, actor, parent)).folders : [],
   };
+}
+
+async function pastEndsOf(sql: Sql, id: string) {
+  const { rows } = await sql.query<{ kind: KeepKind; ends_on: string; reason: string; by: string; at: string }>(
+    `select e.kind, e.ends_on::text as ends_on, e.reason, u.display_name as by, to_char(e.said_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at
+       from file_past_ends e join users u on u.id = e.said_by where e.file_id = (select version_of from attachments where id = $1::uuid) order by e.said_at desc`, [id]);
+  return rows.map((r) => ({ kind: r.kind, endsOn: r.ends_on, reason: r.reason, by: r.by, at: r.at }));
 }
 
 /** Who opened a file, any version of it, latest first: on how many days, when last, and which version then. */
@@ -238,9 +254,10 @@ export async function setRetentionRule(sql: Sql, actor: Actor, kind: string, inp
 /**
  * Say what kind of file this is, and so how long it is kept: every version alike. For a contract (or a
  * staff file), `endsOn` is the day it ended or will end; until that is given it is kept with no date. A
- * date already set only ever moves later.
+ * date already set only ever moves later. A day already past can free the file at once, so only the
+ * company's owner gives one, with a reason that stays on record.
  */
-export async function keepFile(sql: Sql, deps: Deps, actor: Actor, id: string, input: { kind?: unknown; endsOn?: unknown }) {
+export async function keepFile(sql: Sql, deps: Deps, actor: Actor, id: string, input: { kind?: unknown; endsOn?: unknown; reason?: unknown }) {
   assertKeeper(actor);
   const file = await fileFor(sql, actor, id);
   const kind = input.kind;
@@ -250,6 +267,13 @@ export async function keepFile(sql: Sql, deps: Deps, actor: Actor, id: string, i
   if (input.endsOn !== undefined && input.endsOn !== null && !byEnd) throw badRequest('INVALID_DATE', 'Only a contract or a staff file has an end date');
   const endsOn = byEnd && input.endsOn ? assertDate(input.endsOn, 'The end date') : null;
   if (endsOn && endsOn > `${Number(kenyaDate(deps.now()).slice(0, 4)) + 50}-12-31`) throw badRequest('INVALID_DATE', 'That end date is too far away');
+  const past = endsOn !== null && endsOn < kenyaDate(new Date());
+  const reason = past && typeof input.reason === 'string' ? input.reason.trim() : '';
+  if (past) {
+    if (!actor.isOwner) throw forbidden('Only the company owner can say that it ended before today, because that can let the file go.');
+    if (!reason) throw badRequest('REASON_NEEDED', 'Say why it ended then, for the record');
+    if (reason.length > 500) throw badRequest('TOO_LONG', 'Keep the reason under 500 characters');
+  }
   const open = file.keep.until === null && (file.keep.kind === 'contract' || file.keep.kind === 'hr');
   if (open && kind !== file.keep.kind) throw conflict('NO_END_DATE', 'Say when it ends first. It is kept until then.');
   // With a date already there, "not ended yet" would be lost: the old date would pass and let the file go.
@@ -260,11 +284,12 @@ export async function keepFile(sql: Sql, deps: Deps, actor: Actor, id: string, i
   const { rows } = await sql.query<{ earlier: boolean }>(
     `select coalesce(bool_or(retention_until > retention_end($3::date, retention_years($2::uuid, $4))), false) as earlier from attachments where ${VERSIONS}`, [id, actor.companyId, endsOn, kind]);
   if (endsOn && rows[0]!.earlier) throw conflict('KEPT_LONGER', 'This file already has a later date, and a date only ever moves later.');
-  await sql.query(
+  if (past) await sql.query(`select say_it_ended($1::uuid, $2, $3::date, $4)`, [id, kind, endsOn, reason]);
+  else await sql.query(
     `update attachments set retention_kind = $3, retention_until = greatest(retention_until, retention_end(${from}, retention_years($2::uuid, $3))) where ${VERSIONS}`,
     [id, actor.companyId, kind, ...(endsOn ? [endsOn] : [])]);
   const after = await fileFor(sql, actor, id);
-  await audit(sql, actor, 'attachment.keeping_changed', 'attachment', id, { from: file.keep.kind, to: kind, until: after.keep.until, was: file.keep.until, ...(endsOn ? { endsOn } : {}) });
+  await audit(sql, actor, 'attachment.keeping_changed', 'attachment', id, { from: file.keep.kind, to: kind, until: after.keep.until, was: file.keep.until, ...(endsOn ? { endsOn } : {}), ...(past ? { reason } : {}) });
   return after;
 }
 
@@ -319,4 +344,21 @@ export async function eraseMistake(sql: Sql, actor: Actor, id: string, input: { 
   await sql.query(`select erase_mistaken_file($1::uuid, $2, $3::boolean)`, [id, reason, input.blankName === true]);
   await audit(sql, actor, 'attachment.mistake_removed', 'attachment', id, { on: file.from.type, version: file.version, keptAs: file.keep.kind, keptUntil: file.keep.until, reason, nameRemoved: input.blankName === true });
   return { id, removed: true };
+}
+
+/**
+ * Remove the name of a file that was already taken out, because the name itself is personal: the company's
+ * owner alone, with a reason. The rest of what is on record about the file stays as it was.
+ */
+export async function removeFileName(sql: Sql, actor: Actor, id: string, input: { reason?: unknown }) {
+  if (!actor.isOwner) throw forbidden('Only the company owner can remove a file’s name.');
+  const [gone] = isUuid(id) ? await erasedWhere(sql, `e.attachment_id = $1::uuid`, [id]) : [];
+  if (!gone) throw notFound('File');
+  const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+  if (!reason) throw badRequest('REASON_NEEDED', 'Say why, for the record');
+  if (reason.length > 500) throw badRequest('TOO_LONG', 'Keep the reason under 500 characters');
+  if (gone.name === null) throw conflict('NAME_REMOVED', 'The name has already been removed');
+  await sql.query(`select remove_file_name($1::uuid, $2)`, [id, reason]);
+  await audit(sql, actor, 'attachment.name_removed', 'attachment', id, { reason });
+  return (await erasedWhere(sql, `e.attachment_id = $1::uuid`, [id]))[0]!;
 }

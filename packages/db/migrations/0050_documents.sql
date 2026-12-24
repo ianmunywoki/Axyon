@@ -9,7 +9,9 @@
 --     tax records.
 --   * A file added by mistake can be (AP-026): within 24 hours by whoever added it or the company's owner,
 --     after that by the owner alone, with a reason. Never one on hold. Its contents go for good and a
---     record that can't be changed stays (file_erasures).
+--     record that can't be changed stays (file_erasures). The owner may have its name removed too.
+--   * Saying that a contract, or someone's employment, already ended frees a file at once or sooner, so it
+--     is the owner's alone, with a reason, on record (file_past_ends).
 --   * Who opened a file is kept, one row for each person, file and day.
 --   * The area `documents`, which until now nobody held (docs/DECISIONS.md, W2-00, L4).
 --
@@ -285,6 +287,20 @@ begin
     if not app_can('documents', 'admin') then
       raise exception 'Your role can''t change how long files are kept' using errcode = '42501';
     end if;
+    -- A hold covers every version (spread_legal_hold, below): none is added meanwhile.
+    if new.legal_hold is distinct from old.legal_hold then
+      perform lock_company_files(new.company_id);
+    end if;
+    -- The API takes an end date up to 50 years ahead, and a rule 30 years at most.
+    if new.retention_until is distinct from old.retention_until and (not isfinite(new.retention_until) or new.retention_until > current_date + interval '81 years') then
+      raise exception 'That date is too far away' using errcode = '42501';
+    end if;
+    -- A contract, or a staff file, that ended before today: say_it_ended() alone.
+    if new.retention_kind in ('contract', 'hr') and new.retention_until is not null
+       and (new.retention_kind, new.retention_until) is distinct from (old.retention_kind, old.retention_until)
+       and new.retention_until < retention_end((now() at time zone 'Africa/Nairobi')::date, retention_years(old.company_id, new.retention_kind)) then
+      raise exception 'Only the company''s owner says that it has already ended' using errcode = '42501';
+    end if;
     if old.draft then
       raise exception 'A file waiting to be posted has no date yet' using errcode = '42501';
     end if;
@@ -365,6 +381,18 @@ create constraint trigger attachments_versions_together after update of deleted_
   deferrable initially deferred for each row
   when (old.deleted_at is null and new.deleted_at is not null and not new.erased) execute function check_versions_together();
 
+-- A hold on one version is a hold on them all, and so is lifting it, whichever way it was set: otherwise
+-- the others could still be taken out.
+create or replace function spread_legal_hold() returns trigger
+language plpgsql as $$
+begin
+  update attachments set legal_hold = new.legal_hold
+   where company_id = new.company_id and version_of = new.version_of and id <> new.id and deleted_at is null and legal_hold is distinct from new.legal_hold;
+  return null;
+end $$;
+create trigger attachments_hold_spreads after update of legal_hold on attachments for each row
+  when (new.legal_hold is distinct from old.legal_hold and new.deleted_at is null) execute function spread_legal_hold();
+
 -- As in 0030, and whoever looks after how long files are kept (documents:admin) reaches the files they
 -- can see. What each may then change is the guard's to say.
 drop policy attachment_change on attachments;
@@ -437,7 +465,7 @@ create table file_erasures (
   attachment_id  uuid primary key,
   company_id     uuid not null references companies(id),
   how            text not null check (how in ('taken_back', 'mistake')),
-  -- Null where the name itself had to go.
+  -- Null where the name itself had to go: then who removed it, when and why.
   name           text check (length(name) between 1 and 200),
   size_bytes     int not null,
   sha256         bytea not null check (octet_length(sha256) = 32),
@@ -450,8 +478,12 @@ create table file_erasures (
   removed_by     uuid not null references users(id),
   removed_at     timestamptz not null default now(),
   reason         text check (length(btrim(reason)) between 1 and 500),
+  name_removed_by  uuid references users(id),
+  name_removed_at  timestamptz,
+  name_reason      text check (length(btrim(name_reason)) between 1 and 500),
   foreign key (attachment_id, company_id) references attachments (id, company_id),
-  constraint file_erasures_says_why check (how = 'taken_back' or reason is not null)
+  constraint file_erasures_says_why check (how = 'taken_back' or reason is not null),
+  constraint file_erasures_name check (num_nonnulls(name_removed_by, name_removed_at, name_reason) = case when name is null then 3 else 0 end)
 );
 alter table file_erasures enable row level security;
 alter table file_erasures force row level security;
@@ -461,8 +493,21 @@ create policy file_erasure_read on file_erasures for select using (
 );
 create policy file_erasure_write on file_erasures for insert to current_user
   with check (current_setting('app.attachment_space', true) = 'on');
+create policy file_erasure_name on file_erasures for update to current_user
+  using (current_setting('app.attachment_space', true) = 'on') with check (current_setting('app.attachment_space', true) = 'on');
 grant select on file_erasures to axyon_app;
-create trigger file_erasures_final before update or delete on file_erasures for each row execute function forbid_change();
+-- Final, for every role, but for one thing done once: the name goes, and says who did it, when and why.
+create or replace function guard_file_erasure() returns trigger
+language plpgsql as $$
+begin
+  if old.name is null or new.name is not null
+     or (to_jsonb(new) - array['name', 'name_removed_by', 'name_removed_at', 'name_reason']) is distinct from (to_jsonb(old) - array['name', 'name_removed_by', 'name_removed_at', 'name_reason']) then
+    raise exception 'Axyon: what is on record about a file taken out is not allowed to change' using errcode = 'P0001';
+  end if;
+  return new;
+end $$;
+create trigger file_erasures_final before update on file_erasures for each row execute function guard_file_erasure();
+create trigger file_erasures_no_delete before delete on file_erasures for each row execute function forbid_change();
 create trigger file_erasures_no_truncate before truncate on file_erasures for each statement execute function forbid_change();
 
 /** Whether a client has the file, or may: shown in their portal, or on a reply to them at the help desk. PT-2 and DOC-3 widen this. */
@@ -477,8 +522,9 @@ $$;
 create or replace function erase_file(p_file uuid, p_how text, p_reason text, p_blank_name boolean) returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
-  insert into file_erasures (attachment_id, company_id, how, name, size_bytes, sha256, version_no, kept_as, kept_until, added_by, added_at, removed_by, reason)
-    select a.id, a.company_id, p_how, case when not p_blank_name then a.name end, a.size_bytes, a.sha256, a.version_no, a.retention_kind, a.retention_until, a.uploaded_by, a.added_at, app_user_id(), p_reason
+  insert into file_erasures (attachment_id, company_id, how, name, size_bytes, sha256, version_no, kept_as, kept_until, added_by, added_at, removed_by, reason, name_removed_by, name_removed_at, name_reason)
+    select a.id, a.company_id, p_how, case when not p_blank_name then a.name end, a.size_bytes, a.sha256, a.version_no, a.retention_kind, a.retention_until, a.uploaded_by, a.added_at, app_user_id(), p_reason,
+           case when p_blank_name then app_user_id() end, case when p_blank_name then now() end, case when p_blank_name then p_reason end
       from attachments a where a.id = p_file and a.company_id = app_company_id();
   delete from attachment_blobs b where b.attachment_id = p_file and b.company_id = app_company_id();
   update attachments a
@@ -502,7 +548,7 @@ begin
   if not found then
     raise exception 'There is no such file' using errcode = '42501';
   end if;
-  if a.legal_hold then
+  if exists (select 1 from attachments x where x.company_id = a.company_id and x.version_of = a.version_of and x.deleted_at is null and x.legal_hold) then
     raise exception 'A file on hold stays until the hold is lifted' using errcode = '42501';
   end if;
   return a;
@@ -517,9 +563,15 @@ declare
 begin
   perform set_config('app.attachment_usage', 'on', true);
   perform set_config('app.attachment_space', 'on', true);
-  a := file_to_erase(p_file);
-  if a.uploaded_by <> app_user_id() and not app_is_company_owner() then
-    raise exception 'A file is taken back by whoever added it, or by the company''s owner' using errcode = '42501';
+  -- No such file, somebody else's and one on hold all answer the same: this reads past the policies, so it
+  -- must not tell anyone which ids are files. (The API says more to people who can see the file.)
+  begin
+    a := file_to_erase(p_file);
+  exception when insufficient_privilege then
+    a := null;
+  end;
+  if a.id is null or (a.uploaded_by <> app_user_id() and not app_is_company_owner()) then
+    raise exception 'There is no such file for you to take back' using errcode = '42501';
   end if;
   if a.added_at <= now() - interval '24 hours' then
     raise exception 'A file can be taken back for 24 hours' using errcode = '42501';
@@ -549,21 +601,141 @@ begin
   perform set_config('app.attachment_space', '', true);
   perform set_config('app.attachment_usage', '', true);
 end $$;
+/** Remove the name of a file already taken out, because the name itself is personal: the company's owner alone, with a reason, once. */
+create or replace function remove_file_name(p_file uuid, p_reason text) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not app_is_company_owner() then
+    raise exception 'Only the company''s owner removes a file''s name' using errcode = '42501';
+  end if;
+  if p_reason is null or length(btrim(p_reason)) not between 1 and 500 then
+    raise exception 'Say why the name is removed' using errcode = '23514';
+  end if;
+  perform set_config('app.attachment_usage', 'on', true);
+  perform set_config('app.attachment_space', 'on', true);
+  -- The file first: the record of it can be read only through it.
+  update attachments a set name = 'Name removed' where a.id = p_file and a.company_id = app_company_id() and a.erased;
+  update file_erasures e set name = null, name_removed_by = app_user_id(), name_removed_at = now(), name_reason = btrim(p_reason)
+   where e.attachment_id = p_file and e.company_id = app_company_id() and e.name is not null;
+  if not found then
+    raise exception 'There is no such name to remove' using errcode = '42501';
+  end if;
+  perform set_config('app.attachment_space', '', true);
+  perform set_config('app.attachment_usage', '', true);
+end $$;
+revoke all on function remove_file_name(uuid, text) from public;
+grant execute on function remove_file_name(uuid, text) to axyon_app;
 revoke all on function take_back_file(uuid) from public;
 revoke all on function erase_mistaken_file(uuid, text, boolean) from public;
 grant execute on function take_back_file(uuid) to axyon_app;
 grant execute on function erase_mistaken_file(uuid, text, boolean) to axyon_app;
 
+-- ------------------------------------------------ ended before it was said
+--
+-- Saying that a contract, or someone's employment, ended before today can free a file at once. So it is the
+-- owner's alone, with a reason, and stays on record. Nobody writes here but say_it_ended().
+create table file_past_ends (
+  id          uuid primary key default gen_random_uuid(),
+  company_id  uuid not null references companies(id),
+  -- The file's first version: the date is for them all.
+  file_id     uuid not null,
+  kind        text not null check (kind in ('contract', 'hr')),
+  ends_on     date not null,
+  kept_until  date not null,
+  reason      text not null check (length(btrim(reason)) between 1 and 500),
+  said_by     uuid not null references users(id),
+  said_at     timestamptz not null default now(),
+  foreign key (file_id, company_id) references attachments (id, company_id)
+);
+create index file_past_ends_file on file_past_ends (company_id, file_id);
+alter table file_past_ends enable row level security;
+alter table file_past_ends force row level security;
+create policy file_past_end_read on file_past_ends for select using (
+  company_id = app_company_id() and exists (select 1 from attachments a where a.id = file_past_ends.file_id)
+);
+create policy file_past_end_write on file_past_ends for insert to current_user
+  with check (current_setting('app.attachment_space', true) = 'on');
+grant select on file_past_ends to axyon_app;
+create trigger file_past_ends_final before update or delete on file_past_ends for each row execute function forbid_change();
+create trigger file_past_ends_no_truncate before truncate on file_past_ends for each statement execute function forbid_change();
+
+create or replace function say_it_ended(p_file uuid, p_kind text, p_ends_on date, p_reason text) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  a attachments%rowtype;
+  until date;
+begin
+  if not app_is_company_owner() then
+    raise exception 'Only the company''s owner says that it has already ended' using errcode = '42501';
+  end if;
+  if p_kind is null or p_kind not in ('contract', 'hr') or p_ends_on is null or not isfinite(p_ends_on) or p_ends_on < date '1990-01-01'
+     or p_ends_on >= (now() at time zone 'Africa/Nairobi')::date or p_reason is null or length(btrim(p_reason)) not between 1 and 500 then
+    raise exception 'Give the kind, the day it ended, and why it is only said now' using errcode = '23514';
+  end if;
+  perform set_config('app.attachment_usage', 'on', true);
+  perform set_config('app.attachment_space', 'on', true);
+  perform lock_company_files(app_company_id());
+  select * into a from attachments x where x.id = p_file and x.company_id = app_company_id() and x.deleted_at is null and not x.draft for update;
+  if not found or a.invoice_id is not null or a.bill_id is not null
+     or (a.retention_until is null and a.retention_kind in ('contract', 'hr') and a.retention_kind <> p_kind) then
+    raise exception 'There is no such contract or staff file' using errcode = '42501';
+  end if;
+  until := retention_end(p_ends_on, retention_years(a.company_id, p_kind));
+  if exists (select 1 from attachments x where x.company_id = a.company_id and x.version_of = a.version_of and x.deleted_at is null and x.retention_until > until) then
+    raise exception 'A date already set never moves earlier' using errcode = '42501';
+  end if;
+  update attachments x set retention_kind = p_kind, retention_until = until
+   where x.company_id = a.company_id and x.version_of = a.version_of and x.deleted_at is null;
+  insert into file_past_ends (company_id, file_id, kind, ends_on, kept_until, reason, said_by)
+    values (a.company_id, a.version_of, p_kind, p_ends_on, until, btrim(p_reason), app_user_id());
+  perform set_config('app.attachment_space', '', true);
+  perform set_config('app.attachment_usage', '', true);
+end $$;
+revoke all on function say_it_ended(uuid, text, date, text) from public;
+grant execute on function say_it_ended(uuid, text, date, text) to axyon_app;
+
 -- ---------------------------------------------------------- folders: guard
+
+-- Which ceiling one more folder would pass: 'record', 'person' or none. It counts past the policies, so what
+-- someone can no longer see still counts, and answers nothing else.
+create policy folder_tally on file_folders for select to current_user
+  using (current_setting('app.attachment_usage', true) = 'on');
+create or replace function folder_ceiling(n file_folders) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  hit text;
+begin
+  perform set_config('app.attachment_usage', 'on', true);
+  if (select count(*) from file_folders f where f.company_id = n.company_id and f.archived_at is null
+        and (f.project_id, f.task_id, f.lead_id, f.deal_id, f.client_id, f.invoice_id, f.quote_id, f.bill_id, f.supplier_id, f.ticket_id, f.in_library)
+            is not distinct from
+            (n.project_id, n.task_id, n.lead_id, n.deal_id, n.client_id, n.invoice_id, n.quote_id, n.bill_id, n.supplier_id, n.ticket_id, n.in_library)) >= 200 then
+    hit := 'record';
+  elsif (select count(*) from file_folders f where f.company_id = n.company_id and f.created_by = n.created_by and f.created_at > now() - interval '24 hours') >= 200 then
+    hit := 'person';
+  end if;
+  perform set_config('app.attachment_usage', '', true);
+  return hit;
+end $$;
 
 create or replace function guard_file_folder() returns trigger
 language plpgsql as $$
 declare
   up file_folders%rowtype;
   depth int := 1;
+  ceiling text;
 begin
   perform lock_company_files(new.company_id);
   if tg_op = 'INSERT' then
+    -- Far more than anyone needs, and an end to filling the table: 200 folders on one record, and 200 made
+    -- by one person in a day, put away or not.
+    new.created_at := now();
+    ceiling := folder_ceiling(new);
+    if ceiling = 'record' then
+      raise exception 'A record holds up to 200 folders' using errcode = '23514';
+    elsif ceiling = 'person' then
+      raise exception 'One person makes up to 200 folders in a day' using errcode = '23514';
+    end if;
     if new.parent_folder_id is not null then
       select * into up from file_folders f where f.id = new.parent_folder_id and f.company_id = new.company_id;
       if not found or up.archived_at is not null
