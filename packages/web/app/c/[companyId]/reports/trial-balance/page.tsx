@@ -7,7 +7,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type AccountTransactions, type TrialBalance, type TrialBalanceRow } from '@/lib/api';
-import { PRESETS, amt, downloadCsv, presetRange, previousRange, shortDate, type Preset } from '@/lib/periods';
+import { downloadCsv } from '@/lib/csv';
+import { PRESETS, amt, presetRange, previousRange, shortDate, type Preset } from '@/lib/periods';
 import { useApi } from '@/lib/useApi';
 import { CardSkeleton } from '@/components/Skeleton';
 
