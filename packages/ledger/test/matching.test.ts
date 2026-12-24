@@ -254,14 +254,20 @@ describe('step 2: our own money', () => {
       ['a refund', { description: 'PAYSTACK REFUND' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
       ['the books hold another amount for it', { description: 'PAYSTACK' }, { settlements: [payout('s1', { entryIds: ['e1'] })], entries: [entry('e1', { amount: 11_500_000, kind: 'settlement' })] }, 'possible', 'settlement:s1', 'settlement_figures_differ'],
       ['the books hold it on another account', { description: 'PAYSTACK' }, { settlements: [payout('s1', { entryIds: ['e1'] })], entries: [entry('e1', { moneyAccountId: 'mpesa', kind: 'settlement' })] }, 'possible', 'settlement:s1', 'settlement_figures_differ'],
+      // Fix check N4: the word Paystack, and somebody after it.
+      ['a person named after Paystack', { description: 'PAYSTACK JANE WANJIKU SCHOOL FEES' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['a person named after Paystack as the payer', { payerText: 'PAYSTACK JANE WANJIKU' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['a bill number after Paystack', { description: 'PAYSTACK BILL 2026-0099' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
+      ['a number nobody can place', { description: 'PAYSTACK 9931' }, s1, 'strong', 'settlement:s1', 'text_says_otherwise'],
       ['money a week before the payout', { date: '2026-12-09' }, { settlements: [payout('s1', { date: '2026-12-16' })] }, 'strong', 'settlement:s1', 'before_payout_date'],
       ['two days before', { description: 'PAYSTACK', date: '2026-12-07' }, s1, 'strong', 'settlement:s1', 'before_payout_date'],
       ['a line that says nothing, and an open invoice of that amount', {}, { ...s1, invoices }, 'strong', 'settlement:s1', 'may_be_other_money'],
       ['the same money leaving another of our accounts', { description: 'PAYSTACK' }, { ...s1, mirrorLines: [{ id: 'm1', moneyAccountId: 'mpesa', amount: -11_600_000, currency: 'KES', date: '2026-12-10' }] }, 'strong', 'settlement:s1', 'may_be_other_money'],
       // And these stay Certain.
       ['one day before', { description: 'PAYSTACK', date: '2026-12-08' }, s1, 'certain', 'settlement:s1'],
+      ['Paystack and the line’s own reference', { description: 'PAYSTACK PAYMENTS KENYA LTD FT26344ABC12', references: bk('FT26344ABC12') }, { ...s1, invoices }, 'certain', 'settlement:s1'],
       ['Paystack is the payer', { payerText: 'Paystack Payments Kenya', description: 'EFT CREDIT' }, { ...s1, invoices }, 'certain', 'settlement:s1'],
-      ['the words the owner taught for the Paystack account', { description: 'PSTK KE 9931' }, { ...s1, invoices, accounts: [BANK, { ...PAYSTACK, hintWords: ['PSTK'] }] }, 'certain', 'settlement:s1'],
+      ['the words the owner taught for the Paystack account', { description: 'PSTK KE' }, { ...s1, invoices, accounts: [BANK, { ...PAYSTACK, hintWords: ['PSTK'] }] }, 'certain', 'settlement:s1'],
       ['a line that says nothing', { description: 'EFT CREDIT FT26344ABC12', references: bk('FT26344ABC12') }, s1, 'certain', 'settlement:s1'],
     ]);
   });
@@ -838,7 +844,7 @@ describe('Certain: every near miss of every condition', () => {
     ['a bank reference in its column', reference('FT26344ABC12', 'bank:bank', 'column'), [second, ...always, ...byReference, ...typed, ...text.slice(-1)]],
     ['an M-Pesa code in the text', reference('TLA1B2C3D4', 'mpesa', 'text'), [second, linked, ...always, ...byReference, ...typed, ...text, ...strangers]],
     ['our Paystack reference in the text', reference('AXPTEST1234', 'paystack', 'text'), [second, linked, ...always, ...byReference, ...typed, ...text, ...strangers]],
-    ['a payout that says Paystack', paidOut('PAYSTACK PAYOUT'), [...always, ...settlement, ...text]],
+    ['a payout that says Paystack', paidOut('PAYSTACK PAYOUT'), [...always, ...settlement, ...silent.slice(0, 1), ...text, ...strangers]],
     ['a payout that says nothing', paidOut('EFT CREDIT'), [...always, ...settlement, ...silent, ...text, ...strangers]],
   ];
 

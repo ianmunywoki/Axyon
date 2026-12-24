@@ -139,15 +139,16 @@ export function unexplained(r: Reading, item: BookItem, reference: string): bool
   });
 }
 
+const paystackWords = (p: Prepared): string[] => ['PAYSTACK', ...p.hints.filter((h) => h.account.kind === 'paystack').map((h) => h.text)];
+
 /** The bank's narration or the payer's name says Paystack, or the words the owner gave that account. */
 export function saysPaystack(r: Reading, p: Prepared, fields = r.fields.slice(0, 2)): boolean {
-  const words = ['PAYSTACK', ...p.hints.filter((h) => h.account.kind === 'paystack').map((h) => h.text)];
-  return fields.some((f) => words.some((w) => holds(f.words, w)));
+  return fields.some((f) => paystackWords(p).some((w) => holds(f.words, w)));
 }
 
 /**
  * Why a line that is exactly a Paystack payout's net may still be somebody else's money. Null when
- * the line either says Paystack or says nothing at all, and nothing in it points elsewhere.
+ * every word on it is Paystack's, the bank's, or the line's own reference.
  */
 export function notPaystack(r: Reading, p: Prepared): MatchReason | null {
   const says: MatchReason = { code: 'text_says_otherwise' };
@@ -158,8 +159,12 @@ export function notPaystack(r: Reading, p: Prepared): MatchReason | null {
   for (const f of r.fields.slice(1, 3)) if (f.words.length && !saysPaystack(r, p, [f])) return says;
   // Another of the company's own accounts is named.
   if (p.hints.some((h) => h.account.kind !== 'paystack' && h.account.id !== r.account.id && r.fields.some((f) => holds(f.words, h.text)))) return says;
-  if (saysPaystack(r, p)) return null;
-  const own = new Set(r.refs.map((x) => x.value));
-  const left = r.fields[0]!.words.filter((w) => !BANK_WORDS.has(w));
-  return left.length && !own.has(left.join('')) ? says : null;
+  // A client may pay with a card and say so: "PAYSTACK JANE WANJIKU SCHOOL FEES". The name still counts.
+  const known = [...paystackWords(p), ...r.refs.map((x) => x.value)];
+  const stranger = r.fields.slice(0, 3).some(({ words }) => {
+    const used = new Set<number>();
+    for (const t of known) cover(words, t, used);
+    return words.some((w, i) => !used.has(i) && !BANK_WORDS.has(w) && w !== 'PAYMENTS' && !NAME_NOISE.has(w));
+  });
+  return stranger ? says : null;
 }
