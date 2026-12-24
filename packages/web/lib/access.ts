@@ -217,15 +217,15 @@ export const OWNER_ALONE = [
 /** One line for each standard role, shown wherever a role is chosen. */
 export const ROLE_SUMMARY: Record<string, string> = {
   Owner: 'Everything. A few things stay with the company’s owner alone.',
-  Accountant: 'The books: sales, money in and the money accounts, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Not people’s pay.',
-  Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant.',
+  Accountant: 'The books: sales, money in and the money accounts, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Adds to the company library. Not people’s pay.',
+  Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant. Adds to the company library.',
   Purchases: 'Recording supplier bills and adding suppliers, and raising purchase orders. Paying and approving stay with the owner.',
   Storekeeper: 'Receives goods, moves stock and counts it. No approvals and no prices.',
   HR: 'Employee records and leave, and preparing payroll. Approving pay stays with the owner.',
-  'Project manager': 'Projects, tasks and everyone’s time, starting a project from a won deal, and seeing clients’ requests. No money.',
-  'Support agent': 'Answers clients’ requests and keeps the help articles. No money.',
-  Sales: 'Leads, deals and follow-ups, and adding clients. No invoices, money or books.',
-  Viewer: 'Reads the books and the asset register, for an auditor or adviser. Changes nothing; no pipeline, people or pay.',
+  'Project manager': 'Projects, tasks and everyone’s time, starting a project from a won deal, and seeing clients’ requests. Adds to the company library. No money.',
+  'Support agent': 'Answers clients’ requests and keeps the help articles. Adds to the company library. No money.',
+  Sales: 'Leads, deals and follow-ups, and adding clients. Adds to the company library. No invoices, money or books.',
+  Viewer: 'Reads the books, the asset register and the company library, for an auditor or adviser. Changes nothing; no pipeline, people or pay.',
   Employee: 'Only their own record, payslips, leave, tasks, time and claims, and requests assigned to them. A free seat.',
 };
 
