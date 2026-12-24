@@ -1481,6 +1481,156 @@ Collected from the five parts, without repeats. What this joining did is left ou
   - A process killed while the seed has the books open leaves them open (L8). Development only; the unlock is in the audit log.
 - **Running it**: PostgreSQL 17 for the whole suite, not only the races. A browser pass over every new page. The CI database image is pinned by hand to the one `deploy/docker-compose.yml` uses: move both together. Theo closes Dependabot's pull requests 40 to 45 once this is merged (41 only in part: PGlite is held).
 
+## 2026-12-23 · W2-01 messages out and notices
+
+Section 2.4 of the waves 2 and 3 design. Branch `axyon/w2-mail-pre`, migration `0031_messages_out.sql`. Decision W2-D1 stands on Theo's recommendation: mail goes out through the company's own mail server.
+
+### Plan
+
+**Tables** (each with row-level security forced and `company_id`, except the two lists of kinds)
+
+| Table | What it holds | Who reads and writes (app role) |
+| --- | --- | --- |
+| `mail_settings` | mode, host, port, username, sealed password, sender, reply-to, `verified_at`, a version | The company's owner alone, by policy and guard. No SELECT on `password_sealed`, no write to `verified_at` or the version |
+| `message_kinds` | the closed list of kinds, whether a kind carries a token, and the permission a person needs to queue it | Read only. A later part sets its own kind's permission in its migration; until then only the owner or system work may queue it |
+| `outbound_messages` | the outbox | Insert; update of `status` alone. Read by the owner and by whoever queued it, never the body or the token. No delete, no truncate |
+| `notice_kinds` | the closed list of notices, and whether a person's action may raise it | Read only |
+| `notices` | what a member is told on Home | Insert for an active member of the company; read and mark read only one's own (`user_id = app_user_id()`) |
+
+**Guards**
+- `guard_mail_settings`: owner only, never removed. A changed host or username needs the password typed again, so a saved password can't be pointed at another server. Any change to the connection clears `verified_at`.
+- `guard_outbound_message`: stamps who and when; a person needs the kind's permission; the app role may move a message draft to queued, held or failed to queued, queued to held, and any unsent one to cancelled. Nothing while it is being sent. Queueing asks `mail_admit` (mode, 500 in a day, 10 to an address in an hour, counted under the company's lock) and becomes `held` when refused. The token is wiped the moment a message is not queued.
+- `guard_notice`: active member, allowed kind, `read_at` set once.
+- After triggers: turning mail off holds what is queued; a message held by a limit, or failed for good, tells the owner once.
+
+**Functions for `axyon_worker` alone**: `mail_companies_due` (ids), `mail_claim` (one message and what is needed to send it, held five minutes by the database's clock), `mail_record_sent` (never refused for a late claim), `mail_record_failed` (only by the holder of the claim; 1, 5, 30, 120 minutes, then failed).
+
+**Sending**: `Deps.mail.send`, a fake in tests; the real one resolves the host, refuses unless every address is public, connects to the address it checked, and insists on TLS with a valid certificate for the host's name. A fixed deadline for each message.
+
+**Routes** (all under `/v1/companies/:companyId`)
+
+| Route | Who |
+| --- | --- |
+| `GET`, `PUT /settings/email`; `POST /settings/email/test` | the company's owner |
+| `GET /settings/email/messages`; `POST …/:messageId/send`, `…/:messageId/cancel` | the company's owner |
+| `POST /notices/:noticeId/read` | the member it belongs to |
+
+Home (`GET /home`) carries `forYou`. No new module.
+
+### Sending a message
+
+For every part that emails someone. Inside your own transaction, after your own `assertCan`:
+
+```ts
+const m = await queueMessage(sql, deps, {
+  kind: 'signing_request', to: { address, name },
+  related: { type: 'envelope', id },
+  params: { document: 'Services agreement', sender: 'Ann' },
+  path: '/sign/', secret: token,        // the link becomes <Axyon's address>/sign/<token>
+});
+```
+
+- **It answers `queued`, `held` or `draft`.** `held` is not an error: email is off, or a limit is reached. The screen offers "Copy link" either way.
+- **It takes the company's lock** (`lockCompany`'s own), and if your transaction is undone, the message is too.
+- **The words live in `mail/layouts.ts`**, one layout for each kind. Change a kind's words there; never build a body elsewhere. What people typed goes in through `params`, as text. `path` is written in code, never taken from a request.
+- **`secret` is the token itself.** It is sealed to the message, put in the text only as the message is sent, and wiped once it is sent, held, cancelled or failed. Keep only the token's hash in your own table. A message that had a token is never sent again: make a new token and a new message.
+- **It ends.** Each kind has a life (`message_kinds.life`; the table is under "Review and fixes"), and past it the message is never sent. Give `sendBefore` when your token ends sooner. A token should live at least as long as its message can wait.
+- **To whom.** The database checks that the address is one plain address, not that the company knows it. If your kind goes to a known contact, add that check in your own migration, as a trigger of your own on `outbound_messages`.
+- **Permission.** A person may queue a kind only with the permission in its `message_kinds` row, which every kind but yours leaves empty (owner and system work only). Set yours in your own migration: `update message_kinds set person_module = 'invoices', person_action = 'create' where kind = 'statement';`. A new kind is a new row there and a new layout.
+- `related` is for finding the message later. The database can't check that the record exists, so check it yourself.
+- `draft: true` keeps it for a person to send; they send it by setting `status` to `queued`.
+
+### Telling a member something
+
+```ts
+await notify(sql, { userId, kind: 'mail_failed', subject: { type: 'ticket', id }, params: { number: 'T-0012' } });
+```
+
+- It shows under "For you" on that member's Home until they open it or press Done.
+- `params` holds ids and numbers only; the database refuses anything else. A name or a title never goes in.
+- A new kind is a row in `notice_kinds` (`from_people` true if a person's own action raises it), a line in `NOTICE_KINDS`, and its words in `packages/web/lib/notices.ts`.
+- Nobody but the member can read it back, the caller included: don't add `returning`.
+
+### What was decided
+
+- **The library is nodemailer 10.6.7**, exact version. Its connection and message builder only (`lib/smtp-connection`, `lib/mail-composer`).
+  - Maintained (releases this week), no dependencies, no install scripts, its own types, published from its own repository with npm provenance. Licence MIT-0. Checked on npm on 23 Dec 2026.
+  - **Not the newest on purpose.** 11.0.0 to 11.1.0 came out yesterday, within hours of each other. 10.6.7 is ten days old and npm's advisory list has nothing against it. The fixes since then are in parsing address lists and in fetching web content, and neither is used: addresses are checked by our own strict rule and passed as one plain value.
+  - Writing SMTP by hand was the alternative. TLS upgrade, sign-in and message encoding are where such code goes wrong.
+- **The mail server a company types in.** A public name only, ports 465 and 587, checked when saved and at every send. If any address it resolves to is private, loopback, link-local, metadata or otherwise special, nothing connects. The connection goes to the address that was checked, by number, so a DNS answer that changes in between changes nothing. The certificate is checked against the name, TLS 1.2 or later. On 587 nothing is said before TLS. 30 seconds in all for one message.
+- **A saved password stays with its server.** Changing the host or username asks for the password again, in the API and the database. Otherwise whoever got into the owner's session could point the saved password at a server of their own.
+- **Trying a message belongs to `axyon_worker` alone**: claiming, recording it sent, and recording a failure. The app role can't read a body, a sealed token or the sealed password.
+- **Whose fault a failure is.** The message's own: it waits, the others go on. No answer at all, or a refusal before any message was named (the sign-in, the certificate): the company's run ends and the company waits; see "Review and fixes".
+- **Turning email off holds what is queued**, and turning it on sends nothing old by itself. The owner can send a held or failed message from the log, unless it had a token.
+
+**Different from section 2.4**
+- A sixth state, `cancelled`, and a tenth kind, `mail_test`. The brief asks for cancelling and for a test message, and 2.4 has neither.
+- `queueMessage` takes `deps` as well, for the sealing key and Axyon's own address.
+- The kinds are two small tables and not check constraints, so that parts built side by side don't rewrite one list, and each can set its own kind's permission.
+- The owner also gets a notice when a message fails for good.
+- The day's limit counts the last 24 hours, not the calendar day.
+- A test can be sent while email is off, so the owner can try the settings first.
+
+**Tests**: 1,171 on wave 1's head, 1,211 with this part. New: `messages-out.test.ts` (29, most refusals also as the app role with plain SQL), `mail-sender.test.ts` (7, on the wire), `messages-out.race.test.ts` (2, on PostgreSQL) and the web app's `notices.test.ts` (2).
+
+### Review and fixes
+
+One independent security review of pull request 55 at `884ea9e` (23 Dec 2026): no Critical, no High, 3 Medium, 7 Low. It found no way into the network, no way across companies, and no exposed password or token. Each finding below has its own commit and a test. Where the text above says otherwise, this holds.
+
+- **M1, silent servers.** Two companies whose servers never answered kept every other company waiting.
+  - After no answer the company waits 1, 5, then 30 minutes (`mail_settings.paused_until`). The wait grows only when different messages go unanswered, so one odd message holds the others back a minute at most. An answer of any kind, a test that works or a changed connection ends it.
+  - Companies go in the order the worker last turned to them, whatever their backlog.
+  - A server is waited for as long as the company's share of the run, 15 to 30 seconds, until it lets Axyon sign in. A message on its way gets the full 30 seconds, because giving up then could send it twice.
+- **M2, no end.** A sign-in link 30 days old was sent. Every message now has a `send_before`, set as it joins the queue and judged by the database's clock. Past it the message is failed as `EXPIRED` and its token wiped.
+
+| Kind | Life | Why |
+| --- | --- | --- |
+| `mail_test` | 10 minutes | Someone is waiting at the screen |
+| `portal_sign_in` | 15 minutes | The same; later it reads like phishing |
+| `portal_invite`, `signing_request`, `signing_reminder` | 4 hours | A link that opens something: long enough for all five tries (2 hours 36 minutes), and little more |
+| `ticket_received`, `ticket_rating` | 24 hours | News of the moment |
+| `signing_done`, `ticket_reply`, `statement` | 48 hours | Still true and still wanted two days later, over a weekend's outage |
+
+  - The two limits are counted again as messages are sent, by what was handed to the mail server. One over them stays queued until there is room or its time is up.
+  - **What this does after a restore.** Anything older than its life never goes, whoever forgets `AXYON_WORKER=off`. **What it doesn't do:** a backup younger than a message's life still brings that message back, sent or cancelled since. From last night's backup that can be a ticket reply or a statement up to two days old, once more. So the rule in `docs/DEPLOY.md` stays.
+- **M3, slow names.** Six slow names held up every other lookup in the API for 30 seconds. Mail servers are now asked for through `dns.promises.Resolver`, apart from the shared pool, every A and AAAA answer, cancelled at five seconds. The reviewer's own measurement went from 29.8 seconds to 4 ms. Saving and testing are limited to ten a minute for a person, over all companies; only the owner gets past the first check, so that is the company's limit too. A database connection that can't be had in ten seconds is now an error.
+- **L1.** One answer for a mail server whose name leads inside and one that doesn't exist.
+- **L3.** The database also refuses a text that isn't plain, a bare carriage return included. It still can't judge what a text says or whether the company knows the address: see Still to do.
+- **L4.** The limits refuse to be counted in any transaction but read committed.
+- **L5.** Only the outbox's own guard may ask `mail_admit`.
+- **L6.** A refused sign-in or certificate is kept against the company, which waits as in M1. No message spends a try. The owner is told on Home (`mail_trouble`), and Settings › Email says what is wrong. This replaces the rule that each due message was recorded against that answer.
+- **L7.** The worker waits two seconds for a locked row. A message that went but couldn't be recorded is remembered by the process, and recorded, not sent, when it is claimed again.
+
+Done differently from the review's suggestion:
+- M1's wait doesn't grow for one message that alone gets no answer (wave 1's N2).
+- L3 suggested that the guard require an address the company holds. That is left to each kind's own part: signers and people who write in aren't contacts yet, and the table of contacts comes with W2-00.
+- Mail servers named only in a machine's hosts file are no longer found. None should be.
+
+### For Ian
+
+- **W2-D1**: email goes through the company's own mail server until RADD Mail has its connector. Built that way. Recommended: keep.
+- To switch it on for RADD: Settings › Email, with the mail server's name, port 465, the mailbox and its password. Type the password yourself; nobody else needs it.
+- Every message ends with "Sent with Axyon" under the company's name. Recommended: keep for now; a company may want it off later.
+
+### Not verified
+
+- **No real mail server was used.** The sender was tested against a small SMTP listener inside the test, with a certificate made for the run. Whether RADD's own server accepts it is known only once the owner presses "Send a test message to myself".
+- Nothing was opened in a browser. The pages typecheck and build.
+- The race tests ran here on a scratch PostgreSQL 16; CI uses 17. The rest ran on PGlite, with the migrations applied by an ordinary role as in production.
+- Whether production's network lets the API reach ports 465 and 587.
+
+### Still to do
+
+- The words of the portal, signing, ticket and statement messages are a first version: each part checks its own.
+- **A message can go twice** if Axyon stops between the mail server's answer and recording it, or can't record it for five minutes and another process takes it. Every try carries the same Message-ID, but most mailboxes show both.
+- **After restoring a backup**, messages queued at the time of the backup and still within their life would go out again. `docs/DEPLOY.md` now says to start restored data with `AXYON_WORKER=off`, in a drill and for real. Nothing enforces it.
+- How long the outbox keeps addresses and texts (Data Protection Act, 2019): no clean-up yet.
+- A refusal that will never change (an address that doesn't exist, reply 550) is still tried five times, as 2.4 says.
+- Bounces that come back by email are not seen. Email in, SMS and HTML are out of scope (2.4).
+- **L9 of wave 1, seen from here** (review L2): until each database role has its own login, SQL running as a member could take the worker's role, read a waiting message's address and text (the token and the password stay sealed), and record it sent without sending it. Close it before email is on for a real company.
+- **An address the company knows** (review L3): the owner's SQL, or system work, can queue any text to any address from the company's own address. Each part whose kind goes to a known contact adds its check.
+- `related` has no check in the database that the record exists: each part adds its own.
+
 ## 2026-12-23 · W2-00 shared ground
 
 The first part of wave 2 (design, section 2.3). Migration 0030. Every other wave 2 part starts from it. Built on `axyon/w2-ground-pre`, from wave 1's head, before wave 1 merged.

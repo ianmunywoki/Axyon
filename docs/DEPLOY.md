@@ -211,7 +211,7 @@ sudo journalctl _COMM=sudo | grep -c -E '[0-9a-f]{64}|[A-Za-z0-9+/]{43}='      #
 
 Then, as the script says:
 
-- **Copy `AXYON_SECRET_KEY` into the offline vault** (step 6). It can't be replaced: it seals every person's two-step sign-in key, the payment provider keys and client links, and a restored database is useless without it.
+- **Copy `AXYON_SECRET_KEY` into the offline vault** (step 6). It can't be replaced: it seals every person's two-step sign-in key, the payment provider keys, the mail server passwords and client links, and a restored database is useless without it.
 
   ```bash
   sudo grep '^AXYON_SECRET_KEY=' deploy/.env     # copy the value into the vault, then clear the screen
@@ -454,7 +454,7 @@ The API refuses to start with a trust setting that would let a client choose its
 | `axyon_auth` | no | Sign-in and sessions; the only role that can read password hashes. | — |
 | `axyon_provisioner` | no | Creates a workspace, subscription and company: here, only for the set-up command (step 12). The only role that may read or write the database's record of a private deployment. | — |
 | `axyon_public` | no | Client links: may only call a few narrow functions. | — |
-| `axyon_worker` | no | The background worker (repeating invoice drafts, re-checking open online payments, sending documents to eTIMS, noting when depreciation is ready): can read no table, and may only claim a job, finish it, ask each job what is due (ids only), and record what KRA returned for an eTIMS submission (the one thing it writes; `axyon_app` can't). The rest of the work runs as `axyon_app`, company by company. | — |
+| `axyon_worker` | no | The background worker (repeating invoice drafts, re-checking open online payments, sending documents to eTIMS, sending email, noting when depreciation is ready): can read no table, and may only claim a job, finish it, ask each job what is due (ids only), and record what KRA returned for an eTIMS submission and take and record an email it sends (all it writes for a company; `axyon_app` can't). The rest of the work runs as `axyon_app`, company by company. | — |
 | `axyon_restore` | socket only | `restore.sh` restores as it: not a superuser, so a restored backup can't run programs or read server files. `BYPASSRLS` to read back the copy; a member of `axyon_owner`. No password: it can't sign in over the network. | — |
 
 `deploy/postgres/bootstrap.sql` and `restore-role.sql` make them. They contain no password and are safe to run again. `axyon_worker` came with migration 0027: on a database made before it, run `bootstrap.sql` again (as the administrator) before migrating, or the migration stops and says so ([Updating](#updating) has the command). The postgres container keeps the two login passwords in its environment after first start (it is the administrator anyway); `deploy/rotate-db-password.sh` changes them.
@@ -638,7 +638,7 @@ Write the result in the drill log (date, backup file, how long the restore took,
 docker compose -f deploy/docker-compose.yml down -v && cd .. && rm -rf axyon-drill
 ```
 
-A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault into the drill's `deploy/.env`, start the whole stack locally, and sign in as a test person, to prove the key and the data belong together. The owner's address and the domains must be the server's: the API checks them against the restored database's record of the deployment, and refuses to start if they differ.
+A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault into the drill's `deploy/.env`, **set `AXYON_WORKER=off` there** (with the real key, the drill's copy could otherwise send the email that was waiting when the backup was taken), start the whole stack locally, and sign in as a test person, to prove the key and the data belong together. The owner's address and the domains must be the server's: the API checks them against the restored database's record of the deployment, and refuses to start if they differ.
 
 ### Disaster recovery (a new server)
 
@@ -656,7 +656,8 @@ A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault i
      'cd /opt/axyon && sudo deploy/restore.sh --signer /root/axyon-backup-signing.pub --manifest /root/axyon-<timestamp>.dump.age.manifest --into axyon -'
    ```
    (Copy `axyon-backup-signing.pub` from the vault too. `sudo` can't ask for a password here, since the data is using the connection, so give your user a temporary `NOPASSWD` rule for `/opt/axyon/deploy/restore.sh` and remove it afterwards.)
-3. `dc up -d`: the migrate job finds everything already applied, and the API starts. Don't run the set-up command (step 12): the restored database already has its company and its record of the deployment, and the command would refuse anyway.
+3. Email that was waiting when the backup was taken may have gone out since. Axyon never sends a message past its life (15 minutes to 48 hours, by kind), so this matters for a backup less than two days old. If a company has email on, start with `AXYON_WORKER=off` in `deploy/.env`, have its owner look at Settings › Email and cancel what already went, then remove the setting and run `dc up -d` again.
+   `dc up -d`: the migrate job finds everything already applied, and the API starts. Don't run the set-up command (step 12): the restored database already has its company and its record of the deployment, and the command would refuse anyway.
 4. Point DNS at the new server; check as in step 11; take a backup.
 
 ---
