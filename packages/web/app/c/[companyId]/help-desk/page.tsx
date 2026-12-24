@@ -128,7 +128,7 @@ export default function HelpDeskPage() {
                 <tr key={r.id} data-key={r.id} data-hot={linked.hover === r.id || undefined} style={{ cursor: 'pointer' }}
                   onPointerEnter={(e) => { if (e.pointerType !== 'touch') linked.setHover(r.id); }} onPointerLeave={() => linked.setHover(null)}
                   onClick={(e) => { if (!(e.target as HTMLElement).closest('a')) router.push(href(r.id)); }}>
-                  <td><span className="desk-subject"><Link href={href(r.id)} onFocus={() => linked.setHover(r.id)} onBlur={() => linked.setHover(null)}>{r.subject}</Link><span className="code small">{r.number}{r.category ? ` · ${r.category}` : ''}</span></span></td>
+                  <td><span className="desk-subject"><Link href={href(r.id)} onFocus={() => linked.setHover(r.id)} onBlur={() => linked.setHover(null)}>{r.subject}</Link><span className="code small">{r.number}{r.category ? ` · ${r.category}` : ''}</span>{r.timing && <span className={`desk-narrow${r.timing.late ? ' desk-late' : ' muted'}`}>{timingShort(r.timing)}</span>}</span></td>
                   <td className="desk-client">{r.client?.name ?? <span className="muted">None</span>}{r.contact?.name && r.contact.name !== r.client?.name && <span className="small muted" style={{ display: 'block' }}>{r.contact.name}</span>}</td>
                   <td>{PRIORITY_WORDS[r.priority]}</td>
                   <td><Chip key={r.status} {...STATUS_WORDS[r.status]} /></td>

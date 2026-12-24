@@ -20,6 +20,9 @@
 .desk-table td { padding-block: 10px; }
 .desk-table .desk-client { min-width: 170px; }
 .desk-table .desk-age { white-space: nowrap; }
+.desk-narrow { display: none; font-size: 12px; }
+/* On a phone the table's last columns are off to the side, so what matters most stands under the subject. */
+@media (max-width: 720px) { .desk-narrow { display: block; } }
 .desk-late { color: var(--critical); font-weight: 600; }
 
 .desk-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
@@ -62,7 +65,7 @@
 .desk-days li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; min-height: 52px; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .desk-days .check { align-items: center; min-width: 120px; }
 .desk-times { display: inline-flex; align-items: center; gap: 8px; }
-.desk-times .input { width: 118px; }
+.desk-times .input { width: 142px; }
 .desk-targets { width: 100%; border-collapse: collapse; font-size: 14px; }
 .desk-targets th, .desk-targets td { text-align: left; padding: 6px 12px 6px 0; font-weight: 400; }
 .desk-targets thead th { font-size: 12px; color: var(--ink-muted); vertical-align: bottom; }
@@ -73,5 +76,5 @@
 @media (max-width: 480px) {
   .desk-hours { gap: 5px; }
   .desk-hours .input { width: 66px; padding-inline: 10px; }
-  .desk-times .input { width: 108px; padding-inline: 8px; }
+  .desk-times .input { width: 132px; padding-inline: 10px; }
 }
