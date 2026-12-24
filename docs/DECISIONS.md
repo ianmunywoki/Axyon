@@ -2323,12 +2323,11 @@ Nothing below is guessed. Each needs data that isn't there today:
 - **The test was tested.** Each of these was put into the code on purpose, made it fail, and was taken out again: a whole pay run counted at its first payment; invoices brought forward counted as income; stock entries read as changes to an invoice; assets' gains and depreciation counted; a bad debt read as a credit; goods received or prepayments not known for what they are; money given back not taken off the credited lines. Two guards keep assets out, so both had to go before it failed.
 - The histories keep to what Axyon allows: a credit note, or a reversal, is never dated before what it changes, and a bill isn't undone while its line is an asset.
 - `cash-basis-rule.test.ts`: the review's hand-worked cases and one for each line of the rule. `cash-basis.test.ts`: the added accounts. `cash-accounts.test.ts`: the same through the API, reversals in the database included.
-- 1,604 passed and 16 skipped (the race tests, which need a real PostgreSQL). It ran on PGlite only.
+- With pull request 59 merged in, 1,640 passed and 23 skipped (the race tests, which need a real PostgreSQL). It ran on PGlite only.
 - The profit and loss on the cash basis was opened in Chrome at 1440 and 390 wide, and as printed, from a production build with sample data: a services company and one with goods.
 - Nobody has looked at RADD's own books for this. This version has not been reviewed.
 
 ### Still to do
 
 - **Pull request 62** changes the same total lines on this page. When the second of the two merges, keep this one's words; its `grand`, `pl-dates` and phone widths are already here in `cash-result.css` and can go once 62 has them for every report.
-- **Journals to an added account need a second person**: `CONTROL_ACCOUNTS` still lists fixed codes on main. Pull request 59 fixes it, in the API and the database, so it is not done twice here. New journal will mark them as soon as that is merged.
 - **Bills, salaries, claims, petty cash top-ups and asset sales always post to the standard bank or M-Pesa account.** Only money from clients can name another one. Until then, paying from a second account takes a journal between the two.
