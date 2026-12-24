@@ -3148,3 +3148,36 @@ A trial merge with G2-10, G2-04 and the cash-basis fix (pull requests 61, 73 and
 - PostgreSQL 17 has not run this. The races ran on 16; everything else on PGlite.
 - On a phone, the sales tabs are wider than the screen and table amounts break after KES. Both are on `main` already, and the click-through fixes (pull request 62) mend them.
 - SQL run as the app's role with no person set still counts as system work, and an invoice's status has no guard. Both were known, and neither is this part's (separate logins, and the table audit).
+## 2026-12-24 · Petty cash without "Everything", and more accounts a journal can't touch alone (AP-025, items 3 and 6)
+
+Two decisions Ian took on 24 Dec 2026 (approval AP-025), in migration `0056_controls_2.sql`. Both were listed for him in "The ledger guard" (23 Dec) and its review.
+
+### Item 6: payroll liabilities, stock and goods received not invoiced
+
+- A manual journal that touches what payroll owes (2120 PAYE, 2125 NSSF, 2127 the pension scheme, 2130 SHIF, 2135 housing levy, 2140 NITA, 2145 HELB, 2150 net pay), stock (1200) or goods received not invoiced (2005) now always waits for a second person, whatever its size, like one that touches the bank. The company's owner still posts alone. This closes L4 of the review of pull request 59.
+- In the API (`SECOND_PERSON_ACCOUNTS` in `services/reports.ts`; the account list marks them as needing a second person) and in the database (`journal_second_person_accounts()`, read by `journal_rule_journal`). A test compares the two lists.
+- **Not added to `journal_control_accounts()`.** That list also keeps every other kind of entry away from control accounts, and stock and payroll post to these accounts every day. So they are a list of their own that only the manual journal's rule reads.
+- **`journal_rule_journal` is re-created in 0056**, whole, with the one condition added. 0029a asks later migrations not to re-create a rule; this is the same part changing its own rule, and nothing else in it differs.
+- **Not covered:** an inventory account a company adds beside 1200 for some of its items. Stock lets an item name its own inventory account, and only 1200 is on the list. Under Still to do.
+
+### Item 3: "Everything in petty cash" is gone
+
+- `pettycash:admin` did one thing, setting the voucher limit alone. Since 0029a that limit is co-signed, so the grant only stood for "every other petty cash action".
+- It is no longer offered on Settings › Roles and can't be given through the API.
+- **Roles that held it lose nothing.** 0056 gives each such role the four plain grants (see, write, change, approve) where it lacks them, then takes `admin` away. Nobody can do less or more than before. Tested on a database with three such roles.
+- **The standard Owner role keeps it.** That role holds every action of every area, and "holds everything" is read from that; taking one row out would make every company's Owner role read as incomplete. It is not shown as a choice anywhere.
+- The database refuses the grant for any other role from now on (`guard_petty_cash_admin_grant`).
+- A role given "Everything" and nothing else used to approve vouchers; it now holds `pettycash:approve` and `pettycash:create` in plain sight, so the Roles page shows the "writes and approves vouchers" warning for it, as it always applied.
+
+### Tests
+
+`test/controls-2.test.ts` (4): the two lists agree; each of the ten accounts, by the Accountant, in the API (waits) and by SQL as the app's role (refused), with the owner's own journal and the owner's approval still working; the grant off the page and refused by the API; the upgrade.
+
+### Not verified
+
+- Nothing was opened in a browser (one line of wording removed from the Roles page's list).
+- PostgreSQL itself: this part ran on the embedded database only. GitHub's CI had no minutes when it was pushed.
+
+### Still to do
+
+- Inventory accounts a company adds beside 1200 as accounts a journal can't touch alone.
