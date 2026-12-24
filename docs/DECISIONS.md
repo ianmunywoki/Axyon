@@ -2644,14 +2644,16 @@ Part 1 of Documents and signing (waves 2 and 3 design, section 5). Migration 005
 | Action | Needs |
 | --- | --- |
 | See payouts, disputes and the line on Money in | `payments:view` |
-| Record a payout by hand, and take back one's own | `banking:edit` and `payments:view` (Owner and Accountant) |
+| Record a payout by hand, and take back one's own | `payouts:create` and `payments:view` (Owner and Accountant) |
 | Approve or turn down one | `banking:approve` and `payments:view` (Owner), never whoever recorded it, but for the registered owner when nobody else could |
 | Say "it's the same payout", or close one that will never be booked, with a note | The same, never whoever recorded the payout it is compared with |
 | Say one Paystack never showed was looked into | The company's owner |
 | Choose where Paystack pays out | The company's owner |
 | Book what Paystack reported | System work only, with no person set |
 
-`banking:edit` and `banking:approve` are now checked, so the role editor offers both, and `banking:edit` leaves `RESERVED_GRANTS`. **Who gains something:** any role that already held `banking:edit` (the Accountant, and any role of a company's own that was given it) may now record a payout, which posts nothing by itself. Only the Owner role holds `banking:approve` until an owner gives it to another. Pull request 61 does the same for `create` and `edit`: when both are in, the list is `view`, `create`, `edit`, and only the words need joining.
+Recording has an action of its own, `payouts:create` (the review of the joins, M1; AP-026, least privilege). It was first `banking:edit`, which since pull request 61 also says how a bank's file is read and brings sight of bank statement lines (AP-025): a role made only to record payouts would have seen salaries. The Roles page calls it "Record a Paystack payout by hand", under Paystack payouts, and ticks `payments:view` with it. `banking:approve` is now checked, so the role editor offers it; only the Owner role holds it until an owner gives it to another.
+
+**Who starts with it.** Owner (every action of every area) and Accountant. In an existing company 0046 gives it to every role that held `banking:edit` with `payments:view`, which is who could do this work, and to nobody else; it takes nothing away. So the Accountant can do exactly what it could, and a role of a company's own that records payouts gains nothing else.
 
 ### What the database holds (each tested by SQL as the app's role)
 

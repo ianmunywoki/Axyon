@@ -598,7 +598,7 @@ export async function listPayouts(sql: Sql, deps: Deps, actor: Actor) {
       /** What a person decided about it. */
       word: p.word ? { kind: p.word, note: p.word_note, by: p.word_by ?? 'Someone who has left', on: p.word_on } : null,
       canApprove: p.state === 'waiting' && decides(p.created_by), approvesOwn: p.state === 'waiting' && p.created_by === actor.userId && alone,
-      canTakeBack: p.state === 'waiting' && p.created_by === actor.userId && actor.can('banking', 'edit'),
+      canTakeBack: p.state === 'waiting' && p.created_by === actor.userId && actor.can('payouts', 'create'),
       canSaySame: p.look && p.state === 'held' && !!p.differs && p.differs.every((d) => FORGIVABLE.includes(d)) && decides(p.like_created_by),
       canClose: p.look && decides(p.like_created_by),
       canSayLookedInto: p.unseen && p.word === null && actor.isOwner && approver,
@@ -610,8 +610,8 @@ export async function listPayouts(sql: Sql, deps: Deps, actor: Actor) {
     /** Paystack is asked every hour while online payments are on and its live keys are in. */
     asked: deps.onlinePayments && about[0]?.asked ? { at: about[0].asked, answeredAt: about[0].answered } : null,
     payoutAccount: about[0]?.account_id ? { id: about[0].account_id, name: about[0].account! } : null,
-    canRecord: actor.can('banking', 'edit'),
-    accounts: actor.can('banking', 'edit') ? accounts : [],
+    canRecord: actor.can('payouts', 'create'),
+    accounts: actor.can('payouts', 'create') ? accounts : [],
   };
 }
 
@@ -680,7 +680,7 @@ async function openDay(sql: Sql, date: string, newest: string, done: string) {
  * someone else to approve it (approvePayout). The same key sent again answers the first result.
  */
 export async function recordPayout(sql: Sql, deps: Deps, actor: Actor, input: Record<string, unknown>) {
-  assertCan(actor, 'banking', 'edit');
+  assertCan(actor, 'payouts', 'create');
   assertCan(actor, 'payments', 'view');
   const date = assertDate(input.date, 'Date');
   const today = kenyaDate(deps.now());
@@ -804,7 +804,7 @@ export async function approvePayout(sql: Sql, deps: Deps, actor: Actor, id: stri
 
 /** Turn down a payout recorded by hand, or take back one's own. Nothing was in the books, so nothing leaves them. */
 export async function declinePayout(sql: Sql, actor: Actor, id: string, input: Record<string, unknown>) {
-  if (!actor.can('banking', 'approve')) assertCan(actor, 'banking', 'edit');
+  if (!actor.can('banking', 'approve')) assertCan(actor, 'payouts', 'create');
   const note = noteOf(input);
   const p = await waitingPayout(sql, actor, id);
   const own = p.created_by === actor.userId;

@@ -7,6 +7,9 @@ export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals'
   // Seeing bank and M-Pesa statements and their lines (migration 0044a): apart from `banking`, because a
   // line can show a salary or who paid (AP-025). Importing and mapping need it as well as `banking`.
   'statements',
+  // Recording a Paystack payout by hand (migration 0046): apart from `banking`, whose "edit" comes with
+  // sight of statement lines, which this work doesn't need (AP-026, least privilege).
+  'payouts',
   // Goods and stock, and purchase orders (migration 0028). Live only once the company holds goods.
   'inventory', 'purchasing',
   // Fixed assets, equipment and vehicles (migration 0029).
@@ -58,6 +61,8 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       // in, and saying how a bank's file is read (matching lines comes with its part). Marking a period as checked against the bank (approve)
       // stays with the owner, and so does adding or changing a money account.
       ['banking', 'view'], ['banking', 'create'], ['banking', 'edit'], ['statements', 'view'],
+      // Recording a Paystack payout by hand; someone else approves it.
+      ['payouts', 'create'],
       // Stock and purchase orders, to see what the books hold (17 Dec 2026, brief W1-D).
       ['inventory', 'view'], ['purchasing', 'view'],
       // The asset register: capitalising, depreciation and asking to dispose. Approving a disposal stays with the owner.
@@ -129,10 +134,11 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   settings: ['edit'],
   users: ['view', 'create', 'edit', 'delete'],
   controls: ['edit', 'approve'],
-  // Create: importing statements; edit: how a bank's file is read, withdrawing one (G2-10), and recording a Paystack
-  // payout by hand; approve: approving a payout someone else recorded (G2-04). Checking against the bank comes with G2-14.
+  // Create: importing statements; edit: how a bank's file is read, and withdrawing one (G2-10); approve: approving
+  // a Paystack payout someone else recorded (G2-04). Checking against the bank comes with G2-14.
   banking: ['view', 'create', 'edit', 'approve'],
   statements: ['view'],
+  payouts: ['create'],
   inventory: ['view', 'create', 'edit', 'approve'],
   purchasing: ['view', 'create', 'approve'],
   assets: ['view', 'create', 'edit', 'approve'],
@@ -144,7 +150,7 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
 };
 
 /** Grants that open nothing without another one, from a different area. The role editor ticks it too. */
-export const GRANT_NEEDS: Record<string, string> = { 'banking:create': 'statements:view', 'banking:edit': 'statements:view' };
+export const GRANT_NEEDS: Record<string, string> = { 'banking:create': 'statements:view', 'banking:edit': 'statements:view', 'payouts:create': 'payments:view' };
 
 /** Held by standard roles but checked nowhere yet. Kept as they are when the owner edits a role. */
 export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'];
@@ -168,7 +174,7 @@ export const DUTY_CONFLICTS: { id: string; needs: string[]; level: 'stopped' | '
   { id: 'order-and-receive', needs: ['purchasing:create', 'inventory:create'], level: 'watch', words: 'Orders goods and records them as received.' },
   { id: 'dispose-own-assets', needs: ['assets:edit', 'assets:approve'], level: 'stopped', words: 'Asks to sell or write off assets and approves it. Axyon stops anyone approving their own.' },
   { id: 'publish-own-articles', needs: ['desk:edit', 'desk:approve'], level: 'watch', words: 'Writes help articles and publishes them to clients.' },
-  { id: 'approve-own-payouts', needs: ['banking:edit', 'banking:approve'], level: 'stopped', words: 'Records Paystack payouts by hand and approves them. Axyon stops anyone approving their own.' },
+  { id: 'approve-own-payouts', needs: ['payouts:create', 'banking:approve'], level: 'stopped', words: 'Records Paystack payouts by hand and approves them. Axyon stops anyone approving their own.' },
   { id: 'prepare-and-sign', needs: ['documents:create', 'documents:approve'], level: 'watch', words: 'Prepares contracts and signs them for the company.' },
   { id: 'manage-people', needs: ['users:edit'], level: 'privileged', words: 'Changes who can do what: give it to as few people as possible.' },
   { id: 'invite-people', needs: ['users:create'], level: 'privileged', words: 'Brings new people into the company.' },
