@@ -64,6 +64,10 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
     more = Math.max(more, same.length - LISTED);
     return same.length ? closest(same, r.day, Infinity, LISTED) : closest(all, r.day, Infinity, LISTED, usable);
   };
+  // What the line's own columns point at, even when another line has proved that entry by now: this line
+  // still carries its reference, so what is left over is not proved by the other one.
+  const owned = r.refs.filter((ref) => isProof(ref) && !isTypedNumber(ref, p)
+    && p.booksByRef.get(ref.value)?.some((i) => i.refs.some((x) => x.scope === ref.scope && x.value === ref.value))).map((ref) => ref.value);
   for (const ref of r.refs) {
     for (const item of holding(ref.value)) {
       if (usable(item) && item.refs.some((x) => x.scope === ref.scope && x.value === ref.value) && !hits.get(item)?.proof) {
@@ -128,7 +132,8 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
       if (days > window) hold(d, { code: 'outside_window', days });
     }
     // Another movement's own reference stands beside this one. What the payer typed does not count against the bank's column.
-    const another = [...hits.values()].some((h) => h.value !== hit.value && h.proof && !h.typed && (hit.where !== 'column' || h.where === 'column') && !item.refs.some((x) => x.value === h.value));
+    const another = [...hits.values()].some((h) => h.value !== hit.value && h.proof && !h.typed && (hit.where !== 'column' || h.where === 'column') && !item.refs.some((x) => x.value === h.value))
+      || owned.some((v) => v !== hit.value && !item.refs.some((x) => x.value === v));
     if (another) doubt(d, { code: 'text_says_otherwise' });
     if (hit.where !== 'column') {
       const seen = item.refs.filter((x) => x.value === hit.value).flatMap((x) => p.matchedByRef.get(`${x.scope}\n${x.value}`) ?? [])

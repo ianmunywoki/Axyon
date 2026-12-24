@@ -581,6 +581,12 @@ describe('a whole statement at once', () => {
     const r = suggestForAll([line({ id: 'a' }), line({ id: 'b', references: bk('FT26344ABC12') })], ctx);
     expect(r.map((x) => [x.lineId, x.level, x.suggestions[0]?.key])).toEqual([['a', 'likely', 'invoice:i0041'], ['b', 'certain', 'entry:e1']]);
   });
+  // Fix check N3: once a had proved e1, b was asked again without it, and its first reference was forgotten.
+  it('remembers a second reference whose entry another line has proved', () => {
+    const c = { accounts, entries: [entry('e1', { references: bk('FT11111111') }), entry('e2', { references: bk('FT22222222') })] };
+    const r = suggestForAll([line({ id: 'a', references: bk('FT11111111') }), line({ id: 'b', references: [...bk('FT11111111'), ...bk('FT22222222')] })], c);
+    expect(r.map((x) => [x.level, x.suggestions[0]?.key])).toEqual([['certain', 'entry:e1'], ['strong', 'entry:e2']]);
+  });
   it('does not make two payments of one invoice one click each', () => {
     const r = suggestForAll(['a', 'b'].map((id) => line({ id, description: 'INV-2026-0041' })), { accounts, invoices: [inv('0041')] });
     expect(r.map((x) => x.level)).toEqual(['possible', 'possible']);
@@ -758,6 +764,13 @@ describe('Certain: every near miss of every condition', () => {
     w.l.references = w.l.references?.map((x) => ({ ...x, value: v }));
     w.e.references = [{ ...was, value: v }];
   };
+  // Both references held, and the first entry proved by a line of its own.
+  const second: Break = ['a second reference, whose entry another line proves', (w) => {
+    const theirs = bk('FT99999999');
+    w.ctx.entries.push({ ...w.e, id: 'e8', references: theirs });
+    w.l.references = [...(w.l.references ?? []), ...theirs];
+    w.more.push(line({ id: 'theirs', moneyAccountId: 'bank', currency: 'KES', amount: w.e.amount, date: w.e.date, references: theirs }));
+  }];
   const typed: Break[] = [
     ['the reference is an invoice number', retyped(() => `INV-2026-${digits(4)}`)],
     ['the reference is a phone number', retyped(() => `07${digits(8)}`)],
@@ -821,10 +834,10 @@ describe('Certain: every near miss of every condition', () => {
     return { l, e: entry('e9', { amount: net, date: l.date }), s, more: [], ctx: { entries: [], settlements: [s], invoices: [], mirrorLines: [], matchedLines: [], memory: [] } };
   };
   const ways: [string, () => World, Break[]][] = [
-    ['an M-Pesa code in its column', reference('TLA1B2C3D4', 'mpesa', 'column'), [...always, ...byReference, ...typed]],
-    ['a bank reference in its column', reference('FT26344ABC12', 'bank:bank', 'column'), [...always, ...byReference, ...typed, ...text.slice(-1)]],
-    ['an M-Pesa code in the text', reference('TLA1B2C3D4', 'mpesa', 'text'), [linked, ...always, ...byReference, ...typed, ...text, ...strangers]],
-    ['our Paystack reference in the text', reference('AXPTEST1234', 'paystack', 'text'), [linked, ...always, ...byReference, ...typed, ...text, ...strangers]],
+    ['an M-Pesa code in its column', reference('TLA1B2C3D4', 'mpesa', 'column'), [second, ...always, ...byReference, ...typed]],
+    ['a bank reference in its column', reference('FT26344ABC12', 'bank:bank', 'column'), [second, ...always, ...byReference, ...typed, ...text.slice(-1)]],
+    ['an M-Pesa code in the text', reference('TLA1B2C3D4', 'mpesa', 'text'), [second, linked, ...always, ...byReference, ...typed, ...text, ...strangers]],
+    ['our Paystack reference in the text', reference('AXPTEST1234', 'paystack', 'text'), [second, linked, ...always, ...byReference, ...typed, ...text, ...strangers]],
     ['a payout that says Paystack', paidOut('PAYSTACK PAYOUT'), [...always, ...settlement, ...text]],
     ['a payout that says nothing', paidOut('EFT CREDIT'), [...always, ...settlement, ...silent, ...text, ...strangers]],
   ];
@@ -836,7 +849,7 @@ describe('Certain: every near miss of every condition', () => {
     const attempt = (chosen: Break[]) => {
       const w = make();
       for (const [, how] of [...chosen].sort((a, b) => last(a) - last(b))) how(w);
-      if (answer(w).some((r) => r.level === 'certain')) wrong.add(chosen.map(([name]) => name).join(' + '));
+      if (answer(w).some((r) => r.level === 'certain' && r.lineId !== 'theirs')) wrong.add(chosen.map(([name]) => name).join(' + '));
     };
     for (const one of breaks) for (let i = 0; i < 12; i++) attempt([one]);
     expect([...wrong]).toEqual([]);
