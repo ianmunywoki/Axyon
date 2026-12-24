@@ -1,7 +1,7 @@
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
-import { COLUMN, NEWEST, parentFor, rowsWhere, type Attachment, type KeepKind } from './attachments.js';
+import { COLUMN, foldersOn, NEWEST, parentFor, rowsWhere, type Attachment, type KeepKind } from './attachments.js';
 import { audit } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { assertDate, isUuid, kenyaDate } from './validate.js';
@@ -143,7 +143,16 @@ export async function fileDetails(sql: Sql, actor: Actor, id: string) {
   const file = await fileFor(sql, actor, id);
   const versions = await rowsWhere(sql, actor, `a.company_id = $2::uuid and a.version_of = (select version_of from attachments where id = $1::uuid) and a.deleted_at is null`, [id, actor.companyId]);
   versions.sort((a, b) => b.version - a.version);
-  return { file: versions[0]!, versions, opens: file.canSeeOpens ? await opensOf(sql, actor, id) : null, canKeep: actor.can('documents', 'admin') };
+  const newest = versions[0]!;
+  // What this person may do with it here, so a page never offers what would be refused.
+  const parent = newest.direct ? await parentFor(sql, actor, newest.from.type, newest.from.id) : null;
+  return {
+    file: newest, versions,
+    opens: file.canSeeOpens ? await opensOf(sql, actor, id) : null,
+    canKeep: actor.can('documents', 'admin'),
+    canVersion: Boolean(parent?.canAdd) && (file.canSeeOpens || versions.at(-1)!.addedBy.id === actor.userId),
+    folders: parent ? (await foldersOn(sql, actor, parent)).folders : [],
+  };
 }
 
 /** Who opened a file, any version of it, latest first: on how many days, when last, and which version then. */

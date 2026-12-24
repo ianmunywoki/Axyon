@@ -1,0 +1,178 @@
+'use client';
+
+import { LockKeyhole, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import '@/app/documents.css';
+import { AttachButton } from '@/components/Attachments';
+import { ErrorNote } from '@/components/ErrorNote';
+import { FileViewer } from '@/components/FileViewer';
+import { api } from '@/lib/api';
+import { fileUrl, formatSize, formatWhen, KIND_LABEL, prepareFile, problemText, uploadFile, viewable, type Attachment, type KeepKind } from '@/lib/attachments';
+import { folderPath, KEEP_CHOICE, keepSentence, type FileDetails as Details } from '@/lib/documents';
+import { useApi } from '@/lib/useApi';
+
+/**
+ * One file: its versions, with a button for a new one; the folder it is in; how long it is kept; and, for
+ * whoever edits its record, who opened it. Each part shows only what this person may do.
+ */
+export function FileDetails({ companyId, id, onClose, onChange }: { companyId: string; id: string; onClose: () => void; onChange: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const base = `/v1/companies/${companyId}/attachments/${id}`;
+  const { data, error, reload } = useApi<Details>(base);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [viewing, setViewing] = useState<Attachment | null>(null);
+  useEffect(() => { ref.current?.showModal(); }, []);
+  const file = data?.file;
+
+  async function act(work: () => Promise<unknown>) {
+    setProblem(null);
+    try {
+      await work();
+      reload();
+      onChange();
+      return true;
+    } catch (err) {
+      setProblem(problemText(err));
+      return false;
+    }
+  }
+  async function addVersion(files: File[]) {
+    if (!file || !files[0]) return;
+    setProgress(0);
+    await act(async () => {
+      const ready = await prepareFile(files[0]!);
+      await uploadFile(companyId, { on: file.from.type as 'client', id: file.from.id ?? '', versionOf: file.id }, ready, setProgress).done;
+    });
+    setProgress(null);
+  }
+
+  return (
+    <dialog ref={ref} className="dialog dialog-wide" aria-labelledby="fd-t" onClose={(e) => { if (e.target === ref.current) onClose(); }}>
+      <div className="dialog-body file-details">
+        <div className="row-between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap', gap: 12 }}>
+          <div style={{ minWidth: 0 }}>
+            <h2 className="heading" id="fd-t">{file?.name ?? 'File'}</h2>
+            {file && <p className="small muted" style={{ margin: '4px 0 0' }}>{KIND_LABEL[file.kind]} · {formatSize(file.size)} · added by {file.addedBy.name}, {formatWhen(file.addedAt)}</p>}
+          </div>
+          <button type="button" className="btn btn-sm btn-icon" onClick={() => ref.current?.close()} aria-label="Close"><X size={16} aria-hidden /></button>
+        </div>
+        <ErrorNote message={problem ?? error} />
+        {!data && !error && <p className="small muted" style={{ margin: 0 }}>Loading…</p>}
+        {data && file && (
+          <>
+            {(file.direct || data.versions.length > 1) && (
+              <section aria-labelledby="fd-v">
+                <div className="row-between">
+                  <h3 id="fd-v">{data.versions.length === 1 ? 'Versions' : `${data.versions.length} versions`}</h3>
+                  {data.canVersion && <AttachButton label={progress === null ? 'Add a new version' : `Adding… ${Math.round(progress * 100)}%`} disabled={progress !== null} onFiles={(f) => void addVersion(f)} />}
+                </div>
+                <ul className="detail-list">
+                  {data.versions.map((v, i) => (
+                    <li key={v.id}>
+                      <span className="what">
+                        {viewable(v) ? <button type="button" className="link-btn" onClick={() => setViewing(v)}>{v.name}</button> : <a href={fileUrl(companyId, v.id)} download={v.name}>{v.name}</a>}
+                        <span className="small muted">Version {v.version}{i === 0 && data.versions.length > 1 ? ', the one shown' : ''} · {formatSize(v.size)} · {v.addedBy.name}</span>
+                      </span>
+                      <span className="when">{formatWhen(v.addedAt)}</span>
+                    </li>
+                  ))}
+                </ul>
+                {data.canVersion && data.versions.length === 1 && <p className="small muted" style={{ margin: 0 }}>A new version takes this one’s place in the list. This one stays here.</p>}
+              </section>
+            )}
+
+            {file.canMove && data.folders.length > 0 && (
+              <section aria-labelledby="fd-f">
+                <h3 id="fd-f">Folder</h3>
+                <select className="select" aria-labelledby="fd-f" value={file.folderId ?? ''} onChange={(e) => void act(() => api(`${base}/folder`, { method: 'PUT', body: { folderId: e.target.value || null } }))}>
+                  <option value="">Not in a folder</option>
+                  {data.folders.map((f) => ({ id: f.id, path: folderPath(data.folders, f.id) })).sort((a, b) => a.path.localeCompare(b.path)).map((f) => <option key={f.id} value={f.id}>{f.path}</option>)}
+                </select>
+              </section>
+            )}
+
+            <Keeping file={file} canKeep={data.canKeep} act={act} base={base} />
+
+            {data.opens && (
+              <section aria-labelledby="fd-o">
+                <h3 id="fd-o">Opened by</h3>
+                {data.opens.length === 0 ? <p className="small muted" style={{ margin: 0 }}>{file.kind === 'image' ? 'Nobody has downloaded it yet. Looking at a picture isn’t counted.' : 'Nobody has opened it yet.'}</p> : (
+                  <ul className="detail-list">
+                    {data.opens.map((o) => (
+                      <li key={o.id}>
+                        <span className="what"><b style={{ fontWeight: 500 }}>{o.name}</b><span className="small muted">{o.days === 1 ? 'On one day' : `On ${o.days} days`}{data.versions.length > 1 ? `, last version ${o.version}` : ''}</span></span>
+                        <span className="when">{formatWhen(o.lastAt)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+          </>
+        )}
+      </div>
+      {viewing && <FileViewer companyId={companyId} files={[viewing]} index={0} onIndex={() => undefined} onClose={() => { setViewing(null); reload(); }} />}
+    </dialog>
+  );
+}
+
+/** How long the file is kept, for everyone; and for documents:admin, what kind of file it is, and holds. */
+function Keeping({ file, canKeep, act, base }: { file: Attachment; canKeep: boolean; act: (work: () => Promise<unknown>) => Promise<boolean>; base: string }) {
+  const taxed = file.from.type === 'invoice' || file.from.type === 'bill';
+  const [form, setForm] = useState<'kind' | 'hold' | null>(null);
+  const [kind, setKind] = useState<KeepKind>(file.keep.kind);
+  const [endsOn, setEndsOn] = useState('');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const byEnd = kind === 'contract' || kind === 'hr';
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    const ok = await act(() => (form === 'hold'
+      ? api(`${base}/hold`, { method: 'PUT', body: { on: !file.keep.hold, reason } })
+      : api(`${base}/keeping`, { method: 'PUT', body: { kind, ...(byEnd && endsOn ? { endsOn } : {}) } })));
+    setBusy(false);
+    if (ok) { setForm(null); setReason(''); setEndsOn(''); }
+  };
+  return (
+    <section aria-labelledby="fd-k">
+      <h3 id="fd-k">How long it is kept</h3>
+      <p className="small" style={{ margin: 0, display: 'flex', gap: 8 }}>
+        {file.keep.kept && <LockKeyhole size={15} aria-hidden style={{ flex: 'none', marginTop: 2 }} />}<span>{keepSentence(file.keep)}</span>
+      </p>
+      {canKeep && !form && (
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          {!taxed && <button type="button" className="btn btn-sm" onClick={() => { setKind(file.keep.kind); setForm('kind'); }}>{file.keep.kind === 'contract' || file.keep.kind === 'hr' ? 'Say when it ends' : 'Say what it is'}</button>}
+          <button type="button" className="btn btn-sm" onClick={() => setForm('hold')}>{file.keep.hold ? 'Lift the hold' : 'Put on hold'}</button>
+        </div>
+      )}
+      {form && (
+        <form className="stack" style={{ gap: 10 }} onSubmit={(e) => void save(e)}>
+          {form === 'kind' ? (
+            <>
+              <div className="detail-row">
+                <label className="field"><span className="label">What it is</span>
+                  <select className="select" value={kind} onChange={(e) => setKind(e.target.value as KeepKind)}>
+                    {(Object.keys(KEEP_CHOICE) as KeepKind[]).map((k) => <option key={k} value={k}>{KEEP_CHOICE[k]}</option>)}
+                  </select>
+                </label>
+                {byEnd && <label className="field"><span className="label">{kind === 'hr' ? 'The day they leave' : 'The day it ends'}</span><input className="input" type="date" value={endsOn} onChange={(e) => setEndsOn(e.target.value)} /></label>}
+              </div>
+              <p className="small muted" style={{ margin: 0 }}>{byEnd ? 'Leave the date empty if you don’t know it yet: the file is kept until you do. ' : ''}A date can be made later afterwards, never earlier.</p>
+            </>
+          ) : (
+            <label className="field"><span className="label">{file.keep.hold ? 'Why the hold can be lifted' : 'Why it must stay'}</span>
+              <input className="input" maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={file.keep.hold ? 'Such as: the dispute is settled' : 'Such as: a dispute, or an audit'} />
+              <span className="hint">Kept in the record of who did what.</span>
+            </label>
+          )}
+          <div className="row" style={{ gap: 8 }}>
+            <button className="btn btn-sm btn-primary" disabled={busy || (form === 'hold' && !reason.trim())}>{form === 'kind' ? 'Save' : file.keep.hold ? 'Lift the hold' : 'Put on hold'}</button>
+            <button type="button" className="btn btn-sm" onClick={() => setForm(null)}>Cancel</button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}

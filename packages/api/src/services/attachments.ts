@@ -404,11 +404,14 @@ export async function listAttachments(sql: Sql, actor: Actor, q: { on?: unknown;
   const where = nested[parent.type] ?? `a.${COLUMN[parent.type]} = $1::${parent.type === 'library' ? 'boolean' : 'uuid'}`;
   const files = await rowsWhere(sql, actor, `${where} and not a.draft and a.deleted_at is null and ${NEWEST}`, [parent.id]);
   const drafts = !TAKES_DRAFTS.includes(parent.type) ? [] : await rowsWhere(sql, actor, `a.${COLUMN[parent.type]} = $1::uuid and a.draft and a.deleted_at is null and a.uploaded_by = $2::uuid`, [parent.id, actor.userId], MAX_FILES_PER_POST * 4);
-  return { files, drafts, canAdd: parent.canAdd, ...(await foldersOn(sql, actor, parent)), maxBytes: MAX_FILE_BYTES, maxPerPost: MAX_FILES_PER_POST };
+  // Files here are tax records, which nobody can remove for this many years: said before one is added.
+  const taxed = parent.type === 'invoice' || parent.type === 'bill';
+  const { rows: [tax] } = taxed ? await sql.query<{ y: number }>(`select retention_years($1::uuid, 'tax_record') as y`, [actor.companyId]) : { rows: [] };
+  return { files, drafts, canAdd: parent.canAdd, keptYears: tax ? Number(tax.y) : null, ...(await foldersOn(sql, actor, parent)), maxBytes: MAX_FILE_BYTES, maxPerPost: MAX_FILES_PER_POST };
 }
 
 /** The folders on a record, and whether this person may make one there: whoever may add files; in the library, documents:edit. */
-async function foldersOn(sql: Sql, actor: Actor, parent: { type: ParentType; id: string | true; canAdd: boolean }) {
+export async function foldersOn(sql: Sql, actor: Actor, parent: { type: ParentType; id: string | true; canAdd: boolean }) {
   const canAddFolder = parent.type === 'library' ? actor.can('documents', 'edit') : parent.canAdd && parent.type !== 'ticket_message';
   if (parent.type === 'ticket_message') return { folders: [], canAddFolder };
   const { rows } = await sql.query<{ id: string; name: string; parent_id: string | null; created_by: string; can_edit: boolean }>(
