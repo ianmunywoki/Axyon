@@ -119,7 +119,8 @@ export function tabsOf(name, can) {
     'Help desk': ['helpDesk', 'helpArticles', 'savedReplies'],
     Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsMoneyAccounts', 'settingsCurrencies', 'settingsPayments', 'settingsEtims', 'settingsEmail', 'settingsDesk'],
   }[name];
-  return keys?.filter((k) => open(k, can)).map((k) => PAGES[k].path);
+  // Only the owner is shown Currencies while the company has no dollars, and the sample companies have none (settings/layout.tsx).
+  return keys?.filter((k) => open(k, can) && (k !== 'settingsCurrencies' || can('roles:edit'))).map((k) => PAGES[k].path);
 }
 
 export const moduleOf = (path) => {
