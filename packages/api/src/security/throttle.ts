@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ApiError } from '../errors.js';
+import { busy } from '../errors.js';
 import type { ClientAddress } from './client-address.js';
 import { DEFAULT_PASSWORD_THREADS } from './password-pool.js';
 
@@ -99,10 +99,13 @@ export interface SignInThrottle {
   stepUpTriedBy(sessionId: string): boolean;
   /**
    * Take one of the process's password-check slots for this client; returns its release, or null when
-   * its network has its share or no place is left for it. `signedIn`: a fully signed-in person asks.
+   * its network has its share or no place is left for it. `trusted`: someone fully
+   * signed in asks, whose company is no newcomer (mayKeepPlaces in services/auth.ts).
    */
-  passwordCheckSlot(client: ClientAddress, signedIn?: boolean): (() => void) | null;
-  /** Someone fully signed in made a request from here: its network may use the kept places. */
+  passwordCheckSlot(client: ClientAddress, trusted?: boolean): (() => void) | null;
+  /** Its network was noted in the last hour (or never can be), so there is nothing to look up. */
+  notedLately(client: ClientAddress): boolean;
+  /** Someone fully signed in, whose company is no newcomer, made a request from here: its network may use the kept places. */
   signedInFrom(client: ClientAddress): void;
   /** How many counts are kept (for tests and monitoring). */
   size(): number;
@@ -178,6 +181,8 @@ export function signInThrottle(now: () => Date, limits: SignInLimits = DEFAULT_S
     };
   }
 
+  const notedLately = (client: ClientAddress) => !client.distinct || now().getTime() - (known.get(client.network) ?? -Infinity) < 3_600_000;
+
   return {
     begin(client, email) {
       const account = `e:${client.key}:${emailKey(email)}`;
@@ -197,8 +202,8 @@ export function signInThrottle(now: () => Date, limits: SignInLimits = DEFAULT_S
     stepUpTriedBy(sessionId) {
       return (live(`s:${sessionId}`, now().getTime())?.n ?? 0) > 0;
     },
-    passwordCheckSlot(client, signedIn = false) {
-      const isKnown = signedIn || (client.distinct && now().getTime() - (known.get(client.network) ?? -Infinity) < KNOWN_FOR_MS);
+    passwordCheckSlot(client, trusted = false) {
+      const isKnown = trusted || (client.distinct && now().getTime() - (known.get(client.network) ?? -Infinity) < KNOWN_FOR_MS);
       if (checksInFlight >= (isKnown ? limits.passwordChecksInFlight : open)) return null;
       // An address that can't tell clients apart gets no share of its own: that would be a limit on everyone.
       const network = client.distinct ? client.network : null;
@@ -217,11 +222,11 @@ export function signInThrottle(now: () => Date, limits: SignInLimits = DEFAULT_S
         else checksFrom.delete(network);
       };
     },
+    notedLately,
     signedInFrom(client) {
-      if (!client.distinct) return;
+      // Written down at most once an hour.
+      if (notedLately(client)) return;
       const t = now().getTime();
-      // Called on every signed-in request: written down at most once an hour.
-      if (t - (known.get(client.network) ?? -Infinity) < 3_600_000) return;
       known.delete(client.network);
       if (known.size >= KNOWN_NETWORKS) known.delete(known.keys().next().value!);
       known.set(client.network, t);
@@ -235,8 +240,8 @@ export function signInThrottle(now: () => Date, limits: SignInLimits = DEFAULT_S
  * "busy" when there is none for this client. Asked before anything is looked up, so the answer is the
  * same whatever email was typed. Call the result when the work is done.
  */
-export function takePasswordCheckSlot(throttle: SignInThrottle, client: ClientAddress, signedIn = false): () => void {
-  const release = throttle.passwordCheckSlot(client, signedIn);
-  if (!release) throw new ApiError(503, 'BUSY', 'Axyon is busy checking other sign-ins. Wait a few seconds and try again.');
+export function takePasswordCheckSlot(throttle: SignInThrottle, client: ClientAddress, trusted = false): () => void {
+  const release = throttle.passwordCheckSlot(client, trusted);
+  if (!release) throw busy();
   return release;
 }
