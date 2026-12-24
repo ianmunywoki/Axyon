@@ -35,6 +35,7 @@ import { registerRoleRoutes } from './routes/roles.js';
 import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
 import { registerEtimsRoutes } from './routes/etims.js';
 import { registerBankingRoutes } from './routes/banking.js';
+import { registerFxRoutes } from './routes/fx.js';
 import { registerStatementRoutes } from './routes/statements.js';
 import { registerStockRoutes } from './routes/stock.js';
 import { registerAssetRoutes } from './routes/assets.js';
@@ -273,6 +274,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     // The database's own brand-control check (see migrations/0004) refused the change.
     if (pgCode(err) === '42501') {
       return reply.status(403).send({ error: { code: 'FORBIDDEN', message: 'Your role does not allow this' } });
+    }
+    // The currency rules (0059) refused it, past what the service asks first: a race, or a new way in.
+    if (pgCode(err) === 'P0059') {
+      return reply.status(422).send({ error: { code: 'CURRENCY_RULE', message: 'That doesn’t fit the rules for foreign money. Nothing was recorded. Open the page again and check it.' } });
     }
     const status = (err as { statusCode?: number }).statusCode;
     if (status === 413) {
@@ -948,6 +953,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   // eTIMS through KRA (routes/etims.ts).
   registerEtimsRoutes(app, deps, inCompany);
   registerBankingRoutes(app, deps, inCompany);
+  registerFxRoutes(app, deps, inCompany, (req, family, limit) =>
+    limiter.allow(`${family}:${fullSession(req).userId}:${companyKey((req.params as { companyId: string }).companyId)}`, limit));
   registerStatementRoutes(app, deps, inCompany, (req, family, limit) =>
     limiter.allow(`${family}:${fullSession(req).userId}:${companyKey((req.params as { companyId: string }).companyId)}`, limit));
   registerStockRoutes(app, deps, inCompany);

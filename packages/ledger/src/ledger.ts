@@ -1,6 +1,7 @@
 import { LedgerError } from './errors.js';
+import { MAX_FOREIGN } from './fx.js';
 import { assertMinor, sum, type Minor } from './money.js';
-import type { Account, DimensionKey, Dimensions, EntryInput, PostedEntry, PostedLine } from './types.js';
+import type { Account, DimensionKey, Dimensions, EntryInput, ForeignAmount, PostedEntry, PostedLine } from './types.js';
 
 export interface LedgerOptions {
   companyId: string;
@@ -25,6 +26,18 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 function assertDate(value: string, label = 'date'): void {
   if (!ISO_DATE.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) {
     throw new LedgerError('INVALID_DATE', `${label} must be an ISO date (YYYY-MM-DD), got "${value}"`);
+  }
+}
+
+/** A foreign account's line says how much of that currency it moves; a KES account's never does. Asked only of accounts given a currency. */
+function assertForeign(account: Account, fx: ForeignAmount | undefined, line: number): void {
+  if (fx) assertMinor(fx.amount, `line ${line} foreign amount`);
+  if (fx && (fx.amount < 0 || fx.amount > MAX_FOREIGN)) throw new LedgerError('INVALID_AMOUNT', `Line ${line}: that foreign amount can't be used`);
+  if (account.currency === undefined) return;
+  if (account.currency === 'KES' ? fx !== undefined : fx?.currency !== account.currency) {
+    throw new LedgerError('FOREIGN_AMOUNT', account.currency === 'KES'
+      ? `Line ${line}: ${account.code} ${account.name} holds shillings only`
+      : `Line ${line}: ${account.code} ${account.name} holds ${account.currency}, so the line needs its ${account.currency} amount`);
   }
 }
 
@@ -164,6 +177,7 @@ export class Ledger {
         debit: l.credit,
         credit: l.debit,
         dimensions: l.dimensions,
+        ...(l.fx ? { fx: l.fx } : {}),
       })),
     };
     const lines = this.validate(input);
@@ -227,7 +241,8 @@ export class Ledger {
       if ((debit > 0) === (credit > 0)) {
         throw new LedgerError('INVALID_LINE', `Line ${i + 1}: enter either a debit or a credit`);
       }
-      return { account: account.code, debit, credit, dimensions: { ...(line.dimensions ?? {}) }, ...(line.memo ? { memo: line.memo } : {}) };
+      assertForeign(account, line.fx, i + 1);
+      return { account: account.code, debit, credit, dimensions: { ...(line.dimensions ?? {}) }, ...(line.memo ? { memo: line.memo } : {}), ...(line.fx ? { fx: { ...line.fx } } : {}) };
     });
 
     const debits = sum(lines.map((l) => l.debit));

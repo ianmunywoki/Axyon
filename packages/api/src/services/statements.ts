@@ -6,6 +6,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, notFound, tooMany, unprocessable } from '../errors.js';
 import { audit, lockCompany } from './books.js';
+import { accountIsUsd } from './fx.js';
 import type { MoneyKind } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
 import { isUuid, kenyaDate } from './validate.js';
@@ -33,13 +34,16 @@ const rowsWord = (n: number) => `${n.toLocaleString('en-GB')} ${n === 1 ? 'line'
 // -------------------------------------------------------------- accounts
 
 interface Account { id: string; kind: MoneyKind; name: string; lastFour: string | null; archived: boolean }
+interface AccountRow { id: string; kind: MoneyKind; name: string; last_four: string | null; archived: boolean; currency: string }
 
 async function accountFor(sql: Sql, id: string): Promise<Account> {
   if (!isUuid(id)) throw notFound('That account');
-  const { rows } = await sql.query<{ id: string; kind: MoneyKind; name: string; last_four: string | null; archived: boolean }>(
-    `select id, kind, name, last_four, archived_at is not null as archived from money_accounts where id = $1::uuid`, [id]);
+  const { rows } = await sql.query<AccountRow>(
+    `select id, kind, name, last_four, archived_at is not null as archived, currency from money_accounts where id = $1::uuid`, [id]);
   const r = rows[0];
   if (!r) throw notFound('That account');
+  // Statement amounts are shillings until G2-16; the database refuses the first step too (0059).
+  if (r.currency !== 'KES') throw accountIsUsd(r.name);
   return { id: r.id, kind: r.kind, name: r.name, lastFour: r.last_four, archived: r.archived };
 }
 
@@ -453,7 +457,7 @@ export async function listStatements(sql: Sql, deps: Deps, actor: Actor) {
   assertCan(actor, 'statements', 'view');
   const { rows: accounts } = await sql.query<{ id: string; kind: MoneyKind; name: string; last_four: string | null; archived: boolean; mapped: boolean }>(
     `select m.id, m.kind, m.name, m.last_four, m.archived_at is not null as archived, exists (select 1 from statement_profiles p where p.money_account_id = m.id) as mapped
-       from money_accounts m where m.kind <> 'paystack' order by m.archived_at is not null, m.ledger_account`);
+       from money_accounts m where m.kind <> 'paystack' and m.currency = 'KES' order by m.archived_at is not null, m.ledger_account`);
   const { rows } = await sql.query<ImportRow>(`select ${IMPORT_COLUMNS} from ${IMPORT_FROM} order by i.last_date desc, i.imported_at desc, i.id limit 500`);
   const { rows: total } = await sql.query<{ n: number }>(`select count(*)::int as n from statement_imports`);
   // Only lines met more than once join two statements, so only those are read.

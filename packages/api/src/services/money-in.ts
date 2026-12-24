@@ -1,9 +1,9 @@
-import type { EntryInput, LineInput } from '@axyon/ledger';
+import type { EntryInput } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { addArrivalEvent, reverseReceiptAllocation } from './arrivals.js';
-import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
+import { audit, ledgerFor, lockCompany, mirrorLines, postEntry } from './books.js';
 import { addEvent, type ClientOnDocument } from './documents.js';
 import { lockedThrough } from './invoicing.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -217,29 +217,12 @@ export async function reversePayment(sql: Sql, deps: Deps, actor: Actor, id: str
     throw conflict(block.code, `${block.message} Nothing was changed.`);
   }
 
-  const { rows: lines } = await sql.query<{ account_code: string; debit_minor: string; credit_minor: string; division: string | null; client: string | null; project: string | null; service: string | null; person: string | null; cost_centre: string | null }>(
-    `select account_code, debit_minor::text as debit_minor, credit_minor::text as credit_minor, division, client, project, service, person, cost_centre
-       from journal_lines where entry_id = $1::uuid order by line_no`,
-    [r.journal_entry_id],
-  );
-  const mirror: LineInput[] = lines.map((l) => ({
-    account: l.account_code,
-    // The mirror image: what was debited is credited, and the other way round.
-    ...(Number(l.debit_minor) > 0 ? { credit: Number(l.debit_minor) } : { debit: Number(l.credit_minor) }),
-    dimensions: {
-      ...(l.division ? { division: l.division } : {}),
-      ...(l.client ? { client: l.client } : {}),
-      ...(l.project ? { project: l.project } : {}),
-      ...(l.service ? { service: l.service } : {}),
-      ...(l.person ? { person: l.person } : {}),
-      ...(l.cost_centre ? { costCentre: l.cost_centre } : {}),
-    },
-  }));
   const label = r.number ?? `${r.channel} ${r.reference ?? ''}`.trim();
   const entry: EntryInput = {
     date: r.receipt_date,
     memo: `Reversal of payment ${label} for invoice ${r.invoice_number}: ${reason}`.slice(0, 500),
-    lines: mirror,
+    // The mirror image: what was debited is credited, and the other way round.
+    lines: await mirrorLines(sql, r.journal_entry_id),
     source: { type: 'reversal', id: r.id, documentId: r.invoice_id },
     preparedBy: actor.userId,
   };
