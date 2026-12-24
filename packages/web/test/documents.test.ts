@@ -59,7 +59,7 @@ describe('how long a file is kept, in words', () => {
     expect([keepShort(tax), keepSentence(tax)]).toEqual(['Until 24 Dec 2033', 'Kept as a tax record. It can’t be removed before 24 Dec 2033.']);
     expect(keepShort(keep({ kind: 'contract', kept: true }))).toBe('Until it ends');
     expect(keepShort(keep({ kind: 'hr', kept: true }))).toBe('Until they leave');
-    expect(keepSentence({ ...tax, hold: true })).toMatch(/^On hold: nobody .* it stays until 24 Dec 2033\.$/);
+    expect(keepSentence({ ...tax, hold: true })).toMatch(/^On hold: this file can’t be removed .* it stays until 24 Dec 2033\.$/);
     expect(keepSentence(keep({ kind: 'contract', until: '2020-01-01' }))).toMatch(/can be removed now/);
   });
   it('has words for every kind the API knows', () => {

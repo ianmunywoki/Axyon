@@ -40,6 +40,9 @@ export interface Attachment {
   addedAt: string;
   from: From;
   canRemove: boolean;
+  /** Take this version back (24 hours), or take it out as a mistake (the owner): its contents go for good. */
+  canTakeBack: boolean;
+  canErase: boolean;
   /** Which version this is (the newest, in a list), and how many there are. */
   version: number;
   versions: number;
@@ -55,8 +58,26 @@ export type KeepKind = 'contract' | 'signed' | 'tax_record' | 'hr' | 'general';
 export interface Keep { kind: KeepKind; until: string | null; hold: boolean; kept: boolean }
 export interface FileFolder { id: string; name: string; parentId: string | null; canEdit: boolean }
 
+/** A file added by mistake and taken out: what stays of it. */
+export interface Erased {
+  id: string;
+  how: 'taken_back' | 'mistake';
+  /** Null where the name had to go too. */
+  name: string | null;
+  size: number;
+  sha256: string;
+  version: number;
+  keptAs: KeepKind;
+  reason: string | null;
+  addedBy: string;
+  addedAt: string;
+  removedBy: string;
+  removedAt: string;
+}
+
 export interface AttachmentList {
   files: Attachment[];
+  erased: Erased[];
   /** Your own files waiting for a comment or note on this record. */
   drafts: Attachment[];
   canAdd: boolean;

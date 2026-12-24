@@ -1,7 +1,7 @@
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
-import { COLUMN, foldersOn, NEWEST, parentFor, rowsWhere, type Attachment, type KeepKind } from './attachments.js';
+import { COLUMN, erasedWhere, foldersOn, keptError, NEWEST, parentFor, rowsWhere, type Attachment, type KeepKind } from './attachments.js';
 import { audit } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
 import { assertDate, isUuid, kenyaDate } from './validate.js';
@@ -145,12 +145,15 @@ export async function fileDetails(sql: Sql, actor: Actor, id: string) {
   versions.sort((a, b) => b.version - a.version);
   const newest = versions[0]!;
   // What this person may do with it here, so a page never offers what would be refused.
+  const { rows: [first] } = await sql.query<{ mine: boolean }>(`select uploaded_by = $2::uuid as mine from attachments where id = (select version_of from attachments where id = $1::uuid)`, [id, actor.userId]);
   const parent = newest.direct ? await parentFor(sql, actor, newest.from.type, newest.from.id) : null;
   return {
     file: newest, versions,
+    /** Versions added by mistake and taken out: part of the file's history. */
+    erased: await erasedWhere(sql, `a.version_of = (select version_of from attachments where id = $1::uuid)`, [id]),
     opens: file.canSeeOpens ? await opensOf(sql, actor, id) : null,
     canKeep: actor.can('documents', 'admin'),
-    canVersion: Boolean(parent?.canAdd) && (file.canSeeOpens || versions.at(-1)!.addedBy.id === actor.userId),
+    canVersion: Boolean(parent?.canAdd) && (file.canSeeOpens || first!.mine),
     folders: parent ? (await foldersOn(sql, actor, parent)).folders : [],
   };
 }
@@ -182,7 +185,7 @@ export async function moveFile(sql: Sql, actor: Actor, id: string, input: { fold
     name = rows[0].name;
   }
   await sql.query(`update attachments set folder_id = $3::uuid where ${VERSIONS}`, [id, actor.companyId, to]);
-  await audit(sql, actor, 'attachment.moved', 'attachment', id, { name: file.name, from: file.folderId, to, folder: name });
+  await audit(sql, actor, 'attachment.moved', 'attachment', id, { from: file.folderId, to, folder: name });
   return fileFor(sql, actor, id);
 }
 
@@ -253,7 +256,7 @@ export async function keepFile(sql: Sql, deps: Deps, actor: Actor, id: string, i
   if (byEnd && !endsOn && file.keep.until !== null && kind !== file.keep.kind) throw badRequest('END_DATE_NEEDED', 'This file already has a date. Say when the contract ends, or the person leaves.');
   await lockFiles(sql, actor);
   // Each version from the day it was added, or all from the end date; never earlier than the date already there.
-  const from = endsOn ? `$4::date` : byEnd ? `null::date` : `(created_at at time zone 'Africa/Nairobi')::date`;
+  const from = endsOn ? `$4::date` : byEnd ? `null::date` : `(added_at at time zone 'Africa/Nairobi')::date`;
   const { rows } = await sql.query<{ earlier: boolean }>(
     `select coalesce(bool_or(retention_until > retention_end($3::date, retention_years($2::uuid, $4))), false) as earlier from attachments where ${VERSIONS}`, [id, actor.companyId, endsOn, kind]);
   if (endsOn && rows[0]!.earlier) throw conflict('KEPT_LONGER', 'This file already has a later date, and a date only ever moves later.');
@@ -261,7 +264,7 @@ export async function keepFile(sql: Sql, deps: Deps, actor: Actor, id: string, i
     `update attachments set retention_kind = $3, retention_until = greatest(retention_until, retention_end(${from}, retention_years($2::uuid, $3))) where ${VERSIONS}`,
     [id, actor.companyId, kind, ...(endsOn ? [endsOn] : [])]);
   const after = await fileFor(sql, actor, id);
-  await audit(sql, actor, 'attachment.keeping_changed', 'attachment', id, { name: file.name, from: file.keep.kind, to: kind, until: after.keep.until, was: file.keep.until, ...(endsOn ? { endsOn } : {}) });
+  await audit(sql, actor, 'attachment.keeping_changed', 'attachment', id, { from: file.keep.kind, to: kind, until: after.keep.until, was: file.keep.until, ...(endsOn ? { endsOn } : {}) });
   return after;
 }
 
@@ -275,6 +278,45 @@ export async function holdFile(sql: Sql, actor: Actor, id: string, input: { on?:
   if (reason.length > 500) throw badRequest('TOO_LONG', 'Keep the reason under 500 characters');
   await lockFiles(sql, actor);
   await sql.query(`update attachments set legal_hold = $3::boolean where ${VERSIONS}`, [id, actor.companyId, input.on]);
-  await audit(sql, actor, input.on ? 'attachment.held' : 'attachment.hold_lifted', 'attachment', id, { name: file.name, reason });
+  await audit(sql, actor, input.on ? 'attachment.held' : 'attachment.hold_lifted', 'attachment', id, { reason });
   return fileFor(sql, actor, id);
+}
+
+// ------------------------------------------------- files added by mistake
+
+/**
+ * Take back one version of a file within 24 hours of adding it: whoever added it, or the company's owner,
+ * kept file or not (AP-026). Not on hold, and not once a client has it. Its contents go for good; what it
+ * was, and who added and took it back, stays.
+ */
+export async function takeBackFile(sql: Sql, actor: Actor, id: string) {
+  const file = await fileFor(sql, actor, id);
+  if (file.addedBy.id !== actor.userId && !actor.isOwner) throw forbidden('A file is taken back by whoever added it, or by the company owner.');
+  if (file.keep.hold) throw keptError(file.keep);
+  if (!file.canTakeBack) {
+    const { rows } = await sql.query<{ sent: boolean }>(`select attachment_sent(a) as sent from attachments a where a.id = $1::uuid`, [id]);
+    throw rows[0]!.sent ? conflict('FILE_SENT', 'A client has this file, so it can’t be taken back. The company owner can still take it out if it was added by mistake.')
+      : conflict('TOO_LATE', 'A file can be taken back for 24 hours after it is added. After that, only the company owner can take it out, if it was added by mistake.');
+  }
+  await sql.query(`select take_back_file($1::uuid)`, [id]);
+  await audit(sql, actor, 'attachment.taken_back', 'attachment', id, { on: file.from.type, version: file.version, keptAs: file.keep.kind });
+  return { id, removed: true };
+}
+
+/**
+ * Take out one version of a file that was added by mistake, at any time: the company's owner alone, with a
+ * reason, having confirmed that it is not a record the company must keep. Its name goes too if asked.
+ */
+export async function eraseMistake(sql: Sql, actor: Actor, id: string, input: { reason?: unknown; confirmed?: unknown; blankName?: unknown }) {
+  if (!actor.isOwner) throw forbidden('Only the company owner can take out a file that was added by mistake.');
+  const file = await fileFor(sql, actor, id);
+  if (file.keep.hold) throw keptError(file.keep);
+  const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+  if (!reason) throw badRequest('REASON_NEEDED', 'Say why, for the record');
+  if (reason.length > 500) throw badRequest('TOO_LONG', 'Keep the reason under 500 characters');
+  if (input.blankName !== undefined && typeof input.blankName !== 'boolean') throw badRequest('INVALID_FIELD', 'Say whether the name goes too');
+  if (input.confirmed !== true) throw badRequest('CONFIRM_NEEDED', 'Confirm that this file was added by mistake. Tax records must be kept for at least five years.');
+  await sql.query(`select erase_mistaken_file($1::uuid, $2, $3::boolean)`, [id, reason, input.blankName === true]);
+  await audit(sql, actor, 'attachment.mistake_removed', 'attachment', id, { on: file.from.type, version: file.version, keptAs: file.keep.kind, keptUntil: file.keep.until, reason, nameRemoved: input.blankName === true });
+  return { id, removed: true };
 }

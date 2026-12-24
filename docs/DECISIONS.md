@@ -2043,11 +2043,11 @@ Starting grants, as 5.4 says: Owner all; Accountant, Billing, Sales, Project man
 
 ### How long files are kept
 
-- **Nobody can remove a file that is being kept, the company's owner included**: its date is still to come, it is a contract with no end date yet, or it is on hold. The database refuses it too, and freeing space skips such files.
+- **A file that is being kept can't be removed in the ordinary way, by anyone, the company's owner included**: its date is still to come, it is a contract with no end date yet, or it is on hold. The database refuses it too, and freeing space skips such files. The one exception is a file added by mistake, below.
 - **A date once set only ever moves later.** Changing a rule moves no date: it is for files added or marked from then on.
 - Files on invoices and bills are tax records from the moment they are added. Those already there are dated from the day they were added.
 - A contract or staff file is kept with no date until someone says when it ends or they leave; then the years are counted from that day.
-- Every file already on an invoice or bill gets the starting 7 years when 0050 runs, removed ones included, so their bytes are no longer freed.
+- Every file already on an invoice or bill gets the starting 7 years when 0050 runs. One already removed gets no date, so its contents can still be deleted.
 - A hold and lifting it each need a reason, kept in the audit log. A help desk message can't be removed while a file on it is kept.
 
 | Kind | Starts at | Least allowed | From |
@@ -2057,6 +2057,22 @@ Starting grants, as 5.4 says: Owner all; Accountant, Billing, Sales, Project man
 | Signed document | 7 years | 1 | The day added |
 | Staff file | 5 years | 5 | The day they leave |
 | Everything else | none | none | The day added |
+
+### A file added by mistake (AP-026, 24 Dec 2026)
+
+Personal data put in by mistake must be removable. **This differs from the design**, whose 5.3 (and the DOC-1 brief) refuses removal under a retention date "for every role". It holds for every kind of kept file, one version at a time.
+
+| When | Who | Refused |
+| --- | --- | --- |
+| Within 24 hours: "Take back" | Whoever added it, or the company's owner | On hold; or a client has it |
+| At any time: "Take out" | The company's registered owner alone, with a reason, after confirming it is not a record the company must keep | On hold |
+
+- **The contents are deleted for good, at once.** What stays is a row in `file_erasures` that no role can write, change or clear: name, size, fingerprint (SHA-256), who added it, who took it out, when and why. It shows in the record's Files card and in the file's own details, and there is an entry in the audit log.
+- **The owner may have the name removed too.** Then the record says "Name removed". To make that true, the audit log no longer keeps file names at all, because it can't be changed: it names the file by its id, and the name is on the file.
+- **A tax record must not go this way.** The confirming step says "Tax records must be kept for at least five years" and the owner ticks that the file was added by mistake and is no such record. Axyon can't check that it is true: the reason and the fingerprint are what an auditor has.
+- **The 24 hours run on the database's clock** (`attachments.added_at`), which nobody can set.
+- **"A client has it"** means it shows in their portal, or it is on a help desk message that isn't a staff note. Axyon sends files to clients in no other way today. PT-2 and DOC-3 must widen `attachment_sent()` when they add one.
+- A version number is never used again.
 
 ### Sources, all checked 24 Dec 2026. For the accountant and an advocate to confirm
 
@@ -2083,11 +2099,11 @@ To confirm: whether seven years suits every company (a sole trader has no Compan
 
 ### Tests
 
-New: `document-store.test.ts` (18: each rule in the API and by plain SQL as the app role), `document-store.race.test.ts` (5, real PostgreSQL only), `upgrade-documents.test.ts` (1: files already there), the web's `documents.test.ts` (7). Extended: the access matrix, `upgrade-backfill.test.ts`, `sample-data.test.ts`, `attachments.test.ts`, the web's access and attachments tests. `w2-ground.test.ts` now expects files on invoices and bills to stay.
+New: `document-store.test.ts` (24: each rule in the API and by plain SQL as the app role), `document-store.race.test.ts` (6, real PostgreSQL only), `upgrade-documents.test.ts` (1: files already there), the web's `documents.test.ts` (7). Extended: the access matrix, `upgrade-backfill.test.ts`, `sample-data.test.ts`, `attachments.test.ts`, the web's access and attachments tests. `w2-ground.test.ts` now expects files on invoices and bills to stay.
 
 ### For Ian
 
-- **A wrong file put on an invoice or bill stays for 7 years.** That is what "for every role" means. The card says so before anyone adds a file, and a new version can take its place in the list. If you would like a short time in which the person who added it can take it back, say how long. Recommended: 24 hours.
+- **Only you can take out a wrong file after 24 hours**, not someone else who holds the Owner role. A record of it always stays. Leave names out of the reason: it can't be changed.
 - **Only you can say what a file is kept as, and put files on hold**, to start with. You can give that to someone else in Settings › Roles.
 - **Everyone with Documents sees the whole library**: the Accountant, Billing, Sales, Project manager, Support agent and Viewer. The page says to keep pay and personal papers out.
 - **"Sign documents for the company" can be given to a role now and does nothing until part 3** (DOC-3).
@@ -2095,7 +2111,10 @@ New: `document-store.test.ts` (18: each rule in the API and by plain SQL as the 
 
 ### Not verified
 
-- The current text of the Companies Act and the Employment Act (see Sources).
+- **Two statutory periods were read only on other bodies' copies, not on an official site:**
+  - Accounting records, 7 years: Companies Act, 2015, section 630(2), from the 2015 Gazette text on the Kenya Property Developers Association's site.
+  - An employee's particulars, 5 years after they leave: Employment Act, section 10(6), from the 2012 revision on a copy hosted by asi.it.
+  - Whether either has been amended since is not known. (The 5 years for tax records was read on KRA's own site.)
 - PostgreSQL 17 has not run this. The tests ran on PGlite, the new ones with the migrations applied by an ordinary owner, as in production; the race tests on a scratch PostgreSQL 16.
 - The pages were opened in Chrome only, at 1440 and 390 wide, with sample data: Files (dark too), Library, Keeping, a file's details, and the Files card on a client, invoice, quote, bill, project, task and deal, as the Owner; some as the Accountant, Viewer and Employee. Not in Safari or Firefox, or on a real phone. The full click-through was not run.
 

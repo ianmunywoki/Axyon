@@ -4,8 +4,12 @@
 --   * A new version is a new row beside the old one. The database gives it its number.
 --   * A folder belongs to one record (or the library) and follows that record's permissions, through the
 --     same three attachment_parent_* functions as files.
---   * A file with a keep-until date still to come, an open contract, or a legal hold can't be removed by
---     anyone. A date once set only ever moves later. Files on invoices and bills are tax records.
+--   * A file with a keep-until date still to come, an open contract, or a legal hold can't be removed in
+--     the ordinary way by anyone. A date once set only ever moves later. Files on invoices and bills are
+--     tax records.
+--   * A file added by mistake can be (AP-026): within 24 hours by whoever added it or the company's owner,
+--     after that by the owner alone, with a reason. Never one on hold. Its contents go for good and a
+--     record that can't be changed stays (file_erasures).
 --   * Who opened a file is kept, one row for each person, file and day.
 --   * The area `documents`, which until now nobody held (docs/DECISIONS.md, W2-00, L4).
 --
@@ -149,14 +153,18 @@ alter table attachments
   add column retention_until  date,
   add column legal_hold       boolean not null default false,
   -- For the client portal (PT-2). No role of the app may set it yet.
-  add column portal_visible   boolean not null default false;
+  add column portal_visible   boolean not null default false,
+  -- When it was added by the database's clock, which no statement can choose (created_at is the API's).
+  add column added_at         timestamptz not null default now(),
+  -- Set when a file added by mistake is taken out (file_erasures says the rest).
+  add column erased           boolean not null default false;
 
 -- Files already there: each is its own first version. Those on invoices and bills are tax records, kept
--- from the day they were added.
+-- from the day they were added. One already removed gets no date, so its space can still be freed.
 alter table attachments no force row level security;
-update attachments set version_of = id,
+update attachments set version_of = id, added_at = created_at,
   retention_kind = case when invoice_id is not null or bill_id is not null then 'tax_record' else 'general' end,
-  retention_until = case when invoice_id is not null or bill_id is not null then retention_end((created_at at time zone 'Africa/Nairobi')::date, 7) end;
+  retention_until = case when (invoice_id is not null or bill_id is not null) and deleted_at is null then retention_end((created_at at time zone 'Africa/Nairobi')::date, 7) end;
 alter table attachments force row level security;
 
 alter table attachments
@@ -195,6 +203,8 @@ declare
   old_one attachments%rowtype;
 begin
   new.portal_visible := false;
+  new.erased := false;
+  new.added_at := now();
   new.legal_hold := false;
   new.retention_until := null;
   new.retention_kind := case when new.invoice_id is not null or new.bill_id is not null then 'tax_record' else 'general' end;
@@ -209,8 +219,8 @@ begin
     end if;
   else
     perform lock_company_files(new.company_id);
-    select * into old_one from attachments a where a.company_id = new.company_id and a.version_of = new.version_of order by a.version_no desc limit 1;
-    if not found or old_one.deleted_at is not null then
+    select * into old_one from attachments a where a.company_id = new.company_id and a.version_of = new.version_of and a.deleted_at is null order by a.version_no desc limit 1;
+    if not found then
       raise exception 'There is no such file to add a version of' using errcode = '23514';
     end if;
     if (new.project_id, new.task_id, new.lead_id, new.deal_id, new.client_id, new.invoice_id, new.quote_id, new.bill_id, new.supplier_id, new.ticket_id, new.ticket_message_id, new.in_library)
@@ -225,7 +235,8 @@ begin
        and not attachment_parent_editable(new.project_id, new.task_id, new.lead_id, new.deal_id, new.client_id, new.invoice_id, new.quote_id, new.bill_id, new.supplier_id, new.ticket_id, new.ticket_message_id, new.in_library) then
       raise exception 'A new version is added by whoever added the file, or by someone who edits its record' using errcode = '42501';
     end if;
-    new.version_no := old_one.version_no + 1;
+    -- After every version there ever was: a number is never used again, even after a version is taken out.
+    new.version_no := (select max(a.version_no) + 1 from attachments a where a.company_id = new.company_id and a.version_of = new.version_of);
     new.folder_id := old_one.folder_id;
     new.legal_hold := old_one.legal_hold;
     new.retention_kind := old_one.retention_kind;
@@ -240,8 +251,8 @@ begin
 end $$;
 create trigger attachments_shelve before insert on attachments for each row execute function shelve_attachment();
 
--- As in 0030 (its order and its words), and: removing is refused while a file is kept, for every role;
--- moving, removing and keeping each ask for their own right here, because the policy below lets in both
+-- As in 0030 (its order and its words), and: removing is refused while a file is kept, for every role
+-- (a file added by mistake has its own two functions, below); moving, removing and keeping each ask for their own right here, because the policy below lets in both
 -- people who edit the record and people who look after how long files are kept.
 create or replace function guard_attachment_update() returns trigger
 language plpgsql as $$
@@ -262,7 +273,7 @@ begin
       old.ticket_id, old.ticket_message_id, old.in_library) then
     raise exception 'A file stays on the record it was added to' using errcode = '42501';
   end if;
-  if (new.version_of, new.version_no, new.portal_visible) is distinct from (old.version_of, old.version_no, old.portal_visible) then
+  if (new.version_of, new.version_no, new.portal_visible, new.added_at, new.erased) is distinct from (old.version_of, old.version_no, old.portal_visible, old.added_at, old.erased) then
     raise exception 'A file''s version can''t change' using errcode = '42501';
   end if;
   if new.draft and not old.draft then
@@ -287,7 +298,7 @@ begin
       raise exception 'Files on invoices and bills are tax records' using errcode = '42501';
     end if;
     if (new.retention_kind, new.retention_until) is distinct from (old.retention_kind, old.retention_until) and new.retention_kind not in ('contract', 'hr') then
-      least_date := retention_end((old.created_at at time zone 'Africa/Nairobi')::date, retention_years(old.company_id, new.retention_kind));
+      least_date := retention_end((old.added_at at time zone 'Africa/Nairobi')::date, retention_years(old.company_id, new.retention_kind));
       if least_date is not null and (new.retention_until is null or new.retention_until < least_date) then
         raise exception 'That is sooner than this kind of file may go' using errcode = '42501';
       end if;
@@ -341,7 +352,7 @@ begin
 end $$;
 
 -- The versions of a file go together or not at all, so removing never brings an old one back to the top
--- and never leaves a gap. Checked as the transaction ends.
+-- and never leaves a gap. Checked as the transaction ends. (One version added by mistake goes alone.)
 create or replace function check_versions_together() returns trigger
 language plpgsql as $$
 begin
@@ -352,7 +363,7 @@ begin
 end $$;
 create constraint trigger attachments_versions_together after update of deleted_at on attachments
   deferrable initially deferred for each row
-  when (old.deleted_at is null and new.deleted_at is not null) execute function check_versions_together();
+  when (old.deleted_at is null and new.deleted_at is not null and not new.erased) execute function check_versions_together();
 
 -- As in 0030, and whoever looks after how long files are kept (documents:admin) reaches the files they
 -- can see. What each may then change is the guard's to say.
@@ -416,6 +427,132 @@ begin
   perform set_config('app.attachment_space', '', true);
   perform set_config('app.attachment_usage', '', true);
 end $$;
+
+-- ------------------------------------------------- files added by mistake
+--
+-- AP-026 (24 Dec 2026): personal data put in by mistake must be removable, kept file or not. What stays is
+-- one row here for each file: what it was, who added it, who took it out, when and why. No role may write
+-- it; the two functions below do, and nobody may change it after.
+create table file_erasures (
+  attachment_id  uuid primary key,
+  company_id     uuid not null references companies(id),
+  how            text not null check (how in ('taken_back', 'mistake')),
+  -- Null where the name itself had to go.
+  name           text check (length(name) between 1 and 200),
+  size_bytes     int not null,
+  sha256         bytea not null check (octet_length(sha256) = 32),
+  version_no     int not null,
+  -- What it was being kept as, and until when.
+  kept_as        text not null,
+  kept_until     date,
+  added_by       uuid not null references users(id),
+  added_at       timestamptz not null,
+  removed_by     uuid not null references users(id),
+  removed_at     timestamptz not null default now(),
+  reason         text check (length(btrim(reason)) between 1 and 500),
+  foreign key (attachment_id, company_id) references attachments (id, company_id),
+  constraint file_erasures_says_why check (how = 'taken_back' or reason is not null)
+);
+alter table file_erasures enable row level security;
+alter table file_erasures force row level security;
+-- Whoever sees the record the file was on.
+create policy file_erasure_read on file_erasures for select using (
+  company_id = app_company_id() and exists (select 1 from attachments a where a.id = file_erasures.attachment_id)
+);
+create policy file_erasure_write on file_erasures for insert to current_user
+  with check (current_setting('app.attachment_space', true) = 'on');
+grant select on file_erasures to axyon_app;
+create trigger file_erasures_final before update or delete on file_erasures for each row execute function forbid_change();
+create trigger file_erasures_no_truncate before truncate on file_erasures for each statement execute function forbid_change();
+
+/** Whether a client has the file, or may: shown in their portal, or on a reply to them at the help desk. PT-2 and DOC-3 widen this. */
+create or replace function attachment_sent(a attachments) returns boolean
+language sql stable as $$
+  -- On a message, sent unless it is plainly a staff note.
+  select a.portal_visible or (a.ticket_message_id is not null and not exists (select 1 from ticket_messages m where m.id = a.ticket_message_id and m.kind = 'note'))
+$$;
+
+-- What both do once each has checked its own rule. Not for any role to call. The file's row stays (its
+-- number, its place and who added it); its contents, and its name if asked, are gone for good.
+create or replace function erase_file(p_file uuid, p_how text, p_reason text, p_blank_name boolean) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  insert into file_erasures (attachment_id, company_id, how, name, size_bytes, sha256, version_no, kept_as, kept_until, added_by, added_at, removed_by, reason)
+    select a.id, a.company_id, p_how, case when not p_blank_name then a.name end, a.size_bytes, a.sha256, a.version_no, a.retention_kind, a.retention_until, a.uploaded_by, a.added_at, app_user_id(), p_reason
+      from attachments a where a.id = p_file and a.company_id = app_company_id();
+  delete from attachment_blobs b where b.attachment_id = p_file and b.company_id = app_company_id();
+  update attachments a
+     set erased = true, name = case when p_blank_name then 'Name removed' else a.name end,
+         deleted_at = now(), deleted_by = app_user_id(), space_freed_at = now(), space_freed_by = app_user_id()
+   where a.id = p_file and a.company_id = app_company_id();
+end $$;
+revoke all on function erase_file(uuid, text, text, boolean) from public;
+
+-- The file, held still: posted, not removed, in the caller's own company, and not on hold.
+create or replace function file_to_erase(p_file uuid) returns attachments
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  a attachments%rowtype;
+begin
+  if not exists (select 1 from memberships m where m.company_id = app_company_id() and m.user_id = app_user_id() and m.status = 'active') then
+    raise exception 'Only someone in the company takes a file out' using errcode = '42501';
+  end if;
+  perform lock_company_files(app_company_id());
+  select * into a from attachments x where x.id = p_file and x.company_id = app_company_id() and x.deleted_at is null and not x.draft for update;
+  if not found then
+    raise exception 'There is no such file' using errcode = '42501';
+  end if;
+  if a.legal_hold then
+    raise exception 'A file on hold stays until the hold is lifted' using errcode = '42501';
+  end if;
+  return a;
+end $$;
+revoke all on function file_to_erase(uuid) from public;
+
+/** Take back a file added in the last 24 hours: whoever added it, or the company's owner, unless it is on hold or a client has it. */
+create or replace function take_back_file(p_file uuid) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  a attachments%rowtype;
+begin
+  perform set_config('app.attachment_usage', 'on', true);
+  perform set_config('app.attachment_space', 'on', true);
+  a := file_to_erase(p_file);
+  if a.uploaded_by <> app_user_id() and not app_is_company_owner() then
+    raise exception 'A file is taken back by whoever added it, or by the company''s owner' using errcode = '42501';
+  end if;
+  if a.added_at <= now() - interval '24 hours' then
+    raise exception 'A file can be taken back for 24 hours' using errcode = '42501';
+  end if;
+  if attachment_sent(a) then
+    raise exception 'A client has this file' using errcode = '42501';
+  end if;
+  perform erase_file(p_file, 'taken_back', null, false);
+  perform set_config('app.attachment_space', '', true);
+  perform set_config('app.attachment_usage', '', true);
+end $$;
+
+/** Take out a file added by mistake, at any time: the company's owner alone, with a reason; and its name too, if the name is the trouble. */
+create or replace function erase_mistaken_file(p_file uuid, p_reason text, p_blank_name boolean) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not app_is_company_owner() then
+    raise exception 'Only the company''s owner takes out a file added by mistake' using errcode = '42501';
+  end if;
+  if p_reason is null or length(btrim(p_reason)) not between 1 and 500 then
+    raise exception 'Say why the file is taken out' using errcode = '23514';
+  end if;
+  perform set_config('app.attachment_usage', 'on', true);
+  perform set_config('app.attachment_space', 'on', true);
+  perform file_to_erase(p_file);
+  perform erase_file(p_file, 'mistake', btrim(p_reason), coalesce(p_blank_name, false));
+  perform set_config('app.attachment_space', '', true);
+  perform set_config('app.attachment_usage', '', true);
+end $$;
+revoke all on function take_back_file(uuid) from public;
+revoke all on function erase_mistaken_file(uuid, text, boolean) from public;
+grant execute on function take_back_file(uuid) to axyon_app;
+grant execute on function erase_mistaken_file(uuid, text, boolean) to axyon_app;
 
 -- ---------------------------------------------------------- folders: guard
 

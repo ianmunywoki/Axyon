@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
-import { archiveFolder, createFolder, fileDetails, holdFile, keepFile, listFiles, moveFile, renameFolder, retentionRules, setRetentionRule } from '../services/document-store.js';
+import { archiveFolder, createFolder, eraseMistake, fileDetails, holdFile, keepFile, listFiles, moveFile, renameFolder, retentionRules, setRetentionRule, takeBackFile } from '../services/document-store.js';
 import type { Actor } from '../services/permissions.js';
 
 type InCompany = <T>(req: FastifyRequest, fn: (sql: Sql, actor: Actor) => Promise<T>) => Promise<T>;
@@ -20,6 +20,9 @@ export function registerDocumentRoutes(app: FastifyInstance, deps: Deps, inCompa
   // The file is found first, through its record's own rules, so someone who can't see it gets 404.
   app.get(`${base}/attachments/:attachmentId`, async (req) => inCompany(req, (sql, actor) => fileDetails(sql, actor, param(req, 'attachmentId'))));
   app.put(`${base}/attachments/:attachmentId/folder`, async (req) => inCompany(req, (sql, actor) => moveFile(sql, actor, param(req, 'attachmentId'), body(req))));
+  // A file added by mistake: whoever added it, for 24 hours; then the company's owner alone (AP-026).
+  app.post(`${base}/attachments/:attachmentId/take-back`, async (req) => inCompany(req, (sql, actor) => takeBackFile(sql, actor, param(req, 'attachmentId'))));
+  app.post(`${base}/attachments/:attachmentId/mistake`, async (req) => inCompany(req, (sql, actor) => eraseMistake(sql, actor, param(req, 'attachmentId'), body(req))));
   // documents:admin, before the file is looked for.
   app.put(`${base}/attachments/:attachmentId/keeping`, async (req) => inCompany(req, (sql, actor) => keepFile(sql, deps, actor, param(req, 'attachmentId'), body(req))));
   app.put(`${base}/attachments/:attachmentId/hold`, async (req) => inCompany(req, (sql, actor) => holdFile(sql, actor, param(req, 'attachmentId'), body(req))));

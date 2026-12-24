@@ -1,4 +1,4 @@
-import type { Attachment, FileKind, Keep, KeepKind } from './attachments';
+import type { Attachment, Erased, FileKind, Keep, KeepKind } from './attachments';
 import { formatDate } from './money';
 
 // Words and groups for the Documents pages, and for a file's folders, versions and keeping.
@@ -11,6 +11,8 @@ export interface FileDetails {
   file: Attachment;
   /** Newest first. */
   versions: Attachment[];
+  /** Versions added by mistake and taken out. */
+  erased: Erased[];
   /** Null for someone who doesn't edit the record the file is on. */
   opens: Opened[] | null;
   canKeep: boolean;
@@ -63,7 +65,7 @@ export function keepShort(k: Keep): string | null {
 /** The same in a sentence. */
 export function keepSentence(k: Keep): string {
   const what = k.kind === 'general' ? 'This file' : `Kept as ${KEEP_CHOICE[k.kind].toLowerCase()}. It`;
-  if (k.hold) return `On hold: nobody can remove this file until the hold is lifted.${k.until ? ` Without the hold, it stays until ${formatDate(k.until)}.` : ''}`;
+  if (k.hold) return `On hold: this file can’t be removed until the hold is lifted.${k.until ? ` Without the hold, it stays until ${formatDate(k.until)}.` : ''}`;
   if (k.kept) return `${what} can’t be removed ${k.until ? `before ${formatDate(k.until)}` : k.kind === 'hr' ? 'yet: say when the person leaves' : 'yet: say when the contract ends'}.`;
   return k.until ? `${what} was kept until ${formatDate(k.until)}, and can be removed now.` : `${what} can be removed at any time.`;
 }

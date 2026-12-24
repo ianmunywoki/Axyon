@@ -57,6 +57,8 @@
 .detail-row .field { min-width: 180px; flex: 1 1 180px; }
 .detail-row .btn { flex: none; }
 
+.erased summary { cursor: pointer; color: var(--ink-soft); padding: 4px 0; }
+
 /* How long files are kept. */
 .keep-table td { padding-block: 14px; vertical-align: top; }
 .keep-table .keep-what { min-width: 230px; display: grid; gap: 2px; }

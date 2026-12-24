@@ -556,9 +556,10 @@ describe('staff notes never leave', () => {
       })), role).toMatchObject({ code: '42501' });
     }
     // A later part that adds one (the portal) must change this list, and choose by kind when it does.
+    // attachment_sent (0050) reads a message's kind alone, never its words, and answers yes or no.
     const { rows: fns } = await kit.pg.query<{ f: string; definer: boolean }>(
       `select p.proname as f, p.prosecdef as definer from pg_proc p join pg_namespace s on s.oid = p.pronamespace where s.nspname = 'public' and p.prosrc like '%ticket_messages%' order by 1`);
-    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'desk_mail_for', 'guard_desk_mail', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket'].map((f) => ({ f, definer: false })));
+    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'attachment_sent', 'desk_mail_for', 'guard_desk_mail', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket'].map((f) => ({ f, definer: false })));
     const { rows: views } = await kit.pg.query(`select 1 from pg_views where schemaname = 'public' and definition like '%ticket%'`);
     expect(views).toEqual([]);
   });

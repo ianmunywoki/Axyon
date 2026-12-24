@@ -4,8 +4,8 @@ import { applyMigrations, loadMigrations, type MigrationClient } from '../src/mi
 
 // Migration 0050 on a database that already holds files, by the runner as an ordinary owner (no
 // superuser, no BYPASSRLS), as production is upgraded: every file becomes its own first version, those
-// on invoices and bills are dated from the day they were added, removed ones included, and nothing else
-// about them changes.
+// on invoices and bills are dated from the day they were added, but for removed ones, whose space can
+// still be freed, and nothing else about them changes.
 
 const quiet = () => undefined;
 const asClient = (pg: PGlite): MigrationClient => ({ query: (t, p) => pg.query(t, p) as never, exec: (s) => pg.exec(s) });
@@ -39,17 +39,17 @@ it('gives files already there their first version, and tax records their date', 
   await pg.exec(`set session_replication_role = replica;
     ${file(11, 'invoice_id', '2026-12-18T22:30:00Z')} ${file(12, 'bill_id', '2024-02-29T08:00:00Z')} ${file(13, 'client_id', '2026-12-18T08:00:00Z')} ${file(14, 'invoice_id', '2026-12-18T08:00:00Z', true)}
     set session_replication_role = origin;`);
-  const kept = `select to_jsonb(a) - array['folder_id', 'version_of', 'version_no', 'retention_kind', 'retention_until', 'legal_hold', 'portal_visible'] as row from attachments a order by id`;
+  const kept = `select to_jsonb(a) - array['folder_id', 'version_of', 'version_no', 'retention_kind', 'retention_until', 'legal_hold', 'portal_visible', 'added_at', 'erased'] as row from attachments a order by id`;
   const before = (await pg.query(kept)).rows;
   expect((await run('0051')).applied).toEqual(['0050_documents.sql']);
   expect((await pg.query(kept)).rows).toEqual(before);
-  const { rows } = await pg.query(`select name, version_of = id and version_no = 1 as first, retention_kind as kind, retention_until::text as until, legal_hold or portal_visible as marked from attachments order by id`);
+  const { rows } = await pg.query(`select name, version_of = id and version_no = 1 as first, retention_kind as kind, retention_until::text as until, legal_hold or portal_visible or erased or added_at <> created_at as marked from attachments order by id`);
   expect(rows).toEqual([
     // Half past ten at night in London is the next day in Nairobi.
     { name: 'f11.txt', first: true, kind: 'tax_record', until: '2033-12-19', marked: false },
     // 29 February runs to 1 March.
     { name: 'f12.txt', first: true, kind: 'tax_record', until: '2031-03-01', marked: false },
     { name: 'f13.txt', first: true, kind: 'general', until: null, marked: false },
-    { name: 'f14.txt', first: true, kind: 'tax_record', until: '2033-12-18', marked: false },
+    { name: 'f14.txt', first: true, kind: 'tax_record', until: null, marked: false },
   ]);
 }, 60_000);

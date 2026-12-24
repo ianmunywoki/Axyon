@@ -46,7 +46,7 @@ export default function KeepingPage() {
     <main className="page page-narrow">
       <DocumentTabs companyId={companyId} />
       <h1 className="title">Keeping files</h1>
-      <p className="lead">While a file is being kept, nobody can remove it, you included. A change here is for files added or marked from now on: a date already set never moves earlier.</p>
+      <p className="lead">While a file is being kept, it can’t be removed. Only a file added by mistake can be taken out: by whoever added it for 24 hours, then by the company’s owner, with a reason. A change here is for files added or marked from now on: a date already set never moves earlier.</p>
       <ErrorNote message={problem} />
       {done && <div className="alert alert-success" role="status"><Check size={16} aria-hidden /><span>{done}</span></div>}
       {data && (

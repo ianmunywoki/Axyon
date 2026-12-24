@@ -387,6 +387,143 @@ describe('how long files are kept', () => {
   });
 });
 
+describe('a file added by mistake (AP-026)', () => {
+  const back = (m: C, id: string) => m.c.post(`${base}/attachments/${id}/take-back`);
+  const mistake = (m: C, id: string, body: object = {}) => m.c.post(`${base}/attachments/${id}/mistake`, { reason: 'An ID card, wrong invoice', confirmed: true, ...body });
+  const takeSql = `select take_back_file($1)`;
+  const eraseSql = `select erase_mistaken_file($1, $2, $3)`;
+  /** Made older than it is, which only the tables' owner can do. */
+  const age = (id: string, hours: number) => kit.pg.query(`update attachments set added_at = now() - make_interval(hours => $2) where id = $1`, [id, hours]);
+  const blobs = async (id: string) => (await kit.pg.query(`select 1 from attachment_blobs where attachment_id = $1`, [id])).rows.length;
+  const record = async (id: string) => (await kit.pg.query<Record<string, unknown>>(`select how, name, size_bytes, encode(sha256, 'hex') as sha, added_by, removed_by, reason, kept_as from file_erasures where attachment_id = $1`, [id])).rows;
+
+  it('is taken back within 24 hours by whoever added it or the owner, a tax record too, and nobody else', async () => {
+    const f = await add(who.Billing!, 'invoice', invoice, { name: 'Wrong paper.txt' });
+    const seen = async (m: C) => { const x = (await list(m, 'invoice', invoice)).files.find((y) => y.id === f.id) as F & { canTakeBack: boolean; canErase: boolean }; return [x.canRemove, x.canTakeBack, x.canErase]; };
+    expect([await seen(who.Billing!), await seen(who.Accountant!), await seen(A)]).toEqual([[false, true, false], [false, false, false], [false, true, true]]);
+    // The Accountant edits invoices, and still can't; nor can someone who can't see it, or another company.
+    expect((await back(who.Accountant!, f.id)).status).toBe(403);
+    expect((await back(who.Employee!, f.id)).status).toBe(404);
+    expect((await B.c.post(`${B.base}/attachments/${f.id}/take-back`)).status).toBe(404);
+    for (const [user, company] of [[who.Accountant!.id, A.companyId], [who.Employee!.id, A.companyId], [B.userId, B.companyId]] as const) expect((await sql(user, takeSql, [f.id], company))?.code).toBe('42501');
+    // A person whose id is set on a company they don't belong to.
+    expect((await sql(B.userId, takeSql, [f.id]))?.code).toBe('42501');
+
+    expect((await back(who.Billing!, f.id)).status).toBe(200);
+    expect(await blobs(f.id)).toBe(0);
+    expect((await A.c.get(`${base}/attachments/${f.id}/file`)).status).toBe(404);
+    expect(await record(f.id)).toEqual([{ how: 'taken_back', name: 'Wrong paper.txt', size_bytes: 10, sha: expect.stringMatching(/^[0-9a-f]{64}$/), added_by: who.Billing!.id, removed_by: who.Billing!.id, reason: null, kept_as: 'tax_record' }]);
+    const history = (await A.c.get(`${base}/attachments?on=invoice&id=${invoice}`)).body.erased;
+    expect(history).toContainEqual(expect.objectContaining({ id: f.id, how: 'taken_back', name: 'Wrong paper.txt', addedBy: 'billing', removedBy: 'billing' }));
+    expect((await back(who.Billing!, f.id)).status).toBe(404);
+    // The owner, for somebody else's; and by SQL, one's own.
+    const g = await add(who.Billing!, 'invoice', invoice);
+    expect((await back(A, g.id)).status).toBe(200);
+    const h = await add(who.Accountant!, 'library');
+    expect(await sql(who.Accountant!.id, takeSql, [h.id])).toBeNull();
+    expect([await blobs(h.id), (await row(h.id)).erased]).toEqual([0, true]);
+  });
+
+  it('is too late after 24 hours by the database’s own clock, which nobody can set', async () => {
+    const f = await add(who.Billing!, 'invoice', invoice);
+    await age(f.id, 23);
+    expect((await row(f.id)).erased).toBe(false);
+    await age(f.id, 24);
+    expect(code(await back(who.Billing!, f.id))).toEqual([409, 'TOO_LATE']);
+    expect(code(await back(A, f.id))).toEqual([409, 'TOO_LATE']);
+    for (const u of [who.Billing!.id, A.userId]) expect((await sql(u, takeSql, [f.id]))?.message).toMatch(/24 hours/);
+    // Not by saying when it was added, now or on the way in.
+    expect((await sql(A.userId, `update attachments set added_at = now() where id = $1`, [f.id]))?.code).toBe('42501');
+    const id = '22222222-2222-4222-8222-222222222222';
+    expect(await sql(A.userId, `insert into attachments (id, company_id, in_library, name, kind, mime, size_bytes, sha256, uploaded_by, added_at, erased, created_at)
+      values ($3, $1, true, 'x.txt', 'text', 'text/plain', 1, decode(repeat('00', 32), 'hex'), $2, now() + interval '9 years', true, now() + interval '9 years')`, [A.companyId, A.userId, id])).toBeNull();
+    expect((await kit.pg.query(`select added_at <= now() as sane, erased from attachments where id = $1`, [id])).rows).toEqual([{ sane: true, erased: false }]);
+  });
+
+  it('is not taken back on hold, or once a client has it; the owner can still take out the second', async () => {
+    const f = await add(A, 'client', client);
+    await A.c.put(`${base}/attachments/${f.id}/hold`, { on: true, reason: 'Audit' });
+    expect(code(await back(A, f.id))).toEqual([409, 'FILE_KEPT']);
+    expect(code(await mistake(A, f.id))).toEqual([409, 'FILE_KEPT']);
+    expect((await sql(A.userId, takeSql, [f.id]))?.message).toMatch(/on hold/);
+    expect((await sql(A.userId, eraseSql, [f.id, 'x', false]))?.message).toMatch(/on hold/);
+    // Shown in the portal (which only its own part will do), and on a reply to the client.
+    const shown = await add(A, 'client', client);
+    await kit.pg.query(`update attachments set portal_visible = true where id = $1`, [shown.id]);
+    const req = (await A.c.post(`${base}/desk/requests`, { subject: 'Send the photo', clientId: client })).body.request;
+    const message = async (kind: string) => (await A.c.post(`${base}/desk/requests/${req.id}/messages`, { kind, body: 'Here' })).body.messageId as string;
+    const reply = await add(A, 'ticket_message', await message('reply'));
+    for (const x of [shown, reply]) {
+      expect(code(await back(A, x.id))).toEqual([409, 'FILE_SENT']);
+      expect((await sql(A.userId, takeSql, [x.id]))?.message).toMatch(/client has this/);
+      expect((await mistake(A, x.id)).status).toBe(200);
+    }
+    expect((await back(A, (await add(A, 'ticket_message', await message('note'))).id)).status).toBe(200);
+  });
+
+  it('is taken out later by the company’s owner alone, with a reason and their word that it is no record', async () => {
+    const f = await add(who.Accountant!, 'invoice', invoice, { name: 'Jane Doe ID 123.txt' });
+    await age(f.id, 900);
+    // Not even another holder of the Owner role, or whoever added it.
+    const partner = await member(kit, A.companyId, 'partner@duka.example', 'Owner');
+    for (const m of [partner, who.Accountant!, who.Keeper!, who.Employee!]) {
+      expect((await mistake(m, f.id)).status).toBe(403);
+      expect((await sql(m.id, eraseSql, [f.id, 'x', true]))?.code).toBe('42501');
+    }
+    expect((await sql(B.userId, eraseSql, [f.id, 'x', true], B.companyId))?.code).toBe('42501');
+    expect(code(await mistake(A, f.id, { reason: ' ' }))).toEqual([400, 'REASON_NEEDED']);
+    expect(code(await mistake(A, f.id, { reason: 'x'.repeat(501) }))).toEqual([400, 'TOO_LONG']);
+    expect(code(await mistake(A, f.id, { blankName: 'yes' }))).toEqual([400, 'INVALID_FIELD']);
+    const unsure = await mistake(A, f.id, { confirmed: undefined });
+    expect(code(unsure)).toEqual([400, 'CONFIRM_NEEDED']);
+    expect(unsure.body.error.message).toMatch(/Tax records must be kept for at least five years/);
+    for (const reason of [null, '  ']) expect((await sql(A.userId, eraseSql, [f.id, reason, false]))?.code).toBe('23514');
+    expect(await blobs(f.id)).toBe(1);
+
+    expect((await mistake(A, f.id, { blankName: true })).status).toBe(200);
+    expect(await blobs(f.id)).toBe(0);
+    expect(await record(f.id)).toEqual([expect.objectContaining({ how: 'mistake', name: null, added_by: who.Accountant!.id, removed_by: A.userId, reason: 'An ID card, wrong invoice', kept_as: 'tax_record' })]);
+    // The name is nowhere: not on the file, in its history, or in the log that can't be changed.
+    expect((await row(f.id)).name).toBe('Name removed');
+    expect(JSON.stringify((await A.c.get(`${base}/attachments?on=invoice&id=${invoice}`)).body)).not.toContain('Jane');
+    expect((await kit.pg.query(`select 1 from audit_log where detail::text like '%Jane%'`)).rows).toEqual([]);
+    expect((await kit.pg.query(`select detail->>'reason' as r from audit_log where action = 'attachment.mistake_removed' and target_id = $1`, [f.id])).rows).toEqual([{ r: 'An ID card, wrong invoice' }]);
+  });
+
+  it('goes one version at a time, and shows in what is left of the file’s history', async () => {
+    const one = await add(A, 'invoice', invoice);
+    const two = await add(A, 'invoice', invoice, { versionOf: one.id });
+    expect((await back(A, two.id)).status).toBe(200);
+    const left = (await A.c.get(`${base}/attachments/${one.id}`)).body;
+    expect([left.file.id, left.versions.length, left.erased.map((e: { version: number }) => e.version)]).toEqual([one.id, 1, [2]]);
+    // Its number is never used again, and the first can go while a later one stays.
+    const three = await add(A, 'invoice', invoice, { versionOf: one.id });
+    expect(three.version).toBe(3);
+    expect((await mistake(A, one.id)).status).toBe(200);
+    expect((await A.c.get(`${base}/attachments/${three.id}`)).body).toMatchObject({ canVersion: true, versions: [{ version: 3 }], erased: [{ version: 1 }, { version: 2 }] });
+    expect((await add(A, 'invoice', invoice, { versionOf: three.id })).version).toBe(4);
+  });
+
+  it('leaves a record nobody can write, change or clear, seen by whoever sees where the file was', async () => {
+    const f = await add(A, 'invoice', invoice);
+    await back(A, f.id);
+    await asApp(kit, A.companyId, who.Viewer!.id, async (q) => expect((await q(`select 1 from file_erasures where attachment_id = $1`, [f.id])).rows).toHaveLength(1));
+    await asApp(kit, A.companyId, who.Employee!.id, async (q) => expect((await q(`select 1 from file_erasures`)).rows).toEqual([]));
+    await asApp(kit, B.companyId, B.userId, async (q) => expect((await q(`select 1 from file_erasures`)).rows).toEqual([]));
+    const live = await add(A, 'invoice', invoice);
+    for (const s of [`update file_erasures set reason = 'x'`, `delete from file_erasures`, `truncate file_erasures`,
+      `insert into file_erasures select * from file_erasures`, `delete from attachment_blobs where attachment_id = '${live.id}'`,
+      `update attachments set erased = true, deleted_at = now(), deleted_by = '${A.userId}' where id = '${live.id}'`,
+      `select erase_file('${live.id}', 'mistake', 'x', true)`, `select file_to_erase('${live.id}')`]) expect((await sql(A.userId, s))?.code, s).toBe('42501');
+    // The settings the functions use open nothing by themselves.
+    expect((await refusal(() => asApp(kit, A.companyId, A.userId, async (q) => {
+      await q(`select set_config('app.attachment_space', 'on', true), set_config('app.attachment_usage', 'on', true)`);
+      await q(`delete from attachment_blobs where attachment_id = $1`, [live.id]);
+    })))?.code).toBe('42501');
+    for (const s of [`update file_erasures set reason = 'x'`, `delete from file_erasures`]) expect((await refusal(() => kit.pg.exec(s)))?.message, s).toMatch(/not allowed/);
+  });
+});
+
 describe('who opened a file', () => {
   it('counts one row a day for each person, and shows it to whoever edits the record alone', async () => {
     const f = await add(A, 'client', client);
@@ -428,8 +565,8 @@ describe('who opened a file', () => {
 
 describe('the new tables', () => {
   it('hold every row to its company, and give the app no more than it needs', async () => {
-    const { rows } = await kit.pg.query<{ t: string; ok: boolean }>(`select relname as t, relrowsecurity and relforcerowsecurity as ok from pg_class where relname in ('file_folders', 'retention_rules', 'file_opens', 'attachments') order by 1`);
-    expect(rows.map((r) => r.ok)).toEqual([true, true, true, true]);
+    const { rows } = await kit.pg.query<{ t: string; ok: boolean }>(`select relname as t, relrowsecurity and relforcerowsecurity as ok from pg_class where relname in ('file_folders', 'file_erasures', 'retention_rules', 'file_opens', 'attachments') order by 1`);
+    expect(rows.map((r) => r.ok)).toEqual([true, true, true, true, true]);
     const { rows: grants } = await kit.pg.query<{ g: string }>(`select distinct grantee || ' ' || privilege_type as g from information_schema.role_table_grants
       where table_name in ('file_folders', 'retention_rules', 'file_opens') and grantee <> 'axyon_owner' order by 1`);
     expect(grants.map((r) => r.g)).toEqual(['axyon_app INSERT', 'axyon_app SELECT']);

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Sql } from '../src/db.js';
 import { readAttachment, removeAttachment, uploadAttachment } from '../src/services/attachments.js';
-import { archiveFolder, createFolder, holdFile } from '../src/services/document-store.js';
+import { archiveFolder, createFolder, holdFile, takeBackFile } from '../src/services/document-store.js';
 import { signUp } from '../src/services/onboarding.js';
 import { loadActor, type Actor } from '../src/services/permissions.js';
 import { makeRaceDb, RACE_PG_URL, type RaceDb } from './race-kit.js';
@@ -62,6 +62,17 @@ describe.skipIf(!RACE_PG_URL)('one file, several people at once', () => {
       await Promise.allSettled([act((sql, a) => holdFile(sql, a, f.id, { on: true, reason: 'Audit' })), act((sql, a) => removeAttachment(sql, a, f.id))]);
       const after = await rows(f.id);
       expect(after.every((r) => r.live && r.legal_hold) || after.every((r) => !r.live && !r.legal_hold), JSON.stringify(after)).toBe(true);
+    }
+  });
+
+  it('lets a hold or a taking back win, never both, and takes a file back once', async () => {
+    for (let n = 0; n < 12; n++) {
+      const f = await add();
+      const back = () => act((sql, a) => takeBackFile(sql, a, f.id));
+      await Promise.allSettled([act((sql, a) => holdFile(sql, a, f.id, { on: true, reason: 'Audit' })), n % 2 ? back() : raw(`select take_back_file($1)`, [f.id]), back()]);
+      const [after] = await rows(f.id);
+      const { rows: left } = await db.pool.query<{ blobs: number; records: number }>(`select (select count(*)::int from attachment_blobs where attachment_id = $1) as blobs, (select count(*)::int from file_erasures where attachment_id = $1) as records`, [f.id]);
+      expect([after!.live, after!.legal_hold, left[0]!.blobs, left[0]!.records]).toEqual(after!.live ? [true, true, 1, 0] : [false, false, 0, 1]);
     }
   });
 

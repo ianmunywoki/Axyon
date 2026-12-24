@@ -8,6 +8,7 @@ import '@/app/documents.css';
 import { AttachButton, AttachZone, FileIcon, UploadList, useFileUploads } from '@/components/Attachments';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ErrorNote } from '@/components/ErrorNote';
+import { ErasedFiles, TakeOut } from '@/components/FileMistakes';
 import { FileDetails } from '@/components/FileDetails';
 import { FileViewer } from '@/components/FileViewer';
 import { FolderBar } from '@/components/FolderBar';
@@ -52,6 +53,7 @@ export function FilesSection({ companyId, on, list, loadError, onChange, here, d
   const [group, setGroup] = useState('all');
   const [viewing, setViewing] = useState<{ files: Attachment[]; index: number } | null>(null);
   const [removing, setRemoving] = useState<Attachment | null>(null);
+  const [takingBack, setTakingBack] = useState<Attachment | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [details, setDetails] = useState<string | null>(null);
@@ -107,7 +109,7 @@ export function FilesSection({ companyId, on, list, loadError, onChange, here, d
       </div>
       <ErrorNote message={problem ?? loadError} />
       {canAdd && list?.keptYears && (
-        <p className="small muted" style={{ margin: 0 }}>Files here are tax records. Axyon keeps each one for {yearsWord(list.keptYears)}, and nobody can remove it before then, so check it is the right one first.</p>
+        <p className="small muted" style={{ margin: 0 }}>Files here are tax records. Axyon keeps each one for {yearsWord(list.keptYears)}, so check it is the right one first. You can take back what you add for 24 hours. After that, only the company’s owner can take out a file added by mistake.</p>
       )}
       <UploadList uploads={uploads} hideDone />
       {list && <FolderBar companyId={companyId} on={on} folders={folders} files={files} open={inFolder} onOpen={setFolder} canAdd={list.canAddFolder} onChange={onChange} onProblem={setProblem} />}
@@ -157,8 +159,8 @@ export function FilesSection({ companyId, on, list, loadError, onChange, here, d
                       <button type="button" className="btn btn-sm btn-ghost btn-icon" onClick={() => setDetails(f.id)} aria-label={`Details of ${f.name}`} title="Details">
                         <Info size={15} aria-hidden />
                       </button>
-                      {f.canRemove && (
-                        <button type="button" className="btn btn-sm btn-ghost btn-icon" onClick={() => setRemoving(f)} aria-label={`Remove ${f.name}`} title="Remove">
+                      {(f.canRemove || f.canTakeBack) && (
+                        <button type="button" className="btn btn-sm btn-ghost btn-icon" onClick={() => (f.canRemove ? setRemoving(f) : setTakingBack(f))} aria-label={`${f.canRemove ? 'Remove' : 'Take back'} ${f.name}`} title={f.canRemove ? 'Remove' : 'Take back'}>
                           <Trash2 size={15} aria-hidden />
                         </button>
                       )}
@@ -178,8 +180,11 @@ export function FilesSection({ companyId, on, list, loadError, onChange, here, d
         </div>
       )}
 
+      <ErasedFiles files={list?.erased ?? []} />
+
       {viewing && <FileViewer companyId={companyId} files={viewing.files} index={viewing.index} onIndex={(index) => setViewing({ ...viewing, index })} onClose={() => setViewing(null)} />}
       {details && <FileDetails companyId={companyId} id={details} onClose={() => setDetails(null)} onChange={onChange} />}
+      {takingBack && <TakeOut companyId={companyId} file={takingBack} how="take-back" onClose={() => setTakingBack(null)} onDone={onChange} />}
       {removing && (
         <ConfirmDialog
           title="Remove this file?"

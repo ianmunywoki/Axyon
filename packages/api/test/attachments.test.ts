@@ -606,8 +606,10 @@ describe('attachments', () => {
     expect(await audits('attachment.downloaded', pdfId)).toBe(1);
     await viewer.c.get(`${base}/attachments/${pic}/file`);
     expect(await audits('attachment.downloaded', pic)).toBe(1);
-    const { rows } = await pg.query<{ actor_id: string; detail: { name: string; opened: string } }>(`select actor_id, detail from audit_log where action = 'attachment.downloaded' and target_id = $1`, [pdfId]);
-    expect(rows[0]).toMatchObject({ actor_id: viewer.id, detail: { name: 'audit.pdf', opened: 'in the browser' } });
+    const { rows } = await pg.query<{ actor_id: string; detail: { name?: string; opened: string } }>(`select actor_id, detail from audit_log where action = 'attachment.downloaded' and target_id = $1`, [pdfId]);
+    expect(rows[0]).toMatchObject({ actor_id: viewer.id, detail: { kind: 'pdf', opened: 'in the browser' } });
+    // The log can't be changed and a name may have to go, so the name is on the file alone (AP-026).
+    expect(rows[0]!.detail.name).toBeUndefined();
   });
 
   it('removes a file softly: hidden everywhere, kept in the record, audited, never undone', async () => {

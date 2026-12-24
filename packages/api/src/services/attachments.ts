@@ -81,7 +81,7 @@ interface Row {
   lead_name: string | null; deal_title: string | null; activity_subject: string | null; comment_body: string | null;
   client_name: string | null; invoice_number: string | null; quote_number: string | null; bill_number: string | null; supplier_name: string | null;
   in_library: boolean; folder_id: string | null; version_of: string; version_no: number; versions: number; all_mine: boolean;
-  retention_kind: KeepKind; retention_until: string | null; legal_hold: boolean; kept: boolean;
+  retention_kind: KeepKind; retention_until: string | null; legal_hold: boolean; kept: boolean; fresh: boolean;
 }
 export type KeepKind = 'contract' | 'signed' | 'tax_record' | 'hr' | 'general';
 
@@ -97,7 +97,8 @@ const SELECT = `
          left(c.body, 80) as comment_body,
          cl.name as client_name, i.number as invoice_number, q.number as quote_number, b.number as bill_number, s.name as supplier_name,
          a.in_library, a.folder_id, a.version_of, a.version_no, vs.versions, vs.all_mine,
-         a.retention_kind, a.retention_until::text as retention_until, a.legal_hold, vs.kept
+         a.retention_kind, a.retention_until::text as retention_until, a.legal_hold, vs.kept,
+         (a.added_at > now() - interval '24 hours' and not a.draft and not a.legal_hold and not attachment_sent(a)) as fresh
     from attachments a
     -- Its versions, removed ones left out: how many, whether they are all this person's, and whether any must stay.
     cross join lateral (
@@ -171,6 +172,9 @@ const shape = (actor: Actor) => (r: Row) => ({
   // Never while it is kept, whoever asks; in the library, only with documents:edit (guard_attachment_update, 0050).
   // Every version goes with it, so all of them must be this person's.
   canRemove: !r.kept && ((r.all_mine && r.ticket_status !== 'closed' && !r.in_library) || (!r.draft && editsParent(actor, r))),
+  /** This one version, for good: whoever added it, or the owner, for 24 hours; then the owner alone, if it was a mistake. Never on hold (AP-026). */
+  canTakeBack: r.fresh && (r.uploaded_by === actor.userId || actor.isOwner),
+  canErase: actor.isOwner && !r.draft && !r.legal_hold,
   version: Number(r.version_no),
   versions: Number(r.versions),
   folderId: r.folder_id,
@@ -318,7 +322,8 @@ export async function uploadAttachment(sql: Sql, deps: Deps, actor: Actor, input
   );
   await sql.query(`insert into attachment_blobs (attachment_id, company_id, bytes) values ($1::uuid, $2::uuid, $3::bytea)`, [id, actor.companyId, buf]);
   await audit(sql, actor, 'attachment.uploaded', 'attachment', id, {
-    name, kind: type.kind, bytes: buf.length, sha256: sha256.toString('hex'), on: parent.type, onId: parent.id === true ? null : parent.id, draft,
+    // Not its name: the audit log can't be changed, and a name may have to go (AP-026). It is on the file itself.
+    kind: type.kind, bytes: buf.length, sha256: sha256.toString('hex'), on: parent.type, onId: parent.id === true ? null : parent.id, draft,
     ...(place.folderId ? { folder: place.folderId } : {}), ...(place.versionOf ? { versionOf: place.versionOf } : {}),
   });
   return (await rowsWhere(sql, actor, `a.id = $1::uuid`, [id]))[0]!;
@@ -407,7 +412,24 @@ export async function listAttachments(sql: Sql, actor: Actor, q: { on?: unknown;
   // Files here are tax records, which nobody can remove for this many years: said before one is added.
   const taxed = parent.type === 'invoice' || parent.type === 'bill';
   const { rows: [tax] } = taxed ? await sql.query<{ y: number }>(`select retention_years($1::uuid, 'tax_record') as y`, [actor.companyId]) : { rows: [] };
-  return { files, drafts, canAdd: parent.canAdd, keptYears: tax ? Number(tax.y) : null, ...(await foldersOn(sql, actor, parent)), maxBytes: MAX_FILE_BYTES, maxPerPost: MAX_FILES_PER_POST };
+  const erased = await erasedWhere(sql, `(${where})`, [parent.id]);
+  return { files, drafts, erased, canAdd: parent.canAdd, keptYears: tax ? Number(tax.y) : null, ...(await foldersOn(sql, actor, parent)), maxBytes: MAX_FILE_BYTES, maxPerPost: MAX_FILES_PER_POST };
+}
+
+/**
+ * Files added by mistake that were taken out, newest first, for whoever sees the record they were on: what
+ * each was, who added it, who took it out, when and why. Their contents are gone; this can't be changed.
+ */
+export async function erasedWhere(sql: Sql, where: string, params: unknown[]) {
+  const { rows } = await sql.query<{ id: string; how: 'taken_back' | 'mistake'; name: string | null; size_bytes: number; sha: string; version_no: number; kept_as: KeepKind; reason: string | null; added_by: string; added_at: string; removed_by: string; removed_at: string }>(
+    `select e.attachment_id as id, e.how, e.name, e.size_bytes, encode(e.sha256, 'hex') as sha, e.version_no, e.kept_as, e.reason, x.display_name as added_by, y.display_name as removed_by,
+            to_char(e.added_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as added_at, to_char(e.removed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as removed_at
+       from file_erasures e join attachments a on a.id = e.attachment_id join users x on x.id = e.added_by join users y on y.id = e.removed_by
+      where ${where} order by e.removed_at desc, e.attachment_id limit 200`, params);
+  return rows.map((r) => ({
+    id: r.id, how: r.how, name: r.name, size: Number(r.size_bytes), sha256: r.sha, version: Number(r.version_no), keptAs: r.kept_as, reason: r.reason,
+    addedBy: r.added_by, addedAt: r.added_at, removedBy: r.removed_by, removedAt: r.removed_at,
+  }));
 }
 
 /** The folders on a record, and whether this person may make one there: whoever may add files; in the library, documents:edit. */
@@ -456,7 +478,7 @@ export async function readAttachment(sql: Sql, actor: Actor, id: string, inline:
   if (!rows[0]) throw notFound('File');
   const shown = inline && (file.kind === 'image' || file.kind === 'pdf');
   if (file.kind !== 'image' || !shown) {
-    await audit(sql, actor, 'attachment.downloaded', 'attachment', id, { name: file.name, kind: file.kind, opened: shown ? 'in the browser' : 'downloaded', ...(file.versions > 1 ? { version: file.version } : {}) });
+    await audit(sql, actor, 'attachment.downloaded', 'attachment', id, { kind: file.kind, opened: shown ? 'in the browser' : 'downloaded', ...(file.versions > 1 ? { version: file.version } : {}) });
     // Who opened it: one row a day for each person, counted by the database (0050). The same openings as above.
     if (!file.draft) {
       await sql.query(
@@ -471,8 +493,8 @@ export async function readAttachment(sql: Sql, actor: Actor, id: string, inline:
 
 /**
  * Remove a file, every version with it: by the person who added it, or by someone who edits its record.
- * Never while it is kept (a date still to come, an open contract, a legal hold), whoever asks. It stays in
- * the record of who did what.
+ * Never while it is kept (a date still to come, an open contract, a legal hold), whoever asks: a file added
+ * by mistake is taken out another way (services/document-store.ts). It stays in the record of who did what.
  */
 export async function removeAttachment(sql: Sql, actor: Actor, id: string) {
   if (!isUuid(id)) throw notFound('File');
@@ -486,16 +508,16 @@ export async function removeAttachment(sql: Sql, actor: Actor, id: string) {
     `update attachments set deleted_at = now(), deleted_by = $2::uuid
       where company_id = $3::uuid and version_of = (select version_of from attachments where id = $1::uuid) and deleted_at is null returning id`, [id, actor.userId, actor.companyId]);
   if (!rows[0]) throw notFound('File');
-  await audit(sql, actor, 'attachment.removed', 'attachment', id, { name: file.name, kind: file.kind, on: file.from.type, draft: file.draft, ...(rows.length > 1 ? { versions: rows.length } : {}) });
+  await audit(sql, actor, 'attachment.removed', 'attachment', id, { kind: file.kind, on: file.from.type, draft: file.draft, ...(rows.length > 1 ? { versions: rows.length } : {}) });
   return { id, removed: true };
 }
 
 /** Why a kept file can't be removed, in words. */
 export function keptError(keep: { kind: KeepKind; until: string | null; hold: boolean }): ApiError {
   const day = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-  return conflict('FILE_KEPT', keep.hold ? 'This file is on hold, so nobody can remove it until the hold is lifted.'
-    : keep.until ? `This file is kept until ${day(keep.until)}, so nobody can remove it before then.`
-      : `This file is kept until ${keep.kind === 'hr' ? 'some years after the person leaves' : 'some years after the contract ends'}, so nobody can remove it yet.`);
+  return conflict('FILE_KEPT', keep.hold ? 'This file is on hold, so it can’t be removed until the hold is lifted.'
+    : keep.until ? `This file is kept until ${day(keep.until)}, so it can’t be removed before then.`
+      : `This file is kept until ${keep.kind === 'hr' ? 'some years after the person leaves' : 'some years after the contract ends'}, so it can’t be removed yet.`);
 }
 
 // ------------------------------------------------------- space for files

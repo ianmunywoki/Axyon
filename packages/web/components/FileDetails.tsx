@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import '@/app/documents.css';
 import { AttachButton } from '@/components/Attachments';
 import { ErrorNote } from '@/components/ErrorNote';
+import { ErasedFiles, TakeOut } from '@/components/FileMistakes';
 import { FileViewer } from '@/components/FileViewer';
 import { api } from '@/lib/api';
 import { fileUrl, formatSize, formatWhen, KIND_LABEL, prepareFile, problemText, uploadFile, viewable, type Attachment, type KeepKind } from '@/lib/attachments';
@@ -22,6 +23,7 @@ export function FileDetails({ companyId, id, onClose, onChange }: { companyId: s
   const [problem, setProblem] = useState<string | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [viewing, setViewing] = useState<Attachment | null>(null);
+  const [out, setOut] = useState<{ file: Attachment; how: 'take-back' | 'mistake' } | null>(null);
   useEffect(() => { ref.current?.showModal(); }, []);
   const file = data?.file;
 
@@ -94,6 +96,9 @@ export function FileDetails({ companyId, id, onClose, onChange }: { companyId: s
 
             <Keeping file={file} canKeep={data.canKeep} act={act} base={base} />
 
+            <TakeOutChoice versions={data.versions} onChoose={(f, how) => setOut({ file: f, how })} />
+            <ErasedFiles files={data.erased} />
+
             {data.opens && (
               <section aria-labelledby="fd-o">
                 <h3 id="fd-o">Opened by</h3>
@@ -112,8 +117,37 @@ export function FileDetails({ companyId, id, onClose, onChange }: { companyId: s
           </>
         )}
       </div>
+      {out && <TakeOut companyId={companyId} file={out.file} how={out.how} onClose={() => setOut(null)} onDone={() => {
+        onChange();
+        // The last version gone: there is no file to show any more.
+        if (data?.versions.length === 1) ref.current?.close(); else if (out.file.id === id) { onClose(); } else reload();
+      }} />}
       {viewing && <FileViewer companyId={companyId} files={[viewing]} index={0} onIndex={() => undefined} onClose={() => { setViewing(null); reload(); }} />}
     </dialog>
+  );
+}
+
+/** Taking out a version added by mistake: back within 24 hours, or by the owner at any time. */
+function TakeOutChoice({ versions, onChoose }: { versions: Attachment[]; onChoose: (f: Attachment, how: 'take-back' | 'mistake') => void }) {
+  const can = versions.filter((v) => v.canTakeBack || v.canErase);
+  if (!can.length) return null;
+  const owner = can.some((v) => v.canErase);
+  return (
+    <section aria-labelledby="fd-m">
+      <h3 id="fd-m">Added by mistake?</h3>
+      <p className="small muted" style={{ margin: 0 }}>{owner ? 'Take out a file that should not be here, such as someone’s personal papers. Its contents go for good, and a record of it stays.' : 'You can take back what you added for 24 hours. Its contents go for good, and a record of it stays.'}</p>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+        {can.map((v) => {
+          const which = versions.length > 1 ? ` version ${v.version}` : '';
+          return (
+            <span key={v.id} className="row" style={{ gap: 8 }}>
+              {v.canTakeBack && <button type="button" className="btn btn-sm" onClick={() => onChoose(v, 'take-back')}>Take back{which}</button>}
+              {v.canErase && <button type="button" className="btn btn-sm" onClick={() => onChoose(v, 'mistake')}>Take out{which}…</button>}
+            </span>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
