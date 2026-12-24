@@ -1630,9 +1630,9 @@ A pure module in the ledger package that suggests what a bank statement line or 
 
 **A. By a reference.** 1 to 5, and:
 1. The reference has at least 6 characters with a digit in it, and stands in the statement's reference column, or in the bank's narration. In a field the payer fills in it is Strong at most.
-2. It is not an invoice number or a phone number.
-3. In the column: it is held in the same scope. A bank's own reference is within the day window (bank 3 days, M-Pesa 1, Wise 2). No second reference of the line's columns belongs to another entry.
-4. In the narration, all of these as well: it is an M-Pesa code, or a Paystack or Wise reference, of 8 characters or more (10 if digits only), never a bank's own reference; it is within the day window; all the text was read; the text names no other client, no other invoice (open or not, in any form), no payer taught for another client, no second code, and no refund; and its code has no matched line yet.
+2. It has no invoice number and no phone number in it, alone or beside other words ("PAYMENT INV 0041", "0712345678 JANE").
+3. In the column: it is held in the same scope. A bank's own reference is within the day window (bank 3 days, M-Pesa 1, Wise 2). No second reference of the line's columns belongs to another entry, even one that another line has proved.
+4. In the narration, all of these as well: it is an M-Pesa code, or a Paystack or Wise reference, of 8 characters or more (10 if digits only), never a bank's own reference; it is within the day window; all the text was read; no refund word and no linked transaction of another payment; and its code has no matched line yet. **Every word on the line is explained**: by the bank (EFT, PAYBILL, a masked phone number), by the reference, by the entry's own invoices, or by the entry's own client. Any other word, number or name, in the narration, the payer or the account, makes it Strong.
 
 **B. By the net of a Paystack payout.** 1 to 5, and:
 1. The payout is booked, and gross less fee less deductions is the net. When its entries were passed in, they come to that net on this account.
@@ -1640,7 +1640,7 @@ A pure module in the ledger package that suggests what a bank statement line or 
 3. The line is within five working days after the payout, or at most one day before it.
 4. Nothing on the line is written like an invoice number or an M-Pesa code or a phone number, no client or taught payer is named, none of our other accounts is named, there is no refund word, and all the text was read.
 5. If there is a payer, or something typed as the account, it says Paystack (or the owner's own words for that account).
-6. The narration says Paystack, or it says nothing: only a bank's words (EFT, CREDIT, TRANSFER) and the line's own reference. If it says nothing, no open invoice is for that amount.
+6. Every word on the line is Paystack's (or the owner's words for that account), the bank's (EFT, CREDIT, TRANSFER), or the line's own reference. If Paystack is not named, no open invoice is for that amount.
 7. No line on another of our accounts shows the same money leaving.
 
 The test "Certain: every near miss of every condition" builds a Certain line in six ways, breaks each condition by itself, then two and three at a time (1,500 mixes for each way), and expects no Certain. A new way to Certain needs its row there.
@@ -1661,7 +1661,7 @@ The test "Certain: every near miss of every condition" builds a Certain line in 
 - **M-Pesa's 12-character form is Likely at most** when our number is longer than 12, because the lost characters are the ones that tell invoices apart. `INV-2026-0041` fits whole, so it counts in full.
 - **An invoice number or a phone number is never proof**, even in the statement's reference column. 5.6 says "bank reference". People type both, and both come back with the next payment.
 - **A bank's own reference in the narration is Strong at most**, and provider codes there need the day window.
-- **A payout whose line names anybody but Paystack is Strong.** 5.7 says a known net is Certain. A payout worded in a way nobody has seen yet will be one click until the owner adds the bank's words to the Paystack account's hint words.
+- **A payout whose line holds any word that is not Paystack's or the bank's is Strong.** 5.7 says a known net is Certain. A payout worded in a way nobody has seen yet will be one click until the owner adds the bank's words to the Paystack account's hint words.
 - **A named client who is not the invoice's holds number and amount at Likely.** 5.7 allows Strong. A payer Axyon does not know changes nothing.
 - **A number that looks like ours and is not open** (a slip, or a paid invoice) holds invoices found by amount alone at Possible.
 - **Every invoice of a set named in the text** makes the set Likely. 5.7 puts sets at Possible and does not mention this case.
@@ -1705,7 +1705,17 @@ The independent review of 88ea3cd found High 2, Medium 3, Low 9. Each has its co
 - **L6** a letter of another alphabet stays in its word. **L7** sets are all ranked, then cut. **L8** long hint words match. **L9** the missing tests.
 - Found while looking for more of the same, and fixed: two references of one line held by two entries; a code in the narration whose line was already matched; a payout whose entries in the books come to another amount; refund words.
 
-What remains: if a payer copies another payment's M-Pesa code into a bank transfer of the same amount, within three days, and names nobody, the line is Certain. 5.6 asks for that link, and nothing on the line says otherwise.
+The fix check of 9fc9c29 found five more, each fixed with its input as a test and added to the near-miss test:
+
+- **N1** a code in the narration stayed Certain beside a payer, a supplier or a second invoice the engine had never heard of. It knows only clients who owe something, so it now asks the other way round: is any word left unexplained?
+- **N2** an invoice or phone number in the reference column with other words around it.
+- **N3** a second reference was forgotten once another line had proved its entry.
+- **N4** a person or a bill number after the word Paystack.
+- **N5** ranking the sets of many clients with equal fees, for 201 amounts: 18.6 seconds before and 1.4 after, on the same machine. Which of several equally good sets is shown can differ from before; the levels and counts do not.
+
+What this costs: a line that names the entry's own client is Strong when that client owes nothing now, because the engine cannot tell whose name it is. So is a Paystack payout with a batch number in the narration that is not in the line's reference column. G2-12 could win both back by passing the entry's client name, and by mapping the number to `references`.
+
+**Waiting for Ian**: a code alone in the narration, with nobody named, is still Certain, as 5.6 asks. If a payer copies another payment's M-Pesa code into a bank transfer of the same amount within three days, that link is wrong. The alternative is Strong for every code found only in the narration, at one click each.
 
 ### Still to do
 

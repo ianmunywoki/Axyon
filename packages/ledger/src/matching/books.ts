@@ -215,8 +215,8 @@ const EARLY_DAYS = 1;
  * A Paystack payout whose net is this amount.
  *
  * CERTAIN means all of: it is booked; its own figures add up; no other payout or entry of that amount
- * is near; the line is within five working days after it and at most a day before; and the line says
- * Paystack, or says nothing (notPaystack lists what counts against it). A line that says nothing is
+ * is near; the line is within five working days after it and at most a day before; and every word on
+ * the line is Paystack's, the bank's or its own reference (notPaystack). A line without Paystack's name is
  * Certain only when no open invoice, and no line on another of our accounts, explains the amount too.
  */
 export function fromSettlements(r: Reading, p: Prepared, control: Control): Draft[] {
