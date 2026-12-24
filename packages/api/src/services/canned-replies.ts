@@ -3,6 +3,7 @@ import { badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { audit } from './books.js';
 import { line, text } from './desk.js';
 import { assertCan, type Actor } from './permissions.js';
+import { fillReply, MARK, PLACEHOLDERS } from './placeholders.js';
 import { isUuid, optionalBool } from './validate.js';
 
 // Saved replies (migration 0049; "canned reply" in code): text a person puts into a reply, then changes as
@@ -13,26 +14,8 @@ export const CANNED_TITLE_MAX = 120;
 export const CANNED_BODY_MAX = 5_000;
 /** Saved replies one person may keep (guard_canned_reply, 0049). */
 export const CANNED_PER_PERSON = 200;
-
-/** What a saved reply may ask Axyon to fill in, and nothing else. The database holds the same list. */
-export const PLACEHOLDERS = ['client.name', 'ticket.number', 'my.name'] as const;
-export type Placeholder = (typeof PLACEHOLDERS)[number];
-const MARK = /\{\{(client\.name|ticket\.number|my\.name)\}\}/g;
-
-/**
- * Put the names in. Once over the text, so a client whose own name reads like a placeholder is written as
- * it is. A name there is none of (a request with no client) stays marked, and is listed, so the writer sees it.
- */
-export function fillReply(body: string, values: Record<Placeholder, string | null>): { text: string; missing: Placeholder[] } {
-  const missing = new Set<Placeholder>();
-  const filled = body.replace(MARK, (mark, name: Placeholder) => {
-    const v = values[name];
-    if (v) return v;
-    missing.add(name);
-    return mark;
-  });
-  return { text: filled, missing: [...missing] };
-}
+/** Saved replies one person may ever make, the removed ones too: those are kept, not deleted. */
+export const CANNED_EVER = 1_000;
 
 function titleOf(value: unknown): string {
   const t = line(value, CANNED_TITLE_MAX, 'Name');
@@ -84,8 +67,9 @@ export async function createCanned(sql: Sql, actor: Actor, input: CannedInput) {
   if (shared) assertCan(actor, 'desk', 'edit');
   const title = titleOf(input?.title);
   const body = bodyOf(input?.body);
-  const { rows: [kept] } = await sql.query<{ n: number }>(`select count(*)::int as n from canned_replies where owner_id = $1::uuid and archived_at is null`, [actor.userId]);
+  const { rows: [kept] } = await sql.query<{ n: number; ever: number }>(`select (count(*) filter (where archived_at is null))::int as n, count(*)::int as ever from canned_replies where owner_id = $1::uuid`, [actor.userId]);
   if (kept!.n >= CANNED_PER_PERSON) throw conflict('TOO_MANY_REPLIES', `You have ${CANNED_PER_PERSON} saved replies, the most one person can keep. Remove one first.`);
+  if (kept!.ever >= CANNED_EVER) throw conflict('TOO_MANY_REPLIES', `You have made ${CANNED_EVER.toLocaleString('en-GB')} saved replies, counting those removed, the most one person can. Change one you have instead.`);
   const { rows: [row] } = await sql.query<{ id: string }>(
     `insert into canned_replies (company_id, title, body, shared, owner_id) values ($1::uuid, $2, $3, $4, $5::uuid) returning id`, [actor.companyId, title, body, shared, actor.userId]);
   await audit(sql, actor, 'saved_reply.created', 'canned_reply', row!.id, { shared });

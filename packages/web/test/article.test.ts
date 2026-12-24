@@ -45,8 +45,13 @@ describe('an article’s text', () => {
       '[x](https://radd.co.ke" onclick="alert(1))', '[x]( https://radd.co.ke)',
     ]) expect(articleBlocks(t).flatMap((b) => ('parts' in b ? b.parts : [])).filter((p) => p.kind === 'link' && p.text === 'x'), t).toEqual([]);
     // Words that name one site and open another.
-    for (const label of ['radd.co.ke', 'https://radd.co.ke', 'www.radd.co.ke', 'radd.co.ke/pay']) {
-      expect(inlineParts(`[${label}](https://evil.example/x)`).some((p) => p.kind === 'link' && p.text === label && p.href.includes('evil')), label).toBe(false);
+    for (const label of ['radd.co.ke', 'https://radd.co.ke', 'www.radd.co.ke', 'radd.co.ke/pay', 'radd.co.ke.', '(radd.co.ke)', 'radd.co.ke:443', 'Sign in at https://radd.co.ke', 'evil.example or radd.co.ke',
+      'info@radd.co.ke', 'RADD．co．ke', 'radd。co。ke', 'рadd.co.ke', '192.168.1.1', 'http://radd.co.ke']) {
+      // The words are only words, and the link shows where it goes.
+      expect(inlineParts(`[${label}](https://evil.example/x)`), label).toEqual([{ kind: 'text', text: `${label} (` }, { kind: 'link', text: 'https://evil.example/x', href: 'https://evil.example/x' }, { kind: 'text', text: ')' }]);
+    }
+    for (const label of ['our site', 'Version 2.10', 'e.g. this', 'evil.example', 'www.evil.example', 'https://evil.example/x', 'Read it. Then call', '10.30 a.m.']) {
+      expect(inlineParts(`[${label}](https://evil.example/x)`), label).toEqual([{ kind: 'link', text: label, href: 'https://evil.example/x' }]);
     }
   });
 

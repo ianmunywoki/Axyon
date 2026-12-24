@@ -2060,16 +2060,25 @@ No role's grants change: 0044 gave the `desk` grants already.
 - **Whoever may write or publish may take an article down.** Taking wrong words away should be quick.
 - **Two writers at once**: the second to save is told, and nothing is written over.
 - **A shared reply stays shared.** Its writer can't take it from the others; someone with `desk:edit` can remove it.
-- **An article's text is a small set of marks**: headings, lists, steps, bold, italic, code, and `https://` links. The web app turns them into React elements; HTML is shown as the characters typed. A link whose words name another site is not made a link. **No pictures yet**: files hang on eleven kinds of record, and an article isn't one.
-- **Three names are filled in, on the server**: `{{client.name}}`, `{{ticket.number}}`, `{{my.name}}`. Any other double curly brackets are refused by the API and the database. A name there is none of stays marked, and the reply box won't send it.
+- **An article's text is a small set of marks**: headings, lists, steps, bold, italic, code, and `https://` links. The web app turns them into React elements; HTML is shown as the characters typed. When a link's words name another site, wherever in them, they stay plain words and the link beside them shows the address it opens. **No pictures yet**: files hang on eleven kinds of record, and an article isn't one.
+- **Three names are filled in, on the server**: `{{client.name}}`, `{{ticket.number}}`, `{{my.name}}`. Any other double curly brackets are refused by the API and the database. A name there is none of stays marked, and neither the reply box nor the API sends it.
 - **Opens are counted by day, never by person.** The picture shows 13 weeks (91 days) where section 4.6 says 90 days, so that every bar is a whole week. The design's `opens` column is this table's sum.
-- **Limits**, in the API and the database: 200 saved replies for each person, 60 versions an hour. In the API: 30 counted opens a minute.
+- **Limits**, in the API and the database: 200 saved replies for each person (1,000 ever made, counting removed ones, which are kept), 60 versions an hour. In the API: 30 counted opens a minute.
 - **The guards name their search path**, so a temporary table can't stand in for a real one (review of SD-1, L1).
 - `textParts` (`lib/desk.ts`) finds the end of an address by counting back, not by a pattern that slowed sharply on a long run of dots.
 
 ### Tests
 
-New: `desk-knowledge.test.ts` (21: each rule through the API and, as the app role, by plain SQL; another company; drafts looked for in every answer a reader gets) and the web's `article.test.ts` (9: the marks, HTML that stays text, links, fifty thousand awkward characters). Extended: the access matrix (every new route and page) and `sample-data.test.ts`. 1,566 passed before, 1,596 now, with 16 race tests skipped here as before (they need PostgreSQL). Typecheck, the full suite, the build and gitleaks ran on the build machine, because GitHub Actions had no minutes left on 24 Dec.
+New: `desk-knowledge.test.ts` (24: each rule through the API and, as the app role, by plain SQL; another company; drafts looked for in every answer a reader gets) and the web's `article.test.ts` (9: the marks, HTML that stays text, links, fifty thousand awkward characters). Extended: the access matrix (every new route and page) and `sample-data.test.ts`. 1,566 passed before, 1,596 at the review and three more since, with 16 race tests skipped here as before (they need PostgreSQL). Typecheck, the full suite, the build and gitleaks ran on the build machine, because GitHub Actions had no minutes left on 24 Dec.
+
+### Review and fixes
+
+One independent review of `6f61afe` (24 Dec 2026): Critical 0, High 0, Medium 0, Low 4, "fit to merge". All four are fixed on the branch, 0049 included (not merged yet), each with a test:
+
+- **Low 1.** A link's words could still name another site ("radd.co.ke.", "Sign in at https://radd.co.ke"). Every address in the words is now looked at, and one that differs shows the real address. Shown, not refused at saving: the writer sees it in the preview and has no error to work out.
+- **Low 2.** The API refuses a reply with a name still to be filled in.
+- **Low 3.** Removed saved replies count toward a limit of 1,000 made by one person.
+- **Low 4.** An article and its versions are read in one statement, so a reader gets a whole answer while someone publishes. The test reproduces the fault on the old code.
 
 ### For Ian
 
@@ -2081,11 +2090,12 @@ New: `desk-knowledge.test.ts` (21: each rule through the API and, as the app rol
 
 - The pages were opened in Chrome only, at 1440 and 390 wide, on sample data. Not in Safari, Firefox or on a real phone.
 - PostgreSQL 17 has not run this. The tests ran on PGlite, with the migrations applied by an ordinary role as in production. Two people saving at the same moment is guarded by locks but has no race test.
-- No independent review yet.
+- The fixes made after the review have not been reviewed.
 
 ### Still to do
 
 - **PT-2**: clients read articles that are published and for clients, through the portal's own function, which must read the published version alone.
+- A limit on how many articles a company keeps. Today only the 60 versions an hour hold them back.
 - Pictures in articles, from Axyon's own files. Finding an article by the words inside it, and from the command bar's search. Putting a link to an article into a reply.
 - A race test on PostgreSQL for version numbers and the two limits.
 - Seen, older than this part: on a phone, a page with almost nothing on it stretches the top bar (`.shell` in `globals.css`).

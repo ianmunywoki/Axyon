@@ -35,7 +35,7 @@ create table canned_replies (
   unique (id, company_id),
   foreign key (company_id, owner_id) references memberships (company_id, user_id)
 );
-create index canned_replies_live on canned_replies (company_id, owner_id) where archived_at is null;
+create index canned_replies_owner on canned_replies (company_id, owner_id);
 
 -- ----------------------------------------------------------- help articles
 
@@ -155,6 +155,10 @@ begin
     perform pg_advisory_xact_lock(hashtextextended('canned-replies:' || new.company_id || ':' || new.owner_id, 0));
     if (select count(*) from canned_replies r where r.company_id = new.company_id and r.owner_id = new.owner_id and r.archived_at is null) >= 200 then
       raise exception 'One person can keep 200 saved replies' using errcode = 'P0001';
+    end if;
+    -- Removed ones stay in the table, so they count too: otherwise removing and saving again has no end.
+    if (select count(*) from canned_replies r where r.company_id = new.company_id and r.owner_id = new.owner_id) >= 1000 then
+      raise exception 'One person can make 1,000 saved replies, counting those removed' using errcode = 'P0001';
     end if;
     return new;
   end if;

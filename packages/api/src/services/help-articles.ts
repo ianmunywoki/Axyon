@@ -110,17 +110,21 @@ async function versionOf(sql: Sql, articleId: string, versionId: string): Promis
 /** One article. Readers get the published version; people who write or publish also get the newest one and the list of all. */
 export async function getArticle(sql: Sql, actor: Actor, id: string) {
   assertCan(actor, 'desk', 'view');
-  const a = await articleRow(sql, id);
-  // The policy gives a reader the published version alone.
-  const { rows: versions } = await sql.query<VersionRow>(`select ${VERSION} from kb_article_versions v ${PEOPLE} where v.article_id = $1::uuid order by v.number desc`, [a.id]);
+  if (!isUuid(id)) throw notFound('Article');
+  // One statement, so the article and its versions are from the same moment: with two, a version published
+  // in between is neither the one people read nor there at all. The policy gives a reader that one alone.
+  const { rows: versions } = await sql.query<VersionRow & { live: boolean; audience: Audience; status: ArticleStatus; words: string | null }>(
+    `select ${VERSION}, a.audience, a.status, coalesce(v.id = a.current_version_id, false) as live,
+            case when v.id = a.current_version_id or v.number = max(v.number) over () then v.body end as words
+       from kb_articles a join kb_article_versions v on v.article_id = a.id ${PEOPLE} where a.id = $1::uuid order by v.number desc`, [id]);
   const newest = versions[0];
-  // Taken down between the two reads.
   if (!newest) throw notFound('Article');
-  const live = versions.find((v) => v.id === a.current_version_id) ?? null;
-  const full = async (v: VersionRow) => ({ ...versionShape(v), body: (await versionOf(sql, a.id, v.id)).body! });
+  const a = { id: id.toLowerCase(), audience: newest.audience, status: newest.status };
+  const live = versions.find((v) => v.live) ?? null;
+  const full = (v: (typeof versions)[number]) => ({ ...versionShape(v), body: v.words! });
   const open = a.status !== 'archived';
   return {
-    article: { id: a.id, audience: a.audience, status: a.status, live: live ? await full(live) : null, newest: writes(actor) && newest.id !== live?.id ? await full(newest) : null },
+    article: { id: a.id, audience: a.audience, status: a.status, live: live ? full(live) : null, newest: writes(actor) && newest.id !== live?.id ? full(newest) : null },
     versions: writes(actor) ? versions.map(versionShape) : [],
     can: {
       write: open && actor.can('desk', 'edit'),

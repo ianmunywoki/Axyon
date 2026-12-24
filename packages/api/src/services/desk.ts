@@ -5,6 +5,7 @@ import { audit, lockCompany } from './books.js';
 import { queueMessage } from './messages.js';
 import { notify } from './notices.js';
 import { assertCan, type Actor } from './permissions.js';
+import { unfilled } from './placeholders.js';
 import { isUuid } from './validate.js';
 
 // The help desk's requests (migration 0044; "ticket" in code, "request" on screen). Who sees one is
@@ -423,6 +424,9 @@ export async function addMessage(sql: Sql, deps: Deps, actor: Actor, id: string,
   if (kind !== 'reply' && kind !== 'note') throw badRequest('INVALID_KIND', 'Say whether this is a reply to the client or a note for staff');
   const body = text(input?.body, 'The message');
   if (!body) throw badRequest('INVALID_MESSAGE', 'Write something first');
+  // A saved reply's mark with nothing put in for it never goes to a client.
+  const gap = kind === 'reply' ? unfilled(body) : null;
+  if (gap) throw badRequest('UNFILLED_NAME', `${gap} is still to be filled in. Write it yourself or take it out.`);
   if (r.status === 'closed') throw conflict('REQUEST_CLOSED', `${r.number} is closed and takes no more messages. Raise a new request instead.`);
   const { rows: [row] } = await sql.query<{ id: string }>(
     `insert into ticket_messages (company_id, ticket_id, kind, body, author_user_id) values ($1::uuid, $2::uuid, $3, $4, $5::uuid) returning id`,

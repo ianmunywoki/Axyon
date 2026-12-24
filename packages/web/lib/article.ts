@@ -74,12 +74,16 @@ function safeHref(url: string): string | null {
   const [only, ...rest] = textParts(url);
   return only && rest.length === 0 && 'href' in only ? only.href : null;
 }
-/** Words that read like an address must be the address they open: "[https://radd.co.ke](https://elsewhere)" is no link. */
-const looksLikeAddress = (label: string) => /^\s*(?:[a-z]+:\/\/|www\.)/i.test(label) || /^\s*[\w-]+(?:\.[\w-]+)+(?:[/?#]\S*)?\s*$/.test(label);
-function honestLabel(label: string, href: string): boolean {
-  if (!looksLikeAddress(label)) return true;
-  const host = (s: string) => s.trim().toLowerCase().replace(/^https:\/\//, '').split(/[/?#]/)[0];
-  return host(label) === host(href);
+/**
+ * Whether a link's words name a site other than the one it opens. Every address anywhere in them counts,
+ * whatever stands around it: "Sign in at https://radd.co.ke", "(radd.co.ke)", "radd.co.ke:443".
+ */
+function namesAnotherSite(label: string, href: string): boolean {
+  const bare = (host: string) => host.toLowerCase().replace(/^www\./, '');
+  const opens = bare(new URL(href).hostname);
+  const named = label.normalize('NFKC').replace(/[\u3002\u2024]/g, '.').match(/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu) ?? [];
+  // "2.10" and "e.g." are not sites; "192.168.1.1" is.
+  return named.some((n) => (/\.[\p{L}\p{N}_-]*\p{L}[\p{L}\p{N}_-]+$|\.[\p{N}_-]+\p{L}$/u.test(n) || /^\d+(?:\.\d+){3}$/.test(n)) && bare(n) !== opens);
 }
 
 /**
@@ -133,7 +137,14 @@ export function inlineParts(text: string, depth = 0): Inline[] {
       if (end > -1 && mid - i <= 300 && end - mid <= 2000) {
         const label = text.slice(i + 1, mid);
         const href = safeHref(text.slice(mid + 2, end));
-        if (href && label.trim() && !label.includes('[') && honestLabel(label, href)) { take(i, end + 1, { kind: 'link', text: label, href }); continue; }
+        if (href && label.trim() && !label.includes('[')) {
+          if (!namesAnotherSite(label, href)) { take(i, end + 1, { kind: 'link', text: label, href }); continue; }
+          // The words stay words, and the link shows where it really goes.
+          flush(i);
+          out.push({ kind: 'text', text: `${label} (` }, { kind: 'link', text: href, href }, { kind: 'text', text: ')' });
+          plain = i = end + 1;
+          continue;
+        }
       }
     }
     i++;

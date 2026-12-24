@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ARTICLE_READS_PER_MINUTE } from '../src/app.js';
-import { fillReply } from '../src/services/canned-replies.js';
+import { fillReply } from '../src/services/placeholders.js';
+import { getArticle } from '../src/services/help-articles.js';
+import { loadActor } from '../src/services/permissions.js';
 import { asApp, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
 
 // Saved replies and help articles (migration 0049, SD-3). Each rule in the API and, called as the app's own
@@ -167,6 +169,27 @@ describe('saved replies', () => {
     expect(await sql(agent().id, `truncate canned_replies`)).toMatch(/permission denied/);
   });
 
+  it('never reach a client with a name still to be filled in (review, Low 2)', async () => {
+    const { id } = (await agent().c.post(`${base}/desk/requests`, { subject: 'Printer' })).body.request;
+    const say = (kind: string, body: string) => agent().c.post(`${base}/desk/requests/${id}/messages`, { kind, body });
+    for (const mark of ['{{client.name}}', '{{ticket.number}}', '{{my.name}}']) expect(code(await say('reply', `Dear ${mark}`)), mark).toEqual([400, 'UNFILLED_NAME']);
+    expect((await agent().c.get(`${base}/desk/requests/${id}`)).body.messages).toEqual([]);
+    expect((await say('note', 'The {{client.name}} mark is odd')).status).toBe(201);
+    expect((await say('reply', 'Set {{port}} to 8080')).status).toBe(201);
+  });
+
+  it('stop at 1,000 made, counting those removed, in the API and the database (review, Low 3)', async () => {
+    const me = await member(kit, A.companyId, 'busy.agent@duka.example', 'Support agent');
+    const insert = `insert into canned_replies (company_id, title, body, owner_id) select $1, 'r' || i, 'b', $2 from generate_series(1, $3::int) i`;
+    for (let i = 0; i < 5; i++) {
+      await rows(me.id, insert, [A.companyId, me.id, 200]);
+      await rows(me.id, `update canned_replies set archived_at = now() where owner_id = $1 and archived_at is null`, [me.id]);
+    }
+    expect(await cannedList(me).then((l) => l.filter((r) => r.mine))).toEqual([]);
+    expect(code(await me.c.post(`${base}/desk/canned`, { title: 'One more', body: 'x' }))).toEqual([409, 'TOO_MANY_REPLIES']);
+    expect(await sql(me.id, insert, [A.companyId, me.id, 1])).toMatch(/1,000 saved replies/);
+  });
+
   it('stop at 200 each, in the API and the database', async () => {
     const second = who.Second!;
     await rows(second.id, `insert into canned_replies (company_id, title, body, owner_id) select $1, 'r' || i, 'b', $2 from generate_series(1, 200) i`, [A.companyId, second.id]);
@@ -299,6 +322,31 @@ describe('publishing', () => {
     // Going back to an older version is a publishing too.
     expect((await publish(next, approver(), { versionId: newest(d).id })).body.article).toMatchObject({ live: { number: 1 }, newest: { number: 2 } });
     expect(code(await publish(next, agent(), { versionId: newest(d).id }))).toEqual([403, 'FORBIDDEN']);
+  });
+
+  it('answers a reader whole when a version is published while they read (review, Low 4)', async () => {
+    const d = (await publish(await article({ body: 'First.' }))).body;
+    const next = (await write(d, { body: 'Second.' })).body;
+    // Somebody else's publishing lands after the reader's first statement, as it can between two connections.
+    const seen = await kit.pg.transaction(async (tx) => {
+      const as = (role: string) => tx.query(`set local role ${role}`);
+      await tx.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [A.companyId, pm().id]);
+      await as('axyon_app');
+      const actor = await loadActor(tx as never, A.companyId, pm().id);
+      let statements = 0;
+      const between = { query: async (text: string, params?: unknown[]) => {
+        const res = await tx.query(text, params);
+        if (++statements === 1) {
+          await as('postgres');
+          await tx.query(`update kb_articles set current_version_id = $2 where id = $1`, [d.article.id, newest(next).id]);
+          await as('axyon_app');
+        }
+        return res;
+      } };
+      return getArticle(between as never, actor, d.article.id);
+    });
+    expect(seen.article).toMatchObject({ status: 'published', live: { number: 1, body: 'First.' }, newest: null });
+    expect((await open(d.article.id, pm())).body.article).toMatchObject({ live: { number: 2, body: 'Second.' }, newest: null });
   });
 
   it('shows one of the article’s own versions and nothing else', async () => {
