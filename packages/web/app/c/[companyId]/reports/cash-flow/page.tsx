@@ -6,7 +6,7 @@ import { useParams } from 'next/navigation';
 import { useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
-import { todayIso } from '@/lib/money';
+import { todayIso, formatMoney } from '@/lib/money';
 import { downloadCsv } from '@/lib/csv';
 import { amt, shortDate } from '@/lib/periods';
 import { useApi } from '@/lib/useApi';
@@ -19,7 +19,7 @@ interface CashFlow {
   closing: number;
   months: { month: string; clients: number; suppliers: number; payroll: number; transfers: number; other: number; in: number; out: number; opening: number; net: number; closing: number }[];
   totals: { clients: number; suppliers: number; payroll: number; transfers: number; other: number };
-  accounts: { code: string; name: string; balance: number }[];
+  accounts: { code: string; name: string; balance: number; foreign?: { currency: string; amount: number } }[];
 }
 
 const monthShort = (ym: string) => new Date(`${ym}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' });
@@ -94,7 +94,7 @@ export default function CashFlowPage() {
             <h2 className="heading">Where the cash is, {shortDate(cf.to)}</h2>
             <div className="stat-strip stat-strip-4">
               {cf.accounts.map((a) => (
-                <div key={a.code}><span className="small muted">{a.name}</span><b className="figure" style={{ color: a.balance < 0 ? 'var(--critical)' : undefined }}>KES {amt(a.balance)}</b><span className="small muted mono">{a.code}</span></div>
+                <div key={a.code}><span className="small muted">{a.name}</span><b className="figure" style={{ color: a.balance < 0 ? 'var(--critical)' : undefined }}>KES {amt(a.balance)}</b><span className="small muted mono">{a.code}</span>{a.foreign && <span className="small muted figure">{formatMoney(a.foreign.amount, a.foreign.currency)}</span>}</div>
               ))}
             </div>
             {cf.accounts.some((a) => a.balance < 0) && <p className="small muted">A cash account below zero usually means a payment was recorded from the wrong account, or money moved between accounts without a journal. Check with your accountant.</p>}

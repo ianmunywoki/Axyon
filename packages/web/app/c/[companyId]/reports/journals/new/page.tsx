@@ -4,29 +4,29 @@ import { Plus, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
+import '@/app/currencies.css';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type LimitsData } from '@/lib/api';
 import { DIVISIONS } from '@/lib/labels';
 import { initials } from '@/lib/brand';
-import { formatMoney, parseMoney, todayIso } from '@/lib/money';
+import { farFromRate, impliedRate, kesAt, type RateRow, showRate } from '@/lib/currencies';
+import { addDaysIso, formatDate, formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 
-// Same rules as the server (services/reports.ts): these need a second person unless the owner posts.
-const CONTROL = new Set(['1010', '1015', '1020', '1025', '1030', '1100', '1140', '1145', '1150', '1160', '2000', '2100', '2105', '2110', '2115']);
 /** Axyon's starting journal limit, used until the company's own has loaded (Settings › Approval limits). */
 const DEFAULT_LIMIT = 25_000_000;
 
-interface Row { key: number; account: string; debit: string; credit: string; division: string }
+interface Row { key: number; account: string; debit: string; credit: string; division: string; /** On a dollar account: its dollars, and that shillings far from the day's rate are meant. */ dollars: string; sure: boolean }
 let k = 1;
-const blank = (): Row => ({ key: k++, account: '', debit: '', credit: '', division: '' });
+const blank = (): Row => ({ key: k++, account: '', debit: '', credit: '', division: '', dollars: '', sure: false });
 
 /** A manual journal: debits equal credits, a reason, and a second person when it touches money or is large. */
 export default function NewJournalPage() {
   const { companyId } = useParams<{ companyId: string }>();
   const router = useRouter();
   const { me } = useCompany();
-  const { data: chart } = useApi<{ code: string; name: string; type: string; control: boolean }[]>(`/v1/companies/${companyId}/accounts`);
+  const { data: chart } = useApi<{ code: string; name: string; type: string; control: boolean; currency?: string }[]>(`/v1/companies/${companyId}/accounts`);
   const { data: limits } = useApi<LimitsData>(`/v1/companies/${companyId}/approval-limits`);
   const LIMIT = limits?.limits.find((l) => l.key === 'journal')?.amount ?? DEFAULT_LIMIT;
   const [date, setDate] = useState(todayIso());
@@ -50,7 +50,18 @@ export default function NewJournalPage() {
     }
     return { dr, cr, bad, diff: dr - cr };
   }, [rows]);
-  const control = rows.some((r) => CONTROL.has(r.account));
+  // The server says which accounts need a second person (services/reports.ts), unless the owner posts.
+  const marked = useMemo(() => new Set((chart ?? []).filter((a) => a.control).map((a) => a.code)), [chart]);
+  const control = rows.some((r) => marked.has(r.account));
+  // Dollar accounts, and the rate in force on the journal's day. A company with none asks for nothing and shows nothing.
+  const foreign = useMemo(() => new Set((chart ?? []).filter((a) => a.currency).map((a) => a.code)), [chart]);
+  const { data: rates } = useApi<{ items: RateRow[]; more: boolean }>(foreign.size ? `/v1/companies/${companyId}/currencies/USD/rates` : null);
+  const rate = rates?.items.find((r) => r.current && r.date <= date && r.date >= addDaysIso(date, -5));
+  // Only the latest rates are fetched: for an older day the server alone knows.
+  const older = !rates || (rates.more && date < rates.items.at(-1)!.date);
+  const dollarsOf = (r: Row) => (foreign.has(r.account) ? parseMoney(r.dollars.replace(/^\s*(USD|US\$|\$)\s*/i, '')) : null);
+  const kesOf = (r: Row) => parseMoney(r.debit || r.credit) ?? 0;
+  const far = (r: Row) => { const d = dollarsOf(r); return !!rate && d !== null && kesOf(r) > 0 && farFromRate(kesOf(r), d, rate.rate); };
   const big = sums.dr >= LIMIT;
   const needsApproval = control || big;
 
@@ -61,6 +72,11 @@ export default function NewJournalPage() {
     if (lines.length < 2) return setError('A journal needs at least two lines.');
     if (sums.bad) return setError('Check the amounts: use numbers like 12,500.');
     if (sums.diff !== 0) return setError(`Debits and credits must be equal. They are out by ${formatMoney(Math.abs(sums.diff))}.`);
+    for (const r of lines) {
+      const at = rows.indexOf(r) + 1;
+      if (foreign.has(r.account) && dollarsOf(r) === null) return setError(`Line ${at} is on a dollar account. Say how many dollars it moves.`);
+      if (far(r) && !r.sure) return setError(`Line ${at}: its shillings are more than 5% from its dollars at the day’s rate. Check them, or tick that they are right.`);
+    }
     setBusy(true);
     setError(null);
     try {
@@ -69,7 +85,7 @@ export default function NewJournalPage() {
         body: {
           date,
           memo: memo.trim(),
-          lines: lines.map((l) => ({ account: l.account, ...(l.debit.trim() ? { debit: parseMoney(l.debit) } : {}), ...(l.credit.trim() ? { credit: parseMoney(l.credit) } : {}), ...(l.division ? { division: l.division } : {}) })),
+          lines: lines.map((l) => ({ account: l.account, ...(l.debit.trim() ? { debit: parseMoney(l.debit) } : {}), ...(l.credit.trim() ? { credit: parseMoney(l.credit) } : {}), ...(l.division ? { division: l.division } : {}), ...(foreign.has(l.account) ? { foreign: { currency: 'USD', amount: dollarsOf(l) } } : {}) })),
         },
       });
       router.push(`/c/${companyId}/reports/journals?${r.status === 'pending' ? 'sent=1' : 'posted=1'}`);
@@ -101,7 +117,7 @@ export default function NewJournalPage() {
                 <option value="">Choose an account</option>
                 {(['asset', 'liability', 'equity', 'revenue', 'expense'] as const).map((t) => (
                   <optgroup key={t} label={t[0]!.toUpperCase() + t.slice(1) + (t === 'expense' ? 's' : t === 'equity' ? '' : 's')}>
-                    {accounts.filter((a) => a.type === t).map((a) => <option key={a.code} value={a.code}>{a.code} · {a.name}{CONTROL.has(a.code) ? ' ●' : ''}</option>)}
+                    {accounts.filter((a) => a.type === t).map((a) => <option key={a.code} value={a.code}>{a.code} · {a.name}{a.control ? ' ●' : ''}</option>)}
                   </optgroup>
                 ))}
               </select>
@@ -112,6 +128,7 @@ export default function NewJournalPage() {
                 {DIVISIONS.map((d) => <option key={d} value={d}>{d}</option>)}
               </select>
               <button type="button" className="btn btn-ghost btn-icon" aria-label={`Remove line ${i + 1}`} disabled={rows.length <= 2} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}><Trash2 size={16} /></button>
+              {foreign.has(r.account) && <Dollars n={i + 1} row={r} rate={rate} older={older} dollars={dollarsOf(r)} far={far(r)} set={(patch) => set(r.key, patch)} />}
             </div>
           ))}
           <div className="jrow jfoot">
@@ -139,5 +156,27 @@ export default function NewJournalPage() {
         </div>
       </form>
     </main>
+  );
+}
+
+/** The dollars on a dollar account's line, with the shillings they come to at the day's rate. */
+function Dollars({ n, row, rate, older, dollars, far, set }: { n: number; row: Row; rate: RateRow | undefined; older: boolean; dollars: number | null; far: boolean; set: (patch: Partial<Row>) => void }) {
+  const kes = dollars !== null && rate ? kesAt(dollars, rate.rate) : null;
+  const typed = parseMoney(row.debit || row.credit);
+  const use = (side: 'debit' | 'credit') => {
+    const v = (kes! / 100).toFixed(2);
+    set({ debit: side === 'debit' ? v : '', credit: side === 'credit' ? v : '', sure: false });
+  };
+  return (
+    <div className="jfx">
+      <label className="field"><span className="label">US dollars</span><input className="input mono num" inputMode="decimal" placeholder="0.00" aria-label={`Line ${n} US dollars`} value={row.dollars} onChange={(e) => set({ dollars: e.target.value, sure: false })} /></label>
+      {!rate && !older && <span className="small muted">There is no rate for this day. Enter it in Settings › Currencies.</span>}
+      {rate && dollars === null && <span className="small muted">{showRate(rate.rate)} to the dollar, {formatDate(rate.date)}</span>}
+      {kes !== null && typed === null && (
+        <span className="small">{formatMoney(kes)} at {showRate(rate!.rate)}. <button type="button" className="link-btn" onClick={() => use('debit')}>Use as debit</button> or <button type="button" className="link-btn" onClick={() => use('credit')}>credit</button></span>
+      )}
+      {dollars !== null && typed !== null && <span className="small muted">That is {impliedRate(typed, dollars)} to the dollar{rate ? `. The day’s rate is ${showRate(rate.rate)}` : ''}.</span>}
+      {far && <label className="small row" style={{ gap: 6 }}><input type="checkbox" checked={row.sure} onChange={(e) => set({ sure: e.target.checked })} /> More than 5% apart, and right</label>}
+    </div>
   );
 }

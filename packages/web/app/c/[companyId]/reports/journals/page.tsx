@@ -8,6 +8,8 @@ import { useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { SortTh } from '@/components/SortTh';
 import { api, ApiError, type JournalRequest } from '@/lib/api';
+import { impliedRate, showRate } from '@/lib/currencies';
+import { formatMoney } from '@/lib/money';
 import { amt, shortDate } from '@/lib/periods';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
@@ -78,8 +80,9 @@ function Journals() {
             </div>
             <table className="table">
               <thead><tr><th>Account</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
-              <tbody>{j.lines.map((l, i) => <tr key={i}><td><span className="code">{l.account}</span> {l.name}{l.dimensions?.division ? <span className="small muted"> · {l.dimensions.division}</span> : ''}</td><td className="num figure">{l.debit ? amt(l.debit) : ''}</td><td className="num figure">{l.credit ? amt(l.credit) : ''}</td></tr>)}</tbody>
+              <tbody>{j.lines.map((l, i) => <tr key={i}><td><span className="code">{l.account}</span> {l.name}{l.dimensions?.division ? <span className="small muted"> · {l.dimensions.division}</span> : ''}{l.foreign && <span className="small figure" style={{ display: 'block' }}>{formatMoney(l.foreign.amount, l.foreign.currency)} <span className="muted">at {impliedRate((l.debit ?? l.credit)!, l.foreign.amount)} to the dollar</span></span>}</td><td className="num figure">{l.debit ? amt(l.debit) : ''}</td><td className="num figure">{l.credit ? amt(l.credit) : ''}</td></tr>)}</tbody>
             </table>
+            {j.dayRate !== undefined && <p className="small muted" style={{ margin: 0 }}>{j.dayRate ? `The day’s rate is ${showRate(j.dayRate.rate)}${j.dayRate.date === j.date ? '' : `, from ${shortDate(j.dayRate.date)}`}. Read it beside the rate each line implies.` : 'There is no rate for that day, so this can’t be approved until one is entered.'}</p>}
             {j.canDecide ? (
               <div className="row" style={{ justifyContent: 'flex-end' }}>
                 <button className="btn" onClick={() => decide(j, false)}><X size={15} aria-hidden /> Reject</button>

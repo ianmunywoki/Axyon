@@ -310,6 +310,8 @@ export interface TrialBalanceRow {
   unadjusted: number;
   compare: number | null;
   review: { by: string; at: string; note: string | null; stale: boolean } | null;
+  /** A dollar account's own money, beside its KES. */
+  foreign?: { currency: string; amount: number };
 }
 
 export interface ReportNote {
@@ -354,7 +356,9 @@ export interface JournalRequest {
   id: string;
   date: string;
   memo: string;
-  lines: { account: string; name: string; debit?: number; credit?: number; dimensions?: { division?: string } }[];
+  lines: { account: string; name: string; debit?: number; credit?: number; dimensions?: { division?: string }; foreign?: { currency: string; amount: number } }[];
+  /** For one waiting with dollars in it: the day's rate, to read beside the rate its lines imply. */
+  dayRate?: { date: string; rate: string } | null;
   total: number;
   reason: 'control_account' | 'over_limit';
   status: 'pending' | 'approved' | 'rejected';
@@ -724,7 +728,7 @@ export interface BalanceSheetData {
   totals: { assets: number; liabilities: number; equity: number };
   balanced: boolean;
 }
-export interface BsGroup { line: string; total: number; accounts: { code: string; name: string; amount: number }[] }
+export interface BsGroup { line: string; total: number; accounts: { code: string; name: string; amount: number; foreign?: { currency: string; amount: number } }[] }
 
 export interface VatSummaryData {
   from: string;

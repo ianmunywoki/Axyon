@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCompany } from '@/components/Shell';
 import { canOpen } from '@/lib/access';
+import type { Currency } from '@/lib/currencies';
+import { useApi } from '@/lib/useApi';
 
 /**
  * Settings, grouped the way people look for them. Only sections that work today are listed;
@@ -15,6 +17,9 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   const pathname = usePathname();
   const base = `/c/${companyId}/settings`;
   const admin = can('settings:edit');
+  // The owner always sees Currencies, to switch dollars on. Anyone else only where dollars are used.
+  const owner = can('roles:edit');
+  const { data: currencies } = useApi<{ items: Currency[] }>(!owner && canOpen('settingsCurrencies', can) ? `/v1/companies/${companyId}/currencies` : null);
   const groups = [
     {
       title: 'You',
@@ -42,6 +47,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
       title: 'Money',
       items: [
         { href: `${base}/payments`, label: 'Online payments', meta: '' },
+        ...(owner || currencies?.items.some((c) => c.used) ? [{ href: `${base}/currencies`, label: 'Currencies', meta: '' }] : []),
         // The eTIMS connection to KRA: the company's owner alone.
         ...(canOpen('settingsEtims', can) ? [{ href: `${base}/etims`, label: 'eTIMS (KRA)', meta: '' }] : []),
       ],
