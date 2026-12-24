@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { askedWords, eventWords } from '@/lib/desk';
-import { dayOfMoment, hoursWords, isMonth, lastDay, lateWords, monthName, monthShift, monthSummary, ownWords, reportWords, targetWords, type MonthFigures, type ReportRequest } from '@/lib/serviceReports';
+import { dayOfMoment, hoursWords, isMonth, lastDay, lateWords, monthName, monthShift, monthSummary, ownWords, reportWords, targetWords, titleOf, type MonthFigures, type ReportRequest } from '@/lib/serviceReports';
 import { layoutMonthBand } from '@/lib/viz/monthBand';
 
 // The service report's words and the month band's layout.
@@ -32,8 +32,10 @@ describe('the words', () => {
     expect([lateWords(req('1', 'x')), lateWords(req('1', 'x', { lateReply: true })), lateWords(req('1', 'x', { lateReply: true, lateEnd: true }))]).toEqual([null, 'First reply', 'First reply and resolving it']);
     expect(hoursWords({ used: 3.75, included: 10 })).toBe('3.75 of 10');
   });
-  it('says what no other figure counts, and why someone wasn’t asked', () => {
-    expect([ownWords({ own: 2, hours: null }), ownWords({ own: 1, hours: { used: 1, included: 8 } })]).toEqual(['2, not counted in the other figures', '1, not counted in the other figures. Time on them is in the hours used']);
+  it('says how many staff raised themselves, and why someone wasn’t asked', () => {
+    const requests = [req('1', '2026-11-02'), req('2', '2026-11-03', { title: null })];
+    expect([ownWords({ own: 1, requests, notListed: 0 }), ownWords({ own: 1, requests: requests.slice(1), notListed: 0 })]).toEqual(['1 of the 2 requests, counted in every figure here', '1 of the 1 request, counted in every figure here']);
+    expect(requests.map(titleOf)).toEqual(['x', 'Raised by our team']);
     const r = { askedAt: 'then', until: '2026-12-31T00:00:00Z', given: null, to: 'gr…@kilima.co.ke', waiting: false, problem: null };
     const at = Date.parse('2026-12-25T00:00:00Z');
     expect([askedWords(r, String, at), askedWords({ ...r, to: null }, String, at + 9e8), askedWords({ ...r, waiting: true }, String, at), askedWords({ ...r, problem: 'Because.' }, String, at)])

@@ -12,7 +12,7 @@ import { useCompany } from '@/components/Shell';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
 import { formatDate } from '@/lib/money';
-import { dayOfMoment, hoursWords, lateWords, monthName, ownWords, reportWords, type MonthFigures, type ServiceReport, targetWords } from '@/lib/serviceReports';
+import { dayOfMoment, hoursWords, lateWords, monthName, ownWords, reportWords, type MonthFigures, type ServiceReport, targetWords, titleOf } from '@/lib/serviceReports';
 import { useApi } from '@/lib/useApi';
 
 export default function ServiceReportPage() {
@@ -131,7 +131,7 @@ function Sheet({ f, month, over, foot }: { f: MonthFigures; month: string; over:
   if (f.ratings) facts.push(['How you rated us', `${f.ratings.average} of 5, from ${f.ratings.count} ${f.ratings.count === 1 ? 'answer' : 'answers'}`]);
   if (f.reopened) facts.push(['Reopened after being resolved', String(f.reopened)]);
   if (f.lowered) facts.push(['Given a lower priority', String(f.lowered)]);
-  if (f.own) facts.push(['Work we raised ourselves', ownWords(f)]);
+  if (f.own) facts.push(['Raised by our team', ownWords(f)]);
   if (f.merged) facts.push(['Joined with another request', String(f.merged)]);
   return (
     <article className="card sr-sheet" aria-label={`Service report for ${f.client}, ${monthName(month)}`}>
@@ -151,7 +151,7 @@ function Sheet({ f, month, over, foot }: { f: MonthFigures; month: string; over:
           <tbody>
             {f.requests.map((r) => (
               <tr key={r.number}>
-                <td><span className="desk-subject"><bdi>{r.title}</bdi><span className="code small">{r.number}</span></span></td>
+                <td><span className="desk-subject">{r.title ? <bdi>{r.title}</bdi> : <span className="muted">{titleOf(r)}</span>}<span className="code small">{r.number}</span></span></td>
                 <td className="desk-age">{formatDate(r.raisedOn)}</td>
                 <td className="desk-age">{r.closedOn ? formatDate(r.closedOn) : <span className="muted">Open</span>}</td>
                 <td>{lateWords(r) ? <span className="desk-late">{lateWords(r)}</span> : <span className="muted">No</span>}</td>

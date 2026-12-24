@@ -10,14 +10,14 @@ import { isUuid, kenyaDate } from './validate.js';
 // (desk_month), for these pages and for the report itself, and writes the report's figures itself when it is
 // issued: nothing here sends any. An issued month is shown as it was issued, always.
 
-/** What a client is told: figures, and each request by its number and subject. No message, no note, nobody's name or time. */
+/** What a client is told: figures, and each request by its number and subject (no subject where staff raised it naming nobody). No message, no note, nobody's name or time. */
 export interface MonthFigures {
   v: 1; month: string; company: string; client: string; plan: string | null;
-  raised: number; closed: number; merged: number; stillOpen: number; /** Raised by staff about the client, naming nobody there: in no other count. */ own: number; reopened: number; lowered: number;
+  raised: number; closed: number; merged: number; stillOpen: number; /** How many of the requests staff raised with nobody at the client named: in every count, without their subject. */ own: number; reopened: number; lowered: number;
   firstReply: { met: number; missed: number }; resolution: { met: number; missed: number };
   hours: { used: number; included: number } | null;
   ratings: { count: number; average: number } | null;
-  requests: { number: string; title: string; raisedOn: string; closedOn: string | null; lateReply: boolean; lateEnd: boolean }[];
+  requests: { number: string; title: string | null; raisedOn: string; closedOn: string | null; lateReply: boolean; lateEnd: boolean }[];
   notListed: number;
 }
 

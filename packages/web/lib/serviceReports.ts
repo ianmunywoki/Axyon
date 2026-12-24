@@ -1,7 +1,7 @@
 // The monthly service report in the web app: what the API sends, and the words for it. The figures are the
 // database's own (desk_month); nothing here adds anything up again.
 
-export interface ReportRequest { number: string; title: string; raisedOn: string; closedOn: string | null; lateReply: boolean; lateEnd: boolean }
+export interface ReportRequest { number: string; /** Null: raised by staff with nobody at the client named. */ title: string | null; raisedOn: string; closedOn: string | null; lateReply: boolean; lateEnd: boolean }
 /** One client's month: exactly what the client is told. */
 export interface MonthFigures {
   month: string; company: string; client: string; plan: string | null;
@@ -59,8 +59,10 @@ export function targetWords(t: { met: number; missed: number }): string | null {
 }
 export const hoursWords = (h: { used: number; included: number }) => `${h.used} of ${h.included}`;
 
-/** What is said of requests staff raised themselves, which no other figure counts. */
-export const ownWords = (f: Pick<MonthFigures, 'own' | 'hours'>) => `${f.own}, not counted in the other figures${f.hours ? '. Time on them is in the hours used' : ''}`;
+/** A request's subject, or what stands for it where staff raised it and named nobody at the client. */
+export const titleOf = (r: Pick<ReportRequest, 'title'>) => r.title ?? 'Raised by our team';
+/** "2 of the 5 requests, counted in every figure here". */
+export const ownWords = (f: Pick<MonthFigures, 'own' | 'requests' | 'notListed'>) => { const all = f.requests.length + f.notListed; return `${f.own} of the ${all} request${all === 1 ? '' : 's'}, counted in every figure here`; };
 
 /** The list's one sentence: "Five clients had requests in November 2026. Two targets were missed." */
 export function monthSummary(month: string, over: boolean, rows: readonly Pick<ReportRow, 'figures'>[]): string {

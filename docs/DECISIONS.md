@@ -2346,18 +2346,17 @@ The fourth part of the Help desk (design, section 4). Migration 0061.
 - **The link goes only to the address the contact had when the request was raised** (`ticket_askers`, written by a trigger alone), or when the client last wrote through their own sign-in (PT-3). If the contact or the address has changed since, nobody is asked, and the request says why. A waiting email is called off when the address changes, never re-addressed. Never to a mailbox of someone in the company, with or without a "+tag". The request, and staff beside the report, see the address asked, shortened, if they may see the contact.
 - **Who else isn't asked**: about a merged request, a request closed over three days ago, a contact without an address, or anyone asked in the last day.
 - **An ask that fails says so on the request**, by its code, and is tried again for three days.
-- **A request staff raised about a client, naming nobody there, isn't in the client's report.** It is in no count but one line that says so ("Work we raised ourselves"). Taking the contact off a request later doesn't move it there, so a miss can't be hidden that way.
+- **Every request for a client is in every figure of their report**, so a miss never vanishes. One that staff raised with nobody at the client named is listed without its subject, as "Raised by our team", and the report says how many of those the figures hold.
 - **The database works out every figure** (`desk_month`), for the list, the sheet and the report. Issuing sends only the client, the month and the mark (SHA-256) of the figures on the page; if they have moved, nothing is issued. The database writes the figures into the report itself, and no role can change or delete one.
 - **A month is reported once it is over.** A correction (time logged late, say) is a new report beside the old one, never a change to it. The page says when the figures have moved since.
 - **A target counts in the month it was settled**: met when the reply went or the request closed in time, missed when it was marked missed. So a miss is always in exactly one month, however late the request is closed.
 - **Reopened requests and lowered priorities are counted in the report**, as the review of SD-2 asked, because both can win time.
 - **What the client never gets**: messages, staff notes, who worked on what or for how long, notes about time, or what was written in a rating. **Hours appear as one total, and only where the plan includes hours.** Billable or not makes no difference to it.
 - `guard_outbound_message` is untouched. `desk_mail_follow` is re-created from 0045 with two changes: a rating email is called off and not re-addressed, and a message called off or held gives up its token, which 0031's own check asks for.
-- Found on the way: a test of SD-2 ("keeps the hours it was raised under") failed whenever a public holiday fell in the next days, as on 24 December. It now counts by the clock.
 
 ### Review and fixes
 
-One independent security review of `181ef56` (25 Dec 2026): Critical 0, High 0, Medium 1, Low 2. Fixed in `0061` itself, each with a test, as decided under AP-026: M1 (the link followed the contact's address), L1 (the report named requests staff raised about a client) and L2 (a failed ask was silent).
+One independent security review of `181ef56` (25 Dec 2026): Critical 0, High 0, Medium 1, Low 2. Fixed in `0061` itself, each with a test, as decided under AP-026: M1 (the link followed the contact's address), L1 (the report named requests staff raised about a client) and L2 (a failed ask was silent). The check of the fix found one Low more: L1's fix left the misses of unnamed requests out of the figures. They are in.
 
 ### Different from the design, section 4
 

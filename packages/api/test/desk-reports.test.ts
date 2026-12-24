@@ -675,16 +675,19 @@ describe('the monthly service report', () => {
     expect((await report()).figures).toMatchObject({ plan: null, hours: null, ratings: null, closed: 1, merged: 1, stillOpen: 1, resolution: { met: 0, missed: 0 }, firstReply: { met: 2, missed: 0 } });
   });
 
-  it('names no request staff raised about a client, and counts it only on a line that says so (review, L1)', async () => {
+  it('counts every request for the client, a miss included, and keeps out only the subject of one staff raised naming nobody (review, L1 and N1)', async () => {
     await newPlan();
     const named = await lived({ raised: '2026-11-04T08:00Z', lateEnd: '2026-11-05T08:00Z' });
     const own = await lived({ raised: '2026-11-06T08:00Z', lateEnd: '2026-11-07T08:00Z', client: kilima, subject: 'Chase overdue invoice' });
     await spent(own.id, '2026-11-06', 1);
     const { figures } = await report();
-    expect(figures).toMatchObject({ raised: 1, stillOpen: 1, own: 1, resolution: { met: 0, missed: 1 }, hours: { used: 1 }, requests: [{ number: named.number }] });
-    expect(figures.requests).toHaveLength(1);
+    expect(figures).toMatchObject({ raised: 2, stillOpen: 2, own: 1, firstReply: { met: 0, missed: 0 }, resolution: { met: 0, missed: 2 }, hours: { used: 1 } });
+    expect(figures.requests).toEqual([
+      { number: named.number, title: 'Printer jams', raisedOn: '2026-11-04', closedOn: null, lateReply: false, lateEnd: true },
+      { number: own.number, title: null, raisedOn: '2026-11-06', closedOn: null, lateReply: false, lateEnd: true },
+    ]);
     expect(JSON.stringify([await report(), await list()])).not.toContain('Chase');
-    // Taking the contact off a request doesn't put its miss out of sight.
+    // Taking the contact off a request later changes nothing.
     await agent.c.put(`${base}/desk/requests/${named.id}`, { contactId: null });
     expect((await report()).figures).toEqual(figures);
   });

@@ -546,10 +546,10 @@ grant execute on function public_rating(bytea), public_rate(bytea, int, text) to
  *   * A target counts in the month it was settled: met when the first reply went, or the request closed, in
  *     time; missed when it was marked missed. So a miss is always in exactly one month, however late the
  *     request is closed, and nothing about a month that is over changes but by late time.
- *   * `requests`: every one open at any time in the month, by number and subject. No message, no name. Only
- *     what came from the client or was raised for one of their people. What staff raised about a client, with
- *     nobody named, is `own`: a number, and in no other count. A request keeps its place here if the contact
- *     is taken off it later, so a miss can't be put out of sight that way.
+ *   * `requests`: every one open at any time in the month, by number and subject. No message, no name.
+ *     Every request for the client is in every figure, so no miss is ever left out. One that staff raised with
+ *     nobody at the client named has no subject here, since its words may be meant for staff; `own` says how
+ *     many of the requests those are. Taking the contact off a request later makes no difference.
  *   * `hours`: one total, and only where a plan includes hours.
  */
 create or replace function desk_month(p_month date, p_client uuid) returns table (client_id uuid, figures jsonb)
@@ -568,16 +568,12 @@ begin
   end if;
   perform set_config('app.desk_time', 'on', true);
   return query
-  with every as (
+  with mine as (
     select (t.source <> 'staff' or t.contact_id is not null or exists (select 1 from ticket_askers a where a.ticket_id = t.id)) as theirs, t.id, t.client_id, t.number, t.subject, t.opened_at, t.first_responded_at, t.closed_at, t.merged_into,
            t.first_response_due, t.resolution_due, t.breached_response, t.breached_resolution
       from tickets t
      where t.company_id = app_company_id() and t.client_id is not null and (p_client is null or t.client_id = p_client)
        and t.opened_at < ends and (t.closed_at is null or t.closed_at >= starts)
-  ), mine as (
-    select * from every e where e.theirs
-  ), ours as (
-    select e.client_id, count(*)::int as n from every e where not e.theirs group by 1
   ), happened as (
     select e.ticket_id,
            bool_or(e.kind = 'target_missed' and e.to_value = 'first_reply') as late_reply,
@@ -598,11 +594,11 @@ begin
            count(*) filter (where x.closed_now and x.merged_into is not null)::int as merged,
            sum(x.reopened)::int as reopened, sum(x.lowered)::int as lowered,
            count(*) filter (where x.reply_met)::int as reply_met, count(*) filter (where x.late_reply)::int as reply_missed,
-           count(*) filter (where x.end_met)::int as end_met, count(*) filter (where x.late_end)::int as end_missed, count(*)::int as n
+           count(*) filter (where x.end_met)::int as end_met, count(*) filter (where x.late_end)::int as end_missed, count(*) filter (where not x.theirs)::int as own, count(*)::int as n
       from each x group by 1
   ), listed as (
     select l.client_id, jsonb_agg(jsonb_build_object(
-             'number', l.number, 'title', l.subject,
+             'number', l.number, 'title', case when l.theirs then l.subject end,
              'raisedOn', (l.opened_at at time zone 'Africa/Nairobi')::date,
              'closedOn', case when l.closed_now then (l.closed_at at time zone 'Africa/Nairobi')::date end,
              'lateReply', l.late_reply, 'lateEnd', l.late_end) order by l.opened_at, l.number) as requests
@@ -627,12 +623,12 @@ begin
      where e.company_id = app_company_id() and e.entry_date >= p_month and e.entry_date < next_month and (p_client is null or t.client_id = p_client)
      group by 1
   ), who as (
-    select x.client_id from counted x union select x.client_id from rated x union select x.client_id from plan x union select x.client_id from ours x union select x.client_id from worked x where x.client_id is not null
+    select x.client_id from counted x union select x.client_id from rated x union select x.client_id from plan x union select x.client_id from worked x where x.client_id is not null
   )
   select w.client_id, jsonb_build_object(
            'v', 1, 'month', to_char(p_month, 'YYYY-MM'), 'company', o.name, 'client', c.name, 'plan', p.name,
            'raised', coalesce(n.raised, 0), 'closed', coalesce(n.closed, 0), 'merged', coalesce(n.merged, 0), 'stillOpen', coalesce(n.still_open, 0),
-           'own', coalesce(u.n, 0), 'reopened', coalesce(n.reopened, 0), 'lowered', coalesce(n.lowered, 0),
+           'own', coalesce(n.own, 0), 'reopened', coalesce(n.reopened, 0), 'lowered', coalesce(n.lowered, 0),
            'firstReply', jsonb_build_object('met', coalesce(n.reply_met, 0), 'missed', coalesce(n.reply_missed, 0)),
            'resolution', jsonb_build_object('met', coalesce(n.end_met, 0), 'missed', coalesce(n.end_missed, 0)),
            'hours', case when p.hours_included is not null then jsonb_build_object('used', coalesce(k.hours, 0.00), 'included', p.hours_included) end,
@@ -640,7 +636,7 @@ begin
            'requests', coalesce(l.requests, '[]'::jsonb), 'notListed', greatest(coalesce(n.n, 0) - 500, 0))
     from who w join clients c on c.id = w.client_id and c.company_id = app_company_id()
     cross join (select coalesce(x.trading_name, x.legal_name) as name from companies x where x.id = app_company_id()) o
-    left join counted n on n.client_id = w.client_id left join ours u on u.client_id = w.client_id left join listed l on l.client_id = w.client_id left join rated r on r.client_id = w.client_id
+    left join counted n on n.client_id = w.client_id left join listed l on l.client_id = w.client_id left join rated r on r.client_id = w.client_id
     left join plan p on p.client_id = w.client_id left join worked k on k.client_id = w.client_id
    order by lower(c.name), w.client_id;
   perform set_config('app.desk_time', '', true);

@@ -9,7 +9,7 @@ import { VizFrame } from '@/components/viz/VizFrame';
 import type { Linked, Pick } from '@/lib/linked';
 import { formatDate, todayIso } from '@/lib/money';
 import { stagger } from '@/lib/motion';
-import { isLate, lateWords, targetWords, targets, type ReportRequest, type ReportRow } from '@/lib/serviceReports';
+import { isLate, lateWords, targetWords, targets, titleOf, type ReportRequest, type ReportRow } from '@/lib/serviceReports';
 import { useWidth } from '@/lib/useWidth';
 import { useEntrance } from '@/lib/viz/entrance';
 import { fitText, type KeyItem, plural, VizKeys } from '@/lib/viz/format';
@@ -57,7 +57,7 @@ export function MonthBand({ rows, month, linked, onPick, hrefOf }: {
         <span className="viz-key"><svg width="12" height="12" aria-hidden><circle className="ck-dot ck-quiet" cx="6" cy="6" r="4.5" /></svg>Open from before</span>
       </span>}
       readout={one
-        ? { title: `${one.q.number} · ${one.q.title}`, detail: [one.r.figures.client, `raised ${formatDate(one.q.raisedOn)}`, one.q.closedOn ? `closed ${formatDate(one.q.closedOn)}` : null, lateWords(one.q) ? `late: ${lateWords(one.q)!.toLowerCase()}` : null].filter(Boolean).join(' · '), action: { label: 'Open report', href: hrefOf(one.r.clientId) } }
+        ? { title: `${one.q.number} · ${titleOf(one.q)}`, detail: [one.r.figures.client, `raised ${formatDate(one.q.raisedOn)}`, one.q.closedOn ? `closed ${formatDate(one.q.closedOn)}` : null, lateWords(one.q) ? `late: ${lateWords(one.q)!.toLowerCase()}` : null].filter(Boolean).join(' · '), action: { label: 'Open report', href: hrefOf(one.r.clientId) } }
         : { title: focus || targets(shown.figures).missed === 0 ? shown.figures.client : `Most past a target: ${shown.figures.client}`, detail: about(shown), action: { label: 'Open report', href: hrefOf(shown.clientId) } }}
     >
       <div ref={box}>
