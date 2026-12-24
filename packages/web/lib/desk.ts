@@ -138,7 +138,10 @@ export function textParts(text: string): TextPart[] {
       plain(piece);
       continue;
     }
-    const address = piece.replace(/[.,;:!?)\]}]+$/, '');
+    // Closing punctuation belongs to the sentence. Counted back by hand: a pattern takes minutes on a long run of dots.
+    let end = piece.length;
+    while (end > 0 && '.,;:!?)]}'.includes(piece[end - 1]!)) end--;
+    const address = piece.slice(0, end);
     let ok = false;
     try {
       const u = new URL(address);

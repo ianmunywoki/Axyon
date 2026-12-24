@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useMemo, useRef, useState } from 'react';
 import '@/app/help-desk.css';
+import { DeskTabs } from '@/components/DeskTabs';
 import { ErrorNote } from '@/components/ErrorNote';
 import { Chip } from '@/components/ProjectTabs';
 import { useCompany } from '@/components/Shell';
@@ -70,6 +71,7 @@ export default function HelpDeskPage() {
   }
   return (
     <main className="page">
+      <DeskTabs companyId={companyId} />
       <div className="row-between">
         <h1 className="title">{seesAll ? 'Help desk' : 'My requests'}</h1>
         {can('desk:create') && <Link className="btn btn-primary" href={`/c/${companyId}/help-desk/new`}><Plus size={18} aria-hidden /> New request</Link>}

@@ -130,9 +130,9 @@ describe('saved replies', () => {
     await bad({ body: 'x'.repeat(5001) }, 'TOO_LONG');
     await bad({ body: ['x'] }, 'INVALID_FIELD');
     await bad({ shared: 'yes' }, 'INVALID_FIELD');
-    for (const body of ['{{client.email}}', '{{ client.name }}', '{{constructor}}', 'a }} b', '{{{client.name}}', '{{client.na{{my.name}}me}}']) await bad({ body }, 'UNKNOWN_PLACEHOLDER');
+    for (const body of ['{{client.email}}', '{{ client.name }}', '{{constructor}}', 'a }} b', '{{{{client.name}}', '{{client.na{{my.name}}me}}']) await bad({ body }, 'UNKNOWN_PLACEHOLDER');
     const insert = (body: string) => sql(agent().id, `insert into canned_replies (company_id, title, body, owner_id) values ($1, 'By hand', $2, $3)`, [A.companyId, body, agent().id]);
-    for (const body of ['{{client.email}}', 'a }} b', '{{{client.name}}', '\u202Egnp.exe', 'x'.repeat(5001), ' ']) expect(await insert(body), body.slice(0, 20)).toMatch(/check constraint/);
+    for (const body of ['{{client.email}}', 'a }} b', '{{{{client.name}}', '\u202Egnp.exe', 'x'.repeat(5001), ' ']) expect(await insert(body), body.slice(0, 20)).toMatch(/check constraint/);
     expect(await insert('Hello {{client.name}}, {single} braces are fine. {{my.name}}')).toBeNull();
     // Characters that turn text round are taken out, not kept.
     expect((await canned({ title: 'pay \u202Egnp', body: 'a\u200Bb' }))).toMatchObject({ title: 'pay gnp', body: 'ab' });

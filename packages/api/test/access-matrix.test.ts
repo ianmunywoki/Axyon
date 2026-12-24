@@ -384,6 +384,14 @@ describe('the access matrix', () => {
     ['PUT', `/desk/requests/${X}`, 'desk:edit', {}], ['PUT', `/desk/requests/${X}`, { all: ['desk:edit', 'clients:view'] }, { clientId: X }],
     ['POST', `/desk/requests/${X}/status`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/assign`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/merge`, 'desk:edit', {}],
     ['POST', `/desk/requests/${X}/messages/${X}/remove`, 'desk:edit'],
+    // Saved replies and help articles (0049). Publishing goes by who the article is for: clients, desk:approve; staff, desk:edit.
+    ['GET', '/desk/canned', { any: ['desk:create', 'desk:edit'] }], ['POST', '/desk/canned', 'desk:create', {}], ['POST', '/desk/canned', { all: ['desk:create', 'desk:edit'] }, { shared: true }],
+    ['PUT', `/desk/canned/${X}`, { any: ['desk:create', 'desk:edit'] }, {}], ['PUT', `/desk/canned/${X}`, 'desk:edit', { shared: true }], ['POST', `/desk/canned/${X}/archive`, { any: ['desk:create', 'desk:edit'] }],
+    ['GET', `/desk/requests/${X}/canned/${X}`, 'desk:create'],
+    ['GET', '/desk/articles', 'desk:view'], ['POST', '/desk/articles', 'desk:edit', {}], ['GET', `/desk/articles/${X}`, 'desk:view'], ['POST', `/desk/articles/${X}/read`, 'desk:view'],
+    ['POST', `/desk/articles/${X}/versions`, 'desk:edit', {}], ['GET', `/desk/articles/${X}/versions/${X}`, { any: ['desk:edit', 'desk:approve'] }], ['PUT', `/desk/articles/${X}/audience`, 'desk:edit', {}],
+    ['POST', `/desk/articles/${X}/publish`, 'desk:approve', { versionId: X, audience: 'clients' }], ['POST', `/desk/articles/${X}/publish`, 'desk:edit', { versionId: X, audience: 'staff' }],
+    ['POST', `/desk/articles/${X}/status`, { any: ['desk:edit', 'desk:approve'] }, {}],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
@@ -457,6 +465,7 @@ describe('the access matrix', () => {
     assets: ['GET', '/assets'], newAsset: ['POST', '/assets', {}], equipment: ['GET', '/equipment'], vehicles: ['GET', '/assets/vehicles'],
     depreciation: ['GET', '/assets/depreciation'], assetTax: ['GET', '/assets/tax'],
     helpDesk: ['GET', '/desk/requests'], newRequest: ['POST', '/desk/requests', {}],
+    helpArticles: ['GET', '/desk/articles'], newArticle: ['POST', '/desk/articles', {}], savedReplies: ['GET', '/desk/canned'],
   };
   const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
 

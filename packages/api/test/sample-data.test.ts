@@ -223,7 +223,7 @@ describe('sample data (npm run dev:seed)', () => {
     const { pg, owner, deps } = await database();
     const first = await seedSample(pg, deps);
     expect(first.kind).toBe('created');
-    expect(first.added).toHaveLength(16);
+    expect(first.added).toHaveLength(17);
     expect(first.added).toContain('two notices on Home');
     // Two or three people at each of the twelve clients: one main contact, whose details are the client's, and what each gets.
     const people = await one<{ n: number; mains: number; same: boolean }>(pg,
@@ -248,6 +248,12 @@ describe('sample data (npm run dev:seed)', () => {
     expect(await n(pg, `from tickets where company_id = $1 and opened_at < now() - interval '14 days'`, companyId)).toBe(3);
     expect(await one<{ number: string }>(pg, `select number from tickets where company_id = $1 order by opened_at`, companyId).then((r) => r.map((x) => x.number.slice(-4))))
       .toEqual(Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(4, '0')));
+
+    // Help articles and saved replies: one with a newer version waiting, one draft, and opens inside the last 13 weeks.
+    expect(await one<object>(pg, `select status, count(*)::int as n from kb_articles where company_id = $1 group by 1 order by 1`, companyId)).toEqual([{ status: 'draft', n: 1 }, { status: 'published', n: 6 }]);
+    expect(await n(pg, `from kb_article_versions where company_id = $1`, companyId)).toBe(8);
+    expect(await n(pg, `from kb_article_reads where company_id = $1 and (day > current_date + 1 or day < current_date - 91)`, companyId)).toBe(0);
+    expect(await one<object>(pg, `select shared, count(*)::int as n from canned_replies where company_id = $1 group by 1 order by 1`, companyId)).toEqual([{ shared: false, n: 1 }, { shared: true, n: 3 }]);
 
     const before = await everything(pg, companyId);
     const second = await seedSample(pg, deps);

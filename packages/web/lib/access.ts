@@ -86,6 +86,9 @@ export const PAGES = {
   // The help desk: everyone's requests with desk:view, or one's own (`desk:see`, below).
   helpDesk: { path: '/help-desk', perm: 'desk:see' },
   newRequest: { path: '/help-desk/new', perm: 'desk:create' },
+  helpArticles: { path: '/help-desk/articles', perm: 'desk:view' },
+  newArticle: { path: '/help-desk/articles/new', perm: 'desk:edit' },
+  savedReplies: { path: '/help-desk/replies', perm: (can) => can('desk:create') || can('desk:edit') },
 } satisfies Record<string, { path: string; perm?: Rule }>;
 
 export type PageKey = keyof typeof PAGES;
@@ -164,7 +167,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   claims: { area: 'Everyone’s claims', actions: { view: 'See everyone’s expense claims', approve: 'Approve and pay expense claims' } },
   crm: { area: 'Pipeline', actions: { view: 'See leads, deals and follow-ups', create: 'Add leads, deals and follow-ups', edit: 'Move deals and turn leads into clients', admin: 'Change the pipeline’s stages' } },
   projects: { area: 'Projects', actions: { view: 'See every project, task and timesheet', create: 'Add projects and give out tasks', edit: 'Change projects, and anyone’s tasks and time' } },
-  desk: { area: 'Help desk', actions: { view: 'See every request from clients, with its messages, staff notes and files', create: 'Raise requests, reply to clients and write staff notes', edit: 'Assign, change, merge and close requests, remove messages, and write help articles', approve: 'Publish help articles to clients', admin: 'Set working hours, reply targets and support plans' } },
+  desk: { area: 'Help desk', actions: { view: 'See every request from clients, with its messages, staff notes and files, and read help articles', create: 'Raise requests, reply to clients, write staff notes and keep saved replies', edit: 'Assign, change, merge and close requests, remove messages, share saved replies, and write help articles', approve: 'Publish help articles to clients', admin: 'Set working hours, reply targets and support plans' } },
   hr: { area: 'People', actions: { view: 'See employee records and leave', create: 'Add employees and record leave', edit: 'Change employee records', approve: 'Approve or decline leave' } },
   payroll: { area: 'Payroll', actions: { view: 'See pay runs and salaries', create: 'Prepare pay runs and set pay', approve: 'Approve pay runs and record paying them', export: 'Download the PAYE, SHIF and NSSF files' } },
   reports: { area: 'Reports', actions: { view: 'Open the reports and the month-end checklist', edit: 'Tick off accounts and month-end steps', approve: 'Lock the books and close a month' } },

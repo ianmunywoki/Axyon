@@ -13,8 +13,10 @@ import { FilesSection } from '@/components/FilesSection';
 import { FileViewer } from '@/components/FileViewer';
 import { Chip } from '@/components/ProjectTabs';
 import { RequestFields, type RequestForm } from '@/components/RequestFields';
+import { SavedReplyPicker } from '@/components/SavedReplyPicker';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
+import { unfilled } from '@/lib/article';
 import { type Attachment, type AttachmentList, MAX_PER_POST, prepareFile, problemText, uploadFile, viewable } from '@/lib/attachments';
 import { eventWords, mailWords, moveWords, PRIORITY_WORDS, STATUS_WORDS, textParts, type RequestDetail, type RequestList, type RequestMessage, type RequestStatus } from '@/lib/desk';
 import { useApi } from '@/lib/useApi';
@@ -123,7 +125,7 @@ export default function RequestPage() {
                 </li>
               ))}
             </ol>
-            {can.answer && <Composer companyId={companyId} path={path} emails={can.email ? r.contact?.name ?? 'the client' : null} onSent={(d) => { setProblem(null); setData(d); }} onFiles={reloadFiles} />}
+            {can.answer && <Composer companyId={companyId} requestId={requestId} path={path} emails={can.email ? r.contact?.name ?? 'the client' : null} onSent={(d) => { setProblem(null); setData(d); }} onFiles={reloadFiles} />}
             {r.status === 'closed' && <p className="small muted" style={{ margin: 0 }}>This request is closed, so nothing more is written here. If something new comes up, raise a new request.</p>}
           </section>
 
@@ -199,7 +201,7 @@ export default function RequestPage() {
  * Write a reply or a staff note. The two look different and the button says which is being sent. Files
  * wait here and go up once the message is saved, because they belong to it.
  */
-function Composer({ companyId, path, emails, onSent, onFiles }: { companyId: string; path: string; /** Who a reply is emailed to. */ emails: string | null; onSent: (d: RequestDetail) => void; onFiles: () => void }) {
+function Composer({ companyId, requestId, path, emails, onSent, onFiles }: { companyId: string; requestId: string; path: string; /** Who a reply is emailed to. */ emails: string | null; onSent: (d: RequestDetail) => void; onFiles: () => void }) {
   const [kind, setKind] = useState<'reply' | 'note'>('reply');
   const [text, setText] = useState('');
   const [picked, setPicked] = useState<{ key: number; file: File; pasted: boolean }[]>([]);
@@ -215,6 +217,8 @@ function Composer({ companyId, path, emails, onSent, onFiles }: { companyId: str
   async function send(e: React.FormEvent) {
     e.preventDefault();
     if (!text.trim()) return setProblem('Write something first.');
+    const gap = kind === 'reply' ? unfilled(text) : null;
+    if (gap) return setProblem(`Axyon had nothing to put in for ${gap}. Write it yourself or take it out.`);
     setBusy(true);
     setProblem(null);
     setSaved(null);
@@ -243,9 +247,12 @@ function Composer({ companyId, path, emails, onSent, onFiles }: { companyId: str
 
   return (
     <form className="desk-composer" data-kind={kind} onSubmit={send}>
-      <div className="segmented" role="group" aria-label="What are you writing?" style={{ justifySelf: 'start' }}>
-        <button type="button" aria-pressed={kind === 'reply'} onClick={() => setKind('reply')}>Reply</button>
-        <button type="button" aria-pressed={kind === 'note'} onClick={() => setKind('note')}><Lock size={12} aria-hidden /> Staff note</button>
+      <div className="desk-composer-foot">
+        <div className="segmented" role="group" aria-label="What are you writing?" style={{ justifySelf: 'start' }}>
+          <button type="button" aria-pressed={kind === 'reply'} onClick={() => setKind('reply')}>Reply</button>
+          <button type="button" aria-pressed={kind === 'note'} onClick={() => setKind('note')}><Lock size={12} aria-hidden /> Staff note</button>
+        </div>
+        {kind === 'reply' && <SavedReplyPicker companyId={companyId} requestId={requestId} onProblem={setProblem} onText={(t) => setText((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${t}` : t))} />}
       </div>
       <AttachZone onFiles={add} label="Drop files to add them to your message">
         <textarea className="input textarea" rows={4} maxLength={10000} value={text} onChange={(e) => setText(e.target.value)}

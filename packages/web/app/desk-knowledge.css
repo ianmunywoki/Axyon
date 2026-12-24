@@ -1,0 +1,64 @@
+/* Help articles and saved replies: an article's text, its editor, the Reads picture, the reply list.
+   Colour is status only. */
+.article-text { display: grid; gap: 12px; line-height: 1.6; overflow-wrap: anywhere; min-width: 0; unicode-bidi: plaintext; }
+.article-text > * { margin: 0; min-width: 0; }
+.article-text h2 { font-size: 19px; font-weight: 600; line-height: 1.3; margin-top: 10px; letter-spacing: -0.01em; }
+.article-text h3 { font-size: 16px; font-weight: 600; line-height: 1.35; margin-top: 6px; }
+.article-text > :first-child { margin-top: 0; }
+.article-text p, .article-text li { white-space: pre-line; max-width: 70ch; }
+.article-text ul, .article-text ol { padding-left: 24px; display: grid; gap: 6px; }
+.article-text ul { list-style: disc; }
+.article-text ol { list-style: decimal; }
+.article-text li::marker { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+.article-text a { text-decoration: underline; text-underline-offset: 3px; }
+.article-text code { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 0.9em; background: var(--surface); border-radius: 6px; padding: 1px 5px; }
+.article-text pre { background: var(--surface); border-radius: var(--radius-md); padding: 12px 14px; overflow-x: auto; }
+.article-text pre code { background: none; padding: 0; white-space: pre; overflow-wrap: normal; }
+
+.article-editor { display: grid; gap: 8px; min-width: 0; }
+.article-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.article-marks { display: flex; flex-wrap: wrap; gap: 4px; }
+.article-marks .btn { padding: 0 10px; gap: 6px; }
+.article-editor .textarea { width: 100%; min-height: 380px; line-height: 1.55; }
+.article-preview { border: 1px solid var(--line); border-radius: var(--radius-md); padding: 16px 18px; min-height: 380px; align-content: start; }
+.article-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 720px) {
+  .article-two { grid-template-columns: minmax(0, 1fr); }
+  .article-editor .textarea, .article-preview { min-height: 280px; }
+}
+.article-name, .reply-name, .reads-title { unicode-bidi: isolate; overflow-wrap: anywhere; }
+.article-table .article-name { display: grid; gap: 1px; min-width: 200px; }
+.article-table td { padding-block: 10px; }
+.article-table .when { white-space: nowrap; }
+
+.version-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.version-list button { width: 100%; display: grid; gap: 1px; text-align: left; font: inherit; font-size: 13px; color: var(--ink); background: none; border: 0; border-radius: 10px; padding: 8px 10px; cursor: pointer; }
+.version-list button:hover { background: var(--surface); }
+.version-list button[aria-current] { background: var(--surface); font-weight: 600; }
+.version-list .small { font-weight: 400; }
+
+.reads { display: grid; gap: 2px; margin-inline: -10px; }
+.reads-row { display: grid; grid-template-columns: minmax(0, 260px) minmax(0, 1fr) 48px; align-items: end; gap: 16px; width: 100%; padding: 7px 10px; border: 0; border-radius: 10px; background: none; color: var(--ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer; transition: opacity var(--t-fast) var(--ease); }
+.reads-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reads-bars { display: block; width: 100%; }
+.reads-bar { fill: var(--axis); }
+.reads-none { fill: var(--line-strong); }
+.reads-total { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.reads[data-hovering] .reads-row:not([data-hot]) { opacity: 0.45; }
+.reads-row[aria-pressed='true'] { background: var(--surface); }
+@media (max-width: 720px) {
+  .reads-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding-block: 9px; }
+  .reads-title { white-space: normal; }
+  .reads-bars { grid-column: 1 / -1; grid-row: 2; }
+}
+
+.reply-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.reply-item { display: grid; gap: 8px; }
+.reply-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.reply-head .reply-name { font-weight: 600; }
+.reply-head .actions { margin-left: auto; display: flex; gap: 14px; }
+.reply-head .link-btn { padding: 4px 0; font-size: 13px; }
+.reply-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; color: var(--ink-soft); unicode-bidi: plaintext; }
+.reply-body mark { background: var(--surface); color: var(--ink); border-radius: 6px; padding: 1px 6px; font-size: 0.93em; }
+.reply-pick { width: auto; max-width: 240px; min-height: 36px; font-size: 13px; }
+@media (max-width: 720px) { .reply-pick { width: 100%; max-width: none; } }
