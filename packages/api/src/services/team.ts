@@ -171,7 +171,7 @@ export async function invitationForJoin(deps: Deps, token: string) {
   if (!info || !emailAllowed(deps.tenancy, info.email)) throw notFound('Invitation');
   // Whether they already have an Axyon account decides between "sign in" and "create a password".
   const exists = await db.run('axyon_auth', {}, async (sql) => {
-    const { rows } = await sql.query(`select 1 from users where rtrim(email, '.') = $1`, [emailKey(info.email)]);
+    const { rows } = await sql.query(`select 1 from users where rtrim(email, '.') = $1`, [emailKey(info.email ?? '')]);
     return Boolean(rows[0]);
   });
   return { company: info.company, role: info.role, email: info.email, invitedBy: info.invitedBy, expiresAt: info.expiresAt, hasAccount: exists };
