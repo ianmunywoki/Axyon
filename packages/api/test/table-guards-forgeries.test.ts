@@ -199,6 +199,20 @@ describe('evidence', () => {
     expect(await code(A.userId, `update document_events set at = now()`)).toBe('42501');
     expect(await code(viewer.id, `insert into activity_events (company_id, type, subject_type, subject_id) values ($1, 'payment.received', 'receipt', 'x')`, [A.companyId])).toBe('42501');
   });
+  it('news is about something this company has, of the kind it tells of (review of pull request 81, L1)', async () => {
+    const i = await invoice();
+    const tell = (type: string, subject: string, about: string) => code(billing.id, `insert into activity_events (company_id, type, subject_type, subject_id, payload) values ($1, $2, $3, $4, '{"gross": 1}')`, [A.companyId, type, subject, about]);
+    expect(await tell('invoice.issued', 'invoice', randomUUID())).toBe('23514');
+    expect(await tell('invoice.issued', 'invoice', 'INV-1')).toBe('23514');
+    expect(await tell('invoice.issued', 'receipt', i.id)).toBe('23514');
+    expect(await tell('invoice.issued', 'invoice', i.id)).toBe('let in');
+  });
+  it('a session is never made somebody else’s, not even by the role that signs people in', async () => {
+    const signing = (sql: string) => refusal(() => kit.pg.transaction(async (tx) => { await tx.query('set local role axyon_auth'); await tx.query(sql, [A.userId]); }));
+    expect((await signing('update sessions set user_id = $1'))?.message).toMatch(/permission denied/);
+    expect((await signing(`update sessions set mfa_passed = true, expires_at = now() + interval '9 years' where user_id = $1`))?.message).toMatch(/permission denied/);
+    expect(await signing('update sessions set last_seen_at = now() where user_id = $1')).toBeNull();
+  });
   it('a month and an account are signed off in one’s own name, and stay once the books are locked', async () => {
     const tick = `insert into month_end_steps (company_id, month, step, state, done_by) values ($1, $2, 'vat', 'done', $3)`;
     expect(await code(accountant.id, tick, [A.companyId, '2026-10-01', A.userId])).toBe('42501');

@@ -740,6 +740,16 @@ begin
   if app_user_id() is null or not activity_event_allowed(new.type) or new.published_at is not null then
     raise exception 'News is written by the person who made it, allowed to' using errcode = '42501';
   end if;
+  -- About something of this company that is there (review of pull request 81, L1). What it says of it is still its writer's.
+  if journal_uuid(new.subject_id) is null or not (case new.subject_type
+       when 'invoice' then new.type like 'invoice.%' and exists (select 1 from invoices d where d.id = journal_uuid(new.subject_id) and d.company_id = new.company_id)
+       when 'receipt' then new.type like 'payment.%' and exists (select 1 from receipts d where d.id = journal_uuid(new.subject_id) and d.company_id = new.company_id)
+       when 'asset' then new.type like 'asset.%' and exists (select 1 from fixed_assets d where d.id = journal_uuid(new.subject_id) and d.company_id = new.company_id)
+       when 'bill' then new.type = 'asset.added' and exists (select 1 from bills d where d.id = journal_uuid(new.subject_id) and d.company_id = new.company_id)
+       when 'depreciation_run' then new.type = 'asset.depreciated' and exists (select 1 from depreciation_runs d where d.id = journal_uuid(new.subject_id) and d.company_id = new.company_id)
+       else false end) then
+    raise exception 'News is about something this company has' using errcode = '23514';
+  end if;
   new.occurred_at := now();
   return new;
 end $$;
@@ -878,6 +888,11 @@ begin
     execute format('create trigger %I before truncate on %I for each statement execute function forbid_change()', t || '_kept_whole', t);
   end loop;
 end $$;
+
+-- Sign-in ends a session and notes when it was last used, and changes nothing else about one: never whose
+-- it is (review of pull request 81). The role that signs people in keeps no more than that.
+revoke update on sessions from axyon_auth;
+grant update (last_seen_at, revoked_at) on sessions to axyon_auth;
 
 -- ============================================================================================
 -- 5. Counters and queues
