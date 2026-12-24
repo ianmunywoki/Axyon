@@ -197,7 +197,7 @@ function NewAsset() {
       )}
       <ErrorNote message={error} />
       <form className="card asset-section" onSubmit={submit}>
-        <div className="asset-form">
+        <div className="asset-form" style={{ alignItems: 'start' }}>
           <label className="field">
             <span className="label">Category</span>
             <select className="select" required value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>

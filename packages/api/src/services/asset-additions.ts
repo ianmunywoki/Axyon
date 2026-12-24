@@ -33,8 +33,8 @@ interface Row {
 }
 const SELECT = `select a.id, a.kind, a.name, a.category_id, c.name as category, c.asset_account, c.archived_at is not null as category_archived, a.cost_minor::text as cost, a.residual_minor::text as residual,
     a.acquired_on::text as acquired_on, a.entry_date::text as entry_date, a.money_account_id, m.name as money_account, m.ledger_account as money_code, m.archived_at is not null as money_archived,
-    a.reference, a.reason, a.details, a.status, a.requested_by, p.display_name as requested_by_name, a.requested_at::text as requested_at,
-    q.display_name as decided_by_name, a.decided_at::text as decided_at, a.decision_note, a.asset_id
+    a.reference, a.reason, a.details, a.status, a.requested_by, p.display_name as requested_by_name, to_json(a.requested_at)#>>'{}' as requested_at,
+    q.display_name as decided_by_name, to_json(a.decided_at)#>>'{}' as decided_at, a.decision_note, a.asset_id
   from asset_additions a join asset_categories c on c.id = a.category_id left join money_accounts m on m.id = a.money_account_id
   left join users p on p.id = a.requested_by left join users q on q.id = a.decided_by`;
 

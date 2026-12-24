@@ -10,6 +10,8 @@ import { ErrorNote } from './ErrorNote';
 
 const fig = (c: number) => formatMoney(c).replace(/\.00$/, '');
 const RECENT = 30 * 86_400_000;
+/** The day in Kenya, whatever the hour in the world. */
+const dayOf = (at: string) => formatDate(new Date(Date.parse(at) + 3 * 3_600_000).toISOString().slice(0, 10));
 
 /**
  * Assets with no bill waiting for a second person, for whoever can decide them and whoever asked; and
@@ -54,7 +56,7 @@ export function AssetAdditions({ companyId, onDone }: { companyId: string; onDon
                 {a.kind === 'owner' ? 'Brought in by the owners' : `Paid from ${a.paidFrom}${a.reference ? `, ${a.reference}` : ''}`} on {formatDate(a.acquiredOn)}
                 {a.entryDate !== a.acquiredOn && `, in the books on ${formatDate(a.entryDate)}`} · {a.category}
               </span>
-              <span className="small muted" style={{ display: 'block' }}>Asked by {a.mine ? 'you' : a.requestedBy} on {formatDate(a.requestedAt.slice(0, 10))}: “{a.reason}”</span>
+              <span className="small muted" style={{ display: 'block' }}>Asked by {a.mine ? 'you' : a.requestedBy} on {dayOf(a.requestedAt)}: “{a.reason}”</span>
               {a.status === 'declined' && <span className="small" style={{ display: 'block', color: 'var(--critical)' }}>Declined by {a.decidedBy}: “{a.note}”</span>}
               {declining === a.id && (
                 <label className="field" style={{ marginTop: 8 }}>

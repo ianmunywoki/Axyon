@@ -1,5 +1,7 @@
 /* Goods and mileage on an invoice: the place and serial numbers under a line, trips to bill, and what
    comes back on a credit note. */
+/* On a phone the form is as wide as the screen, whatever a line holds. */
+.editor-form { min-width: 0; }
 .goods-line { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .serials { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .serials legend { padding: 0; margin-bottom: 6px; color: var(--ink-soft); }
