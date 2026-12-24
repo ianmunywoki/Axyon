@@ -107,6 +107,7 @@ export const canOpen = (key: PageKey, can: Can) => allows(pageRule(key), can);
 /** What each page is called, and what someone who may not open it is told they can't do. Pages open to everyone have none. */
 const REFUSED: Partial<Record<PageKey, [title: string, cannot: string]>> = {
   newRequest: ['New request', 'raise requests'],
+  helpArticles: ['Help articles', 'read help articles'], newArticle: ['New article', 'write help articles'], savedReplies: ['Saved replies', 'keep saved replies'],
   invoices: ['Invoices', 'see invoices'], newInvoice: ['New invoice', 'make invoices'], services: ['Services', 'see the services list'],
   quotes: ['Quotes', 'see quotes'], newQuote: ['New quote', 'make quotes'], moneyIn: ['Money in', 'see money received'],
   payouts: ['Paystack payouts', 'see money received'],
