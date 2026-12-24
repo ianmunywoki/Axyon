@@ -1250,7 +1250,11 @@ begin
     select * into grn from goods_receipts where id = new.source_id and company_id = new.company_id;
     select coalesce(sum((l->>'quantity')::numeric), 0) into doc_qty
       from jsonb_array_elements(grn.lines) l where lower(l->>'itemId') = new.item_id::text;
-    if grn.id is null or grn.created_at is distinct from now() or grn.created_by is distinct from new.created_by or qty <> doc_qty then
+    if grn.id is null or grn.created_at is distinct from now() or grn.created_by is distinct from new.created_by or qty <> doc_qty
+       -- No more value than the note gives the item (less, where goods fill a gap left by selling below zero).
+       or (select coalesce(sum(m.value_minor), 0) from stock_movements m
+            where m.company_id = new.company_id and m.source_type = 'goods_receipt' and m.source_id = new.source_id and m.item_id = new.item_id)
+          > (select coalesce(sum((l->>'value')::numeric), 0) from jsonb_array_elements(grn.lines) l where lower(l->>'itemId') = new.item_id::text) then
       raise exception 'Goods go into stock with their goods received note, for the quantity it records' using errcode = '23514';
     end if;
 
@@ -1283,6 +1287,45 @@ begin
   end if;
   return null;
 end $$;
+
+-- The note itself (review of pull request 59, H2). 0028's guard_goods_receipt holds a note to "an
+-- approved order still waiting"; nothing held what the note says to the order, so by SQL the
+-- Storekeeper received 500 reams at KES 1,800 against an order for 10 at KES 480. Now each line of
+-- a note is a line of its order, for the order's item; what has been received on that line, this
+-- note included, is no more than was ordered; and its value is the quantity at the order's price
+-- (nothing, for a line that is not a stocked item). One note at a time per order.
+create or replace function guard_goods_receipt_within_order() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+declare
+  ord purchase_orders;
+begin
+  if is_schema_admin() then
+    return new;
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('goods-received:' || new.order_id::text, 0));
+  select * into ord from purchase_orders o where o.id = new.order_id and o.company_id = new.company_id;
+  if ord.id is null
+     or new.value_minor <> (select coalesce(sum((l->>'value')::numeric), 0) from jsonb_array_elements(new.lines) l)
+     or exists (
+          select 1
+            from (select (l->>'line') as line, sum((l->>'quantity')::numeric) as quantity, sum((l->>'value')::numeric) as value,
+                         bool_or(coalesce((l->>'quantity')::numeric, 0) <= 0) as empty, min(lower(l->>'itemId')) as item, count(distinct lower(l->>'itemId')) as items
+                    from jsonb_array_elements(new.lines) l group by 1) n
+            left join jsonb_array_elements(ord.lines) o on (o->>'line') = n.line
+           where o is null or n.empty or n.items > 1 or n.item is distinct from lower(o->>'itemId')
+              or n.value is distinct from (case when coalesce((o->>'stocked')::boolean, false) then round(n.quantity * (o->>'unitPrice')::numeric) else 0 end)
+              or n.quantity + (select coalesce(sum((x->>'quantity')::numeric), 0)
+                                 from goods_receipts g, jsonb_array_elements(g.lines) x
+                                where g.company_id = new.company_id and g.order_id = new.order_id and g.id <> new.id and (x->>'line') = n.line)
+                 > (o->>'quantity')::numeric) then
+    raise exception 'Goods are received for no more than was ordered, at the order’s price' using errcode = '23514';
+  end if;
+  return new;
+end $$;
+
+-- Named to fire after 0028's goods_receipts_guard, which answers first in its own words.
+create trigger goods_receipts_within_order before insert on goods_receipts
+  for each row execute function guard_goods_receipt_within_order();
 
 -- WHEN is evaluated as the movement is written (see the ledger guard above): the schema's owner,
 -- for a backfill or a restore, is not held to it. Triggers on one event fire in name order, so

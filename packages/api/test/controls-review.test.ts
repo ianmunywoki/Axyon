@@ -211,3 +211,43 @@ describe('H1: a voucher is booked to an expense account, and to nothing else', (
     expect(padded?.code).toBe('23514');
   });
 });
+
+describe('H2: goods are received for what was ordered, at the order’s price', () => {
+  it('refuses a goods received note written by SQL for more than the order, or at another cost', async () => {
+    expect((await A.c.put(`${base}/stock/settings`, { enabled: true })).status).toBe(200);
+    const supplier = (await A.c.post(`${base}/suppliers`, { name: 'Paper Mills EA', kraPin: 'P051112223K', defaultAccount: '6900' })).body.id;
+    const main = (await A.c.get(`${base}/stock/locations`)).body[0].id as string;
+    const paper = (await A.c.post(`${base}/stock/items`, { name: 'Copy paper A4', sku: 'PAPER-A4', unit: 'ream', salePrice: 65_000, purchasePrice: 48_000 })).body.id as string;
+    expect((await A.c.post(`${base}/stock/opening`, { date: TODAY, lines: [{ itemId: paper, locationId: main, quantity: 100, unitCost: 47_000 }] })).status).toBe(201);
+    const po = await buyer.c.post(`${base}/purchase-orders`, { supplierId: supplier, orderDate: TODAY, lines: [{ itemId: paper, quantity: 10, unitPrice: 48_000 }] });
+    expect(po.status, JSON.stringify(po.body)).toBe(201);
+    expect((await A.c.post(`${base}/purchase-orders/${po.body.id}/approve`)).status).toBe(200);
+    const held = async () => { const r = await one<{ q: string; v: string }>(`select quantity::text as q, value_minor::text as v from stock_values where item_id = $1`, [paper]); return [Number(r.q), Number(r.v)]; };
+    const start = await held();
+    let n = 9000;
+    // The Storekeeper ("no approvals and no prices"): the note, its movement, the stock value and the entry, all by SQL.
+    const receive = (qty: number, noteValue: number, moveValue = noteValue, line = 1) => attempt(keeper.id, async (q) => {
+      const id = randomUUID();
+      const e = await entry(q, keeper.id, 'stock', id, { lines: [['1200', moveValue, 0], ['2005', 0, moveValue]] });
+      await q(`insert into goods_receipts (id, company_id, number, order_id, location_id, received_on, lines, value_minor, journal_entry_id, created_by)
+               values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)`,
+        [id, A.companyId, `GRN-2026-${++n}`, po.body.id, main, TODAY, JSON.stringify([{ line, itemId: paper, quantity: qty, value: noteValue, batch: null, expiresOn: null, serials: null }]), noteValue, e, keeper.id]);
+      await q(`insert into stock_movements (id, company_id, item_id, location_id, kind, quantity, value_minor, source_type, source_id, journal_entry_id, moved_on, created_by)
+               values (gen_random_uuid(), $1, $2, $3, 'received', $4, $5, 'goods_receipt', $6, $7, $8, $9)`, [A.companyId, paper, main, qty, moveValue, id, e, TODAY, keeper.id]);
+      await q(`update stock_values set quantity = quantity + $2::numeric, value_minor = value_minor + $3::bigint where item_id = $1`, [paper, qty, moveValue]);
+    });
+    // The reviewer's: 500 reams at KES 1,800 against an order for 10 at KES 480.
+    expect((await receive(500, 90_000_000))?.message).toBe('Goods are received for no more than was ordered, at the order’s price');
+    // The right quantity at another cost; the right note with the goods valued higher as they go into stock; a line the order doesn't have.
+    expect((await receive(10, 1_800_000))?.message).toBe('Goods are received for no more than was ordered, at the order’s price');
+    expect((await receive(10, 480_000, 1_800_000))?.message).toBe('Goods go into stock with their goods received note, for the quantity it records');
+    expect((await receive(10, 480_000, 480_000, 2))?.message).toBe('Goods are received for no more than was ordered, at the order’s price');
+    expect(await held()).toEqual(start);
+    expect((await keeper.c.post(`${base}/purchase-orders/${po.body.id}/receipts`, { date: TODAY, lines: [{ line: 1, quantity: 500 }] })).status).toBe(400);
+    // The real path, in two parts; then nothing more is to come, by SQL either.
+    expect((await keeper.c.post(`${base}/purchase-orders/${po.body.id}/receipts`, { date: TODAY, lines: [{ line: 1, quantity: 6 }] })).status).toBe(201);
+    expect((await receive(5, 240_000))?.message).toBe('Goods are received for no more than was ordered, at the order’s price');
+    expect((await keeper.c.post(`${base}/purchase-orders/${po.body.id}/receipts`, { date: TODAY, lines: [{ line: 1, quantity: 4 }] })).status).toBe(201);
+    expect(await held()).toEqual([start[0]! + 10, start[1]! + 480_000]);
+  });
+});
