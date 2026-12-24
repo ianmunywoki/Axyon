@@ -22,8 +22,8 @@
 --     posted: the books do not change.
 --
 -- Forward-safe: new columns are empty, new checks run on rows written from now on. The code from
--- before this migration runs on it, except that its "Nothing to record" now needs banking:edit and a
--- reason from the list. No temporary tables.
+-- before this migration runs on it, except that it can't close a held payment: that takes a decision
+-- on its arrival, which only the new code makes. They wait, and nothing is lost. No temporary tables.
 
 begin;
 
