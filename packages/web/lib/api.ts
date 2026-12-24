@@ -228,6 +228,8 @@ export interface PayoutRow {
   declined: { by: string | null; note: string | null } | null;
   /** Recorded by hand, and Paystack hasn't shown it yet; late after five working days while Paystack is asked. */
   unseen: boolean;
+  /** Paystack reports one like it, and something differs: it waits for a person. */
+  compared: boolean;
   late: boolean;
   /** A payout Paystack reports that is like one recorded by hand, and what differs. */
   differs: PayoutDifference[] | null;

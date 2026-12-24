@@ -113,7 +113,7 @@ export function PayoutSheet({ companyId, list, onClose, onRecorded }: { companyI
             </select>
           </div>
         </div>
-        <p className="hint">Give the number and the day as Paystack shows them, under Payouts. When Axyon can ask Paystack again it checks the number, the day, the amount and the account.</p>
+        <p className="small muted">Give the number and the day as Paystack shows them, under Payouts. When Axyon can ask Paystack again it checks the number, the day, the amount and the account.</p>
         <fieldset className="field" style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           <legend className="label">Payments in it</legend>
           <ul className="po-pick" ref={listRef}>

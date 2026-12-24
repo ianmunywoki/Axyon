@@ -15,8 +15,11 @@
 .po-note b { color: var(--ink); font-weight: 600; }
 .po-note .po-next { display: block; }
 
+/* A day and an amount stay on one line. */
+.table.po-table td:first-child, .table.po-table .figure { white-space: nowrap; }
+
 /* A payout that waits says why under its own row, the full width of the table. */
-.table .po-why td { padding-top: 0; border-top: 0; white-space: normal; color: var(--ink-soft); }
+.table.po-table .po-why td { padding-top: 0; padding-bottom: 12px; border-top: 0; white-space: normal; color: var(--ink-soft); }
 .table tr:has(+ .po-why) td { border-bottom: 0; }
 
 .po-acts { display: inline-flex; flex-wrap: wrap; gap: 8px; }

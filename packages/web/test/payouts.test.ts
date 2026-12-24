@@ -5,7 +5,7 @@ import { layoutPayouts } from '../lib/viz/payouts';
 
 const c = (id: string, date: string, amount: number, fee: number | null, payoutId: string | null = null): PayoutCharge => ({ id, date, amount, fee, payoutId, reference: null, client: 'Mfano', receiptId: null, invoice: null });
 const p = (id: string, date: string, net: number | null, state: PayoutRow['state'] = 'booked'): PayoutRow => ({ id, date, net, state, reference: id, reason: null, entryDate: date, gross: net, fees: 0, deductions: 0, account: 'Bank', payments: 1, byHand: null,
-  holds: null, approvedBy: null, soleSigner: false, declined: null, unseen: false, late: false, differs: null, like: null, word: null, canApprove: false, approvesOwn: false, canTakeBack: false, canSaySame: false, canClose: false, canSayLookedInto: false });
+  holds: null, approvedBy: null, soleSigner: false, declined: null, unseen: false, compared: false, late: false, differs: null, like: null, word: null, canApprove: false, approvesOwn: false, canTakeBack: false, canSaySame: false, canClose: false, canSayLookedInto: false });
 
 describe('which payments a payout holds', () => {
   const held = [c('a', '2026-12-07', 10_000, 150), c('b', '2026-12-07', 20_000, 300), c('d', '2026-12-08', 30_000, 450), c('e', '2026-12-09', 40_000, 600), c('x', '2026-12-07', 9_850, null)];
@@ -56,6 +56,7 @@ describe('a payout recorded by hand', () => {
     expect(payoutWords(b, list)!.next).toMatch(/every hour/);
     expect(payoutWords(b, { ...list, connected: false })!.next).toMatch(/once it can ask/);
     expect(payoutWords({ ...b, late: true }, list)!.what).toMatch(/more than five working days/);
+    expect(payoutWords({ ...b, compared: true }, list)!.what).toMatch(/like it, and something differs/);
     expect(payoutState({ ...b, unseen: false }).label).toBe('In the books');
   });
   it('names each thing that differs from Paystack’s, with both sides', () => {
@@ -85,6 +86,8 @@ describe('the picture', () => {
     const like = { id: 'H', date: '2026-12-09', net: 500, account: 'Bank', reference: 'H', byHand: 'Faith' };
     const l = layoutPayouts([], [{ ...p('H', '2026-12-09', 500), unseen: true }, { ...p('S', '2026-12-09', 500, 'held'), like }, p('D', '2026-12-09', 500, 'declined'), p('M', '2026-12-09', 500, 'matched')], o);
     expect(l.down.map((m) => [m.id, m.waiting])).toEqual([['H', true]]);
+    // And it isn't counted as paid out on a person's word.
+    expect(l.out).toEqual({ amount: 0, count: 0 });
   });
   it('is an empty line with nothing to draw', () => {
     expect(layoutPayouts([], [], o)).toMatchObject({ up: [], down: [], base: 60 });

@@ -81,7 +81,7 @@ async function byHand(parts: Paid[], more: Record<string, unknown> = {}) {
 }
 const row = (id: string) => one<{ id: string; state: string; held_reason: string | null; differs: string[] | null; compared_with: string | null; same_as: string | null; provider_status: string }>(
   `select id, state, held_reason, differs, compared_with, same_as, provider_status from provider_settlements where provider_id = $1 and company_id = $2`, [id, a.companyId]);
-interface Listed { id: string; reference: string; state: string; reason: string | null; unseen: boolean; late: boolean; differs: string[] | null; canApprove: boolean; canTakeBack: boolean; canSaySame: boolean; canClose: boolean; canSayLookedInto: boolean; soleSigner: boolean; approvesOwn: boolean; like: { account: string; byHand: string } | null; word: { kind: string } | null }
+interface Listed { compared: boolean; id: string; reference: string; state: string; reason: string | null; unseen: boolean; late: boolean; differs: string[] | null; canApprove: boolean; canTakeBack: boolean; canSaySame: boolean; canClose: boolean; canSayLookedInto: boolean; soleSigner: boolean; approvesOwn: boolean; like: { account: string; byHand: string } | null; word: { kind: string } | null }
 const listed = async (id: string, who: Client = a.c) => ((await who.get(`${a.base}/payouts`)).body.payouts as Listed[]).find((p) => p.id === id)!;
 const home = async (who: Client, co: Co = a) => ((await who.get(`${co.base}/home`)).body.attention as { kind: string; count: number; amount: number }[]).filter((x) => /settlement|payout/.test(x.kind));
 
@@ -296,7 +296,7 @@ describe('H2: a payout recorded by hand is compared with what Paystack says', ()
       await sync();
       const s = await row(id);
       expect(s, JSON.stringify(s)).toMatchObject({ state: 'held', held_reason: 'hand_differs', compared_with: h, same_as: null });
-      expect(await listed(h)).toMatchObject({ unseen: true });
+      expect(await listed(h)).toMatchObject({ unseen: true, compared: true, late: false });
       expect((await home(billing.c)).map((x) => x.kind)).toContain('settlement_held');
       seen.push(...s.differs!);
       return { h, id: s.id, differs: s.differs, p, other };

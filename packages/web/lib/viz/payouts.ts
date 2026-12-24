@@ -15,6 +15,8 @@ export function layoutPayouts(charges: readonly PayoutCharge[], payouts: readonl
   const s = dayScale(o.from, o.to, 0, o.width);
   const inn = charges.filter((c) => c.date >= o.from && c.date <= o.to);
   const out = payouts.filter((p) => drawn(p, o.from, o.to));
+  // The figure above the picture counts only what Paystack says it paid out, never a person's word for it.
+  const sure = out.filter((p) => p.state !== 'waiting' && !p.unseen);
   const perDay = (items: readonly { date: string; amount: number }[]) => {
     const m = new Map<string, number>();
     for (const i of items) m.set(i.date, (m.get(i.date) ?? 0) + i.amount);
@@ -45,6 +47,6 @@ export function layoutPayouts(charges: readonly PayoutCharge[], payouts: readonl
     base,
     height: o.top + o.plot,
     paid: { amount: inn.reduce((t, c) => t + c.amount, 0), count: inn.length },
-    out: { amount: out.reduce((t, p) => t + p.net, 0), count: out.length },
+    out: { amount: sure.reduce((t, p) => t + p.net, 0), count: sure.length },
   };
 }

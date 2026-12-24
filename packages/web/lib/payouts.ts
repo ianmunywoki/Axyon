@@ -76,6 +76,7 @@ export function payoutWords(p: PayoutRow, list: Pick<PayoutList, 'connected' | '
   }
   if (p.reason) return HELD[p.reason];
   if (p.unseen) {
+    if (p.compared) return { what: 'Paystack reports a payout like it, and something differs.', next: 'Someone has to compare the two.' };
     if (p.late) return { what: 'Paystack hasn’t shown this payout, more than five working days on.', next: 'Look for it in Paystack, under Payouts, and in your bank. The money may not have come.' };
     return { what: 'It is in the books on the word of the people who recorded and approved it.', next: list.connected ? 'Axyon looks for it at Paystack every hour.' : 'Axyon will look for it once it can ask Paystack.' };
   }

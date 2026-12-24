@@ -112,6 +112,10 @@ const UNSEEN = `s.origin = 'hand' and s.state = 'booked'
   and not exists (select 1 from provider_settlements o where o.same_as = s.id and o.company_id = s.company_id)
   and not exists (select 1 from payout_decisions d where d.hand_id = s.id and d.company_id = s.company_id)`;
 
+/** One of those that Paystack reports something like, and nobody has decided about yet: it is waiting there, not missing. */
+const COMPARED = `exists (select 1 from provider_settlements o where o.compared_with = s.id and o.company_id = s.company_id and o.state = 'held'
+  and not exists (select 1 from payout_decisions d where d.settlement_id = o.id and d.company_id = o.company_id))`;
+
 interface Held { id: string; state: string; amount: number; fee: number | null; date: string; attemptId: string | null; settlementId: string | null; paystack: boolean }
 
 /** The payment Axyon holds under one of Paystack's references, following one set aside as the same payment to the one it repeats. */
@@ -533,7 +537,7 @@ export async function listPayouts(sql: Sql, deps: Deps, actor: Actor) {
   const { rows: payouts } = await sql.query<{
     id: string; provider_id: string | null; state: SettlementState; held_reason: HeldReason | null; settled_on: string; entry_date: string | null;
     gross: string | null; fees: string | null; deductions: string | null; net: string | null; account: string | null; n: number; by: string | null; created_by: string | null; paystack_id: string | null;
-    origin: 'provider' | 'hand'; reference: string | null; look: boolean; unseen: boolean; holds: string[] | null; decided: string | null; sole: boolean; note: string | null; differs: Difference[] | null;
+    origin: 'provider' | 'hand'; reference: string | null; look: boolean; unseen: boolean; compared: boolean; holds: string[] | null; decided: string | null; sole: boolean; note: string | null; differs: Difference[] | null;
     like_id: string | null; like_date: string; like_net: string; like_account: string; like_reference: string; like_by: string | null; like_created_by: string | null;
     word: 'same' | 'closed' | 'looked_into' | null; word_note: string; word_by: string | null; word_on: string;
   }>(
@@ -541,7 +545,7 @@ export async function listPayouts(sql: Sql, deps: Deps, actor: Actor) {
             s.deductions_minor::text as deductions, s.net_minor::text as net, m.name as account, u.display_name as by, s.created_by, s.origin, s.reference,
             case when s.state in ('waiting', 'declined') then cardinality(s.payments) else (select count(*)::int from settlement_charges c where c.settlement_id = s.id and c.company_id = s.company_id) end as n,
             (select o.provider_id from provider_settlements o where o.same_as = s.id and o.company_id = s.company_id limit 1) as paystack_id,
-            ${NEEDS_A_LOOK} as look, ${UNSEEN} as unseen, case when s.state = 'waiting' then s.payments::text[] end as holds,
+            ${NEEDS_A_LOOK} as look, ${UNSEEN} as unseen, ${COMPARED} as compared, case when s.state = 'waiting' then s.payments::text[] end as holds,
             du.display_name as decided, s.sole_signer as sole, s.decision_note as note, s.differs,
             h.id as like_id, h.settled_on::text as like_date, h.net_minor::text as like_net, hm.name as like_account, h.reference as like_reference, hu.display_name as like_by, h.created_by as like_created_by,
             w.kind as word, w.note as word_note, wu.display_name as word_by, ((w.decided_at at time zone 'UTC') + interval '3 hours')::date::text as word_on
@@ -587,8 +591,8 @@ export async function listPayouts(sql: Sql, deps: Deps, actor: Actor) {
       holds: p.holds,
       approvedBy: p.state === 'booked' && p.origin === 'hand' ? (p.decided ?? 'Someone who has left') : null, soleSigner: p.sole,
       declined: p.state === 'declined' ? { by: p.decided, note: p.note } : null,
-      /** Recorded by hand and not shown by Paystack yet; `late` once that has gone on for five working days while Paystack is asked. */
-      unseen: p.unseen, late: p.unseen && asks && p.word === null && p.settled_on < lateBefore,
+      /** Recorded by hand and not shown by Paystack yet; `compared` while something like it waits for a person; `late` once that has gone on for five working days while Paystack is asked. */
+      unseen: p.unseen, compared: p.unseen && p.compared, late: p.unseen && !p.compared && asks && p.word === null && p.settled_on < lateBefore,
       differs: p.look ? p.differs : null,
       like: p.like_id ? { id: p.like_id, date: p.like_date, net: Number(p.like_net), account: p.like_account, reference: p.like_reference, byHand: p.like_by } : null,
       /** What a person decided about it. */
@@ -650,7 +654,7 @@ export async function payoutAttention(sql: Sql, deps: Deps, actor: Actor): Promi
     if (waiting.count > 0) out.push({ kind: 'payouts_to_approve', tone: 'warning', ...waiting });
   }
   if (actor.isOwner && (await connected(sql, deps))) {
-    const unseen = await count(`${UNSEEN} and s.settled_on < $1::date and not exists (select 1 from payout_decisions w where w.settlement_id = s.id and w.company_id = s.company_id)`,
+    const unseen = await count(`${UNSEEN} and not ${COMPARED} and s.settled_on < $1::date and not exists (select 1 from payout_decisions w where w.settlement_id = s.id and w.company_id = s.company_id)`,
       [workingDaysFrom(kenyaDate(deps.now()), -LATE_AFTER)]);
     if (unseen.count > 0) out.push({ kind: 'payout_unseen', tone: 'warning', ...unseen });
   }
