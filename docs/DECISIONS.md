@@ -2021,3 +2021,30 @@ Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tes
 - **SD-2**: working hours, targets, plans, escalation, Home items, red on the clock line, closing resolved requests by themselves. **SD-3**: canned replies and articles. **SD-4**: time, ratings, the monthly report.
 - **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
 - A client's requests on the client's own page.
+
+## 2026-12-24 · Settings › Money accounts
+
+The page that the Gate 2 foundation (22 Dec) left for later: see, add, rename, archive and bring back the company's bank, M-Pesa, card and Wise accounts. Branch `axyon/money-accounts-page`. No migration, no new route and no new permission: it uses `GET`, `POST` and `PUT /money-accounts` as they were.
+
+### What was built
+
+- **The page**, under Settings › Money and in the command bar, for whoever may already see the accounts (`payments:view` or `banking:view`: Owner, Accountant and Viewer to start with). Only the company's owner gets buttons, as the API and `guard_money_account` hold.
+- **Adding** a bank account or an M-Pesa till or paybill: what it is, a name, and the last four digits if wanted. Paystack and Wise are one each and are there from the start.
+- **Each account says what it is used for**, because an added account is not yet offered where people record payments.
+
+### What was decided
+
+- **The standard accounts stay.** Bills, salaries, claims, petty cash top-ups, asset sales and online payments post to the standard Bank or M-Pesa account whatever else the company has. Before, Bank could be archived once a second bank account existed, and the next bill would have been paid out of an archived account. Now it is refused, with the reason; it can be renamed.
+- **An account that something waiting would post to stays** until that is decided: a journal waiting for approval, or money waiting to be recorded. An account that holds money stayed already.
+- **Bringing one back** is refused while another account in use has its name. Before, there would have been two of one name.
+- **Renaming an added account renames its line in the reports.** Before, the reports kept the name it was first given. The standard accounts' lines keep the chart's own names ("Bank, KES current").
+- **No picture.** It is a short settings list like the other Settings pages. Balances are in Cash flow and at month-end, for people who may see reports.
+
+### Still to do
+
+- **Pull request 73** (Paystack payouts) lets the owner choose the account payouts go to. When both are on main, archiving that account must be refused too, or its payouts can't be booked. One more line in `updateMoneyAccount`.
+- **Pull request 62** (the page gate) needs words for `settingsMoneyAccounts` in `REFUSED`: "Money accounts", "see the money accounts". Its test says so.
+- **Pull request 61** (statements): an archived account takes no statements, and says so. Nothing here changes that.
+- **The refusals to archive are in the API alone.** By direct SQL the owner, and only the owner, could still archive an account in use; nothing is lost, and it can be brought back. A guard needs a migration.
+- Choosing the account when recording a payment, a bill's payment or salaries (the API takes it for client payments only).
+- Hint words and the opening date, which the API takes: with matching (G2-12), which reads them.
