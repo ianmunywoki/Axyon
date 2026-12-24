@@ -74,6 +74,8 @@ const ROWS: Row[] = [
   ['2310', 'Loans and borrowings, non-current', 'liability', 'Borrowings'],
   ['2400', "Directors' current accounts", 'liability', 'Other payables'],
   ['3000', 'Share capital', 'equity', 'Share capital'],
+  // Added 25 Dec 2026 (migration 0063): what the owners put into the company other than for shares.
+  ['3050', 'Capital introduced by the owners', 'equity', 'Capital introduced'],
   ['3100', 'Retained earnings', 'equity', 'Retained earnings'],
   ['3200', 'Current year earnings', 'equity', 'Retained earnings'],
   ['3300', 'Dividends declared', 'equity', 'Retained earnings', true],
@@ -184,6 +186,7 @@ export const ACCOUNTS = {
   stockAdjustments: '5060',
   // Fixed assets
   openingBalanceEquity: '3400',
+  capitalIntroduced: '3050',
   gainOnDisposal: '4520',
   depreciation: '6700',
   lossOnDisposal: '7020',
