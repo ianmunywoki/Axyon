@@ -257,6 +257,496 @@ end $$;
 create trigger ticket_messages_limit before insert on ticket_messages for each row execute function limit_ticket_messages();
 create index ticket_messages_by_author on ticket_messages (company_id, author_user_id, created_at) where author_user_id is not null;
 
--- SD-2 goes here
+-- ============================================================ SD-2: targets and support plans
+--
+--   * desk_settings: each company's working hours by weekday (Nairobi time), and how many days after a
+--     request is resolved it closes by itself. No row: Monday to Friday, 08:00 to 17:00, 7 days (W2-D10).
+--   * support_plans: what a client is promised. It may point at the repeating invoice that pays for it and
+--     the project its time goes to. One active plan for each client; ended, never deleted.
+--   * desk_targets: minutes of working time to the first reply and to resolving, by priority, for the company
+--     or one plan. No row: the starting targets of W2-D10.
+--   * The clock. Working time only: nights, closed days and Kenyan public holidays don't count, and nor does
+--     time spent waiting for the client. The database works out every due time as a request is raised or
+--     changed, and marks a missed target; nobody has a grant on those columns. (services/desk-clock.ts is the
+--     same clock for the screen; desk-clock.test.ts holds the two together.)
+--   * desk_watch: what the worker does every five minutes. Warns at 75% of a target, marks one missed, says
+--     when a request has lain unassigned for 30 working minutes, and closes what has stayed resolved. Each
+--     once. Only axyon_worker may call it.
+
+-- --------------------------------------------------------------- the clock
+
+-- The days nobody works. The same list as the ledger's (kenya-holidays.ts); a test compares the two. A year
+-- it doesn't cover yet has none, which can only make a due time earlier.
+create table kenya_holidays (
+  day   date primary key,
+  name  text not null
+);
+insert into kenya_holidays (day, name) values
+  ('2026-01-01', 'New Year’s Day'), ('2026-03-20', 'Idd-ul-Fitr'), ('2026-04-03', 'Good Friday'), ('2026-04-06', 'Easter Monday'),
+  ('2026-05-01', 'Labour Day'), ('2026-05-27', 'Idd-ul-Adha'), ('2026-06-01', 'Madaraka Day'), ('2026-10-10', 'Mazingira Day'),
+  ('2026-10-20', 'Mashujaa Day'), ('2026-12-12', 'Jamhuri Day'), ('2026-12-25', 'Christmas Day'), ('2026-12-26', 'Boxing Day'),
+  ('2027-01-01', 'New Year’s Day'), ('2027-03-26', 'Good Friday'), ('2027-03-29', 'Easter Monday'), ('2027-05-01', 'Labour Day'),
+  ('2027-06-01', 'Madaraka Day'), ('2027-10-10', 'Mazingira Day'), ('2027-10-11', 'Mazingira Day (day in place of Sunday)'), ('2027-10-20', 'Mashujaa Day'),
+  ('2027-12-12', 'Jamhuri Day'), ('2027-12-13', 'Jamhuri Day (day in place of Sunday)'), ('2027-12-25', 'Christmas Day'), ('2027-12-26', 'Boxing Day'),
+  ('2027-12-27', 'Boxing Day (day in place of Sunday)');
+alter table kenya_holidays enable row level security;
+alter table kenya_holidays force row level security;
+create policy anyone on kenya_holidays for select using (true);
+grant select on kenya_holidays to axyon_app;
+create trigger kenya_holidays_no_truncate before truncate on kenya_holidays for each statement execute function forbid_change();
+
+-- Hours as two lists, Monday first: the minute of the day work starts and ends, both empty on a closed day.
+-- At least five hours a week, so that a due time is always found.
+create or replace function desk_hours_ok(p_opens int[], p_closes int[]) returns boolean
+language sql immutable as $$
+  select array_ndims(p_opens) = 1 and array_ndims(p_closes) = 1 and array_lower(p_opens, 1) = 1 and array_lower(p_closes, 1) = 1
+     and array_length(p_opens, 1) = 7 and array_length(p_closes, 1) = 7
+     and (select bool_and((o is null) = (c is null) and (o is null or (o >= 0 and o < c and c <= 1440))) and coalesce(sum(c - o), 0) >= 300
+            from unnest(p_opens, p_closes) as h(o, c))
+$$;
+
+/** The moment `p_minutes` of working time after `p_from`. */
+create or replace function desk_work_add(p_from timestamptz, p_minutes int, p_opens int[], p_closes int[]) returns timestamptz
+language plpgsql stable as $$
+declare
+  day date := (p_from at time zone 'Africa/Nairobi')::date;
+  left_over interval := make_interval(mins => p_minutes);
+  starts timestamptz;
+  ends timestamptz;
+  n int;
+begin
+  for i in 0..7300 loop
+    n := extract(isodow from day)::int;
+    if p_opens[n] is not null and not exists (select 1 from kenya_holidays h where h.day = desk_work_add.day) then
+      starts := greatest(p_from, (day + make_interval(mins => p_opens[n])) at time zone 'Africa/Nairobi');
+      ends := (day + make_interval(mins => p_closes[n])) at time zone 'Africa/Nairobi';
+      if starts < ends then
+        if left_over <= ends - starts then
+          return starts + left_over;
+        end if;
+        left_over := left_over - (ends - starts);
+      end if;
+    end if;
+    day := day + 1;
+  end loop;
+  raise exception 'Axyon: no due time within twenty years' using errcode = '22008';
+end $$;
+
+/** Minutes of working time between two moments, part of a minute counted as one. */
+create or replace function desk_work_between(p_from timestamptz, p_to timestamptz, p_opens int[], p_closes int[]) returns int
+language sql stable as $$
+  select coalesce(ceil(sum(greatest(0, extract(epoch from
+           least(p_to, (d.day + make_interval(mins => p_closes[d.n])) at time zone 'Africa/Nairobi')
+           - greatest(p_from, (d.day + make_interval(mins => p_opens[d.n])) at time zone 'Africa/Nairobi')))) / 60), 0)::int
+    from (select g::date as day, extract(isodow from g)::int as n
+            from generate_series((p_from at time zone 'Africa/Nairobi')::date::timestamp, (p_to at time zone 'Africa/Nairobi')::date::timestamp, interval '1 day') g) d
+   where p_opens[d.n] is not null and not exists (select 1 from kenya_holidays h where h.day = d.day)
+$$;
+
+-- ------------------------------------------------------------------ tables
+
+create table desk_settings (
+  company_id       uuid primary key references companies(id),
+  opens            int[] not null,
+  closes           int[] not null,
+  auto_close_days  int not null default 7 check (auto_close_days between 1 and 90),
+  -- SD-4: whether a client is asked how it went.
+  rating_on        boolean not null default false,
+  updated_by       uuid references users(id),
+  updated_at       timestamptz not null default now(),
+  constraint desk_settings_hours check (coalesce(desk_hours_ok(opens, closes), false))
+);
+
+create table support_plans (
+  id                    uuid primary key default gen_random_uuid(),
+  company_id            uuid not null references companies(id),
+  client_id             uuid not null,
+  name                  text not null check (length(btrim(name)) between 1 and 120 and name !~ '[[:cntrl:]]' and not has_hidden_characters(name)),
+  recurring_invoice_id  uuid,
+  project_id            uuid,
+  -- Each month. Empty: no limit is agreed.
+  hours_included        numeric(6, 2) check (hours_included > 0 and hours_included <= 1000),
+  starts_on             date not null check (starts_on between date '2000-01-01' and date '2200-01-01'),
+  ends_on               date check (ends_on <= date '2200-01-01'),
+  status                text not null default 'active' check (status in ('active', 'ended')),
+  created_by            uuid not null references users(id),
+  created_at            timestamptz not null default now(),
+  updated_at            timestamptz not null default now(),
+  ended_by              uuid references users(id),
+  ended_at              timestamptz,
+  unique (id, company_id),
+  foreign key (client_id, company_id) references clients (id, company_id),
+  foreign key (recurring_invoice_id, company_id) references recurring_invoices (id, company_id),
+  foreign key (project_id, company_id) references projects (id, company_id),
+  check (ends_on is null or ends_on >= starts_on),
+  check ((status = 'ended') = (ended_at is not null)),
+  check ((ended_at is null) = (ended_by is null))
+);
+create unique index support_plans_one_active on support_plans (company_id, client_id) where status = 'active';
+
+create table desk_targets (
+  id                      uuid primary key default gen_random_uuid(),
+  company_id              uuid not null references companies(id),
+  -- Empty: the company's own.
+  plan_id                 uuid,
+  priority                text not null check (priority in ('low', 'normal', 'high', 'urgent')),
+  -- Working time. 240 hours is the longest.
+  first_response_minutes  int not null check (first_response_minutes between 5 and 14400),
+  resolution_minutes      int not null check (resolution_minutes between 5 and 14400),
+  updated_by              uuid references users(id),
+  updated_at              timestamptz not null default now(),
+  unique nulls not distinct (company_id, plan_id, priority),
+  foreign key (plan_id, company_id) references support_plans (id, company_id),
+  check (resolution_minutes >= first_response_minutes)
+);
+
+do $$
+declare
+  t text;
+begin
+  foreach t in array array['desk_settings', 'support_plans', 'desk_targets'] loop
+    execute format('alter table %I enable row level security', t);
+    execute format('alter table %I force row level security', t);
+    execute format('create trigger %I before truncate on %I for each statement execute function forbid_change()', t || '_no_truncate', t);
+  end loop;
+end $$;
+-- Hours and targets are read by the clock, for whoever changes a request.
+create policy company_isolation on desk_settings using (company_id = app_company_id()) with check (company_id = app_company_id());
+create policy company_isolation on desk_targets using (company_id = app_company_id()) with check (company_id = app_company_id());
+-- A plan says what a client pays for: for people at the help desk.
+create policy company_isolation on support_plans
+  using (company_id = app_company_id() and (app_can('desk', 'view') or app_can('desk', 'create') or app_can('desk', 'edit')))
+  with check (company_id = app_company_id() and (app_can('desk', 'view') or app_can('desk', 'create') or app_can('desk', 'edit')));
+
+grant select on desk_settings, desk_targets, support_plans to axyon_app;
+grant insert (company_id, opens, closes, auto_close_days), update (opens, closes, auto_close_days) on desk_settings to axyon_app;
+grant insert (company_id, plan_id, priority, first_response_minutes, resolution_minutes), update (first_response_minutes, resolution_minutes) on desk_targets to axyon_app;
+-- A plan's own targets can be taken away, so that the company's apply again.
+grant delete on desk_targets to axyon_app;
+grant insert (company_id, client_id, name, recurring_invoice_id, project_id, hours_included, starts_on, ends_on, created_by),
+      update (name, recurring_invoice_id, project_id, hours_included, starts_on, ends_on, status) on support_plans to axyon_app;
+
+-- Who may set what a client is promised: desk:admin.
+create or replace function guard_desk_setup() returns trigger
+language plpgsql as $$
+begin
+  if is_schema_admin() then
+    return coalesce(new, old);
+  end if;
+  if not app_can('desk', 'admin') then
+    raise exception 'Your role does not allow setting up the help desk' using errcode = '42501';
+  end if;
+  if tg_op = 'DELETE' then
+    if old.plan_id is null then
+      raise exception 'The company''s own targets are changed, not removed' using errcode = '42501';
+    end if;
+    return old;
+  end if;
+  new.updated_by := app_user_id();
+  new.updated_at := now();
+  return new;
+end $$;
+create trigger desk_settings_guard before insert or update on desk_settings for each row execute function guard_desk_setup();
+create trigger desk_targets_guard before insert or update or delete on desk_targets for each row execute function guard_desk_setup();
+
+create or replace function guard_support_plan() returns trigger
+language plpgsql as $$
+begin
+  if is_schema_admin() then
+    return new;
+  end if;
+  if not app_can('desk', 'admin') then
+    raise exception 'Your role does not allow changing support plans' using errcode = '42501';
+  end if;
+  if tg_op = 'INSERT' then
+    if new.created_by is distinct from app_user_id() then
+      raise exception 'A plan is added in your own name' using errcode = '42501';
+    end if;
+    if not exists (select 1 from clients c where c.id = new.client_id and c.archived_at is null) then
+      raise exception 'Choose a client that is not archived' using errcode = '42501';
+    end if;
+  elsif old.status = 'ended' then
+    raise exception 'A plan that has ended stays as it was' using errcode = '42501';
+  end if;
+  if new.recurring_invoice_id is not null and (tg_op = 'INSERT' or new.recurring_invoice_id is distinct from old.recurring_invoice_id)
+     and not exists (select 1 from recurring_invoices r where r.id = new.recurring_invoice_id and r.client_id = new.client_id and r.status <> 'ended') then
+    raise exception 'Choose one of this client''s own repeating invoices' using errcode = '42501';
+  end if;
+  if new.project_id is not null and (tg_op = 'INSERT' or new.project_id is distinct from old.project_id)
+     and not exists (select 1 from projects p where p.id = new.project_id and p.client_id = new.client_id) then
+    raise exception 'Choose one of this client''s own projects' using errcode = '42501';
+  end if;
+  new.updated_at := now();
+  if new.status = 'ended' then
+    new.ended_by := app_user_id();
+    new.ended_at := now();
+  end if;
+  return new;
+end $$;
+create trigger support_plans_guard before insert or update on support_plans for each row execute function guard_support_plan();
+create trigger support_plans_no_delete before delete on support_plans for each row execute function forbid_change();
+
+-- A company's hours, or the ones every company starts with.
+create or replace function desk_hours(p_company uuid, out opens int[], out closes int[])
+language sql stable as $$
+  select coalesce(s.opens, array[480, 480, 480, 480, 480, null, null]), coalesce(s.closes, array[1020, 1020, 1020, 1020, 1020, null, null])
+    from (select 1) x left join desk_settings s on s.company_id = p_company
+$$;
+
+/** What is promised for a request of this client and priority today: by its plan, else by the company, else as every company starts. */
+create or replace function desk_promise(p_company uuid, p_client uuid, p_priority text, out plan uuid, out first_minutes int, out resolution_minutes int)
+language sql stable as $$
+  with covered as (
+    select p.id from support_plans p
+     where p.company_id = p_company and p.client_id = p_client and p.status = 'active'
+       and (now() at time zone 'Africa/Nairobi')::date between p.starts_on and coalesce(p.ends_on, date 'infinity')
+  )
+  select (select id from covered), t.first_response_minutes, t.resolution_minutes
+    from (
+      select 1 as rank, d.first_response_minutes, d.resolution_minutes from desk_targets d where d.company_id = p_company and d.priority = p_priority and d.plan_id = (select id from covered)
+      union all
+      select 2, d.first_response_minutes, d.resolution_minutes from desk_targets d where d.company_id = p_company and d.priority = p_priority and d.plan_id is null
+      union all
+      select 3, s.f, s.r from (values ('urgent', 60, 240), ('high', 240, 480), ('normal', 480, 1440), ('low', 960, 2400)) as s(priority, f, r) where s.priority = p_priority
+    ) t
+   order by t.rank limit 1
+$$;
+
+-- ----------------------------------------------------- the clock on a request
+
+alter table tickets
+  -- What was promised when it was raised, or when its priority or client last changed.
+  add column first_response_minutes  int check (first_response_minutes > 0),
+  add column resolution_minutes      int check (resolution_minutes > 0),
+  -- Since when it has been waiting for the client, or resolved: the clock stands still.
+  add column paused_since            timestamptz,
+  -- When 75% of each target is used, and when it will have lain unassigned for 30 working minutes.
+  add column first_response_warn_at  timestamptz,
+  add column resolution_warn_at      timestamptz,
+  add column unassigned_warn_at      timestamptz,
+  add column warned_response         boolean not null default false,
+  add column warned_resolution       boolean not null default false,
+  add column told_unassigned         boolean not null default false,
+  add constraint tickets_plan foreign key (plan_id, company_id) references support_plans (id, company_id);
+create index tickets_watch on tickets (company_id, least(first_response_warn_at, resolution_warn_at, unassigned_warn_at, resolved_at)) where status <> 'closed';
+
+/** How long a request has stood still so far, from its own record of moves. Used once for older requests, and by the sample data. */
+create or replace function desk_paused_minutes(p_ticket uuid, p_opens int[], p_closes int[]) returns int
+language sql stable as $$
+  select coalesce(sum(desk_work_between(m.at, m.until, p_opens, p_closes)), 0)::int
+    from (select e.at, e.to_value, lead(e.at) over (order by e.seq) as until from ticket_events e where e.ticket_id = p_ticket and e.kind = 'status') m
+   where m.to_value in ('waiting_client', 'resolved') and m.until is not null
+$$;
+
+-- Runs after keep_ticket, which has set the moves and the first reply's time. Nobody has a grant on what this
+-- writes, so no statement can bring a due time forward, push it back or clear a miss.
+create or replace function time_ticket() returns trigger
+language plpgsql as $$
+declare
+  h record;
+  p record;
+  still constant text[] := array['waiting_client', 'resolved'];
+  afresh boolean;
+  retarget boolean;
+begin
+  if tg_op = 'UPDATE' and old.status = 'closed' then
+    return new;
+  end if;
+  select * into h from desk_hours(new.company_id);
+  -- No due time yet: a new request, or one from before there were targets.
+  afresh := new.resolution_due is null;
+  retarget := afresh or new.priority <> old.priority or new.client_id is distinct from old.client_id;
+
+  if tg_op = 'UPDATE' and new.status <> old.status then
+    -- What was missed before the clock stopped is missed.
+    if not old.breached_resolution and old.paused_since is null and now() > old.resolution_due then
+      new.breached_resolution := true;
+    end if;
+    if old.paused_since is not null and not (new.status = any (still)) then
+      new.paused_minutes := old.paused_minutes + desk_work_between(old.paused_since, now(), h.opens, h.closes);
+      new.paused_since := null;
+    elsif old.paused_since is null and new.status = any (still) then
+      new.paused_since := now();
+    end if;
+  end if;
+
+  if retarget then
+    select * into p from desk_promise(new.company_id, new.client_id, new.priority);
+    new.plan_id := p.plan;
+    new.resolution_minutes := p.resolution_minutes;
+    -- Once answered, the first reply's target is settled.
+    if afresh or new.first_responded_at is null then
+      new.first_response_minutes := p.first_minutes;
+      new.first_response_due := desk_work_add(new.opened_at, p.first_minutes, h.opens, h.closes);
+      new.first_response_warn_at := desk_work_add(new.opened_at, ceil(p.first_minutes * 0.75)::int, h.opens, h.closes);
+    end if;
+  end if;
+  if retarget or new.paused_minutes <> old.paused_minutes then
+    new.resolution_due := desk_work_add(new.opened_at, new.resolution_minutes + new.paused_minutes, h.opens, h.closes);
+    new.resolution_warn_at := desk_work_add(new.opened_at, ceil(new.resolution_minutes * 0.75)::int + new.paused_minutes, h.opens, h.closes);
+  end if;
+  if new.assignee_id is not null then
+    new.unassigned_warn_at := null;
+  elsif tg_op = 'INSERT' or old.assignee_id is not null or (afresh and new.unassigned_warn_at is null) then
+    new.unassigned_warn_at := desk_work_add(case when tg_op = 'UPDATE' and old.assignee_id is not null then now() else new.opened_at end, 30, h.opens, h.closes);
+  end if;
+
+  -- A miss, once marked, stays marked, whatever the request becomes.
+  if not new.breached_response and (afresh or tg_op = 'INSERT' or old.first_responded_at is null)
+     and coalesce(new.first_responded_at, new.closed_at, now()) > new.first_response_due then
+    new.breached_response := true;
+  end if;
+  if not new.breached_resolution and new.paused_since is null and coalesce(new.closed_at, now()) > new.resolution_due
+     and not (tg_op = 'UPDATE' and old.paused_since is not null) then
+    new.breached_resolution := true;
+  end if;
+  if new.breached_response or new.breached_resolution then
+    new.escalation_level := 2;
+  end if;
+  return new;
+end $$;
+create trigger tickets_3_time before insert or update on tickets for each row execute function time_ticket();
+
+-- A miss and an escalation are part of the request's record, whoever or whatever found them.
+create or replace function record_target_events() returns trigger
+language plpgsql as $$
+begin
+  if new.breached_response and not (tg_op = 'UPDATE' and old.breached_response) then
+    insert into ticket_events (company_id, ticket_id, kind, to_value, actor_id) values (new.company_id, new.id, 'target_missed', 'first_reply', app_user_id());
+  end if;
+  if new.breached_resolution and not (tg_op = 'UPDATE' and old.breached_resolution) then
+    insert into ticket_events (company_id, ticket_id, kind, to_value, actor_id) values (new.company_id, new.id, 'target_missed', 'resolution', app_user_id());
+  end if;
+  if new.escalation_level > (case when tg_op = 'UPDATE' then old.escalation_level else 0 end) then
+    insert into ticket_events (company_id, ticket_id, kind, from_value, to_value, actor_id)
+    values (new.company_id, new.id, 'escalation', (case when tg_op = 'UPDATE' then old.escalation_level else 0 end)::text, new.escalation_level::text, app_user_id());
+  end if;
+  return null;
+end $$;
+-- After tickets_events: a move is recorded before what it showed.
+create trigger tickets_events_targets after insert or update on tickets for each row execute function record_target_events();
+
+-- ------------------------------------------------------------- the worker
+
+-- Raised by Axyon alone, never by a person.
+alter table notice_kinds no force row level security;
+insert into notice_kinds (kind, from_people) values
+  ('request_reply_soon', false), ('request_due_soon', false), ('request_reply_late', false), ('request_late', false), ('request_unassigned', false);
+alter table notice_kinds force row level security;
+
+/** Whether a request needs something from the worker now. */
+create or replace function desk_due(t tickets, p_now timestamptz, p_close_days int) returns boolean
+language sql immutable as $$
+  select (t.status = 'resolved' and t.resolved_at <= p_now - make_interval(days => p_close_days))
+      or (t.first_responded_at is null and ((not t.warned_response and not t.breached_response and t.first_response_warn_at <= p_now) or (not t.breached_response and t.first_response_due <= p_now)))
+      or (t.paused_since is null and ((not t.warned_resolution and not t.breached_resolution and t.resolution_warn_at <= p_now) or (not t.breached_resolution and t.resolution_due <= p_now)
+                                      or (not t.told_unassigned and t.assignee_id is null and t.unassigned_warn_at <= p_now)))
+$$;
+
+-- The functions below find requests through a policy for the role that owns them alone, open only while one of
+-- them runs (the pattern of 0006, 0023, 0027 and 0031).
+create policy desk_watch on tickets for all to current_user
+  using (current_setting('app.desk_watch', true) = 'on') with check (current_setting('app.desk_watch', true) = 'on');
+create policy desk_watch on desk_settings for select to current_user using (current_setting('app.desk_watch', true) = 'on');
+
+create or replace function desk_watch_companies(p_now timestamptz) returns setof uuid
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if p_now is null then
+    raise exception 'Axyon: no time is given' using errcode = '22023';
+  end if;
+  perform set_config('app.desk_watch', 'on', true);
+  return query
+    select t.company_id from tickets t left join desk_settings s on s.company_id = t.company_id
+     where t.status <> 'closed' and desk_due(t, p_now, coalesce(s.auto_close_days, 7))
+     group by t.company_id order by min(least(t.first_response_warn_at, t.resolution_warn_at, t.unassigned_warn_at, t.resolved_at)), t.company_id
+     limit 5000;
+  perform set_config('app.desk_watch', '', true);
+end $$;
+
+-- One notice to one person, or to everyone who runs the help desk: active people whose role has desk:edit.
+create or replace function desk_tell(p_ticket tickets, p_kind text, p_user uuid) returns void
+language plpgsql as $$
+begin
+  insert into notices (company_id, user_id, kind, subject_type, subject_id, params)
+  select p_ticket.company_id, m.user_id, p_kind, 'ticket', p_ticket.id, jsonb_build_object('number', p_ticket.number)
+    from memberships m join users u on u.id = m.user_id
+   where m.company_id = p_ticket.company_id and m.status = 'active' and not u.is_agent
+     and case when p_user is not null then m.user_id = p_user
+              else exists (select 1 from role_permissions rp where rp.company_id = m.company_id and rp.role_id = m.role_id and rp.scope = 'all'
+                             and rp.module = 'desk' and rp.action in ('edit', 'admin')) end;
+end $$;
+revoke all on function desk_tell(tickets, text, uuid) from public;
+
+/**
+ * Look at up to `p_limit` of the current company's requests that need something, do it, and answer how many
+ * there were. Each thing is done once: its mark is on the request, whose row is held meanwhile, so two workers
+ * never both do it. A target already missed is not first warned about.
+ */
+create or replace function desk_watch(p_now timestamptz, p_limit int) returns int
+language plpgsql security definer set search_path = public, pg_temp set lock_timeout = '2s' as $$
+declare
+  t tickets%rowtype;
+  days int;
+  done int := 0;
+  late_reply boolean;
+  late_end boolean;
+  soon_reply boolean;
+  soon_end boolean;
+  alone boolean;
+begin
+  if app_company_id() is null or p_now is null then
+    raise exception 'Axyon: no company or time is set' using errcode = '42501';
+  end if;
+  perform set_config('app.desk_watch', 'on', true);
+  days := coalesce((select s.auto_close_days from desk_settings s where s.company_id = app_company_id()), 7);
+  for t in
+    select * from tickets x where x.company_id = app_company_id() and x.status <> 'closed' and desk_due(x, p_now, days)
+     order by x.opened_at, x.id limit p_limit for update skip locked
+  loop
+    done := done + 1;
+    if t.status = 'resolved' and t.resolved_at <= p_now - make_interval(days => days) then
+      update tickets set status = 'closed' where id = t.id;
+      continue;
+    end if;
+    late_reply := not t.breached_response and t.first_responded_at is null and t.first_response_due <= p_now;
+    late_end := not t.breached_resolution and t.paused_since is null and t.resolution_due <= p_now;
+    soon_reply := not late_reply and not t.breached_response and not t.warned_response and t.first_responded_at is null and t.first_response_warn_at <= p_now;
+    soon_end := not late_end and not t.breached_resolution and not t.warned_resolution and t.paused_since is null and t.resolution_warn_at <= p_now;
+    alone := not t.told_unassigned and t.assignee_id is null and t.paused_since is null and t.unassigned_warn_at <= p_now;
+    update tickets
+       set breached_response = breached_response or late_reply, breached_resolution = breached_resolution or late_end,
+           warned_response = warned_response or late_reply or soon_reply, warned_resolution = warned_resolution or late_end or soon_end,
+           told_unassigned = told_unassigned or alone,
+           escalation_level = greatest(escalation_level, case when late_reply or late_end then 2 when soon_reply or soon_end then 1 else 0 end)
+     where id = t.id;
+    if soon_reply then perform desk_tell(t, 'request_reply_soon', t.assignee_id); end if;
+    if soon_end then perform desk_tell(t, 'request_due_soon', t.assignee_id); end if;
+    if late_reply then perform desk_tell(t, 'request_reply_late', null); end if;
+    if late_end then perform desk_tell(t, 'request_late', null); end if;
+    if alone then perform desk_tell(t, 'request_unassigned', null); end if;
+  end loop;
+  perform set_config('app.desk_watch', '', true);
+  return done;
+end $$;
+revoke all on function desk_watch_companies(timestamptz), desk_watch(timestamptz, int) from public;
+grant execute on function desk_watch_companies(timestamptz), desk_watch(timestamptz, int) to axyon_worker;
+
+-- ------------------------------------------------- requests from before this
+--
+-- Each open request gets its targets, counted from when it was raised, with the time it has stood still taken
+-- off. What it had already missed is marked, without telling anyone. FORCE is lifted only inside this
+-- transaction, as in 0024.
+do $$
+begin
+  alter table tickets no force row level security;
+  alter table ticket_events no force row level security;
+  update tickets t
+     set paused_since = case when t.status in ('waiting_client', 'resolved') then coalesce((select max(e.at) from ticket_events e where e.ticket_id = t.id and e.kind = 'status'), now()) end,
+         paused_minutes = desk_paused_minutes(t.id, (desk_hours(t.company_id)).opens, (desk_hours(t.company_id)).closes)
+   where t.status <> 'closed';
+  alter table tickets force row level security;
+  alter table ticket_events force row level security;
+end $$;
 
 commit;
