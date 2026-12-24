@@ -2046,6 +2046,11 @@ Home's cash today and cash ahead, Cash flow, the Reports page's glimpse, the bal
 
 For a company like RADD: **only the cash-basis profit and loss, and only once something was posted straight to an added account.** Books that use the standard bank, M-Pesa, Paystack, Wise and petty cash accounts give exactly what they gave. In the test's month, a company that traded through its second bank account showed a cash-basis profit of KES 100,000 and now shows KES 90,000, the same as one that used its first. A past month shown again on the cash basis can change; nothing in the books does. Nobody has looked at RADD's own books for this.
 
+### Tests and not verified
+
+- New: `cash-basis.test.ts` in the ledger (10; 6 failed before the fix) and `cash-accounts.test.ts` in the API (6; 4 failed before). 1,582 passed and 16 skipped (the race tests, which need a real PostgreSQL). It ran on PGlite only.
+- The profit and loss on the cash basis, the trial balance and New journal were opened in Chrome at 1440 and 390 wide, from a production build with sample data.
+
 ### Still to do
 
 - **Journals to an added account need a second person**: `CONTROL_ACCOUNTS` still lists fixed codes on main. Pull request 59 fixes it, in the API and the database, so it is not done twice here. New journal will mark them as soon as that is merged.

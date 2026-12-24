@@ -30,7 +30,7 @@ async function trade(o: typeof two, bank: string, moneyAccountId?: string) {
   const paid = await o.c.post(`${o.base}/invoices/${inv.id}/receipts`, { date: '2026-12-05', channel: 'bank', amount: 11_100_000, reference: 'FT1201', requestKey: randomUUID(), ...(moneyAccountId ? { moneyAccountId } : {}) });
   expect(paid.status).toBe(201);
   await journal(o, 'Internet, December', '6120', bank, 1_000_000);
-  await journal(o, 'Audit fee', '6310', bank, 2_500_000);
+  await journal(o, 'Bank facility fee', '6310', bank, 2_500_000);
   await journal(o, 'Training day paid in cash at the bank', bank, '4010', 3_000_000);
   await journal(o, 'Refund of part of the training day', '4010', bank, 500_000);
   await journal(o, 'Depreciation, December', '6700', '1505', 700_000);
