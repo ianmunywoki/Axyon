@@ -163,7 +163,9 @@ describe('a document and the entry that records it', () => {
     const i = await invoice();
     ok(await accountant.c.post(`${A.base}/invoices/${i.id}/receipts`, { date: TODAY, channel: 'bank', amount: 100_000, reference: 'FT-CREDIT-1', requestKey: randomUUID() }));
     const r = await one<{ e: string; a: string }>(`select journal_entry_id as e, arrival_id as a from receipts where invoice_id = $1`, [i.id]);
-    for (const who of [accountant.id, null]) expect(await code(who, credit, [A.companyId, client, r.e, r.a])).toBe('23514');
+    expect(await code(accountant.id, credit, [A.companyId, client, r.e, r.a])).toBe('23514');
+    // With no person, only money a provider confirmed is held as credit (0053).
+    expect(await code(null, credit, [A.companyId, client, r.e, r.a])).toBe('42501');
     expect(await code(viewer.id, credit, [A.companyId, client, r.e, r.a])).toBe('42501');
 
     const top = ok(await accountant.c.post(`${A.base}/petty-cash/boxes/${box}/top-ups`, { date: TODAY, channel: 'bank', amount: 2_000_000 }));
@@ -258,11 +260,30 @@ describe('links, details, the pipeline and what waits', () => {
   it('an online payment never begins as paid, and never becomes so without the money', async () => {
     const i = await invoice();
     const start = (status: string) => [`insert into payment_attempts (company_id, invoice_id, provider, reference, amount_minor, status) values ($1, $2, 'paystack', $3, 100, $4)`, [A.companyId, i.id, `AXP-${randomBytes(6).toString('hex')}`, status]] as const;
-    for (const who of [null, accountant.id, viewer.id]) expect(await code(who, ...start('succeeded'))).toBe('42501');
+    // The payouts' guard (0046) answers first with no person set, in its own code.
+    for (const [who, says] of [[null, '23514'], [accountant.id, '42501'], [viewer.id, '42501']] as const) expect(await code(who, ...start('succeeded'))).toBe(says);
     expect(await code(viewer.id, ...start('created'))).toBe('42501');
     expect(await code(null, ...start('created'))).toBe('let in');
     for (const who of [null, accountant.id]) expect(await code(who, `update payment_attempts set status = 'succeeded' where invoice_id = $1`, [i.id])).toBe('42501');
     expect(await code(accountant.id, `insert into payment_events (company_id, provider, event_key, body) values ($1, 'paystack', 'x', '{}')`, [A.companyId])).toBe('42501');
+  });
+  it('a line of a bank statement goes only with its statement, by who may withdraw one', async () => {
+    const bank = (await one<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'bank'`, [A.companyId])).id;
+    const [profile, imported] = [randomUUID(), randomUUID()];
+    await kit.pg.exec(`set session_replication_role = replica`);
+    await kit.pg.query(`insert into statement_imports (id, company_id, money_account_id, profile_id, file_name, file_size, file_hash, rows_hash, row_count, line_count, new_count, seen_count, left_out_count, first_date, last_date, status, imported_by)
+                        values ($1, $2, $3, $4, 'a.csv', 10, $5, $5, 1, 1, 1, 0, 0, $6, $6, 'live', $7)`, [imported, A.companyId, bank, profile, 'a'.repeat(64), TODAY, accountant.id]);
+    await kit.pg.query(`insert into statement_lines (company_id, money_account_id, import_id, position, row_no, line_date, amount_minor, description, fingerprint, occurrence) values ($1, $2, $3, 1, 1, $4, 100, 'x', repeat('a', 64), 1)`, [A.companyId, bank, imported, TODAY]);
+    await kit.pg.exec(`set session_replication_role = origin`);
+    // Someone who sees every line and may import, and may not withdraw; and work with no person set.
+    const role = randomUUID();
+    await kit.pg.query(`insert into roles (id, company_id, name) values ($1, $2, 'Importer')`, [role, A.companyId]);
+    for (const [m, a] of [['statements', 'view'], ['banking', 'create']]) await kit.pg.query(`insert into role_permissions (company_id, role_id, module, action) values ($1, $2, $3, $4)`, [A.companyId, role, m, a]);
+    const importer = await member(kit, A.companyId, 'importer@guards.co.ke', 'Importer');
+    for (const who of [null, importer.id]) expect(await code(who, `update statement_lines set state = 'withdrawn'`)).toBe('42501');
+    // For whoever may, never without its statement (0044a).
+    expect(await code(accountant.id, `update statement_lines set state = 'withdrawn'`)).toBe('P0036');
+    expect(await code(accountant.id, `update statement_imports set status = 'withdrawn', withdrawn_reason = 'Wrong account' where id = $1`, [imported])).toBe('let in');
   });
   it('a quote is answered and invoiced once, by who may', async () => {
     const quote = ok(await billing.c.post(`${A.base}/quotes`, { clientId: client, issueDate: TODAY, lines: [line('Audit', 500_000)] }));

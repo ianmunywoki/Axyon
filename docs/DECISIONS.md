@@ -3280,7 +3280,7 @@ Each was merged onto this one and its own tests run. Whichever merges second add
 
 | Part | Its tests on top of this | To add to the register |
 | --- | --- | --- |
-| 0044a statements | pass | Five new tables. **`statement_lines`, changing `state`, has no guard: it needs one** |
+| 0044a statements | pass | Five new tables. `statement_lines`, changing `state`, had no guard of its own: `statement_lines_by` (`banking:edit`) is it |
 | 0045 desk targets | pass | `desk_settings`, `desk_targets`, `support_plans`; new lines for `notices`, `tickets`, `ticket_messages` |
 | 0046 settlements | pass | Six new tables; new lines for the journal's two tables and `payment_attempts` |
 | 0049 saved replies, articles | pass | `canned_replies`, `kb_articles`, `kb_article_versions` |
