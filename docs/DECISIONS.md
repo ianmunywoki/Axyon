@@ -2021,3 +2021,76 @@ Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tes
 - **SD-2**: working hours, targets, plans, escalation, Home items, red on the clock line, closing resolved requests by themselves. **SD-3**: canned replies and articles. **SD-4**: time, ratings, the monthly report.
 - **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
 - A client's requests on the client's own page.
+
+## 2026-12-24 · G2-04 Paystack fees, payouts and settlements
+
+Gate 2 design, sections 6.5, 7.2 (P5, P7) and 7.4, with the corrections in section 3.3 of the waves 2 and 3 design. Branch `axyon/gate2-settlements`, migration `0046_settlements.sql` (0033 in the design; numbers now follow merge order). **Online payments stay off.** While `AXYON_ONLINE_PAYMENTS` is off the hourly job does nothing, and Paystack has never been called: everything was built and tested against a fake.
+
+### What was built
+
+- **Payouts book themselves.** Every hour the worker (`payments.payouts`) asks Paystack which payouts it has made to each company with live keys. Each is one entry, source `settlement`, through the ledger's own `paystackSettlementEntry`: Dr the account Paystack pays into, Dr 6320 the fees, Cr 1025 what the clients paid.
+- **Never a guess.** A payout is booked only when every payment in it is one Axyon holds, confirmed, for the same amount, in no other payout, and every figure agrees to the cent: each payment's amount and fee add up to Paystack's totals, and the totals to each other. Otherwise it waits (`held`) with one of ten reasons and is looked at again every hour, so it books itself once the reason has gone. `pending` and `failed` payouts post nothing. A payout dated in a locked period is booked today, as an online payment is.
+- **By hand** (Money in › Paystack payouts › Record a payout), for when Paystack can't be asked. The person types what arrived; Axyon proposes the payments that come to it. The fees are Paystack's own, kept from when each payment was confirmed, never typed. When Paystack later reports the same payout it is recognised (`matched`) and not booked again.
+- **What people see.** A page, Paystack payouts: what Paystack holds and when it usually lands, payments with it for more than five working days, one linked picture (paid in above the line, paid out below), and both tables. One line on Money in. Paystack's fee and the payout on each payment's own page. Home: `settlement_held` and `payment_disputed`.
+- **Disputes** are a notice and post nothing. A signed `charge.dispute.*` event is only a hint: the dispute is read again from Paystack, and the hourly job lists them too, so a lost message is caught. No name, email or card is kept.
+- **Settings › Online payments › Paystack pays out to**: the owner's choice of bank or M-Pesa account. Until it is made, payouts wait.
+
+### Who may do what
+
+| Action | Needs |
+| --- | --- |
+| See payouts, disputes and the line on Money in | `payments:view` |
+| Record a payout by hand | `banking:edit` and `payments:view` (Owner and Accountant) |
+| Choose where Paystack pays out | The company's owner |
+| Book what Paystack reported | System work only, with no person set |
+
+`banking:edit` is now checked, so the role editor offers it and it leaves `RESERVED_GRANTS`. Pull request 61 does the same for `create` and `edit`: when both are in, the list is `view`, `create`, `edit`, and only the words need joining.
+
+### What the database holds (each tested by SQL as the app's role)
+
+- A person writes a payout only by hand, in their own name, whole, in one transaction. What Paystack said is written only with no person set. A booked or matched payout never changes. No DELETE; TRUNCATE refused.
+- At commit, a booked payout's payments add up to its gross and its fees, and its entry has exactly the three sides above. One that isn't booked holds no payments.
+- A payment is in one payout, for good (primary key on the arrival). It must be this company's, confirmed, in the Paystack account, for its own amount. By hand, its fee must be the one Paystack gave.
+- Once paid out, a payment can't be reversed, shrink or grow (`arrivals_settled`, error `P0046`, shown as `PAID_OUT`). The row is held while it goes into a payout, so the two can't cross.
+- Reading needs a payments or banking grant, in the database as well.
+- `axyon_worker` may call one function more, `due_settlement_syncs`: company ids only.
+
+**The ledger guard.** `journal_rule_settlement` is here, written so that 0046 applies with or without 0029a (pull request 59). Checked by merging that branch: the settlement, race, upgrade and worker tests pass with both. **When main has both**, `RULES` in `ledger-guard.test.ts` gains `settlement` and `NOT_YET` loses it; those are the only two tests that change. There is no reversal rule, so a payout can't be reversed.
+
+### Checked with Paystack's documentation (24 Dec 2026, through a page reader; stored copies of 22 and 23 Dec)
+
+- List Settlements and List Settlement Transactions, https://paystack.com/docs/api/settlement/ : `status` is `pending`, `success` or `failed`; `subaccount=none` gives the main account's own; `from` must be within three years; lists come in pages, with `meta.pageCount`.
+- **The design had one field the wrong way round.** Paystack defines none of the figures, but in all five sample settlements read `total_processed - total_fees = total_amount`. So `total_processed` is what clients paid and `total_amount` is already less fees. Axyon books only when that holds, and `effective_amount = total_amount - deductions`.
+- Disputes, https://paystack.com/docs/api/dispute/ : statuses `awaiting-merchant-feedback`, `awaiting-bank-feedback`, `pending`, `resolved`; `dueAt`.
+- Manage Disputes, https://paystack.com/docs/payments/manage-disputes/ : 16 hours to answer, then Paystack accepts the dispute for the business and refunds the client from its Paystack balance. That is why Home carries it in red, which the design did not ask for.
+- Webhooks, https://paystack.com/docs/payments/webhooks/ : three dispute events, and none for a settlement, so payouts are polled.
+
+### Different from the design
+
+- `settlement_charges` names the arrival, and the online attempt behind it, instead of a `settlement_id` on `payment_attempts`. A payment typed in by hand on Paystack has no attempt and is paid out like any other, and G2-05's guard will refuse a person's change to an attempt.
+- Two small tables more: `payment_disputes` (a stored event can't be updated with what Paystack answers) and `settlement_syncs` (whose turn it is).
+- The payout account is chosen here, because payouts can't be booked without it. **G2-03 uses `payment_settings.paystack_payout_account` and does not add its own.**
+
+### For Ian
+
+- **The Accountant can record a payout by hand, with no second person.** The payments, amounts and fees can't be made up; only the day and which of your own accounts are the person's word, and the bank statement will show both. Recommended: keep.
+- **A payout with a refund or a lost dispute taken off it waits.** Booking those comes with refunds (G2-08). Until then refund clients outside Paystack, or expect that payout to wait.
+- **A disputed payment is red on Home**, because Paystack allows 16 hours. Recommended: keep.
+
+For the accountant, through Ian: whether any of Paystack's fee carries VAT or excise RADD can use. All of it is an expense until then.
+
+### Not verified
+
+- Paystack was never called. The meaning of the settlement figures is read from its samples, not stated by Paystack; a wrong reading makes payouts wait, not post wrongly.
+- That Kenyan payouts take two working days: the design's figure from Paystack's Kenya pricing page. On 24 Dec that address served the Nigerian page. It decides only the words "usually in your account by" and when a payment counts as late.
+- How refunds and disputes appear in `deductions`, and whether a subaccount split changes the figures.
+- The pages were looked at in Chrome only, at 1440 and 390 wide and in dark, with made-up data. On a phone the tabs above Money in run off the side, as on main; pull request 62 has that.
+
+### Still to do
+
+- **G2-08**: match a payout's `deductions` to refunds, and widen `provider_settlements_figures`, which allows none today.
+- **Closing a payout that can never be booked** (another currency, a payment that will never be known). Today it stays under "Needs a look". The words on the page say not to record it another way, because it could then be counted twice.
+- Undoing a payout recorded by hand into the wrong account: a journal puts it right today.
+- **G2-03**: charges Axyon did not start become arrivals; until then a payout that holds one waits. Showing "last ran" for this job in the go-live checklist.
+- The cash flow report puts Paystack's fee under transfers between accounts, where `settlement` was filed before this part.
+- L9 (one login for every database role) applies here too: what Paystack reported is known by there being no person set.
