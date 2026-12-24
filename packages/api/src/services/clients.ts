@@ -4,6 +4,7 @@ import { catalogueKra } from './etims.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { audit, lockCompany } from './books.js';
 import { emailFree } from './contacts.js';
+import { receivedBetween } from './money-in.js';
 import { assertCan, type Actor } from './permissions.js';
 import { EMAIL, KRA_PIN, assertAmount, isUuid, kenyaDate, optionalBool, optionalText } from './validate.js';
 
@@ -312,6 +313,8 @@ export async function getClient(sql: Sql, deps: Deps, actor: Actor, id: string) 
         amount: Number(r.amount_minor),
         withheldIncomeTax: Number(r.wht),
         withheldVat: Number(r.whvat),
+        // The client's credit used on the invoice: it settles it, and no money came in.
+        ...(r.channel === 'credit' ? { fromCredit: true } : {}),
       }))
     : undefined;
 
@@ -327,7 +330,8 @@ export async function getClient(sql: Sql, deps: Deps, actor: Actor, id: string) 
     payments,
     totals: {
       invoiced: live.reduce((t, i) => t + i.gross, 0),
-      received: payments ? payments.reduce((t, p) => t + p.amount, 0) : undefined,
+      // The same figure as Money in: what arrived, money kept as credit included, credit used left out.
+      received: payments ? (await receivedBetween(sql, { clientId: id })).amount : undefined,
       withheld: payments ? payments.reduce((t, p) => t + p.withheldIncomeTax + p.withheldVat, 0) : undefined,
       owed: live.reduce((t, i) => t + i.outstanding, 0),
       overdue: live.filter((i) => i.overdue).reduce((t, i) => t + i.outstanding, 0),

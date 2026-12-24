@@ -500,10 +500,10 @@ declare
   settled bigint;
 begin
   if not exists (
-       select 1 from receipts r join journal_entries e on e.id = r.journal_entry_id and e.company_id = r.company_id
-        where r.id = new.receipt_id and r.company_id = new.company_id and r.channel = 'credit' and r.reversed_at is null
-          and r.created_by = new.created_by and r.amount_minor = new.amount_minor
-          and e.id = new.journal_entry_id and e.source_type = 'credit_applied' and e.source_id = r.id::text and e.posted_at = now()) then
+       select 1 from receipts x join journal_entries e on e.id = x.journal_entry_id and e.company_id = x.company_id
+        where x.id = new.receipt_id and x.company_id = new.company_id and x.channel = 'credit' and x.reversed_at is null
+          and x.created_by = new.created_by and x.amount_minor = new.amount_minor
+          and e.id = new.journal_entry_id and e.source_type = 'credit_applied' and e.source_id = x.id::text and e.posted_at = now()) then
     raise exception 'Axyon: a credit is used by paying an invoice with it' using errcode = '23514';
   end if;
   if credit_overdrawn(new.credit_id) then

@@ -16,6 +16,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { clientForInvoice } from './clients.js';
+import { creditLeftOf } from './credits.js';
 import { activeLetterheadId, addEvent, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, ruleDate, timeline, type ClientOnDocument, type LineInput } from './documents.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
 import { addArrivalEvent, addEvidence, allocate, arrivalByRef, arrivalElsewhere, cleanRef, createArrival, type HeldRef, refScope } from './arrivals.js';
@@ -195,8 +196,8 @@ async function settledOn(sql: Sql, invoiceId: string): Promise<number> {
 export async function getInvoice(sql: Sql, actor: Actor, id: string) {
   assertCan(actor, 'invoices', 'view');
   const row = await invoiceRow(sql, id);
-  const { rows: receipts } = await sql.query<{ id: string; number: string | null; receipt_date: string; channel: string; reference: string | null; amount_minor: string; withheld_income_tax_minor: string; withheld_vat_minor: string; match_kind: string; reversed_at: string | null; reversal_reason: string | null }>(
-    `select id, number, receipt_date::text as receipt_date, channel, reference, amount_minor::text as amount_minor,
+  const { rows: receipts } = await sql.query<{ id: string; number: string | null; receipt_date: string; channel: string; reference: string | null; amount_minor: string; withheld_income_tax_minor: string; withheld_vat_minor: string; match_kind: string; reversed_at: string | null; reversal_reason: string | null; used_later: boolean }>(
+    `select id, number, receipt_date::text as receipt_date, channel, reference, amount_minor::text as amount_minor, channel = 'credit' and credit_used_later(id) as used_later,
             withheld_income_tax_minor::text as withheld_income_tax_minor, withheld_vat_minor::text as withheld_vat_minor, match_kind,
             to_json(reversed_at)#>>'{}' as reversed_at, reversal_reason
        from receipts where invoice_id = $1::uuid order by created_at, id`,
@@ -255,6 +256,8 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
     imported: row.import_batch_id !== null,
     /** eTIMS: what KRA returned for this invoice, or the number recorded from KRA's portal. */
     etims: await documentEtims(sql, 'invoice', row.id),
+    /** What the client has in credit that could pay this invoice, for people who may use it. */
+    credit: actor.can('payments', 'create') && actor.can('payments', 'view') && row.client_id && (row.status === 'issued' || row.status === 'part_paid') && gross > settled ? { available: await creditLeftOf(sql, row.client_id) } : null,
     receipts: actor.can('payments', 'view')
       ? receipts.map((r) => ({
           id: r.id,
@@ -266,6 +269,7 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
           withheldIncomeTax: Number(r.withheld_income_tax_minor),
           withheldVat: Number(r.withheld_vat_minor),
           match: r.match_kind,
+          ...(r.channel === 'credit' ? { fromCredit: true, canTakeBack: !r.reversed_at && r.used_later && actor.can('payments', 'edit') } : {}),
           reversed: r.reversed_at ? { at: r.reversed_at, reason: r.reversal_reason } : null,
         }))
       : undefined,

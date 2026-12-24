@@ -18,6 +18,8 @@ import { payoutAttention } from './settlements.js';
 import { unreadNotices } from './notices.js';
 import { waitingCount } from './inbox.js';
 import { askedAndParked } from './inbox-other.js';
+import { refundAttention } from './credits.js';
+import { receivedBetween } from './money-in.js';
 
 /**
  * Everything the Home page shows, in one request, cut to what this person may see.
@@ -213,14 +215,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     }
     cash = { today: cashToday, forecast: points, basis: billsIncluded ? 'invoices_and_bills' : 'invoices_only' };
 
-    const settled = Number(
-      (
-        await sql.query<{ v: string }>(
-          `select coalesce(sum(amount_minor + withheld_income_tax_minor + withheld_vat_minor), 0)::text as v from receipts where receipt_date >= $1::date and receipt_date < $2::date and reversed_at is null`,
-          [thisMonth, nextMonth],
-        )
-      ).rows[0]!.v,
-    );
+    // The money that arrived: the same figure as Money in (tax a client kept back isn't money, nor is credit used).
+    const settled = (await receivedBetween(sql, { from: thisMonth, before: nextMonth })).amount;
     const invoiced = Number(
       // Invoiced in Axyon: invoices brought in from earlier records are owed, but were sales of the old books.
       (await sql.query<{ v: string }>(`select coalesce(sum(gross_minor), 0)::text as v from invoices where issue_date >= $1::date and issue_date < $2::date and import_batch_id is null`, [thisMonth, nextMonth])).rows[0]!.v,
@@ -330,8 +326,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
 export const ATTENTION_ORDER = [
   'payment_disputed', 'arrivals_to_confirm', 'overdue', 'bills_due', 'requests_late', 'my_tasks', 'crm_followups',
   'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting',
-  'orders_to_approve', 'bills_to_match', 'stock_counts_waiting', 'money_in_waiting_approval', 'payouts_to_approve', 'settlement_held', 'payout_unseen', 'money_parked',
-  'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'depreciation_ready', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
+  'orders_to_approve', 'bills_to_match', 'stock_counts_waiting', 'money_in_waiting_approval', 'refunds_to_approve', 'payouts_to_approve', 'refund_taken_back', 'settlement_held', 'payout_unseen', 'money_parked',
+  'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'depreciation_ready', 'refunds_to_pay', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
 ] as const;
 
 /** One item per kind (the first wins), red before amber, then in ATTENTION_ORDER. */
@@ -372,6 +368,9 @@ async function moduleAttention(sql: Sql, actor: Actor, today: string): Promise<R
     if (w.asks > 0) out.push({ kind: 'money_in_waiting_approval', tone: 'warning', count: w.asks, amount: w.asked });
     if (w.parked > 0) out.push({ kind: 'money_parked', tone: 'warning', count: w.parked, amount: w.amount });
   }
+
+  // Refunds of a client's credit: to approve (only those this person could), to pay, and taken back.
+  out.push(...(await refundAttention(sql, actor)));
 
   // Supplier bills due within a week, or overdue (Spend).
   if (actor.can('bills', 'view')) {

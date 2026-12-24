@@ -43,6 +43,7 @@ import { registerFxRoutes } from './routes/fx.js';
 import { registerStatementRoutes } from './routes/statements.js';
 import { registerPayoutRoutes } from './routes/payouts.js';
 import { registerInboxRoutes } from './routes/inbox.js';
+import { registerCreditRoutes } from './routes/credits.js';
 import { registerStockRoutes } from './routes/stock.js';
 import { registerAssetRoutes } from './routes/assets.js';
 import { registerMessageRoutes } from './routes/messages.js';
@@ -983,6 +984,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   registerPayoutRoutes(app, deps, inCompany);
   // The payments inbox: what waits for a person (routes/inbox.ts).
   registerInboxRoutes(app, deps, inCompany);
+  registerCreditRoutes(app, deps, inCompany);
   registerStockRoutes(app, deps, inCompany);
   registerAssetRoutes(app, deps, inCompany);
   // Settings › Email and the notices on Home (routes/messages.ts).
