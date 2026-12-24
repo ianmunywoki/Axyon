@@ -13,3 +13,4 @@ export * from './stock.js';
 export * from './assets.js';
 export * from './rules/kenya-capital-allowances.js';
 export * from './matching.js';
+export * from './arrival-plan.js';

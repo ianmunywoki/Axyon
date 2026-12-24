@@ -14,7 +14,7 @@ import { convertQuote, createQuote, getQuote, listQuotes, nextQuoteNumber, respo
 import { getOrCreateLink, publicDocument, publicImage, publicRespondQuote, recordShared, revokeLink } from './services/sharing.js';
 import { acceptAsNewUser, acceptAsSignedIn, changeRole, invitationForJoin, invite, listTeam, removeMember, revokeInvitation } from './services/team.js';
 import type { DocType } from './services/documents.js';
-import { dismissReview, getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, updatePaystack, verifyPaystackReturn } from './services/payments.js';
+import { getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, updatePaystack, verifyPaystackReturn } from './services/payments.js';
 import { getReceipt, listPayments, reversePayment } from './services/money-in.js';
 import { createBill, createSupplier, getBill, getSupplier, listBills, listSuppliers, payBill, spendSummary, updateSupplier } from './services/bills.js';
 import { accountTransactions, agedReceivables, balanceSheet, cashFlow, listAccounts, recordCertificate, vatSummary, whtCertificates, decideJournal, listJournalRequests, lockPeriod, postJournal, profitAndLossReport, reportGlimpse, reviewAccount, trialBalance, unlockPeriod } from './services/reports.js';
@@ -35,6 +35,7 @@ import { registerRoleRoutes } from './routes/roles.js';
 import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
 import { registerEtimsRoutes } from './routes/etims.js';
 import { registerBankingRoutes } from './routes/banking.js';
+import { registerInboxRoutes } from './routes/inbox.js';
 import { registerStockRoutes } from './routes/stock.js';
 import { registerAssetRoutes } from './routes/assets.js';
 import { registerMessageRoutes } from './routes/messages.js';
@@ -100,6 +101,8 @@ export const DESK_MESSAGES_PER_MINUTE = 20;
 
 /** Times one person may save the email settings or send themselves a test in a minute, the two together and across every company: each asks a name server, and a test a mail server. */
 export const MAIL_CHECKS_PER_MINUTE = 10;
+/** Reading the payments inbox and asking what a decision would do; and, counted apart, deciding. */
+export const INBOX_PER_MINUTE = 60;
 
 const COMPANY_ROUTE = '/v1/companies/:companyId';
 /** Every route that takes an image upload (a PUT with a large body). */
@@ -119,6 +122,9 @@ function personLimit(method: string, route: string | undefined): { family: strin
   }
   if (method === 'POST' && route === `${COMPANY_ROUTE}/desk/requests/:requestId/messages`) {
     return { family: 'dm', limit: DESK_MESSAGES_PER_MINUTE, message: 'That’s a lot of messages in one minute. Wait a minute and try again.' };
+  }
+  if (route.startsWith(`${COMPANY_ROUTE}/arrivals/`)) {
+    return { family: method === 'POST' && route.endsWith('/confirm') ? 'ac' : 'ar', limit: INBOX_PER_MINUTE, message: 'That’s a lot of tries in one minute. Wait a minute and try again.' };
   }
   // Only the company's owner gets further, so a limit on the person is a limit on the company too.
   if ((method === 'PUT' && route === `${COMPANY_ROUTE}/settings/email`) || (method === 'POST' && route === `${COMPANY_ROUTE}/settings/email/test`)) {
@@ -272,6 +278,14 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     // The database's own brand-control check (see migrations/0004) refused the change.
     if (pgCode(err) === '42501') {
       return reply.status(403).send({ error: { code: 'FORBIDDEN', message: 'Your role does not allow this' } });
+    }
+    // The database (0027, 0053) refused what the service let through: a payment that has moved on.
+    if (pgCode(err) === 'P0027') {
+      return reply.status(409).send({ error: { code: 'NOT_NOW', message: 'That can’t be done with this payment any more. Nothing was changed. Open it again.' } });
+    }
+    // Two people's changes stood in each other's way, and this one was stopped. Nothing of it was kept.
+    if (pgCode(err) === '40P01') {
+      return reply.status(409).send({ error: { code: 'TRY_AGAIN', message: 'Someone else was changing the same thing. Nothing was changed. Try again.' } });
     }
     const status = (err as { statusCode?: number }).statusCode;
     if (status === 413) {
@@ -926,12 +940,6 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   app.get('/v1/companies/:companyId/payments/review', async (req) => inCompany(req, (sql, actor) => paymentsToReview(sql, actor)));
 
-  // Close one held for review with nothing to record. To record it, record the payment by hand with its code.
-  app.post('/v1/companies/:companyId/payments/review/:attemptId/dismiss', async (req) => {
-    const { attemptId } = req.params as { attemptId: string };
-    return inCompany(req, (sql, actor) => dismissReview(sql, actor, attemptId, (req.body ?? {}) as { reason?: unknown }));
-  });
-
   // While online payments are off on this deployment (AXYON_ONLINE_PAYMENTS), none of the routes
   // below is served: the five public pay routes, the demo checkout and both webhooks answer the
   // same 404 as any unknown address, and no payment code runs.
@@ -947,6 +955,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   // eTIMS through KRA (routes/etims.ts).
   registerEtimsRoutes(app, deps, inCompany);
   registerBankingRoutes(app, deps, inCompany);
+  // The payments inbox: what waits for a person (routes/inbox.ts).
+  registerInboxRoutes(app, deps, inCompany);
   registerStockRoutes(app, deps, inCompany);
   registerAssetRoutes(app, deps, inCompany);
   // Settings › Email and the notices on Home (routes/messages.ts).

@@ -13,6 +13,7 @@ import { countsWaiting } from './stock.js';
 import { readyDraftsSummary } from './recurring.js';
 import { assetAttention } from './assets.js';
 import { unreadNotices } from './notices.js';
+import { waitingCount } from './inbox.js';
 
 /**
  * Everything the Home page shows, in one request, cut to what this person may see.
@@ -322,7 +323,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
  * late or unexplained, then your own late work, then what waits for your decision, then what is coming.
  */
 export const ATTENTION_ORDER = [
-  'payments_review', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
+  'arrivals_to_confirm', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
   'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting',
   'orders_to_approve', 'bills_to_match', 'stock_counts_waiting',
   'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'depreciation_ready', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
@@ -354,10 +355,10 @@ async function moduleAttention(sql: Sql, actor: Actor, today: string): Promise<R
     return { n: Number(rows[0]?.n ?? 0), v: Number(rows[0]?.v ?? 0) };
   };
 
-  // Online payments that arrived but didn't match (Money in).
+  // Money that arrived and waits for a person (To confirm).
   if (actor.can('payments', 'view')) {
-    const r = await one(`select count(*)::int as n, coalesce(sum(amount_minor), 0)::text as v from payment_attempts where status = 'needs_review'`, []);
-    if (r.n > 0) out.push({ kind: 'payments_review', tone: 'critical', count: r.n, amount: r.v });
+    const w = await waitingCount(sql);
+    if (w.count > 0) out.push({ kind: 'arrivals_to_confirm', tone: 'critical', count: w.count, amount: w.amount });
   }
 
   // Supplier bills due within a week, or overdue (Spend).

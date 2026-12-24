@@ -110,7 +110,8 @@ export function profitAndLoss(
         );
         if (undone) settledInPeriod.set(s.documentId, (settledInPeriod.get(s.documentId) ?? 0) - undone);
       }
-      if ((s.type === 'receipt' || s.type === 'bill_payment') && s.documentId) {
+      // A client's credit used on an invoice settles it as a payment does: the money came before.
+      if ((s.type === 'receipt' || s.type === 'credit_applied' || s.type === 'bill_payment') && s.documentId) {
         if (entry.date < options.from || entry.date > options.to) continue;
         const settled = entry.lines
           .filter((l) => l.account === ACCOUNTS.receivables || l.account === ACCOUNTS.payables)

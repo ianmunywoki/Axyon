@@ -8,6 +8,7 @@ import { addArrivalEvent, allocate, arrivalByRef, cleanRef, createArrival, refSc
 import { addEvent, nextNumber, ruleDate } from './documents.js';
 import { moneyAccountFor } from './money-accounts.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
+import { arriveHeldPayment, lateWord } from './inbox.js';
 import { assertCan, type Actor } from './permissions.js';
 import { isUuid, kenyaDate, optionalText } from './validate.js';
 import { runJobBody, type DueItem, type JobResult, type JobSpec, type RunBudget } from '../worker.js';
@@ -412,14 +413,35 @@ export async function confirmPaystack(deps: Deps, companyId: string, attemptId: 
   });
 }
 
+/**
+ * A payment a person has to decide: the attempt is held, and what the provider said arrived waits in
+ * To confirm (services/inbox.ts, 0053). If its place there can't be made now, the attempt is held all
+ * the same, so the money is never unseen, and the worker makes the place later (payments.held).
+ */
 async function review(deps: Deps, companyId: string, attemptId: string, detail: Record<string, unknown>) {
-  await inCompany(deps, companyId, async (sql) => {
+  const hold = (arrive: boolean) => inCompany(deps, companyId, async (sql) => {
+    await lockCompany(sql, companyId);
     await sql.query(
       `update payment_attempts set status = 'needs_review', detail = detail || $2::jsonb, updated_at = now() where id = $1::uuid and status not in ('succeeded', 'resolved', 'dismissed')`,
       [attemptId, JSON.stringify(detail)],
     );
-    await auditSystem(sql, null, 'payment.needs_review', 'payment_attempt', attemptId, detail);
+    const arrival = arrive ? await arriveHeldPayment(sql, deps, attemptId) : null;
+    await auditSystem(sql, null, 'payment.needs_review', 'payment_attempt', attemptId, { ...detail, ...(arrival ? { arrival } : {}) });
   });
+  try {
+    await hold(true);
+  } catch {
+    await hold(false);
+  }
+}
+
+/** Safaricom's answer about one prompt, now: its result code, or null when it can't be asked or doesn't say. */
+async function askSafaricom(deps: Deps, companyId: string, checkoutId: string): Promise<string | null> {
+  const keys = await inCompany(deps, companyId, async (sql) => mpesaKeys(deps, companyId, await settingsRow(sql)));
+  if (!keys) return null;
+  const env = keys.live ? 'production' : 'sandbox';
+  const bearer = await deps.providers.mpesa.token(env, keys.key, keys.secret);
+  return (await deps.providers.mpesa.stkQuery(env, bearer, { shortcode: keys.shortcode, passkey: keys.passkey, checkoutId, timestamp: kenyaStamp(deps.now()) })).resultCode;
 }
 
 /** Paystack's webhook. Only a correctly signed event is stored; payment is then confirmed with Paystack itself. */
@@ -775,6 +797,12 @@ export async function mpesaCallback(deps: Deps, callbackToken: string, body: unk
           }
         }
         await auditSystem(sql, null, 'payment.mpesa_code_received', 'payment_attempt', a.id, { checkoutId, code: receipt });
+        return false;
+      }
+      // A person is deciding this payment, or has: the code goes on it, and Safaricom is asked again
+      // (inbox.ts, lateWord). After this transaction, which holds the attempt's row.
+      if (a.status === 'needs_review' || a.status === 'resolved' || a.status === 'dismissed') {
+        deps.later(() => lateWord(deps, hit.company_id, a.id, receipt, () => askSafaricom(deps, hit.company_id, a.checkout_id ?? checkoutId)));
         return false;
       }
       return true;

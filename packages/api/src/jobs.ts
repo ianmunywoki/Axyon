@@ -1,6 +1,7 @@
 import { depreciationReminderJob } from './services/assets.js';
 import { etimsSenderJob } from './services/etims.js';
 import { mailOutJob } from './services/messages.js';
+import { heldPaymentsJob } from './services/inbox.js';
 import { paymentSweepJob } from './services/payments.js';
 import { recurringDraftsJob } from './services/recurring.js';
 import { registerJob } from './worker.js';
@@ -12,6 +13,7 @@ import { registerJob } from './worker.js';
  *
  *   recurring.drafts     every 15 minutes   drafts of repeating invoices whose date has come
  *   payments.sweep       every 5 minutes    open online payments, asked of the provider again
+ *   payments.held        every 5 minutes    held online payments that still have no place in To confirm; asks nobody
  *   etims.send           every minute       invoices and credit notes due to go to KRA
  *   assets.depreciation  four times a day   notes a month of depreciation that is ready to run; posts nothing
  *   mail.out             every minute       email waiting to go out through each company's own mail server
@@ -19,6 +21,7 @@ import { registerJob } from './worker.js';
 export function registerStandardJobs(): void {
   registerJob(recurringDraftsJob);
   registerJob(paymentSweepJob);
+  registerJob(heldPaymentsJob);
   registerJob(etimsSenderJob);
   registerJob(depreciationReminderJob);
   registerJob(mailOutJob);

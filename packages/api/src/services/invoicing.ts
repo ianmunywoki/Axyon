@@ -20,6 +20,7 @@ import { activeLetterheadId, addEvent, cleanLines, clientSnapshot, issuerSnapsho
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
 import { addArrivalEvent, addEvidence, allocate, arrivalByRef, cleanRef, createArrival, refScope } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
+import { confirmTyped, decidedByKey, holdAsCredit } from './inbox.js';
 import { moneyAccountFor } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
 import { documentEtims, queueEtimsCreditNote, queueEtimsSale } from './etims.js';
@@ -74,6 +75,8 @@ export interface ReceiptInput {
    * and of the channel's kind; the ledger account comes from it, never from the request.
    */
   moneyAccountId?: string;
+  /** What is beyond the invoice is kept as the client's credit. Without it, more than is owed is refused. */
+  rest?: 'client_credit';
 }
 
 /** What the client is expected to withhold, so the company knows what will actually arrive. */
@@ -300,7 +303,7 @@ export async function listInvoices(sql: Sql, deps: Deps, actor: Actor, opts: { s
             (i.credited_minor + coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id and r.reversed_at is null), 0))::text as settled,
             case when $8::boolean and i.client_id is not null then
               (select r.channel from receipts r join invoices j on j.id = r.invoice_id
-                where j.client_id = i.client_id and r.reversed_at is null order by r.receipt_date desc, r.created_at desc limit 1)
+                where j.client_id = i.client_id and r.reversed_at is null and r.channel <> 'credit' order by r.receipt_date desc, r.created_at desc limit 1)
             end as last_channel
        from invoices i
       where ($1::text is null or i.status = $1::text)
@@ -427,11 +430,23 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
     throw badRequest('INVALID_MONEY_ACCOUNT', 'That is not one of your money accounts.');
   }
 
+  if (input.rest !== undefined && input.rest !== 'client_credit') throw badRequest('INVALID_FIELD', 'rest must be client_credit');
+
   await lockCompany(sql, actor.companyId);
 
   // The same submission again: answer as the first time, record nothing.
+  const answer = async (id: string, arrivalId: string | null, replayed: boolean) => {
+    const { rows } = await sql.query<{ number: string | null; match_kind: string; wht: string; whvat: string; invoice_id: string }>(
+      `select number, match_kind, withheld_income_tax_minor::text as wht, withheld_vat_minor::text as whvat, invoice_id from receipts where id = $1::uuid`, [id]);
+    const r = rows[0]!;
+    return { receiptId: id, number: r.number, arrivalId, match: r.match_kind, withheldIncomeTax: Number(r.wht), withheldVat: Number(r.whvat), replayed, invoice: await getInvoice(sql, actor, r.invoice_id) };
+  };
+  const decided = await decidedByKey(sql, actor, requestKey, String(invoiceId).toLowerCase());
+  if (decided) return answer(decided.receiptId, decided.arrivalId, true);
   const { rows: before } = await sql.query<{ id: string; arrival_id: string | null; invoice_id: string; receipt_date: string; channel: string; reference: string | null; amount_minor: string; number: string | null; match_kind: string; wht: string; whvat: string }>(
-    `select id, arrival_id, invoice_id, receipt_date::text as receipt_date, channel, reference, amount_minor::text as amount_minor, number, match_kind,
+    // With what was kept beyond the invoice, from the same submission: that is what was typed.
+    `select id, arrival_id, invoice_id, receipt_date::text as receipt_date, channel, reference, number, match_kind,
+            (amount_minor + coalesce((select sum(c.amount_minor) from client_credits c where c.arrival_id = receipts.arrival_id and c.invoice_id = receipts.invoice_id), 0))::text as amount_minor,
             withheld_income_tax_minor::text as wht, withheld_vat_minor::text as whvat
        from receipts where request_key = $1::uuid`,
     [requestKey],
@@ -445,6 +460,18 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   }
 
   const row = await invoiceRow(sql, invoiceId);
+  // The code of a payment that arrived online and waits in To confirm: this is how it is recorded,
+  // under the inbox's own rules (inbox.ts, confirmTyped).
+  if (input.channel === 'mpesa' || input.channel === 'paystack') {
+    const waiting = await arrivalByRef(sql, input.channel, cleaned);
+    if (waiting?.state === 'to_confirm') {
+      const r = await confirmTyped(sql, deps, actor, waiting, { invoiceId: row.id, amount, date, reference, requestKey });
+      return answer(r.id, waiting.arrivalId, false);
+    }
+    if (waiting?.state === 'set_aside') {
+      throw conflict('SET_ASIDE', `Nothing was recorded. Payment ${reference} arrived online and was set aside as one with nothing to record. The owner can say if that was a mistake.`);
+    }
+  }
   if (row.status === 'void') throw conflict('INVOICE_VOID', 'This invoice was voided');
   if (row.status === 'credited') throw conflict('INVOICE_CREDITED', 'This invoice was cancelled with a credit note');
   if (date < row.issue_date) throw badRequest('INVALID_DATE', 'A payment cannot be dated before its invoice');
@@ -469,8 +496,10 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   const { rows: online } = await sql.query<{ credit: boolean; succeeded: boolean; review: string | null }>(
     `select exists (select 1 from client_credits where reference = $1) as credit,
             exists (select 1 from payment_attempts where status = 'succeeded' and upper(provider_reference) = $1) as succeeded,
-            (select id::text from payment_attempts where status = 'needs_review' and upper(provider_reference) = $1 order by updated_at limit 1) as review`,
-    [reference],
+            -- Held for this invoice and with no place in To confirm (its amount in shillings isn't known): this records it.
+            (select p.id::text from payment_attempts p where p.status = 'needs_review' and p.invoice_id = $2::uuid and $1 in (upper(p.provider_reference), upper(p.reference))
+                and not exists (select 1 from arrivals x where x.attempt_id = p.id) order by p.updated_at limit 1) as review`,
+    [reference, row.id],
   );
   if (online[0]?.credit || online[0]?.succeeded) throw conflict('DUPLICATE_PAYMENT', `Nothing was recorded. Payment ${reference} was already received online.`);
 
@@ -508,12 +537,17 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   }
 
   const match = matchReceipt(amount, invoice, { outstanding });
-  if (match.kind === 'overpayment') {
+  const over = match.kind === 'overpayment';
+  if (over && (input.rest !== 'client_credit' || held)) {
     throw new ApiError(422, 'OVERPAYMENT',
       `This is ${kes(amount - outstanding)} more than the ${kes(outstanding)} still owed on ${row.number}. Nothing was recorded. Record what is owed, and put the rest against another of the client’s invoices.`,
       { owed: outstanding });
   }
 
+  // What the invoice takes, and what is kept as the client's credit (only when asked).
+  const paid = over ? outstanding : amount;
+  if (over && !row.client_id) throw unprocessable('NO_CLIENT', `${row.number} isn’t linked to a client, so nothing can be kept as their credit. Nothing was recorded.`);
+  const kind = over ? 'full' : match.kind;
   const receiptId = deps.newId();
   const number = await nextNumber(sql, 'receipts', 'RCT', date);
   const ledger = await ledgerFor(sql, actor.companyId);
@@ -531,27 +565,32 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
       });
     }
     const entryId = await postEntry(sql, deps, ledger, actor, receiptEntry(
-      { id: receiptId, date, channel: input.channel, amount, preparedBy: actor.userId, ...(account.standard ? {} : { cashAccount: account.ledgerAccount }) }, invoice, match));
+      { id: receiptId, date, channel: input.channel, amount: paid, preparedBy: actor.userId, ...(account.standard ? {} : { cashAccount: account.ledgerAccount }) }, invoice, match));
     await sql.query(
       `insert into receipts (id, company_id, invoice_id, receipt_date, channel, reference, amount_minor, withheld_income_tax_minor, withheld_vat_minor, match_kind,
                              journal_entry_id, created_by, request_key, number, issuer_details, letterhead_id, arrival_id)
        values ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, $6, $7::bigint, $8::bigint, $9::bigint, $10, $11::uuid, $12::uuid, $13::uuid, $14, $15::jsonb, $16::uuid, $17::uuid)`,
-      [receiptId, actor.companyId, row.id, date, input.channel, reference, amount, match.withheldIncomeTax, match.withheldVat, match.kind, entryId, actor.userId,
+      [receiptId, actor.companyId, row.id, date, input.channel, reference, paid, match.withheldIncomeTax, match.withheldVat, kind, entryId, actor.userId,
         requestKey, number, JSON.stringify(await issuerSnapshot(sql)), await activeLetterheadId(sql), arrivalId],
     );
-    await allocate(sql, actor.companyId, arrivalId, { kind: 'invoice', receiptId, amount, entryId });
+    await allocate(sql, actor.companyId, arrivalId, { kind: 'invoice', receiptId, amount: paid, entryId });
+    if (over) {
+      await holdAsCredit(sql, deps, actor, ledger, {
+        arrivalId, amount: amount - paid, date, channel: input.channel, reference, ledgerAccount: account.ledgerAccount, client: { id: row.client_id!, code: ledgerClient(row) }, invoiceId: row.id,
+      });
+    }
   } catch (err) {
     // Only a request racing past the company lock could get here; the database keeps it to one
     // (arrival_refs is unique per scope, and one arrival pays an invoice once).
     if (pgCode(err) === '23505') throw conflict('DUPLICATE_PAYMENT', `Nothing was recorded. Payment ${reference} has already been recorded.`);
     throw err;
   }
-  await addArrivalEvent(sql, arrivalId, 'confirmed', actor.userId, { invoice: row.number, receipt: number, amount, channel: input.channel, ...(held ? { sameTransfer: true } : {}) });
-  const remaining = outstanding - (amount + match.withheldIncomeTax + match.withheldVat);
+  await addArrivalEvent(sql, arrivalId, 'confirmed', actor.userId, { invoice: row.number, receipt: number, amount, channel: input.channel, ...(over ? { credit: amount - paid } : {}), ...(held ? { sameTransfer: true } : {}) });
+  const remaining = outstanding - (paid + match.withheldIncomeTax + match.withheldVat);
   await sql.query(`update invoices set status = $2 where id = $1::uuid`, [row.id, remaining <= 0 ? 'paid' : 'part_paid']);
-  await addEvent(sql, actor, 'invoice', row.id, remaining <= 0 ? 'paid' : 'part_paid', { detail: { amount, channel: input.channel, reference, receiptId, receipt: number } });
+  await addEvent(sql, actor, 'invoice', row.id, remaining <= 0 ? 'paid' : 'part_paid', { detail: { amount: paid, channel: input.channel, reference, receiptId, receipt: number } });
   await audit(sql, actor, 'payment.recorded', 'receipt', receiptId,
-    { invoice: row.number, client: row.client, amount, channel: input.channel, match: match.kind, reference, number, arrival: arrivalId,
+    { invoice: row.number, client: row.client, amount: paid, channel: input.channel, match: kind, reference, number, arrival: arrivalId,
       ...(account.standard ? {} : { moneyAccount: account.id }), ...(same[0] ? { sameTransferAs: same.map((r) => r.number) } : {}) },
     'payment.received');
   const review = online[0]?.review;
@@ -562,7 +601,7 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
     );
     await audit(sql, actor, 'payment.review_resolved', 'payment_attempt', review, { receipt: number, reference });
   }
-  return { receiptId, number, arrivalId, match: match.kind, withheldIncomeTax: match.withheldIncomeTax, withheldVat: match.withheldVat, replayed: false, invoice: await getInvoice(sql, actor, row.id) };
+  return { receiptId, number, arrivalId, match: kind, withheldIncomeTax: match.withheldIncomeTax, withheldVat: match.withheldVat, replayed: false, invoice: await getInvoice(sql, actor, row.id) };
 }
 
 // ------------------------------------------------------------- credit notes
