@@ -53,7 +53,7 @@ export function Payouts({ list, linked }: { list: PayoutList; linked: Linked }) 
         action: p.payments && !(pick?.id === p.id) ? { label: 'Show its payments', onClick: () => choose(p.id) } : null }
     : c
       ? { title: `${c.client ?? 'A payment'} · ${kes(c.amount)}`, detail: `Paid ${shortDate(c.date)} · ${c.payoutId ? `paid out ${shortDate(rowOf.get(c.payoutId)?.date ?? c.date)}` : 'still with Paystack'}${c.fee !== null ? ` · Paystack’s fee ${kes(c.fee)}` : ''}`, action: null }
-      : { title: l.up.length || l.down.length ? 'Point at a payout to see the payments it held.' : 'No payments through Paystack in the last 30 days.', action: null };
+      : { title: l.up.length || l.down.length ? 'Choose a payout to see the payments it held.' : 'No payments through Paystack in the last 30 days.', action: null };
 
   const keys: KeyItem[] = [...l.down].reverse().map((m) => ({ id: m.id, text: `${payoutLabel(rowOf.get(m.id)!)}: ${kes(m.amount)}, ${PAYOUT_STATE[m.state!].label.toLowerCase()}`, pressed: pick?.id === m.id }));
   const sentence = `Through Paystack in 30 days: ${kes(l.paid.amount)} paid by clients on ${plural(l.paid.count, 'payment')}, ${kes(l.out.amount)} paid out in ${plural(l.out.count, 'payout')}.`;

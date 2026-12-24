@@ -570,7 +570,7 @@ export async function recordPayout(sql: Sql, deps: Deps, actor: Actor, input: Re
   if (rows.length !== ids.length || rows.some((r) => !r.ours)) throw notFound('Payment');
   if (rows.some((r) => r.settlement)) throw conflict('ALREADY_PAID_OUT', 'One of these payments is already in another payout. Open the list again. Nothing was recorded.');
   if (rows.some((r) => r.fee === null)) {
-    throw unprocessable('FEE_UNKNOWN', 'Axyon doesn’t have Paystack’s fee for one of these payments, because it was typed in by hand. Record this payout with a journal, using the figures in Paystack. Nothing was recorded.');
+    throw unprocessable('FEE_UNKNOWN', 'Axyon doesn’t have Paystack’s fee for one of these payments, because it was typed in by hand. Axyon books this payout itself the next time it can ask Paystack. Nothing was recorded.');
   }
   const newest = rows[rows.length - 1]!.date;
   if (date < newest) throw badRequest('BEFORE_PAYMENT', `One of these payments came in on ${dayName(newest)}, after this payout. Check the date and the payments. Nothing was recorded.`);

@@ -42,6 +42,8 @@ const CHARGES: Record<'date' | 'client' | 'amount' | 'fee' | 'out', Column<Payou
   out: { value: (c) => c.out ?? '9999', first: 'desc' },
 };
 const time = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' });
+/** An amount never breaks after its KES at the end of a line. */
+const together = (s: string) => s.replaceAll('KES ', 'KES\u00a0');
 const money = (v: number | null) => (v === null ? '–' : kes(v));
 
 /**
@@ -70,6 +72,7 @@ export default function PayoutsPage() {
   if (!list) return <PageSkeleton />;
   const h = list.holding;
   const unanswered = list.asked && (!list.asked.answeredAt || list.asked.answeredAt < list.asked.at);
+  const heldNet = list.payouts.filter((p) => p.state === 'held').reduce((t, p) => t + (p.net ?? 0), 0);
   const used = h.count > 0 || list.payouts.length > 0;
 
   return (
@@ -79,17 +82,21 @@ export default function PayoutsPage() {
         <h1 className="title">Paystack payouts</h1>
       </div>
       <p className="lead">
-        {holdingWords(h, list.asOf)}
-        {h.count > 0 && h.net !== null && <> After its fees that is {kes(h.net)}.</>}
+        {together(holdingWords(h, list.asOf))}
+        {h.count > 0 && h.net !== null && together(` After its fees that is ${kes(h.net)}.`)}
       </p>
 
-      {(notice || list.disputes.length > 0 || h.late.count > 0 || unanswered) && (
+      {(notice || heldNet > 0 || list.disputes.length > 0 || h.late.count > 0 || unanswered) && (
         <div className="po-notes">
           {notice && <div className="alert alert-success" role="status"><CircleCheck size={16} aria-hidden style={{ color: 'var(--success)' }} /><span>{notice}</span></div>}
           {list.disputes.map((d) => <DisputeNote key={d.id} d={d} base={base} />)}
           {h.late.count > 0 && (
             <p className="po-note" role="note"><Clock size={16} aria-hidden style={{ color: 'var(--warning-ink)' }} />
               <span><b>{kes(h.late.amount)} from {plural(h.late.count, 'payment')} has been with Paystack for more than five working days.</b> <span className="po-next">Look for it in your Paystack dashboard, under Payouts.</span></span></p>
+          )}
+          {heldNet > 0 && h.count > 0 && (
+            <p className="po-note" role="note"><Landmark size={16} aria-hidden className="muted" />
+              <span>Paystack says it has already paid out {kes(heldNet)}, which isn’t in the books yet. The payments in it are still counted above.</span></p>
           )}
           {unanswered && (
             <p className="po-note" role="note"><Clock size={16} aria-hidden className="muted" />
@@ -147,7 +154,7 @@ function Tables({ list, linked, base, onRecord }: { list: PayoutList; linked: Re
         {list.truncated && <p className="small muted" role="note">Showing the newest {list.payouts.length} payouts.</p>}
         {list.payouts.length === 0 ? <p className="muted">Nothing has been paid out yet.</p> : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table po-table">
               <thead><tr>
                 <SortTh k="date" sort={payouts.sort} onSort={payouts.toggle}>Paid out</SortTh>
                 <SortTh k="reference" sort={payouts.sort} onSort={payouts.toggle}>Paystack’s number</SortTh>
@@ -173,7 +180,7 @@ function Tables({ list, linked, base, onRecord }: { list: PayoutList; linked: Re
                         <td className="num"><span className="figure">{money(p.net)}</span>{p.account && <span className="small muted" style={{ display: 'block' }}>into {p.account}</span>}</td>
                         <td><span className={`chip${s.tone === 'neutral' ? '' : ` tone-${s.tone}`}`}><span className="dot" aria-hidden />{s.label}</span></td>
                       </tr>
-                      {p.reason && <tr className="po-why"><td colSpan={7} className="small"><b>{HELD[p.reason].what}</b> {HELD[p.reason].next} Axyon looks again every hour.</td></tr>}
+                      {p.reason && <tr className="po-why"><td colSpan={7} className="small"><div><b>{HELD[p.reason].what}</b> {HELD[p.reason].next}</div></td></tr>}
                     </Fragment>
                   );
                 })}
@@ -190,7 +197,7 @@ function Tables({ list, linked, base, onRecord }: { list: PayoutList; linked: Re
         </div>
         {charges.sorted.length === 0 ? <p className="muted">No payments here.</p> : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table po-table">
               <thead><tr>
                 <SortTh k="date" sort={charges.sort} onSort={charges.toggle}>Client paid</SortTh>
                 <SortTh k="client" sort={charges.sort} onSort={charges.toggle}>Client</SortTh>

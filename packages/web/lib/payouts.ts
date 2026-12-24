@@ -12,10 +12,10 @@ export const HELD: Record<HeldReason, { what: string; next: string }> = {
   charge_waiting: { what: 'One of its payments is still waiting to be confirmed.', next: 'Confirm that payment in Money in first.' },
   charge_differs: { what: 'Paystack’s amount for one of its payments isn’t the amount recorded here.', next: 'Compare the payments with Paystack.' },
   charge_settled: { what: 'One of its payments is already in another payout.', next: 'Compare the two payouts in Paystack.' },
-  deduction: { what: 'Paystack took something off besides its fees, such as a refund or a lost dispute.', next: 'Your accountant can book it with a journal, from the figures in Paystack.' },
+  deduction: { what: 'Paystack took something off besides its fees, such as a refund or a lost dispute.', next: 'Axyon can’t book this kind yet. It waits here: don’t record it another way, or it may be counted twice.' },
   figures: { what: 'Paystack’s figures for it don’t add up to the cent.', next: 'Open it in Paystack and ask them about it.' },
-  currency: { what: 'It isn’t in Kenya shillings.', next: 'Your accountant can book it with a journal.' },
-  too_many: { what: 'It holds more payments than Axyon can read at once.', next: 'Your accountant can book it with a journal, from the figures in Paystack.' },
+  currency: { what: 'It isn’t in Kenya shillings.', next: 'Axyon can’t book this kind yet. It waits here: don’t record it another way, or it may be counted twice.' },
+  too_many: { what: 'It holds more payments than Axyon can read at once.', next: 'Axyon can’t book this kind yet. It waits here: don’t record it another way, or it may be counted twice.' },
   no_payout_account: { what: 'Axyon doesn’t know which account Paystack pays into.', next: 'The owner chooses it in Settings › Online payments.' },
   not_posted: { what: 'The books wouldn’t take it, for example because they are locked to today.', next: 'Your accountant can check the locked period and the accounts.' },
 };

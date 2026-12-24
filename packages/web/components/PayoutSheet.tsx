@@ -20,6 +20,7 @@ import '@/app/payouts.css';
 export function PayoutSheet({ companyId, list, onClose, onRecorded }: { companyId: string; list: PayoutList; onClose: () => void; onRecorded: (net: number) => void }) {
   const router = useRouter();
   const ref = useRef<HTMLDialogElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const id = useId();
   const today = todayIso();
   const [requestKey] = useState(newKey);
@@ -36,6 +37,13 @@ export function PayoutSheet({ companyId, list, onClose, onRecorded }: { companyI
     const d = ref.current;
     if (d && !d.open) d.showModal();
   }, []);
+
+  // Bring the first payment Axyon proposes into sight, inside the list only.
+  const firstPicked = touched ? -1 : items.findIndex((c) => chosen.has(c.id));
+  useEffect(() => {
+    const row = listRef.current?.children[firstPicked] as HTMLElement | undefined;
+    if (listRef.current && row) listRef.current.scrollTop = row.offsetTop - 4;
+  }, [firstPicked]);
 
   const cents = parseMoney(amount);
   const typeAmount = (v: string) => {
@@ -71,7 +79,7 @@ export function PayoutSheet({ companyId, list, onClose, onRecorded }: { companyI
   }
 
   return (
-    <dialog className="dialog sheet" ref={ref} onClose={onClose} aria-labelledby={`${id}-t`}>
+    <dialog className="dialog sheet po-sheet" ref={ref} onClose={onClose} aria-labelledby={`${id}-t`}>
       <form className="dialog-body" noValidate onSubmit={submit}>
         <div className="stack" style={{ gap: 2 }}>
           <h2 className="heading" id={`${id}-t`}>Record a Paystack payout</h2>
@@ -99,7 +107,7 @@ export function PayoutSheet({ companyId, list, onClose, onRecorded }: { companyI
         </div>
         <fieldset className="field" style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           <legend className="label">Payments in it</legend>
-          <ul className="po-pick">
+          <ul className="po-pick" ref={listRef}>
             {items.map((c) => (
               <li key={c.id}>
                 <label>
