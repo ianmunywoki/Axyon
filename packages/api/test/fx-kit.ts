@@ -38,7 +38,7 @@ export async function fxCompany(kit: Kit, name = 'Dollar Ltd') {
     account: (n = 'Equity dollars', kind = 'bank') => ok(owner.c.post(`${base}/money-accounts`, { kind, name: n, currency: 'USD' }), 201) as Promise<{ id: string; ledgerAccount: string; currency: string }>,
     /** Dollars in: Dr the account, Cr opening balance equity, posted by the owner. */
     dollarsIn: (code: string, kes: number, dollars: number, date = kenyaDay()) =>
-      ok(owner.c.post(`${base}/journals`, { date, memo: 'Dollars held before Axyon', lines: [{ account: code, debit: kes, foreign: { currency: 'USD', amount: dollars } }, { account: '3400', credit: kes }] }), 201) as Promise<{ id: string }>,
+      ok(owner.c.post(`${base}/journals`, { date, memo: 'Dollars held before Axyon', valueReason: 'What the bank paid at the time', lines: [{ account: code, debit: kes, foreign: { currency: 'USD', amount: dollars } }, { account: '3400', credit: kes }] }), 201) as Promise<{ id: string }>,
     /** SQL as the app's own role, as one person. The database's refusal, or null. */
     sql: (who: string | null, fn: (q: Q) => Promise<unknown>) => refusal(() => asApp(kit, owner.companyId, who, fn)),
     one: async <T = Record<string, unknown>>(sql: string, params: unknown[] = []) => (await kit.pg.query<T>(sql, params)).rows[0]!,

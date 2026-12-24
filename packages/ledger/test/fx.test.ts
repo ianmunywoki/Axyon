@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fxBeyond, kesBeyond, Ledger, rateMillionths, toKes, type Account } from '../src/index.js';
+import { fxBeyond, impliedRate, kesBeyond, Ledger, rateMillionths, toKes, type Account } from '../src/index.js';
 
 // Foreign amounts in the engine (part FX-1). toKes is compared with the database's fx_to_kes over
 // 100,000 pairs in packages/api/test/fx-guard.test.ts.
@@ -32,6 +32,7 @@ describe('rates and rounding', () => {
   it('5% is not over 5%', () => {
     expect(fxBeyond(105n, 100n, 5)).toBe(false);
     expect(fxBeyond(10_501n, 10_000n, 5)).toBe(true);
+    expect([impliedRate(1000, 3), impliedRate(13_120_000, 100_000, 6), impliedRate(1, 0)]).toEqual(['333.3333', '131.200000', '']);
     expect(kesBeyond(15_480, 100, '129', 20)).toBe(false);
     expect(kesBeyond(15_481, 100, '129', 20)).toBe(true);
   });

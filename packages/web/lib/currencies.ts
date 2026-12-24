@@ -1,4 +1,4 @@
-import { kesBeyond, toKes } from '@axyon/ledger';
+import { impliedRate, toKes } from '@axyon/ledger';
 import { formatDate } from './money';
 
 // Foreign money on screen (part FX-1). The sums are the ledger package's own, so a figure shown before
@@ -12,6 +12,8 @@ export interface Currency {
 }
 export interface RateRow extends Rate { source: 'cbk' | 'entered'; note: string | null; by: string; at: string; current: boolean }
 export interface ForeignBalance { id: string; kind: 'bank' | 'wise'; name: string; code: string; lastFour: string | null; archived: boolean; foreign: number; kes: number; uneven: boolean }
+export { impliedRate };
+export interface OwnValueJournal { id: string; date: string; memo: string; reason: string; by: string; lines: { account: string; name: string; dollars: number; kes: number; rate: string }[] }
 export interface Foreign { currency: string; amount: number }
 
 export const CBK_RATES = 'https://www.centralbank.go.ke/rates/forex-exchange-rates/';
@@ -41,16 +43,6 @@ export function kesAt(dollars: number, rate: string): number | null {
 export function atRate(kes: number, dollars: number, rate: string): boolean {
   const v = kesAt(dollars, rate);
   return v !== null && Math.abs(kes - v) <= 1;
-}
-
-/** Are a line's shillings more than 5% away from its dollars at the day's rate? */
-export const farFromRate = (kes: number, dollars: number, rate: string): boolean => kesBeyond(kes, dollars, rate, 5);
-
-/** The shillings to the dollar that a line's two amounts imply, for reading, to four decimals. */
-export function impliedRate(kes: number, dollars: number): string {
-  if (dollars <= 0) return '';
-  const tenThousandths = (BigInt(kes) * BigInt(20_000) + BigInt(dollars)) / (BigInt(2) * BigInt(dollars));
-  return `${tenThousandths / BigInt(10_000)}.${String(tenThousandths % BigInt(10_000)).padStart(4, '0')}`;
 }
 
 /** Which day's rate is in force, in words: today's, or an earlier day's. */

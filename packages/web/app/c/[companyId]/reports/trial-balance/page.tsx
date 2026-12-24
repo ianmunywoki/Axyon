@@ -306,6 +306,7 @@ function AccountDrawer({ companyId, row, from, to, onClose }: { companyId: strin
                       {t.invoice ? <Link href={`/c/${companyId}/invoices/${t.invoice.id}`}>{t.invoice.number}</Link> : t.entryMemo}
                       {t.client && <span className="small muted"> · {t.client.name}</span>}
                       {t.adjusting && <span className="tag" style={{ marginLeft: 6 }}>Journal</span>}
+                      {t.valueReason && <span className="small" style={{ display: 'block' }}>Not at the day’s rate: {t.valueReason}</span>}
                       {t.memo !== t.entryMemo && !t.invoice && <span className="small muted" style={{ display: 'block' }}>{t.memo}</span>}
                     </td>
                     <td className="num figure">{t.debit ? amt(t.debit) : <span style={{ color: 'var(--ink-muted)' }}>−{amt(t.credit)}</span>}</td>

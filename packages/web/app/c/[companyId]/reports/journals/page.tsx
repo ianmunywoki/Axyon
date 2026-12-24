@@ -8,7 +8,7 @@ import { useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { SortTh } from '@/components/SortTh';
 import { api, ApiError, type JournalRequest } from '@/lib/api';
-import { impliedRate, showRate } from '@/lib/currencies';
+import { impliedRate, type OwnValueJournal, showRate } from '@/lib/currencies';
 import { formatMoney } from '@/lib/money';
 import { amt, shortDate } from '@/lib/periods';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
@@ -37,6 +37,7 @@ function Journals() {
   const params = useSearchParams();
   const { companyId } = useParams<{ companyId: string }>();
   const { data, error, reload } = useApi<JournalRequest[]>(`/v1/companies/${companyId}/journals/requests`);
+  const { data: own } = useApi<{ items: OwnValueJournal[] }>(`/v1/companies/${companyId}/currencies/USD/own-value-journals`);
   const [problem, setProblem] = useState<string | null>(null);
 
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -104,6 +105,19 @@ function Journals() {
           </article>
         ))}
       </section>
+      {own && own.items.length > 0 && (
+        <section className="stack" style={{ gap: 10 }}>
+          <h2 className="heading">Dollars not at the day’s rate</h2>
+          <p className="small muted" style={{ margin: 0 }}>Posted by the owner for dollars already held, with why.</p>
+          {own.items.map((e) => (
+            <article key={e.id} className="card stack" style={{ gap: 6 }}>
+              <div><b>{e.memo}</b><div className="small muted">{shortDate(e.date)} · posted by {e.by}</div></div>
+              {e.lines.map((l, i) => <div key={i} className="small figure"><span className="code">{l.account}</span> {l.name}: {l.kes < 0 ? 'out ' : ''}{formatMoney(l.dollars, 'USD')} at KES {l.rate} to the dollar</div>)}
+              <p className="small" style={{ margin: 0, overflowWrap: 'anywhere' }}>{e.reason}</p>
+            </article>
+          ))}
+        </section>
+      )}
       {done.length > 0 && (
         <section className="stack" style={{ gap: 10 }}>
           <h2 className="heading">Decided</h2>

@@ -10,16 +10,16 @@ import { useCompany } from '@/components/Shell';
 import { api, ApiError, type LimitsData } from '@/lib/api';
 import { DIVISIONS } from '@/lib/labels';
 import { initials } from '@/lib/brand';
-import { atRate, farFromRate, impliedRate, kesAt, type RateRow, showRate } from '@/lib/currencies';
+import { atRate, impliedRate, kesAt, type RateRow, showRate } from '@/lib/currencies';
 import { addDaysIso, formatDate, formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 
 /** Axyon's starting journal limit, used until the company's own has loaded (Settings › Approval limits). */
 const DEFAULT_LIMIT = 25_000_000;
 
-interface Row { key: number; account: string; debit: string; credit: string; division: string; /** On a dollar account: its dollars, and that shillings far from the day's rate are meant. */ dollars: string; sure: boolean }
+interface Row { key: number; account: string; debit: string; credit: string; division: string; /** On a dollar account: its dollars. */ dollars: string }
 let k = 1;
-const blank = (): Row => ({ key: k++, account: '', debit: '', credit: '', division: '', dollars: '', sure: false });
+const blank = (): Row => ({ key: k++, account: '', debit: '', credit: '', division: '', dollars: '' });
 
 /** A manual journal: debits equal credits, a reason, and a second person when it touches money or is large. */
 export default function NewJournalPage() {
@@ -63,10 +63,13 @@ export default function NewJournalPage() {
   const older = !rates || (rates.more && date < rates.items.at(-1)!.date);
   const dollarsOf = (r: Row) => (foreign.has(r.account) ? parseMoney(r.dollars.replace(/^\s*(USD|US\$|\$)\s*/i, '')) : null);
   const kesOf = (r: Row) => parseMoney(r.debit || r.credit) ?? 0;
+  const [reason, setReason] = useState('');
   const off = (r: Row) => { const d = dollarsOf(r); return !!rate && d !== null && kesOf(r) > 0 && !atRate(kesOf(r), d, rate.rate); };
-  const far = (r: Row) => { const d = dollarsOf(r); return !!rate && d !== null && kesOf(r) > 0 && farFromRate(kesOf(r), d, rate.rate); };
   const big = sums.dr >= LIMIT;
   const needsApproval = control || big;
+
+  // The owner, with dollars not at the day's rate, or on a day with none, says why. The server decides whether it is needed.
+  const ownValue = owner && rows.some((r) => dollarsOf(r) !== null && kesOf(r) > 0 && (!rate || off(r)));
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -79,8 +82,8 @@ export default function NewJournalPage() {
       const at = rows.indexOf(r) + 1;
       if (foreign.has(r.account) && dollarsOf(r) === null) return setError(`Line ${at} is on a dollar account. Say how many dollars it moves.`);
       if (!owner && off(r)) return setError(`Line ${at}: its shillings are not its dollars at the day’s rate. Only the company’s owner posts dollars at another value.`);
-      if (far(r) && !r.sure) return setError(`Line ${at}: its shillings are more than 5% from its dollars at the day’s rate. Check them, or tick that they are right.`);
     }
+    if (ownValue && !older && reason.trim().length < 10) return setError('These dollars are not at the day’s rate. Say why, in at least 10 characters.');
     setBusy(true);
     setError(null);
     try {
@@ -89,6 +92,7 @@ export default function NewJournalPage() {
         body: {
           date,
           memo: memo.trim(),
+          ...(ownValue ? { valueReason: reason.trim() } : {}),
           lines: lines.map((l) => ({ account: l.account, ...(l.debit.trim() ? { debit: parseMoney(l.debit) } : {}), ...(l.credit.trim() ? { credit: parseMoney(l.credit) } : {}), ...(l.division ? { division: l.division } : {}), ...(foreign.has(l.account) ? { foreign: { currency: 'USD', amount: dollarsOf(l) } } : {}) })),
         },
       });
@@ -132,7 +136,7 @@ export default function NewJournalPage() {
                 {DIVISIONS.map((d) => <option key={d} value={d}>{d}</option>)}
               </select>
               <button type="button" className="btn btn-ghost btn-icon" aria-label={`Remove line ${i + 1}`} disabled={rows.length <= 2} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}><Trash2 size={16} /></button>
-              {foreign.has(r.account) && <Dollars n={i + 1} row={r} rate={rate} older={older} dollars={dollarsOf(r)} off={!owner && off(r)} far={owner && far(r)} set={(patch) => set(r.key, patch)} />}
+              {foreign.has(r.account) && <Dollars n={i + 1} row={r} rate={rate} older={older} dollars={dollarsOf(r)} off={off(r)} owner={owner} set={(patch) => set(r.key, patch)} />}
             </div>
           ))}
           <div className="jrow jfoot">
@@ -143,6 +147,14 @@ export default function NewJournalPage() {
             <span />
           </div>
         </div>
+
+        {ownValue && (
+          <div className="field">
+            <label htmlFor="own-value">Why these dollars are not at the day’s rate</label>
+            <input id="own-value" className="input" minLength={10} maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="For example: bought at 131.20 in March, before we used Axyon" />
+            <span className="hint">Only for dollars you already held, against opening balance equity (3400) or one of your shilling accounts. The reason stays with the entry for good.</span>
+          </div>
+        )}
 
         <div className={`seal ${needsApproval ? 'seal-on' : ''}`}>
           <div className="seal-sig"><span className="person-avatar">{initials(me.name)}</span><span><b>Prepared</b><span className="small muted">{me.name}</span></span></div>
@@ -164,23 +176,23 @@ export default function NewJournalPage() {
 }
 
 /** The dollars on a dollar account's line, with the shillings they come to at the day's rate. */
-function Dollars({ n, row, rate, older, dollars, off, far, set }: { n: number; row: Row; rate: RateRow | undefined; older: boolean; dollars: number | null; off: boolean; far: boolean; set: (patch: Partial<Row>) => void }) {
+function Dollars({ n, row, rate, older, dollars, off, owner, set }: { n: number; row: Row; rate: RateRow | undefined; older: boolean; dollars: number | null; off: boolean; owner: boolean; set: (patch: Partial<Row>) => void }) {
   const kes = dollars !== null && rate ? kesAt(dollars, rate.rate) : null;
   const typed = parseMoney(row.debit || row.credit);
   const use = (side: 'debit' | 'credit') => {
     const v = (kes! / 100).toFixed(2);
-    set({ debit: side === 'debit' ? v : '', credit: side === 'credit' ? v : '', sure: false });
+    set({ debit: side === 'debit' ? v : '', credit: side === 'credit' ? v : '' });
   };
   return (
     <div className="jfx">
-      <label className="field"><span className="label">US dollars</span><input className="input mono num" inputMode="decimal" placeholder="0.00" aria-label={`Line ${n} US dollars`} value={row.dollars} onChange={(e) => set({ dollars: e.target.value, sure: false })} /></label>
+      <label className="field"><span className="label">US dollars</span><input className="input mono num" inputMode="decimal" placeholder="0.00" aria-label={`Line ${n} US dollars`} value={row.dollars} onChange={(e) => set({ dollars: e.target.value })} /></label>
       {!rate && !older && <span className="small muted">There is no rate for this day. Enter it in Settings › Currencies.</span>}
       {rate && dollars === null && <span className="small muted">{showRate(rate.rate)} to the dollar, {formatDate(rate.date)}</span>}
       {kes !== null && (typed === null || off) && (
         <span className="small">{formatMoney(kes)} at {showRate(rate!.rate)}. <button type="button" className="link-btn" onClick={() => use('debit')}>Use as debit</button> or <button type="button" className="link-btn" onClick={() => use('credit')}>credit</button></span>
       )}
       {dollars !== null && typed !== null && <span className="small muted">That is {impliedRate(typed, dollars)} to the dollar{rate ? `. The day’s rate is ${showRate(rate.rate)}` : ''}.</span>}
-      {far && <label className="small row" style={{ gap: 6 }}><input type="checkbox" checked={row.sure} onChange={(e) => set({ sure: e.target.checked })} /> More than 5% apart, and right</label>}
+      {off && !owner && <span className="small">Only the company’s owner posts dollars at another value.</span>}
     </div>
   );
 }

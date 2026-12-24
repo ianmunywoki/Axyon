@@ -231,8 +231,8 @@ export async function accountTransactions(sql: Sql, deps: Deps, actor: Actor, co
       where l.account_code = $1 and e.entry_date < $2::date`,
     [code, from],
   );
-  const { rows } = await sql.query<{ entry_id: string; seq: string; entry_date: string; memo: string; source_type: SourceType; source_id: string; document_id: string | null; is_adjusting: boolean; debit_minor: string; credit_minor: string; client: string | null; division: string | null; line_memo: string | null }>(
-    `select e.id as entry_id, e.seq::text as seq, e.entry_date::text as entry_date, e.memo, e.source_type, e.source_id, e.document_id, e.is_adjusting,
+  const { rows } = await sql.query<{ entry_id: string; seq: string; entry_date: string; memo: string; source_type: SourceType; source_id: string; document_id: string | null; is_adjusting: boolean; value_reason: string | null; debit_minor: string; credit_minor: string; client: string | null; division: string | null; line_memo: string | null }>(
+    `select e.id as entry_id, e.seq::text as seq, e.entry_date::text as entry_date, e.memo, e.source_type, e.source_id, e.document_id, e.is_adjusting, e.fx_value_reason as value_reason,
             l.debit_minor::text as debit_minor, l.credit_minor::text as credit_minor, l.client, l.division, l.memo as line_memo
        from journal_lines l join journal_entries e on e.id = l.entry_id
       where l.account_code = $1 and e.entry_date between $2::date and $3::date
@@ -266,6 +266,7 @@ export async function accountTransactions(sql: Sql, deps: Deps, actor: Actor, co
       entryMemo: r.memo,
       source: r.source_type,
       adjusting: r.is_adjusting,
+      ...(r.value_reason ? { valueReason: r.value_reason } : {}),
       invoice: isUuid(invoiceId) && numbers.has(invoiceId) ? { id: invoiceId, number: numbers.get(invoiceId)! } : null,
       client: r.client ? { code: r.client, name: clientNames.get(r.client) ?? r.client } : null,
       division: r.division,
@@ -425,6 +426,8 @@ export interface JournalInput {
   date: string;
   memo: string;
   lines: { account: string; debit?: number; credit?: number; division?: string; memo?: string; foreign?: { currency?: unknown; amount?: unknown } | null }[];
+  /** Why its dollars are not at the day's rate. The owner's alone, for dollars already held (services/fx.ts). */
+  valueReason?: unknown;
 }
 
 /**
@@ -460,13 +463,13 @@ function cleanJournal(input: JournalInput, today: string) {
   return { date, memo, lines, total };
 }
 
-async function postChecked(sql: Sql, deps: Deps, actor: Actor, j: ReturnType<typeof cleanJournal>, preparedBy: string, approvedBy?: string) {
+async function postChecked(sql: Sql, deps: Deps, actor: Actor, j: ReturnType<typeof cleanJournal>, preparedBy: string, approvedBy?: string, fxValueReason?: string) {
   const ledger = await ledgerFor(sql, actor.companyId);
   // Every manual journal counts as an adjustment, so none can be kept out of the adjusted trial balance.
   return postEntry(
     sql, deps, ledger, actor,
     { date: j.date, memo: j.memo, lines: j.lines, source: { type: 'journal', id: deps.newId() }, preparedBy, ...(approvedBy ? { approvedBy } : {}) },
-    { adjusting: true },
+    { adjusting: true, ...(fxValueReason ? { fxValueReason } : {}) },
   );
 }
 
@@ -479,7 +482,7 @@ export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: Jou
   const j = cleanJournal(input, kenyaDate(deps.now()));
   await lockCompany(sql, actor.companyId);
   // Check the journal against the ledger now, so a bad one is refused before anyone is asked to approve it.
-  await assertJournalForeign(sql, j.date, j.lines, actor.isOwner);
+  const own = await assertJournalForeign(sql, j.date, j.lines, actor.isOwner, input.valueReason);
   const ledger = await ledgerFor(sql, actor.companyId);
   try {
     ledger.check({ date: j.date, memo: j.memo, lines: j.lines, preparedBy: actor.userId });
@@ -501,8 +504,8 @@ export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: Jou
     await audit(sql, actor, 'journal.submitted', 'journal_request', id, { date: j.date, memo: j.memo, total: j.total, reason });
     return { status: 'pending' as const, requestId: id, reason };
   }
-  const entryId = await postChecked(sql, deps, actor, j, actor.userId);
-  await audit(sql, actor, 'journal.posted', 'journal_entry', entryId, { date: j.date, memo: j.memo, total: j.total });
+  const entryId = await postChecked(sql, deps, actor, j, actor.userId, undefined, own?.reason);
+  await audit(sql, actor, 'journal.posted', 'journal_entry', entryId, { date: j.date, memo: j.memo, total: j.total, ...(own ? { ownValue: own } : {}) });
   return { status: 'posted' as const, id: entryId };
 }
 

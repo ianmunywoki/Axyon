@@ -342,7 +342,7 @@ describe('the access matrix', () => {
     // Currencies (FX-1). A correction asks more than the route does: fx.test.ts.
     ['GET', '/currencies', { any: ['invoices:view', 'payments:view', 'banking:view', 'journals:view'] }], ['GET', '/currencies/USD/rates', { any: ['invoices:view', 'payments:view', 'banking:view', 'journals:view'] }],
     ['PUT', '/currencies/USD', 'owner', { on: 'maybe' }], ['POST', '/currencies/USD/off', 'owner'], ['POST', '/currencies/USD/rates', { any: ['invoices:create', 'payments:create'] }, {}],
-    ['GET', '/currencies/USD/balances', { any: ['banking:view', 'reports:view'] }],
+    ['GET', '/currencies/USD/balances', { any: ['banking:view', 'reports:view'] }], ['GET', '/currencies/USD/own-value-journals', 'journals:view'],
     ['GET', '/money-accounts', { any: ['payments:view', 'banking:view'] }], ['POST', '/money-accounts', 'owner', {}], ['PUT', `/money-accounts/${X}`, 'owner', {}],
     // Statements (G2-10): seen, imported, and read and withdrawn, each with its own grant.
     ['GET', '/statements', 'statements:view'], ['GET', `/statements/${X}`, 'statements:view'], ['POST', `/statements/${X}/withdraw`, { all: ['banking:edit', 'statements:view'] }, {}],

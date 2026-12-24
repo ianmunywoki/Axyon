@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { atRate, farFromRate, impliedRate, isRate, isWeekend, kesAt, showRate } from '@/lib/currencies';
+import { atRate, impliedRate, isRate, isWeekend, kesAt, showRate } from '@/lib/currencies';
 
 describe('dollars on screen', () => {
   it('shows a rate with at least two decimals and loses none it has', () => {
@@ -11,8 +11,6 @@ describe('dollars on screen', () => {
     expect(kesAt(500_000, '129.000000')).toBe(64_500_000);
     expect(kesAt(-1, '129')).toBeNull();
     expect([12_899, 12_900, 12_901, 12_898, 12_902].map((k) => atRate(k, 100, '129'))).toEqual([true, true, true, false, false]);
-    expect(farFromRate(13_545, 100, '129')).toBe(false);
-    expect(farFromRate(13_546, 100, '129')).toBe(true);
     expect(impliedRate(64_500_000, 500_000)).toBe('129.0000');
     expect(impliedRate(1000, 3)).toBe('333.3333');
     expect(isWeekend('2026-12-26')).toBe(true);

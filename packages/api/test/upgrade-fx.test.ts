@@ -18,13 +18,13 @@ const NEW = ['company_currencies', 'fx_rates'];
 const state = async () => ({
   grants: (await pg.query(`select role_id, module, action, scope from role_permissions order by 1, 2, 3, 4`)).rows,
   accounts: (await pg.query(`select * from money_accounts order by id`)).rows,
-  entries: (await pg.query(`select * from journal_entries order by id`)).rows,
+  entries: (await pg.query(`select to_jsonb(e) - 'fx_value_reason' as e from journal_entries e order by id`)).rows,
   lines: (await pg.query(`select entry_id, line_no, account_code, debit_minor, credit_minor, memo from journal_lines order by 1, 2`)).rows,
   trial: (await pg.query(`select account_code, sum(debit_minor - credit_minor)::text as v from journal_lines group by 1 order by 1`)).rows,
   functions: (await pg.query(`select p.oid::regprocedure::text as f, md5(p.prosrc) as body from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.oid::regprocedure::text !~ '^(fx_|journal_fx_|guard_(journal_request_rate|company_currency|fx_rate_entry|foreign_money_account|journal_line_currency)|check_journal_entry_currency|refuse_foreign_account)' order by 1`)).rows,
   // What each role may do on every table that was there.
   rights: (await pg.query(`select grantee, table_name, privilege_type from information_schema.table_privileges where table_schema = 'public' and table_name <> all($1) order by 1, 2, 3`, [NEW])).rows,
-  columns: (await pg.query(`select grantee, table_name, column_name, privilege_type from information_schema.column_privileges where table_schema = 'public' and table_name <> all($1) and column_name !~ '^(fx_(currency|amount_minor)|rate_sole_signer)$' order by 1, 2, 3, 4`, [NEW])).rows,
+  columns: (await pg.query(`select grantee, table_name, column_name, privilege_type from information_schema.column_privileges where table_schema = 'public' and table_name <> all($1) and column_name !~ '^(fx_(currency|amount_minor|value_reason)|rate_sole_signer)$' order by 1, 2, 3, 4`, [NEW])).rows,
 });
 
 describe('0059: the currency foundation, added by an ordinary owner', () => {
