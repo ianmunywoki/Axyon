@@ -1612,6 +1612,8 @@ The browser test of 23 Dec 2026 (pull request 58, `docs/reviews/click-through-20
 - **Cash ahead** says what it leaves out: pay and payroll taxes, VAT, overdue invoices and new sales. The estimate itself is unchanged.
 - **The client's copy of a document** has the company's colours before the company first saves its look. **A fully paid invoice no longer prints "How to pay"**, on the link, on screen or on paper.
 - An unknown address has a page of its own, with a way back.
+- **Pages the first run had only measured** were looked at by eye: about 60, at both widths, and the changed ones in dark mode. That found and fixed a cramped New journal, Repeating invoices, Withholding certificates, Cash flow balances and purchase order lines on a phone, the pay run's names squeezed to a word a line, a VAT summary with its last column out of view, and "3 piece" in the stock list.
+- **The new People card on a client** used the class name of the card Settings › People is drawn on. It has its own now, and a test keeps shared card classes in one file.
 
 ### Left as it is
 
@@ -1621,3 +1623,11 @@ The browser test of 23 Dec 2026 (pull request 58, `docs/reviews/click-through-20
 
 - A paid invoice, printed again, no longer carries your payment instructions. Say if you want them kept on paper.
 - The pay run's table shows plain figures, with "in Kenyan shillings" under it, so all its columns fit.
+
+### Not verified
+
+- **A real phone, Safari and Firefox.** The phone width is Chrome at 390 by 844.
+- **Paper.** Print pages were looked at on screen, in Chrome. Nothing was printed, and no PDF was saved.
+- **Payment lines hidden from a company's own role** (invoices without Money in) are tested through the API, not clicked.
+- **Dark mode** by eye only on the pages whose colours changed. The rest were measured.
+- The independent review of Access 1.
