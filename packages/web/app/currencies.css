@@ -9,7 +9,7 @@
 .cur-list li:last-child { padding-bottom: 0; }
 .cur-list b { overflow-wrap: anywhere; unicode-bidi: isolate; }
 .cur-list .cur-sum { text-align: right; display: grid; }
-.cur-list .cur-note { grid-column: 1 / -1; }
+.cur-list .cur-note { grid-column: 1 / -1; margin-top: 8px; }
 .cur-pay { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; margin: 0; }
 .cur-old td { color: var(--ink-muted); }
 .cur-by { display: block; }

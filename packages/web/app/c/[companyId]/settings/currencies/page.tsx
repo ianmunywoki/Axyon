@@ -178,16 +178,16 @@ function RateForm({ path, usd, rates, onSaved }: { path: string; usd: Currency; 
       <ErrorNote message={error} />
       <div className="cur-form">
         <div className="field"><label htmlFor="cur-date">Day</label><input id="cur-date" className="input" type="date" max={today} required value={date} onChange={(e) => { setDate(e.target.value); setTwice(null); if (isWeekend(e.target.value)) setSource('entered'); }} /></div>
-        <div className="field"><label htmlFor="cur-new">Shillings for one dollar</label><input id="cur-new" className="input figure" inputMode="decimal" autoComplete="off" required maxLength={10} placeholder={usd.rate ? showRate(usd.rate.rate) : '129.45'} value={rate} onChange={(e) => { setRate(e.target.value); setTwice(null); setAgain(''); }} /></div>
-        <div className="field wide">
+        {!blocked && <div className="field"><label htmlFor="cur-new">Shillings for one dollar</label><input id="cur-new" className="input figure" inputMode="decimal" autoComplete="off" required maxLength={10} placeholder={usd.rate ? showRate(usd.rate.rate) : '129.45'} value={rate} onChange={(e) => { setRate(e.target.value); setTwice(null); setAgain(''); }} /></div>}
+        {!blocked && <div className="field wide">
           <span className="label" id="cur-src">Where it comes from</span>
           <div className="segmented" role="group" aria-labelledby="cur-src" style={{ justifySelf: 'start' }}>
             <button type="button" aria-pressed={source === 'cbk'} disabled={weekend} onClick={() => setSource('cbk')}>Central Bank</button>
             <button type="button" aria-pressed={source === 'entered'} onClick={() => setSource('entered')}>Somewhere else</button>
           </div>
           <span className="hint">{weekend ? 'The Central Bank publishes none on a weekend. Axyon uses Friday’s by itself.' : <a href={CBK_RATES} target="_blank" rel="noopener noreferrer">See the Central Bank’s rates <ExternalLink size={12} aria-hidden style={{ verticalAlign: -1 }} /></a>}</span>
-        </div>
-        {needsNote && <div className="field wide"><label htmlFor="cur-note">{correcting ? 'Why it is being corrected' : 'Which rate it is'}</label><input id="cur-note" className="input" required minLength={3} maxLength={100} placeholder={correcting ? 'For example: typed 129.45 for 129.54' : 'For example: Equity Bank, selling'} value={note} onChange={(e) => setNote(e.target.value)} /></div>}
+        </div>}
+        {!blocked && needsNote && <div className="field wide"><label htmlFor="cur-note">{correcting ? 'Why it is being corrected' : 'Which rate it is'}</label><input id="cur-note" className="input" required minLength={3} maxLength={100} placeholder={correcting ? 'For example: typed 129.45 for 129.54' : 'For example: Equity Bank, selling'} value={note} onChange={(e) => setNote(e.target.value)} /></div>}
         {twice && (
           <div className="field wide" role="alert">
             <label htmlFor="cur-again">Type the rate again</label>
@@ -198,7 +198,7 @@ function RateForm({ path, usd, rates, onSaved }: { path: string; usd: Currency; 
       </div>
       <div className="row-between">
         <span className="small muted">{blocked ? (now ? 'That day has a rate. The owner, or someone who may approve journals, corrects it.' : 'You can enter today’s rate. An earlier day’s is entered by the owner, or someone who may approve journals.') : now ? `${showRate(now.rate)} now. Yours will take its place, and both are kept.` : ''}</span>
-        <button className="btn btn-primary" disabled={busy || blocked || !rate.trim()}>{busy ? 'Saving…' : now ? 'Correct the rate' : 'Enter the rate'}</button>
+        {!blocked && <button className="btn btn-primary" disabled={busy || !rate.trim()}>{busy ? 'Saving…' : now ? 'Correct the rate' : 'Enter the rate'}</button>}
       </div>
     </form>
   );
@@ -294,7 +294,7 @@ function HowToPay({ text, canEdit, busy, onSave }: { text: string | null; canEdi
         <form className="stack" style={{ gap: 12 }} onSubmit={(e) => { e.preventDefault(); onSave(value.trim() || null); }}>
           <div className="field">
             <label htmlFor="cur-how">What clients see on a US dollar invoice</label>
-            <textarea id="cur-how" className="textarea" rows={4} maxLength={500} value={value} onChange={(e) => setValue(e.target.value)} placeholder={'Bank, branch and SWIFT code\nAccount name and number'} />
+            <textarea id="cur-how" className="input textarea" rows={4} maxLength={500} value={value} onChange={(e) => setValue(e.target.value)} placeholder={'Bank, branch and SWIFT code\nAccount name and number'} />
             <span className="hint">Check it twice: it tells clients where to send money. The audit log keeps every version.</span>
           </div>
           <div className="row" style={{ justifyContent: 'flex-end' }}><button className="btn btn-primary" disabled={busy || value.trim() === (text ?? '')}>Save</button></div>

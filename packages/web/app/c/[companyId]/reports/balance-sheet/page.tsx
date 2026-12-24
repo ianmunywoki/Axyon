@@ -103,7 +103,7 @@ function Section({ title, groups, total, totalLabel }: { title: string; groups: 
             <span />
           </button>
           {open[g.line] && g.accounts.map((a) => (
-            <div key={a.code} className="pl-line bs-account"><span><span className="mono muted">{a.code}</span> {a.name}{a.foreign && <span className="small muted figure"> · holds {formatMoney(a.foreign.amount, a.foreign.currency)}</span>}</span><span className="num muted">{amt(a.amount)}</span><span /></div>
+            <div key={a.code} className="pl-line bs-account"><span><span className="mono muted">{a.code}</span> {a.name}{a.foreign && <span className="small muted figure" style={{ display: 'block' }}>Holds {formatMoney(a.foreign.amount, a.foreign.currency)}</span>}</span><span className="num muted">{amt(a.amount)}</span><span /></div>
           ))}
         </div>
       ))}
