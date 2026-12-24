@@ -1586,7 +1586,7 @@ The full suite runs in CI on the pull request's head, with the race tests on Pos
 
 ## 2026-12-23 · SD-1 help desk tickets
 
-The first part of the Help desk (design, section 4). Migration 0044. On screen the module is "Help desk" and a ticket is a "request". Built first on `axyon/desk-tickets-pre`, then carried to `axyon/desk-tickets-2`, on W2-00 as reviewed (54920e5), and checked there line by line against section 4. What that check changed is under "The check against section 4".
+The first part of the Help desk (design, section 4). Migration 0044. On screen the module is "Help desk" and a ticket is a "request". Built first on `axyon/desk-tickets-pre`, then carried to `axyon/desk-tickets-2`, on W2-00 as reviewed (54920e5), checked there line by line against section 4, and moved to `axyon/desk-tickets` on main (755bb21) once W2-00 had merged. The click-through knows the new pages. What that check changed is under "The check against section 4".
 
 ### The plan (written before the code)
 
@@ -1680,7 +1680,7 @@ One independent security review of `7907378` (23 Dec 2026): Critical 0, High 0, 
 - **L6.** A removed message's words leave `ticket_messages` for `ticket_removed_words`, which no role of the app can read. They are kept as the record of what was removed. A closed request keeps its files, but for `desk:edit`.
 - **L7.** Characters that turn text round or hide in it are taken out by the API and refused by the database. The joiners that emoji and some scripts need stay. Typed text on the help desk's pages keeps its direction to itself.
 - **L8.** 20 replies and notes a minute for each person in a company, in the same limiter as uploads and reports.
-- **L1** (a right to make temporary tables, which `bootstrap.sql` takes away and nothing checks) is about the whole base and is fixed in its own change.
+- **L1** (a right to make temporary tables, which `bootstrap.sql` takes away and nothing checks) is about the whole base, not this part. Theo has it as a change of its own; it is not in this one.
 
 ### Different from the design, section 4
 
@@ -1690,9 +1690,9 @@ One independent security review of `7907378` (23 Dec 2026): Critical 0, High 0, 
 
 ### Tests
 
-New: `desk.test.ts` (20: every move allowed and refused, each refusal also as the app role with plain SQL, another company, the Employee's scope, notes searched for in every table and every other answer), `desk.race.test.ts` (4, real PostgreSQL only), the web's `desk.test.ts` (7). Extended: the access matrix, `upgrade-backfill.test.ts` (0044 adds exactly its own grants), `roles.test.ts` (the five `desk` grants and their duty pair), `sample-data.test.ts`, the web's access and attachments tests. In `w2-ground.test.ts`, tickets are no longer an example of a record that takes no files. The access matrix's set-up has 60 seconds instead of 10.
+New: `desk.test.ts` (23: every move allowed and refused, each refusal also as the app role with plain SQL, another company, the Employee's scope, notes searched for in every table and every other answer), `desk.race.test.ts` (4, real PostgreSQL only), the web's `desk.test.ts` (7). Extended: the access matrix, `upgrade-backfill.test.ts` (0044 adds exactly its own grants), `roles.test.ts` (the five `desk` grants and their duty pair), `sample-data.test.ts`, the web's access and attachments tests. In `w2-ground.test.ts`, tickets are no longer an example of a record that takes no files. The access matrix's set-up has 60 seconds instead of 10.
 
-Counts: 1,224 passed and 11 skipped now. Less the 27 tests and 4 race tests added here, that is 1,197 and 7 on W2-00's reviewed head (worked out, not run). The skipped are the race tests: all 11 passed on PostgreSQL 16. Typecheck, build and gitleaks pass.
+Counts: 1,227 passed and 11 skipped now. Less the 30 tests and 4 race tests added here, that is 1,197 and 7 on W2-00's reviewed head (worked out, not run). The skipped are the race tests: all 11 passed on PostgreSQL 16. Typecheck, build and gitleaks pass.
 
 ### For Ian
 
@@ -1711,10 +1711,8 @@ Counts: 1,224 passed and 11 skipped now. Less the 27 tests and 4 race tests adde
 
 ### Still to do
 
-- **Move onto main** once W2-00 has merged: `git cherry-pick`, run the checks again, open the pull request.
 - **The page gate** on `axyon/click-fixes-2`. When both are on main, `REFUSED` in `lib/access.ts` needs words for `helpDesk` and `newRequest` (its test says so). The list belongs in `SPEAKS_FOR_ITSELF`: it asks the API each time, so a request assigned since the app was opened still shows. The check in New request can then go.
 - **Home's news** (`services/events.ts`, same branch) lists events by area and grant. The help desk writes nothing to `activity_events`, and a test holds it to that. A part that starts to must register `desk` there with `desk:view`.
-- **The click-through** needs a line in `RECORDS` for `/help-desk/[requestId]`.
 - **Email and notices**, once W2-01 is on main with this part. Its helpers exist (`queueMessage`, `notify`) but not in this branch's base:
   - `ticket_received` when a request with a contact is raised, and `ticket_reply` when a reply is saved. The reply email carries that one reply's text and never the thread or a note.
   - In `0044`: `update message_kinds` so `ticket_received` needs `desk:create`. An assignee without `desk:create` also replies, so `ticket_reply` needs a rule that lets them queue it: agree it with W2-01.
