@@ -578,12 +578,16 @@ create or replace function stop_rules_of_leaver() returns trigger
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   kept text := coalesce(current_setting('app.rules', true), '');
+  was text := coalesce(current_setting('app.company_id', true), '');
   r uuid;
 begin
   perform set_config('app.rules', 'on', true);
+  -- A migration, or a job that looks after many companies, may have none set: the audit line needs its own.
+  perform set_config('app.company_id', old.company_id::text, true);
   for r in select x.id from automation_rules x where x.company_id = old.company_id and x.author_id = old.user_id and x.status = 'on' order by x.id loop
     perform rules_stop(old.company_id, r, 'AUTHOR_LEFT', null);
   end loop;
+  perform set_config('app.company_id', was, true);
   perform set_config('app.rules', kept, true);
   return null;
 end $$;
