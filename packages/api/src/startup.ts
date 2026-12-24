@@ -473,6 +473,31 @@ export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
   return problems;
 }
 
+/**
+ * Temporary tables. A session that can make one can put a table of its own in front of a real one
+ * (pg_temp is searched first for tables), and the database's guards read tables by name: the roles'
+ * grants, the approval limits. Several protections rest on the app's roles having no TEMP right, and
+ * only deploy/postgres/bootstrap.sql takes it away (PostgreSQL gives it to everyone by default). So
+ * the API, and the worker inside it, refuse to start while the login role or any role it switches to
+ * holds it. Apart from databaseRoleProblems so that the embedded test database, which can't revoke
+ * rights on a database, can test the rest.
+ */
+export async function temporaryTableProblems(sql: Queryable, roles: readonly string[] = ['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker']): Promise<string[]> {
+  const { rows } = await sql.query<{ rolname: string; db: string }>(
+    `select r.rolname, current_database() as db from pg_roles r
+      where (r.rolname = current_user or r.rolname = any($1::text[])) and has_database_privilege(r.oid, current_database(), 'TEMP')
+      order by 1`,
+    [roles],
+  );
+  if (!rows.length) return [];
+  const db = `"${rows[0]!.db.replace(/"/g, '""')}"`;
+  return [
+    `${rows.map((t) => t.rolname).join(', ')} may create temporary tables in this database, which would let a session put a table of its own in front of a real one ` +
+      `and get round the database’s rules. Take the right away, as deploy/postgres/bootstrap.sql does: REVOKE ALL ON DATABASE ${db} FROM PUBLIC; ` +
+      `(and REVOKE TEMPORARY ON DATABASE ${db} FROM any role named here that was given it directly).`,
+  ];
+}
+
 // ---------------------------------------------------------------- the schema
 
 export interface SchemaState {

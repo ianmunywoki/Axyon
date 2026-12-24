@@ -24,6 +24,7 @@ import {
   checkEnvironment,
   clientAddressWatch,
   databaseRoleProblems,
+  temporaryTableProblems,
   databaseTlsProblem,
   deploymentSettingsProblems,
   describeDatabaseUrl,
@@ -111,6 +112,38 @@ describe('migration files', () => {
   it('refuses badly named or doubly numbered files', () => {
     expect(() => loadMigrations([{ name: '9_x.sql', sql: '' }])).toThrow(/must look like/);
     expect(() => loadMigrations([{ name: '0009_a.sql', sql: '' }, { name: '0009_b.sql', sql: '' }])).toThrow(/share the number 0009/);
+  });
+
+  it('takes a lettered number between two plain ones, and nothing looser', () => {
+    // 0029a_ledger_guard.sql had to run after wave 1's 0029 and before wave 2's 0030 (docs/DECISIONS.md, 23 Dec 2026).
+    const between = loadMigrations([{ name: '0030_b.sql', sql: '' }, { name: '0029a_x.sql', sql: '' }, { name: '0029_a.sql', sql: '' }, { name: '0029b_y.sql', sql: '' }]);
+    expect(between.map((f) => f.name)).toEqual(['0029_a.sql', '0029a_x.sql', '0029b_y.sql', '0030_b.sql']);
+    expect(() => loadMigrations([{ name: '0029a_x.sql', sql: '' }, { name: '0029a_y.sql', sql: '' }])).toThrow(/share the number 0029a/);
+    for (const bad of ['0029A_x.sql', '0029ab_x.sql', '029a_x.sql', '0029a-x.sql', '0029a_.sql', '0029_x.SQL', 'a0029_x.sql']) {
+      expect(() => loadMigrations([{ name: bad, sql: '' }]), bad).toThrow(/must look like/);
+    }
+    // The files of this build are in the order the database must get them, and the plan agrees.
+    const names = loadMigrations().map((f) => f.name);
+    expect(names).toEqual([...names].sort());
+    expect(names.indexOf('0029a_ledger_guard.sql')).toBe(names.indexOf('0029_assets.sql') + 1);
+    const plan = planMigrations(loadMigrations(), loadMigrations().filter((f) => f.name <= '0029_assets.sql').map((f) => ({ name: f.name, checksum: f.checksum })));
+    expect(plan.pending[0]!.name).toBe('0029a_ledger_guard.sql');
+    expect(plan.outOfOrder).toEqual([]);
+    // 0030_w2_ground.sql, 0031_messages_out.sql and 0044_desk_tickets.sql merged first, so a database may hold
+    // them without 0029a: that one late arrival is allowed by name (MAY_FOLLOW), and planned to apply.
+    const known = loadMigrations().filter((f) => f.name < '0044a');
+    const upTo = (last: string) => known.filter((f) => f.name <= last && f.name !== '0029a_ledger_guard.sql').map((f) => ({ name: f.name, checksum: f.checksum }));
+    for (const last of ['0030_w2_ground.sql', '0031_messages_out.sql', '0044_desk_tickets.sql']) {
+      const plan2 = planMigrations(known, upTo(last));
+      expect([plan2.outOfOrder, plan2.pending[0]!.name], last).toEqual([[], '0029a_ledger_guard.sql']);
+      expect(planProblems(planMigrations(known.filter((f) => f.name <= last), upTo(last)), 'apply'), last).toEqual([]);
+    }
+    // After any other later number it is refused, like every out-of-order file, and so is any other lettered file.
+    const next = { name: '0045_next.sql', sql: '', checksum: 'a'.repeat(64) };
+    const late = planMigrations([...known, next], [...upTo('0044_desk_tickets.sql'), { name: next.name, checksum: next.checksum }]);
+    expect(late.outOfOrder).toEqual(['0029a_ledger_guard.sql']);
+    const other = { name: '0029b_other.sql', sql: '', checksum: 'b'.repeat(64) };
+    expect(planMigrations([...known, other], known.map((f) => ({ name: f.name, checksum: f.checksum }))).outOfOrder).toEqual(['0029b_other.sql']);
   });
 });
 
@@ -557,6 +590,18 @@ describe('the database role at start-up', () => {
 
   it('accepts the documented login role', async () => {
     expect(await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg)))).toEqual([]);
+  });
+
+  it('refuses to start while the app’s roles may create temporary tables, and says how to take the right away', async () => {
+    // The question, asked of the database: who holds TEMP here? The embedded database can't revoke rights on a
+    // database, so there everyone holds it (PostgreSQL's default), which is the case to refuse. The answer after
+    // bootstrap.sql's REVOKE is tested on PostgreSQL itself (startup-temp.race.test.ts).
+    const problems = await as(pg, 'axyon_api', () => temporaryTableProblems(query(pg)));
+    expect(problems).toEqual([expect.stringMatching(/^axyon_api, axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker may create temporary tables in this database.*REVOKE ALL ON DATABASE "\w+" FROM PUBLIC;/)]);
+    // What is done with the answer: nobody named, nothing to say; one role named, that role.
+    const answer = (rows: object[]) => ({ query: async () => ({ rows }) }) as never;
+    expect(await temporaryTableProblems(answer([]))).toEqual([]);
+    expect(await temporaryTableProblems(answer([{ rolname: 'axyon_worker', db: 'axyon' }]))).toEqual([expect.stringMatching(/^axyon_worker may create temporary tables.*REVOKE TEMPORARY ON DATABASE "axyon" FROM/)]);
   });
 
   it('refuses a superuser with one clear sentence', async () => {
