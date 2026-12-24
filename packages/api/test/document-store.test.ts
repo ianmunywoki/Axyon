@@ -341,9 +341,10 @@ describe('how long files are kept', () => {
   });
 
   it('stops a help desk message going while a file on it is kept', async () => {
-    const req = (await A.c.post(`${base}/desk/requests`, { subject: 'Printer is stuck', clientId: client })).body;
+    const req = (await A.c.post(`${base}/desk/requests`, { subject: 'Printer is stuck', clientId: client })).body.request;
     const msg = (await A.c.post(`${base}/desk/requests/${req.id}/messages`, { kind: 'note', body: 'See the photo' })).body;
     const id = msg.messageId as string;
+    expect(id, JSON.stringify(msg)).toBeTruthy();
     const f = await add(A, 'ticket_message', id);
     expect(f.direct).toBe(false);
     await A.c.put(`${base}/attachments/${f.id}/hold`, { on: true, reason: 'Claim' });

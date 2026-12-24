@@ -20,12 +20,26 @@ import { allows, type Can, PAGES, type PageKey, railItems, SEARCH_SOURCES, searc
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 const nowMs = Date.parse('2026-12-17T08:00:00Z');
+/** The app's clock: a minute later for each role, so the company's uploads a minute are never what refuses a request. */
+let clockMs = nowMs;
 /** An id that exists nowhere: an allowed request gets 404 or 400 for it, never 403. */
 const X = '00000000-0000-4000-8000-000000000000';
 let pg: PGlite;
 let app: FastifyInstance;
 /** The route each request of the coverage check reached, by the row number it carried. */
 const reached = new Map<string, string>();
+
+/**
+ * The same data in a fresh database. PGlite 0.3.7 never gives back the memory a statement used, and this
+ * table asks so much that it reaches the 2 GB a WebAssembly program may have. 0.3.16 does give it back
+ * (branch axyon/memory): this can go once that is in.
+ */
+async function freshDatabase() {
+  const data = await pg.dumpDataDir('none');
+  await pg.close();
+  pg = new PGlite({ loadDataDir: data });
+  await pg.waitReady;
+}
 
 class Client {
   cookie?: string;
@@ -82,7 +96,7 @@ const webCan = (r: Role): Can => (p) => (p === 'brand:edit' || p === 'roles:edit
 beforeAll(async () => {
   pg = new PGlite();
   for (const m of migrations()) await pg.exec(m.sql);
-  app = buildApp(defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { now: () => new Date(nowMs), passwordParams: FAST }));
+  app = buildApp(defaultDeps(pgliteDatabase({ transaction: (fn) => pg.transaction(fn as never) as never }), new SecretBox(randomBytes(32)), { now: () => new Date(clockMs), passwordParams: FAST }));
   // Which registered route a request reached, whatever it answered (onSend runs for refusals too).
   app.addHook('onSend', async (req) => {
     const row = req.headers['x-matrix-row'];
@@ -398,6 +412,8 @@ describe('the access matrix', () => {
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
     const wrong: string[] = [];
     for (const r of roles) {
+      clockMs += 61_000;
+      if (roles.indexOf(r) % 5 === 4) await freshDatabase();
       for (const [method, path, rule, body] of ROUTES) {
         const res = await r.c.req(method, `${base}${path}`, body);
         const allowed = expected(rule, r);
@@ -472,6 +488,7 @@ describe('the access matrix', () => {
 
   it('shows each page (and each rail item) to exactly the roles whose requests it can make', async () => {
     const wrong: string[] = [];
+    await freshDatabase();
     for (const r of roles) {
       const can = webCan(r);
       for (const key of Object.keys(PAGES) as PageKey[]) {
