@@ -93,6 +93,8 @@ async function connect(connectionString: string): Promise<pg.Client> {
   for (let attempt = 1; ; attempt++) {
     // A pg.Client can't be reused after a failed connect.
     const c = new pg.Client({ connectionString, application_name: check ? 'axyon-migrate-check' : 'axyon-migrate', connectionTimeoutMillis: 10_000 });
+    // What a migration has to say about the data it met (0030 counts clients it had to treat apart). Never notices, which are only noise.
+    c.on('notice', (n) => { if (n.severity === 'WARNING') console.warn(n.message); });
     try {
       await c.connect();
       return c;

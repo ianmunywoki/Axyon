@@ -6,6 +6,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { BackLink } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
+import { RecordFiles } from '@/components/RecordFiles';
 import { useCompany } from '@/components/Shell';
 import { withholdingTaxDueDate } from '@axyon/ledger';
 import { api, ApiError, type BillDetail } from '@/lib/api';
@@ -136,6 +137,8 @@ function BillView() {
           )}
         </aside>
       </div>
+
+      <RecordFiles companyId={companyId} on="bill" id={b.id} />
 
       {paying && <PayDialog bill={b} companyId={companyId} onClose={() => setPaying(false)} onPaid={(nb) => { setPaying(false); setData(nb); setNotice(`Payment recorded.${nb.wht ? ` ${formatMoney(nb.wht)} withholding tax is now owed to KRA, ${whtWhen(nb.payment?.date)}; issue the supplier a certificate on iTax.` : ''}`); }} />}
     </main>

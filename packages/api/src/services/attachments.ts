@@ -4,11 +4,12 @@ import type { Deps } from '../deps.js';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.js';
 import { audit } from './books.js';
 import { cleanName, identifyFile, type FileKind } from './filetype.js';
-import { assertCan, type Actor } from './permissions.js';
+import { assertCan, type Action, type Actor, type Module } from './permissions.js';
 import { isUuid } from './validate.js';
 
-// Files on tasks and their comments, on projects, and on CRM leads, deals and their notes: one shared
-// feature. Row-level security (migration 0020) checks the same rules again.
+// Files on tasks and their comments, on projects, on CRM leads, deals and their notes, and on clients,
+// invoices, quotes, bills and suppliers: one shared feature. Row-level security (migrations 0020 and
+// 0030) checks the same rules again.
 
 /** The largest file, in bytes. */
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -33,10 +34,28 @@ async function personDailyShare(sql: Sql): Promise<number> {
 }
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export type ParentType = 'project' | 'task' | 'lead' | 'deal';
-const PARENTS: readonly ParentType[] = ['project', 'task', 'lead', 'deal'];
-const COLUMN: Record<ParentType, string> = { project: 'project_id', task: 'task_id', lead: 'lead_id', deal: 'deal_id' };
-const LABEL: Record<ParentType, string> = { project: 'Project', task: 'Task', lead: 'Lead', deal: 'Deal' };
+export type ParentType = 'project' | 'task' | 'lead' | 'deal' | 'client' | 'invoice' | 'quote' | 'bill' | 'supplier';
+const COLUMN: Record<ParentType, string> = {
+  project: 'project_id', task: 'task_id', lead: 'lead_id', deal: 'deal_id',
+  client: 'client_id', invoice: 'invoice_id', quote: 'quote_id', bill: 'bill_id', supplier: 'supplier_id',
+};
+const LABEL: Record<ParentType, string> = {
+  project: 'Project', task: 'Task', lead: 'Lead', deal: 'Deal', client: 'Client', invoice: 'Invoice', quote: 'Quote', bill: 'Bill', supplier: 'Supplier',
+};
+const PARENTS = Object.keys(COLUMN) as ParentType[];
+/** What each record asks for before its files are seen, added to, or anyone's removed. A task's own rules are apart. */
+const RIGHTS: Record<Exclude<ParentType, 'task'>, { module: Module; add: Action }> = {
+  project: { module: 'projects', add: 'edit' },
+  lead: { module: 'crm', add: 'create' },
+  deal: { module: 'crm', add: 'create' },
+  client: { module: 'clients', add: 'edit' },
+  invoice: { module: 'invoices', add: 'create' },
+  quote: { module: 'invoices', add: 'create' },
+  bill: { module: 'bills', add: 'create' },
+  supplier: { module: 'bills', add: 'create' },
+};
+/** Files on these wait as drafts for a comment or note; every other record takes files directly. */
+const TAKES_DRAFTS: readonly ParentType[] = ['task', 'lead', 'deal'];
 
 const gb = (n: number) => `${Math.round(n / 1024 ** 3)} GB`;
 const mb = (n: number) => `${Math.round(n / 1024 ** 2)} MB`;
@@ -46,20 +65,24 @@ const mb = (n: number) => `${Math.round(n / 1024 ** 2)} MB`;
 interface Row {
   id: string; name: string; kind: FileKind; mime: string; size_bytes: number; width: number | null; height: number | null;
   draft: boolean; project_id: string | null; task_id: string | null; lead_id: string | null; deal_id: string | null;
+  client_id: string | null; invoice_id: string | null; quote_id: string | null; bill_id: string | null; supplier_id: string | null;
   comment_id: string | null; activity_id: string | null; uploaded_by: string; uploader: string; created_at: string;
   task_title: string | null; task_created_by: string | null; task_project_id: string | null; task_assignee_id: string | null;
   project_name: string | null; project_code: string | null;
   lead_name: string | null; deal_title: string | null; activity_subject: string | null; comment_body: string | null;
+  client_name: string | null; invoice_number: string | null; quote_number: string | null; bill_number: string | null; supplier_name: string | null;
 }
 
 const SELECT = `
   select a.id, a.name, a.kind, a.mime, a.size_bytes, a.width, a.height, a.draft, a.project_id, a.task_id, a.lead_id, a.deal_id,
+         a.client_id, a.invoice_id, a.quote_id, a.bill_id, a.supplier_id,
          a.comment_id, a.activity_id, a.uploaded_by, u.display_name as uploader,
          to_char(a.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as created_at,
          t.title as task_title, t.created_by as task_created_by, t.project_id as task_project_id, t.assignee_id as task_assignee_id,
          p.name as project_name, p.code as project_code,
          coalesce(l.company_name, l.person_name) as lead_name, d.title as deal_title, ac.subject as activity_subject,
-         left(c.body, 80) as comment_body
+         left(c.body, 80) as comment_body,
+         cl.name as client_name, i.number as invoice_number, q.number as quote_number, b.number as bill_number, s.name as supplier_name
     from attachments a
     join users u on u.id = a.uploaded_by
     left join tasks t on t.id = a.task_id
@@ -67,16 +90,24 @@ const SELECT = `
     left join crm_leads l on l.id = a.lead_id
     left join crm_deals d on d.id = a.deal_id
     left join crm_activities ac on ac.id = a.activity_id
-    left join task_comments c on c.id = a.comment_id`;
+    left join task_comments c on c.id = a.comment_id
+    left join clients cl on cl.id = a.client_id
+    left join invoices i on i.id = a.invoice_id
+    left join quotes q on q.id = a.quote_id
+    left join bills b on b.id = a.bill_id
+    left join suppliers s on s.id = a.supplier_id`;
+
+/** The kind of record a file hangs on. */
+const parentOf = (r: Pick<Row, 'project_id' | 'task_id' | 'lead_id' | 'deal_id' | 'client_id' | 'invoice_id' | 'quote_id' | 'bill_id' | 'supplier_id'>): ParentType | null =>
+  PARENTS.find((t) => (r as unknown as Record<string, string | null>)[COLUMN[t]]) ?? null;
 
 /** Whether this person edits the record a file hangs on (and so may remove anyone's file there). */
-function editsParent(actor: Actor, r: Pick<Row, 'project_id' | 'task_id' | 'lead_id' | 'deal_id' | 'task_created_by' | 'task_project_id' | 'task_assignee_id'>): boolean {
-  if (r.project_id) return actor.can('projects', 'edit');
-  if (r.task_id) {
-    return actor.can('projects', 'edit')
-      || (r.task_created_by === actor.userId && (actor.can('projects', 'create') || (r.task_project_id === null && r.task_assignee_id === actor.userId)));
-  }
-  return actor.can('crm', 'edit');
+function editsParent(actor: Actor, r: Row): boolean {
+  const type = parentOf(r);
+  if (!type) return false;
+  if (type !== 'task') return actor.can(RIGHTS[type].module, 'edit');
+  return actor.can('projects', 'edit')
+    || (r.task_created_by === actor.userId && (actor.can('projects', 'create') || (r.task_project_id === null && r.task_assignee_id === actor.userId)));
 }
 
 function from(r: Row) {
@@ -85,6 +116,11 @@ function from(r: Row) {
   if (r.activity_id) return { type: 'activity' as const, id: r.activity_id, leadId: r.lead_id, dealId: r.deal_id, label: r.activity_subject, on: r.deal_title ?? r.lead_name };
   if (r.deal_id) return { type: 'deal' as const, id: r.deal_id, label: r.deal_title };
   if (r.lead_id) return { type: 'lead' as const, id: r.lead_id, label: r.lead_name };
+  if (r.client_id) return { type: 'client' as const, id: r.client_id, label: r.client_name };
+  if (r.invoice_id) return { type: 'invoice' as const, id: r.invoice_id, label: r.invoice_number };
+  if (r.quote_id) return { type: 'quote' as const, id: r.quote_id, label: r.quote_number };
+  if (r.bill_id) return { type: 'bill' as const, id: r.bill_id, label: r.bill_number };
+  if (r.supplier_id) return { type: 'supplier' as const, id: r.supplier_id, label: r.supplier_name };
   return { type: 'project' as const, id: r.project_id, label: r.project_name };
 }
 
@@ -111,23 +147,26 @@ export type Attachment = ReturnType<ReturnType<typeof shape>>;
 /**
  * The record a file goes on, if this person can see it, and whether they may add files to it:
  * whoever may comment on it or edit it. A task: anyone who sees it (they may comment). A project:
- * projects:edit. A lead or deal: crm:create, the right to add a note to it. When `adding`, someone
- * without that right is refused before the record is even looked for.
+ * projects:edit. A lead or deal: crm:create, the right to add a note to it. A client: clients:edit. An
+ * invoice or quote: invoices:create. A bill or supplier: bills:create. When `adding`, someone without
+ * that right is refused before the record is even looked for.
  */
 async function parentFor(sql: Sql, actor: Actor, type: unknown, id: unknown, adding = false): Promise<{ type: ParentType; id: string; canAdd: boolean }> {
   if (typeof type !== 'string' || !(PARENTS as readonly string[]).includes(type)) {
-    throw badRequest('INVALID_PARENT', 'Say what the file is for: a project, task, lead or deal');
+    throw badRequest('INVALID_PARENT', 'Say what the file is for: a project, task, lead, deal, client, invoice, quote, bill or supplier');
   }
   const t = type as ParentType;
-  if (t === 'project') assertCan(actor, 'projects', 'view');
-  if (t === 'lead' || t === 'deal') assertCan(actor, 'crm', 'view');
-  if (adding && t === 'project' && !actor.can('projects', 'edit')) throw forbidden('Your role does not allow adding files to projects. Add them to a task instead.');
-  if (adding && (t === 'lead' || t === 'deal') && !actor.can('crm', 'create')) throw forbidden('Your role does not allow adding files here.');
+  const canAdd = t === 'task' || actor.can(RIGHTS[t].module, RIGHTS[t].add);
+  if (t !== 'task') assertCan(actor, RIGHTS[t].module, 'view');
+  if (adding && !canAdd) {
+    throw forbidden(t === 'project' ? 'Your role does not allow adding files to projects. Add them to a task instead.' : 'Your role does not allow adding files here.');
+  }
   if (!isUuid(id)) throw notFound(LABEL[t]);
-  const table = { project: 'projects', task: 'tasks', lead: 'crm_leads', deal: 'crm_deals' }[t];
+  const table = {
+    project: 'projects', task: 'tasks', lead: 'crm_leads', deal: 'crm_deals', client: 'clients', invoice: 'invoices', quote: 'quotes', bill: 'bills', supplier: 'suppliers',
+  }[t];
   const { rows } = await sql.query(`select 1 from ${table} where id = $1::uuid`, [id]);
   if (!rows[0]) throw notFound(LABEL[t]);
-  const canAdd = t === 'task' ? true : t === 'project' ? actor.can('projects', 'edit') : actor.can('crm', 'create');
   return { type: t, id, canAdd };
 }
 
@@ -160,10 +199,9 @@ export const tooLarge = () => new ApiError(413, 'FILE_TOO_LARGE', 'That file is 
 export async function uploadAttachment(sql: Sql, deps: Deps, actor: Actor, input: UploadInput) {
   const i = input ?? {};
   const parent = await parentFor(sql, actor, i.on, i.id, true);
-  if (!parent.canAdd) throw forbidden(parent.type === 'project' ? 'Your role does not allow adding files to projects. Add them to a task instead.' : 'Your role does not allow adding files here.');
   if (i.draft !== undefined && typeof i.draft !== 'boolean') throw badRequest('INVALID_FILE', 'Draft must be true or false');
   const draft = i.draft === true;
-  if (draft && parent.type === 'project') throw badRequest('INVALID_PARENT', 'Projects take files directly, not on comments');
+  if (draft && !TAKES_DRAFTS.includes(parent.type)) throw badRequest('INVALID_PARENT', `${LABEL[parent.type]}s take files directly, not on comments`);
   if (typeof i.name !== 'string' || !i.name.trim() || i.name.length > 255) throw badRequest('INVALID_FILE', 'Give the file a name (under 255 characters)');
 
   const buf = decodeFile(i.data);
@@ -249,19 +287,19 @@ export function fileIds(ids: unknown): string[] {
 
 /**
  * Every file on a record and what hangs under it: a project and its tasks and their comments; a task
- * and its comments; a deal and its notes; a lead, its notes, and its deals and theirs. Never the bytes.
+ * and its comments; a deal and its notes; a lead, its notes, and its deals and theirs. A client, invoice,
+ * quote, bill or supplier: its own files alone. Never the bytes.
  * `drafts` are this person's own files waiting for a comment or note on the record.
  */
 export async function listAttachments(sql: Sql, actor: Actor, q: { on?: unknown; id?: unknown }) {
   const parent = await parentFor(sql, actor, q.on, q.id);
-  const where = {
+  const nested: Partial<Record<ParentType, string>> = {
     project: `(a.project_id = $1::uuid or a.task_id in (select id from tasks where project_id = $1::uuid))`,
-    task: `a.task_id = $1::uuid`,
-    deal: `a.deal_id = $1::uuid`,
     lead: `(a.lead_id = $1::uuid or a.deal_id in (select id from crm_deals where lead_id = $1::uuid))`,
-  }[parent.type];
+  };
+  const where = nested[parent.type] ?? `a.${COLUMN[parent.type]} = $1::uuid`;
   const files = await rowsWhere(sql, actor, `${where} and not a.draft and a.deleted_at is null`, [parent.id]);
-  const drafts = parent.type === 'project' ? [] : await rowsWhere(sql, actor, `a.${COLUMN[parent.type]} = $1::uuid and a.draft and a.deleted_at is null and a.uploaded_by = $2::uuid`, [parent.id, actor.userId], MAX_FILES_PER_POST * 4);
+  const drafts = !TAKES_DRAFTS.includes(parent.type) ? [] : await rowsWhere(sql, actor, `a.${COLUMN[parent.type]} = $1::uuid and a.draft and a.deleted_at is null and a.uploaded_by = $2::uuid`, [parent.id, actor.userId], MAX_FILES_PER_POST * 4);
   return { files, drafts, canAdd: parent.canAdd, maxBytes: MAX_FILE_BYTES, maxPerPost: MAX_FILES_PER_POST };
 }
 
@@ -287,10 +325,11 @@ export async function readAttachment(sql: Sql, actor: Actor, id: string, inline:
   if (!file) throw notFound('File');
   // The same rule as the database's: the record's own permission, or the draft's owner.
   // A task's title is never empty, so a missing one means the task itself isn't visible to this person.
+  const f = file.from;
   const allowed = file.draft
     ? file.addedBy.id === actor.userId
-    : file.from.type === 'project' ? actor.can('projects', 'view')
-      : file.from.type === 'task' || file.from.type === 'comment' ? file.from.label !== null : actor.can('crm', 'view');
+    : f.type === 'task' || f.type === 'comment' ? f.label !== null
+      : actor.can(f.type === 'activity' ? 'crm' : RIGHTS[f.type].module, 'view');
   if (!allowed) throw notFound('File');
   const { rows } = await sql.query<{ b64: string }>(`select encode(bytes, 'base64') as b64 from attachment_blobs where attachment_id = $1::uuid`, [id]);
   if (!rows[0]) throw notFound('File');

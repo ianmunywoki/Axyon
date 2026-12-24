@@ -195,7 +195,7 @@ export const searchSources = (can: Can): SearchSource[] => SEARCH_ORDER.filter((
 const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'create' | 'edit' | 'approve' | 'export' | 'delete' | 'admin', string>> }> = {
   invoices: { area: 'Sales', actions: { view: 'See quotes, invoices and repeating invoices', create: 'Make quotes and invoices, and send them', edit: 'Credit invoices, record a client’s answer, and pause or end repeating invoices' } },
   payments: { area: 'Money in', actions: { view: 'See money received', create: 'Record payments from clients', edit: 'Reverse a payment recorded by mistake' } },
-  clients: { area: 'Clients', actions: { view: 'See clients', create: 'Add clients', edit: 'Change and archive clients' } },
+  clients: { area: 'Clients', actions: { view: 'See clients, their people and their files', create: 'Add clients and their people', edit: 'Change and archive clients and their people, and add files to clients' } },
   bills: { area: 'Spend', actions: { view: 'See bills and suppliers', create: 'Record bills and add suppliers', edit: 'Change suppliers', approve: 'Record paying a bill' } },
   pettycash: { area: 'Petty cash', actions: { view: 'See petty cash', create: 'Write vouchers, top up and count cash', edit: 'Change boxes and void vouchers', approve: 'Approve vouchers and counts someone else made', admin: 'Set the petty cash approval limit' } },
   claims: { area: 'Everyone’s claims', actions: { view: 'See everyone’s expense claims', approve: 'Approve and pay expense claims' } },

@@ -223,7 +223,16 @@ describe('sample data (npm run dev:seed)', () => {
     const { pg, owner, deps } = await database();
     const first = await seedSample(pg, deps);
     expect(first.kind).toBe('created');
-    expect(first.added).toHaveLength(13);
+    expect(first.added).toHaveLength(14);
+    // Two or three people at each of the twelve clients: one main contact, whose details are the client's, and what each gets.
+    const people = await one<{ n: number; mains: number; same: boolean }>(pg,
+      `select count(*)::int as n, (count(*) filter (where k.is_primary))::int as mains,
+              bool_and(not k.is_primary or (k.name, k.email, k.phone) is not distinct from (c.contact_name, c.email, c.phone)) as same
+         from client_contacts k join clients c on c.id = k.client_id
+        where k.company_id = $1 and c.id in (select client_id from client_contacts where not is_primary) group by c.id`,
+      (await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME])).rows[0]!.id);
+    expect(people).toHaveLength(12);
+    expect(people.every((p) => (p.n === 2 || p.n === 3) && p.mains === 1 && p.same)).toBe(true);
     expect(first.added.slice(-2)).toEqual([expect.stringMatching(/second bank account/), expect.stringMatching(/eight assets/)]);
     const { rows } = await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME]);
     const companyId = rows[0]!.id;
@@ -381,7 +390,7 @@ describe('sample data (npm run dev:seed)', () => {
     const { pg, owner, deps } = await database(false);
     const first = await seedSample(pg, deps, { goods: true });
     expect(first.kind).toBe('created');
-    expect(first.added).toHaveLength(14);
+    expect(first.added).toHaveLength(15);
     const companyId = (await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME])).rows[0]!.id;
     // No provider keys were saved, and money in still has its accounts and its payments.
     expect(await n(pg, `from payment_settings where company_id = $1`, companyId)).toBe(0);

@@ -12,6 +12,7 @@ import { EtimsCard } from '@/components/EtimsCard';
 import { ShareDialog } from '@/components/ShareDialog';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
 import { PaymentSheet, sheetInvoiceFrom, usePaystackOn } from '@/components/PaymentSheet';
+import { RecordFiles } from '@/components/RecordFiles';
 import { useCompany } from '@/components/Shell';
 import { StatusChip } from '@/components/StatusChip';
 import { type InvoiceDetail } from '@/lib/api';
@@ -201,6 +202,8 @@ function Invoice() {
             ))}
           </section>
         )}
+
+        <RecordFiles companyId={companyId} on="invoice" id={inv.id} />
 
         <section className="stack" style={{ gap: 10 }}>
           <h2 className="heading">Activity</h2>

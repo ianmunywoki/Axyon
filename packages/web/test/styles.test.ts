@@ -19,4 +19,11 @@ describe('shared styles', () => {
     const css = readFileSync(`${web}app/globals.css`, 'utf8');
     expect(css).toMatch(/\.segmented, \.sales-tabs \{ max-width: 100%; overflow-x: auto;/);
   });
+
+  it('a class that draws a shared surface is set in globals.css alone: no other file gives it another shape', () => {
+    // The People card on a client once took over `people-list`, the card Settings › People is drawn on.
+    const elsewhere = read('app', /\.css$/).filter((f) => f.file !== 'app/globals.css').flatMap(({ file, text }) =>
+      [...text.matchAll(/^\.(people-list|person|card|stat-strip|table-wrap|segmented|pl-line)(?= *\{)/gm)].map((m) => `${file} .${m[1]}`));
+    expect(elsewhere).toEqual([]);
+  });
 });

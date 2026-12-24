@@ -5,12 +5,15 @@ import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { ClientForm } from '@/components/ClientForm';
+import { ClientPeople } from '@/components/ClientPeople';
 import { BackLink, LinkedCard, LinkedRow } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
+import { RecordFiles } from '@/components/RecordFiles';
 import { useCompany } from '@/components/Shell';
 import { canOpen } from '@/lib/access';
 import { api, type ClientDetail } from '@/lib/api';
 import { type ClientConnections, forClient } from '@/lib/connections';
+import type { ContactList } from '@/lib/contacts';
 import { CHANNELS, countryName, QUOTE_STATUS, STATUS, termsLabel } from '@/lib/labels';
 import { formatDate, formatMoney, moneyDigits } from '@/lib/money';
 import { PROJECT_STATUS } from '@/lib/projects';
@@ -32,6 +35,7 @@ function ClientView() {
   const { data, error, reload } = useApi<ClientDetail>(`/v1/companies/${companyId}/clients/${clientId}`);
   // Everything joined to this client in the other modules, each part only if this person may see it.
   const linked = useApi<ClientConnections>(`/v1/companies/${companyId}/clients/${clientId}/connections`);
+  const people = useApi<ContactList>(`/v1/companies/${companyId}/clients/${clientId}/contacts`);
   const [editing, setEditing] = useState(false);
   const base = `/c/${companyId}`;
   const back = <BackLink fallback={{ href: `${base}/clients`, label: 'Clients' }} name={data?.client.name} />;
@@ -74,7 +78,7 @@ function ClientView() {
 
       {editing ? (
         <div className="card">
-          <ClientForm companyId={companyId} client={c} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); }} />
+          <ClientForm companyId={companyId} client={c} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); people.reload(); }} />
           {can('clients:edit') && (
             <div style={{ borderTop: '1px solid var(--line)', marginTop: 18, paddingTop: 14 }}>
               <button className="btn btn-ghost btn-sm" onClick={() => setArchived(!c.archived).then(() => setEditing(false))}>
@@ -120,6 +124,11 @@ function ClientView() {
           </section>
         </>
       )}
+
+      <ErrorNote message={people.error} />
+      {!people.error && <ClientPeople companyId={companyId} clientId={c.id} clientName={c.name} list={people.data} onChange={() => { people.reload(); reload(); }} />}
+
+      <RecordFiles companyId={companyId} on="client" id={c.id} />
 
       <ErrorNote message={linked.error} />
       {linked.data && <ClientLinks c={linked.data} clientId={c.id} name={c.name} base={base} />}

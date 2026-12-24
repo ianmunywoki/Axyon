@@ -10,6 +10,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ErrorNote } from '@/components/ErrorNote';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
 import { ShareDialog } from '@/components/ShareDialog';
+import { RecordFiles } from '@/components/RecordFiles';
 import { useCompany } from '@/components/Shell';
 import { StatusChip } from '@/components/StatusChip';
 import { api, ApiError, type InvoiceDetail, type QuoteDetail } from '@/lib/api';
@@ -130,6 +131,8 @@ function Quote() {
             </div>
           </Link>
         </section>
+
+        <RecordFiles companyId={companyId} on="quote" id={q.id} />
 
         <section className="stack" style={{ gap: 10 }}>
           <h2 className="heading">Activity</h2>
