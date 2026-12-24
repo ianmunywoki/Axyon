@@ -2071,3 +2071,9 @@ The browser test of 23 Dec 2026 (pull request 58, `docs/reviews/click-through-20
 - **Payment lines hidden from a company's own role** (invoices without Money in) are tested through the API, not clicked.
 - **Dark mode** by eye only on the pages whose colours changed. The rest were measured.
 - The independent review of Access 1.
+
+### Still to do
+
+- **The development server stops answering after about 7,400 requests.** Its memory grows by roughly a quarter of a megabyte a request, and at about 2.2 GB every request gets a 500 until it is restarted. `main` at 0f83575 does exactly the same, so this part did not cause it. It was measured only on the development database, which runs inside the API's own process. **Not known: whether the API grows the same way on PostgreSQL.** Check that before going live.
+- **A full click-through now passes that number.** The last roles of a long run then report hundreds of false findings. Until the cause is fixed, the harness should restart the API part-way.
+
