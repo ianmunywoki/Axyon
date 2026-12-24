@@ -6,6 +6,7 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { PaymentSheet, usePaystackOn, type SheetInvoice } from '@/components/PaymentSheet';
+import { PaystackLine } from '@/components/PaystackLine';
 import { SalesTabs } from '@/components/SalesTabs';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
@@ -120,6 +121,8 @@ function MoneyIn() {
           </>
         ) : ' '}
       </p>
+
+      <PaystackLine companyId={companyId} today={today} />
 
       {canRecord && (
         <section className="card arrived" aria-labelledby="arrived-h">

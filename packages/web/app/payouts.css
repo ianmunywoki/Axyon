@@ -1,0 +1,27 @@
+/* Paystack payouts (Gate 2, G2-04): the picture, the notices, and the sheet that records one by hand.
+   Owned by app/c/[companyId]/money-in/payouts, components/viz/Payouts.tsx, PayoutSheet.tsx and
+   PaystackLine.tsx. One hue: solid is done, hollow is not yet. Colour is for status only. */
+
+.po { contain: inline-size; }
+.po-svg { touch-action: pan-y; }
+.po-svg text { font-size: 11px; fill: var(--ink-muted); }
+.po-solid { fill: var(--axis); }
+.po-base { stroke: var(--line-strong); stroke-width: 1; shape-rendering: crispEdges; }
+.po-key { display: inline-flex; align-items: center; gap: 6px; }
+
+.po-notes { display: grid; gap: 8px; }
+.po-note { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--ink-soft); }
+.po-note svg { flex: none; margin-top: 3px; }
+.po-note b { color: var(--ink); font-weight: 600; }
+.po-note .po-next { display: block; }
+
+/* A payout that waits says why under its own row, the full width of the table. */
+.table .po-why td { padding-top: 0; border-top: 0; white-space: normal; color: var(--ink-soft); }
+.table tr:has(+ .po-why) td { border-bottom: 0; }
+
+/* The payments to choose from in the sheet: a list that scrolls by itself, never the sheet sideways. */
+.po-pick { display: grid; gap: 2px; max-height: 260px; overflow-y: auto; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--line); border-radius: 14px; }
+.po-pick label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; cursor: pointer; font-size: 14px; }
+.po-pick label:hover { background: var(--surface); }
+.po-pick label:has(input:disabled) { cursor: default; color: var(--ink-muted); }
+.po-pick .po-pick-end { text-align: right; }

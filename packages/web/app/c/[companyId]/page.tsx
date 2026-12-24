@@ -87,6 +87,27 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/invoices`,
       });
     }
+    if (a.kind === 'payment_disputed') {
+      const by = a.dueAt ? new Date(a.dueAt).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' }) : null;
+      out.push({
+        id: 'payment_disputed',
+        tone: 'critical',
+        title: a.count === 1 ? 'A client’s bank is disputing a payment' : `${words[a.count!] ?? a.count} payments are being disputed`,
+        detail: `KES ${amount(a.amount)} paid through Paystack · ${by ? `answer in Paystack by ${by}` : 'answer in Paystack today'}`,
+        verb: 'See it',
+        href: `${base}/money-in/payouts`,
+      });
+    }
+    if (a.kind === 'settlement_held') {
+      out.push({
+        id: 'settlement_held',
+        tone: 'warning',
+        title: `${words[a.count!] ?? a.count} Paystack payout${a.count === 1 ? '' : 's'} to look at`,
+        detail: `${a.amount > 0 ? `KES ${amount(a.amount)} ` : ''}paid out but not in the books, because something doesn’t agree`,
+        verb: 'See why',
+        href: `${base}/money-in/payouts`,
+      });
+    }
     if (a.kind === 'bills_due') {
       out.push({
         id: 'bills_due',
