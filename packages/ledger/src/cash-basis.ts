@@ -8,7 +8,8 @@ import type { Dimensions, PostedEntry, PostedLine } from './types.js';
 //   Every entry that moves money is explained by what it settles. Settling a document (an invoice, a
 //   bill, a pay run) counts its income and cost lines in the proportion settled, each at most once.
 //   Money that names no document counts by its own income and cost lines. What is left is money that
-//   can't be traced: one figure, apart, in no income or cost.
+//   can't be traced: what came in and what went out, apart, in no income or cost, and never one less
+//   the other. Money paid for stock is known, and apart too: nothing links it to the goods sold.
 //
 // It is worked out as where things stand at the end of a day, from the whole ledger up to that day. A
 // period is the end of its last day less the end of the day before it, so periods always add up,
@@ -28,14 +29,16 @@ const PAYROLL: ReadonlySet<string> = new Set([
   ACCOUNTS.netSalariesPayable, ACCOUNTS.payePayable, ACCOUNTS.nssfPayable, ACCOUNTS.pensionSchemePayable, ACCOUNTS.shifPayable,
   ACCOUNTS.housingLevyPayable, ACCOUNTS.nitaPayable, ACCOUNTS.helbPayable, ACCOUNTS.accruedExpenses, ACCOUNTS.staffAdvances,
 ]);
+/** Goods: held, and received before their bill. */
+const STOCK: ReadonlySet<string> = new Set([ACCOUNTS.inventory, ACCOUNTS.goodsReceivedNotInvoiced]);
 /**
  * Accounts that stand for an income or a cost to come, or gone by, elsewhere: money that meets one of
- * them can be explained only by the document behind it. (1110 unbilled, 1130 prepaid, 1200 goods, 2005
- * goods not billed, 2010 accrued, 2020 unearned.) Everything else money can meet, such as loans, owners'
+ * them can be explained only by the document behind it. (1110 unbilled, 1130 prepaid, 2010 accrued,
+ * 2020 unearned; and stock, below, which has its own line.) Everything else money can meet, such as loans, owners'
  * money, assets, tax and advances to staff, is never income or cost.
  */
 const NEEDS_DOCUMENT: ReadonlySet<string> = new Set([
-  ACCOUNTS.receivables, '1110', '1130', ACCOUNTS.inventory, ACCOUNTS.payables, ACCOUNTS.goodsReceivedNotInvoiced, '2020', ACCOUNTS.unidentifiedReceipts,
+  ACCOUNTS.receivables, '1110', '1130', ACCOUNTS.payables, '2020', ...STOCK, ACCOUNTS.unidentifiedReceipts,
   ...[...PAYROLL].filter((c) => c !== ACCOUNTS.staffAdvances),
 ]);
 /** Income and cost accounts that no money ever stands behind: depreciation, bad debts, unrealised exchange, gains and losses on assets. */
@@ -57,10 +60,22 @@ export interface CashLine {
   /** Debits less credits: a cost is above zero, income below. */
   net: Minor;
 }
+/**
+ * Money that can't be traced: one entry, or what goes beyond one document. `side` is which way the money
+ * went and stays so: taken back later, the amount goes below zero on the same side.
+ */
+export interface Untraced {
+  key: string;
+  side: 'in' | 'out';
+  amount: Minor;
+  /** The entry, or the latest payment on the document. */
+  entry: PostedEntry;
+}
 export interface CashPosition {
   lines: CashLine[];
-  /** Money that can't be traced, by the account it met: debits less credits, so money out is above zero. */
-  untraced: Map<string, Minor>;
+  untraced: Untraced[];
+  /** Money paid for stock, less any paid back. */
+  stock: Minor;
 }
 
 const net = (l: PostedLine) => l.debit - l.credit;
@@ -114,6 +129,8 @@ interface Group {
   credits: Weighted[];
   /** How much of it money, tax withheld or a client's credit has settled. */
   settled: Minor;
+  /** The latest payment on it. */
+  last?: PostedEntry;
 }
 
 /** Where the cash basis stands at the end of `asOf`: everything counted so far, and everything that can't be traced. */
@@ -141,14 +158,31 @@ export function cashPosition(ledger: Ledger, asOf: string, cashAccounts?: Readon
     return g;
   };
   const lines: CashLine[] = [];
-  const untraced = new Map<string, Minor>();
-  const addUntraced = (code: string, amount: Minor) => { if (amount) untraced.set(code, (untraced.get(code) ?? 0) + amount); };
-  /** Count what is income or cost; what stands for one elsewhere can't be traced; the rest is neither. */
-  const count = (of: string, amounts: Amount[]) => {
+  const untraced = new Map<string, Untraced>();
+  let stock = 0;
+  /** `amount`: debits less credits, so money out is above zero. */
+  const addUntraced = (of: string, side: 'in' | 'out', amount: Minor, entry: PostedEntry | undefined) => {
+    if (!amount || !entry) return;
+    const key = `${of} ${side}`;
+    const u = untraced.get(key) ?? { key, side, amount: 0, entry };
+    u.amount += side === 'out' ? amount : -amount;
+    untraced.set(key, u);
+  };
+  /** Count what is income or cost, and stock apart; what stands for one elsewhere can't be traced; the rest is neither. */
+  const count = (of: string, amounts: Amount[], entry: PostedEntry | undefined, side: (a: Amount) => 'in' | 'out') => {
     for (const a of amounts) {
       if (counts(a.account)) lines.push({ of, account: a.account, dimensions: a.dimensions, net: a.net });
-      else if (NEEDS_DOCUMENT.has(a.account)) addUntraced(a.account, a.net);
+      else if (STOCK.has(a.account)) stock += a.net;
+      else if (NEEDS_DOCUMENT.has(a.account)) addUntraced(of, side(a), a.net, entry);
     }
+  };
+  /** Which way an entry's own untraced money went. Money identified later comes off what came in. */
+  const sideOf = (entry: PostedEntry) => {
+    const cash = entry.lines.some((l) => isCash(l.account));
+    const debits = new Map<string, Minor>();
+    for (const l of entry.lines) debits.set(l.account, (debits.get(l.account) ?? 0) + net(l));
+    const unidentified = !cash && debits.has(ACCOUNTS.unidentifiedReceipts);
+    return (a: Amount) => (unidentified || (debits.get(a.account) ?? 0) < 0 ? 'in' as const : 'out' as const);
   };
 
   for (const entry of ledger.journal) {
@@ -167,7 +201,7 @@ export function cashPosition(ledger: Ledger, asOf: string, cashAccounts?: Readon
     const credit = type === 'credit_note' ? documents.get(id)! : null;
     const target = credit ?? doc;
     if (!target) {
-      count(id, ownLines(entry, weight, isCash, () => false));
+      count(id, ownLines(entry, weight, isCash, () => false), entry, sideOf(entry));
       continue;
     }
     const g = group(target);
@@ -189,7 +223,8 @@ export function cashPosition(ledger: Ledger, asOf: string, cashAccounts?: Readon
       continue;
     }
     g.settled += g.kind === 'invoice' || g.kind === 'opening' ? -moved : moved;
-    count(id, ownLines(entry, weight, isCash, own));
+    if (!g.last || g.last.date <= entry.date) g.last = entry;
+    count(id, ownLines(entry, weight, isCash, own), entry, sideOf(entry));
   }
 
   for (const [of, g] of groups) {
@@ -216,12 +251,13 @@ export function cashPosition(ledger: Ledger, asOf: string, cashAccounts?: Readon
       ...share(merge([...g.says, ...g.credits], paper), kept, asked),
       ...share(merge(g.credits, paper).map((a) => ({ ...a, net: -a.net })), owedBack, credited),
     ];
-    count(of, counted);
+    count(of, counted, g.last, () => (side > 0 ? 'in' : 'out'));
     // More than the document, or less than nothing.
     const beyond = settled - kept - owedBack;
-    addUntraced(g.kind === 'invoice' ? ACCOUNTS.receivables : g.kind === 'bill' ? ACCOUNTS.payables : ACCOUNTS.netSalariesPayable, -side * beyond);
+const over = side * beyond > 0 ? 'in' : 'out';
+    addUntraced(`${of} beyond`, over, -side * beyond, g.last);
   }
-  return { lines, untraced };
+  return { lines, untraced: [...untraced.values()].filter((u) => u.amount !== 0), stock };
 }
 
 /** The accounts a kind of document is owed through. */
@@ -255,15 +291,40 @@ function ownLines(entry: PostedEntry, weight: number, isCash: (code: string) => 
 /** The day before, as YYYY-MM-DD. */
 const dayBefore = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
 
+export interface CashPeriod {
+  lines: CashLine[];
+  /** Money that can't be traced, each way, with the entries behind it. Never one less the other. */
+  untraced: { in: Minor; out: Minor; entries: Untraced[] };
+  /** Paid for stock, less any paid back. */
+  stock: Minor;
+  /** All the money that came in from outside: what the untraced is measured against. */
+  moneyIn: Minor;
+}
+
 /** What a period adds: where it ends less where it began. */
-export function cashPeriod(ledger: Ledger, from: string, to: string, cashAccounts?: ReadonlySet<string>): { lines: CashLine[]; untraced: { in: Minor; out: Minor } } {
+export function cashPeriod(ledger: Ledger, from: string, to: string, cashAccounts?: ReadonlySet<string>): CashPeriod {
   const [start, end] = [cashPosition(ledger, dayBefore(from), cashAccounts), cashPosition(ledger, to, cashAccounts)];
   const lines = [...end.lines, ...start.lines.map((l) => ({ ...l, net: -l.net }))];
-  const untraced = { in: 0, out: 0 };
-  for (const code of new Set([...end.untraced.keys(), ...start.untraced.keys()])) {
-    const v = (end.untraced.get(code) ?? 0) - (start.untraced.get(code) ?? 0);
-    if (v > 0) untraced.out += v;
-    else untraced.in -= v;
+  const entries = new Map(end.untraced.map((u) => [u.key, { ...u }]));
+  for (const u of start.untraced) {
+    const e = entries.get(u.key);
+    if (e) e.amount -= u.amount;
+    else entries.set(u.key, { ...u, amount: -u.amount });
   }
-  return { lines, untraced };
+  const untraced = { in: 0, out: 0, entries: [...entries.values()].filter((u) => u.amount !== 0).sort((a, b) => (a.entry.date < b.entry.date ? -1 : a.entry.date > b.entry.date ? 1 : a.entry.seq - b.entry.seq)) };
+  for (const u of untraced.entries) untraced[u.side] += u.amount;
+
+  const undone = new Map<string, string>();
+  for (const e of ledger.journal) if (e.reversalOf) undone.set(e.reversalOf, e.date);
+  let moneyIn = 0;
+  for (const e of ledger.journal) {
+    if (e.date < from || e.date > to || e.reversalOf || e.source.type === 'opening' || (undone.get(e.id) ?? '9999') <= to) continue;
+    moneyIn += Math.max(0, e.lines.reduce((a, l) => a + (CASH_ACCOUNTS.has(l.account) || cashAccounts?.has(l.account) ? net(l) : 0), 0));
+  }
+  return { lines, untraced, stock: end.stock - start.stock, moneyIn };
+}
+
+/** Has the company held, bought or sold stock by this day? Then the cash basis has a cost missing: that of its goods. */
+export function hasStock(ledger: Ledger, asOf: string): boolean {
+  return ledger.journal.some((e) => e.date <= asOf && (e.source.type === 'stock' || e.lines.some((l) => STOCK.has(l.account) || l.account === ACCOUNTS.costOfGoodsSold)));
 }

@@ -1,5 +1,5 @@
 import type { Ledger } from './ledger.js';
-import { cashPeriod } from './cash-basis.js';
+import { cashPeriod, type CashPeriod } from './cash-basis.js';
 import type { Minor } from './money.js';
 import type { Account, DimensionKey, Dimensions } from './types.js';
 
@@ -54,11 +54,8 @@ export interface ProfitAndLoss {
   tax: Minor;
   profitAfterTax: Minor;
   byAccount: Map<string, Minor>;
-  /**
-   * Cash basis only: money in and out that can't be traced to an income or a cost. In no figure above,
-   * and for the whole company, whatever the filter.
-   */
-  untraced: { in: Minor; out: Minor };
+  /** Cash basis only: what is known and in no figure above. For the whole company, whatever the filter. */
+  apart: Pick<CashPeriod, 'untraced' | 'stock' | 'moneyIn'> | null;
 }
 
 /**
@@ -69,11 +66,11 @@ export interface ProfitAndLoss {
  */
 export function profitAndLoss(
   ledger: Ledger,
-  options: { from: string; to: string; basis?: Basis; filter?: Partial<Record<DimensionKey, string>>; cashAccounts?: ReadonlySet<string>; /** Worked out once for several filters. */ period?: ReturnType<typeof cashPeriod> },
+  options: { from: string; to: string; basis?: Basis; filter?: Partial<Record<DimensionKey, string>>; cashAccounts?: ReadonlySet<string>; /** Worked out once for several filters. */ period?: CashPeriod },
 ): ProfitAndLoss {
   const basis = options.basis ?? 'accrual';
   const byAccount = new Map<string, Minor>();
-  let untraced = { in: 0, out: 0 };
+  let apart: ProfitAndLoss['apart'] = null;
   const add = (line: { account: string; dimensions: Dimensions }, net: Minor) => {
     if (options.filter) {
       for (const [k, v] of Object.entries(options.filter) as [DimensionKey, string][]) {
@@ -93,7 +90,7 @@ export function profitAndLoss(
   } else {
     const period = options.period ?? cashPeriod(ledger, options.from, options.to, options.cashAccounts);
     for (const line of period.lines) add(line, line.net);
-    untraced = period.untraced;
+    apart = { untraced: period.untraced, stock: period.stock, moneyIn: period.moneyIn };
     for (const [code, amount] of byAccount) if (amount === 0) byAccount.delete(code);
   }
 
@@ -123,7 +120,7 @@ export function profitAndLoss(
     tax,
     profitAfterTax: profitBeforeTax - tax,
     byAccount,
-    untraced,
+    apart,
   };
 }
 

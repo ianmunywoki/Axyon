@@ -1,4 +1,4 @@
-import { Ledger, LedgerError, whtCertificateEntry, plSection, profitAndLoss, profitabilityBy, type Account, type Basis, type SourceType } from '@axyon/ledger';
+import { ACCOUNTS, hasStock, Ledger, LedgerError, whtCertificateEntry, plSection, profitAndLoss, profitabilityBy, type Account, type Basis, type CashPeriod, type SourceType } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
@@ -369,11 +369,35 @@ export async function profitAndLossReport(sql: Sql, deps: Deps, actor: Actor, op
     profitAfterTax: p.profitAfterTax,
   });
   const byDivision = division ? [] : profitabilityBy(ledger, 'division', { from, to, basis, cashAccounts: cash }).filter((d) => d.revenue || d.directCost);
-  // Money that can't be traced to an income or a cost: on its own, in no total, for the whole company.
-  const then = before?.untraced;
-  const untraced = now.untraced.in || now.untraced.out || then?.in || then?.out ? { ...now.untraced, compare: then ?? null } : null;
-  return { from, to, basis, division, compare, sections, untraced, totals: pick(now), compareTotals: before ? pick(before) : null, byDivision };
+  return { from, to, basis, division, compare, sections, cash: now.apart ? cashSide(ledger, now.apart, before?.apart ?? null, from, to) : null, totals: pick(now), compareTotals: before ? pick(before) : null, byDivision };
 }
+
+/** Untraced money over this part of all the money in is worth a warning by the result. */
+const UNTRACED_WORTH_SAYING = 0.01;
+/** The entries shown behind each untraced figure. The rest are counted, and said to be left out. */
+const UNTRACED_SHOWN = 200;
+
+/** What the cash basis knows and keeps out of its result, for the whole company whatever division is chosen. */
+function cashSide(ledger: Ledger, now: CashApart, before: CashApart | null, from: string, to: string) {
+  const way = (side: 'in' | 'out') => {
+    const entries = now.untraced.entries.filter((u) => u.side === side);
+    return {
+      amount: now.untraced[side], compare: before ? before.untraced[side] : null, count: entries.length,
+      entries: entries.slice(0, UNTRACED_SHOWN).map((u) => ({ date: u.entry.date, memo: u.entry.memo, source: u.entry.source.type, amount: u.amount })),
+    };
+  };
+  const [cameIn, wentOut] = [way('in'), way('out')];
+  const largest = Math.max(Math.abs(cameIn.amount), Math.abs(wentOut.amount));
+  return {
+    moneyIn: now.moneyIn,
+    untraced: cameIn.count || wentOut.count || cameIn.compare || wentOut.compare ? { in: cameIn, out: wentOut, large: largest > now.moneyIn * UNTRACED_WORTH_SAYING } : null,
+    // A company with goods: the result has no cost of goods in it, so it is never called profit.
+    goods: hasStock(ledger, to)
+      ? { costOfGoodsSold: profitAndLoss(ledger, { from, to }).byAccount.get(ACCOUNTS.costOfGoodsSold) ?? 0, paidForStock: now.stock, comparePaid: before ? before.stock : null }
+      : null,
+  };
+}
+type CashApart = Pick<CashPeriod, 'untraced' | 'stock' | 'moneyIn'>;
 
 // --------------------------------------------------------- aged receivables
 

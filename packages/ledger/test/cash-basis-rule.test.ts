@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cashPeriod, cashPosition } from '../src/cash-basis.js';
+import { cashPeriod, cashPosition, hasStock } from '../src/cash-basis.js';
 import { KENYA_SERVICES_CHART } from '../src/chart/kenya-services.js';
 import { Ledger } from '../src/ledger.js';
 import { pettyCashTopUpEntry, pettyCashVoucherEntry } from '../src/petty-cash.js';
@@ -34,7 +34,8 @@ const receive = (l: Ledger, date: string, amount: number, id = 'i1') => move(l, 
 const note = (l: Ledger, date: string, lines: Line[], id = 'cn1', invoiceId = 'i1') => l.post(creditNoteEntry({ id, number: id, date, client: 'C1', invoiceId, lines, preparedBy: 'u1' }));
 const refund = (l: Ledger, date: string, amount: number, names?: string) => move(l, date, '1100', '1010', amount, names, 'refund');
 const cash = (l: Ledger, p: P = ALL) => Object.fromEntries([...profitAndLoss(l, { ...p, basis: 'cash' }).byAccount].sort().map(([k, v]) => [k, v / 100]));
-const loose = (l: Ledger, p: P = ALL) => { const u = profitAndLoss(l, { ...p, basis: 'cash' }).untraced; return { in: u.in / 100, out: u.out / 100 }; };
+const loose = (l: Ledger, p: P = ALL) => { const u = profitAndLoss(l, { ...p, basis: 'cash' }).apart!.untraced; return { in: u.in / 100, out: u.out / 100 }; };
+const stock = (l: Ledger, p: P = ALL) => profitAndLoss(l, { ...p, basis: 'cash' }).apart!.stock / 100;
 const NOTHING = { in: 0, out: 0 };
 
 describe('the reviewer’s cases', () => {
@@ -83,12 +84,16 @@ describe('the reviewer’s cases', () => {
     expect([cash(l), loose(l)]).toEqual([{}, { in: 0, out: 8_000 }]);
   });
 
-  it('M2: a mistaken journal put right by the opposite journal leaves nothing', () => {
+  it('M2 and M3: a mistaken journal put right by the opposite journal shows both ways, never one less the other; a reversal leaves nothing', () => {
     const l = book();
     move(l, '2026-12-01', '1100', '1010', 9_000);
     expect(loose(l)).toEqual({ in: 0, out: 9_000 });
     move(l, '2026-12-02', '1010', '1100', 9_000);
-    expect(loose(l)).toEqual(NOTHING);
+    expect(loose(l)).toEqual({ in: 9_000, out: 9_000 });
+    const m = book();
+    const wrong = move(m, '2026-11-30', '1100', '1010', 9_000);
+    m.reverse(wrong.id, { date: '2026-12-02', by: 'u1', reason: 'Mistake' });
+    expect([loose(m), loose(m, NOV), loose(m, DEC)]).toEqual([NOTHING, { in: 0, out: 9_000 }, { in: 0, out: -9_000 }]);
   });
 
   it('L1: shares add up to the cent', () => {
@@ -229,7 +234,38 @@ describe('money that names no document', () => {
     move(l, '2026-11-08', '1200', '1010', 30_000);
     move(l, '2026-11-08', '1130', '1010', 12_000);
     move(l, '2026-11-30', '5050', '1200', 20_000, undefined, 'stock');
-    expect([cash(l), loose(l)]).toEqual([{}, { in: 0, out: 42_000 }]);
+    expect([cash(l), loose(l), stock(l)]).toEqual([{}, { in: 0, out: 12_000 }, 30_000]);
+  });
+
+  it('H3: goods bought one month and sold the next: no cost in the result, what was paid for stock apart, and the company known to hold stock', () => {
+    const l = book();
+    expect(hasStock(l, '2026-12-31')).toBe(false);
+    const bill = { id: 'b9', date: '2026-10-05', supplier: 'S', supplierPin: 'P051234567B', etimsInvoiceNumber: 'K', supplierResident: true, wht: 'none' as const, preparedBy: 'u1', lines: [{ description: 'Goods', net: kes(600_000), vat: 'standard' as const, expenseAccount: '2005' }, { description: 'Delivery', net: kes(10_000), vat: 'standard' as const, expenseAccount: '6400' }] };
+    move(l, '2026-10-04', '1200', '2005', 600_000, undefined, 'stock');
+    l.post(billEntry(bill).entry);
+    expect(stock(l)).toBe(0);
+    move(l, '2026-10-20', '2000', '1010', 353_800, 'b9', 'bill_payment');
+    // Half paid: half of the goods and half of the delivery.
+    expect([cash(l), stock(l)]).toEqual([{ '6400': 5_000 }, 300_000]);
+    move(l, '2026-11-02', '2000', '1010', 353_800, 'b9', 'bill_payment');
+    invoice(l, [line('4050', 1_000_000)], 'i9', '2026-11-05');
+    move(l, '2026-11-05', '5050', '1200', 600_000, undefined, 'stock');
+    receive(l, '2026-11-20', 1_160_000, 'i9');
+    expect([cash(l, NOV), stock(l, NOV), loose(l)]).toEqual([{ '4050': 1_000_000, '6400': 5_000 }, 300_000, NOTHING]);
+    expect([hasStock(l, '2026-10-03'), hasStock(l, '2026-10-04'), hasStock(l, '2027-01-31')]).toEqual([false, true, true]);
+  });
+
+  it('lists the entries behind each untraced figure, and they add up to it', () => {
+    const l = book();
+    invoice(l, [line('4010', 100)]);
+    receive(l, '2026-11-10', 116);
+    refund(l, '2026-11-11', 126, 'i1');
+    move(l, '2026-11-12', '2000', '1010', 40);
+    move(l, '2026-11-13', '1010', '1100', 25);
+    move(l, '2026-11-14', '1010', '2300', 1_000);
+    const p = cashPeriod(l, NOV.from, NOV.to);
+    expect(p.untraced.entries.map((u) => [u.side, u.amount / 100, u.entry.date])).toEqual([['out', 10, '2026-11-11'], ['out', 40, '2026-11-12'], ['in', 25, '2026-11-13']]);
+    expect([p.untraced.in / 100, p.untraced.out / 100, p.moneyIn / 100]).toEqual([25, 50, 1_141]);
   });
 
   it('a credit given to a client is not the company’s until it is used', () => {
@@ -256,5 +292,5 @@ it('gives the same figures however the days are cut, and never moves accrual', (
   for (const x of cashPosition(l, '2026-12-31').lines) whole.set(x.account, (whole.get(x.account) ?? 0) + x.net);
   expect([...cut].sort()).toEqual([...whole].sort());
   expect(profitAndLoss(l, ALL).revenue).toBe(kes(100));
-  expect(profitAndLoss(l, ALL).untraced).toEqual(NOTHING);
+  expect(profitAndLoss(l, ALL).apart).toBeNull();
 });

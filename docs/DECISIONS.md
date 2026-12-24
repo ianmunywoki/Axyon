@@ -2059,7 +2059,7 @@ The first build traced refunds case by case, and an independent review of `61645
 7. A client's overpayment, or a credit given to them, is theirs: not income until it is used on an invoice.
 8. Petty cash, expense claims, bank charges and journals that move money count by their own income and cost lines. A part left owing in the same journal waits.
 9. Opening balances, owners' money, loans, assets (and gains or losses on them), tax paid to KRA, VAT and moves between the company's own accounts are never income or cost. Nor are depreciation, bad debts and unpaid items.
-10. Money that can't be traced to an income or a cost goes on one line under the profit, "Money that can't be traced", and never into a named category.
+10. Money that can't be traced to an income or a cost is shown under the result as what came in and what went out, never one less the other and never in a named category. Money paid for stock has a line of its own there.
 
 **How it is worked out**: where everything stands at the end of a day, from the whole ledger. A period is its last day less the day before it began, so periods always add up. An entry and its reversal cancel from the day of the reversal. The working is in one file, `packages/ledger/src/cash-basis.ts`.
 
@@ -2069,25 +2069,34 @@ The first build traced refunds case by case, and an independent review of `61645
 - Income tax (8000 on) no longer shows on the cash basis, however it was posted (rule 9). It did when paid straight from the bank.
 - A cost a director pays from their own pocket never counts: paying them back is owners' money (rule 9).
 
-### What the ledger doesn't hold, so it goes on the one line
+### How it is shown (decided 24 Dec 2026, after the second review)
+
+- **A company with goods never sees the word profit on the cash basis.** From the first day it has held, bought or sold stock, the figure is called "Cash result before the cost of goods". A notice above it says it is not a profit, gives the cost of goods sold in the period from the ordinary report, and opens that report. "Paid for stock" is a line of its own, outside the result.
+- **Untraced money is two lines**, "Came in, not traced" and "Went out, not traced". Each opens the entries behind it (the first 200). A mistaken journal and the opposite one show on both. A reversal comes off the line its original was on.
+- **When either is over 1% of the money that came in** in the period, a notice above the figure says so.
+- The Excel file and the printed page say the same, the entries included.
+
+### What the ledger doesn't hold, so it is kept out of the result
 
 Nothing below is guessed. Each needs data that isn't there today:
 - **A refund paid by journal**: a journal names no document. Gate 2's refund must post `documentId`.
 - **A bill, an old supplier balance or an accrual paid by journal**, for the same reason.
 - **Other deductions in a pay run** (a sacco, a court order): Axyon has no payment for them, so they are paid by journal, and that part of the salaries never counts.
-- **Goods bought for stock**: nothing links a purchase to the goods sold. For a company that holds goods, cash-basis profit has no cost of goods in it. The line under the profit says goods are among what is left out.
+- **Goods bought for stock**: nothing links a purchase to the goods sold. So the cash result has no cost of goods in it, and says so (above).
 - **Prepayments**: nothing links the payment to the cost it becomes later.
 
 ### Tests and not verified
 
-- **A property test** (`cash-basis-property.test.ts`): 300 made-up histories in every run, and 8,000 once by hand, mix every kind of entry above in any order, with reversals of any of them, documents included. On any day no line counts below nothing or past the whole of it, and each document counts what was paid of it. Periods add up. Once everything is settled, cash equals accrual to the cent, by account and by division, non-cash items aside. With everything reversed, nothing is left. The code was broken on purpose in several ways, and this test or the next one failed each time.
-- The histories keep to what Axyon allows: a credit note, or a reversal, is never dated before what it changes. They leave out what the ledger can't trace (above), except as money on the one line.
+- **A property test** (`cash-basis-property.test.ts`): 300 made-up histories in every run, and 8,000 once by hand, mix every kind of entry above in any order: pay runs paid in several parts, credit notes with VAT on invoices that mix rates, assets, stock, prepayments, invoices brought forward and bad debts among them, with reversals of any. On any day no line counts below nothing or past the whole of it; each document, pay runs included, counts what was paid of it; and what is untraced or paid for stock is what the bare journal says. Periods add up. Once everything is settled, cash equals accrual to the cent, by account and by division, non-cash items and the cost of goods aside. With everything reversed, nothing is left.
+- **The test was tested.** Each of these was put into the code on purpose, made it fail, and was taken out again: a whole pay run counted at its first payment; invoices brought forward counted as income; stock entries read as changes to an invoice; assets' gains and depreciation counted; a bad debt read as a credit; goods received or prepayments not known for what they are; money given back not taken off the credited lines. Two guards keep assets out, so both had to go before it failed.
+- The histories keep to what Axyon allows: a credit note, or a reversal, is never dated before what it changes, and a bill isn't undone while its line is an asset.
 - `cash-basis-rule.test.ts`: the review's hand-worked cases and one for each line of the rule. `cash-basis.test.ts`: the added accounts. `cash-accounts.test.ts`: the same through the API, reversals in the database included.
-- 1,601 passed and 16 skipped (the race tests, which need a real PostgreSQL). It ran on PGlite only.
-- The profit and loss on the cash basis was opened in Chrome at 1440 and 390 wide, from a production build with sample data. On a phone its rows are cramped, as on main; pull request 62 fixes that.
+- 1,604 passed and 16 skipped (the race tests, which need a real PostgreSQL). It ran on PGlite only.
+- The profit and loss on the cash basis was opened in Chrome at 1440 and 390 wide, and as printed, from a production build with sample data: a services company and one with goods.
 - Nobody has looked at RADD's own books for this. This version has not been reviewed.
 
 ### Still to do
 
+- **Pull request 62** changes the same total lines on this page. When the second of the two merges, keep this one's words; its `grand`, `pl-dates` and phone widths are already here in `cash-result.css` and can go once 62 has them for every report.
 - **Journals to an added account need a second person**: `CONTROL_ACCOUNTS` still lists fixed codes on main. Pull request 59 fixes it, in the API and the database, so it is not done twice here. New journal will mark them as soon as that is merged.
 - **Bills, salaries, claims, petty cash top-ups and asset sales always post to the standard bank or M-Pesa account.** Only money from clients can name another one. Until then, paying from a second account takes a journal between the two.

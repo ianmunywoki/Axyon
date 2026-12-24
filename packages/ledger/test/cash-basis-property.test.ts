@@ -6,12 +6,15 @@ import { expenseClaimPaymentEntry, pettyCashTopUpEntry, pettyCashVoucherEntry } 
 import { billEntry, creditNoteEntry, invoiceEntry, paystackSettlementEntry } from '../src/posting.js';
 import { profitabilityBy, profitAndLoss } from '../src/reports.js';
 import { payrollEntry } from '../src/rules/kenya-payroll.js';
+import { capitaliseEntry, depreciationEntry, disposalEntry, openingAssetEntry } from '../src/assets.js';
 import type { Account, LineInput, PostedEntry, SourceType } from '../src/types.js';
 
 // The cash-basis rule over made-up histories (AP-026): invoices, part payments, tax withheld, too much
 // paid, credits given and used, credit notes, refunds, bills, suppliers' credits and refunds, pay runs
-// and what is owed from them, petty cash, claims, journals, loans, transfers, opening balances, and
-// reversals of any of them, in any order.
+// and what is owed from them (in several parts), petty cash, claims, journals, loans, transfers, opening
+// balances and invoices brought forward, assets bought, made from a bill, depreciated and sold, stock
+// received, billed, counted and sold, prepayments and their release, bad debts, and reversals of any of
+// them, in any order.
 //
 // What must hold: (1) no document's line counts below nothing or past the whole of it, on any day;
 // (2) periods add up; (3) once everything is settled, cash equals accrual, account by account and
@@ -33,11 +36,16 @@ const CHART: Account[] = [...KENYA_SERVICES_CHART, { code: '1011', name: 'Second
 const MONEY = new Set(['1011']);
 const BANKS = ['1010', '1011', '1020', '1035'];
 const INCOME = ['4000', '4010', '4020'];
+/** What a bill's line can go to that is no cost: an asset, goods received, goods, a prepayment. */
+const NOT_COSTS = ['1500', '2005', '1200', '1130'];
 const COSTS = ['5010', '6100', '6120', '6300', '6310'];
 const DIVISIONS = ['Digital', 'Technology', 'Support'];
 const PAYROLL = ['2010', '2120', '2125', '2127', '2130', '2135', '2140', '2145', '2150'];
 /** Never on the cash basis, so left out of the accrual it is compared with. */
 const NON_CASH = ['6700', '6800', '4520', '7020', '8000'];
+const AST = { asset: '1500', accumulated: '1505', expense: '6700' };
+/** Entries that move no money and stand for none later: the cost of goods, and a prepayment used up. */
+const isPaper = (e: PostedEntry) => e.source.type === 'stock' || e.memo === 'release';
 const day = (i: number) => new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
 const LAST = 330;
 
@@ -45,6 +53,10 @@ class History {
   l = new Ledger({ companyId: 'c1', accounts: CHART });
   docs: { id: string; kind: 'invoice' | 'bill' | 'payroll' }[] = [];
   noted = new Map<string, number>();
+  /** Each invoice line's own VAT, which its credit note carries too. */
+  vatOf = new Map<string, 'standard' | 'exempt' | 'zero'>();
+  capitalised = new Set<string>();
+  old: string[] = [];
   /** Money moved with no document to name, by the account it met: what the report must show apart. */
   loose = new Map<string, number>();
   n = 0;
@@ -63,7 +75,8 @@ class History {
   /** What the bare journal says is still owed on a document (above zero), or has been paid too much. */
   owed(d: { id: string; kind: string }, account = d.kind === 'invoice' ? '1100' : '2000') {
     let v = 0;
-    for (const e of this.l.journal) if (e.source.id === d.id || e.source.documentId === d.id) for (const x of e.lines) if (x.account === account) v += x.debit - x.credit;
+    // A bad debt changes what the books expect, not what the client owes.
+    for (const e of this.l.journal) if (!e.lines.some((x) => x.account === '6800') && (e.source.id === d.id || e.source.documentId === d.id)) for (const x of e.lines) if (x.account === account) v += x.debit - x.credit;
     return d.kind === 'invoice' ? v : -v;
   }
   held() { return -this.l.balance('2025'); }
@@ -74,17 +87,18 @@ class History {
     const amount = () => r.int(1, 50_000_00);
     const doc = (kind: string) => { const of = this.docs.filter((d) => d.kind === kind); return of.length ? r.pick(of) : null; };
     const part = (of: number) => (r.chance(0.3) ? of : r.int(1, of));
-    switch (r.int(0, 23)) {
+    switch (r.int(0, 33)) {
       case 0: case 1: case 2: {
         const id = this.id();
         const lines = Array.from({ length: r.int(1, 4) }, () => ({ description: 'Work', net: amount(), vat: r.pick(['standard', 'standard', 'exempt', 'zero'] as const), revenueAccount: r.pick(INCOME), dimensions: { division: r.pick(DIVISIONS) } }));
         this.l.post(invoiceEntry({ id, number: id, date: this.date(), client: 'C1', preparedBy: 'u1', lines }));
+        lines.forEach((x, i) => this.vatOf.set(`${id}:${i}`, x.vat));
         this.docs.push({ id, kind: 'invoice' });
         return;
       }
       case 3: case 4: {
         const id = this.id();
-        const lines = Array.from({ length: r.int(1, 3) }, () => ({ description: 'Cost', net: amount(), vat: r.pick(['standard', 'exempt'] as const), expenseAccount: r.pick([...COSTS, '1500']), dimensions: { division: r.pick(DIVISIONS) } }));
+        const lines = Array.from({ length: r.int(1, 3) }, () => ({ description: 'Cost', net: amount(), vat: r.pick(['standard', 'exempt'] as const), expenseAccount: r.pick([...COSTS, ...COSTS, ...NOT_COSTS]), dimensions: { division: r.pick(DIVISIONS) } }));
         // Without KRA's number the VAT is part of the cost.
         this.l.post(billEntry({ id, date: this.date(), supplier: 'S', ...(r.chance(0.7) ? { supplierPin: 'P051234567B', etimsInvoiceNumber: 'K1' } : {}), supplierResident: true, wht: 'none', preparedBy: 'u1', lines }).entry);
         this.docs.push({ id, kind: 'bill' });
@@ -127,21 +141,72 @@ class History {
         if (d && owed > 0) this.move('payroll', account, bank(), part(owed), d.id);
         return;
       }
+      case 23: case 24: {
+        // One pay run paid in several parts, a few of its amounts at a time.
+        const d = doc('payroll');
+        if (!d) return;
+        for (let i = r.int(2, 6); i > 0; i--) {
+          const account = r.pick(PAYROLL);
+          const owed = this.owed(d, account);
+          if (owed > 0) this.move('payroll', account, bank(), r.int(1, owed), d.id);
+        }
+        return;
+      }
+      case 25: {
+        // The asset register: a bill's line made an asset, one from before, depreciation, a sale.
+        const d = doc('bill');
+        const e = d && this.l.journal.find((x) => x.source.type === 'bill' && x.source.id === d.id);
+        const cost = e?.lines.find((x) => COSTS.includes(x.account));
+        const a = amount() + 100;
+        const pick = r.int(0, 3);
+        if (pick === 0 && d && e && cost && !this.l.isReversed(e.id) && !this.capitalised.has(d.id) && !this.noted.has(d.id)) {
+          this.capitalised.add(d.id);
+          const c = capitaliseEntry({ id: this.id(), date: this.after(e), name: 'Asset', amount: cost.debit, toAccount: '1510', fromAccount: cost.account, billId: d.id, preparedBy: 'u1' });
+          this.l.post({ ...c, lines: c.lines.map((x) => (x.account === cost.account ? { ...x, dimensions: cost.dimensions } : x)) });
+        } else if (pick === 1) this.l.post(openingAssetEntry({ id: this.id(), date: this.date(), name: 'Old van', cost: a, accumulated: r.int(0, a), accounts: AST, preparedBy: 'u1' }));
+        else if (pick === 2) this.l.post(depreciationEntry({ id: this.id(), month: '2026-03', charges: [{ accounts: AST, amount: a }], preparedBy: 'u1' })!);
+        else { const used = r.int(0, a); this.l.post(disposalEntry({ id: this.id(), date: this.date(), name: 'Van', cost: a, accumulated: used, catchUp: r.int(0, a - used), accounts: AST, proceeds: r.chance(0.8) ? amount() : 0, vat: 'standard', channel: 'bank', preparedBy: 'u1' }).entry); }
+        return;
+      }
+      case 26: case 27: {
+        // Goods: received, sold, counted, a price difference; and paid for straight from the bank, or paid back.
+        const [debit, credit, type] = r.pick([['1200', '2005', 'stock'], ['5050', '1200', 'stock'], ['1200', '5050', 'stock'], ['5060', '1200', 'stock'], ['5050', '2005', 'stock'], ['1200', '1010', 'journal'], ['1010', '1200', 'journal']] as const);
+        // The cost of what an invoice sold may name it. It is still no part of what the client pays.
+        this.move(type, debit, credit, amount(), type === 'stock' && r.chance(0.5) ? doc('invoice')?.id : undefined);
+        return;
+      }
+      case 28: {
+        // A prepayment used up: a cost with no money, whose money went out before.
+        this.l.post({ date: this.date(), memo: 'release', preparedBy: 'u1', approvedBy: 'u2', source: { type: 'journal', id: this.id() }, lines: [{ account: r.pick(COSTS), debit: 1_000 }, { account: '1130', credit: 1_000 }] });
+        return;
+      }
+      case 29: {
+        // An invoice from before these books, and what is paid on it.
+        if (!this.old.length || r.chance(0.4)) {
+          const id = this.id();
+          this.l.post({ date: this.date(), memo: 'Brought forward', preparedBy: 'u1', source: { type: 'opening', id, documentId: id }, lines: [{ account: '1100', debit: 50_000_00 }, { account: '3400', credit: 50_000_00 }] });
+          this.old.push(id);
+        } else this.move('receipt', bank(), '1100', r.int(1, 1_000_00), r.pick(this.old));
+        return;
+      }
+      case 30: {
+        // A bad debt given up on, naming its invoice. It may still be paid.
+        const d = doc('invoice');
+        const owed = d ? this.owed(d) : 0;
+        if (d && owed > 0) this.move('journal', '6800', '1100', part(owed), d.id);
+        return;
+      }
       case 12: case 13: {
         // A credit note for part of one line of an invoice, paid or not.
         const d = doc('invoice');
         const e = d && this.l.journal.find((x) => x.source.type === 'invoice' && x.source.id === d.id);
         if (!d || !e || this.l.isReversed(e.id)) return;
-        const lines = e.lines.map((x, i) => ({ x, i, left: x.credit - (this.noted.get(`${d.id}:${i}`) ?? 0) })).filter(({ x, left }) => x.account >= '4000' && left > 0);
+        const lines = e.lines.filter((x) => x.account >= '4000').map((x, i) => ({ x, i, left: x.credit - (this.noted.get(`${d.id}:${i}`) ?? 0) })).filter(({ left }) => left > 0);
         if (!lines.length) return;
         const { x, i, left } = r.pick(lines);
         const net = part(left);
-        const gross = e.lines.filter((y) => y.account === '1100').reduce((a, y) => a + y.debit, 0);
-        const vat = e.lines.filter((y) => y.account === '2100').reduce((a, y) => a + y.credit, 0);
         this.noted.set(`${d.id}:${i}`, (this.noted.get(`${d.id}:${i}`) ?? 0) + net);
-        // VAT at the invoice's own mix is beside the point: standard only when every line had it.
-        const whole = Math.round(((gross - vat) * 16) / 100);
-        this.l.post(creditNoteEntry({ id: this.id(), number: 'CN', date: this.after(e), client: 'C1', invoiceId: d.id, preparedBy: 'u1', lines: [{ description: 'Credit', net, vat: Math.abs(vat - whole) <= 4 && net < left ? 'standard' : 'exempt', revenueAccount: x.account, dimensions: x.dimensions }] }));
+        this.l.post(creditNoteEntry({ id: this.id(), number: 'CN', date: this.after(e), client: 'C1', invoiceId: d.id, preparedBy: 'u1', lines: [{ description: 'Credit', net, vat: this.vatOf.get(`${d.id}:${i}`)!, revenueAccount: x.account, dimensions: x.dimensions }] }));
         return;
       }
       case 14: case 15: {
@@ -176,7 +241,7 @@ class History {
         else {
           const cost = e.lines.find((x) => COSTS.includes(x.account));
           const done = this.noted.get(d.id) ?? 0;
-          if (!cost || cost.debit - done <= 0) return;
+          if (!cost || cost.debit - done <= 0 || this.capitalised.has(d.id)) return;
           const a = part(cost.debit - done);
           this.noted.set(d.id, done + a);
           this.post('journal', [{ account: '2000', debit: a }, { account: cost.account, credit: a, dimensions: cost.dimensions }], d.id, this.after(e));
@@ -214,13 +279,15 @@ class History {
       }
       case 22: {
         // With no document to name.
-        const [account, b, a] = [r.pick(['1100', '2000', '2010', '2150', '2030', '1130', '1200']), bank(), amount()];
+        const [account, b, a] = [r.pick(['1100', '2000', '2010', '2150', '2030', '1130']), bank(), amount()];
         this.move('journal', ...((r.chance(0.5) ? [account, b] : [b, account]) as [string, string]), a);
         return;
       }
       default: {
         // Any entry undone, its document included.
-        const open = this.l.journal.filter((e) => !e.reversalOf && !this.l.isReversed(e.id));
+        // A bill whose line has become an asset stays while the asset does.
+        const held = (e: PostedEntry) => e.source.type === 'bill' && this.capitalised.has(e.source.id);
+        const open = this.l.journal.filter((e) => !e.reversalOf && !this.l.isReversed(e.id) && !held(e));
         // Never before the day of the entry itself: Axyon dates a reversal the same day or later.
         if (open.length) { const e = r.pick(open); this.undo(e, this.after(e)); }
       }
@@ -250,7 +317,7 @@ const add = (t: Totals, k: string, v: number) => { t[k] = (t[k] ?? 0) + v; if (t
 /** The plain sum of the income and cost lines, by account and division. */
 function accrual(l: Ledger, to = END, all = false): Totals {
   const t: Totals = {};
-  for (const e of l.journal) if (e.date <= to) for (const x of e.lines) if (x.account >= '4000' && (all || !NON_CASH.includes(x.account))) add(t, `${x.account} ${x.dimensions.division ?? ''}`, x.debit - x.credit);
+  for (const e of l.journal) if (e.date <= to && (all || !(isPaper(e) || (e.reversalOf && isPaper(l.entry(e.reversalOf)))))) for (const x of e.lines) if (x.account >= '4000' && (all || !NON_CASH.includes(x.account))) add(t, `${x.account} ${x.dimensions.division ?? ''}`, x.debit - x.credit);
   return t;
 }
 function cash(l: Ledger, to = END): Totals {
@@ -259,8 +326,8 @@ function cash(l: Ledger, to = END): Totals {
   return t;
 }
 /** Money that met an account with no document to name, straight from the journal. */
-function looseMoney(l: Ledger, to = END): number {
-  const isLoose = (e: PostedEntry) => e.source.type === 'journal' && !e.source.documentId && e.lines.length === 2 && e.lines.some((x) => ['1100', '2000', '2010', '2150', '2030', '1130', '1200'].includes(x.account));
+function looseMoney(l: Ledger, to = END, met = ['1100', '2000', '2010', '2150', '2030', '1130']): number {
+  const isLoose = (e: PostedEntry) => e.source.type === 'journal' && !e.source.documentId && e.lines.length === 2 && e.lines.some((x) => met.includes(x.account));
   let v = 0;
   const standing = (e: PostedEntry) => !e.reversalOf && e.date <= to && !l.journal.some((x) => x.reversalOf === e.id && x.date <= to);
   for (const e of l.journal) if (isLoose(e) && standing(e)) for (const x of e.lines) if (BANKS.includes(x.account)) v += x.debit - x.credit;
@@ -280,7 +347,7 @@ function assertNothingTwice(h: History, to: string) {
   for (const e of h.l.journal) {
     const s = e.source;
     if (s.type === 'invoice' || s.type === 'bill' || (s.type === 'payroll' && !s.documentId)) put(whole, s.id, e);
-    if ((s.type === 'credit_note' || s.type === 'journal') && s.documentId) put(credited, s.documentId, e);
+    if ((s.type === 'credit_note' || s.type === 'journal') && s.documentId && !e.lines.some((x) => x.account === '6800')) put(credited, s.documentId, e);
     if (e.reversalOf && e.date <= to) undone.add(h.l.entry(e.reversalOf).source.id);
   }
   const ids = new Set(h.docs.map((d) => d.id));
@@ -294,51 +361,72 @@ function assertNothingTwice(h: History, to: string) {
 
 /**
  * (6) On any day, what a document counts is what was paid of it: to the cent when all of it is income or
- * cost, and otherwise its proportion, give or take a cent a line. What was paid beyond it, before it
- * was made or after it was undone, is money that can't be traced.
+ * cost (a pay run always is), and otherwise its proportion, give or take a cent a line. So is what was
+ * paid on it for stock, and for a prepayment. What was paid beyond it, before it was made or after it was
+ * undone, is money that can't be traced. Returns what the documents add to each, and how close it must be.
  */
 function assertWhatWasPaid(h: History, to: string) {
   const back = new Map<string, string>();
   for (const e of h.l.journal) if (e.reversalOf) back.set(e.reversalOf, e.date);
   const noteOf = new Map<string, string>();
   for (const e of h.l.journal) if (e.source.type === 'credit_note') noteOf.set(e.source.id, e.source.documentId!);
-  const position = cashPosition(h.l, to, MONEY);
-  const counted = new Map<string, number>();
-  for (const x of position.lines) counted.set(x.of, (counted.get(x.of) ?? 0) + x.net);
-  let beyond = 0;
-  for (const d of h.docs) {
-    if (d.kind === 'payroll') continue;
-    const side = d.kind === 'invoice' ? 1 : -1;
-    let [gross, credited, settled, other, lines, says, takes] = [0, 0, 0, 0, 0, 0, 0];
-    for (const e of h.l.journal) {
-      if (e.reversalOf || e.date > to || (back.get(e.id) ?? '9') <= to) continue;
-      const s = e.source;
-      const names = s.documentId ? noteOf.get(s.documentId) ?? s.documentId : s.id;
-      if (names !== d.id) continue;
-      const v = side * e.lines.reduce((a, x) => a + (x.account === (side > 0 ? '1100' : '2000') ? x.debit - x.credit : 0), 0);
-      const paper = s.type === 'invoice' || s.type === 'bill' || s.type === 'credit_note' || s.type === 'journal';
-      if (!paper) settled -= v;
-      else if (v > 0) gross += v;
-      else credited -= v;
-      const income = -side * e.lines.reduce((a, x) => a + (x.account >= '4000' ? x.debit - x.credit : 0), 0);
-      if (paper) { if (v > 0) says += income; else takes -= income; lines += e.lines.length; other += e.lines.filter((x) => x.account < '4000' && x.account !== '1100' && x.account !== '2000').length; }
-    }
-    const paid = Math.max(Math.min(0, gross - credited), Math.min(settled, Math.max(gross, 0)));
-    beyond += side * (settled - paid);
-    const got = -side * (counted.get(d.id) ?? 0);
-    const asked = gross - credited;
-    const due = asked > 0 && paid <= asked ? (paid / asked) * (says - takes) : asked < 0 && paid < 0 ? (paid / asked) * (says - takes) : (asked > 0 ? says - takes : 0) + (credited ? ((paid - Math.max(asked, 0)) / credited) * takes : 0);
-    if (other === 0 ? got !== paid : Math.abs(got - due) > lines) {
-      throw new Error(`${d.id} counts ${got} of ${paid} paid on ${to}`);
-    }
+  const naming = new Map<string, PostedEntry[]>();
+  for (const e of h.l.journal) {
+    if (e.reversalOf || e.date > to || (back.get(e.id) ?? '9') <= to || e.source.type === 'stock' || e.lines.some((x) => x.account === '6800')) continue;
+    const s = e.source;
+    const of = s.documentId ? noteOf.get(s.documentId) ?? s.documentId : s.id;
+    naming.set(of, [...(naming.get(of) ?? []), e]);
   }
-  return beyond;
+  const counted = new Map<string, number>();
+  for (const x of cashPosition(h.l, to, MONEY).lines) counted.set(x.of, (counted.get(x.of) ?? 0) + x.net);
+  const add = { loose: 0, stock: 0, within: 0 };
+  for (const d of h.docs) {
+    const side = d.kind === 'invoice' ? 1 : -1;
+    const control = (c: string) => (d.kind === 'payroll' ? PAYROLL.includes(c) || c === '1120' : c === (side > 0 ? '1100' : '2000'));
+    const part = (e: PostedEntry, of: (c: string) => boolean) => e.lines.reduce((a, x) => a + (of(x.account) ? x.debit - x.credit : 0), 0);
+    let [gross, credited, settled, other, lines] = [0, 0, 0, 0, 0];
+    const kinds = { income: (c: string) => c >= '4000', stock: (c: string) => c === '1200' || c === '2005', prepaid: (c: string) => c === '1130' };
+    const says = { income: 0, stock: 0, prepaid: 0 };
+    const takes = { income: 0, stock: 0, prepaid: 0 };
+    for (const e of naming.get(d.id) ?? []) {
+      const t = e.source.type;
+      const v = side * part(e, control);
+      const paper = t === 'invoice' || t === 'bill' || t === 'credit_note' || t === 'journal' || t === 'asset' || (t === 'payroll' && !e.source.documentId);
+      if (!paper) { settled -= v; continue; }
+      if (t === 'payroll') { gross += -part(e, control); settled += -part(e, (c) => c === '1120'); }
+      else if (v >= 0) gross += v;
+      else credited -= v;
+      for (const k of ['income', 'stock', 'prepaid'] as const) {
+        const x = part(e, kinds[k]);
+        if (v >= 0) says[k] += x;
+        else takes[k] -= x;
+      }
+      lines += e.lines.length;
+      other += e.lines.filter((x) => x.account < '4000' && !control(x.account)).length;
+    }
+    const asked = gross - credited;
+    const paid = Math.max(Math.min(0, asked), Math.min(settled, Math.max(gross, 0)));
+    const due = (k: 'income' | 'stock' | 'prepaid') => {
+      const all = says[k] - takes[k];
+      if ((asked > 0 && paid <= asked) || (asked < 0 && paid < 0)) return (paid / asked) * all;
+      return (asked > 0 ? all : 0) + (credited ? ((paid - Math.max(asked, 0)) / credited) * takes[k] : 0);
+    };
+    const got = counted.get(d.id) ?? 0;
+    if (other === 0 ? got !== -side * paid && got + side * paid !== 0 : Math.abs(got - due('income')) > lines) {
+      throw new Error(`${d.kind} ${d.id} counts ${got} of ${paid} paid on ${to}`);
+    }
+    add.loose += side * (settled - paid) - due('prepaid');
+    add.stock += due('stock');
+    if (other) add.within += lines;
+  }
+  return add;
 }
 
 describe('the cash-basis rule, over made-up histories', () => {
   const RUNS = Number(process.env.AXYON_CASH_RUNS ?? 300);
   it(`holds for ${RUNS} of them`, () => {
     const seen = new Map<string, number>();
+    let [parts, mixed] = [0, 0];
     for (let seed = 1; seed <= RUNS; seed++) {
       const r = random(seed);
       const h = new History(r);
@@ -347,16 +435,24 @@ describe('the cash-basis rule, over made-up histories', () => {
       const say = `seed ${seed}`;
       for (const e of h.l.journal) seen.set(e.source.type, (seen.get(e.source.type) ?? 0) + 1);
 
+      // The cases the independent review found missing do turn up: a pay run paid in three parts or
+      // more, and a credit note with VAT on an invoice that mixes rates.
+      for (const d of h.docs) if (d.kind === 'payroll' && h.l.journal.filter((e) => e.source.type === 'payroll' && e.source.documentId === d.id).length >= 3) parts++;
+      for (const e of h.l.journal) if (e.source.type === 'credit_note' && e.lines.some((x) => x.account === '2100')) {
+        const rates = [...h.vatOf].filter(([k]) => k.startsWith(`${e.source.documentId}:`)).map(([, v]) => v);
+        if (rates.includes('standard') && rates.some((v) => v !== 'standard')) mixed++;
+      }
+
       // (1) and (2), part of the way through.
       const cuts = [day(-1), day(r.int(0, 100)), day(r.int(101, 200)), day(r.int(201, 300)), END];
       const pieces: Totals = {};
       for (let i = 1; i < cuts.length; i++) {
         assertNothingTwice(h, cuts[i]!);
-        // Pay runs apart: what is paid on one before it is dated is not in this sum.
-        const run = h.l.journal.some((e) => e.source.type === 'payroll' && e.source.documentId);
-        const loose = -[...cashPosition(h.l, cuts[i]!, MONEY).untraced.values()].reduce((a, v) => a + v, 0);
-        const beyond = assertWhatWasPaid(h, cuts[i]!);
-        if (!run) expect(loose - beyond - looseMoney(h.l, cuts[i]!) === 0, say).toBe(true);
+        const paid = assertWhatWasPaid(h, cuts[i]!);
+        const at = cashPosition(h.l, cuts[i]!, MONEY);
+        const loose = at.untraced.reduce((a, u) => a + (u.side === 'in' ? u.amount : -u.amount), 0);
+        expect(Math.abs(loose - paid.loose - looseMoney(h.l, cuts[i]!)), say).toBeLessThanOrEqual(paid.within);
+        expect(Math.abs(at.stock - paid.stock + looseMoney(h.l, cuts[i]!, ['1200'])), say).toBeLessThanOrEqual(paid.within);
         const from = new Date(Date.parse(cuts[i - 1]!) + 86_400_000).toISOString().slice(0, 10);
         for (const x of cashPeriod(h.l, from, cuts[i]!, MONEY).lines) add(pieces, `${x.account} ${x.dimensions.division ?? ''}`, x.net);
       }
@@ -367,7 +463,10 @@ describe('the cash-basis rule, over made-up histories', () => {
       assertNothingTwice(h, END);
       expect(cash(h.l), say).toEqual(accrual(h.l));
       const u = cashPeriod(h.l, day(0), END, MONEY).untraced;
-      expect(u.in - u.out, say).toBe(looseMoney(h.l));
+      const onBills = (codes: string[]) => h.l.journal.filter((e) => e.source.type === 'bill' || (e.reversalOf && h.l.entry(e.reversalOf).source.type === 'bill')).reduce((a, e) => a + e.lines.reduce((x, l) => x + (codes.includes(l.account) ? l.debit - l.credit : 0), 0), 0);
+      expect(u.in - u.out - looseMoney(h.l) + onBills(['1130']) === 0, say).toBe(true);
+      expect(u.entries.reduce((a, x) => a + (x.side === 'in' ? x.amount : 0), 0) === u.in, say).toBe(true);
+      expect(cashPosition(h.l, END, MONEY).stock - onBills(['1200', '2005']) + looseMoney(h.l, END, ['1200']) === 0, say).toBe(true);
 
       // The report itself: the same totals and divisions, and (5) accrual as the plain sum.
       const all = { from: day(0), to: END };
@@ -381,11 +480,12 @@ describe('the cash-basis rule, over made-up histories', () => {
       // (4) everything undone.
       for (const e of [...h.l.journal]) if (!e.reversalOf && !h.l.isReversed(e.id)) h.undo(e, day(LAST + 10));
       const nothing = cashPosition(h.l, END, MONEY);
-      expect([nothing.lines, [...nothing.untraced.values()].filter(Boolean)], say).toEqual([[], []]);
+      expect([nothing.lines, nothing.untraced, nothing.stock === 0], say).toEqual([[], [], true]);
       expect(cash(h.l, day(LAST)), say).toEqual(cash(h.l, day(LAST + 9)));
     }
+    expect([parts > RUNS / 20, mixed > RUNS / 10]).toEqual([true, true]);
     // Every kind of entry turned up, often.
-    for (const t of ['invoice', 'receipt', 'bill', 'bill_payment', 'payroll', 'credit_note', 'refund', 'credit_applied', 'petty_cash', 'expense_claim', 'journal', 'transfer', 'settlement', 'opening', 'other_receipt', 'depreciation', 'reversal']) {
+    for (const t of ['invoice', 'receipt', 'bill', 'bill_payment', 'payroll', 'credit_note', 'refund', 'credit_applied', 'petty_cash', 'expense_claim', 'journal', 'transfer', 'settlement', 'opening', 'other_receipt', 'depreciation', 'asset', 'stock', 'reversal']) {
       expect(seen.get(t) ?? 0, t).toBeGreaterThan(RUNS / 10);
     }
   }, 120_000);

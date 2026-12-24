@@ -111,16 +111,20 @@ describe('money accounts a company adds are money in every report', () => {
 
   it('takes money paid back off income, without VAT, when it names its invoice, and shows it apart when it doesn’t', async () => {
     const before = [await pl(one, 'cash'), await pl(one, 'accrual')];
-    expect(before[0].untraced).toBeNull();
+    expect(before[0].cash.untraced).toBeNull();
     // No page pays a refund yet, so today it is a journal, which names no document.
     await journal(one, 'Paid back to Jaribio', '1100', '1010', 1_160_000);
     const cash = await pl(one, 'cash');
-    expect(cash.untraced).toEqual({ in: 0, out: 1_160_000, compare: null });
+    expect(cash.cash).toEqual({
+      moneyIn: 14_100_000, goods: null,
+      untraced: { in: { amount: 0, compare: null, count: 0, entries: [] }, out: { amount: 1_160_000, compare: null, count: 1, entries: [{ date: '2026-12-06', memo: 'Paid back to Jaribio', source: 'journal', amount: 1_160_000 }] }, large: true },
+    });
     expect(cash.totals).toEqual(before[0].totals);
-    expect((await one.c.get(`${one.base}/reports/profit-and-loss?from=2027-01-01&to=2027-01-31&basis=cash&compare=previous`)).body.untraced).toEqual({ in: 0, out: 0, compare: { in: 0, out: 1_160_000 } });
-    // Put right by the opposite journal, nothing is left of it.
+    expect((await one.c.get(`${one.base}/reports/profit-and-loss?from=2027-01-01&to=2027-01-31&basis=cash&compare=previous`)).body.cash.untraced).toMatchObject({ in: { amount: 0, compare: 0 }, out: { amount: 0, compare: 1_160_000, count: 0 }, large: false });
+    // Put right by the opposite journal, both show: what came in is never taken from what went out.
     await journal(one, 'That was a mistake', '1010', '1100', 1_160_000);
-    expect((await pl(one, 'cash')).untraced).toBeNull();
+    const both = { in: { amount: 1_160_000 }, out: { amount: 1_160_000 } };
+    expect((await pl(one, 'cash')).cash.untraced).toMatchObject(both);
     // The same money, posted as Gate 2's refund will be: it names the invoice.
     const entry = randomUUID();
     await kit.pg.transaction(async (tx) => {
@@ -129,11 +133,11 @@ describe('money accounts a company adds are money in every report', () => {
       await tx.query(`insert into journal_lines (entry_id, company_id, line_no, account_code, debit_minor, credit_minor) values ($1, $2, 1, '1100', 1160000, 0), ($1, $2, 2, '1010', 0, 1160000)`, [entry, one.companyId]);
     });
     const traced = await pl(one, 'cash');
-    expect(traced.untraced).toBeNull();
+    expect(traced.cash.untraced).toMatchObject(both);
     expect(traced.totals.revenue).toBe(before[0].totals.revenue - 1_000_000);
     const accrual = await pl(one, 'accrual');
     expect(accrual).toEqual(before[1]);
-    expect(accrual.untraced).toBeNull();
+    expect(accrual.cash).toBeNull();
   });
 
   it('reads a reversal in the database as undoing its original: a payment taken back, and opening balances put right', async () => {
@@ -144,7 +148,7 @@ describe('money accounts a company adds are money in every report', () => {
     expect((await pl(o, 'cash')).totals.revenue).toBe(10_000_000);
     expect((await o.c.post(`${o.base}/receipts/${paid.receiptId}/reversal`, { reason: 'Recorded by mistake' })).status).toBe(201);
     const back = await pl(o, 'cash');
-    expect([back.totals.revenue, back.untraced, back.sections]).toEqual([0, null, []]);
+    expect([back.totals.revenue, back.cash.untraced, back.sections]).toEqual([0, null, []]);
 
     const csv = ['account_code,account_name,debit,credit', '1010,Bank,500000.00,', '2000,Trade payables,,200000.00', '3000,Share capital,,300000.00'].join('\n');
     const file = { csv, openingDate: '2026-11-30' };
@@ -153,9 +157,26 @@ describe('money accounts a company adds are money in every report', () => {
     const saved = await o.c.post(`${o.base}/imports/opening-balances/confirm`, { ...file, fileHash: preview.body.fileHash, expected: { add: preview.body.counts.add, skip: preview.body.counts.skip } });
     expect(saved.status, JSON.stringify(saved.body)).toBeLessThan(300);
     const both = async () => (await o.c.get(`${o.base}/reports/profit-and-loss?from=2026-11-01&to=2026-12-31&basis=cash`)).body;
-    expect((await both()).untraced).toBeNull();
+    expect((await both()).cash.untraced).toBeNull();
     expect((await o.c.post(`${o.base}/imports/opening-balances/reverse`, { reason: 'Wrong file' })).status).toBeLessThan(300);
     const after = await both();
-    expect([after.untraced, after.sections]).toEqual([null, []]);
+    expect([after.cash.untraced, after.sections]).toEqual([null, []]);
+  });
+
+  it('tells a company with goods that its cash result leaves out their cost, from the first day it held any', async () => {
+    const o = await onboard(kit, 'joy@goods.co.ke', 'Goods Ltd');
+    const post = (date: string, memo: string, debit: string, credit: string, amount: number) => o.c.post(`${o.base}/journals`, { date, memo, lines: [{ account: debit, debit: amount }, { account: credit, credit: amount }] });
+    await post('2026-10-05', 'Consulting', '1010', '4000', 100_000);
+    await post('2026-11-05', 'Goods bought', '1200', '1010', 60_000_000);
+    await post('2026-12-02', 'Goods sold', '1010', '4050', 100_000_000);
+    await post('2026-12-02', 'What they cost', '5050', '1200', 40_000_000);
+    const month = async (m: string, basis = 'cash') => (await o.c.get(`${o.base}/reports/profit-and-loss?from=2026-${m}-01&to=2026-${m}-30&basis=${basis}`)).body;
+    expect((await month('10')).cash.goods).toBeNull();
+    expect((await month('11')).cash).toMatchObject({ untraced: null, goods: { costOfGoodsSold: 0, paidForStock: 60_000_000, comparePaid: null } });
+    // Bought before, sold now: nothing is missing from the money, and the cost still has to be said.
+    const dec = await month('12');
+    expect(dec.cash).toMatchObject({ untraced: null, goods: { costOfGoodsSold: 40_000_000, paidForStock: 0 } });
+    expect([dec.totals.profitAfterTax, (await month('12', 'accrual')).totals.profitAfterTax]).toEqual([100_000_000, 60_000_000]);
+    expect((await month('12', 'accrual')).cash).toBeNull();
   });
 });
