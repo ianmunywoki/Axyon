@@ -1,5 +1,5 @@
 import { closest, nearest, placeOf, workingDaysApart } from './days.js';
-import { doubt, isMpesaCode, isPhone, isTypedNumber, mpesaLike, notPaystack, saysBack, saysPaystack, speaksAgainst } from './doubts.js';
+import { doubt, isMpesaCode, isPhone, isTypedNumber, mpesaLike, notPaystack, saysBack, saysPaystack, speaksAgainst, unexplained } from './doubts.js';
 import { amountKey, isGenericMpesa, refKey, type BookItem, type Dated, type Hint, type Prepared } from './prepare.js';
 import { PAYOUT_WORKING_DAYS, WINDOW_DAYS, claim, freeOf, hold, isProof, settle, type Control, type Draft, type Reading } from './reading.js';
 import { LETTERS_AND_DIGITS, hasDigit, holds, isDigits, nearlySame, order, slips } from './text.js';
@@ -29,8 +29,8 @@ export const namesCustomer = (r: Reading): boolean => r.invoices.full.size > 0 |
  *
  * - in the statement's reference column, in the scope the books hold it in: nothing more (5.6);
  * - in the bank's narration, which carries whatever the payer typed: only an M-Pesa, Paystack or Wise
- *   reference, within the date window, with the whole text read, and nothing in it that names another
- *   client, another invoice or another payment. A bank's own reference found there is Strong;
+ *   reference, within the date window, with the whole text read, and no word left on the line that the
+ *   bank, the reference or the entry's own client and invoices do not explain. A bank's own reference found there is Strong;
  * - in a field the payer fills in: never.
  */
 export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
@@ -135,7 +135,7 @@ export function fromBooks(r: Reading, p: Prepared, control: Control): Draft[] {
         .find((m) => m.id !== line.id && m.moneyAccountId === line.moneyAccountId && m.amount === line.amount);
       if (seen) hold(d, { code: 'line_seen_before', lineId: seen.id });
       // A second code, or money coming back; text nobody read to the end; an old code quoted beside new money.
-      const second = maybeCodes.some((w) => w !== hit.value && !item.refs.some((x) => x.value === w)) || saysBack(r);
+      const second = maybeCodes.some((w) => w !== hit.value && !item.refs.some((x) => x.value === w)) || saysBack(r) || unexplained(r, item, hit.value);
       if (against === 'other') hold(d, { code: 'text_says_otherwise' });
       else if (against || r.cut || second) doubt(d, { code: 'text_says_otherwise' });
       if (hit.bank) doubt(d, { code: 'reference_in_text_only' });

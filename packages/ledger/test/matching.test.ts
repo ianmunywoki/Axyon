@@ -139,7 +139,24 @@ describe('step 1: already in the books', () => {
       ['a phone number held as an M-Pesa code', { description: 'MPESA 254712345678' }, { entries: [entry('e1', { references: mp('254712345678') })] }, 'strong', 'entry:e1', 'reference_typed'],
       ['a phone number in the reference column', { references: bk('0712 345 678') }, { entries: [entry('e1', { references: bk('0712345678') })] }, 'strong', 'entry:e1', 'reference_typed'],
       ['a bank’s own reference in the narration', { description: 'TRF FT26344ABC12' }, { entries: [entry('e1', { references: bk('FT26344ABC12') })] }, 'strong', 'entry:e1', 'reference_in_text_only'],
-      // And these stay Certain.
+      // Fix check N1: somebody or something the engine has never heard of.
+      ...([
+        ['a payer nobody knows', { description: 'EFT TLA1B2C3D4', payerText: 'BETA SUPPLIES LTD' }],
+        ['a name with nothing owing', { description: 'EFT BETA SUPPLIES TLA1B2C3D4' }],
+        ['a second invoice after a comma', { description: 'INVOICES 0041, 0099 TLA1B2C3D4' }],
+        ['a second invoice after a slash', { description: 'INV-2026-0041/0099 TLA1B2C3D4' }],
+        ['a second number after a comma', { description: 'INV-2026-0041, 0099 TLA1B2C3D4' }],
+        ['a number without its letters', { description: 'FOR 2026-0099 TLA1B2C3D4' }],
+        ['a number with other letters', { description: 'RCT-2026-0099 TLA1B2C3D4' }],
+        ['a second code split by a space', { description: 'TLA1B2C3D4 TLZ9Y 8X7W6' }],
+        ['a second reference nobody holds', { description: 'TLA1B2C3D4 AXPTEST9' }],
+        ['a linked transaction of another payment', { description: 'TLA1B2C3D4', linkedReference: 'TLZ9Y8X7W6' }],
+      ] satisfies [string, Partial<MatchLine>][]).map(([name, l]): Case => [name, l, { entries: [held] }, 'strong', 'entry:e1', 'text_says_otherwise']),
+      ['a client named, and an entry that does not say whose it is', { description: 'MLIMA AAEC TRADERS TLA1B2C3D4' }, { invoices: [inv('0042', { net: 77_000, vat: 0 })], entries: [entry('e1', { references: mp('TLA1B2C3D4') })] }, 'strong', 'entry:e1', 'text_says_otherwise'],
+      ['money out to another supplier', { amount: -11_600_000, description: 'PAYMENT TO BETA SUPPLIES TLA1B2C3D4' }, { entries: [entry('e1', { amount: -11_600_000, kind: 'bill_payment', references: mp('TLA1B2C3D4') })] }, 'strong', 'entry:e1', 'text_says_otherwise'],
+      // And these stay Certain. The first is what 5.6 asks for; whether it should is with Ian.
+      ['the code alone, and nobody named', { description: 'EFT TLA1B2C3D4' }, { entries: [held] }, 'certain', 'entry:e1'],
+      ['its own invoice by its ending', { description: 'PAYMENT FOR INVOICE 0041 TLA1B2C3D4' }, { entries: [held] }, 'certain', 'entry:e1'],
       ['its own client and invoice, paid off since', { description: 'MLIMA AAEB TRADERS INV-2026-0041 TLA1B2C3D4' }, { entries: [held], invoices: [inv('0050', { clientId: 'c0041', clientName: 'Mlima AAEB Traders Ltd', net: 1_000, vat: 0 })] }, 'certain', 'entry:e1'],
       ['a reference in its own column, whatever the text names', { description: 'INV-2026-0042', references: mp('TLA1B2C3D4') }, other, 'certain', 'entry:e1'],
     ]);
@@ -721,6 +738,7 @@ describe('Certain: every near miss of every condition', () => {
     // A copy is always made last, so that both carry the other faults.
     [COPY, (w) => { w.more.push({ ...w.l, id: 'copy' }); }],
   ];
+  const linked: Break = ['a linked transaction of another payment', (w) => { w.l.linkedReference = 'TZZ9Y8X7W6'; }];
   const byReference: Break[] = [
     [TWIN, (w) => { w.ctx.entries.push({ ...w.e, id: 'twin' }); }],
     ['its line was matched before', (w) => { w.ctx.matchedLines.push({ id: 'old', moneyAccountId: 'bank', amount: w.l.amount, references: w.e.references! }); }],
@@ -739,6 +757,17 @@ describe('Certain: every near miss of every condition', () => {
     ['the reference is an invoice number', retyped(() => `INV-2026-${digits(4)}`)],
     ['the reference is a phone number', retyped(() => `07${digits(8)}`)],
     ['the reference is too short', retyped(() => digits(4))],
+  ];
+  // Somebody or something the engine has never heard of.
+  const strangers: Break[] = [
+    ['a name nobody knows', say('BETA SUPPLIES')],
+    ['a payer nobody knows', (w) => { w.l.payerText = 'BETA SUPPLIES LTD'; }],
+    ['a second invoice after a slash', say('INV-2026-0041/0099')],
+    ['a list of invoices', say('INVOICES 0041, 0099')],
+    ['a number without its letters', say('FOR 2026-0099')],
+    ['a number with other letters', say('RCT-2026-0099')],
+    ['a second code split by a space', say('TZZ9Y 8X7W6')],
+    ['a second reference nobody holds', say('AXPTEST9')],
   ];
   const text: Break[] = [
     ['another client', (w) => { w.ctx.invoices.push(other); say('MLIMA AAEC TRADERS')(w); }],
@@ -787,10 +816,10 @@ describe('Certain: every near miss of every condition', () => {
   const ways: [string, () => World, Break[]][] = [
     ['an M-Pesa code in its column', reference('TLA1B2C3D4', 'mpesa', 'column'), [...always, ...byReference, ...typed]],
     ['a bank reference in its column', reference('FT26344ABC12', 'bank:bank', 'column'), [...always, ...byReference, ...typed, ...text.slice(-1)]],
-    ['an M-Pesa code in the text', reference('TLA1B2C3D4', 'mpesa', 'text'), [...always, ...byReference, ...typed, ...text]],
-    ['our Paystack reference in the text', reference('AXPTEST1234', 'paystack', 'text'), [...always, ...byReference, ...typed, ...text]],
+    ['an M-Pesa code in the text', reference('TLA1B2C3D4', 'mpesa', 'text'), [linked, ...always, ...byReference, ...typed, ...text, ...strangers]],
+    ['our Paystack reference in the text', reference('AXPTEST1234', 'paystack', 'text'), [linked, ...always, ...byReference, ...typed, ...text, ...strangers]],
     ['a payout that says Paystack', paidOut('PAYSTACK PAYOUT'), [...always, ...settlement, ...text]],
-    ['a payout that says nothing', paidOut('EFT CREDIT'), [...always, ...settlement, ...silent, ...text]],
+    ['a payout that says nothing', paidOut('EFT CREDIT'), [...always, ...settlement, ...silent, ...text, ...strangers]],
   ];
 
   it.each(ways)('%s', (_way, make, breaks) => {

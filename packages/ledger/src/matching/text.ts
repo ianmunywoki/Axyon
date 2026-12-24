@@ -94,6 +94,17 @@ export function holds(words: readonly string[], text: string): boolean {
   return false;
 }
 
+/** Marks the words that, joined, make up one of these texts. */
+export function cover(words: readonly string[], text: string, used: Set<number>): void {
+  if (!text) return;
+  for (let i = 0; i < words.length; i++) {
+    let at = 0;
+    let j = i;
+    for (; j < words.length && at < text.length && text.startsWith(words[j]!, at); j++) at += words[j]!.length;
+    if (at === text.length) for (let k = i; k < j; k++) used.add(k);
+  }
+}
+
 /** One slip of the finger apart: a single character changed, or two neighbours swapped. */
 export function nearlySame(a: string, b: string): boolean {
   if (a.length !== b.length || a === b) return false;
@@ -132,7 +143,7 @@ export function memoryPattern(value: string | null | undefined): string {
 
 /* ---------------------------------------------------------------- Names */
 
-const NAME_NOISE = new Set(['LTD', 'LIMITED', 'PLC', 'LLP', 'INC', 'CO', 'COMPANY', 'THE', 'AND', 'OF', 'KENYA', 'KE', 'MR', 'MRS', 'MS', 'DR']);
+export const NAME_NOISE = new Set(['LTD', 'LIMITED', 'PLC', 'LLP', 'INC', 'CO', 'COMPANY', 'THE', 'AND', 'OF', 'KENYA', 'KE', 'MR', 'MRS', 'MS', 'DR']);
 
 /** The words of a name that say who it is. Empty when nothing is left that could prove anything. */
 export function nameWords(name: string): string[] {
