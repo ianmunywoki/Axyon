@@ -6,7 +6,7 @@ import { brokenPasswordRule, burnPasswordCheck, hashPassword, MAX_PASSWORD_LENGT
 import { newRecoveryCodes, normaliseRecoveryCode } from '../security/recovery.js';
 import { takePasswordCheckSlot, type Attempt } from '../security/throttle.js';
 import { newTotpSecret, otpauthUri, verifyTotp } from '../security/totp.js';
-import { canonicalEmail, emailAllowed } from '../tenancy.js';
+import { canonicalEmail, emailAllowed, emailKey } from '../tenancy.js';
 import type { Sql } from '../db.js';
 
 export type SecondStepMethod = 'totp' | 'recovery_code';
@@ -112,14 +112,16 @@ export async function login(deps: Deps, email: string, password: string, meta: R
   let ok = false;
   let upgraded: string | null = null;
   try {
-    attempt = deps.signInThrottle.begin(meta.client ?? clientAddress(meta.ip), normalised);
+    attempt = deps.signInThrottle.begin(meta.client ?? clientAddress(meta.ip), emailKey(normalised));
     if (!attempt) throw tooMany('Too many sign-in attempts. Wait 15 minutes and try again.');
     row = await deps.db.run('axyon_auth', {}, async (sql) => {
       const { rows } = await sql.query<{ id: string; password_hash: string; totp_enabled: boolean }>(
         `select u.id, c.password_hash, c.totp_enabled
            from users u join user_credentials c on c.user_id = u.id
-          where u.email = $1 and not u.is_agent`,
-        [normalised],
+          where rtrim(u.email, '.') = $2 and not u.is_agent
+          -- Two accounts from before 0057 may differ by a final dot: the one spelled as typed.
+          order by (u.email = $1) desc, u.created_at limit 1`,
+        [normalised, emailKey(normalised)],
       );
       return rows[0];
     });

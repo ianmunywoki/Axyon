@@ -2288,6 +2288,17 @@ The first part of the table guards (the go-live audit: every table the app's rol
 
 `test/invite-guard.test.ts` (12). No existing test was changed. The upgrade was also run once on a scratch PostgreSQL 16 (ordinary owner role, the API on its own login): the forgery is let in at 0044 and refused at 0057, and an invitation sent before the upgrade is accepted after it.
 
+### Review and fixes
+
+One independent security review of `9832f2c` (24 Dec 2026): no Critical, no High, 1 Medium, 3 Low, "may merge". Where the text above says otherwise, this holds.
+
+- **M1, what came through the hole before.** An invitation forged before the upgrade still let its writer in. `0057` now calls off every open invitation its own rules would refuse, each with a line in the audit log that says why, and the migration's output says how many. One forged in someone else's name breaks no other rule, so it is known by its missing "team.invited" line. A real one called off by mistake is sent again. One longer than seven days is not accepted either.
+- **L1.** A membership update that changes nothing writes nothing, so it no longer lets someone call off the invitations of a person they may not change. In the API, giving someone the role they already have now does nothing: before, it called off their invitations and recorded a change of role.
+- **L2.** Inviting takes the company's lock and holds the sender's membership. Someone being removed can't leave an invitation behind, by SQL either.
+- **L3.** An email address is compared without a dot at the end of its domain, on the open platform too: signing up, signing in, inviting and accepting. A new account is refused where only that dot tells it from another. Accounts already there are left alone and still sign in; where two differ by the dot, the one spelled as typed. The dot no longer gives a second count of wrong passwords.
+
+Tests: `invite-guard.test.ts` (4 more), `upgrade-invite-guard.test.ts` (1), and `invite-guard.race.test.ts` (3, run on PostgreSQL 16). All fail on `9832f2c`.
+
 ### For Ian
 
 Both are how Axyon works today. Nothing was changed.

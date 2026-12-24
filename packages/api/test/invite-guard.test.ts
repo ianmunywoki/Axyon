@@ -199,6 +199,78 @@ describe('changing an invitation', () => {
   });
 });
 
+describe('the security review of pull request 78', () => {
+  it('L1: a membership update that changes nothing calls off nothing, and nobody junior calls off a senior’s invitation', async () => {
+    const sent = await partner.c.post(`${A.base}/team/invitations`, { email: 'senior@guard.example', roleId: await roleId('Employee') });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+    const callOff = `update invitations set revoked_at = now() where id = $1`;
+    for (const who of [changer, remover]) {
+      for (const same of ['role_id = role_id', 'status = status']) {
+        expect((await app(who.id, async (q) => { await q(`update memberships set ${same} where user_id = $1`, [partner.id]); await q(callOff, [sent.body.id]); }))?.code).toBe('42501');
+      }
+    }
+    expect((await one<{ open: boolean }>(`select revoked_at is null as open from invitations where id = $1`, [sent.body.id])).open).toBe(true);
+    // By the API: giving someone the role they have changes nothing, their invitations included.
+    const m = await member(kit, A.companyId, 'same@guard.example', 'Inviter');
+    const theirs = await m.c.post(`${A.base}/team/invitations`, { email: 'kept@guard.example', roleId: await roleId('Employee') });
+    expect((await A.c.put(`${A.base}/team/members/${m.id}`, { roleId: await roleId('Inviter') })).status).toBe(200);
+    expect((await one<{ open: boolean }>(`select revoked_at is null as open from invitations where id = $1`, [theirs.body.id])).open).toBe(true);
+    expect((await A.c.put(`${A.base}/team/members/${m.id}`, { roleId: await roleId('Employee') })).status).toBe(200);
+    expect((await one<{ open: boolean }>(`select revoked_at is null as open from invitations where id = $1`, [theirs.body.id])).open).toBe(false);
+  });
+
+  it('L3: an address is one account, whatever dot ends its domain', async () => {
+    const New = B.c.constructor as new (a: unknown) => typeof B.c;
+    const signUp = (email: string) => new New(kit.app).post('/v1/signup', { companyName: 'Twin', plan: 'business', ownerName: 'T', email, password: 'Long rains in Kisumu town' });
+    expect((await signUp('ian@guard.example.')).body.error.code).toBe('EMAIL_TAKEN');
+    expect((await asProvisioner((q) => q(`insert into users (email, display_name) values ('other@guard.example.', 'Twin')`)))?.code).toBe('23505');
+    // Inviting: someone here is found, and one open invitation an address, both ways of writing it.
+    const plain = await roleId('Employee');
+    const invite = (email: string) => A.c.post(`${A.base}/team/invitations`, { email, roleId: plain });
+    expect((await invite('viewer@guard.example.')).body.error.code).toBe('ALREADY_MEMBER');
+    expect((await forge(A.userId, { role: plain, email: 'viewer@guard.example.' }))?.code).toBe('23505');
+    const first = await invite('dotted@guard.example');
+    expect((await forge(A.userId, { role: plain, email: 'dotted@guard.example.' }))?.code).toBe('23505');
+    const second = await invite('dotted@guard.example.');
+    expect([first.status, second.status]).toEqual([201, 201]);
+    expect((await one<{ open: boolean }>(`select revoked_at is null as open from invitations where id = $1`, [first.body.id])).open).toBe(false);
+    // Someone whose account has no dot takes an invitation written with one.
+    const known = await A.c.post(`${A.base}/team/invitations`, { email: 'other@guard.example.', roleId: plain });
+    expect((await new New(kit.app).get(`/v1/public/invitations/${known.body.token}`)).body.hasAccount).toBe(true);
+    expect((await B.c.post(`/v1/public/invitations/${known.body.token}/accept`)).status).toBe(200);
+    expect((await A.c.req('DELETE', `${A.base}/team/members/${B.userId}`)).status).toBe(200);
+  });
+
+  it('L3: accounts that already differ by that dot both sign in, and an invitation is for the one spelled like it', async () => {
+    const New = B.c.constructor as new (a: unknown) => typeof B.c;
+    const real = await member(kit, B.companyId, 'twin@guard.example', 'Viewer');
+    const dotted = await member(kit, B.companyId, 'twin@guard.example.', 'Viewer');
+    const lone = await member(kit, B.companyId, 'lone@guard.example.', 'Viewer');
+    const me = async (email: string) => {
+      const c = new New(kit.app);
+      expect((await c.post('/v1/auth/login', { email, password: 'Team password 2026!' })).status, email).toBe(200);
+      return (await one<{ id: string }>(`select user_id as id from sessions where user_id = any($1)`, [[real.id, dotted.id, lone.id]])).id;
+    };
+    const as = async (email: string) => { await kit.pg.query(`delete from sessions where user_id = any($1)`, [[real.id, dotted.id, lone.id]]); return me(email); };
+    expect(await as('twin@guard.example')).toBe(real.id);
+    expect(await as('Twin@Guard.example.')).toBe(dotted.id);
+    // An account with the dot, its owner typing it with or without.
+    expect(await as('lone@guard.example.')).toBe(lone.id);
+    expect(await as('lone@guard.example')).toBe(lone.id);
+    const i = await A.c.post(`${A.base}/team/invitations`, { email: 'twin@guard.example', roleId: await roleId('Employee') });
+    const accept = `update invitations set accepted_at = now(), accepted_user_id = $2 where id = $1`;
+    expect((await asProvisioner((q) => q(accept, [i.body.id, dotted.id])))?.code).toBe('42501');
+    expect((await one<{ n: number }>(`select count(*)::int as n from users where id = $1`, [real.id])).n).toBe(1);
+  });
+
+  it('M1: one that lasts longer than seven days is not accepted, however it was written', async () => {
+    const i = await A.c.post(`${A.base}/team/invitations`, { email: 'other@guard.example', roleId: await roleId('Employee') });
+    await kit.pg.query(`update invitations set expires_at = now() + interval '1 year' where id = $1`, [i.body.id]);
+    expect((await B.c.post(`/v1/public/invitations/${i.body.token}/accept`)).status).toBe(403);
+    await kit.pg.query(`update invitations set revoked_at = now() where id = $1`, [i.body.id]);
+  });
+});
+
 describe('joining', () => {
   const invited = async (email: string, role: string) => {
     const r = await A.c.post(`${A.base}/team/invitations`, { email, roleId: await roleId(role) });
