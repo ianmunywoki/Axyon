@@ -115,6 +115,7 @@ create index journal_entries_source on journal_entries (company_id, source_type,
 create index arrival_allocations_entry on arrival_allocations (company_id, journal_entry_id);
 create index wht_certificates_entry on wht_certificates (company_id, journal_entry_id);
 create index journal_requests_entry on journal_requests (company_id, entry_id) where entry_id is not null;
+create index if not exists credit_notes_by_invoice on credit_notes (company_id, invoice_id);
 create index capitalised_bill_lines_entry on capitalised_bill_lines (company_id, journal_entry_id) where journal_entry_id is not null;
 
 -- ------------------------------------------------------------------ entries and lines, as written
@@ -312,7 +313,10 @@ begin
   if note.id is null or note.journal_entry_id is distinct from e.id or note.created_by is distinct from me
      or e.prepared_by is distinct from me or e.approved_by is not null
      or e.document_id is distinct from note.invoice_id::text or journal_total(e.id) <> note.gross_minor
-     or journal_side(e.id, array['1100']) <> -note.gross_minor or journal_strays(e.id, array['1100', '2100']) then
+     or journal_side(e.id, array['1100']) <> -note.gross_minor or journal_strays(e.id, array['1100', '2100'])
+     -- Review of pull request 59, L3: an invoice is never credited for more than it was for.
+     or (select coalesce(sum(c.gross_minor), 0) from credit_notes c where c.company_id = e.company_id and c.invoice_id = note.invoice_id)
+        > (select i.gross_minor from invoices i where i.id = note.invoice_id and i.company_id = e.company_id) then
     raise exception 'Axyon: a credit note entry records a credit note issued now, by the person issuing it, for its total' using errcode = '23514';
   end if;
 end $$;
@@ -408,6 +412,7 @@ create or replace function journal_rule_bill_payment(e journal_entries) returns 
 language plpgsql stable set search_path = public, pg_temp as $$
 declare
   pay bill_payments;
+  bill bills;
   me uuid := app_user_id();
 begin
   if me is null or not app_can('bills', 'approve') then
@@ -422,6 +427,12 @@ begin
      or journal_side(e.id, array['2110']) <> -pay.wht_minor then
     raise exception 'Axyon: a bill payment entry records a payment recorded now, by the person recording it, for its amount' using errcode = '23514';
   end if;
+  -- The bill itself: paid in full, once (0006's unique key). Who may pay it is 0024's guard on bill_payments.
+  select * into bill from bills b where b.id = pay.bill_id and b.company_id = e.company_id;
+  if bill.id is null or pay.amount_minor + pay.wht_minor <> bill.gross_minor or pay.wht_minor <> bill.wht_minor then
+    raise exception 'Axyon: a bill is paid in full: its total, less the tax withheld' using errcode = '23514';
+  end if;
+
 end $$;
 
 /**
@@ -460,7 +471,8 @@ begin
      or e.prepared_by is distinct from me or e.approved_by is not null
      or e.document_id is distinct from pay.run_id::text or journal_total(e.id) <> pay.amount_minor
      or journal_side(e.id, array[case pay.channel when 'bank' then '1010' else '1020' end]) <> -pay.amount_minor
-     or journal_strays(e.id, array[case pay.channel when 'bank' then '1010' else '1020' end]) then
+     or journal_strays(e.id, array[case pay.channel when 'bank' then '1010' else '1020' end])
+     or not exists (select 1 from pay_runs r where r.id = pay.run_id and r.company_id = e.company_id and r.status = 'approved') then
     raise exception 'Axyon: a payroll entry records a pay run approved now or a payroll payment recorded now, for its amount' using errcode = '23514';
   end if;
 end $$;
@@ -1216,6 +1228,26 @@ end $$;
 
 create trigger petty_cash_counts_guard before insert or update on petty_cash_counts
   for each row execute function guard_petty_cash_count();
+
+-- The same fault, looked for in every document a rule trusts (DECISIONS has the table). One more
+-- had it: a bill's recorder is whoever the writer typed (0006 has no guard on bills), so "whoever
+-- recorded a bill doesn't record paying it" (0024's guard on bill payments, the owner excepted)
+-- rested on a name the payer could write. Now a bill is recorded in the recorder's own name, and
+-- journal_rule_bill_payment holds the payment to the bill's total.
+create or replace function guard_bill_recorded_by() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if is_schema_admin() then
+    return new;
+  end if;
+  if new.created_by is distinct from app_user_id() or not app_can('bills', 'create') or new.status <> 'unpaid' then
+    raise exception 'A bill is recorded in the name of the person recording it, allowed to record bills' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+create trigger bills_recorded_by before insert on bills
+  for each row execute function guard_bill_recorded_by();
 
 -- ============================================================================================
 -- Stock: a movement agrees with the document it names (M4, stock half, what was left)

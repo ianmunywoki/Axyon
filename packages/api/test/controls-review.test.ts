@@ -270,3 +270,75 @@ describe('M1: only a reversal names the entry it reverses', () => {
     expect((await A.c.post(`${base}/receipts/${paid.body.receiptId}/reversal`, { reason: 'Amount typed wrongly' })).status).toBe(201);
   });
 });
+
+describe('the same fault, looked for in every document the guard trusts', () => {
+  it('a bill is recorded in the recorder’s own name, and whoever recorded it does not pay it', async () => {
+    const supplier = (await one<{ id: string }>(`select id from suppliers where company_id = $1 limit 1`, [A.companyId])).id;
+    const bill = `insert into bills (id, company_id, number, supplier_id, supplier_details, bill_date, due_date, lines, net_minor, vat_minor, gross_minor, vat_claimed, wht_category, journal_entry_id, created_by)
+                  values ($1, $2, $3, $4, '{}', $5, $5, '[{"description":"x","net":100000,"vat":"exempt","account":"6900"}]', 100000, 0, 100000, false, 'none', $6, $7)`;
+    let n = 9000;
+    // A partner holds bills:create and bills:approve: by SQL, a bill "the Accountant recorded", then paid by the partner alone.
+    const recorded = (who: string, createdBy: string) => attempt(who, async (q) => {
+      const id = randomUUID();
+      const e = await entry(q, who, 'bill', id, { preparedBy: createdBy, lines: [['6900', 100_000, 0], ['2000', 0, 100_000]] });
+      await q(bill, [id, A.companyId, `BILL-2026-${++n}`, supplier, TODAY, e, createdBy]);
+    });
+    expect((await recorded(partner.id, accountant.id))?.message).toBe('A bill is recorded in the name of the person recording it, allowed to record bills');
+    expect((await recorded(employee.id, employee.id))?.code).toBe('42501');
+    // Their own bill, recorded through the API, and paid by SQL: the API refuses, and so does the database.
+    const own = await partner.c.post(`${base}/bills`, { supplierId: supplier, billDate: TODAY, supplierReference: 'PM-77', lines: [{ description: 'Toner', net: 1_000_000, vat: 'exempt' }] });
+    expect(own.status, JSON.stringify(own.body)).toBe(201);
+    expect((await partner.c.post(`${base}/bills/${own.body.id}/payment`, { date: TODAY, channel: 'bank' })).status).toBe(403);
+    const pay = (who: string, amount: number) => attempt(who, async (q) => {
+      const id = randomUUID();
+      const e = await entry(q, who, 'bill_payment', id, { documentId: own.body.id, lines: [['2000', amount, 0], ['1010', 0, amount]] });
+      await q(`insert into bill_payments (id, company_id, bill_id, payment_date, channel, amount_minor, journal_entry_id, created_by) values ($1, $2, $3, $4, 'bank', $5, $6, $7)`, [id, A.companyId, own.body.id, TODAY, amount, e, who]);
+      await q(`update bills set status = 'paid' where id = $1`, [own.body.id]);
+    });
+    expect((await pay(partner.id, 1_000_000))?.message).toBe('Whoever recorded a bill doesn\'t record paying it'); // 0024's guard, which now has a recorder it can trust
+    // The owner pays it, for what it is and no more.
+    expect((await pay(A.userId, 5_000_000))?.code).toBe('23514');
+    expect((await A.c.post(`${base}/bills/${own.body.id}/payment`, { date: TODAY, channel: 'bank' })).status).toBe(201);
+  });
+
+  it('a pay run is approved by someone other than whoever prepared it, and only an approved run is paid', async () => {
+    const hired = await A.c.post(`${base}/people/employees`, { name: 'Wanjiru Kamau', startDate: '2026-06-01', kraPin: 'A000000011Z' });
+    expect(hired.status, JSON.stringify(hired.body)).toBe(201);
+    expect((await A.c.put(`${base}/people/employees/${hired.body.employee.id}/pay`, { basicSalary: 8_000_000 })).status).toBe(200);
+    const run = await partner.c.post(`${base}/payroll/runs`, { period: '2026-11' });
+    expect(run.status, JSON.stringify(run.body)).toBe(201);
+    const id = run.body.id ?? run.body.run?.id;
+    const anEntry = (await one<{ id: string }>(`select id from journal_entries where company_id = $1 limit 1`, [A.companyId])).id;
+    // The partner prepared it: approving it by SQL, plainly or marked as the owner's own, is refused.
+    const approve = `update pay_runs set status = 'approved', approved_by = $2, approved_at = now(), self_approved = $3, journal_entry_id = $4 where id = $1`;
+    expect((await sql(partner.id, approve, [id, partner.id, false, anEntry]))?.code).toBe('23514'); // 0016's own check
+    expect((await sql(partner.id, approve, [id, partner.id, true, anEntry]))?.code).toBe('42501');
+    expect((await sql(partner.id, approve, [id, A.userId, false, anEntry]))?.code).toBe('42501');
+    // A payment "of what the run owes" while the run is still a draft.
+    const early = await attempt(partner.id, async (q) => {
+      const pid = randomUUID();
+      const e = await entry(q, partner.id, 'payroll', pid, { documentId: id, lines: [['2150', 5_000_000, 0], ['1010', 0, 5_000_000]] });
+      await q(`insert into payroll_payments (id, company_id, run_id, kind, payment_date, channel, amount_minor, journal_entry_id, created_by) values ($1, $2, $3, 'net_pay', $4, 'bank', 5000000, $5, $6)`, [pid, A.companyId, id, TODAY, e, partner.id]);
+    });
+    expect(early?.code).toBe('23514');
+    expect((await one<{ status: string }>(`select status from pay_runs where id = $1`, [id])).status).toBe('draft');
+  });
+
+  it('L3: credit notes never add up to more than their invoice', async () => {
+    const client = (await one<{ id: string }>(`select id from clients where company_id = $1 limit 1`, [A.companyId])).id;
+    const inv = await A.c.post(`${base}/invoices`, { clientId: client, issueDate: TODAY, lines: [{ description: 'Advice', quantity: 1, rate: 100_000, vat: 'exempt', account: '4000' }] });
+    expect(inv.status, JSON.stringify(inv.body)).toBe(201);
+    let n = 9000;
+    const credit = (gross: number) => attempt(accountant.id, async (q) => {
+      const id = randomUUID();
+      const e = await entry(q, accountant.id, 'credit_note', id, { documentId: inv.body.id, lines: [['4000', gross, 0], ['1100', 0, gross]] });
+      await q(`insert into credit_notes (id, company_id, number, issue_date, invoice_id, client_details, issuer_details, reason, lines, net_minor, vat_minor, gross_minor, journal_entry_id, created_by)
+               values ($1, $2, $3, $4, $5, '{}', '{}', 'By hand', '[]', $6, 0, $6, $7, $8)`, [id, A.companyId, `CN-2026-${++n}`, TODAY, inv.body.id, gross, e, accountant.id]);
+    });
+    // The reviewer's: KES 5,000,000 credited against a KES 1,000 invoice.
+    expect((await credit(500_000_000))?.code).toBe('23514');
+    expect((await credit(100_001))?.code).toBe('23514');
+    expect(await credit(60_000)).toBeNull();
+    expect((await credit(40_001))?.code).toBe('23514');
+  });
+});
