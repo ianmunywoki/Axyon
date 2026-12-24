@@ -1,6 +1,7 @@
 import type { Database } from './db.js';
 import { loadMigrations, planMigrations, planProblems, readApplied, type MigrationFile, type Queryable } from './migrator.js';
 import { clientAddress, parseTrustProxy, type TrustProxy } from './security/client-address.js';
+import { ConfigError } from './tenancy.js';
 
 /**
  * Checks the API runs before it listens (server.ts) everywhere except development and tests. Each
@@ -17,6 +18,20 @@ export const API_ROLES = ['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon
  */
 export function startupChecksApply(env: NodeJS.ProcessEnv): boolean {
   return !['development', 'test'].includes(env.NODE_ENV ?? '');
+}
+
+/** Database connections the API opens at most, unless AXYON_DB_CONNECTIONS says otherwise (docs/DEPLOY.md, "Memory"). */
+export const DEFAULT_DB_CONNECTIONS = 10;
+
+/**
+ * AXYON_DB_CONNECTIONS: a whole number from 2 to 50. Unset or blank: ten. Anything else stops start-up,
+ * so a typo never leaves the API with one connection, or with more than the database has memory for.
+ */
+export function dbConnectionsFromEnv(env: Record<string, string | undefined>): number {
+  const raw = env.AXYON_DB_CONNECTIONS?.trim();
+  if (!raw) return DEFAULT_DB_CONNECTIONS;
+  if (/^\d{1,2}$/.test(raw) && Number(raw) >= 2 && Number(raw) <= 50) return Number(raw);
+  throw new ConfigError('AXYON_DB_CONNECTIONS must be a whole number from 2 to 50 (or left unset, which is 10).');
 }
 
 /** The exact value that accepts a trust setting letting a client name its own address. */

@@ -11,13 +11,14 @@ import { provisionCompany } from '../src/services/onboarding.js';
 // runs, with its database driver standing in for an embedded database, so that dropping either of its
 // two start-up safeguards fails a test. Also the development server's refusal to run on a server.
 
-const state = vi.hoisted(() => ({ db: null as null | { query: (text: string, params?: unknown[]) => Promise<{ rows: unknown[] }> }, pools: 0 }));
+const state = vi.hoisted(() => ({ db: null as null | { query: (text: string, params?: unknown[]) => Promise<{ rows: unknown[] }> }, pools: 0, max: 0 }));
 
 // node-postgres, as server.ts uses it, backed by whichever embedded database the test chose.
 vi.mock('pg', () => {
   class Pool {
-    constructor() {
+    constructor(options: { max: number }) {
       state.pools += 1;
+      state.max = options.max;
     }
     on() {
       return this;
@@ -45,7 +46,7 @@ class Exit extends Error {
   }
 }
 
-const SETTINGS = ['AXYON_DEPLOYMENT', 'AXYON_OWNER_EMAIL', 'AXYON_ALLOWED_EMAIL_DOMAINS', 'DATABASE_URL', 'AXYON_SECRET_KEY', 'NODE_ENV', 'PORT', 'AXYON_TRUST_PROXY'];
+const SETTINGS = ['AXYON_DEPLOYMENT', 'AXYON_OWNER_EMAIL', 'AXYON_ALLOWED_EMAIL_DOMAINS', 'DATABASE_URL', 'AXYON_SECRET_KEY', 'NODE_ENV', 'PORT', 'AXYON_TRUST_PROXY', 'AXYON_DB_CONNECTIONS'];
 const saved: Record<string, string | undefined> = {};
 let errors: string[] = [];
 let privateDb: PGlite;
@@ -123,6 +124,21 @@ describe('server.ts refuses to start', () => {
     expect(r.code).toBe(1);
     expect(r.printed).toContain('AXYON_DEPLOYMENT is set but empty');
     expect(state.pools).toBe(0);
+  });
+
+  it('with a number of database connections it cannot use, and otherwise opens as many as it says', async () => {
+    state.db = openDb;
+    for (const bad of ['1', '0', '51', '-5', '10.5', 'ten']) {
+      const r = await server({ AXYON_DEPLOYMENT: 'open', AXYON_DB_CONNECTIONS: bad });
+      expect(r.code).toBe(1);
+      expect(r.printed).toContain('AXYON_DB_CONNECTIONS must be a whole number from 2 to 50');
+    }
+    expect(state.pools).toBe(0);
+    state.db = privateDb; // stops after the pool is made, so nothing is left listening
+    for (const [set, max] of [[undefined, 10], ['', 10], ['25', 25]] as const) {
+      await server({ AXYON_DEPLOYMENT: 'open', ...(set === undefined ? {} : { AXYON_DB_CONNECTIONS: set }) });
+      expect(state.max).toBe(max);
+    }
   });
 
   it('with open settings on a database set up as private', async () => {

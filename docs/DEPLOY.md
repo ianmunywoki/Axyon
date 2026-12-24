@@ -4,7 +4,7 @@ The runbook for running Axyon in production at **https://axyon.radd.co.ke**. It 
 
 Read it once end to end before the first deployment. Commands are run on the server from `/opt/axyon` unless it says otherwise. `dc` is short for `sudo docker compose -f deploy/docker-compose.yml` (set it up in step 4).
 
-**Contents:** [What runs where](#what-runs-where) · [First deployment](#first-deployment) · [Client addresses](#client-addresses) · [Database roles](#database-roles) · [Updates and rollback](#updates-and-rollback) · [Backups and the restore drill](#backups-and-the-restore-drill) · [Logs and monitoring](#logs-and-monitoring) · [In an incident](#in-an-incident) · [Payments go-live](#payments-go-live) · [Go-live checklist (Gate 1, A8 cutover)](#go-live-checklist-gate-1-a8-cutover) · [Reference](#reference)
+**Contents:** [What runs where](#what-runs-where) · [First deployment](#first-deployment) · [Client addresses](#client-addresses) · [Database roles](#database-roles) · [Memory](#memory) · [Updates and rollback](#updates-and-rollback) · [Backups and the restore drill](#backups-and-the-restore-drill) · [Logs and monitoring](#logs-and-monitoring) · [In an incident](#in-an-incident) · [Payments go-live](#payments-go-live) · [Go-live checklist (Gate 1, A8 cutover)](#go-live-checklist-gate-1-a8-cutover) · [Reference](#reference)
 
 ---
 
@@ -85,7 +85,7 @@ Why it is laid out this way:
 
 What you need before you start:
 
-- **A server**: Ubuntu 24.04 LTS or Debian 12, 64-bit, at least 2 vCPUs, **4 GB RAM** (building the web image needs it; with 2 GB, add a swap file) and 40 GB of SSD. In Kenya if possible (see [Where backups are kept](#where-backups-are-kept)).
+- **A server**: Ubuntu 24.04 LTS or Debian 12, 64-bit, at least 2 vCPUs, **4 GB RAM** with a 2 GB swap file (made in step 2; the sums are under [Memory](#memory)) and 40 GB of SSD. In Kenya if possible (see [Where backups are kept](#where-backups-are-kept)).
 - **SSH access** with a key, as a user that can use `sudo`.
 - **DNS control** for `radd.co.ke`.
 - **An offline machine** you trust (a laptop that stays with you) for the backup key and the offline copies.
@@ -119,6 +119,14 @@ sudo dpkg-reconfigure -plow unattended-upgrades
 
 # The clock must be right: two-step sign-in codes are based on time.
 timedatectl            # "System clock synchronized: yes" and "NTP service: active"
+```
+
+**A swap file**, so that building new images while Axyon runs can't use up the memory ([Memory](#memory)):
+
+```bash
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+free -m          # Swap: 2047
 ```
 
 **SSH by key only.** First make sure your key works (`ssh -i ~/.ssh/id_ed25519 you@server`), then create `/etc/ssh/sshd_config.d/10-axyon.conf`:
@@ -466,6 +474,7 @@ Whatever `NODE_ENV` says, the API refuses to start, and says why, if:
 - `AXYON_DEPLOYMENT` is missing, blank or neither `private` nor `open`; `private` lacks `AXYON_OWNER_EMAIL` or `AXYON_ALLOWED_EMAIL_DOMAINS`; either is blank or can't be read; or the owner's domain isn't one of the allowed ones. Nothing falls back to open sign-up.
 - `AXYON_ONLINE_PAYMENTS` is anything other than `on`, `off` or unset (unset is off).
 - `AXYON_WORKER` is anything other than `on`, `off` or unset (unset is on).
+- `AXYON_DB_CONNECTIONS` is anything other than a whole number from 2 to 50, or unset (unset is 10).
 - its settings disagree with the database's own record (written by the set-up command in step 12): the database belongs to a private deployment and the settings don't say private, or name another owner; or the settings say private and the database holds a company the set-up command didn't make; or the database can't be read, or lacks migration 0010.
 
 Unless `NODE_ENV` is `development` or `test` (a typo, "staging" or no `NODE_ENV` at all gets the checks; the image sets `production`), it also refuses to start, and says why, if:
@@ -499,6 +508,37 @@ To use a managed PostgreSQL 17 (in Kenya, if the provider has one):
 5. Backups: see `BACKUP_DATABASE_URL` in `deploy/backup.sh`, and keep the provider's own backups switched on.
 
 ---
+
+## Memory
+
+Every container has a ceiling, set in `deploy/docker-compose.yml` and changed in `deploy/.env`. One that passes it is stopped and started again by itself; without a ceiling, Linux picks what to stop on the whole server, and that could be the database. The containers don't use swap.
+
+The sums, in MB, for a server with 4 GB (about 3,900 usable):
+
+| Container | Ceiling | What it is made of |
+| --- | --- | --- |
+| `postgres` | 1,024 | 10 API connections × 50 = 500; shared buffers 128; up to three autovacuum workers × 64 = 192; the backup, `migrate` and the server's own processes about 100. 920 in all, 104 spare. |
+| `api` | 896 | JavaScript 384; two password checks at once × 128 = 256; Node itself about 120; the health check, a second Node, about 45. 805 in all, 91 spare. |
+| `web` | 512 | JavaScript 256; Node and Next.js about 130; the health check about 45; its cache at most 64. 495 in all. |
+| `edge` | 192 | Caddy is told to stay under 160. |
+| **All four** | **2,624** | |
+
+- **Every ceiling reached at once**: 2,624 + 350 for the system = 2,974. That leaves about 900.
+- **An ordinary day** is far lower: postgres about 430, api 200, web 190, edge 50, the system 350. About 1,220, which leaves about 2,680.
+- **Building the images** (step 7, and every update) needs about 1,200 at once, and 2,000 when the packages have changed, because both images then install theirs together. On an ordinary day that fits in memory. With every ceiling reached it does not (2,974 + 2,000 = 4,974), which is what the 2 GB swap file is for: 3,900 + 2,048 = 5,948.
+- `migrate` (256) runs on its own, before the new API starts and never during a build.
+
+Measured on 24 Dec 2026, outside Docker: a connection held 50 after 6,000 requests on PostgreSQL 16; the API 151 after 32,000; 16 password checks sent at once peaked at 297 on two threads, 552 on four, and took as long either way; the web server 190 after 1,500 pages; the web build 748, the API's compile 418, one package install 979. The system, Caddy, the health check and the autovacuum figures are estimates. Compare with the real server in its first week, and after a build:
+
+```bash
+free -m; sudo docker stats --no-stream          # use against each ceiling
+for s in postgres api web edge; do sudo docker inspect -f '{{.Name}} stopped for memory: {{.State.OOMKilled}}, restarts: {{.RestartCount}}' $(dc ps -q $s); done
+sudo journalctl -k --since -7d | grep -i "out of memory"     # nothing
+```
+
+**To change one**: work the sum through again first. `AXYON_DB_CONNECTIONS` and `AXYON_POSTGRES_MEMORY` go together (50 MB for each connection). A `_HEAP_MB` is only JavaScript's share: raise the container's ceiling by as much. Then `dc up -d`; changing `postgres` restarts the database, a few seconds' pause.
+
+Ten connections serve far more than ten people: each is held for one request's few milliseconds. When all are busy, a request waits up to 10 seconds, then fails with an error that is logged.
 
 ## Updates and rollback
 
@@ -781,6 +821,9 @@ Tick each item, with the date and who checked it.
 | `AXYON_DEPLOYMENT` | `.env` | `private`: this stack is a private deployment. The API does not start without it. |
 | `AXYON_ONLINE_PAYMENTS` | `.env` | `off` (the default, and Gate 1's setting): clients pay by the details on their invoice and payments are recorded in Money in; the public pay routes and both webhooks are not served, and no provider keys can be saved. `on` only for the online-payments phase. Anything else stops the API. |
 | `AXYON_WORKER` | `.env` (optional) | Unset or `on`: this API process runs the background worker, which makes repeating invoice drafts on their dates, re-checks open online payments every 5 minutes (it asks no provider anything while `AXYON_ONLINE_PAYMENTS` is off), sends invoices and credit notes to eTIMS every minute for companies that have turned it on, and notes when a month of depreciation is ready (it never posts one). `off`: it runs no background jobs, so run at least one API process with it on; while it is off everywhere, documents reach eTIMS only when someone presses Send now. With several API processes the database lets one run a job at a time, so leaving it on everywhere is safe. |
+| `AXYON_DB_CONNECTIONS` | `.env` (optional) | Database connections the API opens at most, 2 to 50. Unset: 10. Anything else stops the API. See [Memory](#memory). |
+| `AXYON_POSTGRES_MEMORY`, `AXYON_API_MEMORY`, `AXYON_WEB_MEMORY` | `.env` (optional) | Each container's ceiling. Unset: `1024m`, `896m`, `512m`. See [Memory](#memory). |
+| `AXYON_API_HEAP_MB`, `AXYON_WEB_HEAP_MB` | `.env` (optional) | JavaScript's share of the ceiling, in MB. Unset: 384 and 256. |
 | `AXYON_OWNER_EMAIL` | `.env` | The owner's address (`ian@radd.co.ke`). Filled in by you (step 5), never by `gen-secrets.sh`. The company is created for it in step 12, for good. |
 | `AXYON_ALLOWED_EMAIL_DOMAINS` | `.env` | `radd.co.ke`: the only email domain whose people may hold an account. Filled in by you (step 5). |
 | `BACKUP_AGE_RECIPIENT` | `.env` | The age **public** key. |

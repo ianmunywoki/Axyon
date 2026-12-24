@@ -4,6 +4,7 @@ import { pgCode, type Sql } from './db.js';
 import type { Deps } from './deps.js';
 import { ApiError, unauthorised } from './errors.js';
 import { clientAddress, fastifyTrustProxy, parseTrustProxy } from './security/client-address.js';
+import { rateLimiter } from './security/rate-limiter.js';
 import { changePassword, confirmAuthenticatorReplacement, listSessions, login, logout, myCompanies, passwordStatus, recoveryCodeStatus, regenerateRecoveryCodes, resolveSession, signOutOthers, startAuthenticatorReplacement, startTotpEnrollment, verifyMfa, verifyRecoveryCode, type RequestMeta, type Session } from './services/auth.js';
 import { homeSummary } from './services/home.js';
 import { getBackground, getDetails, getLogo, getLook, removeBackground, removeLogo, setBackground, setLogo, updateDetails, updateLook } from './services/settings.js';
@@ -68,25 +69,6 @@ const pathOf = (url: string) => {
   const q = url.search(/[?#]/);
   return q === -1 ? url : url.slice(0, q);
 };
-
-/** At most `limit` requests a minute for each key. */
-export function rateLimiter(now: () => Date) {
-  const hits = new Map<string, { start: number; n: number }>();
-  let calls = 0;
-  return {
-    allow(key: string, limit: number): boolean {
-      const t = now().getTime();
-      if (hits.size > 10_000 && ++calls % 1000 === 0) for (const [k, v] of hits) if (t - v.start > 60_000) hits.delete(k);
-      const h = hits.get(key);
-      if (!h || t - h.start > 60_000) {
-        hits.set(key, { start: t, n: 1 });
-        return true;
-      }
-      h.n += 1;
-      return h.n <= limit;
-    },
-  };
-}
 
 const DOC_TYPES = new Set<DocType>(['invoice', 'quote', 'credit_note']);
 
@@ -159,9 +141,10 @@ export const registeredRoutes = (app: FastifyInstance): readonly { method: strin
 /**
  * `trustProxy` is the text of AXYON_TRUST_PROXY (see security/client-address.ts): unset for none, the
  * web server's address (the supported layout), a number of proxies, or true. Anything else that isn't
- * an address or CIDR range is refused here, at start-up.
+ * an address or CIDR range is refused here, at start-up. `limiterKeys` is a smaller ceiling for the
+ * request limiters, for tests.
  */
-export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: string } = {}): FastifyInstance {
+export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: string; limiterKeys?: number } = {}): FastifyInstance {
   const trust = parseTrustProxy(options.trustProxy);
   const app = Fastify({
     logger: options.logger
@@ -199,7 +182,12 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   // Public addresses take no sign-in. Limits are counted per link (so one visitor can't block every
   // company's clients) and, more loosely, per address. Behind a proxy, the address is only real if
   // the proxy overwrites X-Forwarded-For (see deploy notes). Checked before any database work.
-  const limiter = rateLimiter(deps.now);
+  // Each remembers only so many keys (security/rate-limiter.ts), so they are kept apart: one address can
+  // name hundreds of links, which must not push out the count of the address itself, and nothing done
+  // without signing in may push out the counts of signed-in people (`limiter`).
+  const addressLimiter = rateLimiter(deps.now, options.limiterKeys);
+  const linkLimiter = rateLimiter(deps.now, options.limiterKeys);
+  const limiter = rateLimiter(deps.now, options.limiterKeys);
   // No address here needs percent-encoding. The router decodes it (so /v1/%70ublic/… would reach
   // /v1/public/…), which would slip past the prefix checks below; such paths are refused first.
   app.addHook('onRequest', async (req) => {
@@ -213,7 +201,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     // Per address counted as sign-in counts it (an IPv6 /64 is one). An address that can't tell
     // clients apart (private, missing) gets no bucket: shared, one visitor could fill it for everyone.
     const client = clientAddress(req.ip);
-    const ok = limiter.allow(`l:${link}:${write ? 'w' : 'r'}`, write ? 10 : 120) && (!client.distinct || limiter.allow(`a:${client.key}`, 600));
+    // The address first: one that is over its own limit can't go on adding links to be remembered.
+    const ok = (!client.distinct || addressLimiter.allow(`a:${client.key}`, 600)) && linkLimiter.allow(`l:${link}:${write ? 'w' : 'r'}`, write ? 10 : 120);
     if (!ok) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
   });
 
@@ -221,7 +210,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   app.addHook('onRequest', async (req) => {
     if (!req.url.startsWith('/v1/webhooks/')) return;
     const client = clientAddress(req.ip);
-    if (client.distinct && !limiter.allow(`h:${client.key}`, 300)) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many requests');
+    if (client.distinct && !addressLimiter.allow(`h:${client.key}`, 300)) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many requests');
   });
   // M-Pesa prompts to one phone number, across every company on this server: a quick first check
   // in memory; the hour and day limits are counted in the database (payment_phone_recent).

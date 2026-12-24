@@ -9,7 +9,7 @@ import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './te
 import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
 import { registerStandardJobs } from './jobs.js';
 import { describeWorker, startWorker, workerFromEnv } from './worker.js';
-import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDatabaseUrl, schemaState, startupChecksApply, temporaryTableProblems } from './startup.js';
+import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectionsFromEnv, describeDatabaseUrl, schemaState, startupChecksApply, temporaryTableProblems } from './startup.js';
 
 /**
  * Production entry point.
@@ -44,6 +44,9 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDat
  *                       open online payments).
  *                       Unset or "on": it runs them; with several API processes, the database lets one run a
  *                       job at a time. Anything else stops start-up (worker.ts).
+ *   AXYON_DB_CONNECTIONS
+ *                       Database connections to open at most, 2 to 50. Unset: 10. Anything else stops start-up.
+ *                       Each one can hold about 50 MB in PostgreSQL (docs/DEPLOY.md, "Memory").
  *   PORT                default 8080
  *
  * Before it listens, in this order, each saying why it stops:
@@ -68,10 +71,12 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDat
 let tenancy: Tenancy;
 let onlinePayments: boolean;
 let worker: boolean;
+let dbConnections: number;
 try {
   tenancy = tenancyFromEnv(process.env, { requireKind: true });
   onlinePayments = onlinePaymentsFromEnv(process.env);
   worker = workerFromEnv(process.env);
+  dbConnections = dbConnectionsFromEnv(process.env);
 } catch (err) {
   // A setting that is missing, blank, partial or unreadable stops the server: it never falls back to open sign-up.
   if (!(err instanceof ConfigError)) throw err;
@@ -99,7 +104,7 @@ const trust = process.env.AXYON_TRUST_PROXY;
 // Read before the database is touched: a missing or malformed key stops the server here.
 const box = SecretBox.fromBase64(process.env.AXYON_SECRET_KEY);
 // A connection that can't be had in ten seconds is an error to report, never a request that hangs.
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 20, connectionTimeoutMillis: 10_000, application_name: 'axyon-api' });
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: dbConnections, connectionTimeoutMillis: 10_000, application_name: 'axyon-api' });
 // An idle connection that drops (database restart) must not take the process down with it.
 pool.on('error', (err) => console.error('Database connection lost:', err.message));
 const db = pgDatabase(pool);
