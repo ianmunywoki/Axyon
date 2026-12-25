@@ -897,7 +897,11 @@ export async function cashFlow(sql: Sql, deps: Deps, actor: Actor, opts: { from?
     `select to_char(e.entry_date, 'YYYY-MM') as month,
             -- A reversal counts under what it reverses: a payment from a client taken back is still "clients".
             -- Money kept as a client's credit came from a client.
-            case when e.source_type = 'other_receipt' and exists (select 1 from journal_lines x where x.entry_id = e.id and x.account_code = '2025') then 'receipt'
+            -- Money that came from another of the company's own accounts is a transfer.
+            case when coalesce((select o.source_type from journal_entries o where o.id = e.reversal_of), e.source_type) = 'other_receipt'
+                 then case when exists (select 1 from journal_lines x where x.entry_id = e.id and x.account_code = '2025') then 'receipt'
+                           when (select count(*) from journal_lines x join accounts b on b.code = x.account_code and b.company_id = x.company_id where x.entry_id = e.id and b.statement_line = 'Cash and cash equivalents') = 2 then 'transfer'
+                           else 'other_receipt' end
                  else coalesce((select o.source_type from journal_entries o where o.id = e.reversal_of), e.source_type) end as source,
             coalesce(sum(greatest(l.debit_minor - l.credit_minor, 0)), 0)::text as v_in,
             coalesce(sum(greatest(l.credit_minor - l.debit_minor, 0)), 0)::text as v_out

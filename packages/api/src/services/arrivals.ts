@@ -114,13 +114,15 @@ export async function allocate(
   sql: Sql,
   companyId: string,
   arrivalId: string,
-  part: { kind: 'invoice'; receiptId: string; amount: number; entryId: string } | { kind: 'client_credit'; creditId: string; amount: number; entryId: string },
+  part: { kind: 'invoice'; receiptId: string; amount: number; entryId: string } | { kind: 'client_credit'; creditId: string; amount: number; entryId: string }
+    // Its entry names the share, so its id is chosen before either is written.
+    | { kind: 'other' | 'transfer' | 'unidentified' | 'charge'; id: string; account: string; amount: number; entryId: string },
 ): Promise<void> {
   await sql.query(
-    `insert into arrival_allocations (company_id, arrival_id, kind, amount_minor, receipt_id, credit_id, account_code, journal_entry_id)
-     values ($1::uuid, $2::uuid, $3, $4::bigint, $5::uuid, $6::uuid, $7, $8::uuid)`,
+    `insert into arrival_allocations (company_id, arrival_id, kind, amount_minor, receipt_id, credit_id, account_code, journal_entry_id, id)
+     values ($1::uuid, $2::uuid, $3, $4::bigint, $5::uuid, $6::uuid, $7, $8::uuid, coalesce($9::uuid, gen_random_uuid()))`,
     [companyId, arrivalId, part.kind, part.amount, part.kind === 'invoice' ? part.receiptId : null, part.kind === 'client_credit' ? part.creditId : null,
-      part.kind === 'invoice' ? '1100' : '2025', part.entryId],
+      part.kind === 'invoice' ? '1100' : part.kind === 'client_credit' ? '2025' : part.account, part.entryId, 'id' in part ? part.id : null],
   );
 }
 
@@ -144,6 +146,12 @@ export async function reverseReceiptAllocation(sql: Sql, deps: Deps, person: str
     return { arrivalId, reversed: false };
   }
   await sql.query(`update arrivals set state = 'reversed', reversed_by = $2::uuid, reversed_at = $3::timestamptz, updated_at = $3::timestamptz where id = $1::uuid`, [arrivalId, person, now]);
+  await releaseRefs(sql, arrivalId, person, now);
+  return { arrivalId, reversed: true };
+}
+
+/** A payment typed by hand that is taken back lets go of its references, in the same transaction. */
+export async function releaseRefs(sql: Sql, arrivalId: string, person: string, now: string): Promise<void> {
   const { rows: freed } = await sql.query<{ scope: string; reference: string }>(
     `update arrival_refs set released_at = $2::timestamptz, released_by = $3::uuid where arrival_id = $1::uuid and released_at is null returning scope, reference`, [arrivalId, now, person]);
   // An online payment that came with the same reference has been waiting for this one to go: the
@@ -156,14 +164,13 @@ export async function reverseReceiptAllocation(sql: Sql, deps: Deps, person: str
          on conflict (company_id, scope, reference) where released_at is null do nothing`, [waiting[0].id, f.scope, f.reference, person, now]);
     }
   }
-  return { arrivalId, reversed: true };
 }
 
 /**
  * A line on an arrival's own timeline (document_events with doc_type 'arrival'): ids, amounts and
  * codes only, never a payer's name. `person` is null for system work.
  */
-export async function addArrivalEvent(sql: Sql, arrivalId: string, kind: 'arrived' | 'confirmed' | 'reversed' | 'evidence_added' | 'set_aside', person: string | null, detail: Record<string, unknown>): Promise<void> {
+export async function addArrivalEvent(sql: Sql, arrivalId: string, kind: 'arrived' | 'confirmed' | 'reversed' | 'evidence_added' | 'set_aside' | 'undone' | 'parked' | 'approved' | 'declined', person: string | null, detail: Record<string, unknown>): Promise<void> {
   await sql.query(
     `insert into document_events (company_id, doc_type, doc_id, kind, detail, actor_id) values (app_company_id(), 'arrival', $1::uuid, $2, $3::jsonb, $4::uuid)`,
     [arrivalId, kind, JSON.stringify(detail), person],
@@ -173,10 +180,15 @@ export async function addArrivalEvent(sql: Sql, arrivalId: string, kind: 'arrive
 /** The details of each line that are sent; nothing outside this list is, as on a document's own timeline (documents.ts). */
 const ARRIVAL_DETAIL: Record<string, readonly string[]> = {
   arrived: ['amount', 'channel', 'case'],
-  confirmed: ['amount', 'channel', 'invoice', 'invoices', 'receipt', 'credit', 'via'],
-  reversed: ['amount', 'receipt', 'whole'],
+  confirmed: ['amount', 'channel', 'invoice', 'invoices', 'receipt', 'credit', 'via', 'outcome'],
+  reversed: ['amount', 'receipt', 'whole', 'goes'],
   evidence_added: ['kind', 'channel'],
   set_aside: ['reason', 'sameAs'],
+  // Part 2 (0060).
+  undone: ['amount', 'goes', 'reopened'],
+  parked: ['amount'],
+  approved: ['outcome', 'amount'],
+  declined: ['outcome'],
 };
 
 /** What happened to an arrival, oldest first. For people who may see Money in: the caller asks. */

@@ -4,6 +4,7 @@ import { CircleCheck, Printer, Undo2 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
+import { UndoDialog } from '@/components/ArrivalDialogs';
 import { BackLink } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
@@ -25,8 +26,9 @@ export default function ReceiptPage() {
   const { companyId, receiptId } = useParams<{ companyId: string; receiptId: string }>();
   const { look, logoUrl } = useCompany();
   const { company } = useDocAssets(companyId);
-  const { data: r, error, setData } = useApi<ReceiptDetail>(`/v1/companies/${companyId}/receipts/${receiptId}`);
+  const { data: r, error, setData, reload } = useApi<ReceiptDetail>(`/v1/companies/${companyId}/receipts/${receiptId}`);
   const [reversing, setReversing] = useState(false);
+  const [undoing, setUndoing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const base = `/c/${companyId}`;
 
@@ -92,8 +94,14 @@ export default function ReceiptPage() {
                 <Undo2 size={16} aria-hidden /> Reverse this payment
               </button>
             )}
+            {r.canReverse && r.undo && (
+              <button className="btn btn-ghost" onClick={() => setUndoing(true)}>
+                <Undo2 size={16} aria-hidden /> Undo this payment
+              </button>
+            )}
           </div>
-          {r.canReverse && !r.reversible.ok && !r.reversed && <p className="small muted">{r.reversible.why}</p>}
+          {r.canReverse && r.undo && <p className="small muted">Undo puts the whole payment back, with everything it was put against.</p>}
+          {r.canReverse && !r.undo && !r.reversible.ok && !r.reversed && <p className="small muted">{r.reversible.why}</p>}
         </section>
       </div>
 
@@ -104,6 +112,20 @@ export default function ReceiptPage() {
           <div className="muted">Loading…</div>
         )}
       </aside>
+
+      {undoing && r.undo && (
+        <UndoDialog
+          companyId={companyId}
+          arrivalId={r.undo}
+          amount={r.amount}
+          onClose={() => setUndoing(false)}
+          onDone={(goes) => {
+            setUndoing(false);
+            setNotice(goes === 'to_confirm' ? 'Undone. The payment waits on the Invoices page until you say what it was for.' : goes === 'parked' ? 'Undone. The money is parked under Money in until you say what it was for.' : 'Undone. You can record the right payment now.');
+            reload();
+          }}
+        />
+      )}
 
       {reversing && (
         <ReverseDialog

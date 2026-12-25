@@ -133,10 +133,11 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
     const { rows } = await kit.pg.query<{ p: string }>(
       `select p.proname as p from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'journal\\_rule\\_%' order by 1`);
     expect(rows.map((r) => r.p.replace('journal_rule_', '')).sort()).toEqual([...RULES].sort());
-    // And who may reverse what: a payment, a voucher, a depreciation run, the opening balances, a manual journal.
+    // And who may reverse what: a payment, a voucher, a depreciation run, the opening balances, a manual journal;
+    // money that arrived, and credit used, with the decision that is undone (0060).
     const { rows: rev } = await kit.pg.query<{ p: string }>(
       `select p.proname as p from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'journal\\_reversal\\_rule\\_%' order by 1`);
-    expect(rev.map((r) => r.p.replace('journal_reversal_rule_', ''))).toEqual(['depreciation', 'journal', 'opening', 'petty_cash', 'receipt']);
+    expect(rev.map((r) => r.p.replace('journal_reversal_rule_', ''))).toEqual(['credit_applied', 'depreciation', 'journal', 'opening', 'other_receipt', 'petty_cash', 'receipt']);
   });
 
   it('M4, the reviewer’s proof: an Employee with no grants posts nothing, of any source type, with or without SET CONSTRAINTS', async () => {
@@ -757,18 +758,18 @@ describe('petty cash under the co-signed limit rule (AP-017)', () => {
   const limits = () => `${base}/approval-limits`;
   const pending = (body: { pending: { key: string; id: string }[] }) => body.pending.find((c) => c.key === 'petty_cash')!;
 
-  it('sets the limit keys to exactly the seven, with three reserved and off the page', async () => {
+  it('sets the limit keys to exactly the seven, with two reserved and off the page', async () => {
     const keys = ['journal', 'stock_adjustment', 'asset_capitalisation', 'petty_cash', 'purchase_order', 'bank_charge_kept', 'fx_writeoff'];
     expect([...LIMIT_KEYS]).toEqual(keys);
     expect(DEFAULT_LIMITS).toEqual({ journal: 25_000_000, stock_adjustment: 1_000_000, asset_capitalisation: 500_000, petty_cash: 500_000, purchase_order: null, bank_charge_kept: 50_000, fx_writeoff: 500_000 });
-    expect([...RESERVED_LIMIT_KEYS]).toEqual(['purchase_order', 'bank_charge_kept', 'fx_writeoff']);
+    expect([...RESERVED_LIMIT_KEYS]).toEqual(['purchase_order', 'fx_writeoff']);
     for (const table of ['approval_limits', 'approval_limit_changes']) {
       const { def } = await one<{ def: string }>(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = $1`, [`${table}_key_check`]);
       expect([...def.matchAll(/'([a-z_]+)'/g)].map((m) => m[1])).toEqual(keys);
     }
-    // The page lists what is in use: petty cash now, the stock limit because this company holds goods, never a reserved key.
+    // The page lists what is in use: petty cash and a bank’s charge now, the stock limit because this company holds goods, never a reserved key.
     const page = await A.c.get(limits());
-    expect(page.body.limits.map((l: { key: string }) => l.key)).toEqual(['journal', 'stock_adjustment', 'asset_capitalisation', 'petty_cash']);
+    expect(page.body.limits.map((l: { key: string }) => l.key)).toEqual(['journal', 'stock_adjustment', 'asset_capitalisation', 'petty_cash', 'bank_charge_kept']);
     expect(page.body.limits.find((l: { key: string }) => l.key === 'petty_cash')).toEqual({ key: 'petty_cash', amount: 500_000, recommended: 500_000 });
     for (const key of RESERVED_LIMIT_KEYS) {
       expect((await A.c.post(`${limits()}/${key}/changes`, { amount: 100_000, reason: 'Not switched on yet' })).status, key).toBe(404);

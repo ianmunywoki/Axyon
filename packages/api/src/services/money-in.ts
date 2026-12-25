@@ -1,12 +1,12 @@
-import type { EntryInput } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { addArrivalEvent, reverseReceiptAllocation } from './arrivals.js';
-import { audit, ledgerFor, lockCompany, mirrorLines, postEntry } from './books.js';
+import { audit, ledgerFor, lockCompany } from './books.js';
 import { addEvent, type ClientOnDocument } from './documents.js';
 import { lockedThrough } from './invoicing.js';
 import { assertCan, type Actor } from './permissions.js';
+import { reverseEntry } from './reverse-entry.js';
 import { addDays, isUuid, kenyaDate, optionalText } from './validate.js';
 
 // Money in (H-021, Option B): every payment received, one payment's receipt, and reversing a
@@ -24,8 +24,11 @@ const RECEIVED = `with received as (
          r.invoice_id, null::uuid as client_id, r.created_by, r.created_at, r.reversed_at, r.reversal_reason, r.reversed_by, r.arrival_id
     from receipts r where r.channel <> 'credit'
   union all
-  select c.id, 'credit', null, e.entry_date, c.channel, c.reference, c.amount_minor, 0, 0, 'credit', null, c.client_id, c.created_by, c.created_at, null, null, null, c.arrival_id
-    from client_credits c join journal_entries e on e.id = c.journal_entry_id)`;
+  select c.id, 'credit', null, e.entry_date, c.channel, c.reference, c.amount_minor, 0, 0, 'credit', null, c.client_id, c.created_by, c.created_at, l.reversed_at, x.words, coalesce(x.decided_by, e2.prepared_by), c.arrival_id
+    from client_credits c join journal_entries e on e.id = c.journal_entry_id
+    -- Taken back with the decision that made it (0060): marked, and left out of the totals, like a payment.
+    left join arrival_allocations l on l.credit_id = c.id left join journal_entries e2 on e2.id = l.reversed_by_entry
+    left join lateral (select d.words, d.decided_by from arrival_decisions d where l.reversed_at is not null and d.arrival_id = c.arrival_id and d.kind = 'undone' and d.decided_at >= l.reversed_at order by d.seq limit 1) x on true)`;
 
 /**
  * Every payment received, newest first, reversed ones included (marked, and left out of the
@@ -121,6 +124,8 @@ interface ReceiptRow {
   paystack_fee: string | null; paid_out_on: string | null; paid_out_to: string | null;
   /** A provider reported this money, whatever way it was recorded; and part of it is held as the client's credit. */
   reported: boolean; part_credit: boolean;
+  /** The payment whose decision made this, when a person decided it: what can be undone whole (0060). */
+  undo_arrival: string | null;
 }
 
 async function receiptRow(sql: Sql, id: string, forUpdate = false): Promise<ReceiptRow> {
@@ -138,7 +143,9 @@ async function receiptRow(sql: Sql, id: string, forUpdate = false): Promise<Rece
                                           where x.arrival_id = r.arrival_id and x.kind = 'provider' limit 1)) as paystack_fee,
             s.settled_on::text as paid_out_on, pm.name as paid_out_to,
             coalesce((select a.origin not in ('hand', 'paste') or arrival_is_evidenced(a.id, a.company_id) from arrivals a where a.id = r.arrival_id), false) as reported,
-            exists (select 1 from arrival_allocations l where l.arrival_id = r.arrival_id and l.kind = 'client_credit') as part_credit
+            exists (select 1 from arrival_allocations l where l.arrival_id = r.arrival_id and l.kind = 'client_credit' and l.reversed_at is null) as part_credit,
+            (select a.id from arrivals a where a.confirmed_by is not null and a.state = 'confirmed'
+               and a.id = coalesce(r.arrival_id, (select k.arrival_id from client_credit_uses y join client_credits k on k.id = y.credit_id where y.receipt_id = r.id))) as undo_arrival
        from receipts r join invoices i on i.id = r.invoice_id
        left join settlement_charges c on c.arrival_id = r.arrival_id
        left join provider_settlements s on s.id = c.settlement_id
@@ -151,6 +158,9 @@ async function receiptRow(sql: Sql, id: string, forUpdate = false): Promise<Rece
   if (!rows[0]) throw notFound('Payment');
   return rows[0];
 }
+
+/** Refusals that undoing the whole payment gets past. */
+const UNDONE_WHOLE = new Set(['FROM_CREDIT', 'PAID_ONLINE', 'PAID_OUT', 'PART_HELD_AS_CREDIT']);
 
 /** Why a payment can't be reversed, in words, or null if it can. The same checks reversePayment makes. */
 function reversalBlock(r: ReceiptRow, locked: string | null): { code: string; message: string } | null {
@@ -230,6 +240,8 @@ export async function getReceipt(sql: Sql, actor: Actor, id: string) {
     // Whether it could be reversed, and if not, why; `canReverse` is whether this person may.
     reversible: block ? { ok: false, code: block.code, why: block.message } : { ok: true },
     canReverse: actor.can('payments', 'edit'),
+    // Not reversed by itself, but with everything else its payment was put against (inbox-undo.ts).
+    undo: !r.reversed_at && r.undo_arrival && block && UNDONE_WHOLE.has(block.code) ? r.undo_arrival : null,
   };
 }
 
@@ -255,16 +267,9 @@ export async function reversePayment(sql: Sql, deps: Deps, actor: Actor, id: str
   }
 
   const label = r.number ?? `${r.channel} ${r.reference ?? ''}`.trim();
-  const entry: EntryInput = {
-    date: r.receipt_date,
-    memo: `Reversal of payment ${label} for invoice ${r.invoice_number}: ${reason}`.slice(0, 500),
-    // The mirror image: what was debited is credited, and the other way round.
-    lines: await mirrorLines(sql, r.journal_entry_id),
-    source: { type: 'reversal', id: r.id, documentId: r.invoice_id },
-    preparedBy: actor.userId,
-  };
-  const ledger = await ledgerFor(sql, actor.companyId);
-  const entryId = await postEntry(sql, deps, ledger, actor, entry, { reversalOf: r.journal_entry_id });
+  const entryId = await reverseEntry(sql, deps, actor, await ledgerFor(sql, actor.companyId), {
+    entryId: r.journal_entry_id, date: r.receipt_date, sourceId: r.id, documentId: r.invoice_id, memo: `Reversal of payment ${label} for invoice ${r.invoice_number}: ${reason}`,
+  });
   await sql.query(
     `update receipts set reversed_at = $2::timestamptz, reversed_by = $3::uuid, reversal_reason = $4, reversal_entry_id = $5::uuid where id = $1::uuid`,
     [r.id, deps.now().toISOString(), actor.userId, reason, entryId],

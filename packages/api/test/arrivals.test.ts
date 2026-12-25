@@ -250,8 +250,17 @@ describe('money accounts: the owner alone', () => {
     const b = await invoice(100_000);
     const first = await record(a.id, { amount: 116_000, reference: 'TRF555' });
     expect(first.status).toBe(201);
-    const second = await record(b.id, { amount: 116_000, reference: 'TRF555', moneyAccountId: kcb.id });
+    // N2: a warning that names the first payment, and a person's word that this is another one, kept.
+    const requestKey = randomUUID();
+    const warned = await record(b.id, { amount: 116_000, reference: 'TRF555', moneyAccountId: kcb.id, requestKey });
+    expect([warned.status, warned.body.error.code]).toEqual([409, 'SAME_REFERENCE']);
+    expect(warned.body.error.message).toMatch(/KES 1,160 from .+ on \d+ \w+ \d{4}, in /);
+    expect(warned.body.error.details).toMatchObject({ amount: 116_000, receiptId: first.body.receiptId });
+    expect(await arrivalsHolding('TRF555')).toHaveLength(1);
+    const second = await record(b.id, { amount: 116_000, reference: 'TRF555', moneyAccountId: kcb.id, sameReference: true, requestKey });
     expect(second.status).toBe(201);
+    expect((await one<{ d: Record<string, unknown> }>(`select detail as d from audit_log where action = 'payment.recorded' and target_id = $1`, [second.body.receiptId])).d.differentPaymentConfirmed)
+      .toMatchObject({ sameReferenceAs: first.body.arrivalId, amount: 116_000 });
     expect(second.body.arrivalId).not.toBe(first.body.arrivalId);
     const holding = await arrivalsHolding('TRF555');
     expect(holding).toHaveLength(2);

@@ -7,6 +7,7 @@ import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { PaymentSheet, usePaystackOn, type SheetInvoice } from '@/components/PaymentSheet';
 import { PaystackLine } from '@/components/PaystackLine';
+import { DecidedPayments } from '@/components/DecidedPayments';
 import { SalesTabs } from '@/components/SalesTabs';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
@@ -192,6 +193,8 @@ function MoneyIn() {
           )}
         </section>
       )}
+
+      {!clientFilter.clientId && <DecidedPayments companyId={companyId} onChanged={recorded} />}
 
       {list && <Arrivals list={list} linked={linked} onPick={linked.setPick} receiptHref={(id) => `${base}/money-in/${id}`} />}
 
