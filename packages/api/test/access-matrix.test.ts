@@ -217,6 +217,11 @@ describe('the access matrix', () => {
     // Reports people build: opening them, then whatever the report is about.
     ['GET', '/built-reports/catalogue', 'reports:view'], ['GET', '/built-reports/choices?dataset=bills&field=supplier', { all: ['reports:view', 'bills:view'] }],
     ['POST', '/built-reports/run', { all: ['reports:view', 'invoices:view'] }, { dataset: 'invoices', measures: ['count'], period: { preset: 'this_year' } }],
+    ['POST', '/built-reports/behind', { all: ['reports:view', 'invoices:view'] }, { report: { dataset: 'invoices', measures: ['count'], period: { preset: 'this_year' } }, keys: [] }],
+    ['POST', '/built-reports/export', { all: ['reports:view', 'reports:export', 'invoices:view'] }, { report: { dataset: 'invoices', measures: ['count'], period: { preset: 'this_year' } } }],
+    ['GET', '/built-reports', 'reports:view'], ['POST', '/built-reports', { all: ['reports:view', 'invoices:view'] }, { report: { dataset: 'invoices', measures: ['count'], period: { preset: 'this_year' } } }],
+    ['GET', `/built-reports/${X}`, 'reports:view'], ['PUT', `/built-reports/${X}`, 'reports:view', {}], ['POST', `/built-reports/${X}/share`, 'reports:view'], ['POST', `/built-reports/${X}/unshare`, 'reports:view'],
+    ['POST', `/built-reports/${X}/put-away`, 'reports:view'],
     ['GET', '/catalogue', 'invoices:view'], ['POST', '/catalogue', 'invoices:edit', {}], ['PUT', `/catalogue/${X}`, 'invoices:edit', {}],
     // Sales: invoices, quotes, credit notes, sharing, repeating invoices.
     ['GET', '/invoices', 'invoices:view'], ['GET', '/invoices/summary', 'invoices:view'], ['GET', '/invoices/next-number', 'invoices:view'],

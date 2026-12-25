@@ -1,12 +1,14 @@
+import { csvText, type CsvValue } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
-import { ApiError, badRequest, unprocessable } from '../errors.js';
+import { ApiError, badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
+import { audit } from './books.js';
 import { assertCan, type Action, type Actor, type Module } from './permissions.js';
-import { CATALOGUE, CATALOGUE_VERSION, needsOf, type DataSet, type Field, type Need } from './report-catalogue.js';
-import { compile, compileChoices, compileMay, compileNames, datesOf, readReport, REPORT_CAPS, tooMany, type Report } from './report-compiler.js';
+import { CATALOGUE, CATALOGUE_VERSION, needsOf, type Field, type Need } from './report-catalogue.js';
+import { compile, compileBehind, compileChoices, compileMay, compileNames, datesOf, readReport, REPORT_CAPS, tooMany, type Report } from './report-compiler.js';
 import type { Sentence } from './report-sql.js';
 import type { Slots } from './report-slots.js';
-import { kenyaDate } from './validate.js';
+import { isUuid, kenyaDate } from './validate.js';
 
 /**
  * Reports people build themselves. Each runs as whoever is looking, in the reports role, in a read-only
@@ -148,4 +150,163 @@ export async function runForPage(b: Built, body: unknown) {
   assertCan(b.actor, 'reports', 'view');
   return runReport(b, readReport(body), REPORT_CAPS.onScreen);
 }
-export type { DataSet };
+
+const BEHIND = 200;
+/** The documents behind one line: at most 200, newest first, with what all of them come to. */
+export async function behind(b: Built, body: unknown) {
+  assertCan(b.actor, 'reports', 'view');
+  const m = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+  const report = readReport(m.report);
+  const keys = m.keys;
+  if (!Array.isArray(keys) || keys.length !== report.groupBy.length || !keys.every((k) => k === null || (typeof k === 'string' && k.length <= 200 && !/[\u0000-\u001f\ud800-\udfff]/u.test(k)))) throw badRequest('INVALID_REPORT', 'Open a line of the report to see what is behind it');
+  assertNeeds(b.actor, report.needs);
+  const rows = await asViewer(b, null, report.needs, (ask) => ask<{ day: string; number: string | null; words: string | null; kind: string; id: string; amount: string; n: string; total: string }>(
+    compileBehind(report, datesOf(report.definition, kenyaDate(b.deps.now())), keys as (string | null)[], BEHIND)));
+  const { links } = report.set.behind;
+  return {
+    measure: { words: report.measures[0]!.words, unit: report.measures[0]!.unit }, count: Number(rows[0]?.n ?? 0), total: figure(rows[0]?.total ?? '0'),
+    items: rows.map((r) => {
+      const to = links.get(r.kind);
+      return { day: r.day, number: r.number, words: r.words, amount: figure(r.amount), link: to && b.actor.can(...parts(to.needs)) ? { kind: r.kind, id: r.id } : null };
+    }),
+  };
+}
+
+// ------------------------------------------------------------------------------------------ saved reports
+
+interface SavedRow { id: string; owner_id: string; owner: string; name: string; definition: unknown; shared: 'private' | 'company'; revision: number; updated_at: Date }
+const SAVED = `select s.id, s.owner_id, u.display_name as owner, s.name, s.definition, s.shared, s.revision, s.updated_at from saved_reports s join users u on u.id = s.owner_id where s.archived_at is null`;
+/** The report, if the catalogue still has all of it and this person may see all it is about. */
+function opened(actor: Actor, definition: unknown): { report: Report | null; closed: 'gone' | 'not_yours' | null } {
+  let report: Report;
+  try { report = readReport(definition); } catch (err) { if (err instanceof ApiError) return { report: null, closed: 'gone' }; throw err; }
+  return report.needs.every((n) => actor.can(...parts(n))) ? { report, closed: null } : { report: null, closed: 'not_yours' };
+}
+function savedOut(actor: Actor, r: SavedRow) {
+  const { report, closed } = opened(actor, r.definition);
+  const mine = r.owner_id === actor.userId;
+  return {
+    id: r.id, name: r.name, title: report ? titleOf(report) : null, shared: r.shared === 'company', mine, by: r.owner, revision: r.revision, changedAt: new Date(r.updated_at).toISOString(),
+    /** Why one's own can't be opened now: it uses something Axyon no longer has, or a right one has lost. */
+    closed, can: { change: mine, putAway: mine || actor.can('reports', 'edit') },
+  };
+}
+
+/** One's own reports and those shared with the company that this person may open, by name. */
+export async function listSaved(sql: Sql, actor: Actor) {
+  assertCan(actor, 'reports', 'view');
+  const { rows } = await sql.query<SavedRow>(`${SAVED} order by lower(s.name), s.id limit 500`);
+  return rows.map((r) => savedOut(actor, r)).filter((r) => r.mine || r.closed === null);
+}
+async function savedRow(sql: Sql, id: string, lock = false): Promise<SavedRow> {
+  if (!isUuid(id)) throw notFound('Report');
+  if (lock) await sql.query(`select 1 from saved_reports where id = $1::uuid for update`, [id]);
+  const { rows } = await sql.query<SavedRow>(`${SAVED} and s.id = $1::uuid`, [id]);
+  if (!rows[0]) throw notFound('Report');
+  return rows[0];
+}
+export async function getSaved(sql: Sql, actor: Actor, id: string) {
+  assertCan(actor, 'reports', 'view');
+  const r = await savedRow(sql, id);
+  const out = savedOut(actor, r);
+  if (!out.mine && out.closed) throw notFound('Report');
+  // One's own that no longer opens still has its name, and can be put away. Its choices stay unsaid.
+  return { ...out, definition: opened(actor, r.definition).report?.definition ?? null };
+}
+
+function nameOf(v: unknown): string {
+  const name = typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '';
+  if (!name || name.length > 120 || /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/u.test(name)) throw badRequest('INVALID_NAME', 'Give the report a name of up to 120 characters');
+  return name;
+}
+const fields = (body: unknown) => (body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {});
+/** What the database refused past what is asked here first. */
+async function kept<T>(work: () => Promise<T>): Promise<T> {
+  try { return await work(); } catch (err) {
+    if (pgCode(err) === 'P0070') throw conflict('TOO_MANY_SAVED', 'You have 50 saved reports. Put one away first.');
+    if (pgCode(err) === '23514') throw badRequest('INVALID_NAME', 'That name can’t be used. Use letters, numbers and simple punctuation.');
+    throw err;
+  }
+}
+
+export async function saveReport(sql: Sql, deps: Deps, actor: Actor, body: unknown) {
+  assertCan(actor, 'reports', 'view');
+  const b = fields(body);
+  const report = readReport(b.report);
+  assertNeeds(actor, report.needs);
+  const name = nameOf(b.name);
+  const id = deps.newId();
+  await kept(() => sql.query(
+    `insert into saved_reports (id, company_id, owner_id, name, definition, catalogue_version, needs, shared) values ($1::uuid, $2::uuid, $3::uuid, $4, $5::jsonb, $6::int, $7::text[], 'private')`,
+    [id, actor.companyId, actor.userId, name, JSON.stringify(report.definition), CATALOGUE_VERSION, report.needs]));
+  await audit(sql, actor, 'report.saved', 'saved_report', id, { dataset: report.set.key });
+  return getSaved(sql, actor, id);
+}
+/** Change one's own: its name and choices, from the state it was read in. */
+export async function changeSaved(sql: Sql, actor: Actor, id: string, body: unknown) {
+  assertCan(actor, 'reports', 'view');
+  const b = fields(body);
+  const r = await savedRow(sql, id, true);
+  if (r.owner_id !== actor.userId) throw forbidden('Only the person who made this report can change it. Save a copy of your own instead.');
+  const report = readReport(b.report);
+  assertNeeds(actor, report.needs);
+  const name = nameOf(b.name);
+  if (b.revision !== r.revision) throw conflict('CHANGED_SINCE', 'This report was changed since you opened it. Open it again.');
+  await kept(() => sql.query(`update saved_reports set name = $2, definition = $3::jsonb, catalogue_version = $4::int, needs = $5::text[] where id = $1::uuid`, [id, name, JSON.stringify(report.definition), CATALOGUE_VERSION, report.needs]));
+  await audit(sql, actor, 'report.changed', 'saved_report', id, { dataset: report.set.key, shared: r.shared === 'company' });
+  return getSaved(sql, actor, id);
+}
+/** Share with everyone in the company who may see all of it, or stop. The choices are shared, never the figures. */
+export async function shareSaved(sql: Sql, actor: Actor, id: string, share: boolean) {
+  assertCan(actor, 'reports', 'view');
+  const r = await savedRow(sql, id, true);
+  if (r.owner_id !== actor.userId) throw forbidden('Only the person who made this report can share it.');
+  if (share && !opened(actor, r.definition).report) throw conflict('REPORT_CLOSED', 'This report can’t be opened any more, so it can’t be shared.');
+  if ((r.shared === 'company') !== share) {
+    await sql.query(`update saved_reports set shared = $2 where id = $1::uuid`, [id, share ? 'company' : 'private']);
+    await audit(sql, actor, share ? 'report.shared' : 'report.unshared', 'saved_report', id, {});
+  }
+  return getSaved(sql, actor, id);
+}
+export async function putAwaySaved(sql: Sql, actor: Actor, id: string) {
+  assertCan(actor, 'reports', 'view');
+  const r = await savedRow(sql, id, true);
+  if (r.owner_id !== actor.userId && !actor.can('reports', 'edit')) throw forbidden('Only the person who made this report can put it away, or someone who looks after reports.');
+  await sql.query(`update saved_reports set archived_at = now() where id = $1::uuid`, [id]);
+  await audit(sql, actor, 'report.put_away', 'saved_report', id, { own: r.owner_id === actor.userId });
+  return { ok: true };
+}
+
+// ------------------------------------------------------------------------------------------ the file
+
+const shortDay = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const monthWords = (key: string) => new Date(`${key}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+/** The whole report as a file: up to 5,000 lines, with what it is about, what was left off and the totals. */
+export async function exportReport(b: Built, body: unknown) {
+  assertCan(b.actor, 'reports', 'view');
+  assertCan(b.actor, 'reports', 'export');
+  const m = fields(body);
+  const report = readReport(m.report);
+  const name = m.name === undefined || m.name === null ? null : nameOf(m.name);
+  const saved = m.savedId === undefined || m.savedId === null ? null : m.savedId;
+  if (saved !== null && !isUuid(saved)) throw badRequest('INVALID_REPORT', 'The report can’t be read');
+  const r = await runReport(b, report, REPORT_CAPS.groups);
+  // Only what Axyon worked out is a number in the file. Everything else is text, whatever it looks like.
+  const amount = (v: number, i: number) => (r.measures[i]!.unit === 'money' ? v / 100 : v);
+  const line = (labels: string[], values: number[], before: number[] | null): CsvValue[] => [...labels, ...values.flatMap((v, i) => (before ? [amount(v, i), amount(before[i]!, i)] : [amount(v, i)]))];
+  const wide = Math.max(1, r.columns.length);
+  const beside = (first: string): string[] => [first, ...Array<string>(wide - 1).fill('')];
+  const rows: CsvValue[][] = [
+    [name ?? r.title], ...(name ? [[r.title]] : []),
+    [r.dates.all ? 'Everything up to today and after' : `${shortDay(r.dates.from)} to ${shortDay(r.dates.to)}, by ${r.set.day}`],
+    ...(r.dates.compare ? [[`Before: ${shortDay(r.dates.compare.from)} to ${shortDay(r.dates.compare.to)}`]] : []),
+    ...r.filters.map((f) => [`Only where: ${f.words}`]), ['Amounts are in Kenyan shillings.'], [],
+    [...(r.columns.length ? r.columns.map((c) => c.words) : ['']), ...r.measures.flatMap((x) => (r.dates.compare ? [x.words, `${x.words}, before`] : [x.words]))],
+    ...r.rows.map((x) => line(x.labels.map((l, i) => (r.columns[i]!.month && x.keys[i] ? monthWords(l) : l)), x.values, x.before)),
+    ...(r.others ? [line(beside(`${r.others.groups.toLocaleString('en-KE')} others`), r.others.values, r.others.before)] : []),
+    line(beside('Total'), r.total.values, r.total.before),
+  ];
+  await b.deps.db.run('axyon_app', { companyId: b.actor.companyId, userId: b.actor.userId }, (sql) =>
+    audit(sql, b.actor, 'report.exported', 'saved_report', saved ?? 'not saved', { dataset: r.set.key, lines: r.rows.length }));
+  return { filename: `axyon-report-${r.today}.csv`, csv: csvText(rows) };
+}

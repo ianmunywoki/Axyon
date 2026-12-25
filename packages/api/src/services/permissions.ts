@@ -130,7 +130,8 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   projects: ['view', 'create', 'edit'],
   hr: ['view', 'create', 'edit', 'approve'],
   payroll: ['view', 'create', 'approve', 'export'],
-  reports: ['view', 'edit', 'approve'],
+  // Export: downloading a report somebody built (RB-1). The fixed reports' own files need only sight of the page.
+  reports: ['view', 'edit', 'approve', 'export'],
   journals: ['view', 'create', 'approve'],
   settings: ['edit'],
   users: ['view', 'create', 'edit', 'delete'],
@@ -154,7 +155,7 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
 export const GRANT_NEEDS: Record<string, string> = { 'banking:create': 'statements:view', 'banking:edit': 'statements:view', 'payouts:create': 'payments:view' };
 
 /** Held by standard roles but checked nowhere yet. Kept as they are when the owner edits a role. */
-export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'];
+export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'claims:create', 'claims:edit'];
 
 /**
  * Pairs of grants that let one person do both sides of a job (separation of duties). `stopped`: Axyon

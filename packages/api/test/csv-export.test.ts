@@ -74,6 +74,7 @@ describe('the helper is the only way a CSV leaves the app', () => {
     { what: 'the CSV file type', sign: /text\/csv/, allowed: {
       'packages/web/lib/csv.ts': 'the one place the browser saves a CSV',
       'packages/api/src/app.ts': 'the import templates, made by csvText (checked below)',
+      'packages/api/src/routes/built-reports.ts': 'a built report, made by csvText (checked below)',
       'packages/api/src/services/filetype.ts': 'recognising a file somebody uploaded; nothing is built',
       'packages/web/app/c/[companyId]/settings/import/page.tsx': 'the file picker’s list of types',
       'packages/web/app/c/[companyId]/money-in/statements/import/page.tsx': 'the file picker’s list of types',
@@ -86,6 +87,7 @@ describe('the helper is the only way a CSV leaves the app', () => {
     { what: 'a file named .csv given to a download', sign: /filename[^\n]*\.csv|\.download\s*=[^\n]*\.csv|\bdownload:[^\n]*\.csv/, allowed: {
       'packages/web/lib/csv.ts': 'saving a payroll return the API made with csvText',
       'packages/api/src/services/payroll.ts': 'the payroll returns, made by csvText (checked below)',
+      'packages/api/src/services/built-reports.ts': 'a built report, made by csvText (checked below)',
       'packages/api/src/services/imports.ts': 'the import templates, made by csvText (checked below)',
     } },
   ];
@@ -105,8 +107,8 @@ describe('the helper is the only way a CSV leaves the app', () => {
     for (const code of byHand) expect(SIGNS.some((s) => s.sign.test(code)), code).toBe(true);
   });
 
-  it('is what the API’s own two files are made with', () => {
-    for (const f of ['services/payroll.ts', 'services/imports.ts']) {
+  it('is what the API’s own files are made with', () => {
+    for (const f of ['services/payroll.ts', 'services/imports.ts', 'services/built-reports.ts']) {
       const text = readFileSync(join(root, 'packages/api/src', f), 'utf8');
       for (const line of text.split('\n').filter((l) => /filename[^\n]*\.csv/.test(l))) expect(line, f).toContain('csvText(');
     }

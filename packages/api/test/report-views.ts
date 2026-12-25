@@ -38,7 +38,7 @@ const PINNED = [
   'clients: code company_id id name',
   'credit_notes: company_id id invoice_id issue_date net_minor number',
   'invoices: client client_id company_id credited_minor currency gross_minor id import_batch_id issue_date net_minor number status vat_minor',
-  'journal_entries: company_id entry_date id memo seq source_type',
+  'journal_entries: company_id entry_date id memo seq source_id source_type',
   'journal_lines: account_code client company_id credit_minor debit_minor division entry_id line_no memo person project service',
   'money_accounts: company_id id name',
   'receipts: amount_minor arrival_id channel company_id id invoice_id number receipt_date reversed_at withheld_income_tax_minor withheld_vat_minor',

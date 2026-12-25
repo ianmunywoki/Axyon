@@ -243,7 +243,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   documents: { area: 'Documents', actions: { view: 'See the company library, and in one list every file on records they can see', create: 'Add files to the library', edit: 'Make folders in the library, and move and remove its files', approve: 'Sign documents for the company', admin: 'Set how long files are kept, and put files on hold' } },
   hr: { area: 'People', actions: { view: 'See employee records and leave', create: 'Add employees and record leave', edit: 'Change employee records', approve: 'Approve or decline leave' } },
   payroll: { area: 'Payroll', actions: { view: 'See pay runs and salaries', create: 'Prepare pay runs and set pay', approve: 'Approve pay runs and record paying them', export: 'Download the PAYE, SHIF and NSSF files' } },
-  reports: { area: 'Reports', actions: { view: 'Open the reports and the month-end checklist', edit: 'Tick off accounts and month-end steps', approve: 'Lock the books and close a month' } },
+  reports: { area: 'Reports', actions: { view: 'Open the reports and the month-end checklist, and build reports', edit: 'Tick off accounts and month-end steps, and put away reports others shared', approve: 'Lock the books and close a month', export: 'Download reports people have built' } },
   journals: { area: 'Journals', actions: { view: 'See journals', create: 'Post journals', approve: 'Approve a journal someone else posted, and correct exchange rates' } },
   settings: { area: 'Company settings', actions: { edit: 'Change company details, and bring in data' } },
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
@@ -261,11 +261,11 @@ export const GOODS_AREAS = ['inventory', 'purchasing'];
 const ACTION_ORDER = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 
 /**
- * Grants a standard role holds that nothing checks yet: no export of sales, bills or reports is built,
+ * Grants a standard role holds that nothing checks yet: no export of sales or bills is built,
  * anyone may claim expenses, and a claim is never edited. Left out of a role's description, so the
  * page never promises what Axyon can't do (or suggests a role is needed for what everyone may do).
  */
-export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'];
+export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'claims:create', 'claims:edit'];
 
 /** Everyone has these, whatever their role. */
 export const EVERYONE_CAN = [

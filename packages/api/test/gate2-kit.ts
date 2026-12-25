@@ -15,6 +15,7 @@ import { totp } from '../src/security/totp.js';
  * database with every migration, online payments on, a clock the test moves, and fake Paystack and
  * Safaricom that answer what the test tells them to. No network.
  */
+export const SESSION = SESSION_COOKIE;
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 export const SK = 'sk_test_abcdefghijklmnop1234'; // gitleaks:allow (made-up test key)
 

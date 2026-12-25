@@ -23,10 +23,13 @@
 --   * a new policy "to current_user" on a table a view reads is read against that view. A test fails until
 --     it is on the list there.
 --
+-- SAVED REPORTS (saved_reports) are a person's own choices, or shared with the company: what to show, never
+-- a figure. A shared one shows only to somebody who may see all it is about.
+--
 -- axyon_reports is made by deploy/postgres/bootstrap.sql. The migration owner may not create roles in
 -- production, so on a database made before this migration, run bootstrap.sql again first.
 --
--- Forward-safe: one role, views and grants. No table, function or row is changed. Rollback: revoke
+-- Forward-safe: one role, views, grants and one new table. Nothing that is there is changed. Rollback: revoke
 -- axyon_reports from axyon_api first, or the API from before this refuses to start (docs/DEPLOY.md).
 
 begin;
@@ -64,7 +67,7 @@ grant select (company_id, role_id, module, action, scope) on role_permissions to
 -- ------------------------------------------------------------------ the books: one row for each line
 
 create view report_ledger with (security_barrier) as
-select l.company_id, l.entry_id, e.seq as entry_no, l.line_no, e.entry_date as day, e.source_type, coalesce(l.memo, e.memo) as words,
+select l.company_id, l.entry_id, e.seq as entry_no, l.line_no, e.entry_date as day, e.source_type, e.source_id, coalesce(l.memo, e.memo) as words,
        l.account_code, a.name as account_name, a.type as account_type, a.statement_line,
        l.division, l.client as client_code, c.name as client_name, l.project as project_code, l.service,
        -- Whose expense claim it paid: nothing else names a person on a line.
@@ -142,5 +145,103 @@ select b.company_id, b.id as document_id, b.number, b.bill_date as day, b.suppli
    and (select public.app_can('reports', 'view')) and (select public.app_can('bills', 'view'));
 
 grant select on report_ledger, report_invoices, report_money_in, report_bills to axyon_reports;
+
+-- ---------------------------------------------------------------------------------- saved reports
+
+create table saved_reports (
+  id                 uuid primary key default gen_random_uuid(),
+  company_id         uuid not null references companies(id),
+  owner_id           uuid not null,
+  name               text not null check (length(btrim(name)) between 1 and 120 and length(name) <= 120 and name !~ '[[:cntrl:]]' and not has_hidden_characters(name)),
+  -- The choices, as the compiler read them: names from the catalogue and values to look for. Never SQL.
+  definition         jsonb not null check (jsonb_typeof(definition) = 'object' and octet_length(definition::text) <= 16384),
+  catalogue_version  int not null check (catalogue_version > 0),
+  -- Every grant it needs, 'module:action'. Who may see a shared one is asked of this.
+  needs              text[] not null check (cardinality(needs) between 1 and 12 and needs @> array['reports:view'] and array_position(needs, null) is null),
+  shared             text not null default 'private' check (shared in ('private', 'company')),
+  -- One more at each change: the database's own count.
+  revision           int not null default 1,
+  created_at         timestamptz not null default now(),
+  updated_at         timestamptz not null default now(),
+  archived_at        timestamptz,
+  archived_by        uuid references users(id),
+  unique (id, company_id),
+  foreign key (company_id, owner_id) references memberships (company_id, user_id),
+  check ((archived_at is null) = (archived_by is null))
+);
+create index saved_reports_owner on saved_reports (company_id, owner_id) where archived_at is null;
+create index saved_reports_shared on saved_reports (company_id) where archived_at is null and shared = 'company';
+
+/** The person signed in holds every one of these grants. */
+create or replace function app_holds_all(p_needs text[]) returns boolean
+language sql stable set search_path = public, pg_temp as $$
+  select not exists (select 1 from unnest(p_needs) n where not app_can(split_part(n, ':', 1), split_part(n, ':', 2)))
+$$;
+
+alter table saved_reports enable row level security;
+alter table saved_reports force row level security;
+-- One's own, always. Somebody else's: shared, not put away (but by oneself, just now), and nothing in it one may not see.
+create policy saved_reports_seen on saved_reports for select using (
+  company_id = app_company_id()
+  and (owner_id = app_user_id() or (shared = 'company' and (archived_at is null or archived_by = app_user_id()) and app_holds_all(needs))));
+create policy saved_reports_add on saved_reports for insert with check (company_id = app_company_id() and owner_id = app_user_id());
+create policy saved_reports_change on saved_reports for update using (company_id = app_company_id()) with check (company_id = app_company_id());
+grant select on saved_reports to axyon_app;
+grant insert (id, company_id, owner_id, name, definition, catalogue_version, needs, shared) on saved_reports to axyon_app;
+grant update (name, definition, catalogue_version, needs, shared, archived_at) on saved_reports to axyon_app;
+
+/**
+ * A report is saved by the person it belongs to, for grants they hold, and changed by them alone. Somebody
+ * with reports:edit may put a shared one away, for a colleague who has left. One put away stays so.
+ */
+create or replace function guard_saved_report() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+declare
+  me uuid := app_user_id();
+begin
+  if journal_writer_is_admin() then
+    return new;
+  end if;
+  if me is null or not app_can('reports', 'view') or exists (select 1 from users u where u.id = me and u.is_agent) then
+    raise exception 'Your role does not allow you to save reports' using errcode = '42501';
+  end if;
+  if tg_op = 'INSERT' then
+    if new.owner_id is distinct from me or not app_holds_all(new.needs) then
+      raise exception 'A report is saved in the name of the person saving it, who may see all it is about' using errcode = '42501';
+    end if;
+    if (select count(*) from saved_reports s where s.company_id = new.company_id and s.owner_id = me and s.archived_at is null) >= 50 then
+      raise exception 'Axyon: fifty saved reports at most' using errcode = 'P0070';
+    end if;
+    new.revision := 1;
+    new.created_at := now();
+    new.updated_at := now();
+    new.archived_at := null;
+    new.archived_by := null;
+    return new;
+  end if;
+  if (new.id, new.company_id, new.owner_id, new.created_at) is distinct from (old.id, old.company_id, old.owner_id, old.created_at) or old.archived_at is not null then
+    raise exception 'A saved report keeps its owner, and one put away stays so' using errcode = '42501';
+  end if;
+  new.revision := old.revision + 1;
+  new.updated_at := now();
+  if new.archived_at is not null then
+    if (new.name, new.definition, new.catalogue_version, new.needs, new.shared) is distinct from (old.name, old.definition, old.catalogue_version, old.needs, old.shared) then
+      raise exception 'A report is put away as it is' using errcode = '42501';
+    end if;
+    if old.owner_id <> me and not (old.shared = 'company' and app_can('reports', 'edit')) then
+      raise exception 'Only its owner puts a report away, or someone who looks after reports a shared one' using errcode = '42501';
+    end if;
+    new.archived_at := now();
+    new.archived_by := me;
+    return new;
+  end if;
+  new.archived_by := null;
+  if old.owner_id <> me or not app_holds_all(new.needs) then
+    raise exception 'A saved report is changed by its owner, who may see all it is about' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+create trigger saved_reports_guard before insert or update on saved_reports for each row execute function guard_saved_report();
+create trigger saved_reports_no_truncate before truncate on saved_reports for each statement execute function forbid_change();
 
 commit;

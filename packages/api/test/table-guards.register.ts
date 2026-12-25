@@ -222,6 +222,8 @@ export const REGISTER: Record<string, string> = {
     'INSERT role_permissions_owner_only [owner] · UPDATE role_permissions_owner_only [owner] · DELETE role_permissions_owner_only [owner] · ROWS HELD #1d666dd5',
   'axyon_app roles':
     'INSERT roles_owner_only [owner] · UPDATE roles_owner_only [owner] · DELETE roles_owner_only [owner] · ROWS HELD #b3f05ce8',
+  'axyon_app saved_reports':
+    'INSERT saved_reports_guard [oneself, reports:edit, reports:view] + saved_reports_add [oneself] · UPDATE (name definition catalogue_version needs shared archived_at) saved_reports_guard [oneself, reports:edit, reports:view] · ROWS HELD #2c84946a',
   'axyon_app service_reports':
     'INSERT service_reports_guard [desk:approve, desk:view, oneself] + company_isolation [desk:approve, desk:view] · ROWS HELD #2ec45c1f',
   'axyon_app settlement_charges':
@@ -383,6 +385,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'app_journal_limit()': { says: 'asked by the guards #90de1939', why: 'The amount above which a journal waits for a second person (0029a).' },
   'app_other_limit_cosigners()': { says: 'asked by the guards #ea20a4e4', why: 'How many others could co-sign a limit (0024).' },
   'app_other_order_approvers()': { says: 'asked by the guards #a9d65d1e', why: 'How many others could approve an order (0028).' },
+  'app_holds_all(text[])': { says: 'asked by the guards #253f9799', why: 'The person signed in holds every one of these grants (0070): what a saved report needs.' },
   'app_other_payout_approvers()': { says: 'asked by the guards #ed5f39b1', why: 'How many others could approve a payout recorded by hand (0046).' },
   'app_petty_cash_limit()': { says: 'asked by the guards #4e2cc846', why: 'The amount above which a voucher waits for a second person (0029a).' },
   'app_role_within_reach(uuid)': { says: 'asked by the guards #32e599b3', why: 'A role holds nothing the person giving it does not (0057).' },
@@ -491,6 +494,7 @@ export const ROWS: Record<string, Make> = {
   paystack_figures: ({ company }) => ({ attempt_id: id, company_id: company, provider_id: '1', amount_minor: 100, fee_minor: 1 }),
   provider_settlements: ({ company, owner }) => ({ company_id: company, provider: 'paystack', origin: 'hand', state: 'waiting', settled_on: '2026-12-01', gross_minor: 100, fees_minor: 1, deductions_minor: 0, net_minor: 99, payout_account_id: id, reference: 'H1', payments: [id], request_key: id, created_by: owner }),
   retention_rules: ({ company, owner }) => ({ company_id: company, kind: 'contract', keep_years: 7, updated_by: owner }),
+  saved_reports: ({ company, owner }) => ({ company_id: company, owner_id: owner, name: 'Sales by client', definition: { dataset: 'invoices' }, catalogue_version: 1, needs: ['reports:view'] }),
   settlement_charges: ({ company }) => ({ company_id: company, settlement_id: id, arrival_id: id, amount_minor: 100, fee_minor: 1 }),
   settlement_syncs: ({ company }) => ({ company_id: company, asked_at: at }),
   ticket_removed_words: ({ company }) => ({ company_id: company, message_id: id, body: 'x' }),

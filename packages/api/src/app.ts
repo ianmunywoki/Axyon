@@ -133,8 +133,8 @@ function personLimit(method: string, route: string | undefined): { family: strin
   // Reports people build: running one and looking behind it are the costly half.
   const built = route.startsWith(`${COMPANY_ROUTE}/built-reports/`) ? route.slice(route.lastIndexOf('/') + 1) : '';
   if (['run', 'behind', 'export', 'choices'].includes(built)) {
-    const choosing = built === 'choices';
-    return { family: choosing ? 'bc' : 'br', limit: BUILT_REPORTS_PER_MINUTE[choosing ? 'choices' : 'run'], message: 'You’ve opened a lot of reports in the last minute. Wait a minute and try again.' };
+    const kind = built === 'choices' || built === 'export' ? built : 'run';
+    return { family: `b-${kind}`, limit: BUILT_REPORTS_PER_MINUTE[kind], message: 'You’ve opened a lot of reports in the last minute. Wait a minute and try again.' };
   }
   return null;
 }

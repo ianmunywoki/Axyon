@@ -210,6 +210,18 @@ export function compile(r: Report, d: Dates, limit: number): Sentence {
   return s.add(fixed` limit `).value(limit, INT);
 }
 
+/** The documents behind one line of a report: the same period and filters, and the line's own groups. */
+export function compileBehind(r: Report, d: Dates, keys: readonly (string | null)[], limit: number): Sentence {
+  const b = r.set.behind;
+  const s = new Sentence().add(fixed`select to_char(x.day, 'YYYY-MM-DD') as day, `, b.number, fixed` as number, `, b.words, fixed` as words, `, b.kind, fixed` as kind, `, b.id, fixed` as id, (`, r.measures[0]!.of, fixed`)::text as amount, count(*) over () as n, (sum(`, r.measures[0]!.of, fixed`) over ())::text as total`);
+  rows(s, r, { ...d, compare: null });
+  // Every filter is a bracket of its own, so one more always follows on.
+  s.add(r.filters.length ? fixed` and (` : fixed` where (`, r.measures[0]!.of, fixed`) <> 0`);
+  // Null is a line of its own: "none given".
+  r.groupBy.forEach((g, i) => s.add(fixed` and (`, g.value, fixed`) is not distinct from `).value(keys[i] ?? null, TEXT));
+  return s.add(fixed` order by x.day desc, (`, b.order, fixed`) desc limit `).value(limit, INT);
+}
+
 /** What a column holds, by name, for choosing one to look for. */
 export function compileChoices(set: DataSet, field: Field, like: string | null, limit: number): Sentence {
   return new Sentence().add(fixed`select value, label from (select (`, field.value, fixed`) as value, max(`, field.label ?? field.value, fixed`) as label from (select v.*, v.day as at from `, set.view, fixed` v) x group by 1) y where value is not null and (`)

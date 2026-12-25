@@ -39,6 +39,18 @@ export interface Measure {
   needs?: readonly Need[];
   shown: Shown;
 }
+/** What stands behind a line of a report, one row for each document, and which page shows each of these today. */
+export interface Behind {
+  number: Fixed;
+  words: Fixed;
+  /** Two rows of one day keep their order. */
+  order: Fixed;
+  /** What it is, and its id: for the link to its own page, offered to whoever may open that. */
+  kind: Fixed;
+  id: Fixed;
+  links: ReadonlyMap<string, Shown>;
+  shown: { day: Shown; number: Shown; words: Shown };
+}
 export interface DataSet {
   key: string;
   words: string;
@@ -50,6 +62,7 @@ export interface DataSet {
   needs: readonly Need[];
   fields: ReadonlyMap<string, Field>;
   measures: ReadonlyMap<string, Measure>;
+  behind: Behind;
   /** What the page starts with. */
   start: { groupBy: string; measure: string };
 }
@@ -81,6 +94,8 @@ export const SOURCES = {
 
 const invoices: DataSet = {
   key: 'invoices', words: 'Sales and invoices', about: 'What you invoiced, what you credited and what is still owed.', day: 'the day it was issued, or credited',
+  behind: { number: fixed`x.number`, words: fixed`x.client_name`, order: fixed`x.number`, kind: fixed`x.kind`, id: fixed`x.document_id::text`,
+    links: new Map([['invoice', INV], ['credit_note', INV]]), shown: { day: INV, number: INV, words: INV } },
   view: fixed`report_invoices`, needs: ['invoices:view'], start: { groupBy: 'client', measure: 'after_credits' },
   fields: keyed([
     { key: 'client', words: 'Client', about: 'Who it was for.', value: fixed`coalesce(x.client_id::text, x.client_name)`, label: fixed`x.client_name`, shown: INV },
@@ -103,6 +118,8 @@ const invoices: DataSet = {
 
 const moneyIn: DataSet = {
   key: 'money_in', words: 'Money in', about: 'Payments from clients, by the day they came.', day: 'the day it came',
+  behind: { number: fixed`x.number`, words: fixed`x.client_name`, order: fixed`x.document_id::text`, kind: fixed`x.kind`, id: fixed`x.document_id::text`,
+    links: new Map([['payment', PAY]]), shown: { day: PAY, number: PAY, words: PAY } },
   view: fixed`report_money_in`, needs: ['payments:view'], start: { groupBy: 'channel', measure: 'amount' },
   fields: keyed([
     { key: 'client', words: 'Client', about: 'Who paid.', value: fixed`coalesce(x.client_id::text, x.client_name)`, label: fixed`x.client_name`, shown: PAY },
@@ -119,6 +136,8 @@ const moneyIn: DataSet = {
 
 const bills: DataSet = {
   key: 'bills', words: 'Bills', about: 'What suppliers charged you, and what you still have to pay.', day: 'the date on the bill',
+  behind: { number: fixed`x.number`, words: fixed`x.supplier_name`, order: fixed`x.number`, kind: fixed`'bill'`, id: fixed`x.document_id::text`,
+    links: new Map([['bill', BILL]]), shown: { day: BILL, number: BILL, words: BILL } },
   view: fixed`report_bills`, needs: ['bills:view'], start: { groupBy: 'supplier', measure: 'net' },
   fields: keyed([
     { key: 'supplier', words: 'Supplier', about: 'Whose bill it is.', value: fixed`coalesce(x.supplier_id::text, x.supplier_name)`, label: fixed`x.supplier_name`, shown: BILL },
@@ -136,6 +155,10 @@ const bills: DataSet = {
 
 const ledger: DataSet = {
   key: 'ledger', words: 'The accounts', about: 'Every entry in your books, line by line. For your accountant, and for income and costs by division.', day: 'the date of the entry',
+  // The entry's words are on the account's own page, in the trial balance, for anyone with reports:view. Some name
+  // a person: "Expense claim CLM-2026-0001: Amina".
+  behind: { number: fixed`x.account_code || ' ' || x.account_name`, words: fixed`x.words`, order: fixed`lpad(x.entry_no::text, 12, '0') || lpad(x.line_no::text, 4, '0')`, kind: fixed`x.source_type`, id: fixed`x.source_id`,
+    links: new Map([['invoice', INV], ['credit_note', INV], ['receipt', PAY], ['bill', BILL]]), shown: { day: TB, number: TB, words: TB } },
   view: fixed`report_ledger`, needs: ['reports:view'], start: { groupBy: 'account', measure: 'net' },
   fields: keyed([
     { key: 'account', words: 'Account', about: 'The account, by code and name.', value: fixed`x.account_code`, label: fixed`x.account_code || ' ' || x.account_name`, shown: TB },
