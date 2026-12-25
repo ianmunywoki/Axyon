@@ -1,10 +1,10 @@
 'use client';
 
 import { Armchair, Car, Headphones, Landmark, TrendingDown } from 'lucide-react';
-import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { canOpen } from '@/lib/access';
 import { useCompany } from './Shell';
+import { SectionTabs } from './SectionTabs';
 
 /** Assets: the register, small items, vehicles, depreciation and the tax view. Each tab only for those who may open it. */
 export function AssetTabs({ companyId }: { companyId: string }) {
@@ -19,17 +19,5 @@ export function AssetTabs({ companyId }: { companyId: string }) {
     { href: `${base}/depreciation`, label: 'Depreciation', icon: TrendingDown, show: canOpen('depreciation', can), on: under(`${base}/depreciation`) },
     { href: `${base}/tax`, label: 'Tax view', icon: Landmark, show: canOpen('assetTax', can), on: under(`${base}/tax`) },
   ].filter((t) => t.show);
-  if (tabs.length < 2) return null;
-  return (
-    <nav className="sales-tabs no-print" aria-label="Assets" style={{ '--tab-vt': 'tab-assets' } as React.CSSProperties}>
-      {tabs.map((t) => {
-        const Icon = t.icon;
-        return (
-          <Link key={t.href} href={t.href} aria-current={t.on ? 'page' : undefined}>
-            <Icon size={15} strokeWidth={1.7} aria-hidden /> {t.label}
-          </Link>
-        );
-      })}
-    </nav>
-  );
+  return <SectionTabs name="Assets" tabs={tabs} />;
 }

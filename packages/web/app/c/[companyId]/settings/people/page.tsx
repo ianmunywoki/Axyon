@@ -62,7 +62,7 @@ export default function PeoplePage() {
         {t.members.map((m) => (
           <div key={m.id} className={`person ${m.status !== 'active' ? 'person-gone' : ''}`}>
             <span className="person-avatar" aria-hidden>{initials(m.name)}</span>
-            <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="person-who">
               <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <b>{m.name}</b>
                 {m.isYou && <span className="chip">You</span>}
@@ -74,11 +74,11 @@ export default function PeoplePage() {
             </div>
             {m.status === 'active' && (
               t.canManage && !m.isOwner && !m.isYou ? (
-                <select className="select select-sm" aria-label={`Role for ${m.name}`} value={m.roleId} onChange={(e) => setChanging({ member: m, roleId: e.target.value })} style={{ width: 150 }}>
+                <select className="select select-sm person-role" aria-label={`Role for ${m.name}`} value={m.roleId} onChange={(e) => setChanging({ member: m, roleId: e.target.value })}>
                   {t.roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                 </select>
               ) : (
-                <span className="small" style={{ width: 150, textAlign: 'right', fontWeight: 600 }}>{m.role}</span>
+                <span className="small person-role">{m.role}</span>
               )
             )}
             {m.status === 'active' && t.canManage && !m.isOwner && !m.isYou ? (
@@ -95,7 +95,7 @@ export default function PeoplePage() {
             {t.invitations.map((i) => (
               <div key={i.id} className="person">
                 <span className="person-avatar person-pending" aria-hidden><Mail size={15} /></span>
-                <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="person-who">
                   <b>{i.email}</b>
                   <div className="small muted">Invited as {i.role} by {i.by} · link works until {formatDate(i.expiresAt.slice(0, 10))}</div>
                 </div>

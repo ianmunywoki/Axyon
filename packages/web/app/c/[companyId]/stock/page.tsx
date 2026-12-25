@@ -13,7 +13,7 @@ import { PickChip } from '@/components/viz/VizFrame';
 import { pickMatches, useCheckedPick, useLinked } from '@/lib/linked';
 import { formatMoney } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
-import { coverWords, qty, type StockItemRow, type StockList } from '@/lib/stock';
+import { unitFor, coverWords, qty, type StockItemRow, type StockList } from '@/lib/stock';
 import { useApi } from '@/lib/useApi';
 import { COVER_PICKS, COVER_WORDS, coverMatches, coverState, type CoverState } from '@/lib/viz/stockCover';
 import '@/app/stock.css';
@@ -124,7 +124,7 @@ export default function StockPage() {
                     onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(i.id); }} onPointerLeave={() => setHover(null)}
                     onClick={() => router.push(`${base}/items/${i.id}`)}>
                     <td><Link href={`${base}/items/${i.id}`}>{i.name}</Link>{i.sku && <span className="code" style={{ display: 'block' }}>{i.sku}</span>}</td>
-                    <td className="num figure">{i.kind === 'stocked' ? <>{qty(i.onHand)}{i.unit && <span className="small muted"> {i.unit}</span>}</> : <span className="muted small">Not counted</span>}</td>
+                    <td className="num figure">{i.kind === 'stocked' ? <>{qty(i.onHand)}{i.unit && <span className="small muted"> {unitFor(i.onHand, i.unit)}</span>}</> : <span className="muted small">Not counted</span>}</td>
                     <td className="num figure">{i.reorderLevel === null ? '–' : qty(i.reorderLevel)}</td>
                     <td className="num figure">{i.onOrder > 0 ? qty(i.onOrder) : '–'}</td>
                     <td>

@@ -92,8 +92,60 @@ export const PAGES = {
 } satisfies Record<string, { path: string; perm?: Rule }>;
 
 export type PageKey = keyof typeof PAGES;
+/** Pages with a rule, which therefore need words for someone they are closed to (checked by access.test.ts). */
+export const guardedPages = () => (Object.keys(PAGES) as PageKey[]).filter((k) => pageRule(k) !== undefined);
 export const pageRule = (key: PageKey): Rule | undefined => (PAGES[key] as { perm?: Rule }).perm;
 export const canOpen = (key: PageKey, can: Can) => allows(pageRule(key), can);
+
+/** What each page is called, and what someone who may not open it is told they can't do. Pages open to everyone have none. */
+const REFUSED: Partial<Record<PageKey, [title: string, cannot: string]>> = {
+  newRequest: ['New request', 'raise requests'],
+  invoices: ['Invoices', 'see invoices'], newInvoice: ['New invoice', 'make invoices'], services: ['Services', 'see the services list'],
+  quotes: ['Quotes', 'see quotes'], newQuote: ['New quote', 'make quotes'], moneyIn: ['Money in', 'see money received'],
+  statements: ['Statements', 'see bank and M-Pesa statements'], importStatement: ['Import a statement', 'import statements'],
+  recurring: ['Repeating invoices', 'see repeating invoices'], etimsQueue: ['eTIMS', 'see what is sent to KRA'],
+  bills: ['Bills', 'see bills'], newBill: ['Record a bill', 'record bills'], suppliers: ['Suppliers', 'see suppliers'],
+  newSupplier: ['New supplier', 'add suppliers'], pettyCash: ['Petty cash', 'see petty cash'],
+  purchaseOrders: ['Purchase orders', 'see purchase orders'], newPurchaseOrder: ['New purchase order', 'raise purchase orders'],
+  stock: ['Stock', 'see stock'], newStockItem: ['New item', 'add stock items'], stockReceive: ['Receive goods', 'receive goods'],
+  stockCounts: ['Stock counts', 'see stock counts'], stockMovements: ['Movements', 'see stock movements'], stockLocations: ['Locations', 'see stock locations'],
+  clients: ['Clients', 'see clients'], newClient: ['New client', 'add clients'],
+  employees: ['Employees', 'see employee records'], newEmployee: ['New employee', 'add employees'], leave: ['Leave', 'see the team’s leave'], payroll: ['Payroll', 'see payroll'],
+  pipeline: ['Pipeline', 'see the pipeline'], leads: ['Leads', 'see leads'], stages: ['Pipeline stages', 'change the pipeline’s stages'],
+  projects: ['Projects', 'see every project'], newProject: ['New project', 'add projects'],
+  reports: ['Reports', 'see reports'], profitAndLoss: ['Profit and loss', 'see reports'], balanceSheet: ['Balance sheet', 'see reports'], cashFlow: ['Cash flow', 'see reports'],
+  agedReceivables: ['Money owed by age', 'see reports'], vat: ['VAT summary', 'see reports'], withholding: ['Withholding tax', 'see reports'],
+  trialBalance: ['Trial balance', 'see reports'], monthEnd: ['Month-end close', 'see the month-end checklist'],
+  journals: ['Journals', 'see journals'], newJournal: ['New journal', 'post journals'],
+  settingsTeam: ['People', 'see who is on the team'], settingsRoles: ['Roles', 'change what each role can do'], settingsLimits: ['Approval limits', 'see approval limits'],
+  settingsImport: ['Bring in data', 'bring in data'], settingsEtims: ['eTIMS (KRA)', 'connect eTIMS'], settingsEmail: ['Email', 'set up the company’s email'],
+  assets: ['Assets', 'see the asset register'], newAsset: ['New asset', 'add assets'], equipment: ['Small items', 'see small items'], vehicles: ['Vehicles', 'see vehicles'],
+  depreciation: ['Depreciation', 'see depreciation'], assetTax: ['Tax view', 'see the asset register'],
+};
+/** Where "Your role can't" would not be the whole truth. */
+const REFUSED_IN_FULL: Partial<Record<PageKey, { title: string; message: string }>> = {
+  helpDesk: { title: 'My requests', message: 'Your role does not show clients’ requests, and none is assigned to you.' },
+};
+/** Pages that already lead someone elsewhere or explain themselves. */
+const SPEAKS_FOR_ITSELF: PageKey[] = ['home', 'myRecord'];
+
+/**
+ * A page this person may not open, said at once and in place of the page: its name and one plain
+ * sentence. Null when they may. The API refuses the same things on its own; this only spares them an
+ * empty page, or a form they fill in for nothing. `path` is the address under /c/<company>.
+ */
+export function refusedPage(path: string, can: Can, holdsGoods: boolean): { title: string; message: string } | null {
+  const key = (Object.keys(PAGES) as PageKey[]).find((k) => PAGES[k].path === path);
+  if (!key || SPEAKS_FOR_ITSELF.includes(key) || canOpen(key, can)) return null;
+  // People leads those who may not see the team to payroll, or to their own record.
+  if (key === 'employees' && (canOpen('payroll', can) || canOpen('myRecord', can))) return null;
+  if (REFUSED_IN_FULL[key]) return REFUSED_IN_FULL[key];
+  const [title, cannot] = REFUSED[key]!;
+  if (!holdsGoods && GOODS_AREAS.some((m) => pageRule(key) === `${m}:view` || pageRule(key) === `${m}:create` || pageRule(key) === `${m}:edit`)) {
+    return { title, message: 'This company doesn’t sell or hold goods, so it has no stock or purchase orders. The owner can change that in Settings › Company details and tax.' };
+  }
+  return { title, message: `Your role can’t ${cannot}. Ask your company admin if you need to.` };
+}
 
 /** The main menu. Each item goes to the first page under it this person may open, and shows only if there is one. */
 export const RAIL = [

@@ -53,7 +53,7 @@ export function StatementChain({ list, linked, onPick, href, importHref }: {
     if (!i) return null;
     return {
       title: `${nameOf(i.accountId)} · ${dateSpan(i.from, i.to)} · ${plural(i.lines, 'line')}`,
-      detail: i.opening !== null && i.closing !== null ? `Opens with KES ${amt(i.opening)}, closes with KES ${amt(i.closing)}${i.seen ? ` · ${plural(i.seen, 'line')} also on an earlier statement` : ''}` : 'No balances on this statement',
+      detail: i.opening !== null && i.closing !== null ? `Opens with KES\u00a0${amt(i.opening)}, closes with KES\u00a0${amt(i.closing)}${i.seen ? ` · ${plural(i.seen, 'line')} also on an earlier statement` : ''}` : 'No balances on this statement',
       action: { label: 'Open statement', href: href(i.id) },
     };
   };
