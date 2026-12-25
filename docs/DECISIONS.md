@@ -3849,3 +3849,85 @@ New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by
 - **What is left of the review's M1.** Someone with `clients:create` or `clients:edit` could still put an outside address of their own on a contact before the request is raised. The shortened address stands beside every such rating. PT-3's rating, from the client's own sign-in, has no such gap.
 - **PT-3** must check that whoever writes as the client is the request's contact, because their message renews the address asked.
 - **PT-3**: rating from the portal (`via` is ready for it), and service reports there.
+
+## 2026-12-25 · AU-1 Rules, first part: "when this happens, tell these people"
+
+Waves 2 and 3 design, section 7.2; plan and Fable's reading as for W3-00. Migration 0066. **Off on every server** until `AXYON_RULES=on`, which waits for wave 3's security round. Until then rules can be written, and the page says that none runs.
+
+### What was built
+
+- **Settings › Rules**: each rule as one sentence, whose it is, On, Off or Stopped and why, and its last run. A page for each with When, If, Then and its last 50 runs. One form to make or change one.
+- **Ten things a rule can wait for**: an invoice issued, paid in full, or so many days late; a quote accepted or declined; a bill recorded, or due in so many days; a deal that moves; a client's request that comes in, or misses its target.
+- **One thing it can do: tell colleagues**, on Home under "For you", with whose rule it was. At most five from rules at a time, after other news, and "And 12 more from rules".
+- **Two worker jobs**: `rules.run` each minute, `rules.scan` every six hours for the two that count days.
+- **Sample data**: three rules, one of them on.
+
+### What holds, in the database
+
+- **A rule acts as its author, in the role `axyon_rules`.** All that role can write is a notice, and one line of the audit log. `rules-never.test.ts` compares its rights with the catalogue, and tries a journal, a receipt, a payment, an approval, an email, a link, a role, a membership, a limit and a rule with the owner as author.
+- **Everything is asked again as it acts** (`rules_begin`), under a lock of the rules' own: is the rule on, is its author here, may they still make rules and see such records. If not, it stops, and the author and the owner are told.
+- **Nobody is told what they may not see.** Asked by the runner, and again by the notice's own guard.
+- **A run is done once or not at all.** Notices, audit line and the run's end are one transaction, marked on the run by its own number. Two workers, a runner that dies and a run taken twice are tried on PostgreSQL.
+- **What happened is noted by triggers, never by a service**, only while a rule waits for it, and without names or words. A trigger that fails is caught: the invoice is issued all the same.
+- **Loops end.** An event remembers the rules on the way to it. No rule runs twice on one way, and the fourth step is too deep.
+
+| Limit | How much | At it |
+| --- | --- | --- |
+| Rules switched on, in a company | 25 | The next is refused |
+| Runs that act: one rule in an hour, a company in a day | 60, 500 | Held back, author and owner told once a day. Three full hours, or days, in a row stop the rule |
+| One rule about one record | Once an hour | Left out |
+| Notices from rules to one person | 50 in 24 hours | They are told so once, and the rest is left out |
+| People one run tells | 20 | The rule stops |
+| Events waiting | 5,000 | No more are noted |
+| Tries of one run; failed runs in a row | 3; 5 | Given up; the rule stops |
+
+### Decided while building
+
+- **Whoever changes a rule becomes its author, and it goes off** until they switch it on. Nobody switches on a rule that runs as someone else.
+- **Someone who leaves takes their rules out of service**, in the same transaction. A rule never passes to another by itself.
+- **Pausing lets go of what waited**, so nothing comes in a rush afterwards.
+- **An invoice brought in from earlier records sets nothing off.** An invoice in another currency has no amount to compare: a rule about amounts passes it by.
+- **"Can be set off from outside your company"** is said on the four that a client can cause: an invoice paid, a quote accepted or declined, a request that comes in.
+- **Different from the design**: a role of its own for rules; triggers and not `emit()`; a new table and not `activity_events`; what acted in columns and not in the audit line's detail; limits, stops and "tell" here and not in AU-2.
+
+### Which right opens each record (should 15)
+
+| Waits for | Its page asks | In |
+| --- | --- | --- |
+| `invoice.*` | `invoices:view` | `getInvoice`, `services/invoicing.ts` |
+| `quote.*` | `invoices:view` | `getQuote`, `services/quotes.ts` |
+| `bill.*` | `bills:view` | `getBill`, `services/bills.ts` |
+| `deal.moved` | `crm:view` | `getDeal`, `services/crm.ts` |
+| `request.*` | `desk:view` (the assignee opens it too, and is told by the help desk itself) | `getRequest`, `services/desk.ts` |
+
+A test opens each record with that right alone, and without it with every other.
+
+### Timed on PostgreSQL 16, on a busy two-processor machine
+
+| | |
+| --- | --- |
+| What each new invoice, quote, bill, deal or request costs more, with no rule on | about 0.1 ms, and no statement from the app |
+| With a rule waiting for it | about 2 ms; 3 ms with 4,900 events waiting |
+| The list with 200 rules and 20,000 runs behind them | 15 ms |
+| One rule's last 50 runs | 7 ms |
+
+### Tests
+
+New: `rules.test.ts`, `rules-guards.test.ts`, `rules-never.test.ts`, `rules-runner.test.ts`, `rules.race.test.ts` (A1 to A7 and a runner that stops answering), `upgrade-rules.test.ts`, the web's `rules.test.ts`. Added to: the register of table guards, the access matrix, `worker`, `sample-data`, `w3-ground`, the web's `notices` and `access`. The plan's `rules-events-on.test.ts` is not a file of its own: each trigger is tried from its real route in `rules.test.ts`, and a broken one in `rules-runner.test.ts`.
+
+### For Ian
+
+- **Accountant and Project manager can make rules** from the start; the Owner can do everything (as recommended in the design, W3-D3). Say if it should be the Owner alone.
+- **A rule stops when its author loses a right it needs** (W3-D1).
+- **Whoever has "See every rule" sees each rule's name and whom it tells**, never a record they may not open.
+- **How long runs are kept**: all of them for now. They hold ids, codes and amounts, no names. To settle with the retention rules before other companies join.
+
+### Not verified
+
+- PostgreSQL 17 as a server. Chrome only.
+
+### Still to do
+
+- **L9, separate database logins**, as for W3-00.
+- **AU-2** (0067 or later): more steps. Each needs its right on the rules role, the matching line in `rules-never.test.ts`, and what `app_ceiling()` lets through. **AU-3**: the picture on the list.
+- When 0062 to 0064 are merged: the searches again, and any new way to issue, pay or import an invoice looked at beside the triggers.

@@ -607,7 +607,30 @@ It prints "has no password yet" for the two logins: that is the file saying it s
 revoke axyon_rules from axyon_api;
 ```
 
-then start the older version, and from then on run only **its** `bootstrap.sql`: the newer one grants the role again. The database keeps 0065: for everyone in it every answer is the same, and older code doesn't read what it added. The role stays, with `usage` on the schema and nothing else. To remove it for good (only while 0066 is not in): `drop owned by axyon_rules; drop role axyon_rules;`.
+then start the older version, and from then on run only **its** `bootstrap.sql`: the newer one grants the role again. The database keeps 0065: for everyone in it every answer is the same, and older code doesn't read what it added. The role stays, and nothing can switch to it. To remove it for good, as the administrator: `drop owned by axyon_rules; drop role axyon_rules;`. Everyone keeps the rights they have; no rule can run until `bootstrap.sql` makes the role again and 0065's and 0066's grants to it are given again, which is work by hand.
+
+**Going back to a version from before 0066 (Rules).** Set `AXYON_RULES=off` and restart the API: no run starts from then on. Then pause every company that has a rule on, so that nothing is noted while the older version runs. As the migration owner, on the database:
+
+```sql
+-- pause-every-company
+begin;
+set local app.rules = 'on';
+insert into automation_settings (company_id, all_paused)
+  select distinct company_id, true from automation_rules where status = 'on'
+  on conflict (company_id) do update set all_paused = true;
+commit;
+```
+
+Then start the older version. What stays behind: the tables, the rules and their history, and seven small triggers that write nothing while no rule is on or all are paused. The older version doesn't know the area Rules: **if an owner saves a role's rights there, that role loses its rule rights**, and they are ticked again after the next update. After that update each company runs its rules again itself, on its Rules page.
+
+If rules must stop at once and the API can't be restarted, as the administrator:
+
+```sql
+revoke insert on notices, audit_log from axyon_rules;
+revoke execute on function rules_begin(uuid, uuid), rules_finish(uuid, uuid), rule_notices_lately(uuid) from axyon_rules;
+```
+
+Every rule that then tries to run is stopped, and its author and owner are told so. Give the same rights back with `grant` when it is over; each author switches their rule on again.
 
 The API and web server are replaced one after the other: expect a few seconds of errors during the switch. Rebuild with `--pull` at least monthly even without code changes, and merge Dependabot's base-image updates, to pick up security fixes.
 

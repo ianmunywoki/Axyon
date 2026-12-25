@@ -51,4 +51,12 @@ it('gives the new area to standard roles alone, and touches nothing else', async
   expect(await grants(`p.module = 'automation'`)).toEqual(wanted.sort());
   expect((await pg.query(`select 1 from pg_class where relname in ('roles', 'role_permissions') and not (relrowsecurity and relforcerowsecurity)`)).rows).toEqual([]);
   for (const t of ['automation_rules', 'automation_rule_versions', 'automation_events', 'automation_runs', 'automation_settings']) expect((await pg.query(`select 1 from ${t}`)).rows, t).toEqual([]);
+
+  // Taken out for good, as docs/DEPLOY.md says: people's rights stay as they are, and work goes on.
+  await pg.exec('drop owned by axyon_rules; drop role axyon_rules');
+  await pg.exec('begin; set local role axyon_app');
+  await pg.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [id(4, 1), id(11, 0)]);
+  expect((await pg.query(`select app_can('automation', 'create') as can, app_is_company_owner() as owner`)).rows).toEqual([{ can: true, owner: true }]);
+  await pg.query(`insert into audit_log (company_id, actor_id, action, target_type, target_id) values ($1, $2, 'x', 'x', 'x')`, [id(4, 1), id(11, 0)]);
+  await pg.exec('commit');
 }, 120_000);

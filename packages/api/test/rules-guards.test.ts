@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { rulesKit, type RulesKit } from './rules-kit.js';
 
@@ -181,5 +182,45 @@ describe('another company', () => {
     k.kit.clock.ms += 61_000;
     for (const tell of [{ members: [k.viewer.id] }, { roles: [role] }]) expect((await B.c.post(`${B.base}/rules`, k.rule({ tell }))).status).toBe(400);
     expect((await B.c.post(`${B.base}/rules`, k.rule({ tell: { members: [B.userId] }, conditions: [{ field: 'client', op: 'is', value: k.client }] }))).status).toBe(400);
+  });
+});
+
+describe('whoever runs the server', () => {
+  const doc = readFileSync(new URL('../../../docs/DEPLOY.md', import.meta.url), 'utf8');
+  it('pauses every company with the statement of docs/DEPLOY.md, as the schema’s owner', async () => {
+    const id = await k.makeRule(k.accountant);
+    await k.invoice();
+    const statement = doc.slice(doc.indexOf('-- pause-every-company')).split('```')[0]!;
+    await k.kit.pg.exec(`set session authorization axyon_owner`);
+    try { await k.kit.pg.exec(statement); } finally { await k.kit.pg.exec(`set session authorization postgres`); }
+    expect((await k.A.c.get(`${k.A.base}/rules`)).body).toMatchObject({ paused: true });
+    await k.invoice();
+    await k.pass();
+    expect(await k.notices(k.viewer.id)).toEqual([]);
+    expect(await k.status(id)).toMatchObject({ status: 'on' });
+    expect((await k.q(`select 1 from automation_events where dealt_with_at is null`))).toEqual([]);
+  });
+
+  it('stops them all at once by taking the role’s rights: the run is refused, and the rule stops and says so', async () => {
+    const id = await k.makeRule(k.accountant);
+    await k.invoice();
+    const block = doc.slice(doc.indexOf('revoke insert on notices, audit_log from axyon_rules;')).split('```')[0]!;
+    await k.kit.pg.exec(block);
+    try { await k.pass(); } finally {
+      await k.kit.pg.exec(`grant insert (id, company_id, user_id, kind, subject_type, subject_id, params) on notices to axyon_rules; grant insert (company_id, actor_id, action, target_type, target_id, detail) on audit_log to axyon_rules;
+        grant execute on function rules_begin(uuid, uuid), rules_finish(uuid, uuid), rule_notices_lately(uuid) to axyon_rules`);
+    }
+    expect(await k.status(id)).toEqual({ status: 'stopped', stopped_reason: 'NOT_ALLOWED' });
+    expect([(await k.notices(k.viewer.id)).length, (await k.notices(k.accountant.id)).map((n) => n.kind)]).toEqual([0, ['rule_stopped']]);
+  });
+
+  it('as the schema’s owner sees no rule, run or event but inside the functions here', async () => {
+    await k.makeRule(k.accountant);
+    await k.invoice();
+    await k.pass();
+    await k.kit.pg.exec(`set session authorization axyon_owner`);
+    try {
+      for (const t of ['automation_rules', 'automation_rule_versions', 'automation_events', 'automation_runs', 'automation_settings', 'notices']) expect(await k.q(`select 1 from ${t}`), t).toEqual([]);
+    } finally { await k.kit.pg.exec(`set session authorization postgres`); }
   });
 });
