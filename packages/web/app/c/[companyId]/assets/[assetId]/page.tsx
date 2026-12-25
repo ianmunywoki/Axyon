@@ -10,7 +10,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { Mark } from '@/components/PeopleTabs';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
-import { type AssetDetail, CONDITION, type Condition, CONDITIONS, type Disposal, methodWords, monthName, renewalTone, renewalWords, toCents, toKm } from '@/lib/assets';
+import { type AssetDetail, CONDITION, type Condition, CONDITIONS, conditionWord, type Disposal, methodWords, monthName, renewalTone, renewalWords, toCents, toKm } from '@/lib/assets';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import '@/app/assets.css';
@@ -136,7 +136,7 @@ export default function AssetPage() {
                     <td>{k.name}</td>
                     <td className="small">{formatDate(k.assignedOn)}</td>
                     <td className="small">{k.returnedOn ? formatDate(k.returnedOn) : 'Now'}</td>
-                    <td className="small">{k.conditionOut}{k.conditionIn ? ` → ${k.conditionIn}` : ''}</td>
+                    <td className="small">{conditionWord(k.conditionOut)}{k.conditionIn ? ` → ${conditionWord(k.conditionIn).toLowerCase()}` : ''}</td>
                     <td className="small muted">{[k.note, k.returnNote].filter(Boolean).join(' · ') || '–'}</td>
                   </tr>
                 ))}

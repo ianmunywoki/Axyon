@@ -1,12 +1,12 @@
-import type { EntryInput, LineInput } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { addArrivalEvent, reverseReceiptAllocation } from './arrivals.js';
-import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
+import { audit, ledgerFor, lockCompany } from './books.js';
 import { addEvent, type ClientOnDocument } from './documents.js';
 import { lockedThrough } from './invoicing.js';
 import { assertCan, type Actor } from './permissions.js';
+import { reverseEntry } from './reverse-entry.js';
 import { addDays, isUuid, kenyaDate, optionalText } from './validate.js';
 
 // Money in (H-021, Option B): every payment received, one payment's receipt, and reversing a
@@ -16,6 +16,19 @@ import { addDays, isUuid, kenyaDate, optionalText } from './validate.js';
 export const PAYMENT_LIST_LIMIT = 2000;
 
 const day = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+// What came in: each invoice's share of a payment, and what was kept as a client's credit. Credit used
+// on an invoice later moves no money, so it is not here: the money was counted when it arrived.
+const RECEIVED = `with received as (
+  select r.id, 'invoice' as kind, r.number, r.receipt_date, r.channel, r.reference, r.amount_minor, r.withheld_income_tax_minor as wht, r.withheld_vat_minor as whvat, r.match_kind,
+         r.invoice_id, null::uuid as client_id, r.created_by, r.created_at, r.reversed_at, r.reversal_reason, r.reversed_by, r.arrival_id
+    from receipts r where r.channel <> 'credit'
+  union all
+  select c.id, 'credit', null, e.entry_date, c.channel, c.reference, c.amount_minor, 0, 0, 'credit', null, c.client_id, c.created_by, c.created_at, l.reversed_at, x.words, coalesce(x.decided_by, e2.prepared_by), c.arrival_id
+    from client_credits c join journal_entries e on e.id = c.journal_entry_id
+    -- Taken back with the decision that made it (0060): marked, and left out of the totals, like a payment.
+    left join arrival_allocations l on l.credit_id = c.id left join journal_entries e2 on e2.id = l.reversed_by_entry
+    left join lateral (select d.words, d.decided_by from arrival_decisions d where l.reversed_at is not null and d.arrival_id = c.arrival_id and d.kind = 'undone' and d.decided_at >= l.reversed_at order by d.seq limit 1) x on true)`;
 
 /**
  * Every payment received, newest first, reversed ones included (marked, and left out of the
@@ -27,21 +40,23 @@ export async function listPayments(sql: Sql, deps: Deps, actor: Actor, opts: { l
   const limit = Math.min(Math.max(Number(opts.limit) || 1000, 1), PAYMENT_LIST_LIMIT);
   const today = kenyaDate(deps.now());
   const { rows } = await sql.query<{
-    id: string; number: string | null; receipt_date: string; channel: string; reference: string | null; amount_minor: string; wht: string; whvat: string;
-    match_kind: string; invoice_id: string; invoice_number: string; client: string; client_code: string | null; client_id: string | null;
+    id: string; kind: 'invoice' | 'credit'; number: string | null; receipt_date: string; channel: string; reference: string | null; amount_minor: string; wht: string; whvat: string;
+    match_kind: string; invoice_id: string | null; invoice_number: string | null; client: string; client_code: string | null; client_id: string | null;
     recorded_by: string | null; online: boolean; reversed_at: string | null; reversal_reason: string | null; reversed_by: string | null;
     arrival_id: string | null; arrival_amount: string | null; arrival_parts: number;
   }>(
-    `select r.id, r.number, r.receipt_date::text as receipt_date, r.channel, r.reference, r.amount_minor::text as amount_minor,
-            r.withheld_income_tax_minor::text as wht, r.withheld_vat_minor::text as whvat, r.match_kind,
-            i.id as invoice_id, i.number as invoice_number, i.client, i.client_details->>'code' as client_code, i.client_id,
+    `${RECEIVED}
+     select r.id, r.kind, r.number, r.receipt_date::text as receipt_date, r.channel, r.reference, r.amount_minor::text as amount_minor,
+            r.wht::text as wht, r.whvat::text as whvat, r.match_kind,
+            i.id as invoice_id, i.number as invoice_number, coalesce(i.client, k.name, (select x.client from client_credits o join invoices x on x.id = o.invoice_id where o.id = r.id), '') as client, coalesce(i.client_details->>'code', k.code) as client_code, coalesce(i.client_id, k.id) as client_id,
             u.display_name as recorded_by,
-            exists (select 1 from payment_attempts a where a.receipt_id = r.id and a.status = 'succeeded') as online,
+            r.kind = 'credit' and r.created_by is null or exists (select 1 from payment_attempts a where a.receipt_id = r.id and a.status = 'succeeded') as online,
             to_json(r.reversed_at)#>>'{}' as reversed_at, r.reversal_reason, ru.display_name as reversed_by,
             -- The arrival it is part of (0027): one transfer that paid several invoices is one arrival.
             r.arrival_id, ar.amount_minor::text as arrival_amount,
             (select count(*)::int from receipts x where x.arrival_id = r.arrival_id and x.reversed_at is null) as arrival_parts
-       from receipts r join invoices i on i.id = r.invoice_id
+       from received r left join invoices i on i.id = r.invoice_id
+       left join clients k on k.id = r.client_id
        left join arrivals ar on ar.id = r.arrival_id
        left join users u on u.id = r.created_by
        left join users ru on ru.id = r.reversed_by
@@ -52,19 +67,21 @@ export async function listPayments(sql: Sql, deps: Deps, actor: Actor, opts: { l
   const truncated = rows.length > limit;
   if (truncated) rows.length = limit;
   const { rows: sums } = await sql.query<{ n: number; last30: string }>(
-    `select count(*)::int as n, coalesce(sum(amount_minor) filter (where reversed_at is null and receipt_date > $1::date), 0)::text as last30 from receipts`,
+    `${RECEIVED} select count(*)::int as n, coalesce(sum(amount_minor) filter (where reversed_at is null and receipt_date > $1::date), 0)::text as last30 from received`,
     [addDays(today, -30)],
   );
   // The same 30 days by day and method, over every payment (never the cut list), so a picture of
   // them adds up to last30 whatever the list holds.
   const { rows: days } = await sql.query<{ date: string; channel: string; amount: string; n: number }>(
-    `select receipt_date::text as date, channel, sum(amount_minor)::text as amount, count(*)::int as n from receipts
+    `${RECEIVED} select receipt_date::text as date, channel, sum(amount_minor)::text as amount, count(*)::int as n from received
       where reversed_at is null and receipt_date > $1::date group by 1, 2 order by 1, 2`,
     [addDays(today, -30)],
   );
   return {
     items: rows.map((r) => ({
       id: r.id,
+      // `credit`: kept as the client's credit, so it has no invoice and no receipt of its own.
+      kind: r.kind,
       number: r.number,
       date: r.receipt_date,
       channel: r.channel,
@@ -72,7 +89,7 @@ export async function listPayments(sql: Sql, deps: Deps, actor: Actor, opts: { l
       amount: Number(r.amount_minor),
       withheld: Number(r.wht) + Number(r.whvat),
       match: r.match_kind,
-      invoice: { id: r.invoice_id, number: r.invoice_number },
+      invoice: r.invoice_id ? { id: r.invoice_id, number: r.invoice_number! } : null,
       client: r.client,
       clientCode: r.client_code,
       clientId: r.client_id,
@@ -103,6 +120,12 @@ interface ReceiptRow {
   invoice_id: string; invoice_number: string; invoice_status: string; issue_date: string; due_date: string; gross_minor: string; client: string;
   client_details: ClientOnDocument | null; invoice_issuer: Record<string, string | null> | null; invoice_letterhead: string | null;
   online: boolean; certificate: boolean; arrival_id: string | null;
+  /** Paystack's fee on the whole payment, once it is known; and the day it was paid out to the company. */
+  paystack_fee: string | null; paid_out_on: string | null; paid_out_to: string | null;
+  /** A provider reported this money, whatever way it was recorded; and part of it is held as the client's credit. */
+  reported: boolean; part_credit: boolean;
+  /** The payment whose decision made this, when a person decided it: what can be undone whole (0060). */
+  undo_arrival: string | null;
 }
 
 async function receiptRow(sql: Sql, id: string, forUpdate = false): Promise<ReceiptRow> {
@@ -115,8 +138,18 @@ async function receiptRow(sql: Sql, id: string, forUpdate = false): Promise<Rece
             i.id as invoice_id, i.number as invoice_number, i.status as invoice_status, i.issue_date::text as issue_date, i.due_date::text as due_date,
             i.gross_minor::text as gross_minor, i.client, i.client_details, i.issuer_details as invoice_issuer, i.letterhead_id as invoice_letterhead,
             exists (select 1 from payment_attempts a where a.receipt_id = r.id and a.status = 'succeeded') as online,
-            exists (select 1 from wht_certificates w where w.receipt_id = r.id) as certificate, r.arrival_id
+            exists (select 1 from wht_certificates w where w.receipt_id = r.id) as certificate, r.arrival_id,
+            coalesce(c.fee_minor::text, (select f.fee_minor::text from arrival_evidence x join paystack_figures f on f.attempt_id = x.attempt_id and f.company_id = x.company_id
+                                          where x.arrival_id = r.arrival_id and x.kind = 'provider' limit 1)) as paystack_fee,
+            s.settled_on::text as paid_out_on, pm.name as paid_out_to,
+            coalesce((select a.origin not in ('hand', 'paste') or arrival_is_evidenced(a.id, a.company_id) from arrivals a where a.id = r.arrival_id), false) as reported,
+            exists (select 1 from arrival_allocations l where l.arrival_id = r.arrival_id and l.kind = 'client_credit' and l.reversed_at is null) as part_credit,
+            (select a.id from arrivals a where a.confirmed_by is not null and a.state = 'confirmed'
+               and a.id = coalesce(r.arrival_id, (select k.arrival_id from client_credit_uses y join client_credits k on k.id = y.credit_id where y.receipt_id = r.id))) as undo_arrival
        from receipts r join invoices i on i.id = r.invoice_id
+       left join settlement_charges c on c.arrival_id = r.arrival_id
+       left join provider_settlements s on s.id = c.settlement_id
+       left join money_accounts pm on pm.id = s.payout_account_id
        left join users u on u.id = r.created_by
        left join users ru on ru.id = r.reversed_by
       where r.id = $1::uuid${forUpdate ? ' for update of r' : ''}`,
@@ -126,11 +159,23 @@ async function receiptRow(sql: Sql, id: string, forUpdate = false): Promise<Rece
   return rows[0];
 }
 
+/** Refusals that undoing the whole payment gets past. */
+const UNDONE_WHOLE = new Set(['FROM_CREDIT', 'PAID_ONLINE', 'PAID_OUT', 'PART_HELD_AS_CREDIT']);
+
 /** Why a payment can't be reversed, in words, or null if it can. The same checks reversePayment makes. */
 function reversalBlock(r: ReceiptRow, locked: string | null): { code: string; message: string } | null {
   if (r.reversed_at) return { code: 'ALREADY_REVERSED', message: 'This payment has already been reversed.' };
-  if (r.online) {
+  if (r.channel === 'credit') {
+    return { code: 'FROM_CREDIT', message: 'This is the client’s credit used on the invoice, not a payment. It can’t be taken back here yet.' };
+  }
+  if (r.online || r.reported) {
     return { code: 'PAID_ONLINE', message: 'This payment was confirmed by Paystack or M-Pesa, so it can’t be reversed here: the money would have to be refunded, which Axyon can’t do yet.' };
+  }
+  if (r.paid_out_on) {
+    return { code: 'PAID_OUT', message: `Paystack paid this out to ${r.paid_out_to ?? 'your account'} on ${day(r.paid_out_on)}, so it can’t be reversed here.` };
+  }
+  if (r.part_credit) {
+    return { code: 'PART_HELD_AS_CREDIT', message: 'Part of this payment is held as the client’s credit, so it can’t be reversed here yet.' };
   }
   if (r.certificate) {
     return { code: 'CERTIFICATE_RECORDED', message: 'The client’s withholding certificate is recorded against this payment, so it can’t be reversed here. Your accountant can put it right with a journal.' };
@@ -190,9 +235,13 @@ export async function getReceipt(sql: Sql, actor: Actor, id: string) {
     reversed: r.reversed_at ? { at: r.reversed_at, by: r.reversed_by, reason: r.reversal_reason, entryId: r.reversal_entry_id } : null,
     journalEntryId: r.journal_entry_id,
     arrivalId: r.arrival_id,
+    // What Paystack kept (for the whole payment, which may have paid other invoices too), and when it paid the rest out.
+    paystack: r.channel === 'paystack' ? { fee: r.paystack_fee === null ? null : Number(r.paystack_fee), paidOutOn: r.paid_out_on, paidOutTo: r.paid_out_to } : null,
     // Whether it could be reversed, and if not, why; `canReverse` is whether this person may.
     reversible: block ? { ok: false, code: block.code, why: block.message } : { ok: true },
     canReverse: actor.can('payments', 'edit'),
+    // Not reversed by itself, but with everything else its payment was put against (inbox-undo.ts).
+    undo: !r.reversed_at && r.undo_arrival && block && UNDONE_WHOLE.has(block.code) ? r.undo_arrival : null,
   };
 }
 
@@ -217,34 +266,10 @@ export async function reversePayment(sql: Sql, deps: Deps, actor: Actor, id: str
     throw conflict(block.code, `${block.message} Nothing was changed.`);
   }
 
-  const { rows: lines } = await sql.query<{ account_code: string; debit_minor: string; credit_minor: string; division: string | null; client: string | null; project: string | null; service: string | null; person: string | null; cost_centre: string | null }>(
-    `select account_code, debit_minor::text as debit_minor, credit_minor::text as credit_minor, division, client, project, service, person, cost_centre
-       from journal_lines where entry_id = $1::uuid order by line_no`,
-    [r.journal_entry_id],
-  );
-  const mirror: LineInput[] = lines.map((l) => ({
-    account: l.account_code,
-    // The mirror image: what was debited is credited, and the other way round.
-    ...(Number(l.debit_minor) > 0 ? { credit: Number(l.debit_minor) } : { debit: Number(l.credit_minor) }),
-    dimensions: {
-      ...(l.division ? { division: l.division } : {}),
-      ...(l.client ? { client: l.client } : {}),
-      ...(l.project ? { project: l.project } : {}),
-      ...(l.service ? { service: l.service } : {}),
-      ...(l.person ? { person: l.person } : {}),
-      ...(l.cost_centre ? { costCentre: l.cost_centre } : {}),
-    },
-  }));
   const label = r.number ?? `${r.channel} ${r.reference ?? ''}`.trim();
-  const entry: EntryInput = {
-    date: r.receipt_date,
-    memo: `Reversal of payment ${label} for invoice ${r.invoice_number}: ${reason}`.slice(0, 500),
-    lines: mirror,
-    source: { type: 'reversal', id: r.id, documentId: r.invoice_id },
-    preparedBy: actor.userId,
-  };
-  const ledger = await ledgerFor(sql, actor.companyId);
-  const entryId = await postEntry(sql, deps, ledger, actor, entry, { reversalOf: r.journal_entry_id });
+  const entryId = await reverseEntry(sql, deps, actor, await ledgerFor(sql, actor.companyId), {
+    entryId: r.journal_entry_id, date: r.receipt_date, sourceId: r.id, documentId: r.invoice_id, memo: `Reversal of payment ${label} for invoice ${r.invoice_number}: ${reason}`,
+  });
   await sql.query(
     `update receipts set reversed_at = $2::timestamptz, reversed_by = $3::uuid, reversal_reason = $4, reversal_entry_id = $5::uuid where id = $1::uuid`,
     [r.id, deps.now().toISOString(), actor.userId, reason, entryId],

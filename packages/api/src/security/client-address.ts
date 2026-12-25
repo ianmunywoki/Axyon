@@ -119,6 +119,11 @@ export interface ClientAddress {
   /** What the limits count by: an IPv4 address, or an IPv6 /64 (one home or phone connection has a whole /64). */
   key: string;
   /**
+   * The network it belongs to, for what one connection must not take too much of: an IPv4 address, or
+   * an IPv6 /56 (a home connection is often given one: 256 of the /64s above).
+   */
+  network: string;
+  /**
    * False when this address can't tell clients apart, so a limit on it alone would be a limit on
    * everyone: loopback or private (with no proxy trusted, every request comes from the web server;
    * with one trusted, a private address still means a proxy that didn't pass the client on), or not
@@ -144,9 +149,10 @@ export function clientAddress(ip: string | undefined): ClientAddress {
   const address = plain(ip ?? '');
   const family = isIP(address);
   // Anything that isn't an address shares one bucket, so made-up values can't each get their own.
-  if (family === 0) return { key: 'not-an-address', distinct: false };
+  if (family === 0) return { key: 'not-an-address', network: 'not-an-address', distinct: false };
   const shared = SHARED.check(address, family === 6 ? 'ipv6' : 'ipv4');
   const groups = family === 6 ? ipv6Groups(address) : null;
   const key = groups ? `${groups.slice(0, 4).map((g) => g.toString(16)).join(':')}::/64` : address;
-  return { key, distinct: !shared };
+  const network = groups ? `${[...groups.slice(0, 3), groups[3]! & 0xff00].map((g) => g.toString(16)).join(':')}::/56` : address;
+  return { key, network, distinct: !shared };
 }

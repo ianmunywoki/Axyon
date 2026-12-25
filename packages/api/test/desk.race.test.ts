@@ -3,6 +3,7 @@ import type { Sql } from '../src/db.js';
 import { createClient } from '../src/services/clients.js';
 import { addMessage, createRequest, getRequest, mergeRequest, moveRequest } from '../src/services/desk.js';
 import { createPlan } from '../src/services/desk-plans.js';
+import { clientAddress } from '../src/security/client-address.js';
 import { getServiceReport, issueServiceReport } from '../src/services/desk-reports.js';
 import { newToken, tokenHash } from '../src/security/crypto.js';
 import { signUp } from '../src/services/onboarding.js';
@@ -21,7 +22,7 @@ describe.skipIf(!RACE_PG_URL)('the help desk, used by several at once', () => {
 
   beforeAll(async () => {
     db = await makeRaceDb();
-    ({ companyId, userId } = await signUp(db.deps, { companyName: 'Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'desk-race@x.example', password: 'Nairobi rains in November' }));
+    ({ companyId, userId } = await signUp(db.deps, { companyName: 'Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'desk-race@x.example', password: 'Nairobi rains in November' }, clientAddress(undefined)));
   }, 60_000);
   afterAll(async () => {
     await db?.close();

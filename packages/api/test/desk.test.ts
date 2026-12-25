@@ -576,9 +576,10 @@ describe('staff notes never leave', () => {
       })), role).toMatchObject({ code: '42501' });
     }
     // A later part that adds one (the portal) must change this list, and choose by kind when it does.
+    // attachment_sent (0050) reads a message's kind alone, never its words, and answers yes or no.
     const { rows: fns } = await kit.pg.query<{ f: string; definer: boolean }>(
       `select p.proname as f, p.prosecdef as definer from pg_proc p join pg_namespace s on s.oid = p.pronamespace where s.nspname = 'public' and p.prosrc like '%ticket_messages%' order by 1`);
-    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'desk_mail_for', 'guard_desk_mail', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket'].map((f) => ({ f, definer: false })).concat({ f: 'desk_messages_lately', definer: true }).sort((a, b) => (a.f < b.f ? -1 : 1)));
+    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'attachment_sent', 'desk_mail_for', 'guard_desk_mail', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket'].map((f) => ({ f, definer: false })).concat({ f: 'desk_messages_lately', definer: true }).sort((a, b) => (a.f < b.f ? -1 : 1)));
     // That one answers with a number: how many one has written oneself in the last hour (0045).
     expect((await rows(agent().id, `select pg_typeof(desk_messages_lately())::text as t`))[0].t).toBe('integer');
     const { rows: views } = await kit.pg.query(`select 1 from pg_views where schemaname = 'public' and definition like '%ticket%'`);

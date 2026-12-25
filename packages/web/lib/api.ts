@@ -86,6 +86,8 @@ export interface InvoiceSummary {
 }
 
 export type Channel = 'mpesa' | 'bank' | 'wise' | 'paystack';
+/** How a receipt settled its invoice: a way of paying, or the client's credit used on it. */
+export type ReceiptChannel = Channel | 'credit';
 
 export interface InvoiceLine {
   description: string;
@@ -106,7 +108,7 @@ export interface Receipt {
   id: string;
   number: string | null;
   date: string;
-  channel: Channel;
+  channel: ReceiptChannel;
   reference: string | null;
   amount: number;
   withheldIncomeTax: number;
@@ -118,6 +120,8 @@ export interface Receipt {
 /** One line of Money in › Received. */
 export interface ReceivedItem {
   id: string;
+  /** `credit`: kept as the client's credit, so it has no invoice and no receipt of its own. */
+  kind: 'invoice' | 'credit';
   number: string | null;
   date: string;
   channel: Channel;
@@ -125,7 +129,7 @@ export interface ReceivedItem {
   amount: number;
   withheld: number;
   match: string;
-  invoice: { id: string; number: string };
+  invoice: { id: string; number: string } | null;
   client: string;
   clientCode: string | null;
   clientId: string | null;
@@ -147,6 +151,67 @@ export interface ReceivedList {
   arrivals: { from: string; to: string; byDay: { date: string; channel: ReceivedItem['channel']; amount: number; count: number }[] };
 }
 
+/** What a person can do with a payment that waits for them (services/inbox.ts says when). */
+export type InboxAction = 'record' | 'same_payment' | 'reverse_first' | 'owner' | 'test_payment' | 'provider_says_not_paid';
+export type WaitingCase = 'amount_differs' | 'mode_differs' | 'test_payment' | 'already_recorded' | 'could_not_post' | 'provider_disagrees' | 'not_confirmed' | 'unknown_charge';
+
+/** A payment that arrived and waits for a person to say what it was for. */
+export interface WaitingPayment {
+  id: string;
+  amount: number;
+  arrivedOn: string;
+  case: WaitingCase | null;
+  account: { id: string; kind: Channel; name: string };
+  reference: string | null;
+  attemptId: string | null;
+  asked: { invoice: { id: string; number: string }; amount: number; client: string; clientId: string | null } | null;
+  holder: { arrivalId: string; state: string; amount: number; date: string; receipt: { id: string; number: string | null } | null } | null;
+  providerConfirmed: boolean;
+}
+
+export interface ToConfirm {
+  canConfirm: boolean;
+  canSetAside: boolean;
+  count: number;
+  amount: number;
+  truncated: boolean;
+  items: (WaitingPayment & { actions: InboxAction[]; /** No client's payment link behind it. */ open: boolean; /** Two amounts with one reference: this person, the owner, may say which stands. */ ownerSays: boolean; couldBe: { arrivalId: string; date: string; receipt: { id: string; number: string | null } | null }[] })[];
+  /** Held with no amount in shillings, or before Axyon could give it a place. */
+  held: { attemptId: string; provider: 'mpesa' | 'paystack'; reference: string; asked: number; currency: string | null; at: string; reasons: ('test_payment' | 'provider_says_not_paid')[]; invoice: { id: string; number: string }; client: string }[];
+  /** Set aside as never paid, and confirmed by the provider since. */
+  confirmedSince: (WaitingPayment & { decidedBy: string | null; decidedAt: string | null })[];
+}
+
+/** What a decision would do, in words, and the stamp that says it is what was shown. */
+export interface ArrivalPlan { arrivalId: string; outcome: string; amount: number; rest: number; needsCheck: boolean; needsWords: boolean; /** It would wait for a second person. */ waits: boolean; lines: string[]; stamp: string }
+
+/** What the form that says what a payment was can offer. */
+export interface ArrivalChoices {
+  open: boolean;
+  parked: boolean;
+  bank: boolean;
+  reasons: { key: string; words: string; accounts: { code: string; name: string }[] | null }[];
+  from: { id: string; name: string }[];
+  clients: { id: string; name: string }[];
+  invoices: { id: string; number: string; client: string; owed: number }[];
+}
+
+/** Payments somebody has decided: waiting for a second person, parked, set aside, or recorded with no invoice. */
+export interface DecidedPayments {
+  canUndo: boolean;
+  canApprove: boolean;
+  canConfirm: boolean;
+  items: {
+    id: string; amount: number; date: string; account: { kind: Channel; name: string }; by: string; mine: boolean; at: string; words: string | null; paidOut: boolean;
+    became?: string | null;
+    reason?: 'duplicate_of' | 'test_payment' | 'provider_says_not_paid' | 'before_opening_date';
+    sameAs?: { arrivalId: string; receipt: { id: string; number: string | null } | null } | null;
+    canReopen?: boolean;
+    ask: { id: string; outcome: 'other' | 'transfer' | 'bank_charge'; reasonWords: string | null; account: { code: string; name: string } | null; invoice: string | null; charge: number | null } | null;
+  }[];
+}
+export interface UndoPlan { goes: 'to_confirm' | 'parked' | 'reversed'; amount: number; lines: string[]; stamp: string }
+
 /** What the payment sheet's API answers. */
 export interface RecordedPayment {
   receiptId: string;
@@ -163,7 +228,7 @@ export interface ReceiptDetail {
   id: string;
   number: string | null;
   date: string;
-  channel: Channel;
+  channel: ReceiptChannel;
   reference: string | null;
   amount: number;
   withheldIncomeTax: number;
@@ -182,6 +247,108 @@ export interface ReceiptDetail {
   journalEntryId: string;
   reversible: { ok: true } | { ok: false; code: string; why: string };
   canReverse: boolean;
+  /** The payment to undo whole, when this can't be reversed by itself. */
+  undo: string | null;
+  /** Paid through Paystack: its fee on the whole payment (null when it isn't known), and when and where it paid the rest out. */
+  paystack: { fee: number | null; paidOutOn: string | null; paidOutTo: string | null } | null;
+}
+
+export type HeldReason = 'hand_differs' | 'changed_since' | 'unknown_charge' | 'charge_waiting' | 'charge_differs' | 'charge_settled' | 'deduction' | 'figures' | 'currency' | 'too_many' | 'no_payout_account' | 'not_posted';
+
+/** What is not the same between a payout Paystack reports and the one recorded by hand. */
+export type PayoutDifference = 'reference' | 'amount' | 'date' | 'account' | 'payments' | 'status';
+
+/** One payment through Paystack, and the payout it went out in. */
+export interface PayoutCharge {
+  id: string;
+  date: string;
+  amount: number;
+  /** Paystack's fee; null for a payment typed in by hand, until Paystack pays it out. */
+  fee: number | null;
+  reference: string | null;
+  client: string | null;
+  receiptId: string | null;
+  invoice: string | null;
+  payoutId: string | null;
+}
+
+export interface PayoutRow {
+  id: string;
+  /** Paystack's own number for it. */
+  reference: string | null;
+  state: 'pending' | 'held' | 'booked' | 'failed' | 'matched' | 'waiting' | 'declined';
+  reason: HeldReason | null;
+  date: string;
+  entryDate: string | null;
+  gross: number | null;
+  fees: number | null;
+  deductions: number | null;
+  net: number | null;
+  account: string | null;
+  payments: number;
+  /** Who recorded it, when a person did. */
+  byHand: string | null;
+  /** Recorded by hand and waiting for a second person: the payments it would hold. */
+  holds: string[] | null;
+  approvedBy: string | null;
+  soleSigner: boolean;
+  declined: { by: string | null; note: string | null } | null;
+  /** Recorded by hand, and Paystack hasn't shown it yet; late after five working days while Paystack is asked. */
+  unseen: boolean;
+  /** Paystack reports one like it, and something differs: it waits for a person. */
+  compared: boolean;
+  late: boolean;
+  /** A payout Paystack reports that is like one recorded by hand, and what differs. */
+  differs: PayoutDifference[] | null;
+  like: { id: string; date: string; net: number; account: string; reference: string; byHand: string | null } | null;
+  /** What a person decided about it, with their note. */
+  word: { kind: 'same' | 'closed' | 'looked_into'; note: string; by: string; on: string } | null;
+  canApprove: boolean;
+  /** Approving it would be the owner's own signature alone. */
+  approvesOwn: boolean;
+  canTakeBack: boolean;
+  canSaySame: boolean;
+  canClose: boolean;
+  canSayLookedInto: boolean;
+}
+
+/** A payment a client's bank is questioning. */
+export interface PayoutDispute {
+  id: string;
+  amount: number | null;
+  currency: string | null;
+  waitingForYou: boolean;
+  dueAt: string | null;
+  openedAt: string;
+  reference: string | null;
+  paidOn: string | null;
+  receiptId: string | null;
+  client: string | null;
+}
+
+export interface PayoutList {
+  asOf: string;
+  from: string;
+  holding: { count: number; amount: number; net: number | null; expectedBy: string | null; late: { count: number; amount: number }; items: PayoutCharge[] };
+  payouts: PayoutRow[];
+  truncated: boolean;
+  /** The payments inside the payouts listed. */
+  charges: PayoutCharge[];
+  disputes: PayoutDispute[];
+  connected: boolean;
+  /** When Paystack was last asked, and last answered; null while it is never asked. */
+  asked: { at: string; answeredAt: string | null } | null;
+  payoutAccount: { id: string; name: string } | null;
+  canRecord: boolean;
+  accounts: { id: string; name: string }[];
+}
+
+/** The line on Money in. */
+export interface PayoutsGlance {
+  show: boolean;
+  holding: { count: number; amount: number; expectedBy: string | null };
+  held: number;
+  disputes: PayoutDispute[];
 }
 
 export interface Margins {
@@ -310,6 +477,8 @@ export interface TrialBalanceRow {
   unadjusted: number;
   compare: number | null;
   review: { by: string; at: string; note: string | null; stale: boolean } | null;
+  /** A dollar account's own money, beside its KES. */
+  foreign?: { currency: string; amount: number };
 }
 
 export interface ReportNote {
@@ -344,6 +513,8 @@ export interface AccountTransactions {
   closing: number;
   transactions: {
     entryId: string; seq: number; date: string; memo: string; entryMemo: string; source: string; adjusting: boolean;
+    /** Why the entry's dollars are not at the day's rate. */
+    valueReason?: string;
     invoice: { id: string; number: string } | null; client: { code: string; name: string } | null; division: string | null;
     debit: number; credit: number; balance: number;
   }[];
@@ -354,7 +525,13 @@ export interface JournalRequest {
   id: string;
   date: string;
   memo: string;
-  lines: { account: string; name: string; debit?: number; credit?: number; dimensions?: { division?: string } }[];
+  lines: { account: string; name: string; debit?: number; credit?: number; dimensions?: { division?: string }; foreign?: { currency: string; amount: number } }[];
+  /** For one waiting with dollars in it: the day's rate, to read beside the rate its lines imply. */
+  dayRate?: { date: string; rate: string } | null;
+  /** The reader entered the rate it uses: someone else approves it ('no'), or the owner with a note while nobody else can. */
+  rateApproval?: 'no' | 'note';
+  /** Approved by the owner alone, who had also entered its rate. */
+  oneSigner?: boolean;
   total: number;
   reason: 'control_account' | 'over_limit';
   status: 'pending' | 'approved' | 'rejected';
@@ -366,6 +543,9 @@ export interface JournalRequest {
   canDecide: boolean;
 }
 
+/** Untraced money one way, with the entries behind it (the first 200). */
+export interface UntracedSide { amount: number; compare: number | null; count: number; entries: { date: string; memo: string; source: string; amount: number }[] }
+
 export interface ProfitAndLoss {
   from: string;
   to: string;
@@ -373,6 +553,14 @@ export interface ProfitAndLoss {
   division: string | null;
   compare: { from: string; to: string } | null;
   sections: { key: string; label: string; accounts: { code: string; name: string; amount: number; compare: number | null }[]; total: number; compareTotal: number | null }[];
+  /** Cash basis only: what is kept out of the result. For the whole company, whatever division is chosen. */
+  cash: {
+    moneyIn: number;
+    /** Money that can't be traced to an income or a cost. `large`: over 1% of the money that came in. */
+    untraced: { in: UntracedSide; out: UntracedSide; large: boolean } | null;
+    /** A company that has held stock: the result has no cost of goods in it, so it isn't a profit. */
+    goods: { costOfGoodsSold: number; paidForStock: number; comparePaid: number | null } | null;
+  } | null;
   totals: { revenue: number; grossProfit: number; operatingProfit: number; profitBeforeTax: number; profitAfterTax: number };
   compareTotals: ProfitAndLoss['totals'] | null;
   byDivision: { key: string; revenue: number; directCost: number; margin: number }[];
@@ -458,11 +646,13 @@ export interface OpenInvoice {
 }
 
 export interface Attention {
-  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'payments_review' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts'
+  kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'arrivals_to_confirm' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts'
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
     | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
     | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
-    | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready' | 'requests_late';
+    | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready' | 'requests_late'
+    | 'settlement_held' | 'payment_disputed' | 'payouts_to_approve' | 'payout_unseen'
+    | 'money_in_waiting_approval' | 'money_parked';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
@@ -479,6 +669,8 @@ export interface Attention {
   /** etims_waiting: how many of the count failed, and how many reached KRA today. */
   failed?: number;
   sentToday?: number;
+  /** payment_disputed: the first answer Paystack is waiting for, when it says. */
+  dueAt?: string | null;
   /** roles_review: when the owner last reviewed who can do what, if ever. */
   lastAt?: string | null;
   invoices?: { id: string; number: string; client: string; days: number; outstanding: number }[];
@@ -699,6 +891,8 @@ export interface RoleRecord {
 export interface RolesData {
   roles: RoleRecord[];
   editable: Record<string, string[]>;
+  /** A grant that opens nothing without another, from a different area. */
+  grantNeeds: Record<string, string>;
   conflictRules: (RoleConflict & { needs: string[] })[];
   lastReview: { at: string; by: string } | null;
   reviewEveryDays: number;
@@ -725,7 +919,7 @@ export interface BalanceSheetData {
   totals: { assets: number; liabilities: number; equity: number };
   balanced: boolean;
 }
-export interface BsGroup { line: string; total: number; accounts: { code: string; name: string; amount: number }[] }
+export interface BsGroup { line: string; total: number; accounts: { code: string; name: string; amount: number; foreign?: { currency: string; amount: number } }[] }
 
 export interface VatSummaryData {
   from: string;

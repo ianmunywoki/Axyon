@@ -1,0 +1,22 @@
+/* Settings › Currencies, and the dollar field on a journal's line. */
+.cur-rate { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.cur-rate b { font-size: 34px; line-height: 40px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.cur-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.cur-form .wide { grid-column: 1 / -1; }
+.cur-list { list-style: none; margin: 0; padding: 0; }
+.cur-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 16px; padding: 14px 0; border-top: 1px solid var(--line); }
+.cur-list li:first-child { border-top: 0; padding-top: 0; }
+.cur-list li:last-child { padding-bottom: 0; }
+.cur-list b { overflow-wrap: anywhere; unicode-bidi: isolate; }
+.cur-list .cur-sum { text-align: right; display: grid; }
+.cur-list .cur-note { grid-column: 1 / -1; margin-top: 8px; }
+.cur-pay { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; margin: 0; }
+.cur-old td { color: var(--ink-muted); }
+.cur-by { display: block; }
+.jfx { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 0 0 6px 14px; border-left: 2px solid var(--line-strong); }
+.jfx .field { grid-auto-flow: column; align-items: center; gap: 10px; }
+.jfx .input { width: 150px; }
+@media (max-width: 720px) {
+  .cur-form { grid-template-columns: minmax(0, 1fr); }
+  .cur-rates th:nth-child(3), .cur-rates td:nth-child(3) { display: none; }
+}

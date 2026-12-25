@@ -34,6 +34,11 @@ const LIMITS: Record<string, { title: string; short: string; explain: (amount: s
     explain: (a) => `A petty cash voucher above ${a} waits for someone else, allowed to approve petty cash, before the cash leaves the box. The owner’s own vouchers are paid at once.`,
     placeholder: '5,000', why: 'Fuel and deliveries cost more this year',
   },
+  bank_charge_kept: {
+    title: 'Charges a bank kept', short: 'Bank charges',
+    explain: (a) => `When a client’s transfer arrives short because the bank kept a charge, a charge above ${a}, or above 1% of the payment, waits for a second person. The owner’s own are recorded at once. A charge is never more than a tenth of what the invoice owed.`,
+    placeholder: '500', why: 'Our clients pay from abroad, and their banks keep more',
+  },
 };
 const wordsFor = (key: string) => LIMITS[key] ?? { title: key, short: key, explain: (a: string) => `Set at ${a}.`, placeholder: '', why: '' };
 
@@ -41,7 +46,7 @@ const wordsFor = (key: string) => LIMITS[key] ?? { title: key, short: key, expla
  * Settings › Approval limits: the amounts above which a second person must check a transaction.
  * A change is proposed by one person and takes effect only when someone else co-signs it; everyone
  * who works with journals can see the limits and their history (services/limits.ts, migrations 0024
- * 0029 and 0029a). Each limit has its words in LIMITS: journals, stock, assets and petty cash so far.
+ * 0029, 0029a and 0060). Each limit has its words in LIMITS.
  */
 export default function LimitsPage() {
   const { companyId } = useCompany();

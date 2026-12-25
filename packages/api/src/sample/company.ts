@@ -20,10 +20,13 @@ import { setLogo, updateDetails, updateLook } from '../services/settings.js';
 import { addDays, kenyaDate } from '../services/validate.js';
 import { addContactSamples } from './contacts.js';
 import { addDeskSamples, addPlanSample, addServiceSamples } from './desk.js';
+import { addKnowledgeSamples } from './knowledge.js';
+import { addDocumentSamples } from './documents.js';
 import { SeedStop, actIn, assertSeedAllowed, sampleUser, type Owner, type SeedContext } from './kit.js';
 import { addModuleSamples } from './modules.js';
 import { addNoticeSamples } from './notices.js';
 import { addRecentActivity } from './recent.js';
+import { addStatementSamples } from './statements.js';
 import { addWave1Samples } from './wave1.js';
 
 /**
@@ -131,9 +134,13 @@ async function topUps(ctx: SeedContext, sampleCompany: boolean, opts: SeedOption
   added.push(...(await addModuleSamples(ctx)));
   if (await addPlanSample(ctx)) added.push('two support plans');
   if (await addDeskSamples(ctx)) added.push('a dozen requests at the help desk');
+  if (await addKnowledgeSamples(ctx)) added.push('help articles and saved replies');
+  if (await addDocumentSamples(ctx)) added.push('a library, and papers on clients and invoices');
   if (await addServiceSamples(ctx)) added.push('time on a request, two ratings and a service report');
   if (await addRecentActivity(ctx)) added.push('recent invoices, payments, quotes, bills and a credit note');
   added.push(...(await addWave1Samples(ctx, { goods: Boolean(opts.goods) })));
+  // Last of all: made from the payments everything above recorded.
+  if (await addStatementSamples(ctx)) added.push('two bank statements and one from M-Pesa');
   return added;
 }
 

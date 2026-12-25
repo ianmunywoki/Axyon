@@ -31,6 +31,7 @@ const RECORDS = {
   '/credit-notes/[noteId]/print': ['invoices:view', (i) => i.creditNote],
   '/money-in/[receiptId]': ['payments:view', (i) => i.receipt],
   '/money-in/[receiptId]/print': ['payments:view', (i) => i.receipt],
+  '/money-in/statements/[importId]': ['statements:view', (i) => i.statement],
   '/recurring/[scheduleId]': ['invoices:view', (i) => i.schedule],
   '/clients/[clientId]': ['clients:view', (i) => i.client],
   '/spend/bills/[billId]': ['bills:view', (i) => i.bill],
@@ -47,6 +48,7 @@ const RECORDS = {
   '/people/payroll/[runId]/payslips/[lineId]': ['payroll:view', (i) => i.run && i.line && [i.run, i.line]],
   '/people/me/payslips/[lineId]': ['people:me', (i) => i.ownLine],
   '/help-desk/[requestId]': ['desk:see', (i) => i.request],
+  '/help-desk/articles/[articleId]': ['desk:view', (i) => i.article],
   '/help-desk/reports/[clientId]/[month]': ['desk:view', (i) => i.report],
   '/assets/[assetId]': ['assets:view', (i) => i.asset],
   '/assets/[assetId]/label': ['assets:view', (i) => i.asset],
@@ -108,16 +110,18 @@ const open = (key, can) => allows(PAGES[key].perm, can);
 /** The tabs each group of pages shows, by the name of the group, from lib/access.ts. */
 export function tabsOf(name, can) {
   const keys = {
-    Sales: ['quotes', 'invoices', 'moneyIn', 'recurring'],
+    Sales: ['quotes', 'invoices', 'moneyIn', 'statements', 'recurring'],
     Spend: ['bills', 'purchaseOrders', 'suppliers', 'pettyCash'],
     Stock: ['stock', 'stockReceive', 'stockCounts', 'stockMovements', 'stockLocations'],
     People: ['employees', 'leave', 'payroll', 'myRecord'],
     Projects: ['projects', 'tasks', 'timesheet'],
+    Documents: ['documents', 'library', 'keepingFiles'],
     Assets: ['assets', 'equipment', 'vehicles', 'depreciation', 'assetTax'],
-    'Help desk': ['helpDesk', 'serviceReports'],
-    Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsPayments', 'settingsEtims', 'settingsDesk'],
+    'Help desk': ['helpDesk', 'helpArticles', 'savedReplies', 'serviceReports'],
+    Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsMoneyAccounts', 'settingsCurrencies', 'settingsPayments', 'settingsEtims', 'settingsEmail', 'settingsDesk'],
   }[name];
-  return keys?.filter((k) => open(k, can)).map((k) => PAGES[k].path);
+  // Only the owner is shown Currencies while the company has no dollars, and the sample companies have none (settings/layout.tsx).
+  return keys?.filter((k) => open(k, can) && (k !== 'settingsCurrencies' || can('roles:edit'))).map((k) => PAGES[k].path);
 }
 
 export const moduleOf = (path) => {
@@ -152,6 +156,7 @@ export async function findIds(owner, sessions, base) {
     quote: need((await get(owner, '/quotes'))[0], 'quote').id,
     creditNote: need(creditNote, 'credit note'),
     receipt: need((await get(owner, '/payments')).items[0], 'payment').id,
+    statement: need((await get(owner, '/statements')).imports[0], 'bank statement').id,
     schedule: need((await get(owner, '/recurring-invoices'))[0], 'repeating invoice').id,
     client: invoices[0].clientId,
     bill: need((await get(owner, '/bills'))[0], 'bill').id,
@@ -166,6 +171,8 @@ export async function findIds(owner, sessions, base) {
     order: await goods('/purchase-orders', 'orders'),
     item: await goods('/stock/items', 'items'),
     count: await goods('/stock/counts', 'counts'),
+    // A published one: whoever sees the help desk may open it.
+    article: need((await get(owner, '/desk/articles')).articles.find((a) => a.status === 'published'), 'published help article').id,
   };
   const byRole = {};
   for (const [role, s] of Object.entries(sessions)) {

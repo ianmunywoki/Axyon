@@ -30,19 +30,35 @@ export function refScope(account: { id: string; kind: MoneyKind }): string {
   return account.kind === 'bank' ? `bank:${account.id}` : account.kind;
 }
 
-export interface HeldRef { arrivalId: string; origin: ArrivalOrigin; state: string; amount: number }
+export interface HeldRef { arrivalId: string; origin: ArrivalOrigin; state: string; amount: number; arrivedOn: string; moneyAccountId: string }
 
-/** The live arrival holding this reference in this scope, if any. */
+/**
+ * The live arrival holding this reference in this scope, if any. One set aside as another payment's
+ * double keeps its references and stands for that payment, which is what is answered (0053).
+ */
 export async function arrivalByRef(sql: Sql, scope: string, reference: string): Promise<HeldRef | null> {
   if (!reference) return null;
-  const { rows } = await sql.query<{ arrival_id: string; origin: ArrivalOrigin; state: string; amount: string }>(
-    `select f.arrival_id, a.origin, a.state, a.amount_minor::text as amount
-       from arrival_refs f join arrivals a on a.id = f.arrival_id
+  const { rows } = await sql.query<{ arrival_id: string; origin: ArrivalOrigin; state: string; amount: string; arrived_on: string; money_account_id: string }>(
+    `select a.id as arrival_id, a.origin, a.state, a.amount_minor::text as amount, a.arrived_on::text as arrived_on, a.money_account_id
+       from arrival_refs f join arrivals h on h.id = f.arrival_id join arrivals a on a.id = coalesce(h.duplicate_of, h.id)
       where f.scope = $1 and f.reference = $2 and f.released_at is null`,
     [scope, reference],
   );
   const r = rows[0];
-  return r ? { arrivalId: r.arrival_id, origin: r.origin, state: r.state, amount: Number(r.amount) } : null;
+  return r ? { arrivalId: r.arrival_id, origin: r.origin, state: r.state, amount: Number(r.amount), arrivedOn: r.arrived_on, moneyAccountId: r.money_account_id } : null;
+}
+
+/**
+ * The payment holding this reference under another way of paying (0053, code_held_elsewhere): an M-Pesa
+ * code typed as a bank reference is still that M-Pesa payment. `except`: the payment being decided.
+ */
+export async function arrivalElsewhere(sql: Sql, companyId: string, scope: string, reference: string, except: string | null = null): Promise<HeldRef | null> {
+  if (!reference) return null;
+  const { rows } = await sql.query<{ arrival_id: string; origin: ArrivalOrigin; state: string; amount: string; arrived_on: string; money_account_id: string }>(
+    `select a.id as arrival_id, a.origin, a.state, a.amount_minor::text as amount, a.arrived_on::text as arrived_on, a.money_account_id
+       from arrivals a where a.id = code_held_elsewhere($1::uuid, $2, $3, $4::uuid)`, [companyId, scope, reference, except]);
+  const r = rows[0];
+  return r ? { arrivalId: r.arrival_id, origin: r.origin, state: r.state, amount: Number(r.amount), arrivedOn: r.arrived_on, moneyAccountId: r.money_account_id } : null;
 }
 
 export interface NewArrival {
@@ -98,13 +114,15 @@ export async function allocate(
   sql: Sql,
   companyId: string,
   arrivalId: string,
-  part: { kind: 'invoice'; receiptId: string; amount: number; entryId: string } | { kind: 'client_credit'; creditId: string; amount: number; entryId: string },
+  part: { kind: 'invoice'; receiptId: string; amount: number; entryId: string } | { kind: 'client_credit'; creditId: string; amount: number; entryId: string }
+    // Its entry names the share, so its id is chosen before either is written.
+    | { kind: 'other' | 'transfer' | 'unidentified' | 'charge'; id: string; account: string; amount: number; entryId: string },
 ): Promise<void> {
   await sql.query(
-    `insert into arrival_allocations (company_id, arrival_id, kind, amount_minor, receipt_id, credit_id, account_code, journal_entry_id)
-     values ($1::uuid, $2::uuid, $3, $4::bigint, $5::uuid, $6::uuid, $7, $8::uuid)`,
+    `insert into arrival_allocations (company_id, arrival_id, kind, amount_minor, receipt_id, credit_id, account_code, journal_entry_id, id)
+     values ($1::uuid, $2::uuid, $3, $4::bigint, $5::uuid, $6::uuid, $7, $8::uuid, coalesce($9::uuid, gen_random_uuid()))`,
     [companyId, arrivalId, part.kind, part.amount, part.kind === 'invoice' ? part.receiptId : null, part.kind === 'client_credit' ? part.creditId : null,
-      part.kind === 'invoice' ? '1100' : '2025', part.entryId],
+      part.kind === 'invoice' ? '1100' : part.kind === 'client_credit' ? '2025' : part.account, part.entryId, 'id' in part ? part.id : null],
   );
 }
 
@@ -128,17 +146,61 @@ export async function reverseReceiptAllocation(sql: Sql, deps: Deps, person: str
     return { arrivalId, reversed: false };
   }
   await sql.query(`update arrivals set state = 'reversed', reversed_by = $2::uuid, reversed_at = $3::timestamptz, updated_at = $3::timestamptz where id = $1::uuid`, [arrivalId, person, now]);
-  await sql.query(`update arrival_refs set released_at = $2::timestamptz, released_by = $3::uuid where arrival_id = $1::uuid and released_at is null`, [arrivalId, now, person]);
+  await releaseRefs(sql, arrivalId, person, now);
   return { arrivalId, reversed: true };
+}
+
+/** A payment typed by hand that is taken back lets go of its references, in the same transaction. */
+export async function releaseRefs(sql: Sql, arrivalId: string, person: string, now: string): Promise<void> {
+  const { rows: freed } = await sql.query<{ scope: string; reference: string }>(
+    `update arrival_refs set released_at = $2::timestamptz, released_by = $3::uuid where arrival_id = $1::uuid and released_at is null returning scope, reference`, [arrivalId, now, person]);
+  // An online payment that came with the same reference has been waiting for this one to go: the
+  // reference is handed to it here and now, so it can't be typed in again in between (0053 checks it).
+  const { rows: waiting } = await sql.query<{ id: string }>(`select id from arrivals where clash_arrival_id = $1::uuid and state = 'to_confirm' order by created_at, id limit 1`, [arrivalId]);
+  if (waiting[0]) {
+    for (const f of freed) {
+      await sql.query(
+        `insert into arrival_refs (company_id, arrival_id, scope, reference, kind, added_by, added_at) values (app_company_id(), $1::uuid, $2, $3, 'typed', $4::uuid, $5::timestamptz)
+         on conflict (company_id, scope, reference) where released_at is null do nothing`, [waiting[0].id, f.scope, f.reference, person, now]);
+    }
+  }
 }
 
 /**
  * A line on an arrival's own timeline (document_events with doc_type 'arrival'): ids, amounts and
  * codes only, never a payer's name. `person` is null for system work.
  */
-export async function addArrivalEvent(sql: Sql, arrivalId: string, kind: 'arrived' | 'confirmed' | 'reversed' | 'evidence_added', person: string | null, detail: Record<string, unknown>): Promise<void> {
+export async function addArrivalEvent(sql: Sql, arrivalId: string, kind: 'arrived' | 'confirmed' | 'reversed' | 'evidence_added' | 'set_aside' | 'undone' | 'parked' | 'approved' | 'declined', person: string | null, detail: Record<string, unknown>): Promise<void> {
   await sql.query(
     `insert into document_events (company_id, doc_type, doc_id, kind, detail, actor_id) values (app_company_id(), 'arrival', $1::uuid, $2, $3::jsonb, $4::uuid)`,
     [arrivalId, kind, JSON.stringify(detail), person],
   );
+}
+
+/** The details of each line that are sent; nothing outside this list is, as on a document's own timeline (documents.ts). */
+const ARRIVAL_DETAIL: Record<string, readonly string[]> = {
+  arrived: ['amount', 'channel', 'case'],
+  confirmed: ['amount', 'channel', 'invoice', 'invoices', 'receipt', 'credit', 'via', 'outcome'],
+  reversed: ['amount', 'receipt', 'whole', 'goes'],
+  evidence_added: ['kind', 'channel'],
+  set_aside: ['reason', 'sameAs'],
+  // Part 2 (0060).
+  undone: ['amount', 'goes', 'reopened'],
+  parked: ['amount'],
+  approved: ['outcome', 'amount'],
+  declined: ['outcome'],
+};
+
+/** What happened to an arrival, oldest first. For people who may see Money in: the caller asks. */
+export async function arrivalTimeline(sql: Sql, arrivalId: string) {
+  const { rows } = await sql.query<{ kind: string; channel: string | null; detail: Record<string, unknown>; at: string; who: string | null }>(
+    `select e.kind, e.channel, e.detail, e.at::text as at, u.display_name as who
+       from document_events e left join users u on u.id = e.actor_id
+      where e.doc_type = 'arrival' and e.doc_id = $1::uuid and e.kind = any($2::text[]) order by e.at, e.id`,
+    [arrivalId, Object.keys(ARRIVAL_DETAIL)],
+  );
+  return rows.map((r) => ({
+    kind: r.kind, channel: r.channel, at: r.at, by: r.who,
+    detail: Object.fromEntries(ARRIVAL_DETAIL[r.kind]!.filter((k) => r.detail[k] !== undefined).map((k) => [k, r.detail[k]])),
+  }));
 }

@@ -25,8 +25,8 @@ export type LimitKey = (typeof LIMIT_KEYS)[number];
  *   - a stock count's differences over KES 10,000 need someone other than the counter;
  *   - anything costing more than KES 5,000 is an asset, and the rest a small item (Ian, 17 Dec 2026);
  *   - a petty cash voucher above KES 5,000 needs someone else's approval (as it has since 0015);
- *   - wave 2, not in use yet: a bank charge of up to KES 500 kept without asking, and an exchange
- *     difference of up to KES 5,000 written off without a second person. Purchase orders have no
+ *   - a charge of up to KES 500 that the bank kept out of a payment needs no second person (0060);
+ *   - wave 2, not in use yet: an exchange difference of up to KES 5,000 written off without one. Purchase orders have no
  *     starting amount yet (null): the part that switches that limit on sets one.
  */
 export const DEFAULT_LIMITS = {
@@ -38,7 +38,7 @@ export const DEFAULT_LIMITS = {
  * be proposed through the API (limitsInUse). The wave 2 part that first uses one takes it out of
  * this list, and gives `purchase_order` its starting amount.
  */
-export const RESERVED_LIMIT_KEYS: readonly LimitKey[] = ['purchase_order', 'bank_charge_kept', 'fx_writeoff'];
+export const RESERVED_LIMIT_KEYS: readonly LimitKey[] = ['purchase_order', 'fx_writeoff'];
 /** The highest limit a company may set: KES 100 million. Zero means every journal waits for a second person. */
 const MAX_LIMIT = 10_000_000_000;
 
