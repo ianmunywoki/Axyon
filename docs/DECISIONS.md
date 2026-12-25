@@ -3849,3 +3849,17 @@ New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by
 - **What is left of the review's M1.** Someone with `clients:create` or `clients:edit` could still put an outside address of their own on a contact before the request is raised. The shortened address stands beside every such rating. PT-3's rating, from the client's own sign-in, has no such gap.
 - **PT-3** must check that whoever writes as the client is the request's contact, because their message renews the address asked.
 - **PT-3**: rating from the portal (`via` is ready for it), and service reports there.
+
+## 2026-12-25 · Unconfirmed prices leave the sign-up page
+
+A finding of the plan for plans and seats (F1 and F2), confirmed by its security reading (G1). No migration.
+
+- **The sign-up page showed four prices "a month" that nobody had confirmed.** They came from project notes. They said nothing about VAT, or about paying by the year. Shown to the public, they would have been an offer.
+- **Now**: the names Starter, Growth and Business, and "Prices aren't published yet. You'll see them before you're asked to pay." The list starts on Starter, not Growth.
+- **Enterprise can't be taken at sign-up**, on the page or through the API: it is agreed company by company. RADD's own company, made on the server, keeps it.
+- A test fails when a price is written in the sign-up page, the frame around it or the sign-up code, or beside a plan's name anywhere in the web app.
+- Nothing was ever charged: the plan's name is stored, and no code reads it.
+
+**For Ian to confirm**, in writing, before anyone outside RADD can sign up: for each plan the yearly and the monthly amount, whether VAT is in it or on top, how many people it covers, the price for payroll, and the day it starts. Part TB-1 then publishes them as data.
+
+**Not verified here**: that no open server with the old page can be reached from outside (Theo checks). The page was not looked at in a browser.

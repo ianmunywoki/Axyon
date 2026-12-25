@@ -101,6 +101,8 @@ describe('sign-up and sign-in', () => {
     expect((await c.post('/v1/signup', RADD)).body.error.code).toBe('EMAIL_TAKEN');
     expect((await c.post('/v1/signup', { ...RADD, email: 'x@radd.co.ke', password: 'short' })).body.error.code).toBe('WEAK_PASSWORD');
     expect((await c.post('/v1/signup', { ...RADD, email: 'y@radd.co.ke', kraPin: '123' })).body.error.code).toBe('INVALID_KRA_PIN');
+    // Enterprise is agreed with RADD, never taken at sign-up.
+    for (const plan of ['enterprise', 'free', undefined]) expect((await c.post('/v1/signup', { ...RADD, email: 'z@radd.co.ke', plan })).body.error).toEqual({ code: 'INVALID_PLAN', message: 'Choose one of: starter, growth, business' });
   });
 
   it('gives the same answer for a wrong password and an unknown email', async () => {
