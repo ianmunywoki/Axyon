@@ -270,7 +270,7 @@ export const tooLarge = () => new ApiError(413, 'FILE_TOO_LARGE', 'That file is 
 /**
  * Add one file to a record, or as a draft for a comment or note about to be posted. `drawnFrom`, for a
  * document Axyon made (services/doc-merge.ts), names the areas it was filled from: only people who may
- * see them all can open it (0062). Never taken from a request.
+ * see them all can open it (doc_templates). Never taken from a request.
  */
 export async function uploadAttachment(sql: Sql, deps: Deps, actor: Actor, input: UploadInput, drawnFrom: readonly string[] = []) {
   const i = input ?? {};

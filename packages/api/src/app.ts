@@ -118,16 +118,16 @@ function personLimit(method: string, route: string | undefined): { family: strin
   if (method === 'POST' && route === `${COMPANY_ROUTE}/desk/requests/:requestId/messages`) {
     return { family: 'dm', limit: DESK_MESSAGES_PER_MINUTE, message: 'That’s a lot of messages in one minute. Wait a minute and try again.' };
   }
+  if (method === 'POST' && (route === `${COMPANY_ROUTE}/made-documents` || route === `${COMPANY_ROUTE}/made-documents/preview`
+    // Each draws the document again.
+    || route === `${COMPANY_ROUTE}/signing/plan` || route === `${COMPANY_ROUTE}/signing`)) {
+    return { family: 'pdf', limit: DOCUMENTS_PER_MINUTE, message: 'That’s a lot of documents in one minute. Wait a minute and try again.' };
+  }
   if (method === 'POST' && route === `${COMPANY_ROUTE}/desk/articles/:articleId/read`) {
     return { family: 'ar', limit: ARTICLE_READS_PER_MINUTE, message: 'That’s a lot of articles in one minute. Wait a minute and try again.' };
   }
   if (route.startsWith(`${COMPANY_ROUTE}/arrivals/`)) {
     return { family: method === 'POST' && route.endsWith('/confirm') ? 'ac' : 'ib', limit: INBOX_PER_MINUTE, message: 'That’s a lot of tries in one minute. Wait a minute and try again.' };
-  }
-  if (method === 'POST' && (route === `${COMPANY_ROUTE}/made-documents` || route === `${COMPANY_ROUTE}/made-documents/preview`
-    // Each draws the document again.
-    || route === `${COMPANY_ROUTE}/signing/plan` || route === `${COMPANY_ROUTE}/signing`)) {
-    return { family: 'pdf', limit: DOCUMENTS_PER_MINUTE, message: 'That’s a lot of documents in one minute. Wait a minute and try again.' };
   }
   // Only the company's owner gets further, so a limit on the person is a limit on the company too.
   if ((method === 'PUT' && route === `${COMPANY_ROUTE}/settings/email`) || (method === 'POST' && route === `${COMPANY_ROUTE}/settings/email/test`)) {

@@ -73,10 +73,3 @@
   .detail-list li { flex-direction: column; gap: 2px; }
   .detail-list .when { text-align: left; }
 }
-
-/* Four tabs on a phone: the words alone, so they all show. */
-@media (max-width: 480px) {
-  .sales-tabs[aria-label='Documents'] { max-width: 100%; overflow-x: auto; }
-  .sales-tabs[aria-label='Documents'] a { padding: 7px 12px; }
-  .sales-tabs[aria-label='Documents'] svg { display: none; }
-}

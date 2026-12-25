@@ -1,7 +1,7 @@
 import type { Module } from './permissions.js';
 
 // The fields a template may hold, and the starting templates. The list of fields is closed: the database
-// keeps it too (doc_field_area, 0062; a test compares the two), and refuses any other.
+// keeps it too (doc_field_area, doc_templates; a test compares the two), and refuses any other.
 
 /** The part of Axyon a field is read from. `company`: the company's own details, which every member sees. */
 export type FieldArea = 'company' | 'clients' | 'invoices' | 'crm' | 'projects';

@@ -1,6 +1,5 @@
 'use client';
 
-import '@/app/documents.css';
 import { Files, LayoutTemplate, Library, LockKeyhole } from 'lucide-react';
 import { usePathname } from 'next/navigation';
 import { canOpen } from '@/lib/access';

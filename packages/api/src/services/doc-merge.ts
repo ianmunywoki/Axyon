@@ -14,7 +14,7 @@ import { assertCan, type Actor } from './permissions.js';
 import { getLogo, getLook } from './settings.js';
 import { isUuid, kenyaDate } from './validate.js';
 
-// Making a document from a template (DOC-2; migration 0062). Its fields are filled from records read as
+// Making a document from a template (DOC-2; migration doc_templates). Its fields are filled from records read as
 // the person making it, through their own permissions; the result is frozen, drawn as a PDF, and filed
 // like any other file, which then opens only for people who may see every kind of record it was filled
 // from. Nothing is sent to anyone.
@@ -364,11 +364,12 @@ export async function listMade(sql: Sql, actor: Actor) {
 /**
  * For a file's details: the template this version was made from. Only the first version is Axyon's own
  * drawing. A later one was added by someone and may say anything, so it is told apart by who added it,
- * and nothing is said of an advocate (review of 6e5988d, M1). Null for any other file.
+ * and nothing is said of whether an advocate read it (review of 6e5988d, M1); only that none had read
+ * the first, where that is so (N1). Null for any other file.
  */
 export async function madeFrom(sql: Sql, attachmentId: string) {
   const { rows } = await sql.query<MadeRow & { added_by: string | null }>(
     `select m.*, case when a.version_of <> a.id then u.display_name end as added_by from (${MADE}) m join attachments a on a.version_of = m.attachment_id join users u on u.id = a.uploaded_by where a.id = $1::uuid`, [attachmentId]);
   const r = rows[0];
-  return r ? { ...made(r), unreviewed: r.added_by ? null : r.unreviewed, addedBy: r.added_by } : null;
+  return r ? { ...made(r), unreviewed: r.added_by ? null : r.unreviewed, addedBy: r.added_by, firstUnreviewed: r.unreviewed } : null;
 }

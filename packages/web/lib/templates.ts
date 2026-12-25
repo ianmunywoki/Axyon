@@ -35,8 +35,8 @@ export interface TemplateDetail extends Template {
 }
 export interface Field { key: string; area: string; label: string; example: string }
 export interface MadeFrom { id: string; template: { id: string; name: string; kind: TemplateKind; version: number }; unreviewed: boolean }
-/** For one version of a file. `addedBy`: a later version, which someone added and Axyon did not draw, so nothing is said of an advocate. */
-export type VersionMadeFrom = Omit<MadeFrom, 'unreviewed'> & { unreviewed: boolean | null; addedBy: string | null };
+/** For one version of a file. `addedBy`: a later version, which someone added and Axyon did not draw, so nothing is said of an advocate, but that none had read the first version (`firstUnreviewed`). */
+export type VersionMadeFrom = Omit<MadeFrom, 'unreviewed'> & { unreviewed: boolean | null; addedBy: string | null; firstUnreviewed: boolean };
 export interface MadeList { documents: (MadeFrom & { file: Attachment })[]; more: boolean }
 export interface Place { type: ParentType; id: string | null; label: string }
 export interface Preview {

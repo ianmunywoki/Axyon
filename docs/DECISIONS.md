@@ -3553,10 +3553,6 @@ So it is reversed, on Theo's instruction of 24 Dec 2026:
 - **Paystack is asked from the oldest payout it hasn't shown**, for 90 days. While Paystack is connected, one it hasn't shown after five working days from its date goes to the owner's Home. One that Paystack reports with something different is not called missing: it is under "to look at".
 - **If Paystack reports the payments before anyone has approved**, Axyon books Paystack's own payout, and the one recorded by hand is closed.
 
-## 2026-12-25 · DOC-2 templates, and documents made from records
-
-Part 2 of Documents and signing (waves 2 and 3 design, section 5). Migration 0062. Templates for proposals, contracts, NDAs and letters; a closed list of fields; a PDF writer on the server; and documents filled from a client, a quote, a deal or a project. **Nothing here sends anything to a client.**
-
 ### Who may do what
 
 | Action | Needs |
@@ -3810,6 +3806,15 @@ New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by
 - **What is left of the review's M1.** Someone with `clients:create` or `clients:edit` could still put an outside address of their own on a contact before the request is raised. The shortened address stands beside every such rating. PT-3's rating, from the client's own sign-in, has no such gap.
 - **PT-3** must check that whoever writes as the client is the request's contact, because their message renews the address asked.
 - **PT-3**: rating from the portal (`via` is ready for it), and service reports there.
+
+## 2026-12-25 · DOC-2 templates, and documents made from records
+
+Part 2 of Documents and signing (waves 2 and 3 design, section 5). Migration 0062. Templates for proposals, contracts, NDAs and letters; a closed list of fields; a PDF writer on the server; and documents filled from a client, a quote, a deal or a project. **Nothing here sends anything to a client.**
+
+### Who may do what
+
+| Action | Needs |
+| --- | --- |
 | See templates, and documents one may open | `documents:view` |
 | Write a template, put one away | `documents:edit` |
 | Make a document | `documents:create`, and the right to see every record it is filled from |
@@ -3833,7 +3838,7 @@ No new grant: 0050 gave them all.
 
 - **Axyon ships headings and blanks, no legal wording** (W2-D14), and none of RADD's own contracts were copied in. Where a term belongs there is a "still to write" part. No document can be made until each is written or taken out.
 - **"Not reviewed by an advocate"** shows on the list, the template, the page that makes the document, and the file's details. It is never in the PDF, its name or its hidden details, so a client can't receive it.
-- Making a document from an unread contract or NDA takes a tick. The mark stays on that document for good. A later version of the file, added by hand, is shown as someone's own upload, with nothing said of an advocate. A new version of the template has to be read again.
+- Making a document from an unread contract or NDA takes a tick. The mark stays on that document for good. A later version of the file, added by hand, is shown as someone's own upload. Nothing is said of whether an advocate read it, only that none had read the first, where that is so. A new version of the template has to be read again.
 
 ### The PDF writer
 
@@ -3848,7 +3853,7 @@ No new grant: 0050 gave them all.
 | `@libpdf/core` 0.5.4 | Opens PDFs, one maintainer, still 0.x |
 
 - **It runs in a thread of its own**, with none of the server's settings: 15 seconds, 256 MB, 100 pages and 10 MB at most, previews included. The memory outside the thread's heap (pictures, the file) is counted from the main thread every 50 ms, because Node's own limit leaves it out. No database connection is held meanwhile.
-- **Companies take turns.** Two drawings at once on the server, one for any company; three may wait for each and 30 in all, 20 seconds at most; and 30 seconds of drawing a minute for each company. A person makes or looks at 20 a minute, and makes 200 a day.
+- **Companies take turns.** Two drawings at once on the server, one for any company; the next place goes to the company that has drawn least in the last minute; three may wait for each and 30 in all, 20 seconds at most; and 30 seconds of drawing a minute for each company. A person makes or looks at 20 a minute, and makes 200 a day.
 - **A known weakness, not reachable here: CVE-2026-151173** (checked on the web by Theo, 25 Dec 2026). `pdfkit` 0.21.0 can be harmed by a font an attacker supplies, and no fixed release is out. Axyon gives it its own two font files and nothing else: tests hold that no user, setting, upload or picture can hand it a font, that the files match their checksums, and that one source file alone speaks to it. **Watch for the next `pdfkit` release and take it.** `fontkit` 3.1.1 is past its two December fixes; an override in `package.json` keeps a rebuilt lockfile from falling back.
 - **The same document gives the same bytes**, so DOC-3 can draw a file again and compare. `DRAWING` in `services/doc-merge.ts` goes up when the drawing changes.
 - **Letters**: Inter 4.0 (SIL Open Font License), two unmodified files in `packages/api/assets/fonts`, from Debian's package. Latin (Kiswahili, Gĩkũyũ, Vietnamese), Greek and Cyrillic. Any other letter, such as Arabic or Chinese, is refused by name: the font would print empty boxes.
@@ -3856,7 +3861,7 @@ No new grant: 0050 gave them all.
 
 ### Tests
 
-New: `doc-templates.test.ts` (19), `pdf.test.ts` (14), `doc-templates.race.test.ts` (2, real PostgreSQL only), the web's `templates.test.ts` (4). Extended: the access matrix, the sample data, the web's access words. With each of four controls taken out of 0062 in turn, a test failed. The setup limit for tests is now 60 seconds, as `axyon/memory` sets it.
+New: `doc-templates.test.ts` (19), `pdf.test.ts` (15), `doc-templates.race.test.ts` (2, real PostgreSQL only), the web's `templates.test.ts` (4). Extended: the access matrix, the sample data, the web's access words. With each of four controls taken out of 0062 in turn, a test failed. The setup limit for tests is now 60 seconds, as `main` sets it.
 
 ### Review and fixes
 
@@ -3866,6 +3871,15 @@ One independent security review at `6e5988d` (25 Dec 2026): 2 High, 4 Medium, 3 
 - **H2.** The letterhead was stored again on every page: 65 MB for 40 pages. It is stored once. The file's size and all the memory now have limits that stop the thread.
 - **M1.** A version added by hand was shown as made from a template an advocate had read. **M2.** A client's address could add a line that read as a term. **M3.** Two slow documents held everyone back. **M4.** Nothing tested where fonts come from. See above for each.
 - **L1.** The `fontkit` override. **L2.** A picture that can't be read is a plain refusal (letterhead) or is left out (logo). **L3.** The template page says that only contracts and NDAs carry the mark.
+
+The fix check at `4018f35` cleared it for merge, with four new Lows. All are closed, each with a test:
+
+- **N1.** The "not reviewed" mark went unsaid once a signed copy was added.
+- **N2.** A newcomer waited behind every company already in line.
+- **N3.** Two kinds of broken JPEG still ended in a fault. A JPEG's own header is read first now.
+- **N4.** Text cleaned twice could differ from text cleaned once, so an unchanged template could lose its advocate's mark.
+
+`main` at 10c2912 (parts 59 to 84) was then merged in.
 
 ### For Ian
 
@@ -3878,12 +3892,10 @@ One independent security review at `6e5988d` (25 Dec 2026): 2 High, 4 Medium, 3 
 
 - The PDFs were checked with Poppler and pdf.js, not in Adobe Acrobat or on paper. They are not tagged for screen readers.
 - Pages opened in Chrome only, at 1440 and 390 wide. Not in Safari or Firefox, or on a real phone.
-- PostgreSQL 17, and the container image with the new font files. The race tests ran on PostgreSQL 16.
+- The container image with the new font files.
 
 ### Still to do
 
-- **Table guards (0058)**: once both are in, the register needs this part's lines; they are in the pull request.
-- **The page gate (pull request 62)**: `REFUSED` in `lib/access.ts` needs words for `templates` and `newDocument`.
 - **FX-2**: a quote in another currency. The figures here are KES, as every quote is today.
 - **DOC-3**: draw from `resolved`, and check the drawing against the file before anyone signs. `resolved` names the logo by its fingerprint: a logo changed since must be handled. `attachment_sent()` must count a document sent for signing.
 - **PT-2**: a file with `drawn_from` shown to a client is a decision for the person sharing it.

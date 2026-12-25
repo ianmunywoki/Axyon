@@ -8,7 +8,7 @@ import { loadActor, type Actor } from '../src/services/permissions.js';
 import { clientAddress } from '../src/security/client-address.js';
 import { makeRaceDb, RACE_PG_URL, type RaceDb } from './race-kit.js';
 
-// Several people at one template at the same moment, on real PostgreSQL (migration 0062): versions
+// Several people at one template at the same moment, on real PostgreSQL (migration doc_templates): versions
 // numbered once each, no change written over unseen, and no document made of anything but what was shown.
 
 describe.skipIf(!RACE_PG_URL)('one template, several people at once', () => {
