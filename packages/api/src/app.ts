@@ -119,7 +119,7 @@ function personLimit(method: string, route: string | undefined): { family: strin
   if (method === 'POST' && route === `${COMPANY_ROUTE}/desk/articles/:articleId/read`) {
     return { family: 'ar', limit: ARTICLE_READS_PER_MINUTE, message: 'That’s a lot of articles in one minute. Wait a minute and try again.' };
   }
-  if (route.startsWith(`${COMPANY_ROUTE}/statement-matches`) || route.startsWith(`${COMPANY_ROUTE}/statement-lines/`)) {
+  if (route.endsWith('/look-again') || route.startsWith(`${COMPANY_ROUTE}/statement-matches`) || route.startsWith(`${COMPANY_ROUTE}/statement-lines/`)) {
     return { family: 'sm', limit: INBOX_PER_MINUTE, message: 'That’s a lot of tries in one minute. Wait a minute and try again.' };
   }
   if (route.startsWith(`${COMPANY_ROUTE}/arrivals/`)) {

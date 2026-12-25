@@ -6,7 +6,7 @@ import { pgliteDatabase } from '../src/db.js';
 import { defaultDeps } from '../src/deps.js';
 import { applyMigrations, loadMigrations, type MigrationClient } from '../src/migrator.js';
 import { SecretBox } from '../src/security/crypto.js';
-import { lookOverAll } from '../src/services/statement-payments.js';
+import { lookOverAll } from '../src/services/statement-links.js';
 import { onboard, type Kit } from './gate2-kit.js';
 import { putLine } from './inbox-kit.js';
 

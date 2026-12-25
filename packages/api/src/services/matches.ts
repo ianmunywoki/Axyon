@@ -41,7 +41,7 @@ export interface Move {
   what: string; detail: string | null; href: string | null;
   waiting: boolean;
 }
-interface MoveRow {
+export interface MoveRow {
   arrival_id: string | null; entry_id: string | null; line_no: number | null; day: string; amount: string; type: string; memo: string | null; state: string | null; origin: string | null;
   receipt_id: string | null; receipt: string | null; invoices: string | null; client: string | null; bill_id: string | null; bill: string | null; supplier: string | null; claim: string | null; run_id: string | null; run: string | null; reference: string | null;
 }
@@ -57,7 +57,7 @@ const READS: Record<string, [Parameters<Actor['can']>[0], Parameters<Actor['can'
 
 // Payments, and entry lines that belong to none, on one account. Names are joined here and shown only to
 // somebody whose role opens the document (shape, below).
-const MOVES = `
+export const MOVES = `
   select * from (
     select a.id as arrival_id, null::uuid as entry_id, null::int as line_no, a.arrived_on::text as day, a.amount_minor::text as amount, 'payment' as type, null as memo, a.state, a.origin, a.money_account_id as account,
            r.id as receipt_id, r.number as receipt, r.invoices, k.name as client, null::uuid as bill_id, null as bill, null as supplier, null as claim, null::uuid as run_id, null as run,
@@ -77,10 +77,10 @@ const MOVES = `
       left join petty_cash_topups t on e.source_type = 'transfer' and t.id = journal_uuid(e.source_id)
      where e.source_type <> 'opening' and e.reversal_of is null and not exists (select 1 from journal_entries x where x.reversal_of = e.id) and payment_of_entry(e.id, m.id, m.company_id) is null) v`;
 /** Of those, what no line is matched to. A payment from a statement has its own line. */
-const FREE = `(v.arrival_id is null or (v.origin <> 'statement' and not payment_seen_at_bank(v.arrival_id, app_company_id())))
+export const FREE = `(v.arrival_id is null or (v.origin <> 'statement' and not payment_seen_at_bank(v.arrival_id, app_company_id())))
   and (v.entry_id is null or not exists (select 1 from statement_match_moves s where s.journal_entry_id = v.entry_id and s.line_no = v.line_no and s.live))`;
 
-function shape(actor: Actor, r: MoveRow): Move {
+export function shape(actor: Actor, r: MoveRow): Move {
   const key = r.arrival_id ? `payment:${r.arrival_id}` : `entry:${r.entry_id}:${r.line_no}`;
   const base = { key, arrivalId: r.arrival_id, entryId: r.entry_id, lineNo: r.line_no, date: r.day, amount: Number(r.amount), waiting: r.state === 'to_confirm' || r.state === 'awaiting_approval' };
   if (r.arrival_id) {
@@ -135,25 +135,58 @@ export async function accountMatching(sql: Sql, deps: Deps, actor: Actor, accoun
   const { rows: open } = await sql.query<LineRow>(`${LINE} where l.money_account_id = $1::uuid and l.state = 'open' order by l.line_date desc, l.created_at desc, l.position desc limit ${LISTED}`, [account.id]);
   const { rows: waiting } = await sql.query<LineRow>(`${LINE} where l.money_account_id = $1::uuid and l.state = 'matched' and h.door = 'arrived' and a.state in ('to_confirm', 'awaiting_approval') order by l.line_date desc, l.id limit ${LISTED}`, [account.id]);
   const held = await heldLines(sql, open.filter((l) => Number(l.amount) > 0).map((l) => l.id));
-  const { rows: matches } = await sql.query<{ id: string; at: string; by: string | null; note: string | null; lines: string[]; moves: { a: string | null; e: string | null; n: number | null }[] }>(
-    `select h.id, to_json(h.made_at)#>>'{}' as at, u.display_name as by, h.note, array(select x.statement_line_id::text from statement_match_lines x where x.match_id = h.id) as lines,
+  const thoughts = await thoughtsOn(sql, actor, open.map((l) => l.id));
+  const { rows: matches } = await sql.query<{ id: string; at: string; by: string | null; mine: boolean; note: string | null; lines: string[]; moves: { a: string | null; e: string | null; n: number | null }[] }>(
+    `select h.id, to_json(h.made_at)#>>'{}' as at, u.display_name as by, h.door = 'person' as mine, h.note, array(select x.statement_line_id::text from statement_match_lines x where x.match_id = h.id) as lines,
             (select jsonb_agg(jsonb_build_object('a', m.arrival_id, 'e', m.journal_entry_id, 'n', m.line_no)) from statement_match_moves m where m.match_id = h.id) as moves
-       from statement_matches h left join users u on u.id = h.made_by where h.money_account_id = $1::uuid and h.door = 'person' and h.ended_at is null order by h.made_at desc, h.id limit 100`, [account.id]);
-  const { rows: made } = await sql.query<{ n: number }>(`select count(*)::int as n from statement_matches where money_account_id = $1::uuid and door = 'person' and ended_at is null`, [account.id]);
+       from (select *, row_number() over (partition by door = 'person' order by made_at desc, id) as nth from statement_matches where money_account_id = $1::uuid and door <> 'arrived' and ended_at is null) h left join users u on u.id = h.made_by where h.nth <= 100 order by h.made_at desc, h.id`, [account.id]);
+  const { rows: made } = await sql.query<{ n: number; linked: number }>(`select count(*) filter (where door = 'person')::int as n, count(*) filter (where door in ('reference', 'payout'))::int as linked from statement_matches where money_account_id = $1::uuid and ended_at is null`, [account.id]);
   const lineOf = new Map((await linesById(sql, matches.flatMap((m) => m.lines))).map((l) => [l.id, l]));
   const moveOf = new Map((await movesById(sql, actor, matches.flatMap((m) => m.moves.map((x) => ({ arrivalId: x.a, entryId: x.e, lineNo: x.n }))))).map((m) => [m.key, m]));
   return {
     account: { id: account.id, name: account.name, kind: account.kind, lastFour: account.last_four, archived: account.archived },
-    canMatch: actor.can('banking', 'edit'), seesPayments: actor.can('payments', 'view'), asOf: kenyaDate(deps.now()), matchCount: made[0]!.n,
+    canMatch: actor.can('banking', 'edit'), seesPayments: actor.can('payments', 'view'), asOf: kenyaDate(deps.now()), matchCount: made[0]!.n, linkedCount: made[0]!.linked,
     counts: { openIn: c.open_in, openOut: c.open_out, inAmount: Number(c.in_minor), outAmount: Number(c.out_minor), waiting: c.waiting, answered: c.answered }, from: c.first, to: c.last,
-    open: open.map((l) => ({ ...lineView(l), held: Number(l.amount) > 0 ? held.get(l.id) ?? null : null })),
+    open: open.map((l) => ({ ...lineView(l), held: Number(l.amount) > 0 ? held.get(l.id) ?? null : null, looks: thoughts.get(l.id) ?? null })),
     waiting: waiting.map((l) => ({ ...lineView(l), arrivalId: l.arrival_id!, asked: l.arrival_state === 'awaiting_approval' })),
-    matches: matches.map((m) => ({
+    // `linked`: by Axyon, on the bank's reference or a payout (0069). `matches`: by somebody.
+    ...Object.fromEntries((['linked', 'matches'] as const).map((which) => [which, matches.filter((m) => m.mine === (which === 'matches')).map((m) => ({
       id: m.id, at: m.at, by: m.by ?? 'Someone who has left', note: m.note,
       lines: m.lines.flatMap((id) => (lineOf.has(id) ? [lineView(lineOf.get(id)!)] : [])).sort((x, y) => x.date.localeCompare(y.date)),
       moves: m.moves.flatMap((x) => moveOf.get(x.a ? `payment:${x.a}` : `entry:${x.e}:${x.n}`) ?? []),
-    })),
+    }))])) as Record<'linked' | 'matches', { id: string; at: string; by: string; note: string | null; lines: ReturnType<typeof lineView>[]; moves: Move[] }[]>,
   };
+}
+
+/** What the engine last thought of these lines, said with the reader's own rights, and only while it is still there to be matched. */
+export interface Thought { sure: boolean; what: string; detail: string | null; date: string | null; key: string | null }
+async function thoughtsOn(sql: Sql, actor: Actor, lineIds: string[]): Promise<Map<string, Thought>> {
+  if (!lineIds.length) return new Map();
+  const { rows } = await sql.query<{ line: string; level: string; seen: { key: string; level: string; kind: string }[] }>(`select statement_line_id as line, level, suggestions as seen from statement_suggestions where statement_line_id = any($1::uuid[])`, [lineIds]);
+  const refOf = (key: string): MoveRef | null => {
+    const [kind, id, n] = key.split('entry:payment:').join('payment:').replace(/^entry:entry:/, 'entry:').split(':');
+    return kind === 'payment' && isUuid(id) ? { arrivalId: id!, entryId: null, lineNo: null } : kind === 'entry' && isUuid(id) && /^[0-9]+$/.test(n ?? '') ? { arrivalId: null, entryId: id!, lineNo: Number(n) } : null;
+  };
+  const first = rows.map((r) => ({ line: r.line, seen: r.seen[0]!, several: r.seen.filter((s) => s.kind === r.seen[0]!.kind).length > 1 }));
+  const books = new Map((await moveRows(sql, first.flatMap((f) => (f.seen.kind === 'entry' ? refOf(f.seen.key) ?? [] : [])))).filter((m) => m.free).map((m) => { const x = shape(actor, m); return [x.key, x]; }));
+  const say = (f: (typeof first)[number]): Thought | null => {
+    const sure = f.seen.level === 'strong' && !f.several;
+    if (f.seen.kind === 'entry') {
+      const ref = refOf(f.seen.key);
+      const m = ref && books.get(ref.arrivalId ? `payment:${ref.arrivalId}` : `entry:${ref.entryId}:${ref.lineNo}`);
+      return m ? { sure, what: m.what, detail: m.detail, date: m.date, key: m.key } : null;
+    }
+    return { sure: false, what: f.seen.kind === 'settlement' ? 'A Paystack payout' : f.seen.kind === 'transfer' ? 'Money moved between your own accounts' : 'Money going back', detail: null, date: null, key: null };
+  };
+  return new Map(first.flatMap((f) => { const t = say(f); return t ? [[f.line, t] as const] : []; }));
+}
+
+/** "Look again": the worker looks over the account's lines, whatever it did last. */
+export async function lookAgain(sql: Sql, actor: Actor, accountId: string): Promise<{ accountId: string }> {
+  assertMatches(actor);
+  const account = await accountFor(sql, accountId);
+  await sql.query(`insert into statement_passes (company_id, money_account_id) values ($1::uuid, $2::uuid) on conflict (company_id, money_account_id) do update set wanted_at = now()`, [actor.companyId, account.id]);
+  return { accountId: account.id };
 }
 
 const linesById = async (sql: Sql, ids: string[]): Promise<LineRow[]> => (ids.length ? (await sql.query<LineRow>(`${LINE} where l.id = any($1::uuid[]) order by l.line_date, l.id`, [ids])).rows : []);
@@ -164,7 +197,7 @@ async function moveRows(sql: Sql, refs: MoveRef[]): Promise<(MoveRow & { account
     `select v.*, (${FREE}) as free from (${MOVES}) v where v.arrival_id = any($1::uuid[]) or (v.entry_id, v.line_no) in (select x.e, x.n from jsonb_to_recordset($2::jsonb) as x(e uuid, n int)) order by v.day, v.arrival_id, v.entry_id, v.line_no`,
     [refs.flatMap((r) => r.arrivalId ?? []), JSON.stringify(refs.filter((r) => r.entryId).map((r) => ({ e: r.entryId, n: r.lineNo })))])).rows;
 }
-const movesById = async (sql: Sql, actor: Actor, refs: MoveRef[]): Promise<Move[]> => (await moveRows(sql, refs)).map((r) => shape(actor, r));
+export const movesById = async (sql: Sql, actor: Actor, refs: MoveRef[]): Promise<Move[]> => (await moveRows(sql, refs)).map((r) => shape(actor, r));
 
 /** What one line could be matched to: the same amount first, nearest in days; and what else is near, for a line that is several things or a part of one. */
 export async function lineChoices(sql: Sql, actor: Actor, lineId: string) {
@@ -180,9 +213,10 @@ export async function lineChoices(sql: Sql, actor: Actor, lineId: string) {
   const { rows: lines } = await sql.query<LineRow>(
     `${LINE} where l.money_account_id = $1::uuid and l.id <> $4::uuid and (l.state = 'open' or (h.door = 'arrived' and a.state = 'to_confirm')) and sign(l.amount_minor) = sign($2::bigint)
       and l.line_date between $3::date - ${NEAR_DAYS} and $3::date + ${NEAR_DAYS} order by abs(l.line_date - $3::date), l.line_date, l.id limit ${LISTED}`, [l.account, amount, l.day, l.id]);
+  const looks = l.state === 'open' ? (await thoughtsOn(sql, actor, [l.id])).get(l.id) ?? null : null;
   const standing = amount > 0 && l.state === 'open' ? await lineStanding(sql, l.id) : null;
   return {
-    line: { ...lineView(l), state: l.state }, held: standing?.held ?? null, waits: stillWaits(l) ? { arrivalId: l.arrival_id!, cleared: l.cleared } : null,
+    line: { ...lineView(l), state: l.state }, held: standing?.held ?? null, looks, waits: stillWaits(l) ? { arrivalId: l.arrival_id!, cleared: l.cleared } : null,
     canMatch: actor.can('banking', 'edit') && (l.state === 'open' || stillWaits(l)),
     same: same.map((r) => shape(actor, r)), other: other.map((r) => shape(actor, r)), lines: lines.map(lineView),
   };
@@ -343,14 +377,15 @@ export async function noneOfThese(sql: Sql, deps: Deps, actor: Actor, lineId: st
 }
 
 /**
- * Before a statement is withdrawn: the payments its lines made, which nobody decided, go with it. Lines
+ * Before a statement is withdrawn: Axyon's own links end, and the payments its lines made, which nobody decided, go with it. Lines
  * that another statement shows too keep theirs. `statement_withdrawal` (the database) has said it may go.
  */
 export async function letGoOfImport(sql: Sql, importId: string): Promise<string[]> {
-  const { rows } = await sql.query<{ match_id: string; arrival_id: string }>(
-    `select x.match_id, m.arrival_id from statement_lines l join statement_match_lines x on x.statement_line_id = l.id and x.live join statement_matches h on h.id = x.match_id and h.door = 'arrived' join statement_match_moves m on m.match_id = h.id and m.live
+  const { rows } = await sql.query<{ match_id: string; arrival_id: string | null; door: string }>(
+    `select x.match_id, m.arrival_id, h.door from statement_lines l join statement_match_lines x on x.statement_line_id = l.id and x.live join statement_matches h on h.id = x.match_id and h.door <> 'person' join statement_match_moves m on m.match_id = h.id and m.live
       where (l.import_id = $1::uuid or l.id in (select s.line_id from statement_line_seen s where s.import_id = $1::uuid))
         and not exists (select 1 from statement_imports o where o.id <> $1::uuid and o.status = 'live' and (o.id = l.import_id or exists (select 1 from statement_line_seen s where s.line_id = l.id and s.import_id = o.id)))`, [importId]);
   for (const r of rows) await endOne(sql, r.match_id, 'Its statement was withdrawn');
-  return rows.map((r) => r.arrival_id);
+  // Axyon's own links only end: what they pointed at was in the books without them.
+  return rows.flatMap((r) => (r.door === 'arrived' && r.arrival_id ? r.arrival_id : []));
 }

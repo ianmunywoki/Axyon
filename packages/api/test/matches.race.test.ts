@@ -6,7 +6,7 @@ import { confirmArrival, planConfirmation } from '../src/services/inbox.js';
 import { endMatch, makeMatch, noneOfThese, planMatch } from '../src/services/matches.js';
 import { signUp } from '../src/services/onboarding.js';
 import { loadActor, type Actor } from '../src/services/permissions.js';
-import { lookOver } from '../src/services/statement-payments.js';
+import { lookOver } from '../src/services/statement-links.js';
 import { withdrawStatement } from '../src/services/statements.js';
 import { putLine } from './inbox-kit.js';
 import { makeRaceDb, RACE_PG_URL, type RaceDb } from './race-kit.js';
