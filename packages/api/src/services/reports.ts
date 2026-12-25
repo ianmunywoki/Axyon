@@ -1,4 +1,4 @@
-import { ACCOUNTS, hasStock, Ledger, LedgerError, whtCertificateEntry, plSection, profitAndLoss, profitabilityBy, type Account, type Basis, type CashPeriod, type SourceType } from '@axyon/ledger';
+import { ACCOUNTS, comparePeriod, hasStock, Ledger, LedgerError, whtCertificateEntry, plSection, profitAndLoss, profitabilityBy, type Account, type Basis, type CashPeriod, type SourceType } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
@@ -17,27 +17,6 @@ function period(deps: Deps, from: unknown, to: unknown) {
   const start = from === undefined || from === '' ? monthStart(end) : assertDate(from, 'Start date');
   if (start > end) throw badRequest('INVALID_PERIOD', 'The start date is after the end date');
   return { from: start, to: end };
-}
-
-/** The period of the same length just before, or the same dates a year earlier. */
-function comparePeriod(from: string, to: string, compare: string) {
-  if (compare === 'last_year') {
-    const back = (d: string) => `${Number(d.slice(0, 4)) - 1}${d.slice(4)}`.replace(/-02-29$/, '-02-28');
-    return { from: back(from), to: back(to) };
-  }
-  if (compare === 'previous') {
-    // Whole months compare with the month(s) before; any other range with the same number of days before it.
-    const isMonthStart = from.endsWith('-01');
-    const nextDay = addDays(to, 1);
-    if (isMonthStart && nextDay.endsWith('-01')) {
-      const months = (Number(nextDay.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(nextDay.slice(5, 7)) - Number(from.slice(5, 7));
-      const d = new Date(Date.UTC(Number(from.slice(0, 4)), Number(from.slice(5, 7)) - 1 - months, 1));
-      return { from: d.toISOString().slice(0, 10), to: addDays(from, -1) };
-    }
-    const days = daysBetween(from, to) + 1;
-    return { from: addDays(from, -days), to: addDays(from, -1) };
-  }
-  return null;
 }
 
 // ------------------------------------------------------------- trial balance

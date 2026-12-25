@@ -18,3 +18,4 @@ export * from './csv-export.js';
 export * from './statement.js';
 export * from './matching.js';
 export * from './arrival-plan.js';
+export * from './periods.js';

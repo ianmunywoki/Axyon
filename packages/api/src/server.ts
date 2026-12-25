@@ -150,6 +150,7 @@ try {
 // so that it is started again with the settings that match (deployment.ts then checks them).
 let stopping = false;
 const deps = defaultDeps(db, box, {
+  reportsAtOnce: Math.max(1, Math.floor(dbConnections / 4)),
   signInThrottle: signInThrottle(() => new Date(), signInLimits(passwordThreads)),
   session: { maxAgeMs: 12 * 3_600_000, idleMs: 3_600_000, secureCookie: process.env.NODE_ENV !== 'development' },
   tenancy,

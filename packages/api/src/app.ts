@@ -43,6 +43,7 @@ import { registerFxRoutes } from './routes/fx.js';
 import { registerStatementRoutes } from './routes/statements.js';
 import { registerPayoutRoutes } from './routes/payouts.js';
 import { registerInboxRoutes } from './routes/inbox.js';
+import { BUILT_REPORTS_PER_MINUTE, registerBuiltReportRoutes } from './routes/built-reports.js';
 import { registerStockRoutes } from './routes/stock.js';
 import { registerAssetRoutes } from './routes/assets.js';
 import { registerMessageRoutes } from './routes/messages.js';
@@ -128,6 +129,12 @@ function personLimit(method: string, route: string | undefined): { family: strin
     return route === `${COMPANY_ROUTE}/reports/glimpse`
       ? { family: 'g', limit: GLIMPSE_PER_MINUTE, message: 'Too many tries. Wait a minute and try again.' }
       : { family: 'r', limit: REPORTS_PER_MINUTE, message: 'You’ve opened a lot of reports in the last minute. Wait a minute and try again.' };
+  }
+  // Reports people build: running one and looking behind it are the costly half.
+  const built = route.startsWith(`${COMPANY_ROUTE}/built-reports/`) ? route.slice(route.lastIndexOf('/') + 1) : '';
+  if (['run', 'behind', 'export', 'choices'].includes(built)) {
+    const choosing = built === 'choices';
+    return { family: choosing ? 'bc' : 'br', limit: BUILT_REPORTS_PER_MINUTE[choosing ? 'choices' : 'run'], message: 'You’ve opened a lot of reports in the last minute. Wait a minute and try again.' };
   }
   return null;
 }
@@ -984,6 +991,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   // The payments inbox: what waits for a person (routes/inbox.ts).
   registerInboxRoutes(app, deps, inCompany);
   registerStockRoutes(app, deps, inCompany);
+  registerBuiltReportRoutes(app, deps, inCompany);
   registerAssetRoutes(app, deps, inCompany);
   // Settings › Email and the notices on Home (routes/messages.ts).
   registerMessageRoutes(app, deps, inCompany);

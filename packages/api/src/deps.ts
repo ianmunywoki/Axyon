@@ -55,6 +55,8 @@ export interface Deps {
    * that answers from a local mock, so no test ever calls KRA.
    */
   etimsFetch?: (url: string, init: RequestInit) => Promise<Response>;
+  /** Built reports that may run at the same moment, everyone's together: a part of the API's connections, never most of them. */
+  reportsAtOnce: number;
   /** Hands one message to the company's own mail server (mail/sender.ts). Tests pass a fake: no test ever reaches one. */
   mail: MailSender;
   /** The addresses a mail server's name has now. Asked when the settings are saved, and by the sender at every send. */
@@ -83,6 +85,7 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     // Read only when the caller has not already read it (the server reads it first, more strictly).
     tenancy: overrides.tenancy ?? tenancyFromEnv(process.env),
     settingsMismatch: (message) => console.error(message),
+    reportsAtOnce: 2,
     mail: smtpSender({ resolve: (host) => deps.resolveHost(host) }),
     resolveHost: dnsResolver(),
     ...overrides,
