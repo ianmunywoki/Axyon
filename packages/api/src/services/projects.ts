@@ -37,7 +37,7 @@ function optionalMoney(value: unknown, label: string): number | null {
 }
 
 /** An active, human member of this company. */
-async function assertMember(sql: Sql, userId: unknown, label: string): Promise<string> {
+export async function assertMember(sql: Sql, userId: unknown, label: string): Promise<string> {
   if (!isUuid(userId)) throw badRequest('INVALID_PERSON', `Choose ${label} from your team`);
   const { rows } = await sql.query(
     `select 1 from memberships m join users u on u.id = m.user_id where m.user_id = $1::uuid and m.status = 'active' and not u.is_agent`,
@@ -491,34 +491,40 @@ export interface TimeInput {
 }
 
 interface TimeRow {
-  id: string; user_id: string; user_name: string; project_id: string; project_code: string; project_name: string; task_id: string | null;
+  id: string; user_id: string; user_name: string; project_id: string; project_code: string; project_name: string; task_id: string | null; ticket_id: string | null; ticket_number: string | null;
   task_title: string | null; entry_date: string; hours: string; note: string | null; billable: boolean; time_bill_id: string | null;
   invoice_id: string | null; invoice_number: string | null;
 }
 
 async function timeRows(sql: Sql, where: string, params: unknown[], limit: number) {
   const { rows } = await sql.query<TimeRow>(
-    `select te.id, te.user_id, u.display_name as user_name, te.project_id, p.code as project_code, p.name as project_name, te.task_id, t.title as task_title,
-            te.entry_date::text as entry_date, te.hours::text as hours, te.note, te.billable, te.time_bill_id, te.invoice_id, i.number as invoice_number
+    `select te.id, te.user_id, u.display_name as user_name, te.project_id, coalesce(p.code, o.code) as project_code, coalesce(p.name, o.name) as project_name, te.task_id, t.title as task_title,
+            te.ticket_id, r.number as ticket_number, te.entry_date::text as entry_date, te.hours::text as hours, te.note, te.billable, te.time_bill_id, te.invoice_id, i.number as invoice_number
        from time_entries te
        join users u on u.id = te.user_id
-       join projects p on p.id = te.project_id
+       left join projects p on p.id = te.project_id
+       -- One's own time on a request is in a project one may not see: its name alone (0061).
+       left join desk_my_time_projects() o on o.id = te.project_id and te.ticket_id is not null and te.user_id = app_user_id()
        left join tasks t on t.id = te.task_id
+       left join tickets r on r.id = te.ticket_id
        left join invoices i on i.id = te.invoice_id
-      where ${where}
+      where coalesce(p.id, o.id) is not null and ${where}
       order by te.entry_date desc, te.created_at desc
       limit ${limit}`,
     params,
   );
   return rows.map((r) => ({
     id: r.id, userId: r.user_id, userName: r.user_name, projectId: r.project_id, projectCode: r.project_code, projectName: r.project_name,
-    taskId: r.task_id, taskTitle: r.task_title, date: r.entry_date, hours: Number(r.hours), note: r.note, billable: r.billable,
+    taskId: r.task_id, taskTitle: r.task_title,
+    /** The request it was spent on. No number: it has gone to someone else since, and this person no longer sees it. */
+    request: r.ticket_id ? { id: r.ticket_id, number: r.ticket_number } : null,
+    date: r.entry_date, hours: Number(r.hours), note: r.note, billable: r.billable,
     billing: r.invoice_id ? ('invoiced' as const) : r.time_bill_id ? ('draft' as const) : null, invoiceId: r.invoice_id, invoiceNumber: r.invoice_number,
   }));
 }
 export type TimeEntry = Awaited<ReturnType<typeof timeRows>>[number];
 
-function cleanHours(value: unknown): number {
+export function cleanHours(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 24 || Math.abs(value * 100 - Math.round(value * 100)) > 1e-6) {
     throw badRequest('INVALID_HOURS', 'Hours are above zero, at most 24 a day, with up to two decimals (like 1.25)');
   }
@@ -528,7 +534,10 @@ function cleanHours(value: unknown): number {
 async function cleanTime(sql: Sql, deps: Deps, input: TimeInput, current?: TimeEntry) {
   const has = (k: keyof TimeInput) => input[k] !== undefined;
   if (!current && !has('projectId')) throw badRequest('INVALID_PROJECT', 'Choose a project');
-  const projectId = has('projectId') ? await usableProject(sql, input.projectId) : current!.projectId;
+  if (current?.request && ((has('projectId') && input.projectId !== current.projectId) || (has('taskId') && input.taskId))) {
+    throw badRequest('TIME_ON_REQUEST', 'Time on a request stays with it and its project. Delete it and log it again.');
+  }
+  const projectId = has('projectId') && !current?.request ? await usableProject(sql, input.projectId) : current?.projectId ?? '';
   let taskId = has('taskId') ? (input.taskId || null) : current?.taskId ?? null;
   if (taskId) {
     if (!isUuid(taskId)) throw badRequest('INVALID_TASK', 'Choose a task in this project');
@@ -540,16 +549,15 @@ async function cleanTime(sql: Sql, deps: Deps, input: TimeInput, current?: TimeE
   if (date > addDays(kenyaDate(deps.now()), 7)) throw badRequest('INVALID_DATE', 'Time can be entered at most a week ahead');
   const hours = has('hours') ? cleanHours(input.hours) : current?.hours;
   if (hours === undefined) throw badRequest('INVALID_HOURS', 'Enter the hours');
-  const { rows: proj } = await sql.query<{ billing_type: string }>(`select billing_type from projects where id = $1::uuid`, [projectId]);
-  const defaultBillable = proj[0]!.billing_type !== 'not_billable';
   return {
     projectId, taskId, date, hours,
     note: has('note') ? optionalText(input.note, 500, 'Note') : current?.note ?? null,
-    billable: optionalBool(input.billable, 'Billable') ?? current?.billable ?? defaultBillable,
+    billable: optionalBool(input.billable, 'Billable') ?? current?.billable
+      ?? (await sql.query<{ billing_type: string }>(`select billing_type from projects where id = $1::uuid`, [projectId])).rows[0]!.billing_type !== 'not_billable',
   };
 }
 
-async function timeRecord(sql: Sql, id: string): Promise<TimeEntry> {
+export async function timeRecord(sql: Sql, id: string): Promise<TimeEntry> {
   if (!isUuid(id)) throw notFound('Time entry');
   const [entry] = await timeRows(sql, `te.id = $1::uuid`, [id], 1);
   if (!entry) throw notFound('Time entry');
@@ -617,12 +625,12 @@ export async function timesheet(sql: Sql, deps: Deps, actor: Actor, opts: { week
   const end = addDays(start, 6);
   const entries = await timeRows(sql, `te.user_id = $1::uuid and te.entry_date between $2::date and $3::date`, [userId, start, end], 1000);
   const days = Array.from({ length: 7 }, (_, n) => addDays(start, n));
-  const rowsByKey = new Map<string, { projectId: string; projectCode: string; projectName: string; taskId: string | null; taskTitle: string | null; hours: number[]; total: number }>();
+  const rowsByKey = new Map<string, { projectId: string; projectCode: string; projectName: string; taskId: string | null; taskTitle: string | null; request: TimeEntry['request']; hours: number[]; total: number }>();
   for (const e of entries) {
-    const key = `${e.projectId}:${e.taskId ?? ''}`;
+    const key = `${e.projectId}:${e.taskId ?? e.request?.id ?? ''}`;
     let row = rowsByKey.get(key);
     if (!row) {
-      row = { projectId: e.projectId, projectCode: e.projectCode, projectName: e.projectName, taskId: e.taskId, taskTitle: e.taskTitle, hours: days.map(() => 0), total: 0 };
+      row = { projectId: e.projectId, projectCode: e.projectCode, projectName: e.projectName, taskId: e.taskId, taskTitle: e.taskTitle, request: e.request, hours: days.map(() => 0), total: 0 };
       rowsByKey.set(key, row);
     }
     const d = days.indexOf(e.date);
@@ -634,7 +642,7 @@ export async function timesheet(sql: Sql, deps: Deps, actor: Actor, opts: { week
     userId,
     weekStart: start,
     days,
-    rows: [...rowsByKey.values()].sort((a, b) => a.projectName.localeCompare(b.projectName) || (a.taskTitle ?? '').localeCompare(b.taskTitle ?? '')),
+    rows: [...rowsByKey.values()].sort((a, b) => a.projectName.localeCompare(b.projectName) || (a.taskTitle ?? a.request?.number ?? '').localeCompare(b.taskTitle ?? b.request?.number ?? '')),
     dayTotals,
     total: Math.round(dayTotals.reduce((s, h) => s + h, 0) * 100) / 100,
     entries,

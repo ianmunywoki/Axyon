@@ -25,7 +25,7 @@ const H = TOP + PLOT + 26;
 
 type Read = { title: React.ReactNode; detail?: React.ReactNode; action?: ReadoutAction | null };
 
-const kes = (c: number) => `KES ${wholeKes(c)}`;
+const kes = (c: number) => `KES\u00a0${wholeKes(c)}`;
 
 /** A shape with rounded bottom corners and a square top: the solid part, rising from the bottom. */
 function fillPath(w: number, h: number, r: number) {

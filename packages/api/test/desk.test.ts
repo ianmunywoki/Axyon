@@ -111,7 +111,8 @@ describe('raising a request', () => {
     const r = await raise({ number: 'TKT-1', status: 'closed', source: 'portal', openedAt: '2020-01-01', firstResponseDue: '2020-01-01', breachedResponse: true, escalationLevel: 2, createdBy: A.userId });
     expect(r).toMatchObject({ status: 'new', source: 'staff', raisedBy: { id: agent().id } });
     const { rows: [row] } = await kit.pg.query<any>(`select first_response_due, breached_response, escalation_level from tickets where id = $1`, [r.id]);
-    expect(row).toEqual({ first_response_due: null, breached_response: false, escalation_level: 0 });
+    expect(row).toMatchObject({ breached_response: false, escalation_level: 0 });
+    expect(row.first_response_due.getTime()).toBeGreaterThan(Date.now() - 60_000);
   });
 
   it('stops one person at thirty in an hour, in the API and the database', async () => {
@@ -279,7 +280,7 @@ describe('a request’s life', () => {
       expect(await sql(A.userId, `update tickets set ${column} = now() where id = $1`, [r.id]), column).toMatchObject({ code: '42501' });
     }
     for (const set of [`number = 'TKT-2026-9999'`, `seq = 9`, `description = 'Something else'`, `source = 'portal'`, `created_by = null`, `breached_response = true`, `breached_resolution = true`,
-      `escalation_level = 2`, `paused_minutes = 5`, `plan_id = gen_random_uuid()`, `project_id = null`, `created_by_portal_user = gen_random_uuid()`, `company_id = company_id`]) {
+      `escalation_level = 2`, `paused_minutes = 5`, `plan_id = gen_random_uuid()`, `created_by_portal_user = gen_random_uuid()`, `company_id = company_id`]) {
       expect(await sql(A.userId, `update tickets set ${set} where id = $1`, [r.id]), set).toMatchObject({ code: '42501' });
     }
     for (const column of ['number', 'status', 'opened_at', 'created_at', 'first_response_due', 'breached_response', 'created_by_portal_user']) {
@@ -450,6 +451,25 @@ describe('what is written in a request', () => {
     expect((await say(r.id, 'note', 'later')).status).toBe(201);
   });
 
+  it('is held to 200 an hour for each person, by plain SQL too (fix check, F4)', async () => {
+    await kit.pg.query(`update ticket_messages set created_at = created_at - interval '2 hours'`);
+    const r = await raise();
+    await rows(agent().id, `insert into ticket_messages (company_id, ticket_id, kind, body, author_user_id) select $1, $2, 'note', 'n' || i, $3 from generate_series(1, 200) i`, [A.companyId, r.id, agent().id]);
+    expect((await sql(agent().id, insertMessage, [A.companyId, r.id, 'note', 'one more', agent().id]))?.message).toMatch(/200/);
+    expect((await say(r.id, 'note', 'one more')).status).toBe(429);
+    expect((await say(r.id, 'note', 'mine', A)).status).toBe(201);
+    // On requests they no longer see as well (review of SD-2, L4).
+    const e = who.Employee!;
+    const [first, second] = [await raise(), await raise()];
+    await assign(first.id, e.id);
+    await rows(e.id, `insert into ticket_messages (company_id, ticket_id, kind, body, author_user_id) select $1, $2, 'note', 'n' || i, $3 from generate_series(1, 200) i`, [A.companyId, first.id, e.id]);
+    await assign(first.id, null);
+    await assign(second.id, e.id);
+    expect((await sql(e.id, insertMessage, [A.companyId, second.id, 'note', 'one more', e.id]))?.message).toMatch(/200/);
+    expect((await say(second.id, 'note', 'one more', e)).status).toBe(429);
+    await kit.pg.query(`update ticket_messages set created_at = created_at - interval '2 hours'`);
+  });
+
   it('is removed by desk:edit, once, leaving its place and an event', async () => {
     const r = await raise();
     const { messageId } = (await say(r.id, 'reply', 'Wrong client')).body;
@@ -556,9 +576,12 @@ describe('staff notes never leave', () => {
       })), role).toMatchObject({ code: '42501' });
     }
     // A later part that adds one (the portal) must change this list, and choose by kind when it does.
+    // attachment_sent (0050) reads a message's kind alone, never its words, and answers yes or no.
     const { rows: fns } = await kit.pg.query<{ f: string; definer: boolean }>(
       `select p.proname as f, p.prosecdef as definer from pg_proc p join pg_namespace s on s.oid = p.pronamespace where s.nspname = 'public' and p.prosrc like '%ticket_messages%' order by 1`);
-    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'desk_mail_for', 'guard_desk_mail', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket'].map((f) => ({ f, definer: false })));
+    expect(fns).toEqual(['attachment_parent_addable', 'attachment_parent_visible', 'attachment_sent', 'desk_mail_for', 'guard_desk_mail', 'guard_ticket', 'guard_ticket_file_removal', 'keep_ticket'].map((f) => ({ f, definer: false })).concat({ f: 'desk_messages_lately', definer: true }).sort((a, b) => (a.f < b.f ? -1 : 1)));
+    // That one answers with a number: how many one has written oneself in the last hour (0045).
+    expect((await rows(agent().id, `select pg_typeof(desk_messages_lately())::text as t`))[0].t).toBe('integer');
     const { rows: views } = await kit.pg.query(`select 1 from pg_views where schemaname = 'public' and definition like '%ticket%'`);
     expect(views).toEqual([]);
   });

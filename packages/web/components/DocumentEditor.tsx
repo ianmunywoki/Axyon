@@ -15,7 +15,7 @@ import { useCompany } from '@/components/Shell';
 import { api, ApiError, signInRedirect, type CatalogueItem, type ClientSummary, type InvoiceDetail, type RecurringDraft } from '@/lib/api';
 import { goodsDetail, mileageWords, type GoodsInfo, type TripLine } from '@/lib/goods';
 import { DIVISIONS, REVENUE_ACCOUNTS, TERMS, VAT_OPTIONS } from '@/lib/labels';
-import { addDaysIso, formatMoney, parseMoney, todayIso } from '@/lib/money';
+import { addDaysIso, formatMoney, moneyDigits, parseMoney, todayIso } from '@/lib/money';
 import { useDocAssets } from '@/lib/useDocAssets';
 import { hours as fmtHours, type TimeBill } from '@/lib/projects';
 import { PageSkeleton } from '@/components/Skeleton';
@@ -569,7 +569,7 @@ function Editor({ kind }: { kind: EditorKind }) {
                     aria-invalid={parseQty(l.quantity) === null} onChange={(e) => update(l.key, { quantity: e.target.value })} />
                   <input aria-label={`Line ${i + 1} price before VAT`} className="input mono num" inputMode="decimal" placeholder="0.00" value={l.rate} readOnly={!!l.tripIds} title={l.tripIds && 'The rate a kilometre on the trips'}
                     aria-invalid={l.rate !== '' && parseMoney(l.rate) === null} onChange={(e) => update(l.key, { rate: e.target.value })} />
-                  <span className="figure num line-amount">{formatMoney(lineNet).replace('KES ', '')}</span>
+                  <span className="figure num line-amount">{moneyDigits(lineNet)}</span>
                   <button type="button" className="btn btn-ghost btn-icon" aria-label={`Remove line ${i + 1}`} disabled={lines.length === 1}
                     onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}>
                     <Trash2 size={16} />

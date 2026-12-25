@@ -1,6 +1,6 @@
 'use client';
 
-import { Armchair, BarChart3, Building2, Check, Contact, FileText, FolderKanban, HandCoins, Home, LifeBuoy, LogOut, Package, Receipt, Search, Settings, ShieldCheck, SquareKanban, Users } from 'lucide-react';
+import { Armchair, BarChart3, Building2, Check, Contact, Files, FileText, FolderKanban, HandCoins, Home, LifeBuoy, LogOut, Package, Receipt, Search, Settings, ShieldCheck, SquareKanban, Users } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
@@ -14,6 +14,7 @@ import { AxyonMark } from './AxyonMark';
 import { endSession, onSessionEnd } from '@/lib/session';
 import { watchWideTables } from '@/lib/wideTables';
 import { CommandBar, commandBarShortcut, openCommandBar } from './CommandBar';
+import { PageGate } from './PageGate';
 import { PageSkeleton } from './Skeleton';
 import { ThemeSwitch } from './ThemeSwitch';
 
@@ -23,13 +24,15 @@ interface CompanyCtx {
   companyName: string;
   look: Look;
   permissions: Set<string>;
+  /** Whether the company sells or holds goods: without it nobody has stock or purchase orders. */
+  holdsGoods: boolean;
   can: (perm: string) => boolean;
   refreshLook: () => Promise<void>;
   logoUrl: string | null;
 }
 
 const RAIL_ICONS: Record<RailKey, typeof Home> = {
-  home: Home, sales: FileText, spend: Receipt, stock: Package, clients: Users, desk: LifeBuoy, people: Contact, pipeline: SquareKanban, projects: FolderKanban, assets: Armchair, reports: BarChart3,
+  home: Home, sales: FileText, spend: Receipt, stock: Package, clients: Users, desk: LifeBuoy, people: Contact, pipeline: SquareKanban, projects: FolderKanban, assets: Armchair, documents: Files, reports: BarChart3,
 };
 
 const Ctx = createContext<CompanyCtx | null>(null);
@@ -51,6 +54,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   const [me, setMe] = useState<Me | null>(null);
   const [look, setLook] = useState<Look | null>(null);
   const [perms, setPerms] = useState<Set<string>>(new Set());
+  const [holdsGoods, setHoldsGoods] = useState(false);
   const [menu, setMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -61,7 +65,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   }, [companyId]);
 
   useEffect(() => {
-    Promise.all([api<Me>('/v1/me'), api<Look>(`/v1/companies/${companyId}/settings/look`), api<{ permissions: string[] }>(`/v1/companies/${companyId}/access`),
+    Promise.all([api<Me>('/v1/me'), api<Look>(`/v1/companies/${companyId}/settings/look`), api<{ permissions: string[]; holdsGoods: boolean }>(`/v1/companies/${companyId}/access`),
       // Someone linked to an employee record sees People for their own record, whatever their role.
       api<{ linked: boolean }>(`/v1/companies/${companyId}/people/me/linked`).catch(() => ({ linked: false })),
       // Someone with a request of their own sees it, whatever their role.
@@ -71,6 +75,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
         setMe(m);
         setLook(l);
         applyLook(l);
+        setHoldsGoods(a.holdsGoods);
         setPerms(new Set([...a.permissions, ...(own.linked ? ['people:me'] : []), ...(desk.any ? ['desk:see'] : [])]));
       })
       .catch((err) => router.replace(signInRedirect(err) ?? '/sign-in'));
@@ -129,7 +134,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   }
 
   return (
-    <Ctx.Provider value={{ me, companyId, companyName: company.legalName, look, permissions: perms, can, refreshLook, logoUrl }}>
+    <Ctx.Provider value={{ me, companyId, companyName: company.legalName, look, permissions: perms, holdsGoods, can, refreshLook, logoUrl }}>
       <div className="shell" data-backdrop={hasBackdrop(look) ? look.pattern : undefined}>
         <nav className="rail" aria-label="Main">
           {logoUrl ? (
@@ -207,7 +212,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
             The rail stays still as the anchor. Same-page changes (sorting, picks) never animate here. */}
         <div className="shell-main">
           <ViewTransition key={pathname} enter="page-in" exit="page-out" default="none">
-            <div>{children}</div>
+            <div>{pathname.startsWith(`${base}/settings`) ? children : <PageGate>{children}</PageGate>}</div>
           </ViewTransition>
         </div>
       </div>

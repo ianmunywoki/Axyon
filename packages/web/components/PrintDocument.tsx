@@ -42,7 +42,7 @@ export function PrintDocument({ companyId, kind, id }: { companyId: string; kind
         <span className="small muted">To save a PDF, choose “Save as PDF” as the printer.</span>
         <button className="btn btn-primary" onClick={() => window.print()}><Printer size={16} aria-hidden /> Print or save PDF</button>
       </div>
-      <InvoiceDocument companyId={companyId} {...issuedAs(data, company, look)} logoUrl={logoUrl} letterhead={data.letterhead} scale={1} doc={doc} />
+      <InvoiceDocument companyId={companyId} {...issuedAs(data, company, look)} logoUrl={logoUrl} letterhead={data.letterhead} scale="fit" doc={doc} />
     </main>
   );
 }

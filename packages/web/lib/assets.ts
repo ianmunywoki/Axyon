@@ -155,6 +155,8 @@ export const CONDITION: Record<Condition, { label: string; tone: Tone }> = {
   poor: { label: 'Poor', tone: 'warning' },
   broken: { label: 'Broken', tone: 'critical' },
 };
+/** A recorded condition in the words the page uses; one from a list since changed stays as recorded. */
+export const conditionWord = (c: string) => (Object.hasOwn(CONDITION, c) ? CONDITION[c as Condition].label : c);
 export const CONDITIONS = Object.keys(CONDITION) as Condition[];
 
 export const KIND: Record<AssetKind, string> = {

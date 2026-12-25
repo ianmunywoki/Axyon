@@ -448,6 +448,8 @@ export async function createLocation(sql: Sql, deps: Deps, actor: Actor, input: 
 
 export async function updateLocation(sql: Sql, actor: Actor, id: string, input: { name?: unknown; kind?: unknown; active?: unknown }) {
   assertCan(actor, 'inventory', 'edit');
+  // An invoice being issued prints the place's name: a rename waits for it.
+  await lockCompany(sql, actor.companyId);
   if (!isUuid(id)) throw notFound('Location');
   const { rows } = await sql.query<LocationRow>(`select id, name, kind, is_default, active, 0 as items from stock_locations where id = $1::uuid for update`, [id]);
   const cur = rows[0];

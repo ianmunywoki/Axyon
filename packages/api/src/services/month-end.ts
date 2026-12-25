@@ -2,6 +2,7 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, unprocessable } from '../errors.js';
 import { audit, lockCompany } from './books.js';
+import { foreignHeld } from './fx.js';
 import { assertCan, type Actor } from './permissions.js';
 import { lockPeriod, unlockPeriod } from './reports.js';
 import { addDays, kenyaDate, MAX_AMOUNT, optionalText } from './validate.js';
@@ -76,6 +77,7 @@ export async function monthEnd(sql: Sql, deps: Deps, actor: Actor, month: unknow
       group by a.code, a.name order by a.code`,
     [to],
   );
+  const held = await foreignHeld(sql, to);
   const { rows: journals } = await sql.query<{ n: number }>(
     `select count(*)::int as n from journal_requests where status = 'pending' and entry_date <= $1::date`,
     [to],
@@ -90,7 +92,7 @@ export async function monthEnd(sql: Sql, deps: Deps, actor: Actor, month: unknow
   const live: Record<StepKey, Record<string, unknown> | null> = {
     unpaid_invoices: { count: unpaid[0]!.n, overdue: unpaid[0]!.overdue, amount: n(unpaid[0]!.v) },
     bills_entered: { count: bills[0]!.n, amount: n(bills[0]!.v) },
-    bank_mpesa: { accounts: cash.map((c) => ({ code: c.code, name: c.name, balance: n(c.balance) })) },
+    bank_mpesa: { accounts: cash.map((c) => ({ code: c.code, name: c.name, balance: n(c.balance), ...(held.has(c.code) ? { foreign: held.get(c.code)! } : {}) })) },
     petty_cash: null,
     payroll: null,
     journals: { waiting: journals[0]!.n },

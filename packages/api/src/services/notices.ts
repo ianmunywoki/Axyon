@@ -7,7 +7,8 @@ import { isUuid } from './validate.js';
 // database's policy says so, for the owner and for system work too.
 
 /** The kinds there are: the rows of `notice_kinds`. The words for each are in the web app (lib/notices.ts). */
-export const NOTICE_KINDS = ['mail_over_limit', 'mail_failed', 'mail_trouble', 'request_assigned'] as const;
+export const NOTICE_KINDS = ['mail_over_limit', 'mail_failed', 'mail_trouble', 'request_assigned',
+  'request_reply_soon', 'request_due_soon', 'request_reply_late', 'request_late', 'request_unassigned'] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 
 export interface NewNotice {

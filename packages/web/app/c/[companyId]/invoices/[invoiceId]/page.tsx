@@ -18,7 +18,7 @@ import { StatusChip } from '@/components/StatusChip';
 import { type InvoiceDetail } from '@/lib/api';
 import { docEtims } from '@/lib/etims';
 import { CHANNELS, MATCH, REVENUE_ACCOUNTS, VAT_OPTIONS } from '@/lib/labels';
-import { formatDate, formatMoney, todayIso } from '@/lib/money';
+import { formatDate, formatMoney, moneyDigits, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { issuedAs } from '@/lib/issued';
 import { useDocAssets } from '@/lib/useDocAssets';
@@ -83,12 +83,12 @@ function Invoice() {
           <div className="row" style={{ gap: 28, flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <div>
               <div className="small muted">Total</div>
-              <div className="big-figure"><span className="cur">KES</span>{formatMoney(inv.gross).replace('KES ', '')}</div>
+              <div className="big-figure"><span className="cur">KES</span>{moneyDigits(inv.gross)}</div>
             </div>
             <div>
               <div className="small muted">Still owed</div>
               <div className="big-figure" style={{ color: inv.outstanding > 0 && late ? 'var(--critical)' : inv.outstanding === 0 ? 'var(--success)' : 'var(--ink)' }}>
-                <span className="cur">KES</span>{formatMoney(inv.outstanding).replace('KES ', '')}
+                <span className="cur">KES</span>{moneyDigits(inv.outstanding)}
               </div>
             </div>
           </div>
@@ -203,10 +203,10 @@ function Invoice() {
                         <Link href={`${base}/money-in/${r.id}`} style={{ color: 'inherit' }}>
                           <b className="figure" style={r.reversed ? { textDecoration: 'line-through', color: 'var(--ink-muted)' } : undefined}>{formatMoney(r.amount)}</b>
                         </Link>{' '}
-                        by {CHANNELS[r.channel]} <span className="muted">· {formatDate(r.date)}</span>
+                        {r.channel === 'credit' ? 'from the client’s credit' : `by ${CHANNELS[r.channel]}`} <span className="muted">· {formatDate(r.date)}</span>
                       </div>
                       <div className="small muted">
-                        {r.reference ? <span className="mono">{r.reference}</span> : 'No reference'}
+                        {r.reference ? <span className="mono">{r.reference}</span> : r.channel === 'credit' ? 'The money came before the invoice' : 'No reference'}
                         {r.number && <> · receipt <span className="mono">{r.number}</span></>}
                         {r.withheldIncomeTax + r.withheldVat > 0 && ` · ${formatMoney(r.withheldIncomeTax + r.withheldVat)} tax withheld`}
                       </div>

@@ -117,7 +117,17 @@ async function invoiceBy(q: Q, by: string, client: string, lines: Record<string,
   const net = lines.reduce((t, l) => t + Number(l.net), 0);
   const entry = await entryBy(q, { type: 'invoice', source: id, date: '2026-12-16', by, lines: [['1100', net, 0], ['4000', 0, net]] });
   await q(`insert into invoices (id, company_id, number, issue_date, due_date, client, client_id, lines, net_minor, vat_minor, gross_minor, journal_entry_id, created_by)
-           values ($1, $2, $3, '2026-12-16', '2026-12-30', 'By hand', $4, $5::jsonb, $6, 0, $6, $7, $8)`, [id, A.companyId, `INV-2026-${++invNo}`, client, JSON.stringify(lines), net, entry, by]);
+           values ($1, $2, $3, '2026-12-16', '2026-12-30', 'By hand', $4, $5::jsonb, $6, 0, $6, $7, $8)`, [id, A.companyId, `INV-2025-${++invNo}`, client, JSON.stringify(lines), net, entry, by]);
+  return id;
+}
+
+/** A credit note by hand, with its balanced entry and the invoice's running total, for whatever its lines say. */
+async function noteBy(q: Q, by: string, invoice: string, net: number, lines: unknown) {
+  const id = randomUUID();
+  const entry = await entryBy(q, { type: 'credit_note', source: id, document: invoice, date: '2026-12-16', by, lines: [['4000', net, 0], ['1100', 0, net]] });
+  await q(`insert into credit_notes (id, company_id, number, issue_date, invoice_id, client_details, issuer_details, reason, lines, net_minor, vat_minor, gross_minor, journal_entry_id, created_by)
+           values ($1, $2, $3, '2026-12-16', $4, '{}', '{}', 'by hand', $5::jsonb, $6, 0, $6, $7, $8)`, [id, A.companyId, `CN-2025-${++invNo}`, invoice, JSON.stringify(lines), net, entry, by]);
+  await q(`update invoices set credited_minor = credited_minor + $2 where id = $1`, [invoice, net]);
   return id;
 }
 
@@ -285,7 +295,7 @@ describe('goods on an invoice line', () => {
                values ($1, $2, $3, $4, $5, $6, 0, $7, $8, $9, '2026-12-16', $10)`,
       [randomUUID(), A.companyId, item, o.place, o.kind, o.qty, o.serial ?? null, o.kind === 'sold' ? 'invoice' : 'credit_note', o.doc, o.by]);
     };
-    const goods = (o: object) => ({ description: 'Laptop', vat: 'exempt', revenueAccount: '4050', dimensions: {}, quantity: 1, rate: 100, net: 100, itemId: laptop, ...o });
+    const goods = (o: object) => ({ description: 'Laptop', vat: 'exempt', revenueAccount: '4050', dimensions: {}, quantity: 1, rate: 100, net: 100, itemId: laptop, ...('locationId' in o ? { location: o.locationId === main ? 'Main store' : 'Westlands shop' } : {}), ...o });
 
     it('commits an invoice whose lines and movements agree', async () => {
       expect(await asApp(billing.id, async (q) => {
@@ -317,6 +327,39 @@ describe('goods on an invoice line', () => {
       }))?.message).toMatch(/its lines say/);
     });
 
+    it('refuses printed words that are not the line’s own serial numbers and place (review of 86, M3)', async () => {
+      const printed = (o: object) => asApp(billing.id, async (q) => {
+        const inv = await invoiceBy(q, billing.id, clientA, [goods({ locationId: main, serials: ['SN-4'], ...o })]);
+        await move(q, { by: billing.id, kind: 'sold', doc: inv, serial: 'SN-4', qty: -1, place: main });
+      });
+      for (const detail of ['Serial number: FAKE-999', 'Serial numbers: SN-4', 'Serial number: SN-4, FAKE-999', 'From Westlands shop', 'Serial number: SN-4\nFrom Westlands shop', 'Under warranty', '', null, ['Serial number: SN-4']]) {
+        expect((await printed({ detail }))?.message, JSON.stringify(detail)).toMatch(/its lines say/);
+      }
+      // The place under another name, and words on a line that sells nothing from stock.
+      expect((await printed({ location: 'Head office', detail: 'From Head office' }))?.message).toMatch(/its lines say/);
+      expect((await asApp(billing.id, (q) => invoiceBy(q, billing.id, clientA, [{ description: 'Advice', net: 100, vat: 'exempt', detail: 'Serial number: SN-4' }])))?.message).toMatch(/its lines say/);
+      // Each of the three ways a company can choose goes in; the last is kept, and SN-4 is put back for the tests below.
+      for (const detail of ['Serial number: SN-4', 'From Main store', 'Serial number: SN-4\nFrom Main store']) {
+        expect(await asApp(billing.id, async (q) => {
+          const inv = await invoiceBy(q, billing.id, clientA, [goods({ locationId: main, serials: ['SN-4'], detail })]);
+          await move(q, { by: billing.id, kind: 'sold', doc: inv, serial: 'SN-4', qty: -1, place: main });
+          await q(`set constraints all immediate`);
+          throw new Error(`went in: ${inv}`);
+        }), detail).toMatchObject({ message: expect.stringMatching(/^went in/) });
+      }
+      // On a credit note: numbers that came back with it, and those words.
+      const sold = (await sell([line(laptop, 1, { serials: ['SN-4'] })])).body;
+      const back = (o: object, moved = true) => asApp(accountant.id, async (q) => {
+        const note = await noteBy(q, accountant.id, sold.id, 100, [{ description: 'Laptop', net: 100, sourceLine: 0, vat: 'exempt', ...o }]);
+        if (moved) await move(q, { by: accountant.id, kind: 'returned', doc: note, serial: 'SN-4', qty: 1, place: main });
+      });
+      expect((await back({ serials: ['FAKE-999'], detail: 'Serial number: FAKE-999' }))?.message).toMatch(/names the serial numbers that came back/);
+      expect((await back({ serials: ['SN-4'], detail: 'Serial number: FAKE-999' }))?.message).toMatch(/names the serial numbers that came back/);
+      expect((await back({ detail: 'Serial number: SN-4' }))?.message).toMatch(/names the serial numbers that came back/);
+      expect((await back({ serials: ['SN-4'], detail: 'Serial number: SN-4' }, false))?.message).toMatch(/names the serial numbers that came back/);
+      expect(await back({ serials: ['SN-4'], detail: 'Serial number: SN-4' })).toBeNull();
+    });
+
     it('refuses bringing back what another client’s invoice sold', async () => {
       // SH-1 and SH-2 on one invoice; SH-1 comes back and is sold to somebody else.
       const x = (await sell([line(laptop, 2, { stockLocationId: shop, serials: ['SH-1', 'SH-2'] })])).body;
@@ -326,7 +369,7 @@ describe('goods on an invoice line', () => {
         const note = randomUUID();
         const entry = await entryBy(q, { type: 'credit_note', source: note, document: x.id, date: '2026-12-16', by: accountant.id, lines: [['4050', 100, 0], ['1100', 0, 100]] });
         await q(`insert into credit_notes (id, company_id, number, issue_date, invoice_id, client_details, issuer_details, reason, lines, net_minor, vat_minor, gross_minor, journal_entry_id, created_by)
-                 values ($1, $2, $3, '2026-12-16', $4, '{}', '{}', 'by hand', '[{"net":100,"sourceLine":0}]', 100, 0, 100, $5, $6)`, [note, A.companyId, `CN-2026-${++invNo}`, x.id, entry, accountant.id]);
+                 values ($1, $2, $3, '2026-12-16', $4, '{}', '{}', 'by hand', '[{"net":100,"sourceLine":0}]', 100, 0, 100, $5, $6)`, [note, A.companyId, `CN-2025-${++invNo}`, x.id, entry, accountant.id]);
         await q(`update invoices set credited_minor = credited_minor + 100 where id = $1`, [x.id]);
         await move(q, { by: accountant.id, kind: 'returned', doc: note, serial, qty: 1, place });
       });
@@ -372,6 +415,8 @@ describe('mileage on an invoice', () => {
     // Billing issues invoices but doesn't see the vehicles; the Viewer sees them and issues nothing.
     for (const who of [billing, viewer]) expect((await who.c.get(`${base}/invoices/trips-to-bill?client=${clientA}`)).status).toBe(403);
     expect((await bill([mileage([trips[0]])], {}, billing.c)).status).toBe(403);
+    // Refused before anything is looked up: a client that isn't there answers the same (review of 86, L4).
+    expect((await bill([mileage([trips[0]])], { clientId: 'nobody' }, billing.c)).status).toBe(403);
   });
 
   it('charges the trips’ kilometres at their rate, whatever the request says, and once', async () => {
@@ -416,6 +461,35 @@ describe('mileage on an invoice', () => {
     expect((await accountant.c.post(`${base}/invoices/${next.id}/credit-notes`, { date: '2026-12-16', reason: 'Cancelled', full: true })).status).toBe(201);
     expect((await accountant.c.get(`${base}/invoices/${next.id}`)).body).toMatchObject({ status: 'credited', mileage: [{ freed: true }] });
     expect((await bill([mileage([trips[0], trips[1]])])).status).toBe(201);
+  });
+
+  it('is not freed by a credit note that says more than it credits (review of 86, H1)', async () => {
+    const mine = await trip(100);
+    const billed = (await bill([mileage([mine], { vat: 'exempt' }), { description: 'Labour', quantity: 1, rate: 1_000_00, vat: 'exempt' }])).body;
+    const row = (await one<{ id: string }>(`select id from invoice_trips where trip_id = $1 and released_at is null`, [mine])).id;
+    const forge = (net: number, lines: unknown, free = true) => asApp(accountant.id, async (q) => {
+      const note = await noteBy(q, accountant.id, billed.id, net, lines);
+      if (free) await q(`update invoice_trips set released_at = now(), released_by = $2, credit_note_id = $3 where id = $1`, [row, accountant.id, note]);
+    });
+    // The reviewer's: one shilling credited, and lines that claim all 6,000.
+    expect((await forge(100, [{ net: 6_000_00, sourceLine: 0 }]))?.message).toMatch(/add up to what it credits/);
+    // The same made to add up: below nothing, nothing, a fraction, text, twice the line, a line that isn't there, no line.
+    expect((await forge(100, [{ net: 6_000_00, sourceLine: 0 }, { net: -5_999_00, sourceLine: 1 }]))?.message).toMatch(/credits an amount on a line/);
+    for (const l of [{ net: 0, sourceLine: 0 }, { net: 100.5, sourceLine: 0 }, { net: 'all', sourceLine: 0 }, { sourceLine: 0 }, { net: 100, sourceLine: -1 }, { net: 100, sourceLine: 'x' }, { net: 100 }]) {
+      expect((await forge(100, [l]))?.message, JSON.stringify(l)).toMatch(/credits an amount on a line/);
+    }
+    expect((await forge(100, { net: 100, sourceLine: 0 }))?.message).toMatch(/lines are a list/);
+    expect((await forge(1_500_00, [{ net: 1_500_00, sourceLine: 1 }], false))?.message).toMatch(/no more on a line/);
+    expect((await forge(100, [{ net: 100, sourceLine: 7 }], false))?.message).toMatch(/no more on a line/);
+    // Honest, and too little; honest in two notes, the second for more than is left; with no lines at all.
+    expect((await forge(100, [{ net: 100, sourceLine: 0 }]))?.message).toMatch(/credited in full/);
+    expect((await forge(100, []))?.message).toMatch(/credited in full/);
+    expect(await forge(100, [{ net: 100, sourceLine: 0 }], false)).toBeNull();
+    expect((await forge(6_000_00, [{ net: 6_000_00, sourceLine: 0 }]))?.message).toMatch(/no more on a line/);
+    expect((await one<{ released_at: string | null }>(`select released_at from invoice_trips where id = $1`, [row])).released_at).toBeNull();
+    expect((await bill([mileage([mine])])).body.error.code).toBe('TRIP_BILLED');
+    // The rest of the line, credited for real: freed.
+    expect(await forge(5_999_00, [{ net: 5_999_00, sourceLine: 0 }])).toBeNull();
   });
 
   it('holds all of it by SQL, as the app’s own role', async () => {
@@ -520,6 +594,19 @@ describe('an asset without a bill', () => {
     expect(conflictsOf(['assets:create', 'assets:approve']).map((c) => c.id)).toEqual(['add-own-assets']);
   });
 
+  it('is approved by someone who may approve assets and not add them, news and all (review of 86, M1)', async () => {
+    const approver = await member(A.companyId, 'approver@pengo.co.ke', 'Asset approver', ['assets:view', 'assets:approve']);
+    const id = (await accountant.c.post(URL(), { ...desk(), name: 'Projector' })).body.addition.id;
+    expect((await approver.c.post(URL(), desk())).status).toBe(403);
+    const ok = await approver.c.post(`${URL()}/${id}/decision`, { approve: true });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(await one(`select type, subject_id from activity_events where subject_id = $1`, [ok.body.asset.asset.id])).toEqual({ type: 'asset.added', subject_id: ok.body.asset.asset.id });
+    // Only that kind of news, and only for someone who adds or approves.
+    const news = (by: string, type: string) => asApp(by, (q) => q(`insert into activity_events (company_id, type, subject_type, subject_id, payload) values ($1, $2, 'asset', $3, '{}')`, [A.companyId, type, ok.body.asset.asset.id]));
+    expect((await news(approver.id, 'asset.depreciated'))?.code).toBe('42501');
+    expect((await news(viewer.id, 'asset.added'))?.code).toBe('42501');
+  });
+
   it('never at or under the small-items limit, in the future, or from an account that doesn’t pay', async () => {
     const code = async (patch: object, who: Client = A.c) => (await who.post(URL(), { ...desk(), ...patch })).body.error?.code;
     expect(await code({ cost: 5_000_00 })).toBe('SMALL_ITEM');
@@ -555,6 +642,8 @@ describe('an asset without a bill', () => {
   });
 
   it('holds all of it by SQL, as the app’s own role', async () => {
+    // The database's own clock says what today is (review of 86, L1).
+    const day = async (n: number) => (await one<{ d: string }>(`select ((now() at time zone 'UTC') + interval '3 hours')::date + $1::int || '' as d`, [n])).d;
     /** Ask as one person and approve as another, with the entry and the asset the forger wants. */
     const ask = (by: string, patch: Record<string, unknown> = {}) => {
       const id = randomUUID();
@@ -562,12 +651,14 @@ describe('an asset without a bill', () => {
       return { id, run: (q: Q) => q(`insert into asset_additions (id, company_id, kind, name, category_id, cost_minor, acquired_on, entry_date, money_account_id, reason, status, requested_by)
                                      values ($1, $2, $3, 'Forged', $4, $5, $6, $6, $7, 'by hand', $8, $9)`, [id, A.companyId, v.kind, cat, v.cost, v.date, v.money, v.status, v.by]) };
     };
-    const approve = async (q: Q, id: string, by: string, o: { asked: string; lines?: [string, number, number][]; assetCost?: number; origin?: string; noAsset?: string; date?: string }) => {
+    const approve = async (q: Q, id: string, by: string, o: { asked: string; lines?: [string, number, number][]; assetCost?: number; origin?: string; noAsset?: string; date?: string; asset?: Record<string, unknown> }) => {
       const entry = await entryBy(q, { type: 'asset', source: id, date: o.date ?? '2026-12-10', by: o.asked, ...(o.asked !== by ? { approvedBy: by } : {}), lines: o.lines ?? [['1510', 60_000_00, 0], ['1020', 0, 60_000_00]] });
       const asset = o.noAsset ?? randomUUID();
       if (!o.noAsset) {
-        await q(`insert into fixed_assets (id, company_id, tag, name, category_id, cost_minor, acquired_on, origin, journal_entry_id, created_by) values ($1, $2, $3, 'Forged', $4, $5, '2026-12-10', $6, $7, $8)`,
-          [asset, A.companyId, `F-${++invNo}`, cat, o.assetCost ?? 60_000_00, o.origin ?? 'paid', entry, by]);
+        await q(`insert into fixed_assets (id, company_id, tag, name, category_id, cost_minor, acquired_on, origin, journal_entry_id, created_by, serial_number, location, notes, condition, warranty_end)
+                 values ($1, $2, $3, $9, $4, $5, '2026-12-10', $6, $7, $8, $10, $11, $12, $13, $14)`,
+          [asset, A.companyId, `F-${++invNo}`, cat, o.assetCost ?? 60_000_00, o.origin ?? 'paid', entry, by, o.asset?.name ?? 'Forged',
+            o.asset?.serial ?? null, o.asset?.location ?? null, o.asset?.notes ?? null, o.asset?.condition ?? 'good', o.asset?.warranty ?? null]);
       }
       await q(`update asset_additions set status = 'approved', decided_by = $2, decided_at = now(), asset_id = $3, journal_entry_id = $4 where id = $1`, [id, by, asset, entry]);
     };
@@ -577,6 +668,9 @@ describe('an asset without a bill', () => {
     expect((await asApp(accountant.id, ask(accountant.id, { money: paystack }).run))?.code).toBe('23514');
     expect((await asApp(accountant.id, ask(accountant.id, { status: 'withdrawn' }).run))?.code).toBe('42501');
     expect((await asApp(viewer.id, ask(viewer.id).run))?.code).toBe('42501');
+
+    expect((await asApp(accountant.id, ask(accountant.id, { date: await day(1) }).run))?.message).toMatch(/on a day that has come/);
+    expect((await asApp(accountant.id, ask(accountant.id, { date: '2099-01-01' }).run))?.message).toMatch(/on a day that has come/);
 
     const mine = ask(partner.id);
     expect(await asApp(partner.id, mine.run)).toBeNull();
@@ -593,6 +687,16 @@ describe('an asset without a bill', () => {
     expect((await forged(A.userId, { date: '2026-11-10' }))?.code).toBe('P0003');
     expect((await forged(A.userId, { assetCost: 90_000_00 }))?.code).toBe('23514');
     expect((await forged(A.userId, { origin: 'owner' }))?.code).toBe('23514');
+    // Another asset than the one read: its name, or anything else that was (or wasn't) asked for (M2).
+    for (const asset of [{ name: 'Bicycle' }, { serial: 'X-1' }, { location: 'Home' }, { notes: 'For Ian' }, { condition: 'broken' }, { warranty: '2027-01-01' }]) {
+      expect((await forged(A.userId, { asset }))?.message, JSON.stringify(asset)).toMatch(/as it was asked for/);
+    }
+    // Turned down without a word (L2).
+    expect((await asApp(A.userId, (q) => q(`update asset_additions set status = 'declined', decided_by = $2, decided_at = now(), decision_note = ' ' where id = $1`, [mine.id, A.userId])))?.message).toMatch(/says why/);
+    // The limit went up after it was asked for (L3).
+    await pg.query(`insert into approval_limits (company_id, key, amount_minor) values ($1, 'asset_capitalisation', 7000000)`, [A.companyId]);
+    expect((await forged(A.userId))?.message).toMatch(/small item, not an asset/);
+    await pg.query(`delete from approval_limits where company_id = $1 and key = 'asset_capitalisation'`, [A.companyId]);
     const real = (await one<{ id: string }>(`select id from fixed_assets where origin = 'opening' limit 1`)).id;
     expect((await forged(A.userId, { noAsset: real }))?.code).toBe('23514');
     // An asset with no approval at all, and an opening one whose entry leaves out its depreciation.

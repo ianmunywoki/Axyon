@@ -10,6 +10,8 @@ export interface Account {
   statementLine: string;
   contra?: boolean;
   active?: boolean;
+  /** Set only for a money account: what it holds. An account without one is never checked for foreign amounts. */
+  currency?: string;
   /** Only meaningful under some reporting frameworks (e.g. IFRS 16 lease accounts). */
   frameworks?: ReportingFramework[];
 }
@@ -28,12 +30,19 @@ export interface Dimensions {
 
 export type DimensionKey = keyof Dimensions;
 
+/** The foreign amount a line moves, beside its KES: cents of that currency, on the line's own side. */
+export interface ForeignAmount {
+  currency: 'USD';
+  amount: Minor;
+}
+
 export interface LineInput {
   account: string;
   debit?: Minor;
   credit?: Minor;
   dimensions?: Dimensions;
   memo?: string;
+  fx?: ForeignAmount;
 }
 
 export type SourceType =
@@ -72,7 +81,7 @@ export type SourceType =
 export interface Source {
   type: SourceType;
   id: string;
-  /** For receipts and payments: the invoice or bill they settle. Drives cash-basis reporting. */
+  /** For receipts and payments: the invoice or bill they settle. For a refund: the credit note, invoice or bill it pays back. Drives cash-basis reporting. */
   documentId?: string;
 }
 
@@ -92,6 +101,7 @@ export interface PostedLine {
   credit: Minor;
   dimensions: Dimensions;
   memo?: string;
+  fx?: ForeignAmount;
 }
 
 export interface PostedEntry {

@@ -310,7 +310,7 @@ export function DecisionLine({ quotes, today, base, linked, onPick, canCreate, n
 
     // Titles: Lost from the left edge, Won to the right edge, Waiting centred over its zone
     // but kept clear of the other two. Each has a bracket over its zone's true extent.
-    const sub = (z: Zone) => (zones[z].length ? `KES ${wholeKes(sums[z])} · ${plural(zones[z].length, 'quote')}` : 'None yet');
+    const sub = (z: Zone) => (zones[z].length ? `KES\u00a0${wholeKes(sums[z])} · ${plural(zones[z].length, 'quote')}` : 'None yet');
     const tw = (z: Zone) => Math.max(textWidth(ZONE_NAME[z], 12, 600), textWidth(sub(z), 12));
     const lostR = span.lost.x0 + tw('lost');
     const wonL = span.won.x1 - tw('won');
@@ -385,7 +385,7 @@ export function DecisionLine({ quotes, today, base, linked, onPick, canCreate, n
       const widths = solveWidths(list.map((q) => q.gross), Math.min(availZ, Math.max(sums[z] * k, list.length * minW)), minW);
       y += 20 + NB + (z === 'waiting' && list.length ? 12 : 6) + 12;
       const head = `${ZONE_NAME[z]}`;
-      const rest = list.length ? ` · KES ${wholeKes(sums[z])} · ${plural(list.length, 'quote')}` : ' · none yet';
+      const rest = list.length ? ` · KES\u00a0${wholeKes(sums[z])} · ${plural(list.length, 'quote')}` : ' · none yet';
       const hot = zoneHover === z || (!hover && pickHere?.kind === 'zone' && pickHere.id === z);
       let cx = 0;
       return (
@@ -422,7 +422,7 @@ export function DecisionLine({ quotes, today, base, linked, onPick, canCreate, n
         <span className="dl-aside">
           {rate === null
             ? 'No quote has an answer yet'
-            : <>Won <b>KES {wholeKes(sums.won)}</b> of {wholeKes(decided)} decided · <b>{rateText}</b> by value</>}
+            : <>Won <b>KES&nbsp;{wholeKes(sums.won)}</b> of {wholeKes(decided)} decided · <b>{rateText}</b> by value</>}
         </span>
       ) : undefined}
       readout={readout}

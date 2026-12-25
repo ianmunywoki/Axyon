@@ -37,7 +37,7 @@ export default function PrintInvoice() {
         {...issuedAs(inv, company, look)}
         logoUrl={logoUrl}
         letterhead={inv.letterhead}
-        scale={1}
+        scale="fit"
         doc={{
           number: inv.number, issueDate: inv.issueDate, dueDate: inv.dueDate, termsDays: inv.termsDays, poNumber: inv.poNumber,
           client: inv.clientDetails, lines: inv.lines, net: inv.net, vat: inv.vat, gross: inv.gross, paid: inv.gross - inv.credited - inv.outstanding, credited: inv.credited,

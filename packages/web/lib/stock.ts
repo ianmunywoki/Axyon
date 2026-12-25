@@ -104,8 +104,12 @@ export const LOCATION_KINDS: Record<string, string> = { store: 'Store', shop: 'S
 
 /** A quantity as people write it: up to three decimal places, none when whole. */
 export const qty = (n: number) => n.toLocaleString('en-KE', { maximumFractionDigits: 3 });
-/** The number and the unit as typed: "12 ream", or just the number where the item has no unit. */
-export const qtyUnit = (n: number, unit: string | null | undefined) => (unit ? `${qty(n)} ${unit}` : qty(n));
+/** Things people count one by one. Units are typed freely; any other (kg, litres, a word of the company's own) stays as typed. */
+const COUNTED = new Set(['piece', 'card', 'ream', 'box', 'bag', 'sack', 'set', 'roll', 'pack', 'packet', 'carton', 'crate', 'bottle', 'unit', 'item', 'pair', 'sheet', 'drum', 'tin', 'bundle', 'licence', 'metre', 'litre', 'kilogram', 'gram', 'tonne']);
+/** The unit as said of this many: "piece" for 1, "pieces" for 12, "kg" for either. */
+export const unitFor = (n: number, unit: string) => (n !== 1 && COUNTED.has(unit.toLowerCase()) ? `${unit}${unit.toLowerCase() === 'box' ? 'es' : 's'}` : unit);
+/** The number and its unit: "1 piece", "12 pieces", "2.5 kg", or just the number where the item has no unit. */
+export const qtyUnit = (n: number, unit: string | null | undefined): string => (unit ? `${qty(n)} ${unitFor(n, unit)}` : qty(n));
 /** A quantity typed into a form: a number of zero or more with at most three decimal places, or null. */
 export function parseQuantity(text: string): number | null {
   const t = text.trim().replace(/,/g, '');

@@ -1,3 +1,4 @@
+import { anyProblem } from '@/components/PaymentSheet';
 import { describe, expect, it } from 'vitest';
 import { kes, likelyNext, suggest, whatWillHappen, type OpenInvoice } from '../lib/moneyIn';
 
@@ -85,19 +86,27 @@ describe('what will happen, before anything is saved', () => {
   it('says what arrives, what the client keeps as tax, and what is left', () => {
     expect(whatWillHappen(11_100_000, mfano, 'bank')).toEqual({
       ok: true, kind: 'full_less_wht', withheld: 500_000,
-      lines: ['KES 111,000 arrives in the bank.', 'KES 5,000 stays with the client as withholding tax until their certificate comes.', 'INV-2026-0041 is then paid in full.'],
+      lines: ['KES\u00a0111,000 arrives in the bank.', 'KES\u00a05,000 stays with the client as withholding tax until their certificate comes.', 'INV-2026-0041 is then paid in full.'],
     });
-    expect(whatWillHappen(2_000_000, jaribio, 'mpesa').lines).toEqual(['KES 20,000 arrives on M-Pesa.', 'INV-2026-0039 then still has KES 38,000 to pay.']);
-    expect(whatWillHappen(5_800_000, jaribio, 'wise').lines[0]).toBe('KES 58,000 arrives in Wise.');
+    expect(whatWillHappen(2_000_000, jaribio, 'mpesa').lines).toEqual(['KES\u00a020,000 arrives on M-Pesa.', 'INV-2026-0039 then still has KES\u00a038,000 to pay.']);
+    expect(whatWillHappen(5_800_000, jaribio, 'wise').lines[0]).toBe('KES\u00a058,000 arrives in Wise.');
   });
 
   it('refuses more than is owed, saying by how much', () => {
-    expect(whatWillHappen(12_000_000, mfano, 'bank')).toMatchObject({ ok: false, kind: 'overpayment', lines: ['This is KES 4,000 more than the KES 116,000 still owed on INV-2026-0041.'] });
+    expect(whatWillHappen(12_000_000, mfano, 'bank')).toMatchObject({ ok: false, kind: 'overpayment', lines: ['This is KES\u00a04,000 more than the KES\u00a0116,000 still owed on INV-2026-0041.'] });
   });
 
   it('writes shillings whole unless there are cents', () => {
-    expect(kes(11_100_000)).toBe('KES 111,000');
-    expect(kes(11_100_050)).toBe('KES 111,000.50');
-    expect(kes(-500)).toBe('−KES 5');
+    expect(kes(11_100_000)).toBe('KES\u00a0111,000');
+    expect(kes(11_100_050)).toBe('KES\u00a0111,000.50');
+    expect(kes(-500)).toBe('−KES\u00a05');
+  });
+});
+
+describe('the payment sheet’s own notice', () => {
+  it('shows only while a field has something wrong: not after typing in one, nor once it is put right', () => {
+    expect(anyProblem({})).toBe(false);
+    expect(anyProblem({ amount: undefined })).toBe(false);
+    expect(anyProblem({ amount: undefined, reference: 'Enter the M-Pesa code.' })).toBe(true);
   });
 });

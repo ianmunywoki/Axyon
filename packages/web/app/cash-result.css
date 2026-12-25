@@ -1,0 +1,23 @@
+/* Profit and loss on the cash basis: what the result leaves out (reports/profit-and-loss). */
+.cash-notice { font-size: 15px; line-height: 1.5; }
+.link-button { font: inherit; padding: 0; border: 0; background: none; color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.pl-line.pl-apart, button.pl-line.pl-open { font-size: 15px; }
+.pl-open svg { vertical-align: -3px; margin-left: -4px; transition: transform .15s; }
+.pl-open[aria-expanded='true'] svg { transform: rotate(90deg); }
+.pl-entries { padding: 0 0 8px 14px; }
+.pl-entries .pl-line > span:first-child { overflow-wrap: anywhere; }
+.pl-entries p { margin: 8px 4px; }
+@media (prefers-reduced-motion: reduce) { .pl-open svg { transition: none; } }
+/* The totals and the phone widths, as pull request 62 has them for every report. */
+.pl-line.grand { font-weight: 650; font-size: 16px; padding: 14px 4px; border-top: 1px solid var(--line-strong); border-bottom: 0; }
+.pl-line .num { white-space: nowrap; }
+.pl-line.pl-dates .num { white-space: normal; }
+@media (max-width: 720px) {
+  .pl-line { grid-template-columns: minmax(0, 1fr) 92px 92px; gap: 8px; font-size: 13px; }
+  .pl-line.grand { font-size: 14px; letter-spacing: -0.01em; }
+  .pl-entries { padding-left: 0; }
+  .pl-entries .pl-line { grid-template-columns: minmax(0, 1fr) auto; }
+  .pl-entries .pl-line > :last-child { display: none; }
+}
+/* On paper, the entries are always there. */
+@media print { .pl-entries[hidden] { display: block; } .pl-open svg { display: none; } }

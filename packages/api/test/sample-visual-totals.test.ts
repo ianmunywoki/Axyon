@@ -7,7 +7,7 @@ import { railSummary } from '@/lib/viz/closeRail';
 import { layoutFloatLine } from '@/lib/viz/floatLine';
 import { dealMatchesPick, layoutHorizon } from '@/lib/viz/horizon';
 import { kenyaDay, layoutWaitingLine } from '@/lib/viz/waitingLine';
-import { pgliteDatabase } from '../src/db.js';
+import { tickingDatabase } from './ticking-db.js';
 import { defaultDeps } from '../src/deps.js';
 import { SAMPLE_NAME, seedSample } from '../src/sample/company.js';
 import { actIn, type SeedContext } from '../src/sample/kit.js';
@@ -32,7 +32,7 @@ beforeAll(async () => {
   for (const m of migrations()) await pg.exec(m.sql);
   const { rows } = await pg.query<{ id: string }>(`insert into users (email, display_name) values ('owner@visuals.test', 'Sample Owner') returning id`);
   const owner = { id: rows[0]!.id, email: 'owner@visuals.test', name: 'Sample Owner' };
-  const deps = defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { onlinePayments: true });
+  const deps = defaultDeps(tickingDatabase(pg), new SecretBox(randomBytes(32)), { onlinePayments: true });
   await seedSample(pg, deps);
   const companyId = (await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME])).rows[0]!.id;
   ctx = { pg, deps, owner, today: TODAY, companyId };

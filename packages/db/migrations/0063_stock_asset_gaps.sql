@@ -16,6 +16,11 @@
 --    whole, with one branch added for these and an opening asset's entry held on every side. No other
 --    open part re-creates it.
 --
+-- After the review of pull request 86 (25 Dec 2026): a credit note's lines add up to what it credits
+-- (H1); whoever may approve assets may also write the news of one, activity_event_allowed (0058)
+-- re-created whole for it (M1); the register holds the asset that was approved, its name and details
+-- included (M2); what is printed under a line of goods is the line's own serial numbers and place (M3).
+--
 -- New tables, columns, triggers and functions otherwise: 0028, 0029 and 0029a are not edited. No
 -- temporary tables. Rollback: the code of before this migration can't sell stocked goods until the
 -- trigger stock_movements_with_lines is dropped (docs/DECISIONS.md).
@@ -42,6 +47,28 @@ language sql immutable set search_path = public, pg_temp as $$
            'description', e->'description', 'detail', e->'detail', 'quantity', e->'quantity', 'rate', e->'rate', 'net', e->'net', 'vat', e->'vat'))), '[]'::jsonb)
     from jsonb_array_elements(coalesce(p_lines, '[]'::jsonb)) e
 $$;
+
+/**
+ * The words printed under a line of goods are made from the line's own serial numbers and place, in one
+ * of the three ways a company can choose, or not at all (services/stock.ts, goodsDetail, makes them).
+ * They are all the client sees, so they say nothing the line, and through it the stock, doesn't.
+ */
+create or replace function goods_detail_agrees(p_line jsonb, p_place text) returns boolean
+language plpgsql immutable set search_path = public, pg_temp as $$
+declare
+  detail text := p_line->>'detail';
+  numbers text;
+  place text := 'From ' || p_place;
+begin
+  if not p_line ? 'detail' then
+    return true;
+  end if;
+  if jsonb_typeof(p_line->'serials') = 'array' and jsonb_array_length(p_line->'serials') > 0 then
+    numbers := 'Serial number' || case when jsonb_array_length(p_line->'serials') = 1 then '' else 's' end || ': '
+      || (select string_agg(s.serial, ', ' order by s.n) from jsonb_array_elements_text(p_line->'serials') with ordinality s(serial, n));
+  end if;
+  return coalesce(detail = any (array[numbers, place, numbers || E'\n' || place]), false);
+end $$;
 
 /**
  * One movement of a serial number at a time. 0028 checks after each movement that a serial number is
@@ -98,6 +125,11 @@ begin
                                 union all select item, serial, -1 from moved where serial is not null) x
                   group by item, serial having sum(n) <> 0)
       or exists (select 1 from line where serials is not null and jsonb_array_length(serials) <> quantity)
+      -- Review of pull request 86, M3: the place by its own name, and the printed words from the line's own goods.
+      or exists (select 1 from invoices i cross join lateral jsonb_array_elements(i.lines) l
+                   left join stock_locations p on p.id = journal_uuid(l->>'locationId') and p.company_id = i.company_id
+                  where i.id = inv_id and i.company_id = new.company_id
+                    and (l->>'location' is distinct from p.name or not goods_detail_agrees(l, p.name)))
     into wrong;
   if wrong then
     raise exception 'An invoice''s goods leave from the place, and with the serial numbers, its lines say' using errcode = '23514';
@@ -113,7 +145,7 @@ create constraint trigger stock_movements_with_lines after insert on stock_movem
   execute function check_invoice_goods();
 create constraint trigger invoices_with_goods after insert on invoices
   deferrable initially deferred for each row
-  when (not journal_writer_is_admin() and jsonb_path_exists(new.lines, '$[*] ? (exists (@.locationId) || exists (@.serials))'))
+  when (not journal_writer_is_admin() and jsonb_path_exists(new.lines, '$[*] ? (exists (@.locationId) || exists (@.serials) || exists (@.location) || exists (@.detail))'))
   execute function check_invoice_goods();
 
 /**
@@ -140,6 +172,76 @@ create constraint trigger stock_movements_with_return after insert on stock_move
   deferrable initially deferred for each row
   when (new.source_type = 'credit_note' and not journal_writer_is_admin())
   execute function check_goods_back();
+
+/**
+ * What a credit note's lines say is what it credits (review of pull request 86, H1). Each line names a
+ * line of the invoice and credits something on it; together they are the note's own amount before VAT,
+ * which its entry and its totals are held to (0005, 0029a). By SQL a note for one shilling said it
+ * credited a whole line, and freed the trips on it. Whatever reads `sourceLine` later leans on this.
+ * A note with no lines at all credits no line, and frees nothing.
+ */
+create or replace function guard_credit_note_lines() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if journal_writer_is_admin() then
+    return new;
+  end if;
+  if jsonb_typeof(new.lines) <> 'array' then
+    raise exception 'A credit note''s lines are a list' using errcode = '23514';
+  end if;
+  if jsonb_array_length(new.lines) = 0 then
+    return new;
+  end if;
+  -- Whole amounts above zero, on lines the invoice has. Checked before anything is added up.
+  if exists (select 1 from jsonb_array_elements(new.lines) l
+              where coalesce(l->>'net', '') !~ '^[1-9][0-9]{0,14}$' or coalesce(l->>'sourceLine', '') !~ '^(0|[1-9][0-9]{0,3})$') then
+    raise exception 'Each line of a credit note credits an amount on a line of its invoice' using errcode = '23514';
+  end if;
+  if (select sum((l->>'net')::bigint) from jsonb_array_elements(new.lines) l) <> new.net_minor then
+    raise exception 'A credit note''s lines add up to what it credits' using errcode = '23514';
+  end if;
+  -- On one line, this note and the ones before it: no more than the line was for.
+  if exists (
+       select 1
+         from (select (l->>'sourceLine')::int as line, sum((l->>'net')::bigint) as net from jsonb_array_elements(new.lines) l group by 1) n
+         join invoices i on i.id = new.invoice_id and i.company_id = new.company_id
+        where n.net + (select coalesce(sum((x->>'net')::bigint), 0) from credit_notes c, jsonb_array_elements(c.lines) x
+                        where c.company_id = new.company_id and c.invoice_id = new.invoice_id and x->>'sourceLine' = n.line::text)
+              > coalesce((i.lines->n.line->>'net')::bigint, 0)) then
+    raise exception 'A credit note credits no more on a line than the invoice charged for it' using errcode = '23514';
+  end if;
+  return new;
+end $$;
+
+-- Named to fire after 0058's credit_notes_guard, which answers first.
+create trigger credit_notes_lines_add_up before insert on credit_notes
+  for each row execute function guard_credit_note_lines();
+
+/**
+ * At commit: the serial numbers a credit note names came back with it, on goods the invoice line sold,
+ * and the words it prints are those numbers (M3, the other document). A number that comes back on a
+ * line this note doesn't credit is in the movements and not on the note, so this asks one way only.
+ */
+create or replace function check_credit_note_goods() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if exists (select 1 from jsonb_array_elements(new.lines) l where not goods_detail_agrees(l, null))
+     or exists (
+       select 1 from invoices i, jsonb_array_elements(new.lines) l,
+              jsonb_array_elements_text(case when jsonb_typeof(l->'serials') = 'array' then l->'serials' else '[]'::jsonb end) s(serial)
+        where i.id = new.invoice_id and i.company_id = new.company_id
+          and not exists (select 1 from stock_movements m
+                           where m.company_id = new.company_id and m.source_type = 'credit_note' and m.source_id = new.id and m.serial = s.serial
+                             and m.item_id = journal_uuid(i.lines->(l->>'sourceLine')::int->>'itemId'))) then
+    raise exception 'A credit note names the serial numbers that came back with it' using errcode = '23514';
+  end if;
+  return null;
+end $$;
+
+create constraint trigger credit_notes_with_goods after insert on credit_notes
+  deferrable initially deferred for each row
+  when (not journal_writer_is_admin() and jsonb_path_exists(new.lines, '$[*] ? (exists (@.serials) || exists (@.detail))'))
+  execute function check_credit_note_goods();
 
 -- ============================================================================================
 -- 2. Mileage on an invoice
@@ -334,6 +436,10 @@ begin
     if new.status <> 'pending' or new.requested_at is distinct from now() then
       raise exception 'An asset with no bill starts as waiting' using errcode = '42501';
     end if;
+    -- Today in Kenya, as the API has it. The day it was acquired is never after this one (the table's check).
+    if new.entry_date > ((now() at time zone 'UTC') + interval '3 hours')::date then
+      raise exception 'An asset goes into the books on a day that has come' using errcode = '23514';
+    end if;
     if new.cost_minor <= app_asset_threshold() then
       raise exception 'That costs no more than the small-items limit, so it is a small item, not an asset' using errcode = '23514';
     end if;
@@ -360,6 +466,13 @@ begin
   end if;
   if not app_can('assets', 'approve') or (old.requested_by = me and not app_is_company_owner()) then
     raise exception 'Someone else, allowed to approve assets, decides it' using errcode = '42501';
+  end if;
+  if new.status = 'declined' and length(btrim(coalesce(new.decision_note, ''))) < 3 then
+    raise exception 'Whoever turns it down says why' using errcode = '23514';
+  end if;
+  -- The limit may have been raised since it was asked for.
+  if new.status = 'approved' and old.cost_minor <= app_asset_threshold() then
+    raise exception 'That costs no more than the small-items limit, so it is a small item, not an asset' using errcode = '23514';
   end if;
   if new.status = 'approved' and not journal_entry_is_for(new.journal_entry_id, new.company_id, 'asset', new.id) then
     raise exception 'An asset is approved with the journal entry that records it, written now' using errcode = '23514';
@@ -398,7 +511,12 @@ begin
        select 1 from asset_additions a
         where a.company_id = new.company_id and a.asset_id = new.id and a.kind = new.origin and a.status = 'approved'
           and a.decided_by = new.created_by and a.decided_at = now() and a.journal_entry_id = new.journal_entry_id
-          and (a.cost_minor, a.residual_minor, a.acquired_on, a.category_id) = (new.cost_minor, new.residual_minor, new.acquired_on, new.category_id)) then
+          and (a.cost_minor, a.residual_minor, a.acquired_on, a.category_id) = (new.cost_minor, new.residual_minor, new.acquired_on, new.category_id)
+          -- What was read is what is registered (review of pull request 86, M2). A tag only where one was asked for.
+          and a.name = new.name and coalesce(a.details->>'tag', new.tag) = new.tag
+          and coalesce(a.details->>'condition', 'good') = new.condition
+          and (a.details->>'serialNumber', a.details->>'location', a.details->>'warrantyEnd', a.details->>'insuranceEnd', a.details->>'notes')
+              is not distinct from (new.serial_number, new.location, new.warranty_end::text, new.insurance_end::text, new.notes)) then
     raise exception 'An asset with no bill goes into the register with its approval, as it was asked for' using errcode = '23514';
   end if;
   return null;
@@ -408,6 +526,24 @@ create constraint trigger fixed_assets_with_addition after insert on fixed_asset
   deferrable initially deferred for each row
   when (new.origin in ('owner', 'paid') and not journal_writer_is_admin())
   execute function check_asset_addition();
+
+/**
+ * News on Home, by who may write each kind: 0058's list, whole, with one change. An asset is added by
+ * whoever may add one, or by whoever approves one that came with no bill, who may not hold both
+ * (review of pull request 86, M1).
+ */
+create or replace function activity_event_allowed(p_type text) returns boolean
+language plpgsql stable set search_path = public, pg_temp as $$
+begin
+  return case p_type
+    when 'invoice.issued' then app_can('invoices', 'create')
+    when 'payment.received' then app_can('payments', 'create')
+    when 'payment.reversed' then app_can('payments', 'edit')
+    when 'asset.added' then app_can('assets', 'create') or app_can('assets', 'approve')
+    when 'asset.depreciated' then app_can('assets', 'edit')
+    when 'asset.disposed' then app_can('assets', 'approve')
+    else false end;
+end $$;
 
 /**
  * `asset`: four things in the asset register (0029, 0063). As 0029a has it, whole, with:

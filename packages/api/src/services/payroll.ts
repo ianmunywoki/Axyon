@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   LedgerError, calculatePay, daysPaidInMonth, housingLevyReturnTotal, payrollDueDates, payrollEntry, payrollPaymentEntry, payrollRulesFor, proRate,
   type DaysPaid, type EmploymentType, type PayResult, type PayrollPaymentKind, type PayrollRulePack, type PayrollTotals,
+  csvText,
 } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
@@ -664,13 +665,6 @@ export async function getMyPayslip(sql: Sql, actor: Actor, lineId: string) {
 
 /* ---------------------------------------------------------------- returns */
 
-/** A CSV cell: quoted when needed, and never starting a formula in a spreadsheet. */
-export function csvCell(value: string | number | null | undefined): string {
-  let s = value === null || value === undefined ? '' : String(value);
-  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
-const csv = (rows: (string | number | null | undefined)[][]) => `${rows.map((r) => r.map(csvCell).join(',')).join('\r\n')}\r\n`;
 const money = (minor: number) => (minor / 100).toFixed(2);
 
 export const RETURN_KINDS = ['paye', 'shif', 'nssf', 'housing_levy'] as const;
@@ -752,7 +746,7 @@ export async function payrollReturn(sql: Sql, actor: Actor, runId: string, kind:
   }
   // Who took a file of everyone's pay and ID numbers, and when.
   await audit(sql, actor, 'payroll.return_exported', 'pay_run', runId, { period: r.period, kind, employees: lines.length });
-  return { filename: `${kind.replace('_', '-')}-return-${r.period}.csv`, csv: csv(rows), toVerify: true };
+  return { filename: `${kind.replace('_', '-')}-return-${r.period}.csv`, csv: csvText(rows, { upload: true }), toVerify: true };
 }
 
 /**

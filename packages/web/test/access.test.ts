@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SYSTEM_ROLES } from '../../api/src/services/permissions';
-import { describeRole, railItems, RESERVED_GRANTS, ROLE_SUMMARY, searchSources } from '@/lib/access';
+import { describeRole, guardedPages, PAGES, railItems, refusedPage, RESERVED_GRANTS, ROLE_SUMMARY, searchSources } from '@/lib/access';
 import { clientParam, rowsForClient } from '@/lib/clientFilter';
 import { currentTrail, resetTrail, visit } from '@/lib/trail';
 
@@ -23,7 +23,8 @@ describe('role words (Settings › People)', () => {
   it('says what Sales can and can’t do in plain words', () => {
     const d = describeRole(grants('Sales'));
     expect(d.all).toBe(false);
-    expect(d.can).toEqual(['See clients, their people and their files', 'Add clients and their people', 'See leads, deals and follow-ups', 'Add leads, deals and follow-ups', 'Move deals and turn leads into clients']);
+    expect(d.can).toEqual(['See clients, their people and their files', 'Add clients and their people', 'See leads, deals and follow-ups', 'Add leads, deals and follow-ups', 'Move deals and turn leads into clients',
+      'See the company library, and in one list every file on records they can see', 'Add files to the library']);
     expect(d.can.join(' ')).not.toMatch(/invoice|quote|payment|journal/i);
     expect(d.cannotSee).toEqual(expect.arrayContaining(['Sales', 'Money in', 'Spend', 'Payroll', 'People', 'Reports']));
   });
@@ -91,5 +92,33 @@ describe('a list filtered to one client', () => {
     const rows = [{ c: id }, { c: 'other' }, { c: null }];
     expect(rowsForClient(rows, id, (r) => r.c)).toEqual([{ c: id }]);
     expect(rowsForClient(rows, null, (r) => r.c)).toHaveLength(3);
+  });
+});
+
+describe('a page someone may not open', () => {
+  const nobody = () => false;
+  it('is named and explained at once, whatever its rule, and never with a program word', () => {
+    const quiet = ['myRecord'];
+    for (const key of guardedPages()) {
+      const r = refusedPage(PAGES[key].path, nobody, true);
+      if (quiet.includes(key)) expect(r).toBeNull();
+      else if (key === 'helpDesk') expect(r?.message).toBe('Your role does not show clients’ requests, and none is assigned to you.');
+      else expect(r?.message, key).toMatch(/^Your role can’t [a-z][^:_]+\. Ask your company admin if you need to\.$/);
+      expect(refusedPage(PAGES[key].path, () => true, true), key).toBeNull();
+    }
+  });
+  it('covers every form that makes something new', () => {
+    for (const path of ['/clients/new', '/invoices/new', '/quotes/new', '/projects/new', '/people/new', '/spend/suppliers/new', '/reports/journals/new', '/stock/items/new', '/spend/bills/new', '/spend/orders/new', '/money-in/statements/import']) {
+      expect(refusedPage(path, (p) => !/:(create|edit)$/.test(p), true)?.title, path).toBeTruthy();
+    }
+  });
+  it('says the company holds no goods, even to its owner, rather than blaming their role', () => {
+    const owner = (p: string) => !/^(inventory|purchasing):/.test(p);
+    for (const path of ['/stock', '/stock/items/new', '/stock/movements', '/spend/orders', '/spend/orders/new']) expect(refusedPage(path, owner, false)?.message, path).toMatch(/^This company doesn’t sell or hold goods/);
+  });
+  it('leaves pages open to all, records and people’s own pages alone', () => {
+    for (const path of ['', '/tasks', '/claims', '/people/me', '/clients/7c9e6679-7425-40de-944b-e07fc1f90ae7']) expect(refusedPage(path, nobody, true)).toBeNull();
+    expect(refusedPage('/people', (p) => p === 'people:me', true)).toBeNull();
+    expect(refusedPage('/people', nobody, true)?.title).toBe('Employees');
   });
 });

@@ -5,6 +5,8 @@ import type { Deps } from '../deps.js';
 import { NOT_BROUGHT_FORWARD } from './books.js';
 import type { Actor } from './permissions.js';
 import { crmFollowUpsDue } from './crm.js';
+import { lateRequests } from './desk-plans.js';
+import { recentEvents } from './events.js';
 import { rolesReviewDue } from './roles.js';
 import { limitChangesWaiting } from './limits.js';
 import { etimsAttention } from './etims.js';
@@ -12,7 +14,10 @@ import { purchasingWaiting } from './purchasing.js';
 import { countsWaiting } from './stock.js';
 import { readyDraftsSummary } from './recurring.js';
 import { assetAttention } from './assets.js';
+import { payoutAttention } from './settlements.js';
 import { unreadNotices } from './notices.js';
+import { waitingCount } from './inbox.js';
+import { askedAndParked } from './inbox-other.js';
 
 /**
  * Everything the Home page shows, in one request, cut to what this person may see.
@@ -185,7 +190,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     }
 
     // Cash ahead: today's balance plus invoices as they fall due. Overdue invoices are left out
-    // until paid; bills and payroll join once Axyon records them.
+    // until paid. Pay runs, payroll taxes and VAT are left out, and the page says so.
     const inflows = new Map<string, number>();
     for (const i of receivables?.invoices ?? []) if (i.daysToDue >= 0 && i.daysToDue <= 30) inflows.set(i.dueDate, (inflows.get(i.dueDate) ?? 0) + i.outstanding);
     // Bills going out on their due dates (overdue ones today), net of the withholding tax kept back.
@@ -250,16 +255,15 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     divisions = { month: thisMonth.slice(0, 7), total: divRows.reduce((t, r) => t + r.amount, 0), rows: divRows };
   }
 
-  const { rows: events } = await sql.query<{ type: string; payload: Record<string, unknown>; occurred_at: Date; subject_id: string }>(
-    `select type, payload, occurred_at, subject_id from activity_events order by occurred_at desc limit 8`,
-  );
-  const recent = events
-    .filter((e) => (e.type.startsWith('invoice.') || e.type.startsWith('payment.') ? canInvoices : true))
-    .map((e) => ({ type: e.type, at: new Date(e.occurred_at).toISOString(), subjectId: e.subject_id, ...e.payload }));
+  // Only news of areas this person may view, with only what the page draws (events.ts).
+  const recent = await recentEvents(sql, actor);
 
   // Follow-ups on leads and deals due today or earlier, for the person they belong to.
   const followUps = await crmFollowUpsDue(sql, actor, today);
   if (followUps) attention.push(followUps);
+  // Help desk requests past their target: all of them for whoever runs the desk, else one's own.
+  const late = await lateRequests(sql, actor);
+  if (late) attention.push(late);
 
   const setup = {
     logo: company.has_logo,
@@ -287,6 +291,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   // A change to an approval limit waiting for this person's co-signature.
   const limitChanges = await limitChangesWaiting(sql, actor);
   if (limitChanges > 0) attention.push({ kind: 'limit_change_waiting', tone: 'warning', count: limitChanges });
+  // Paystack: payments a client's bank disputes, payouts that wait for a person, and for the owner one recorded by hand that Paystack hasn't shown.
+  attention.push(...(await payoutAttention(sql, deps, actor)));
   // Invoices and credit notes that haven't reached KRA through eTIMS.
   attention.push(...(await etimsAttention(sql, deps, actor)));
   // Stock and purchase orders (0028), for a company that holds goods: what waits for this person, never their own.
@@ -322,9 +328,9 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
  * late or unexplained, then your own late work, then what waits for your decision, then what is coming.
  */
 export const ATTENTION_ORDER = [
-  'payments_review', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
+  'payment_disputed', 'arrivals_to_confirm', 'overdue', 'bills_due', 'requests_late', 'my_tasks', 'crm_followups',
   'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting', 'asset_additions_waiting',
-  'orders_to_approve', 'bills_to_match', 'stock_counts_waiting',
+  'orders_to_approve', 'bills_to_match', 'stock_counts_waiting', 'money_in_waiting_approval', 'payouts_to_approve', 'settlement_held', 'payout_unseen', 'money_parked',
   'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'depreciation_ready', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
 ] as const;
 
@@ -354,10 +360,17 @@ async function moduleAttention(sql: Sql, actor: Actor, today: string): Promise<R
     return { n: Number(rows[0]?.n ?? 0), v: Number(rows[0]?.v ?? 0) };
   };
 
-  // Online payments that arrived but didn't match (Money in).
+  // Money that arrived and waits for a person (To confirm).
   if (actor.can('payments', 'view')) {
-    const r = await one(`select count(*)::int as n, coalesce(sum(amount_minor), 0)::text as v from payment_attempts where status = 'needs_review'`, []);
-    if (r.n > 0) out.push({ kind: 'payments_review', tone: 'critical', count: r.n, amount: r.v });
+    const w = await waitingCount(sql);
+    if (w.count > 0) out.push({ kind: 'arrivals_to_confirm', tone: 'critical', count: w.count, amount: w.amount });
+  }
+
+  // Money in that somebody else asked about, and money parked for over a month.
+  if (actor.can('payments', 'approve') || actor.can('payments', 'create')) {
+    const w = await askedAndParked(sql, actor);
+    if (w.asks > 0) out.push({ kind: 'money_in_waiting_approval', tone: 'warning', count: w.asks, amount: w.asked });
+    if (w.parked > 0) out.push({ kind: 'money_parked', tone: 'warning', count: w.parked, amount: w.amount });
   }
 
   // Supplier bills due within a week, or overdue (Spend).

@@ -92,7 +92,7 @@ describe.skipIf(!RACE_PG_URL)('one serial number and one trip, two sessions at o
     return id;
   }
   const sell = async (c: pg.PoolClient, serial: string) => {
-    const id = await invoice(c, { quantity: 1, rate: 100, net: 100, itemId: laptop, locationId: place, serials: [serial] });
+    const id = await invoice(c, { quantity: 1, rate: 100, net: 100, itemId: laptop, locationId: place, location: 'Main store', serials: [serial] });
     await c.query(
       `insert into stock_movements (id, company_id, item_id, location_id, kind, quantity, value_minor, serial, source_type, source_id, moved_on, created_by)
        values ($1, $2, $3, $4, 'sold', -1, 0, $5, 'invoice', $6, '2026-12-09', $7)`, [randomUUID(), companyId, laptop, place, serial, id, owner]);
