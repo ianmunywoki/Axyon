@@ -70,8 +70,8 @@ export default function SignUpPage() {
     <AuthFrame>
       <form className="auth-form auth-form-long" onSubmit={onSubmit}>
         <div className="stack" style={{ gap: 'var(--space-1)' }}>
-          <h1 className="title">Start your trial</h1>
-          <p className="muted">One month free. No card needed.</p>
+          <h1 className="title">Create your company</h1>
+          <p className="muted">It takes a few minutes. No card needed.</p>
         </div>
         <ErrorNote message={error} />
         <div className="field">
@@ -87,7 +87,7 @@ export default function SignUpPage() {
           <select id="plan" name="plan" className="select" defaultValue="starter">
             {PLANS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
           </select>
-          <span className="hint">Prices aren’t published yet. You’ll see them before you’re asked to pay.</span>
+          <span className="hint">Prices aren’t published yet.</span>
         </div>
         <div className="field">
           <label htmlFor="ownerName">Your name</label>
