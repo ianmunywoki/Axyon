@@ -20,6 +20,7 @@ const askWords = (q: NonNullable<Item['ask']>) =>
       : `${(q.reasonWords ?? 'other money in').replace(/^./, (x) => x.toLowerCase())}, to ${q.account?.name} (${q.account?.code})`;
 const WHY: Record<NonNullable<Item['reason']>, string> = {
   duplicate_of: 'The same payment as', test_payment: 'A test. No money moved.', provider_says_not_paid: 'The money never came.', before_opening_date: 'Already in the opening balances.',
+  statement_withdrawn: 'The statement that showed it was withdrawn.', matched_elsewhere: 'Its statement line is matched to something else in the books.',
 };
 
 /**

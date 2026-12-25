@@ -7,7 +7,7 @@ import { lockedThrough } from './invoicing.js';
 import type { MoneyKind } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
 import { heldLines, letGo, lineStanding, makeWaiting, showAtBank } from './statement-payments.js';
-import { isUuid, optionalText } from './validate.js';
+import { isUuid, kenyaDate, optionalText } from './validate.js';
 
 // Matching a statement's lines to the books by hand (part G2-12; docs/DECISIONS.md, "Bank matching"). A
 // match says "this line is that payment". It posts nothing. A line is matched whole or not at all, both
@@ -85,7 +85,7 @@ function shape(actor: Actor, r: MoveRow): Move {
   if (r.arrival_id) {
     const sees = actor.can('payments', 'view');
     const names = [actor.can('clients', 'view') || actor.can('invoices', 'view') ? r.client : null, actor.can('invoices', 'view') ? r.invoices : null, r.receipt, r.reference];
-    return { ...base, what: base.waiting ? 'A payment waiting in To confirm' : 'A payment received', detail: sees ? names.filter(Boolean).join(' · ') || null : null, href: sees && r.receipt_id ? `/money-in/${r.receipt_id}` : sees && base.waiting ? '/money-in' : null };
+    return { ...base, what: base.waiting ? 'A payment waiting to be confirmed' : 'A payment received', detail: sees ? names.filter(Boolean).join(' · ') || null : null, href: sees && r.receipt_id ? `/money-in/${r.receipt_id}` : sees && base.waiting ? '/money-in' : null };
   }
   const reads = READS[r.type];
   const sees = reads ? actor.can(...reads) : false;
@@ -119,7 +119,7 @@ const stillWaits = (l: LineRow) => l.door === 'arrived' && l.arrival_state === '
  * One account's lines and what answers for them: what is still to explain, what waits in To confirm, and
  * the matches people made.
  */
-export async function accountMatching(sql: Sql, actor: Actor, accountId: string) {
+export async function accountMatching(sql: Sql, deps: Deps, actor: Actor, accountId: string) {
   assertSees(actor);
   const account = await accountFor(sql, accountId);
   const { rows: counts } = await sql.query<{ open_in: number; open_out: number; waiting: number; answered: number; first: string | null; last: string | null; out_minor: string; in_minor: string }>(
@@ -136,12 +136,12 @@ export async function accountMatching(sql: Sql, actor: Actor, accountId: string)
     `select h.id, to_json(h.made_at)#>>'{}' as at, u.display_name as by, h.note, array(select x.statement_line_id::text from statement_match_lines x where x.match_id = h.id) as lines,
             (select jsonb_agg(jsonb_build_object('a', m.arrival_id, 'e', m.journal_entry_id, 'n', m.line_no)) from statement_match_moves m where m.match_id = h.id) as moves
        from statement_matches h left join users u on u.id = h.made_by where h.money_account_id = $1::uuid and h.door = 'person' and h.ended_at is null order by h.made_at desc, h.id limit 100`, [account.id]);
+  const { rows: made } = await sql.query<{ n: number }>(`select count(*)::int as n from statement_matches where money_account_id = $1::uuid and door = 'person' and ended_at is null`, [account.id]);
   const lineOf = new Map((await linesById(sql, matches.flatMap((m) => m.lines))).map((l) => [l.id, l]));
   const moveOf = new Map((await movesById(sql, actor, matches.flatMap((m) => m.moves.map((x) => ({ arrivalId: x.a, entryId: x.e, lineNo: x.n }))))).map((m) => [m.key, m]));
-  const today = await lockedThrough(sql);
   return {
     account: { id: account.id, name: account.name, kind: account.kind, lastFour: account.last_four, archived: account.archived },
-    canMatch: actor.can('banking', 'edit'), seesPayments: actor.can('payments', 'view'), lockedThrough: today,
+    canMatch: actor.can('banking', 'edit'), seesPayments: actor.can('payments', 'view'), asOf: kenyaDate(deps.now()), matchCount: made[0]!.n,
     counts: { openIn: c.open_in, openOut: c.open_out, inAmount: Number(c.in_minor), outAmount: Number(c.out_minor), waiting: c.waiting, answered: c.answered }, from: c.first, to: c.last,
     open: open.map((l) => ({ ...lineView(l), held: Number(l.amount) > 0 ? held.get(l.id) ?? null : null })),
     waiting: waiting.map((l) => ({ ...lineView(l), arrivalId: l.arrival_id!, asked: l.arrival_state === 'awaiting_approval' })),
@@ -239,7 +239,7 @@ async function work(sql: Sql, actor: Actor, a: Asked, lock: boolean): Promise<Wo
   const apart = Math.max(...lines.flatMap((l) => moves.map((m) => Math.abs(Date.parse(l.day) - Date.parse(m.day)) / 86_400_000)));
   const across = locked !== null && lines.some((l) => moves.some((m) => (l.day <= locked) !== (m.day <= locked)));
   const words = [`${plural(lines.length, 'line')} of ${kes(bank)} ${bank > 0 ? 'in' : 'out'}, and ${moves.length === 1 ? shape(actor, moves[0]!).what.toLowerCase() : `${moves.length} things in your books`}, are the same money.`];
-  if (lines.some(stillWaits)) words.push(`${lines.filter(stillWaits).length === 1 ? 'Its payment leaves' : 'Their payments leave'} To confirm, because the money is in your books already.`);
+  if (lines.some(stillWaits)) words.push(`${lines.filter(stillWaits).length === 1 ? 'Its payment leaves' : 'Their payments leave'} the payments to check, because the money is in your books already.`);
   words.push('Nothing is posted.');
   if (apart > FAR_DAYS) words.push(`They are ${Math.round(apart)} days apart, so say why they are the same.`);
   else if (across) words.push(`The books were locked at ${day(locked!)}, between the two days, so say why they are the same.`);
@@ -310,20 +310,20 @@ export async function endMatch(sql: Sql, actor: Actor, matchId: string, input: {
     `select h.door, h.ended_at is not null as over, array(select l.statement_line_id::text from statement_match_lines l where l.match_id = h.id) as lines from statement_matches h where h.id = $1::uuid for update of h`, [matchId]);
   if (!rows[0]) throw notFound('That match');
   if (rows[0].over) throw conflict('MATCH_OVER', 'That match has ended already.');
-  if (rows[0].door === 'arrived') throw conflict('PAYMENT_WAITS', 'This line is a payment waiting in To confirm. Match the line to what it is instead, or confirm the payment there.');
+  if (rows[0].door === 'arrived') throw conflict('PAYMENT_WAITS', 'This line is a payment waiting to be confirmed. Match the line to what it is instead, or confirm the payment under Payments to check.');
   await endOne(sql, matchId, reason);
   await audit(sql, actor, 'statement.match_ended', 'statement_match', matchId, { lines: rows[0].lines, reason });
   return { matchId, lines: rows[0].lines };
 }
 
-/** "It's none of these": the money is not what the books hold already, so it waits in To confirm, and can be recorded there. */
+/** "It's none of these": the money is not what the books hold already, so it waits to be confirmed, and can be recorded there. */
 export async function noneOfThese(sql: Sql, deps: Deps, actor: Actor, lineId: string) {
   assertMatches(actor);
   if (!isUuid(lineId)) throw notFound('That line');
   await lockCompany(sql, actor.companyId);
   const [l] = await linesById(sql, [lineId]);
   if (!l) throw notFound('That line');
-  if (Number(l.amount) < 0) throw unprocessable('MONEY_OUT', 'Only money in waits in To confirm.');
+  if (Number(l.amount) < 0) throw unprocessable('MONEY_OUT', 'Only money in waits to be confirmed.');
   if (stillWaits(l)) {
     if (!l.cleared) await sql.query(`update statement_matches set cleared_by = $2::uuid, cleared_at = now() where id = $1::uuid`, [l.match_id, actor.userId]);
     await audit(sql, actor, 'statement.none_of_these', 'statement_line', l.id, { arrival: l.arrival_id });

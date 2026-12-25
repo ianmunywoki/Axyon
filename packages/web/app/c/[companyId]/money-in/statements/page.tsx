@@ -16,7 +16,7 @@ import { type Linked, type Pick, useLinked } from '@/lib/linked';
 import { formatDate } from '@/lib/money';
 import { amt } from '@/lib/periods';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
-import type { StatementsList } from '@/lib/statements';
+import { accountName, type StatementsList } from '@/lib/statements';
 import { useApi } from '@/lib/useApi';
 import { plural } from '@/lib/viz/format';
 import { usePickFilter } from '@/lib/viz/pick';
@@ -38,7 +38,7 @@ const matches = (p: Pick, r: Row) => (p.kind === 'statement' ? r.id === p.id : p
 /**
  * Statements (Gate 2, G2-10): which days of each bank and M-Pesa account Axyon has seen, and every
  * statement brought in, each opening with the balance the one before it closed on. Nothing here is
- * in the books: matching lines to payments comes next.
+ * in the books: each account's lines are matched to them on a page of its own.
  */
 export default function StatementsPage() {
   const { companyId } = useParams<{ companyId: string }>();
@@ -79,6 +79,19 @@ export default function StatementsPage() {
         </div>
       )}
       {list && covered.length > 0 && <StatementChain list={list} linked={linked} onPick={linked.setPick} href={(id) => `${base}/${id}`} {...(mayImport ? { importHref: (id: string) => `${base}/import?account=${id}` } : {})} />}
+      {list && covered.length > 0 && (
+        <section className="stack" style={{ gap: 12 }} aria-labelledby="explain-h">
+          <h2 className="heading" id="explain-h">Matched to your books</h2>
+          <ul className="st-accounts">
+            {covered.map((a) => (
+              <li key={a.id}>
+                <span><b>{accountName(a)}</b> <span className="muted">{a.toExplain ? `${plural(a.toExplain, 'line')} still to explain` : 'Every line is accounted for'}</span></span>
+                <Link className="btn btn-sm" href={`${base}/match/${a.id}`} aria-label={`Open the lines of ${a.name}`}>Open lines</Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {list && rows && rows.length > 0 && <Imports list={list} rows={rows} linked={linked} base={base} />}
     </main>
   );

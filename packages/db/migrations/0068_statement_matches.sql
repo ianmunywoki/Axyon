@@ -522,11 +522,11 @@ begin
     raise exception 'Axyon: a payment from a statement has its line behind it' using errcode = 'P0036';
   end if;
   if live and (a.state = 'reversed' or (a.state = 'set_aside' and a.set_aside_reason not in ('duplicate_of', 'before_opening_date'))) then
-    raise exception 'Axyon: the bank shows this payment. End its match first' using errcode = 'P0036';
+    raise exception 'Axyon: the bank shows this payment. End its match first' using errcode = 'P0036', constraint = 'entry_matched';
   end if;
   if live and tg_table_name = 'arrivals' and tg_op = 'UPDATE' then
     if old.amount_minor <> new.amount_minor then
-      raise exception 'Axyon: the bank shows this payment. End its match first' using errcode = 'P0036';
+      raise exception 'Axyon: the bank shows this payment. End its match first' using errcode = 'P0036', constraint = 'entry_matched';
     end if;
   end if;
   select count(*) into n from statement_match_moves m join arrivals f on f.id = m.arrival_id and f.company_id = m.company_id

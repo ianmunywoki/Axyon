@@ -198,6 +198,7 @@ export async function reopenArrival(sql: Sql, deps: Deps, actor: Actor, id: stri
   if (!a) throw notFound('Payment');
   if (a.state !== 'set_aside') throw conflict('NOT_SET_ASIDE', 'This payment isn’t set aside, so there is nothing to open again.');
   if (a.why === 'test_payment') throw conflict('TEST_PAYMENT', 'This was a test payment. No money moved, so there is nothing to record.');
+  if (a.why === 'statement_withdrawn' || a.why === 'matched_elsewhere') throw conflict('LINE_GONE', a.why === 'statement_withdrawn' ? 'The statement that showed this payment was withdrawn. If another one shows it, it waits here again by itself.' : 'The statement line that showed this payment is matched to something else in your books. End that match, under Statements, and it waits here again.');
   if (a.twin_waits) throw conflict('TWIN_WAITING', 'The payment this one was taken for is waiting to be confirmed itself. Decide that one first.');
   if (a.paid_out) throw conflict('PAID_OUT', 'Paystack paid out the payment this one was taken for on this one’s word, so the two stay one payment.');
   await sql.query(`insert into arrival_decisions (company_id, arrival_id, kind, about, words, decided_by) values ($1::uuid, $2::uuid, 'reopened', $3::uuid, $4, $5::uuid)`, [actor.companyId, id, a.decision, reason, actor.userId]);
@@ -222,7 +223,7 @@ export async function listDecided(sql: Sql, actor: Actor, state: unknown) {
             (select i.number from jsonb_array_elements(q.plan) p join invoices i on i.id = (p->>'invoice')::uuid limit 1) as invoice, (select p->>'amount' from jsonb_array_elements(q.plan) p where p->>'kind' = 'charge' limit 1) as charge,
             (select coalesce('Credit for ' || k.name, case l.kind when 'transfer' then 'Transfer from ' || x.name else x.name end) from arrival_allocations l left join client_credits g on g.id = l.credit_id left join clients k on k.id = g.client_id
                left join accounts x on x.code = l.account_code where l.arrival_id = a.id and l.reversed_at is null order by l.created_at, l.id limit 1) as became,
-            arrival_paid_out(a.id, a.company_id) as paid_out, a.set_aside_reason is distinct from 'test_payment' as can_reopen
+            arrival_paid_out(a.id, a.company_id) as paid_out, coalesce(a.set_aside_reason, '') not in ('test_payment', 'statement_withdrawn', 'matched_elsewhere') as can_reopen
        from arrivals a join money_accounts m on m.id = a.money_account_id
        left join lateral (select * from open_ask(a.id, a.company_id) x where x.id is not null) q on true
        left join lateral (select * from arrival_decisions x where x.arrival_id = a.id and x.kind <> 'asked' order by x.seq desc limit 1) d on true

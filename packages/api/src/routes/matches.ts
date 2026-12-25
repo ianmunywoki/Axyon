@@ -25,7 +25,7 @@ export function registerMatchRoutes(app: FastifyInstance, deps: Deps, inCompany:
     }
   }
 
-  app.get(`${base}/money-accounts/:accountId/matching`, async (req) => inCompany(req, (sql, actor) => accountMatching(sql, actor, param(req, 'accountId'))));
+  app.get(`${base}/money-accounts/:accountId/matching`, async (req) => inCompany(req, (sql, actor) => accountMatching(sql, deps, actor, param(req, 'accountId'))));
   app.get(`${base}/statement-lines/:lineId/choices`, async (req) => inCompany(req, (sql, actor) => lineChoices(sql, actor, param(req, 'lineId'))));
   app.post(`${base}/statement-lines/:lineId/none-of-these`, async (req) => again(() => inCompany(req, (sql, actor) => noneOfThese(sql, deps, actor, param(req, 'lineId')))));
   app.post(`${base}/statement-matches/plan`, async (req) => inCompany(req, (sql, actor) => planMatch(sql, actor, body(req))));
