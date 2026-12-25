@@ -7,6 +7,7 @@ import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { PaymentSheet, usePaystackOn, type SheetInvoice } from '@/components/PaymentSheet';
 import { PaystackLine } from '@/components/PaystackLine';
+import { Refunds } from '@/components/Refunds';
 import { DecidedPayments } from '@/components/DecidedPayments';
 import { SalesTabs } from '@/components/SalesTabs';
 import { useCompany } from '@/components/Shell';
@@ -74,6 +75,7 @@ function MoneyIn() {
     return { ...loadedList, items, total: items.length, truncated: false, last30 };
   }, [loadedList, clientFilter.clientId, clientFilter.rows]);
   const clientTotal = (list?.items ?? []).filter((r) => !r.reversed).reduce((t, r) => t + r.amount, 0);
+  const clientBack = (list?.givenBack.items ?? []).filter((r) => r.clientId === clientFilter.clientId).reduce((t, r) => t + r.amount, 0);
   const { data: unpaid, error: unpaidError, reload: reloadUnpaid } = useApi<InvoiceSummary[]>(can('invoices:view') ? `/v1/companies/${companyId}/invoices?status=open&limit=5000` : null);
   const { data: totals, reload: reloadTotals } = useApi<InvoicesTotals>(can('invoices:view') ? `/v1/companies/${companyId}/invoices/summary` : null);
   const paystack = usePaystackOn(companyId, canRecord);
@@ -112,10 +114,11 @@ function MoneyIn() {
       <ClientFilterChip filter={clientFilter} />
       <p className="lead">
         {list && clientFilter.clientId ? (
-          <><b className="figure" style={{ color: 'var(--ink)' }}>{kes(clientTotal)}</b> received from {clientFilter.name ?? 'this client'}{loadedList?.truncated ? ' in the newest payments' : ''}.</>
+          <><b className="figure" style={{ color: 'var(--ink)' }}>{kes(clientTotal)}</b> received from {clientFilter.name ?? 'this client'}{loadedList?.truncated ? ' in the newest payments' : ''}.{clientBack > 0 && <> <b className="figure" style={{ color: 'var(--ink)' }}>{kes(clientBack)}</b> was paid back to them.</>}</>
         ) : list ? (
           <>
             <b className="figure" style={{ color: 'var(--ink)' }}>{kes(list.last30)}</b> came in over the last 30 days.
+            {list.givenBack.last30 > 0 && <> <b className="figure" style={{ color: 'var(--ink)' }}>{kes(list.givenBack.last30)}</b> was given back to clients.</>}
             {totals && (totals.owed > 0 ? (
               <> <b className="figure" style={{ color: 'var(--ink)' }}>{kes(totals.owed)}</b> is still to come{totals.overdue > 0 ? <>, and <b className="figure" style={{ color: 'var(--critical)' }}>{kes(totals.overdue)}</b> of it is late.</> : '.'}</>
             ) : ' Nothing is waiting to be paid.')}
@@ -195,6 +198,7 @@ function MoneyIn() {
       )}
 
       {!clientFilter.clientId && <DecidedPayments companyId={companyId} onChanged={recorded} />}
+      {!clientFilter.clientId && <Refunds onChanged={recorded} />}
 
       {list && <Arrivals list={list} linked={linked} onPick={linked.setPick} receiptHref={(id) => `${base}/money-in/${id}`} />}
 

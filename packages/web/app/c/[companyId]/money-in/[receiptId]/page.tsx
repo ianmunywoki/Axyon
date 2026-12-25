@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
 import { UndoDialog } from '@/components/ArrivalDialogs';
 import { BackLink } from '@/components/Connected';
+import { TakeBackDialog } from '@/components/CreditDialogs';
 import { ErrorNote } from '@/components/ErrorNote';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
 import { useCompany } from '@/components/Shell';
@@ -29,6 +30,7 @@ export default function ReceiptPage() {
   const { data: r, error, setData, reload } = useApi<ReceiptDetail>(`/v1/companies/${companyId}/receipts/${receiptId}`);
   const [reversing, setReversing] = useState(false);
   const [undoing, setUndoing] = useState(false);
+  const [takingBack, setTakingBack] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const base = `/c/${companyId}`;
 
@@ -44,8 +46,8 @@ export default function ReceiptPage() {
           <div className="row" style={{ flexWrap: 'wrap' }}>
             <h1 className="title" style={{ fontSize: 26, lineHeight: '32px' }}>{r.number ?? 'Payment'}</h1>
             {r.reversed
-              ? <span className="chip tone-critical"><span className="dot" aria-hidden />Reversed</span>
-              : <span className="chip tone-success"><span className="dot" aria-hidden />Received</span>}
+              ? <span className="chip tone-critical"><span className="dot" aria-hidden />{r.channel === 'credit' ? 'Taken back' : 'Reversed'}</span>
+              : <span className="chip tone-success"><span className="dot" aria-hidden />{r.channel === 'credit' ? 'From credit' : 'Received'}</span>}
           </div>
           <p className="muted">
             {formatDate(r.date)} · {r.client} · for <Link className="mono" href={`${base}/invoices/${r.invoice.id}`}>{r.invoice.number}</Link>
@@ -61,7 +63,7 @@ export default function ReceiptPage() {
 
         <section className="card stack" style={{ gap: 14 }}>
           <div>
-            <div className="small muted">Received</div>
+            <div className="small muted">{r.channel === 'credit' ? 'Credit used' : 'Received'}</div>
             <div className="big-figure" style={r.reversed ? { textDecoration: 'line-through', color: 'var(--ink-muted)' } : undefined}>
               <span className="cur">KES</span>{kes(r.amount).replace(/KES\s/, '')}
             </div>
@@ -94,14 +96,20 @@ export default function ReceiptPage() {
                 <Undo2 size={16} aria-hidden /> Reverse this payment
               </button>
             )}
+            {r.takeBack && (
+              <button className="btn btn-ghost" onClick={() => setTakingBack(true)}>
+                <Undo2 size={16} aria-hidden /> Take this back
+              </button>
+            )}
             {r.canReverse && r.undo && (
               <button className="btn btn-ghost" onClick={() => setUndoing(true)}>
                 <Undo2 size={16} aria-hidden /> Undo this payment
               </button>
             )}
           </div>
+          {r.takeBack && <p className="small muted">No money came in with this: it was counted when the client paid it.</p>}
           {r.canReverse && r.undo && <p className="small muted">Undo puts the whole payment back, with everything it was put against.</p>}
-          {r.canReverse && !r.undo && !r.reversible.ok && !r.reversed && <p className="small muted">{r.reversible.why}</p>}
+          {r.canReverse && !r.undo && !r.takeBack && !r.reversible.ok && !r.reversed && <p className="small muted">{r.reversible.why}</p>}
         </section>
       </div>
 
@@ -126,6 +134,8 @@ export default function ReceiptPage() {
           }}
         />
       )}
+
+      {takingBack && <TakeBackDialog companyId={companyId} use={{ receiptId: r.id, amount: r.amount, invoice: r.invoice.number, date: r.date }} onClose={() => setTakingBack(false)} onDone={(words) => { setTakingBack(false); setNotice(words); reload(); }} />}
 
       {reversing && (
         <ReverseDialog

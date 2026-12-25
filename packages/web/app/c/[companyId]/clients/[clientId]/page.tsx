@@ -9,6 +9,7 @@ import { ClientPeople } from '@/components/ClientPeople';
 import { BackLink, LinkedCard, LinkedRow } from '@/components/Connected';
 import { ErrorNote } from '@/components/ErrorNote';
 import { RecordFiles } from '@/components/RecordFiles';
+import { ClientCredit } from '@/components/Refunds';
 import { useCompany } from '@/components/Shell';
 import { canOpen } from '@/lib/access';
 import { api, type ClientDetail } from '@/lib/api';
@@ -128,6 +129,8 @@ function ClientView() {
       <ErrorNote message={people.error} />
       {!people.error && <ClientPeople companyId={companyId} clientId={c.id} clientName={c.name} list={people.data} onChange={() => { people.reload(); reload(); }} />}
 
+      <ClientCredit clientId={c.id} onChanged={() => { reload(); linked.reload(); }} />
+
       <RecordFiles companyId={companyId} on="client" id={c.id} />
 
       <ErrorNote message={linked.error} />
@@ -246,8 +249,8 @@ function ClientLinks({ c, clientId, name, base }: { c: ClientConnections; client
             more={more('moneyIn', '/money-in', `All ${plural(c.payments.count, 'payment')}`, c.payments.count)}
           >
             {c.payments.items.map((p) => (
-              <LinkedRow key={p.id} href={`${base}/money-in/${p.id}`} title={`${CHANNELS[p.channel as keyof typeof CHANNELS] ?? p.channel} · ${formatDate(p.date)}`}
-                meta={<>For <span className="mono">{p.invoiceNumber}</span>{p.number && <> · receipt <span className="mono">{p.number}</span></>}</>} right={kes(p.amount)} />
+              <LinkedRow key={p.id} href={p.invoiceId ? `${base}/money-in/${p.id}` : null} title={`${CHANNELS[p.channel as keyof typeof CHANNELS] ?? p.channel} · ${formatDate(p.date)}`}
+                meta={!p.invoiceId ? 'Kept as their credit' : <>For <span className="mono">{p.invoiceNumber}</span>{p.number && <> · receipt <span className="mono">{p.number}</span></>}</>} right={kes(p.amount)} />
             ))}
           </LinkedCard>
         )}
