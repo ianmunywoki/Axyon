@@ -1,0 +1,33 @@
+/* Settings › AI agents. */
+
+.agent-list { list-style: none; margin: 0; padding: 4px 22px; display: grid; }
+.agent-list > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 20px; align-items: start; padding: 18px 0; border-top: 1px solid var(--line); }
+.agent-list > li:first-child { border-top: 0; }
+.agent-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.agent-says { margin: 6px 0 0; font-size: 14px; line-height: 21px; color: var(--ink-soft); overflow-wrap: anywhere; }
+.agent-meta { margin: 6px 0 0; font-size: 12px; line-height: 17px; color: var(--ink-muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.agent-meta.is-stopped { color: var(--critical); }
+
+.agent-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.agent-form fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+.agent-form legend { padding: 0; margin: 0 0 8px; font-size: 15px; line-height: 22px; font-weight: 600; }
+.agent-area { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 2px 12px; padding: 12px 0; border-top: 1px solid var(--line); cursor: pointer; }
+.agent-area:first-of-type { border-top: 0; }
+.agent-area input { margin: 3px 0 0; width: 16px; height: 16px; }
+.agent-area span { font-size: 14px; line-height: 21px; }
+.agent-area small { grid-column: 2; font-size: 13px; line-height: 19px; color: var(--ink-muted); }
+
+/* The one time a token can be seen. */
+.agent-token { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.agent-token code { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; user-select: all; }
+
+.agent-log { list-style: none; margin: 0; padding: 0; display: grid; }
+.agent-log li { display: grid; grid-template-columns: 128px minmax(0, 1fr) auto; gap: 2px 16px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 20px; }
+.agent-log li:first-child { border-top: 0; }
+.agent-log time { color: var(--ink-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.agent-log .agent-from { color: var(--ink-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 720px) {
+  .agent-list { padding: 2px 16px; }
+  .agent-list > li, .agent-token, .agent-log li { grid-template-columns: minmax(0, 1fr); }
+}

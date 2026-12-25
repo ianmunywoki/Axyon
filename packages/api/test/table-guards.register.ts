@@ -518,6 +518,9 @@ const bytes = (n: number) => `\\x${'00'.repeat(n)}`;
 export const ROWS: Record<string, Make> = {
   approval_limit_changes: ({ company, owner }) => ({ company_id: company, key: 'journal', from_minor: 0, to_minor: 100, reason: 'For the probe', proposed_by: owner }),
   automation_settings: ({ company, owner }) => ({ company_id: company, all_paused: false, changed_by: owner, changed_at: at }),
+  agent_settings: ({ company, owner }) => ({ company_id: company, all_stopped: false, changed_by: owner, changed_at: at }),
+  agents: ({ company, owner }) => ({ company_id: company, user_id: id, role_id: id, name: 'Probe', status: 'off', set_up_by: owner, rows_per_day: 100, created_at: at, made_in: '1' }),
+  api_tokens: ({ company, owner }) => ({ company_id: company, agent_id: id, name: 'Probe', token_hash: `\\x${'ab'.repeat(32)}`, prefix: 'axy_abcd', scopes: ['read:clients'], expires_at: at, created_by: owner, created_at: at }),
   approval_limits: ({ company }) => ({ company_id: company, key: 'journal', amount_minor: 100 }),
   asset_disposals: ({ company, owner }) => ({ company_id: company, asset_id: id, kind: 'write_off', disposal_date: '2026-12-01', proceeds_minor: 0, vat_code: 'exempt', reason: 'For the probe', requested_by: owner }),
   capitalised_bill_lines: ({ company, owner }) => ({ company_id: company, bill_id: id, line_no: 1, cost_minor: 100, created_by: owner }),
