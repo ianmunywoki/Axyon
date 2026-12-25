@@ -42,7 +42,7 @@ async function fill(pg: PGlite) {
     await q(`insert into workspaces (id, name) values ($1, 'W')`, [id(1, c)]);
     await q(`insert into subscriptions (id, workspace_id, plan, status, billing_email) values ($1, $2, 'business', 'active', 'a@old.example')`, [id(2, c), id(1, c)]);
     await q(`insert into companies (id, workspace_id, subscription_id, legal_name, owner_user_id) values ($1, $2, $3, 'Old Ltd', $4)`, [company, id(1, c), id(2, c), owner]);
-    const roles = [...SYSTEM_ROLES, { name: 'Everything', grants: MODULES.flatMap((m) => ACTIONS.filter((a) => !(m === 'pettycash' && a === 'admin')).map((a) => [m, a] as const)) }];
+    const roles = [...SYSTEM_ROLES.map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => m !== 'agents') })), { name: 'Everything', grants: MODULES.filter((m) => m !== 'agents').flatMap((m) => ACTIONS.filter((a) => !(m === 'pettycash' && a === 'admin')).map((a) => [m, a] as const)) }];
     for (const [n, r] of roles.entries()) {
       const role = id(20 + c, n);
       await q(`insert into roles (id, company_id, name, is_system) values ($1, $2, $3, $4)`, [role, company, r.name, n < SYSTEM_ROLES.length]);
@@ -64,7 +64,7 @@ async function answers(pg: PGlite, people: { company: string; user: string }[]) 
       const { rows } = await pg.query<Record<string, unknown>>(
         `select m.m || ':' || a.a as grant, app_can(m.m, a.a) as can, app_user_can(m.m, a.a) as user_can, member_can(app_company_id(), app_user_id(), m.m, a.a) as asked,
                 app_is_company_owner() as owner, app_is_member() as member, app_is_brand_keeper(app_company_id()) as brand
-           from unnest($1::text[]) m(m) cross join unnest($2::text[]) a(a)`, [MODULES as unknown as string[], ACTIONS as unknown as string[]]);
+           from unnest($1::text[]) m(m) cross join unnest($2::text[]) a(a)`, [MODULES.filter((m) => m !== 'agents'), ACTIONS as unknown as string[]]);
       await pg.exec('rollback');
       out.push(...rows.map((r) => ({ company, user: p.user, ...r })));
     }
@@ -75,12 +75,14 @@ async function answers(pg: PGlite, people: { company: string; user: string }[]) 
 it('gives every person the answers they had, and changes no row', async () => {
   const pg = await before();
   const people = await fill(pg);
-  const rows = async () => (await pg.query(`select (select jsonb_agg(to_jsonb(r) order by r.id) from roles r) as roles, (select jsonb_agg(to_jsonb(p) order by p.role_id, p.module, p.action) from role_permissions p) as grants,
+  const rows = async () => (await pg.query(`select (select jsonb_agg(to_jsonb(r) - 'for_agents' order by r.id) from roles r) as roles, (select jsonb_agg(to_jsonb(p) order by p.role_id, p.module, p.action) from role_permissions p where p.module <> 'agents') as grants,
     (select jsonb_agg(to_jsonb(m) order by m.company_id, m.user_id) from memberships m) as memberships, (select jsonb_agg(to_jsonb(u) order by u.id) from users u) as users`)).rows;
   const [was, wereRows] = [await answers(pg, people), await rows()];
   expect(was.filter((r) => r.can).length).toBeGreaterThan(300);
   expect((await migrate(pg, (n) => n <= MINE)).applied).toEqual([MINE]);
   expect(await answers(pg, people)).toEqual(was);
+  // The new area comes to the standard roles as they are set up today (upgrade-backfill.test.ts), and to no other.
+  expect((await pg.query(`select distinct r.name, p.action from role_permissions p join roles r on r.id = p.role_id where p.module = 'agents' and r.name <> 'Owner'`)).rows).toEqual([{ name: 'Accountant', action: 'view' }]);
   expect(await rows()).toEqual(wereRows);
   // Taken out for good, as docs/DEPLOY.md says: nobody's answers change.
   await pg.exec('drop owned by axyon_agent; drop role axyon_agent');

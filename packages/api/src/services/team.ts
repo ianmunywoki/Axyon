@@ -33,7 +33,7 @@ export async function listTeam(sql: Sql, actor: Actor) {
       where i.accepted_at is null and i.revoked_at is null and i.expires_at > now()
       order by i.created_at desc`,
   );
-  const { rows: roles } = await sql.query<{ id: string; name: string; is_system: boolean }>(`select id, name, is_system from roles order by is_system desc, name`);
+  const { rows: roles } = await sql.query<{ id: string; name: string; is_system: boolean }>(`select id, name, is_system from roles where not for_agents order by is_system desc, name`);
   // What each role may do, so the page can say it in words before anyone is given it. Only grants over
   // all records count (as in loadActor).
   const { rows: grants } = await sql.query<{ role_id: string; module: string; action: string }>(
@@ -62,7 +62,7 @@ export async function invite(sql: Sql, deps: Deps, actor: Actor, input: { email?
     throw new ApiError(403, 'EMAIL_NOT_ALLOWED', `Only ${domainList(deps.tenancy)} addresses can be invited here. Use the person’s work address.`);
   }
   if (!isUuid(input.roleId)) throw badRequest('INVALID_ROLE', 'Choose a role');
-  const { rows: role } = await sql.query<{ name: string }>(`select name from roles where id = $1::uuid`, [input.roleId]);
+  const { rows: role } = await sql.query<{ name: string }>(`select name from roles where id = $1::uuid and not for_agents`, [input.roleId]);
   if (!role[0]) throw badRequest('INVALID_ROLE', 'Choose a role');
   // Only the owner can bring in another Owner.
   if (role[0].name === 'Owner' && !actor.isOwner) throw forbidden('Only the company owner can invite another Owner.');
@@ -128,7 +128,7 @@ export async function changeRole(sql: Sql, actor: Actor, userId: string, input: 
   if (m.is_owner) throw forbidden('The owner’s role cannot be changed.');
   if (userId === actor.userId) throw forbidden('You cannot change your own role.');
   if (!isUuid(input?.roleId)) throw badRequest('INVALID_ROLE', 'Choose a role');
-  const { rows: role } = await sql.query<{ name: string }>(`select name from roles where id = $1::uuid`, [input.roleId]);
+  const { rows: role } = await sql.query<{ name: string }>(`select name from roles where id = $1::uuid and not for_agents`, [input.roleId]);
   if (!role[0]) throw badRequest('INVALID_ROLE', 'Choose a role');
   if ((role[0].name === 'Owner' || m.role === 'Owner') && !actor.isOwner) throw forbidden('Only the company owner can give or take the Owner role.');
   await assertRoleWithinReach(sql, actor, input.roleId!);

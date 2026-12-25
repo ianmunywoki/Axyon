@@ -10,6 +10,7 @@ import { signInLimits, signInThrottle } from './security/throttle.js';
 import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
 import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
 import { registerStandardJobs } from './jobs.js';
+import { agentsFromEnv, describeAgents } from './agents-switch.js';
 import { describeRules, rulesFromEnv } from './rules-switch.js';
 import { describeWorker, startWorker, workerFromEnv } from './worker.js';
 import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectionsFromEnv, describeDatabaseUrl, memoryWarnings, passwordThreadsFromEnv, schemaState, startupChecksApply, temporaryTableProblems } from './startup.js';
@@ -77,6 +78,7 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectio
 let tenancy: Tenancy;
 let onlinePayments: boolean;
 let rules: boolean;
+let agents: boolean;
 let worker: boolean;
 let dbConnections: number;
 let passwordThreads: number;
@@ -84,6 +86,7 @@ try {
   tenancy = tenancyFromEnv(process.env, { requireKind: true });
   onlinePayments = onlinePaymentsFromEnv(process.env);
   rules = rulesFromEnv(process.env);
+  agents = agentsFromEnv(process.env);
   worker = workerFromEnv(process.env);
   dbConnections = dbConnectionsFromEnv(process.env);
   passwordThreads = passwordThreadsFromEnv(process.env);
@@ -164,6 +167,7 @@ const deps = defaultDeps(db, box, {
   },
   onlinePayments,
   rules,
+  agents,
 });
 const app = buildApp(deps, { logger: true, ...(trust ? { trustProxy: trust } : {}) });
 // First, which rules are in force; then what the checks found.
@@ -171,6 +175,7 @@ app.log.info(describeTenancy(tenancy));
 app.log.info(describeOnlinePayments(onlinePayments));
 app.log.info(describeWorker(worker));
 app.log.info(describeRules(rules));
+app.log.info(describeAgents(agents));
 if (tenancy.ownerEmail && !privateCompany) {
   app.log.info('This private deployment has no company yet. Its owner creates it with npm run provision, on the server at a terminal (docs/DEPLOY.md, step 12).');
 }

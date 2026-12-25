@@ -19,7 +19,9 @@ export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals'
   // Documents: the company library, every file one can see, and how long files are kept (migration 0050).
   'documents',
   // Rules: "when this happens, tell these people" (migration 0066). A rule never does more than its author may.
-  'automation'] as const;
+  'automation',
+  // AI agents: seeing them and what they read, and switching them off (migration 0072).
+  'agents'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -76,6 +78,7 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       ['payroll', 'view'],
       // Making rules of their own, and seeing everyone's.
       ['automation', 'view'], ['automation', 'create'],
+      ['agents', 'view'],
     ],
   },
   // Sales invoices only (accounts receivable): quotes, invoices, clients, and billing a project's time.
@@ -154,6 +157,8 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   documents: ['view', 'create', 'edit', 'approve', 'admin'],
   // View: everyone's rules; create: one's own; edit: anyone's, which then becomes one's own; admin: pausing every rule.
   automation: ['view', 'create', 'edit', 'admin'],
+  // View: the agents, their tokens and what they read; admin: switching off, stopping, revoking. Making one, and letting it do more, is the owner's.
+  agents: ['view', 'admin'],
 };
 
 /** Grants that open nothing without another one, from a different area. The role editor ticks it too. */
@@ -185,6 +190,7 @@ export const DUTY_CONFLICTS: { id: string; needs: string[]; level: 'stopped' | '
   { id: 'approve-own-payouts', needs: ['payouts:create', 'banking:approve'], level: 'stopped', words: 'Records Paystack payouts by hand and approves them. Axyon stops anyone approving their own.' },
   { id: 'prepare-and-sign', needs: ['documents:create', 'documents:approve'], level: 'watch', words: 'Prepares contracts and signs them for the company.' },
   { id: 'manage-people', needs: ['users:edit'], level: 'privileged', words: 'Changes who can do what: give it to as few people as possible.' },
+  { id: 'run-the-agents', needs: ['agents:admin'], level: 'privileged', words: 'Switches off and stops AI agents, and revokes their tokens.' },
   { id: 'invite-people', needs: ['users:create'], level: 'privileged', words: 'Brings new people into the company.' },
   { id: 'company-settings', needs: ['settings:edit'], level: 'privileged', words: 'Changes company details and brings in data, opening balances included.' },
 ];

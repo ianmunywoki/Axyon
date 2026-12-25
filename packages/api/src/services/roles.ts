@@ -30,7 +30,7 @@ async function roleRows(sql: Sql): Promise<RoleRow[]> {
     `select r.id, r.name, r.is_system,
             (select count(*)::int from memberships m where m.role_id = r.id and m.status = 'active' and not m.is_agent) as members,
             (select count(*)::int from invitations i where i.role_id = r.id and i.accepted_at is null and i.revoked_at is null and i.expires_at > now()) as invited
-       from roles r
+       from roles r where not r.for_agents
       order by (r.name = 'Owner') desc, r.is_system desc, r.name`,
   );
   return rows;
@@ -121,7 +121,7 @@ const AREA: Record<Module, string> = {
   invoices: 'Sales', payments: 'Money in', clients: 'Clients', bills: 'Spend', pettycash: 'Petty cash', claims: 'Claims',
   crm: 'Pipeline', projects: 'Projects', hr: 'People', payroll: 'Payroll', reports: 'Reports', journals: 'Journals',
   settings: 'Settings', users: 'Team', controls: 'Approval limits', banking: 'Bank and money accounts', statements: 'Bank statements', payouts: 'Paystack payouts',
-  inventory: 'Stock', purchasing: 'Purchase orders', assets: 'Assets', desk: 'Help desk', automation: 'Rules', documents: 'Documents',
+  inventory: 'Stock', purchasing: 'Purchase orders', assets: 'Assets', desk: 'Help desk', automation: 'Rules', agents: 'AI agents', documents: 'Documents',
 };
 
 /** Plain Latin letters, digits, spaces and simple punctuation: no look-alike or invisible characters (review of PR 38, L2). */
@@ -139,7 +139,7 @@ function cleanName(input: unknown): string {
 
 async function roleFor(sql: Sql, id: string) {
   if (!isUuid(id)) throw notFound('Role');
-  const { rows } = await sql.query<{ id: string; name: string; is_system: boolean }>(`select id, name, is_system from roles where id = $1::uuid for update`, [id]);
+  const { rows } = await sql.query<{ id: string; name: string; is_system: boolean }>(`select id, name, is_system from roles where id = $1::uuid and not for_agents for update`, [id]);
   if (!rows[0]) throw notFound('Role');
   return rows[0];
 }

@@ -135,6 +135,8 @@ services:
       AXYON_WORKER: ${AXYON_WORKER:-on}
       # Companies' own rules: off unless deploy/.env says AXYON_RULES=on.
       AXYON_RULES: ${AXYON_RULES:-off}
+      # AI agents reading with a token: off unless deploy/.env says AXYON_AGENTS=on.
+      AXYON_AGENTS: ${AXYON_AGENTS:-off}
       # Database connections to open at most. Each can hold about 50 MB in postgres, so raise
       # AXYON_POSTGRES_MEMORY with it.
       AXYON_DB_CONNECTIONS: ${AXYON_DB_CONNECTIONS:-10}

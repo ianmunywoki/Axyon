@@ -1,3 +1,4 @@
+import { agentsForgetJob } from './services/agents.js';
 import { depreciationReminderJob } from './services/assets.js';
 import { deskWatchJob } from './services/desk-plans.js';
 import { deskRatingsJob } from './services/desk-ratings.js';
@@ -26,6 +27,7 @@ import { registerJob } from './worker.js';
  *   desk.ratings         every 10 minutes   "how did we do?" to whoever asked, once their request is closed
  *   rules.run            every minute       companies' own rules: what happened, and who is told (only with AXYON_RULES=on)
  *   rules.scan           every 6 hours      the daily look for rules that count days: late invoices, bills falling due (the same)
+ *   agents.forget        once a day         what AI agents asked for, more than a year ago
  */
 export function registerStandardJobs(): void {
   registerJob(recurringDraftsJob);
@@ -39,4 +41,5 @@ export function registerStandardJobs(): void {
   registerJob(deskRatingsJob);
   registerJob(rulesRunJob);
   registerJob(rulesScanJob);
+  registerJob(agentsForgetJob);
 }

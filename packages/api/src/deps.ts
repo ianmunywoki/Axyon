@@ -39,6 +39,8 @@ export interface Deps {
   onlinePayments: boolean;
   /** Whether this server runs companies' own rules. Off unless it is started with AXYON_RULES=on (rules-switch.ts). */
   rules: boolean;
+  /** Whether AI agents may read here with a token. Off unless the server is started with AXYON_AGENTS=on (agents-switch.ts): then /v1/agent/ is not served at all. */
+  agents: boolean;
   /** The address clients and providers reach Axyon on (for payment return pages and M-Pesa callbacks). */
   publicUrl: string;
   /** Work started after a reply has gone (webhook processing). Tests wait on it. */
@@ -77,6 +79,7 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     providers: realProviders(),
     onlinePayments: false,
     rules: false,
+    agents: false,
     publicUrl: process.env.AXYON_PUBLIC_URL ?? 'http://localhost:3000',
     later: (job) => {
       setImmediate(() => {

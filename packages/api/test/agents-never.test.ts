@@ -57,9 +57,18 @@ beforeAll(async () => {
 afterAll(async () => { await pg?.close(); });
 
 /** All the role holds: by table, right and column. A part that gives it more adds its own line here, read by its reviewer. */
-const HOLDS: string[] = [];
+const HOLDS = [
+  'arrivals SELECT amount_minor,arrived_on,client_id,company_id,id,origin,state',
+  'bills SELECT bill_date,company_id,due_date,gross_minor,id,number,status,supplier_id,supplier_reference',
+  'clients SELECT archived_at,code,company_id,id,name,payment_terms_days',
+  'invoices SELECT client,client_id,company_id,credited_minor,currency,due_date,gross_minor,id,issue_date,number,status',
+  'memberships SELECT company_id,expires_at,is_agent,role_id,status,user_id',
+  'receipts SELECT amount_minor,company_id,invoice_id,reversed_at,withheld_income_tax_minor,withheld_vat_minor',
+  'role_permissions SELECT action,company_id,module,role_id,scope',
+  'suppliers SELECT archived_at,code,company_id,default_account,id,name,payment_terms_days',
+];
 /** The functions with their owner's rights that it may call. */
-const CALLS: string[] = [];
+const CALLS = ['agent_note_rows(text,text,jsonb,uuid,integer,text)', 'app_agent_may(text)'];
 
 describe('the rights of the agents’ role, from the catalogue', () => {
   it('are exactly these', async () => {
@@ -75,6 +84,24 @@ describe('the rights of the agents’ role, from the catalogue', () => {
   });
   it('call no function that runs with its owner’s rights but these, granted or left open to everyone', async () => {
     expect((await q<{ f: string }>(`select p.oid::regprocedure::text as f from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef and p.prorettype <> 'trigger'::regtype and has_function_privilege('axyon_agent', p.oid, 'execute') order by 1`)).map((r) => r.f)).toEqual(CALLS);
+  });
+  it('reach no row but through a policy of its own, which only takes away; and no policy that asks it for more than it may read', async () => {
+    const rows = await q<{ t: string; own: string[] | null; asks: string }>(
+      `select c.relname as t, (select array_agg(pg_get_expr(y.polqual, y.polrelid)) from pg_policy y where y.polrelid = c.oid and not y.polpermissive and y.polcmd = 'r' and y.polroles = array['axyon_agent'::regrole::oid]) as own,
+              (select string_agg(pg_get_expr(y.polqual, y.polrelid), ' ') from pg_policy y where y.polrelid = c.oid and y.polcmd in ('r', '*') and y.polroles && array[0::oid, 'axyon_agent'::regrole::oid]) as asks
+         from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and has_any_column_privilege('axyon_agent', c.oid, 'SELECT') order by 1`);
+    const asked = { arrivals: `'payments'`, bills: `'bills'`, clients: `'clients'`, invoices: `'invoices'`, receipts: `'invoices'`, suppliers: `'bills'` } as Record<string, string>;
+    const readable = rows.map((r) => r.t);
+    const tables = (await q<{ t: string }>(`select relname as t from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p', 'v')`)).map((r) => r.t);
+    for (const r of rows) {
+      expect(r.own, r.t).toHaveLength(1);
+      if (asked[r.t]) expect(r.own![0]).toMatch(new RegExp(`SELECT app_can\\(${asked[r.t]}::text, 'view'::text\\)`));
+      else expect(r.own![0]).toContain('app_user_id()');
+      // Each is run with the agents' own rights: a table it may not read would refuse the whole list.
+      expect(tables.filter((t) => new RegExp(`(FROM|JOIN) \\(?${t}\\b`).test(r.asks) && !readable.includes(t)), r.t).toEqual([]);
+    }
+    // And no policy lets the role see rows by itself.
+    expect(await q(`select polname from pg_policy where polpermissive and 'axyon_agent'::regrole = any (polroles)`)).toEqual([]);
   });
   it('are nobody else’s: no role is a member of it, and it is a member of none', async () => {
     expect(await q(`select 1 from pg_auth_members where 'axyon_agent'::regrole in (member, roleid)`)).toEqual([]);
@@ -150,7 +177,7 @@ describe('an agent whose role holds everything, in a person’s role', () => {
     const ask = `select coalesce(bool_or(app_can(x.m, x.a)), false) as can from unnest($1::text[], $2::text[]) as x(m, a)`;
     const params = [all.map((x) => x[0]), all.map((x) => x[1])];
     expect((await as('axyon_app', twin, ask, params)).rows).toEqual([{ can: true }]);
-    await pg.exec('grant select on memberships, role_permissions to axyon_agent');
+    // (With no token. What one opens: agents-token.test.ts.)
     try {
       for (const [role, person] of [['axyon_app', agent], ['axyon_agent', agent], ['axyon_agent', twin], ['axyon_agent', ''], ['axyon_app', '']] as const) expect((await as(role, person, ask, params)).rows, `${role} ${person}`).toEqual([{ can: false }]);
       // Once each role has a login of its own, the setting `role` says "none".
@@ -165,7 +192,7 @@ describe('an agent whose role holds everything, in a person’s role', () => {
         }
       }
     } finally {
-      await pg.exec('revoke select on memberships, role_permissions from axyon_agent; drop owned by agent_login; drop role agent_login');
+      await pg.exec('drop owned by agent_login; drop role agent_login');
     }
   });
 
