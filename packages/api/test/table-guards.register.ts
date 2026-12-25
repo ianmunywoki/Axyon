@@ -390,7 +390,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'app_stock_on()': { says: 'asked by the guards #46b90646', why: 'The company holds goods (0028).' },
   'app_user_can(text,text)': { says: 'asked by the guards #82266f07', why: 'The same question, as the first receipts asked it (0012).' },
   'app_user_id()': { says: 'asked by the guards #af7e82c3', why: 'The person signed in: a setting of the session (0001), until each role has its own login.' },
-  'app_vat_registered()': { says: 'asked by the guards #31706dda', why: 'Company details say the company is registered for VAT (0083).' },
+  'app_vat_registered()': { says: 'asked by the guards #31706dda', why: 'Company details say the company is registered for VAT (0061a).' },
   'attachment_bytes_added_since(timestamp with time zone)': { says: 'with its owner’s rights, for axyon_app #92875e01', why: 'How much was added to a company’s files lately, whoever may see them (0023). Reads.' },
   'attachment_bytes_used()': { says: 'with its owner’s rights, for axyon_app #5282b61f', why: 'How much room a company’s files take (0020). Reads.' },
   'attachment_space_by_person(timestamp with time zone)': { says: 'with its owner’s rights, for axyon_app #6942308e', why: 'How much room each person’s files take, for the owner (0023). Reads.' },

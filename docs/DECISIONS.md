@@ -3809,7 +3809,7 @@ New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by
 
 ## 2026-12-25 · No VAT for a company that isn't registered
 
-A finding of the plan for plans and seats (F7), confirmed by its security reading (G2). Migration 0083.
+A finding of the plan for plans and seats (F7), confirmed by its security reading (G2). Migration `0061a`, which sorts after 0061 and before what is still open.
 
 ### What was wrong
 
@@ -3826,8 +3826,8 @@ Every new line started at 16% VAT, and nothing compared it with "Registered for 
 
 ### Decided while building
 
-- **A credit note may still take back VAT its invoice charged.** The security reading asked for the refusal there too. Refused outright, an invoice that charged VAT by mistake could never be put right. The database holds it to an invoice that had at least that much VAT.
-- **Invoices brought in from earlier records keep their VAT.** They were issued before Axyon, perhaps while the company was registered.
+- **A credit note may still take back VAT its invoice charged.** The security reading asked for the refusal there too. Refused outright, an invoice that charged VAT by mistake could never be put right. The database holds it to what that invoice charged and has not yet had taken back (Theo, 25 Dec).
+- **Invoices brought in from earlier records keep their VAT.** They were issued before Axyon, perhaps while the company was registered (Theo, 25 Dec).
 - **A repeating invoice that charges VAT makes no draft** while the company isn't registered. It stays due, holds up no other, and carries on if the company registers again. Before, a draft would have waited that nobody could issue.
 - **"Zero-rated" is let through**: it charges nothing. Whether such a company should use it is below.
 - **Bills and purchase orders** start without VAT for such a company, but VAT on them isn't refused: a supplier may charge it.

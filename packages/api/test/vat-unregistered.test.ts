@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeDueDrafts } from '../src/services/recurring.js';
 import { asApp, line, makeKit, member, onboard, refusal, type Client, type Kit } from './gate2-kit.js';
 
-// A company that isn't registered for VAT can't charge it (0083; docs/DECISIONS.md, 25 Dec 2026): refused
+// A company that isn't registered for VAT can't charge it (docs/DECISIONS.md, 25 Dec 2026): refused
 // by the API, and by the database for SQL as the app's own role. And every form and service that starts a
 // line follows the company's own answer.
 let kit: Kit;
@@ -167,10 +167,22 @@ describe('the database, as the app’s own role', () => {
     for (const t of ['recurring_invoices', 'recurring_invoice_drafts']) expect(await forge(t, { lines: VAT_LINES }), t).toMatchObject({ code: 'PXVAT' });
   });
 
-  it('refuses a credit note with VAT its invoice never had, or more than it had', async () => {
+  it('holds a credit note to the VAT its invoice charged and has not had taken back', async () => {
     const { rows } = await kit.pg.query<{ id: string }>(`select id from invoices where company_id = $1 and vat_minor = 0 limit 1`, [o.companyId]);
     expect(await forge('credit_notes', { number: 'CN-X1', invoice_id: rows[0]!.id }, 'vat_minor > 0')).toMatchObject({ code: 'PXVAT' });
-    expect(await forge('credit_notes', { number: 'CN-X2', vat_minor: 160_001, gross_minor: 1_160_001 }, 'vat_minor > 0')).toMatchObject({ code: 'PXVAT' });
+    // That invoice was credited in full above: a cent more is refused.
+    expect(await forge('credit_notes', { number: 'CN-X2', net_minor: 6, vat_minor: 1, gross_minor: 7 }, 'vat_minor > 0')).toMatchObject({ code: 'PXVAT' });
+    // And one credited in part takes back the rest, and no more.
+    await registered(true);
+    const inv = (await invoice([line('Work', 1_000_000)])).body;
+    await registered(false);
+    const credit = (net: number) => o.c.post(`${o.base}/invoices/${inv.id}/credit-notes`, { date: '2026-12-10', reason: 'Part of it', lines: [{ line: 0, net }] });
+    expect((await credit(400_000)).body).toMatchObject({ vat: 64_000 });
+    const part = `invoice_id = '${inv.id}'`;
+    expect(await forge('credit_notes', { number: 'CN-X3', net_minor: 600_000, vat_minor: 96_001, gross_minor: 696_001 }, part)).toMatchObject({ code: 'PXVAT' });
+    // The whole of what is left passes this rule, and meets the next guard (no entry of its own).
+    expect((await forge('credit_notes', { number: 'CN-X4', net_minor: 600_000, vat_minor: 96_000, gross_minor: 696_000 }, part))?.code).not.toBe('PXVAT');
+    expect((await credit(600_000)).body).toMatchObject({ vat: 96_000 });
   });
 
   it('lets a registered company through to the other guards, and answers for no other company', async () => {
