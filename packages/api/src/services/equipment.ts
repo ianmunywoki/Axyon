@@ -378,14 +378,16 @@ export async function listVehicles(sql: Sql, deps: Deps, actor: Actor) {
   const yearStart = `${today.slice(0, 4)}-01-01`;
   const { rows } = await sql.query<{
     id: string; tag: string; name: string; status: string; insurance_end: string | null; registration: string | null; make_model: string | null; inspection_due: string | null;
-    service_due_on: string | null; service_due_km: number | null; odometer_km: number | null; holder: string | null; fuel: string; litres: string; km: string; billable: string;
+    service_due_on: string | null; service_due_km: number | null; odometer_km: number | null; holder: string | null; fuel: string; litres: string; km: string; billable: string; to_bill: string;
   }>(
     `select a.id, a.tag, a.name, a.status, a.insurance_end::text as insurance_end, v.registration, v.make_model, v.inspection_due::text as inspection_due,
             v.service_due_on::text as service_due_on, v.service_due_km, v.odometer_km, n.full_name as holder,
             coalesce((select sum(f.amount_minor) from vehicle_fuel f where f.asset_id = a.id and f.filled_on >= $1::date), 0)::text as fuel,
             coalesce((select sum(f.litres) from vehicle_fuel f where f.asset_id = a.id and f.filled_on >= $1::date), 0)::text as litres,
             coalesce((select sum(t.end_km - t.start_km) from vehicle_trips t where t.asset_id = a.id and t.trip_date >= $1::date), 0)::text as km,
-            coalesce((select sum(t.amount_minor) from vehicle_trips t where t.asset_id = a.id and t.trip_date >= $1::date), 0)::text as billable
+            coalesce((select sum(t.amount_minor) from vehicle_trips t where t.asset_id = a.id and t.trip_date >= $1::date), 0)::text as billable,
+            coalesce((select sum(t.amount_minor) from vehicle_trips t where t.asset_id = a.id and t.billable
+                        and not exists (select 1 from invoice_trips x where x.trip_id = t.id and x.released_at is null)), 0)::text as to_bill
        from fixed_assets a join asset_categories c on c.id = a.category_id
        left join vehicles v on v.asset_id = a.id
        left join asset_custody k on k.asset_id = a.id and k.returned_on is null
@@ -399,6 +401,8 @@ export async function listVehicles(sql: Sql, deps: Deps, actor: Actor) {
       id: r.id, tag: r.tag, name: r.name, status: r.status, registration: r.registration, makeModel: r.make_model, insuranceEnd: r.insurance_end, inspectionDue: r.inspection_due,
       serviceDueOn: r.service_due_on, serviceDueKm: r.service_due_km, odometerKm: r.odometer_km, holder: r.holder,
       fuelThisYear: Number(r.fuel), litresThisYear: Number(r.litres), kmThisYear: Number(r.km), billableThisYear: Number(r.billable),
+      // Whatever the year: billable trips not on an invoice yet.
+      toBill: Number(r.to_bill),
     })),
     can: { edit: actor.can('assets', 'edit'), log: actor.can('assets', 'create') },
   };

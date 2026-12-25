@@ -256,12 +256,15 @@ describe('stopping every agent', () => {
     } finally {
       await k.kit.pg.exec('rollback');
     }
-    await k.kit.pg.exec('begin');
-    try {
-      await k.kit.pg.exec(`set local session_replication_role = replica; delete from agent_settings; set local role axyon_auth`);
-      expect((await k.kit.pg.query(`select agent_sign_in($1, 'x') as a`, [a.hash])).rows).toEqual([{ a: null }]);
-    } finally {
-      await k.kit.pg.exec('rollback');
+    // The settings gone; and everyone stopped with a token somehow left standing.
+    for (const sql of ['delete from agent_settings', 'update agent_settings set all_stopped = true']) {
+      await k.kit.pg.exec('begin');
+      try {
+        await k.kit.pg.exec(`set local session_replication_role = replica; ${sql}; set local role axyon_auth`);
+        expect((await k.kit.pg.query(`select agent_sign_in($1, 'x') as a`, [a.hash])).rows, sql).toEqual([{ a: null }]);
+      } finally {
+        await k.kit.pg.exec('rollback');
+      }
     }
   });
 });

@@ -7,10 +7,13 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ClientPicker } from '@/components/ClientPicker';
 import { ErrorNote } from '@/components/ErrorNote';
+import { GoodsOnLine } from '@/components/GoodsOnLine';
+import { MileageToBill } from '@/components/MileageToBill';
 import { RepeatFields, repeatBody, repeatProblem, startRepeat, type Repeat } from '@/components/RepeatFields';
 import { InvoiceDocument, type DocData } from '@/components/InvoiceDocument';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, signInRedirect, type CatalogueItem, type ClientSummary, type InvoiceDetail, type RecurringDraft } from '@/lib/api';
+import { goodsDetail, mileageWords, type GoodsInfo, type TripLine } from '@/lib/goods';
 import { DIVISIONS, REVENUE_ACCOUNTS, TERMS, VAT_OPTIONS } from '@/lib/labels';
 import { addDaysIso, formatMoney, moneyDigits, parseMoney, todayIso } from '@/lib/money';
 import { useDocAssets } from '@/lib/useDocAssets';
@@ -28,6 +31,11 @@ interface Line {
   more: boolean;
   /** The goods item picked from the list: issuing the invoice takes it out of stock. */
   itemId?: string;
+  /** Where the goods leave from (the main location until chosen) and their serial numbers. */
+  place?: string;
+  serials?: string[];
+  /** The trips this line charges for: its quantity and price are theirs. */
+  tripIds?: string[];
 }
 
 interface Draft {
@@ -94,6 +102,9 @@ function Editor({ kind }: { kind: EditorKind }) {
   const [timeBill, setTimeBill] = useState<TimeBill | null>(null);
   const timeBillId = isQuote ? null : params.get('timeBill');
   const ready = useRef(false);
+  // Where each item on the invoice is, and the serial numbers there: asked for once an item.
+  const [goods, setGoods] = useState<Record<string, GoodsInfo>>({});
+  const asked = useRef(new Set<string>());
   // Invoices only: a draft made by a recurring schedule, to check and issue (?draft=), or a schedule
   // being set up (?repeat=1, or the tick below) instead of a one-off invoice.
   const recurringDraftId = isQuote ? null : params.get('draft');
@@ -245,7 +256,31 @@ function Editor({ kind }: { kind: EditorKind }) {
     return () => clearTimeout(t);
   }, [companyId, client, issueDate, terms, customDue, poNumber, notes, lines, keepLocal]);
 
+  useEffect(() => {
+    if (isQuote) return;
+    for (const l of lines) {
+      if (!l.itemId || asked.current.has(l.itemId)) continue;
+      const item = l.itemId;
+      asked.current.add(item);
+      api<GoodsInfo>(`/v1/companies/${companyId}/invoices/goods?item=${encodeURIComponent(item)}`).then((g) => setGoods((all) => ({ ...all, [item]: g }))).catch(() => asked.current.delete(item));
+    }
+  }, [companyId, isQuote, lines]);
+  /** The goods on a line, if it sells any from stock: a schedule only says what will be sold. */
+  const goodsOf = (l: Line) => (repeat || !l.itemId || !goods[l.itemId]?.stocked ? null : goods[l.itemId]!);
+  const placeOf = (l: Line, g: GoodsInfo) => g.places.find((p) => p.id === l.place) ?? g.places[0];
+
+  function addMileage(t: TripLine) {
+    const line: Line = {
+      ...blankLine(client?.defaultDivision ?? ''), description: mileageWords(t), quantity: String(t.km),
+      rate: (t.rate / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), account: '4020', tripIds: t.trips.map((x) => x.id),
+    };
+    // In place of an empty first line, if that is all there is.
+    setLines((ls) => [...ls.filter((l) => l.description.trim() || l.rate), line]);
+  }
+
   function choose(c: ClientSummary | null) {
+    // Trips belong to their client: another one's don't stay on the invoice.
+    if (client && c?.id !== client.id) setLines((ls) => (ls.some((l) => l.tripIds) ? (ls.filter((l) => !l.tripIds).length ? ls.filter((l) => !l.tripIds) : [blankLine()]) : ls));
     setClient(c);
     if (c && !isQuote) {
       setTerms(TERMS.some((t) => t.value === c.paymentTermsDays) ? c.paymentTermsDays : 'custom');
@@ -278,6 +313,8 @@ function Editor({ kind }: { kind: EditorKind }) {
       ...(item.division ? { division: item.division } : {}),
       // Goods keep their link to the item, so stock follows the invoice. Services need none.
       itemId: item.kind && item.kind !== 'service' ? item.id : undefined,
+      place: undefined,
+      serials: undefined,
     });
   }
 
@@ -311,12 +348,15 @@ function Editor({ kind }: { kind: EditorKind }) {
       const lineNet = Math.round(q * rate);
       net += lineNet;
       vat += applyRate(lineNet, vatRate(pack, l.vat));
-      return { description: l.description, quantity: q || 1, rate, net: lineNet, vat: l.vat };
+      const g = l.itemId && !repeat ? goods[l.itemId] : undefined;
+      const from = g?.stocked ? g.places.find((p) => p.id === l.place) ?? g.places[0] : undefined;
+      const detail = g && from ? goodsDetail(g.print, { serials: l.serials, location: from.name }) : undefined;
+      return { description: l.description, quantity: q || 1, rate, net: lineNet, vat: l.vat, ...(detail ? { detail } : {}) };
     });
     const wht = client?.withholdsIncomeTax ? applyRate(net, pack.withholdingIncomeTax.professionalResident) : 0;
     const whvat = client?.withholdsVat && vat > 0 ? applyRate(net, pack.withholdingVat) : 0;
     return { net, vat, gross: net + vat, docLines, wht, whvat };
-  }, [lines, issueDate, client]);
+  }, [lines, issueDate, client, goods, repeat]);
 
   const doc: DocData | null = calc && {
     kind,
@@ -339,11 +379,21 @@ function Editor({ kind }: { kind: EditorKind }) {
       if (!l.description.trim()) return `Line ${i + 1} needs a description.`;
       if (parseQty(l.quantity) === null) return `Line ${i + 1}: the quantity must be above zero.`;
       if (parseMoney(l.rate) === null) return `Line ${i + 1} needs a price, for example 45,000.`;
+      if (repeat && l.tripIds) return `Line ${i + 1} charges for trips already made, so it can’t repeat. Take it off, or issue one invoice.`;
+      const g = goodsOf(l);
+      if (g?.trackSerials && (l.serials?.length ?? 0) !== parseQty(l.quantity)) return `Line ${i + 1}: choose ${parseQty(l.quantity)} serial ${parseQty(l.quantity) === 1 ? 'number' : 'numbers'}, one for each sold.`;
       return false;
     }),
     terms === 'custom' && customDue < issueDate && (isQuote ? 'The quote cannot expire before its date.' : 'The due date is before the issue date.'),
     repeat && repeatProblem(repeat),
   ].filter(Boolean) as string[];
+
+  /** Where the line's goods leave from, and which ones, for the API. */
+  const goodsBody = (l: Line) => {
+    const g = isQuote ? null : goodsOf(l);
+    const from = g ? placeOf(l, g) : undefined;
+    return from ? { stockLocationId: from.id, ...(g!.trackSerials ? { serials: l.serials ?? [] } : {}) } : {};
+  };
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -358,6 +408,8 @@ function Editor({ kind }: { kind: EditorKind }) {
       account: l.account,
       ...(l.division ? { division: l.division } : {}),
       ...(l.itemId ? { itemId: l.itemId } : {}),
+      ...goodsBody(l),
+      ...(l.tripIds ? { tripIds: l.tripIds } : {}),
     }));
     if (repeat) {
       try {
@@ -509,13 +561,13 @@ function Editor({ kind }: { kind: EditorKind }) {
                     onChange={(v) => update(l.key, {
                       description: v,
                       // Typed over with something else: no longer that item.
-                      ...(l.itemId && !catalogue.some((c) => c.id === l.itemId && v.trim().toLowerCase().startsWith(c.name.toLowerCase())) ? { itemId: undefined } : {}),
+                      ...(l.itemId && !catalogue.some((c) => c.id === l.itemId && v.trim().toLowerCase().startsWith(c.name.toLowerCase())) ? { itemId: undefined, place: undefined, serials: undefined } : {}),
                     })}
                     onPick={(item) => applyItem(l.key, item)}
                   />
-                  <input aria-label={`Line ${i + 1} quantity`} className="input mono num" inputMode="decimal" value={l.quantity}
+                  <input aria-label={`Line ${i + 1} quantity`} className="input mono num" inputMode="decimal" value={l.quantity} readOnly={!!l.tripIds} title={l.tripIds && 'The trips’ kilometres'}
                     aria-invalid={parseQty(l.quantity) === null} onChange={(e) => update(l.key, { quantity: e.target.value })} />
-                  <input aria-label={`Line ${i + 1} price before VAT`} className="input mono num" inputMode="decimal" placeholder="0.00" value={l.rate}
+                  <input aria-label={`Line ${i + 1} price before VAT`} className="input mono num" inputMode="decimal" placeholder="0.00" value={l.rate} readOnly={!!l.tripIds} title={l.tripIds && 'The rate a kilometre on the trips'}
                     aria-invalid={l.rate !== '' && parseMoney(l.rate) === null} onChange={(e) => update(l.key, { rate: e.target.value })} />
                   <span className="figure num line-amount">{moneyDigits(lineNet)}</span>
                   <button type="button" className="btn btn-ghost btn-icon" aria-label={`Remove line ${i + 1}`} disabled={lines.length === 1}
@@ -539,15 +591,22 @@ function Editor({ kind }: { kind: EditorKind }) {
                       {REVENUE_ACCOUNTS.map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
                     </select>
                   )}
-                  {can('invoices:edit') && !known && l.description.trim() && parseMoney(l.rate) !== null && (
+                  {can('invoices:edit') && !known && !l.tripIds && l.description.trim() && parseMoney(l.rate) !== null && (
                     <button type="button" className="link-btn small" style={{ marginLeft: 'auto' }} onClick={() => saveToCatalogue(l)}>
                       <BookmarkPlus size={13} aria-hidden style={{ verticalAlign: -2 }} /> Save to services
                     </button>
                   )}
                 </div>
+                {l.tripIds && <p className="small muted" style={{ margin: 0 }}>For {l.tripIds.length} logged {l.tripIds.length === 1 ? 'trip' : 'trips'}: the distance and rate are theirs. Issuing the invoice marks them as billed.</p>}
+                {goodsOf(l) && (
+                  <GoodsOnLine n={i + 1} info={goodsOf(l)!} place={placeOf(l, goodsOf(l)!)?.id ?? ''} serials={l.serials ?? []} quantity={parseQty(l.quantity)} onChange={(patch) => update(l.key, patch)} />
+                )}
               </div>
             );
           })}
+          {!isQuote && !repeat && client && can('invoices:create') && can('assets:view') && (
+            <MileageToBill companyId={companyId} clientId={client.id} used={new Set(lines.flatMap((l) => l.tripIds ?? []))} onAdd={addMileage} />
+          )}
           <div>
             <button type="button" className="btn btn-sm" onClick={() => setLines((ls) => [...ls, blankLine(client?.defaultDivision ?? '')])}>
               <Plus size={15} aria-hidden /> Add line
@@ -627,7 +686,7 @@ function ServiceInput({ id, label, value, catalogue, onChange, onPick }: {
         aria-controls={`${id}-list`}
         aria-autocomplete="list"
         className="input textarea line-desc"
-        rows={1}
+        rows={Math.min(4, value.split('\n').reduce((t, part) => t + Math.max(1, Math.ceil(part.length / 32)), 0))}
         value={value}
         placeholder="Type, or pick from your services"
         maxLength={500}
