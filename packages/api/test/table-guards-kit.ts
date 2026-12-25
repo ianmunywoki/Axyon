@@ -18,6 +18,12 @@ export const digest = (s: string) => createHash('sha256').update(s.replace(/--.*
 const PERSON = /\b(app_can|app_user_can|app_is_company_owner|app_user_id|app_is_brand_keeper|app_is_member)\s*\(/;
 /** The role that writes a new company and joins people to it acts for nobody: for it, a guard names the role itself. */
 const JOINING = /current_user = 'axyon_provisioner'/;
+/**
+ * The client portal's functions act for a client and never for a member: what they write is covered by the
+ * restrictive policy that asks for the hash of a live token, in one of these settings (migration
+ * portal_identity). A company's id alone is nobody: it covers nothing.
+ */
+const CLIENT = /current_setting\('app\.portal_(session|token|new|browser|code)'/g;
 
 interface Fn { name: string; src: string }
 interface Cover { name: string; asks: string[] }
@@ -101,11 +107,17 @@ export async function whatTheDatabaseSays(pg: PGlite) {
       // Held to some of the columns only, it covers the command when those are all the role may change.
       if (command === 'UPDATE' && t.only && !(g.columns ?? '*').split(' ').every((c) => t.only!.split(' ').includes(c))) continue;
       marked += `${t.def}\n${src}\n`;
-      if (g.role === 'axyon_provisioner' ? JOINING.test(src) : PERSON.test(src)) covers.push({ name: t.name, asks: asks(fns.get(t.fn)!, t.args.split('\\000').filter(Boolean)) });
+      if (g.role === 'axyon_provisioner' ? JOINING.test(src) : g.role !== 'axyon_portal_reader' && PERSON.test(src)) covers.push({ name: t.name, asks: asks(fns.get(t.fn)!, t.args.split('\\000').filter(Boolean)) });
     }
     // Permissive policies let a row through when any one does: they cover only when every one of them asks.
     const mine = policies.filter((p) => p.tbl === g.tbl && p.permissive && (p.cmd === '*' || p.cmd === POLICY[command]) && p.roles.some((r) => r === 'public' || r === g.role));
     if (mine.length && mine.every((p) => PERSON.test(reached(p.expr)))) for (const p of mine) covers.push({ name: p.name, asks: asks(p.expr) });
+    if (g.role === 'axyon_portal_reader') {
+      for (const p of policies.filter((x) => x.tbl === g.tbl && !x.permissive && (x.cmd === '*' || x.cmd === POLICY[command]) && x.roles.includes(g.role))) {
+        const by = [...new Set([...reached(p.expr).matchAll(CLIENT)].map((m) => `the ${m[1]}`))].sort();
+        if (by.length) covers.push({ name: p.name, asks: by });
+      }
+    }
     marked += policies.filter((p) => p.tbl === g.tbl && (p.cmd === '*' || p.cmd === POLICY[command]) && p.roles.some((r) => r === 'public' || r === g.role))
       .map((p) => `${p.name} ${p.cmd} ${p.permissive} ${reached(p.expr)}`).join('\n');
     const key = `${g.role} ${g.tbl}`;

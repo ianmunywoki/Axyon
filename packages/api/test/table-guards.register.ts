@@ -47,7 +47,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app attachments':
     'INSERT attachments_shelve [bills:edit, clients:edit, crm:edit, desk:edit, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_add [bills:create, bills:view, clients:edit, clients:view, crm:create, crm:view, desk:create, documents:create, documents:view, invoices:create, invoices:view, oneself, projects:edit, projects:view] · UPDATE (comment_id activity_id draft deleted_at deleted_by folder_id retention_kind retention_until legal_hold) attachments_guard [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_change [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] · ROWS HELD #190ebc2d',
   'axyon_app audit_log':
-    'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #476a9afc',
+    'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #d594796b',
   'axyon_app bill_payments':
     'INSERT bill_payments_duties [oneself, owner] + bill_payments_with_entry [bills:approve, oneself] · ROWS HELD #61a375b1',
   'axyon_app bills':
@@ -59,7 +59,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app catalogue_items':
     'INSERT catalogue_items_added [inventory:edit, invoices:edit, oneself] + catalogue_items_stock_guard [inventory:edit, invoices:edit] · UPDATE (name description unit unit_price_minor vat revenue_account division active updated_at etims_item_class etims_item_type etims_pkg_unit etims_qty_unit etims_tax_type etims_origin etims_item_code kind sku inventory_account cost_account purchase_price_minor reorder_level reorder_qty track_batches track_expiry track_serials) catalogue_items_stock_guard [inventory:edit, invoices:edit] · ROWS HELD #613630fd',
   'axyon_app client_contacts':
-    'INSERT client_contacts_1_guard [clients:create, clients:edit, oneself] · UPDATE (name email phone job_title is_primary gets archived_at updated_at) client_contacts_1_guard [clients:create, clients:edit, oneself] · ROWS HELD #a4aacadd',
+    'INSERT client_contacts_1_guard [clients:create, clients:edit, oneself] + client_contacts_2_address [oneself] · UPDATE (name email phone job_title is_primary gets archived_at updated_at) client_contacts_1_guard [clients:create, clients:edit, oneself] + client_contacts_2_address [oneself] + client_contacts_portal [oneself] · ROWS HELD #89fcdc56',
   'axyon_app client_credit_uses':
     'INSERT client_credit_uses_guard [oneself, payments:create] · ROWS HELD #e30e2fd1',
   'axyon_app client_credits':
@@ -171,7 +171,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app notices':
     'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] · UPDATE (read_at) notices_guard [oneself] + own_notices_read [oneself] · ROWS HELD #e7b354a7',
   'axyon_app outbound_messages':
-    'INSERT outbound_messages_guard [oneself, owner] + outbound_messages_rating [oneself] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · UPDATE (status) outbound_messages_guard [oneself, owner] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · ROWS HELD #44911f51',
+    'INSERT outbound_messages_guard [oneself, owner] + outbound_messages_rating [oneself] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · UPDATE (status) outbound_messages_guard [oneself, owner] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · ROWS HELD #f94676c6',
   'axyon_app pay_run_items':
     'INSERT pay_run_items_not_own [owner] + pay_run_items_add [payroll:create] · DELETE pay_run_items_not_own [owner] + pay_run_items_remove [payroll:create] · ROWS HELD #1f1314d9',
   'axyon_app pay_run_lines':
@@ -280,6 +280,26 @@ export const REGISTER: Record<string, string> = {
     'INSERT vehicles_add [assets:edit, oneself] · UPDATE (registration logbook_number make_model inspection_due service_due_on service_due_km odometer_km rate_per_km_minor updated_by updated_at) vehicles_change [assets:create, assets:edit, oneself] · ROWS HELD #49e7a445',
   'axyon_app wht_certificates':
     'INSERT wht_certificates_guard [oneself, payments:create] · ROWS HELD #64207f86',
+  'axyon_app portal_access':
+    'INSERT portal_access_guard [documents:view, invoices:view, oneself, owner, portal:edit, projects:view] + company_isolation [portal:edit, portal:view] · UPDATE (sees_money sees_projects sees_documents revoked_at) portal_access_guard [documents:view, invoices:view, oneself, owner, portal:edit, projects:view] + company_isolation [portal:edit, portal:view] · ROWS HELD #426a53a5',
+  'axyon_app portal_settings':
+    'INSERT portal_settings_guard [oneself, portal:admin] · UPDATE (is_on money projects documents help) portal_settings_guard [oneself, portal:admin] · ROWS HELD #640aaa84',
+  'axyon_app portal_users':
+    'INSERT portal_users_guard [oneself, portal:edit] + company_isolation [portal:edit, portal:view] · UPDATE (name status is_shared) portal_users_guard [oneself, portal:edit] + company_isolation [portal:edit, portal:view] · ROWS HELD #700b4fb1',
+  'axyon_portal_reader portal_access':
+    'UPDATE (first_used_at last_used_at) portal_scope [the browser, the code, the session, the token] · ROWS HELD #1a6dbb40',
+  'axyon_portal_reader portal_asks':
+    'INSERT NOTHING · ROWS HELD #166254df',
+  'axyon_portal_reader portal_browsers':
+    'INSERT portal_scope [the browser, the code, the session, the token] · UPDATE (last_used_at) portal_scope [the browser, the code, the session, the token] · ROWS HELD #2e4a03a5',
+  'axyon_portal_reader portal_codes':
+    'INSERT portal_scope [the session] · UPDATE (tries used_at) portal_scope [the session] · ROWS HELD #dff96d94',
+  'axyon_portal_reader portal_sessions':
+    'INSERT portal_made [the new, the session, the token] + portal_scope [the new, the session] · UPDATE (last_seen_at revoked_at revoked_why) portal_scope [the new, the session] · ROWS HELD #e14536dd',
+  'axyon_portal_reader portal_sign_in_tokens':
+    'UPDATE (tries used_at) portal_scope [the browser, the code, the token] · ROWS HELD #426099dc',
+  'axyon_portal_reader portal_users':
+    'UPDATE (status last_sign_in_at) portal_scope [the browser, the code, the session, the token] · ROWS HELD #4ed82e6d',
   'axyon_auth recovery_codes':
     'INSERT NOTHING · UPDATE (used_at) NOTHING · DELETE NOTHING · ROWS HELD #94fa3939',
   'axyon_auth sessions':
@@ -291,7 +311,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_provisioner accounts':
     'INSERT accounts_guard [owner] · ROWS HELD #4990bc11',
   'axyon_provisioner audit_log':
-    'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #476a9afc',
+    'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #d594796b',
   'axyon_provisioner companies':
     'INSERT NOTHING · ROWS HELD #395b8e62',
   'axyon_provisioner invitations':
@@ -325,6 +345,7 @@ const LOGIN = 'What stands between it and everyone’s sign-in is a login of its
 const SIGN_IN = 'Sign-in itself, before anyone is known. This role alone holds it, and the app’s role can’t. ';
 const SIGN_UP = 'Written when a company signs up or someone joins, before anyone is known. ';
 export const NO_PERSON: Record<string, { why: string; accepted: string }> = {
+  'axyon_portal_reader portal_asks': { why: 'Somebody typed an address on the front page: nobody is known yet. It is only written for a company whose portal is on, and says nothing back.', accepted: 'Waits for Fable’s review of step 2 of the client portal.' },
   'axyon_app ticket_removed_words': { why: 'Written by a trigger alone, when a message is removed (0044): ticket_removed_words_guard refuses any statement of a person’s own.', accepted: REVIEW },
   'axyon_auth recovery_codes': { why: SIGN_IN + 'A code is spent once (recovery_codes_spend_only).', accepted: REVIEW },
   'axyon_auth sessions': { why: SIGN_IN + LOGIN + 'A session is made here for anyone; after that only its end and its last use change (0058).', accepted: REVIEW },
@@ -375,6 +396,16 @@ export const PROBE: Record<string, { pick?: string; with?: Record<string, unknow
  * guards themselves ask: who may call it, its mark, and what it is for.
  */
 export const TRUSTED: Record<string, { says: string; why: string }> = {
+  'works_here(text)': { says: 'with its owner’s rights, for axyon_app #2af1a804', why: 'Whether an address is a member’s mailbox: answers the portal’s guard only, never a statement of its own.' },
+  'shut_access_of_contact()': { says: 'with its owner’s rights, for a trigger #1dbf63ac', why: 'A contact changed or archived: their access ends, and the address they had is told.' },
+  'make_portal_invitation(uuid,text,bytea)': { says: 'with its owner’s rights, for axyon_app #6502aabb', why: 'Keeps the hash of an invitation: asks portal:edit itself, counts, and writes the audit log.' },
+  'end_shut_access()': { says: 'with its owner’s rights, for a trigger #bb521641', why: 'Access switched off: its sessions and links end with it. The row’s own access only.' },
+  'end_disabled_person()': { says: 'with its owner’s rights, for a trigger #f282f21a', why: 'A person disabled: their access, sessions and links end with them. The row’s own person only.' },
+  'client_portal_sweep()': { says: 'with its owner’s rights, for axyon_worker #79c5b43c', why: 'Removes old requests, links, codes and browsers, and empties network addresses after 90 days: the worker’s alone.' },
+  'client_asks_due()': { says: 'with its owner’s rights, for axyon_worker #9ec555b8', why: 'Which companies have a request for a link waiting: ids only, the worker’s alone.' },
+  'client_ask_take()': { says: 'with its owner’s rights, for axyon_worker #3f442650', why: 'Takes the next request for a sign-in link, and says who it is for: the worker’s alone, so nobody learns who has access.' },
+  'client_ask_keep(uuid,bytea,bytea)': { says: 'with its owner’s rights, for axyon_worker #546da3ba', why: 'Keeps the hash of the link that answers a request the worker has just taken, for the person at that address alone.' },
+  'client_ask_done(uuid,text)': { says: 'with its owner’s rights, for axyon_worker #ae23bf58', why: 'Closes a request for a sign-in link and empties its address: the worker’s alone.' },
   'app_asset_threshold()': { says: 'asked by the guards #8b081004', why: 'The cost from which a bill line is an asset (0029).' },
   'app_bank_charge_limit()': { says: 'asked by the guards #897a1099', why: 'The charge the bank kept above which a second person approves (0060).' },
   'app_can(text,text)': { says: 'asked by the guards #be4be95f', why: 'The person signed in holds this grant here (0021). Every guard rests on it.' },
@@ -461,6 +492,9 @@ const at = '2026-12-01T08:00:00Z';
 const bytes = (n: number) => `\\x${'00'.repeat(n)}`;
 /** A row for each table the sample company leaves empty, written past the triggers and foreign keys. Its checks still hold. */
 export const ROWS: Record<string, Make> = {
+  portal_settings: ({ company }) => ({ company_id: company }),
+  portal_users: ({ company, owner }) => ({ company_id: company, email: 'probe@client.example', name: 'For the probe', status: 'invited', is_shared: false, invited_by: owner, created_at: at }),
+  portal_access: ({ company, owner }) => ({ company_id: company, portal_user_id: id, client_id: id, contact_id: id, sees_money: false, sees_projects: false, sees_documents: false, sees_requests: 'own', can_accept: false, can_sign: false, can_pay: false, granted_by: owner, granted_at: at }),
   approval_limit_changes: ({ company, owner }) => ({ company_id: company, key: 'journal', from_minor: 0, to_minor: 100, reason: 'For the probe', proposed_by: owner }),
   approval_limits: ({ company }) => ({ company_id: company, key: 'journal', amount_minor: 100 }),
   asset_additions: ({ company, owner }) => ({ company_id: company, kind: 'owner', name: 'For the probe', category_id: id, cost_minor: 1_000_000, acquired_on: '2026-12-01', entry_date: '2026-12-01', reason: 'For the probe', requested_by: owner }),

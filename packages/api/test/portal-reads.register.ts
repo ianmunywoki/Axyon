@@ -31,8 +31,15 @@ const DESK = 'The help desk, staff notes among it. PT-3 decides, table by table.
 const KEEPING = 'How files are kept and put away, and what was taken out.';
 const ASSETS = 'What the company owns.';
 const KRA = 'How the company is set up with KRA.';
-const PT1 = 'Named columns of it in PT-1, with the people and their sessions (step 2). Until then, nothing.';
 const PT2 = 'Named columns of a client’s own rows in PT-2 (steps 7 and 8). Until then, nothing.';
+
+/** An open table, its columns by mark. */
+const open = (marks: Record<Mark, string>, policies: string[], writes: { insert?: string; update?: string } = {}): Open => ({
+  columns: Object.fromEntries((Object.entries(marks) as [Mark, string][]).flatMap(([mark, names]) => names.split(' ').filter(Boolean).map((c) => [c, mark]))),
+  policies, ...(writes.insert ? { insert: writes.insert.split(' ') } : {}), ...(writes.update ? { update: writes.update.split(' ') } : {}),
+});
+const PORTALS_OWN = ['portal_read permissive ALL', 'portal_scope restrictive ALL'];
+const COMPANYS = ['company_isolation permissive ALL', 'portal_scope restrictive ALL'];
 
 export const READS: Record<string, Line> = {
   bill_payments: COST, bills: COST, capitalised_bill_lines: COST, catalogue_items: COST, goods_receipts: COST, purchase_orders: COST, stock_counts: COST,
@@ -58,7 +65,51 @@ export const READS: Record<string, Line> = {
   asset_categories: ASSETS, asset_custody: ASSETS, asset_depreciation: ASSETS, asset_disposals: ASSETS, depreciation_runs: ASSETS, equipment_items: ASSETS,
   fixed_assets: ASSETS, vehicle_fuel: ASSETS, vehicle_trips: ASSETS, vehicles: ASSETS,
   etims_code_fetches: KRA, etims_codes: KRA, etims_devices: KRA, etims_item_classes: KRA, etims_item_seq: KRA, etims_registered_items: KRA, etims_settings: KRA,
-  client_contacts: PT1, clients: PT1, companies: PT1, company_branding: PT1,
+  asset_additions: ASSETS, invoice_trips: COST,
+
+  // ---- The portal's own (PT-1). Rows: the person's, found by the hash of a live token.
+  // Switches of a company whose portal is on: read for the front page, before anyone is known.
+  portal_settings: open({ sent: '', asked: 'company_id is_on money projects documents help', never: 'links_need_sign_in updated_by updated_at' }, PORTALS_OWN),
+  // One's own name and address. Never who let them in.
+  portal_users: open({ sent: 'email name', asked: 'id company_id status', never: 'is_shared invited_by created_at last_sign_in_at disabled_by disabled_at' }, PORTALS_OWN, { update: 'last_sign_in_at status' }),
+  // One's own access. That somebody else at the client has some is never read, nor who gave it.
+  portal_access: open({
+    sent: 'id sees_money sees_projects sees_documents', asked: 'company_id portal_user_id client_id contact_id granted_at first_used_at last_used_at revoked_at',
+    never: 'sees_requests can_accept can_sign can_pay granted_by revoked_by revoked_why',
+  }, PORTALS_OWN, { update: 'first_used_at last_used_at' }),
+  // The session one is in. The network address is written and never read.
+  portal_sessions: open({
+    sent: 'id created_at last_seen_at user_agent proven_by', asked: 'company_id portal_user_id access_id client_id token_hash browser_id proved_at expires_at revoked_at', never: 'step_up_at revoked_why ip',
+  }, ['portal_made restrictive INSERT', ...PORTALS_OWN], {
+    insert: 'company_id token_hash portal_user_id access_id client_id browser_id proven_by proved_at expires_at ip user_agent', update: 'last_seen_at revoked_at revoked_why',
+  }),
+  // The link being opened, by its token, or by the browser's mark and the code's together.
+  portal_sign_in_tokens: open({
+    sent: '', asked: 'id company_id kind token_hash portal_user_id access_id browser_hash code_mac tries expires_at used_at called_off_at', never: 'made_by ask_id created_at',
+  }, ['portal_read permissive ALL', 'portal_scope restrictive ALL', 'portal_try permissive UPDATE'], { update: 'tries used_at' }),
+  portal_codes: open({ sent: '', asked: 'id company_id session_id purpose expires_at used_at', never: 'code_mac tries asked_at' }, PORTALS_OWN, { insert: 'company_id session_id purpose code_mac', update: 'tries used_at' }),
+  // Counted by keyed marks. The address somebody typed is written and never read.
+  portal_asks: open({ sent: '', asked: 'company_id address_mac network_mac known created_at', never: 'id address browser_hash claimed_until handled_at outcome' }, PORTALS_OWN,
+    { insert: 'company_id address address_mac network_mac browser_hash known' }),
+  portal_browsers: open({ sent: '', asked: 'id company_id portal_user_id browser_hash address_mac last_used_at', never: 'first_used_at' }, PORTALS_OWN,
+    { insert: 'company_id portal_user_id browser_hash address_mac', update: 'last_used_at' }),
+
+  // ---- The company's front, and the names of one's own clients (PT-1).
+  companies: open({
+    sent: 'legal_name trading_name phone email', asked: 'id',
+    never: 'workspace_id subscription_id kra_pin base_currency reporting_framework tax_regime etims_enabled created_at vat_registered address website owner_user_id brand_manager_id payment_instructions',
+  }, COMPANYS),
+  company_branding: open({
+    sent: 'primary_color secondary_color ink_color neutral_color action_source warmth document_footer logo logo_type logo_updated_at', asked: 'company_id',
+    never: 'updated_at updated_by document_style pattern pattern_strength pattern_tone pattern_dot_size pattern_spacing background background_type background_updated_at',
+  }, COMPANYS),
+  clients: open({
+    sent: 'name', asked: 'id company_id archived_at',
+    never: 'code joined_year seq country kra_pin tax_id email phone address contact_name payment_terms_days default_division withholds_income_tax withholds_vat notes created_by created_at updated_at import_batch_id',
+  }, COMPANYS),
+  client_contacts: open({ sent: '', asked: 'id company_id client_id email archived_at', never: 'name phone job_title is_primary gets created_by created_at updated_at email_set_by email_set_at' }, COMPANYS),
+
+  // ---- A client's own records (PT-2).
   attachment_blobs: PT2, attachments: PT2, client_credit_uses: PT2, client_credits: PT2, credit_notes: PT2, document_events: PT2, etims_submissions: PT2,
   file_opens: PT2, invoices: PT2, kb_article_reads: PT2, kb_article_versions: PT2, kb_articles: PT2, letterhead_images: PT2, letterheads: PT2, projects: PT2,
   quotes: PT2, receipts: PT2, tasks: PT2,
@@ -90,7 +141,7 @@ export const EVERYBODYS: readonly string[] = [
   'desk_work_between(timestamp with time zone, timestamp with time zone, integer[], integer[])',
   'desk_work_time(timestamp with time zone, timestamp with time zone, integer[], integer[])', 'folder_holds(attachments)', 'fx_beyond(numeric, numeric, integer)',
   'fx_may_correct_rate()', 'fx_other_journal_approvers(text, date, uuid)', 'fx_rate_compared(text, date)', 'fx_rate_for(text, date)', 'fx_rate_set_by(text, date, uuid)',
-  'fx_to_kes(bigint, numeric)', 'has_hidden_characters(text)', 'held_payment_facts(payment_attempts)', 'held_without_arrival(payment_attempts)',
+  'fx_to_kes(bigint, numeric)', 'goods_detail_agrees(jsonb, text)', 'has_hidden_characters(text)', 'held_payment_facts(payment_attempts)', 'held_without_arrival(payment_attempts)',
   'invoice_settled_minor(uuid)', 'is_schema_admin()', 'journal_control_accounts()', 'journal_entry_is_for(uuid, uuid, text, uuid)',
   'journal_fx_rule_journal(journal_entries)', 'journal_fx_rule_reversal(journal_entries)', 'journal_period_key(uuid)',
   'journal_reversal_rule_credit_applied(journal_entries, journal_entries)', 'journal_reversal_rule_depreciation(journal_entries, journal_entries)',
