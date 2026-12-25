@@ -36,7 +36,10 @@ export function figure(cents: number): string {
   const abs = Math.abs(cents);
   return `${cents < 0 ? '−' : ''}${String(Math.floor(abs / 100)).replace(/\B(?=(\d{3})+$)/g, ',')}.${String(abs % 100).padStart(2, '0')}`;
 }
-const kes = (cents: number) => `KES ${figure(cents)}`;
+/** The currency and its figure never part at the end of a line (a no-break space, as on every page: the web's formatMoney). */
+const kes = (cents: number) => `KES\u00a0${figure(cents)}`;
+/** Written by Axyon from the quote's own figures, so not cleaned as people's text is. */
+const AMOUNTS: ReadonlySet<string> = new Set(['quote.net', 'quote.vat', 'quote.total']);
 const quantity = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(2).replace(/0$/, ''));
 const VAT_WORD: Record<string, string> = { standard: '16%', reduced: '8%', zero: '0%', exempt: 'Exempt' };
 
@@ -150,7 +153,7 @@ export function fillBlocks(blocks: readonly Block[], values: Record<string, stri
   /** What a field says: on one line, unless it has a line to itself in a letter or a proposal. Never an empty line. */
   const value = (key: string, line: boolean) => {
     const raw = values[key];
-    const text = raw === undefined || raw === null ? '' : line || legal ? oneLine(raw) : cleanText(raw).replace(/\n{2,}/g, '\n');
+    const text = raw === undefined || raw === null ? '' : AMOUNTS.has(key) ? raw : line || legal ? oneLine(raw) : cleanText(raw).replace(/\n{2,}/g, '\n');
     if (!text) missing.add(key);
     return count(text || BLANK);
   };

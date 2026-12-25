@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { formatMoney } from '@/lib/money';
+import { formatMoney, moneyDigits } from '@/lib/money';
 import { withExamples } from '@/lib/templates';
 import { FIELDS, STARTERS } from '../src/services/doc-fields.js';
 import { BLANK, fillBlocks, inOrder } from '../src/services/doc-merge.js';
@@ -95,6 +95,8 @@ describe('the fields', () => {
       { type: 'paragraph', text: `{{quote.total}} $& $1 {{client.email}} / ${BLANK} / {{quote.total}} $& $1 {{client.email}}` },
       { type: 'heading', level: 1, text: 'One, Two' }, { type: 'paragraph', text: '{{quote.total}}' }, { type: 'paragraph', text: 'Two' },
     ]);
+    // An amount keeps the page's space, which never breaks over a line; a record's own is a plain one.
+    expect(fillBlocks([{ type: 'paragraph', text: '{{quote.total}} {{quote.notes}}' }], { 'quote.total': formatMoney(100_00), 'quote.notes': formatMoney(5_00) }, [], null).blocks).toEqual([{ type: 'paragraph', text: 'KES\u00a0100.00 KES 5.00' }]);
     expect(missing).toEqual([{ field: 'client.email', label: 'The client’s email' }]);
     expect(() => fillBlocks(Array.from({ length: 300 }, () => ({ type: 'paragraph' as const, text: '{{client.name}}'.repeat(500) })), { 'client.name': 'x'.repeat(200) }, [], null)).toThrow(/too long/);
     // Letters that hide or turn text round, control characters and half letters never reach a document.
@@ -242,8 +244,8 @@ describe('making a document', () => {
     const text = await words(look.body.pdf);
     const q = (await A.c.get(`${base}/quotes/${quote}`)).body as { net: number; vat: number; gross: number; lines: { net: number; rate: number }[] };
     // Exactly what the page prints.
-    for (const cents of [q.net, q.vat, q.gross, ...q.lines.flatMap((l) => [l.net, l.rate])]) expect(text).toContain(formatMoney(cents).replace('KES ', ''));
-    expect(text).toContain(`Total ${formatMoney(q.gross)}, VAT ${formatMoney(q.vat)}, before VAT ${formatMoney(q.net)}.`);
+    for (const cents of [q.net, q.vat, q.gross, ...q.lines.flatMap((l) => [l.net, l.rate])]) expect(text).toContain(moneyDigits(cents));
+    expect(text).toContain(`Total ${formatMoney(q.gross)}, VAT ${formatMoney(q.vat)}, before VAT ${formatMoney(q.net)}.`.replaceAll('\u00a0', ' '));
     expect(text).toContain('For Wanjirũ & Sons <Kilima> Ltd, Moi Avenue, Mombasa.');
     expect(text).toContain('2.5');
     expect(text).toContain('Exempt');
