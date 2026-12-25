@@ -9,7 +9,8 @@ import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import type { VatSummaryData } from '@/lib/api';
 import { todayIso } from '@/lib/money';
-import { amt, downloadCsv, shortDate } from '@/lib/periods';
+import { downloadCsv } from '@/lib/csv';
+import { amt, shortDate } from '@/lib/periods';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
 
@@ -69,7 +70,7 @@ export default function VatPage() {
           <div>
             <div className="small muted">Next return: {monthName(due.month)}{due.month === thisMonth ? ', so far' : ''}</div>
             <div className="big-figure figure"><span className="cur">KES</span>{amt(Math.max(0, due.payable))}</div>
-            <div className="small" style={{ color: 'var(--ink-soft)' }}>{due.payable < 0 ? `A credit of KES ${amt(-due.payable)} carries forward` : 'Estimated to pay KRA'}</div>
+            <div className="small" style={{ color: 'var(--ink-soft)' }}>{due.payable < 0 ? `A credit of KES\u00a0${amt(-due.payable)} carries forward` : 'Estimated to pay KRA'}</div>
           </div>
           <div className="vat-due">
             <CalendarClock size={18} aria-hidden />
@@ -81,7 +82,7 @@ export default function VatPage() {
           {(running ?? before) && (
             <div className="vat-running">
               <div className="small muted">{running ? `${monthName(running.month)} so far` : `${monthName(before!.month)} return`}</div>
-              <b className="figure">KES {amt((running ?? before)!.payable)}</b>
+              <b className="figure">KES&nbsp;{amt((running ?? before)!.payable)}</b>
               <div className="small muted">{running ? 'Still adding up until the month ends' : `Was due ${shortDate(before!.dueDate).replace(/ \d{4}$/, '')}. Check it is filed on iTax.`}</div>
             </div>
           )}
@@ -98,7 +99,7 @@ export default function VatPage() {
 
       {v && (
         <div className="table-wrap">
-          <table className="table">
+          <table className="table table-tight">
             <thead>
               <tr>
                 <SortTh k="month" sort={sort} onSort={toggle}>Month</SortTh>
@@ -116,7 +117,7 @@ export default function VatPage() {
               {v.months.length === 0 && <tr><td colSpan={9} className="muted">No VAT in this period.</td></tr>}
               {sorted.map((m) => (
                 <tr key={m.month} data-key={m.month} className={m.month === thisMonth ? 'vat-open' : undefined}>
-                  <td>{monthName(m.month)}{m.month === thisMonth && <span className="tag" style={{ marginLeft: 6 }}>So far</span>}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{monthName(m.month)}{m.month === thisMonth && <span className="tag" style={{ marginLeft: 6 }}>So far</span>}</td>
                   <td className="num figure">{amt(m.standard)}</td>
                   <td className="num figure">{amt(m.reduced)}</td>
                   <td className="num figure">{amt(m.zero + m.exempt)}</td>
@@ -124,7 +125,7 @@ export default function VatPage() {
                   <td className="num figure">{m.inputVat ? amt(-m.inputVat) : amt(0)}</td>
                   <td className="num figure">{m.withheld ? amt(-m.withheld) : amt(0)}</td>
                   <td className="num figure" style={{ fontWeight: 600 }}>{amt(m.payable)}</td>
-                  <td className="small">{shortDate(m.dueDate).replace(/ \d{4}$/, '')}</td>
+                  <td className="small" style={{ whiteSpace: 'nowrap' }}>{shortDate(m.dueDate).replace(/ \d{4}$/, '')}</td>
                 </tr>
               ))}
             </tbody>

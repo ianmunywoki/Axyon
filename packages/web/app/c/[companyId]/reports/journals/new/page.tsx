@@ -88,36 +88,36 @@ export default function NewJournalPage() {
       </div>
       <ErrorNote message={error} />
       <form className="stack" style={{ gap: 18 }} onSubmit={submit}>
-        <div className="grid-12" style={{ gap: 14 }}>
-          <label className="field" style={{ gridColumn: 'span 3' }}><span className="label">Date</span><input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} required /></label>
-          <label className="field" style={{ gridColumn: 'span 9' }}><span className="label">What it’s for</span><input className="input" value={memo} maxLength={300} onChange={(e) => setMemo(e.target.value)} placeholder="For example: November depreciation, office laptops" required /></label>
+        <div className="jtop">
+          <label className="field"><span className="label">Date</span><input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} required /></label>
+          <label className="field"><span className="label">What it’s for</span><input className="input" value={memo} maxLength={300} onChange={(e) => setMemo(e.target.value)} placeholder="For example: November depreciation, office laptops" required /></label>
         </div>
 
         <div className="card" style={{ padding: '8px 18px 14px' }}>
           <div className="jrow jhead" aria-hidden><span>Account</span><span className="num">Debit</span><span className="num">Credit</span><span>Division</span><span /></div>
           {rows.map((r, i) => (
             <div key={r.key} className="jrow">
-              <select className="select" aria-label={`Line ${i + 1} account`} value={r.account} onChange={(e) => set(r.key, { account: e.target.value })}>
+              <label className="jfield"><span className="label">Account</span><select className="select" aria-label={`Line ${i + 1} account`} value={r.account} onChange={(e) => set(r.key, { account: e.target.value })}>
                 <option value="">Choose an account</option>
                 {(['asset', 'liability', 'equity', 'revenue', 'expense'] as const).map((t) => (
                   <optgroup key={t} label={t[0]!.toUpperCase() + t.slice(1) + (t === 'expense' ? 's' : t === 'equity' ? '' : 's')}>
                     {accounts.filter((a) => a.type === t).map((a) => <option key={a.code} value={a.code}>{a.code} · {a.name}{a.control ? ' ●' : ''}</option>)}
                   </optgroup>
                 ))}
-              </select>
-              <input className="input mono num" inputMode="decimal" placeholder="0.00" aria-label={`Line ${i + 1} debit`} value={r.debit} onChange={(e) => set(r.key, { debit: e.target.value, ...(e.target.value ? { credit: '' } : {}) })} />
-              <input className="input mono num" inputMode="decimal" placeholder="0.00" aria-label={`Line ${i + 1} credit`} value={r.credit} onChange={(e) => set(r.key, { credit: e.target.value, ...(e.target.value ? { debit: '' } : {}) })} />
-              <select className="select" aria-label={`Line ${i + 1} division`} value={r.division} onChange={(e) => set(r.key, { division: e.target.value })}>
+              </select></label>
+              <label className="jfield"><span className="label">Debit</span><input className="input mono num" inputMode="decimal" placeholder="0.00" aria-label={`Line ${i + 1} debit`} value={r.debit} onChange={(e) => set(r.key, { debit: e.target.value, ...(e.target.value ? { credit: '' } : {}) })} /></label>
+              <label className="jfield"><span className="label">Credit</span><input className="input mono num" inputMode="decimal" placeholder="0.00" aria-label={`Line ${i + 1} credit`} value={r.credit} onChange={(e) => set(r.key, { credit: e.target.value, ...(e.target.value ? { debit: '' } : {}) })} /></label>
+              <label className="jfield"><span className="label">Division</span><select className="select" aria-label={`Line ${i + 1} division`} value={r.division} onChange={(e) => set(r.key, { division: e.target.value })}>
                 <option value="">–</option>
                 {DIVISIONS.map((d) => <option key={d} value={d}>{d}</option>)}
-              </select>
+              </select></label>
               <button type="button" className="btn btn-ghost btn-icon" aria-label={`Remove line ${i + 1}`} disabled={rows.length <= 2} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}><Trash2 size={16} /></button>
             </div>
           ))}
           <div className="jrow jfoot">
             <button type="button" className="btn btn-sm" onClick={() => setRows((rs) => [...rs, blank()])}><Plus size={15} aria-hidden /> Add line</button>
-            <span className="num figure">{formatMoney(sums.dr)}</span>
-            <span className="num figure">{formatMoney(sums.cr)}</span>
+            <span className="num figure"><span className="label">Debits</span>{formatMoney(sums.dr)}</span>
+            <span className="num figure"><span className="label">Credits</span>{formatMoney(sums.cr)}</span>
             <span>{sums.dr === 0 ? null : sums.diff === 0 ? <span className="tag tag-success">Balanced</span> : <span className="tag tag-critical">Out by {formatMoney(Math.abs(sums.diff))}</span>}</span>
             <span />
           </div>

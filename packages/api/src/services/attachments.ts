@@ -8,8 +8,9 @@ import { assertCan, type Action, type Actor, type Module } from './permissions.j
 import { isUuid } from './validate.js';
 
 // Files on tasks and their comments, on projects, on CRM leads, deals and their notes, and on clients,
-// invoices, quotes, bills and suppliers, and on help desk requests and their messages: one shared
-// feature. Row-level security (migrations 0020, 0030 and 0044) checks the same rules again.
+// invoices, quotes, bills and suppliers, and on help desk requests and their messages, and in the
+// company's library: one shared feature. Row-level security (migrations 0020, 0030, 0044 and 0050) checks
+// the same rules again. Folders, versions and how long files are kept: services/document-store.ts.
 
 /** The largest file, in bytes. */
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -34,17 +35,19 @@ async function personDailyShare(sql: Sql): Promise<number> {
 }
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export type ParentType = 'project' | 'task' | 'lead' | 'deal' | 'client' | 'invoice' | 'quote' | 'bill' | 'supplier' | 'ticket' | 'ticket_message';
+export type ParentType = 'project' | 'task' | 'lead' | 'deal' | 'client' | 'invoice' | 'quote' | 'bill' | 'supplier' | 'ticket' | 'ticket_message' | 'library';
 /** Seen through the record's own policy, not a grant over all of them: each person's own count too. */
 type OwnRules = 'task' | 'ticket' | 'ticket_message';
-const COLUMN: Record<ParentType, string> = {
+export const COLUMN: Record<ParentType, string> = {
   project: 'project_id', task: 'task_id', lead: 'lead_id', deal: 'deal_id',
   client: 'client_id', invoice: 'invoice_id', quote: 'quote_id', bill: 'bill_id', supplier: 'supplier_id',
   ticket: 'ticket_id', ticket_message: 'ticket_message_id',
+  // A company file that hangs on no record: a yes, not an id.
+  library: 'in_library',
 };
 const LABEL: Record<ParentType, string> = {
   project: 'Project', task: 'Task', lead: 'Lead', deal: 'Deal', client: 'Client', invoice: 'Invoice', quote: 'Quote', bill: 'Bill', supplier: 'Supplier',
-  ticket: 'Request', ticket_message: 'Message',
+  ticket: 'Request', ticket_message: 'Message', library: 'Library',
 };
 const PARENTS = Object.keys(COLUMN) as ParentType[];
 /** What each record asks for before its files are seen, added to, or anyone's removed. A task's and a request's own rules are apart. */
@@ -57,6 +60,7 @@ const RIGHTS: Record<Exclude<ParentType, OwnRules>, { module: Module; add: Actio
   quote: { module: 'invoices', add: 'create' },
   bill: { module: 'bills', add: 'create' },
   supplier: { module: 'bills', add: 'create' },
+  library: { module: 'documents', add: 'create' },
 };
 /** Files on these wait as drafts for a comment or note; every other record takes files directly. */
 const TAKES_DRAFTS: readonly ParentType[] = ['task', 'lead', 'deal'];
@@ -76,7 +80,10 @@ interface Row {
   project_name: string | null; project_code: string | null;
   lead_name: string | null; deal_title: string | null; activity_subject: string | null; comment_body: string | null;
   client_name: string | null; invoice_number: string | null; quote_number: string | null; bill_number: string | null; supplier_name: string | null;
+  in_library: boolean; folder_id: string | null; version_of: string; version_no: number; versions: number; all_mine: boolean;
+  retention_kind: KeepKind; retention_until: string | null; legal_hold: boolean; kept: boolean; fresh: boolean;
 }
+export type KeepKind = 'contract' | 'signed' | 'tax_record' | 'hr' | 'general';
 
 const SELECT = `
   select a.id, a.name, a.kind, a.mime, a.size_bytes, a.width, a.height, a.draft, a.project_id, a.task_id, a.lead_id, a.deal_id,
@@ -88,8 +95,16 @@ const SELECT = `
          p.name as project_name, p.code as project_code,
          coalesce(l.company_name, l.person_name) as lead_name, d.title as deal_title, ac.subject as activity_subject,
          left(c.body, 80) as comment_body,
-         cl.name as client_name, i.number as invoice_number, q.number as quote_number, b.number as bill_number, s.name as supplier_name
+         cl.name as client_name, i.number as invoice_number, q.number as quote_number, b.number as bill_number, s.name as supplier_name,
+         a.in_library, a.folder_id, a.version_of, a.version_no, vs.versions, vs.all_mine,
+         a.retention_kind, a.retention_until::text as retention_until, a.legal_hold, vs.kept,
+         (a.added_at > now() - interval '24 hours' and not a.draft and not a.legal_hold and not attachment_sent(a)) as fresh
     from attachments a
+    -- Its versions, removed ones left out: how many, whether they are all this person's, and whether any must stay.
+    cross join lateral (
+      select count(*)::int as versions, coalesce(bool_and(v.uploaded_by = app_user_id()), false) as all_mine,
+             coalesce(bool_or(attachment_kept(v.retention_kind, v.retention_until, v.legal_hold)), false) as kept
+        from attachments v where v.company_id = a.company_id and v.version_of = a.version_of and v.deleted_at is null) vs
     join users u on u.id = a.uploaded_by
     left join tasks t on t.id = a.task_id
     left join projects p on p.id = coalesce(a.project_id, t.project_id)
@@ -105,9 +120,12 @@ const SELECT = `
     left join ticket_messages tm on tm.id = a.ticket_message_id
     left join tickets tk on tk.id = coalesce(a.ticket_id, tm.ticket_id)`;
 
+/** Only the newest version of each file: what every list and search shows. */
+export const NEWEST = `not exists (select 1 from attachments n where n.company_id = a.company_id and n.version_of = a.version_of and n.version_no > a.version_no and n.deleted_at is null)`;
+
 /** The kind of record a file hangs on. */
 const parentOf = (r: Row): ParentType | null =>
-  PARENTS.find((t) => (r as unknown as Record<string, string | null>)[COLUMN[t]]) ?? null;
+  PARENTS.find((t) => (r as unknown as Record<string, string | boolean | null>)[COLUMN[t]]) ?? null;
 
 /** Whether this person edits the record a file hangs on (and so may remove anyone's file there). */
 function editsParent(actor: Actor, r: Row): boolean {
@@ -132,6 +150,7 @@ function from(r: Row) {
   if (r.supplier_id) return { type: 'supplier' as const, id: r.supplier_id, label: r.supplier_name };
   if (r.ticket_id) return { type: 'ticket' as const, id: r.ticket_id, label: r.ticket_number };
   if (r.ticket_message_id) return { type: 'ticket_message' as const, id: r.ticket_message_id, ticketId: r.on_ticket, label: r.ticket_number, staffOnly: r.message_kind === 'note' };
+  if (r.in_library) return { type: 'library' as const, id: null, label: null };
   return { type: 'project' as const, id: r.project_id, label: r.project_name };
 }
 
@@ -150,8 +169,25 @@ const shape = (actor: Actor) => (r: Row) => ({
   addedAt: r.created_at,
   from: from(r),
   // A closed request keeps its files, but for desk:edit (guard_ticket_file_removal, 0044).
-  canRemove: (r.uploaded_by === actor.userId && r.ticket_status !== 'closed') || (!r.draft && editsParent(actor, r)),
+  // Never while it is kept, whoever asks; in the library, only with documents:edit (guard_attachment_update, 0050).
+  // Every version goes with it, so all of them must be this person's.
+  canRemove: !r.kept && ((r.all_mine && r.ticket_status !== 'closed' && !r.in_library) || (!r.draft && editsParent(actor, r))),
+  /** This one version, for good: whoever added it, or the owner, for 24 hours; then the owner alone, if it was a mistake. Never on hold (AP-026). */
+  canTakeBack: r.fresh && (r.uploaded_by === actor.userId || actor.isOwner),
+  canErase: actor.isOwner && !r.draft && !r.legal_hold,
+  version: Number(r.version_no),
+  versions: Number(r.versions),
+  folderId: r.folder_id,
+  /** What it is kept as, until when (null: no date), and whether it can't be removed now. */
+  keep: { kind: r.retention_kind, until: r.retention_until, hold: r.legal_hold, kept: r.kept },
+  /** Whether it stands on the record itself (not in a comment, note or message), and so takes versions and folders. */
+  direct: standsAlone(r),
+  /** Whoever added it, or edits its record: moving it, and adding a version (which also needs the right to add files). */
+  canMove: standsAlone(r) && (r.uploaded_by === actor.userId || editsParent(actor, r)),
+  /** Whoever edits its record sees who opened it. */
+  canSeeOpens: !r.draft && editsParent(actor, r),
 });
+const standsAlone = (r: Row) => !r.draft && !r.comment_id && !r.activity_id && !r.ticket_message_id;
 export type Attachment = ReturnType<ReturnType<typeof shape>>;
 
 // ------------------------------------------------------------- the parent
@@ -160,13 +196,13 @@ export type Attachment = ReturnType<ReturnType<typeof shape>>;
  * The record a file goes on, if this person can see it, and whether they may add files to it:
  * whoever may comment on it or edit it. A task: anyone who sees it (they may comment). A project:
  * projects:edit. A lead or deal: crm:create, the right to add a note to it. A client: clients:edit. An
- * invoice or quote: invoices:create. A bill or supplier: bills:create. A help
+ * invoice or quote: invoices:create. A bill or supplier: bills:create. The library: documents:create. A help
  * desk request: whoever may answer it, until it is closed; its messages: their author. When `adding`, someone without
  * that right is refused before the record is even looked for.
  */
-async function parentFor(sql: Sql, actor: Actor, type: unknown, id: unknown, adding = false): Promise<{ type: ParentType; id: string; canAdd: boolean }> {
+export async function parentFor(sql: Sql, actor: Actor, type: unknown, id: unknown, adding = false): Promise<{ type: ParentType; id: string | true; canAdd: boolean }> {
   if (typeof type !== 'string' || !(PARENTS as readonly string[]).includes(type)) {
-    throw badRequest('INVALID_PARENT', 'Say what the file is for: a project, task, lead, deal, client, invoice, quote, bill, supplier or request');
+    throw badRequest('INVALID_PARENT', 'Say what the file is for: a project, task, lead, deal, client, invoice, quote, bill, supplier, request or the library');
   }
   const t = type as ParentType;
   if (t === 'ticket' || t === 'ticket_message') return ticketParent(sql, actor, t, id, adding);
@@ -175,6 +211,7 @@ async function parentFor(sql: Sql, actor: Actor, type: unknown, id: unknown, add
   if (adding && !canAdd) {
     throw forbidden(t === 'project' ? 'Your role does not allow adding files to projects. Add them to a task instead.' : 'Your role does not allow adding files here.');
   }
+  if (t === 'library') return { type: t, id: true, canAdd };
   if (!isUuid(id)) throw notFound(LABEL[t]);
   const table = {
     project: 'projects', task: 'tasks', lead: 'crm_leads', deal: 'crm_deals', client: 'clients', invoice: 'invoices', quote: 'quotes', bill: 'bills', supplier: 'suppliers',
@@ -211,6 +248,10 @@ export interface UploadInput {
   data?: unknown;
   /** For a comment or note not posted yet. */
   draft?: unknown;
+  /** The folder on that record to put it in. */
+  folderId?: unknown;
+  /** The file this is a new version of: any version of it. */
+  versionOf?: unknown;
 }
 
 /** Decode the file, refusing anything too large before decoding it. */
@@ -234,6 +275,8 @@ export async function uploadAttachment(sql: Sql, deps: Deps, actor: Actor, input
   const draft = i.draft === true;
   if (draft && !TAKES_DRAFTS.includes(parent.type)) throw badRequest('INVALID_PARENT', `${LABEL[parent.type]}s take files directly, not on comments`);
   if (typeof i.name !== 'string' || !i.name.trim() || i.name.length > 255) throw badRequest('INVALID_FILE', 'Give the file a name (under 255 characters)');
+
+  const place = await placeFor(sql, actor, parent, draft, i);
 
   const buf = decodeFile(i.data);
   const type = identifyFile(buf, i.name);
@@ -269,20 +312,50 @@ export async function uploadAttachment(sql: Sql, deps: Deps, actor: Actor, input
   }
 
   const id = deps.newId();
+  // Read again under the lock: the file may have been removed, or its folder put away, while this one was on its way.
+  if (place.versionOf || place.folderId) await placeFor(sql, actor, parent, draft, i);
   const sha256 = createHash('sha256').update(buf).digest();
   await sql.query(
-    `insert into attachments (id, company_id, ${COLUMN[parent.type]}, draft, name, kind, mime, size_bytes, sha256, width, height, uploaded_by, created_at)
-     values ($1::uuid, $2::uuid, $3::uuid, $4::boolean, $5, $6, $7, $8::int, $9::bytea, $10::int, $11::int, $12::uuid, $13::timestamptz)`,
-    [id, actor.companyId, parent.id, draft, name, type.kind, type.mime, buf.length, sha256, type.width ?? null, type.height ?? null, actor.userId, deps.now().toISOString()],
+    `insert into attachments (id, company_id, ${COLUMN[parent.type]}, draft, name, kind, mime, size_bytes, sha256, width, height, uploaded_by, created_at, version_of, folder_id)
+     values ($1::uuid, $2::uuid, $3::${parent.type === 'library' ? 'boolean' : 'uuid'}, $4::boolean, $5, $6, $7, $8::int, $9::bytea, $10::int, $11::int, $12::uuid, $13::timestamptz, $14::uuid, $15::uuid)`,
+    [id, actor.companyId, parent.id, draft, name, type.kind, type.mime, buf.length, sha256, type.width ?? null, type.height ?? null, actor.userId, deps.now().toISOString(), place.versionOf, place.folderId],
   );
   await sql.query(`insert into attachment_blobs (attachment_id, company_id, bytes) values ($1::uuid, $2::uuid, $3::bytea)`, [id, actor.companyId, buf]);
   await audit(sql, actor, 'attachment.uploaded', 'attachment', id, {
-    name, kind: type.kind, bytes: buf.length, sha256: sha256.toString('hex'), on: parent.type, onId: parent.id, draft,
+    // Not its name: the audit log can't be changed, and a name may have to go (AP-026). It is on the file itself.
+    kind: type.kind, bytes: buf.length, sha256: sha256.toString('hex'), on: parent.type, onId: parent.id === true ? null : parent.id, draft,
+    ...(place.folderId ? { folder: place.folderId } : {}), ...(place.versionOf ? { versionOf: place.versionOf } : {}),
   });
   return (await rowsWhere(sql, actor, `a.id = $1::uuid`, [id]))[0]!;
 }
 
-async function rowsWhere(sql: Sql, actor: Actor, where: string, params: unknown[], limit = 500) {
+/**
+ * Where on its record a file goes: a folder of that record, or as the next version of a file already
+ * there (which decides the folder). The database checks both again and gives the number (0050).
+ */
+async function placeFor(sql: Sql, actor: Actor, parent: { type: ParentType; id: string | true }, draft: boolean, i: UploadInput): Promise<{ versionOf: string | null; folderId: string | null }> {
+  const versionOf = i.versionOf ?? null;
+  const folderId = i.folderId ?? null;
+  if (versionOf === null && folderId === null) return { versionOf: null, folderId: null };
+  if (versionOf !== null && folderId !== null) throw badRequest('INVALID_FILE', 'A new version stays in the folder its file is in');
+  if (draft || parent.type === 'ticket_message') throw badRequest('INVALID_FILE', 'Files on comments, notes and messages have no folders or versions');
+  if (folderId !== null) {
+    const { rows } = isUuid(folderId)
+      ? await sql.query(`select 1 from file_folders where id = $1::uuid and ${COLUMN[parent.type]} = $2 and archived_at is null`, [folderId, parent.id]) : { rows: [] };
+    if (!rows[0]) throw notFound('Folder');
+    return { versionOf: null, folderId: folderId as string };
+  }
+  if (!isUuid(versionOf)) throw notFound('File');
+  const [file] = await rowsWhere(sql, actor, `a.id = $1::uuid and a.deleted_at is null and not a.draft and a.${COLUMN[parent.type]} = $2`, [versionOf, parent.id], 1);
+  if (!file || !file.direct) throw notFound('File');
+  const { rows } = await sql.query<{ id: string; mine: boolean }>(
+    `select f.id, f.uploaded_by = $2::uuid as mine from attachments f where f.id = (select version_of from attachments where id = $1::uuid)`, [versionOf, actor.userId]);
+  // Whoever first added the file, or edits its record (canSeeOpens is that same right).
+  if (!rows[0]!.mine && !file.canSeeOpens) throw forbidden('A new version is added by whoever added the file, or by someone who can edit this.');
+  return { versionOf: rows[0]!.id, folderId: null };
+}
+
+export async function rowsWhere(sql: Sql, actor: Actor, where: string, params: unknown[], limit = 500) {
   const { rows } = await sql.query<Row>(`${SELECT} where ${where} order by a.created_at desc, a.id limit ${limit}`, params);
   return rows.map(shape(actor));
 }
@@ -323,7 +396,7 @@ export function fileIds(ids: unknown): string[] {
 /**
  * Every file on a record and what hangs under it: a project and its tasks and their comments; a task
  * and its comments; a deal and its notes; a lead, its notes, and its deals and theirs. A client, invoice,
- * quote, bill or supplier: its own files alone. A request and its messages. Never the bytes.
+ * quote, bill or supplier, and the library: its own files alone. A request and its messages. Never the bytes.
  * `drafts` are this person's own files waiting for a comment or note on the record.
  */
 export async function listAttachments(sql: Sql, actor: Actor, q: { on?: unknown; id?: unknown }) {
@@ -333,10 +406,45 @@ export async function listAttachments(sql: Sql, actor: Actor, q: { on?: unknown;
     lead: `(a.lead_id = $1::uuid or a.deal_id in (select id from crm_deals where lead_id = $1::uuid))`,
     ticket: `(a.ticket_id = $1::uuid or a.ticket_message_id in (select id from ticket_messages where ticket_id = $1::uuid))`,
   };
-  const where = nested[parent.type] ?? `a.${COLUMN[parent.type]} = $1::uuid`;
-  const files = await rowsWhere(sql, actor, `${where} and not a.draft and a.deleted_at is null`, [parent.id]);
+  const where = nested[parent.type] ?? `a.${COLUMN[parent.type]} = $1::${parent.type === 'library' ? 'boolean' : 'uuid'}`;
+  const files = await rowsWhere(sql, actor, `${where} and not a.draft and a.deleted_at is null and ${NEWEST}`, [parent.id]);
   const drafts = !TAKES_DRAFTS.includes(parent.type) ? [] : await rowsWhere(sql, actor, `a.${COLUMN[parent.type]} = $1::uuid and a.draft and a.deleted_at is null and a.uploaded_by = $2::uuid`, [parent.id, actor.userId], MAX_FILES_PER_POST * 4);
-  return { files, drafts, canAdd: parent.canAdd, maxBytes: MAX_FILE_BYTES, maxPerPost: MAX_FILES_PER_POST };
+  // Files here are tax records, which nobody can remove for this many years: said before one is added.
+  const taxed = parent.type === 'invoice' || parent.type === 'bill';
+  const { rows: [tax] } = taxed ? await sql.query<{ y: number }>(`select retention_years($1::uuid, 'tax_record') as y`, [actor.companyId]) : { rows: [] };
+  const erased = await erasedWhere(sql, `(${where})`, [parent.id]);
+  return { files, drafts, erased, canAdd: parent.canAdd, keptYears: tax ? Number(tax.y) : null, ...(await foldersOn(sql, actor, parent)), maxBytes: MAX_FILE_BYTES, maxPerPost: MAX_FILES_PER_POST };
+}
+
+/**
+ * Files added by mistake that were taken out, newest first, for whoever sees the record they were on: what
+ * each was, who added it, who took it out, when and why. Their contents are gone; this can't be changed.
+ */
+export async function erasedWhere(sql: Sql, where: string, params: unknown[]) {
+  const { rows } = await sql.query<{ id: string; how: 'taken_back' | 'mistake'; name: string | null; size_bytes: number; sha: string; version_no: number; kept_as: KeepKind; reason: string | null; name_by: string | null; name_reason: string | null; name_at: string | null; added_by: string; added_at: string; removed_by: string; removed_at: string }>(
+    `select e.attachment_id as id, e.how, e.name, e.size_bytes, encode(e.sha256, 'hex') as sha, e.version_no, e.kept_as, e.reason, z.display_name as name_by, e.name_reason, to_char(e.name_removed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as name_at, x.display_name as added_by, y.display_name as removed_by,
+            to_char(e.added_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as added_at, to_char(e.removed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as removed_at
+       from file_erasures e join attachments a on a.id = e.attachment_id join users x on x.id = e.added_by join users y on y.id = e.removed_by left join users z on z.id = e.name_removed_by
+      where ${where} order by e.removed_at desc, e.attachment_id limit 200`, params);
+  return rows.map((r) => ({
+    id: r.id, how: r.how, name: r.name, size: Number(r.size_bytes), sha256: r.sha, version: Number(r.version_no), keptAs: r.kept_as, reason: r.reason,
+    nameRemoved: r.name_by ? { by: r.name_by, at: r.name_at!, reason: r.name_reason! } : null,
+    addedBy: r.added_by, addedAt: r.added_at, removedBy: r.removed_by, removedAt: r.removed_at,
+  }));
+}
+
+/** The folders on a record, and whether this person may make one there: whoever may add files; in the library, documents:edit. */
+export async function foldersOn(sql: Sql, actor: Actor, parent: { type: ParentType; id: string | true; canAdd: boolean }) {
+  const canAddFolder = parent.type === 'library' ? actor.can('documents', 'edit') : parent.canAdd && parent.type !== 'ticket_message';
+  if (parent.type === 'ticket_message') return { folders: [], canAddFolder };
+  const { rows } = await sql.query<{ id: string; name: string; parent_id: string | null; created_by: string; can_edit: boolean }>(
+    `select f.id, f.name, f.parent_folder_id as parent_id, f.created_by,
+            attachment_parent_editable(f.project_id, f.task_id, f.lead_id, f.deal_id, f.client_id, f.invoice_id, f.quote_id, f.bill_id, f.supplier_id, f.ticket_id, null, f.in_library) as can_edit
+       from file_folders f where f.${COLUMN[parent.type]} = $1 and f.archived_at is null order by lower(f.name), f.id`, [parent.id]);
+  return {
+    folders: rows.map((f) => ({ id: f.id, name: f.name, parentId: f.parent_id, canEdit: f.can_edit || (parent.type !== 'library' && f.created_by === actor.userId) })),
+    canAddFolder,
+  };
 }
 
 /** Files whose name holds what was typed, newest first, among those this person can see. For the command bar. */
@@ -345,7 +453,7 @@ export async function searchAttachments(sql: Sql, actor: Actor, text: unknown) {
   if (q.length < 2) return [];
   if (q.length > 100) throw badRequest('INVALID_SEARCH', 'Search for under 100 characters');
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-  const rows = await rowsWhere(sql, actor, `lower(a.name) like $1 escape '\\' and not a.draft and a.deleted_at is null`, [like], 8);
+  const rows = await rowsWhere(sql, actor, `lower(a.name) like $1 escape '\\' and not a.draft and a.deleted_at is null and ${NEWEST}`, [like], 8);
   return rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind, size: r.size, addedAt: r.addedAt, from: r.from }));
 }
 
@@ -371,23 +479,46 @@ export async function readAttachment(sql: Sql, actor: Actor, id: string, inline:
   if (!rows[0]) throw notFound('File');
   const shown = inline && (file.kind === 'image' || file.kind === 'pdf');
   if (file.kind !== 'image' || !shown) {
-    await audit(sql, actor, 'attachment.downloaded', 'attachment', id, { name: file.name, kind: file.kind, opened: shown ? 'in the browser' : 'downloaded' });
+    await audit(sql, actor, 'attachment.downloaded', 'attachment', id, { kind: file.kind, opened: shown ? 'in the browser' : 'downloaded', ...(file.versions > 1 ? { version: file.version } : {}) });
+    // Who opened it: one row a day for each person, counted by the database (0050). The same openings as above.
+    if (!file.draft) {
+      await sql.query(
+        `insert into file_opens (company_id, attachment_id, user_id) values ($1::uuid, $2::uuid, $3::uuid)
+         on conflict (attachment_id, user_id, day) do update set opens = file_opens.opens + 1`, [actor.companyId, id, actor.userId]);
+    }
   }
   return { name: file.name, mime: file.mime, kind: file.kind, inline: shown, bytes: Buffer.from(rows[0].b64, 'base64') };
 }
 
 // ---------------------------------------------------------------- remove
 
-/** Remove a file: by the person who added it, or by someone who edits its record. It stays in the record of who did what. */
+/**
+ * Remove a file, every version with it: by the person who added it, or by someone who edits its record.
+ * Never while it is kept (a date still to come, an open contract, a legal hold), whoever asks: a file added
+ * by mistake is taken out another way (services/document-store.ts). It stays in the record of who did what.
+ */
 export async function removeAttachment(sql: Sql, actor: Actor, id: string) {
   if (!isUuid(id)) throw notFound('File');
   const [file] = await rowsWhere(sql, actor, `a.id = $1::uuid and a.deleted_at is null`, [id], 1);
   if (!file) throw notFound('File');
+  if (file.keep.kept) throw keptError(file.keep);
   if (!file.canRemove) throw forbidden('You can remove files you added. Ask someone who can edit this to remove others.');
-  const { rows } = await sql.query(`update attachments set deleted_at = now(), deleted_by = $2::uuid where id = $1::uuid and deleted_at is null returning id`, [id, actor.userId]);
+  // The same lock as uploads: no version is added while the others go.
+  await sql.query(`select pg_advisory_xact_lock(hashtext('attachments:' || $1::text))`, [actor.companyId]);
+  const { rows } = await sql.query<{ id: string }>(
+    `update attachments set deleted_at = now(), deleted_by = $2::uuid
+      where company_id = $3::uuid and version_of = (select version_of from attachments where id = $1::uuid) and deleted_at is null returning id`, [id, actor.userId, actor.companyId]);
   if (!rows[0]) throw notFound('File');
-  await audit(sql, actor, 'attachment.removed', 'attachment', id, { name: file.name, kind: file.kind, on: file.from.type, draft: file.draft });
+  await audit(sql, actor, 'attachment.removed', 'attachment', id, { kind: file.kind, on: file.from.type, draft: file.draft, ...(rows.length > 1 ? { versions: rows.length } : {}) });
   return { id, removed: true };
+}
+
+/** Why a kept file can't be removed, in words. */
+export function keptError(keep: { kind: KeepKind; until: string | null; hold: boolean }): ApiError {
+  const day = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return conflict('FILE_KEPT', keep.hold ? 'This file is on hold, so it can’t be removed until the hold is lifted.'
+    : keep.until ? `This file is kept until ${day(keep.until)}, so it can’t be removed before then.`
+      : `This file is kept until ${keep.kind === 'hr' ? 'some years after the person leaves' : 'some years after the contract ends'}, so it can’t be removed yet.`);
 }
 
 // ------------------------------------------------------- space for files

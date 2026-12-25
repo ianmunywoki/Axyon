@@ -284,7 +284,7 @@ export default function CompanyLookPage() {
           {!admin && <p className="small muted">Only your company’s owners and admins can change the look.</p>}
         </fieldset>
 
-        <div className="span-7 stack" style={{ gap: 18, ...previewVars }}>
+        <div className="span-7 stack look-previews" style={{ gap: 18, ...previewVars }}>
           <div className="small muted" style={{ fontWeight: 600, letterSpacing: '.06em' }}>LIVE PREVIEW</div>
           <section aria-label="Home preview" style={{ position: 'relative', overflow: 'hidden', borderRadius: 20, padding: '22px 24px', background: 'color-mix(in srgb, var(--neutral) var(--warmth-pct), #fcfbf9)', boxShadow: 'var(--card-shadow)', color: '#0a0a0c' }}>
             {draft.pattern === 'dots' && <div className="brand-backdrop dots" aria-hidden style={{ position: 'absolute', left: 0, height: '100%', opacity: draft.patternStrength / 100 }} />}
@@ -295,8 +295,8 @@ export default function CompanyLookPage() {
               <span style={{ fontWeight: 600, fontSize: 13, padding: '8px 16px', borderRadius: 999, background: 'var(--action)', color: '#fff' }}>New invoice</span>
             </div>
             <div className="row" style={{ position: 'relative', marginTop: 16, alignItems: 'stretch' }}>
-              <div style={{ flex: 1, background: '#fff', borderRadius: 14, padding: '12px 14px', fontSize: 13 }}><b>2 invoices overdue</b><div style={{ color: '#6b6e76' }}>KES 96,000</div><span style={{ display: 'inline-block', marginTop: 6, color: 'var(--action)', fontWeight: 600 }}>See invoices</span></div>
-              <div style={{ flex: 1, background: '#fff', borderRadius: 14, padding: '12px 14px', fontSize: 13 }}><b>Money coming in</b><div className="figure" style={{ color: '#6b6e76' }}>KES 412,000</div><div style={{ marginTop: 8, height: 6, borderRadius: 999, background: 'linear-gradient(90deg, #b42318 0 23%, transparent 23% 24%, var(--action) 24% 56%, transparent 56% 57%, color-mix(in srgb, var(--action) 35%, #fff) 57%)' }} /></div>
+              <div style={{ flex: 1, background: '#fff', borderRadius: 14, padding: '12px 14px', fontSize: 13 }}><b>2 invoices overdue</b><div style={{ color: '#6b6e76' }}>KES&nbsp;96,000</div><span style={{ display: 'inline-block', marginTop: 6, color: 'var(--action)', fontWeight: 600 }}>See invoices</span></div>
+              <div style={{ flex: 1, background: '#fff', borderRadius: 14, padding: '12px 14px', fontSize: 13 }}><b>Money coming in</b><div className="figure" style={{ color: '#6b6e76' }}>KES&nbsp;412,000</div><div style={{ marginTop: 8, height: 6, borderRadius: 999, background: 'linear-gradient(90deg, #b42318 0 23%, transparent 23% 24%, var(--action) 24% 56%, transparent 56% 57%, color-mix(in srgb, var(--action) 35%, #fff) 57%)' }} /></div>
             </div>
           </section>
           <div className="grid-12" style={{ gap: 18 }}>
@@ -312,7 +312,7 @@ export default function CompanyLookPage() {
                 <div className="row-between"><span>Website redesign, milestone 2</span><span className="figure">20,000.00</span></div>
                 <div className="row-between"><span>Managed hosting, November</span><span className="figure">10,000.00</span></div>
                 <div className="row-between" style={{ color: '#6b6e76' }}><span>VAT 16%</span><span className="figure">4,800.00</span></div>
-                <div className="row-between" style={{ fontWeight: 600, fontSize: 13, borderTop: `1px solid ${draft.inkColor}`, paddingTop: 6 }}><span>Total due</span><span className="figure">KES 34,800.00</span></div>
+                <div className="row-between" style={{ fontWeight: 600, fontSize: 13, borderTop: `1px solid ${draft.inkColor}`, paddingTop: 6 }}><span>Total due</span><span className="figure">KES&nbsp;34,800.00</span></div>
               </div>
               <div className="row" style={{ marginTop: 'auto', padding: '10px 22px', background: `color-mix(in srgb, ${draft.neutralColor} 30%, #fff)`, color: '#4a4d55', gap: 8 }}>
                 <span style={{ width: 8, height: 8, borderRadius: 2, background: draft.primaryColor }} />

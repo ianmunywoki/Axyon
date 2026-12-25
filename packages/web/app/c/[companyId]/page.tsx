@@ -1,6 +1,6 @@
 'use client';
 
-import { Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { Armchair, Check, ChevronDown, ChevronUp, FileText, TrendingDown, Undo2, Wallet } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
@@ -10,8 +10,11 @@ import { PageSkeleton } from '@/components/Skeleton';
 import type { Attention, HomeData, OpenInvoice } from '@/lib/api';
 import { renewalWords } from '@/lib/assets';
 import { formatDate, formatMoney } from '@/lib/money';
+import { hasNews, newsLine, type NewsIcon, type NewsLine } from '@/lib/news';
 import { useApi } from '@/lib/useApi';
 import { useMedia, useWidth } from '@/lib/useWidth';
+import { textWidth } from '@/lib/viz/format';
+import { collide, fitLabels, placeDots, readableDots } from '@/lib/viz/spacing';
 
 /** Whole shillings unless there are cents: 412,000 or 34,800.50. */
 export function amount(cents: number): string {
@@ -25,7 +28,7 @@ const Kes = ({ cents, className }: { cents: number; className?: string }) => (
 );
 const shortKes = (cents: number) => {
   const v = cents / 100;
-  return v >= 1_000_000 ? `KES ${(v / 1_000_000).toFixed(2)}M` : v >= 10_000 ? `KES ${Math.round(v / 1000)}K` : `KES ${amount(cents)}`;
+  return v >= 1_000_000 ? `KES\u00a0${(v / 1_000_000).toFixed(2)}M` : v >= 10_000 ? `KES\u00a0${Math.round(v / 1000)}K` : `KES\u00a0${amount(cents)}`;
 };
 const words = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
 const listNames = (names: string[]) => (names.length <= 2 ? names.join(' and ') : `${names[0]}, ${names[1]} and ${names.length - 2} more`);
@@ -62,7 +65,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'overdue',
         tone: 'critical',
         title: `${listNames(names)} ${names.length === 1 ? 'is' : 'are'} overdue`,
-        detail: `${a.invoices!.map((i) => `${i.number} · ${i.days} day${i.days === 1 ? '' : 's'}`).join(' · ')} · KES ${amount(a.amount)}`,
+        detail: `${a.invoices!.map((i) => `${i.number} · ${i.days} day${i.days === 1 ? '' : 's'}`).join(' · ')} · KES\u00a0${amount(a.amount)}`,
         verb: one ? 'Open invoice' : 'See invoices',
         href: one ? `${base}/invoices/${one.id}` : `${base}/invoices?status=issued`,
       });
@@ -72,7 +75,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'due_soon',
         tone: 'warning',
         title: `${words[a.count!] ?? a.count} invoice${a.count === 1 ? '' : 's'} due in the next 3 days`,
-        detail: `${a.invoices!.map((i) => i.client).join(', ')} · KES ${amount(a.amount)}`,
+        detail: `${a.invoices!.map((i) => i.client).join(', ')} · KES\u00a0${amount(a.amount)}`,
         verb: 'See invoices',
         href: `${base}/invoices?status=issued`,
       });
@@ -82,9 +85,50 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'payments_review',
         tone: 'critical',
         title: `${words[a.count!] ?? a.count} online payment${a.count === 1 ? '' : 's'} to check`,
-        detail: `KES ${amount(a.amount)} arrived but didn’t match what was asked, or was already recorded. Nothing was posted.`,
+        detail: `KES\u00a0${amount(a.amount)} arrived but didn’t match what was asked, or was already recorded. Nothing was posted.`,
         verb: 'Check',
         href: `${base}/invoices`,
+      });
+    }
+    if (a.kind === 'payment_disputed') {
+      const by = a.dueAt ? new Date(a.dueAt).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' }) : null;
+      out.push({
+        id: 'payment_disputed',
+        tone: 'critical',
+        title: a.count === 1 ? 'A client’s bank is disputing a payment' : `${words[a.count!] ?? a.count} payments are being disputed`,
+        detail: `KES\u00a0${amount(a.amount)} paid through Paystack · ${by ? `answer in Paystack by ${by}` : 'answer in Paystack today'}`,
+        verb: 'See it',
+        href: `${base}/money-in/payouts`,
+      });
+    }
+    if (a.kind === 'settlement_held') {
+      out.push({
+        id: 'settlement_held',
+        tone: 'warning',
+        title: `${words[a.count!] ?? a.count} Paystack payout${a.count === 1 ? '' : 's'} to look at`,
+        detail: `${a.amount > 0 ? `KES\u00a0${amount(a.amount)}, where ` : ''}what Paystack says and the books don’t agree`,
+        verb: 'See why',
+        href: `${base}/money-in/payouts`,
+      });
+    }
+    if (a.kind === 'payouts_to_approve') {
+      out.push({
+        id: 'payouts_to_approve',
+        tone: 'warning',
+        title: `${words[a.count!] ?? a.count} Paystack payout${a.count === 1 ? '' : 's'} to approve`,
+        detail: `KES\u00a0${amount(a.amount)} recorded by hand, not in the books until you approve ${a.count === 1 ? 'it' : 'them'}`,
+        verb: 'Check it',
+        href: `${base}/money-in/payouts`,
+      });
+    }
+    if (a.kind === 'payout_unseen') {
+      out.push({
+        id: 'payout_unseen',
+        tone: 'warning',
+        title: `Paystack hasn’t shown ${a.count === 1 ? 'a payout' : `${words[a.count!]?.toLowerCase() ?? a.count} payouts`} recorded by hand`,
+        detail: `KES\u00a0${amount(a.amount)}, more than five working days on. The money may not have come`,
+        verb: 'See it',
+        href: `${base}/money-in/payouts`,
       });
     }
     if (a.kind === 'bills_due') {
@@ -93,8 +137,8 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         tone: a.tone,
         title: a.overdue ? `${counted(a.overdue, 'supplier bill')} ${isAre(a.overdue)} overdue` : `${counted(a.count!, 'supplier bill')} due this week`,
         detail: a.overdue && a.count! > a.overdue
-          ? `And ${a.count! - a.overdue} due this week · KES ${amount(a.amount)} to pay, after withholding tax`
-          : `KES ${amount(a.amount)} to pay, after withholding tax`,
+          ? `And ${a.count! - a.overdue} due this week · KES\u00a0${amount(a.amount)} to pay, after withholding tax`
+          : `KES\u00a0${amount(a.amount)} to pay, after withholding tax`,
         verb: 'See bills',
         href: `${base}/spend`,
       });
@@ -117,7 +161,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'recurring_drafts',
         tone: 'warning',
         title: `${words[a.count!] ?? a.count} repeating invoice${a.count === 1 ? '' : 's'} ready to check`,
-        detail: `KES ${amount(a.amount)} in drafts · nothing is issued until you say so`,
+        detail: `KES\u00a0${amount(a.amount)} in drafts · nothing is issued until you say so`,
         verb: 'Check',
         href: `${base}/recurring`,
       });
@@ -127,7 +171,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'wht',
         tone: 'warning',
         title: `Collect withholding tax certificate${a.count === 1 ? '' : 's'} from ${words[a.count!]?.toLowerCase() ?? a.count} client${a.count === 1 ? '' : 's'}`,
-        detail: `KES ${amount(a.amount)} of tax credits waiting · claim them on iTax once received`,
+        detail: `KES\u00a0${amount(a.amount)} of tax credits waiting · claim them on iTax once received`,
         verb: 'Track certificates',
         href: `${base}/reports/withholding`,
       });
@@ -149,7 +193,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'quotes_accepted',
         tone: 'warning',
         title: `${counted(a.count!, 'accepted quote')} to invoice`,
-        detail: `KES ${amount(a.amount)} the client said yes to · turn each into an invoice`,
+        detail: `KES\u00a0${amount(a.amount)} the client said yes to · turn each into an invoice`,
         verb: 'See quotes',
         href: `${base}/quotes`,
       });
@@ -169,7 +213,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'claims_waiting',
         tone: 'warning',
         title: `${counted(a.count!, 'expense claim')} waiting for approval`,
-        detail: `KES ${amount(a.amount)} claimed by your team`,
+        detail: `KES\u00a0${amount(a.amount)} claimed by your team`,
         verb: 'Check',
         href: `${base}/claims?scope=waiting`,
       });
@@ -179,7 +223,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'claims_to_pay',
         tone: 'warning',
         title: `${counted(a.count!, 'approved claim')} to pay`,
-        detail: `KES ${amount(a.amount)} owed to your team`,
+        detail: `KES\u00a0${amount(a.amount)} owed to your team`,
         verb: 'See claims',
         href: `${base}/claims?scope=waiting`,
       });
@@ -202,6 +246,16 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         detail: 'Approve or decline before the dates come',
         verb: 'See leave',
         href: `${base}/people/leave`,
+      });
+    }
+    if (a.kind === 'requests_late') {
+      out.push({
+        id: 'requests_late',
+        tone: 'critical',
+        title: `${counted(a.count!, a.mine ? 'request of yours' : 'request', a.mine ? 'requests of yours' : 'requests')} past ${a.count === 1 ? 'its' : 'their'} target`,
+        detail: a.count === 1 ? a.request!.number : `${a.request!.number} the longest · the clients are waiting`,
+        verb: a.count === 1 ? 'Open it' : 'See requests',
+        href: a.count === 1 ? `${base}/help-desk/${a.request!.id}` : `${base}/help-desk`,
       });
     }
     if (a.kind === 'limit_change_waiting') {
@@ -295,7 +349,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'journals_waiting',
         tone: 'warning',
         title: `${counted(a.count!, 'journal')} waiting for approval`,
-        detail: `KES ${amount(a.amount)} · posted by someone else, so a second person checks it`,
+        detail: `KES\u00a0${amount(a.amount)} · posted by someone else, so a second person checks it`,
         verb: 'Check',
         href: `${base}/reports/journals`,
       });
@@ -305,7 +359,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'vat',
         tone: 'warning',
         title: `VAT return for ${monthName(a.month!)} due ${formatDate(a.dueDate!).replace(/ \d{4}$/, '')}`,
-        detail: `Estimated KES ${amount(a.amount)} so far · ${a.days} days left`,
+        detail: `Estimated KES\u00a0${amount(a.amount)} so far · ${a.days} days left`,
         verb: 'Review',
         href: `${base}/reports/vat`,
       });
@@ -355,6 +409,18 @@ export default function HomePage() {
   const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   const first = me.name.split(' ')[0];
   const r = h.receivables;
+  // Wide screens: a long list on the left is matched by the other widgets on the right, so neither half stands empty.
+  const news = hasNews(can);
+  const long = todos.length > 5;
+  const widgets = [
+    h.flow && <section key="flow" aria-labelledby="w-flow" className="widget-card"><h2 id="w-flow" className="heading widget-title">Money flow this month</h2><Flow f={h.flow} /></section>,
+    h.cash && <section key="cash" aria-labelledby="w-cash" className="widget-card"><h2 id="w-cash" className="heading widget-title">Cash ahead</h2><CashAhead c={h.cash} /></section>,
+    h.divisions && <section key="div" aria-labelledby="w-div" className="widget-card"><h2 id="w-div" className="heading widget-title">Revenue by division</h2><Divisions d={h.divisions} /></section>,
+  ].filter(Boolean) as React.ReactNode[];
+  const recentRight = wide && news && (!r || (long && todos.length > 9));
+  const right = [...(long ? widgets : []), ...(recentRight ? [<div key="recent" style={{ padding: '4px 4px 0' }}><Recent h={h} base={base} size={18} /></div>] : [])];
+  const below = long ? [] : widgets;
+  const left = { recent: wide && news && !recentRight };
   const toggle = (id: string, on: boolean) => {
     const next = { ...snoozed };
     if (on) next[id] = true;
@@ -373,8 +439,8 @@ export default function HomePage() {
             {open.length === 0 ? 'You’re all caught up.' : `${words[open.length] ?? open.length} thing${open.length === 1 ? '' : 's'} need${open.length === 1 ? 's' : ''} you today.`}
             {r && r.total > 0 && (
               <>
-                {' '}Clients owe {companyName.replace(/ (Ltd|Limited)\.?$/i, '')} <b className="figure" style={{ color: 'var(--ink)' }}>KES {amount(r.total)}</b>
-                {r.overdue > 0 ? <>, and <b className="figure" style={{ color: 'var(--critical)' }}>KES {amount(r.overdue)}</b> of it is overdue.</> : ', none of it overdue.'}
+                {' '}Clients owe {companyName.replace(/ (Ltd|Limited)\.?$/i, '')} <b className="figure" style={{ color: 'var(--ink)' }}>KES&nbsp;{amount(r.total)}</b>
+                {r.overdue > 0 ? <>, and <b className="figure" style={{ color: 'var(--critical)' }}>KES&nbsp;{amount(r.overdue)}</b> of it is overdue.</> : ', none of it overdue.'}
               </>
             )}
           </p>
@@ -383,7 +449,7 @@ export default function HomePage() {
       </header>
 
       <div className="grid-12" style={{ position: 'relative' }}>
-        <section aria-labelledby="na" className={`${wide ? 'span-5' : 'span-7'} stack`} style={{ gap: 14, alignContent: 'start' }}>
+        <section aria-labelledby="na" className={`${wide ? (r || right.length ? 'span-5' : 'span-12') : r || h.flow || h.cash || h.divisions ? 'span-7' : 'span-12'} stack`} style={{ gap: 14, alignContent: 'start' }}>
           <div className="row">
             <Ring done={todos.length - open.length} total={todos.length} />
             <h2 id="na" className="heading" style={{ fontSize: 18 }}>Needs attention</h2>
@@ -416,47 +482,36 @@ export default function HomePage() {
             )}
           </div>
           <ForYou companyId={companyId} notices={h.forYou} onChanged={reload} />
-          {wide && (
-            <div className="stack" style={{ gap: 10, marginTop: 10 }}>
-              <h2 className="heading" style={{ fontSize: 16 }}>Recent</h2>
-              {h.recent.length === 0 && <p className="muted small">Invoices and payments will appear here as they happen.</p>}
-              {h.recent.slice(0, 5).map((e, i) => <RecentLine key={i} e={e} base={base} />)}
-            </div>
-          )}
+          {left.recent && <div style={{ marginTop: 10 }}><Recent h={h} base={base} /></div>}
         </section>
 
-        {wide && h.receivables ? (
-          <section aria-labelledby="mi" className="span-7 stack" style={{ gap: 14, alignContent: 'start' }}>
-            <div className="row"><h2 id="mi" className="heading" style={{ fontSize: 18, flex: 1 }}>Money coming in</h2><Link className="small" href={`${base}/invoices?status=issued`}>All unpaid invoices</Link></div>
-            <div className="widget-card"><MoneyIn r={h.receivables} base={base} anyIssued={h.setup.firstInvoice} tall /></div>
-          </section>
-        ) : (
+        {wide ? (
+          (h.receivables || right.length > 0) && (
+            <div className="span-7 stack" style={{ gap: 28, alignContent: 'start' }}>
+              {h.receivables && (
+                <section aria-labelledby="mi" className="stack" style={{ gap: 14 }}>
+                  <div className="row"><h2 id="mi" className="heading" style={{ fontSize: 18, flex: 1 }}>Money coming in</h2><Link className="small" href={`${base}/invoices?status=issued`}>All unpaid invoices</Link></div>
+                  <div className="widget-card"><MoneyIn r={h.receivables} base={base} anyIssued={h.setup.firstInvoice} tall /></div>
+                </section>
+              )}
+              {right.length > 0 && <div className="widget-row widget-row-2">{right}</div>}
+            </div>
+          )
+        ) : h.receivables || h.flow || h.cash || h.divisions ? (
           <section aria-label="Your business at a glance" className="span-5">
             <WidgetStack h={h} base={base} />
           </section>
-        )}
+        ) : null}
       </div>
 
-      {wide && (h.flow || h.cash || h.divisions) && (
-        <div className="widget-row" style={{ position: 'relative' }}>
-          {h.flow && <section aria-labelledby="w-flow" className="widget-card"><h2 id="w-flow" className="heading widget-title">Money flow this month</h2><Flow f={h.flow} /></section>}
-          {h.cash && <section aria-labelledby="w-cash" className="widget-card"><h2 id="w-cash" className="heading widget-title">Cash ahead</h2><CashAhead c={h.cash} /></section>}
-          {h.divisions && <section aria-labelledby="w-div" className="widget-card"><h2 id="w-div" className="heading widget-title">Revenue by division</h2><Divisions d={h.divisions} /></section>}
-        </div>
-      )}
+      {wide && below.length > 0 && <div className="widget-row" style={{ position: 'relative' }}>{below}</div>}
 
       <div className="grid-12" style={{ position: 'relative', alignItems: 'start' }}>
-        <section aria-labelledby="tc" className={`${wide ? 'span-12' : 'span-7'} card`} style={{ background: 'color-mix(in srgb, var(--surface-raised) 72%, transparent)' }}>
+        <section aria-labelledby="tc" className={`${wide || !news ? 'span-12' : 'span-7'} card`} style={{ background: 'color-mix(in srgb, var(--surface-raised) 72%, transparent)' }}>
           <div className="row-between"><h2 id="tc" className="heading" style={{ fontSize: 16 }}>Tax and payroll calendar</h2><span className="small muted">Kenya · next 6 weeks</span></div>
           <Calendar items={h.calendar} />
         </section>
-        {!wide && <section aria-labelledby="ra" className="span-5" style={{ padding: '20px 4px' }}>
-          <h2 id="ra" className="heading" style={{ fontSize: 16, marginBottom: 10 }}>Recent</h2>
-          {h.recent.length === 0 && <p className="muted small">Invoices and payments will appear here as they happen.</p>}
-          <div className="stack" style={{ gap: 10 }}>
-            {h.recent.slice(0, 5).map((e, i) => <RecentLine key={i} e={e} base={base} />)}
-          </div>
-        </section>}
+        {!wide && news && <div className="span-5" style={{ padding: '20px 4px' }}><Recent h={h} base={base} /></div>}
       </div>
     </main>
   );
@@ -476,7 +531,7 @@ function Kpis({ h }: { h: HomeData }) {
       {items.map((k) => (
         <div key={k.label} className="kpi">
           <dt>{k.label}</dt>
-          <dd className="figure" style={k.tone === 'critical' ? { color: 'var(--critical)' } : undefined}><span className="cur">KES</span>{shortKes(k.value).replace('KES ', '')}</dd>
+          <dd className="figure" style={k.tone === 'critical' ? { color: 'var(--critical)' } : undefined}><span className="cur">KES</span>{shortKes(k.value).replace(/KES\s/, '')}</dd>
         </div>
       ))}
     </dl>
@@ -494,32 +549,33 @@ function Ring({ done, total }: { done: number; total: number }) {
   );
 }
 
-function RecentLine({ e, base }: { e: HomeData['recent'][number]; base: string }) {
+const NEWS_ICONS: Record<NewsIcon, typeof FileText> = { invoice: FileText, money: Wallet, reversed: Undo2, asset: Armchair, depreciation: TrendingDown };
+
+/** The latest five things that happened, of the kinds this person may see. */
+function Recent({ h, base, size = 16 }: { h: HomeData; base: string; size?: number }) {
+  const lines = h.recent.flatMap((e) => { const line = newsLine(e); return line ? [{ line, at: e.at, id: `${e.type}${e.subjectId}${e.at}` }] : []; }).slice(0, 5);
+  return (
+    <section aria-labelledby="ra" className="stack" style={{ gap: 12, alignContent: 'start' }}>
+      <h2 id="ra" className="heading" style={{ fontSize: size }}>Recent</h2>
+      {lines.length === 0 && <p className="muted small">What happens in your part of Axyon will appear here.</p>}
+      {lines.map((l) => <RecentLine key={l.id} line={l.line} at={l.at} base={base} />)}
+    </section>
+  );
+}
+
+function RecentLine({ line, at, base }: { line: NewsLine; at: string; base: string }) {
   const when = (() => {
-    const d = new Date(e.at);
+    const d = new Date(at);
     const today = new Date();
     return d.toDateString() === today.toDateString() ? d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
   })();
-  const channel: Record<string, string> = { mpesa: 'M-Pesa', bank: 'bank transfer', wise: 'Wise', paystack: 'Paystack' };
-  let text: React.ReactNode = e.type;
-  let href: string | null = null;
-  if (e.type === 'invoice.issued') {
-    text = <>Invoice <span className="figure">{String(e.number)}</span> issued to {String(e.client ?? 'a client')}</>;
-    href = `${base}/invoices/${e.subjectId}`;
-  } else if (e.type === 'payment.received') {
-    text = <>{String(e.client ?? 'A client')} paid <span className="figure">{String(e.invoice)}</span> by {channel[String(e.channel)] ?? 'payment'} · <span className="figure">{shortKes(Number(e.amount))}</span></>;
-    // Payments recorded by hand are receipts with their own page; online ones name the invoice.
-    if (e.number) href = `${base}/money-in/${e.subjectId}`;
-  } else if (e.type === 'payment.reversed') {
-    text = <>Payment for <span className="figure">{String(e.invoice)}</span> reversed · <span className="figure">{shortKes(Number(e.amount))}</span></>;
-    href = `${base}/money-in/${e.subjectId}`;
-  }
-  const paid = e.type === 'payment.received';
+  const Icon = NEWS_ICONS[line.icon];
+  const paid = line.icon === 'money';
   return (
     <div className="row" style={{ gap: 10, fontSize: 13 }}>
-      <span style={{ width: 28, height: 28, borderRadius: 999, background: paid ? 'var(--success-soft)' : 'var(--surface)', color: paid ? 'var(--success)' : 'var(--ink-soft)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 700, flex: 'none' }}>{paid ? 'KES' : 'INV'}</span>
-      <span style={{ flex: 1, minWidth: 0 }}>{href ? <Link href={href} style={{ color: 'inherit' }}>{text}</Link> : text}</span>
-      <span className="muted small">{when}</span>
+      <span aria-hidden style={{ width: 28, height: 28, borderRadius: 999, background: paid ? 'var(--success-soft)' : 'var(--surface)', color: paid ? 'var(--success)' : 'var(--ink-soft)', display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' }}><Icon size={14} strokeWidth={1.8} /></span>
+      <span style={{ flex: 1, minWidth: 0 }}>{line.path ? <Link href={`${base}${line.path}`} style={{ color: 'inherit' }}>{line.text}</Link> : line.text}</span>
+      <span className="muted small" style={{ whiteSpace: 'nowrap' }}>{when}</span>
     </div>
   );
 }
@@ -536,21 +592,48 @@ function Calendar({ items }: { items: HomeData['calendar'] }) {
     if (i.amount) e.amount = (e.amount ?? 0) + i.amount;
     byDate.set(i.date, e);
   }
-  const marks = [...byDate.values()];
+  const day = (m: { date: string; days: number }) => `${formatDate(m.date).replace(/ \d{4}$/, '')} · ${m.days === 0 ? 'today' : m.days === 1 ? 'tomorrow' : `${m.days} days`}`;
+  const marks = [...byDate.values()].map((m, i) => ({
+    ...m,
+    title: m.titles.join(' and '),
+    detail: `${day(m)}${m.amount ? ` · ${formatMoney(m.amount).replace(/\.00$/, '')} to pay` : ''}`,
+    x: x(m.days), under: i % 2 === 1, anchor: x(m.days) > W - 120 ? 'end' as const : 'middle' as const,
+  }));
+  // Every word on the line, by the height it is written at. Where two would touch, the dates are a list instead.
+  const written = [
+    { y: 28, x: 14, width: textWidth('Today', 12, 600), anchor: 'start' as const },
+    ...marks.flatMap((m) => [
+      { y: m.under ? 80 : 28, x: m.x, width: textWidth(m.title, 12, 600), anchor: m.anchor },
+      { y: m.under ? 94 : 80, x: m.x, width: textWidth(m.detail, 11.5), anchor: m.anchor },
+    ]),
+  ];
+  const crowded = [28, 80, 94].some((y) => collide(written.filter((w) => w.y === y)));
+  const colour = (m: { days: number }) => (m.days <= 3 ? 'var(--critical)' : 'var(--warning-dot)');
   return (
     <div ref={box}>
-    <svg width={W} height={96} viewBox={`0 0 ${W} 96`} role="img" aria-label={items.map((i) => `${i.title} on ${formatDate(i.date)}`).join('; ') || 'No deadlines in the next six weeks'} style={{ width: '100%', height: 96, display: 'block', marginTop: 10 }}>
-      <line x1="14" y1="48" x2={W - 14} y2="48" stroke="var(--line)" strokeWidth="2" strokeLinecap="round" />
-      <circle cx="14" cy="48" r="6" fill="var(--axis)" />
-      <text x="14" y="28" fontSize="12" fontWeight="600" fill="var(--ink)">Today</text>
-      {marks.map((m, i) => (
-        <g key={m.date}>
-          <circle cx={x(m.days)} cy="48" r="5" fill="var(--surface-raised)" stroke={m.days <= 3 ? 'var(--critical)' : 'var(--warning-dot)'} strokeWidth="2" />
-          <text x={x(m.days)} y={i % 2 ? 80 : 28} textAnchor={x(m.days) > W - 120 ? 'end' : 'middle'} fontSize="12" fontWeight="600" fill="var(--ink)">{m.titles.join(' and ')}</text>
-          <text x={x(m.days)} y={i % 2 ? 94 : 80} textAnchor={x(m.days) > W - 120 ? 'end' : 'middle'} fontSize="11.5" fill="var(--ink-muted)">{formatDate(m.date).replace(/ \d{4}$/, '')} · {m.days === 0 ? 'today' : m.days === 1 ? 'tomorrow' : `${m.days} days`}{m.amount ? ` · ${formatMoney(m.amount).replace(/\.00$/, '')} to pay` : ''}</text>
-        </g>
-      ))}
-    </svg>
+      {crowded ? (
+        <ul className="home-dates">
+          {marks.map((m) => (
+            <li key={m.date}>
+              <span className="dot" aria-hidden style={{ background: colour(m) }} />
+              <span><b>{m.title}</b><span className="small muted">{m.detail}</span></span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <svg width={W} height={96} viewBox={`0 0 ${W} 96`} role="img" aria-label={items.map((i) => `${i.title} on ${formatDate(i.date)}`).join('; ') || 'No deadlines in the next six weeks'} style={{ width: '100%', height: 96, display: 'block', marginTop: 10 }}>
+          <line x1="14" y1="48" x2={W - 14} y2="48" stroke="var(--line)" strokeWidth="2" strokeLinecap="round" />
+          <circle cx="14" cy="48" r="6" fill="var(--axis)" />
+          <text x="14" y="28" fontSize="12" fontWeight="600" fill="var(--ink)">Today</text>
+          {marks.map((m) => (
+            <g key={m.date}>
+              <circle cx={m.x} cy="48" r="5" fill="var(--surface-raised)" stroke={colour(m)} strokeWidth="2" />
+              <text x={m.x} y={m.under ? 80 : 28} textAnchor={m.anchor} fontSize="12" fontWeight="600" fill="var(--ink)">{m.title}</text>
+              <text x={m.x} y={m.under ? 94 : 80} textAnchor={m.anchor} fontSize="11.5" fill="var(--ink-muted)">{m.detail}</text>
+            </g>
+          ))}
+        </svg>
+      )}
     </div>
   );
 }
@@ -622,10 +705,16 @@ function MoneyIn({ r, base, anyIssued, tall }: { r: NonNullable<HomeData['receiv
   const ticks = [-84, -56, -28, -14].filter((t) => t >= lo + 3);
   const max = Math.max(...r.invoices.map((i) => i.outstanding));
   const rad = (v: number) => (tall ? 7 : 6) + (tall ? 16 : 12) * Math.sqrt(v / max);
-  // Spread the dots across the band so they don't sit on one line; same order every time.
-  const band = H - 50;
-  const ys = [0.38, 0.72, 0.5, 0.82, 0.3, 0.64, 0.46, 0.88, 0.58, 0.34].map((f) => 18 + f * band);
+  // Each dot finds a free height in the band, and shows its figure only where the figure can be read.
+  const at = r.invoices.map((i) => ({ x: x(i.daysToDue), r: rad(i.outstanding) }));
+  const ys = placeDots(at, 22, H - 30);
+  const figures = readableDots(at.map((d, n) => ({ ...d, y: ys[n]! })), 28);
   const tx = x(0);
+  const weeks = fitLabels([
+    { key: 0, text: 'Today', x: tx, fill: 'var(--ink)', weight: 600 },
+    ...ticks.map((t) => ({ key: t, text: `${-t / 7} weeks ago`, x: x(t), fill: 'var(--critical)', weight: 400 })),
+    ...[28, 14, 42].map((t) => ({ key: t, text: `+${t / 7} weeks`, x: x(t), fill: 'var(--ink-muted)', weight: 400 })),
+  ].map((l) => ({ ...l, width: textWidth(l.text, 11, l.weight) })), W);
   return (
     <div ref={box}>
       <div className="row" style={{ alignItems: 'baseline', gap: 10 }}><Kes cents={r.total} className="big-figure" /><span className="small muted">from {r.count} invoice{r.count === 1 ? '' : 's'}</span></div>
@@ -647,28 +736,24 @@ function MoneyIn({ r, base, anyIssued, tall }: { r: NonNullable<HomeData['receiv
         {r.invoices.map((inv, n) => {
           const over = inv.daysToDue < 0;
           const cx = x(inv.daysToDue);
-          const cy = ys[n % ys.length]!;
+          const cy = ys[n]!;
           const on = sel?.id === inv.id;
           return (
-            <g key={inv.id} role="button" tabIndex={0} aria-label={`${inv.client}, ${inv.number}, KES ${amount(inv.outstanding)}`} style={{ cursor: 'pointer', outline: 'none' }} onClick={() => setSel(inv)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setSel(inv)}>
+            <g key={inv.id} role="button" tabIndex={0} aria-label={`${inv.client}, ${inv.number}, KES\u00a0${amount(inv.outstanding)}`} style={{ cursor: 'pointer', outline: 'none' }} onClick={() => setSel(inv)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setSel(inv)}>
               {on && <circle cx={cx} cy={cy} r={rad(inv.outstanding) + 5} fill="none" stroke={over ? 'var(--critical)' : 'var(--axis)'} strokeOpacity=".4" strokeWidth="2" />}
               <circle cx={cx} cy={cy} r={rad(inv.outstanding)} fill={over ? 'var(--critical)' : 'var(--axis)'} fillOpacity={over ? 0.85 : Math.max(0.3, 0.92 - inv.daysToDue / 60)} />
-              {tall && W > 640 && rad(inv.outstanding) > 14 && <text x={cx} y={cy + 4} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#fff" style={{ pointerEvents: 'none' }}>{shortKes(inv.outstanding).replace('KES ', '')}</text>}
+              {tall && figures[n] && <text x={cx} y={cy + 4} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#fff" style={{ pointerEvents: 'none' }}>{shortKes(inv.outstanding).replace(/KES\s/, '')}</text>}
             </g>
           );
         })}
-        <text x={tx} y={H - 6} textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--ink)">Today</text>
-        {ticks.map((t) => <text key={t} x={x(t)} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--critical)">{-t / 7} weeks ago</text>)}
-        <text x={x(14)} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--ink-muted)">+2 weeks</text>
-        <text x={x(28)} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--ink-muted)">+4 weeks</text>
-        <text x={x(42)} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--ink-muted)">+6 weeks</text>
+        {weeks.map((l) => <text key={l.key} x={l.x} y={H - 6} textAnchor="middle" fontSize="11" fontWeight={l.weight} fill={l.fill}>{l.text}</text>)}
       </svg>
       {sel && (
         <div className="soft-box row" style={{ marginTop: 10 }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontWeight: 600, fontSize: 13 }}>{sel.client} <span className="figure muted" style={{ fontWeight: 400 }}>· {sel.number}</span></div>
             <div className="figure small" style={{ color: sel.daysToDue < 0 ? 'var(--critical)' : 'var(--ink-muted)' }}>
-              KES {amount(sel.outstanding)} · {sel.daysToDue < 0 ? `${-sel.daysToDue} days overdue` : sel.daysToDue === 0 ? 'due today' : `due in ${sel.daysToDue} days`}
+              KES&nbsp;{amount(sel.outstanding)} · {sel.daysToDue < 0 ? `${-sel.daysToDue} days overdue` : sel.daysToDue === 0 ? 'due today' : `due in ${sel.daysToDue} days`}
             </div>
           </div>
           <Link className="btn btn-sm" href={`${base}/invoices/${sel.id}`}>Open</Link>
@@ -696,7 +781,7 @@ function Flow({ f }: { f: NonNullable<HomeData['flow']> }) {
         <div><div className="small muted">Invoiced</div><Kes cents={f.invoiced} className="heading" /></div>
         <div><div className="small muted">Paid</div><Kes cents={f.paid} className="heading" /></div>
       </div>
-      <svg width={W} height={200} viewBox={`0 0 ${W} 200`} role="img" aria-label={`${month}: KES ${amount(f.invoiced)} invoiced, KES ${amount(f.paid)} paid`} style={{ width: '100%', height: 200, display: 'block', marginTop: 12 }}>
+      <svg width={W} height={200} viewBox={`0 0 ${W} 200`} role="img" aria-label={`${month}: KES\u00a0${amount(f.invoiced)} invoiced, KES\u00a0${amount(f.paid)} paid`} style={{ width: '100%', height: 200, display: 'block', marginTop: 12 }}>
         <path d={`M12 20 C ${R / 2} 20, ${R / 2} 30, ${R} 30 L ${R} ${30 + p} C ${R / 2} ${30 + p}, ${R / 2} ${20 + p}, 12 ${20 + p} Z`} fill="var(--axis)" fillOpacity=".3" />
         {gap > 0 && <path d={`M12 ${20 + p} C ${R / 2} ${20 + p}, ${R / 2} ${48 + p}, ${R} ${48 + p} L ${R} ${48 + p + gap} C ${R / 2} ${48 + p + gap}, ${R / 2} ${20 + a}, 12 ${20 + a} Z`} fill="var(--axis)" fillOpacity=".1" />}
         <rect x="0" y="20" width="12" height={a} rx="3" fill="var(--axis)" />
@@ -704,10 +789,10 @@ function Flow({ f }: { f: NonNullable<HomeData['flow']> }) {
         {gap > 0 && <rect x={R} y={48 + p} width="6" height={gap} rx="2" fill="var(--axis)" fillOpacity=".4" />}
       </svg>
       <div className="grid-2" style={{ gap: 12, marginTop: 10, fontSize: 12, lineHeight: '17px' }}>
-        <div className="soft-box"><div style={{ fontWeight: 600, fontSize: 13 }}>Still owed, all months</div><div className="figure muted">KES {amount(f.owed)}</div></div>
-        <div className="soft-box"><div style={{ fontWeight: 600, fontSize: 13 }}>Overdue</div><div className="figure" style={{ color: f.overdue ? 'var(--critical)' : 'var(--ink-muted)', fontWeight: f.overdue ? 600 : 400 }}>KES {amount(f.overdue)}</div></div>
+        <div className="soft-box"><div style={{ fontWeight: 600, fontSize: 13 }}>Still owed, all months</div><div className="figure muted">KES&nbsp;{amount(f.owed)}</div></div>
+        <div className="soft-box"><div style={{ fontWeight: 600, fontSize: 13 }}>Overdue</div><div className="figure" style={{ color: f.overdue ? 'var(--critical)' : 'var(--ink-muted)', fontWeight: f.overdue ? 600 : 400 }}>KES&nbsp;{amount(f.overdue)}</div></div>
       </div>
-      {f.quotesWon !== null && <p className="small muted" style={{ marginTop: 8 }}>Quotes won this month: <b className="figure" style={{ color: 'var(--ink)' }}>KES {amount(f.quotesWon)}</b></p>}
+      {f.quotesWon !== null && <p className="small muted" style={{ marginTop: 8 }}>Quotes won this month: <b className="figure" style={{ color: 'var(--ink)' }}>KES&nbsp;{amount(f.quotesWon)}</b></p>}
     </div>
   );
 }
@@ -727,9 +812,9 @@ function CashAhead({ c }: { c: NonNullable<HomeData['cash']> }) {
     <div ref={box}>
       <div className="row" style={{ alignItems: 'baseline', gap: 10 }}><Kes cents={c.today} className="big-figure" /><span className="small muted">in the bank today</span></div>
       <p style={{ fontSize: 13, color: 'var(--ink-soft)', marginTop: 6 }}>
-        Expected <b className="figure" style={{ color: 'var(--ink)' }}>KES {amount(end.balance)}</b> by {formatDate(end.date).replace(/ \d{4}$/, '')} as invoices fall due.
+        Expected <b className="figure" style={{ color: 'var(--ink)' }}>KES&nbsp;{amount(end.balance)}</b> by {formatDate(end.date).replace(/ \d{4}$/, '')} as invoices fall due.
       </p>
-      <svg width={W} height={H + 24} viewBox={`0 0 ${W} ${H + 24}`} role="img" aria-label={`Cash from KES ${amount(c.today)} today to KES ${amount(end.balance)} in 30 days`} style={{ width: '100%', height: H + 24, display: 'block', marginTop: 14 }}>
+      <svg width={W} height={H + 24} viewBox={`0 0 ${W} ${H + 24}`} role="img" aria-label={`Cash from KES\u00a0${amount(c.today)} today to KES\u00a0${amount(end.balance)} in 30 days`} style={{ width: '100%', height: H + 24, display: 'block', marginTop: 14 }}>
         <line x1="0" y1={H} x2={W} y2={H} stroke="var(--line)" />
         <path d={`${line} L ${W} ${H} L 0 ${H} Z`} fill="var(--axis)" fillOpacity=".09" />
         <path d={line} fill="none" stroke="var(--axis)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" strokeDasharray="5 5" />
@@ -737,7 +822,7 @@ function CashAhead({ c }: { c: NonNullable<HomeData['cash']> }) {
         <text x="0" y={H + 18} fontSize="11" fontWeight="600" fill="var(--ink)">Today</text>
         <text x={W} y={H + 18} textAnchor="end" fontSize="11" fill="var(--ink-muted)">{formatDate(end.date).replace(/ \d{4}$/, '')}</text>
       </svg>
-      <p className="small muted" style={{ marginTop: 6 }}>{c.basis === 'invoices_and_bills' ? 'Estimate from invoices and bills as they fall due. Payroll joins once Axyon runs it.' : 'Estimate from invoices as they fall due. Bills and payroll join once Axyon records them.'}</p>
+      <p className="small muted" style={{ marginTop: 6 }}>{c.basis === 'invoices_and_bills' ? 'Estimate from invoices and supplier bills as they fall due. It leaves out pay and payroll taxes, VAT, overdue invoices and new sales.' : 'Estimate from invoices as they fall due. It leaves out supplier bills, pay and payroll taxes, VAT, overdue invoices and new sales.'}</p>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { ApiError } from '../errors.js';
+import { busy } from '../errors.js';
 import type { ClientAddress } from './client-address.js';
+import { DEFAULT_PASSWORD_THREADS } from './password-pool.js';
 
 /**
  * Limits on password guesses, kept in memory in each API process, like the other request limits.
@@ -17,10 +18,15 @@ import type { ClientAddress } from './client-address.js';
  * has a ceiling. Past `maxEntries`, new counts are refused for clients that share an address; past
  * twice that, for everyone. Refused means "try again later", never "let through uncounted".
  *
- * Password checks in flight are capped for the whole process (Fable v6 L3): each one is a slow,
- * memory-hard hash, and Node runs only a few at a time, so an unbounded queue would let one client
- * slow every sign-in. Per person, the counts above already cap them, since attempts still being
- * checked count.
+ * Password checks in flight (running or waiting) are capped for the whole process (Fable v6 L3): each
+ * one is a slow, memory-hard hash, and only a few run at a time (password-pool.ts). The cap is what
+ * drains in two or three seconds. One network may have two of them, and the last few places are kept
+ * for networks someone has lately been signed in from, so neither one address nor a few can hold the
+ * whole queue and keep the owner out (review of 2529817, M2).
+ *
+ * The kept places go by the network alone, never by the email typed. Going by both would answer
+ * "busy" for one email and "wrong password" for another, and so show which has an account to anyone
+ * on the same network (an office, or a phone company that puts many customers behind one address).
  */
 
 export interface SignInLimits {
@@ -28,6 +34,8 @@ export interface SignInLimits {
   perAccount: number;
   /** Wrong passwords from one address, for any emails, in a window. */
   perAddress: number;
+  /** The same from one IPv6 /56, which holds 256 of those addresses. (An IPv4 network here is one address.) */
+  perNetwork: number;
   /**
    * Wrong passwords when a signed-in person is asked for theirs again ("move to a new phone",
    * changing the password), per person, in a window. One budget for both, so a stolen session
@@ -39,15 +47,37 @@ export interface SignInLimits {
   maxEntries: number;
   /** Password checks (slow hashes) running or waiting at once in this process. */
   passwordChecksInFlight: number;
+  /** Of those, how many are kept for networks someone has lately been signed in from. */
+  passwordChecksKept: number;
+  /** Of those, how many one network may have. */
+  passwordChecksPerNetwork: number;
 }
+
+/** Networks remembered as signed in from, and for how long after the last request. In memory only. */
+const KNOWN_NETWORKS = 10_000;
+const KNOWN_FOR_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Four places for each password thread. Eight checks at production strength took 2.3 s on two
+ * threads and two processors, so whoever takes the last place waits about that long. (Changing a
+ * password is two hashes in one place; only a signed-in person can ask for it.)
+ */
+export const signInLimits = (threads: number): SignInLimits => ({
+  ...DEFAULT_SIGN_IN_LIMITS,
+  passwordChecksInFlight: 4 * threads,
+  passwordChecksKept: threads,
+});
 
 export const DEFAULT_SIGN_IN_LIMITS: SignInLimits = {
   perAccount: 5,
   perAddress: 50,
+  perNetwork: 200,
   perPersonStepUp: 5,
   windowMs: 15 * 60 * 1000,
   maxEntries: 100_000,
-  passwordChecksInFlight: 32,
+  passwordChecksInFlight: 4 * DEFAULT_PASSWORD_THREADS,
+  passwordChecksKept: DEFAULT_PASSWORD_THREADS,
+  passwordChecksPerNetwork: 2,
 };
 
 /** One attempt, already counted. Wrong password: do nothing, it stays counted. */
@@ -67,8 +97,16 @@ export interface SignInThrottle {
   stepUpLimitReached(userId: string): boolean;
   /** This session has tried a wrong re-check password in the current window. */
   stepUpTriedBy(sessionId: string): boolean;
-  /** Take one of the process's password-check slots; returns its release, or null when all are taken. */
-  passwordCheckSlot(): (() => void) | null;
+  /**
+   * Take one of the process's password-check slots for this client; returns its release, or null when
+   * its network has its share or no place is left for it. `trusted`: someone fully
+   * signed in asks, whose company is no newcomer (mayKeepPlaces in services/auth.ts).
+   */
+  passwordCheckSlot(client: ClientAddress, trusted?: boolean): (() => void) | null;
+  /** Its network was noted in the last hour (or never can be), so there is nothing to look up. */
+  notedLately(client: ClientAddress): boolean;
+  /** Someone fully signed in, whose company is no newcomer, made a request from here: its network may use the kept places. */
+  signedInFrom(client: ClientAddress): void;
   /** How many counts are kept (for tests and monitoring). */
   size(): number;
 }
@@ -86,6 +124,10 @@ export function signInThrottle(now: () => Date, limits: SignInLimits = DEFAULT_S
   let writes = 0;
   let lastFullSweep = -Infinity;
   let checksInFlight = 0;
+  const checksFrom = new Map<string, number>();
+  const known = new Map<string, number>();
+  /** The places anyone may take; at least one, however few there are. */
+  const open = Math.max(1, limits.passwordChecksInFlight - limits.passwordChecksKept);
 
   const live = (key: string, t: number): Count | undefined => {
     const c = counts.get(key);
@@ -139,11 +181,14 @@ export function signInThrottle(now: () => Date, limits: SignInLimits = DEFAULT_S
     };
   }
 
+  const notedLately = (client: ClientAddress) => !client.distinct || now().getTime() - (known.get(client.network) ?? -Infinity) < 3_600_000;
+
   return {
     begin(client, email) {
       const account = `e:${client.key}:${emailKey(email)}`;
       const keys: [string, number][] = [[account, limits.perAccount]];
       if (client.distinct) keys.push([`a:${client.key}`, limits.perAddress]);
+      if (client.distinct && client.network !== client.key) keys.push([`n:${client.network}`, limits.perNetwork]);
       return reserve(keys, account, !client.distinct);
     },
     beginStepUp(userId, sessionId) {
@@ -157,15 +202,34 @@ export function signInThrottle(now: () => Date, limits: SignInLimits = DEFAULT_S
     stepUpTriedBy(sessionId) {
       return (live(`s:${sessionId}`, now().getTime())?.n ?? 0) > 0;
     },
-    passwordCheckSlot() {
-      if (checksInFlight >= limits.passwordChecksInFlight) return null;
+    passwordCheckSlot(client, trusted = false) {
+      const isKnown = trusted || (client.distinct && now().getTime() - (known.get(client.network) ?? -Infinity) < KNOWN_FOR_MS);
+      if (checksInFlight >= (isKnown ? limits.passwordChecksInFlight : open)) return null;
+      // An address that can't tell clients apart gets no share of its own: that would be a limit on everyone.
+      const network = client.distinct ? client.network : null;
+      const mine = network === null ? 0 : (checksFrom.get(network) ?? 0);
+      if (mine >= limits.passwordChecksPerNetwork) return null;
       checksInFlight += 1;
+      if (network !== null) checksFrom.set(network, mine + 1);
       let held = true;
       return () => {
         if (!held) return;
         held = false;
         checksInFlight -= 1;
+        if (network === null) return;
+        const left = checksFrom.get(network)! - 1;
+        if (left > 0) checksFrom.set(network, left);
+        else checksFrom.delete(network);
       };
+    },
+    notedLately,
+    signedInFrom(client) {
+      // Written down at most once an hour.
+      if (notedLately(client)) return;
+      const t = now().getTime();
+      known.delete(client.network);
+      if (known.size >= KNOWN_NETWORKS) known.delete(known.keys().next().value!);
+      known.set(client.network, t);
     },
     size: () => counts.size,
   };
@@ -173,10 +237,11 @@ export function signInThrottle(now: () => Date, limits: SignInLimits = DEFAULT_S
 
 /**
  * Take a password-check slot for slow password work (checking or hashing a password), or answer
- * "busy" when the process already has as many as it allows. Call the result when the work is done.
+ * "busy" when there is none for this client. Asked before anything is looked up, so the answer is the
+ * same whatever email was typed. Call the result when the work is done.
  */
-export function takePasswordCheckSlot(throttle: SignInThrottle): () => void {
-  const release = throttle.passwordCheckSlot();
-  if (!release) throw new ApiError(503, 'BUSY', 'Axyon is busy checking other sign-ins. Wait a few seconds and try again.');
+export function takePasswordCheckSlot(throttle: SignInThrottle, client: ClientAddress, trusted = false): () => void {
+  const release = throttle.passwordCheckSlot(client, trusted);
+  if (!release) throw busy();
   return release;
 }
