@@ -110,7 +110,9 @@ function cleanGrants(input: unknown): string[] {
     }
   }
   for (const [g, needs] of Object.entries(GRANT_NEEDS)) {
-    if (out.has(g) && !out.has(needs)) throw badRequest('INVALID_GRANTS', 'A role that imports statements, or says how they are read, must also be able to see bank statement lines');
+    if (out.has(g) && !out.has(needs)) throw badRequest('INVALID_GRANTS', g === 'payouts:create'
+      ? 'A role that records Paystack payouts must also be able to see money received'
+      : 'A role that imports statements, or says how they are read, must also be able to see bank statement lines');
   }
   return [...out].sort();
 }
@@ -118,8 +120,8 @@ function cleanGrants(input: unknown): string[] {
 const AREA: Record<Module, string> = {
   invoices: 'Sales', payments: 'Money in', clients: 'Clients', bills: 'Spend', pettycash: 'Petty cash', claims: 'Claims',
   crm: 'Pipeline', projects: 'Projects', hr: 'People', payroll: 'Payroll', reports: 'Reports', journals: 'Journals',
-  settings: 'Settings', users: 'Team', controls: 'Approval limits', banking: 'Bank and money accounts', statements: 'Bank statements',
-  inventory: 'Stock', purchasing: 'Purchase orders', assets: 'Assets', desk: 'Help desk',
+  settings: 'Settings', users: 'Team', controls: 'Approval limits', banking: 'Bank and money accounts', statements: 'Bank statements', payouts: 'Paystack payouts',
+  inventory: 'Stock', purchasing: 'Purchase orders', assets: 'Assets', desk: 'Help desk', documents: 'Documents',
 };
 
 /** Plain Latin letters, digits, spaces and simple punctuation: no look-alike or invisible characters (review of PR 38, L2). */

@@ -26,7 +26,7 @@ export function kes(minor: number): string {
   const sign = minor < 0 ? '−' : '';
   const abs = Math.abs(minor);
   const cents = abs % 100;
-  return `${sign}KES ${Math.floor(abs / 100).toLocaleString('en-KE')}${cents ? `.${String(cents).padStart(2, '0')}` : ''}`;
+  return `${sign}KES\u00a0${Math.floor(abs / 100).toLocaleString('en-KE')}${cents ? `.${String(cents).padStart(2, '0')}` : ''}`;
 }
 
 export const isUnpaid = (i: Pick<OpenInvoice, 'outstanding' | 'status'>) => i.outstanding > 0 && (i.status === 'issued' || i.status === 'part_paid');

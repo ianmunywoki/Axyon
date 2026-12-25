@@ -1,7 +1,8 @@
 import { Ledger, LedgerError, type Account, type EntryInput, type ForeignAmount, type LineInput, type PostedLine } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
-import { unprocessable } from '../errors.js';
+import { conflict, unprocessable } from '../errors.js';
+import type { EventCode } from './events.js';
 import type { Actor } from './permissions.js';
 
 // Shared by every service that writes to the books.
@@ -39,9 +40,16 @@ function checkEntry(ledger: Ledger, input: EntryInput): { lines: PostedLine[]; s
   }
 }
 
+/** Nothing goes through an archived money account (0052 refuses it too): said by name, before anything is written. */
+export async function assertAccountsInUse(sql: Sql, codes: string[]): Promise<void> {
+  const { rows } = await sql.query<{ name: string }>(`select name from money_accounts where archived_at is not null and ledger_account = any($1::text[]) order by ledger_account limit 1`, [codes]);
+  if (rows[0]) throw conflict('ACCOUNT_ARCHIVED', `${rows[0].name} is archived, so nothing can go through it. Bring back ${rows[0].name} first: the company’s owner does that in Settings › Money accounts. Nothing was recorded.`);
+}
+
 /** Validate with the ledger engine, then write the entry. The database checks balance and period again. */
 export async function postEntry(sql: Sql, deps: Deps, ledger: Ledger, actor: Actor, input: EntryInput, opts: { adjusting?: boolean; reversalOf?: string; id?: string; fxValueReason?: string } = {}): Promise<string> {
   const checked = checkEntry(ledger, input);
+  await assertAccountsInUse(sql, checked.lines.map((l) => l.account));
   const id = opts.id ?? deps.newId();
   const { rows } = await sql.query<{ next: string }>(`select (coalesce(max(seq), 0) + 1)::text as next from journal_entries`);
   await sql.query(
@@ -70,6 +78,7 @@ export async function postEntry(sql: Sql, deps: Deps, ledger: Ledger, actor: Act
 export async function postEntries(sql: Sql, deps: Deps, ledger: Ledger, actor: Actor, inputs: EntryInput[]): Promise<string[]> {
   if (inputs.length === 0) return [];
   const checked = inputs.map((input) => ({ input, ...checkEntry(ledger, input), id: deps.newId() }));
+  await assertAccountsInUse(sql, [...new Set(checked.flatMap((c) => c.lines.map((l) => l.account)))]);
   const { rows } = await sql.query<{ next: string }>(`select (coalesce(max(seq), 0) + 1)::text as next from journal_entries`);
   const first = Number(rows[0]!.next);
   const entries = checked.map((c, i) => ({
@@ -126,7 +135,7 @@ export async function mirrorLines(sql: Sql, entryId: string): Promise<LineInput[
   }));
 }
 
-export async function audit(sql: Sql, actor: Actor, action: string, targetType: string, targetId: string, detail: Record<string, unknown>, event?: string) {
+export async function audit(sql: Sql, actor: Actor, action: string, targetType: string, targetId: string, detail: Record<string, unknown>, event?: EventCode) {
   await sql.query(
     `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, $2::uuid, $3, $4, $5, $6::jsonb)`,
     [actor.companyId, actor.userId, action, targetType, targetId, JSON.stringify(detail)],

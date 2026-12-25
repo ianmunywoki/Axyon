@@ -1,6 +1,5 @@
 'use client';
 
-import { Lock } from 'lucide-react';
 import { useParams, useRouter } from 'next/navigation';
 import { useState } from 'react';
 import '@/app/help-desk.css';
@@ -40,18 +39,6 @@ export default function NewRequestPage() {
     }
   }
 
-  // Opened by address: said at once, with nothing to fill in. The API refuses the same.
-  if (!can('desk:create')) {
-    return (
-      <main className="page page-narrow">
-        <h1 className="title">New request</h1>
-        <p className="note note-info" role="status" style={{ justifySelf: 'start' }}>
-          <Lock size={16} aria-hidden style={{ flex: 'none', marginTop: 2 }} />
-          <span>Your role can’t raise requests. Ask your company admin if you need to.</span>
-        </p>
-      </main>
-    );
-  }
   return (
     <main className="page page-narrow">
       <div className="stack" style={{ gap: 4 }}>

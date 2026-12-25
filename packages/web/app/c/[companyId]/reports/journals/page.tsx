@@ -6,7 +6,9 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense } from 'react';
 import { useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
+import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
+import { canOpen } from '@/lib/access';
 import { api, ApiError, type JournalRequest } from '@/lib/api';
 import { impliedRate, type OwnValueJournal, showRate } from '@/lib/currencies';
 import { formatMoney } from '@/lib/money';
@@ -36,6 +38,7 @@ export default function JournalsPage() {
 function Journals() {
   const params = useSearchParams();
   const { companyId } = useParams<{ companyId: string }>();
+  const { can } = useCompany();
   const { data, error, reload } = useApi<JournalRequest[]>(`/v1/companies/${companyId}/journals/requests`);
   const { data: own } = useApi<{ items: OwnValueJournal[] }>(`/v1/companies/${companyId}/currencies/USD/own-value-journals`);
   const [problem, setProblem] = useState<string | null>(null);
@@ -62,7 +65,7 @@ function Journals() {
     <main className="page page-narrow">
       <div className="stack" style={{ gap: 4 }}>
         <Link href={`/c/${companyId}/reports`} className="small">← Reports</Link>
-        <div className="row-between"><h1 className="title">Journals</h1><Link className="btn btn-primary" href={`/c/${companyId}/reports/journals/new`}><Plus size={17} aria-hidden /> New journal</Link></div>
+        <div className="row-between"><h1 className="title">Journals</h1>{canOpen('newJournal', can) && <Link className="btn btn-primary" href={`/c/${companyId}/reports/journals/new`}><Plus size={17} aria-hidden /> New journal</Link>}</div>
         <p className="lead" style={{ marginTop: 6 }}>Manual journals that touch money accounts, or are large, need a second person before they reach the books. Nobody approves their own.</p>
       </div>
       {(params.get('sent') || params.get('posted')) && (
@@ -79,7 +82,7 @@ function Journals() {
                 <b>{j.memo}</b>
                 <div className="small muted">{shortDate(j.date)} · prepared by {j.preparedBy} · {REASON[j.reason]}</div>
               </div>
-              <div className="figure" style={{ fontWeight: 600 }}>KES {amt(j.total)}</div>
+              <div className="figure" style={{ fontWeight: 600 }}>KES&nbsp;{amt(j.total)}</div>
             </div>
             <table className="table">
               <thead><tr><th>Account</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
@@ -112,7 +115,7 @@ function Journals() {
           {own.items.map((e) => (
             <article key={e.id} className="card stack" style={{ gap: 6 }}>
               <div><b>{e.memo}</b><div className="small muted">{shortDate(e.date)} · posted by {e.by}</div></div>
-              {e.lines.map((l, i) => <div key={i} className="small figure"><span className="code">{l.account}</span> {l.name}: {l.kes < 0 ? 'out ' : ''}{formatMoney(l.dollars, 'USD')} at KES {l.rate} to the dollar</div>)}
+              {e.lines.map((l, i) => <div key={i} className="small figure"><span className="code">{l.account}</span> {l.name}: {l.kes < 0 ? 'out ' : ''}{formatMoney(l.dollars, 'USD')} at KES&nbsp;{l.rate} to the dollar</div>)}
               <p className="small" style={{ margin: 0, overflowWrap: 'anywhere' }}>{e.reason}</p>
             </article>
           ))}

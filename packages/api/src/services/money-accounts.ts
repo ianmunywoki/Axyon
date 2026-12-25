@@ -1,8 +1,9 @@
+import { CASH_ACCOUNTS } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, lockCompany } from './books.js';
-import { accountIsUsd, currencyOn, foreignHeld } from './fx.js';
+import { accountIsUsd, currencyOn } from './fx.js';
 import type { Actor } from './permissions.js';
 import { assertDate, isUuid } from './validate.js';
 
@@ -31,6 +32,18 @@ const EXTRA_CODES: Record<MoneyKind, string[]> = {
   paystack: [],
   wise: [],
 };
+/** Why an account can't be archived (money_account_stays, 0052 and 0059), in words. */
+const STAYS: Record<'not_empty' | 'last_of_kind' | 'receives_foreign' | 'standard' | 'journal_waiting' | 'money_waiting' | 'payouts', { code: string; words: (a: { name: string; kind: MoneyKind }) => string }> = {
+  not_empty: { code: 'NOT_EMPTY', words: (a) => `${a.name} still holds money in the books, so it can’t be archived.` },
+  last_of_kind: { code: 'LAST_OF_KIND', words: (a) => `${a.name} is the only ${a.kind === 'mpesa' ? 'M-Pesa' : a.kind} account, so it stays.` },
+  receives_foreign: { code: 'STILL_DEFAULT', words: (a) => `${a.name} is the account that receives US dollars. Choose another in Settings › Currencies first.` },
+  standard: { code: 'STANDARD_ACCOUNT', words: (a) => `Bills, salaries and online payments go through ${a.name} by themselves, so it stays. You can rename it.` },
+  journal_waiting: { code: 'STILL_IN_USE', words: (a) => `A journal that touches ${a.name} is waiting for approval. Decide it first.` },
+  money_waiting: { code: 'STILL_IN_USE', words: (a) => `Money that came into ${a.name} is still waiting to be recorded. Deal with it first.` },
+  payouts: { code: 'STILL_IN_USE', words: (a) => `Paystack pays out to ${a.name}. Choose another account for payouts first.` },
+};
+/** Seven digits in a row, or nine with spaces, dots, dashes or strokes between: an account number, not a name. As in 0052. */
+const WHOLE_NUMBER = /[0-9]{7}|[0-9](?:[ ./-]?[0-9]){8}/;
 /**
  * Ledger codes for a US dollar account, in order. Never 1035, which every company has as its KES Wise
  * account: an account keeps one currency for life. Only a code with no entries at all is taken.
@@ -51,13 +64,15 @@ export interface MoneyAccount {
   hintWords: string[];
   openingDate: string | null;
   archived: boolean;
+  /** The one of its kind Axyon posts to unless told otherwise. It stays: see updateMoneyAccount. */
+  standard: boolean;
 }
 
 interface Row { id: string; kind: MoneyKind; name: string; ledger_account: string; currency: string; last_four: string | null; hint_words: string[]; opening_date: string | null; archived_at: string | null }
 const COLUMNS = `id, kind, name, ledger_account, currency, last_four, hint_words, opening_date::text as opening_date, to_json(archived_at)#>>'{}' as archived_at`;
 const shape = (r: Row): MoneyAccount => ({
   id: r.id, kind: r.kind, name: r.name, ledgerAccount: r.ledger_account, currency: r.currency, lastFour: r.last_four, hintWords: r.hint_words,
-  openingDate: r.opening_date, archived: r.archived_at !== null,
+  openingDate: r.opening_date, archived: r.archived_at !== null, standard: r.ledger_account === STANDARD_CODE[r.kind],
 });
 
 /** A new company's four standard money accounts. Called as the company is created (the provisioner), after its chart. */
@@ -81,11 +96,22 @@ export async function listMoneyAccounts(sql: Sql, actor: Actor) {
   return { items: rows.map(shape), canEdit: actor.isOwner };
 }
 
+/**
+ * Every ledger account that holds the company's money: the chart's own (petty cash and the USD bank
+ * account have no money account) and the one behind each money account, archived ones too, because
+ * what went through them stays in the books. Reports ask this, and never a list of codes.
+ */
+export async function cashAccounts(sql: Sql): Promise<ReadonlySet<string>> {
+  const { rows } = await sql.query<{ code: string }>(`select ledger_account as code from money_accounts`);
+  return new Set([...CASH_ACCOUNTS, ...rows.map((r) => r.code)]);
+}
+
 function cleanName(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) throw badRequest('NAME_REQUIRED', 'Give the account a name, like “Equity current”.');
   // No control or direction-changing characters: the name is shown beside money.
   const name = value.replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
   if (name.length < 1 || name.length > 80) throw badRequest('INVALID_NAME', 'The name is up to 80 characters.');
+  if (WHOLE_NUMBER.test(name)) throw badRequest('WHOLE_NUMBER', 'That looks like a whole account number. Give the account a name, and only the last four digits of its number.');
   return name;
 }
 
@@ -104,9 +130,21 @@ function cleanHints(value: unknown): string[] {
   for (const v of value) {
     const w = typeof v === 'string' ? v.trim().toUpperCase().replace(/\s+/g, ' ') : '';
     if (!HINT.test(w)) throw badRequest('INVALID_HINTS', 'A hint word is 2 to 40 letters, digits, spaces or dashes.');
+    if (WHOLE_NUMBER.test(w)) throw badRequest('WHOLE_NUMBER', 'A hint word can’t be a whole account number. Use words from the statement line.');
     if (!out.includes(w)) out.push(w);
   }
   return out;
+}
+
+/** A name another line of the books already has would give the reports two lines called the same. */
+async function assertNameFree(sql: Sql, name: string, ownCode: string | null, nothing: string) {
+  const { rows } = await sql.query<{ code: string; archived: boolean }>(
+    `select a.code, coalesce(m.archived_at is not null, false) as archived from accounts a left join money_accounts m on m.ledger_account = a.code and m.company_id = a.company_id
+      where lower(a.name) = lower($1) and a.code is distinct from $2 order by a.code limit 1`, [name, ownCode]);
+  if (!rows[0]) return;
+  throw conflict('NAME_TAKEN', rows[0].archived
+    ? `An archived account is called ${name}. Bring it back, or choose another name. ${nothing}`
+    : `Another line in your books is called ${name}. Choose another name. ${nothing}`);
 }
 
 const cleanOpening = (value: unknown): string | null => (value === null || value === undefined || value === '' ? null : assertDate(value, 'Opening date'));
@@ -143,8 +181,9 @@ export async function createMoneyAccount(sql: Sql, deps: Deps, actor: Actor, inp
   if (!code) {
     throw unprocessable('NO_ROOM', kind === 'paystack' || kind === 'wise'
       ? `A company has one ${kind === 'wise' ? 'Wise' : 'Paystack'} account in Axyon. Nothing was added.`
-      : 'There is no room for another account of this kind. Archive one you no longer use, or ask your accountant. Nothing was added.');
+      : 'There is no room for another account of this kind. Bring back an archived one and rename it. Nothing was added.');
   }
+  await assertNameFree(sql, name, code, 'Nothing was added.');
   if (!used.has(code)) {
     await sql.query(
       `insert into accounts (company_id, code, name, type, statement_line) values ($1::uuid, $2, $3, 'asset', 'Cash and cash equivalents')`,
@@ -173,6 +212,7 @@ async function createUsdAccount(sql: Sql, deps: Deps, actor: Actor, a: { kind: M
        from accounts c where c.code = any($1::text[])`, [codes]);
   const code = codes.find((c) => held.find((h) => h.code === c)?.free ?? true);
   if (!code) throw unprocessable('NO_ROOM', 'There is no room for another US dollar account of this kind. Nothing was added.');
+  await assertNameFree(sql, a.name, code, 'Nothing was added.');
   if (!held.some((h) => h.code === code)) {
     await sql.query(
       `insert into accounts (company_id, code, name, type, statement_line) values ($1::uuid, $2, $3, 'asset', 'Cash and cash equivalents')`,
@@ -189,7 +229,11 @@ async function createUsdAccount(sql: Sql, deps: Deps, actor: Actor, a: { kind: M
   return shape((await sql.query<Row>(`select ${COLUMNS} from money_accounts where id = $1::uuid`, [id])).rows[0]!);
 }
 
-/** Change a money account's name, last four digits, hint words or opening date, or archive it. Owner only. */
+/**
+ * Change a money account's name, last four digits, hint words or opening date, archive it, or bring
+ * it back. Owner only. Archiving is refused where the books can't do without it
+ * (STAYS, and money_account_stays in the database). Nothing is posted to an archived account.
+ */
 export async function updateMoneyAccount(sql: Sql, actor: Actor, id: string, input: Record<string, unknown>) {
   assertOwner(actor);
   if (!isUuid(id)) throw notFound('Money account');
@@ -199,27 +243,21 @@ export async function updateMoneyAccount(sql: Sql, actor: Actor, id: string, inp
   await lockCompany(sql, actor.companyId);
   const cur = (await sql.query<Row>(`select ${COLUMNS} from money_accounts where id = $1::uuid for update`, [id])).rows[0];
   if (!cur) throw notFound('Money account');
-  const name = input.name === undefined ? cur.name : cleanName(input.name);
+  const name = input.name === undefined || input.name === cur.name ? cur.name : cleanName(input.name);
   const lastFour = input.lastFour === undefined ? cur.last_four : cleanLastFour(input.lastFour);
   const hints = input.hintWords === undefined ? cur.hint_words : cleanHints(input.hintWords);
   const opening = input.openingDate === undefined ? cur.opening_date : cleanOpening(input.openingDate);
   const archived = input.archived === undefined ? cur.archived_at !== null : input.archived;
-  if (name.toLowerCase() !== cur.name.toLowerCase()) {
+  // Also when one comes back: another may have taken its name since.
+  if (name.toLowerCase() !== cur.name.toLowerCase() || (cur.archived_at !== null && !archived)) {
     const { rows: sameName } = await sql.query(`select 1 from money_accounts where lower(name) = lower($1) and archived_at is null and id <> $2::uuid`, [name, id]);
     if (sameName[0]) throw conflict('NAME_TAKEN', `There is already an account called ${name}. Nothing was changed.`);
   }
+  if (name !== cur.name) await assertNameFree(sql, name, cur.ledger_account, 'Nothing was changed.');
   if (archived && cur.archived_at === null) {
-    // Money still in it, or the only account a way of paying has: it stays.
-    const { rows: bal } = await sql.query<{ v: string }>(
-      `select coalesce(sum(debit_minor - credit_minor), 0)::text as v from journal_lines where account_code = $1`, [cur.ledger_account]);
-    const dollars = cur.currency === 'KES' ? 0 : (await foreignHeld(sql, '9999-12-31')).get(cur.ledger_account)?.amount ?? 0;
-    if (Number(bal[0]!.v) !== 0 || dollars !== 0) throw conflict('NOT_EMPTY', `${cur.name} still holds money in the books, so it can’t be archived. Nothing was changed.`);
-    // Payments and bills go through the KES ones by themselves, so each kind keeps one. Nothing needs a dollar account to be there.
-    const { rows: others } = await sql.query(`select 1 from money_accounts where kind = $1 and currency = 'KES' and archived_at is null and id <> $2::uuid`, [cur.kind, id]);
-    if (cur.currency !== 'KES') {
-      const { rows: receives } = await sql.query(`select 1 from company_currencies where default_money_account_id = $1::uuid`, [id]);
-      if (receives[0]) throw conflict('STILL_DEFAULT', `${cur.name} is the account that receives US dollars. Choose another in Settings › Currencies first. Nothing was changed.`);
-    } else if (!others[0]) throw conflict('LAST_OF_KIND', `${cur.name} is the only ${cur.kind === 'mpesa' ? 'M-Pesa' : cur.kind} account, so it stays. Nothing was changed.`);
+    // The database's own rule (0052, 0059), asked first so the answer comes in words.
+    const why = (await sql.query<{ why: keyof typeof STAYS | null }>(`select money_account_stays($1::uuid) as why`, [id])).rows[0]!.why;
+    if (why) throw conflict(STAYS[why].code, `${STAYS[why].words(cur)} Nothing was changed.`);
   }
   await sql.query(
     `update money_accounts set name = $2, last_four = $3, hint_words = $4::text[], opening_date = $5::date,
@@ -227,6 +265,10 @@ export async function updateMoneyAccount(sql: Sql, actor: Actor, id: string, inp
       where id = $1::uuid`,
     [id, name, lastFour, hints, opening, archived, actor.userId],
   );
+  // An added account's line in the reports carries its name. The standard ones keep the chart's.
+  if (name !== cur.name && cur.ledger_account !== STANDARD_CODE[cur.kind]) {
+    await sql.query(`update accounts set name = $2 where code = $1`, [cur.ledger_account, name]);
+  }
   const after = shape((await sql.query<Row>(`select ${COLUMNS} from money_accounts where id = $1::uuid`, [id])).rows[0]!);
   const before = shape(cur);
   // Before and after, without the digits themselves.

@@ -321,7 +321,7 @@ describe('arrivals: the database’s own guards, as the app’s role', () => {
   });
 
   it('lets a person record only by hand, in their own name, with payments:create', async () => {
-    const mine = (who: string) => newArrival({ prepared_by: who, confirmed_by: who, state: 'to_confirm' });
+    const mine = (who: string) => newArrival({ prepared_by: who, confirmed_by: who });
     // The Viewer has no payments:create.
     const v = mine(viewer.id);
     expect((await refusal(() => asApp(kit, o.companyId, viewer.id, (q) => q(v.sql, v.params))))?.code).toBe('42501');
@@ -331,7 +331,8 @@ describe('arrivals: the database’s own guards, as the app’s role', () => {
     const asProvider = newArrival({ prepared_by: acc.id, confirmed_by: acc.id, origin: 'paystack', state: 'to_confirm' });
     expect((await refusal(() => asApp(kit, o.companyId, acc.id, (q) => q(asProvider.sql, asProvider.params))))?.code).toBe('42501');
     const ok = mine(acc.id);
-    expect(await refusal(() => asApp(kit, o.companyId, acc.id, (q) => q(ok.sql, ok.params)))).toBeNull();
+    // Taken as written; what stops it at commit is only that nothing says what it was for.
+    expect(await refusal(() => asApp(kit, o.companyId, acc.id, (q) => q(ok.sql, ok.params)))).toMatchObject({ code: 'P0027', message: expect.stringMatching(/allocated 0/) });
   });
 
   it('lets system work record only what a provider confirmed, and leave the rest for a person', async () => {
@@ -358,10 +359,13 @@ describe('arrivals: the database’s own guards, as the app’s role', () => {
     // Growing a hand-typed arrival without the part that explains it: refused at commit too.
     expect((await refusal(() => asApp(kit, o.companyId, acc.id, (q) => q(`update arrivals set amount_minor = amount_minor + 100 where id = $1`, [typed.arrivalId]))))?.code).toBe('P0027');
     // An allocation on an arrival that is waiting for a person: refused.
-    const waiting = newArrival({ prepared_by: acc.id, state: 'to_confirm' });
+    const waiting = newArrival({ origin: 'statement', state: 'to_confirm' });
+    await asApp(kit, o.companyId, null, (q) => q(waiting.sql, waiting.params));
+    // (A person records money that is confirmed as they record it: a waiting one is refused, 0053.)
+    const mine = newArrival({ prepared_by: acc.id, state: 'to_confirm' });
+    expect((await refusal(() => asApp(kit, o.companyId, acc.id, (q) => q(mine.sql, mine.params))))?.code).toBe('42501');
     const entry = (await one<{ id: string }>(`select journal_entry_id as id from receipts where id = $1`, [typed.receiptId])).id;
     expect((await refusal(() => asApp(kit, o.companyId, acc.id, async (q) => {
-      await q(waiting.sql, waiting.params);
       await q(`insert into arrival_allocations (company_id, arrival_id, kind, amount_minor, account_code, journal_entry_id) values ($1, $2, 'other', 5000, '4590', $3)`, [o.companyId, waiting.id, entry]);
     })))?.code).toBe('P0027');
   });
@@ -373,9 +377,13 @@ describe('arrivals: the database’s own guards, as the app’s role', () => {
     expect((await as(o.userId, `update arrivals set state = 'reversed', reversed_by = $2, reversed_at = now() where id = $1`, [online, o.userId]))?.code).toBe('P0027');
     expect((await as(o.userId, `update arrivals set state = 'set_aside' where id = $1`, [typed.arrivalId]))?.code).toBe('P0027');
     // Columns the app holds no right to change at all.
-    for (const col of ['origin', 'money_account_id', 'arrived_on', 'prepared_by', 'confirmed_by', 'company_id', 'request_key']) {
+    for (const col of ['origin', 'money_account_id', 'arrived_on', 'prepared_by', 'company_id', 'request_key', 'attempt_id', 'review_case']) {
       expect((await as(o.userId, `update arrivals set ${col} = ${col} where id = $1`, [typed.arrivalId]))?.code, col).toBe('42501');
     }
+    // Which payment holds its reference is for system work to say, of one still waiting (0053).
+    for (const who of [o.userId, null]) expect((await as(who, `update arrivals set clash_arrival_id = $2 where id = $1`, [typed.arrivalId, online]))?.code).toBe('P0027');
+    // Who confirmed it, and when, comes only with confirming it (0053 lets the app write the column).
+    expect((await as(o.userId, `update arrivals set confirmed_by = $2 where id = $1`, [typed.arrivalId, other.userId]))?.code).toBe('P0027');
     // Reversing a hand-typed one: payments:edit, in your own name. The Accountant has neither right nor name.
     expect((await as(acc.id, `update arrivals set state = 'reversed', reversed_by = $2, reversed_at = now() where id = $1`, [typed.arrivalId, acc.id]))?.code).toBe('42501');
     expect((await as(o.userId, `update arrivals set state = 'reversed', reversed_by = $2, reversed_at = now() where id = $1`, [typed.arrivalId, acc.id]))?.code).toBe('42501');
@@ -397,7 +405,7 @@ describe('arrivals: the database’s own guards, as the app’s role', () => {
 
   it('keeps a reference to one live arrival per scope, whoever gets there second (R2, on one connection)', async () => {
     // Two requests racing past the company lock would both reach this insert: the database lets one win.
-    const second = newArrival({ prepared_by: o.userId, confirmed_by: o.userId, state: 'to_confirm' });
+    const second = newArrival({ prepared_by: o.userId, confirmed_by: o.userId });
     const r = await refusal(() => asApp(kit, o.companyId, o.userId, async (q) => {
       await q(second.sql, second.params);
       await q(`insert into arrival_refs (company_id, arrival_id, scope, reference, kind, added_by) values ($1, $2, $3, 'GUARD001', 'typed', $4)`, [o.companyId, second.id, `bank:${bank}`, o.userId]);
@@ -405,8 +413,9 @@ describe('arrivals: the database’s own guards, as the app’s role', () => {
     expect(r?.code).toBe('23505');
     expect(await arrivalsHolding('GUARD001')).toHaveLength(1);
     // A scope that is not one of ours, and a reference that was not cleaned, are refused outright.
-    const bad = (scope: string, reference: string) => refusal(() => asApp(kit, o.companyId, o.userId, (q) => q(
-      `insert into arrival_refs (company_id, arrival_id, scope, reference, kind, added_by) values ($1, $2, $3, $4, 'typed', $5)`, [o.companyId, typed.arrivalId, scope, reference, o.userId])));
+    // (As system work: a person adds a reference only to a payment they record now, 0053.)
+    const bad = (scope: string, reference: string) => refusal(() => asApp(kit, o.companyId, null, (q) => q(
+      `insert into arrival_refs (company_id, arrival_id, scope, reference, kind) values ($1, $2, $3, $4, 'mpesa_code')`, [o.companyId, typed.arrivalId, scope, reference])));
     expect((await bad('anything', 'ABC123'))?.code).toBe('23514');
     expect((await bad('mpesa', 'abc 123'))?.code).toBe('23514');
   });
@@ -423,9 +432,9 @@ describe('arrivals: the database’s own guards, as the app’s role', () => {
     // Writing into the first company from the second: row-level security refuses the row.
     expect((await as(`insert into arrival_refs (company_id, arrival_id, scope, reference, kind, added_by) values ($1, $2, 'mpesa', 'XCOMPANY1', 'typed', $3)`, [o.companyId, typed.arrivalId, other.userId]))?.code).toBe('42501');
     // Pointing the second company's own rows at the first company's records: the composite keys refuse it.
-    expect((await as(`insert into arrival_refs (company_id, arrival_id, scope, reference, kind, added_by) values ($1, $2, 'mpesa', 'XCOMPANY1', 'typed', $3)`, [other.companyId, typed.arrivalId, other.userId]))?.code).toBe('23503');
+    expect((await refusal(() => asApp(kit, other.companyId, null, (q) => q(`insert into arrival_refs (company_id, arrival_id, scope, reference, kind) values ($1, $2, 'mpesa', 'XCOMPANY1', 'mpesa_code')`, [other.companyId, typed.arrivalId]))))?.code).toBe('23503');
     expect((await as(
-      `insert into arrivals (company_id, money_account_id, amount_minor, arrived_on, state, origin, prepared_by) values ($1, $2, 100, '2026-12-08', 'to_confirm', 'hand', $3)`,
+      `insert into arrivals (company_id, money_account_id, amount_minor, arrived_on, state, origin, prepared_by, confirmed_by, confirmed_at) values ($1, $2, 100, '2026-12-08', 'confirmed', 'hand', $3, $3, now())`,
       [other.companyId, bank, other.userId]))?.code).toBe('23503');
     expect((await as(`update arrivals set amount_minor = 1 where id = $1 returning id`, [typed.arrivalId]))).toBeNull(); // no row is theirs to touch
     expect(await one(`select amount_minor::int as amount from arrivals where id = $1`, [typed.arrivalId])).toEqual({ amount: 46_400 });
@@ -462,9 +471,10 @@ describe('the banking permission', () => {
 
   it('offers only what Axyon checks today in the role editor, and keeps the rest as it is', async () => {
     const roles = (await o.c.get(`${o.base}/roles`)).body;
-    expect(roles.editable.banking).toEqual(['view', 'create', 'edit']);
-    // The owner's own role may be given what is built, and not yet approving.
+    expect(roles.editable.banking).toEqual(['view', 'create', 'edit', 'approve']);
+    // The owner's own role may be given what is built; importing needs the right to see statements too.
     expect((await o.c.post(`${o.base}/roles`, { name: 'Bank reader', grants: ['banking:view'] })).status).toBe(201);
-    expect((await o.c.post(`${o.base}/roles`, { name: 'Bank approver', grants: ['banking:view', 'banking:approve'] })).status).toBe(400);
+    expect((await o.c.post(`${o.base}/roles`, { name: 'Bank approver', grants: ['banking:view', 'banking:approve'] })).status).toBe(201);
+    expect((await o.c.post(`${o.base}/roles`, { name: 'Bank importer', grants: ['banking:view', 'banking:create'] })).status).toBe(400);
   });
 });

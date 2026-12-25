@@ -297,7 +297,7 @@ describe('foreign money accounts', () => {
     expect(await add(c.owner.userId, {}, c)).toBe('P0059'); // USD is off
     await c.on();
     for (const who of [c.accountant.id, c.partner.id, null]) expect(await add(who, {}, c)).toBe('42501');
-    for (const kind of ['mpesa', 'paystack']) expect(await add(c.owner.userId, { kind }, c)).toBe('23514');
+    for (const kind of ['mpesa', 'paystack']) expect(await add(c.owner.userId, { kind }, c)).toBe('P0052'); // no code for dollars of that kind
     expect(await add(c.owner.userId, { currency: 'EUR' }, c)).toBe('P0059'); // not a currency that is on
     for (const x of ['1010', '1035', '1100', '4000']) expect(await add(c.owner.userId, { code: x }, c)).toBe('P0059');
     // One old line, reversed or not.
@@ -335,13 +335,13 @@ describe('foreign money accounts', () => {
     expect(await code(c.sql(c.owner.userId, (q) => q(`update money_accounts set archived_at = now(), updated_by = $2 where id = $1`, [b.id, c.owner.userId])))).toBe('P0059');
     await c.ok(c.owner.c.put(c.usd, { defaultAccountId: null }));
     expect(await code(c.sql(c.owner.userId, (q) => q(`update money_accounts set archived_at = now(), updated_by = $2 where id = $1`, [b.id, c.owner.userId])))).toBeNull();
-    // Must 5: its lines still say how many dollars once it is archived.
+    // Archived, it takes no line at all (0052).
     const e = randomUUID();
     const bare = await code(c.sql(c.owner.userId, async (q) => {
       await q(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by) values ($1, $2, 900, $3, 'x', 'journal', $4, $5)`, [e, c.companyId, TODAY, e, c.owner.userId]);
       await q(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor) values ($1, $2, 1, $3, 100)`, [c.companyId, e, b.ledgerAccount]);
     }));
-    expect(bare).toBe('P0059');
+    expect(bare).toBe('P0052');
   });
 });
 
@@ -475,7 +475,7 @@ describe('a journal in dollars', () => {
   it('is refused with the currency off, or on an archived account', async () => {
     const wise = await co.account('Shut Wise', 'wise');
     await co.ok(co.owner.c.put(`${co.base}/money-accounts/${wise.id}`, { archived: true }));
-    expect(await post(me(), { lines: [[wise.ledgerAccount, 12_900, 0, 100], ['3400', 0, 12_900]] })).toBe('P0059');
+    expect(await post(me(), { lines: [[wise.ledgerAccount, 12_900, 0, 100], ['3400', 0, 12_900]] })).toBe('P0052');
     await co.ok(co.owner.c.post(`${co.usd}/off`));
     expect(await post(me(), { lines: [[usd, 12_900, 0, 100], ['3400', 0, 12_900]] })).toBe('P0059');
     await co.on();
@@ -552,7 +552,7 @@ describe('must 5: the line guard fails closed', () => {
 describe('doors closed until their part', () => {
   it('an arrival or a statement profile on a dollar account is refused', async () => {
     const arrival = (id: string) => co.sql(co.owner.userId, (q) => q(
-      `insert into arrivals (company_id, money_account_id, amount_minor, arrived_on, state, origin, prepared_by) values ($1, $2, 100, $3, 'to_confirm', 'hand', $4)`, [co.companyId, id, TODAY, co.owner.userId]));
+      `insert into arrivals (company_id, money_account_id, amount_minor, arrived_on, state, origin, prepared_by, confirmed_by, confirmed_at) values ($1, $2, 100, $3, 'confirmed', 'hand', $4, $4, now())`, [co.companyId, id, TODAY, co.owner.userId]));
     expect(await code(arrival(usdId))).toBe('P0059');
     const profile = (id: string) => co.sql(co.owner.userId, (q) => q(
       `insert into statement_profiles (company_id, money_account_id, version, headings, signature, mapping, saved_by) values ($1, $2, 1, '{Date,Amount}', 'date|amount', '{}', $3)`, [co.companyId, id, co.owner.userId]));

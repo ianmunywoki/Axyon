@@ -21,7 +21,7 @@ import '@/app/viz-money.css';
 
 type Read = { title: React.ReactNode; detail?: React.ReactNode; action?: ReadoutAction | null };
 
-const kes = (c: number) => `KES ${wholeKes(c)}`;
+const kes = (c: number) => `KES\u00a0${wholeKes(c)}`;
 const TOP = 18;
 const PLOT = 176;
 const H = TOP + PLOT + 24;
@@ -147,8 +147,8 @@ export function Arrivals({ list, linked, onPick, receiptHref }: {
   function receiptRead(r: ReceivedItem): Read {
     return {
       title: `${r.number ?? 'Payment'} · ${r.client}`,
-      detail: `${kes(r.amount)} by ${CHANNEL_SHORT[r.channel].replace(/^Bank$/, 'bank')} · invoice ${r.invoice.number} · ${shortDate(r.date)}`,
-      action: { label: 'Open receipt', href: receiptHref(r.id) },
+      detail: `${kes(r.amount)} by ${CHANNEL_SHORT[r.channel].replace(/^Bank$/, 'bank')} · ${r.invoice ? `invoice ${r.invoice.number}` : 'kept as the client’s credit'} · ${shortDate(r.date)}`,
+      action: r.invoice ? { label: 'Open receipt', href: receiptHref(r.id) } : null,
     };
   }
   function groupRead(id: string): Read {

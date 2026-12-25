@@ -107,11 +107,11 @@ export const fit = (page) => page.evaluate(() => {
     const r = e.getBoundingClientRect();
     return [...e.children].some((c) => c.childElementCount === 0 && c.innerText?.trim() && !/^(absolute|fixed)$/.test(getComputedStyle(c).position) && c.getBoundingClientRect().bottom > r.bottom + 4);
   });
-  // An amount split over two lines, "KES" on one and the figure on the next.
+  // An amount split over two lines, "KES" on one and the figure on the next (\s also matches the unbreakable space the app writes).
   const split = [];
   const walk = document.createTreeWalker(document.querySelector('.shell-main') ?? document.body, NodeFilter.SHOW_TEXT);
   for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-    for (const m of n.data.matchAll(/KES [\d,.]+/g)) {
+    for (const m of n.data.matchAll(/KES\s[\d,.]+/g)) {
       const g = document.createRange();
       g.setStart(n, m.index);
       g.setEnd(n, m.index + m[0].length);

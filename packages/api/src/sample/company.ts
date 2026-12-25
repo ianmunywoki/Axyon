@@ -19,7 +19,9 @@ import { lockPeriod, postJournal, recordCertificate, reviewAccount } from '../se
 import { setLogo, updateDetails, updateLook } from '../services/settings.js';
 import { addDays, kenyaDate } from '../services/validate.js';
 import { addContactSamples } from './contacts.js';
-import { addDeskSamples } from './desk.js';
+import { addDeskSamples, addPlanSample } from './desk.js';
+import { addKnowledgeSamples } from './knowledge.js';
+import { addDocumentSamples } from './documents.js';
 import { SeedStop, actIn, assertSeedAllowed, sampleUser, type Owner, type SeedContext } from './kit.js';
 import { addModuleSamples } from './modules.js';
 import { addNoticeSamples } from './notices.js';
@@ -130,7 +132,10 @@ async function topUps(ctx: SeedContext, sampleCompany: boolean, opts: SeedOption
     if (await addNoticeSamples(ctx)) added.push('two notices on Home');
   }
   added.push(...(await addModuleSamples(ctx)));
+  if (await addPlanSample(ctx)) added.push('a support plan');
   if (await addDeskSamples(ctx)) added.push('a dozen requests at the help desk');
+  if (await addKnowledgeSamples(ctx)) added.push('help articles and saved replies');
+  if (await addDocumentSamples(ctx)) added.push('a library, and papers on clients and invoices');
   if (await addRecentActivity(ctx)) added.push('recent invoices, payments, quotes, bills and a credit note');
   added.push(...(await addWave1Samples(ctx, { goods: Boolean(opts.goods) })));
   // Last of all: made from the payments everything above recorded.

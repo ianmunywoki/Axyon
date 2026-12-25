@@ -137,7 +137,7 @@ export function PayForm({ companyId, employeeId, pay, onSaved, onCancel }: { com
                 <button type="button" aria-pressed={resident} onClick={() => setResident(true)}>Kenya (resident)</button>
                 <button type="button" aria-pressed={!resident} onClick={() => setResident(false)}>Abroad (non-resident)</button>
               </div>
-              <span className="hint">Only residents get the personal relief of KES 2,400 a month.</span>
+              <span className="hint">Only residents get the personal relief of KES&nbsp;2,400 a month.</span>
             </div>
             <div className="field"><span className="label">This job is their</span>
               <div className="segmented" role="group" aria-label="Main or second job">

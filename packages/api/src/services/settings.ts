@@ -134,6 +134,12 @@ export async function getLook(sql: Sql): Promise<Look> {
   return toLook((rows[0] as LookRow | undefined) ?? (DEFAULT_LOOK as LookRow));
 }
 
+/** The colours a company's documents carry before it has saved a look of its own: the same ones it sees itself. */
+export const defaultDocumentLook = () => {
+  const { primaryColor, secondaryColor, inkColor, neutralColor, actionSource, warmth, documentFooter, hasLogo } = toLook(DEFAULT_LOOK as LookRow);
+  return { primaryColor, secondaryColor, inkColor, neutralColor, actionSource, warmth, documentFooter, hasLogo: Boolean(hasLogo) };
+};
+
 export interface LookInput {
   primaryColor?: string;
   secondaryColor?: string;

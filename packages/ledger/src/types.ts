@@ -81,7 +81,7 @@ export type SourceType =
 export interface Source {
   type: SourceType;
   id: string;
-  /** For receipts and payments: the invoice or bill they settle. Drives cash-basis reporting. */
+  /** For receipts and payments: the invoice or bill they settle. For a refund: the credit note, invoice or bill it pays back. Drives cash-basis reporting. */
   documentId?: string;
 }
 

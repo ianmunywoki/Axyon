@@ -1,14 +1,13 @@
-import { Ledger, LedgerError, whtCertificateEntry, plSection, profitAndLoss, profitabilityBy, type Account, type Basis, type SourceType } from '@axyon/ledger';
+import { ACCOUNTS, hasStock, Ledger, LedgerError, whtCertificateEntry, plSection, profitAndLoss, profitabilityBy, type Account, type Basis, type CashPeriod, type SourceType } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
-import { audit, ledgerFor, lockCompany, NOT_BROUGHT_FORWARD, postEntry } from './books.js';
+import { assertAccountsInUse, audit, ledgerFor, lockCompany, NOT_BROUGHT_FORWARD, postEntry } from './books.js';
 import { assertJournalForeign, foreignHeld, rateApproval, rateFor } from './fx.js';
 import { approvalLimit, DEFAULT_LIMITS } from './limits.js';
+import { cashAccounts } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
-
-const CASH_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1035']);
 
 const monthStart = (date: string) => `${date.slice(0, 8)}01`;
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
@@ -201,8 +200,9 @@ async function trialBalanceNotes(sql: Sql, lines: TrialBalanceRow[], to: string,
       invoices: rows,
     });
   }
+  const cash = await cashAccounts(sql);
   for (const l of lines) {
-    if (CASH_ACCOUNTS.has(l.code) && l.closing < 0) {
+    if (cash.has(l.code) && l.closing < 0) {
       notes.push({ tone: 'critical', account: l.code, text: `${l.name} shows a credit balance of ${kes(l.closing)}: more paid out than came in. Check for a missing receipt or a payment posted twice.` });
     }
   }
@@ -288,8 +288,8 @@ export async function accountTransactions(sql: Sql, deps: Deps, actor: Actor, co
 async function loadLedger(sql: Sql, companyId: string, to: string): Promise<Ledger> {
   const base = await ledgerFor(sql, companyId);
   const ledger = new Ledger({ companyId, accounts: base.chart.map(({ currency: _, ...a }) => ({ ...a, active: true })) });
-  const { rows: entries } = await sql.query<{ id: string; entry_date: string; memo: string; source_type: SourceType; source_id: string; document_id: string | null; prepared_by: string; approved_by: string | null }>(
-    `select id, entry_date::text as entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by
+  const { rows: entries } = await sql.query<{ id: string; entry_date: string; memo: string; source_type: SourceType; source_id: string; document_id: string | null; prepared_by: string; approved_by: string | null; reversal_of: string | null }>(
+    `select id, entry_date::text as entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by, reversal_of
        from journal_entries where entry_date <= $1::date order by seq`,
     [to],
   );
@@ -304,8 +304,11 @@ async function loadLedger(sql: Sql, companyId: string, to: string): Promise<Ledg
     if (list) list.push(l);
     else byEntry.set(l.entry_id, [l]);
   }
+  // The ledger names its own entries: which of them each of ours became, to link a reversal to its original.
+  const posted = new Map<string, string>();
   for (const e of entries) {
-    ledger.post({
+    const original = e.reversal_of ? posted.get(e.reversal_of) : undefined;
+    posted.set(e.id, ledger.post({
       date: e.entry_date,
       memo: e.memo,
       source: { type: e.source_type, id: e.source_id, ...(e.document_id ? { documentId: e.document_id } : {}) },
@@ -321,7 +324,7 @@ async function loadLedger(sql: Sql, companyId: string, to: string): Promise<Ledg
           ...(l.service ? { service: l.service } : {}),
         },
       })),
-    });
+    }, original ? { reversalOf: original } : {}).id);
   }
   return ledger;
 }
@@ -346,8 +349,9 @@ export async function profitAndLossReport(sql: Sql, deps: Deps, actor: Actor, op
 
   const ledger = await loadLedger(sql, actor.companyId, to);
   const filter = division ? { division } : undefined;
-  const now = profitAndLoss(ledger, { from, to, basis, ...(filter ? { filter } : {}) });
-  const before = compare ? profitAndLoss(ledger, { from: compare.from, to: compare.to, basis, ...(filter ? { filter } : {}) }) : null;
+  const cash = await cashAccounts(sql);
+  const now = profitAndLoss(ledger, { from, to, basis, cashAccounts: cash, ...(filter ? { filter } : {}) });
+  const before = compare ? profitAndLoss(ledger, { from: compare.from, to: compare.to, basis, cashAccounts: cash, ...(filter ? { filter } : {}) }) : null;
   const names = new Map(ledger.chart.map((a) => [a.code, a.name]));
 
   const sections = PL_SECTIONS.map((s) => {
@@ -373,9 +377,36 @@ export async function profitAndLossReport(sql: Sql, deps: Deps, actor: Actor, op
     profitBeforeTax: p.profitBeforeTax,
     profitAfterTax: p.profitAfterTax,
   });
-  const byDivision = division ? [] : profitabilityBy(ledger, 'division', { from, to, basis }).filter((d) => d.revenue || d.directCost);
-  return { from, to, basis, division, compare, sections, totals: pick(now), compareTotals: before ? pick(before) : null, byDivision };
+  const byDivision = division ? [] : profitabilityBy(ledger, 'division', { from, to, basis, cashAccounts: cash }).filter((d) => d.revenue || d.directCost);
+  return { from, to, basis, division, compare, sections, cash: now.apart ? cashSide(ledger, now.apart, before?.apart ?? null, from, to) : null, totals: pick(now), compareTotals: before ? pick(before) : null, byDivision };
 }
+
+/** Untraced money over this part of all the money in is worth a warning by the result. */
+const UNTRACED_WORTH_SAYING = 0.01;
+/** The entries shown behind each untraced figure. The rest are counted, and said to be left out. */
+const UNTRACED_SHOWN = 200;
+
+/** What the cash basis knows and keeps out of its result, for the whole company whatever division is chosen. */
+function cashSide(ledger: Ledger, now: CashApart, before: CashApart | null, from: string, to: string) {
+  const way = (side: 'in' | 'out') => {
+    const entries = now.untraced.entries.filter((u) => u.side === side);
+    return {
+      amount: now.untraced[side], compare: before ? before.untraced[side] : null, count: entries.length,
+      entries: entries.slice(0, UNTRACED_SHOWN).map((u) => ({ date: u.entry.date, memo: u.entry.memo, source: u.entry.source.type, amount: u.amount })),
+    };
+  };
+  const [cameIn, wentOut] = [way('in'), way('out')];
+  const largest = Math.max(Math.abs(cameIn.amount), Math.abs(wentOut.amount));
+  return {
+    moneyIn: now.moneyIn,
+    untraced: cameIn.count || wentOut.count || cameIn.compare || wentOut.compare ? { in: cameIn, out: wentOut, large: largest > now.moneyIn * UNTRACED_WORTH_SAYING } : null,
+    // A company with goods: the result has no cost of goods in it, so it is never called profit.
+    goods: hasStock(ledger, to)
+      ? { costOfGoodsSold: profitAndLoss(ledger, { from, to }).byAccount.get(ACCOUNTS.costOfGoodsSold) ?? 0, paidForStock: now.stock, comparePaid: before ? before.stock : null }
+      : null,
+  };
+}
+type CashApart = Pick<CashPeriod, 'untraced' | 'stock' | 'moneyIn'>;
 
 // --------------------------------------------------------- aged receivables
 
@@ -434,6 +465,15 @@ export interface JournalInput {
  * Accounts that hold money or mirror documents. A manual journal touching them can hide a cash
  * shortfall or write off what a client owes, so it needs a second person unless the owner posts it.
  */
+/**
+ * Accounts a manual journal also can't touch without a second person, though they are not control
+ * accounts for any other kind of entry (stock and payroll post to them every day): what payroll
+ * owes (2120 to 2150), stock (1200) and goods received not invoiced (2005). Ian, 24 Dec 2026,
+ * AP-025 item 6. The same list as journal_second_person_accounts() in the database (0056); a test
+ * compares them.
+ */
+export const SECOND_PERSON_ACCOUNTS = new Set(['1200', '2005', '2120', '2125', '2127', '2130', '2135', '2140', '2145', '2150']);
+
 /**
  * The standard control accounts. A company's own are these and the ledger account of every money
  * account it has added since (a second bank account, another till): controlAccounts, below.
@@ -495,6 +535,8 @@ export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: Jou
   const limit = await approvalLimit(sql, 'journal');
   const reason = !actor.isOwner && touchesControl ? 'control_account' : !actor.isOwner && j.total >= limit ? 'over_limit' : null;
   if (reason) {
+    // Posting asks this itself; one that waits would only be refused later.
+    await assertAccountsInUse(sql, j.lines.map((l) => l.account));
     const id = deps.newId();
     await sql.query(
       `insert into journal_requests (id, company_id, entry_date, memo, lines, total_minor, reason, prepared_by)
@@ -811,8 +853,10 @@ export async function recordCertificate(sql: Sql, deps: Deps, actor: Actor, rece
  * limit is fine "if it doesn't touch bank"). The database holds the same rule (0029a).
  */
 export async function controlAccounts(sql: Sql): Promise<Set<string>> {
-  const { rows } = await sql.query<{ code: string }>(`select ledger_account as code from money_accounts`);
-  return new Set([...CONTROL_ACCOUNTS, ...rows.map((r) => r.code)]);
+  const { rows } = await sql.query<{ code: string }>(
+    // An inventory account the company keeps beside 1200 counts like 1200 (0058, journal_second_person_touched).
+    `select ledger_account as code from money_accounts union select code from accounts where type = 'asset' and statement_line = 'Inventories'`);
+  return new Set([...CONTROL_ACCOUNTS, ...SECOND_PERSON_ACCOUNTS, ...rows.map((r) => r.code)]);
 }
 
 // ------------------------------------------------------------- chart of accounts
@@ -852,7 +896,9 @@ export async function cashFlow(sql: Sql, deps: Deps, actor: Actor, opts: { from?
   const { rows } = await sql.query<{ month: string; source: string; v_in: string; v_out: string }>(
     `select to_char(e.entry_date, 'YYYY-MM') as month,
             -- A reversal counts under what it reverses: a payment from a client taken back is still "clients".
-            coalesce((select o.source_type from journal_entries o where o.id = e.reversal_of), e.source_type) as source,
+            -- Money kept as a client's credit came from a client.
+            case when e.source_type = 'other_receipt' and exists (select 1 from journal_lines x where x.entry_id = e.id and x.account_code = '2025') then 'receipt'
+                 else coalesce((select o.source_type from journal_entries o where o.id = e.reversal_of), e.source_type) end as source,
             coalesce(sum(greatest(l.debit_minor - l.credit_minor, 0)), 0)::text as v_in,
             coalesce(sum(greatest(l.credit_minor - l.debit_minor, 0)), 0)::text as v_out
        from journal_lines l join journal_entries e on e.id = l.entry_id join accounts a on a.code = l.account_code and a.company_id = l.company_id
