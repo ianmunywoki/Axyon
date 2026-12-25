@@ -3,6 +3,7 @@ import { pgCode } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { newToken, tokenHash } from '../security/crypto.js';
+import type { ClientAddress } from '../security/client-address.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
 import { canonicalEmail, domainList, emailAllowed } from '../tenancy.js';
 import { takePasswordCheckSlot } from '../security/throttle.js';
@@ -207,7 +208,7 @@ async function joinCompany(db: Deps['db'], inv: { id: string; companyId: string;
 }
 
 /** Someone new: create their account from the invitation. They then sign in and set up their authenticator app. */
-export async function acceptAsNewUser(deps: Deps, token: string, input: { name?: string; password?: string }) {
+export async function acceptAsNewUser(deps: Deps, token: string, input: { name?: string; password?: string }, client: ClientAddress) {
   const inv = await claim(deps, token);
   const name = optionalText(input?.name, 120, 'Name');
   if (!name) throw badRequest('INVALID_NAME', 'Enter your name');
@@ -215,7 +216,7 @@ export async function acceptAsNewUser(deps: Deps, token: string, input: { name?:
   const problem = passwordProblem(password, inv.email);
   if (problem) throw badRequest('WEAK_PASSWORD', problem);
   // A slow, memory-hard hash: it takes one of the process's password-check slots like sign-in does.
-  const release = takePasswordCheckSlot(deps.signInThrottle);
+  const release = takePasswordCheckSlot(deps.signInThrottle, client);
   let hash: string;
   try {
     hash = await hashPassword(password, deps.passwordParams);

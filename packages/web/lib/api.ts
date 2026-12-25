@@ -562,11 +562,14 @@ export interface Attention {
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
     | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
     | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
-    | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready'
+    | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready' | 'requests_late'
     | 'settlement_held' | 'payment_disputed' | 'payouts_to_approve' | 'payout_unseen';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
+  /** requests_late: whether these are the person's own, and the one longest past its target. */
+  mine?: boolean;
+  request?: { id: string; number: string };
   /** Not sent for crm_followups. */
   amount: number;
   dueDate?: string;
@@ -799,6 +802,8 @@ export interface RoleRecord {
 export interface RolesData {
   roles: RoleRecord[];
   editable: Record<string, string[]>;
+  /** A grant that opens nothing without another, from a different area. */
+  grantNeeds: Record<string, string>;
   conflictRules: (RoleConflict & { needs: string[] })[];
   lastReview: { at: string; by: string } | null;
   reviewEveryDays: number;

@@ -61,7 +61,7 @@ export default function ReceiptPage() {
           <div>
             <div className="small muted">Received</div>
             <div className="big-figure" style={r.reversed ? { textDecoration: 'line-through', color: 'var(--ink-muted)' } : undefined}>
-              <span className="cur">KES</span>{kes(r.amount).replace('KES ', '')}
+              <span className="cur">KES</span>{kes(r.amount).replace(/KES\s/, '')}
             </div>
           </div>
           <dl className="facts">

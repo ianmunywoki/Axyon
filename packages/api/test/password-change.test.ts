@@ -617,18 +617,19 @@ describe('limits on slow password work (Fable v6 L3, L4)', () => {
   });
 
   it('hands out password-check slots up to the cap, and a release counts once', () => {
-    const th = signInThrottle(() => new Date(nowMs), { ...DEFAULT_SIGN_IN_LIMITS, passwordChecksInFlight: 2 });
-    const a = th.passwordCheckSlot()!;
-    const b = th.passwordCheckSlot()!;
-    expect(th.passwordCheckSlot()).toBeNull();
+    const th = signInThrottle(() => new Date(nowMs), { ...DEFAULT_SIGN_IN_LIMITS, passwordChecksInFlight: 2, passwordChecksKept: 0 });
+    const client = clientAddress('172.18.0.1'); // tells nobody apart, so no share of its own
+    const a = th.passwordCheckSlot(client)!;
+    const b = th.passwordCheckSlot(client)!;
+    expect(th.passwordCheckSlot(client)).toBeNull();
     a();
     a();
-    const c = th.passwordCheckSlot();
+    const c = th.passwordCheckSlot(client);
     expect(c).not.toBeNull();
-    expect(th.passwordCheckSlot()).toBeNull();
+    expect(th.passwordCheckSlot(client)).toBeNull();
     b();
     c!();
-    expect(th.passwordCheckSlot()).not.toBeNull();
+    expect(th.passwordCheckSlot(client)).not.toBeNull();
   });
 
   it('keeps the sign-in limiter’s memory bounded: past the ceiling, new counts are refused, never let through', () => {

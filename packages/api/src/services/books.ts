@@ -2,6 +2,7 @@ import { Ledger, LedgerError, type Account, type EntryInput, type PostedLine } f
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { unprocessable } from '../errors.js';
+import type { EventCode } from './events.js';
 import type { Actor } from './permissions.js';
 
 // Shared by every service that writes to the books.
@@ -97,7 +98,7 @@ export async function postEntries(sql: Sql, deps: Deps, ledger: Ledger, actor: A
   return checked.map((c) => c.id);
 }
 
-export async function audit(sql: Sql, actor: Actor, action: string, targetType: string, targetId: string, detail: Record<string, unknown>, event?: string) {
+export async function audit(sql: Sql, actor: Actor, action: string, targetType: string, targetId: string, detail: Record<string, unknown>, event?: EventCode) {
   await sql.query(
     `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, $2::uuid, $3, $4, $5, $6::jsonb)`,
     [actor.companyId, actor.userId, action, targetType, targetId, JSON.stringify(detail)],

@@ -340,9 +340,13 @@ describe('the access matrix', () => {
     ['PUT', `/credit-notes/${X}/etims-number`, 'invoices:edit', {}],
     // Money accounts (Gate 2, G2-01): seen with money in or banking; added and changed by the company's owner alone.
     ['GET', '/money-accounts', { any: ['payments:view', 'banking:view'] }], ['POST', '/money-accounts', 'owner', {}], ['PUT', `/money-accounts/${X}`, 'owner', {}],
+    // Statements (G2-10): seen, imported, and read and withdrawn, each with its own grant.
+    ['GET', '/statements', 'statements:view'], ['GET', `/statements/${X}`, 'statements:view'], ['POST', `/statements/${X}/withdraw`, { all: ['banking:edit', 'statements:view'] }, {}],
+    ['GET', `/money-accounts/${X}/statement-profile`, 'statements:view'], ['PUT', `/money-accounts/${X}/statement-profile`, { all: ['banking:edit', 'statements:view'] }, {}],
+    ['POST', `/money-accounts/${X}/statements/preview`, { all: ['banking:create', 'statements:view'] }, {}], ['POST', `/money-accounts/${X}/statements`, { all: ['banking:create', 'statements:view'] }, {}],
     // Paystack's payouts (Gate 2, G2-04): seen with money in; recorded by hand by whoever keeps the bank side, and approved or decided on by someone else; where they go is the owner's.
-    ['GET', '/payouts', 'payments:view'], ['GET', '/payouts/glance', 'payments:view'], ['POST', '/payouts', { all: ['banking:edit', 'payments:view'] }, {}],
-    ['POST', `/payouts/${X}/approval`, { all: ['banking:approve', 'payments:view'] }, {}], ['POST', `/payouts/${X}/decline`, { any: ['banking:edit', 'banking:approve'] }, {}],
+    ['GET', '/payouts', 'payments:view'], ['GET', '/payouts/glance', 'payments:view'], ['POST', '/payouts', { all: ['payouts:create', 'payments:view'] }, {}],
+    ['POST', `/payouts/${X}/approval`, { all: ['banking:approve', 'payments:view'] }, {}], ['POST', `/payouts/${X}/decline`, { any: ['payouts:create', 'banking:approve'] }, {}],
     ['POST', `/payouts/${X}/decision`, { all: ['banking:approve', 'payments:view'] }, {}],
     ['PUT', '/settings/payments/payout-account', 'owner', {}],
     // Goods and stock (0028). Whether the company holds goods: read by everyone, switched by company-settings admins.
@@ -391,6 +395,11 @@ describe('the access matrix', () => {
     ['PUT', `/desk/requests/${X}`, 'desk:edit', {}], ['PUT', `/desk/requests/${X}`, { all: ['desk:edit', 'clients:view'] }, { clientId: X }],
     ['POST', `/desk/requests/${X}/status`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/assign`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/merge`, 'desk:edit', {}],
     ['POST', `/desk/requests/${X}/messages/${X}/remove`, 'desk:edit'],
+    ['POST', `/desk/requests/${X}/messages/${X}/cancel-email`, 'member'],
+    // Hours, targets and support plans (0045).
+    ['GET', '/desk/setup', 'desk:view'], ['PUT', '/desk/settings', 'desk:admin', {}], ['PUT', '/desk/targets', 'desk:admin', {}],
+    ['GET', '/desk/plans/choices', { all: ['desk:admin', 'clients:view'] }], ['POST', '/desk/plans', { all: ['desk:admin', 'clients:view'] }, {}],
+    ['PUT', `/desk/plans/${X}`, 'desk:admin', {}], ['POST', `/desk/plans/${X}/end`, 'desk:admin'],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
@@ -445,7 +454,8 @@ describe('the access matrix', () => {
   /** The request each page makes to load (or, for a "new" page, to save). */
   const PAGE_API: Record<PageKey, [string, string, unknown?] | null> = {
     home: ['GET', '/home'], invoices: ['GET', '/invoices'], newInvoice: ['POST', '/invoices', {}], services: ['GET', '/catalogue'],
-    quotes: ['GET', '/quotes'], newQuote: ['POST', '/quotes', {}], moneyIn: ['GET', '/payments'], payouts: ['GET', '/payouts'], recurring: ['GET', '/recurring-invoices'],
+    quotes: ['GET', '/quotes'], newQuote: ['POST', '/quotes', {}], moneyIn: ['GET', '/payments'], payouts: ['GET', '/payouts'],
+    statements: ['GET', '/statements'], importStatement: ['POST', '/money-accounts/{bank}/statements/preview', {}], recurring: ['GET', '/recurring-invoices'],
     bills: ['GET', '/bills'], newBill: ['POST', '/bills', {}], suppliers: ['GET', '/suppliers'], newSupplier: ['POST', '/suppliers', {}],
     pettyCash: ['GET', '/petty-cash'], claims: ['GET', '/claims'], clients: ['GET', '/clients'], newClient: ['POST', '/clients', {}],
     employees: ['GET', '/people/employees'], newEmployee: ['POST', '/people/employees', {}], leave: ['GET', '/people/leave'],
@@ -457,7 +467,7 @@ describe('the access matrix', () => {
     monthEnd: ['GET', '/month-end/2026-11'], journals: ['GET', '/journals/requests'], newJournal: ['POST', '/journals', {}],
     settingsSecurity: null, settingsKeyboard: null, settingsCompany: ['GET', '/settings/company'], settingsLook: ['GET', '/settings/look'],
     settingsTeam: ['GET', '/team'], settingsRoles: ['GET', '/roles'], settingsLimits: ['GET', '/approval-limits'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
-    settingsPayments: ['GET', '/settings/payments'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], etimsQueue: ['GET', '/etims/submissions'],
+    settingsPayments: ['GET', '/settings/payments'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], settingsDesk: ['PUT', '/desk/settings', {}], etimsQueue: ['GET', '/etims/submissions'],
     purchaseOrders: ['GET', '/purchase-orders'], newPurchaseOrder: ['POST', '/purchase-orders', {}], stock: ['GET', '/stock/items'],
     newStockItem: ['POST', '/stock/items', {}], stockReceive: ['GET', '/stock/receiving'], stockCounts: ['GET', '/stock/counts'],
     stockMovements: ['GET', '/stock/movements'], stockLocations: ['GET', '/stock/locations'],
@@ -469,6 +479,7 @@ describe('the access matrix', () => {
 
   it('shows each page (and each rail item) to exactly the roles whose requests it can make', async () => {
     const wrong: string[] = [];
+    const bank = (await pg.query<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'bank'`, [companyId])).rows[0]!.id;
     for (const r of roles) {
       const can = webCan(r);
       for (const key of Object.keys(PAGES) as PageKey[]) {
@@ -478,7 +489,7 @@ describe('the access matrix', () => {
           if (!shown) wrong.push(`${r.name}: ${key} is hidden but needs nothing`);
           continue;
         }
-        const res = await r.c.req(call[0], `${base}${call[1]}`, call[2]);
+        const res = await r.c.req(call[0], `${base}${call[1].replace('{bank}', bank)}`, call[2]);
         if (shown !== opens(res.status)) wrong.push(`${r.name} ${key}: shown=${shown}, API ${res.status}`);
       }
       // Every rail item lands on a page this person may open; Home and their own work are always there.

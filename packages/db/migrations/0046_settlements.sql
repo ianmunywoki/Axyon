@@ -26,9 +26,9 @@
 --   * journal_rule_settlement: the rule for `settlement` entries that the ledger guard (0029a) calls.
 --
 -- System work (no person set) books what Paystack reported. A person records a payout by hand with
--- banking:edit, in their own name, and someone else approves it with banking:approve. Only the
+-- payouts:create, in their own name, and someone else approves it with banking:approve. Only the
 -- schema's owner is exempt from the guards.
--- Forward-safe: new tables, a new empty column, new triggers. No temporary tables, no backfill.
+-- Forward-safe: new tables, a new empty column, new triggers. No temporary tables.
 
 begin;
 
@@ -225,7 +225,7 @@ create table settlement_syncs (
 create or replace function can_read_payouts() returns boolean
 language sql stable as $$
   select app_user_id() is null or app_can('payments', 'view') or app_can('payments', 'create') or app_can('payments', 'edit')
-      or app_can('banking', 'view') or app_can('banking', 'edit') or app_can('banking', 'approve')
+      or app_can('banking', 'view') or app_can('payouts', 'create') or app_can('banking', 'approve')
 $$;
 
 do $$
@@ -389,7 +389,7 @@ begin
       end if;
       return new;
     end if;
-    if not app_can('banking', 'edit') then
+    if not app_can('payouts', 'create') then
       raise exception 'Your role does not allow recording Paystack payouts' using errcode = '42501';
     end if;
     if new.created_by is distinct from person then
@@ -434,7 +434,7 @@ begin
         if not exists (select 1 from settlement_charges c where c.company_id = new.company_id and c.arrival_id = any (new.payments)) then
           raise exception 'A payout waiting for a second person is decided by one' using errcode = '42501';
         end if;
-      elsif not (app_can('banking', 'approve') or (person = new.created_by and app_can('banking', 'edit'))) then
+      elsif not (app_can('banking', 'approve') or (person = new.created_by and app_can('payouts', 'create'))) then
         raise exception 'Your role does not allow approving Paystack payouts' using errcode = '42501';
       end if;
       return new;
@@ -756,5 +756,28 @@ end $$;
 
 revoke all on function due_settlement_syncs(timestamptz, int) from public;
 grant execute on function due_settlement_syncs(timestamptz, int) to axyon_worker;
+
+-- ------------------------------------------------- who starts with recording payouts
+--
+-- An action of its own, because `banking:edit` comes with sight of bank statement lines (0044a) and this work
+-- needs none. Owner holds every action of every area. Every other role, a standard one or a company's own, is
+-- given it if it could do this work under the older grants (banking:edit with payments:view), and nothing more.
+-- Insert only. FORCE is lifted only inside this transaction, as 0044a does, with no temporary table.
+do $$
+begin
+  alter table roles no force row level security;
+  alter table role_permissions no force row level security;
+  insert into role_permissions (company_id, role_id, module, action)
+  select r.company_id, r.id, 'payouts', g.action
+    from roles r
+   cross join (values ('view'), ('create'), ('edit'), ('approve'), ('export'), ('delete'), ('admin')) as g(action)
+   where ((r.is_system and r.name = 'Owner')
+          or (g.action = 'create'
+              and exists (select 1 from role_permissions p where p.role_id = r.id and p.module = 'banking' and p.action in ('edit', 'admin') and p.scope = 'all')
+              and exists (select 1 from role_permissions p where p.role_id = r.id and p.module = 'payments' and p.action in ('view', 'admin') and p.scope = 'all')))
+     and not exists (select 1 from role_permissions p where p.role_id = r.id and p.module = 'payouts' and p.action = g.action);
+  alter table roles force row level security;
+  alter table role_permissions force row level security;
+end $$;
 
 commit;

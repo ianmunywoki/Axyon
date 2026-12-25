@@ -10,7 +10,7 @@ import { useCompany } from '@/components/Shell';
 import { costAccounts, SupplierForm } from '@/components/SupplierForm';
 import { api, ApiError, type BillDetail, type ChartAccount, type SupplierSummary, type VatCode } from '@/lib/api';
 import { DIVISIONS, VAT_OPTIONS, whtLabel } from '@/lib/labels';
-import { addDaysIso, formatDate, formatMoney, parseMoney, todayIso } from '@/lib/money';
+import { addDaysIso, formatDate, formatMoney, moneyDigits, parseMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 
 interface Row { key: number; description: string; amount: string; vat: VatCode; account: string; division: string }
@@ -177,7 +177,7 @@ export default function NewBillPage() {
 
         <aside className="bill-summary card">
           <div className="small muted">{supplier ? supplier.name : 'Choose a supplier'}</div>
-          <div className="big-figure"><span className="cur">KES</span>{formatMoney(calc?.gross ?? 0).replace('KES ', '')}</div>
+          <div className="big-figure"><span className="cur">KES</span>{moneyDigits(calc?.gross ?? 0)}</div>
           <dl className="bill-dl">
             <div><dt>Before VAT</dt><dd className="figure">{formatMoney(calc?.net ?? 0)}</dd></div>
             <div><dt>VAT</dt><dd className="figure">{formatMoney(calc?.vat ?? 0)}</dd></div>

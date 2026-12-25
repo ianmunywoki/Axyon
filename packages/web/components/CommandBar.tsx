@@ -134,6 +134,7 @@ const GO: CommandDef[] = [
   { title: 'Invoices', context: 'Sales', icon: FileText, path: '/invoices', perm: 'invoices:view', words: ['sales', 'billing', 'receivables', 'unpaid', 'overdue'], keys: ['G', 'I'], primary: true },
   { title: 'Quotes', context: 'Sales', icon: FileSignature, path: '/quotes', perm: 'invoices:view', words: ['estimates', 'quotations', 'proposals', 'sales'], keys: ['G', 'Q'], primary: true },
   { title: 'Money in', context: 'Sales', icon: Wallet, path: '/money-in', perm: 'payments:view', words: ['payments', 'received', 'receipts', 'paid', 'm-pesa', 'mpesa', 'bank', 'wise', 'sales'], keys: ['G', 'M'], primary: true },
+  { title: 'Statements', context: 'Sales · Money in', icon: Landmark, ...page('statements'), words: ['bank statement', 'mpesa statement', 'm-pesa', 'reconcile', 'reconciliation', 'bank lines', 'balance'] },
   { title: 'Paystack payouts', context: 'Sales · Money in', icon: Landmark, path: '/money-in/payouts', perm: 'payments:view', words: ['settlement', 'settlements', 'paystack', 'payout', 'fees', 'disputes', 'chargeback', 'money in'] },
   { title: 'Services list', context: 'Sales', icon: List, path: '/invoices/services', perm: 'invoices:view', words: ['catalogue', 'products', 'prices', 'items'] },
   { title: 'Bills', context: 'Spend', icon: ReceiptText, path: '/spend', perm: 'bills:view', words: ['spend', 'expenses', 'payables', 'purchases', 'to pay'], keys: ['G', 'B'], primary: true },
@@ -187,6 +188,7 @@ const GO: CommandDef[] = [
   { title: 'eTIMS (KRA)', context: 'Settings', icon: CreditCard, ...page('settingsEtims'), words: ['etims', 'kra', 'tax invoice', 'oscu', 'control unit', 'settings'] },
   { title: 'Email', context: 'Settings', icon: Mail, ...page('settingsEmail'), words: ['email', 'mail server', 'smtp', 'sent messages', 'sender', 'settings'] },
   { title: 'eTIMS queue', context: 'Sales', icon: CreditCard, ...page('etimsQueue'), words: ['etims', 'kra', 'sent to kra', 'waiting', 'retry'] },
+  { title: 'Help desk hours, targets and plans', context: 'Settings', icon: LifeBuoy, ...page('settingsDesk'), words: ['support plans', 'sla', 'targets', 'working hours', 'response time', 'retainer', 'settings'] },
   { title: 'Approval limits', context: 'Settings', icon: ShieldCheck, ...page('settingsLimits'), words: ['limits', 'second person', 'co-sign', 'journal limit', 'stock adjustment', 'small items', 'settings'] },
   { title: 'Bring in data', context: 'Settings', icon: FileUp, path: '/settings/import', perm: 'settings:edit', words: ['import', 'csv', 'opening balances', 'unpaid invoices', 'migrate', 'upload', 'next invoice number', 'settings'] },
 ];
@@ -194,6 +196,7 @@ const GO: CommandDef[] = [
 const CREATE: CommandDef[] = [
   { title: 'New invoice', context: 'Sales', icon: FilePlus2, path: '/invoices/new', perm: 'invoices:create', words: ['create invoice', 'add invoice', 'bill a client', 'invoice'], keys: ['N', 'I'] },
   { title: 'Record a payment', context: 'Sales · Money in', icon: Wallet, path: '/money-in?record=1', perm: 'payments:create', words: ['payment received', 'receive payment', 'client paid', 'm-pesa', 'mpesa', 'bank transfer', 'receipt', 'money in'], keys: ['N', 'P'] },
+  { title: 'Import a statement', context: 'Sales · Statements', icon: FileUp, ...page('importStatement'), words: ['bank statement', 'csv', 'upload statement', 'm-pesa statement', 'mpesa'] },
   { title: 'New quote', context: 'Sales', icon: FilePen, path: '/quotes/new', perm: 'invoices:create', words: ['create quote', 'estimate', 'quotation', 'proposal'], keys: ['N', 'Q'] },
   { title: 'New client', context: 'Clients', icon: UserPlus, path: '/clients/new', perm: 'clients:create', words: ['add client', 'create client', 'customer'], keys: ['N', 'C'] },
   { title: 'New lead', context: 'Pipeline', icon: Contact, path: '/pipeline/leads?new=1', perm: 'crm:create', words: ['add lead', 'prospect', 'enquiry', 'crm'], keys: ['N', 'L'] },

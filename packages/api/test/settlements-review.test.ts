@@ -213,6 +213,28 @@ describe('H2: a payout recorded by hand needs a second person', () => {
     await kit.pg.query(`update memberships set status = 'removed' where company_id = $1 and user_id = $2`, [a.companyId, partner.id]);
   });
 
+  it('recording is an action of its own: it brings no sight of bank statements, and keeping the bank side doesn’t bring it', async () => {
+    expect((await a.c.post(`${a.base}/roles`, { name: 'Payout clerk', grants: ['payouts:create'] })).body.error.message).toMatch(/money received/);
+    for (const [name, grants] of [['Payout clerk', ['payouts:create', 'payments:view']], ['Bank keeper', ['banking:view', 'banking:edit', 'statements:view', 'payments:view']]] as const) {
+      expect((await a.c.post(`${a.base}/roles`, { name, grants })).status).toBe(201);
+    }
+    const clerk = await member(kit, a.companyId, 'clerk@review.example', 'Payout clerk');
+    const keeper = await member(kit, a.companyId, 'keeper@review.example', 'Bank keeper');
+    const p = await paid(a, 5_000, 87);
+    expect((await record(keeper.c, [p])).status).toBe(403);
+    expect((await keeper.c.get(`${a.base}/payouts`)).body).toMatchObject({ canRecord: false, accounts: [] });
+    const r = await record(clerk.c, [p]);
+    expect([r.status, JSON.stringify(r.body)]).toEqual([201, expect.any(String)]);
+    expect((await clerk.c.get(`${a.base}/statements`)).status).toBe(403);
+    // The same by SQL: a copy of it, in each one's own name.
+    const copy = (who: string) => sql(who, `insert into provider_settlements (company_id, origin, state, settled_on, gross_minor, fees_minor, deductions_minor, net_minor, payout_account_id, reference, payments, request_key, created_by)
+      select company_id, 'hand', 'waiting', settled_on, gross_minor, fees_minor, 0, net_minor, payout_account_id, 'COPY1', payments, gen_random_uuid(), $2 from provider_settlements where id = $1`, [r.body.id, who]);
+    expect((await copy(keeper.id))?.message).toMatch(/recording Paystack payouts/);
+    expect((await copy(clerk.id))?.message ?? '').not.toMatch(/recording Paystack payouts/);
+    expect((await sql(keeper.id, `update provider_settlements set state = 'declined', decided_by = $2, decided_at = now() where id = $1`, [r.body.id, keeper.id]))?.code).toBe('42501');
+    expect((await clerk.c.post(`${a.base}/payouts/${r.body.id}/decline`, { note: 'Typed twice' })).status).toBe(200);
+  });
+
   it('or is the registered owner alone while nobody else could, with a note, and marked so', async () => {
     const p = await paid(a, 20_000, 348);
     const r = await record(a.c, [p]);

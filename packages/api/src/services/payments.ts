@@ -857,7 +857,7 @@ async function settle(
       const excess = p.amount - applied;
       const invoice: Invoice = { id: inv.id, number: inv.number, date: ruleDate(inv.issueDate), client: inv.clientCode, lines: inv.lines, preparedBy: inv.createdBy };
       const match: ReceiptMatch = applied > 0 ? matchReceipt(applied, invoice, { outstanding: inv.outstanding }) : { kind: 'overpayment', withheldIncomeTax: 0, withheldVat: 0 };
-      const actor: Actor = { userId: inv.ownerId, companyId, can: () => true, granted: [], isOwner: false, canBrand: false };
+      const actor: Actor = { userId: inv.ownerId, companyId, can: () => true, granted: [], isOwner: false, canBrand: false, holdsGoods: false };
       const ledger = await ledgerFor(sql, companyId);
       const receiptId = deps.newId();
       // One arrival for the whole payment, on the day it was really paid (the entry may be dated

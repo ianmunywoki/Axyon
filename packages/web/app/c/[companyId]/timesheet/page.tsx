@@ -110,7 +110,7 @@ function Timesheet() {
       <ErrorNote message={error ?? problem} />
 
       {mine && (
-        <form className="card inline-form" onSubmit={log} aria-label="Log time">
+        <form className="card inline-form time-form" onSubmit={log} aria-label="Log time">
           <label className="field"><span className="label">Project</span>
             <select className="select" value={projectId} onChange={(e) => setProjectId(e.target.value)} required>
               <option value="">Choose…</option>
@@ -125,8 +125,8 @@ function Timesheet() {
           </label>
           <label className="field"><span className="label">Day</span><input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} required /></label>
           <label className="field"><span className="label">Hours</span><input className="input figure" inputMode="decimal" value={h} onChange={(e) => setH(e.target.value)} placeholder="1.5" required /></label>
-          <label className="field" style={{ gridColumn: 'span 2' }}><span className="label">Note</span><input className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} placeholder="What you worked on" /></label>
-          <label className="row small" style={{ gap: 8 }}><input type="checkbox" checked={billable} onChange={(e) => setBillable(e.target.checked)} /> Billable</label>
+          <label className="field time-note"><span className="label">Note</span><input className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} placeholder="What you worked on" /></label>
+          <label className="row small time-billable" style={{ gap: 8 }}><input type="checkbox" checked={billable} onChange={(e) => setBillable(e.target.checked)} /> Billable</label>
           <button className="btn btn-primary">Log time</button>
         </form>
       )}

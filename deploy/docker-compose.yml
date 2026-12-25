@@ -37,6 +37,14 @@ x-logging: &logging
     max-size: 10m
     max-file: "5"
 
+# Memory: every container has a ceiling, so that one that runs away is stopped and started again by
+# itself and never takes the server down with it. Sized for 4 GB; the sums are in docs/DEPLOY.md,
+# "Memory", and deploy/.env can change them. memswap_limit equal to mem_limit keeps a container out of
+# swap, where the kernel enforces it (docs/DEPLOY.md, step 10, checks). It covers the containers only:
+# what else runs on the server (docker compose reading deploy/.env, a restore, a build) can still be
+# swapped, which is why the server's swap is encrypted (docs/DEPLOY.md, step 2).
+# A tmpfs is held in memory and counts against its container.
+
 # The web server's fixed address on "backend". The API trusts X-Forwarded-For from this address
 # only (AXYON_TRUST_PROXY), and the edge overwrites that header, so it always holds the real client.
 x-web-address: &web-address 172.30.10.10
@@ -61,7 +69,12 @@ services:
       - ./postgres/bootstrap.sql:/docker-entrypoint-initdb.d/10-axyon-bootstrap.sql:ro
       - ./postgres/restore-role.sql:/docker-entrypoint-initdb.d/20-axyon-restore-role.sql:ro
     networks: [db]
-    shm_size: 256mb
+    # No query is split between processes: on two processors it gains little, and each part would take
+    # memory of its own, outside the sums. /dev/shm is then hardly used.
+    command: ["postgres", "-c", "max_parallel_workers_per_gather=0", "-c", "max_parallel_maintenance_workers=0"]
+    shm_size: 64mb
+    mem_limit: ${AXYON_POSTGRES_MEMORY:-1024m}
+    memswap_limit: ${AXYON_POSTGRES_MEMORY:-1024m}
     healthcheck:
       # Over TCP: during first-time set-up the server listens on its socket only, so this stays
       # "starting" until the roles exist.
@@ -86,6 +99,8 @@ services:
     networks: [db]
     depends_on:
       postgres: { condition: service_healthy }
+    mem_limit: 256m
+    memswap_limit: 256m
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -118,6 +133,16 @@ services:
       # off, the public pay routes and both webhooks are not served and no provider keys can be saved.
       AXYON_ONLINE_PAYMENTS: ${AXYON_ONLINE_PAYMENTS:-off}
       AXYON_WORKER: ${AXYON_WORKER:-on}
+      # Database connections to open at most. Each can hold about 50 MB in postgres, so raise
+      # AXYON_POSTGRES_MEMORY with it.
+      AXYON_DB_CONNECTIONS: ${AXYON_DB_CONNECTIONS:-10}
+      # JavaScript's own share of the memory below. Node must stay under the ceiling, not find it.
+      NODE_OPTIONS: --max-old-space-size=${AXYON_API_HEAP_MB:-384}
+      # Password checks that run at once, each on a thread of its own and 140 MB while it lasts. Two is
+      # as fast as four on two processors, and needs half the memory. Raise AXYON_API_MEMORY with it.
+      AXYON_PASSWORD_THREADS: ${AXYON_PASSWORD_THREADS:-2}
+      # The database's ceiling, only so that the API can say at start-up when the connections above don't fit in it.
+      AXYON_POSTGRES_MEMORY: ${AXYON_POSTGRES_MEMORY:-1024m}
       # AXYON_PAYMENTS_DEMO must never be set here: the API refuses to start if it is.
     networks:
       backend: {}
@@ -126,8 +151,10 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
+    mem_limit: ${AXYON_API_MEMORY:-896m}
+    memswap_limit: ${AXYON_API_MEMORY:-896m}
     read_only: true
-    tmpfs: ["/tmp:size=64m"]
+    tmpfs: ["/tmp:size=16m"]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     init: true
@@ -145,6 +172,8 @@ services:
       args:
         # Fixed into the image at build time (Next.js rewrites). Internal, not a secret.
         AXYON_API_URL: http://api:8080
+    environment:
+      NODE_OPTIONS: --max-old-space-size=${AXYON_WEB_HEAP_MB:-256}
     networks:
       edge:
         ipv4_address: *web-edge-address
@@ -152,10 +181,13 @@ services:
         ipv4_address: *web-address
     depends_on:
       api: { condition: service_healthy }
+    mem_limit: ${AXYON_WEB_MEMORY:-512m}
+    memswap_limit: ${AXYON_WEB_MEMORY:-512m}
     read_only: true
     tmpfs:
-      - "/tmp:size=64m"
-      - "/app/packages/web/.next/cache:size=256m,uid=1000,gid=1000,mode=0700"
+      - "/tmp:size=16m"
+      # No page keeps anything here today.
+      - "/app/packages/web/.next/cache:size=32m,uid=1000,gid=1000,mode=0700"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     init: true
@@ -169,6 +201,7 @@ services:
     environment:
       AXYON_DOMAIN: ${AXYON_DOMAIN:-axyon.radd.co.ke}
       AXYON_WEB_HOST: *web-edge-address
+      GOMEMLIMIT: 160MiB
     volumes:
       # The folder, not the file, so an edited Caddyfile is seen when the edge restarts.
       - ./caddy:/etc/caddy:ro
@@ -176,6 +209,8 @@ services:
       - caddy_config:/config
     depends_on:
       web: { condition: service_healthy }
+    mem_limit: 192m
+    memswap_limit: 192m
     read_only: true
     tmpfs: ["/tmp:size=16m"]
     cap_drop: [ALL]
