@@ -16,3 +16,4 @@ export * from './rules/kenya-capital-allowances.js';
 export * from './csv-export.js';
 export * from './statement.js';
 export * from './matching.js';
+export * from './arrival-plan.js';

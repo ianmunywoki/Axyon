@@ -228,7 +228,8 @@ describe('the access matrix', () => {
     // Money in.
     ['GET', '/payments', 'payments:view'], ['GET', `/receipts/${X}`, 'payments:view'], ['POST', `/invoices/${X}/receipts`, 'payments:create', {}],
     ['POST', `/receipts/${X}/reversal`, 'payments:edit', {}], ['POST', `/receipts/${X}/certificate`, 'payments:create', {}],
-    ['GET', '/payments/review', 'payments:view'], ['POST', `/payments/review/${X}/dismiss`, 'payments:create', {}],
+    ['GET', '/payments/review', 'payments:view'], ['POST', `/payments/review/${X}/dismiss`, (r) => has(r, 'payments:create') && has(r, 'banking:edit'), {}],
+    ['GET', '/arrivals/to-confirm', 'payments:view'], ['GET', `/arrivals/${X}`, 'payments:view'], ['POST', `/arrivals/${X}/plan`, 'payments:create', {}], ['POST', `/arrivals/${X}/confirm`, 'payments:create', {}],
     // Spend: suppliers and bills.
     ['GET', '/suppliers', 'bills:view'], ['GET', `/suppliers/${X}`, 'bills:view'], ['POST', '/suppliers', 'bills:create', {}], ['PUT', `/suppliers/${X}`, 'bills:edit', {}],
     ['GET', '/bills', 'bills:view'], ['GET', '/bills/summary', 'bills:view'], ['GET', `/bills/${X}`, 'bills:view'], ['POST', '/bills', 'bills:create', {}],
