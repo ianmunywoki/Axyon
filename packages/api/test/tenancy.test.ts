@@ -766,7 +766,7 @@ describe('before it serves anyone, the API checks its settings against the datab
     await provisionCompany((await serve(privateDb, RADD_PRIVATE)).deps, { companyName: 'RADD Limited', ownerName: 'Ian Munywoki', password: OWNER_PASSWORD });
     openDb = await freshDb();
     expect((await new Client((await serve(openDb, OPEN_PLATFORM)).app).post('/v1/signup', signUpBody('first@radd.co.ke'))).status).toBe(201);
-  });
+  }, 60_000); // Three databases, each with every migration: more than ten seconds on a busy machine.
 
   const check = (pg: PGlite, tenancy: Tenancy) => assertSettingsMatchDatabase(pgliteDatabase(pg), tenancy);
 

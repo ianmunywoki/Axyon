@@ -422,6 +422,10 @@ describe('the access matrix', () => {
     // Hours, targets and support plans (0045).
     ['GET', '/desk/setup', 'desk:view'], ['PUT', '/desk/settings', 'desk:admin', {}], ['PUT', '/desk/targets', 'desk:admin', {}],
     ['GET', '/desk/plans/choices', { all: ['desk:admin', 'clients:view'] }], ['POST', '/desk/plans', { all: ['desk:admin', 'clients:view'] }, {}],
+    // Time on a request (0061): one's own by whoever may answer it, which the request decides; somebody else's with projects:edit. And the month's report.
+    ['POST', `/desk/requests/${X}/time`, 'member', {}], ['POST', `/desk/requests/${X}/time`, 'projects:edit', { userId: X }],
+    ['GET', `/desk/requests/${X}/projects`, { all: ['desk:edit', 'projects:view'] }], ['PUT', `/desk/requests/${X}/project`, { all: ['desk:edit', 'projects:view'] }, {}],
+    ['GET', '/desk/reports?month=2026-01', 'desk:view'], ['GET', `/desk/reports/${X}/2026-01`, 'desk:view'], ['POST', `/desk/reports/${X}/2026-01`, { all: ['desk:approve', 'desk:view'] }, {}],
     ['PUT', `/desk/plans/${X}`, 'desk:admin', {}], ['POST', `/desk/plans/${X}/end`, 'desk:admin'],
     // Saved replies and help articles (0049). Publishing goes by who the article is for: clients, desk:approve; staff, desk:edit.
     ['GET', '/desk/canned', { any: ['desk:create', 'desk:edit'] }], ['POST', '/desk/canned', 'desk:create', {}], ['POST', '/desk/canned', { all: ['desk:create', 'desk:edit'] }, { shared: true }],
@@ -519,6 +523,7 @@ describe('the access matrix', () => {
     helpDesk: ['GET', '/desk/requests'], newRequest: ['POST', '/desk/requests', {}],
     helpArticles: ['GET', '/desk/articles'], newArticle: ['POST', '/desk/articles', {}], savedReplies: ['GET', '/desk/canned'],
     documents: ['GET', '/files'], library: ['GET', '/attachments?on=library'], keepingFiles: ['GET', '/retention-rules'],
+    serviceReports: ['GET', '/desk/reports?month=2026-01'],
   };
   const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
 
