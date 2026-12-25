@@ -251,7 +251,10 @@ describe('rules that set rules off', () => {
     expect(await two.drain()).toBe(4);
     await k.wipe();
     const five = await set(5);
-    expect(await five.drain()).toBe(5 + 5 * 4 + 5 * 4 * 3 + 5 * 4 * 3 * 2);
+    await five.drain();
+    // Every one ran and ended. (After fifty notices the person they tell is left out: the limit holds here too.)
+    expect(await k.q(`select count(*)::int as n from automation_runs where status in ('done', 'skipped')`)).toEqual([{ n: 5 + 5 * 4 + 5 * 4 * 3 + 5 * 4 * 3 * 2 }]);
+    expect(await kinds(k.pm.id)).toHaveLength(51);
     const [deepest] = await k.q<{ d: number; deep: number }>(`select max(cardinality(path))::int as d, count(*) filter (where outcome = 'too_deep')::int as deep from automation_events`);
     expect(deepest).toEqual({ d: 4, deep: 120 });
   }, 120_000);
