@@ -28,7 +28,9 @@ export function registerBuiltReportRoutes(app: FastifyInstance, deps: Deps, inCo
   app.post(`${base}/export`, BODY, async (req, reply) => {
     const file = await exportReport(await who(req), req.body);
     // Its name is Axyon's own, never the report's. (nosniff is on every answer.)
-    return reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', `attachment; filename="${file.filename}"`).header('cache-control', 'no-store').send(file.csv);
+    reply.header('content-type', 'text/csv; charset=utf-8').header('cache-control', 'no-store');
+    reply.header('content-disposition', `attachment; filename="${file.filename}"`);
+    return reply.send(file.csv);
   });
 
   // Saved ones: the choices, never the figures.
