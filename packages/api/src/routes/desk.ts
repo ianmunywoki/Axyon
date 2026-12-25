@@ -5,6 +5,8 @@ import {
   addMessage, assignable, assignRequest, cancelReplyMail, createRequest, getRequest, listRequests, mergeRequest, moveRequest, removeMessage, seesRequests, updateRequest, type RequestInput,
 } from '../services/desk.js';
 import { createPlan, endPlan, getDeskSetup, planChoices, saveDeskSettings, saveDeskTargets, updatePlan } from '../services/desk-plans.js';
+import { getServiceReport, issueServiceReport, listServiceReports } from '../services/desk-reports.js';
+import { logRequestTime, projectChoices, setRequestProject } from '../services/desk-time.js';
 import type { Actor } from '../services/permissions.js';
 import { queryText } from '../services/validate.js';
 
@@ -42,4 +44,14 @@ export function registerDeskRoutes(app: FastifyInstance, deps: Deps, inCompany: 
   app.post(`${one}/messages`, async (req, reply) => reply.status(201).send(await inCompany(req, (sql, actor) => addMessage(sql, deps, actor, id(req), body(req)))));
   app.post(`${one}/messages/:messageId/cancel-email`, async (req) => inCompany(req, (sql, actor) => cancelReplyMail(sql, actor, id(req), param(req, 'messageId'))));
   app.post(`${one}/messages/:messageId/remove`, async (req) => inCompany(req, (sql, actor) => removeMessage(sql, actor, id(req), param(req, 'messageId'))));
+  // Time on a request, and the project it goes to (services/desk-time.ts, migration 0061).
+  app.post(`${one}/time`, async (req, reply) => reply.status(201).send(await inCompany(req, (sql, actor) => logRequestTime(sql, deps, actor, id(req), body(req)))));
+  app.get(`${one}/projects`, async (req) => inCompany(req, (sql, actor) => projectChoices(sql, actor, id(req))));
+  app.put(`${one}/project`, async (req) => inCompany(req, (sql, actor) => setRequestProject(sql, actor, id(req), body(req))));
+  // The monthly service report (services/desk-reports.ts).
+  const report = `${base}/reports/:clientId/:month`;
+  const query = (req: FastifyRequest, name: string) => queryText((req.query as Record<string, unknown>)[name]);
+  app.get(`${base}/reports`, async (req) => inCompany(req, (sql, actor) => listServiceReports(sql, deps, actor, { month: query(req, 'month') })));
+  app.get(report, async (req) => inCompany(req, (sql, actor) => getServiceReport(sql, deps, actor, param(req, 'clientId'), param(req, 'month'), query(req, 'version'))));
+  app.post(report, async (req, reply) => reply.status(201).send(await inCompany(req, (sql, actor) => issueServiceReport(sql, deps, actor, param(req, 'clientId'), param(req, 'month'), body(req)))));
 }
