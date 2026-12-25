@@ -35,7 +35,7 @@ describe.skipIf(!RACE_PG_URL)('the payments inbox at the same moment, on Postgre
       return res.body ? res.json() : undefined;
     };
     const s = await req('POST', '/v1/signup', { companyName: 'Inbox Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'ian@inboxrace.co.ke', password: 'Nairobi rains in November' });
-    await registerForVat(db.pool, s.body.companyId);
+    await registerForVat(db.pool, s.companyId);
     await req('POST', '/v1/auth/login', { email: 'ian@inboxrace.co.ke', password: 'Nairobi rains in November' });
     const setup = await req('POST', '/v1/auth/mfa/setup', {});
     await req('POST', '/v1/auth/mfa/verify', { code: totp(setup.secret, raceNowMs) });

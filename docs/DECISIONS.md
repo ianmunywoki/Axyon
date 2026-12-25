@@ -3849,7 +3849,7 @@ Every new line started at 16% VAT, and nothing compared it with "Registered for 
 
 ### Tests
 
-New: `vat-unregistered.test.ts` (13). About twenty test files made a company and charged VAT without saying it was registered; each now says so, through `vat-kit.ts`. No expectation was changed.
+New: `vat-unregistered.test.ts` (13). About twenty test files made a company and charged VAT without saying it was registered; each now says so, through `vat-kit.ts`. No expectation was changed. The sample data follows the company's own answer too: it stopped half-way in a company that wasn't registered.
 
 ### Still to do
 

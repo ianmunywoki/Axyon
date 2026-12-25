@@ -40,7 +40,6 @@ class Client {
 async function onboard(email: string, companyName: string, ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605 Safari/605') {
   const c = new Client();
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Owner', email, password: 'Nairobi rains in November' });
-  await registerForVat(pg, signup.body.companyId);
   await c.req('POST', '/v1/auth/login', { email, password: 'Nairobi rains in November' }, { 'user-agent': ua });
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.req('POST', '/v1/auth/mfa/verify', { code: totp(setup.body.secret, nowMs) }, { 'user-agent': ua });
@@ -201,6 +200,7 @@ describe('home', () => {
     expect(empty.setup).toMatchObject({ logo: false, kraPin: false, firstInvoice: false, firstPayment: false });
     expect(empty.receivables.total).toBe(0);
     expect(empty.attention).toEqual([]);
+    await registerForVat(pg, companyId);
 
     const client = async (name: string, kraPin: string) => (await c.post(`${base}/clients`, { name, kraPin })).body.id as string;
     const savannah = await client('Savannah Telecom', 'P051200001A');

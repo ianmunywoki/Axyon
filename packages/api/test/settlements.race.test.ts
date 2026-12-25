@@ -51,7 +51,7 @@ describe.skipIf(!RACE_PG_URL)('Paystack payouts at the same moment, on PostgreSQ
       return res.body ? res.json() : undefined;
     };
     const s = await req('POST', '/v1/signup', { companyName: 'Payout Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'ian@payoutrace.example', password: 'Nairobi rains in November' });
-    await registerForVat(db.pool, s.body.companyId);
+    await registerForVat(db.pool, s.companyId);
     await req('POST', '/v1/auth/login', { email: 'ian@payoutrace.example', password: 'Nairobi rains in November' });
     const setup = await req('POST', '/v1/auth/mfa/setup', {});
     await req('POST', '/v1/auth/mfa/verify', { code: totp(setup.secret, raceNowMs) });

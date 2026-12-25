@@ -43,7 +43,6 @@ class Client {
 async function onboard(email: string, companyName: string) {
   const c = new Client();
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Ian Owner', email, password: 'Nairobi rains in November' });
-  await registerForVat(pg, signup.body.companyId);
   await c.post('/v1/auth/login', { email, password: 'Nairobi rains in November' });
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.post('/v1/auth/mfa/verify', { code: totp(setup.body.secret, nowMs) });
@@ -84,6 +83,7 @@ describe('report glimpses', () => {
 
   beforeAll(async () => {
     const o = await onboard('owner@glimpse.co.ke', 'Glimpse Ltd');
+    await registerForVat(pg, o.companyId);
     owner = o.c;
     companyId = o.companyId;
     base = `/v1/companies/${companyId}`;
@@ -188,6 +188,7 @@ describe('report glimpses', () => {
       journals: { waiting: 0 },
     });
 
+    await registerForVat(pg, rival.companyId);
     const client = (await rival.c.post(`${rivalBase}/clients`, { name: 'Pwani Traders', kraPin: 'P051400003C' })).body.id;
     expect((await rival.c.post(`${rivalBase}/invoices`, { clientId: client, issueDate: '2026-12-01', dueDate: '2026-12-31', lines: [line('Consulting', 7_000_000)] })).status).toBe(201);
     const theirs = (await rival.c.get(`${rivalBase}/reports/glimpse`)).body;
