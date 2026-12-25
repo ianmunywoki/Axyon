@@ -3952,11 +3952,11 @@ Part AG-1 of wave 3 (design, section 9). Branch `axyon/agents`, migration `0072_
 
 ### Timed
 
-On the embedded database, on a machine that eight builders share, so rough: `app_can()` takes 1.5 to 1.6 times as long for a person as before 0072 (about 40 µs and 60 µs a call, at the quietest), and a statement that changes nothing about 30 to 40 µs more. The long lists ask once and not once a row (0065). To be timed on PostgreSQL 17 before the review.
+On a PostgreSQL 16 of its own, with a login like production's, on a busy machine (the quietest of nine rounds, three times over): `app_can()` for a person takes about 25 µs more than before 0072 (39 to 64 µs), and every statement that writes about 26 µs more. The long lists ask once and not once a row (0065). It is over the reviewer's 10% for the question by itself. What it does to real work (a list of 5,000, an import of 5,000 clients) is to be timed on PostgreSQL 17 with step 3, where the ceiling gets its last form.
 
 ### Not verified
 
-- The time on PostgreSQL. The full suite and the build run on Ian's Mac after each step.
+- Real work timed on PostgreSQL 17 (above). The full suite, the race tests and the build run on Ian's Mac after each step.
 
 ### Still to do
 

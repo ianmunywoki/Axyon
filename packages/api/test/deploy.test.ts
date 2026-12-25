@@ -618,7 +618,7 @@ describe('the database role at start-up', () => {
   it('refuses a login role that inherits the roles’ rights', async () => {
     await pg.exec('create role api_inherit login inherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_rules, axyon_agent to api_inherit');
     const problems = await as(pg, 'api_inherit', () => databaseRoleProblems(query(pg)));
-    expect(problems).toHaveLength(6);
+    expect(problems).toHaveLength(7);
     expect(problems[0]).toMatch(/must be NOINHERIT/);
   });
 
