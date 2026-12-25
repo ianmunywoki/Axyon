@@ -40,7 +40,7 @@ export function OpenLines({ lines, asOf, linked, onOpen, canMatch }: { lines: Op
     : { title: `${plural(inn.length, 'line')} in, ${plural(out.length, 'line')} out`, detail: 'The bank shows these, and nothing in your books answers for them yet.', action: null };
   const items: KeyItem[] = l ? l.dots.map((d) => {
     const x = byId.get(d.id)!;
-    return { id: d.id, text: `${shortDate(x.date)}, KES ${amt(Math.abs(x.amount))} ${x.amount > 0 ? 'in' : 'out'}`, pressed: pick?.kind === 'line' && pick.id === d.id };
+    return { id: d.id, text: `${shortDate(x.date)}, KES\u00a0${amt(Math.abs(x.amount))} ${x.amount > 0 ? 'in' : 'out'}`, pressed: pick?.kind === 'line' && pick.id === d.id };
   }) : [];
   const choose = (id: string) => setPick({ kind: 'line', id, label: '' });
 

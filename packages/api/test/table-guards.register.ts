@@ -29,7 +29,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app arrival_refs':
     'INSERT arrival_refs_guard [banking:edit, oneself, payments:create, payments:edit, statements:view] · UPDATE (released_at released_by) arrival_refs_guard [banking:edit, oneself, payments:create, payments:edit, statements:view] · ROWS HELD #ecad0b01',
   'axyon_app arrivals':
-    'INSERT arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit, statements:view] · UPDATE (amount_minor state client_id confirmed_by confirmed_at approved_by set_aside_reason duplicate_of reversed_by reversed_at updated_at clash_arrival_id confirm_key confirm_digest set_aside_by set_aside_at) arrivals_by [banking:edit, oneself, payments:approve, payments:create, payments:edit] + arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit, statements:view] + arrivals_moved_by_decision [oneself] · ROWS HELD #7b4acce3',
+    'INSERT arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit, statements:view] · UPDATE (amount_minor state client_id confirmed_by confirmed_at approved_by set_aside_reason duplicate_of reversed_by reversed_at updated_at clash_arrival_id confirm_key confirm_digest set_aside_by set_aside_at) arrivals_by [banking:edit, oneself, payments:approve, payments:create, payments:edit] + arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit, statements:view] + arrivals_moved_by_decision [oneself] · ROWS HELD #5cfb99a2',
   'axyon_app asset_categories':
     'INSERT asset_categories_add [assets:edit, oneself] · UPDATE (name method life_months rate_bp asset_account accum_account expense_account tax_class archived_at updated_at) asset_categories_change [assets:edit] · ROWS HELD #66f0ddbc',
   'axyon_app asset_custody':
@@ -239,7 +239,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app statement_match_lines':
     'INSERT statement_match_lines_guard [banking:edit, oneself, statements:view] · UPDATE (live ended_at) statement_match_lines_guard [banking:edit, oneself, statements:view] · ROWS HELD #163152da',
   'axyon_app statement_match_moves':
-    'INSERT statement_match_moves_guard [banking:edit, oneself, statements:view] · UPDATE (live cleared ended_at) statement_match_moves_guard [banking:edit, oneself, statements:view] · ROWS HELD #4e247e50',
+    'INSERT statement_match_moves_guard [banking:edit, oneself, statements:view] · UPDATE (live cleared ended_at) statement_match_moves_guard [banking:edit, oneself, statements:view] · ROWS HELD #ce0aa8d4',
   'axyon_app statement_matches':
     'INSERT statement_matches_guard [banking:edit, oneself, statements:view] · UPDATE (cleared_by cleared_at ended_by ended_at end_note) statement_matches_guard [banking:edit, oneself, statements:view] · ROWS HELD #32f4d25a',
   'axyon_app statement_passes':

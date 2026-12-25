@@ -3846,6 +3846,10 @@ The first of five parts of matching (the plan's G2-12 and G2-13, as the review s
 
 Whole copies, each held to its original by a test that counts the lines that changed: `guard_arrival`, `record_arrival_decision`, `check_arrival_confirmed` (0060), `guard_arrival_ref`, `arrival_is_evidenced` (0053), `guard_arrival_evidence` (0027), `guard_statement_line`, `statement_import_held` (0044a), `guard_statement_lines_by` (0058), `can_read_payouts` (0046). Whoever re-creates one of them later starts from the text here.
 
+### Tests
+
+New: `matches.test.ts` (15), `matches-guards.test.ts` (24, by plain SQL as the app's role), `matches-privacy.test.ts` (3), `matches.race.test.ts` (5, on PostgreSQL 17), `upgrade-matches.test.ts` (2), the web's `matching.test.ts` (4). Each of 30 refusals was taken out once. The tests noticed 24 at the first go, and four more after tests were added for them. Two are second locks behind others that refuse first: a line that no statement shows any more, and a payment that keeps its line as it is set aside.
+
 ### For Ian to confirm
 
 Each is built as written, until you say otherwise.

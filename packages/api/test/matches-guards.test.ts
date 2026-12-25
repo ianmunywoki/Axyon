@@ -3,7 +3,7 @@ import { migrations } from '@axyon/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { lineReference, lookOver } from '../src/services/statement-payments.js';
 import { asApp, makeKit, refusal, type Kit, type member } from './gate2-kit.js';
-import { company, customRole, lineOn, team, type Co } from './inbox-kit.js';
+import { company, confirm, customRole, lineOn, team, type Co } from './inbox-kit.js';
 
 // Each rule of a match (0068) as the app's own database role, with direct SQL: what the services never do,
 // tried by somebody who can. And the functions 0068 wrote again say what they said, but for the named lines.
@@ -287,9 +287,25 @@ describe('a payment from a statement', () => {
     expect(await as(matcher.id, async (q) => { await endIt(q); await make(q, { by: matcher.id, lines: [w.line], entries: [e] }); await aside(q, 'matched_elsewhere', matcher.id); })).toBeNull();
     // And never comes back.
     expect(await as(co.userId, async (q) => {
-      await q(`insert into arrival_decisions (company_id, arrival_id, kind, words, decided_by) values ($1, $2, 'reopened', 'Bring it back', $3)`, [co.companyId, w.arrival, co.userId]);
+      await q(`insert into arrival_decisions (company_id, arrival_id, kind, about, words, decided_by) select company_id, id, 'reopened', (standing_decision(a)).id, 'Bring it back', $2 from arrivals a where id = $1`, [w.arrival, co.userId]);
       await q(`update arrivals set state = 'to_confirm' where id = $1`, [w.arrival]);
-    })).not.toBeNull();
+    })).toMatchObject(no('P0027', 'its line is somewhere else now'));
+  });
+
+  it('that was in the books once lets its line go for the owner alone', async () => {
+    const w = await waiting(9_400);
+    const inv = await co.c.post(`${co.base}/invoices`, { clientId: co.clientId, issueDate: '2026-12-01', termsDays: 14, lines: [{ description: 'Support', quantity: 1, rate: 1_000_000, vat: 'standard', account: '4010' }] });
+    expect((await confirm(confirmer.c, co.base, w.arrival, { outcome: 'invoices', invoiceIds: [inv.body.id] })).done.status).toBe(201);
+    const plan = await co.c.post(`${co.base}/arrivals/${w.arrival}/undo/plan`);
+    expect((await co.c.post(`${co.base}/arrivals/${w.arrival}/undo`, { reason: 'It was something else', stamp: plan.body.stamp })).status).toBeLessThan(300);
+    const e = await entry(9_400);
+    const go = (who: string) => as(who, async (q) => {
+      await q(`update statement_matches set ended_at = now(), end_note = 'Let go' where id = $1`, [w.match]);
+      await make(q, { by: who, lines: [w.line], entries: [e] });
+      await q(`update arrivals set state = 'set_aside', set_aside_reason = 'matched_elsewhere', confirm_key = $2, confirm_digest = $3 where id = $1`, [w.arrival, randomUUID(), Buffer.alloc(32, 3)]);
+    });
+    expect(await go(matcher.id)).toMatchObject(no('42501', 'only the company owner takes its line away'));
+    expect(await go(co.userId)).toBeNull();
   });
 
   it('shares its line with the payment it doubles: one receipt never answers for two lines', async () => {
