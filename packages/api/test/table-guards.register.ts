@@ -17,9 +17,9 @@ export const REGISTER: Record<string, string> = {
   'axyon_app activity_events':
     'INSERT activity_events_guard [assets:approve, assets:create, assets:edit, invoices:create, oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #974f1bfa',
   'axyon_app approval_limit_changes':
-    'INSERT approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · UPDATE approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · ROWS HELD #a3653c83',
+    'INSERT approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · UPDATE approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · ROWS HELD #7b37be79',
   'axyon_app approval_limits':
-    'INSERT approval_limits_guard [oneself] · UPDATE approval_limits_guard [oneself] · ROWS HELD #a5aa1509',
+    'INSERT approval_limits_guard [oneself] · UPDATE approval_limits_guard [oneself] · ROWS HELD #9fe9760e',
   'axyon_app arrival_allocations':
     'INSERT arrival_allocations_guard [oneself, payments:approve, payments:create, payments:edit] + arrival_allocations_posted [oneself] · UPDATE (reversed_by_entry reversed_at) arrival_allocations_guard [oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #a0b79612',
   'axyon_app arrival_decisions':
@@ -29,7 +29,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app arrival_refs':
     'INSERT arrival_refs_guard [oneself, payments:create, payments:edit] · UPDATE (released_at released_by) arrival_refs_guard [oneself, payments:create, payments:edit] · ROWS HELD #6042ae5e',
   'axyon_app arrivals':
-    'INSERT arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit] · UPDATE (amount_minor state client_id confirmed_by confirmed_at approved_by set_aside_reason duplicate_of reversed_by reversed_at updated_at clash_arrival_id confirm_key confirm_digest set_aside_by set_aside_at) arrivals_by [oneself, payments:approve, payments:create, payments:edit] + arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit] + arrivals_moved_by_decision [oneself] · ROWS HELD #ba47dd3e',
+    'INSERT arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit] · UPDATE (amount_minor state client_id confirmed_by confirmed_at approved_by set_aside_reason duplicate_of reversed_by reversed_at updated_at clash_arrival_id confirm_key confirm_digest set_aside_by set_aside_at) arrivals_by [oneself, payments:approve, payments:create, payments:edit] + arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit] + arrivals_moved_by_decision [oneself] · ROWS HELD #4ead100b',
   'axyon_app asset_categories':
     'INSERT asset_categories_add [assets:edit, oneself] · UPDATE (name method life_months rate_bp asset_account accum_account expense_account tax_class archived_at updated_at) asset_categories_change [assets:edit] · ROWS HELD #66f0ddbc',
   'axyon_app asset_custody':
@@ -43,11 +43,11 @@ export const REGISTER: Record<string, string> = {
   'axyon_app attachments':
     'INSERT attachments_shelve [bills:edit, clients:edit, crm:edit, desk:edit, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_add [bills:create, bills:view, clients:edit, clients:view, crm:create, crm:view, desk:create, documents:create, documents:view, invoices:create, invoices:view, oneself, projects:edit, projects:view] · UPDATE (comment_id activity_id draft deleted_at deleted_by folder_id retention_kind retention_until legal_hold) attachments_guard [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_change [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] · ROWS HELD #190ebc2d',
   'axyon_app audit_log':
-    'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #476a9afc',
+    'INSERT audit_log_via [oneself] + audit_log_who [member, oneself, owner] · ROWS HELD #1f9365df',
   'axyon_app bill_payments':
     'INSERT bill_payments_duties [oneself, owner] + bill_payments_with_entry [bills:approve, oneself] · ROWS HELD #61a375b1',
   'axyon_app bills':
-    'INSERT bills_match_guard [oneself, owner, purchasing:approve, purchasing:view] + bills_recorded_by [bills:create, oneself] + bills_with_entry [bills:approve, oneself] · UPDATE (status match_status match_decided_by match_decided_at match_note match_sole_signer) bills_match_guard [oneself, owner, purchasing:approve, purchasing:view] + bills_with_entry [bills:approve, oneself] · ROWS HELD #3f813ab7',
+    'INSERT bills_match_guard [oneself, owner, purchasing:approve, purchasing:view] + bills_recorded_by [bills:create, oneself] + bills_with_entry [bills:approve, oneself] · UPDATE (status match_status match_decided_by match_decided_at match_note match_sole_signer) bills_match_guard [oneself, owner, purchasing:approve, purchasing:view] + bills_with_entry [bills:approve, oneself] · ROWS HELD #b68dd9b1',
   'axyon_app canned_replies':
     'INSERT canned_replies_guard [desk:create, desk:edit, oneself] + company_isolation [desk:create, desk:edit, oneself] · UPDATE (title body shared archived_at) canned_replies_guard [desk:create, desk:edit, oneself] + company_isolation [desk:create, desk:edit, oneself] · ROWS HELD #96279eb0',
   'axyon_app capitalised_bill_lines':
@@ -139,7 +139,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app invitations':
     'INSERT invitations_guard [oneself, owner, users:create, users:delete, users:edit] · UPDATE (revoked_at) invitations_guard [oneself, owner, users:create, users:delete, users:edit] · ROWS HELD #e9d0ca8a',
   'axyon_app invoices':
-    'INSERT invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · UPDATE (status credited_minor etims_number etims_number_at etims_number_by fx_rate fx_rate_source fx_rate_date fx_rate_by) invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · ROWS HELD #6cc1cb4f',
+    'INSERT invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · UPDATE (status credited_minor etims_number etims_number_at etims_number_by fx_rate fx_rate_source fx_rate_date fx_rate_by) invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · ROWS HELD #f24baabf',
   'axyon_app journal_entries':
     'INSERT journal_entries_source_guard [assets:approve, assets:create, assets:edit, banking:approve, bills:approve, bills:create, claims:approve, inventory:approve, inventory:create, invoices:create, invoices:edit, journals:approve, journals:create, oneself, owner, payments:approve, payments:create, payments:edit, payroll:approve, pettycash:approve, pettycash:create, pettycash:edit, settings:edit] · ROWS HELD #cfcf5b20',
   'axyon_app journal_lines':
@@ -159,13 +159,13 @@ export const REGISTER: Record<string, string> = {
   'axyon_app mail_settings':
     'INSERT mail_settings_guard [oneself, owner] + owner_only [owner] · UPDATE (mode host port username password_sealed from_name from_address reply_to) mail_settings_guard [oneself, owner] + owner_only [owner] · ROWS HELD #3eba40b7',
   'axyon_app memberships':
-    'UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #bdbf16b9',
+    'UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #b03f6e91',
   'axyon_app money_accounts':
     'INSERT money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · UPDATE (name last_four hint_words opening_date archived_at updated_by updated_at) money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · ROWS HELD #dc172a95',
   'axyon_app month_end_steps':
     'INSERT month_end_steps_guard [oneself, reports:edit] · UPDATE (state figures note done_by done_at) month_end_steps_guard [oneself, reports:edit] · DELETE month_end_steps_guard [oneself, reports:edit] · ROWS HELD #ee04016b',
   'axyon_app notices':
-    'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] · UPDATE (read_at) notices_guard [oneself] + own_notices_read [oneself] · ROWS HELD #e7b354a7',
+    'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] + notices_rule [oneself] · UPDATE (read_at) notices_guard [oneself] + own_notices_read [oneself] · ROWS HELD #b780fb53',
   'axyon_app outbound_messages':
     'INSERT outbound_messages_guard [oneself, owner] + outbound_messages_rating [oneself] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · UPDATE (status) outbound_messages_guard [oneself, owner] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · ROWS HELD #44911f51',
   'axyon_app pay_run_items':
@@ -263,7 +263,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app ticket_removed_words':
     'INSERT NOTHING · ROWS HELD #98dabcb2',
   'axyon_app tickets':
-    'INSERT tickets_1_guard [clients:view, desk:create, desk:edit, oneself] + tickets_2_keep [oneself] + tickets_events [oneself] + tickets_events_targets [oneself] + company_isolation [desk:view, oneself] · UPDATE (client_id contact_id subject priority status assignee_id group_name category merged_into project_id) tickets_1_guard [clients:view, desk:create, desk:edit, oneself] + tickets_1_project [desk:edit, projects:view] + tickets_2_keep [oneself] + tickets_events [oneself] + tickets_events_project [oneself] + tickets_events_targets [oneself] + company_isolation [desk:view, oneself] · ROWS HELD #b1b6cfef',
+    'INSERT tickets_1_guard [clients:view, desk:create, desk:edit, oneself] + tickets_2_keep [oneself] + tickets_events [oneself] + tickets_events_targets [oneself] + company_isolation [desk:view, oneself] · UPDATE (client_id contact_id subject priority status assignee_id group_name category merged_into project_id) tickets_1_guard [clients:view, desk:create, desk:edit, oneself] + tickets_1_project [desk:edit, projects:view] + tickets_2_keep [oneself] + tickets_events [oneself] + tickets_events_project [oneself] + tickets_events_targets [oneself] + company_isolation [desk:view, oneself] · ROWS HELD #ac6897ec',
   'axyon_app time_bills':
     'INSERT time_bill_access [invoices:create] · UPDATE (status invoice_id) time_bill_access [invoices:create] · DELETE time_bill_access [invoices:create] · ROWS HELD #4e56a4bd',
   'axyon_app time_entries':
@@ -287,13 +287,13 @@ export const REGISTER: Record<string, string> = {
   'axyon_provisioner accounts':
     'INSERT accounts_guard [owner] · ROWS HELD #4990bc11',
   'axyon_provisioner audit_log':
-    'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #476a9afc',
+    'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #1f9365df',
   'axyon_provisioner companies':
     'INSERT NOTHING · ROWS HELD #395b8e62',
   'axyon_provisioner invitations':
     'UPDATE (accepted_at accepted_user_id) invitations_guard [oneself, owner, users:create, users:delete, users:edit] · ROWS HELD #099ca953',
   'axyon_provisioner memberships':
-    'INSERT memberships_guard [oneself, owner, users:delete, users:edit] · UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #69a830b8',
+    'INSERT memberships_guard [oneself, owner, users:delete, users:edit] · UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #2b0d28fb',
   'axyon_provisioner money_accounts':
     'INSERT money_accounts_founding [a new company] + money_accounts_owner [oneself, owner] + money_accounts_rules [a new company] · ROWS HELD #d8e93957',
   'axyon_provisioner private_deployment':
@@ -310,6 +310,16 @@ export const REGISTER: Record<string, string> = {
     'INSERT NOTHING · ROWS HELD #88707083',
   'axyon_provisioner workspaces':
     'INSERT NOTHING · ROWS HELD #eb60af42',
+  'axyon_app automation_rule_versions':
+    'INSERT automation_versions_guard [automation:create, automation:edit, oneself] · ROWS HELD #7b78b75b',
+  'axyon_app automation_rules':
+    'INSERT automation_rules_guard [automation:admin, automation:create, automation:edit, oneself] · UPDATE (author_id version status) automation_rules_guard [automation:admin, automation:create, automation:edit, oneself] + rules_changed [automation:admin, automation:edit, automation:view, oneself] · ROWS HELD #faa1aaa1',
+  'axyon_app automation_settings':
+    'INSERT automation_settings_guard [automation:admin, oneself] · UPDATE (all_paused) automation_settings_guard [automation:admin, oneself] · ROWS HELD #8970cda2',
+  'axyon_rules audit_log':
+    'INSERT audit_log_via [oneself] + audit_log_who [member, oneself, owner] · ROWS HELD #1f9365df',
+  'axyon_rules notices':
+    'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] + notices_rule [oneself] · ROWS HELD #4d3be3ed',
 };
 
 /**
@@ -373,12 +383,12 @@ export const PROBE: Record<string, { pick?: string; with?: Record<string, unknow
 export const TRUSTED: Record<string, { says: string; why: string }> = {
   'app_asset_threshold()': { says: 'asked by the guards #8b081004', why: 'The cost from which a bill line is an asset (0029).' },
   'app_bank_charge_limit()': { says: 'asked by the guards #897a1099', why: 'The charge the bank kept above which a second person approves (0060).' },
-  'app_can(text,text)': { says: 'asked by the guards #be4be95f', why: 'The person signed in holds this grant here (0021). Every guard rests on it.' },
+  'app_can(text,text)': { says: 'asked by the guards #ef8cb8a2', why: 'The person signed in holds this grant here (0021, 0065). Every guard rests on it.' },
   'app_company_id()': { says: 'asked by the guards #f492108d', why: 'The company this work is for: a setting of the session (0001).' },
   'app_day_is_open(uuid,date)': { says: 'asked by the guards #dec30053', why: 'The books are not locked over a day (0058).' },
-  'app_is_brand_keeper(uuid)': { says: 'asked by the guards #4657d149', why: 'The owner, or the brand manager they chose (0004).' },
-  'app_is_company_owner()': { says: 'asked by the guards #86b078a0', why: 'The person signed in registered this company (0016).' },
-  'app_is_member()': { says: 'asked by the guards #b52cadf1', why: 'The person signed in is an active member here (0058).' },
+  'app_is_brand_keeper(uuid)': { says: 'asked by the guards #996cf516', why: 'The owner, or the brand manager they chose (0004).' },
+  'app_is_company_owner()': { says: 'asked by the guards #66a6b9c0', why: 'The person signed in registered this company (0016).' },
+  'app_is_member()': { says: 'asked by the guards #2889f6d7', why: 'The person signed in is an active member here (0058).' },
   'app_is_own_employee(uuid)': { says: 'asked by the guards #b0a7d6a7', why: 'An employee’s record is the person’s own, by their linked account (0016).' },
   'app_journal_limit()': { says: 'asked by the guards #90de1939', why: 'The amount above which a journal waits for a second person (0029a).' },
   'app_other_limit_cosigners()': { says: 'asked by the guards #ea20a4e4', why: 'How many others could co-sign a limit (0024).' },
@@ -388,7 +398,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'app_role_within_reach(uuid)': { says: 'asked by the guards #32e599b3', why: 'A role holds nothing the person giving it does not (0057).' },
   'app_stock_limit()': { says: 'asked by the guards #aa06e755', why: 'The amount above which a stock correction waits for a second person (0028).' },
   'app_stock_on()': { says: 'asked by the guards #46b90646', why: 'The company holds goods (0028).' },
-  'app_user_can(text,text)': { says: 'asked by the guards #82266f07', why: 'The same question, as the first receipts asked it (0012).' },
+  'app_user_can(text,text)': { says: 'asked by the guards #e306e6cb', why: 'The same question, as the first receipts asked it (0012): asks app_can (0065).' },
   'app_user_id()': { says: 'asked by the guards #af7e82c3', why: 'The person signed in: a setting of the session (0001), until each role has its own login.' },
   'attachment_bytes_added_since(timestamp with time zone)': { says: 'with its owner’s rights, for axyon_app #92875e01', why: 'How much was added to a company’s files lately, whoever may see them (0023). Reads.' },
   'attachment_bytes_used()': { says: 'with its owner’s rights, for axyon_app #5282b61f', why: 'How much room a company’s files take (0020). Reads.' },
@@ -449,6 +459,33 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'tell_owner_of_mail()': { says: 'with its owner’s rights, for a trigger #cedefac9', why: 'Tells the owner that an email was held or failed (0031).' },
   'worker_claim(text,integer,integer,text,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #a95f2b90', why: 'Takes a job, for the worker (0027).' },
   'worker_finish(uuid,text,integer,integer,integer,integer,text,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #0b21afe4', why: 'Finishes a job, for the worker (0027).' },
+  'app_ceiling(text,text)': { says: 'asked by the guards #32c15196', why: 'What a rule may ever be allowed, whatever its author may: nothing (0065).' },
+  'app_in_rules_role()': { says: 'asked by the guards #ea37ed0a', why: 'This work has the rules role’s rights, inside a function with its owner’s rights too, and however the session logged in (0065).' },
+  'app_owner_session()': { says: 'asked by the guards #ddcd7149', why: 'The schema’s owner itself at work, never a function that runs with its rights (0065).' },
+  'app_rules_live()': { says: 'with its owner’s rights, for axyon_rules #07b0160c', why: 'A rule’s run is under way in this very transaction, for this company and author (0065, 0066). Reads.' },
+  'app_run_id()': { says: 'asked by the guards #c11efcf3', why: 'The run a rule is on: a setting of the session (0065).' },
+  'guard_rules_on()': { says: 'with its owner’s rights, for a trigger #c257fc46', why: 'Counts the rules that are on, whoever may see them (0066). Reads.' },
+  'note_bill_event()': { says: 'with its owner’s rights, for a trigger #05bacb7f', why: 'Notes that a bill was recorded, if a rule waits for it (0066).' },
+  'note_deal_event()': { says: 'with its owner’s rights, for a trigger #6d7b1dff', why: 'Notes that a deal moved, if a rule waits for it (0066).' },
+  'note_invoice_event()': { says: 'with its owner’s rights, for a trigger #d5687ccf', why: 'Notes that an invoice was issued or paid, if a rule waits for it (0066).' },
+  'note_quote_event()': { says: 'with its owner’s rights, for a trigger #9fe8e507', why: 'Notes a client’s answer to a quote, if a rule waits for it (0066).' },
+  'note_ticket_event()': { says: 'with its owner’s rights, for a trigger #cb8a3a03', why: 'Notes a new request, or a target missed, if a rule waits for it (0066).' },
+  'rule_event(uuid,text,text,uuid,jsonb,integer,date)': { says: 'with its owner’s rights, for other functions #2f5c1d3a', why: 'Writes what happened, for the five triggers and the daily look alone (0066).' },
+  'rule_notices_lately(uuid)': { says: 'with its owner’s rights, for axyon_rules #80d6c38f', why: 'How many notices from rules someone had today, during a run whose step names them: a number (0066). Reads.' },
+  'rules_begin(uuid,uuid)': { says: 'with its owner’s rights, for axyon_rules #bd11ae97', why: 'Asks everything again and marks the caller’s own run as begun in this transaction, or ends it (0066).' },
+  'rules_claim()': { says: 'with its owner’s rights, for axyon_worker #50e10460', why: 'Takes one waiting run of the current company, for the worker (0066).' },
+  'rules_companies_due()': { says: 'with its owner’s rights, for axyon_worker #ad2b79b7', why: 'Which companies have something for rules, for the worker (0066). Reads.' },
+  'rules_dispatch(integer)': { says: 'with its owner’s rights, for axyon_worker #f9d655df', why: 'Hands what happened to the rules that wait for it, for the worker (0066).' },
+  'rules_end_waiting()': { says: 'with its owner’s rights, for a trigger #17591d77', why: 'Lets go what a rule had waiting when it goes off, or everything at a pause (0066).' },
+  'rules_failed(uuid,uuid,text)': { says: 'with its owner’s rights, for axyon_worker #bab8fe5c', why: 'Records a run that failed, and stops a rule that must stop, for the worker (0066).' },
+  'rules_finish(uuid,uuid)': { says: 'with its owner’s rights, for axyon_rules #007e6aaf', why: 'Ends the caller’s own run, counting for itself who was told (0066).' },
+  'rules_own_run(uuid)': { says: 'with its owner’s rights, for other functions #6e6de9a5', why: 'The run the caller is on, or a refusal; for those functions alone (0066).' },
+  'rules_scan(date)': { says: 'with its owner’s rights, for axyon_worker #112ab750', why: 'The daily look for late invoices and bills falling due, for the worker (0066).' },
+  'rules_scan_companies()': { says: 'with its owner’s rights, for axyon_worker #5843461a', why: 'Which companies have a daily look to make, for the worker (0066). Reads.' },
+  'rules_skip(uuid,uuid)': { says: 'with its owner’s rights, for axyon_worker #fe6fb104', why: 'Ends a run whose conditions were not met, for the worker (0066).' },
+  'rules_stop(uuid,uuid,text,uuid)': { says: 'with its owner’s rights, for other functions #8c0ec3d2', why: 'Stops a rule and writes it down, for the functions of 0066 alone.' },
+  'rules_tell(uuid,uuid,text)': { says: 'with its owner’s rights, for other functions #3d40f201', why: 'Tells a rule’s author and the owner about it, for the functions of 0066 alone.' },
+  'stop_rules_of_leaver()': { says: 'with its owner’s rights, for a trigger #218778a0', why: 'Stops the rules of someone who leaves, as they leave (0066).' },
 };
 
 type Make = (x: { company: string; owner: string }) => Record<string, unknown>;
@@ -458,6 +495,7 @@ const bytes = (n: number) => `\\x${'00'.repeat(n)}`;
 /** A row for each table the sample company leaves empty, written past the triggers and foreign keys. Its checks still hold. */
 export const ROWS: Record<string, Make> = {
   approval_limit_changes: ({ company, owner }) => ({ company_id: company, key: 'journal', from_minor: 0, to_minor: 100, reason: 'For the probe', proposed_by: owner }),
+  automation_settings: ({ company, owner }) => ({ company_id: company, all_paused: false, changed_by: owner, changed_at: at }),
   approval_limits: ({ company }) => ({ company_id: company, key: 'journal', amount_minor: 100 }),
   asset_disposals: ({ company, owner }) => ({ company_id: company, asset_id: id, kind: 'write_off', disposal_date: '2026-12-01', proceeds_minor: 0, vat_code: 'exempt', reason: 'For the probe', requested_by: owner }),
   capitalised_bill_lines: ({ company, owner }) => ({ company_id: company, bill_id: id, line_no: 1, cost_minor: 100, created_by: owner }),

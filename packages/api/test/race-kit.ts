@@ -30,7 +30,7 @@ export async function makeRaceDb(): Promise<RaceDb> {
   // Roles belong to the whole server: two files starting together must not both try to make them.
   await admin.query(`select pg_advisory_lock(27027)`);
   try {
-    for (const role of ['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker']) {
+    for (const role of ['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_rules']) {
       const { rows } = await admin.query(`select 1 from pg_roles where rolname = $1`, [role]);
       if (!rows[0]) await admin.query(`create role ${role} nologin`);
     }

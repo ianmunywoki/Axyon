@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { Armchair, CalendarClock, CalendarDays, Car, ClipboardCheck, ClipboardList, Coins, FolderKanban, HandCoins, ListChecks, MapPin, Package, PackageCheck, PackagePlus, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
 import { BookOpen, BookPlus, Files, Library, LifeBuoy, LockKeyhole, MessageSquarePlus, MessageSquareQuote } from 'lucide-react';
-import { File as FileGeneric, FileSpreadsheet, Globe, Mail, Presentation } from 'lucide-react';
+import { BellRing, File as FileGeneric, FileSpreadsheet, Globe, Mail, Presentation } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useCompany } from '@/components/Shell';
@@ -198,6 +198,7 @@ const GO: CommandDef[] = [
   { title: 'eTIMS queue', context: 'Sales', icon: CreditCard, ...page('etimsQueue'), words: ['etims', 'kra', 'sent to kra', 'waiting', 'retry'] },
   { title: 'Help desk hours, targets and plans', context: 'Settings', icon: LifeBuoy, ...page('settingsDesk'), words: ['support plans', 'sla', 'targets', 'working hours', 'response time', 'retainer', 'settings'] },
   { title: 'Approval limits', context: 'Settings', icon: ShieldCheck, ...page('settingsLimits'), words: ['limits', 'second person', 'co-sign', 'journal limit', 'stock adjustment', 'small items', 'settings'] },
+  { title: 'Rules', context: 'Settings', icon: BellRing, ...page('settingsRules'), words: ['automation', 'automations', 'alerts', 'notify', 'tell me when', 'reminders', 'workflow', 'settings'] },
   { title: 'Bring in data', context: 'Settings', icon: FileUp, path: '/settings/import', perm: 'settings:edit', words: ['import', 'csv', 'opening balances', 'unpaid invoices', 'migrate', 'upload', 'next invoice number', 'settings'] },
 ];
 

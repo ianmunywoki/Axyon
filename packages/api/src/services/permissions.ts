@@ -17,7 +17,9 @@ export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals'
   // The help desk: clients' requests (migration 0044).
   'desk',
   // Documents: the company library, every file one can see, and how long files are kept (migration 0050).
-  'documents'] as const;
+  'documents',
+  // Rules: "when this happens, tell these people" (migration 0066). A rule never does more than its author may.
+  'automation'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -72,6 +74,8 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       // 2026, AP-017: given back, view only). Not hr: the Accountant reads pay runs, never people's
       // records. Not the export of the PAYE, SHIF and NSSF files, which stays with the owner.
       ['payroll', 'view'],
+      // Making rules of their own, and seeing everyone's.
+      ['automation', 'view'], ['automation', 'create'],
     ],
   },
   // Sales invoices only (accounts receivable): quotes, invoices, clients, and billing a project's time.
@@ -94,7 +98,7 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
   // Delivery: projects, tasks and everyone's time, starting a project from a won deal, and seeing clients' requests. No money.
   {
     name: 'Project manager',
-    grants: [['projects', 'view'], ['projects', 'create'], ['projects', 'edit'], ['clients', 'view'], ['crm', 'view'], ['desk', 'view'], ['documents', 'view'], ['documents', 'create']],
+    grants: [['projects', 'view'], ['projects', 'create'], ['projects', 'edit'], ['clients', 'view'], ['crm', 'view'], ['desk', 'view'], ['documents', 'view'], ['documents', 'create'], ['automation', 'view'], ['automation', 'create']],
   },
   // Answers clients' requests: raises, assigns, replies and closes them, and sees whose they are. No money.
   { name: 'Support agent', grants: [['desk', 'view'], ['desk', 'create'], ['desk', 'edit'], ['clients', 'view'], ['documents', 'view'], ['documents', 'create']] },
@@ -148,6 +152,8 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   desk: ['view', 'create', 'edit', 'approve', 'admin'],
   // As the design sets them (5.4). `approve` (signing for the company) is checked once DOC-3 is built.
   documents: ['view', 'create', 'edit', 'approve', 'admin'],
+  // View: everyone's rules; create: one's own; edit: anyone's, which then becomes one's own; admin: pausing every rule.
+  automation: ['view', 'create', 'edit', 'admin'],
 };
 
 /** Grants that open nothing without another one, from a different area. The role editor ticks it too. */
@@ -213,24 +219,26 @@ export interface Actor {
 export async function loadActor(sql: Sql, companyId: string, userId: string): Promise<Actor> {
   // Only grants over all records count. A grant scoped to a person's own records, their team or
   // their division is not enforced anywhere yet, so it counts for nothing rather than for everything
-  // (fail closed). app_can() in the database reads grants the same way (migration 0021).
-  const { rows } = await sql.query<{ module: string | null; action: string | null }>(
-    `select rp.module, rp.action
+  // (fail closed). app_can() in the database reads grants the same way (migrations 0021 and 0065):
+  // a membership past its end counts as none, and an AI agent may view and nothing else, whatever its role.
+  const { rows } = await sql.query<{ module: string | null; action: string | null; is_agent: boolean }>(
+    `select rp.module, rp.action, m.is_agent
        from memberships m
        left join role_permissions rp on rp.role_id = m.role_id and rp.scope = 'all'
-      where m.user_id = $1::uuid and m.status = 'active'`,
+      where m.user_id = $1::uuid and m.status = 'active' and (m.expires_at is null or m.expires_at > now())`,
     [userId],
   );
   if (rows.length === 0) throw notFound('Company');
-  const granted = new Set(rows.filter((r) => r.module).map((r) => `${r.module}:${r.action}`));
+  const isAgent = rows[0]!.is_agent;
+  const granted = new Set(rows.filter((r) => r.module && (!isAgent || r.action === 'view' || r.action === 'admin')).map((r) => `${r.module}:${isAgent ? 'view' : r.action}`));
   const { rows: company } = await sql.query<{ owner_user_id: string | null; brand_manager_id: string | null; holds_goods: boolean }>(
     `select owner_user_id, brand_manager_id, coalesce((select s.enabled from stock_settings s where s.company_id = companies.id), false) as holds_goods from companies`,
   );
   // Stock and purchase orders are live only once the company says it sells or holds goods (0028):
   // until then those grants count for nothing, and nothing about stock shows.
   if (!company[0]?.holds_goods) for (const g of [...granted]) if (GOODS_MODULES.has(g.split(':')[0]!)) granted.delete(g);
-  const isOwner = company[0]?.owner_user_id === userId;
-  const canBrand = isOwner || company[0]?.brand_manager_id === userId;
+  const isOwner = !isAgent && company[0]?.owner_user_id === userId;
+  const canBrand = isOwner || (!isAgent && company[0]?.brand_manager_id === userId);
   if (canBrand) granted.add('brand:edit');
   // Changing what roles can do: the owner alone (services/roles.ts).
   if (isOwner) granted.add('roles:edit');

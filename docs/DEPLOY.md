@@ -294,13 +294,13 @@ dc ps                     # wait for postgres to show "healthy" (up to a minute 
 dc logs postgres | grep -i -E "error|axyon-bootstrap|axyon-restore-role"
 ```
 
-On its very first start (an empty `pgdata` volume), Postgres runs `deploy/postgres/bootstrap.sql` and `restore-role.sql`, which create `axyon_owner`, `axyon_api`, the five roles the API switches between and `axyon_restore`, with the passwords from `.env`. Check:
+On its very first start (an empty `pgdata` volume), Postgres runs `deploy/postgres/bootstrap.sql` and `restore-role.sql`, which create `axyon_owner`, `axyon_api`, the six roles the API switches between and `axyon_restore`, with the passwords from `.env`. Check:
 
 ```bash
 dc exec postgres psql -U postgres -d axyon -c '\du axyon*' -c '\drg axyon_api'
 ```
 
-`\du` must show `axyon_api` with **No inheritance**, and `\drg` its membership of `axyon_app`, `axyon_auth`, `axyon_provisioner`, `axyon_public` and `axyon_worker` (with "SET", without "INHERIT"). See [Database roles](#database-roles) for what each is, and for a managed Postgres.
+`\du` must show `axyon_api` with **No inheritance**, and `\drg` its membership of `axyon_app`, `axyon_auth`, `axyon_provisioner`, `axyon_public`, `axyon_worker` and `axyon_rules` (with "SET", without "INHERIT"). See [Database roles](#database-roles) for what each is, and for a managed Postgres.
 
 ### 9. Run the migrations
 
@@ -491,9 +491,10 @@ The API refuses to start with a trust setting that would let a client choose its
 | `axyon_provisioner` | no | Creates a workspace, subscription and company: here, only for the set-up command (step 12). The only role that may read or write the database's record of a private deployment. | — |
 | `axyon_public` | no | Client links: may only call a few narrow functions. | — |
 | `axyon_worker` | no | The background worker (repeating invoice drafts, re-checking open online payments, sending documents to eTIMS, sending email, noting when depreciation is ready, watching the help desk's targets): can read no table, and may only claim a job, finish it, ask each job what is due (ids only), and record what KRA returned for an eTIMS submission take and record an email it sends, and mark a help desk target missed, tell people so and close what has stayed resolved (all it writes for a company; `axyon_app` can't). The rest of the work runs as `axyon_app`, company by company. | — |
+| `axyon_rules` | no | A company's automatic rules act in it (wave 3). Whatever a person's rights are, in this role every question about them is answered no, so a rule has only what the role itself is given: nothing until migration 0066. | — |
 | `axyon_restore` | socket only | `restore.sh` restores as it: not a superuser, so a restored backup can't run programs or read server files. `BYPASSRLS` to read back the copy; a member of `axyon_owner`. No password: it can't sign in over the network. | — |
 
-`deploy/postgres/bootstrap.sql` and `restore-role.sql` make them. They contain no password and are safe to run again. `axyon_worker` came with migration 0027: on a database made before it, run `bootstrap.sql` again (as the administrator) before migrating, or the migration stops and says so ([Updating](#updating) has the command). The postgres container keeps the two login passwords in its environment after first start (it is the administrator anyway); `deploy/rotate-db-password.sh` changes them.
+`deploy/postgres/bootstrap.sql` and `restore-role.sql` make them. They contain no password and are safe to run again. `axyon_worker` came with migration 0027: on a database made before it, run `bootstrap.sql` again (as the administrator) before migrating, or the migration stops and says so ([Updating](#updating) has the command). `axyon_rules` came with 0065 in the same way. The postgres container keeps the two login passwords in its environment after first start (it is the administrator anyway); `deploy/rotate-db-password.sh` changes them.
 
 ### Start-up checks
 
@@ -502,6 +503,7 @@ Whatever `NODE_ENV` says, the API refuses to start, and says why, if:
 - `AXYON_DEPLOYMENT` is missing, blank or neither `private` nor `open`; `private` lacks `AXYON_OWNER_EMAIL` or `AXYON_ALLOWED_EMAIL_DOMAINS`; either is blank or can't be read; or the owner's domain isn't one of the allowed ones. Nothing falls back to open sign-up.
 - `AXYON_ONLINE_PAYMENTS` is anything other than `on`, `off` or unset (unset is off).
 - `AXYON_WORKER` is anything other than `on`, `off` or unset (unset is on).
+- `AXYON_RULES` is anything other than `on`, `off` or unset (unset is off).
 - `AXYON_DB_CONNECTIONS` is anything other than a whole number from 2 to 50, or unset (unset is 10).
 - `AXYON_PASSWORD_THREADS` is anything other than a whole number from 1 to 8, or unset (unset is 2).
 - its settings disagree with the database's own record (written by the set-up command in step 12): the database belongs to a private deployment and the settings don't say private, or name another owner; or the settings say private and the database holds a company the set-up command didn't make; or the database can't be read, or lacks migration 0010.
@@ -514,9 +516,9 @@ Unless `NODE_ENV` is `development` or `test` (a typo, "staging" or no `NODE_ENV`
 - `AXYON_PUBLIC_URL` isn't a bare `https://` address (no path, no sign-in details, no trailing slash, not localhost);
 - `AXYON_PAYMENTS_DEMO` is set at all (it is a development setting);
 - `AXYON_TRUST_PROXY` can't be read, or would let a client choose its own address without `AXYON_TRUST_PROXY_ACKNOWLEDGED=yes` ([Client addresses](#client-addresses)); or `PORT` can't be read;
-- the database login is a superuser; has `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`; inherits the five roles' rights (isn't `NOINHERIT`); is missing one of them; can switch to any other role (the owner, an administrator, `pg_read_all_data`…); owns the database, the schema, a table or a function; holds rights of its own; or may create objects in the schema; or if any of the five roles can log in or has been given more than it should;
+- the database login is a superuser; has `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`; inherits the six roles' rights (isn't `NOINHERIT`); is missing one of them; can switch to any other role (the owner, an administrator, `pg_read_all_data`…); owns the database, the schema, a table or a function; holds rights of its own; or may create objects in the schema; or if any of the five roles can log in or has been given more than it should;
 - anything in the schema belongs to a role other than one ordinary owner (for example a table made by hand as `postgres`, whose functions would get round row-level security);
-- the database login, or any of the five roles it switches to, may create temporary tables in the database (PostgreSQL gives that right to everyone by default, and `deploy/postgres/bootstrap.sql` takes it away with `REVOKE ALL ON DATABASE … FROM PUBLIC`). A database made by `bootstrap.sql` passes. On a managed database, or where someone has since granted rights on the database, the message names the roles and the statement to run as the administrator; then start the API again;
+- the database login, or any of the six roles it switches to, may create temporary tables in the database (PostgreSQL gives that right to everyone by default, and `deploy/postgres/bootstrap.sql` takes it away with `REVOKE ALL ON DATABASE … FROM PUBLIC`). A database made by `bootstrap.sql` passes. On a managed database, or where someone has since granted rights on the database, the message names the roles and the statement to run as the administrator; then start the API again;
 - the schema has migrations pending, or an applied migration has changed since.
 
 A schema *newer* than the build (after a rollback) is allowed, with a note in the log.
@@ -596,6 +598,39 @@ dc exec postgres psql -U postgres -d axyon -c '\drg axyon_api'    # axyon_worker
 ```
 
 It prints "has no password yet" for the two logins: that is the file saying it set none, not that they have none. On a managed Postgres, run the file as in [A managed Postgres instead](#a-managed-postgres-instead), step 2, without the `\password` lines.
+
+**The first update that brings migration 0065 (wave 3).** The same, for the role `axyon_rules`: run `bootstrap.sql` of the **new** version first, with the command above, then update. `migrate` stops at 0065 and says so until it is there.
+
+**Going back to a version from before 0065.** The older API refuses to start when its login can switch to a role it doesn't know. As the administrator, first:
+
+```sql
+revoke axyon_rules from axyon_api;
+```
+
+then start the older version, and from then on run only **its** `bootstrap.sql`: the newer one grants the role again. The database keeps 0065: for everyone in it every answer is the same, and older code doesn't read what it added. The role stays, and nothing can switch to it. To remove it for good, as the administrator: `drop owned by axyon_rules; drop role axyon_rules;`. Everyone keeps the rights they have; no rule can run until `bootstrap.sql` makes the role again and 0065's and 0066's grants to it are given again, which is work by hand.
+
+**Going back to a version from before 0066 (Rules).** Set `AXYON_RULES=off` and restart the API: no run starts from then on. Then pause every company that has a rule on, so that nothing is noted while the older version runs. As the migration owner, on the database:
+
+```sql
+-- pause-every-company
+begin;
+set local app.rules = 'on';
+insert into automation_settings (company_id, all_paused)
+  select distinct company_id, true from automation_rules where status = 'on'
+  on conflict (company_id) do update set all_paused = true;
+commit;
+```
+
+Then start the older version. What stays behind: the tables, the rules and their history, and seven small triggers that write nothing while no rule is on or all are paused. The older version doesn't know the area Rules: **if an owner saves a role's rights there, that role loses its rule rights**, and they are ticked again after the next update. After that update each company runs its rules again itself, on its Rules page.
+
+If rules must stop at once and the API can't be restarted, as the administrator:
+
+```sql
+revoke insert on notices, audit_log from axyon_rules;
+revoke execute on function rules_begin(uuid, uuid), rules_finish(uuid, uuid), rule_notices_lately(uuid) from axyon_rules;
+```
+
+Every rule that then tries to run is stopped, and its author and owner are told so. Give the same rights back with `grant` when it is over; each author switches their rule on again.
 
 The API and web server are replaced one after the other: expect a few seconds of errors during the switch. Rebuild with `--pull` at least monthly even without code changes, and merge Dependabot's base-image updates, to pick up security fixes.
 
@@ -919,6 +954,7 @@ Tick each item, with the date and who checked it.
 | `AXYON_DEPLOYMENT` | `.env` | `private`: this stack is a private deployment. The API does not start without it. |
 | `AXYON_ONLINE_PAYMENTS` | `.env` | `off` (the default, and Gate 1's setting): clients pay by the details on their invoice and payments are recorded in Money in; the public pay routes and both webhooks are not served, and no provider keys can be saved. `on` only for the online-payments phase. Anything else stops the API. |
 | `AXYON_WORKER` | `.env` (optional) | Unset or `on`: this API process runs the background worker, which makes repeating invoice drafts on their dates, re-checks open online payments every 5 minutes (it asks no provider anything while `AXYON_ONLINE_PAYMENTS` is off), sends invoices and credit notes to eTIMS every minute for companies that have turned it on, watches the help desk's targets every 5 minutes, and notes when a month of depreciation is ready (it never posts one). `off`: it runs no background jobs, so run at least one API process with it on; while it is off everywhere, documents reach eTIMS only when someone presses Send now, and nobody is told that a help desk target is near or missed. With several API processes the database lets one run a job at a time, so leaving it on everywhere is safe. |
+| `AXYON_RULES` | `.env` | `off` (the default): companies' own rules can be written, and none runs. `on` only after wave 3's security round. Anything else stops the API. |
 | `AXYON_DB_CONNECTIONS` | `.env` (optional) | Database connections the API opens at most, 2 to 50. Unset: 10. Anything else stops the API. See [Memory](#memory). |
 | `AXYON_PASSWORD_THREADS` | `.env` (optional) | Password checks that run at once, 1 to 8, 140 MB each. Unset: 2. Anything else stops the API. See [Memory](#memory). |
 | `AXYON_POSTGRES_MEMORY`, `AXYON_API_MEMORY`, `AXYON_WEB_MEMORY` | `.env` (optional) | Each container's ceiling. Unset: `1024m`, `896m`, `512m`. See [Memory](#memory). |

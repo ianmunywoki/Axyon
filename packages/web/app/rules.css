@@ -1,0 +1,47 @@
+/* Settings › Rules. */
+
+.rule-list { list-style: none; margin: 0; padding: 4px 22px; display: grid; }
+.rule-list > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 20px; align-items: start; padding: 18px 0; border-top: 1px solid var(--line); }
+.rule-list > li:first-child { border-top: 0; }
+.rule-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.rule-says { margin: 6px 0 0; font-size: 14px; line-height: 21px; color: var(--ink-soft); overflow-wrap: anywhere; }
+.rule-meta { margin: 6px 0 0; font-size: 12px; line-height: 17px; color: var(--ink-muted); overflow-wrap: anywhere; }
+.rule-meta.is-stopped { color: var(--critical); }
+
+/* When, If, Then: the word on the left, what it says beside it. */
+.rule-parts { margin: 0; display: grid; gap: 0; }
+.rule-parts > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 16px; padding: 14px 0; border-top: 1px solid var(--line); }
+.rule-parts > div:first-child { border-top: 0; padding-top: 2px; }
+.rule-parts > div:last-child { padding-bottom: 2px; }
+.rule-parts dt { font-size: 13px; line-height: 22px; color: var(--ink-muted); }
+.rule-parts dd { margin: 0; font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
+.rule-parts ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+
+.rule-runs { list-style: none; margin: 0; padding: 0; display: grid; }
+.rule-runs li { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 2px 16px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 20px; }
+.rule-runs li:first-child { border-top: 0; }
+.rule-runs time { color: var(--ink-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.rule-runs .rule-end { overflow-wrap: anywhere; }
+
+.rule-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.rule-form fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.rule-form legend { padding: 0; margin: 0 0 12px; font-size: 15px; line-height: 22px; font-weight: 600; }
+.rule-when { display: grid; grid-template-columns: minmax(0, 1fr) 170px; gap: 12px; align-items: end; }
+.rule-when > .field:only-child { grid-column: 1 / -1; }
+.rule-conditions { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.rule-conditions li { display: grid; grid-template-columns: 150px 150px minmax(0, 1fr) 40px; gap: 8px; align-items: start; }
+.rule-picked { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.rule-picked li { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 4px 4px 4px 12px; border-radius: var(--radius-full); background: var(--surface); font-size: 13px; overflow-wrap: anywhere; }
+.rule-picked button { display: inline-flex; border: 0; background: none; color: var(--ink-soft); cursor: pointer; padding: 6px; border-radius: 50%; }
+.rule-people { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.rule-pick { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; }
+
+@media (max-width: 720px) {
+  .rule-list { padding: 2px 16px; }
+  .rule-list > li, .rule-when, .rule-people { grid-template-columns: minmax(0, 1fr); }
+  .rule-list > li > .row { justify-content: flex-start; }
+  .rule-parts > div { grid-template-columns: 48px minmax(0, 1fr); gap: 12px; }
+  .rule-runs li { grid-template-columns: minmax(0, 1fr); }
+  .rule-conditions li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 40px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-md, 14px); }
+  .rule-conditions li > .rule-value { grid-column: 1 / -1; grid-row: 2; }
+}

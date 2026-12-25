@@ -684,8 +684,10 @@ export interface HomeData {
   canEditSettings: boolean;
   receivables: { total: number; overdue: number; next14: number; later: number; count: number; invoices: OpenInvoice[] } | null;
   attention: Attention[];
-  /** This person's own unread notices, newest first, at most ten. */
+  /** This person's own unread notices, newest first: at most ten, then at most five from rules. */
   forYou: import('./notices').Notice[];
+  /** How many more unread ones there are from rules. */
+  moreFromRules: number;
   cash: { today: number; forecast: { date: string; balance: number }[]; basis: string } | null;
   flow: { month: string; quotesWon: number | null; invoiced: number; paid: number; owed: number; overdue: number } | null;
   divisions: { month: string; total: number; rows: { name: string; amount: number; lastMonth: number }[] } | null;

@@ -312,8 +312,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     canEditSettings: actor.can('settings', 'edit'),
     receivables,
     attention: orderAttention(attention),
-    // "For you": this member's own unread notices, newest first, at most ten.
-    forYou: await unreadNotices(sql, actor.userId),
+    // "For you": this member's own unread notices, newest first, at most ten; then those from rules, at most five, and how many more.
+    ...(await unreadNotices(sql, actor.userId)),
     cash,
     flow,
     divisions,
