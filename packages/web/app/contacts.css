@@ -1,8 +1,8 @@
 /* The people at a client (components/ClientPeople.tsx). */
-.people-list { list-style: none; margin: 0; padding: 0; display: grid; }
-.people-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 0; border-top: 1px solid var(--line); }
-.people-list li:first-child { border-top: 0; padding-top: 0; }
-.people-list li:last-child { padding-bottom: 0; }
+.contact-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.contact-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+.contact-list li:first-child { border-top: 0; padding-top: 0; }
+.contact-list li:last-child { padding-bottom: 0; }
 .people-who { display: grid; gap: 2px; min-width: 0; flex: 1 1 260px; }
 .people-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .people-reach { display: flex; flex-wrap: wrap; gap: 2px 14px; overflow-wrap: anywhere; }

@@ -63,7 +63,7 @@ export default function WithholdingPage() {
             return (
               <div key={i.receiptId} className="wht-row">
                 <span className={`wht-state ${i.certificate ? 'ok' : age > 30 ? 'late' : ''}`} aria-hidden>{i.certificate ? <CircleCheck size={16} /> : <Hourglass size={15} />}</span>
-                <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="wht-who" style={{ minWidth: 0, flex: 1 }}>
                   <div><b>{i.client}</b>{i.clientCode && <span className="code"> · {i.clientCode}</span>}</div>
                   <div className="small muted">
                     Paid <Link href={`/c/${companyId}/invoices/${i.invoice.id}`} className="mono">{i.invoice.number}</Link> on {formatDate(i.date)}

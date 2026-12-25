@@ -61,12 +61,18 @@ export default function ReceiptPage() {
           <div>
             <div className="small muted">Received</div>
             <div className="big-figure" style={r.reversed ? { textDecoration: 'line-through', color: 'var(--ink-muted)' } : undefined}>
-              <span className="cur">KES</span>{kes(r.amount).replace('KES ', '')}
+              <span className="cur">KES</span>{kes(r.amount).replace(/KES\s/, '')}
             </div>
           </div>
           <dl className="facts">
             <div><dt>Paid by</dt><dd>{CHANNELS[r.channel]}{r.reference ? <> · <span className="mono">{r.reference}</span></> : null}</dd></div>
             {withheld > 0 && <div><dt>Tax the client kept</dt><dd>{kes(withheld)}, until their withholding certificate comes</dd></div>}
+            {r.paystack && (r.paystack.fee !== null || r.paystack.paidOutOn) && (
+              <div><dt>Through Paystack</dt><dd>
+                {r.paystack.fee !== null && <>Paystack kept {kes(r.paystack.fee)}. </>}
+                {r.paystack.paidOutOn ? <>Paid out to {r.paystack.paidOutTo ?? 'your account'} on {formatDate(r.paystack.paidOutOn)}.</> : 'Not paid out to you yet.'}
+              </dd></div>
+            )}
             <div><dt>What it did</dt><dd>{MATCH[r.match] ?? r.match}</dd></div>
             <div><dt>Recorded</dt><dd>{r.online ? 'Confirmed online by the provider' : `By ${r.recordedBy ?? 'a former member'}`}, {when(r.recordedAt)}</dd></div>
             {r.balanceAfter !== null && <div><dt>{r.invoice.number} owed after it</dt><dd className="figure">{kes(r.balanceAfter)}</dd></div>}

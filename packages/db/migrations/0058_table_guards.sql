@@ -390,6 +390,23 @@ create trigger arrivals_by before update on arrivals
 create trigger purchase_orders_by before update on purchase_orders
   for each row execute function guard_holds_one('purchasing:create', 'purchasing:approve', 'inventory:create', 'bills:create');
 
+/**
+ * A line of a bank statement changes in one way, open to withdrawn, as its statement is withdrawn (0044a),
+ * and withdrawing a statement needs banking:edit. 0044a's own guards say which lines may go and when; this
+ * asks who, first (by its name).
+ */
+create or replace function guard_statement_lines_by() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if not journal_writer_is_admin() and (app_user_id() is null or not app_can('banking', 'edit')) then
+    raise exception 'Your role does not allow withdrawing a statement' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+create trigger statement_lines_by before update on statement_lines
+  for each row execute function guard_statement_lines_by();
+
 -- ============================================================================================
 -- 3. Documents in the books
 -- ============================================================================================

@@ -34,6 +34,8 @@ describe('attachments: how files read and where they link', () => {
     expect(fromHref('c1', { type: 'ticket', id: 'r1', label: 'TKT-2026-0001' })).toBe('/c/c1/help-desk/r1');
     expect(fromHref('c1', { type: 'ticket_message', id: 'm1', ticketId: 'r1', label: 'TKT-2026-0001', staffOnly: true })).toBe('/c/c1/help-desk/r1#message-m1');
     expect(fromText({ type: 'ticket_message', id: 'm1', ticketId: 'r1', label: 'TKT-2026-0001', staffOnly: true })).toBe('Staff note on TKT-2026-0001');
+    expect(fromHref('c1', { type: 'library', id: null, label: null })).toBe('/c/c1/documents/library');
+    expect(fromText({ type: 'library', id: null, label: null })).toBe('Library');
     expect(fromText({ type: 'invoice', id: 'i1', label: 'INV-2026-0001' })).toBe('Invoice INV-2026-0001');
     expect(fromText({ type: 'supplier', id: 's1', label: 'Paper Mills' })).toBe('Paper Mills');
     expect(fromText({ type: 'comment', id: 'm1', taskId: 't1', label: 'Trip history', detail: null })).toBe('Comment on Trip history');

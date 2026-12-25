@@ -137,7 +137,7 @@ const columnsOf = (table: string) => q<Column>(
 
 /** Something else of the same type. */
 const other = (type: string): string => {
-  if (/^(integer|bigint|smallint|numeric)/.test(type)) return `coalesce(#, 0) + 1`;
+  if (/^(integer|bigint|smallint|numeric)/.test(type) && !type.endsWith('[]')) return `coalesce(#, 0) + 1`;
   if (type === 'boolean') return `not coalesce(#, false)`;
   if (/^timestamp/.test(type)) return `now() - interval '9 days'`;
   if (type === 'date') return `coalesce(#, current_date) - 9`;
@@ -205,6 +205,7 @@ describe('someone with no grants, by SQL as the app’s role', () => {
           for (const [as, person] of [['as oneself', nobody], ['in the owner’s name', owner]] as const) {
             if (MEMBERS[table]?.insert && as === 'as oneself') continue;
             const v = { ...(real!.v as Record<string, unknown>), ...PROBE[table]?.with };
+            for (const [name, sql] of Object.entries(PROBE[table]?.ask ?? {})) v[name] = (await q<{ v: unknown }>(sql))[0]!.v;
             for (const c of cols) if (c.type === 'uuid' && (/_by$/.test(c.name) || c.name === mine) && v[c.name]) v[c.name] = person;
             if (cols.some((c) => c.name === 'id' && c.type === 'uuid')) v.id = randomUUID();
             const names = give.map((c) => c.name).join(', ');

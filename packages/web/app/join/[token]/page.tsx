@@ -99,7 +99,7 @@ export default function JoinPage() {
                 <Link className="btn btn-primary btn-block" href="/sign-in">Sign in</Link>
               </div>
             ) : (
-              <form className="stack" style={{ gap: 'var(--space-4)' }} onSubmit={create}>
+              <form className="stack auth-form-long" style={{ gap: 'var(--space-4)' }} onSubmit={create}>
                 <div className="field"><label htmlFor="email">Email</label><input id="email" className="input input-static" value={inv.email} readOnly autoComplete="username" /></div>
                 <div className="field"><label htmlFor="name">Your name</label><input id="name" name="name" className="input" required maxLength={120} autoComplete="name" autoFocus /></div>
                 <div className="field"><label htmlFor="password">Choose a password</label><input id="password" name="password" type="password" className="input" required minLength={12} autoComplete="new-password" /><span className="hint">At least 12 characters. A short sentence works well.</span></div>
