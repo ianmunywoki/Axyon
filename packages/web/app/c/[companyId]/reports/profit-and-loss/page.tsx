@@ -1,15 +1,20 @@
 'use client';
 
-import { Download, Printer } from 'lucide-react';
+import { ChevronRight, Download, Printer, TriangleAlert } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
-import type { ProfitAndLoss } from '@/lib/api';
+import type { ProfitAndLoss, UntracedSide } from '@/lib/api';
 import { DIVISIONS } from '@/lib/labels';
-import { PRESETS, amt, downloadCsv, presetRange, previousRange, shortDate, type Preset } from '@/lib/periods';
+import { downloadCsv } from '@/lib/csv';
+import { PRESETS, amt, presetRange, previousRange, shortDate, type Preset } from '@/lib/periods';
 import { useApi } from '@/lib/useApi';
+import '@/app/cash-result.css';
+
+/** What the cash basis comes to for a company with goods. Never "profit". */
+const GOODS_RESULT = 'Cash result before the cost of goods';
 
 export default function ProfitAndLossPage() {
   const { companyId } = useParams<{ companyId: string }>();
@@ -27,12 +32,32 @@ export default function ProfitAndLossPage() {
   const before = pl?.compareTotals?.profitAfterTax ?? null;
   const maxDiv = Math.max(1, ...(pl?.byDivision ?? []).map((d) => Math.abs(d.revenue)));
 
+  // The cash basis: what is kept out of the result, each on its own line. A company with goods has no
+  // cost of goods in it, so there it is never called profit.
+  const untraced = pl?.cash?.untraced ?? null;
+  const goods = pl?.cash?.goods ?? null;
+  const name = goods ? GOODS_RESULT : profit >= 0 ? 'Profit' : 'Loss';
+  const apart: { key: string; label: string; now: number; then: number | null; side?: UntracedSide }[] = [
+    ...(goods ? [{ key: 'stock', label: 'Paid for stock', now: goods.paidForStock, then: goods.comparePaid }] : []),
+    ...(untraced ? [
+      { key: 'in', label: 'Came in, not traced', now: untraced.in.amount, then: untraced.in.compare, side: untraced.in },
+      { key: 'out', label: 'Went out, not traced', now: untraced.out.amount, then: untraced.out.compare, side: untraced.out },
+    ] : []),
+  ];
+  const [open, setOpen] = useState<string | null>(null);
+  const notices = !pl ? [] : [
+    ...(goods ? [`This is not a profit. It leaves out what your goods cost you: the ordinary report puts the cost of goods sold in this period at KES\u00a0${amt(goods.costOfGoodsSold)}${pl.division ? ', for the whole company' : ''}.`] : []),
+    ...(untraced?.large ? [`KES\u00a0${amt(untraced.in.amount)} came in and KES\u00a0${amt(untraced.out.amount)} went out that Axyon can’t trace to an income or a cost${pl.division ? ', across the whole company' : ''}. That is over 1% of the money that came in, and none of it is in the ${goods ? 'result' : 'profit'} below, which may be too high or too low because of it.`] : []),
+  ];
+
   function exportCsv() {
     if (!pl) return;
-    const rows: (string | number)[][] = [[`Profit and loss, ${companyName}`], [`${pl.from} to ${pl.to}, ${pl.basis} basis${pl.division ? `, ${pl.division}` : ''}`], [], ['Section', 'Code', 'Account', 'Amount', ...(pl.compare ? ['Compare'] : [])]];
+    const rows: (string | number)[][] = [[`${goods ? 'Cash result' : 'Profit and loss'}, ${companyName}`], [`${pl.from} to ${pl.to}, ${pl.basis} basis${pl.division ? `, ${pl.division}` : ''}`], ...notices.map((n) => [n]), [], ['Section', 'Code', 'Account', 'Amount', ...(pl.compare ? ['Compare'] : [])]];
     for (const s of pl.sections) for (const a of s.accounts) rows.push([s.label, a.code, a.name, a.amount / 100, ...(pl.compare ? [(a.compare ?? 0) / 100] : [])]);
-    rows.push(['Profit', '', '', pl.totals.profitAfterTax / 100]);
-    downloadCsv(`profit-and-loss-${pl.to}.csv`, rows);
+    rows.push([goods ? GOODS_RESULT : 'Profit', '', '', pl.totals.profitAfterTax / 100, ...(pl.compareTotals ? [pl.compareTotals.profitAfterTax / 100] : [])]);
+    for (const a of apart) rows.push([`Not in the ${goods ? 'result' : 'profit'}${pl.division ? ', whole company' : ''}`, '', a.label, a.now / 100, ...(pl.compare ? [(a.then ?? 0) / 100] : [])]);
+    for (const a of apart) for (const e of a.side?.entries ?? []) rows.push([a.label, e.date, e.memo, e.amount / 100]);
+    downloadCsv(`${goods ? 'cash-result' : 'profit-and-loss'}-${pl.to}.csv`, rows);
   }
 
   const Line = ({ label, now, then, cls }: { label: string; now: number; then: number | null | undefined; cls?: string }) => (
@@ -47,7 +72,7 @@ export default function ProfitAndLossPage() {
     <main className="page page-narrow">
       <div className="stack" style={{ gap: 4 }}>
         <Link href={`/c/${companyId}/reports`} className="small no-print">← Reports</Link>
-        <h1 className="title">Profit and loss</h1>
+        <h1 className="title">{goods ? 'Cash result' : 'Profit and loss'}</h1>
         <p className="muted">{companyName} · {pl ? `${shortDate(pl.from)} to ${shortDate(pl.to)}` : '…'} · {basis === 'cash' ? 'cash basis: income when paid' : 'accrual basis: income when invoiced'}{division ? ` · ${division}` : ''}</p>
       </div>
 
@@ -89,38 +114,65 @@ export default function ProfitAndLossPage() {
 
       {pl && (
         <>
+          {notices.map((n, i) => (
+            <div key={n} className="alert alert-warning cash-notice" role="note">
+              <TriangleAlert size={18} aria-hidden />
+              <span>{n}{goods && i === 0 && <> <button type="button" className="link-button no-print" onClick={() => setBasis('accrual')}>Open the ordinary report</button></>}</span>
+            </div>
+          ))}
           <section className="card" aria-live="polite">
-            <div className="small muted">{profit >= 0 ? 'Profit' : 'Loss'} for the period</div>
-            <div className="big-figure" style={{ color: profit < 0 ? 'var(--critical)' : undefined }}><span className="cur">KES</span>{amt(Math.abs(profit))}</div>
+            <div className="small muted">{goods ? GOODS_RESULT : `${name} for the period`}</div>
+            <div className="big-figure" style={{ color: profit < 0 ? 'var(--critical)' : undefined }}><span className="cur">KES</span>{amt(goods ? profit : Math.abs(profit))}</div>
             {before !== null && (
               <p className="small muted" style={{ marginTop: 4 }}>
-                {before === 0 ? 'Nothing to compare with.' : `${profit >= before ? 'Up' : 'Down'} KES ${amt(Math.abs(profit - before))} on ${shortDate(pl.compare!.from)} to ${shortDate(pl.compare!.to)}.`}
+                {before === 0 ? 'Nothing to compare with.' : `${profit >= before ? 'Up' : 'Down'} KES\u00a0${amt(Math.abs(profit - before))} on ${shortDate(pl.compare!.from)} to ${shortDate(pl.compare!.to)}.`}
               </p>
             )}
           </section>
 
           <section className="card" aria-busy={loading}>
-            <div className="pl-line small muted" style={{ borderBottom: 0 }}><span /><span className="num">{shortDate(pl.from)}–{shortDate(pl.to)}</span><span className="num">{pl.compare ? `${shortDate(pl.compare.from)}–${shortDate(pl.compare.to)}` : ''}</span></div>
+            <div className="pl-line pl-dates small muted" style={{ borderBottom: 0 }}><span /><span className="num">{shortDate(pl.from)}–{shortDate(pl.to)}</span><span className="num">{pl.compare ? `${shortDate(pl.compare.from)}–${shortDate(pl.compare.to)}` : ''}</span></div>
             {pl.sections.length === 0 && <p className="muted" style={{ padding: 8 }}>Nothing posted in this period.</p>}
             {pl.sections.map((s) => (
               <div key={s.key} style={{ marginBottom: 14 }}>
                 <div className="eyebrow" style={{ padding: '10px 4px 2px' }}>{s.label}</div>
                 {s.accounts.map((a) => <Line key={a.code} label={a.name} now={a.amount} then={a.compare} />)}
                 <Line label={`Total ${s.label.toLowerCase()}`} now={s.total} then={s.compareTotal} cls="total" />
-                {s.key === 'costOfServices' && <Line label="Gross profit" now={pl.totals.grossProfit} then={pl.compareTotals?.grossProfit} cls="key" />}
-                {s.key === 'operatingExpenses' && <Line label="Operating profit" now={pl.totals.operatingProfit} then={pl.compareTotals?.operatingProfit} cls="key" />}
+                {s.key === 'costOfServices' && <Line label={goods ? 'Income less direct costs paid' : 'Gross profit'} now={pl.totals.grossProfit} then={pl.compareTotals?.grossProfit} cls="grand" />}
+                {s.key === 'operatingExpenses' && <Line label={goods ? 'After running costs paid' : 'Operating profit'} now={pl.totals.operatingProfit} then={pl.compareTotals?.operatingProfit} cls="grand" />}
               </div>
             ))}
-            {pl.sections.length > 0 && <Line label={profit >= 0 ? 'Profit' : 'Loss'} now={pl.totals.profitAfterTax} then={pl.compareTotals?.profitAfterTax} cls="key" />}
+            {pl.sections.length > 0 && <Line label={name} now={pl.totals.profitAfterTax} then={pl.compareTotals?.profitAfterTax} cls="grand" />}
+            {apart.length > 0 && (
+              <div style={{ marginTop: 14 }}>
+                <div className="eyebrow" style={{ padding: '10px 4px 2px' }}>Not in the {goods ? 'result' : 'profit'}{pl.division ? ', whole company' : ''}</div>
+                {apart.map((a) => !a.side || a.side.count === 0 ? <Line key={a.key} label={a.label} now={a.now} then={a.then} cls="pl-apart" /> : (
+                  <div key={a.key}>
+                    <button type="button" className="pl-line pl-open" aria-expanded={open === a.key} aria-controls={`why-${a.key}`} onClick={() => setOpen((o) => (o === a.key ? null : a.key))}>
+                      <span><ChevronRight size={16} aria-hidden /> {a.label}</span>
+                      <span className="num">{amt(a.now)}</span>
+                      <span className="num muted">{a.then === null ? '' : amt(a.then)}</span>
+                    </button>
+                    <div id={`why-${a.key}`} className="pl-entries" hidden={open !== a.key}>
+                      {a.side.entries.map((e, i) => (
+                        <div key={i} className="pl-line"><span><span className="muted">{shortDate(e.date)}</span> {e.memo}</span><span className="num">{amt(e.amount)}</span><span /></div>
+                      ))}
+                      {a.side.count > a.side.entries.length && <p>And {a.side.count - a.side.entries.length} more. Choose a shorter period to see them.</p>}
+                    </div>
+                  </div>
+                ))}
+                {untraced && <p style={{ padding: '10px 4px 0', margin: 0 }}>Not traced: the entry names no invoice, bill or pay run, so Axyon can’t tell which income or cost it belongs to.</p>}
+              </div>
+            )}
           </section>
 
           {pl.byDivision.length > 0 && (
             <section className="card stack" style={{ gap: 12 }}>
               <h2 className="heading">Income by division</h2>
               {pl.byDivision.sort((a, b) => b.revenue - a.revenue).map((d) => (
-                <div key={d.key} style={{ display: 'grid', gridTemplateColumns: '170px 1fr 140px', gap: 12, alignItems: 'center' }}>
+                <div key={d.key} className="pl-divisions">
                   <span>{d.key}</span>
-                  <div className="div-bar" style={{ width: `${(Math.abs(d.revenue) / maxDiv) * 100}%` }} />
+                  <div className="div-track"><div className="div-bar" style={{ width: `${(Math.abs(d.revenue) / maxDiv) * 100}%` }} /></div>
                   <span className="num figure">{amt(d.revenue)}</span>
                 </div>
               ))}

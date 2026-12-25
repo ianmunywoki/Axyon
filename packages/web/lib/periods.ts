@@ -34,22 +34,6 @@ export const shortDate = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateS
 /** Plain figures for report columns: 1,234,567.00, with a real minus sign. */
 export const amt = (cents: number) => `${cents < 0 ? '−' : ''}${Math.floor(Math.abs(cents) / 100).toLocaleString('en-KE')}.${String(Math.abs(cents) % 100).padStart(2, '0')}`;
 
-/** Download rows as a CSV file Excel opens directly. Cells starting with = + - @ are quoted as text, so a spreadsheet never runs them. */
-export function downloadCsv(name: string, rows: (string | number)[][]) {
-  const cell = (v: string | number) => {
-    let s = String(v);
-    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const blob = new Blob([`﻿${rows.map((r) => r.map(cell).join(',')).join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 const clampDay = (y: number, m: number, d: number) => iso(y, m, Math.min(d, new Date(Date.UTC(y, m + 1, 0)).getUTCDate()));
 
 /** "The period before" in the sense people mean: last month to the same day, last quarter, last year. */

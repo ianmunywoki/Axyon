@@ -213,7 +213,7 @@ export function Lifelines({ invoices, outOf, today, base, linked, onPick, canSen
   };
 
   const moreText = capped
-    ? `+ ${hidden.length} more unpaid · KES ${wholeKes(hidden.reduce((t, l) => t + l.inv.outstanding, 0))}`
+    ? `+ ${hidden.length} more unpaid · KES\u00a0${wholeKes(hidden.reduce((t, l) => t + l.inv.outstanding, 0))}`
     : `Show the first ${CAP} only`;
   const moreHot = !!hover && hidden.some((l) => l.inv.id === hover);
 
@@ -262,7 +262,7 @@ export function Lifelines({ invoices, outOf, today, base, linked, onPick, canSen
     const todayAnchor = xT + todayW / 2 > W ? 'end' : xT - todayW / 2 < 0 ? 'start' : 'middle';
     const overdueEnd = xT - todayW / 2 - 12;
     const overdueLabel = lateLines.length
-      ? [`← ${lateLines.length} overdue · KES ${wholeKes(lateTotal)}`, `← ${lateLines.length} overdue`].find((t) => textWidth(t, 11, 600) <= overdueEnd - X0) ?? null
+      ? [`← ${lateLines.length} overdue · KES\u00a0${wholeKes(lateTotal)}`, `← ${lateLines.length} overdue`].find((t) => textWidth(t, 11, 600) <= overdueEnd - X0) ?? null
       : null;
 
     chart = (
@@ -351,7 +351,7 @@ export function Lifelines({ invoices, outOf, today, base, linked, onPick, canSen
     const maxSpan = Math.max(1, ...lines.map((l) => l.end - l.start));
     const len = (days: number) => (days / maxSpan) * (W - 4);
     const h = lines.length ? top0 + shown.length * NP + extraRow + 4 : 64;
-    const overdueText = `${plural(lateLines.length, 'invoice')} overdue · KES ${wholeKes(lateTotal)}`;
+    const overdueText = `${plural(lateLines.length, 'invoice')} overdue · KES\u00a0${wholeKes(lateTotal)}`;
     chart = (
       <svg className="viz-svg ll-svg" width={W} height={h} viewBox={`0 0 ${W} ${h}`} role="img" aria-label={sentence} data-hovering={dimming ? '' : undefined} {...svgEvents}>
         {lines.length === 0 && (

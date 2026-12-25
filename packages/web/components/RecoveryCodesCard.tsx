@@ -69,7 +69,7 @@ export function RecoveryCodesCard({ email }: { email: string }) {
   const tone = none ? 'critical' : low ? 'warning' : 'success';
   return (
     <section className="card stack" style={{ maxWidth: 760, gap: 16 }} aria-labelledby="rc-card-title">
-      <div className="row" style={{ gap: 16, alignItems: 'flex-start' }}>
+      <div className="row" style={{ gap: 16, alignItems: 'flex-start', flexWrap: 'wrap' }}>
         <span
           style={{
             width: 40, height: 40, borderRadius: 12, flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -78,7 +78,7 @@ export function RecoveryCodesCard({ email }: { email: string }) {
         >
           <KeyRound size={20} aria-hidden />
         </span>
-        <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ flex: '1 1 220px', minWidth: 0 }}>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <h2 id="rc-card-title" style={{ fontWeight: 600, fontSize: 'inherit', margin: 0 }}>Recovery codes</h2>
             {data && !none && <span className={`tag ${low ? 'tag-warning' : 'tag-success'}`}>{remaining} of {data.total} left</span>}

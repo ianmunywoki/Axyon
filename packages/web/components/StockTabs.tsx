@@ -1,10 +1,10 @@
 'use client';
 
 import { ArrowLeftRight, ClipboardCheck, MapPin, Package, PackageCheck } from 'lucide-react';
-import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { canOpen } from '@/lib/access';
 import { useCompany } from './Shell';
+import { SectionTabs } from './SectionTabs';
 
 /** Goods, receiving them, counting them, their movements and where they are kept. */
 export function StockTabs({ companyId }: { companyId: string }) {
@@ -18,16 +18,5 @@ export function StockTabs({ companyId }: { companyId: string }) {
     { href: `${base}/movements`, label: 'Movements', icon: ArrowLeftRight, on: path.startsWith(`${base}/movements`), show: canOpen('stockMovements', can) },
     { href: `${base}/locations`, label: 'Locations', icon: MapPin, on: path.startsWith(`${base}/locations`), show: canOpen('stockLocations', can) },
   ].filter((t) => t.show);
-  return (
-    <nav className="sales-tabs" aria-label="Stock" style={{ '--tab-vt': 'tab-stock' } as React.CSSProperties}>
-      {tabs.map((t) => {
-        const Icon = t.icon;
-        return (
-          <Link key={t.href} href={t.href} aria-current={t.on ? 'page' : undefined}>
-            <Icon size={15} strokeWidth={1.7} aria-hidden /> {t.label}
-          </Link>
-        );
-      })}
-    </nav>
-  );
+  return <SectionTabs name="Stock" tabs={tabs} />;
 }

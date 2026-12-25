@@ -23,6 +23,47 @@ export interface PaystackTransaction {
   domain: string; // 'test' or 'live': which Paystack mode the payment was made in
 }
 
+/**
+ * One payout as Paystack lists it (GET /settlement). Whole cents. Paystack's page gives no definitions;
+ * its samples show total_processed - total_fees = total_amount, and services/settlements.ts books
+ * nothing unless that holds. A figure Paystack left out or that can't be read is null.
+ */
+export interface PaystackSettlement {
+  id: string;
+  domain: string;
+  status: string; // pending, success, failed
+  currency: string;
+  /** total_processed: what clients paid. */
+  processed: number | null;
+  fees: number | null;
+  /** total_amount: processed less fees. */
+  amount: number | null;
+  /** effective_amount: what is paid out, after any deductions. */
+  effective: number | null;
+  deductions: number | null;
+  date: string;
+}
+
+/** One payment inside a payout. */
+export interface PaystackSettled { id: string; reference: string; status: string; currency: string; amount: number | null; fees: number | null }
+
+/** A payment a client's bank is questioning (GET /dispute). Without the client's name, email or card. */
+export interface PaystackDispute {
+  id: string;
+  domain: string;
+  status: string;
+  resolution: string | null;
+  /** What is in question: the refund asked for, or the whole payment. */
+  amount: number | null;
+  currency: string | null;
+  reference: string | null;
+  dueAt: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface Paged<T> { items: T[]; pages: number }
+
 export type MpesaEnv = 'sandbox' | 'production';
 
 export interface StkPush {
@@ -44,6 +85,14 @@ export interface PaymentProviders {
   paystack: {
     initialize(secretKey: string, init: PaystackInit): Promise<{ authorizationUrl: string; accessCode: string; reference: string }>;
     verify(secretKey: string, reference: string): Promise<PaystackTransaction | null>;
+    /** The company's own payouts since a moment, newest first, a page at a time. */
+    settlements(secretKey: string, from: string, page: number): Promise<Paged<PaystackSettlement>>;
+    /** The payments inside one payout, a page at a time. */
+    settlementCharges(secretKey: string, settlementId: string, page: number): Promise<Paged<PaystackSettled>>;
+    /** Disputes raised since a moment, a page at a time. */
+    disputes(secretKey: string, from: string, page: number): Promise<Paged<PaystackDispute>>;
+    /** One dispute; null when Paystack has none by that id. */
+    dispute(secretKey: string, id: string): Promise<PaystackDispute | null>;
   };
   mpesa: {
     token(env: MpesaEnv, key: string, secret: string): Promise<string>;
@@ -70,6 +119,56 @@ async function call(url: string, init: RequestInit): Promise<{ status: number; b
 }
 
 export const stkPassword = (shortcode: string, passkey: string, timestamp: string) => Buffer.from(`${shortcode}${passkey}${timestamp}`).toString('base64');
+
+// ------------------------------------------- reading Paystack's payouts and disputes
+//
+// Checked against https://paystack.com/docs/api/settlement/ and https://paystack.com/docs/api/dispute/
+// on 24 Dec 2026. Nothing here has been tried against Paystack itself.
+
+type Json = Record<string, unknown>;
+const text = (v: unknown, max = 100): string => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, max) : '');
+const textOrNull = (v: unknown, max = 100): string | null => text(v, max) || null;
+/** Whole cents, nought or more; anything else is null, never a guess. */
+const cents = (v: unknown): number | null => {
+  const n = typeof v === 'string' && /^\d{1,15}$/.test(v) ? Number(v) : v;
+  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
+};
+const object = (v: unknown): Json => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : {});
+
+export const readSettlement = (v: unknown): PaystackSettlement => {
+  const d = object(v);
+  return {
+    id: text(d.id), domain: text(d.domain), status: text(d.status, 40), currency: text(d.currency, 3).toUpperCase(),
+    processed: cents(d.total_processed), fees: cents(d.total_fees), amount: cents(d.total_amount), effective: cents(d.effective_amount),
+    // Paystack sends null when nothing was taken off. A field that isn't there at all is not "nothing".
+    deductions: d.deductions === null ? 0 : cents(d.deductions),
+    date: text(d.settlement_date),
+  };
+};
+export const readSettled = (v: unknown): PaystackSettled => {
+  const d = object(v);
+  return { id: text(d.id), reference: text(d.reference), status: text(d.status, 40), currency: text(d.currency, 3).toUpperCase(), amount: cents(d.amount), fees: d.fees === null ? 0 : cents(d.fees) };
+};
+export const readDispute = (v: unknown): PaystackDispute => {
+  const d = object(v);
+  const t = object(d.transaction);
+  return {
+    id: text(d.id), domain: text(d.domain), status: text(d.status, 60), resolution: textOrNull(d.resolution, 60),
+    amount: cents(d.refund_amount) ?? cents(t.amount), currency: textOrNull(d.currency, 3)?.toUpperCase() ?? textOrNull(t.currency, 3)?.toUpperCase() ?? null,
+    reference: textOrNull(t.reference) ?? textOrNull(d.transaction_reference),
+    dueAt: textOrNull(d.dueAt ?? d.due_at), createdAt: text(d.createdAt ?? d.created_at), resolvedAt: textOrNull(d.resolvedAt ?? d.resolved_at),
+  };
+};
+
+const PER_PAGE = 100;
+async function paystackPage<T>(secretKey: string, path: string, query: Record<string, string>, page: number, read: (v: unknown) => T): Promise<Paged<T>> {
+  const r = await call(`${PAYSTACK}${path}?${new URLSearchParams({ ...query, perPage: String(PER_PAGE), page: String(page) })}`, { headers: { authorization: `Bearer ${secretKey}` } });
+  if (r.status !== 200 || r.body.status !== true || !Array.isArray(r.body.data)) throw new Error(`Paystack: ${String(r.body.message ?? r.status)}`);
+  const pages = Number(object(r.body.meta).pageCount);
+  // Without a count of the pages it can't be known that this is everything: refused, not assumed.
+  if (!Number.isInteger(pages) || pages < 0) throw new Error('Paystack: the list came without its number of pages');
+  return { items: (r.body.data as unknown[]).map(read), pages };
+}
 
 export function realProviders(): PaymentProviders {
   return {
@@ -100,6 +199,16 @@ export function realProviders(): PaymentProviders {
           fees: typeof d.fees === 'number' ? d.fees : null,
           domain: String(d.domain ?? ''),
         };
+      },
+      // subaccount=none: the company's own payouts, not those of anyone it shares payments with.
+      settlements: (secretKey, from, page) => paystackPage(secretKey, '/settlement', { from, subaccount: 'none' }, page, readSettlement),
+      settlementCharges: (secretKey, id, page) => paystackPage(secretKey, `/settlement/${encodeURIComponent(id)}/transactions`, {}, page, readSettled),
+      disputes: (secretKey, from, page) => paystackPage(secretKey, '/dispute', { from }, page, readDispute),
+      async dispute(secretKey, id) {
+        const r = await call(`${PAYSTACK}/dispute/${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${secretKey}` } });
+        if (r.status === 404 || r.status === 400) return null;
+        if (r.status !== 200 || r.body.status !== true || !r.body.data) throw new Error(`Paystack: ${String(r.body.message ?? r.status)}`);
+        return readDispute(r.body.data);
       },
     },
     mpesa: {
@@ -181,6 +290,11 @@ export function demoProviders(publicUrl: string, now: () => Date = () => new Dat
         if (!s) return null;
         return { status: s.paid ? 'success' : 'ongoing', reference, amount: s.amount, currency: 'KES', id: `demo-${reference}`, paidAt: s.paidAt, channel: 'card', fees: Math.round(s.amount * 0.029), domain: 'test' };
       },
+      // The demo pays nothing out and disputes nothing.
+      async settlements() { return { items: [], pages: 1 }; },
+      async settlementCharges() { return { items: [], pages: 1 }; },
+      async disputes() { return { items: [], pages: 1 }; },
+      async dispute() { return null; },
     },
     mpesa: {
       async token() { return 'demo'; },
