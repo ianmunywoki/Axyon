@@ -3870,15 +3870,19 @@ A payout holding a parked payment waited for ever, because the payout looked onl
 
 ### Tests
 
-New: `credits.test.ts` (12), `credit-guards.test.ts` (15, plain SQL as the app's role), `credit-figures.test.ts` (3: a credit that arrives in October, is used in November and part refunded in December, with every page's figure in each month), `credits.race.test.ts` (8, PostgreSQL only), `upgrade-credit.test.ts` (1), one in `inbox-undo.test.ts` for the parked payout, and `packages/web/test/credits.test.ts` (3). After every test in `credits.test.ts`, 2025 is compared with the credits, client by client.
+New: `credits.test.ts` (12), `credit-guards.test.ts` (16, plain SQL as the app's role), `credit-figures.test.ts` (3: a credit that arrives in October, is used in November and part refunded in December, with every page's figure in each month), `credits.race.test.ts` (8, PostgreSQL only), `upgrade-credit.test.ts` (1), one in `inbox-undo.test.ts` for the parked payout, and `packages/web/test/credits.test.ts` (3). After every test in `credits.test.ts`, 2025 is compared with the credits, client by client.
 
 Changed because the rule changed: `ledger-guard` (`refund` now has a rule), and `inbox-guards` (credit made earlier is refused for want of a request, no longer because it isn't built).
 
-@@MUTANTS@@
+**Every new rule in the migration was taken out in turn**: each refusal, each condition of the two ledger rules and of who may sign, each lock: 111 changes, and two pairs. The first round found three rules that nothing tested: that a credit counts for nothing once its payment is decided again; and that a use and its request carry the name of whoever is signed in. Each has its forgery now. One test failed at random in that round and had made 17 results worthless. It is fixed, and those were tried again.
 
-@@LOOKED@@
+38 changes still make no test fail:
+
+- 34 stand behind another rule. The forgery for each was tried with the rule gone, and something else refused it. Most are in the ledger's two rules, which say again what the table's guards say, and where the entry's total and its sides catch the same forgery. With both checks for "more than is left" gone at once, a test fails, for refunds and for uses.
+- 3 are locks that a lock taken a moment earlier makes unneeded: on a use (its request took it), and on taking back a receipt or a share. Tried on PostgreSQL 17. The two locks that matter, on a refund and on a request, each make a race test fail.
+- 1 was not tried: credit used in the same transaction that made it, by a second person. `guard_client_credit_use` refuses it, as it did in 0060.
 
 ### Not verified
 
-- PostgreSQL 17, which production runs. The races ran on 16.
+- **The pages have not been looked at in a browser**, at 1440 or at 390. They build and typecheck. This has to be done before the pull request is merged.
 - No real refund has been paid and recorded.
