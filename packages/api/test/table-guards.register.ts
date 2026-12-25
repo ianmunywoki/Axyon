@@ -165,7 +165,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app memberships':
     'UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #bdbf16b9',
   'axyon_app money_accounts':
-    'INSERT money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · UPDATE (name last_four hint_words opening_date archived_at updated_by updated_at) money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · ROWS HELD #ba6bedcd',
+    'INSERT money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · UPDATE (name last_four hint_words opening_date archived_at updated_by updated_at) money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · ROWS HELD #2eddca3d',
   'axyon_app month_end_steps':
     'INSERT month_end_steps_guard [oneself, reports:edit] · UPDATE (state figures note done_by done_at) month_end_steps_guard [oneself, reports:edit] · DELETE month_end_steps_guard [oneself, reports:edit] · ROWS HELD #ee04016b',
   'axyon_app notices':
@@ -283,7 +283,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_auth recovery_codes':
     'INSERT NOTHING · UPDATE (used_at) NOTHING · DELETE NOTHING · ROWS HELD #94fa3939',
   'axyon_auth sessions':
-    'INSERT NOTHING · UPDATE (last_seen_at revoked_at) NOTHING · ROWS HELD #92bd5dc6',
+    'INSERT NOTHING · UPDATE (last_seen_at revoked_at) NOTHING · ROWS HELD #dd4eb82e',
   'axyon_auth user_audit_log':
     'INSERT NOTHING · ROWS HELD #7a636eb0',
   'axyon_auth user_credentials':
@@ -299,7 +299,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_provisioner memberships':
     'INSERT memberships_guard [oneself, owner, users:delete, users:edit] · UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #69a830b8',
   'axyon_provisioner money_accounts':
-    'INSERT money_accounts_founding [a new company] + money_accounts_hold_money [a new company] + money_accounts_owner [oneself, owner] + money_accounts_rules [a new company] · ROWS HELD #9b15462d',
+    'INSERT money_accounts_founding [a new company] + money_accounts_owner [oneself, owner] + money_accounts_rules [a new company] + money_accounts_to_money [a new company] · ROWS HELD #050d64e2',
   'axyon_provisioner private_deployment':
     'INSERT NOTHING · ROWS OPEN #25035b3e',
   'axyon_provisioner role_permissions':
