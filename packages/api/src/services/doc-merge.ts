@@ -324,6 +324,29 @@ export async function makeDocument(deps: Deps, inCompany: InCompany, input: File
   });
 }
 
+/**
+ * Draw a document Axyon made again, from its frozen words and the pictures as they are now, and say whether it
+ * is the very file that is stored. False when the logo or the drawing has changed since, or when the words
+ * by SQL are not those of the file: then nobody can say what the file shows, and it isn't sent for signature.
+ */
+export async function drawsTheSame(inCompany: InCompany, attachmentId: string): Promise<boolean> {
+  const frozen = await inCompany(async (sql, actor) => {
+    const { rows: [g] } = await sql.query<{ resolved: { drawing: number; doc: DrawnDoc; letterheadId: string | null; logoSha256: string | null } | null; sha: string; has_next: boolean | null }>(
+      `select g.resolved, encode(a.sha256, 'hex') as sha, (select l.next_hash is not null from letterheads l where l.id = (g.resolved ->> 'letterheadId')::uuid) as has_next
+         from generated_documents g join attachments a on a.id = g.attachment_id where g.attachment_id = $1::uuid`, [attachmentId]);
+    if (!g?.resolved || g.resolved.drawing !== DRAWING) return null;
+    const { doc, letterheadId, logoSha256 } = g.resolved;
+    const letterhead = letterheadId && g.has_next !== null
+      ? { first: await letterheadImage(sql, letterheadId, 'first'), next: g.has_next ? await letterheadImage(sql, letterheadId, 'next') : null } : null;
+    const logo = logoSha256 ? await getLogo(sql) : null;
+    if ((letterheadId && !letterhead) || (logoSha256 && (!logo || sha256(logo.data).toString('hex') !== logoSha256))) return null;
+    return { companyId: actor.companyId, doc, pictures: { logo, letterhead }, sha: g.sha };
+  });
+  if (!frozen) return false;
+  const { pdf } = await drawPdf(frozen.companyId, frozen.doc, frozen.pictures);
+  return sha256(pdf).toString('hex') === frozen.sha;
+}
+
 interface MadeRow { id: string; attachment_id: string; template_id: string; template: string; kind: string; version_no: number; unreviewed: boolean }
 const MADE = `select g.id, g.attachment_id, t.id as template_id, t.name as template, t.kind, v.version_no, g.unreviewed
   from generated_documents g join doc_template_versions v on v.id = g.version_id join doc_templates t on t.id = v.template_id`;

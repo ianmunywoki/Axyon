@@ -35,6 +35,12 @@ const WORDS: Record<string, (n: Notice) => NoticeWords> = {
   request_reply_late: (n) => request(n, 'A first reply missed its target'),
   request_late: (n) => request(n, 'A request missed its target'),
   request_unassigned: (n) => request(n, 'A request has nobody yet'),
+  signing_address: () => ({
+    title: 'Check who a document went out to',
+    detail: 'Someone sent it for signature to an address they gave themselves in the last week',
+    verb: 'See documents',
+    path: '/documents',
+  }),
   mail_failed: () => ({
     title: 'An email couldn’t be delivered',
     detail: 'Axyon has stopped trying · the log says why',

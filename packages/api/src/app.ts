@@ -36,6 +36,7 @@ import { registerDeskKnowledgeRoutes } from './routes/desk-knowledge.js';
 import { registerAttachmentRoutes } from './routes/attachments.js';
 import { registerDocumentRoutes } from './routes/document-store.js';
 import { registerTemplateRoutes } from './routes/doc-templates.js';
+import { registerSigningRoutes } from './routes/signing.js';
 import { registerRoleRoutes } from './routes/roles.js';
 import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
 import { registerEtimsRoutes } from './routes/etims.js';
@@ -123,7 +124,9 @@ function personLimit(method: string, route: string | undefined): { family: strin
   if (route.startsWith(`${COMPANY_ROUTE}/arrivals/`)) {
     return { family: method === 'POST' && route.endsWith('/confirm') ? 'ac' : 'ib', limit: INBOX_PER_MINUTE, message: 'That’s a lot of tries in one minute. Wait a minute and try again.' };
   }
-  if (method === 'POST' && (route === `${COMPANY_ROUTE}/made-documents` || route === `${COMPANY_ROUTE}/made-documents/preview`)) {
+  if (method === 'POST' && (route === `${COMPANY_ROUTE}/made-documents` || route === `${COMPANY_ROUTE}/made-documents/preview`
+    // Each draws the document again.
+    || route === `${COMPANY_ROUTE}/signing/plan` || route === `${COMPANY_ROUTE}/signing`)) {
     return { family: 'pdf', limit: DOCUMENTS_PER_MINUTE, message: 'That’s a lot of documents in one minute. Wait a minute and try again.' };
   }
   // Only the company's owner gets further, so a limit on the person is a limit on the company too.
@@ -298,6 +301,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     // The database (0027, 0053) refused what the service let through: a payment that has moved on.
     if (pgCode(err) === 'P0027') {
       return reply.status(409).send({ error: { code: 'NOT_NOW', message: 'That can’t be done with this payment any more. Nothing was changed. Open it again.' } });
+    }
+    // The database refused to let go of a file that people are signing.
+    if (pgCode(err) === 'PSIGN') {
+      return reply.status(409).send({ error: { code: 'OUT_FOR_SIGNATURE', message: 'This file is out for signature, so it stays for now. Call the signing off first.' } });
     }
     // Two people's changes stood in each other's way, and this one was stopped. Nothing of it was kept.
     if (pgCode(err) === '40P01') {
@@ -776,6 +783,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   registerAttachmentRoutes(app, deps, { inCompany, fullSession, rateLimiter });
   registerDocumentRoutes(app, deps, inCompany);
   registerTemplateRoutes(app, deps, inCompany);
+  registerSigningRoutes(app, deps, inCompany);
 
   // ------------------------------------------------------------------ quotes
 

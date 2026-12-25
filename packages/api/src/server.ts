@@ -9,6 +9,7 @@ import { usePasswordThreads } from './security/password-pool.js';
 import { signInLimits, signInThrottle } from './security/throttle.js';
 import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
 import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
+import { describeSigning, signingFromEnv, signingProblems } from './signing-switch.js';
 import { registerStandardJobs } from './jobs.js';
 import { describeWorker, startWorker, workerFromEnv } from './worker.js';
 import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectionsFromEnv, describeDatabaseUrl, memoryWarnings, passwordThreadsFromEnv, schemaState, startupChecksApply, temporaryTableProblems } from './startup.js';
@@ -42,6 +43,9 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectio
  *                       "on" lets clients pay online (Paystack, the M-Pesa prompt). Unset or "off": the public
  *                       pay routes and both webhooks are not served, and provider keys can't be saved.
  *                       Anything else stops start-up (online-payments.ts).
+ *   AXYON_SIGNING       "on" lets documents go out for signature. Unset or "off": nothing can be sent. On a server
+ *                       it can't be on yet: not before every part is built and an advocate has read the words
+ *                       people sign under (signing-switch.ts). Anything else stops start-up.
  *   AXYON_WORKER        "off" stops this process running background jobs (repeating invoice drafts, the sweep of
  *                       open online payments).
  *                       Unset or "on": it runs them; with several API processes, the database lets one run a
@@ -75,12 +79,14 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectio
 // 1. The deployment settings.
 let tenancy: Tenancy;
 let onlinePayments: boolean;
+let signing: boolean;
 let worker: boolean;
 let dbConnections: number;
 let passwordThreads: number;
 try {
   tenancy = tenancyFromEnv(process.env, { requireKind: true });
   onlinePayments = onlinePaymentsFromEnv(process.env);
+  signing = signingFromEnv(process.env);
   worker = workerFromEnv(process.env);
   dbConnections = dbConnectionsFromEnv(process.env);
   passwordThreads = passwordThreadsFromEnv(process.env);
@@ -126,6 +132,7 @@ if (checked) {
     const schema = await schemaState(db);
     problems.push(...schema.problems);
     notes.push(...schema.notes);
+    if (signing && !schema.problems.length) problems.push(...(await signingProblems(db)));
     if (!problems.length) notes.push(`Start-up checks passed: ${describeDatabaseUrl(process.env.DATABASE_URL!)}, schema at ${schema.newest ?? '(none)'}.`);
   } catch (err) {
     problems.push(`Could not check ${describeDatabaseUrl(process.env.DATABASE_URL!)}: ${(err as Error).message}`);
@@ -160,11 +167,13 @@ const deps = defaultDeps(db, box, {
     void app.close().then(() => pool.end()).catch(() => undefined).finally(() => process.exit(1));
   },
   onlinePayments,
+  signing,
 });
 const app = buildApp(deps, { logger: true, ...(trust ? { trustProxy: trust } : {}) });
 // First, which rules are in force; then what the checks found.
 app.log.info(describeTenancy(tenancy));
 app.log.info(describeOnlinePayments(onlinePayments));
+app.log.info(describeSigning(signing));
 app.log.info(describeWorker(worker));
 if (tenancy.ownerEmail && !privateCompany) {
   app.log.info('This private deployment has no company yet. Its owner creates it with npm run provision, on the server at a terminal (docs/DEPLOY.md, step 12).');

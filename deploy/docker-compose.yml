@@ -132,6 +132,9 @@ services:
       # Clients paying online (Paystack, the M-Pesa prompt): off unless deploy/.env says on. While
       # off, the public pay routes and both webhooks are not served and no provider keys can be saved.
       AXYON_ONLINE_PAYMENTS: ${AXYON_ONLINE_PAYMENTS:-off}
+      # Sending documents for signature. The API refuses to start with it on until signing is whole and
+      # an advocate has read its words.
+      AXYON_SIGNING: ${AXYON_SIGNING:-off}
       AXYON_WORKER: ${AXYON_WORKER:-on}
       # Database connections to open at most. Each can hold about 50 MB in postgres, so raise
       # AXYON_POSTGRES_MEMORY with it.
