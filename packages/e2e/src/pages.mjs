@@ -48,6 +48,7 @@ const RECORDS = {
   '/people/payroll/[runId]/payslips/[lineId]': ['payroll:view', (i) => i.run && i.line && [i.run, i.line]],
   '/people/me/payslips/[lineId]': ['people:me', (i) => i.ownLine],
   '/help-desk/[requestId]': ['desk:see', (i) => i.request],
+  '/help-desk/articles/[articleId]': ['desk:view', (i) => i.article],
   '/assets/[assetId]': ['assets:view', (i) => i.asset],
   '/assets/[assetId]/label': ['assets:view', (i) => i.asset],
 };
@@ -114,6 +115,7 @@ export function tabsOf(name, can) {
     People: ['employees', 'leave', 'payroll', 'myRecord'],
     Projects: ['projects', 'tasks', 'timesheet'],
     Assets: ['assets', 'equipment', 'vehicles', 'depreciation', 'assetTax'],
+    'Help desk': ['helpDesk', 'helpArticles', 'savedReplies'],
     Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsPayments', 'settingsEtims', 'settingsEmail', 'settingsDesk'],
   }[name];
   return keys?.filter((k) => open(k, can)).map((k) => PAGES[k].path);
@@ -161,6 +163,8 @@ export async function findIds(owner, sessions, base) {
     order: await goods('/purchase-orders', 'orders'),
     item: await goods('/stock/items', 'items'),
     count: await goods('/stock/counts', 'counts'),
+    // A published one: whoever sees the help desk may open it.
+    article: need((await get(owner, '/desk/articles')).articles.find((a) => a.status === 'published'), 'published help article').id,
   };
   const byRole = {};
   for (const [role, s] of Object.entries(sessions)) {

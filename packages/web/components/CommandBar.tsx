@@ -6,7 +6,7 @@ import {
   SquareKanban, Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
 import { Armchair, CalendarClock, CalendarDays, Car, ClipboardCheck, ClipboardList, Coins, FolderKanban, HandCoins, ListChecks, MapPin, Package, PackageCheck, PackagePlus, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
-import { LifeBuoy, MessageSquarePlus } from 'lucide-react';
+import { BookOpen, BookPlus, LifeBuoy, MessageSquarePlus, MessageSquareQuote } from 'lucide-react';
 import { File as FileGeneric, FileSpreadsheet, Mail, Presentation } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -150,6 +150,8 @@ const GO: CommandDef[] = [
   { title: 'Stock locations', context: 'Stock', icon: MapPin, ...page('stockLocations'), words: ['stores', 'shops', 'warehouse', 'van', 'site', 'stock'] },
   { title: 'Clients', context: 'Everyone you bill', icon: Users, path: '/clients', perm: 'clients:view', words: ['customers', 'contacts'], keys: ['G', 'C'], primary: true },
   { title: 'Help desk', context: 'Clients’ requests', icon: LifeBuoy, ...page('helpDesk'), words: ['requests', 'my requests', 'tickets', 'support', 'issues', 'problems', 'service desk'], primary: true },
+  { title: 'Help articles', context: 'Help desk', icon: BookOpen, ...page('helpArticles'), words: ['knowledge base', 'guides', 'how to', 'faq', 'articles', 'documentation'] },
+  { title: 'Saved replies', context: 'Help desk', icon: MessageSquareQuote, ...page('savedReplies'), words: ['canned replies', 'templates', 'responses', 'snippets', 'macros'] },
   { title: 'People', context: 'Employees', icon: Contact, ...page('employees'), words: ['employees', 'staff', 'hr', 'team', 'records'], primary: true },
   { title: 'Leave', context: 'People', icon: CalendarDays, ...page('leave'), words: ['holiday', 'annual leave', 'sick leave', 'time off', 'absence', 'hr'] },
   { title: 'Payroll', context: 'People', icon: Coins, ...page('payroll'), words: ['pay runs', 'salaries', 'wages', 'paye', 'shif', 'nssf', 'payslips', 'housing levy'] },
@@ -207,6 +209,7 @@ const CREATE: CommandDef[] = [
   { title: 'New item', context: 'Stock', icon: PackagePlus, ...page('newStockItem'), words: ['add item', 'add goods', 'product', 'sku', 'stock'] },
   { title: 'New asset', context: 'Assets', icon: Armchair, ...page('newAsset'), words: ['add asset', 'make this an asset', 'capitalise', 'equipment', 'register'] },
   { title: 'New request', context: 'Help desk', icon: MessageSquarePlus, ...page('newRequest'), words: ['raise a request', 'log a ticket', 'new ticket', 'support', 'report a problem', 'issue'] },
+  { title: 'New help article', context: 'Help desk', icon: BookPlus, ...page('newArticle'), words: ['write an article', 'knowledge base', 'guide', 'how to'] },
   { title: 'New project', context: 'Projects', icon: FolderKanban, path: '/projects/new', perm: 'projects:create', words: ['add project', 'create project', 'job'] },
   { title: 'New employee', context: 'People', icon: UserRoundPlus, ...page('newEmployee'), words: ['add employee', 'hire', 'new staff', 'onboard'] },
   { title: 'New claim', context: 'Expense claims', icon: HandCoins, ...page('claims', '?new=1'), words: ['claim expenses', 'expense claim', 'reimburse', 'receipt'] },
