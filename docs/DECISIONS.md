@@ -3851,6 +3851,8 @@ Three things the wave 1 parts left under "Still to do" (stock, 22 Dec; assets, 1
 
 `stock-asset-gaps.test.ts` (24: each posting line by line, each refusal, permissions, another company, and forgeries by SQL as the app's role), `stock-asset-gaps.race.test.ts` (4, PostgreSQL 17), `upgrade-stock-asset-gaps.test.ts` (1), `goods.test.ts` in the web app (2); six routes in the access matrix. Two existing tests changed because the rule did: what an invoice says of its goods has more in it, and the New asset page no longer needs sight of bills (the bill's own way still does).
 
+`upgrade-inbox.test.ts` and `upgrade-inbox-2.test.ts` issue an invoice with today's API on a database from before 0063. They are lent an empty `invoice_trips` for that one invoice, as the first already was 0059's columns. What they check is unchanged.
+
 Every changed page was opened in a browser at 1440 and 390 wide, with the printed invoice and the client's link.
 
 ### The review of pull request 86, and what closed it
