@@ -4,9 +4,11 @@ import { Armchair, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useMemo, useRef, useState } from 'react';
+import { AssetAdditions } from '@/components/AssetAdditions';
 import { AssetTabs } from '@/components/AssetTabs';
 import { ErrorNote } from '@/components/ErrorNote';
 import { Mark } from '@/components/PeopleTabs';
+import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import { Renewals, renewalPickLabel } from '@/components/viz/Renewals';
 import { PickChip } from '@/components/viz/VizFrame';
@@ -37,7 +39,8 @@ export default function AssetsPage() {
   const { companyId } = useParams<{ companyId: string }>();
   const router = useRouter();
   const base = `/c/${companyId}/assets`;
-  const { data, error, loading } = useApi<AssetList>(`/v1/companies/${companyId}/assets`);
+  const { data, error, loading, reload } = useApi<AssetList>(`/v1/companies/${companyId}/assets`);
+  const { can } = useCompany();
   const [showGone, setShowGone] = useState(false);
   const linked = useLinked();
   const { hover, setHover, setPick } = linked;
@@ -64,8 +67,7 @@ export default function AssetsPage() {
       <div className="row-between">
         <h1 className="title">Assets</h1>
         <div className="row" style={{ gap: 8 }}>
-          {data?.can.addOpening && <Link className="btn" href={`${base}/new?opening=1`}>Add one from before Axyon</Link>}
-          {data?.can.add && <Link className="btn btn-primary" href={`${base}/new`}><Plus size={18} aria-hidden /> New asset</Link>}
+          {can('assets:create') && <Link className="btn btn-primary" href={`${base}/new`}><Plus size={18} aria-hidden /> New asset</Link>}
         </div>
       </div>
       <p className="lead">
@@ -79,6 +81,7 @@ export default function AssetsPage() {
       {data && data.disposalsWaiting > 0 && (
         <p className="note note-warning" role="note">{data.disposalsWaiting === 1 ? 'A disposal is' : `${data.disposalsWaiting} disposals are`} waiting for your approval. Open the asset marked “Disposal waiting”.</p>
       )}
+      <AssetAdditions companyId={companyId} onDone={reload} />
       {data && data.toRegister.length > 0 && (
         <section className="card asset-section" aria-labelledby="reg-h">
           <h2 className="heading" id="reg-h" style={{ fontSize: 15 }}>Bought and not yet in the register</h2>
@@ -112,7 +115,7 @@ export default function AssetsPage() {
         <div className="card empty">
           <Armchair size={24} aria-hidden className="muted" />
           <p className="heading">No assets yet</p>
-          <p className="muted">Record the bill for a laptop, a desk or a vehicle, then choose “Make this an asset” on its line. Axyon depreciates it each month and keeps track of who holds it.</p>
+          <p className="muted">Record the bill for a laptop, a desk or a vehicle, then choose “Make this an asset” on its line. No bill? Choose “New asset”. Axyon depreciates it each month and keeps track of who holds it.</p>
         </div>
       ) : (
         <div className="table-wrap">

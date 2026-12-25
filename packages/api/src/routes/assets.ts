@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
+import { decideAddition, listAdditions, requestAddition, withdrawAddition } from '../services/asset-additions.js';
 import {
   billLineForAsset, createAssetFromBill, createCategory, createOpeningAsset, decideDisposal, depreciationOverview, getAsset, listAssets, listCategories,
   requestDisposal, runDepreciation, taxView, undoDepreciationRun, updateAsset, updateCategory, withdrawDisposal,
@@ -34,6 +35,12 @@ export function registerAssetRoutes(app: FastifyInstance, deps: Deps, inCompany:
     inCompany(req, (sql, actor) => billLineForAsset(sql, actor, param(req, 'billId'), Number(param(req, 'line')))));
   app.post(`${base}/assets`, async (req, reply) => created(reply, await inCompany(req, (sql, actor) => createAssetFromBill(sql, deps, actor, body(req)))));
   app.post(`${base}/assets/opening`, async (req, reply) => created(reply, await inCompany(req, (sql, actor) => createOpeningAsset(sql, deps, actor, body(req)))));
+
+  // With no bill: the owners brought it in, or it was paid for straight from a money account.
+  app.get(`${base}/assets/additions`, async (req) => inCompany(req, (sql, actor) => listAdditions(sql, actor)));
+  app.post(`${base}/assets/additions`, async (req, reply) => created(reply, await inCompany(req, (sql, actor) => requestAddition(sql, deps, actor, body(req)))));
+  app.post(`${base}/assets/additions/:additionId/decision`, async (req) => inCompany(req, (sql, actor) => decideAddition(sql, deps, actor, param(req, 'additionId'), body(req))));
+  app.post(`${base}/assets/additions/:additionId/withdraw`, async (req) => inCompany(req, (sql, actor) => withdrawAddition(sql, actor, param(req, 'additionId'))));
 
   // ------------------------------------------------------------ depreciation
   app.get(`${base}/assets/depreciation`, async (req) => inCompany(req, (sql, actor) => depreciationOverview(sql, deps, actor)));

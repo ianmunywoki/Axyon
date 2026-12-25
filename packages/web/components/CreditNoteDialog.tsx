@@ -7,6 +7,7 @@ import { api, ApiError, type CreditNoteDetail, type InvoiceDetail } from '@/lib/
 import { CREDIT_REASONS } from '@/lib/etims';
 import { formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { ErrorNote } from './ErrorNote';
+import '@/app/goods.css';
 
 /**
  * Correct an issued invoice with a credit note: all of what is still owed, or amounts against
@@ -23,8 +24,15 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
   const [mode, setMode] = useState<'full' | 'lines'>('full');
   const [amounts, setAmounts] = useState<string[]>(() => invoice.lines.map(() => ''));
   // Goods coming back into stock, by item: only what this invoice took out and has not had back.
-  const goods = (invoice.goods ?? []).filter((g) => g.sold - g.returned > 0);
+  // One row for an item at the place it left from, where it goes back to.
+  const goods = (invoice.goods ?? []).flatMap((g) => g.places.map((p) => ({
+    key: `${g.itemId}.${p.locationId}`, itemId: g.itemId, name: g.name, unit: g.unit, locationId: p.locationId, place: p.name, left: Math.round((p.sold - p.returned) * 1000) / 1000,
+    serials: p.serials.filter((s) => !s.returned).map((s) => s.serial),
+  }))).filter((g) => g.left > 0);
   const [back, setBack] = useState<Record<string, string>>({});
+  const [backSerials, setBackSerials] = useState<string[]>([]);
+  const serialKey = (itemId: string, serial: string) => `${itemId}.${serial}`;
+  const mileage = (invoice.mileage ?? []).some((m) => !m.freed);
   const [reason, setReason] = useState('');
   const [date, setDate] = useState(todayIso());
   const [error, setError] = useState<string | null>(null);
@@ -72,13 +80,25 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
     e.preventDefault();
     if (reason.trim().length < 3) return setError('Say why the invoice is being credited. It is printed on the credit note.');
     if (viaEtims && !etimsReason) return setError('Choose KRA’s reason for the credit note. It goes to eTIMS with it.');
-    const returns: { line: number; quantity: number }[] = [];
+    const returns: { line: number; quantity: number; serials?: string[] }[] = [];
     for (const g of goods) {
-      const text = (back[g.itemId] ?? '').trim();
+      // The line it was sold on: by its serial number, or its place. Invoices from before lines kept them match by item.
+      const at = (l: InvoiceDetail['lines'][number]) => l.itemId === g.itemId && (!l.locationId || l.locationId === g.locationId);
+      if (g.serials.length > 0) {
+        const chosen = g.serials.filter((s) => backSerials.includes(serialKey(g.itemId, s)));
+        const byLine = new Map<number, string[]>();
+        for (const s of chosen) {
+          const line = invoice.lines.findIndex((l) => at(l) && (!l.serials || l.serials.includes(s)));
+          byLine.set(line, [...(byLine.get(line) ?? []), s]);
+        }
+        for (const [line, serials] of byLine) returns.push({ line, quantity: serials.length, serials });
+        continue;
+      }
+      const text = (back[g.key] ?? '').trim();
       if (!text) continue;
       const q = Number(text.replace(/,/g, ''));
-      if (!Number.isFinite(q) || q <= 0 || q > g.sold - g.returned) return setError(`${g.name}: between 0 and ${g.sold - g.returned} can come back.`);
-      returns.push({ line: invoice.lines.findIndex((l) => l.itemId === g.itemId), quantity: q });
+      if (!Number.isFinite(q) || q <= 0 || q > g.left) return setError(`${g.name}: between 0 and ${g.left} can come back.`);
+      returns.push({ line: invoice.lines.findIndex(at), quantity: q });
     }
     if (!effect.ok) return setError(mode === 'lines' ? 'Enter amounts before VAT, no more than each line and in total no more than what is owed.' : 'Nothing is owed on this invoice.');
     setBusy(true);
@@ -124,16 +144,38 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
         )}
         {goods.length > 0 && (
           <div className="stack" style={{ gap: 8 }}>
-            <p className="small muted">Are goods coming back? Enter how many to put back into stock. Leave empty if none are (a price allowance, say).</p>
-            {goods.map((g) => (
-              <div key={g.itemId} className="row" style={{ gap: 12 }}>
-                <span style={{ flex: 1, minWidth: 0, fontSize: 13 }}>{g.name}<span className="small muted figure" style={{ display: 'block' }}>Up to {g.sold - g.returned}{g.unit ? ` ${g.unit}` : ''}</span></span>
-                <input className="input mono num" style={{ width: 150 }} inputMode="decimal" placeholder="0" aria-label={`${g.name} coming back into stock`}
-                  value={back[g.itemId] ?? ''} onChange={(e) => setBack((b) => ({ ...b, [g.itemId]: e.target.value }))} />
+            <div className="row-between" style={{ gap: 12, alignItems: 'flex-start' }}>
+              <p className="small muted" style={{ margin: 0 }}>Are goods coming back? Say how many, or which ones: they go back to where they left. Leave empty if none are (a price allowance, say).</p>
+              <button type="button" className="link-btn small" style={{ flex: 'none' }} onClick={() => {
+                setBack(Object.fromEntries(goods.map((g) => [g.key, String(g.left)])));
+                setBackSerials(goods.flatMap((g) => g.serials.map((s) => serialKey(g.itemId, s))));
+              }}>All came back</button>
+            </div>
+            {goods.map((g) => g.serials.length > 0 ? (
+              <fieldset key={g.key} className="serials">
+                <legend style={{ fontSize: 13 }}>{g.name}, to {g.place}</legend>
+                <div className="serial-list">
+                  {g.serials.map((s) => {
+                    const k = serialKey(g.itemId, s);
+                    return (
+                      <label key={s} className="serial" data-on={backSerials.includes(k) || undefined}>
+                        <input type="checkbox" checked={backSerials.includes(k)} onChange={() => setBackSerials((all) => (all.includes(k) ? all.filter((x) => x !== k) : [...all, k]))} />
+                        <span className="mono">{s}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            ) : (
+              <div key={g.key} className="row" style={{ gap: 12 }}>
+                <span style={{ flex: 1, minWidth: 0, fontSize: 13 }}>{g.name}<span className="small muted figure" style={{ display: 'block' }}>Up to {g.left}{g.unit ? ` ${g.unit}` : ''}, to {g.place}</span></span>
+                <input className="input mono num" style={{ width: 150 }} inputMode="decimal" placeholder="0" aria-label={`${g.name} coming back to ${g.place}`}
+                  value={back[g.key] ?? ''} onChange={(e) => setBack((b) => ({ ...b, [g.key]: e.target.value }))} />
               </div>
             ))}
           </div>
         )}
+        {mileage && <p className="small muted">Mileage credited in full can go on another invoice.</p>}
         <div className="grid-2">
           <label className="field">
             <span className="label">Reason, printed on the credit note</span>
