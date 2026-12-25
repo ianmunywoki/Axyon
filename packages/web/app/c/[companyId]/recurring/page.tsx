@@ -75,7 +75,7 @@ export default function RecurringPage() {
         {ready.length > 0 && (
           <ul className="plain-list">
             {ready.map((d) => (
-              <li key={d.id}>
+              <li key={d.id} className="with-actions">
                 <span className="mark" data-state="waiting" aria-hidden><FileText size={12} /></span>
                 <div className="grow">
                   <b>{d.client}</b>

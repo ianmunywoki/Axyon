@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeRaceDb, RACE_PG_URL, type RaceDb } from './race-kit.js';
+import { clientAddress } from '../src/security/client-address.js';
 import { signUp } from '../src/services/onboarding.js';
 
 // Two people at the same moment, by SQL as the app's own role, on real PostgreSQL (migration 0057;
@@ -12,7 +13,7 @@ describe.skipIf(!RACE_PG_URL)('inviting while the inviter is being removed', () 
   let company: string; let owner: string; let sender: string; let role: string;
   beforeAll(async () => {
     db = await makeRaceDb();
-    const made = await signUp(db.deps, { companyName: 'Race', plan: 'business', ownerName: 'Ian', email: 'ian@race.example', password: 'Nairobi rains in November' } as never);
+    const made = await signUp(db.deps, { companyName: 'Race', plan: 'business', ownerName: 'Ian', email: 'ian@race.example', password: 'Nairobi rains in November' } as never, clientAddress(undefined));
     company = made.companyId; owner = made.userId;
     role = (await db.pool.query(`select id from roles where company_id = $1 and name = 'Employee'`, [company])).rows[0].id;
   }, 120_000);

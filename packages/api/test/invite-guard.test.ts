@@ -241,6 +241,14 @@ describe('the security review of pull request 78', () => {
     expect((await A.c.req('DELETE', `${A.base}/team/members/${B.userId}`)).status).toBe(200);
   });
 
+  it('L3: wrong passwords are counted for the address, however many dots end it', async () => {
+    const c = new (B.c.constructor as new (a: unknown) => typeof B.c)(kit.app);
+    const wrong = async (dots: number) => (await c.post('/v1/auth/login', { email: `counted@guard.example${'.'.repeat(dots)}`, password: 'Not the password 1!' })).status;
+    const said: number[] = [];
+    for (const dots of [0, 1, 0, 1, 0, 1]) said.push(await wrong(dots));
+    expect(said).toEqual([401, 401, 401, 401, 401, 429]);
+  });
+
   it('L3: accounts that already differ by that dot both sign in, and an invitation is for the one spelled like it', async () => {
     const New = B.c.constructor as new (a: unknown) => typeof B.c;
     const real = await member(kit, B.companyId, 'twin@guard.example', 'Viewer');

@@ -19,7 +19,7 @@ import '@/app/viz-money.css';
 
 type Read = { title: React.ReactNode; detail?: React.ReactNode; action?: ReadoutAction | null };
 
-const kes = (c: number) => `KES ${wholeKes(c)}`;
+const kes = (c: number) => `KES\u00a0${wholeKes(c)}`;
 const LANE_WORDS: Record<Lane, string> = { submitted: 'To approve', approved: 'To pay' };
 
 /** The kinds of pick the Waiting Line makes: one claim, or a lane. */

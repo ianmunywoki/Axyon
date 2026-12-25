@@ -1,11 +1,18 @@
 /** Money in the interface: cents in, "KES 47,650.00" out, and back again from what people type. */
 
-export function formatMoney(cents: number, currency = 'KES'): string {
-  const sign = cents < 0 ? '−' : '';
+/** The figure alone, for where the currency is written beside it in its own style: "47,650.00". */
+export function moneyDigits(cents: number): string {
   const abs = Math.abs(cents);
-  const whole = Math.floor(abs / 100).toLocaleString('en-KE');
-  const fraction = String(abs % 100).padStart(2, '0');
-  return `${sign}${currency} ${whole}.${fraction}`;
+  return `${cents < 0 ? '−' : ''}${Math.floor(abs / 100).toLocaleString('en-KE')}.${String(abs % 100).padStart(2, '0')}`;
+}
+
+/**
+ * The space between the currency and the figure is one that never breaks across lines: an amount is
+ * read as one thing. Wherever "KES" is written by hand it takes the same space (\u00a0, or &nbsp; in
+ * a page's text); money.test.ts looks for any that doesn't.
+ */
+export function formatMoney(cents: number, currency = 'KES'): string {
+  return `${cents < 0 ? '−' : ''}${currency}\u00a0${moneyDigits(Math.abs(cents))}`;
 }
 
 /**

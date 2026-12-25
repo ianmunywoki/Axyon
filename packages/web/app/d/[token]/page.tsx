@@ -7,7 +7,7 @@ import { InvoiceDocument, type DocData } from '@/components/InvoiceDocument';
 import { PayPanel } from '@/components/PayPanel';
 import { api, ApiError, type CompanyDetails, type Look, type PublicDoc } from '@/lib/api';
 import { initials } from '@/lib/brand';
-import { formatDate, formatMoney } from '@/lib/money';
+import { formatDate, formatMoney, moneyDigits } from '@/lib/money';
 
 const TYPE = { invoice: 'Invoice', quote: 'Quotation', credit_note: 'Credit note' } as const;
 const stampTime = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' }) + ' EAT';
@@ -118,7 +118,7 @@ export default function PublicDocumentPage() {
       <main className="public-main">
         <section className="public-summary no-print" aria-label="Summary">
           <div className="small muted">{TYPE[doc.type]} <span className="mono">{doc.number}</span>{doc.client ? <> · for {doc.client.name}</> : null}</div>
-          <div className="public-total figure"><span className="cur">KES</span>{formatMoney(doc.type === 'invoice' ? balance : doc.gross).replace('KES ', '')}</div>
+          <div className="public-total figure"><span className="cur">KES</span>{moneyDigits(doc.type === 'invoice' ? balance : doc.gross)}</div>
           <div className="small" style={{ color: 'var(--ink-soft)' }}>
             {doc.type === 'invoice' && (balance <= 0 ? 'Paid in full. Thank you.' : `${paid > 0 || credited > 0 ? 'Balance due' : 'Due'} ${formatDate(doc.dueDate)}`)}
             {doc.type === 'quote' && (doc.status === 'open' ? (quoteOpen ? `Valid until ${formatDate(doc.expiryDate ?? doc.dueDate)}` : `Expired ${formatDate(doc.expiryDate ?? doc.dueDate)}`) : null)}

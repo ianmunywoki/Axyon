@@ -62,8 +62,8 @@ export async function setUp(set) {
 }
 
 /**
- * Clients and a few older invoices, as the owner. The seed only tops up a named company, and it
- * stops with an error when that company has no clients yet, so they come first.
+ * Clients and a few older invoices, as the owner. The seed only tops up a named company, and
+ * leaves out what needs clients (deals, projects, repeating invoices) while it has none, so they come first.
  */
 async function addClients(own, companyId) {
   const base = `/v1/companies/${companyId}`;

@@ -1,6 +1,8 @@
 import type { Database } from './db.js';
 import { loadMigrations, planMigrations, planProblems, readApplied, type MigrationFile, type Queryable } from './migrator.js';
 import { clientAddress, parseTrustProxy, type TrustProxy } from './security/client-address.js';
+import { DEFAULT_PASSWORD_THREADS } from './security/password-pool.js';
+import { ConfigError } from './tenancy.js';
 
 /**
  * Checks the API runs before it listens (server.ts) everywhere except development and tests. Each
@@ -17,6 +19,69 @@ export const API_ROLES = ['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon
  */
 export function startupChecksApply(env: NodeJS.ProcessEnv): boolean {
   return !['development', 'test'].includes(env.NODE_ENV ?? '');
+}
+
+/** Database connections the API opens at most, unless AXYON_DB_CONNECTIONS says otherwise (docs/DEPLOY.md, "Memory"). */
+export const DEFAULT_DB_CONNECTIONS = 10;
+
+/**
+ * AXYON_DB_CONNECTIONS: a whole number from 2 to 50. Unset or blank: ten. Anything else stops start-up,
+ * so a typo never leaves the API with one connection, or with more than the database has memory for.
+ */
+export function dbConnectionsFromEnv(env: Record<string, string | undefined>): number {
+  const raw = env.AXYON_DB_CONNECTIONS?.trim();
+  if (!raw) return DEFAULT_DB_CONNECTIONS;
+  if (/^\d{1,2}$/.test(raw) && Number(raw) >= 2 && Number(raw) <= 50) return Number(raw);
+  throw new ConfigError('AXYON_DB_CONNECTIONS must be a whole number from 2 to 50 (or left unset, which is 10).');
+}
+
+/**
+ * AXYON_PASSWORD_THREADS: how many password checks run at once, 1 to 8. Unset or blank: two. Each takes
+ * 128 MB while it runs, and more of them than processors only slows each one down.
+ */
+export function passwordThreadsFromEnv(env: Record<string, string | undefined>): number {
+  const raw = env.AXYON_PASSWORD_THREADS?.trim();
+  if (!raw) return DEFAULT_PASSWORD_THREADS;
+  if (/^[1-8]$/.test(raw)) return Number(raw);
+  throw new ConfigError('AXYON_PASSWORD_THREADS must be a whole number from 1 to 8 (or left unset, which is 2).');
+}
+
+/** The sums of docs/DEPLOY.md, "Memory", in MB. deploy-memory.test.ts holds the guide and the compose file to them. */
+export const MEMORY = {
+  /** A password thread at work: scrypt’s 128, and about 12 for the thread itself (measured). */
+  passwordThread: 140,
+  /** Node itself, its health check (a second Node), and /tmp, which is held in memory. */
+  apiRest: 120 + 45 + 16,
+  dbConnection: 50,
+  /** Shared buffers, three autovacuum workers, the backup and the server's own processes, and /dev/shm. */
+  postgresRest: 128 + 3 * 64 + 100 + 64,
+};
+
+const megabytes = (value: string | undefined): number | null => {
+  const m = /^(\d+)([mg])b?$/i.exec(value?.trim() ?? '');
+  return m ? Number(m[1]) * (m[2]!.toLowerCase() === 'g' ? 1024 : 1) : null;
+};
+
+/**
+ * Settings that must move together and don't add up: a container that would pass its own ceiling when
+ * busy, and be stopped for it. Warnings, not refusals: the sums are worst cases. `ceilingMb` is this
+ * container's own ceiling as Linux gives it, or null when there is none.
+ */
+export function memoryWarnings(env: Record<string, string | undefined>, ceilingMb: number | null): string[] {
+  const warnings: string[] = [];
+  const heap = Number(/--max-old-space-size=(\d+)/.exec(env.NODE_OPTIONS ?? '')?.[1] ?? NaN);
+  const threads = passwordThreadsFromEnv(env);
+  const api = heap + threads * MEMORY.passwordThread + MEMORY.apiRest;
+  if (ceilingMb !== null && api > ceilingMb) {
+    warnings.push(`This container may use ${ceilingMb} MB, but its settings can need ${api} (AXYON_API_HEAP_MB ${heap}, ${threads} password threads). Raise AXYON_API_MEMORY or lower the others.`);
+  }
+  const postgres = megabytes(env.AXYON_POSTGRES_MEMORY);
+  const connections = dbConnectionsFromEnv(env);
+  const needed = connections * MEMORY.dbConnection + MEMORY.postgresRest;
+  if (postgres !== null && needed > postgres) {
+    warnings.push(`The database may use ${postgres} MB, but ${connections} connections can need ${needed}. Raise AXYON_POSTGRES_MEMORY or lower AXYON_DB_CONNECTIONS.`);
+  }
+  return warnings;
 }
 
 /** The exact value that accepts a trust setting letting a client name its own address. */

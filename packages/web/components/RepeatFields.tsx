@@ -1,6 +1,7 @@
 'use client';
 
 import { Repeat as RepeatIcon } from 'lucide-react';
+import '@/app/recurring-month-end.css';
 
 /** How a repeating invoice repeats, as the editor holds it. */
 export interface Repeat {
