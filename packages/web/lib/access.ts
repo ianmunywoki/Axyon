@@ -88,8 +88,8 @@ export const PAGES = {
   settingsCurrencies: { path: '/settings/currencies', perm: (can) => can('invoices:view') || can('payments:view') || can('banking:view') || can('journals:view') },
   etimsQueue: { path: '/invoices/etims', perm: 'invoices:view' },
   assets: { path: '/assets', perm: 'assets:view' },
-  // Making an asset starts from a bill line, so it needs sight of bills as well.
-  newAsset: { path: '/assets/new', perm: (can) => can('assets:create') && can('bills:view') },
+  // From a bill's line (which needs sight of bills too), or with no bill.
+  newAsset: { path: '/assets/new', perm: 'assets:create' },
   equipment: { path: '/assets/equipment', perm: 'assets:view' },
   vehicles: { path: '/assets/vehicles', perm: 'assets:view' },
   depreciation: { path: '/assets/depreciation', perm: 'assets:view' },
@@ -251,7 +251,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   journals: { area: 'Journals', actions: { view: 'See journals', create: 'Post journals', approve: 'Approve a journal someone else posted, and correct exchange rates' } },
   settings: { area: 'Company settings', actions: { edit: 'Change company details, and bring in data' } },
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
-  assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal someone else asked for' } },
+  assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal, or an asset with no bill, that someone else asked for' } },
   controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
   banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts, by name and last four digits', create: 'Import bank and M-Pesa statements', edit: 'Say how a bank’s file is read, and withdraw a statement', approve: 'Approve a Paystack payout someone else recorded, and settle one that doesn’t agree' } },
   payouts: { area: 'Paystack payouts', actions: { create: 'Record a Paystack payout by hand, for someone else to approve' } },
