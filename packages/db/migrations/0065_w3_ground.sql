@@ -3,11 +3,12 @@
 --
 --   * axyon_rules: a database role for automation's rules. It is made here with NOTHING: no table, no
 --     function that writes. 0066 gives it the little a rule needs. In this role every question a guard
---     asks about a person's rights (app_can, the owner, the brand's keeper) is answered no.
+--     asks about a person's rights (app_can, the owner, the brand's keeper) is answered no. (app_can reads
+--     two tables, which 0066 lets the role read; asked by the role itself before that, it is an error.)
 --   * app_can() in its last form for wave 3. It counts a grant only while the membership has not
 --     expired, and for an AI agent only `view`. Every condition it had stays, joined by "and": it can
 --     answer no where it said yes, never the other way round. The same for the questions beside it.
---   * memberships.is_agent: a copy of users.is_agent, kept by the database, so app_can() reads one table less.
+--   * memberships.is_agent: a copy of users.is_agent, held to it by a key, so app_can() reads one table less.
 --   * memberships.expires_at: empty for everyone, and nobody can set it yet (part TB-3 will).
 --   * Four lists ask app_can() once and no longer once a row: same answer, sooner.
 --   * audit_log.via_kind and via_id: what acted, beside whose name it acted in. Stamped by the
@@ -101,6 +102,10 @@ alter table memberships add column is_agent boolean not null default false;
 alter table memberships no force row level security;
 alter table users no force row level security;
 update memberships m set is_agent = true from users u where u.id = m.user_id and u.is_agent;
+-- The copy can't differ, whoever writes either of the two: a key holds it, and carries a change across. (A
+-- trigger did at first. As the schema's owner, who sees no membership, it changed nothing and said nothing.)
+alter table users add constraint users_id_agent_key unique (id, is_agent);
+alter table memberships add constraint memberships_agent_copy foreign key (user_id, is_agent) references users (id, is_agent) on update cascade;
 alter table memberships force row level security;
 alter table users force row level security;
 
@@ -130,17 +135,6 @@ end $$;
 
 create trigger memberships_ground before insert or update on memberships
   for each row execute function guard_membership_ground();
-
-/** No role may change users.is_agent. Were the schema's owner to, the copies follow. */
-create or replace function follow_agent() returns trigger
-language plpgsql set search_path = public, pg_temp as $$
-begin
-  update memberships set is_agent = new.is_agent where user_id = new.id;
-  return null;
-end $$;
-
-create trigger users_agent_followed after update of is_agent on users
-  for each row when (old.is_agent is distinct from new.is_agent) execute function follow_agent();
 
 -- ------------------------------------------------------------------ what the guards ask
 --
@@ -177,23 +171,36 @@ language sql stable set search_path = public, pg_temp as $$
   select app_can(p_module, p_action)
 $$;
 
-/** The person signed in registered this company. A rule they wrote is not them, and an agent never is. */
+/**
+ * The person signed in registered this company, and is still in it. A rule they wrote is not them, and an
+ * agent never is. (The rules role is answered before anything is read: it may not read companies, and an
+ * error would be taken for a right its author lost.)
+ */
 create or replace function app_is_company_owner() returns boolean
-language sql stable as $$
-  select not public.app_in_rules_role()
-     and exists (select 1 from public.companies c where c.id = public.app_company_id() and c.owner_user_id = public.app_user_id())
-     and not exists (select 1 from public.users u where u.id = public.app_user_id() and u.is_agent)
-$$;
+language plpgsql stable as $$
+begin
+  if public.app_in_rules_role() then
+    return false;
+  end if;
+  return exists (select 1 from public.companies c where c.id = public.app_company_id() and c.owner_user_id = public.app_user_id())
+     and exists (select 1 from public.memberships m where m.company_id = public.app_company_id() and m.user_id = public.app_user_id() and m.status = 'active'
+                    and (m.expires_at is null or m.expires_at > now()) and not m.is_agent)
+     and not exists (select 1 from public.users u where u.id = public.app_user_id() and u.is_agent);
+end $$;
 
 create or replace function app_is_brand_keeper(company uuid) returns boolean
-language sql stable as $$
-  select not public.app_in_rules_role() and exists (
+language plpgsql stable as $$
+begin
+  if public.app_in_rules_role() then
+    return false;
+  end if;
+  return exists (
     select 1 from public.companies c
       join public.memberships m on m.company_id = c.id and m.user_id = public.app_user_id() and m.status = 'active'
        and (m.expires_at is null or m.expires_at > now()) and not m.is_agent
      where c.id = company and public.app_user_id() in (c.owner_user_id, c.brand_manager_id)
-  )
-$$;
+  );
+end $$;
 
 /** The person signed in is an active member of this company. (True in the rules role too: a rule's audit line is in its author's name.) */
 create or replace function app_is_member() returns boolean
