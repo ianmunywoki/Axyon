@@ -3826,7 +3826,7 @@ Three things the wave 1 parts left under "Still to do" (stock, 22 Dec; assets, 1
 - The invoice form offers the client's billable trips not billed yet: one line for each vehicle, project and rate. The kilometres and the rate are the trips' own, whatever the request says; the words, VAT and revenue type can be changed.
 - `invoice_trips` ties each trip to its line. **One live invoice line a trip** is a unique index. The database also holds that the trip is billable, on a project of the invoice's client, and that the line is the sum of its trips.
 - **Freed when the line has been credited in full**, by one credit note or several, or when the whole invoice is. Part of a line credited frees nothing. The row stays, with the credit note that freed it.
-- It takes `invoices:create` and `assets:view`. The Accountant and the Owner have both. **Billing does not see vehicles, so it is not offered trips**: nobody was given anything new to read.
+- It takes `invoices:create` and `assets:view`. The Accountant and the Owner have both. **Billing does not see vehicles, so it is not offered trips**, and a request from Billing that names one is refused before anything is read. By SQL, Billing can read `invoice_trips` (a trip's id, kilometres and amount), which says no more than the invoice does; the trip itself stays closed to it.
 - The asset's page says which invoice each trip is on; Vehicles says how much waits to be billed.
 - Posted as part of the invoice's own entry (Time and materials, 4020, unless changed).
 
@@ -3849,9 +3849,21 @@ Three things the wave 1 parts left under "Still to do" (stock, 22 Dec; assets, 1
 
 ### Tests
 
-`stock-asset-gaps.test.ts` (21: each posting line by line, each refusal, permissions, another company, and forgeries by SQL as the app's role), `stock-asset-gaps.race.test.ts` (4, PostgreSQL 16), `upgrade-stock-asset-gaps.test.ts` (1), `goods.test.ts` in the web app (2); six routes in the access matrix. Two existing tests changed because the rule did: what an invoice says of its goods has more in it, and the New asset page no longer needs sight of bills (the bill's own way still does).
+`stock-asset-gaps.test.ts` (24: each posting line by line, each refusal, permissions, another company, and forgeries by SQL as the app's role), `stock-asset-gaps.race.test.ts` (4, PostgreSQL 17), `upgrade-stock-asset-gaps.test.ts` (1), `goods.test.ts` in the web app (2); six routes in the access matrix. Two existing tests changed because the rule did: what an invoice says of its goods has more in it, and the New asset page no longer needs sight of bills (the bill's own way still does).
 
 Every changed page was opened in a browser at 1440 and 390 wide, with the printed invoice and the client's link.
+
+### The review of pull request 86, and what closed it
+
+Fable read `6f71459`: one High, three Medium, six Low. Each one closed has a forged test, as the app's role.
+
+- **H1. A credit note's lines could say anything.** They could name more on a line than it was charged, and so free trips that had not been credited. Now, in the database, each line names a line of its invoice, the lines add up to what the credit note credits, and no line has more back than it charged (`guard_credit_note_lines`). A credit note with no lines at all still stands, and credits no line.
+- **M1. Approving an asset was refused to people who may only approve.** 0058 asked `assets:create` of whoever writes `asset.added`. `activity_event_allowed` is re-created whole, so that `assets:approve` will do as well.
+- **M2. The asset registered could differ from the one approved.** Name, tag (where one was asked for), condition, serial number, location, warranty, insurance and notes are now compared too.
+- **M3. The words printed under a line could differ from what was sold.** The place's name and the printed words must be the line's own, on invoices and credit notes (`goods_detail_agrees`).
+- **L1.** An asset can't go into the books on a day still to come, by Kenya's date. **L2.** A refusal needs its reason, in the database as well. **L3.** The small-items limit is checked again at approval. **L4.** A line with trips asks for `assets:view` before anything is read.
+- **L5 is left as it is**: Billing can read `invoice_trips` by SQL. Crediting an invoice reads that table with the person's own rights, so closing it would stop Billing crediting mileage, to hide what the invoice already says.
+- **L6 is under Still to do.**
 
 ### For Ian
 
@@ -3868,11 +3880,12 @@ Every changed page was opened in a browser at 1440 and 390 wide, with the printe
 
 ### Not verified
 
-- PostgreSQL 17 (16 locally), and KRA: nothing about what goes to eTIMS changed.
-- No independent review yet. It touches postings and guards, so it gets one before merge.
+- KRA: nothing about what goes to eTIMS changed.
+- The commit that closed the review has not been reviewed itself. It is before merge (DELIVERY, section 5).
 
 ### Still to do
 
+- **An asset paid straight from a bank or M-Pesa account has no payment record** (L6), only its journal entry. Statement matching has nothing to match that line to. For the bank matching parts (0068 and on).
 - **Rollback needs one step.** The code from before this part doesn't write the place on a line, so it can't sell stocked goods while `stock_movements_with_lines` is there. See the pull request.
 - An asset paid for out of a petty cash box: the box has its vouchers, and they book to expenses.
 - An asset owed to a director (Cr 2400).
