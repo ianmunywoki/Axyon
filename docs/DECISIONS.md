@@ -3931,7 +3931,8 @@ The owner's "reopen with no date", reopening held by the database (`0029a`), the
 | Sign-in counts kept over a restart (memory, L4); request limits shared between processes | Needed before a second company or a second API process, not before RADD's own |
 | How long the outbox keeps addresses; a list of files whose date has passed; clearing old bytes | Each needs a period, from Ian or the adviser on data protection |
 | Paystack's fee in the cash flow report; undoing a payout that never came; "last ran" for each job | Online payments are off for Gate 1. They change figures or add a page, and go with the payments parts |
-| Paying bills, salaries and claims from a second account; refunds and payouts; matching; hint words | Being built: `credit-refunds`, `bank-matching`, or theirs next |
+| Refunds against payouts; matching; hint words | Being built: `credit-refunds`, `bank-matching` |
+| Paying bills, salaries and claims from a second account | Not small: every form that pays, and the ledger's rules for each. A journal between the two accounts does it until then |
 | Words for goods companies ("Cost of delivering services"), the stretched top bar on a phone, "busy" trying again by itself | How the app looks and reads after sign-in, and at it: Ian directs that himself |
 | A printed invoice with some 300 serial numbers on one line; correcting a fuel or trip entry; a limit on the number of articles | Not needed to go live |
 | The payroll, tax and FX questions | For the accountant |
@@ -3948,6 +3949,7 @@ The owner's "reopen with no date", reopening held by the database (`0029a`), the
 ### Not verified
 
 - The Act says "working days" for annual leave. That public holidays are not among them is common practice, and was not checked against a source here.
+- The three changed pages (Journals, New journal, Company look) were type-checked and built, not opened in a browser.
 - No review yet.
 
 ### Still to do
