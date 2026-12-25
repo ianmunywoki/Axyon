@@ -153,7 +153,7 @@ From the independent reviews of pull requests 5 and 6 (Fable, 2 Dec 2026). Neith
 - **Known commit without a pull request**: `34d7183` (Version 5, 2 Dec 2026) reached `main` directly, before the delivery path existed, as did every commit before it. Two Fable security reviews of its sign-in part (recovery codes) are recorded above. No review of the rest of that commit is recorded in this repository.
 - **Still to do**, from the review of pull request 6:
   - L-1, open. Addresses are not verified by a message, so on a private deployment whoever holds an invitation link becomes that address. Fix: verify the address by a message once invitations go out by email. Until then Ian accepts it or not.
-  - L-2, open. Plus-addressing is accepted (`ian+1@radd.co.ke` is a second account), so a member allowed to invite could make a second identity. Fix: refuse `+` in the local part where domains are limited. Until then Ian accepts it or not.
+  - L-2, closed on 25 Dec 2026 ("Go-live lows"). Plus-addressing is accepted (`ian+1@radd.co.ke` is a second account), so a member allowed to invite could make a second identity. Fix: refuse `+` in the local part where domains are limited. Until then Ian accepts it or not.
   - L-4, open. An owner who forgets the password has no way back in on a private deployment without a database administrator. Fix: the password change flow, before RADD depends on the deployment. Until then the owner's password is kept in RADD's password manager.
   - The allowed email domains still live only in the settings. The database records that a deployment is private, not which domains it accepts, so an API restarted with a wider list would accept it. Fix: record the domains with `private_deployment` and compare them at start-up.
   - At go-live, on the real host: the start-up log reads "Private deployment for ian@radd.co.ke: public sign-up closed, accounts limited to radd.co.ke.", and `GET /v1/auth/options` answers `{"signUp":"closed"}`.
@@ -3895,3 +3895,62 @@ Fable read `6f71459`: one High, three Medium, six Low. Each one closed has a for
 - A long list of serial numbers on one line (some 300 or more) runs past the page on the printed invoice.
 - Quotes and repeating invoices don't choose places or serial numbers; the invoice made from them takes the oldest at the main location, and says so.
 - Correcting a fuel or trip entry, and a picker for the claim or voucher behind a fuel entry, as before.
+
+## 2026-12-25 · Go-live lows
+
+Small things the reviews left for before going live, gathered in one part. Migration `0085_go_live_lows.sql` for the three only the database can hold: new triggers beside the guards already there, none of which is re-created. No data is changed.
+
+### Closed by 0085, each by SQL only until now
+
+- **News that an asset was added** (review of pull request 86, N1). Whoever may approve assets and not add them could write that line about any asset or bill. Now only about the one they are approving, as they approve it.
+- **A money account posts to an account that holds money** (reviews of 75 and 79). `0052` and `0059` hold the number, and `0058` what may be added to the chart. An older chart could still have an account of another kind under a bank's number. Asked when a money account is added or brought back into use; one there already keeps working.
+- **A session that has ended stays ended** (review of 81). The role that signs people in could clear the end of one. The first end now stands; ending it twice is no fault.
+
+### Closed without the database
+
+- **The approval screen names who typed the exchange rate**, and when, if it is more than 5% from the nearest day before or after it, and says so when that is the person asking (review of 79, N2). It informs; it stops nobody. The company's first rate has nothing to be compared with.
+- **One person, one account, on a private deployment** (review of 6, L-2). "ian+1@radd.co.ke" reaches Ian's own mailbox, so it could be a second person who approves the first one's work. It can't be invited or join any more. Signing in is untouched, so nobody who has such an account loses it. The open platform is as before.
+- **Leave no longer counts Kenyan public holidays as working days**, from the list the payroll rules already have. Calendar leave (maternity, paternity, pre-adoptive) is as before. Leave already asked for keeps its days. A year with no list yet (2028) leaves out weekends alone.
+- **New journal doesn't offer an archived money account.** Choosing one was refused, with the reason.
+- **Company look keeps unsaved changes** when a logo or picture is uploaded.
+- **The deployment guide**: after a restore, take out again the files taken out since the backup; the go-live checklist names separate database logins and the look at older data that "Table guards" asks for. It also said the API checks the allowed email domains against the database. It doesn't, and the guide now says so.
+- The README's package table had test counts from the first week. They are gone.
+
+### Looked at, and already done
+
+The owner's "reopen with no date", reopening held by the database (`0029a`), the sweep of open payments (the worker), inventory accounts beside 1200 (`0058`), the unguarded chart (`0058`), today's date on the bill list, the memory of the API on PostgreSQL ("Memory", 24 Dec), and the page gate's words. A forged invitation to an owner with a forged log line at an upgrade: nothing is live, so there are no such rows.
+
+### Left, and why
+
+| What | Why |
+| --- | --- |
+| **Separate database logins (L9)** | **The one go-live requirement nobody is building.** Not small: a login for each role, the start-up checks, the runbook, the connection pools and the memory sums. It needs a part of its own |
+| Reads by SQL that the API hides (invitations, contacts and more) | The other half of the table audit: a part of its own |
+| The allowed email domains kept in the database (review of 6) | The record of a private deployment can never be changed, by design. Keeping the domains there would mean RADD could never add one. For Ian |
+| An address isn't proved by a message (review of 6, L-1) | Needs email on. For Ian, as before |
+| Sign-in counts kept over a restart (memory, L4); request limits shared between processes | Needed before a second company or a second API process, not before RADD's own |
+| How long the outbox keeps addresses; a list of files whose date has passed; clearing old bytes | Each needs a period, from Ian or the adviser on data protection |
+| Paystack's fee in the cash flow report; undoing a payout that never came; "last ran" for each job | Online payments are off for Gate 1. They change figures or add a page, and go with the payments parts |
+| Paying bills, salaries and claims from a second account; refunds and payouts; matching; hint words | Being built: `credit-refunds`, `bank-matching`, or theirs next |
+| Words for goods companies ("Cost of delivering services"), the stretched top bar on a phone, "busy" trying again by itself | How the app looks and reads after sign-in, and at it: Ian directs that himself |
+| A printed invoice with some 300 serial numbers on one line; correcting a fuel or trip entry; a limit on the number of articles | Not needed to go live |
+| The payroll, tax and FX questions | For the accountant |
+
+### Tests
+
+`go-live-lows.test.ts` (8) and the web's `keep-unsaved.test.ts` (2) are new; more is asked in `stock-asset-gaps.test.ts` (N1) and the ledger's `kenya-payroll.test.ts` (leave). With 0085 taken out, the tests of its three guards fail. The register of table guards has four new lines.
+
+### For Ian to confirm
+
+- Plus-sign addresses are refused for new people on RADD's own deployment.
+- Public holidays are not taken from anyone's leave.
+
+### Not verified
+
+- The Act says "working days" for annual leave. That public holidays are not among them is common practice, and was not checked against a source here.
+- No review yet.
+
+### Still to do
+
+- **Separate database logins (L9)**, before going live.
+- The rest of the table above.
