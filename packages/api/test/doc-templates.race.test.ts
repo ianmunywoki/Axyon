@@ -5,6 +5,7 @@ import { makeDocument, previewDocument } from '../src/services/doc-merge.js';
 import { createTemplate, saveTemplate } from '../src/services/doc-templates.js';
 import { signUp } from '../src/services/onboarding.js';
 import { loadActor, type Actor } from '../src/services/permissions.js';
+import { clientAddress } from '../src/security/client-address.js';
 import { makeRaceDb, RACE_PG_URL, type RaceDb } from './race-kit.js';
 
 // Several people at one template at the same moment, on real PostgreSQL (migration doc_templates): versions
@@ -20,7 +21,7 @@ describe.skipIf(!RACE_PG_URL)('one template, several people at once', () => {
 
   beforeAll(async () => {
     db = await makeRaceDb();
-    ({ companyId, userId } = await signUp(db.deps, { companyName: 'Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'race@x.example', password: 'Nairobi rains in November' }));
+    ({ companyId, userId } = await signUp(db.deps, { companyName: 'Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'race@x.example', password: 'Nairobi rains in November' }, clientAddress('203.0.113.9')));
   }, 60_000);
   afterAll(async () => { await db?.close(); });
 

@@ -193,7 +193,8 @@ describe('fonts (pdfkit 0.21.0: CVE-2026-151173, a font the attacker supplies)',
 });
 
 describe('turns at the writer (review M3)', () => {
-  const limits = { atOnce: 2, each: 3, all: 5, waitMs: 300, shareMs: 1000 };
+  // Long enough that nobody gives up on a busy machine; the test about waiting says how long itself.
+  const limits = { atOnce: 2, each: 3, all: 5, waitMs: 20_000, shareMs: 1000 };
   const tick = () => new Promise((r) => setTimeout(r, 1));
   function desk(over: object = {}) {
     let clock = 0;
@@ -239,7 +240,7 @@ describe('turns at the writer (review M3)', () => {
   });
 
   it('has room for so many, waits so long, and draws so much a minute for each company', async () => {
-    const d = desk();
+    const d = desk({ waitMs: 300 });
     const kept = [d.draw('a', 1), d.draw('a', 2), d.draw('a', 3), d.draw('a', 4)].map((p) => p.catch((e: { code: string }) => e.code));
     // A fourth waiting for the same company is told to come back; another company is served.
     await expect(d.draw('a', 5)).rejects.toMatchObject({ status: 503, code: 'BUSY' });
