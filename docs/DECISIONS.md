@@ -1734,6 +1734,130 @@ The full suite runs in CI on the pull request's head, with the race tests on Pos
 - **DOC-1** adds the `documents` area, the library's pages, `library` to the API's list of what a file can be on, and re-creates `guard_attachment_update` next.
 - Bringing in more than one contact for each client from a file; one place to see every file under a client (its invoices' and quotes' files are on their own pages).
 
+## 2026-12-23 · G2-10 statement import
+
+Part G2-10 of the Gate 2 design (10 Dec 2026, sections 5.1 to 5.5 and 9), as corrected by the waves 2 and 3 design (section 3.3). Migration `0044a_statements.sql`. Nothing here posts to the books or matches anything. The design reserved 0036; it became 0044a on 24 Dec because the help desk (0044) merged first and the runner refuses a file that sorts before one already applied. From here on, migration numbers follow the order of merging.
+
+Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axyon/gate2-statements-2` (from W2-00's head 54920e5), and from there to `axyon/gate2-statements` once W2-00 was on main, where it was checked against the design again and put right: the rows are now kept, a file is read before the company's lock, a closed page says so at once, and the pages were looked at on a phone and a desktop.
+
+### The plan (written before the code)
+
+**Tables** (each: row-level security enabled and forced, `company_isolation`, composite keys, no delete, `TRUNCATE` refused)
+- `statement_profiles`: how one money account's file is read. A version for each save, never changed: the headings (the signature), the mapping, who saved it.
+- `statement_imports`: one file brought in: account, profile version, file name, size and hash (as the browser says), hash of the rows (the server's), counts, dates, opening and closing balance, who and when, and, if withdrawn, who, when and why.
+- `statement_lines`: one line at the bank: account, the import that first brought it, its place, date, value date, time, signed cents, balance, description, reference, the bank's own id, fingerprint, occurrence, state (`open`, `matched`, `set_aside`, `withdrawn`).
+- `statement_line_seen`: a line met again in a later import, and its place there.
+- `statement_import_rows`: the rows an import was read from, those left out included (design 9.1 and D5), cleaned as a line's text is. Phone numbers keep three digits, and account numbers four. No page or route shows them.
+
+**Guards** (all as the app role; whoever did it and when are stamped by the database)
+- Reading any of the five tables needs `statements:view`, by a row policy beside the company's own.
+- A profile needs `banking:edit`. An import and its lines need `banking:create`. Both need `statements:view` as well. Withdrawing needs `banking:edit` and a reason.
+- An import is written as `loading`, filled, then made `live`. At that step the database checks the counts, that the rows are kept, that every balance follows from the one before, that the file joins what the account already holds, and that no overlap disagrees. After it, nothing can be added. A `loading` import can't be committed.
+- The database works out each line's fingerprint. Unique while live: account, fingerprint, occurrence; and account, rows hash. The company lock is taken by the database too, so two imports at once queue.
+- A line never changes. Its only move is `open` to `withdrawn`, when no live import holds it any more.
+- Hook for G2-12 and G2-14: `statement_import_held(import)` says why an import can't be withdrawn. It knows matched lines now; the checked period is added there.
+
+**Grants**: `axyon_app` may select and insert on the five tables, update an import's status, counts and withdrawal columns, and a line's state. Nobody else.
+`banking:create` and `banking:edit` leave the reserved list and appear in the role editor. Their defaults do not change: Accountant view, create and edit; Viewer view; approve the Owner's alone. `statements:view` is new (AP-025, under "Decided while building").
+
+**Routes** (under `/v1/companies/:companyId`)
+
+| Route | `assertCan` |
+| --- | --- |
+| `GET /statements` | `statements:view` |
+| `GET /statements/:importId` | `statements:view` |
+| `GET /money-accounts/:accountId/statement-profile` | `statements:view` |
+| `PUT /money-accounts/:accountId/statement-profile` | `banking:edit` and `statements:view` |
+| `POST /money-accounts/:accountId/statements/preview` | `banking:create` and `statements:view` |
+| `POST /money-accounts/:accountId/statements` | `banking:create` and `statements:view` |
+| `POST /statements/:importId/withdraw` | `banking:edit` and `statements:view` |
+
+**The parser** (in the browser, in a Web Worker, no dependency): comma, semicolon or tab, guessed and changeable; quoted fields with line breaks and doubled quotes; all line endings; UTF-8 with or without its mark, else Windows-1252. Refused by content: PDF, Excel, anything binary. Limits: 10 MB a file, 5,000 rows, 40 columns, 500 characters a cell, 20 seconds.
+**The server** checks again as if there were no browser: 5,000 rows, 40 columns, 500 characters a cell, 2 MB a body on two routes, signed in before the body is read; 20 checks and 6 imports a minute, and 10 imports an hour, for each person in each company.
+
+**Reading rows** is one pure module, `packages/ledger/src/statement.ts`, used by the server to decide and by the browser to show "Read as". Money goes from text to whole cents with no floating point. A row that can't be read stops the import and is named with its reason.
+
+**CSV out** is one helper, `packages/ledger/src/csv-export.ts`. Every download moves to it, and a test fails if any other file builds CSV.
+
+### What was built
+
+- **Sales › Statements** (`/money-in/statements`): the dates each bank and M-Pesa account's statements cover, as one picture linked to the table, and every statement with what it opens and closes on. Reached from the Sales tabs and the command bar.
+- **Import a statement**: choose the account and the CSV file, say once which column is which, see every line and every problem by row, then import. The file is read in the browser and never sent.
+- **One statement**: what it adds up to, its lines in the bank's order, search, a CSV download, and withdrawing it with a reason.
+- **One CSV helper.** The six report downloads, the payroll returns and the import templates all use it now (finding F6 closed). The payroll returns ask it for a plainer form (S-M2 below). For the rest it quotes all text and puts an apostrophe before anything a spreadsheet could run: `=`, `+`, `-`, `@` and their full-width forms, also after spaces or hidden characters, and a leading tab or line break.
+- **Sample data**: two bank statements that overlap by a week and one from M-Pesa, made from the payments the sample company already holds, plus a few lines the books don't have.
+
+### Decided while building
+
+- **Who sees statement lines: the Owner and the Accountant, not the Viewer** (Ian, 24 Dec 2026, AP-025, item 1). A line can show a salary or who paid.
+  - It is a grant of its own, `statements:view`, in an area of its own as petty cash and approval limits are. The Roles page calls it "See bank statement lines", and the owner can give it or take it away.
+  - Every statement route, page and command, the Sales tab, and the row policy on the five tables ask for it. `banking:view` now means the money accounts by name and last four digits, which the Viewer keeps (AP-017).
+  - Importing, mapping and withdrawing need it beside `banking:create` or `banking:edit`. The Roles page ticks it with them, and the API refuses a role that has one without it.
+  - Migration 0044a gives it to the standard Owner and Accountant roles of every company, and takes nothing away. A role of the owner's own does not get it.
+- **Who may do what.** Importing needs `banking:create`. Saying how a file is read needs `banking:edit`, the first time too (the design's table said `banking:create`). So a role with only "import" can use a saved layout but not set one. The Accountant has both.
+- **A first statement may start anywhere. After that each must join.** With balances, a new statement shares lines with one already held, or starts exactly where one ends (or ends where one starts). If not, Axyon says which days are missing and imports nothing. Withdrawing one from the middle can leave a gap; the picture shows it.
+- **Where two statements overlap, the shared lines must be one unbroken run where they join.** Anything else means the bank changed something or it is the wrong account, and is refused.
+- **Without a balance column** Axyon says it can't check for missing lines. An account's statements all have balances, or none has. A line on the first or last day that looks like one already held is shown, and the person confirms they looked.
+- **A line stays while any live statement shows it.** Withdrawing one of two overlapping statements takes only the lines the other doesn't show.
+- **A failed payment on an M-Pesa statement** is left out by its status, and listed. So is every total and "balance brought forward". A row is left out for its words only if it also has no date or no amount, so a payment to "Total Energies" is never hidden.
+- **Phone numbers** in details and payer names keep their last three digits. On M-Pesa the reference is treated the same way, because the payer types it. A bank's reference is kept whole.
+- **Text is stored as the bank wrote it**, `=` and all, except that hidden, control and direction-changing characters are removed (design 5.4). So a leading tab is gone before the text is stored; the CSV helper guards against one all the same.
+
+### Different from the design
+
+- **The bank's own id is not unique by itself.** M-Pesa is commonly understood to list a payment and its charge under one receipt number. The unique key is the id with the amount, so the charge is not lost as a duplicate.
+- **The rows are kept cleaned, not letter for letter.** 9.1 asks for the rows as received and also for phone numbers to be cut. So the kept rows can't be hashed again to the stored hash, which is of the rows as sent.
+- **"Can't be withdrawn" covers matched and set-aside lines only.** 5.5 also names a line with an arrival, and a checked period. Neither exists yet: G2-12 and G2-14 add them to `statement_import_held()`.
+- **Limits by the minute** (20 checks, 6 imports) as other imports have, beside the design's 10 imports an hour.
+- **`statement_line_seen` also keeps the line's place**, so the database can check an overlapping statement's balances from start to end.
+- **Lines are placed and checked inside the company's lock; the file is read before it** (R19). The largest file allowed took 2 to 5 seconds in all on a busy machine, measured before reading moved out.
+
+### Review and fixes
+
+One independent security review at 2404a66 (23 Dec 2026): no Critical, no High, 2 Medium, 7 Low; "merge after S-M1 and S-M2". A commit for each, each with a test that failed before it. Migration 0044a was changed in place, before any merge.
+
+- **S-M1, the bank's id without balances.** Where a file has no balance column, nothing else catches a line the bank changed.
+  - An id already held with another amount, on days the file covers, is now a problem named by its row, and the database refuses it too. The way out is to withdraw the earlier statement. Only when the file no longer shows the held line: a charge added under the id of a line that is still there goes in (the reviewer's follow-up).
+  - On other days it goes in, with a note naming the row and the earlier line.
+  - A line with a bank id on the file's first or last day that looks already held is shown for the person to confirm, as lines without an id are.
+- **S-M2, the payroll returns.** The PAYE, SHIF, NSSF and housing levy files are main's bytes again: no byte-order mark, quotes only where a cell needs them. `csvText` has an `upload` option for it, which only `payrollReturn` uses. The guard against formulas is the helper's own, which also catches a sign after a space; main's caught only a first character.
+- **S-L1.** An import has exactly one line in each place.
+- **S-L2.** The database takes no mapping for Paystack or an archived account.
+- **S-L3.** Account numbers are cut to four digits in every kept row, not only above the headings. Dates, amounts, the bank's reference and the transaction id stay whole.
+- **S-L4.** Phone numbers with dots or brackets, in pairs, or with no 0 in front are cut too. A 10-digit number starting 01 stays when the text calls it a reference ("Ref 0100012345"). In M-Pesa's own reference column it is still cut, because there it is more likely a phone.
+- **S-L5.** Characters that show nothing (the tag block, Hangul fillers, the blank Braille cell, variation selectors) leave the stored text, and count as spaces before a sign in a CSV.
+- **S-L6.** Importing, checking, mapping and withdrawing need the grant to see statements as well (`statements:view` since AP-025), because their answers say what the account holds.
+- **S-L7, further than the review asked.** Reading the five statement tables needs that grant in the database, not only in the API: a line can show a salary. Work done for a company with no person set (the worker, and links Axyon makes in G2-12) still reads that company's lines and no other's. A later part that reads lines for a person needs that person to hold `statements:view`. To keep the largest import as quick as before (under a second on a scratch PostgreSQL 16), lines are checked once for each statement that writes them, not once each.
+
+### For Ian
+
+- **A transaction id may appear twice at the bank.** The design makes it unique for each account. Axyon makes the id and the amount unique together, because M-Pesa is understood to show a payment and its charge under one receipt number. Recommended: keep, and check it on a real export.
+- **Changing how a file is read needs `banking:edit`,** the first time too. The design's table gave it to anyone who imports. The Accountant has both.
+- **A gap stops an import.** With balances, December can't go in before November is complete if October is already there. Recommended: keep. It is the design's rule.
+- **A statement is what somebody imported, not proof from the bank.** A CSV can be edited before it is imported. Axyon checks that the balances follow and records who imported it.
+- **PDF and Excel files are refused**, with what to do instead. Excel comes with G2-15.
+- **Settings › Money accounts still has no page.** The design gave it to this part once and to wave 1 once. Until it is built, a second bank account can be added only through the API.
+
+### Not verified
+
+- **No real statement from RADD's bank, or any bank, has been seen.** These are assumptions: the headings Axyon recognises, day-first dates, separate debit and credit columns, and all of the M-Pesa layout (headings, money out with a minus, the "Completed" status, the charge sharing a receipt number, newest first). A person confirms the columns the first time, so a wrong guess is seen, not imported.
+- **The pages were looked at outside the running app**: the real pages in a throwaway bundle, in headless Chrome, with answers the API gave for the sample company, at 1320 and 390 pixels wide and in dark mode. The step that reads the file in a worker was replaced there. The build was read instead: the worker is a file from Axyon's own address, which the content security policy allows. Choosing a file in the running app, dropping one, Safari and a screen reader have not been tried.
+- **PostgreSQL 17 has not run this.** The race tests passed on a scratch PostgreSQL 16; everything else ran on PGlite.
+- **Whether a bank lists lines of one day in the order of its balances.** If one doesn't, its file is refused with the row named.
+
+### Still to do
+
+- **G2-12**: matching, arrivals from lines, and their reasons in `statement_import_held()`. With it, the duty pair "imports statements and confirms payments from them" (design 3.2), which would describe nothing today.
+- **G2-14**: the checked period in `statement_import_held()`, lines before the opening date, the duty pair "imports and marks checked", and `banking:approve` in the role editor.
+- **G2-15**: Excel files, and each bank's own layout, once RADD sends a sample from its bank and its M-Pesa portal.
+- **Settings › Money accounts**: no part owns the page.
+- **When the page gate of `axyon/click-fixes-2` is merged**: give `statements` and `importStatement` their words there. `components/ClosedPage.tsx` can then go, except on one statement's page, which has no entry in the page map.
+- A phone or account number written in an unusual way is kept as it is: joined to a word (JOHN0712345678), a digit at a time, or in another script's digits. Only the forms the tests list are cut.
+- **The payroll return files** stay as they were on main until one of each kind has been taken by its real portal.
+
+### Tests
+
+New: `statements.test.ts` and `csv-export.test.ts` (API and database), `statements.race.test.ts` (5, on real PostgreSQL), `upgrade-statements.test.ts`, and `statement.test.ts` and `statements.test.ts` in the ledger and web packages. Counts are in the pull request.
 ## 2026-12-23 · Sign-in: Ink and Echo, layered
 
 Ian chose the design for the pages before the app, "Ink and Echo" with the motion "Layered Ink", on 23 Dec 2026, and approved the built page on 24 Dec 2026 (AP-024). This builds it from the designer's final reference.
@@ -2283,3 +2407,59 @@ Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tes
 - **SD-2**: working hours, targets, plans, escalation, Home items, red on the clock line, closing resolved requests by themselves. **SD-3**: canned replies and articles. **SD-4**: time, ratings, the monthly report.
 - **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
 - A client's requests on the client's own page.
+
+## 2026-12-23 · Click-through fixes
+
+The browser test of 23 Dec 2026 (pull request 58, `docs/reviews/click-through-2026-12-23.md` there) opened every page as every role and found 5 things broken, 4 access findings and 57 addresses where something looked wrong. This part fixes them. No new feature, no migration, no new dependency, and no change to who may do what beyond closing the four access findings.
+
+### Access
+
+- **Home's news goes by permission (Access 1, a security fix).** `GET /home` sent everybody the latest events with everything recorded about them: an asset's cost, a month's depreciation, and it would have sent a disposal's price and gain. Now `services/events.ts` holds two lists of what is allowed: which module's `view` grant each kind of event needs (by the part of its code before the dot), and the few details of each the page draws. An event whose kind is not listed goes to nobody, so a new module's events cannot leak by being forgotten. The filter is in the query, so hidden events no longer push a person's own out of the last eight either.
+- **Payment news now needs `payments:view`.** It went by `invoices:view`. Every standard role that has one has the other, so only a role a company made itself can notice.
+- **The same fault was on an invoice's timeline.** Someone with invoices but not Money in was refused the list of receipts, yet the timeline sent each payment's amount, reference and receipt. Payment lines now need `payments:view`, and each line carries only what the page draws. The other histories (an asset's, stock movements, a client's page, arrivals, limits, roles) were checked and already ask for the right grant.
+- **A page you may not open says so at once, alone (Access 2 and 3).** One gate around every page (`components/PageGate.tsx`, words in `lib/access.ts`) shows the page's name and one sentence, instead of an empty list or a form filled in for nothing. The API refuses exactly as before; the page only says it sooner.
+- **Goods switched off is given as the reason.** The API and the page both say the company holds no goods, not that the person's role lacks something. Any member may already read that setting.
+- **Journals shows New journal only to those who may post one (Access 4).**
+
+- **Pages that came in while this was built** follow the same rules: the help desk, Settings › Email, and the People and Files cards. The help desk's New request had a refusal of its own; the shared gate says the same words now. No help desk or email event reaches Recent, because neither has been given a place in the list.
+
+### Broken
+
+- **Report totals** were drawn as small boxes with the figures cut off, because the rows shared a class name (`key`) with the keyboard-shortcut key. The rows are now `grand`, and a test keeps `key` for keyboard keys. On a phone the two amount columns are narrower, so account names are readable.
+- **Print pages** shrink to the window on a phone. Printed or saved as PDF, the paper is always real size.
+- **Recording a payment** says "Nothing was recorded" only after an attempt that was stopped.
+- **Money in** no longer shows loading rows for ever when it is refused or fails; the drawer in Trial balance had the same fault.
+- **`npm run dev:seed`** no longer stops for a named company with no clients: leads and deals wait until there are some.
+
+### Looks
+
+- **Fixed once, in what the pages share**: tab strips and filter switches scroll inside themselves; "KES" is joined to its figure by a space that never breaks (a test finds any that isn't); tables on a phone keep each column as wide as its words and scroll inside their card; buttons beside a title go to a second line; the company's logo stays whole.
+- **Home**: words for every event code (a test fails when a code has none); chart words are left out where they would touch, and the tax dates become a list on a phone; dots find free space, and show a figure only where it can be read; a long Needs attention list has the other widgets beside it.
+- **Cash ahead** says what it leaves out: pay and payroll taxes, VAT, overdue invoices and new sales. The estimate itself is unchanged.
+- **The client's copy of a document** has the company's colours before the company first saves its look. **A fully paid invoice no longer prints "How to pay"**, on the link, on screen or on paper.
+- An unknown address has a page of its own, with a way back.
+- **Pages the first run had only measured** were looked at by eye: about 60, at both widths, and the changed ones in dark mode. That found and fixed a cramped New journal, Repeating invoices, Withholding certificates, Cash flow balances and purchase order lines on a phone, the pay run's names squeezed to a word a line, a VAT summary with its last column out of view, and "3 piece" in the stock list.
+- **The new People card on a client** used the class name of the card Settings › People is drawn on. It has its own now, and a test keeps shared card classes in one file.
+
+### Left as it is
+
+- **"VAT payable" among the assets on the Balance sheet** (Looks wrong 7). Account 1160, input VAT, has that line name in the chart of accounts. It is an accounting question, so the chart was not touched. **For the accountant**: should 1160 be shown as "VAT receivable" (or netted against 2100) on the Balance sheet?
+
+### For Ian
+
+- A paid invoice, printed again, no longer carries your payment instructions. Say if you want them kept on paper.
+- The pay run's table shows plain figures, with "in Kenyan shillings" under it, so all its columns fit.
+
+### Not verified
+
+- **A real phone, Safari and Firefox.** The phone width is Chrome at 390 by 844.
+- **Paper.** Print pages were looked at on screen, in Chrome. Nothing was printed, and no PDF was saved.
+- **Payment lines hidden from a company's own role** (invoices without Money in) are tested through the API, not clicked.
+- **Dark mode** by eye only on the pages whose colours changed. The rest were measured.
+- The independent review of Access 1.
+
+### Still to do
+
+- **The development server stops answering after about 7,400 requests.** Its memory grows by roughly a quarter of a megabyte a request, and at about 2.2 GB every request gets a 500 until it is restarted. `main` at 0f83575 does exactly the same, so this part did not cause it. It was measured only on the development database, which runs inside the API's own process. **Not known: whether the API grows the same way on PostgreSQL.** Check that before going live.
+- **A full click-through now passes that number.** The last roles of a long run then report hundreds of false findings. Until the cause is fixed, the harness should restart the API part-way.
+

@@ -72,7 +72,7 @@ function MoneyIn() {
     return { ...loadedList, items, total: items.length, truncated: false, last30 };
   }, [loadedList, clientFilter.clientId, clientFilter.rows]);
   const clientTotal = (list?.items ?? []).filter((r) => !r.reversed).reduce((t, r) => t + r.amount, 0);
-  const { data: unpaid, reload: reloadUnpaid } = useApi<InvoiceSummary[]>(can('invoices:view') ? `/v1/companies/${companyId}/invoices?status=open&limit=5000` : null);
+  const { data: unpaid, error: unpaidError, reload: reloadUnpaid } = useApi<InvoiceSummary[]>(can('invoices:view') ? `/v1/companies/${companyId}/invoices?status=open&limit=5000` : null);
   const { data: totals, reload: reloadTotals } = useApi<InvoicesTotals>(can('invoices:view') ? `/v1/companies/${companyId}/invoices/summary` : null);
   const paystack = usePaystackOn(companyId, canRecord);
   const [sheet, setSheet] = useState<{ invoice: SheetInvoice; amount?: number } | null>(null);
@@ -164,13 +164,13 @@ function MoneyIn() {
             {q.trim() ? `${found.suggestions.length} unpaid invoice${found.suggestions.length === 1 ? '' : 's'} match` : ''}
           </p>
           {!unpaid ? (
-            <p className="small muted">Loading the unpaid invoices…</p>
+            unpaidError ? <ErrorNote message={unpaidError} /> : <p className="small muted">Loading the unpaid invoices…</p>
           ) : q.trim() ? (
             found.suggestions.length ? (
               <Suggestions id="arrived-list" items={found.suggestions} today={today} onPick={(s) => openSheet(s.invoice, s.amount)} />
             ) : (
               <p className="small muted" role="note">
-                No unpaid invoice matches {found.amount !== null ? kes(found.amount).replace('KES ', '') : `“${q.trim()}”`}. Check the {found.amount !== null ? 'amount' : 'spelling'}, or choose the invoice below.
+                No unpaid invoice matches {found.amount !== null ? kes(found.amount).replace(/KES\s/, '') : `“${q.trim()}”`}. Check the {found.amount !== null ? 'amount' : 'spelling'}, or choose the invoice below.
               </p>
             )
           ) : open.length === 0 ? (
@@ -357,7 +357,7 @@ function Received({ list, loading, error, today, base, canCreateInvoice, linked 
             )}
           </table>
         </div>
-      ) : (
+      ) : error ? null : (
         <CardSkeleton />
       )}
     </section>

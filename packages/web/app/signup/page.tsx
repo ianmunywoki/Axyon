@@ -9,10 +9,10 @@ import { api, ApiError } from '@/lib/api';
 import { useSignUpMode } from '@/lib/useSignUpMode';
 
 const PLANS = [
-  { value: 'starter', label: 'Starter · KES 4,900 a month' },
-  { value: 'growth', label: 'Growth · KES 14,900 a month' },
-  { value: 'business', label: 'Business · KES 39,000 a month' },
-  { value: 'enterprise', label: 'Enterprise · from KES 150,000 a month' },
+  { value: 'starter', label: 'Starter · KES\u00a04,900 a month' },
+  { value: 'growth', label: 'Growth · KES\u00a014,900 a month' },
+  { value: 'business', label: 'Business · KES\u00a039,000 a month' },
+  { value: 'enterprise', label: 'Enterprise · from KES\u00a0150,000 a month' },
 ];
 
 export default function SignUpPage() {

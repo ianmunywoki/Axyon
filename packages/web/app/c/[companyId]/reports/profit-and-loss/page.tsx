@@ -8,7 +8,8 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import type { ProfitAndLoss } from '@/lib/api';
 import { DIVISIONS } from '@/lib/labels';
-import { PRESETS, amt, downloadCsv, presetRange, previousRange, shortDate, type Preset } from '@/lib/periods';
+import { downloadCsv } from '@/lib/csv';
+import { PRESETS, amt, presetRange, previousRange, shortDate, type Preset } from '@/lib/periods';
 import { useApi } from '@/lib/useApi';
 
 export default function ProfitAndLossPage() {
@@ -94,33 +95,33 @@ export default function ProfitAndLossPage() {
             <div className="big-figure" style={{ color: profit < 0 ? 'var(--critical)' : undefined }}><span className="cur">KES</span>{amt(Math.abs(profit))}</div>
             {before !== null && (
               <p className="small muted" style={{ marginTop: 4 }}>
-                {before === 0 ? 'Nothing to compare with.' : `${profit >= before ? 'Up' : 'Down'} KES ${amt(Math.abs(profit - before))} on ${shortDate(pl.compare!.from)} to ${shortDate(pl.compare!.to)}.`}
+                {before === 0 ? 'Nothing to compare with.' : `${profit >= before ? 'Up' : 'Down'} KES\u00a0${amt(Math.abs(profit - before))} on ${shortDate(pl.compare!.from)} to ${shortDate(pl.compare!.to)}.`}
               </p>
             )}
           </section>
 
           <section className="card" aria-busy={loading}>
-            <div className="pl-line small muted" style={{ borderBottom: 0 }}><span /><span className="num">{shortDate(pl.from)}–{shortDate(pl.to)}</span><span className="num">{pl.compare ? `${shortDate(pl.compare.from)}–${shortDate(pl.compare.to)}` : ''}</span></div>
+            <div className="pl-line pl-dates small muted" style={{ borderBottom: 0 }}><span /><span className="num">{shortDate(pl.from)}–{shortDate(pl.to)}</span><span className="num">{pl.compare ? `${shortDate(pl.compare.from)}–${shortDate(pl.compare.to)}` : ''}</span></div>
             {pl.sections.length === 0 && <p className="muted" style={{ padding: 8 }}>Nothing posted in this period.</p>}
             {pl.sections.map((s) => (
               <div key={s.key} style={{ marginBottom: 14 }}>
                 <div className="eyebrow" style={{ padding: '10px 4px 2px' }}>{s.label}</div>
                 {s.accounts.map((a) => <Line key={a.code} label={a.name} now={a.amount} then={a.compare} />)}
                 <Line label={`Total ${s.label.toLowerCase()}`} now={s.total} then={s.compareTotal} cls="total" />
-                {s.key === 'costOfServices' && <Line label="Gross profit" now={pl.totals.grossProfit} then={pl.compareTotals?.grossProfit} cls="key" />}
-                {s.key === 'operatingExpenses' && <Line label="Operating profit" now={pl.totals.operatingProfit} then={pl.compareTotals?.operatingProfit} cls="key" />}
+                {s.key === 'costOfServices' && <Line label="Gross profit" now={pl.totals.grossProfit} then={pl.compareTotals?.grossProfit} cls="grand" />}
+                {s.key === 'operatingExpenses' && <Line label="Operating profit" now={pl.totals.operatingProfit} then={pl.compareTotals?.operatingProfit} cls="grand" />}
               </div>
             ))}
-            {pl.sections.length > 0 && <Line label={profit >= 0 ? 'Profit' : 'Loss'} now={pl.totals.profitAfterTax} then={pl.compareTotals?.profitAfterTax} cls="key" />}
+            {pl.sections.length > 0 && <Line label={profit >= 0 ? 'Profit' : 'Loss'} now={pl.totals.profitAfterTax} then={pl.compareTotals?.profitAfterTax} cls="grand" />}
           </section>
 
           {pl.byDivision.length > 0 && (
             <section className="card stack" style={{ gap: 12 }}>
               <h2 className="heading">Income by division</h2>
               {pl.byDivision.sort((a, b) => b.revenue - a.revenue).map((d) => (
-                <div key={d.key} style={{ display: 'grid', gridTemplateColumns: '170px 1fr 140px', gap: 12, alignItems: 'center' }}>
+                <div key={d.key} className="pl-divisions">
                   <span>{d.key}</span>
-                  <div className="div-bar" style={{ width: `${(Math.abs(d.revenue) / maxDiv) * 100}%` }} />
+                  <div className="div-track"><div className="div-bar" style={{ width: `${(Math.abs(d.revenue) / maxDiv) * 100}%` }} /></div>
                   <span className="num figure">{amt(d.revenue)}</span>
                 </div>
               ))}

@@ -255,7 +255,10 @@ async function addPipeline(ctx: SeedContext): Promise<boolean> {
   const { deps, owner, today } = ctx;
   const d = datesFrom(today);
   const own = <T>(fn: Fn<T>) => actIn(ctx)(owner.id, fn);
-  const pick = clientPicker(await clientsOf(ctx));
+  // The deals name the company's own clients: with none yet, this waits, as projects and repeating invoices do.
+  const clients = await clientsOf(ctx);
+  if (clients.length === 0) return false;
+  const pick = clientPicker(clients);
 
   const stages = (await own((sql, a) => listStages(sql, deps, a))).filter((s) => !s.archived);
   const open = stages.filter((s) => s.outcome === 'open').sort((a, b) => a.position - b.position);
