@@ -47,6 +47,7 @@ const RECORDS = {
   '/people/payroll/[runId]': ['payroll:view', (i) => i.run],
   '/people/payroll/[runId]/payslips/[lineId]': ['payroll:view', (i) => i.run && i.line && [i.run, i.line]],
   '/people/me/payslips/[lineId]': ['people:me', (i) => i.ownLine],
+  '/settings/rules/[ruleId]': ['automation:view', (i) => i.rule],
   '/help-desk/[requestId]': ['desk:see', (i) => i.request],
   '/help-desk/articles/[articleId]': ['desk:view', (i) => i.article],
   '/help-desk/reports/[clientId]/[month]': ['desk:view', (i) => i.report],
@@ -118,7 +119,7 @@ export function tabsOf(name, can) {
     Documents: ['documents', 'library', 'keepingFiles'],
     Assets: ['assets', 'equipment', 'vehicles', 'depreciation', 'assetTax'],
     'Help desk': ['helpDesk', 'helpArticles', 'savedReplies', 'serviceReports'],
-    Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsMoneyAccounts', 'settingsCurrencies', 'settingsPayments', 'settingsEtims', 'settingsEmail', 'settingsDesk'],
+    Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsMoneyAccounts', 'settingsCurrencies', 'settingsPayments', 'settingsEtims', 'settingsEmail', 'settingsDesk', 'settingsRules'],
   }[name];
   // Only the owner is shown Currencies while the company has no dollars, and the sample companies have none (settings/layout.tsx).
   return keys?.filter((k) => open(k, can) && (k !== 'settingsCurrencies' || can('roles:edit'))).map((k) => PAGES[k].path);
@@ -172,6 +173,7 @@ export async function findIds(owner, sessions, base) {
     item: await goods('/stock/items', 'items'),
     count: await goods('/stock/counts', 'counts'),
     // A published one: whoever sees the help desk may open it.
+    rule: need((await get(owner, '/rules')).rules[0], 'rule').id,
     article: need((await get(owner, '/desk/articles')).articles.find((a) => a.status === 'published'), 'published help article').id,
   };
   const byRole = {};

@@ -501,7 +501,7 @@ export default function HomePage() {
               ),
             )}
           </div>
-          <ForYou companyId={companyId} notices={h.forYou} onChanged={reload} />
+          <ForYou companyId={companyId} notices={h.forYou} more={h.moreFromRules} onChanged={reload} />
           {left.recent && <div style={{ marginTop: 10 }}><Recent h={h} base={base} /></div>}
         </section>
 

@@ -8,13 +8,23 @@ export interface Notice {
   /** Ids and numbers only. */
   params: Record<string, string | number>;
   at: string;
+  /** From a rule: whose it is. */
+  by?: string;
 }
-export interface NoticeWords { title: string; detail: string; verb: string; path: string }
+export interface NoticeWords { title: string; detail: string; verb: string; /** Null: nothing to open, only to know. */ path: string | null }
 
 /** About one help desk request: its number, and the way to it. */
 const request = (n: Notice, title: string): NoticeWords => ({
   title, detail: String(n.params.number ?? 'At the help desk'), verb: 'Open it', path: n.subject ? `/help-desk/${n.subject.id}` : '/help-desk',
 });
+
+/** From a company's own rule: the record's number, whose rule it was, and the way to the record. */
+const fromRule = (n: Notice, title: string, place: string, list = place): NoticeWords => ({
+  title, detail: [n.params.number, `a rule of ${n.by ?? 'someone who has left'}`].filter(Boolean).join(' · '), verb: 'Open it', path: n.subject ? `${place}/${n.subject.id}` : list,
+});
+/** About a rule itself, for its author and the owner. */
+const aboutRule = (n: Notice, title: string, detail: string): NoticeWords => ({ title, detail, verb: 'See the rule', path: n.subject ? `/settings/rules/${n.subject.id}` : '/settings/rules' });
+const days = (n: Notice) => `${Number(n.params.days ?? 0)} day${Number(n.params.days) === 1 ? '' : 's'}`;
 
 const WORDS: Record<string, (n: Notice) => NoticeWords> = {
   mail_over_limit: (n) => ({
@@ -35,6 +45,19 @@ const WORDS: Record<string, (n: Notice) => NoticeWords> = {
   request_reply_late: (n) => request(n, 'A first reply missed its target'),
   request_late: (n) => request(n, 'A request missed its target'),
   request_unassigned: (n) => request(n, 'A request has nobody yet'),
+  rule_invoice_issued: (n) => fromRule(n, 'An invoice was issued', '/invoices'),
+  rule_invoice_paid: (n) => fromRule(n, 'An invoice was paid in full', '/invoices'),
+  rule_invoice_overdue: (n) => fromRule(n, `An invoice is ${days(n)} late`, '/invoices'),
+  rule_quote_accepted: (n) => fromRule(n, 'A quote was accepted', '/quotes'),
+  rule_quote_declined: (n) => fromRule(n, 'A quote was declined', '/quotes'),
+  rule_bill_recorded: (n) => fromRule(n, 'A bill was recorded', '/spend/bills', '/spend'),
+  rule_bill_due: (n) => fromRule(n, Number(n.params.days ?? 0) === 0 ? 'A bill is due today' : `A bill is due in ${days(n)}`, '/spend/bills', '/spend'),
+  rule_deal_moved: (n) => fromRule(n, 'A deal moved to another stage', '/pipeline/deals', '/pipeline'),
+  rule_request_opened: (n) => fromRule(n, 'A client’s request came in', '/help-desk'),
+  rule_request_late: (n) => fromRule(n, 'A client’s request missed its target', '/help-desk'),
+  rule_stopped: (n) => aboutRule(n, 'A rule has stopped', 'Axyon switched it off · it says why'),
+  rule_held: (n) => aboutRule(n, 'A rule is running too often', 'Some of its runs were left out · it stops if this goes on'),
+  rules_full: () => ({ title: 'Rules have told you 50 things today', detail: 'The most in a day · what came after is left out, and is still on the records themselves', verb: '', path: null }),
   mail_failed: () => ({
     title: 'An email couldn’t be delivered',
     detail: 'Axyon has stopped trying · the log says why',
