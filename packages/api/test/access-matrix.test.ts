@@ -280,7 +280,7 @@ describe('the access matrix', () => {
     ['POST', `/projects/${X}/time-bills`, { all: ['invoices:create', 'projects:view'] }, {}],
     ['GET', '/projects/options', 'member'], ['GET', '/tasks', 'member'], ['GET', '/tasks/mine', 'member'], ['POST', '/tasks', 'member', {}],
     ['GET', '/timesheet', 'member'], ['GET', `/timesheet?userId=${X}`, 'projects:view'], ['POST', '/time', 'member', {}],
-    ['GET', `/time-bills/${X}`, 'invoices:create'], ['DELETE', `/time-bills/${X}`, 'invoices:create'], ['POST', `/time-bills/${X}/invoice`, 'invoices:create', {}],
+    ['GET', `/time-bills/${X}`, { all: ['invoices:create', 'projects:view'] }], ['DELETE', `/time-bills/${X}`, { all: ['invoices:create', 'projects:view'] }], ['POST', `/time-bills/${X}/invoice`, { all: ['invoices:create', 'projects:view'] }, {}],
     // Reports, the books and journals.
     ['GET', '/reports/trial-balance', 'reports:view'], ['GET', '/reports/profit-and-loss', 'reports:view'], ['GET', '/reports/balance-sheet', 'reports:view'],
     ['GET', '/reports/cash-flow', 'reports:view'], ['GET', '/reports/aged-receivables', 'reports:view'], ['GET', '/reports/vat', 'reports:view'],

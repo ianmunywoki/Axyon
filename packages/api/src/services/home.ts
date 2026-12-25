@@ -422,8 +422,9 @@ async function moduleAttention(sql: Sql, actor: Actor, today: string): Promise<R
     if (r.n > 0) out.push({ kind: 'petty_cash_waiting', tone: 'warning', count: r.n });
   }
 
-  // Leave requests waiting (People › Leave). Never your own, unless you are the owner.
-  if (actor.can('hr', 'approve')) {
+  // Leave requests waiting (People › Leave). Never your own, unless you are the owner. Only with sight of the team's
+  // leave, which every role made in Settings that decides it has: without it the count would be wrong.
+  if (actor.can('hr', 'approve') && actor.can('hr', 'view')) {
     const r = await one(
       `select count(*)::int as n, null::text as v from leave_requests l join employees e on e.id = l.employee_id
         where l.status = 'pending' and (e.user_id is distinct from $1::uuid or $2::boolean)`,

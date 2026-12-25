@@ -748,6 +748,7 @@ export async function billTime(sql: Sql, deps: Deps, actor: Actor, projectId: st
 
 export async function getTimeBill(sql: Sql, actor: Actor, id: string) {
   assertCan(actor, 'invoices', 'create');
+  assertCan(actor, 'projects', 'view'); // Without it only one's own time is seen, and the draft would be counted, freed or billed in part.
   if (!isUuid(id)) throw notFound('Draft invoice');
   const { rows } = await sql.query<{ id: string; project_id: string; project_code: string; project_name: string; client_id: string; status: string; group_by: string; lines: BillLine[]; invoice_id: string | null; hours: string; entries: number }>(
     `select b.id, b.project_id, p.code as project_code, p.name as project_name, b.client_id, b.status, b.group_by, b.lines, b.invoice_id,
@@ -767,6 +768,7 @@ export async function getTimeBill(sql: Sql, actor: Actor, id: string) {
 /** Delete a draft: its time is released, ready to bill again. An issued invoice keeps its time. */
 export async function deleteTimeBill(sql: Sql, actor: Actor, id: string) {
   assertCan(actor, 'invoices', 'create');
+  assertCan(actor, 'projects', 'view');
   if (!isUuid(id)) throw notFound('Draft invoice');
   const { rows } = await sql.query<{ status: string }>(`select status from time_bills where id = $1::uuid for update`, [id]);
   if (!rows[0]) throw notFound('Draft invoice');
@@ -780,6 +782,7 @@ export async function deleteTimeBill(sql: Sql, actor: Actor, id: string) {
 /** Issue the invoice for a draft, through the same checks as any invoice, and mark its time with it for good. */
 export async function invoiceTimeBill(sql: Sql, deps: Deps, actor: Actor, id: string, input: Omit<CreateInvoiceInput, 'clientId'>) {
   assertCan(actor, 'invoices', 'create');
+  assertCan(actor, 'projects', 'view');
   if (!isUuid(id)) throw notFound('Draft invoice');
   const { rows } = await sql.query<{ status: string; client_id: string }>(`select status, client_id from time_bills where id = $1::uuid for update`, [id]);
   if (!rows[0]) throw notFound('Draft invoice');
