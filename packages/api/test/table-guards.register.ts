@@ -41,7 +41,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app attachment_blobs':
     'INSERT attachment_blob_add [oneself] · ROWS HELD #482f1e4c',
   'axyon_app attachments':
-    'INSERT attachments_shelve [bills:edit, clients:edit, crm:edit, desk:edit, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_add [bills:create, bills:view, clients:edit, clients:view, crm:create, crm:view, desk:create, documents:create, documents:view, invoices:create, invoices:view, oneself, projects:edit, projects:view] · UPDATE (comment_id activity_id draft deleted_at deleted_by folder_id retention_kind retention_until legal_hold) attachments_guard [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_change [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] · ROWS HELD #190ebc2d',
+    'INSERT attachments_shelve [bills:edit, clients:edit, crm:edit, desk:edit, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_add [bills:create, bills:view, clients:edit, clients:view, crm:create, crm:view, desk:create, documents:create, documents:view, invoices:create, invoices:view, oneself, projects:edit, projects:view] · UPDATE (comment_id activity_id draft deleted_at deleted_by folder_id retention_kind retention_until legal_hold) attachments_guard [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_change [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] · ROWS HELD #77ec2cde',
   'axyon_app audit_log':
     'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #476a9afc',
   'axyon_app bill_payments':
@@ -55,7 +55,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app catalogue_items':
     'INSERT catalogue_items_added [inventory:edit, invoices:edit, oneself] + catalogue_items_stock_guard [inventory:edit, invoices:edit] · UPDATE (name description unit unit_price_minor vat revenue_account division active updated_at etims_item_class etims_item_type etims_pkg_unit etims_qty_unit etims_tax_type etims_origin etims_item_code kind sku inventory_account cost_account purchase_price_minor reorder_level reorder_qty track_batches track_expiry track_serials) catalogue_items_stock_guard [inventory:edit, invoices:edit] · ROWS HELD #613630fd',
   'axyon_app client_contacts':
-    'INSERT client_contacts_1_guard [clients:create, clients:edit, oneself] · UPDATE (name email phone job_title is_primary gets archived_at updated_at) client_contacts_1_guard [clients:create, clients:edit, oneself] · ROWS HELD #a4aacadd',
+    'INSERT client_contacts_1_guard [clients:create, clients:edit, oneself] + client_contacts_2_address [oneself] · UPDATE (name email phone job_title is_primary gets archived_at updated_at) client_contacts_1_guard [clients:create, clients:edit, oneself] + client_contacts_2_address [oneself] · ROWS HELD #c9c89dce',
   'axyon_app client_credit_uses':
     'INSERT client_credit_uses_guard [oneself, payments:create] · ROWS HELD #e30e2fd1',
   'axyon_app client_credits':
@@ -88,6 +88,12 @@ export const REGISTER: Record<string, string> = {
     'INSERT desk_settings_guard [desk:admin, oneself] · UPDATE (opens closes auto_close_days rating_on) desk_settings_guard [desk:admin, oneself] · ROWS HELD #154e4eef',
   'axyon_app desk_targets':
     'INSERT desk_targets_guard [desk:admin, oneself] · UPDATE (first_response_minutes resolution_minutes) desk_targets_guard [desk:admin, oneself] · DELETE desk_targets_guard [desk:admin, oneself] · ROWS HELD #8cc28f81',
+  'axyon_app doc_template_reviews':
+    'INSERT doc_template_reviews_guard [oneself, owner] · ROWS HELD #993b13a0',
+  'axyon_app doc_template_versions':
+    'INSERT doc_template_versions_guard [documents:edit, oneself] · ROWS HELD #8cd22eb9',
+  'axyon_app doc_templates':
+    'INSERT doc_templates_guard [documents:edit, oneself] · UPDATE (name status) doc_templates_guard [documents:edit, oneself] · ROWS HELD #54873a89',
   'axyon_app document_events':
     'INSERT document_events_guard [invoices:create, invoices:edit, oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #9e95e8a3',
   'axyon_app document_links':
@@ -132,6 +138,8 @@ export const REGISTER: Record<string, string> = {
     'INSERT fixed_assets_guard [oneself, owner] + fixed_assets_add [assets:create] · UPDATE (tag name serial_number residual_minor location condition warranty_end insurance_end notes status disposed_on accumulated_minor depreciated_through updated_at) fixed_assets_guard [oneself, owner] + fixed_assets_change [assets:approve, assets:edit] · ROWS HELD #51058e3a',
   'axyon_app fx_rates':
     'INSERT fx_rates_guard [invoices:create, journals:approve, oneself, owner, payments:create] · ROWS HELD #c7dcb932',
+  'axyon_app generated_documents':
+    'INSERT generated_documents_guard [documents:create, oneself] + generated_add [oneself] · ROWS HELD #aabc23d7',
   'axyon_app goods_receipts':
     'INSERT goods_receipts_guard [inventory:create, oneself] · ROWS HELD #fa607df6',
   'axyon_app import_batches':
@@ -228,6 +236,10 @@ export const REGISTER: Record<string, string> = {
     'INSERT settlement_charges_guard [banking:approve, oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #bb874456',
   'axyon_app settlement_syncs':
     'INSERT settlement_syncs_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · UPDATE (asked_at answered_at) settlement_syncs_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #e651174b',
+  'axyon_app sign_envelopes':
+    'INSERT sign_envelopes_guard [documents:create, oneself] + sign_envelope_add [documents:create, oneself] · ROWS HELD #ba3b70fa',
+  'axyon_app sign_signers':
+    'INSERT sign_signers_guard [clients:view, documents:create, oneself] + sign_signer_add [documents:create] · ROWS HELD #f6c25e17',
   'axyon_app statement_import_rows':
     'INSERT statement_import_rows_guard [oneself] · ROWS HELD #e507aec2',
   'axyon_app statement_imports':
@@ -395,6 +407,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'attachment_space_by_person(timestamp with time zone)': { says: 'with its owner’s rights, for axyon_app #6942308e', why: 'How much room each person’s files take, for the owner (0023). Reads.' },
   'cancel_removed_reply_mail()': { says: 'with its owner’s rights, for a trigger #fcc919df', why: 'Calls off the email of a reply that was removed (0044).' },
   'check_period_open()': { says: 'with its owner’s rights, for a trigger #8302b369', why: 'Refuses an entry in a month that is locked (0001). Reads.' },
+  'clear_signings_of_file()': { says: 'with its owner’s rights, for a trigger #bc2205e3', why: 'As a file’s contents go after its signing has ended, empties the names and addresses kept about it (AP-026). A trigger; answers nothing.' },
   'count_article_read(uuid)': { says: 'with its owner’s rights, for axyon_app #54e2710e', why: 'Counts that a published help article was opened today, never by whom; asks for desk:view itself (0049).' },
   'depreciation_due_companies(date)': { says: 'with its owner’s rights, for axyon_worker #40756fd3', why: 'Which companies have a month to depreciate, for the worker (0029). Reads.' },
   'desk_mail_follow()': { says: 'with its owner’s rights, for a trigger #271d5642', why: 'Moves a waiting email with its contact’s address, or calls it off (always, for one that asks for a rating), whoever changes them (0045, 0061). Answers nothing.' },
@@ -419,8 +432,10 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'file_to_erase(uuid)': { says: 'with its owner’s rights, for other functions #a8adb5d4', why: 'The file about to be taken out, held still: this company’s, not on hold. For those functions alone (0050).' },
   'folder_ceiling(file_folders)': { says: 'with its owner’s rights, for axyon_app #88cacc6a', why: 'Whether the caller’s own new folder is one too many; answers about nobody else’s (0050). Reads.' },
   'free_attachment_space(timestamp with time zone)': { says: 'with its owner’s rights, for axyon_app #ca02ca91', why: 'Empties files removed long ago, never one that is being kept; asks for the company’s owner itself (0023, 0050).' },
+  'guard_sign_signer()': { says: 'with its owner’s rights, for a trigger #e5959a20', why: 'Copies who signs from the contact or the member, and refuses a member’s own mailbox as somebody else’s. A trigger; asks for the sender itself.' },
   'hold_mail_when_off()': { says: 'with its owner’s rights, for a trigger #e5e63ebd', why: 'Holds what waits to be sent when email is switched off (0031).' },
   'keep_asker()': { says: 'with its owner’s rights, for a trigger #93b3ec33', why: 'Keeps the contact and address a request was raised with, for the rating link (0061). A trigger; answers nothing.' },
+  'keep_file_being_signed()': { says: 'with its owner’s rights, for a trigger #fd3d89f4', why: 'Refuses to let go of a file that is out for signature, whoever asks. A trigger. Reads.' },
   'link_for(bytea)': { says: 'with its owner’s rights, for other functions #211d82f1', why: 'Finds a client’s link by its token, for the public functions alone (0005). Reads.' },
   'mail_admit(text,text)': { says: 'with its owner’s rights, for axyon_app #974e0054', why: 'Whether one more email may go now, by the day’s limits (0031). Reads.' },
   'mail_claim(timestamp with time zone,uuid,uuid[])': { says: 'with its owner’s rights, for axyon_worker #889226eb', why: 'Takes the next message to send, for the worker (0031).' },
@@ -428,6 +443,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'mail_expire()': { says: 'with its owner’s rights, for other functions #af1d3efa', why: 'Gives up a message past its time, for the mail functions alone (0031).' },
   'mail_record_failed(uuid,uuid,text,text,integer,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #81a42b34', why: 'A message that could not be sent, for the worker (0031).' },
   'mail_record_sent(uuid,integer,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #e459dc7b', why: 'A message that was sent, for the worker (0031).' },
+  'my_documents_today()': { says: 'with its owner’s rights, for axyon_app #811096ab', why: 'How many documents the person signed in made in 24 hours: one’s own only (0062). Reads.' },
   'payment_callback_attempt(bytea)': { says: 'with its owner’s rights, for axyon_public #753313f5', why: 'Finds the online payment a provider’s callback is about, by its token (0006). Reads.' },
   'payment_hook_company(text)': { says: 'with its owner’s rights, for axyon_public #54e9039c', why: 'Finds the company a provider’s webhook is for, by its address (0006). Reads.' },
   'payment_phone_recent(bytea,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_app #e6ddd4cc', why: 'How often one phone was prompted, over every company: counts only (0006). Reads.' },
@@ -442,6 +458,10 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'refuse_company_beside_private()': { says: 'with its owner’s rights, for a trigger #6d9809a0', why: 'Refuses a second company beside a private deployment’s (0010). Reads.' },
   'remove_file_name(uuid,text)': { says: 'with its owner’s rights, for axyon_app #cc173bde', why: 'Takes the name off a file already taken out, once; asks for the company’s owner itself (0050).' },
   'say_it_ended(uuid,text,date,text)': { says: 'with its owner’s rights, for axyon_app #c9141450', why: 'Gives a contract or staff file a day already past; asks for the company’s owner, and a reason, itself (0050).' },
+  'sign_envelope_whole()': { says: 'with its owner’s rights, for a trigger #b6f718f0', why: 'As a document goes out: whole, email on, inside the day’s limits; tells the owner of an address its sender gave. A trigger.' },
+  'sign_event(uuid,uuid,text,uuid,inet,text,text)': { says: 'with its owner’s rights, for other functions #9cefa35b', why: 'Writes what happened to a document out for signature, for the signing functions alone.' },
+  'sign_mail_is_on()': { says: 'with its owner’s rights, for axyon_app #c34f0e75', why: 'Whether the company’s email is on, a yes or no, for someone who may send documents for signature. Reads.' },
+  'sign_void(uuid,text)': { says: 'with its owner’s rights, for axyon_app #74e91109', why: 'Calls off a document out for signature; asks for its sender or documents:edit, and sight of the file, itself.' },
   'stamp_published_version()': { says: 'with its owner’s rights, for a trigger #b272d8a9', why: 'Writes who published an article’s version, and when: the person signed in (0049).' },
   'sync_employee_name()': { says: 'with its owner’s rights, for a trigger #abe9ad2c', why: 'Keeps the list of staff names that people who hand out equipment may see (0029).' },
   'take_back_file(uuid)': { says: 'with its owner’s rights, for axyon_app #3d29ba1d', why: 'Takes back a file within 24 hours; asks for whoever added it, or the owner, itself (0050).' },

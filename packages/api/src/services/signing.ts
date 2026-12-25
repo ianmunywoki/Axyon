@@ -135,12 +135,12 @@ async function workOut(sql: Sql, deps: Deps, actor: Actor, input: SigningInput) 
 
   const { rows: [me] } = await sql.query<{ email: string }>(`select email from users where id = $1::uuid`, [actor.userId]);
   const home = me!.email.slice(me!.email.lastIndexOf('@')).toLowerCase();
-  const warningsFor = (s: Signer): Warning[] => (s.who === 'member' ? [] : [
-    s.who === 'other' ? 'address_typed' as const : s.addressAt === null ? 'address_unknown' as const : null,
-    s.who === 'contact' && s.addressAt && deps.now().getTime() - Date.parse(s.addressAt) < NEW_ADDRESS_DAYS * DAY_MS ? 'address_new' as const : null,
-    s.who === 'contact' && s.addressById === actor.userId ? 'address_yours' as const : null,
-    s.address.endsWith(home) ? 'address_like_ours' as const : null,
-  ].filter((w): w is Warning => w !== null));
+  const warningsFor = (s: Signer): Warning[] => (s.who === 'member' ? [] : ([
+    s.who === 'other' ? 'address_typed' : s.addressAt === null ? 'address_unknown' : null,
+    s.who === 'contact' && s.addressAt && deps.now().getTime() - Date.parse(s.addressAt) < NEW_ADDRESS_DAYS * DAY_MS ? 'address_new' : null,
+    s.who === 'contact' && s.addressById === actor.userId ? 'address_yours' : null,
+    s.address.endsWith(home) ? 'address_like_ours' : null,
+  ] as (Warning | null)[]).filter((w): w is Warning => w !== null));
 
   const texts = await textsNow(sql);
   const plan = {

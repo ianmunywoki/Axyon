@@ -234,7 +234,7 @@ create table sign_events (
   kind         text not null check (kind in (
                  'sent', 'link_made', 'link_sent', 'link_failed', 'reminded', 'sent_again', 'link_stopped', 'code_asked', 'code_right', 'code_wrong', 'document_sent',
                  'signed', 'declined', 'voided', 'expired', 'all_signed', 'sealed', 'copy_downloaded', 'evidence_read', 'cleared')),
-  at           timestamptz not null default now(),
+  at           timestamptz not null default clock_timestamp(),
   -- The member who did it. Empty: a signer from outside, or Axyon itself.
   user_id      uuid references users(id),
   ip           inet,
@@ -529,18 +529,20 @@ begin
   if may is null or (to_jsonb(new) - may) is distinct from (to_jsonb(old) - may) then
     raise exception 'A document out for signature never changes, and an end is an end' using errcode = '42501';
   end if;
-  if new.status = 'signed' and (old.expires_at <= now()
+  if new.status = 'signed' and (old.expires_at <= clock_timestamp()
        or not exists (select 1 from sign_signers s where s.envelope_id = old.id) or exists (select 1 from sign_signers s where s.envelope_id = old.id and s.status <> 'signed')) then
     raise exception 'It is signed once everyone has signed, in time' using errcode = '42501';
   end if;
   if new.status = 'declined' and not exists (select 1 from sign_signers s where s.envelope_id = old.id and s.status = 'declined') then
     raise exception 'It is declined by someone asked to sign it' using errcode = '42501';
   end if;
-  if new.status = 'expired' and old.expires_at > now() then
+  if new.status = 'expired' and old.expires_at > clock_timestamp() then
     raise exception 'Its time isn''t up yet' using errcode = '42501';
   end if;
   if new.status in ('declined', 'voided', 'expired') then
-    new.ended_at := now();
+    -- The moment itself, under the envelope's lock, and not when a transaction that had to wait began: what is on
+    -- record is then in the order it happened. The same for a decision, below.
+    new.ended_at := clock_timestamp();
   end if;
   return new;
 end $$;
@@ -568,7 +570,7 @@ begin
   if old.status <> 'waiting' then
     raise exception 'A decision is made once, and stays' using errcode = '42501';
   end if;
-  if e.status <> 'sent' or e.expires_at <= now() then
+  if e.status <> 'sent' or e.expires_at <= clock_timestamp() then
     raise exception 'This document is no longer out for signature' using errcode = '42501';
   end if;
 
@@ -597,7 +599,7 @@ begin
       raise exception 'Agree to the words shown first' using errcode = '42501';
     end if;
   end if;
-  new.decided_at := now();
+  new.decided_at := clock_timestamp();
   return new;
 end $$;
 create trigger sign_signers_keep before update on sign_signers for each row execute function keep_sign_signer();

@@ -156,7 +156,8 @@ describe('server.ts refuses to start', () => {
     const unclear = await server({ AXYON_DEPLOYMENT: 'open', AXYON_SIGNING: 'yes' });
     expect([unclear.code, unclear.printed]).toEqual([1, expect.stringContaining('AXYON_SIGNING must be "on" or "off"')]);
     expect(state.pools).toBe(0);
-    const on = await server({ NODE_ENV: 'production', AXYON_DEPLOYMENT: 'open', AXYON_PUBLIC_URL: 'https://axyon.radd.co.ke', AXYON_SIGNING: 'on' });
+    errors = [];
+    const on = await server({ NODE_ENV: 'production', PORT: '8080', AXYON_DEPLOYMENT: 'open', AXYON_PUBLIC_URL: 'https://axyon.radd.co.ke', AXYON_SIGNING: 'on' });
     expect(on.code).toBe(1);
     expect(on.printed).toContain('signing isn’t finished');
     expect(on.printed).toContain('no advocate has read the words people sign under (consent, limits, statement)');
