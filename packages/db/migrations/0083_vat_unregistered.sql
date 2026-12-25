@@ -11,7 +11,7 @@
 --     that charged VAT by mistake, or before the company left the register. Never VAT the invoice didn't have.
 --
 -- Forward-safe: functions and triggers. No row is changed: what was issued stays as it is.
--- Rollback: drop the five triggers named `..._vat`. Nothing else rests on them.
+-- Rollback: drop the five triggers named `..._1_vat`. Nothing else rests on them.
 
 begin;
 
@@ -47,10 +47,10 @@ begin
   raise exception 'A company that is not registered for VAT does not charge it (%)', tg_table_name using errcode = 'PXVAT';
 end $$;
 
-create trigger invoices_vat before insert on invoices for each row execute function guard_vat_registered();
-create trigger quotes_vat before insert on quotes for each row execute function guard_vat_registered();
-create trigger credit_notes_vat before insert on credit_notes for each row execute function guard_vat_registered();
-create trigger recurring_invoices_vat before insert on recurring_invoices for each row execute function guard_vat_registered();
-create trigger recurring_invoice_drafts_vat before insert on recurring_invoice_drafts for each row execute function guard_vat_registered();
+create trigger invoices_1_vat before insert on invoices for each row execute function guard_vat_registered();
+create trigger quotes_1_vat before insert on quotes for each row execute function guard_vat_registered();
+create trigger credit_notes_1_vat before insert on credit_notes for each row execute function guard_vat_registered();
+create trigger recurring_invoices_1_vat before insert on recurring_invoices for each row execute function guard_vat_registered();
+create trigger recurring_invoice_drafts_1_vat before insert on recurring_invoice_drafts for each row execute function guard_vat_registered();
 
 commit;

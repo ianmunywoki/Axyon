@@ -187,10 +187,11 @@ describe('the database, as the app’s own role', () => {
 
 describe('invoices brought in from earlier records', () => {
   it('keep the VAT they were issued with', async () => {
-    const csv = `client_cl_number,invoice_number,issue_date,due_date,amount_owed,vat\n${(await o.c.get(`${o.base}/clients/${client}`)).body.code},OLD-1,2026-10-01,2026-10-31,1160,160\n`;
-    const p = await o.c.post(`${o.base}/imports/open-invoices/preview`, { csv });
-    expect(p.status, JSON.stringify(p.body)).toBe(200);
-    const done = await o.c.post(`${o.base}/imports/open-invoices/confirm`, { csv, fingerprint: p.body.fingerprint });
+    const code = (await kit.pg.query<{ code: string }>(`select code from clients where id = $1`, [client])).rows[0]!.code;
+    const csv = `client_cl_number,invoice_number,issue_date,due_date,amount_owed,vat\n${code},OLD-1,2026-10-01,2026-10-31,1160,160\n`;
+    const p = await o.c.post(`${o.base}/imports/invoices/preview`, { csv });
+    expect(p.body.counts.add, JSON.stringify(p.body.rows ?? p.body)).toBe(1);
+    const done = await o.c.post(`${o.base}/imports/invoices/confirm`, { csv, fileHash: p.body.fileHash, expected: { add: 1, skip: 0 } });
     expect(done.status, JSON.stringify(done.body)).toBe(201);
     expect((await o.c.get(`${o.base}/invoices?q=OLD-1`)).status).toBe(200);
     expect((await kit.pg.query(`select vat_minor::int as v from invoices where company_id = $1 and number = 'OLD-1'`, [o.companyId])).rows).toEqual([{ v: 16_000 }]);
