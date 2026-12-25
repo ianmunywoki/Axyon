@@ -114,6 +114,7 @@ export function tabsOf(name, can) {
     Stock: ['stock', 'stockReceive', 'stockCounts', 'stockMovements', 'stockLocations'],
     People: ['employees', 'leave', 'payroll', 'myRecord'],
     Projects: ['projects', 'tasks', 'timesheet'],
+    Documents: ['documents', 'library', 'keepingFiles'],
     Assets: ['assets', 'equipment', 'vehicles', 'depreciation', 'assetTax'],
     'Help desk': ['helpDesk', 'helpArticles', 'savedReplies'],
     Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsPayments', 'settingsEtims', 'settingsEmail', 'settingsDesk'],

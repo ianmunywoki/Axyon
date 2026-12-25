@@ -6,7 +6,7 @@ import {
   SquareKanban, Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
 import { Armchair, CalendarClock, CalendarDays, Car, ClipboardCheck, ClipboardList, Coins, FolderKanban, HandCoins, ListChecks, MapPin, Package, PackageCheck, PackagePlus, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
-import { BookOpen, BookPlus, LifeBuoy, MessageSquarePlus, MessageSquareQuote } from 'lucide-react';
+import { BookOpen, BookPlus, Files, Library, LifeBuoy, LockKeyhole, MessageSquarePlus, MessageSquareQuote } from 'lucide-react';
 import { File as FileGeneric, FileSpreadsheet, Mail, Presentation } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -152,6 +152,9 @@ const GO: CommandDef[] = [
   { title: 'Help desk', context: 'Clients’ requests', icon: LifeBuoy, ...page('helpDesk'), words: ['requests', 'my requests', 'tickets', 'support', 'issues', 'problems', 'service desk'], primary: true },
   { title: 'Help articles', context: 'Help desk', icon: BookOpen, ...page('helpArticles'), words: ['knowledge base', 'guides', 'how to', 'faq', 'articles', 'documentation'] },
   { title: 'Saved replies', context: 'Help desk', icon: MessageSquareQuote, ...page('savedReplies'), words: ['canned replies', 'templates', 'responses', 'snippets', 'macros'] },
+  { title: 'Documents', context: 'Every file you can see', icon: Files, ...page('documents'), words: ['files', 'attachments', 'papers', 'uploads', 'all files'], primary: true },
+  { title: 'Library', context: 'Documents', icon: Library, ...page('library'), words: ['company files', 'policies', 'folders', 'shared files', 'documents'] },
+  { title: 'Keeping files', context: 'Documents', icon: LockKeyhole, ...page('keepingFiles'), words: ['retention', 'how long', 'legal hold', 'years', 'records', 'documents'] },
   { title: 'People', context: 'Employees', icon: Contact, ...page('employees'), words: ['employees', 'staff', 'hr', 'team', 'records'], primary: true },
   { title: 'Leave', context: 'People', icon: CalendarDays, ...page('leave'), words: ['holiday', 'annual leave', 'sick leave', 'time off', 'absence', 'hr'] },
   { title: 'Payroll', context: 'People', icon: Coins, ...page('payroll'), words: ['pay runs', 'salaries', 'wages', 'paye', 'shif', 'nssf', 'payslips', 'housing levy'] },

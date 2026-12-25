@@ -283,9 +283,10 @@ describe('files on clients, invoices, quotes, bills and suppliers', () => {
 
   it.each(PARENTS)('on a %s: seen, added and removed exactly as each role may, in the API and the database', async (on) => {
     const [module, addRight] = MODULE[on];
+    const kept = on === 'invoice' || on === 'bill';
     const owners = await upload(A, on, id[on]);
     expect(owners.status, JSON.stringify(owners.body)).toBe(201);
-    expect(owners.body).toMatchObject({ draft: false, canRemove: true, from: { type: on, id: id[on], label: label[on] } });
+    expect(owners.body).toMatchObject({ draft: false, canRemove: !kept, from: { type: on, id: id[on], label: label[on] } });
     const audit = (await kit.pg.query<{ detail: { on: string; onId: string } }>(`select detail from audit_log where action = 'attachment.uploaded' and target_id = $1`, [owners.body.id])).rows[0]!.detail;
     expect(audit).toMatchObject({ on, onId: id[on] });
 
@@ -297,15 +298,16 @@ describe('files on clients, invoices, quotes, bills and suppliers', () => {
       const edits = grants.includes(`${module}:edit`);
       const list = await m.c.get(`${base}/attachments?on=${on}&id=${id[on]}`);
       expect(list.status, role).toBe(sees ? 200 : 403);
-      if (sees) expect([list.body.canAdd, list.body.drafts, list.body.files.find((f: { id: string }) => f.id === owners.body.id).canRemove], role).toEqual([adds, [], edits]);
+      if (sees) expect([list.body.canAdd, list.body.drafts, list.body.files.find((f: { id: string }) => f.id === owners.body.id).canRemove], role).toEqual([adds, [], edits && !kept]);
       expect((await m.c.get(`${base}/attachments/${owners.body.id}/file`)).status, role).toBe(sees ? 200 : 404);
       expect((await m.c.get(`${base}/attachments/search?q=${on}.txt`)).body.some((f: { id: string }) => f.id === owners.body.id), role).toBe(sees);
 
       const own = await upload(m, on, id[on]);
       expect(own.status, role).toBe(adds ? 201 : 403);
       // Whoever added a file removes it, whatever else they may do; someone else's only with the edit right.
-      if (adds) expect((await m.c.req('DELETE', `${base}/attachments/${own.body.id}`)).status, role).toBe(200);
-      if (!edits) expect((await m.c.req('DELETE', `${base}/attachments/${owners.body.id}`)).status, role).toBe(sees ? 403 : 404);
+      // Files on invoices and bills are tax records: nobody removes them for 7 years (0050; document-store.test.ts).
+      if (adds) expect((await m.c.req('DELETE', `${base}/attachments/${own.body.id}`)).status, role).toBe(kept ? 409 : 200);
+      if (!edits && !kept) expect((await m.c.req('DELETE', `${base}/attachments/${owners.body.id}`)).status, role).toBe(sees ? 403 : 404);
 
       // The same answers from row-level security.
       expect((await sql(m.id, insert(`${on}_id`), [A.companyId, id[on], m.id]))?.code ?? 'added', role).toBe(adds ? 'added' : '42501');
@@ -316,8 +318,8 @@ describe('files on clients, invoices, quotes, bills and suppliers', () => {
       });
     }
     // The Accountant edits all three areas, and so removes the owner's.
-    expect((await who.Accountant!.c.req('DELETE', `${base}/attachments/${owners.body.id}`)).status).toBe(200);
-    expect((await A.c.get(`${base}/attachments/${owners.body.id}/file`)).status).toBe(404);
+    expect((await who.Accountant!.c.req('DELETE', `${base}/attachments/${owners.body.id}`)).status).toBe(kept ? 409 : 200);
+    expect((await A.c.get(`${base}/attachments/${owners.body.id}/file`)).status).toBe(kept ? 200 : 404);
   }, 60_000);
 
   it('takes no drafts there, no file on nothing, and none on what isn’t there', async () => {
@@ -326,10 +328,10 @@ describe('files on clients, invoices, quotes, bills and suppliers', () => {
       expect((await upload(A, on, NONE)).status, on).toBe(404);
       expect((await sql(A.userId, insert(`draft, ${on}_id`).replace('$2,', 'true, $2,'), [A.companyId, id[on], A.userId]))?.code, on).toBe('23514');
     }
-    // The library is for a later part: the API doesn't know them, and the database lets nobody in.
-    for (const on of ['library', 'toString', '__proto__']) expect((await upload(A, on, NONE)).body.error.code, on).toBe('INVALID_PARENT');
+    for (const on of ['toString', '__proto__']) expect((await upload(A, on, NONE)).body.error.code, on).toBe('INVALID_PARENT');
     for (const column of ['ticket_id', 'ticket_message_id']) expect((await sql(A.userId, insert(column), [A.companyId, NONE, A.userId]))?.code, column).toBe('42501');
-    expect((await sql(A.userId, insert('in_library'), [A.companyId, true, A.userId]))?.code).toBe('42501');
+    // The library is for those who hold its area (0050).
+    expect((await sql(who.Employee!.id, insert('in_library'), [A.companyId, true, who.Employee!.id]))?.code).toBe('42501');
   });
 
   it('hangs each file on exactly one record, which never changes', async () => {

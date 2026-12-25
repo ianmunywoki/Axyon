@@ -160,8 +160,8 @@ describe('upgrading a database that already holds companies', () => {
     // 0024 had also taken payroll away from the Accountant: 0029a gives the view back.
     const NEW_AREAS: Record<string, string[]> = { '0027': ['banking'], '0028': ['inventory', 'purchasing'], '0029': ['assets'], '0029a': ['payroll'] };
     const newAreas = Object.entries(NEW_AREAS).filter(([number]) => number !== '0029a').flatMap(([, areas]) => areas);
-    // The help desk and its Support agent (0044), and seeing statement lines (0044a), and recording payouts (0046), come later still (below).
-    const beforeDesk = SYSTEM_ROLES.filter((r) => r.name !== 'Support agent').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => m !== 'desk' && m !== 'statements' && m !== 'payouts') }));
+    // The help desk and its Support agent (0044), and seeing statement lines (0044a), recording payouts (0046) and documents (0050), come later still (below).
+    const beforeDesk = SYSTEM_ROLES.filter((r) => r.name !== 'Support agent').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => m !== 'desk' && m !== 'statements' && m !== 'documents' && m !== 'payouts') }));
     const at0024 = beforeDesk.filter((r) => r.name !== 'Storekeeper').map((r) => ({
       name: r.name, grants: r.grants.filter(([m]) => !newAreas.includes(m) && !(r.name === 'Accountant' && m === 'payroll')),
     }));
@@ -285,7 +285,6 @@ describe('upgrading a database that already holds companies', () => {
     }
 
     // Seeing statement lines (0044a, AP-025) goes to the Owner and the Accountant alone, and takes nothing.
-    // With it, the standard roles are exactly SYSTEM_ROLES.
     const lines = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0045'), log: quiet }));
     expect(lines.applied).toEqual(['0044a_statements.sql']);
     const withLines = [await grants(1), await grants(2)];
@@ -293,7 +292,7 @@ describe('upgrading a database that already holds companies', () => {
       expect(withDesk[n]!.filter((g) => !withLines[n]!.includes(g))).toEqual([]);
       expect(withLines[n]!.filter((g) => !withDesk[n]!.includes(g)).sort()).toEqual(['Accountant statements:view', ...['admin', 'approve', 'create', 'delete', 'edit', 'export', 'view'].map((a) => `Owner statements:${a}`)]);
     }
-    expect(withLines[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)).filter((g) => !g.includes(' payouts:')));
+    expect(withLines[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)).filter((g) => !g.includes(' documents:') && !g.includes(' payouts:')));
 
     // Recording a payout by hand (0046): Owner, and every role that held banking:edit with payments:view, a
     // company's own included. That one grant, nothing taken, and nobody who had only half of it.
@@ -312,7 +311,19 @@ describe('upgrading a database that already holds companies', () => {
         'Accountant payouts:create', ...['admin', 'approve', 'create', 'delete', 'edit', 'export', 'view'].map((a) => `Owner payouts:${a}`),
         ...(n === 1 ? ['own Clerk payouts:create', 'own Everything payouts:create'] : [])].sort());
     }
-    expect(withPayouts[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
+
+    // Documents (0050): exactly its own grants on the standard roles, nothing taken, and the end is SYSTEM_ROLES.
+    await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0050'), log: quiet }));
+    held = [await grants(1), await grants(2)];
+    const documents = await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0051'), log: quiet }));
+    expect(documents.applied).toEqual(['0050_documents.sql']);
+    const withDocuments = [await grants(1), await grants(2)];
+    for (const n of [0, 1]) {
+      expect(held[n]!.filter((g) => !withDocuments[n]!.includes(g))).toEqual([]);
+      const theirs = expected(SYSTEM_ROLES.map((r) => r.name)).filter((g) => g.includes(' documents:') && (n === 0 || !g.startsWith('Support agent')));
+      expect(withDocuments[n]!.filter((g) => !held[n]!.includes(g))).toEqual(theirs);
+    }
+    expect(withDocuments[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
 
     // Every account the five add, for both companies; and every table forced again.
     const { rows: accounts } = await pg.query<{ code: string; n: number }>(

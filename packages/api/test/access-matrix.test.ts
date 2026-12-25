@@ -20,12 +20,26 @@ import { allows, type Can, PAGES, type PageKey, railItems, SEARCH_SOURCES, searc
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 const nowMs = Date.parse('2026-12-17T08:00:00Z');
+/** The app's clock: a minute later for each role, so the company's uploads a minute are never what refuses a request. */
+let clockMs = nowMs;
 /** An id that exists nowhere: an allowed request gets 404 or 400 for it, never 403. */
 const X = '00000000-0000-4000-8000-000000000000';
 let pg: PGlite;
 let app: FastifyInstance;
 /** The route each request of the coverage check reached, by the row number it carried. */
 const reached = new Map<string, string>();
+
+/**
+ * The same data in a fresh database. PGlite 0.3.7 never gives back the memory a statement used, and this
+ * table asks so much that it reaches the 2 GB a WebAssembly program may have. 0.3.16 does give it back
+ * (branch axyon/memory): this can go once that is in.
+ */
+async function freshDatabase() {
+  const data = await pg.dumpDataDir('none');
+  await pg.close();
+  pg = new PGlite({ loadDataDir: data });
+  await pg.waitReady;
+}
 
 class Client {
   cookie?: string;
@@ -82,7 +96,7 @@ const webCan = (r: Role): Can => (p) => (p === 'brand:edit' || p === 'roles:edit
 beforeAll(async () => {
   pg = new PGlite();
   for (const m of migrations()) await pg.exec(m.sql);
-  app = buildApp(defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { now: () => new Date(nowMs), passwordParams: FAST }));
+  app = buildApp(defaultDeps(pgliteDatabase({ transaction: (fn) => pg.transaction(fn as never) as never }), new SecretBox(randomBytes(32)), { now: () => new Date(clockMs), passwordParams: FAST }));
   // Which registered route a request reached, whatever it answered (onSend runs for refusals too).
   app.addHook('onSend', async (req) => {
     const row = req.headers['x-matrix-row'];
@@ -408,11 +422,23 @@ describe('the access matrix', () => {
     ['POST', `/desk/articles/${X}/versions`, 'desk:edit', {}], ['GET', `/desk/articles/${X}/versions/${X}`, { any: ['desk:edit', 'desk:approve'] }], ['PUT', `/desk/articles/${X}/audience`, 'desk:edit', {}],
     ['POST', `/desk/articles/${X}/publish`, 'desk:approve', { versionId: X, audience: 'clients' }], ['POST', `/desk/articles/${X}/publish`, 'desk:edit', { versionId: X, audience: 'staff' }],
     ['POST', `/desk/articles/${X}/status`, { any: ['desk:edit', 'desk:approve'] }, {}],
+    // Documents (0050). The list and the library; folders by their record's own rules; one file is found first, through its
+    // record's rules, so it is 404 and never 403; how long files are kept, and holds, are documents:admin's.
+    ['GET', '/files', 'documents:view'], ['GET', '/attachments?on=library', 'documents:view'], ['POST', '/attachments', { all: ['documents:view', 'documents:create'] }, { on: 'library', name: 'a.txt', data: '' }],
+    ['POST', '/file-folders', 'documents:edit', { on: 'library' }], ['POST', '/file-folders', { all: ['clients:view', 'clients:edit'] }, { on: 'client', id: X, name: 'A' }],
+    ['POST', '/file-folders', { all: ['invoices:view', 'invoices:create'] }, { on: 'invoice', id: X, name: 'A' }], ['POST', '/file-folders', 'member', { on: 'task', id: X, name: 'A' }],
+    ['PUT', `/file-folders/${X}`, 'member', {}], ['POST', `/file-folders/${X}/archive`, 'member'],
+    ['GET', `/attachments/${X}`, 'member'], ['PUT', `/attachments/${X}/folder`, 'member', {}],
+    ['PUT', `/attachments/${X}/keeping`, 'documents:admin', {}], ['PUT', `/attachments/${X}/hold`, 'documents:admin', {}],
+    ['POST', `/attachments/${X}/take-back`, 'member'], ['POST', `/attachments/${X}/mistake`, 'owner', {}], ['POST', `/attachments/${X}/remove-name`, 'owner', {}],
+    ['GET', '/retention-rules', 'documents:admin'], ['PUT', '/retention-rules/contract', 'documents:admin', {}],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
     const wrong: string[] = [];
     for (const r of roles) {
+      clockMs += 61_000;
+      if (roles.indexOf(r) % 5 === 4) await freshDatabase();
       for (const [method, path, rule, body] of ROUTES) {
         const res = await r.c.req(method, `${base}${path}`, body);
         const allowed = expected(rule, r);
@@ -483,11 +509,13 @@ describe('the access matrix', () => {
     depreciation: ['GET', '/assets/depreciation'], assetTax: ['GET', '/assets/tax'],
     helpDesk: ['GET', '/desk/requests'], newRequest: ['POST', '/desk/requests', {}],
     helpArticles: ['GET', '/desk/articles'], newArticle: ['POST', '/desk/articles', {}], savedReplies: ['GET', '/desk/canned'],
+    documents: ['GET', '/files'], library: ['GET', '/attachments?on=library'], keepingFiles: ['GET', '/retention-rules'],
   };
   const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
 
   it('shows each page (and each rail item) to exactly the roles whose requests it can make', async () => {
     const wrong: string[] = [];
+    await freshDatabase();
     const bank = (await pg.query<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'bank'`, [companyId])).rows[0]!.id;
     for (const r of roles) {
       const can = webCan(r);
@@ -515,18 +543,18 @@ describe('the access matrix', () => {
   it('labels the rail by what each role has', () => {
     const rail = (name: string) => railItems(webCan(roles.find((r) => r.name === name)!)).map((i) => `${i.label} ${i.path}`);
     expect(rail('Employee')).toEqual(['Home ', 'My requests /help-desk', 'People /people/me', 'My tasks /tasks']);
-    expect(rail('Sales')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'My tasks /tasks']);
+    expect(rail('Sales')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'My tasks /tasks', 'Documents /documents']);
     expect(rail('HR')).toEqual(['Home ', 'People /people', 'My tasks /tasks']);
     // No people's records or pipeline for the Accountant (Kenya Data Protection Act minimisation; 17 Dec
     // 2026). Pay runs came back to read on 23 Dec 2026 (AP-017): People opens on Payroll, as it did before.
-    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'People /people/payroll', 'Projects /projects', 'Assets /assets', 'Reports /reports']);
-    expect(rail('Billing')).toEqual(['Home ', 'Sales /invoices', 'Clients /clients', 'Projects /projects']);
+    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'People /people/payroll', 'Projects /projects', 'Assets /assets', 'Documents /documents', 'Reports /reports']);
+    expect(rail('Billing')).toEqual(['Home ', 'Sales /invoices', 'Clients /clients', 'Projects /projects', 'Documents /documents']);
     expect(rail('Purchases')).toEqual(['Home ', 'Spend /spend', 'Stock /stock', 'My tasks /tasks']);
     // The storekeeper has the store and nothing of the books.
     expect(rail('Storekeeper')).toEqual(['Home ', 'Stock /stock', 'My tasks /tasks']);
-    expect(rail('Support agent')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'My tasks /tasks']);
-    expect(rail('Project manager')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'Pipeline /pipeline', 'Projects /projects']);
-    expect(rail('Viewer')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'My tasks /tasks', 'Assets /assets', 'Reports /reports']);
+    expect(rail('Support agent')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'My tasks /tasks', 'Documents /documents']);
+    expect(rail('Project manager')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'Pipeline /pipeline', 'Projects /projects', 'Documents /documents']);
+    expect(rail('Viewer')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'My tasks /tasks', 'Assets /assets', 'Documents /documents', 'Reports /reports']);
     expect(rail('Project lead')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'Projects /projects']);
   });
 

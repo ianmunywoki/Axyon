@@ -1,0 +1,75 @@
+/* Documents: the shelf, folders, a file's details, and how long files are kept. The shelf's tints are
+   greys of the ink, so colour stays for status. */
+.sh-svg { touch-action: pan-y; }
+.sh-line { stroke: var(--line-strong); stroke-width: 1; shape-rendering: crispEdges; }
+.sh-svg .sh-label { font-size: 11px; fill: var(--ink-muted); }
+.sh-hit { fill: transparent; }
+.sh-hit[data-empty] { cursor: default; }
+.sh-pdf { fill: color-mix(in srgb, var(--ink) 78%, var(--surface-raised)); }
+.sh-office { fill: color-mix(in srgb, var(--ink) 52%, var(--surface-raised)); }
+.sh-picture { fill: color-mix(in srgb, var(--ink) 32%, var(--surface-raised)); }
+.sh-other { fill: color-mix(in srgb, var(--ink) 17%, var(--surface-raised)); }
+.sh-under { fill: var(--ink); }
+.sh-svg .sh-week[data-picked] { stroke: none; }
+
+.doc-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.doc-filters .segmented { max-width: 100%; overflow-x: auto; }
+.doc-filters .segmented button { white-space: nowrap; }
+.doc-filters .select { max-width: 220px; }
+
+/* The card takes the width it is given (beside an invoice's preview, half a page): its table scrolls inside it. */
+.files-section { contain: inline-size; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.files-section .segmented { max-width: 100%; overflow-x: auto; }
+.files-section .segmented button { white-space: nowrap; }
+.files-table .num.figure { white-space: nowrap; }
+
+/* Folders on a record's Files card. */
+.folder-bar { display: grid; gap: 10px; }
+.folder-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 13px; min-width: 0; }
+.folder-trail .link-btn { padding: 4px 0; font-size: 13px; }
+.folder-trail b, .folder-tile-name { overflow-wrap: anywhere; unicode-bidi: isolate; }
+.folder-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.folder-tile { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; max-width: 100%; padding: 6px 14px 6px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-raised); color: var(--ink); font: inherit; font-size: 13px; font-weight: 500; text-align: left; cursor: pointer; }
+.folder-tile:hover { border-color: var(--line-strong); }
+.folder-tile svg { flex: none; color: var(--ink-soft); }
+.folder-tile .code { flex: none; }
+.folder-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.folder-form .input { width: min(280px, 100%); min-height: 38px; }
+
+.file-tags { display: inline-flex; gap: 6px; flex: none; }
+.file-kept { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--ink-soft); }
+.file-kept svg { flex: none; }
+.files-table .file-actions { white-space: nowrap; }
+
+/* A file's details. */
+.file-details { gap: 20px; }
+.file-details .btn-icon { flex: none; width: 36px; min-height: 36px; padding: 0; }
+.file-details h2 { overflow-wrap: anywhere; unicode-bidi: isolate; }
+.file-details section { display: grid; gap: 8px; min-width: 0; }
+.file-details h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.detail-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.detail-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; min-width: 0; }
+.detail-list li:first-child { border-top: 0; }
+.detail-list .what { display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
+.detail-list .what a, .detail-list .what .link-btn { padding: 0; text-align: left; font-weight: 500; unicode-bidi: isolate; }
+.detail-list .when { flex: none; color: var(--ink-muted); font-size: 12px; text-align: right; }
+.detail-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.detail-row .field { min-width: 180px; flex: 1 1 180px; }
+.detail-row .btn { flex: none; }
+
+.erased summary { cursor: pointer; color: var(--ink-soft); padding: 4px 0; }
+
+/* How long files are kept. */
+.keep-table td { padding-block: 14px; vertical-align: top; }
+.keep-table .keep-what { min-width: 230px; display: grid; gap: 2px; }
+.keep-table .keep-years { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.keep-table .keep-years .input { width: 72px; min-height: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 720px) {
+  .keep-table thead { display: none; }
+  .keep-table, .keep-table tbody, .keep-table tr, .keep-table td { display: block; }
+  .keep-table tr { padding: 12px 0; border-top: 1px solid var(--line); }
+  .keep-table tr:first-child { border-top: 0; }
+  .keep-table td, .keep-table td.num { border: 0; padding: 4px 16px; height: auto; text-align: left; }
+  .detail-list li { flex-direction: column; gap: 2px; }
+  .detail-list .when { text-align: left; }
+}
