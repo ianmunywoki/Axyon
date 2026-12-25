@@ -3909,3 +3909,29 @@ Fable read `6f71459`: one High, three Medium, six Low. Each one closed has a for
 - A long list of serial numbers on one line (some 300 or more) runs past the page on the printed invoice.
 - Quotes and repeating invoices don't choose places or serial numbers; the invoice made from them takes the oldest at the main location, and says so.
 - Correcting a fuel or trip entry, and a picker for the claim or voucher behind a fuel entry, as before.
+
+## 2026-12-25 · Dependency updates
+
+Dependabot's eight open pull requests, together. All are patches or small minors; none is a major. Three close security holes.
+
+| What | From | To | Pull request | Why |
+| --- | --- | --- | --- | --- |
+| Next | 16.5.1 | 16.5.3 | 68 | **Security.** 16.5.2 closes five High and three Moderate advisories, among them an unauthenticated way to stop a server that streams answers to HEAD, and a way past the middleware |
+| Fastify | 5.12.9 | 5.12.10 | 66 | **Security** (CVE-2026-154395), and small fixes |
+| nodemailer | 10.6.7 | 10.6.10 | 88 | **Security**, in how a list of addresses is read. Axyon passes each address as one plain value it has checked itself, so it was not open to it |
+| @fastify/cookie | 11.1.5 | 11.1.6 | 67 | A cookie's age that isn't a whole number is rounded down |
+| lucide-react | 1.91.0 | 1.94.0 | 69 | New icons |
+| @types/react | 19.3.3 | 19.3.4 | 87 | Types only |
+| Node image | 26.15.0 | 26.15.1 | 64 | Tag and digest |
+| PostgreSQL image | 17.12 | 17.12, built again | 63 | Digest only. The one CI uses is moved with it, as "Wave 1 joined" asks |
+
+- **Checked**: every package's hash in the lock file is the one Dependabot recorded; none runs a script at install; npm's advisory list has nothing against what production installs.
+- **Read** from the release notes in Dependabot's own pull requests, not from the projects' sites.
+- **nodemailer 10.6.10 is four days old**, and the third such fix in three days, so another may follow.
+- **Not verified**: the two images were not built or run here (GitHub's `images` job does it, and it isn't running). Their digests are Dependabot's.
+- **Held, as before**: PGlite (0.3.16, the same PostgreSQL major as production), TypeScript 7 and PostgreSQL 19. None of them has an open pull request.
+- **For Ian to confirm**: whether agents may merge Dependabot's updates (DELIVERY, section 7).
+
+### Still to do
+
+- Once this is merged, Dependabot closes its eight pull requests by itself. Close by hand any it leaves.

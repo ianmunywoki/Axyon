@@ -12,7 +12,7 @@
 # Rebuild with --pull after each bump to pick up Debian security fixes.
 
 # ------------------------------------------------------------------ shared base
-FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS base
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS base
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
     NPM_CONFIG_FUND=false \
     NPM_CONFIG_AUDIT=false \
@@ -65,7 +65,7 @@ RUN npx tsc -b packages/ledger \
 RUN node -e "const m=require('./packages/web/.next/routes-manifest.json');const r=m.rewrites;const all=Array.isArray(r)?r:[...(r.beforeFiles||[]),...(r.afterFiles||[]),...(r.fallback||[])];if(!all.some(x=>String(x.destination).startsWith(process.env.AXYON_API_URL+'/v1/'))){console.error('The /v1 rewrite to '+process.env.AXYON_API_URL+' is missing from the build');process.exit(1)}"
 
 # ------------------------------------------------------------------ shared run-time base
-FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS runtime
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS runtime
 # Package managers aren't needed to run the apps: fewer tools for an intruder, fewer scanner findings.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
