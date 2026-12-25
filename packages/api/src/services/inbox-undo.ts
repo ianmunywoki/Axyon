@@ -198,7 +198,7 @@ export async function reopenArrival(sql: Sql, deps: Deps, actor: Actor, id: stri
   if (!a) throw notFound('Payment');
   if (a.state !== 'set_aside') throw conflict('NOT_SET_ASIDE', 'This payment isn’t set aside, so there is nothing to open again.');
   if (a.why === 'test_payment') throw conflict('TEST_PAYMENT', 'This was a test payment. No money moved, so there is nothing to record.');
-  if (a.why === 'statement_withdrawn' || a.why === 'matched_elsewhere') throw conflict('LINE_GONE', a.why === 'statement_withdrawn' ? 'The statement that showed this payment was withdrawn. If another one shows it, it waits here again by itself.' : 'The statement line that showed this payment is matched to something else in your books. End that match, under Statements, and it waits here again.');
+  if (a.why === 'statement_withdrawn' || a.why === 'matched_elsewhere') throw conflict('LINE_GONE', a.why === 'statement_withdrawn' ? 'The statement that showed this payment was withdrawn. If another one shows it, it waits here again by itself.' : 'The statement line that showed this payment is matched to something else in your books. Unmatch it, under Statements, and it waits here again.');
   if (a.twin_waits) throw conflict('TWIN_WAITING', 'The payment this one was taken for is waiting to be confirmed itself. Decide that one first.');
   if (a.paid_out) throw conflict('PAID_OUT', 'Paystack paid out the payment this one was taken for on this one’s word, so the two stay one payment.');
   await sql.query(`insert into arrival_decisions (company_id, arrival_id, kind, about, words, decided_by) values ($1::uuid, $2::uuid, 'reopened', $3::uuid, $4, $5::uuid)`, [actor.companyId, id, a.decision, reason, actor.userId]);

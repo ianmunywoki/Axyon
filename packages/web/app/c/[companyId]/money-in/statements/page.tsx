@@ -81,12 +81,12 @@ export default function StatementsPage() {
       {list && covered.length > 0 && <StatementChain list={list} linked={linked} onPick={linked.setPick} href={(id) => `${base}/${id}`} {...(mayImport ? { importHref: (id: string) => `${base}/import?account=${id}` } : {})} />}
       {list && covered.length > 0 && (
         <section className="stack" style={{ gap: 12 }} aria-labelledby="explain-h">
-          <h2 className="heading" id="explain-h">Matched to your books</h2>
+          <h2 className="heading" id="explain-h">Lines to explain</h2>
           <ul className="st-accounts">
             {covered.map((a) => (
               <li key={a.id}>
                 <span><b>{accountName(a)}</b> <span className="muted">{a.toExplain ? `${plural(a.toExplain, 'line')} still to explain` : 'Every line is accounted for'}</span></span>
-                <Link className="btn btn-sm" href={`${base}/match/${a.id}`} aria-label={`Open the lines of ${a.name}`}>Open lines</Link>
+                <Link className="btn btn-sm" href={`${base}/match/${a.id}`} aria-label={`See the lines of ${a.name}`}>See lines</Link>
               </li>
             ))}
           </ul>

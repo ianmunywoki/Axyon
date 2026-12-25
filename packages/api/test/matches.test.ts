@@ -79,7 +79,7 @@ describe('a match', () => {
     const before = await entries();
     const key = randomUUID();
     const { plan, done } = await match([l], [out], { key });
-    expect(plan.body).toMatchObject({ amount: -450_000, needsNote: false, words: ['1 line of KES 4,500.00 out, and a journal, are the same money.', 'Nothing is posted.'] });
+    expect(plan.body).toMatchObject({ amount: -450_000, needsNote: false, words: ['The KES 4,500 out on the statement and a journal in your books are the same money.', 'Nothing changes in your books.'] });
     expect(done.status, JSON.stringify(done.body)).toBe(201);
     expect(await lineState(l)).toBe('matched');
     expect(await entries()).toBe(before);
@@ -112,7 +112,7 @@ describe('a match', () => {
     const [l, half] = [await line(a.id, 50_001, '2026-12-03'), await line(a.id, 50_000, '2026-12-03')];
     expect((await choices(l)).other.map((m: { entryId: string }) => m.entryId).sort()).toEqual([x.entryId, y.entryId].sort());
     const off = (await match([half], [x, y])).plan;
-    expect([off.status, off.body.error.code, off.body.error.message]).toEqual([422, 'DIFFERENT_AMOUNTS', 'The statement says KES 500.00 and your books say KES 500.01: KES 0.01 too much. A match is the same on both sides, to the cent.']);
+    expect([off.status, off.body.error.code, off.body.error.message]).toEqual([422, 'DIFFERENT_AMOUNTS', 'The statement says KES 500 and your books say KES 500.01: KES 0.01 too much. A match is the same on both sides, to the cent.']);
     expect((await match([l], [z])).plan.body.error.code).toBe('ONE_WAY');
     expect((await match([l, half], [x, y])).plan.body.error.code).toBe('ONE_SIDE');
     expect((await match([l], [x, y])).done.status).toBe(201);

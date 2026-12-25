@@ -537,7 +537,7 @@ export async function withdrawStatement(sql: Sql, deps: Deps, actor: Actor, impo
   if (cur.import.status === 'withdrawn') throw conflict('ALREADY_WITHDRAWN', 'This statement was already withdrawn.');
   if (cur.held === 'owner') throw new ApiError(403, 'OWNER_DECIDES', 'Somebody decided one of these payments before, and it was undone. Only the owner can withdraw this statement now.');
   if (cur.held === 'decided') throw conflict('IN_USE', 'Some of these lines are payments that somebody has decided, so the statement stays. Undo those first, in Money in. Nothing was changed.');
-  if (cur.held) throw conflict('IN_USE', 'Some of these lines are already matched, so the statement stays. End the matches first. Nothing was changed.');
+  if (cur.held) throw conflict('IN_USE', 'Some of these lines are already matched, so the statement stays. Unmatch them first. Nothing was changed.');
   const going = await letGoOfImport(sql, importId);
   await sql.query(`update statement_imports set status = 'withdrawn', withdrawn_reason = $2 where id = $1::uuid`, [importId, reason]);
   const { rows } = await sql.query<{ gone: number; kept: number }>(

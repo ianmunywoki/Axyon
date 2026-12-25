@@ -90,7 +90,7 @@ export function MatchDialog({ companyId, lineId, onClose, onDone }: { companyId:
                 <h3 className="small" style={{ fontWeight: 600 }} id={`${id}-s`}>The same amount in your books</h3>
                 <ul className="ml-choices">{c.same.map(choice)}</ul>
               </section>
-            ) : <p className="muted" style={{ margin: 0 }}>Nothing in your books on this account is for this amount.</p>}
+            ) : <p className="muted" style={{ margin: 0 }}>Nothing in your books on this account is for this amount. If it isn’t recorded yet, record it first, then match it here.</p>}
             {c.other.length > 0 && (
               <details className="ml-more">
                 <summary>It is several things together</summary>

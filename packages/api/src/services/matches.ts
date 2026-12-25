@@ -14,7 +14,8 @@ import { isUuid, kenyaDate, optionalText } from './validate.js';
 // sides are the same to the cent, one side is a single thing, and both go the same way. Amounts, days and
 // accounts come from Axyon's own rows, never from the request. The database holds every rule again.
 
-const kes = (minor: number) => `KES ${Math.floor(Math.abs(minor) / 100).toLocaleString('en-KE')}.${String(Math.abs(minor) % 100).padStart(2, '0')}`;
+/** As the pages write it: cents only when there are any. */
+const kes = (minor: number) => `KES ${Math.floor(Math.abs(minor) / 100).toLocaleString('en-KE')}${Math.abs(minor) % 100 ? `.${String(Math.abs(minor) % 100).padStart(2, '0')}` : ''}`;
 const day = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 /** Days between a line and what it is matched to above which somebody says why. */
@@ -89,7 +90,7 @@ function shape(actor: Actor, r: MoveRow): Move {
   }
   const reads = READS[r.type];
   const sees = reads ? actor.can(...reads) : false;
-  const names = r.type === 'bill_payment' ? [r.supplier, r.bill, r.reference] : r.type === 'payroll' ? [r.run, r.memo, r.reference] : r.type === 'expense_claim' ? [r.claim, r.reference] : [r.memo, r.reference];
+  const names = r.type === 'bill_payment' ? [r.supplier, r.bill, r.reference] : r.type === 'payroll' ? (r.run ? [r.run, r.reference] : [r.memo, r.reference]) : r.type === 'expense_claim' ? [r.claim, r.reference] : [r.memo, r.reference];
   return { ...base, what: WHAT[r.type] ?? 'An entry', detail: sees ? names.filter(Boolean).join(' · ') || null : null, href: sees && r.bill_id ? `/spend/bills/${r.bill_id}` : sees && r.run_id ? `/people/payroll/${r.run_id}` : null };
 }
 
@@ -220,7 +221,7 @@ async function work(sql: Sql, actor: Actor, a: Asked, lock: boolean): Promise<Wo
   const taken = lines.find((l) => l.state !== 'open' && !stillWaits(l));
   if (taken) {
     throw conflict('LINE_TAKEN', taken.state === 'withdrawn' ? 'That line’s statement was withdrawn. Nothing was changed.' : taken.door === 'arrived'
-      ? `The line of ${day(taken.day)} is a payment somebody has decided. Undo that first. Nothing was changed.` : `The line of ${day(taken.day)} is matched already. End that match first. Nothing was changed.`);
+      ? `The line of ${day(taken.day)} is a payment somebody has decided. Undo that first. Nothing was changed.` : `The line of ${day(taken.day)} is matched already. Unmatch it first. Nothing was changed.`);
   }
   const decided = lines.find((l) => stillWaits(l) && l.decided);
   if (decided && !actor.isOwner) throw new ApiError(403, 'OWNER_DECIDES', `Somebody decided the payment of ${day(decided.day)} before and it was undone, so only the owner can match its line to something else.`);
@@ -240,9 +241,10 @@ async function work(sql: Sql, actor: Actor, a: Asked, lock: boolean): Promise<Wo
   const locked = await lockedThrough(sql);
   const apart = Math.max(...lines.flatMap((l) => moves.map((m) => Math.abs(Date.parse(l.day) - Date.parse(m.day)) / 86_400_000)));
   const across = locked !== null && lines.some((l) => moves.some((m) => (l.day <= locked) !== (m.day <= locked)));
-  const words = [`${plural(lines.length, 'line')} of ${kes(bank)} ${bank > 0 ? 'in' : 'out'}, and ${moves.length === 1 ? shape(actor, moves[0]!).what.toLowerCase() : `${moves.length} things in your books`}, are the same money.`];
+  const what = moves.length === 1 ? shape(actor, moves[0]!).what.replace(/^A/, 'a') : `${moves.length} things`;
+  const words = [`${lines.length === 1 ? `The ${kes(bank)}` : `${lines.length} lines, ${kes(bank)} in all,`} ${bank > 0 ? 'in' : 'out'} on the statement and ${what} in your books are the same money.`];
   if (lines.some(stillWaits)) words.push(`${lines.filter(stillWaits).length === 1 ? 'Its payment leaves' : 'Their payments leave'} the payments to check, because the money is in your books already.`);
-  words.push('Nothing is posted.');
+  words.push('Nothing changes in your books.');
   if (apart > FAR_DAYS) words.push(`They are ${Math.round(apart)} days apart, so say why they are the same.`);
   else if (across) words.push(`The books were locked at ${day(locked!)}, between the two days, so say why they are the same.`);
   const stamp = createHash('sha256').update(JSON.stringify([account.id, lines.map((l) => [l.id, l.amount, l.day, l.arrival_id]), moves.map((m) => [m.arrival_id, m.entry_id, m.line_no, m.amount, m.day]), apart > FAR_DAYS || across])).digest('hex');

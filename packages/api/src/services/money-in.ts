@@ -173,7 +173,7 @@ function reversalBlock(r: ReceiptRow, locked: string | null): { code: string; me
     return { code: 'FROM_CREDIT', message: 'This is the client’s credit used on the invoice, not a payment. It can’t be taken back here yet.' };
   }
   if (r.on_statement && !r.online) {
-    return { code: 'ON_STATEMENT', message: 'Your bank statement shows this payment, so it can’t be reversed as if it never came. Undo it instead: it then waits for somebody to say what it was for. If the wrong statement line is matched to it, end that match first, under Statements.' };
+    return { code: 'ON_STATEMENT', message: 'Your bank statement shows this payment, so it can’t be reversed as if it never came. Undo it instead: it then waits for somebody to say what it was for. If the wrong statement line is matched to it, unmatch it first, under Statements.' };
   }
   if (r.online || r.reported) {
     return { code: 'PAID_ONLINE', message: 'This payment was confirmed by Paystack or M-Pesa, so it can’t be reversed here: the money would have to be refunded, which Axyon can’t do yet.' };

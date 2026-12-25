@@ -37,7 +37,7 @@ export function OpenLines({ lines, asOf, linked, onOpen, canMatch }: { lines: Op
   const action: ReadoutAction | null = focus && canMatch && focus.held !== 'opening' ? { label: 'Match it', onClick: () => onOpen(focus) } : null;
   const readout = focus
     ? { title: `${shortDate(focus.date)} · KES\u00a0${amt(Math.abs(focus.amount))} ${focus.amount > 0 ? 'in' : 'out'}`, detail: focus.held ? HELD[focus.held] : focus.description || 'No details', action }
-    : { title: `${plural(inn.length, 'line')} in, ${plural(out.length, 'line')} out`, detail: 'The bank shows these, and nothing in your books answers for them yet.', action: null };
+    : { title: `${plural(inn.length, 'line')} in, ${plural(out.length, 'line')} out`, detail: 'Match each one to what it is in your books.', action: null };
   const items: KeyItem[] = l ? l.dots.map((d) => {
     const x = byId.get(d.id)!;
     return { id: d.id, text: `${shortDate(x.date)}, KES\u00a0${amt(Math.abs(x.amount))} ${x.amount > 0 ? 'in' : 'out'}`, pressed: pick?.kind === 'line' && pick.id === d.id };

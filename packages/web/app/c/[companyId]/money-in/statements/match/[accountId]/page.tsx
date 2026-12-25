@@ -62,13 +62,13 @@ function Matching() {
     setProblem(null);
     try {
       await api(`/v1/companies/${companyId}/statement-matches/${ending!.id}/end`, { method: 'POST', body: { reason: reason.trim() } });
-      setSaid('Match ended. Its lines are to explain again, and nothing in the books changed.');
+      setSaid('Unmatched. The line is to explain again, and nothing in your books changed.');
       setReason('');
       setEnding(null);
       reload();
     } catch (err) {
       setEnding(null);
-      setProblem(err instanceof ApiError ? err.message : 'Could not end this match. Nothing was changed.');
+      setProblem(err instanceof ApiError ? err.message : 'Could not unmatch these. Nothing was changed.');
     }
   }
 
@@ -93,8 +93,8 @@ function Matching() {
       {lineId && <MatchDialog key={lineId} companyId={companyId} lineId={lineId} onClose={() => setLineId(null)} onDone={(words) => { setLineId(null); setSaid(words); linked.setPick(null); reload(); }} />}
       {ending && (
         <ConfirmDialog
-          title="End this match?"
-          confirm="End it"
+          title="Unmatch these?"
+          confirm="Unmatch"
           body={
             <span className="stack" style={{ gap: 10 }}>
               <span>Its {ending.lines.length === 1 ? 'line is' : 'lines are'} to explain again. What it was matched to stays in the books.</span>
@@ -140,7 +140,7 @@ function Open({ lines, total, linked, canMatch, onOpen }: { lines: OpenLine[]; t
       </div>
       {total > lines.length && <p className="small muted" role="note">Showing the newest {lines.length} of {total.toLocaleString('en-KE')} lines.</p>}
       <div className="table-wrap">
-        <table className="table">
+        <table className="table ml-table">
           <thead>
             <tr>
               <SortTh k="date" sort={sort} onSort={toggle}>Date</SortTh>
@@ -155,8 +155,8 @@ function Open({ lines, total, linked, canMatch, onOpen }: { lines: OpenLine[]; t
               <tr key={l.id} data-key={l.id} data-hot={linked.hover === l.id || undefined} onPointerEnter={(e) => { if (e.pointerType !== 'touch') linked.setHover(l.id); }} onPointerLeave={() => linked.setHover(null)}>
                 <td className="st-date">{formatDate(l.date)}</td>
                 <td className="st-details"><Details l={l} note={l.held && HELD[l.held]} /></td>
-                <td className="num"><span className="figure">{l.amount < 0 ? amt(-l.amount) : ''}</span></td>
-                <td className="num"><span className="figure">{l.amount > 0 ? amt(l.amount) : ''}</span></td>
+                <td className="num" data-way="Out" data-none={l.amount > 0 || undefined}><span className="figure">{l.amount < 0 ? amt(-l.amount) : ''}</span></td>
+                <td className="num" data-way="In" data-none={l.amount < 0 || undefined}><span className="figure">{l.amount > 0 ? amt(l.amount) : ''}</span></td>
                 {canMatch && <td className="ml-act">{l.held !== 'opening' && <button className="btn btn-sm" aria-label={`Match ${name(l)}`} onClick={() => onOpen(l)}>Match</button>}</td>}
               </tr>
             ))}
@@ -164,8 +164,8 @@ function Open({ lines, total, linked, canMatch, onOpen }: { lines: OpenLine[]; t
           <tfoot>
             <tr>
               <td colSpan={2}>{plural(sorted.length, 'line')}</td>
-              <td className="num figure">{amt(sum(-1))}</td>
-              <td className="num figure">{amt(sum(1))}</td>
+              <td className="num figure" data-way="Out">{amt(sum(-1))}</td>
+              <td className="num figure" data-way="In">{amt(sum(1))}</td>
               {canMatch && <td />}
             </tr>
           </tfoot>
@@ -183,19 +183,19 @@ function Waiting({ lines, total, canMatch, onOpen, href }: { lines: WaitingLine[
       <p className="muted" style={{ margin: 0 }}>Money in that nothing in your books answered for. Somebody says what each was for{href ? <>, under <Link href={href}>Payments to check</Link></> : ', under Payments to check'}. If one is in your books after all, match it here.</p>
       {total > lines.length && <p className="small muted" role="note">Showing the newest {lines.length} of {total.toLocaleString('en-KE')} lines.</p>}
       <div className="table-wrap">
-        <table className="table">
+        <table className="table ml-table">
           <thead><tr><th>Date</th><th>Details</th><th className="num">Money in</th>{canMatch && <th><span className="sr-only">Match</span></th>}</tr></thead>
           <tbody>
             {lines.map((l) => (
               <tr key={l.id}>
                 <td className="st-date">{formatDate(l.date)}</td>
                 <td className="st-details"><Details l={l} note={l.asked ? 'Waiting for a second person.' : null} /></td>
-                <td className="num"><span className="figure">{amt(l.amount)}</span></td>
+                <td className="num" data-way="In"><span className="figure">{amt(l.amount)}</span></td>
                 {canMatch && <td className="ml-act">{!l.asked && <button className="btn btn-sm btn-ghost" aria-label={`Match ${name(l)}`} onClick={() => onOpen(l)}>Match</button>}</td>}
               </tr>
             ))}
           </tbody>
-          <tfoot><tr><td colSpan={2}>{plural(lines.length, 'line')}</td><td className="num figure">{amt(lines.reduce((t, l) => t + l.amount, 0))}</td>{canMatch && <td />}</tr></tfoot>
+          <tfoot><tr><td colSpan={2}>{plural(lines.length, 'line')}</td><td className="num figure" data-way="In">{amt(lines.reduce((t, l) => t + l.amount, 0))}</td>{canMatch && <td />}</tr></tfoot>
         </table>
       </div>
     </section>
@@ -214,15 +214,15 @@ function Made({ matches, total, base, canMatch, onEnd }: { matches: MadeMatch[];
       <h2 className="heading" id="made-h">Matched by hand</h2>
       {total > matches.length && <p className="small muted" role="note">Showing the newest {matches.length} of {total.toLocaleString('en-KE')} matches.</p>}
       <div className="table-wrap">
-        <table className="table">
-          <thead><tr><th>On the statement</th><th>In your books</th><th>By</th>{canMatch && <th><span className="sr-only">End the match</span></th>}</tr></thead>
+        <table className="table ml-table">
+          <thead><tr><th>On the statement</th><th>In your books</th><th>By</th>{canMatch && <th><span className="sr-only">Unmatch</span></th>}</tr></thead>
           <tbody>
             {matches.map((m) => (
               <tr key={m.id}>
                 <td className="st-details">{m.lines.map((l) => <div key={l.id} className="ml-pair"><span>{l.description || 'No details'}</span><span className="small muted">{formatDate(l.date)} · {kes(Math.abs(l.amount))} {l.amount > 0 ? 'in' : 'out'}</span></div>)}</td>
                 <td className="st-details">{m.moves.map(move)}{m.note && <span className="small" style={{ display: 'block' }}>“{m.note}”</span>}</td>
                 <td>{m.by}<span className="small muted" style={{ display: 'block' }}>{new Date(m.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Nairobi' })}</span></td>
-                {canMatch && <td className="ml-act"><button className="btn btn-sm btn-ghost" aria-label={`End the match of ${m.lines[0] ? name(m.lines[0]) : 'these lines'}`} onClick={() => onEnd(m)}>End</button></td>}
+                {canMatch && <td className="ml-act"><button className="btn btn-sm btn-ghost" aria-label={`Unmatch ${m.lines[0] ? name(m.lines[0]) : 'these lines'}`} onClick={() => onEnd(m)}>Unmatch</button></td>}
               </tr>
             ))}
           </tbody>

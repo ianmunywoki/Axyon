@@ -34,7 +34,7 @@ const COLUMNS: Record<'date' | 'details' | 'out' | 'in' | 'balance', Column<Line
 };
 /** Why a statement can't be withdrawn yet. */
 const HOLDS: Record<NonNullable<StatementDetail['held']>, string> = {
-  matched: 'Some of these lines are matched, so this statement can’t be withdrawn. End those matches first.',
+  matched: 'Some of these lines are matched, so this statement can’t be withdrawn. Unmatch those first, under their account’s lines.',
   decided: 'Some of these lines are payments somebody has decided, so this statement can’t be withdrawn. Undo those first, in Money in.',
   owner: 'Somebody decided one of these payments before, and it was undone, so only the owner can withdraw this statement.',
 };

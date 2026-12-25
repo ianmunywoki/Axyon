@@ -302,10 +302,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     if (pgCode(err) === 'P0036') {
       const which = (err as { constraint?: string }).constraint;
       if (which === 'one_line_each') {
-        return reply.status(409).send({ error: { code: 'ANOTHER_LINE', message: 'That payment is matched to a statement line of its own, so this is another payment. Nothing was changed. If its match is wrong, end it first, under Statements.' } });
+        return reply.status(409).send({ error: { code: 'ANOTHER_LINE', message: 'That payment is matched to a statement line of its own, so this is another payment. Nothing was changed. If that match is wrong, unmatch it first, under Statements.' } });
       }
       return reply.status(409).send({ error: which === 'entry_matched'
-        ? { code: 'SEEN_AT_BANK', message: 'A bank statement line is matched to this, so it can’t be taken back. End the match first, under Statements. Nothing was changed.' }
+        ? { code: 'SEEN_AT_BANK', message: 'A bank statement line is matched to this, so it can’t be taken back. Unmatch it first, under Statements. Nothing was changed.' }
         : { code: 'NOT_NOW', message: 'That can’t be done with this statement line any more. Nothing was changed. Look at it again.' } });
     }
     // Two people's changes stood in each other's way, and this one was stopped. Nothing of it was kept.
