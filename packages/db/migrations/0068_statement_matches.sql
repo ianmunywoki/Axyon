@@ -514,14 +514,14 @@ begin
     raise exception 'Axyon: that payment is not there' using errcode = 'P0027';
   end if;
   live := exists (select 1 from statement_match_moves m where m.company_id = a.company_id and m.arrival_id = a.id and m.live);
-  over := a.state = 'set_aside' and a.set_aside_reason in ('statement_withdrawn', 'matched_elsewhere');
+  over := a.state = 'set_aside' and coalesce(a.set_aside_reason, '') in ('statement_withdrawn', 'matched_elsewhere');
   if over and (live or not exists (select 1 from statement_match_moves m where m.company_id = a.company_id and m.arrival_id = a.id)) then
     raise exception 'Axyon: a payment lets its line go as it is set aside' using errcode = 'P0036';
   end if;
   if a.origin = 'statement' and not live and not over then
     raise exception 'Axyon: a payment from a statement has its line behind it' using errcode = 'P0036';
   end if;
-  if live and (a.state = 'reversed' or (a.state = 'set_aside' and a.set_aside_reason not in ('duplicate_of', 'before_opening_date'))) then
+  if live and (a.state = 'reversed' or (a.state = 'set_aside' and coalesce(a.set_aside_reason, '') not in ('duplicate_of', 'before_opening_date'))) then
     raise exception 'Axyon: the bank shows this payment. End its match first' using errcode = 'P0036', constraint = 'entry_matched';
   end if;
   if live and tg_table_name = 'arrivals' and tg_op = 'UPDATE' then
@@ -740,7 +740,7 @@ begin
      and not (app_can('payments', 'edit') and ((old.state in ('confirmed', 'parked') and new.state in ('reversed', 'to_confirm', 'parked')) or (old.state = 'set_aside' and new.state = 'to_confirm')
                                                or (new.state = old.state and new.amount_minor < old.amount_minor)))
      and not (app_can('payments', 'approve') and ((old.state = 'awaiting_approval' and new.state in ('confirmed', 'to_confirm')) or (old.state = 'parked' and new.state = 'confirmed')))
-     and not (app_can('banking', 'edit') and app_can('statements', 'view') and old.state = 'to_confirm' and new.state = 'set_aside' and new.set_aside_reason in ('statement_withdrawn', 'matched_elsewhere')) then
+     and not (app_can('banking', 'edit') and app_can('statements', 'view') and old.state = 'to_confirm' and new.state = 'set_aside' and coalesce(new.set_aside_reason, '') in ('statement_withdrawn', 'matched_elsewhere')) then
     raise exception 'Your role does not allow changing this payment' using errcode = '42501';
   end if;
 
@@ -1133,7 +1133,7 @@ begin
     end if;
     raise exception 'Your role does not allow adding a reference to this payment' using errcode = '42501';
   end if;
-  if person is null or not (app_can('payments', 'edit') or (app_can('banking', 'edit') and a.set_aside_reason in ('statement_withdrawn', 'matched_elsewhere') and a.set_aside_at = now())) then
+  if person is null or not (app_can('payments', 'edit') or (app_can('banking', 'edit') and coalesce(a.set_aside_reason, '') in ('statement_withdrawn', 'matched_elsewhere') and coalesce(a.set_aside_at = now(), false))) then
     raise exception 'Your role does not allow reversing payments' using errcode = '42501';
   end if;
   if old.released_at is not null or new.released_at is null or new.released_by is distinct from person
@@ -1142,7 +1142,7 @@ begin
     raise exception 'Axyon: a reference is released once, and stays as it was' using errcode = 'P0027';
   end if;
   if (a.state is distinct from 'reversed' or a.reversed_at is distinct from now())
-     and not (a.set_aside_reason is not null and a.set_aside_reason in ('statement_withdrawn', 'matched_elsewhere') and a.set_aside_at = now()) then
+     and not (coalesce(a.set_aside_reason, '') in ('statement_withdrawn', 'matched_elsewhere') and a.set_aside_at = now()) then
     raise exception 'Axyon: a reference is released only as its payment is reversed' using errcode = 'P0027';
   end if;
   new.released_at := now();

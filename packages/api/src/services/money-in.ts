@@ -124,6 +124,8 @@ interface ReceiptRow {
   paystack_fee: string | null; paid_out_on: string | null; paid_out_to: string | null;
   /** A provider reported this money, whatever way it was recorded; and part of it is held as the client's credit. */
   reported: boolean; part_credit: boolean;
+  /** A bank statement shows it, and no provider's word is beside it (0068). */
+  on_statement: boolean;
   /** The payment whose decision made this, when a person decided it: what can be undone whole (0060). */
   undo_arrival: string | null;
 }
@@ -143,6 +145,8 @@ async function receiptRow(sql: Sql, id: string, forUpdate = false): Promise<Rece
                                           where x.arrival_id = r.arrival_id and x.kind = 'provider' limit 1)) as paystack_fee,
             s.settled_on::text as paid_out_on, pm.name as paid_out_to,
             coalesce((select a.origin not in ('hand', 'paste') or arrival_is_evidenced(a.id, a.company_id) from arrivals a where a.id = r.arrival_id), false) as reported,
+            exists (select 1 from arrival_evidence x where x.arrival_id = r.arrival_id and x.kind = 'statement' and x.withdrawn_at is null)
+              and not exists (select 1 from arrival_evidence x where x.arrival_id = r.arrival_id and x.kind = 'provider') as on_statement,
             exists (select 1 from arrival_allocations l where l.arrival_id = r.arrival_id and l.kind = 'client_credit' and l.reversed_at is null) as part_credit,
             (select a.id from arrivals a where a.confirmed_by is not null and a.state = 'confirmed'
                and a.id = coalesce(r.arrival_id, (select k.arrival_id from client_credit_uses y join client_credits k on k.id = y.credit_id where y.receipt_id = r.id))) as undo_arrival
@@ -160,13 +164,16 @@ async function receiptRow(sql: Sql, id: string, forUpdate = false): Promise<Rece
 }
 
 /** Refusals that undoing the whole payment gets past. */
-const UNDONE_WHOLE = new Set(['FROM_CREDIT', 'PAID_ONLINE', 'PAID_OUT', 'PART_HELD_AS_CREDIT']);
+const UNDONE_WHOLE = new Set(['ON_STATEMENT', 'FROM_CREDIT', 'PAID_ONLINE', 'PAID_OUT', 'PART_HELD_AS_CREDIT']);
 
 /** Why a payment can't be reversed, in words, or null if it can. The same checks reversePayment makes. */
 function reversalBlock(r: ReceiptRow, locked: string | null): { code: string; message: string } | null {
   if (r.reversed_at) return { code: 'ALREADY_REVERSED', message: 'This payment has already been reversed.' };
   if (r.channel === 'credit') {
     return { code: 'FROM_CREDIT', message: 'This is the client’s credit used on the invoice, not a payment. It can’t be taken back here yet.' };
+  }
+  if (r.on_statement && !r.online) {
+    return { code: 'ON_STATEMENT', message: 'Your bank statement shows this payment, so it can’t be reversed as if it never came. Undo it instead: it then waits for somebody to say what it was for. If the wrong statement line is matched to it, end that match first, under Statements.' };
   }
   if (r.online || r.reported) {
     return { code: 'PAID_ONLINE', message: 'This payment was confirmed by Paystack or M-Pesa, so it can’t be reversed here: the money would have to be refunded, which Axyon can’t do yet.' };
