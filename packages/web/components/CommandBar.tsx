@@ -6,7 +6,7 @@ import {
   SquareKanban, Stamp, Store, UserCog, UserPlus, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
 import { Armchair, CalendarClock, CalendarDays, Car, ClipboardCheck, ClipboardList, Coins, FolderKanban, HandCoins, ListChecks, MapPin, Package, PackageCheck, PackagePlus, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
-import { Files, Library, LifeBuoy, LockKeyhole, MessageSquarePlus } from 'lucide-react';
+import { BookOpen, BookPlus, Files, Library, LifeBuoy, LockKeyhole, MessageSquarePlus, MessageSquareQuote } from 'lucide-react';
 import { File as FileGeneric, FileSpreadsheet, Mail, Presentation } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -134,6 +134,8 @@ const GO: CommandDef[] = [
   { title: 'Invoices', context: 'Sales', icon: FileText, path: '/invoices', perm: 'invoices:view', words: ['sales', 'billing', 'receivables', 'unpaid', 'overdue'], keys: ['G', 'I'], primary: true },
   { title: 'Quotes', context: 'Sales', icon: FileSignature, path: '/quotes', perm: 'invoices:view', words: ['estimates', 'quotations', 'proposals', 'sales'], keys: ['G', 'Q'], primary: true },
   { title: 'Money in', context: 'Sales', icon: Wallet, path: '/money-in', perm: 'payments:view', words: ['payments', 'received', 'receipts', 'paid', 'm-pesa', 'mpesa', 'bank', 'wise', 'sales'], keys: ['G', 'M'], primary: true },
+  { title: 'Statements', context: 'Sales · Money in', icon: Landmark, ...page('statements'), words: ['bank statement', 'mpesa statement', 'm-pesa', 'reconcile', 'reconciliation', 'bank lines', 'balance'] },
+  { title: 'Paystack payouts', context: 'Sales · Money in', icon: Landmark, path: '/money-in/payouts', perm: 'payments:view', words: ['settlement', 'settlements', 'paystack', 'payout', 'fees', 'disputes', 'chargeback', 'money in'] },
   { title: 'Services list', context: 'Sales', icon: List, path: '/invoices/services', perm: 'invoices:view', words: ['catalogue', 'products', 'prices', 'items'] },
   { title: 'Bills', context: 'Spend', icon: ReceiptText, path: '/spend', perm: 'bills:view', words: ['spend', 'expenses', 'payables', 'purchases', 'to pay'], keys: ['G', 'B'], primary: true },
   { title: 'Suppliers', context: 'Spend', icon: Store, path: '/spend/suppliers', perm: 'bills:view', words: ['vendors', 'spend'], keys: ['G', 'S'], primary: true },
@@ -148,6 +150,8 @@ const GO: CommandDef[] = [
   { title: 'Stock locations', context: 'Stock', icon: MapPin, ...page('stockLocations'), words: ['stores', 'shops', 'warehouse', 'van', 'site', 'stock'] },
   { title: 'Clients', context: 'Everyone you bill', icon: Users, path: '/clients', perm: 'clients:view', words: ['customers', 'contacts'], keys: ['G', 'C'], primary: true },
   { title: 'Help desk', context: 'Clients’ requests', icon: LifeBuoy, ...page('helpDesk'), words: ['requests', 'my requests', 'tickets', 'support', 'issues', 'problems', 'service desk'], primary: true },
+  { title: 'Help articles', context: 'Help desk', icon: BookOpen, ...page('helpArticles'), words: ['knowledge base', 'guides', 'how to', 'faq', 'articles', 'documentation'] },
+  { title: 'Saved replies', context: 'Help desk', icon: MessageSquareQuote, ...page('savedReplies'), words: ['canned replies', 'templates', 'responses', 'snippets', 'macros'] },
   { title: 'Documents', context: 'Every file you can see', icon: Files, ...page('documents'), words: ['files', 'attachments', 'papers', 'uploads', 'all files'], primary: true },
   { title: 'Library', context: 'Documents', icon: Library, ...page('library'), words: ['company files', 'policies', 'folders', 'shared files', 'documents'] },
   { title: 'Keeping files', context: 'Documents', icon: LockKeyhole, ...page('keepingFiles'), words: ['retention', 'how long', 'legal hold', 'years', 'records', 'documents'] },
@@ -189,6 +193,7 @@ const GO: CommandDef[] = [
   { title: 'eTIMS (KRA)', context: 'Settings', icon: CreditCard, ...page('settingsEtims'), words: ['etims', 'kra', 'tax invoice', 'oscu', 'control unit', 'settings'] },
   { title: 'Email', context: 'Settings', icon: Mail, ...page('settingsEmail'), words: ['email', 'mail server', 'smtp', 'sent messages', 'sender', 'settings'] },
   { title: 'eTIMS queue', context: 'Sales', icon: CreditCard, ...page('etimsQueue'), words: ['etims', 'kra', 'sent to kra', 'waiting', 'retry'] },
+  { title: 'Help desk hours, targets and plans', context: 'Settings', icon: LifeBuoy, ...page('settingsDesk'), words: ['support plans', 'sla', 'targets', 'working hours', 'response time', 'retainer', 'settings'] },
   { title: 'Approval limits', context: 'Settings', icon: ShieldCheck, ...page('settingsLimits'), words: ['limits', 'second person', 'co-sign', 'journal limit', 'stock adjustment', 'small items', 'settings'] },
   { title: 'Bring in data', context: 'Settings', icon: FileUp, path: '/settings/import', perm: 'settings:edit', words: ['import', 'csv', 'opening balances', 'unpaid invoices', 'migrate', 'upload', 'next invoice number', 'settings'] },
 ];
@@ -196,6 +201,7 @@ const GO: CommandDef[] = [
 const CREATE: CommandDef[] = [
   { title: 'New invoice', context: 'Sales', icon: FilePlus2, path: '/invoices/new', perm: 'invoices:create', words: ['create invoice', 'add invoice', 'bill a client', 'invoice'], keys: ['N', 'I'] },
   { title: 'Record a payment', context: 'Sales · Money in', icon: Wallet, path: '/money-in?record=1', perm: 'payments:create', words: ['payment received', 'receive payment', 'client paid', 'm-pesa', 'mpesa', 'bank transfer', 'receipt', 'money in'], keys: ['N', 'P'] },
+  { title: 'Import a statement', context: 'Sales · Statements', icon: FileUp, ...page('importStatement'), words: ['bank statement', 'csv', 'upload statement', 'm-pesa statement', 'mpesa'] },
   { title: 'New quote', context: 'Sales', icon: FilePen, path: '/quotes/new', perm: 'invoices:create', words: ['create quote', 'estimate', 'quotation', 'proposal'], keys: ['N', 'Q'] },
   { title: 'New client', context: 'Clients', icon: UserPlus, path: '/clients/new', perm: 'clients:create', words: ['add client', 'create client', 'customer'], keys: ['N', 'C'] },
   { title: 'New lead', context: 'Pipeline', icon: Contact, path: '/pipeline/leads?new=1', perm: 'crm:create', words: ['add lead', 'prospect', 'enquiry', 'crm'], keys: ['N', 'L'] },
@@ -206,6 +212,7 @@ const CREATE: CommandDef[] = [
   { title: 'New item', context: 'Stock', icon: PackagePlus, ...page('newStockItem'), words: ['add item', 'add goods', 'product', 'sku', 'stock'] },
   { title: 'New asset', context: 'Assets', icon: Armchair, ...page('newAsset'), words: ['add asset', 'make this an asset', 'capitalise', 'equipment', 'register'] },
   { title: 'New request', context: 'Help desk', icon: MessageSquarePlus, ...page('newRequest'), words: ['raise a request', 'log a ticket', 'new ticket', 'support', 'report a problem', 'issue'] },
+  { title: 'New help article', context: 'Help desk', icon: BookPlus, ...page('newArticle'), words: ['write an article', 'knowledge base', 'guide', 'how to'] },
   { title: 'New project', context: 'Projects', icon: FolderKanban, path: '/projects/new', perm: 'projects:create', words: ['add project', 'create project', 'job'] },
   { title: 'New employee', context: 'People', icon: UserRoundPlus, ...page('newEmployee'), words: ['add employee', 'hire', 'new staff', 'onboard'] },
   { title: 'New claim', context: 'Expense claims', icon: HandCoins, ...page('claims', '?new=1'), words: ['claim expenses', 'expense claim', 'reimburse', 'receipt'] },

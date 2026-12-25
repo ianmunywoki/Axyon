@@ -519,17 +519,17 @@ describe('client addresses and AXYON_TRUST_PROXY', () => {
   });
 
   it('counts IPv6 by its /64, IPv4 as it is, and never lets a shared or made-up address stand for one client', () => {
-    expect(clientAddress('2001:DB8:1:2:3:4:5:6')).toEqual({ key: '2001:db8:1:2::/64', distinct: true });
-    expect(clientAddress('2001:db8:1:2::99')).toEqual({ key: '2001:db8:1:2::/64', distinct: true });
+    expect(clientAddress('2001:DB8:1:2:3:4:5:6')).toEqual({ key: '2001:db8:1:2::/64', network: '2001:db8:1:0::/56', distinct: true });
+    expect(clientAddress('2001:db8:1:2::99')).toEqual({ key: '2001:db8:1:2::/64', network: '2001:db8:1:0::/56', distinct: true });
     expect(clientAddress('2001:db8::1').key).toBe('2001:db8:0:0::/64');
-    expect(clientAddress('::ffff:203.0.113.5')).toEqual({ key: '203.0.113.5', distinct: true });
-    expect(clientAddress('203.0.113.5')).toEqual({ key: '203.0.113.5', distinct: true });
+    expect(clientAddress('::ffff:203.0.113.5')).toEqual({ key: '203.0.113.5', network: '203.0.113.5', distinct: true });
+    expect(clientAddress('203.0.113.5')).toEqual({ key: '203.0.113.5', network: '203.0.113.5', distinct: true });
     for (const shared of ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '100.64.0.1', '::1', '::ffff:127.0.0.1', 'fd12:3456::1', 'fe80::1%eth0']) {
       expect(clientAddress(shared).distinct, shared).toBe(false);
     }
-    expect(clientAddress('not-an-ip')).toEqual({ key: 'not-an-address', distinct: false });
-    expect(clientAddress('evil, 198.51.100.7')).toEqual({ key: 'not-an-address', distinct: false });
-    expect(clientAddress(undefined)).toEqual({ key: 'not-an-address', distinct: false });
+    expect(clientAddress('not-an-ip')).toEqual({ key: 'not-an-address', network: 'not-an-address', distinct: false });
+    expect(clientAddress('evil, 198.51.100.7')).toEqual({ key: 'not-an-address', network: 'not-an-address', distinct: false });
+    expect(clientAddress(undefined)).toEqual({ key: 'not-an-address', network: 'not-an-address', distinct: false });
   });
 });
 
@@ -591,12 +591,17 @@ describe('wrong passwords', () => {
   });
 
   it('count a burst as it arrives, so many guesses sent at once meet the same limit', async () => {
-    const burst = await Promise.all(
-      Array.from({ length: 20 }, () => new Client('203.0.113.31').post('/v1/auth/login', { email: 'burst@recovery.example', password: 'Totally wrong password' })),
-    );
-    const statuses = burst.map((r) => r.status);
+    const statuses: number[] = [];
+    // An address has two password checks at a time; the rest are told to come back (sign-in-queue.test.ts).
+    for (let round = 0; round < 6; round++) {
+      const burst = await Promise.all(
+        Array.from({ length: 20 }, () => new Client('203.0.113.31').post('/v1/auth/login', { email: 'burst@recovery.example', password: 'Totally wrong password' })),
+      );
+      statuses.push(...burst.map((r) => r.status));
+    }
     expect(statuses.filter((x) => x === 401)).toHaveLength(5);
-    expect(statuses.filter((x) => x === 429)).toHaveLength(15);
+    expect(statuses.every((x) => [401, 429, 503].includes(x))).toBe(true);
+    expect(statuses.slice(-20).filter((x) => x === 429).length).toBeGreaterThan(0);
   });
 
   it('never hold back a right password beyond the normal limit', async () => {
@@ -608,12 +613,11 @@ describe('wrong passwords', () => {
     for (let i = 0; i < 3; i++) expect((await here.post('/v1/auth/login', { email: u.email, password: PASSWORD })).status).toBe(200);
     expect((await here.post('/v1/auth/login', { email: 'typo49@recovery.example', password: 'Totally wrong password' })).status).toBe(401); // the 50th
     expect((await here.post('/v1/auth/login', { email: u.email, password: PASSWORD })).status).toBe(429);
-    // Four wrong and one right, all at once: within the limit, so the right one gets in.
-    const mixed = await Promise.all([
-      ...Array.from({ length: 4 }, () => new Client('203.0.113.42').post('/v1/auth/login', { email: u.email, password: 'Totally wrong password' })),
-      new Client('203.0.113.42').post('/v1/auth/login', { email: u.email, password: PASSWORD }),
-    ]);
-    expect(mixed.map((r) => r.status)).toEqual([401, 401, 401, 401, 200]);
+    // Four wrong and one right, the last two at once: within the limit, so the right one gets in.
+    const from42 = (password: string) => new Client('203.0.113.42').post('/v1/auth/login', { email: u.email, password });
+    for (let i = 0; i < 3; i++) expect((await from42('Totally wrong password')).status).toBe(401);
+    const mixed = await Promise.all([from42('Totally wrong password'), from42(PASSWORD)]);
+    expect(mixed.map((r) => r.status)).toEqual([401, 200]);
   });
 
   it('behind the web server with no proxy trusted, can’t be used to keep everyone out', async () => {

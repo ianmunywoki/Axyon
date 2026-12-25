@@ -19,7 +19,7 @@ import type { AttachmentList } from '@/lib/attachments';
 import { forClient, type ProjectConnections } from '@/lib/connections';
 import { CHANNELS, STATUS } from '@/lib/labels';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
-import {
+import { projectDates,
   BILLING, hours, PRIORITY, PRIORITY_RANK, PROJECT_STATUS, TASK_RANK, TASK_STATUS,
   type Priority, type ProjectDetail, type ProjectOptions, type Task, type TimeBill, type TimeEntry,
 } from '@/lib/projects';
@@ -92,7 +92,7 @@ export default function ProjectPage() {
             {linked.data?.deal && <span>From deal <b><Link href={`/c/${companyId}/pipeline/deals/${linked.data.deal.id}`}>{linked.data.deal.title}</Link></b></span>}
             <span>Owner <b>{p.ownerName}</b></span>
             {p.division && <span>Division <b>{p.division}</b></span>}
-            <span>Dates <b>{p.startDate ? formatDate(p.startDate) : 'Not set'} to {p.endDate ? formatDate(p.endDate) : 'not set'}</b></span>
+            <span>Dates <b>{projectDates(p.startDate, p.endDate)}</b></span>
             <span>Billing <b>{BILLING[p.billingType]}</b></span>
           </div>
           {p.description && <p className="muted" style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{p.description}</p>}
