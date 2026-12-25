@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { formatMoney } from '@/lib/money';
+import { formatMoney as pageMoney } from '@/lib/money';
 import { withExamples } from '@/lib/templates';
 import { FIELDS, STARTERS } from '../src/services/doc-fields.js';
 import { BLANK, fillBlocks, inOrder } from '../src/services/doc-merge.js';
@@ -10,6 +10,9 @@ import { flat, pdfPages } from './pdf-text.js';
 // Documents, part 2 (DOC-2, migration doc_templates): templates, their fields, and documents made from them. Each
 // rule in the API and, by plain SQL as the app's own database role, in the database. The migrations run as
 // an ordinary owner, as in production.
+
+/** As a page writes it. Newer versions of Node put a space there that doesn't break; the words of a PDF are read back with plain ones. */
+const formatMoney = (cents: number) => pageMoney(cents).replace(/[\u00a0\u202f]/g, ' ');
 
 let kit: Kit;
 type Co = Awaited<ReturnType<typeof onboard>>;
