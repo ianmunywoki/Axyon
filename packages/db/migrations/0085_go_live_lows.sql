@@ -55,10 +55,11 @@ begin
   return new;
 end $$;
 
+-- Named to come after money_accounts_rules (0052, 0059), whose answer about the number is the more exact one.
 -- As one is added, or brought back into use. One there already keeps working and can be archived.
-create trigger money_accounts_hold_money before insert on money_accounts
+create trigger money_accounts_to_money before insert on money_accounts
   for each row execute function guard_money_account_holds_money();
-create trigger money_accounts_hold_money_again before update on money_accounts
+create trigger money_accounts_to_money_again before update on money_accounts
   for each row when (old.archived_at is not null and new.archived_at is null or new.ledger_account is distinct from old.ledger_account)
   execute function guard_money_account_holds_money();
 
@@ -67,6 +68,9 @@ create trigger money_accounts_hold_money_again before update on money_accounts
 create or replace function guard_session_end() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
+  if is_schema_admin() then
+    return new;
+  end if;
   if new.revoked_at is null then
     raise exception 'Axyon: a session that has ended is not brought back' using errcode = '42501';
   end if;
