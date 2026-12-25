@@ -11,7 +11,7 @@ import { flat, pdfPages } from './pdf-text.js';
 // rule in the API and, by plain SQL as the app's own database role, in the database. The migrations run as
 // an ordinary owner, as in production.
 
-/** As a page writes it. Newer versions of Node put a space there that doesn't break; the words of a PDF are read back with plain ones. */
+/** As a page writes it. It keeps KES and its figure on one line with a space that doesn't break; a PDF's words are read back with plain ones. */
 const formatMoney = (cents: number) => pageMoney(cents).replace(/[\u00a0\u202f]/g, ' ');
 
 let kit: Kit;
