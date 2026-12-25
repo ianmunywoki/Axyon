@@ -65,6 +65,8 @@ beforeAll(async () => {
   viewer = await member(kit, a.companyId, 'viewer@duka.co.ke', 'Viewer');
   billing = await member(kit, a.companyId, 'billing@duka.co.ke', 'Billing');
   registerJob(mailOutJob);
+  // These tests are of the outbox itself. As a part that sends such a kind will, in its own migration: name the trigger that checks it.
+  await kit.pg.exec(`update message_kinds set checked_by = 'outbound_messages_guard' where kind in ('statement', 'portal_sign_in', 'portal_invite')`);
 }, 120_000);
 afterAll(async () => { await kit.close(); });
 beforeEach(() => {

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pgCode, type Sql } from '../src/db.js';
 import { makeDocument, previewDocument } from '../src/services/doc-merge.js';
@@ -40,7 +40,19 @@ describe.skipIf(!RACE_PG_URL)('a document out for signature, several people at o
   });
   const status = async (id: string) => (await db.pool.query<{ status: string }>(`select status from sign_envelopes where id = $1`, [id])).rows[0]?.status;
   const callOff = (id: string) => app((sql) => sql.query(`select sign_void($1, 'Because')`, [id]));
-  const decide = (signer: string, how: string) => db.pool.query(`update sign_signers set ${how} where id = $1`, [signer]);
+  /** With a link and a pass of its own, spent on it, as the signing page does. */
+  const decide = async (signer: string, how: string) => {
+    const c = await db.pool.connect();
+    try {
+      await c.query('begin');
+      const pass = randomBytes(32);
+      await c.query(`with l as (insert into sign_links (company_id, envelope_id, signer_id, kind, token_hash, mail_version, mail_host, mail_from, mail_set_at) select company_id, envelope_id, id, 'request', $2, 1, 'm.example', 'a@b.example', now() from sign_signers where id = $1 returning *),
+        c as (insert into sign_codes (company_id, signer_id, link_id, code_mac, used_at) select company_id, signer_id, id, $2, now() from l returning *) select 1 from l, c`, [signer, randomBytes(32)]);
+      await c.query(`insert into sign_passes (pass_hash, company_id, link_id, signer_id, code_id, shown_at, spent_at) select $2, company_id, link_id, signer_id, id, now(), now() from sign_codes where signer_id = $1 and asked_at >= now() order by asked_at desc limit 1`, [signer, pass]);
+      await c.query(`update sign_signers set ${how} where id = $1`, [signer]);
+      await c.query('commit');
+    } catch (err) { await c.query('rollback'); throw err; } finally { c.release(); }
+  };
   const SIGN = `status = 'signed', signature_kind = 'typed', signature_text = 'N', authorised = true, consent_version = 1, seen_sha256 = (select document_sha256 from sign_envelopes e where e.id = envelope_id)`;
   const signersOf = async (id: string) => (await db.pool.query<{ id: string }>(`select id from sign_signers where envelope_id = $1 order by position`, [id])).rows.map((r) => r.id);
 

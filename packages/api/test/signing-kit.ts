@@ -1,16 +1,31 @@
+import { randomBytes } from 'node:crypto';
+import type { Deps } from '../src/deps.js';
+import type { MailMessage, MailServer } from '../src/mail/sender.js';
+import { sendMailQueue } from '../src/services/messages.js';
+import { runSigning } from '../src/services/signing-job.js';
 import { asApp, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
 
 /** What the signing tests share: a company with its email on, a client with people, and documents made from a template. */
 export type Q = Parameters<Parameters<typeof asApp>[3]>[0];
 type Mem = Awaited<ReturnType<typeof member>>;
 
+/** The company's own mail server, and the platform's, which codes go from. */
+const COMPANY_MAIL = 'mail.example.co.ke';
+const PLATFORM_MAIL = 'mail.platform.example';
+
 export async function signingKit(opts: { ordinaryOwner?: boolean } = { ordinaryOwner: true }) {
-  const kit: Kit = await makeKit(Date.now(), { signing: true }, opts);
+  /** Every email that went, by the server it was handed to; and what a server does with one: takes it, or throws. */
+  const letters = { gone: [] as { server: MailServer; message: MailMessage }[], answer: (() => undefined) as (server: MailServer) => void };
+  const own: Partial<Deps> = {
+    signing: true, resolveHost: async () => ['8.8.8.8'], codeMail: { server: { host: PLATFORM_MAIL, port: 465, username: 'codes', password: 'x' }, from: 'codes@platform.example' },
+    mail: { send: async (server, message) => { letters.answer(server); letters.gone.push({ server, message }); } },
+  };
+  const kit: Kit = await makeKit(Date.now(), own, opts);
   // These tests make many more documents than a company does in a minute, on a busy machine: the clocks run ahead.
   const clock = performance.now.bind(performance);
   let ahead = 0;
   performance.now = () => clock() + ahead;
-  const tick = () => { kit.clock.ms += 15_000; ahead += 15_000; };
+  const tick = () => { kit.clock.ms += 30_000; ahead += 30_000; };
   const A = await onboard(kit, 'ian@duka.example', 'Duka Works Limited');
   const B = await onboard(kit, 'boss@other.example', 'Other Ltd');
   const who: Record<string, Mem> = {};
@@ -29,8 +44,8 @@ export async function signingKit(opts: { ordinaryOwner?: boolean } = { ordinaryO
     return res.body;
   };
   const mailOn = (companyId: string, on = true) => kit.pg.query(
-    `insert into mail_settings (company_id, mode, host, port, username, password_sealed, from_name, from_address) values ($1, $2, 'mail.example.co.ke', 465, 'x', 'v1.a.b.c', 'Duka', 'accounts@duka.co.ke')
-     on conflict (company_id) do update set mode = excluded.mode`, [companyId, on ? 'smtp' : 'off']);
+    `insert into mail_settings (company_id, mode, host, port, username, password_sealed, from_name, from_address) values ($1, $2, '${COMPANY_MAIL}', 465, 'x', $3, 'Duka', 'accounts@duka.co.ke')
+     on conflict (company_id) do update set mode = excluded.mode`, [companyId, on ? 'smtp' : 'off', kit.deps.box.seal('made-up', `mail:${companyId}:password`)]);
   await mailOn(A.companyId);
   const client = (await post('/clients', { name: 'Kilima Ltd', kraPin: 'P051000001A' })).id as string;
   const other = (await post('/clients', { name: 'Other Client Ltd', kraPin: 'P051000002B' })).id as string;
@@ -87,7 +102,51 @@ export async function signingKit(opts: { ordinaryOwner?: boolean } = { ordinaryO
     return fn((text, params) => tx.query(text, params) as never);
   });
   const owns = (text: string, params: unknown[] = []) => refusal(() => asOwner((q) => q(text, params)));
-  return { kit, A, B, who, client, other, amina, brian, stranger, template, contact, doc, copy, ask, plan, send, sent, sql, asOwner, owns, mailOn, post };
+  /** What system work does by itself, then the emails it queued. */
+  const work = async (companyId = A.companyId) => { const r = await runSigning(kit.deps, companyId); await sendMailQueue(kit.deps, companyId); return r; };
+  /** The links that went to an address, oldest first: the emails are the only place a token is. */
+  const links = (address: string) => letters.gone.filter((m) => m.message.to.address === address && m.server.host === COMPANY_MAIL).flatMap((m) => /\/sign\/([A-Za-z0-9_-]+)/.exec(m.message.text)?.[1] ?? []);
+  const codes = (address: string) => letters.gone.filter((m) => m.message.to.address === address && m.server.host === PLATFORM_MAIL).map((m) => /\b(\d{6})\b/.exec(m.message.text)![1]!);
+  /** A signer's browser at one link. It keeps the cookies it is given. */
+  const browser = (token: string, more: { cookie?: string; ip?: string } = {}) => {
+    const jar = new Map<string, string>();
+    const ip = more.ip ?? `41.90.${1 + Math.floor(n / 250) % 250}.${1 + (n++ % 250)}`;
+    const req = async (method: 'GET' | 'POST', path: string, payload?: object) => {
+      const cookie = [...(more.cookie ? [more.cookie] : []), ...[...jar].map(([a, b]) => `${a}=${b}`)].join('; ');
+      const res = await kit.app.inject({ method, url: `/v1/public/signing/${token}${path}`, remoteAddress: ip, headers: { 'user-agent': 'Firefox on a phone', ...(cookie ? { cookie } : {}) }, ...(payload ? { payload } : {}) });
+      for (const c of res.cookies) if (c.value) jar.set(c.name, c.value); else jar.delete(c.name);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return { status: res.statusCode, headers: res.headers, raw: res.rawPayload, cookies: res.cookies, body: (String(res.headers['content-type']).includes('json') ? res.json() : undefined) as any };
+    };
+    return { jar, ip, open: () => req('GET', ''), ask: (again = false) => req('POST', '/code', { again }), check: (code: string) => req('POST', '/code/check', { code }), page: () => req('GET', '/document'), file: () => req('GET', '/file'),
+      sign: (body: object) => req('POST', '/sign', body), decline: (reason: string) => req('POST', '/decline', { reason }) };
+  };
+  /** The same browser once its code was right and the document was sent to it. */
+  const inside = async (address: string, token = links(address).at(-1)!) => {
+    const b = browser(token);
+    const asked = await b.ask();
+    if (asked.status !== 200) throw new Error(JSON.stringify(asked.body));
+    await kit.flush();
+    const right = await b.check(codes(address).at(-1)!);
+    if (right.status !== 200) throw new Error(JSON.stringify(right.body));
+    const page = (await b.page()).body;
+    const { createHash } = await import('node:crypto');
+    const sha256 = createHash('sha256').update((await b.file()).raw).digest('hex');
+    return { ...b, token, view: page, typed: (more: object = {}) => ({ kind: 'typed', text: page.name, authorised: true, consentVersion: page.consent.version, sha256, ...more }) };
+  };
+  /** By SQL: a live link, a right code and a pass that was sent the document, for one signer. A decision rests on these. */
+  const ready = (signer: string) => kit.pg.query(`
+    with s as (select * from sign_signers where id = $1),
+         l as (insert into sign_links (company_id, envelope_id, signer_id, kind, token_hash, mail_version, mail_host, mail_from, mail_set_at) select company_id, envelope_id, id, 'request', $2, 1, 'm.example', 'a@b.example', now() from s returning *),
+         c as (insert into sign_codes (company_id, signer_id, link_id, code_mac, used_at) select company_id, signer_id, id, $3, now() from l returning *)
+    select 1 from l, c`, [signer, randomBytes(32), randomBytes(32)]).then(() => kit.pg.query(`
+    insert into sign_passes (pass_hash, company_id, link_id, signer_id, code_id, shown_at) select $2, company_id, link_id, signer_id, id, now() from sign_codes where signer_id = $1 order by asked_at desc limit 1`, [signer, randomBytes(32)]));
+  /** A signer's row changed by the role that owns the tables, with a pass spent on it as the signing page does. */
+  const decides = async (signer: string, set: string) => {
+    await ready(signer);
+    return refusal(() => asOwner(async (q) => { await q(`update sign_passes set spent_at = now() where signer_id = $1 and spent_at is null`, [signer]); return q(`update sign_signers set ${set} where id = $1`, [signer]); }));
+  };
+  return { work, links, codes, browser, inside, ready, decides, mail: letters, kit, A, B, who, client, other, amina, brian, stranger, template, contact, doc, copy, ask, plan, send, sent, sql, asOwner, owns, mailOn, post };
 }
 export type SigningKit = Awaited<ReturnType<typeof signingKit>>;
 
@@ -105,11 +164,11 @@ export function rawSend(k: SigningKit, user: string, file: string, change: { env
   }));
 }
 
-/** One that is out: to Amina, then the owner for the company, in turn. */
+/** One that is out: to Amina, then Brian, in turn. */
 export async function out(k: SigningKit, user = k.A.userId) {
   const file = await k.copy();
   const id = k.kit.deps.newId();
-  const said = await rawSend(k, user, file, { id, envelope: { turns: 'in_turn' }, signers: [{ who: 'contact', contact_id: k.amina }, { who: 'member', user_id: k.A.userId }] });
+  const said = await rawSend(k, user, file, { id, envelope: { turns: 'in_turn' }, signers: [{ who: 'contact', contact_id: k.amina }, { who: 'contact', contact_id: k.brian }] });
   if (said) throw new Error(said.message);
   const { rows } = await k.kit.pg.query<{ id: string }>(`select id from sign_signers where envelope_id = $1 order by position`, [id]);
   return { id, fileId: file, signers: rows };

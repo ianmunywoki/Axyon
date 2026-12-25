@@ -133,7 +133,7 @@ describe('afterwards, nothing changes but as it may', () => {
       `status = 'completed', certificate = 'c', evidence = 'e', certificate_sha256 = sha256('c'), evidence_sha256 = sha256('e')`, `status = 'signed', certificate = 'c', evidence = 'e', certificate_sha256 = sha256('c'), evidence_sha256 = sha256('e')`,
       `status = 'voided', ended_by = '${k.A.userId}', end_reason = 'Because', ended_at = now(), title = 'Other'`, `cleared_at = now(), cleared_why = 'x', title = null`]) expect((await env(set))?.code, set).toBe('42501');
     const [first, second] = s.signers;
-    const signer = (id: string, set: string) => k.owns(`update sign_signers set ${set} where id = $1`, [id]);
+    const signer = (id: string, set: string) => k.decides(id, set);
     for (const set of [`name = 'Mallory'`, `address = 'm@evil.example'`, `position = 5`, `stopped = null`, `cleared = true, name = null, for_name = null, address = null`,
       SIGN.replace(SHA, `sha256('another')`), SIGN.replace('consent_version = 1', 'consent_version = 2'), SIGN.replace('authorised = true', 'authorised = false'), `${SIGN}, name = 'Mallory'`]) expect((await signer(first!.id, set))?.code, set).toBe('42501');
     expect((await signer(second!.id, SIGN))?.message).toMatch(/turn yet/);
@@ -153,14 +153,14 @@ describe('afterwards, nothing changes but as it may', () => {
     // Links switched off stop a decision; and once off they stay.
     const stopped = await out(k);
     expect(await k.owns(`update sign_signers set stopped = 'archived' where id = $1`, [stopped.signers[0]!.id])).toBeNull();
-    expect((await k.owns(`update sign_signers set ${SIGN} where id = $1`, [stopped.signers[0]!.id]))?.message).toMatch(/links are off/);
+    expect((await k.decides(stopped.signers[0]!.id, SIGN))?.message).toMatch(/links are off/);
     expect((await k.owns(`update sign_signers set stopped = null where id = $1`, [stopped.signers[0]!.id]))?.code).toBe('42501');
 
-    expect(await k.owns(`update sign_signers set ${SIGN} where id = $1`, [first!.id])).toBeNull();
-    for (const set of [SIGN, `status = 'declined', decline_reason = 'No, after all'`, `signature_text = 'B'`, `status = 'waiting'`]) expect((await k.owns(`update sign_signers set ${set} where id = $1`, [first!.id]))?.message, set).toMatch(/made once/);
+    expect(await k.decides(first!.id, SIGN)).toBeNull();
+    for (const set of [SIGN, `status = 'declined', decline_reason = 'No, after all'`, `signature_text = 'B'`, `status = 'waiting'`]) expect((await k.decides(first!.id, set))?.message, set).toMatch(/made once/);
     const texts = `status = 'signed', certificate = 'c', evidence = 'e', certificate_sha256 = sha256('c'), evidence_sha256 = sha256('e')`;
     expect((await k.owns(`update sign_envelopes set ${texts} where id = $1`, [s.id]))?.message).toMatch(/everyone has signed/);
-    expect(await k.owns(`update sign_signers set ${SIGN} where id = $1`, [second!.id])).toBeNull();
+    expect(await k.decides(second!.id, SIGN)).toBeNull();
     for (const set of [`status = 'signed'`, texts.replace(`evidence = 'e'`, `evidence = 'f'`), texts.replace(`certificate = 'c'`, 'certificate = null')]) expect((await k.owns(`update sign_envelopes set ${set} where id = $1`, [s.id]))?.code, set).toBe('23514');
     expect(await k.owns(`update sign_envelopes set ${texts} where id = $1`, [s.id])).toBeNull();
     // Everyone has agreed: it can't be called off, by anyone. (Finished is part 4's.)
@@ -168,9 +168,9 @@ describe('afterwards, nothing changes but as it may', () => {
     for (const set of [`status = 'voided', ended_by = '${k.A.userId}', end_reason = 'Because', ended_at = now()`, `status = 'sent'`, `status = 'completed'`, `certificate = 'd', certificate_sha256 = sha256('d')`]) expect((await k.owns(`update sign_envelopes set ${set} where id = $1`, [s.id]))?.code, set).toBe('42501');
 
     const no = await out(k);
-    expect(await k.owns(`update sign_signers set status = 'declined', decline_reason = 'My name is wrong' where id = $1`, [no.signers[0]!.id])).toBeNull();
+    expect(await k.decides(no.signers[0]!.id, `status = 'declined', decline_reason = 'My name is wrong'`)).toBeNull();
     expect(await k.owns(`update sign_envelopes set status = 'declined', ended_at = now() where id = $1`, [no.id])).toBeNull();
-    expect((await k.owns(`update sign_signers set ${SIGN} where id = $1`, [no.signers[1]!.id]))?.message).toMatch(/no longer out/);
+    expect((await k.decides(no.signers[1]!.id, SIGN))?.message).toMatch(/no longer out/);
   });
 
   it('refuses a signature past its time, by the database’s own clock', async () => {
@@ -178,7 +178,7 @@ describe('afterwards, nothing changes but as it may', () => {
     await k.kit.pg.exec(`set session_replication_role = replica`);
     await k.kit.pg.query(`update sign_envelopes set expires_at = now() - interval '1 second' where id = $1`, [s.id]);
     await k.kit.pg.exec(`set session_replication_role = origin`);
-    expect((await k.owns(`update sign_signers set ${SIGN} where id = $1`, [s.signers[0]!.id]))?.message).toMatch(/no longer out/);
+    expect((await k.decides(s.signers[0]!.id, SIGN))?.message).toMatch(/no longer out/);
     expect(await k.owns(`update sign_envelopes set status = 'expired', ended_at = '2020-01-01' where id = $1`, [s.id])).toBeNull();
     expect((await k.kit.pg.query(`select 1 from sign_envelopes where id = $1 and ended_at > now() - interval '1 minute'`, [s.id])).rows).toHaveLength(1);
   });

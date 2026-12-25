@@ -1,13 +1,15 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { drawsTheSame } from '../src/services/doc-merge.js';
 import { loadActor } from '../src/services/permissions.js';
-import { describeSigning, signingFromEnv, signingProblems, unreadSigningTexts } from '../src/signing-switch.js';
+import { codeMailFromEnv, describeSigning, signingFromEnv, signingProblems, unreadSigningTexts } from '../src/signing-switch.js';
 import { makeKit, onboard } from './gate2-kit.js';
 import { signingKit, type SigningKit } from './signing-kit.js';
 
 // Documents out for signature, part 1 (DOC-3): what the API says and refuses. The same rules by plain SQL are in
 // signing-guards.test.ts. The migrations run as an ordinary owner, as in production.
 let k: SigningKit;
+// Some of these draw a dozen documents, on a busy machine.
+vi.setConfig({ testTimeout: 30_000 });
 const code = (res: { status: number; body: { error?: { code: string } } }) => [res.status, res.body?.error?.code];
 const get = (c: SigningKit['A']['c'], url: string) => c.get(`${k.A.base}${url}`);
 
@@ -25,8 +27,11 @@ describe('the switch', () => {
 
   it('can’t be on for real people while a part is missing, or while no advocate has read the words', async () => {
     const db = k.kit.deps.db;
-    expect(await signingProblems(db)).toEqual([expect.stringMatching(/isn’t finished/), expect.stringMatching(/no advocate has read .*consent, limits, statement/)]);
-    expect(await signingProblems(db, true)).toHaveLength(1);
+    const codeMail = k.kit.deps.codeMail;
+    expect(await signingProblems(db, null)).toEqual([expect.stringMatching(/isn’t finished/), expect.stringMatching(/no mail server for the codes/), expect.stringMatching(/no advocate has read .*consent, limits, statement/)]);
+    expect(await signingProblems(db, codeMail)).toHaveLength(2);
+    expect(await signingProblems(db, null, true)).toHaveLength(2);
+    expect(await signingProblems(db, codeMail, true)).toEqual([expect.stringMatching(/no advocate/)]);
     await k.kit.pg.exec('begin');
     try {
       await k.kit.pg.exec(`update sign_texts set checked_by_advocate_on = current_date`);
@@ -36,6 +41,18 @@ describe('the switch', () => {
       expect((await k.kit.pg.query<{ kind: string }>(`select t.kind from sign_texts t where t.checked_by_advocate_on is null and t.version = sign_text_version(t.kind)`)).rows).toEqual([{ kind: 'consent' }]);
     } finally { await k.kit.pg.exec('rollback'); }
     expect(await unreadSigningTexts(db)).toEqual(['consent', 'limits', 'statement']);
+  });
+
+  it('takes the whole of a mail server for codes, or none, and never repeats what it was given', () => {
+    const env = { AXYON_CODE_MAIL_HOST: 'mail.axyon.example', AXYON_CODE_MAIL_PORT: '465', AXYON_CODE_MAIL_USER: 'codes', AXYON_CODE_MAIL_PASSWORD: 'made-up-word', AXYON_CODE_MAIL_FROM: 'codes@axyon.example' };
+    expect(codeMailFromEnv({})).toBeNull();
+    expect(codeMailFromEnv({ AXYON_CODE_MAIL_PORT: '465' })).toBeNull();
+    expect(codeMailFromEnv(env)).toEqual({ server: { host: 'mail.axyon.example', port: 465, username: 'codes', password: 'made-up-word' }, from: 'codes@axyon.example' });
+    for (const [name, value] of [['HOST', ''], ['HOST', '10.0.0.1'], ['PORT', '25'], ['PORT', ''], ['USER', ''], ['PASSWORD', ''], ['FROM', 'codes'], ['FROM', 'A <a@b.example>']] as const) {
+      const said = (() => { try { codeMailFromEnv({ ...env, [`AXYON_CODE_MAIL_${name}`]: value }); return 'taken'; } catch (err) { return (err as Error).message; } })();
+      expect(said, name).toMatch(/must all be set/);
+      expect(said).not.toMatch(/made-up-word|10\.0/);
+    }
   });
 
   it('off: nothing can be planned or sent, and what is out can still be read', async () => {
@@ -51,7 +68,7 @@ describe('the switch', () => {
 describe('the words', () => {
   it('never claim what isn’t settled, and say that they are drafts', async () => {
     const { rows } = await k.kit.pg.query<{ kind: string; body: string; checked_by_advocate_on: null }>(`select kind, body, checked_by_advocate_on from sign_texts`);
-    expect(rows.map((r) => r.checked_by_advocate_on)).toEqual([null, null, null]);
+    expect(rows.map((r) => r.checked_by_advocate_on)).toEqual([null, null, null, null]);
     for (const { kind, body } of rows) {
       const plain = body.replace(/doesn't prove/g, '').replace('does not claim that this is an "advanced electronic signature"', '');
       expect(plain, kind).not.toMatch(/binding|\bvalid|\bproof\b|\bproves?\b|verified|authenticated|tamper-proof|\bsecure|compliant|guaranteed|\boriginal\b|advanced|legally|\breceived\b|\bdelivered\b/i);
@@ -141,7 +158,7 @@ describe('planning', () => {
 });
 
 describe('sending', () => {
-  it('records what was shown, once, and makes no link and no email', async () => {
+  it('records what was shown, once, and makes no link and no email while the sender waits', async () => {
     const file = await k.doc();
     const res = await k.send(k.A.c, k.ask(file, { message: 'Please read clause 2.' }));
     expect(res.status, JSON.stringify(res.body)).toBe(201);
@@ -225,8 +242,10 @@ describe('seeing what is out', () => {
     await k.kit.pg.exec(`set session_replication_role = replica`);
     await k.kit.pg.query(`update sign_envelopes set expires_at = now() - interval '1 minute' where id = $1`, [s.id]);
     await k.kit.pg.exec(`set session_replication_role = origin`);
-    expect((await get(k.A.c, `/signing/${s.id}`)).body).toMatchObject({ state: 'expired', canCallOff: false });
+    // It can still be called off, which frees the file at once (review of c821b57, L1): until the worker ends it, once.
+    expect((await get(k.A.c, `/signing/${s.id}`)).body).toMatchObject({ state: 'expired', canCallOff: true });
     expect((await get(k.A.c, '/signing?state=expired')).body.signings.map((x: { id: string }) => x.id)).toContain(s.id);
+    expect((await k.A.c.post(`${k.A.base}/signing/${s.id}/call-off`, { reason: 'Too late' })).body).toMatchObject({ state: 'voided', canCallOff: false });
     expect(code(await k.A.c.post(`${k.A.base}/signing/${s.id}/call-off`, { reason: 'Too late' }))).toEqual([409, 'NOT_OUT']);
   });
 });

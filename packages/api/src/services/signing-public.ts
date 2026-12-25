@@ -47,7 +47,7 @@ export async function openSigning(sql: Sql, deps: Deps, token: string, who: Visi
 }
 
 /** Ask for a code. The answer doesn't wait for the mail server; a code that didn't go shows when the page is looked at again. */
-export async function askForCode(run: <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>, deps: Deps, token: string, input: { again?: unknown }, who: Visitor) {
+export async function askForCode(run: Run, deps: Deps, token: string, input: { again?: unknown }, who: Visitor) {
   const hash = hashOf(token);
   if (!deps.codeMail) throw new ApiError(503, 'NO_CODES', 'Codes can’t be sent just now. Try again later, or write to whoever sent you this.');
   const code = String(randomInt(1_000_000)).padStart(6, '0');
@@ -78,15 +78,15 @@ export const codeText = (company: string, code: string, draft: boolean) => [
   'If you didn’t ask for it, ignore this message.', ...(draft ? ['Draft wording. No advocate has read it.'] : []), 'Axyon',
 ].join('\n\n');
 
-/** Give the code. Right: a pass, for the cookie. */
-export async function giveCode(sql: Sql, deps: Deps, token: string, input: { code?: unknown }, who: Visitor): Promise<string> {
+type Run = <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>;
+/** Give the code. Right: a pass, for the cookie. Every refusal is thrown after the transaction, never inside it: undone, a wrong try would not be counted. */
+export async function giveCode(run: Run, deps: Deps, token: string, input: { code?: unknown }, who: Visitor): Promise<string> {
   const hash = hashOf(token);
   const code = typeof input.code === 'string' ? input.code.replace(/[ -]/g, '') : '';
   // Not a try: it can't be a code.
   if (!/^\d{6}$/.test(code)) throw badRequest('INVALID_CODE', 'The code is six digits');
   const pass = newToken();
-  const { rows } = await sql.query<{ r: string | null }>(`select public_sign_check($1::bytea, $2::bytea, $3::bytea, $4::uuid, $5::inet, $6) as r`, [hash, codeMac(deps, hash, code), tokenHash(pass), who.userId, seenFrom(who), browser(who)]);
-  const r = rows[0]?.r;
+  const r = await run(async (sql) => (await sql.query<{ r: string | null }>(`select public_sign_check($1::bytea, $2::bytea, $3::bytea, $4::uuid, $5::inet, $6) as r`, [hash, codeMac(deps, hash, code), tokenHash(pass), who.userId, seenFrom(who), browser(who)])).rows[0]?.r ?? null);
   if (!r) throw gone();
   if (r === 'wrong') throw badRequest('WRONG_CODE', 'That isn’t the code. Look at the newest email, and try again.');
   if (r === 'none') throw badRequest('NO_CODE', 'That code no longer works. Ask for a new one.');

@@ -374,7 +374,7 @@ returns table (to_address text, to_name text, company text, sender text, title t
 language sql stable set search_path = public, pg_temp as $$
   with w as (
     select s.address, desk_mail_line(s.name) as name, desk_mail_line(coalesce(c.trading_name, c.legal_name)) as company, desk_mail_line(u.display_name) as sender, desk_mail_line(e.title) as title,
-           replace(btrim(e.message, E' \n\t'), '[[axyon:secret]]', '[axyon:secret]') as note,
+           replace(btrim(e.message, E' \n\t'), '[[axyon:secret]]', '(axyon:secret)') as note,
            case e.status when 'declined' then 'Someone who was asked to sign declined.' when 'voided' then 'It was called off.' when 'expired' then 'Its time ran out.' end as why,
            case when exists (select 1 from sign_texts t where t.version = sign_text_version(t.kind) and t.checked_by_advocate_on is null) then 'Draft wording. No advocate has read it.' end as draft
       from sign_signers s join sign_envelopes e on e.id = s.envelope_id join companies c on c.id = s.company_id join users u on u.id = e.sent_by where s.id = p_signer
@@ -437,7 +437,7 @@ begin
     raise exception 'This email goes only to whoever is asked to sign, in Axyon''s own words' using errcode = '42501';
   end if;
   link := substr(new.body_text, length(d.before) + 1, length(new.body_text) - length(d.before) - length(d.after));
-  if case when new.kind = 'signing_ended' then link <> '' else link !~ '^https?://[A-Za-z0-9.:-]+(/[A-Za-z0-9/_-]*)?/sign/\[\[axyon:secret\]\]$' end then
+  if (case when new.kind = 'signing_ended' then link <> '' else link !~ '^https?://[A-Za-z0-9.:-]+(/[A-Za-z0-9/_-]*)?/sign/\[\[axyon:secret\]\]$' end) then
     raise exception 'This email carries one link, to the page where it is signed' using errcode = '42501';
   end if;
   return new;

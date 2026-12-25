@@ -43,7 +43,7 @@ export function registerSigningPages(app: FastifyInstance, deps: Deps, publicHea
   app.get(base, async (req, reply) => quiet(reply).send(await run((sql) => openSigning(sql, deps, token(req), visitor(req)))));
   app.post(`${base}/code`, { bodyLimit: BODY_LIMIT }, async (req, reply) => quiet(reply).send(await askForCode(run, deps, token(req), body(req), visitor(req))));
   app.post(`${base}/code/check`, { bodyLimit: BODY_LIMIT }, async (req, reply) => {
-    const right = await run((sql) => giveCode(sql, deps, token(req), body(req), visitor(req)));
+    const right = await giveCode(run, deps, token(req), body(req), visitor(req));
     return quiet(reply).setCookie(passCookie(token(req)), right, { ...cookie, maxAge: 3600 }).send({ ok: true });
   });
   app.get(`${base}/document`, async (req, reply) => quiet(reply).send(await run((sql) => signingPage(sql, token(req), pass(req)))));

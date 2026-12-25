@@ -22,6 +22,8 @@ describe.skipIf(!RACE_PG_URL)('email out, on PostgreSQL', () => {
     const signup = await app.inject({ method: 'POST', url: '/v1/signup', payload: { companyName: 'Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'ian@race.co.ke', password: 'Nairobi rains in November' } });
     ({ companyId, userId: owner } = signup.json());
     await app.close();
+    // Statements aren't sent yet (0067a): here they stand for any email.
+    await db.pool.query(`update message_kinds set checked_by = 'outbound_messages_guard' where kind = 'statement'`);
     await db.pool.query(`insert into mail_settings (company_id, mode, host, port, username, password_sealed, from_name, from_address) values ($1, 'smtp', 'mail.race.co.ke', 465, 'u', $2, 'Race', 'a@race.co.ke')`,
       [companyId, db.deps.box.seal('made-up', `mail:${companyId}:password`)]);
   }, 120_000);
