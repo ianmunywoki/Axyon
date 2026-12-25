@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { refusal, type Kit } from './gate2-kit.js';
 import { accountOf, asApp, ask, at, company, creditKit, decide, invoice, leftOf, pay, reported, stopClock, typed, use, type Mem } from './credit-kit.js';
-import { customRole, team, type Co } from './inbox-kit.js';
+import { confirm, customRole, held, team, type Co } from './inbox-kit.js';
 
 // Credit used later and refunds by hand against plain SQL (migration 0064): run as the app's own database
 // role, inside one company, as one person. Each refusal is a forgery somebody with a sign-in could try if
@@ -45,16 +45,16 @@ const mirror = async (q: Q, by: string, orig: string, source: string, date?: str
   return entry(q, by, 'reversal', source, lines, { date: date ?? e.d, doc: e.document_id, reversalOf: orig });
 };
 
-interface UseHow { noRequest?: boolean; requestFor?: string; wht?: number; whvat?: number; number?: string; reference?: string; date?: string; lines?: Lines; status?: string | null; entryAmount?: number }
+interface UseHow { noRequest?: boolean; requestFor?: string; wht?: number; whvat?: number; number?: string; reference?: string; date?: string; lines?: Lines; status?: string | null; entryAmount?: number; /** Whose name to write on the request and the use, or on the entry. */ name?: string; preparedBy?: string; approvedBy?: string; doc?: string }
 /** Credit used on an invoice after it was made, by SQL: whole and honest, or with one thing changed. */
 async function useBySql(q: Q, by: string, credit: string, inv: string, amount: number, o: UseHow = {}) {
   const [receipt, request] = [randomUUID(), randomUUID()];
   const tax = (o.wht ?? 0) + (o.whvat ?? 0);
-  if (!o.noRequest) await q(`insert into credit_use_requests (id, company_id, invoice_id, request_key, digest, asked_by) values ($1, $2, $3, gen_random_uuid(), decode(repeat('ab', 32), 'hex'), $4)`, [request, co.companyId, o.requestFor ?? inv, by]);
-  const e = await entry(q, by, 'credit_applied', receipt, o.lines ?? [['2025', o.entryAmount ?? amount, 0], ...(o.wht ? [['1145', o.wht, 0] as Lines[number]] : []), ...(o.whvat ? [['1150', o.whvat, 0] as Lines[number]] : []), ['1100', 0, (o.entryAmount ?? amount) + tax]], { doc: inv, date: o.date });
+  if (!o.noRequest) await q(`insert into credit_use_requests (id, company_id, invoice_id, request_key, digest, asked_by) values ($1, $2, $3, gen_random_uuid(), decode(repeat('ab', 32), 'hex'), $4)`, [request, co.companyId, o.requestFor ?? inv, o.name ?? by]);
+  const e = await entry(q, o.preparedBy ?? by, 'credit_applied', receipt, o.lines ?? [['2025', o.entryAmount ?? amount, 0], ...(o.wht ? [['1145', o.wht, 0] as Lines[number]] : []), ...(o.whvat ? [['1150', o.whvat, 0] as Lines[number]] : []), ['1100', 0, (o.entryAmount ?? amount) + tax]], { doc: o.doc ?? inv, date: o.date, approvedBy: o.approvedBy });
   await q(`insert into receipts (id, company_id, invoice_id, receipt_date, channel, reference, amount_minor, withheld_income_tax_minor, withheld_vat_minor, match_kind, journal_entry_id, created_by, number) values ($1, $2, $3, $4, 'credit', $5, $6, $7, $8, 'partial', $9, $10, $11)`,
     [receipt, co.companyId, inv, o.date ?? D, o.reference ?? null, amount, o.wht ?? 0, o.whvat ?? 0, e, by, o.number ?? null]);
-  await q(`insert into client_credit_uses (company_id, credit_id, kind, receipt_id, amount_minor, journal_entry_id, created_by, request_id) values ($1, $2, 'applied', $3, $4, $5, $6, $7)`, [co.companyId, credit, receipt, amount, e, by, o.noRequest ? null : request]);
+  await q(`insert into client_credit_uses (company_id, credit_id, kind, receipt_id, amount_minor, journal_entry_id, created_by, request_id) values ($1, $2, 'applied', $3, $4, $5, $6, $7)`, [co.companyId, credit, receipt, amount, e, o.name ?? by, o.noRequest ? null : request]);
   if (o.status !== null) await q(`update invoices set status = coalesce($2, case when gross_minor - credited_minor - invoice_settled_minor(id) <= 0 then 'paid' else 'part_paid' end) where id = $1`, [inv, o.status ?? null]);
   return receipt;
 }
@@ -115,6 +115,12 @@ describe('how much is left', () => {
     expect((await co.c.post(`${co.base}/arrivals/${c.arrival}/undo`, { reason: 'Not theirs', stamp: plan.stamp })).status).toBe(200);
     expect(await leftOf(kit, c.credit)).toBe(0);
     expect((await tried(acc.id, (q) => useBySql(q, acc.id, c.credit, inv.id, 1_000)))?.code).toBe('23514');
+    // Decided again, the payment is confirmed and the new credit is the one that counts, not both.
+    const again = await confirm(acc.c, co.base, c.arrival, { outcome: 'client_credit', clientId: co.clientId });
+    expect(again.done.status, JSON.stringify(again.done.body)).toBe(201);
+    const { rows } = await kit.pg.query<{ id: string }>(`select id from client_credits where arrival_id = $1 and id <> $2`, [c.arrival, c.credit]);
+    expect([await leftOf(kit, c.credit), await leftOf(kit, rows[0]!.id)]).toEqual([0, 4_000]);
+    expect((await tried(acc.id, (q) => useBySql(q, acc.id, c.credit, inv.id, 1_000)))?.code).toBe('23514');
   });
 
   it('M2: every state of a refund holds the money but the three that let go; a state nobody thought of holds it too', async () => {
@@ -162,6 +168,13 @@ describe('credit used later, by SQL', () => {
     // Its entry, to the line.
     expect((await go(acc.id, { lines: [['1010', 5_000, 0], ['1100', 0, 5_000]] }))?.code).toBe('23514');
     expect((await go(acc.id, { entryAmount: 4_000 }))?.code).toBe('23514');
+    // In nobody else's name, approved by nobody, about no other document, with nothing beside it, and never before its invoice or its money.
+    for (const o of [{ preparedBy: co.userId }, { approvedBy: approver.id }, { doc: elsewhere.id }]) expect((await go(acc.id, o))?.code, JSON.stringify(o)).toMatch(/23514|42501/);
+    expect((await go(acc.id, { lines: [['2025', 5_000, 0], ['1100', 0, 5_500], ['6320', 500, 0]] }))?.code).toBe('23514');
+    expect((await go(acc.id, { lines: [['2025', 5_000, 0], ['1100', 0, 4_500], ['4010', 0, 500]] }))?.code).toBe('23514');
+    expect((await go(acc.id, { lines: [['2025', 5_000, 0], ['1145', 500, 0], ['1100', 0, 5_500]] }))?.code).toBe('23514');
+    const tomorrow = await one<{ id: string }>(`select id from invoices where id = $1`, [(await invoice(co, 10_000, { issueDate: '2026-12-11' })).id]);
+    expect((await go(acc.id, {}, 5_000, tomorrow.id))?.code).toBe('23514');
     // More than there is, at once and in two halves.
     const small = await reported(kit, co, acc.c, 1_000);
     expect((await tried(acc.id, (q) => useBySql(q, acc.id, small.credit, inv.id, 1_001)))?.message).toMatch(/more than is left/);
@@ -183,8 +196,9 @@ describe('credit used later, by SQL', () => {
     // The name on it is whoever is signed in, whatever the writer says.
     const c = await reported(kit, co, acc.c, 1_000);
     await asApp(kit, co.companyId, acc.id, async (q) => {
-      await useBySql(q as Q, acc.id, c.credit, inv.id, 100);
+      await useBySql(q as Q, acc.id, c.credit, inv.id, 100, { name: co.userId });
     });
+    expect((await one<{ by: string }>(`select created_by as by from client_credit_uses where credit_id = $1`, [c.credit])).by).toBe(acc.id);
     expect((await one<{ n: number }>(`select count(*)::int as n from credit_use_requests where company_id = $1 and asked_by <> $2`, [co.companyId, acc.id])).n).toBe(0);
     expect((await sql(co.userId, `update credit_use_requests set request_key = gen_random_uuid()`))?.code).toBe('42501');
     expect((await sql(co.userId, `delete from credit_use_requests`))?.code).toBe('42501');
@@ -213,6 +227,20 @@ describe('credit used later, by SQL', () => {
     // The entry alone, or the receipt alone, is neither.
     expect((await tried(editor.id, (q) => mirror(q, editor.id, e, id)))?.code).toMatch(/42501|23514/);
     expect((await tried(editor.id, (q) => q(`update receipts set reversed_at = now(), reversed_by = $2, reversal_reason = 'By hand', reversal_entry_id = $3 where id = $1`, [id, editor.id, e])))?.code).toMatch(/P0027|23514/);
+  });
+});
+
+describe('credit used as its payment was decided, by SQL', () => {
+  it('is never taken back alone, by the owner either', async () => {
+    const early = await invoice(co, 10_000, { issueDate: '2026-12-09' });
+    const h = await held(kit, co, early.id, { said: 11_600, paidOn: '2026-12-08' });
+    expect((await confirm(acc.c, co.base, h.arrival, { outcome: 'invoices', invoiceIds: [early.id] })).done.status).toBe(201);
+    const r = await one<{ id: string; e: string }>(`select id, journal_entry_id as e from receipts where invoice_id = $1 and channel = 'credit'`, [early.id]);
+    expect((await tried(co.userId, async (q) => {
+      const m = await mirror(q, co.userId, r.e, r.id);
+      await q(`update receipts set reversed_at = now(), reversed_by = $2, reversal_reason = 'By hand', reversal_entry_id = $3 where id = $1`, [r.id, co.userId, m]);
+      await q(`update invoices set status = 'issued' where id = $1`, [early.id]);
+    }))?.message).toMatch(/comes back with the decision that used it/);
   });
 });
 
@@ -361,6 +389,11 @@ describe('a refund, by SQL', () => {
     for (const paidOn of ['2026-12-09', '2026-12-13']) expect((await go(acc.id, { paidOn }))?.message, paidOn).toMatch(/from its approval to today/);
     expect((await go(acc.id, { paidOn: '2026-12-11', date: '2026-12-12' }))?.code).toBe('23514');
     expect(await go(acc.id, { paidOn: '2026-12-11' })).toBeNull();
+    // In nobody else's name.
+    expect((await tried(acc.id, async (q) => {
+      const e = await entry(q, co.userId, 'refund', id, [['2025', 7_000, 0], ['1010', 0, 7_000]], { date: '2026-12-11', approvedBy: approver.id });
+      await q(`update refunds set state = 'paid', paid_on = '2026-12-11', reference = 'SQLNAME1', journal_entry_id = $2 where id = $1`, [id, e]);
+    }))?.code).toMatch(/23514|42501/);
     // An entry of this kind with no refund behind it, and a refund "paid" by an entry of another day's.
     expect((await tried(acc.id, (q) => entry(q, acc.id, 'refund', id, [['2025', 7_000, 0], ['1010', 0, 7_000]])))?.code).toBe('23514');
     // Its account is archived meanwhile.
