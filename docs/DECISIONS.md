@@ -3848,7 +3848,7 @@ Whole copies, each held to its original by a test that counts the lines that cha
 
 ### Tests
 
-New: `matches.test.ts` (15), `matches-guards.test.ts` (24, by plain SQL as the app's role), `matches-privacy.test.ts` (3), `matches.race.test.ts` (5, on PostgreSQL 17), `upgrade-matches.test.ts` (2), the web's `matching.test.ts` (4). Each of 30 refusals was taken out once. The tests noticed 24 at the first go, and four more after tests were added for them. Two are second locks behind others that refuse first: a line that no statement shows any more, and a payment that keeps its line as it is set aside.
+New: `matches.test.ts` (15), `matches-guards.test.ts` (24, by plain SQL as the app's role), `matches-privacy.test.ts` (3), `matches.race.test.ts` (5, on PostgreSQL 17), `upgrade-matches.test.ts` (2), the web's `matching.test.ts` (4). Each of 30 refusals was taken out once. The tests noticed 23 at the first go, and the other five after tests were added for them. Two are second locks behind others that refuse first: a line that no statement shows any more, and a payment that keeps its line as it is set aside.
 
 ### For Ian to confirm
 
