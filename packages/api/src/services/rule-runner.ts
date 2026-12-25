@@ -1,9 +1,7 @@
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import type { JobSpec } from '../worker.js';
-import { audit } from './books.js';
 import { notify, type NoticeKind } from './notices.js';
-import type { Actor } from './permissions.js';
 import { BrokenRule, meets, type Condition, type Field } from './rule-conditions.js';
 import { kenyaDate } from './validate.js';
 
@@ -16,10 +14,11 @@ import { kenyaDate } from './validate.js';
 //   1. taken, as axyon_worker (rules_claim): what happened, and what the rule says;
 //   2. judged, with no database: are its conditions met?
 //   3. done, in one transaction as axyon_rules, as the rule's author. rules_begin asks everything again
-//      under the rules' lock; then the notices; then one line of the audit log; then rules_finish.
+//      under the rules' lock; then the notices; then rules_finish, which counts them and writes the line of
+//      the audit log.
 //
 // If anything goes wrong in 3, all of it is undone, and rules_failed says whether to try again. So a run is
-// done once or not at all, wherever this process dies. That role can write a notice and that one line, and
+// done once or not at all, wherever this process dies. That role can write a notice from its run, and
 // nothing else, whatever the code here were to ask of it.
 
 interface Taken {
@@ -27,11 +26,6 @@ interface Taken {
   payload: Record<string, unknown>; match: 'all' | 'any'; conditions: Condition[]; fields: Record<string, Field>;
   module: string; step: { kind: string; members: string[]; roles: string[] };
 }
-
-/** An actor for a rule: in its author's name, and allowed nothing. A step that needs more is given it here, and by app_ceiling() in the database, in the part that adds it. */
-export const ruleActor = (companyId: string, authorId: string): Actor => ({
-  userId: authorId, companyId, granted: [], isOwner: false, canBrand: false, holdsGoods: false, can: () => false,
-});
 
 /** The step "tell": a notice to each person it names, by themselves or by their role, who may open the record and has had fewer than fifty today. */
 export async function tell(sql: Sql, companyId: string, t: Taken): Promise<number> {
@@ -75,7 +69,6 @@ export async function runOne(deps: Deps, companyId: string, t: Taken, act: typeo
       const { rows } = await sql.query<{ v: 'go' | 'skip' | 'stop' }>(`select rules_begin($1::uuid, $2::uuid) as v`, [t.run, t.token]);
       if (rows[0]!.v !== 'go') return rows[0]!.v;
       const told = await act(sql, companyId, t);
-      if (told > 0) await audit(sql, ruleActor(companyId, t.author), 'rule.ran', 'automation_rule', t.rule, { run: t.run, event: t.event, told });
       await sql.query(`select rules_finish($1::uuid, $2::uuid)`, [t.run, t.token]);
       return told > 0 ? 'done' : 'nobody';
     });

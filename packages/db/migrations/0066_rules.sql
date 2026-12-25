@@ -2,7 +2,8 @@
 -- section 7). "When this happens, if this is true, tell these colleagues." Telling is the only step.
 --
 --   * A rule acts as its author, in the database role axyon_rules (0065). Whatever its author may do,
---     that role can add two things: a notice to a colleague, and one line of the audit log. It holds no
+--     that role can add one thing: a notice to a colleague, while its run is under way. That it ran is
+--     written in the audit log by the database, which counts for itself. The role holds no
 --     right on anything that posts, approves, pays, sends outside the company or changes who may do what.
 --   * What happened is written by the database, by a trigger on each of five tables, and by nobody else.
 --     Only while a rule in that company waits for it. Such a trigger can never stop the change it notes.
@@ -21,7 +22,7 @@
 -- write nothing while no rule is on.
 -- Rollback: pause everyone, as the schema's owner with row security off for it (docs/DEPLOY.md has the
 -- statement), then revert the code. Hard stop:
---   revoke insert on notices, audit_log from axyon_rules;
+--   revoke insert on notices from axyon_rules;
 --   revoke execute on function rules_begin(uuid, uuid), rules_finish(uuid, uuid), rule_notices_lately(uuid) from axyon_rules;
 -- The event triggers can be dropped by themselves: invoices_rule_event, quotes_rule_event, bills_rule_event,
 -- crm_deals_rule_event, tickets_rule_event.
@@ -81,7 +82,7 @@ language sql immutable as $$
     when 'person' then 50      -- notices from rules to one person in 24 hours
     when 'people' then 20      -- people one run may tell
     when 'windows' then 3      -- hours, or days, in a row at a limit, before a rule is stopped
-    when 'waiting' then 5000   -- events not dealt with, after which no more are written
+    when 'waiting' then 1000   -- events of one kind not dealt with, after which no more of that kind are written
     when 'tries' then 3        -- tries of one run
     when 'failures' then 5     -- failed runs in a row, before a rule is stopped
   end
@@ -242,6 +243,7 @@ create table automation_events (
   check ((days is null) = (fits_on is null) and (days is null) = (once_key is null))
 );
 create index automation_events_waiting on automation_events (company_id, happened_at) where dealt_with_at is null;
+create index automation_events_waiting_kind on automation_events (company_id, type) where dealt_with_at is null;
 
 create table automation_runs (
   id           uuid primary key default gen_random_uuid(),
@@ -346,7 +348,6 @@ grant select (rule_id, version, company_id, trigger_type, trigger_days, steps) o
 grant select (id, company_id, rule_id, version, event_id, author_id, status, tries) on automation_runs to axyon_rules;
 grant select (id, company_id, type, subject_type, subject_id, payload, path) on automation_events to axyon_rules;
 grant insert (id, company_id, user_id, kind, subject_type, subject_id, params) on notices to axyon_rules;
-grant insert (company_id, actor_id, action, target_type, target_id, detail) on audit_log to axyon_rules;
 
 -- ------------------------------------------------------------------ people's hands on a rule
 
@@ -376,6 +377,10 @@ declare
 begin
   if journal_writer_is_admin() then
     return new;
+  end if;
+  -- How many are on is counted under the lock, and must be what others have just done (as in rules_begin).
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'Axyon: rules are changed in read committed transactions only' using errcode = '0A000';
   end if;
   if tg_op = 'INSERT' then
     if me is null or not app_can('automation', 'create') or new.author_id is distinct from me or new.created_by is distinct from me then
@@ -495,6 +500,24 @@ begin
 end $$;
 create trigger automation_versions_guard before insert on automation_rule_versions for each row execute function guard_rule_version();
 
+/** A version belongs to a rule that has moved to it, by the end of the transaction. One left hanging would hold its number for ever, and nobody could change the rule again. */
+create or replace function rule_version_used() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  kept text := coalesce(current_setting('app.rules', true), '');
+  used boolean;
+begin
+  perform set_config('app.rules', 'on', true);
+  used := exists (select 1 from automation_rules r where r.id = new.rule_id and r.company_id = new.company_id and r.version >= new.version);
+  perform set_config('app.rules', kept, true);
+  if not used then
+    raise exception 'A version is written with the change that moves its rule to it' using errcode = '23514';
+  end if;
+  return null;
+end $$;
+revoke all on function rule_version_used() from public;
+create constraint trigger automation_versions_used after insert on automation_rule_versions deferrable initially deferred for each row execute function rule_version_used();
+
 /** "Pause every rule": whoever looks after everyone's. */
 create or replace function guard_automation_settings() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
@@ -601,7 +624,10 @@ create trigger memberships_stop_rules after update on memberships for each row
 --
 -- Written by the database alone: rule_event() is for the triggers here and the daily look.
 
-/** Note that something happened, if a rule in the company is waiting for it. */
+/**
+ * Note that something happened, if a rule in the company is waiting for it. Each kind has its own room for
+ * what waits: anybody can write to the help desk, and must not crowd out "an invoice is paid".
+ */
 create or replace function rule_event(p_company uuid, p_type text, p_subject_type text, p_subject uuid, p_payload jsonb, p_days int, p_fits_on date) returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -612,7 +638,7 @@ begin
   perform set_config('app.rules', 'on', true);
   if exists (select 1 from automation_rules r where r.company_id = p_company and r.trigger_type = p_type and r.status = 'on' and r.trigger_days is not distinct from p_days)
      and not exists (select 1 from automation_settings s where s.company_id = p_company and s.all_paused)
-     and (select count(*) from (select 1 from automation_events e where e.company_id = p_company and e.dealt_with_at is null limit rule_limit('waiting')) x) < rule_limit('waiting') then
+     and (select count(*) from (select 1 from automation_events e where e.company_id = p_company and e.type = p_type and e.dealt_with_at is null limit rule_limit('waiting')) x) < rule_limit('waiting') then
     -- Done by a rule: the rules on the way here, that one last.
     if app_in_rules_role() then
       select r.id, e.path || r.rule_id into led, way from automation_runs r join automation_events e on e.id = r.event_id where r.id = app_run_id() and r.company_id = p_company;
@@ -1063,7 +1089,7 @@ begin
 end $$;
 revoke all on function rule_notices_lately(uuid) from public;
 
-/** End the run that is under way. It counts for itself who was told. */
+/** End the run that is under way. It counts for itself who was told, and writes that down: one line, in the author's name. */
 create or replace function rules_finish(p_run uuid, p_token uuid) returns int
 language plpgsql volatile security definer set search_path = public, pg_temp as $$
 declare
@@ -1080,6 +1106,10 @@ begin
   end if;
   select count(*) into n from notices x where x.company_id = r.company_id and is_run_notice(x.kind) and x.params->>'run' = r.id::text;
   update automation_runs set status = case when n > 0 then 'done' else 'skipped' end, code = case when n = 0 then 'NOBODY_TO_TELL' end, told = n, token = null, lease_until = null, finished_at = now() where id = r.id;
+  if n > 0 then
+    insert into audit_log (company_id, actor_id, action, target_type, target_id, detail)
+    values (r.company_id, r.author_id, 'rule.ran', 'automation_rule', r.rule_id, jsonb_build_object('run', r.id, 'event', r.event_id, 'told', n));
+  end if;
   -- Someone who has had the last one they get today is told so, once: silence would read as "nothing happened".
   insert into notices (company_id, user_id, kind)
   select r.company_id, x.user_id, 'rules_full' from notices x
@@ -1133,10 +1163,24 @@ end $$;
 create trigger notices_rule before insert on notices for each row when (is_run_notice(new.kind)) execute function guard_rule_notice();
 
 /**
- * What acted in the person's name (0065, re-created whole). New: a run that is under way may write one kind
- * of line, "rule.ran", about its own rule, saying the run, the event and how many were told; and the
- * database's own "rule.stopped", written by rules_stop() as a run ends its rule, is let through: a stop
- * must never fail for want of a run.
+ * And no other notice, whether or not anyone is set and whether or not a run is under way: 0031's guard lets
+ * the system's own kinds through when no person is set. (The functions here, which tell an author that a rule
+ * stopped, write as the schema's owner.)
+ */
+create or replace function guard_rules_role_notice() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if app_in_rules_role() and not journal_writer_is_admin() then
+    raise exception 'Axyon: a rule tells what happened, and nothing else' using errcode = 'P0066', detail = 'NOT_ITS_OWN';
+  end if;
+  return new;
+end $$;
+create trigger notices_rules_role before insert on notices for each row when (not is_run_notice(new.kind)) execute function guard_rules_role_notice();
+
+/**
+ * What acted in the person's name (0065, re-created whole). New: in the rules role two lines are written, both
+ * by the functions above as a run ends, about its own rule: that it ran, and that it stopped its rule. The
+ * role itself holds no right to write one; were it given that, this refuses it still.
  */
 create or replace function stamp_audit_via() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
@@ -1144,20 +1188,10 @@ begin
   new.via_kind := null;
   new.via_id := null;
   if app_in_rules_role() then
-    if journal_writer_is_admin() and new.action = 'rule.stopped' and new.target_type = 'automation_rule' and new.detail->>'run' = app_run_id()::text
-       and exists (select 1 from automation_runs r where r.id = app_run_id() and r.rule_id::text = new.target_id) then
-      new.via_kind := 'automation';
-      new.via_id := app_run_id();
-      return new;
-    end if;
-    if not app_rules_live() then
-      raise exception 'Axyon: no rule is running' using errcode = '42501';
-    end if;
-    if new.action <> 'rule.ran' or new.target_type <> 'automation_rule' or new.company_id is distinct from app_company_id()
-       or not exists (select 1 from automation_runs r where r.id = app_run_id() and r.rule_id::text = new.target_id and new.detail->>'event' = r.event_id::text)
-       or new.detail->>'run' is distinct from app_run_id()::text or jsonb_typeof(new.detail->'told') is distinct from 'number'
-       or (select count(*) from jsonb_object_keys(new.detail)) <> 3 then
-      raise exception 'Axyon: a rule writes that it ran, and nothing else' using errcode = '42501';
+    if not journal_writer_is_admin() or new.action not in ('rule.ran', 'rule.stopped') or new.target_type <> 'automation_rule'
+       or new.detail->>'run' is distinct from app_run_id()::text
+       or not exists (select 1 from automation_runs r where r.id = app_run_id() and r.rule_id::text = new.target_id) then
+      raise exception 'Axyon: a rule writes nothing in the log itself' using errcode = '42501';
     end if;
     new.via_kind := 'automation';
     new.via_id := app_run_id();
