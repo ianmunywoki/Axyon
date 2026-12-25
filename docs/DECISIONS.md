@@ -3924,6 +3924,9 @@ New: `rules.test.ts`, `rules-guards.test.ts`, `rules-never.test.ts`, `rules-runn
 
 ### Not verified
 
+- **The pages have not been looked at yet**, at 1440 or 390: they wait for a build.
+- **Taking each guard out once** (72 changes to 0066, one at a time) is done for the first 15 only. Ten were caught at once. Three showed a missing test, now written (another's runs read by SQL; a rule in another's name; a rule switched on and handed over in one statement). One, the rules' lock, is caught by the race tests alone. One, the right to change a rule, is asked twice, so taking one out changes nothing. The list is still to be run to its end.
+- The existing flows with every trigger writing (a one-off, 0066 altered so that it always notes): six test files pass, one (the access matrix) ran into its time limit on the busy machine; the rest are still to be run.
 - PostgreSQL 17 as a server. Chrome only.
 
 ### Still to do

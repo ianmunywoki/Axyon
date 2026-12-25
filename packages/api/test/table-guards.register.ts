@@ -16,6 +16,12 @@ export const REGISTER: Record<string, string> = {
     'INSERT accounts_guard [owner] · UPDATE (name) accounts_guard [owner] + accounts_owner_renames [owner] · ROWS HELD #c893623f',
   'axyon_app activity_events':
     'INSERT activity_events_guard [assets:approve, assets:create, assets:edit, invoices:create, oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #974f1bfa',
+  'axyon_app agent_settings':
+    'UPDATE (all_stopped) agent_settings_changed [oneself] + agent_settings_guard [agents:admin, oneself, owner] · ROWS HELD #47e0b8fe',
+  'axyon_app agents':
+    'UPDATE (name status rows_per_day) agents_changed [oneself] + agents_guard [agents:admin, oneself, owner] + company_isolation [agents:view] · ROWS HELD #05fcb819',
+  'axyon_app api_tokens':
+    'INSERT api_tokens_changed [oneself] + api_tokens_guard [agents:admin, oneself, owner] + company_isolation [agents:view] · UPDATE (revoked_at) api_tokens_changed [oneself] + api_tokens_guard [agents:admin, oneself, owner] + company_isolation [agents:view] · ROWS HELD #b7711fe3',
   'axyon_app approval_limit_changes':
     'INSERT approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · UPDATE approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · ROWS HELD #7b37be79',
   'axyon_app approval_limits':
@@ -43,7 +49,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app attachments':
     'INSERT attachments_shelve [bills:edit, clients:edit, crm:edit, desk:edit, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_add [bills:create, bills:view, clients:edit, clients:view, crm:create, crm:view, desk:create, documents:create, documents:view, invoices:create, invoices:view, oneself, projects:edit, projects:view] · UPDATE (comment_id activity_id draft deleted_at deleted_by folder_id retention_kind retention_until legal_hold) attachments_guard [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_change [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] · ROWS HELD #190ebc2d',
   'axyon_app audit_log':
-    'INSERT audit_log_via [oneself] + audit_log_who [member, oneself, owner] · ROWS HELD #1f9365df',
+    'INSERT audit_log_via [oneself] + audit_log_who [member, oneself, owner] · ROWS HELD #e3c34672',
   'axyon_app bill_payments':
     'INSERT bill_payments_duties [oneself, owner] + bill_payments_with_entry [bills:approve, oneself] · ROWS HELD #61a375b1',
   'axyon_app bills':
@@ -137,7 +143,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app import_batches':
     'INSERT import_batches_by [clients:create, invoices:create, invoices:edit, journals:create, oneself, owner, settings:edit] · UPDATE (reversed_at reversed_by reversal_entry_id reversal_reason) import_batches_by [clients:create, invoices:create, invoices:edit, journals:create, oneself, owner, settings:edit] · ROWS HELD #38d9588d',
   'axyon_app invitations':
-    'INSERT invitations_guard [oneself, owner, users:create, users:delete, users:edit] · UPDATE (revoked_at) invitations_guard [oneself, owner, users:create, users:delete, users:edit] · ROWS HELD #e9d0ca8a',
+    'INSERT invitations_guard [oneself, owner, users:create, users:delete, users:edit] · UPDATE (revoked_at) invitations_guard [oneself, owner, users:create, users:delete, users:edit] · ROWS HELD #b11d1699',
   'axyon_app invoices':
     'INSERT invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · UPDATE (status credited_minor etims_number etims_number_at etims_number_by fx_rate fx_rate_source fx_rate_date fx_rate_by) invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · ROWS HELD #f24baabf',
   'axyon_app journal_entries':
@@ -159,7 +165,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app mail_settings':
     'INSERT mail_settings_guard [oneself, owner] + owner_only [owner] · UPDATE (mode host port username password_sealed from_name from_address reply_to) mail_settings_guard [oneself, owner] + owner_only [owner] · ROWS HELD #3eba40b7',
   'axyon_app memberships':
-    'UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #b03f6e91',
+    'UPDATE (role_id status) memberships_ground [oneself, owner] + memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #6605795f',
   'axyon_app money_accounts':
     'INSERT money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · UPDATE (name last_four hint_words opening_date archived_at updated_by updated_at) money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · ROWS HELD #dc172a95',
   'axyon_app month_end_steps':
@@ -219,9 +225,9 @@ export const REGISTER: Record<string, string> = {
   'axyon_app retention_rules':
     'INSERT retention_rules_guard [documents:admin, oneself] · UPDATE (keep_years updated_by updated_at) retention_rules_guard [documents:admin, oneself] · ROWS HELD #c3f75b44',
   'axyon_app role_permissions':
-    'INSERT role_permissions_owner_only [owner] · UPDATE role_permissions_owner_only [owner] · DELETE role_permissions_owner_only [owner] · ROWS HELD #1d666dd5',
+    'INSERT role_permissions_owner_only [owner] · UPDATE role_permissions_owner_only [owner] · DELETE role_permissions_owner_only [owner] · ROWS HELD #286229ef',
   'axyon_app roles':
-    'INSERT roles_owner_only [owner] · UPDATE roles_owner_only [owner] · DELETE roles_owner_only [owner] · ROWS HELD #b3f05ce8',
+    'INSERT roles_owner_only [owner] · UPDATE roles_owner_only [owner] · DELETE roles_owner_only [owner] · ROWS HELD #f6b4f30f',
   'axyon_app service_reports':
     'INSERT service_reports_guard [desk:approve, desk:view, oneself] + company_isolation [desk:approve, desk:view] · ROWS HELD #2ec45c1f',
   'axyon_app settlement_charges':
@@ -287,21 +293,21 @@ export const REGISTER: Record<string, string> = {
   'axyon_provisioner accounts':
     'INSERT accounts_guard [owner] · ROWS HELD #4990bc11',
   'axyon_provisioner audit_log':
-    'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #1f9365df',
+    'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #e3c34672',
   'axyon_provisioner companies':
     'INSERT NOTHING · ROWS HELD #395b8e62',
   'axyon_provisioner invitations':
     'UPDATE (accepted_at accepted_user_id) invitations_guard [oneself, owner, users:create, users:delete, users:edit] · ROWS HELD #099ca953',
   'axyon_provisioner memberships':
-    'INSERT memberships_guard [oneself, owner, users:delete, users:edit] · UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #2b0d28fb',
+    'INSERT memberships_guard [oneself, owner, users:delete, users:edit] · UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #ba1eb764',
   'axyon_provisioner money_accounts':
     'INSERT money_accounts_founding [a new company] + money_accounts_owner [oneself, owner] + money_accounts_rules [a new company] · ROWS HELD #d8e93957',
   'axyon_provisioner private_deployment':
     'INSERT NOTHING · ROWS OPEN #25035b3e',
   'axyon_provisioner role_permissions':
-    'INSERT role_permissions_owner_only [owner] · ROWS HELD #5090fd7d',
+    'INSERT role_permissions_owner_only [owner] · ROWS HELD #3f12667a',
   'axyon_provisioner roles':
-    'INSERT roles_owner_only [owner] · ROWS HELD #52aac2ee',
+    'INSERT roles_owner_only [owner] · ROWS HELD #cf3e6d0e',
   'axyon_provisioner subscriptions':
     'INSERT NOTHING · ROWS HELD #abd402b9',
   'axyon_provisioner user_credentials':
@@ -317,7 +323,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app automation_settings':
     'INSERT automation_settings_guard [automation:admin, oneself] · UPDATE (all_paused) automation_settings_guard [automation:admin, oneself] · ROWS HELD #8970cda2',
   'axyon_rules audit_log':
-    'INSERT audit_log_via [oneself] + audit_log_who [member, oneself, owner] · ROWS HELD #1f9365df',
+    'INSERT audit_log_via [oneself] + audit_log_who [member, oneself, owner] · ROWS HELD #e3c34672',
   'axyon_rules notices':
     'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] + notices_rule [oneself] · ROWS HELD #4d3be3ed',
 };
@@ -459,7 +465,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'tell_owner_of_mail()': { says: 'with its owner’s rights, for a trigger #cedefac9', why: 'Tells the owner that an email was held or failed (0031).' },
   'worker_claim(text,integer,integer,text,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #a95f2b90', why: 'Takes a job, for the worker (0027).' },
   'worker_finish(uuid,text,integer,integer,integer,integer,text,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #0b21afe4', why: 'Finishes a job, for the worker (0027).' },
-  'app_ceiling(text,text)': { says: 'asked by the guards #6e258596', why: 'What a rule, or an AI agent, may ever be allowed, whatever its author or its role may: a rule nothing, an agent seeing what its token opens now (0065, 0072).' },
+  'app_ceiling(text,text)': { says: 'asked by the guards #f556eeaf', why: 'What a rule, or an AI agent, may ever be allowed, whatever its author or its role may: a rule nothing, an agent seeing what its token opens now (0065, 0072).' },
   'app_in_agent_role()': { says: 'asked by the guards #c71395d2', why: 'This work has the agents’ role’s rights, inside a function with its owner’s rights too, and however the session logged in (0072).' },
   'app_in_rules_role()': { says: 'asked by the guards #3fb800bf', why: 'This work has the rules role’s rights, inside a function with its owner’s rights too, and however the session logged in (0065).' },
   'app_owner_session()': { says: 'asked by the guards #ddcd7149', why: 'The schema’s owner itself at work, never a function that runs with its rights (0065).' },
@@ -489,6 +495,19 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'rules_stop(uuid,uuid,text,uuid)': { says: 'with its owner’s rights, for other functions #8c0ec3d2', why: 'Stops a rule and writes it down, for the functions of 0066 alone.' },
   'rules_tell(uuid,uuid,text)': { says: 'with its owner’s rights, for other functions #3d40f201', why: 'Tells a rule’s author and the owner about it, for the functions of 0066 alone.' },
   'stop_rules_of_leaver()': { says: 'with its owner’s rights, for a trigger #218778a0', why: 'Stops the rules of someone who leaves, as they leave (0066).' },
+  'agent_changed()': { says: 'with its owner’s rights, for a trigger #b249b992', why: 'An agent made or changed: its line in the log, its account’s name, and a stopped one’s tokens (0072).' },
+  'agent_forget_companies()': { says: 'with its owner’s rights, for axyon_worker #e56487d0', why: 'Which companies have requests of agents older than a year, for the worker: ids only (0072). Reads.' },
+  'agent_line(uuid,text,text,uuid,jsonb)': { says: 'with its owner’s rights, for other functions #6cd843b2', why: 'One line in the audit log about agents, in the name of whoever is signed in; nobody writes one by hand (0072).' },
+  'agent_make(text,text[],integer)': { says: 'with its owner’s rights, for axyon_app #10b81032', why: 'Makes an agent, for the company’s owner alone: its account, its own role, itself and its membership (0072).' },
+  'agent_note_rows(text,text,jsonb,uuid,integer,text)': { says: 'with its owner’s rights, for axyon_agent #a6ebe969', why: 'Counts and writes down one answer to the agent whose token this is, for an area it opens now; refuses over the day’s rows (0072).' },
+  'agent_requests_forget()': { says: 'with its owner’s rights, for axyon_worker #437b634a', why: 'Forgets what agents asked for more than a year ago, for the worker (0072).' },
+  'agent_sees(uuid,text[])': { says: 'with its owner’s rights, for axyon_app #b1171441', why: 'Changes what an agent may see, for the owner who set it up, from the closed list (0072).' },
+  'agent_sign_in(text,text)': { says: 'with its owner’s rights, for axyon_auth #5ebce2e9', why: 'Whose token this is, before a company is known: by its hash, only for one that opens something now; counts the request (0072).' },
+  'agent_token_stands(text)': { says: 'with its owner’s rights, for other functions #518d1e61', why: 'Whether the token this transaction carries stands now, for this agent and scope, and whoever set it up may see that (0072). Reads.' },
+  'agents_all_changed()': { says: 'with its owner’s rights, for a trigger #98d2396f', why: 'Every agent of a company stopped or started: takes the tokens, writes the line (0072).' },
+  'api_token_changed()': { says: 'with its owner’s rights, for a trigger #45cda94b', why: 'A token made or revoked: its line in the log (0072).' },
+  'app_agent_may(text)': { says: 'with its owner’s rights, for axyon_agent #13ec87e5', why: 'The same question for one named scope: what the agents’ role may ask (0072). Reads.' },
+  'stop_agents_of_leaver()': { says: 'with its owner’s rights, for a trigger #a21b3ff3', why: 'Whoever set agents up is no longer here: their agents stop with them (0072).' },
 };
 
 type Make = (x: { company: string; owner: string }) => Record<string, unknown>;

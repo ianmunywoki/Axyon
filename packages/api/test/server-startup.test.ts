@@ -27,7 +27,7 @@ vi.mock('pg', () => {
     async connect() {
       const db = state.db;
       if (!db) throw new Error('no database');
-      return { query: (text: string, params?: unknown[]) => db.query(text, params), release() {} };
+      return { query: (text: string, params?: unknown[]) => db.query(text, params), on() {}, off() {}, release() {} };
     }
   }
   return { default: { Pool } };
