@@ -41,7 +41,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app attachment_blobs':
     'INSERT attachment_blob_add [oneself] · ROWS HELD #482f1e4c',
   'axyon_app attachments':
-    'INSERT attachments_shelve [bills:edit, clients:edit, crm:edit, desk:edit, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_add [bills:create, bills:view, clients:edit, clients:view, crm:create, crm:view, desk:create, documents:create, documents:view, invoices:create, invoices:view, oneself, projects:edit, projects:view] · UPDATE (comment_id activity_id draft deleted_at deleted_by folder_id retention_kind retention_until legal_hold) attachments_guard [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_change [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] · ROWS HELD #190ebc2d',
+    'INSERT attachments_shelve [bills:edit, clients:edit, crm:edit, desk:edit, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_add [bills:create, bills:view, clients:edit, clients:view, crm:create, crm:view, desk:create, documents:create, documents:view, invoices:create, invoices:view, oneself, projects:edit, projects:view] · UPDATE (comment_id activity_id draft deleted_at deleted_by folder_id retention_kind retention_until legal_hold) attachments_guard [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_change [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] · ROWS HELD #79604b81',
   'axyon_app audit_log':
     'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #476a9afc',
   'axyon_app bill_payments':
@@ -139,7 +139,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app fx_rates':
     'INSERT fx_rates_guard [invoices:create, journals:approve, oneself, owner, payments:create] · ROWS HELD #c7dcb932',
   'axyon_app generated_documents':
-    'INSERT generated_documents_guard [documents:create, oneself] + generated_add [oneself] · ROWS HELD #285a3984',
+    'INSERT generated_documents_guard [documents:create, oneself] + generated_add [oneself] · ROWS HELD #aabc23d7',
   'axyon_app goods_receipts':
     'INSERT goods_receipts_guard [inventory:create, oneself] · ROWS HELD #fa607df6',
   'axyon_app import_batches':

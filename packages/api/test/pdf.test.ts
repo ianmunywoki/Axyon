@@ -15,7 +15,9 @@ const doc = (blocks: DrawnBlock[], over: Partial<DrawnDoc> = {}): DrawnDoc => ({
   title: 'Proposal', date: '24 December 2026', isoDate: '2026-12-24', company: { name: 'Duka Works', legalName: 'Duka Works Limited', lines: ['Westlands, Nairobi', 'KRA PIN P051234567X'] },
   look: { color: '#26399B', footer: 'Duka Works · duka.example', margins: null }, blocks, ...over,
 });
-const CO = 'a-company';
+/** Another company each time: one company's share of drawing in a minute has its own tests, below. */
+let companies = 0;
+const co = () => `company-${++companies}`;
 const none = { logo: null, letterhead: null };
 const para = (text: string): DrawnBlock => ({ type: 'paragraph', text });
 const row = (description: string, amount = '100,000.00') => ({ description, quantity: '1', rate: amount, vat: '16%', amount });
@@ -32,11 +34,11 @@ describe('the PDF writer', () => {
   it('writes Kiswahili, Gĩkũyũ and other accented names as they are, and the same bytes each time', async () => {
     const words = 'Ng’ombe wa ng’ambo. Wanjirũ wa Gĩthĩnji, Kĩambu. Łódź, Žižek, Nguyễn, Çelik, Ærø, Ħamrun, José Ñandú, Αθήνα, Київ. “Bei” – 50% – €20.';
     const d = doc([{ type: 'heading', level: 1, text: 'Kazi tutakayofanya' }, para(words), { type: 'list', ordered: true, items: ['Kwanza', 'Pili'] }]);
-    const { pdf, pages } = await drawPdf(CO, d, none);
+    const { pdf, pages } = await drawPdf(co(), d, none);
     expect(pages).toBe(1);
     const text = flat(await pdfPages(pdf));
     for (const part of [words, 'Kazi tutakayofanya', '1. Kwanza', 'Duka Works Limited', '24 December 2026', 'KRA PIN P051234567X', 'Duka Works · duka.example']) expect(text).toContain(part);
-    expect(Buffer.compare((await drawPdf(CO, d, none)).pdf, pdf)).toBe(0);
+    expect(Buffer.compare((await drawPdf(co(), d, none)).pdf, pdf)).toBe(0);
     // Axyon takes it as a PDF like any other, and it holds no link, script or form.
     expect(identifyFile(pdf, 'a.pdf').kind).toBe('pdf');
     expect(pdf.toString('latin1')).not.toMatch(/\/(JavaScript|JS|URI|Launch|AcroForm|EmbeddedFile|OpenAction|Annots)\b/);
@@ -44,7 +46,7 @@ describe('the PDF writer', () => {
 
   it('prints text that looks like markup, a field or part of a PDF as text, and nothing else', async () => {
     const nasty = ') Tj ET endstream endobj %%EOF << /S /JavaScript /JS (app.alert(1)) >> <b>bold</b> <script>x</script> {{client.name}} \\( \\n -> != 3x4 fi';
-    const { pdf, pages } = await drawPdf(CO, doc([para(nasty), table([row(nasty)]), { type: 'signature', party: 'client', for: nasty }], { title: nasty.slice(0, 140), company: { name: nasty, legalName: null, lines: [nasty] } }), none);
+    const { pdf, pages } = await drawPdf(co(), doc([para(nasty), table([row(nasty)]), { type: 'signature', party: 'client', for: nasty }], { title: nasty.slice(0, 140), company: { name: nasty, legalName: null, lines: [nasty] } }), none);
     expect(pages).toBe(1);
     expect(flat(await pdfPages(pdf)).split('<script>x</script> {{client.name}} \\( \\n -> != 3x4 fi').length).toBeGreaterThanOrEqual(5);
     expect(identifyFile(pdf, 'a.pdf').kind).toBe('pdf');
@@ -58,7 +60,7 @@ describe('the PDF writer', () => {
   it('breaks pages without losing a word: rows whole, headings with what follows, signatures together', async () => {
     const rows = Array.from({ length: 200 }, (_, i) => row(`Line ${i + 1} of the quote.`, `${i + 1},000.00`));
     const many = Array.from({ length: 40 }, (_, i): DrawnBlock[] => [{ type: 'heading', level: 1, text: `Heading ${i + 1}` }, para(`Body ${i + 1}. ${'Maneno mengi hapa. '.repeat(18)}End ${i + 1}.`)]).flat();
-    const { pdf, pages } = await drawPdf(CO, doc([...many, table(rows), { type: 'signature', party: 'company', for: 'Duka Works Limited' }, { type: 'signature', party: 'client', for: 'Kilima Traders Ltd' }]), none);
+    const { pdf, pages } = await drawPdf(co(), doc([...many, table(rows), { type: 'signature', party: 'company', for: 'Duka Works Limited' }, { type: 'signature', party: 'client', for: 'Kilima Traders Ltd' }]), none);
     const text = await pdfPages(pdf);
     expect(text).toHaveLength(pages);
     for (let i = 1; i <= 200; i++) expect(text.some((t) => t.includes(`Line ${i} of the quote.`) && t.includes(` ${i},000.00`) || t.includes(`Line ${i} of the quote.`)), `row ${i}`).toBe(true);
@@ -72,7 +74,7 @@ describe('the PDF writer', () => {
 
   it('keeps long names, one unbroken run and a description longer than a page on the paper', async () => {
     const name = 'Shirika la Maendeleo ya Wakulima wa Kaunti ya '.repeat(5).slice(0, 200).trim();
-    const { pdf } = await drawPdf(CO, doc([para('x'.repeat(20_000)), table([row('One\n'.repeat(120).trim())]), { type: 'signature', party: 'client', for: name }], { title: name.slice(0, 150), company: { name, legalName: name, lines: [name, 'y'.repeat(300)] } }), none);
+    const { pdf } = await drawPdf(co(), doc([para('x'.repeat(20_000)), table([row('One\n'.repeat(120).trim())]), { type: 'signature', party: 'client', for: name }], { title: name.slice(0, 150), company: { name, legalName: name, lines: [name, 'y'.repeat(300)] } }), none);
     const pages = await pdfPages(pdf);
     expect(flat(pages)).toContain(name);
     expect(pages.join('').replace(/[^x]/g, '').length).toBeGreaterThanOrEqual(20_000);
@@ -80,26 +82,26 @@ describe('the PDF writer', () => {
   });
 
   it('refuses letters it has no shape for, by name, rather than print boxes', async () => {
-    await expect(drawPdf(CO, doc([para('Mteja: 北京 مرحبا 😀')]), none)).rejects.toMatchObject({ status: 422, code: 'LETTERS_NOT_SUPPORTED', message: expect.stringContaining('北 京') });
+    await expect(drawPdf(co(), doc([para('Mteja: 北京 مرحبا 😀')]), none)).rejects.toMatchObject({ status: 422, code: 'LETTERS_NOT_SUPPORTED', message: expect.stringContaining('北 京') });
   });
 
   it('stops a document that is too long, too slow or too big, and goes on working', async () => {
     const big = doc(Array.from({ length: 300 }, () => para('Maneno mengi sana. '.repeat(400))));
     const stop = { status: 422, code: 'DOCUMENT_TOO_LONG' };
-    await expect(drawPdf(CO, big, none, { pages: 3 })).rejects.toMatchObject(stop);
-    await expect(drawPdf(CO, big, none, { ms: 400, pages: 10_000 })).rejects.toMatchObject(stop);
-    await expect(drawPdf(CO, big, none, { mb: 12, pages: 10_000 })).rejects.toMatchObject(stop);
+    await expect(drawPdf(co(), big, none, { pages: 3 })).rejects.toMatchObject(stop);
+    await expect(drawPdf(co(), big, none, { ms: 400, pages: 10_000 })).rejects.toMatchObject(stop);
+    await expect(drawPdf(co(), big, none, { mb: 12, pages: 10_000 })).rejects.toMatchObject(stop);
     const small = doc([para('Habari')]);
-    expect((await drawPdf(CO, small, none)).pages).toBe(1);
+    expect((await drawPdf(co(), small, none)).pages).toBe(1);
   }, 60_000);
 
   it('draws the company’s logo and letterhead, and leaves out a picture that is not what it says', async () => {
     const clear = png(40, 20, 6, Buffer.alloc((40 * 4 + 1) * 20, 2));
     const paper = png(620, 877, 2, Buffer.alloc((620 * 3 + 1) * 877, 0));
     const at = { type: 'image/png', data: clear };
-    expect((await drawPdf(CO, doc([para('Habari')]), { logo: at, letterhead: null })).pdf.toString('latin1')).toContain('/Subtype /Image');
+    expect((await drawPdf(co(), doc([para('Habari')]), { logo: at, letterhead: null })).pdf.toString('latin1')).toContain('/Subtype /Image');
     const margins = { first: { top: 60, right: 20, bottom: 40, left: 20 }, next: { top: 30, right: 20, bottom: 30, left: 20 } };
-    const on = await drawPdf(CO, doc([para('Habari')], { look: { color: '#26399B', footer: 'Duka Works · duka.example', margins } }), { logo: null, letterhead: { first: { type: 'image/png', data: paper }, next: null } });
+    const on = await drawPdf(co(), doc([para('Habari')], { look: { color: '#26399B', footer: 'Duka Works · duka.example', margins } }), { logo: null, letterhead: { first: { type: 'image/png', data: paper }, next: null } });
     const text = flat(await pdfPages(on.pdf));
     // The letterhead says who the company is.
     expect(text).toContain('Habari');
@@ -108,9 +110,9 @@ describe('the PDF writer', () => {
     const bomb = png(100, 100, 6, Buffer.alloc(80_000_000));
     expect(bomb.length).toBeLessThan(200_000);
     for (const data of [bomb, png(100, 100, 6, Buffer.alloc(50)), png(40, 20, 6, Buffer.alloc((40 * 4 + 1) * 20, 9)), png(5000, 5000, 6, Buffer.alloc(50)), clear.subarray(0, 60), Buffer.from('nothing')]) expect(placeable({ type: 'image/png', data })).toBeNull();
-    await expect(drawPdf(CO, doc([para('Habari')]), { logo: null, letterhead: { first: { type: 'image/png', data: bomb }, next: null } })).rejects.toMatchObject({ status: 422, code: 'LETTERHEAD_NOT_USABLE' });
+    await expect(drawPdf(co(), doc([para('Habari')]), { logo: null, letterhead: { first: { type: 'image/png', data: bomb }, next: null } })).rejects.toMatchObject({ status: 422, code: 'LETTERHEAD_NOT_USABLE' });
     expect(placeable({ type: 'image/webp', data: clear })).toBeNull();
-    expect((await drawPdf(CO, doc([para('Habari')]), { logo: { type: 'image/png', data: bomb }, letterhead: null })).pages).toBe(1);
+    expect((await drawPdf(co(), doc([para('Habari')]), { logo: { type: 'image/png', data: bomb }, letterhead: null })).pages).toBe(1);
   });
 
   it('stores the letterhead and the logo once, however many pages there are (review H2)', async () => {
@@ -120,15 +122,15 @@ describe('the PDF writer', () => {
     const first = page(Buffer.alloc(0));
     const long = (n: number) => doc(Array.from({ length: n }, (_, i): DrawnBlock[] => [para(`Page ${i}`), { type: 'page_break' }]).flat().slice(0, -1), { look: { color: '#26399B', footer: 'x', margins } });
     const images = (pdf: Buffer) => pdf.toString('latin1').match(/\/Subtype \/Image/g)?.length ?? 0;
-    const one = await drawPdf(CO, long(1), { logo: null, letterhead: { first, next: null } });
-    const forty = await drawPdf(CO, long(40), { logo: null, letterhead: { first, next: null } });
+    const one = await drawPdf(co(), long(1), { logo: null, letterhead: { first, next: null } });
+    const forty = await drawPdf(co(), long(40), { logo: null, letterhead: { first, next: null } });
     expect([one.pages, forty.pages, images(one.pdf), images(forty.pdf)]).toEqual([1, 40, 1, 1]);
     expect(forty.pdf.length - one.pdf.length).toBeLessThan(100_000);
-    expect(images((await drawPdf(CO, long(40), { logo: null, letterhead: { first, next: page(Buffer.alloc(0)) } })).pdf)).toBe(2);
+    expect(images((await drawPdf(co(), long(40), { logo: null, letterhead: { first, next: page(Buffer.alloc(0)) } })).pdf)).toBe(2);
     // Past the size a file may have it stops, before anything is handed back.
-    await expect(drawPdf(CO, long(2), { logo: null, letterhead: { first, next: null } }, { bytes: 1_000_000 })).rejects.toMatchObject({ status: 422, code: 'DOCUMENT_TOO_LARGE' });
+    await expect(drawPdf(co(), long(2), { logo: null, letterhead: { first, next: null } }, { bytes: 1_000_000 })).rejects.toMatchObject({ status: 422, code: 'DOCUMENT_TOO_LARGE' });
     // Memory outside the heap counts: the heap alone stays far under this limit.
-    await expect(drawPdf(CO, long(90), { logo: null, letterhead: { first: { type: 'image/png', data: Buffer.concat([first.data, Buffer.alloc(0)]) }, next: { type: 'image/jpeg', data: Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(90_000_000)]) } } }, { mb: 64 })).rejects.toMatchObject({ code: 'DOCUMENT_TOO_LONG' });
+    await expect(drawPdf(co(), long(90), { logo: null, letterhead: { first: { type: 'image/png', data: Buffer.concat([first.data, Buffer.alloc(0)]) }, next: { type: 'image/jpeg', data: Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(90_000_000)]) } } }, { mb: 64 })).rejects.toMatchObject({ code: 'DOCUMENT_TOO_LONG' });
   }, 60_000);
 
   it('refuses a letterhead it can’t read, leaves out such a logo, and never answers with a fault (review L2)', async () => {
@@ -139,8 +141,8 @@ describe('the PDF writer', () => {
     expect(placeable(sof(0, 17, 8, 0, 9, 0, 9, 3, ...three))).not.toBeNull();
     const cutShort = { type: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0]) };
     for (const bad of [cutShort, sof(0, 23, 8, 0, 0, 0, 0, 5, ...three, ...three.slice(0, 6)), sof(0, 17, 8, 0, 9, 0, 0, 3, ...three), sof(0, 14, 8, 0, 9, 0, 9, 2, ...three.slice(0, 6)), sof(0, 14, 8, 0, 9, 0, 9, 3, ...three.slice(0, 6)), sof(0, 17, 12, 0, 9, 0, 9, 3, ...three), { type: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) }, { type: 'image/jpeg', data: Buffer.concat([Buffer.from([0xff, 0xd8]), randomBytes(500)]) }, { type: 'image/png', data: cut }]) {
-      await expect(drawPdf(CO, doc([para('Habari')]), { logo: null, letterhead: { first: bad, next: null } })).rejects.toMatchObject({ status: 422, code: 'LETTERHEAD_NOT_USABLE' });
-      expect((await drawPdf(CO, doc([para('Habari')]), { logo: bad, letterhead: null })).pages).toBe(1);
+      await expect(drawPdf(co(), doc([para('Habari')]), { logo: null, letterhead: { first: bad, next: null } })).rejects.toMatchObject({ status: 422, code: 'LETTERHEAD_NOT_USABLE' });
+      expect((await drawPdf(co(), doc([para('Habari')]), { logo: bad, letterhead: null })).pages).toBe(1);
     }
   });
 
@@ -149,9 +151,9 @@ describe('the PDF writer', () => {
     const runs = [{ text: 'Between us and ', filled: false }, { text: filled, filled: true }, { text: ', of Nairobi.', filled: false }];
     const text = runs.map((r) => r.text).join('');
     const both = [{ type: 'paragraph', text, runs }, { type: 'heading', level: 1, text, runs }, { type: 'list', ordered: true, items: [text, 'Plain'], runs: [runs, null] }] as DrawnBlock[];
-    const marked = flat(await pdfPages((await drawPdf(CO, doc(Array.from({ length: 12 }, () => both).flat()), none)).pdf));
+    const marked = flat(await pdfPages((await drawPdf(co(), doc(Array.from({ length: 12 }, () => both).flat()), none)).pdf));
     expect(marked.split(text).length - 1).toBe(36);
-    const raw = async (b: DrawnBlock) => (await drawPdf(CO, doc([b]), none)).pdf;
+    const raw = async (b: DrawnBlock) => (await drawPdf(co(), doc([b]), none)).pdf;
     expect(Buffer.compare(await raw({ type: 'paragraph', text }), await raw({ type: 'paragraph', text, runs }))).not.toBe(0);
   });
 });
@@ -168,8 +170,8 @@ describe('fonts (pdfkit 0.21.0: CVE-2026-151173, a font the attacker supplies)',
     Object.assign(sly.look, { font: say, color: '#26399B', footer: say });
     for (const type of ['image/png', 'image/jpeg', 'font/otf', 'font/ttf']) {
       expect(placeable({ type, data: fontFile })).toBeNull();
-      expect(used((await drawPdf(CO, sly, { logo: { type, data: fontFile }, letterhead: null })).pdf)).toEqual(['Inter-Regular', 'Inter-SemiBold']);
-      await expect(drawPdf(CO, sly, { logo: null, letterhead: { first: { type, data: fontFile }, next: null } })).rejects.toMatchObject({ code: 'LETTERHEAD_NOT_USABLE' });
+      expect(used((await drawPdf(co(), sly, { logo: { type, data: fontFile }, letterhead: null })).pdf)).toEqual(['Inter-Regular', 'Inter-SemiBold']);
+      await expect(drawPdf(co(), sly, { logo: null, letterhead: { first: { type, data: fontFile }, next: null } })).rejects.toMatchObject({ code: 'LETTERHEAD_NOT_USABLE' });
     }
   });
 
@@ -221,7 +223,7 @@ describe('turns at the writer (review M3)', () => {
 
   it('serves first whoever has drawn least in the last minute (N2)', async () => {
     const d = desk({ shareMs: 60_000 });
-    const all = [d.draw('a', 1, 10_000), d.draw('b', 1, 10_000), d.draw('a', 2), d.draw('b', 2), d.draw('c', 1, 5000), d.draw('d', 1)];
+    const all = [d.draw('a', 1, 10_000), d.draw('b', 1, 1), d.draw('a', 2), d.draw('b', 2), d.draw('c', 1, 5000), d.draw('d', 1)];
     await tick();
     await d.end('a1');
     // a and b were waiting before c and d, which have drawn nothing yet.
