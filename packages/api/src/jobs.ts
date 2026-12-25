@@ -1,5 +1,6 @@
 import { depreciationReminderJob } from './services/assets.js';
 import { deskWatchJob } from './services/desk-plans.js';
+import { deskRatingsJob } from './services/desk-ratings.js';
 import { etimsSenderJob } from './services/etims.js';
 import { mailOutJob } from './services/messages.js';
 import { heldPaymentsJob } from './services/inbox.js';
@@ -22,6 +23,7 @@ import { registerJob } from './worker.js';
  *   assets.depreciation  four times a day   notes a month of depreciation that is ready to run; posts nothing
  *   mail.out             every minute       email waiting to go out through each company's own mail server
  *   desk.watch           every 5 minutes    help desk targets: warnings, misses, unassigned requests, closing
+ *   desk.ratings         every 10 minutes   "how did we do?" to whoever asked, once their request is closed
  *   rules.run            every minute       companies' own rules: what happened, and who is told (only with AXYON_RULES=on)
  *   rules.scan           every 6 hours      the daily look for rules that count days: late invoices, bills falling due (the same)
  */
@@ -34,6 +36,7 @@ export function registerStandardJobs(): void {
   registerJob(depreciationReminderJob);
   registerJob(mailOutJob);
   registerJob(deskWatchJob);
+  registerJob(deskRatingsJob);
   registerJob(rulesRunJob);
   registerJob(rulesScanJob);
 }

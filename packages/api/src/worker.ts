@@ -35,7 +35,7 @@ import { ConfigError } from './tenancy.js';
 //     reaches the table or the logs.
 //
 // Jobs are listed in jobs.ts: repeating invoice drafts, the sweep of open payments, Paystack's payouts, the eTIMS sender,
-// email going out, the help desk's targets, companies' own rules, and the note that a month of depreciation is ready, each with its own definer function for "what
+// email going out, the help desk's targets and its asking how a request went, companies' own rules, and the note that a month of depreciation is ready, each with its own definer function for "what
 // is due".
 
 /** One thing that is due: the company, and (when the job works item by item) the item's id. */

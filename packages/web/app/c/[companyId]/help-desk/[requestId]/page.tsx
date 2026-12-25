@@ -12,6 +12,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { FilesSection } from '@/components/FilesSection';
 import { FileViewer } from '@/components/FileViewer';
 import { Chip } from '@/components/ProjectTabs';
+import { RequestTimeCard } from '@/components/RequestTimeCard';
 import { RequestFields, type RequestForm } from '@/components/RequestFields';
 import { useCompany } from '@/components/Shell';
 import { SavedReplyPicker } from '@/components/SavedReplyPicker';
@@ -19,7 +20,7 @@ import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
 import { unfilled } from '@/lib/article';
 import { type Attachment, type AttachmentList, MAX_PER_POST, prepareFile, problemText, uploadFile, viewable } from '@/lib/attachments';
-import { eventWords, mailWords, moveWords, PRIORITY_WORDS, STATUS_WORDS, textParts, timingWords, type RequestDetail, type RequestList, type RequestMessage, type RequestStatus } from '@/lib/desk';
+import { askedWords, eventWords, mailWords, moveWords, PRIORITY_WORDS, SCORE_WORDS, STATUS_WORDS, textParts, timingWords, type RequestDetail, type RequestList, type RequestMessage, type RequestStatus } from '@/lib/desk';
 import { useApi } from '@/lib/useApi';
 
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -73,7 +74,7 @@ export default function RequestPage() {
   const list = { href: `/c/${companyId}/help-desk`, label: 'Help desk' };
   if (error) return <main className="page page-narrow"><div className="stack" style={{ gap: 6 }}><BackLink fallback={list} /><h1 className="title">Request</h1></div><ErrorNote message={error} /></main>;
   if (!data) return <PageSkeleton narrow />;
-  const { request: r, messages, events, moves, can } = data;
+  const { request: r, messages, events, moves, can, rating } = data;
   const thread = messages.flatMap((m) => (byMessage.get(m.id) ?? []).filter(viewable));
   const open = (f: Attachment) => setViewing({ files: thread, index: Math.max(0, thread.findIndex((x) => x.id === f.id)) });
 
@@ -190,13 +191,23 @@ export default function RequestPage() {
               <div><dt>First reply</dt><dd>{r.firstRespondedAt ? when(r.firstRespondedAt) : 'Not yet'}{r.missed.firstReply && r.firstRespondedAt && <span className="desk-late small" style={{ display: 'block' }}>Past its target</span>}</dd></div>
               {r.resolvedAt && <div><dt>Resolved</dt><dd>{when(r.resolvedAt)}</dd></div>}
               {r.closedAt && <div><dt>Closed</dt><dd>{when(r.closedAt)}</dd></div>}
+              {rating && (
+                <div><dt>How the client says it went</dt>
+                  <dd>
+                    {rating.given ? `${SCORE_WORDS[rating.given.score]} (${rating.given.score} of 5), ${when(rating.given.at)}` : askedWords(rating, when, Date.now())}
+                    {rating.given && rating.to && <span className="small muted" style={{ display: 'block' }}>Asked at {rating.to}</span>}
+                    {rating.given?.comment && <PlainText text={rating.given.comment} />}
+                  </dd>
+                </div>
+              )}
             </dl>
           </section>
+          <RequestTimeCard companyId={companyId} path={path} time={data.time} onSaved={setData} />
           <section className="card stack" aria-labelledby="hist-h">
             <h2 id="hist-h" className="heading" style={{ fontSize: 16 }}>What has happened</h2>
             <ol className="desk-events">
               {/* The second step of an escalation is the miss, which has a line of its own. */}
-              {events.filter((e) => e.kind !== 'escalation' || e.to === '1').reverse().map((e, i) => <li key={events.length - i}><span><b>{e.kind === 'target_missed' || e.kind === 'escalation' ? 'Axyon' : e.by ?? 'Axyon'}</b> {eventWords(e)}</span><span className="small muted">{when(e.at)}</span></li>)}
+              {events.filter((e) => e.kind !== 'escalation' || e.to === '1').reverse().map((e, i) => <li key={events.length - i}><span><b>{e.kind === 'target_missed' || e.kind === 'escalation' ? 'Axyon' : e.kind === 'rated' ? 'The client' : e.by ?? 'Axyon'}</b> {eventWords(e)}</span><span className="small muted">{when(e.at)}</span></li>)}
             </ol>
           </section>
         </aside>

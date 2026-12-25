@@ -823,7 +823,7 @@ begin
             when 'approved' then a.state = 'confirmed' and a.confirmed_at = now() and a.approved_by = new.decided_by
             when 'parked' then a.state = 'parked' and a.confirmed_at = now()
             when 'set_aside' then a.state = 'set_aside' and a.set_aside_at = now()
-            when 'undone' then a.state in ('to_confirm', 'parked', 'reversed')
+            when 'undone' then a.state in ('to_confirm', 'reversed') or (a.state = 'parked' and a.confirmed_at = now())
             when 'reopened' then a.state = 'to_confirm'
             else a.state in ('to_confirm', 'parked') end) then
     raise exception 'Axyon: a decision is carried out as it is made' using errcode = 'P0027';

@@ -3719,9 +3719,18 @@ An undo of something recorded in a locked month is refused, for the owner too, u
 
 ### Tests
 
-New: `inbox-undo.test.ts` (14), `inbox-other.test.ts` (16), `inbox-2-guards.test.ts` (18, plain SQL as the app's role), `inbox-2.race.test.ts` (6, PostgreSQL only; every race test passes on PostgreSQL 16) and `upgrade-inbox-2.test.ts` (2). One test was added to `inbox.test.ts` or `arrivals.test.ts` for each of the two last Lows of pull request 80.
+New: `inbox-undo.test.ts` (14), `inbox-other.test.ts` (16), `inbox-2-guards.test.ts` (29, plain SQL as the app's role), `inbox-2.race.test.ts` (6, PostgreSQL only; every race test passes on PostgreSQL 16) and `upgrade-inbox-2.test.ts` (2). One test was added to `inbox.test.ts` or `arrivals.test.ts` for each of the two last Lows of pull request 80.
 
-Each new refusal in the migration was taken out in turn. 76 changes in all; 52 made a test fail, some after a test was added for them. The other 24 made none: by reading, each stands behind another rule that refuses the same move, or can't be reached. They are kept as second lines.
+Each new refusal in the migration was taken out in turn. 76 changes in all. Until the security review, 24 of them made no test fail, and this note said that each stood behind another rule. **That was wrong: it was read, not tried.** Six are the only thing that stops their forgery: other money goes to its reason's account; a transfer comes from the account asked; the ask is of the kind that is posted; a share's entry is its own; a receipt "from credit" is taken back on its own day; and money counts as reported only with its evidence. The review found the first five. Now 60 make a test fail. For 13 of the other 16 the forgery was tried with the rule gone, and another rule refused it. Three can't be reached today: the last branch of `guard_arrival`'s way back to waiting; the control accounts in `money_in_account` (none is an expense account); and the approver's part of `guard_activity_event` (someone who only approves can write no other receipt). **Whoever copies one of these functions whole runs `inbox-2-guards.test.ts`.** G2-08 opens credit used later, and brings the test for "that credit has been used".
+
+**The security review of `d003742`** found nothing Critical or High, one Medium and three Low. All four are closed:
+
+| Finding | Closed by |
+| --- | --- |
+| **Medium** Five rules that alone stop a forgery had no test | The note above, and a forgery for each |
+| **L1** A parked payment could be marked undone and stay parked | An undo leaves a payment parked only as it is parked now (`check_decision_whole`) |
+| **L2** One person as asker and approver: no test of the constraint | A test |
+| **L3** Setting aside a payment that waits for approval: no test | A test |
 
 Changed because the rule changed: the bank charge limit is in use (`ledger-guard`, `controls-review`, `roles`, `stock`), one reference in two bank accounts asks first (`arrivals`, `inbox`), and part 1's upgrade test reads its list on the newest migration. The payout tests' held payment now carries a reason part 1 accepts. The sample-data tests set the clock, and it now moves a millisecond between transactions: the database takes everything with one `now()` for one transaction (`ticking-db.ts`).
 
@@ -3761,10 +3770,10 @@ Waves 2 and 3 design, section 7.1; the plan was read by Fable before any code (n
 | 5,000 requests read by someone without `desk:view` | 45 to 66 ms | 5 to 8 ms |
 | 5,000 clients added | 333 to 411 ms | 355 to 467 ms |
 
-### The searches (must 3), on `7e240b1`
+### The searches (must 3), on `8029df5` (0061 in it)
 
 - **`app_user_can`** is asked by `guard_receipt_insert` and `guard_receipt_reversal`.
-- **Readers of `memberships`** that look at its end: `app_can`, `app_is_member`, `app_is_brand_keeper`, `member_can`; in the API `loadActor` and the two in `auth.ts`. **Those that don't yet** are listed in `w3-ground.test.ts`, which fails when a new one comes. 0061 brings three more: `guard_request_time`, `desk_ratings_due`, `desk_rating_mail`.
+- **Readers of `memberships`** that look at its end: `app_can`, `app_is_member`, `app_is_brand_keeper`, `member_can`; in the API `loadActor` and the two in `auth.ts`. **Those that don't yet** are listed in `w3-ground.test.ts`, which fails when a new one comes.
 - **"Not the owner" and "not allowed"**: the test reads every function there is. Each leads to a refusal, but for two that were read by hand (`app_role_within_reach`, `guard_ticket`), where "no" is the stricter answer too.
 
 ### Still to do
@@ -3772,8 +3781,70 @@ Waves 2 and 3 design, section 7.1; the plan was read by Fable before any code (n
 - **L9, separate database logins**, stays a go-live requirement. The API's one login can switch to any of its roles, so the rules role stops a mistake or a rule that goes too far, not someone who already runs SQL as that login.
 - **TB-3** sets the first end dates. It settles each reader on the list first, stops the rules of someone whose membership runs out, and never gives the owner's membership an end.
 - **AG-1**: a role for agents, then the guard on joining, then `agent_proposal` off the reserved list.
-- When 0061 to 0064 are merged: the test's list gains 0061's three readers, and the reserved limit keys are compared again if 0064 changes them.
+- When 0062 to 0064 are merged: the same searches again, and the reserved limit keys compared if 0064 changes them.
 
 ### Not verified
 
 PostgreSQL 17 as a server (the embedded database is 17.5; the times are from 16).
+## 2026-12-25 · SD-4 time on requests, ratings and the monthly service report
+
+The fourth part of the Help desk (design, section 4). Migration 0061.
+
+### What was built
+
+- **Time on a request**, on its page. It is ordinary time in the request's project, so it is on the timesheet, in the project and in a time bill. The project is the support plan's, or one chosen on the request.
+- **"How did we do?"** Ten minutes or less after a request is closed, the worker (`desk.ratings`) emails whoever asked one link. The page behind it takes a score from 1 to 5 and a comment, once. The answer shows on the request. Off until someone with `desk:admin` ticks it in Settings › Help desk.
+- **Service reports**: a page for each month with the month band and a table, and a sheet for each client to print or save as a PDF. Issuing one (`desk:approve`) keeps it for good.
+- **Sample data**: a second support plan, with a project; time on one request; two ratings; one report.
+
+### Decided while building
+
+- **Whose time.** One's own, by whoever may answer the request (`desk:create`, or the assignee). Somebody else's needs `projects:edit`. Also on a closed request, since work is often written down after. The entry stays with its request and project; to move it, delete it and log it again.
+- **A Support agent can't see projects, and still logs time.** They are told the project's name and nothing else: never its budget or rates. They see their own hours; everyone's needs `projects:view`.
+- **Choosing a project** on a request needs `desk:edit` and `projects:view`, and it must be an open project of the same client.
+- **Nobody in the company can rate, or make a link.** The app's database role can't write `ticket_ratings` at all. Only the worker's role can keep a link's hash, and only the public page's function can take an answer. The token exists in the email, and sealed in the outbox until it goes. So there is no "Copy link" when email is off, unlike elsewhere: whoever could copy one could rate as the client. While email is off, nobody is asked.
+- **One nothing for every dead link**: unknown, used and expired answer the same 404. Opening the page uses nothing up, so mail scanners do no harm. Ten tries a minute for a link; the limits of the other public pages.
+- **The page shows the company's name and colour and the request's number.** Not the subject, the client or a name.
+- **The link goes only to the address the contact had when the request was raised** (`ticket_askers`, written by a trigger alone), or when the client last wrote through their own sign-in (PT-3). If the contact or the address has changed since, nobody is asked, and the request says why. A waiting email is called off when the address changes, never re-addressed. Never to a mailbox of someone in the company, with or without a "+tag". The request, and staff beside the report, see the address asked, shortened, if they may see the contact.
+- **Who else isn't asked**: about a merged request, a request closed over three days ago, a contact without an address, or anyone asked in the last day.
+- **An ask that fails says so on the request**, by its code, and is tried again for three days.
+- **Every request for a client is in every figure of their report**, so a miss never vanishes. One that staff raised with nobody at the client named is listed without its subject, as "Raised by our team", and the report says how many of those the figures hold.
+- **The database works out every figure** (`desk_month`), for the list, the sheet and the report. Issuing sends only the client, the month and the mark (SHA-256) of the figures on the page; if they have moved, nothing is issued. The database writes the figures into the report itself, and no role can change or delete one.
+- **A month is reported once it is over.** A correction (time logged late, say) is a new report beside the old one, never a change to it. The page says when the figures have moved since.
+- **A target counts in the month it was settled**: met when the reply went or the request closed in time, missed when it was marked missed. So a miss is always in exactly one month, however late the request is closed.
+- **Reopened requests and lowered priorities are counted in the report**, as the review of SD-2 asked, because both can win time.
+- **What the client never gets**: messages, staff notes, who worked on what or for how long, notes about time, or what was written in a rating. **Hours appear as one total, and only where the plan includes hours.** Billable or not makes no difference to it.
+- `guard_outbound_message` is untouched. `desk_mail_follow` is re-created from 0045 with two changes: a rating email is called off and not re-addressed, and a message called off or held gives up its token, which 0031's own check asks for.
+
+### Review and fixes
+
+One independent security review of `181ef56` (25 Dec 2026): Critical 0, High 0, Medium 1, Low 2. Fixed in `0061` itself, each with a test, as decided under AP-026: M1 (the link followed the contact's address), L1 (the report named requests staff raised about a client) and L2 (a failed ask was silent). The check of the fix found one Low more: L1's fix left the misses of unnamed requests out of the figures. They are in.
+
+### Different from the design, section 4
+
+- `service_reports` has a `version`. `ticket_ratings` has `expires_at`.
+- `ticket_events` can name `project` as the detail an edit changed.
+
+### Tests
+
+New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by plain SQL), the web's `service-reports.test.ts` (7). Added to: `desk.race.test.ts` (1: eight workers ask, eight answers to one link, six people issue), the access matrix, `sample-data.test.ts`, `worker.test.ts`. The race tests passed on PostgreSQL 16. The counts are in the pull request.
+
+### For Ian
+
+- **Hours on the client's report.** The total is shown only where a plan includes hours. Say if clients without such a plan should see one too.
+- **Lowered priorities and reopenings are on the client's own copy.** It is the open choice; they could be for staff alone.
+- **Only the Owner can issue a report** until you give a role `desk:approve`, which also publishes help articles to clients.
+- **A Support agent can't log time where the client has no plan with a project.** Someone who sees projects chooses one first.
+- **Axyon doesn't send the report.** The design has no email kind for it: save it as a PDF and send it, until the portal shows it.
+
+### Not verified
+
+- Chrome only, at 1440 and 390 wide. PostgreSQL 17 has not run this. No real email was sent: the mail server in the tests is a fake.
+
+### Still to do
+
+- **The register of table guards** (pull request 81): the lines for this part are in its pull request, tried against 81 with the register's own test.
+- **Pull request 72** adds `DeskTabs.tsx` as well: keep both sets of tabs. **Pull request 62**: `REFUSED` needs words for `serviceReports`.
+- **What is left of the review's M1.** Someone with `clients:create` or `clients:edit` could still put an outside address of their own on a contact before the request is raised. The shortened address stands beside every such rating. PT-3's rating, from the client's own sign-in, has no such gap.
+- **PT-3** must check that whoever writes as the client is the request's contact, because their message renews the address asked.
+- **PT-3**: rating from the portal (`via` is ready for it), and service reports there.

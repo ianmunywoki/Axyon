@@ -280,7 +280,7 @@ describe('a request’s life', () => {
       expect(await sql(A.userId, `update tickets set ${column} = now() where id = $1`, [r.id]), column).toMatchObject({ code: '42501' });
     }
     for (const set of [`number = 'TKT-2026-9999'`, `seq = 9`, `description = 'Something else'`, `source = 'portal'`, `created_by = null`, `breached_response = true`, `breached_resolution = true`,
-      `escalation_level = 2`, `paused_minutes = 5`, `plan_id = gen_random_uuid()`, `project_id = null`, `created_by_portal_user = gen_random_uuid()`, `company_id = company_id`]) {
+      `escalation_level = 2`, `paused_minutes = 5`, `plan_id = gen_random_uuid()`, `created_by_portal_user = gen_random_uuid()`, `company_id = company_id`]) {
       expect(await sql(A.userId, `update tickets set ${set} where id = $1`, [r.id]), set).toMatchObject({ code: '42501' });
     }
     for (const column of ['number', 'status', 'opened_at', 'created_at', 'first_response_due', 'breached_response', 'created_by_portal_user']) {

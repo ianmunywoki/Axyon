@@ -226,8 +226,8 @@ describe('a membership that ends', () => {
     const readers = fns.filter((f) => /\bmemberships\b/.test(f.src.replace(/--.*$/gm, '')));
     expect(readers.filter((f) => /expires_at/.test(f.src) && !/invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual(['app_can', 'app_is_brand_keeper', 'app_is_member', 'member_can']);
     expect(readers.filter((f) => !/expires_at/.test(f.src) || /invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual([
-      'app_other_limit_cosigners', 'app_other_order_approvers', 'app_other_payout_approvers', 'assert_roles_owner', 'desk_tell', 'file_to_erase', 'follow_agent', 'fx_other_journal_approvers',
-      'guard_audit_line', 'guard_invitation', 'guard_membership', 'guard_notice', 'guard_ticket', 'tell_owner']);
+      'app_other_limit_cosigners', 'app_other_order_approvers', 'app_other_payout_approvers', 'assert_roles_owner', 'desk_rating_mail', 'desk_ratings_due', 'desk_tell', 'file_to_erase', 'follow_agent', 'fx_other_journal_approvers',
+      'guard_audit_line', 'guard_invitation', 'guard_membership', 'guard_notice', 'guard_request_time', 'guard_ticket', 'tell_owner']);
     const dir = new URL('../src/services/', import.meta.url);
     const files = Object.fromEntries(readdirSync(dir).map((f) => [f, readFileSync(new URL(f, dir), 'utf8')]).filter(([, s]) => /(from|join|update|into) memberships\b/.test(s!)));
     const looks = (s: string) => (s.match(/m\.expires_at is null or m\.expires_at > now\(\)/g) ?? []).length;

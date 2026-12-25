@@ -15,6 +15,7 @@ import { convertQuote, createQuote, getQuote, listQuotes, nextQuoteNumber, respo
 import { getOrCreateLink, publicDocument, publicImage, publicRespondQuote, recordShared, revokeLink } from './services/sharing.js';
 import { acceptAsNewUser, acceptAsSignedIn, changeRole, invitationForJoin, invite, listTeam, removeMember, revokeInvitation } from './services/team.js';
 import type { DocType } from './services/documents.js';
+import { publicRate, publicRating } from './services/desk-ratings.js';
 import { getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, updatePaystack, verifyPaystackReturn } from './services/payments.js';
 import { getReceipt, listPayments, reversePayment } from './services/money-in.js';
 import { createBill, createSupplier, getBill, getSupplier, listBills, listSuppliers, payBill, spendSummary, updateSupplier } from './services/bills.js';
@@ -67,7 +68,7 @@ export function redactUrl(url: string): string {
   // Such a path is refused before anything else runs; it is never logged as sent.
   if (pathOf(url).includes('%')) return '[encoded path]';
   return url
-    .replace(/\/v1\/public\/(documents|invitations)\/[^/?#]+/, '/v1/public/$1/[token]')
+    .replace(/\/v1\/public\/(documents|invitations|ratings)\/[^/?#]+/, '/v1/public/$1/[token]')
     .replace(/\/v1\/webhooks\/mpesa\/[^/?#]+/, '/v1/webhooks/mpesa/[token]');
 }
 
@@ -217,7 +218,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   app.addHook('onRequest', async (req) => {
     if (!req.url.startsWith('/v1/public/')) return;
     const write = req.method !== 'GET';
-    const m = /^\/v1\/public\/(documents|invitations)\/([^/?#]+)/.exec(req.url);
+    const m = /^\/v1\/public\/(documents|invitations|ratings)\/([^/?#]+)/.exec(req.url);
     const link = m ? `${m[1]}:${m[2]!.slice(0, 64)}` : 'none';
     // Per address counted as sign-in counts it (an IPv6 /64 is one). An address that can't tell
     // clients apart (private, missing) gets no bucket: shared, one visitor could fill it for everyone.
@@ -927,6 +928,12 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     const result = await publicRun((sql) => publicRespondQuote(sql, token, (req.body ?? {}) as Parameters<typeof publicRespondQuote>[2], meta(req)));
     return publicHeaders(reply).send(result);
   });
+
+  // "How did we do?": one answer for each link (services/desk-ratings.ts, migration 0061).
+  app.get('/v1/public/ratings/:token', async (req, reply) =>
+    publicHeaders(reply).send(await publicRun((sql) => publicRating(sql, (req.params as { token: string }).token))));
+  app.post('/v1/public/ratings/:token', async (req, reply) =>
+    publicHeaders(reply).send(await publicRun((sql) => publicRate(sql, (req.params as { token: string }).token, req.body))));
 
   app.get('/v1/public/invitations/:token', async (req, reply) => {
     const { token } = req.params as { token: string };
