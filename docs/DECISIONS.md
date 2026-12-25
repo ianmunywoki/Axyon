@@ -3931,3 +3931,34 @@ New: `rules.test.ts`, `rules-guards.test.ts`, `rules-never.test.ts`, `rules-runn
 - **L9, separate database logins**, as for W3-00.
 - **AU-2** (0067 or later): more steps. Each needs its right on the rules role, the matching line in `rules-never.test.ts`, and what `app_ceiling()` lets through. **AU-3**: the picture on the list.
 - When 0062 to 0064 are merged: the searches again, and any new way to issue, pay or import an invoice looked at beside the triggers.
+
+## 2026-12-25 · AG-1 AI agents who can read, and nothing else
+
+Part AG-1 of wave 3 (design, section 9). Branch `axyon/agents`, migration `0072_agents.sql`, on the trial with W3-00 and AU-1 (0065, 0066) merged in. The plan and its reading: `plan_ag-1_2.md`, `plan_ag-1_2_fable.md`. Built in three steps: the ground, agents, tokens and reading. **This entry grows with them. Done so far: step 1.** Nothing can be reached yet: there is no way to make an agent, and no address one could call.
+
+### Step 1, the ground: an agent is never taken for a person
+
+- **A database role of its own**, `axyon_agent`, which holds nothing yet. `agents-never.test.ts` compares its rights with the catalogue.
+- **`app_can()` says no to an agent**, in its own role and in everyone else's. In the API every address of a company is "not found" to one (`loadActor`). Until now an agent was told yes to `view`. Step 3 opens reading in the agents' role alone.
+- **No sign-in.** An agent's address ends in `@agents.invalid`, a name that never exists, and only an agent may have one: by a check on `users`, and refused at sign-up and in invitations. The database refuses it a password and a session, whoever writes them, and the role that signs people up can't make one.
+- **It writes nothing in a person's role.** Without this it could: any member may write a to-do of their own or a line in the audit log, with no grant at all. The trigger `no_agent_writes` is on every table that the app's role or the joining role may write.
+- **It is never the second person.** `agents-second-person.test.ts` reads every query and function that asks who is in a company: each leaves agents out, or says why not. Six didn't: the pipeline's list of owners and its check, the people counted on Home and Roles, the choices for a rule, and changing someone's role.
+
+**For whoever writes the next migration**: a table that the app's role or the joining role may write needs this trigger too, or `agents-never.test.ts` fails and prints the line:
+
+`create trigger no_agent_writes before insert or update or delete on <table> for each statement execute function app_no_agent_writes();`
+
+**Four functions that more than one part re-creates**: `app_ceiling`, `stamp_audit_via` (with the check on `via_kind`), `guard_membership_ground`, `approval_limit_reserved_keys`. Copy the last text whole. The tests of the part whose line is lost fail.
+
+### Timed
+
+On the embedded database, on a machine that eight builders share, so rough: `app_can()` takes 1.5 to 1.6 times as long for a person as before 0072 (about 40 µs and 60 µs a call, at the quietest), and a statement that changes nothing about 30 to 40 µs more. The long lists ask once and not once a row (0065). To be timed on PostgreSQL 17 before the review.
+
+### Not verified
+
+- The time on PostgreSQL. The full suite and the build run on Ian's Mac after each step.
+
+### Still to do
+
+- Steps 2 and 3 of this part. Then AG-2.
+- **L9, separate database logins.** Until then the API's one login can take any of its roles. A login of its own for agents comes before any company but RADD's uses them (S1).

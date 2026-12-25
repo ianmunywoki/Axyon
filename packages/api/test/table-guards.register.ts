@@ -279,11 +279,11 @@ export const REGISTER: Record<string, string> = {
   'axyon_auth recovery_codes':
     'INSERT NOTHING · UPDATE (used_at) NOTHING · DELETE NOTHING · ROWS HELD #94fa3939',
   'axyon_auth sessions':
-    'INSERT NOTHING · UPDATE (last_seen_at revoked_at) NOTHING · ROWS HELD #1a13fdc3',
+    'INSERT NOTHING · UPDATE (last_seen_at revoked_at) NOTHING · ROWS HELD #2185b649',
   'axyon_auth user_audit_log':
     'INSERT NOTHING · ROWS HELD #7a636eb0',
   'axyon_auth user_credentials':
-    'INSERT NOTHING · UPDATE NOTHING · ROWS HELD #1a13fdc3',
+    'INSERT NOTHING · UPDATE NOTHING · ROWS HELD #494c0838',
   'axyon_provisioner accounts':
     'INSERT accounts_guard [owner] · ROWS HELD #4990bc11',
   'axyon_provisioner audit_log':
@@ -305,9 +305,9 @@ export const REGISTER: Record<string, string> = {
   'axyon_provisioner subscriptions':
     'INSERT NOTHING · ROWS HELD #abd402b9',
   'axyon_provisioner user_credentials':
-    'INSERT NOTHING · ROWS HELD #3682042f',
+    'INSERT NOTHING · ROWS HELD #764dc373',
   'axyon_provisioner users':
-    'INSERT NOTHING · ROWS HELD #88707083',
+    'INSERT NOTHING · ROWS HELD #4c721cdb',
   'axyon_provisioner workspaces':
     'INSERT NOTHING · ROWS HELD #eb60af42',
   'axyon_app automation_rule_versions':
@@ -333,9 +333,9 @@ const SIGN_UP = 'Written when a company signs up or someone joins, before anyone
 export const NO_PERSON: Record<string, { why: string; accepted: string }> = {
   'axyon_app ticket_removed_words': { why: 'Written by a trigger alone, when a message is removed (0044): ticket_removed_words_guard refuses any statement of a person’s own.', accepted: REVIEW },
   'axyon_auth recovery_codes': { why: SIGN_IN + 'A code is spent once (recovery_codes_spend_only).', accepted: REVIEW },
-  'axyon_auth sessions': { why: SIGN_IN + LOGIN + 'A session is made here for anyone; after that only its end and its last use change (0058).', accepted: REVIEW },
+  'axyon_auth sessions': { why: SIGN_IN + LOGIN + 'A session is made here for anyone but an AI agent (0072); after that only its end and its last use change (0058).', accepted: REVIEW },
   'axyon_auth user_audit_log': { why: SIGN_IN + 'What happened to a person’s own account; never changed.', accepted: REVIEW },
-  'axyon_auth user_credentials': { why: SIGN_IN + LOGIN + 'It can replace anyone’s password and second step.', accepted: REVIEW },
+  'axyon_auth user_credentials': { why: SIGN_IN + LOGIN + 'It can replace anyone’s password and second step, and give an AI agent none (0072).', accepted: REVIEW },
   'axyon_provisioner companies': { why: SIGN_UP + 'A private deployment takes no second one (0010).', accepted: REVIEW },
   'axyon_provisioner private_deployment': { why: SIGN_UP + 'One row, for the one company, never changed (0010).', accepted: REVIEW },
   'axyon_provisioner subscriptions': { why: SIGN_UP + 'Insert only.', accepted: REVIEW },
@@ -459,10 +459,13 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'tell_owner_of_mail()': { says: 'with its owner’s rights, for a trigger #cedefac9', why: 'Tells the owner that an email was held or failed (0031).' },
   'worker_claim(text,integer,integer,text,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #a95f2b90', why: 'Takes a job, for the worker (0027).' },
   'worker_finish(uuid,text,integer,integer,integer,integer,text,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #0b21afe4', why: 'Finishes a job, for the worker (0027).' },
-  'app_ceiling(text,text)': { says: 'asked by the guards #32c15196', why: 'What a rule may ever be allowed, whatever its author may: nothing (0065).' },
-  'app_in_rules_role()': { says: 'asked by the guards #ea37ed0a', why: 'This work has the rules role’s rights, inside a function with its owner’s rights too, and however the session logged in (0065).' },
+  'app_ceiling(text,text)': { says: 'asked by the guards #6e258596', why: 'What a rule, or an AI agent, may ever be allowed, whatever its author or its role may: nothing (0065, 0072).' },
+  'app_in_agent_role()': { says: 'asked by the guards #c71395d2', why: 'This work has the agents’ role’s rights, inside a function with its owner’s rights too, and however the session logged in (0072).' },
+  'app_in_rules_role()': { says: 'asked by the guards #3fb800bf', why: 'This work has the rules role’s rights, inside a function with its owner’s rights too, and however the session logged in (0065).' },
   'app_owner_session()': { says: 'asked by the guards #ddcd7149', why: 'The schema’s owner itself at work, never a function that runs with its rights (0065).' },
   'app_rules_live()': { says: 'with its owner’s rights, for axyon_rules #07b0160c', why: 'A rule’s run is under way in this very transaction, for this company and author (0065, 0066). Reads.' },
+  'app_no_agent_writes()': { says: 'asked by the guards #9597c8b3', why: 'The trigger on every table: an AI agent writes nothing in a person’s role. It covers nothing in the lines above (0072).' },
+  'app_person_is_agent()': { says: 'asked by the guards #3d4a9ab7', why: 'Whoever is signed in here is an AI agent, by the copy on their membership (0072).' },
   'app_run_id()': { says: 'asked by the guards #c11efcf3', why: 'The run a rule is on: a setting of the session (0065).' },
   'guard_rules_on()': { says: 'with its owner’s rights, for a trigger #c257fc46', why: 'Counts the rules that are on, whoever may see them (0066). Reads.' },
   'note_bill_event()': { says: 'with its owner’s rights, for a trigger #05bacb7f', why: 'Notes that a bill was recorded, if a rule waits for it (0066).' },

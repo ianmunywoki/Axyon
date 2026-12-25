@@ -113,7 +113,9 @@ describe('an agent whose role holds everything, in a person’s role', () => {
         for (const sql of tries) {
           asked += 1;
           const r = await as(role, agent, sql);
-          if (r.code !== '42501' || !WORDS.test(r.message)) wrong.push(`${role}: ${sql}: ${r.code} ${r.message}`);
+          // KRA's lists have a statement trigger of their own (0026), first by its name: no grant, no list.
+          const first = /^etims_(codes|code_fetches|item_classes)$/.test(t) && /Only the owner, or someone who keeps the services list/.test(r.message);
+          if (r.code !== '42501' || !(WORDS.test(r.message) || first)) wrong.push(`${role}: ${sql}: ${r.code} ${r.message}`);
           // The same by a person with the same rights is never refused in these words.
           if (WORDS.test((await as(role, twin, sql)).message)) wrong.push(`${role}, a person: ${sql}`);
         }

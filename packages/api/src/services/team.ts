@@ -113,7 +113,7 @@ async function memberRow(sql: Sql, userId: string) {
   if (!isUuid(userId)) throw notFound('Person');
   const { rows } = await sql.query<{ role: string; role_id: string; status: string; is_owner: boolean }>(
     `select r.name as role, r.id as role_id, m.status, c.owner_user_id = m.user_id as is_owner
-       from memberships m join roles r on r.id = m.role_id join companies c on c.id = m.company_id where m.user_id = $1::uuid`,
+       from memberships m join roles r on r.id = m.role_id join companies c on c.id = m.company_id where m.user_id = $1::uuid and not m.is_agent`,
     [userId],
   );
   if (!rows[0]) throw notFound('Person');

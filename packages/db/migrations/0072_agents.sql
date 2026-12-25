@@ -41,15 +41,17 @@ grant usage on schema public to axyon_agent;
  * Is this work done with the agents' role's rights? The one place that says so, as app_in_rules_role()
  * is for rules (0065): inside a function with its owner's rights too, and once each role has a login of
  * its own (L9). An administrator holds every role's rights, so the last question is not asked of one.
+ * (Every name with its schema and no `set search_path`: app_can() asks this for every guard, and the
+ * setting alone would cost as much as the question.)
  */
 create or replace function app_in_agent_role() returns boolean
-language plpgsql stable set search_path = pg_catalog, pg_temp as $$
+language plpgsql stable as $$
 begin
-  if current_setting('role', true) = 'axyon_agent' or session_user = 'axyon_agent' then
+  if pg_catalog.current_setting('role', true) operator(pg_catalog.=) 'axyon_agent' or session_user operator(pg_catalog.=) 'axyon_agent' then
     return true;
   end if;
-  if pg_has_role(session_user, to_regrole('axyon_agent'), 'USAGE') then
-    return not (select r.rolsuper from pg_roles r where r.rolname = session_user);
+  if pg_catalog.pg_has_role(session_user, pg_catalog.to_regrole('axyon_agent'), 'USAGE') then
+    return not (select r.rolsuper from pg_catalog.pg_roles r where r.rolname operator(pg_catalog.=) session_user);
   end if;
   return false;
 end $$;
@@ -124,12 +126,12 @@ create trigger sessions_no_agent before insert or update of user_id on sessions
  * that; this is for the mistake that would. Once a statement, and it asks nothing when no person is set.
  */
 create or replace function app_no_agent_writes() returns trigger
-language plpgsql set search_path = public, pg_temp as $$
+language plpgsql as $$
 begin
-  if coalesce(current_setting('app.user_id', true), '') = '' or app_in_agent_role() then
+  if coalesce(pg_catalog.current_setting('app.user_id', true), '') = '' or public.app_in_agent_role() then
     return null;
   end if;
-  if app_person_is_agent() then
+  if public.app_person_is_agent() then
     raise exception 'Axyon: an AI agent writes nothing in a person''s place (%)', tg_table_name using errcode = '42501';
   end if;
   return null;

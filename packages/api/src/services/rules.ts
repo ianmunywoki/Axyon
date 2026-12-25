@@ -134,7 +134,7 @@ export async function ruleChoices(sql: Sql, actor: Actor) {
   return {
     triggers: list.map((t) => ({ type: t.type, daysMin: t.days_min, daysMax: t.days_max, outsider: t.outsider, fields: Object.fromEntries(Object.entries(t.fields).map(([k, f]) => [k, { ...f, ops: OPS[f.type] }])) })),
     people: await pick(`select u.id, u.display_name as name from memberships m join users u on u.id = m.user_id where m.status = 'active' and not m.is_agent and (m.expires_at is null or m.expires_at > now()) order by lower(u.display_name), u.id`),
-    roles: await pick(`select r.id, r.name from roles r where exists (select 1 from memberships m where m.role_id = r.id and m.status = 'active') order by lower(r.name)`),
+    roles: await pick(`select r.id, r.name from roles r where exists (select 1 from memberships m where m.role_id = r.id and m.status = 'active' and not m.is_agent) order by lower(r.name)`),
     clients: actor.can('clients', 'view') ? await pick(`select id, name from clients where archived_at is null order by lower(name) limit 2000`) : [],
     suppliers: actor.can('bills', 'view') ? await pick(`select id, name from suppliers order by lower(name) limit 2000`) : [],
     stages: actor.can('crm', 'view') ? await pick(`select id, name from crm_stages where archived_at is null order by position`) : [],
