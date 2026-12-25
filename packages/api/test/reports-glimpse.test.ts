@@ -9,6 +9,7 @@ import { defaultDeps } from '../src/deps.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
+import { registerForVat } from './vat-kit.js';
 
 // The Reports page's live figures: each must equal its report, and appear only for people who can open it.
 
@@ -42,6 +43,7 @@ class Client {
 async function onboard(email: string, companyName: string) {
   const c = new Client();
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Ian Owner', email, password: 'Nairobi rains in November' });
+  await registerForVat(pg, signup.body.companyId);
   await c.post('/v1/auth/login', { email, password: 'Nairobi rains in November' });
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.post('/v1/auth/mfa/verify', { code: totp(setup.body.secret, nowMs) });

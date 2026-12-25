@@ -648,7 +648,7 @@ export interface OpenInvoice {
 export interface Attention {
   kind: 'overdue' | 'due_soon' | 'wht_certificates' | 'vat_return' | 'arrivals_to_confirm' | 'bills_due' | 'crm_followups' | 'my_tasks' | 'recurring_drafts'
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
-    | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
+    | 'vat_not_registered' | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
     | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
     | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready' | 'requests_late'
     | 'settlement_held' | 'payment_disputed' | 'payouts_to_approve' | 'payout_unseen'
@@ -656,6 +656,9 @@ export interface Attention {
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
+  /** vat_not_registered: repeating invoices and open quotes that charge VAT (`count`: invoices issued). */
+  repeating?: number;
+  quotes?: number;
   /** requests_late: whether these are the person's own, and the one longest past its target. */
   mine?: boolean;
   request?: { id: string; number: string };

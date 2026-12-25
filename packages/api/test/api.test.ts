@@ -10,6 +10,7 @@ import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
+import { registerForVat } from './vat-kit.js';
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 let nowMs = Date.parse('2026-11-19T08:00:00Z');
@@ -51,6 +52,7 @@ const RADD = {
 async function fullyOnboard(input: typeof RADD) {
   const c = new Client();
   const signup = await c.post('/v1/signup', input);
+  await registerForVat(pg, signup.body.companyId);
   expect(signup.status).toBe(201);
   expect((await c.post('/v1/auth/login', { email: input.email, password: input.password })).body).toEqual({ next: 'mfa_setup' });
   const setup = await c.post('/v1/auth/mfa/setup');

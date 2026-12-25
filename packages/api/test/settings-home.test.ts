@@ -11,6 +11,7 @@ import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
 import { contrastOnWhite, readableShade, sniffImage } from '../src/services/settings.js';
 import { taxCalendar } from '../src/services/home.js';
+import { registerForVat } from './vat-kit.js';
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 let nowMs = Date.parse('2026-11-19T08:00:00Z');
@@ -39,6 +40,7 @@ class Client {
 async function onboard(email: string, companyName: string, ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605 Safari/605') {
   const c = new Client();
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Owner', email, password: 'Nairobi rains in November' });
+  await registerForVat(pg, signup.body.companyId);
   await c.req('POST', '/v1/auth/login', { email, password: 'Nairobi rains in November' }, { 'user-agent': ua });
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.req('POST', '/v1/auth/mfa/verify', { code: totp(setup.body.secret, nowMs) }, { 'user-agent': ua });

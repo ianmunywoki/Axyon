@@ -3,7 +3,7 @@ import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { ledgerFor, audit, lockCompany } from './books.js';
 import { clientForInvoice } from './clients.js';
-import { cleanLines, lineTotals, type CleanLine } from './documents.js';
+import { assertMayChargeVat, cleanLines, lineTotals, type CleanLine } from './documents.js';
 import { createInvoice, type CreateInvoiceInput } from './invoicing.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
@@ -161,6 +161,7 @@ export async function createSchedule(sql: Sql, deps: Deps, actor: Actor, input: 
   const client = await clientForInvoice(sql, input.clientId);
   const ledger = await ledgerFor(sql, actor.companyId);
   const lines = cleanLines(ledger, input.lines);
+  assertMayChargeVat(actor, lines);
   const termsDays = input.termsDays ?? client.paymentTermsDays;
   if (typeof termsDays !== 'number' || !Number.isInteger(termsDays) || termsDays < 0 || termsDays > 365) {
     throw badRequest('INVALID_TERMS', 'Payment terms are between 0 and 365 days');
@@ -304,12 +305,15 @@ export async function endSchedule(sql: Sql, deps: Deps, actor: Actor, id: string
  * active schedule or just one. Each schedule row is locked first, so a second run waits and then finds
  * nothing left; the unique key (schedule, date) is the last word if anything still overlaps. Returns
  * how many drafts were made.
+ *
+ * A schedule that charges VAT makes none while the company isn't registered for it: it stays due, and Home says so.
  */
 export async function makeDueDrafts(sql: Sql, today: string, scheduleId?: string): Promise<number> {
   const { rows } = await sql.query<{ id: string; client_id: string; lines: unknown; terms_days: number; po_number: string | null; notes: string | null; frequency: Frequency; day_of_month: number | null; last_day: boolean; end_date: string | null; max_count: number | null; made_count: number; next_date: string }>(
     `select id, client_id, lines, terms_days, po_number, notes, frequency, day_of_month, last_day, end_date::text as end_date, max_count, made_count, next_date::text as next_date
        from recurring_invoices
       where status = 'active' and next_date <= $1::date and ($2::uuid is null or id = $2::uuid)
+        and (app_vat_registered() or not lines_charge_vat(lines))
       order by next_date, id
       for update`,
     [today, scheduleId ?? null],

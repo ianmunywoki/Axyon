@@ -1,6 +1,6 @@
-import { applyRate, KENYA_RULE_PACKS, rulesFor, vatRate, type Account, type Ledger, type VatCode } from '@axyon/ledger';
+import { applyRate, chargesVat, KENYA_RULE_PACKS, rulesFor, vatRate, type Account, type Ledger, type VatCode } from '@axyon/ledger';
 import type { Sql } from '../db.js';
-import { badRequest } from '../errors.js';
+import { badRequest, unprocessable } from '../errors.js';
 import type { Client } from './clients.js';
 import type { Actor } from './permissions.js';
 import { assertAmount, isUuid, lineNet } from './validate.js';
@@ -86,6 +86,13 @@ export function lineTotals(lines: Pick<CleanLine, 'net' | 'vat'>[], date: string
     vat += applyRate(l.net, vatRate(pack, l.vat));
   }
   return { net, vat, gross: net + vat };
+}
+
+export const VAT_NOT_REGISTERED = 'Company details say your company isn’t registered for VAT, so it can’t charge VAT. Choose “Exempt” on each line. If you are registered, tick it in Settings › Company details and tax first. Nothing was saved.';
+
+/** Only a company registered for VAT charges it. The database holds the same rule (guard_vat_registered). */
+export function assertMayChargeVat(actor: Actor, lines: readonly Pick<CleanLine, 'vat'>[]): void {
+  if (!actor.vatRegistered && lines.some((l) => chargesVat(l.vat))) throw unprocessable('VAT_NOT_REGISTERED', VAT_NOT_REGISTERED);
 }
 
 export interface ClientOnDocument {

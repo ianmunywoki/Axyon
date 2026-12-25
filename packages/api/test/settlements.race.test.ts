@@ -8,6 +8,7 @@ import { reversePayment } from '../src/services/money-in.js';
 import { loadActor } from '../src/services/permissions.js';
 import { approvePayout, recordPayout, syncPayouts } from '../src/services/settlements.js';
 import { makeRaceDb, RACE_PG_URL, raceNowMs, type RaceDb } from './race-kit.js';
+import { registerForVat } from './vat-kit.js';
 
 // One Paystack payout taken in twice at the same moment (Gate 2 design, section 10, R7 and R20): by two
 // workers, by a worker and a person, and against a payment being reversed. Real PostgreSQL only.
@@ -50,6 +51,7 @@ describe.skipIf(!RACE_PG_URL)('Paystack payouts at the same moment, on PostgreSQ
       return res.body ? res.json() : undefined;
     };
     const s = await req('POST', '/v1/signup', { companyName: 'Payout Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'ian@payoutrace.example', password: 'Nairobi rains in November' });
+    await registerForVat(db.pool, s.body.companyId);
     await req('POST', '/v1/auth/login', { email: 'ian@payoutrace.example', password: 'Nairobi rains in November' });
     const setup = await req('POST', '/v1/auth/mfa/setup', {});
     await req('POST', '/v1/auth/mfa/verify', { code: totp(setup.secret, raceNowMs) });

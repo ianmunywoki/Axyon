@@ -5,6 +5,7 @@ import { totp } from '../src/security/totp.js';
 import { recordReceipt } from '../src/services/invoicing.js';
 import { loadActor } from '../src/services/permissions.js';
 import { makeRaceDb, RACE_PG_URL, raceNowMs, type RaceDb } from './race-kit.js';
+import { registerForVat } from './vat-kit.js';
 
 // Payments recorded at the same moment on real connections (Gate 2 design, section 10: R2 and R20).
 // Runs only against a real PostgreSQL (race-kit.ts); skipped on the embedded database.
@@ -27,6 +28,7 @@ describe.skipIf(!RACE_PG_URL)('payments recorded at the same moment, on PostgreS
       return res.body ? res.json() : undefined;
     };
     const s = await req('POST', '/v1/signup', { companyName: 'Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'ian@race.co.ke', password: 'Nairobi rains in November' });
+    await registerForVat(db.pool, s.body.companyId);
     await req('POST', '/v1/auth/login', { email: 'ian@race.co.ke', password: 'Nairobi rains in November' });
     const setup = await req('POST', '/v1/auth/mfa/setup', {});
     await req('POST', '/v1/auth/mfa/verify', { code: totp(setup.secret, raceNowMs) });

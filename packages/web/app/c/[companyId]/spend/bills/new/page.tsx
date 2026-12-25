@@ -1,6 +1,6 @@
 'use client';
 
-import { applyRate, billTotals, rulesFor, vatRate, withholdingOnBill, type Bill } from '@axyon/ledger';
+import { applyRate, billTotals, rulesFor, startingVat, vatRate, withholdingOnBill, type Bill } from '@axyon/ledger';
 import { AlertTriangle, BadgeCheck, Plus, Trash2, X } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -20,7 +20,7 @@ let k = 1;
 export default function NewBillPage() {
   const { companyId } = useParams<{ companyId: string }>();
   const router = useRouter();
-  const { can } = useCompany();
+  const { can, vatRegistered } = useCompany();
   const { data: suppliers, reload } = useApi<SupplierSummary[]>(`/v1/companies/${companyId}/suppliers`);
   const { data: chart } = useApi<ChartAccount[]>(`/v1/companies/${companyId}/accounts`);
   const accounts = costAccounts(chart);
@@ -32,7 +32,7 @@ export default function NewBillPage() {
   const [etims, setEtims] = useState('');
   const [exclusion, setExclusion] = useState('');
   const [notes, setNotes] = useState('');
-  const [rows, setRows] = useState<Row[]>([{ key: k++, description: '', amount: '', vat: 'standard', account: '', division: '' }]);
+  const [rows, setRows] = useState<Row[]>([{ key: k++, description: '', amount: '', vat: startingVat(vatRegistered), account: '', division: '' }]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -169,9 +169,10 @@ export default function NewBillPage() {
                 </select>
               </div>
             ))}
-            <button type="button" className="btn btn-sm" style={{ marginTop: 8 }} onClick={() => setRows((rs) => [...rs, { key: k++, description: '', amount: '', vat: rs.at(-1)?.vat ?? 'standard', account: rs.at(-1)?.account ?? '', division: '' }])}><Plus size={15} aria-hidden /> Add line</button>
+            <button type="button" className="btn btn-sm" style={{ marginTop: 8 }} onClick={() => setRows((rs) => [...rs, { key: k++, description: '', amount: '', vat: rs.at(-1)?.vat ?? startingVat(vatRegistered), account: rs.at(-1)?.account ?? '', division: '' }])}><Plus size={15} aria-hidden /> Add line</button>
           </section>
 
+          {!vatRegistered && <p className="small muted">You aren’t registered for VAT, so lines start with none. If the supplier charged VAT, enter what you pay with the VAT in it.</p>}
           <label className="field"><span className="label">Note <span className="muted">(only for your team)</span></span><textarea className="input textarea" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={1000} /></label>
         </div>
 

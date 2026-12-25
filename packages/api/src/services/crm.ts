@@ -1,3 +1,4 @@
+import { startingVat } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, notFound } from '../errors.js';
@@ -627,7 +628,7 @@ export async function dealQuoteDraft(sql: Sql, deps: Deps, actor: Actor, id: str
     dealId: deal.id,
     clientId: deal.client!.id,
     client: deal.client,
-    lines: [{ description: deal.title, quantity: 1, rate: deal.value, vat: 'standard', ...(deal.division ? { division: deal.division } : {}) }],
+    lines: [{ description: deal.title, quantity: 1, rate: deal.value, vat: startingVat(actor.vatRegistered), ...(deal.division ? { division: deal.division } : {}) }],
   };
 }
 

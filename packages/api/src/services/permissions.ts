@@ -204,6 +204,8 @@ export interface Actor {
   canBrand: boolean;
   /** Whether the company sells or holds goods. Until it does, stock and purchase order grants count for nothing. */
   holdsGoods: boolean;
+  /** Company details say the company is registered for VAT. Until they do, nothing it sells carries VAT (documents.ts, assertMayChargeVat). */
+  vatRegistered: boolean;
 }
 
 /**
@@ -223,8 +225,8 @@ export async function loadActor(sql: Sql, companyId: string, userId: string): Pr
   );
   if (rows.length === 0) throw notFound('Company');
   const granted = new Set(rows.filter((r) => r.module).map((r) => `${r.module}:${r.action}`));
-  const { rows: company } = await sql.query<{ owner_user_id: string | null; brand_manager_id: string | null; holds_goods: boolean }>(
-    `select owner_user_id, brand_manager_id, coalesce((select s.enabled from stock_settings s where s.company_id = companies.id), false) as holds_goods from companies`,
+  const { rows: company } = await sql.query<{ owner_user_id: string | null; brand_manager_id: string | null; holds_goods: boolean; vat_registered: boolean }>(
+    `select owner_user_id, brand_manager_id, vat_registered, coalesce((select s.enabled from stock_settings s where s.company_id = companies.id), false) as holds_goods from companies`,
   );
   // Stock and purchase orders are live only once the company says it sells or holds goods (0028):
   // until then those grants count for nothing, and nothing about stock shows.
@@ -241,6 +243,7 @@ export async function loadActor(sql: Sql, companyId: string, userId: string): Pr
     isOwner,
     canBrand,
     holdsGoods: company[0]?.holds_goods ?? false,
+    vatRegistered: company[0]?.vat_registered ?? false,
     can: (m, a) => granted.has(`${m}:${a}`) || granted.has(`${m}:admin`),
   };
 }

@@ -354,6 +354,17 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/assets/depreciation`,
       });
     }
+    if (a.kind === 'vat_not_registered') {
+      const what = [a.count && counted(a.count, 'invoice'), a.repeating && counted(a.repeating, 'repeating invoice'), a.quotes && counted(a.quotes, 'quote')].filter(Boolean) as string[];
+      out.push({
+        id: 'vat_not_registered',
+        tone: 'critical',
+        title: 'VAT charged, but you aren’t registered for it',
+        detail: `${what.join(', ').replace(/^./, (c) => c.toUpperCase())}${a.amount ? ` · KES\u00a0${amount(a.amount)} of VAT` : ''}. If you are registered, say so in Company details. If not, ask your accountant how to put it right.`,
+        verb: 'Check',
+        href: `${base}/settings/company`,
+      });
+    }
     if (a.kind === 'roles_review') {
       out.push({
         id: 'roles_review',

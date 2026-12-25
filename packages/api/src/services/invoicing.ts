@@ -16,7 +16,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { clientForInvoice } from './clients.js';
-import { activeLetterheadId, addEvent, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, ruleDate, timeline, type ClientOnDocument, type LineInput } from './documents.js';
+import { activeLetterheadId, addEvent, assertMayChargeVat, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, ruleDate, timeline, type ClientOnDocument, type LineInput } from './documents.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
 import { addArrivalEvent, addEvidence, allocate, arrivalByRef, arrivalElsewhere, cleanRef, createArrival, type HeldRef, refScope } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
@@ -105,6 +105,7 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
   await lockCompany(sql, actor.companyId);
   const ledger = await ledgerFor(sql, actor.companyId);
   const lines = cleanLines(ledger, input.lines);
+  assertMayChargeVat(actor, lines);
 
   const number = await nextNumber(sql, 'invoices', 'INV', issueDate);
   // The ledger tags each line with the client ID, which never changes even if the name does.
