@@ -3807,23 +3807,52 @@ New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by
 - **PT-3** must check that whoever writes as the client is the request's contact, because their message renews the address asked.
 - **PT-3**: rating from the portal (`via` is ready for it), and service reports there.
 
-## 2026-12-25 · The report builder (RB-1), step a: who can read what
+## 2026-12-25 · The report builder (RB-1), steps a to d
 
-Part RB-1 of the waves 2 and 3 design (section 8). Migration `0070_report_builder.sql`. The plan was read by Fable before any code was written: no redesign, eight musts for this part. This step holds the database side; nothing in the app uses it yet.
+Part RB-1 of the waves 2 and 3 design (section 8). Migration `0070_report_builder.sql`. The plan was read by Fable before any code was written: no redesign, eight musts for this part. Someone builds a report by filling in one sentence, sees its total, plain bars and a table, opens the documents behind any line, and may save it, share it and download it.
 
 ### How it is held
 
-- **Built reports run in a database role of their own, `axyon_reports`.** It can read four views (five more come with step d) and write nothing. The API's own role can read every table of a company, and most tables ask no permission by themselves, so one slip in the list of reports would have been a leak. The design had them run as the app's role.
+- **Built reports run in a database role of their own, `axyon_reports`.** It can read nine views and write nothing. The API's own role can read every table of a company, and most tables ask no permission by themselves, so one slip in the list of reports would have been a leak. The design had them run as the app's role.
 - **What the role is for, plainly.** It holds a slip in the catalogue of reports. It does not hold SQL written by a stranger: the API's login may switch to any of its roles. The compiler (step b) holds that, by taking no SQL from anyone, and the read-only transaction behind it.
 - **The view's own conditions are the control.** Each names the company on what it reads, and asks for `reports:view` and its area's grant. Row-level security behind it is the company rule and nothing more: a view reads with its owner's rights, and the owner has policies of its own that a setting opens (`app.desk_watch` and others). The tests turn every one of those settings and nothing more shows.
 - **All or nothing.** Time, requests and leave show someone without the grant their own rows, and refuse nothing, so a sum over them is short with no error. A view shows a person every row it is about or none. It holds for any role a company makes, not only the standard ones. A name is joined so that a missing one never loses the row.
 - **A report has a person, a company and little time.** It won't start without both. Its transaction is read-only and all from one moment. A statement is stopped at 5 seconds and the whole at 8 (the second needs PostgreSQL 17, which production runs). When the database ends a connection, the API throws it away and carries on; before, that could have stopped the process.
 
-### What the four views say
+### What the views say
 
 - **Invoices.** A credit note is a row of its own on its own day. So "sales after credit notes" is, month by month, the books' income from invoices and credit notes. Invoices brought in from earlier books are still owed here and were no sale of these. Void ones are left out.
 - **Money in** is what the Money in page counts. **Bills**: still to pay is what the supplier gets, after tax kept back. **The books**: every line, opening balances included, as in the trial balance.
 - **"Claimed by"** (whose expense claim an entry paid) needs `claims:view`, as the claims page does. The design said `hr:view`. The name also stands in the entry's words, which the account's page shows today to anyone with `reports:view`.
+
+- **Time**: every entry, by its day. **Requests**: by the day raised, in Kenya. One merged into another is not counted, nor is time spent on it. What was asked is not shown. Hours on a request need `projects:view` too.
+- **Deals**: the likely value is rounded for each deal, as the pipeline does it. **Stock**: only where the company holds goods. A quantity is for one item at a time and has no total over several: litres and boxes don't add up.
+- **Pay runs**: approved ones, by the month they pay for and by division. Never a name or a count of people. A division of one is still that person's pay, and the page says so; whoever may use this set may open every payslip already. The housing levy is rounded up for the whole run and not per person, so employer cost here is the payslips' and can be under a shilling less than the run's.
+
+### Building and running one
+
+- **A report is a list of choices, not a query.** Each name is looked up in one closed list, and what is used afterwards is what was found. Values travel as parameters. The SQL's text is the same byte for byte whatever the values are (2,000 made-up reports).
+- **It equals the fixed reports, to the cent.** Trial balance, profit and loss (by division and against both comparisons), balance sheet, cash flow, money owed, money in, bills, time by person, the pipeline, stock and pay runs, over nine periods, on a small company, the sample company and made-up books.
+- **The page gets at most 500 lines, whoever asks.** Totals are of every line, and what is left out is said with its amount. A download has at most 5,000. One person runs one report at a time, and 30 a minute.
+- **Saved reports hold choices, never figures.** A shared one shows only to somebody who may see all it is about, asked of the database each time. Only its owner changes it; whoever holds `reports:edit` may put a shared one away. The page says who changed it and when.
+- **In the file**, only figures Axyon worked out are numbers; every other cell is text. Its name is Axyon's own.
+- **Bars, one colour.** The picture and the table are made of the same lines; what isn't drawn is said with its amount, so the two always come to one total.
+
+### What "behind a line" shows
+
+| Area | Date, number and words | Shown today on | Needs |
+| --- | --- | --- | --- |
+| Invoices, credit notes | Day, number, client | Invoices | `invoices:view` |
+| Money in | Day, receipt number, client | Money in | `payments:view` |
+| Bills | Day, number, supplier | Bills | `bills:view` |
+| Time | Day, project code, person | Projects | `projects:view` |
+| Requests | Day, number, client. Not the subject | Help desk | `desk:view` |
+| Deals | Day, stage, the deal's title | Pipeline | `crm:view` |
+| Stock | Day, item code, item | Stock movements | `inventory:view` |
+| Pay runs | Month, division | Payroll | `payroll:view` |
+| The accounts | Day, account, the entry's words | Trial balance | `reports:view` |
+
+A link to the document shows only to somebody who may open its page.
 
 ### For whoever writes a later migration
 
@@ -3842,10 +3871,15 @@ Revoke `axyon_reports` from `axyon_api` first, or the older API won't start (`do
 
 ### For Ian to confirm
 
-- Downloading a built report will need `reports:export`: the Owner and the Accountant, not the Viewer. The fixed reports' own Excel buttons stay open to whoever sees the page, so a Viewer may download the trial balance and not a built report of the same lines.
+- Downloading a built report needs `reports:export`: the Owner and the Accountant, not the Viewer. The fixed reports' own Excel buttons stay open to whoever sees the page, so a Viewer may download the trial balance and not a built report of the same lines.
 
 ### Still to do
 
-- Steps b to d (the catalogue and compiler, saving and downloading, five more views and the pages), then cash basis as step e.
+- Cash basis for built reports (step e). Then budgets and the forecast.
+- Names to choose from in a filter are read from the report's own view, not the small table of names. Slower on very large books, and counted in the limits.
 - A limit, or a lighter way of working, for the accrual profit and loss on very large books.
-- Tried on PostgreSQL 16 here. The 8-second limit on a whole transaction needs 17.
+
+### Not verified
+
+- The pages were looked at in Chrome with made-up answers in place of the API (light, dark, 390 wide, print), not in the whole app signed in.
+- Speed was measured on the books (300,000 lines in about a quarter of a second), not on large amounts of time or stock.

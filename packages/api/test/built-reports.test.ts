@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { barsOf, STARTS, type BuiltReport } from '@/lib/builtReports';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
 import { CATALOGUE, needsOf } from '../src/services/report-catalogue.js';
 import { makeKit, member, SESSION, type Client, type Kit } from './gate2-kit.js';
@@ -122,6 +123,22 @@ describe('the rest of a company’s work', () => {
     expect(file.statusCode).toBe(200);
     expect(file.body.trim().split(/\r?\n/).at(-1)).toBe('"Total",,29250');
   });
+  it('the page’s six first reports run, and every picture comes to its table’s total', async () => {
+    for (const s of STARTS) { const r = await run(s.choices); expect(r.status, s.words).toBe(200); expect(r.body.rows.length, s.words).toBeGreaterThan(0); }
+    let pictures = 0;
+    for (const set of CATALOGUE.values()) {
+      for (const g of set.fields.keys()) {
+        for (const m of set.measures.values()) {
+          const r = (await lines({ dataset: set.key, groupBy: m.within && m.within !== g ? [g, m.within] : [g], measures: [m.key], compare: 'none' })) as BuiltReport;
+          const b = barsOf(r);
+          if (!b) { expect(r.total.values[0] === null || !r.rows.length, `${set.key} ${g} ${m.key}`).toBe(true); continue; }
+          pictures++;
+          expect(Math.round((b.bars.reduce((a, x) => a + x.value, 0) + (b.rest?.value ?? 0)) * 1000) / 1000, `${set.key} ${g} ${m.key}`).toBe(r.total.values[0]);
+        }
+      }
+    }
+    expect(pictures).toBeGreaterThan(80);
+  }, 60_000);
   it('what is behind a line leads to its own page', async () => {
     const at = async (dataset: string, groupBy: string, measure: string, key: string | null) => { kit.clock.ms += 2_100; return (await A.c.post(`${A.base}/built-reports/behind`, { report: { dataset, groupBy: [groupBy], measures: [measure], ...all }, keys: [key] })).body; };
     expect(await at('time', 'project', 'hours', w.audit)).toMatchObject({ count: 1, total: 3, items: [{ day: '2026-11-30', words: 'amina', amount: 3, link: { kind: 'project', id: w.audit } }] });

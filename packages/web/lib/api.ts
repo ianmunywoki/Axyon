@@ -39,6 +39,22 @@ export async function api<T>(path: string, init: { method?: 'GET' | 'POST' | 'PU
   return data as T;
 }
 
+/** Text the API makes as a file (a built report), with the same errors as everything else. */
+export async function apiText(path: string, body: unknown): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cache: 'no-store' });
+  } catch {
+    throw new ApiError(0, 'OFFLINE', 'Axyon could not be reached. Check your connection and try again.');
+  }
+  const text = await res.text();
+  if (res.ok) return text;
+  let err: { code?: string; message?: string } = {};
+  try { err = JSON.parse(text)?.error ?? {}; } catch { /* not JSON: said plainly below */ }
+  if (endsSession(res.status, err.code ?? 'ERROR')) endSession('ended');
+  throw new ApiError(res.status, err.code ?? 'ERROR', err.message ?? 'Something went wrong. Try again.');
+}
+
 /** Where to send someone whose session is missing or half-finished. */
 export function signInRedirect(err: unknown): string | null {
   if (!(err instanceof ApiError) || err.status !== 401) return null;

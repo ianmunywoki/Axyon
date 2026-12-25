@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { Armchair, CalendarClock, CalendarDays, Car, ClipboardCheck, ClipboardList, Coins, FolderKanban, HandCoins, ListChecks, MapPin, Package, PackageCheck, PackagePlus, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
 import { BookOpen, BookPlus, Files, Library, LifeBuoy, LockKeyhole, MessageSquarePlus, MessageSquareQuote } from 'lucide-react';
-import { File as FileGeneric, FileSpreadsheet, Globe, Mail, Presentation } from 'lucide-react';
+import { File as FileGeneric, FileSpreadsheet, Globe, Mail, Presentation, Rows3 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useCompany } from '@/components/Shell';
@@ -172,6 +172,7 @@ const GO: CommandDef[] = [
   { title: 'Depreciation', context: 'Assets', icon: Armchair, ...page('depreciation'), words: ['depreciation run', 'month end', 'wear and tear', 'capital allowances', 'assets'] },
   { title: 'Tax view of assets', context: 'Assets', icon: Landmark, ...page('assetTax'), words: ['capital allowances', 'wear and tear', 'second schedule', 'tax', 'kra', 'assets'] },
   { title: 'Reports', context: 'All reports', icon: BarChart3, path: '/reports', perm: 'reports:view', words: ['accounts', 'books'], keys: ['G', 'R'], primary: true },
+  { title: 'Build a report', context: 'Reports', icon: Rows3, ...page('buildReport'), words: ['report builder', 'custom report', 'my reports', 'saved reports', 'sales by client', 'costs by month', 'hours by person'] },
   { title: 'Profit and loss', context: 'Reports', icon: ChartColumn, path: '/reports/profit-and-loss', perm: 'reports:view', words: ['p&l', 'pnl', 'income statement', 'profit', 'revenue', 'reports'] },
   { title: 'Balance sheet', context: 'Reports', icon: Scale, path: '/reports/balance-sheet', perm: 'reports:view', words: ['assets', 'liabilities', 'equity', 'net assets', 'reports'] },
   { title: 'Cash flow', context: 'Reports', icon: ArrowLeftRight, path: '/reports/cash-flow', perm: 'reports:view', words: ['bank', 'm-pesa', 'mpesa', 'paystack', 'cash', 'reports'] },

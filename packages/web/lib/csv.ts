@@ -17,3 +17,6 @@ export const downloadCsv = (name: string, rows: readonly (readonly CsvValue[])[]
 
 /** Save a CSV file the API made (the payroll returns): it uses the same csvText. */
 export const downloadApiCsv = (file: { filename: string; csv: string }) => save(file.filename, file.csv);
+
+/** Save a built report's file, as the API made it. */
+export const downloadBuiltReport = (today: string, csv: string) => save(`axyon-report-${today}.csv`, csv);

@@ -516,7 +516,7 @@ describe('the access matrix', () => {
     employees: ['GET', '/people/employees'], newEmployee: ['POST', '/people/employees', {}], leave: ['GET', '/people/leave'],
     payroll: ['GET', '/payroll/runs'], myRecord: ['GET', '/people/me'], pipeline: ['GET', '/crm/pipeline'], leads: ['GET', '/crm/leads'],
     stages: ['PUT', '/crm/stages/order', {}], projects: ['GET', '/projects'], newProject: ['POST', '/projects', {}], tasks: ['GET', '/tasks'],
-    timesheet: ['GET', '/timesheet'], reports: ['GET', '/reports/trial-balance'], profitAndLoss: ['GET', '/reports/profit-and-loss'],
+    timesheet: ['GET', '/timesheet'], reports: ['GET', '/reports/trial-balance'], buildReport: ['GET', '/built-reports/catalogue'], profitAndLoss: ['GET', '/reports/profit-and-loss'],
     balanceSheet: ['GET', '/reports/balance-sheet'], cashFlow: ['GET', '/reports/cash-flow'], agedReceivables: ['GET', '/reports/aged-receivables'],
     vat: ['GET', '/reports/vat'], withholding: ['GET', '/reports/withholding'], trialBalance: ['GET', '/reports/trial-balance'],
     monthEnd: ['GET', '/month-end/2026-11'], journals: ['GET', '/journals/requests'], newJournal: ['POST', '/journals', {}],

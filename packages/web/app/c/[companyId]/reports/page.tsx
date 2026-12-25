@@ -1,12 +1,14 @@
 'use client';
 
-import { Banknote, BookCheck, CalendarCheck, Certificate, ChartColumn, Hourglass, Landmark, NotebookPen, Scale, type LucideIcon } from 'lucide-react';
+import { Banknote, BookCheck, CalendarCheck, Certificate, ChartColumn, Hourglass, Landmark, NotebookPen, Rows3, Scale, type LucideIcon } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useCompany } from '@/components/Shell';
 import { api, type JournalRequest, type ReportGlimpse } from '@/lib/api';
+import type { SavedReport } from '@/lib/builtReports';
 import { useApi } from '@/lib/useApi';
+import '@/app/built-reports.css';
 
 type Glimpse = { label: string; figure: ReactNode; critical?: boolean };
 type Tile = { title: string; about: string; href: string; icon: LucideIcon; glimpse: Glimpse | null };
@@ -30,6 +32,7 @@ export default function ReportsPage() {
   const canJournals = can('journals:view');
   const base = `/c/${companyId}/reports`;
   const { data: g, error } = useApi<ReportGlimpse>(`/v1/companies/${companyId}/reports/glimpse`);
+  const { data: saved } = useApi<SavedReport[]>(`/v1/companies/${companyId}/built-reports`);
 
   // If the figures cannot load, still say how many journals are waiting, as this page always has.
   const [waitingFallback, setWaitingFallback] = useState<number | null>(null);
@@ -100,12 +103,22 @@ export default function ReportsPage() {
         {groups.map((group) => (
           <Group key={group.title} {...group} />
         ))}
+        <Group title="Your own" about="Ask your own question, and keep the answer up to date."
+          tiles={[{ title: 'Build a report', about: 'Sales by client, costs by month, hours by person: choose what to add up and how to split it.', href: `${base}/build`, icon: Rows3, glimpse: null }]}>
+          {saved && saved.length > 0 && (
+            <ul className="rb-mine" aria-label="Saved reports">
+              {saved.map((r) => (
+                <li key={r.id}><Link href={`${base}/saved/${r.id}`}><b>{r.name}</b><span>{r.closed ? 'Can’t be opened now' : r.mine ? (r.shared ? 'Yours, shared' : 'Yours') : `Shared by ${r.by}`}</span></Link></li>
+              ))}
+            </ul>
+          )}
+        </Group>
       </div>
     </main>
   );
 }
 
-function Group({ title, about, tiles }: { title: string; about: string; tiles: Tile[] }) {
+function Group({ title, about, tiles, children }: { title: string; about: string; tiles: Tile[]; children?: ReactNode }) {
   const id = useId();
   return (
     <section className="hub-group" aria-labelledby={id}>
@@ -117,6 +130,7 @@ function Group({ title, about, tiles }: { title: string; about: string; tiles: T
         {tiles.map((t) => (
           <ReportTile key={t.href} tile={t} />
         ))}
+        {children}
       </div>
     </section>
   );
