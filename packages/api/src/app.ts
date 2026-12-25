@@ -10,6 +10,8 @@ import { homeSummary } from './services/home.js';
 import { getBackground, getDetails, getLogo, getLook, removeBackground, removeLogo, setBackground, setLogo, updateDetails, updateLook } from './services/settings.js';
 import { getBrandControl, getLetterhead, letterheadImage, listMembers, removeLetterhead, saveLetterhead, setBrandManager } from './services/brand.js';
 import { createCatalogueItem, createClient, getClient, listCatalogue, listClients, updateCatalogueItem, updateClient } from './services/clients.js';
+import { tripsToBill } from './services/mileage.js';
+import { goodsForInvoice } from './services/stock.js';
 import { createCreditNote, createInvoice, getCreditNote, getInvoice, invoiceSummary, listInvoices, nextInvoiceNumber, recordReceipt } from './services/invoicing.js';
 import { convertQuote, createQuote, getQuote, listQuotes, nextQuoteNumber, respondToQuote } from './services/quotes.js';
 import { getOrCreateLink, publicDocument, publicImage, publicRespondQuote, recordShared, revokeLink } from './services/sharing.js';
@@ -562,6 +564,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   // What clients owe over every invoice, for the page headline (the list itself stops at 500).
   app.get('/v1/companies/:companyId/invoices/summary', async (req) => inCompany(req, (sql, actor) => invoiceSummary(sql, deps, actor)));
 
+  // For the invoice editor: where an item can leave from (and its serial numbers), and a client's trips to bill.
+  app.get('/v1/companies/:companyId/invoices/goods', async (req) => inCompany(req, (sql, actor) => goodsForInvoice(sql, actor, (req.query as Record<string, unknown>).item)));
+  app.get('/v1/companies/:companyId/invoices/trips-to-bill', async (req) => inCompany(req, (sql, actor) => tripsToBill(sql, actor, (req.query as Record<string, unknown>).client)));
   app.get('/v1/companies/:companyId/invoices/next-number', async (req) => {
     const { issueDate } = req.query as { issueDate?: string };
     return inCompany(req, (sql, actor) => nextInvoiceNumber(sql, actor, issueDate ?? deps.now().toISOString().slice(0, 10)));

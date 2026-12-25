@@ -373,6 +373,16 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/assets`,
       });
     }
+    if (a.kind === 'asset_additions_waiting') {
+      out.push({
+        id: 'asset_additions_waiting',
+        tone: 'warning',
+        title: `${counted(a.count!, 'asset')} with no bill waiting for approval`,
+        detail: 'Asked for by someone else · nothing is in the books until a second person approves',
+        verb: 'Review',
+        href: `${base}/assets`,
+      });
+    }
     if (a.kind === 'depreciation_ready') {
       const month = new Date(`${a.month!}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
       out.push({
