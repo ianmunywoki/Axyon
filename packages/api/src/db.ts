@@ -7,11 +7,11 @@ export interface Sql {
 
 /**
  * Database roles (see migrations/0002; axyon_worker, which can read no table, in 0027; axyon_rules, in
- * which a rule acts and every question about its author's rights is answered no, in 0065). Every unit of work runs in one transaction under exactly
+ * which a rule acts and every question about its author's rights is answered no, in 0065; axyon_agent, in which AI agents work, in 0072). Every unit of work runs in one transaction under exactly
  * one of them, with the company and user set for row-level security.
  */
-export type DbRole = 'axyon_app' | 'axyon_auth' | 'axyon_provisioner' | 'axyon_public' | 'axyon_worker' | 'axyon_rules';
-const ROLES: ReadonlySet<DbRole> = new Set(['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_rules']);
+export type DbRole = 'axyon_app' | 'axyon_auth' | 'axyon_provisioner' | 'axyon_public' | 'axyon_worker' | 'axyon_rules' | 'axyon_agent';
+const ROLES: ReadonlySet<DbRole> = new Set(['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_rules', 'axyon_agent']);
 
 export interface DbContext {
   companyId?: string;

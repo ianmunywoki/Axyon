@@ -50,10 +50,10 @@ export function phoneKey(phone: string | null): string | null {
   return digits.slice(-9);
 }
 
-/** Someone who can own a lead, deal or follow-up: an active member of this company. */
+/** Someone who can own a lead, deal or follow-up: an active member of this company, and a person. */
 async function assertMember(sql: Sql, userId: unknown, label: string): Promise<string> {
   if (!isUuid(userId)) throw badRequest('INVALID_OWNER', `Choose who ${label}`);
-  const { rows } = await sql.query(`select 1 from memberships where user_id = $1::uuid and status = 'active'`, [userId]);
+  const { rows } = await sql.query(`select 1 from memberships where user_id = $1::uuid and status = 'active' and not is_agent`, [userId]);
   if (!rows[0]) throw badRequest('INVALID_OWNER', `Choose who ${label} from your team`);
   return userId;
 }
@@ -62,7 +62,7 @@ async function assertMember(sql: Sql, userId: unknown, label: string): Promise<s
 export async function crmPeople(sql: Sql, actor: Actor) {
   assertCan(actor, 'crm', 'view');
   const { rows } = await sql.query<{ id: string; name: string }>(
-    `select u.id, u.display_name as name from memberships m join users u on u.id = m.user_id where m.status = 'active' order by lower(u.display_name)`,
+    `select u.id, u.display_name as name from memberships m join users u on u.id = m.user_id where m.status = 'active' and not u.is_agent order by lower(u.display_name)`,
   );
   return rows;
 }

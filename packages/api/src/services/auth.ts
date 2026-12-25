@@ -191,6 +191,8 @@ export async function resolveSession(deps: Deps, token: string | undefined): Pro
          join users u on u.id = s.user_id
          join user_credentials c on c.user_id = s.user_id
         where s.token_hash = decode($1, 'hex')
+          -- An AI agent never has one: the database refuses it (0072). Asked here too.
+          and not u.is_agent
           and s.revoked_at is null
           and s.password_version = c.password_version
           and s.expires_at > $2::timestamptz

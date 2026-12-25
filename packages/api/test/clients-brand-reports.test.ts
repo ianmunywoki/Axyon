@@ -516,7 +516,7 @@ describe('hardening from the security review', () => {
     await pg.query(`update memberships set status = 'active' where company_id = $1 and user_id = $2`, [companyId, partner.id]);
     expect((await partner.c.put(`${base}/settings/look`, { warmth: 30 })).status).toBe(403);
 
-    const { rows: agent } = await pg.query<{ id: string }>(`insert into users (email, display_name, is_agent) values ('agent@hardening.co.ke', 'Agent', true) returning id`);
+    const { rows: agent } = await pg.query<{ id: string }>(`insert into users (email, display_name, is_agent) values ('hardening@agents.invalid', 'Agent', true) returning id`);
     await pg.query(`insert into memberships (company_id, user_id, role_id) select $1, $2, id from roles where company_id = $1 and name = 'Viewer'`, [companyId, agent[0]!.id]);
     expect((await owner.put(`${base}/settings/brand`, { brandManagerId: agent[0]!.id })).body.error.code).toBe('INVALID_USER');
   });

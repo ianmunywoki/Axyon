@@ -5,7 +5,7 @@ import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.j
 import { newToken, tokenHash } from '../security/crypto.js';
 import type { ClientAddress } from '../security/client-address.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
-import { canonicalEmail, domainList, emailAllowed, emailKey } from '../tenancy.js';
+import { canonicalEmail, domainList, emailAllowed, emailKey, isAgentAddress } from '../tenancy.js';
 import { takePasswordCheckSlot } from '../security/throttle.js';
 import { audit, lockCompany } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -56,7 +56,7 @@ export async function invite(sql: Sql, deps: Deps, actor: Actor, input: { email?
   assertCan(actor, 'users', 'create');
   await lockCompany(sql, actor.companyId);
   const email = canonicalEmail(deps.tenancy, input?.email);
-  if (!EMAIL.test(email) || email.length > 200) throw badRequest('INVALID_EMAIL', 'Enter a valid email address');
+  if (!EMAIL.test(email) || isAgentAddress(email) || email.length > 200) throw badRequest('INVALID_EMAIL', 'Enter a valid email address');
   // Checked before anything is looked up. The inviter is signed in, so the domains can be named.
   if (!emailAllowed(deps.tenancy, email)) {
     throw new ApiError(403, 'EMAIL_NOT_ALLOWED', `Only ${domainList(deps.tenancy)} addresses can be invited here. Use the person’s work address.`);

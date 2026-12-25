@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ACTIONS, loadActor, MODULES, type Action, type Module } from '../src/services/permissions.js';
+import { ACTIONS, loadActor, MODULES } from '../src/services/permissions.js';
 import { asApp, line, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
 
 /**
  * The ground for wave 3 (migration 0065; docs/DECISIONS.md, 25 Dec 2026, "W3-00"): app_can() can only
- * lose an answer, the rules role is told no whatever it asks, a membership can end, an AI agent may view
- * and no more and can't be brought in yet, and every audit line says what acted.
+ * lose an answer, the rules role is told no whatever it asks, a membership can end, an AI agent is told no
+ * and refused as a person (0072), and can't be brought in by hand, and every audit line says what acted.
  */
 let kit: Kit;
 let A: Awaited<ReturnType<typeof onboard>>;
@@ -30,7 +30,7 @@ async function as<T = Record<string, unknown>>(role: string, person: string | nu
 /** Someone with one role of their own, made past the guards as a migration would. */
 async function someone(grants: [string, string, string?][], opts: { agent?: boolean; status?: string; expires?: string | null } = {}) {
   const [user, role] = [randomUUID(), randomUUID()];
-  await q(`insert into users (id, email, display_name, is_agent) values ($1, $2, 'Someone', $3)`, [user, `${user}@seed.test`, opts.agent ?? false]);
+  await q(`insert into users (id, email, display_name, is_agent) values ($1, $2, 'Someone', $3)`, [user, `${user}@${opts.agent ? 'agents.invalid' : 'seed.test'}`, opts.agent ?? false]);
   await q(`insert into roles (id, company_id, name) values ($1, $2, $3)`, [role, A.companyId, `R ${role}`]);
   for (const [m, a, s] of grants) await q(`insert into role_permissions (company_id, role_id, module, action, scope) values ($1, $2, $3, $4, $5)`, [A.companyId, role, m, a, s ?? 'all']);
   await q(`insert into memberships (company_id, user_id, role_id, status, expires_at) values ($1, $2, $3, $4, $5::timestamptz)`, [A.companyId, user, role, opts.status ?? 'active', opts.expires ?? null]);
@@ -65,7 +65,7 @@ describe('nobody gains a right', () => {
       create table combo as select gen_random_uuid() as u, gen_random_uuid() as r, a.x as action, s.x as scope, t.x as status, g.x as agent, e.x as expires
         from unnest(array['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin']) a(x), unnest(array['own', 'team', 'division', 'all']) s(x),
              unnest(array['invited', 'active', 'removed']) t(x), unnest(array[true, false]) g(x), unnest(array[null, now() - interval '1 day', now() + interval '1 day']) e(x);
-      insert into users (id, email, display_name, is_agent) select u, u || '@combo.test', 'x', agent from combo;
+      insert into users (id, email, display_name, is_agent) select u, u || case when agent then '@agents.invalid' else '@combo.test' end, 'x', agent from combo;
       insert into roles (id, company_id, name) select r, '${A.companyId}', 'C ' || r from combo;
       insert into role_permissions (company_id, role_id, module, action, scope) select '${A.companyId}', r, 'bills', action, scope from combo;
       insert into memberships (company_id, user_id, role_id, status, expires_at) select '${A.companyId}', u, r, status, expires from combo;
@@ -84,23 +84,24 @@ describe('nobody gains a right', () => {
     expect(rows).toHaveLength(7 * 4 * 3 * 2 * 3 * 7);
     expect(rows.filter((r) => r.was).length).toBeGreaterThan(50);
     expect(rows.filter((r) => r.now_ && !r.was)).toEqual([]);
-    expect(rows.filter((r) => r.was && !r.now_ && !r.expired && !(r.agent && r.asked !== 'view'))).toEqual([]);
+    // (0065 left an agent `view`. Since 0072 it has nothing outside its own role: agents-never.test.ts.)
+    expect(rows.filter((r) => r.was && !r.now_ && !r.expired && !r.agent)).toEqual([]);
     // And each new condition does take something away.
     expect(rows.filter((r) => r.was && r.expired && r.now_)).toEqual([]);
-    expect(rows.filter((r) => r.was && r.agent && r.asked !== 'view' && r.now_)).toEqual([]);
+    expect(rows.filter((r) => r.was && r.agent && r.now_)).toEqual([]);
     expect(rows.filter((r) => r.unow && !r.uwas)).toEqual([]);
-    expect(rows.filter((r) => r.uwas && !r.unow && r.scope === 'all' && !r.expired && !(r.agent && r.asked !== 'view'))).toEqual([]);
+    expect(rows.filter((r) => r.uwas && !r.unow && r.scope === 'all' && !r.expired && !r.agent)).toEqual([]);
     expect(rows.filter((r) => r.unow !== r.now_)).toEqual([]);
     await kit.pg.exec('drop function compared()');
   }, 60_000);
 
   it('the API counts the same grants as the database', async () => {
-    const combos = await q<{ u: string; status: string; expired: boolean }>(`select u, status, coalesce(expires < now(), false) as expired from combo where scope in ('all', 'own')`);
+    const combos = await q<{ u: string; status: string; agent: boolean; expired: boolean }>(`select u, status, agent, coalesce(expires < now(), false) as expired from combo where scope in ('all', 'own')`);
     const wrong: string[] = [];
     for (const c of combos) {
       await asApp(kit, A.companyId, c.u, async (sql) => {
         const actor = await loadActor({ query: sql } as never, A.companyId, c.u).catch(() => null);
-        const here = c.status === 'active' && !c.expired;
+        const here = c.status === 'active' && !c.expired && !c.agent;
         if (Boolean(actor) !== here) wrong.push(`${c.u}: ${actor ? 'let in' : 'refused'}`);
         for (const a of ACTIONS) {
           const db = (await sql(`select app_can('bills', $1) as y`, [a])).rows[0]!.y as boolean;
@@ -136,7 +137,7 @@ describe('the rules role', () => {
     const all = MODULES.flatMap((m) => ACTIONS.map((a) => [m, a] as const));
     const ask = `select bool_or(app_can(x.m, x.a)) as can, bool_or(asked_inside(x.m, x.a)) as inside, app_is_company_owner() as owner, app_is_brand_keeper(app_company_id()) as brand, owner_inside() as owner_inside
                    from unnest($1::text[], $2::text[]) as x(m, a)`;
-    await kit.pg.exec(`grant select on memberships, role_permissions, users, companies to axyon_rules`);
+    await kit.pg.exec(`grant select on users, companies to axyon_rules`);
     const params = [all.map((x) => x[0]), all.map((x) => x[1])];
     const no = { can: false, inside: false, owner: false, brand: false, owner_inside: false };
     try {
@@ -163,7 +164,7 @@ describe('the rules role', () => {
         await kit.pg.exec('set session authorization postgres');
       }
     } finally {
-      await kit.pg.exec(`revoke axyon_app from axyon_rules; revoke select on memberships, role_permissions, users, companies from axyon_rules`);
+      await kit.pg.exec(`revoke axyon_app from axyon_rules; revoke select on users, companies from axyon_rules`);
     }
   });
 
@@ -217,7 +218,7 @@ describe('a membership that ends', () => {
     const readers = fns.filter((f) => /\bmemberships\b/.test(f.src.replace(/--.*$/gm, '')));
     expect(readers.filter((f) => /expires_at/.test(f.src) && !/invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual(['app_can', 'app_is_brand_keeper', 'app_is_member', 'guard_rule_version', 'member_can', 'rules_begin', 'rules_tell']);
     expect(readers.filter((f) => !/expires_at/.test(f.src) || /invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual([
-      'app_other_limit_cosigners', 'app_other_order_approvers', 'app_other_payout_approvers', 'assert_roles_owner', 'desk_rating_mail', 'desk_ratings_due', 'desk_tell', 'file_to_erase', 'follow_agent', 'fx_other_journal_approvers',
+      'app_other_limit_cosigners', 'app_other_order_approvers', 'app_other_payout_approvers', 'app_person_is_agent', 'assert_roles_owner', 'desk_rating_mail', 'desk_ratings_due', 'desk_tell', 'file_to_erase', 'follow_agent', 'fx_other_journal_approvers',
       'guard_audit_line', 'guard_invitation', 'guard_membership', 'guard_notice', 'guard_request_time', 'guard_ticket', 'rule_names', 'tell_owner']);
     const dir = new URL('../src/services/', import.meta.url);
     const files = Object.fromEntries(readdirSync(dir).map((f) => [f, readFileSync(new URL(f, dir), 'utf8')]).filter(([, s]) => /(from|join|update|into) memberships\b/.test(s!)));
@@ -233,17 +234,12 @@ describe('a membership that ends', () => {
 });
 
 describe('an AI agent', () => {
-  it('may view and nothing else, whatever its role, in the API and in the database', async () => {
+  it('is nobody in the API and may do nothing in the app’s role, whatever its own role holds', async () => {
     // (Petty cash has no `admin` since 0056.)
     const agent = await someone(MODULES.flatMap((m) => ACTIONS.filter((a) => !(m === 'pettycash' && a === 'admin')).map((a): [string, string] => [m, a])), { agent: true });
     await asApp(kit, A.companyId, agent, async (sql) => {
-      const actor = await loadActor({ query: sql } as never, A.companyId, agent);
-      for (const m of MODULES as readonly Module[]) for (const a of ACTIONS as readonly Action[]) {
-        if (m === 'inventory' || m === 'purchasing') continue;
-        expect(actor.can(m, a), `${m}:${a}`).toBe(a === 'view');
-        expect((await sql(`select app_can($1, $2) as y`, [m, a])).rows[0]!.y, `${m}:${a}`).toBe(a === 'view');
-      }
-      expect(actor.isOwner || actor.canBrand).toBe(false);
+      await expect(loadActor({ query: sql } as never, A.companyId, agent)).rejects.toMatchObject({ status: 404 });
+      for (const m of MODULES) for (const a of ACTIONS) expect((await sql(`select app_can($1, $2) as y`, [m, a])).rows[0]!.y, `${m}:${a}`).toBe(false);
     });
     // Against the guards themselves: a supplier (guard_plain_record), and a payment, whose guard had a copy of the question of its own.
     expect((await refusal(() => as('axyon_app', agent, `insert into suppliers (company_id, name, created_by) values ($1, 'X', $2)`, [A.companyId, agent])))?.code).toBe('42501');
@@ -251,7 +247,9 @@ describe('an AI agent', () => {
     const inv = (await A.c.post(`${A.base}/invoices`, { clientId: client, issueDate: '2026-12-10', termsDays: 14, lines: [line('Support', 100_000)] })).body.id as string;
     const receipt = `insert into receipts (company_id, invoice_id, receipt_date, channel, amount_minor, match_kind, journal_entry_id, created_by) values ($1, $2, '2026-12-10', 'bank', 100, 'part', $3, $4)`;
     const only = await someone([['payments', 'create', 'own']]);
-    for (const who of [agent, only]) expect(await refusal(() => as('axyon_app', who, receipt, [A.companyId, inv, randomUUID(), who]))).toMatchObject({ code: '42501', message: expect.stringMatching(/does not allow recording payments/) });
+    for (const [who, says] of [[agent, /writes nothing in a person's place/], [only, /does not allow recording payments/]] as const) {
+      expect(await refusal(() => as('axyon_app', who, receipt, [A.companyId, inv, randomUUID(), who]))).toMatchObject({ code: '42501', message: expect.stringMatching(says) });
+    }
   });
 
   it('registered as the owner or the brand’s keeper, is neither', async () => {
@@ -289,7 +287,7 @@ describe('an AI agent', () => {
     const [agent, person] = [await someone([['bills', 'edit']], { agent: true }), await someone([['bills', 'edit']])];
     const copy = async () => (await q(`select user_id = $1 as agent, is_agent from memberships where user_id in ($1, $2) order by 1`, [agent, person]));
     expect(await copy()).toEqual([{ agent: false, is_agent: false }, { agent: true, is_agent: true }]);
-    await q(`update users set is_agent = not is_agent where id in ($1, $2)`, [agent, person]);
+    await q(`update users set is_agent = not is_agent, email = id || case when is_agent then '@seed.test' else '@agents.invalid' end where id in ($1, $2)`, [agent, person]);
     expect(await copy()).toEqual([{ agent: false, is_agent: true }, { agent: true, is_agent: false }]);
     expect(await q(`select 1 from memberships m join users u on u.id = m.user_id where m.is_agent <> u.is_agent`)).toEqual([]);
     // One written as a person by hand is put right as it goes in.
@@ -306,7 +304,12 @@ describe('what acted, on every audit line', () => {
     expect(await as('axyon_app', accountant.id, add(), [A.companyId, accountant.id])).toEqual([{ via_kind: null, via_id: null }]);
     expect(await as('axyon_app', accountant.id, add(`, 'automation', '${randomUUID()}'`), [A.companyId, accountant.id], randomUUID())).toEqual([{ via_kind: null, via_id: null }]);
     const agent = await someone([['clients', 'view']], { agent: true });
-    expect(await as('axyon_app', agent, add(`, 'automation', '${randomUUID()}'`), [A.companyId, agent])).toEqual([{ via_kind: 'agent', via_id: agent }]);
+    // By a function of the database's own, which is how a line about an agent is written: the role itself may write none (0072).
+    await kit.pg.exec(`create function agent_line() returns jsonb language sql security definer set search_path = public, pg_temp as $$
+      insert into audit_log (company_id, actor_id, action, target_type, target_id, via_kind, via_id) values (app_company_id(), app_user_id(), 'x', 'x', 'x', 'automation', gen_random_uuid()) returning jsonb_build_object('kind', via_kind, 'id', via_id) $$;
+      alter function agent_line() owner to axyon_owner`);
+    expect(await as('axyon_agent', agent, `select agent_line() as via`)).toEqual([{ via: { kind: 'agent', id: agent } }]);
+    expect(await refusal(() => as('axyon_app', agent, add(), [A.companyId, agent]))).toMatchObject({ code: '42501', message: expect.stringMatching(/writes nothing in a person's place/) });
     expect(await as('axyon_app', null, `insert into audit_log (company_id, action, target_type, target_id) values ($1, 'x', 'x', 'x') returning via_kind`, [A.companyId])).toEqual([{ via_kind: null }]);
   });
 });

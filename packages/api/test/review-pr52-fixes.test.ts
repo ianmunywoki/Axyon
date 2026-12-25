@@ -967,9 +967,9 @@ describe('review of pull request 52: fixes', () => {
     expect((await S.c.get(`${S.base}/bills/${fourth}`)).body.matchApprovalAlone).toBe(true);
     await set(`update memberships set status = 'active' where company_id = $1 and user_id = $2`, [S.companyId, other.id]);
     expect((await S.c.get(`${S.base}/bills/${fourth}`)).body.matchApprovalAlone).toBe(false);
-    await set(`update users set is_agent = true where id = $1`, [other.id]);
+    await set(`update users set is_agent = true, email = replace(email, '@', '+') || '@agents.invalid' where id = $1`, [other.id]);
     expect((await S.c.get(`${S.base}/bills/${fourth}`)).body.matchApprovalAlone).toBe(true);
-    await set(`update users set is_agent = false where id = $1`, [other.id]);
+    await set(`update users set is_agent = false, email = replace(replace(email, '@agents.invalid', ''), '+', '@') where id = $1`, [other.id]);
     expect((await bySql(fourth, 'Agreed with the supplier', true))?.message).toMatch(/Someone else, allowed to approve orders/);
     // The owner removes them from the company: alone again, and allowed again, in both layers.
     expect((await S.c.req('DELETE', `${S.base}/team/members/${other.id}`)).status).toBe(200);

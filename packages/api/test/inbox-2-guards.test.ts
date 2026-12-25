@@ -289,9 +289,9 @@ describe('other money in, by SQL', () => {
     const id = await openMoney(kit, co, 25_000_000);
     const go = (who: string) => as(who, async (q) => { await ask(q, who, id, 25_000_000); await into(q, id); await post(q, id, 'other', '4590', 25_000_000, who); });
     expect(await go(acc.id)).toMatchObject({ code: '42501', message: expect.stringContaining('second person') });
-    await kit.pg.query(`update users set is_agent = true where id = $1`, [acc.id]);
+    await kit.pg.query(`update users set is_agent = true, email = replace(email, '@', '+') || '@agents.invalid' where id = $1`, [acc.id]);
     expect((await as(acc.id, (q) => ask(q, acc.id, id, 25_000_000)))?.code).toBe('42501');
-    await kit.pg.query(`update users set is_agent = false where id = $1`, [acc.id]);
+    await kit.pg.query(`update users set is_agent = false, email = replace(replace(email, '@agents.invalid', ''), '+', '@') where id = $1`, [acc.id]);
     expect(await go(co.userId)).toBeNull();
   });
 
