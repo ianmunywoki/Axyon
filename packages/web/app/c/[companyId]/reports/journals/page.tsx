@@ -11,6 +11,7 @@ import { SortTh } from '@/components/SortTh';
 import { canOpen } from '@/lib/access';
 import { api, ApiError, type JournalRequest } from '@/lib/api';
 import { impliedRate, type OwnValueJournal, showRate } from '@/lib/currencies';
+import { kenyaDateTime } from '@/lib/etims';
 import { formatMoney } from '@/lib/money';
 import { amt, shortDate } from '@/lib/periods';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
@@ -89,6 +90,11 @@ function Journals() {
               <tbody>{j.lines.map((l, i) => <tr key={i}><td><span className="code">{l.account}</span> {l.name}{l.dimensions?.division ? <span className="small muted"> · {l.dimensions.division}</span> : ''}{l.foreign && <span className="small figure" style={{ display: 'block' }}>{formatMoney(l.foreign.amount, l.foreign.currency)} <span className="muted">at {impliedRate((l.debit ?? l.credit)!, l.foreign.amount)} to the dollar</span></span>}</td><td className="num figure">{l.debit ? amt(l.debit) : ''}</td><td className="num figure">{l.credit ? amt(l.credit) : ''}</td></tr>)}</tbody>
             </table>
             {j.dayRate !== undefined && <p className="small muted" style={{ margin: 0 }}>{j.dayRate ? `The day’s rate is ${showRate(j.dayRate.rate)}${j.dayRate.date === j.date ? '' : `, from ${shortDate(j.dayRate.date)}`}. Read it beside the rate each line implies.` : 'There is no rate for that day, so this can’t be approved until one is entered.'}</p>}
+            {j.dayRate?.typed && (
+              <p className="note note-warning" role="note" style={{ margin: 0 }}>
+                {j.dayRate.typed.byPreparer ? <>{j.dayRate.typed.by}, who prepared this journal, also typed that rate</> : <>{j.dayRate.typed.by} typed that rate</>} on {kenyaDateTime(j.dayRate.typed.at)}. It is more than 5% away from {showRate(j.dayRate.typed.near.rate)}, the rate on {shortDate(j.dayRate.typed.near.date)}. Check it before the journal is approved.
+              </p>
+            )}
             {j.canDecide && j.rateApproval === 'no' && <p className="small" style={{ margin: 0 }}>You entered the exchange rate this uses, so someone else who may approve journals approves it.</p>}
             {j.canDecide && j.rateApproval === 'note' && (
               <div className="field">

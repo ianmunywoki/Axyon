@@ -5,7 +5,7 @@ import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.j
 import { newToken, tokenHash } from '../security/crypto.js';
 import type { ClientAddress } from '../security/client-address.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
-import { canonicalEmail, domainList, emailAllowed, emailKey } from '../tenancy.js';
+import { canonicalEmail, domainList, emailAllowed, emailIsOwnName, emailKey } from '../tenancy.js';
 import { takePasswordCheckSlot } from '../security/throttle.js';
 import { audit, lockCompany } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -60,6 +60,9 @@ export async function invite(sql: Sql, deps: Deps, actor: Actor, input: { email?
   // Checked before anything is looked up. The inviter is signed in, so the domains can be named.
   if (!emailAllowed(deps.tenancy, email)) {
     throw new ApiError(403, 'EMAIL_NOT_ALLOWED', `Only ${domainList(deps.tenancy)} addresses can be invited here. Use the person’s work address.`);
+  }
+  if (!emailIsOwnName(deps.tenancy, email)) {
+    throw new ApiError(403, 'EMAIL_NOT_ALLOWED', 'Use the person’s address without the plus sign and what follows it: it is the same mailbox, and one person has one account.');
   }
   if (!isUuid(input.roleId)) throw badRequest('INVALID_ROLE', 'Choose a role');
   const { rows: role } = await sql.query<{ name: string }>(`select name from roles where id = $1::uuid`, [input.roleId]);
@@ -169,7 +172,7 @@ export async function invitationForJoin(deps: Deps, token: string) {
     return rows[0]?.v ?? null;
   });
   // An invitation to an address this deployment no longer accepts reads as if it never existed.
-  if (!info || !emailAllowed(deps.tenancy, info.email)) throw notFound('Invitation');
+  if (!info || !emailAllowed(deps.tenancy, info.email) || !emailIsOwnName(deps.tenancy, info.email)) throw notFound('Invitation');
   // Whether they already have an Axyon account decides between "sign in" and "create a password".
   const exists = await db.run('axyon_auth', {}, async (sql) => {
     const { rows } = await sql.query(`select 1 from users where rtrim(email, '.') = $1`, [emailKey(info.email ?? '')]);
@@ -185,7 +188,7 @@ async function claim(deps: Deps, token: string) {
     return rows[0]?.v ?? null;
   });
   // Every way of joining passes here: no account or membership comes from an address outside the allowed domains.
-  if (!info || !emailAllowed(deps.tenancy, info.email)) throw notFound('Invitation');
+  if (!info || !emailAllowed(deps.tenancy, info.email) || !emailIsOwnName(deps.tenancy, info.email)) throw notFound('Invitation');
   return { ...info, email: canonicalEmail(deps.tenancy, info.email) };
 }
 

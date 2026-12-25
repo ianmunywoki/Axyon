@@ -28,7 +28,7 @@ export function LeavePanel({ leave, own, onCancel }: { leave: LeaveSummary; own?
           </tbody>
         </table>
       </div>
-      <p className="small muted">Working days leave out Saturdays and Sundays. Public holidays are not taken off yet, so count them out yourself. Leave carried over from last year is not shown.</p>
+      <p className="small muted">Working days leave out Saturdays, Sundays and Kenyan public holidays. A holiday declared after leave was asked for isn’t taken off it: cancel and ask again. Leave carried over from last year is not shown.</p>
       {leave.requests.length > 0 && (
         <div className="table-wrap">
           <table className="table">

@@ -295,6 +295,12 @@ describe('leave', () => {
     expect(leaveDays('2026-12-11', '2026-12-14', 'working')).toBe(2);
     expect(leaveDays('2026-12-12', '2026-12-13', 'working')).toBe(0);
     expect(leaveDays('2026-12-01', '2027-02-28', 'calendar')).toBe(90);
+    // Public holidays aren't leave: Christmas and Boxing Day 2026 (a Friday and a Saturday), New Year's Day 2027.
+    expect(leaveDays('2026-12-21', '2027-01-01', 'working')).toBe(8);
+    expect(leaveDays('2026-12-25', '2026-12-27', 'working')).toBe(0);
+    expect(leaveDays('2026-12-21', '2027-01-01', 'calendar')).toBe(12);
+    // A year with no list yet: weekends alone, rather than no leave at all.
+    expect(leaveDays('2027-12-30', '2028-01-04', 'working')).toBe(4);
     expect(() => leaveDays('2026-12-11', '2026-12-10', 'working')).toThrow(/end on or after/);
   });
 });
