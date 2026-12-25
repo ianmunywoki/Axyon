@@ -460,7 +460,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'worker_claim(text,integer,integer,text,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #a95f2b90', why: 'Takes a job, for the worker (0027).' },
   'worker_finish(uuid,text,integer,integer,integer,integer,text,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #0b21afe4', why: 'Finishes a job, for the worker (0027).' },
   'app_ceiling(text,text)': { says: 'asked by the guards #32c15196', why: 'What a rule may ever be allowed, whatever its author may: nothing (0065).' },
-  'app_in_rules_role()': { says: 'asked by the guards #ea37ed0a', why: 'This work has the rules role’s rights, inside a function with its owner’s rights too, and however the session logged in (0065).' },
+  'app_in_rules_role()': { says: 'asked by the guards #3fb800bf', why: 'This work has the rules role’s rights, inside a function with its owner’s rights too, and however the session logged in (0065).' },
   'app_owner_session()': { says: 'asked by the guards #ddcd7149', why: 'The schema’s owner itself at work, never a function that runs with its rights (0065).' },
   'app_rules_live()': { says: 'with its owner’s rights, for axyon_rules #07b0160c', why: 'A rule’s run is under way in this very transaction, for this company and author (0065, 0066). Reads.' },
   'app_run_id()': { says: 'asked by the guards #c11efcf3', why: 'The run a rule is on: a setting of the session (0065).' },
