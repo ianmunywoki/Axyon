@@ -3867,7 +3867,7 @@ Every new line started at 16% VAT, and nothing compared it with "Registered for 
 
 ### Tests
 
-New: `vat-unregistered.test.ts` (22, with the migrations run by an ordinary owner), `upgrade-vat-unregistered.test.ts` (1), `vat-paper.test.ts` (4). About twenty test files made a company and charged VAT without saying it was registered; each now says so, through `vat-kit.ts`. No expectation was changed. The sample data follows the company's own answer too: it stopped half-way in a company that wasn't registered.
+New: `vat-unregistered.test.ts` (22, with the migrations run by an ordinary owner), `upgrade-vat-unregistered.test.ts` (1), `vat-paper.test.ts` (4). About twenty-two test files made a company and charged VAT without saying it was registered; each now says so, through `vat-kit.ts`. No expectation was changed. The sample data follows the company's own answer too: it stopped half-way in a company that wasn't registered.
 
 ### Still to do
 
