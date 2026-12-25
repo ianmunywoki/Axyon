@@ -4,8 +4,8 @@
 #   sudo deploy/gen-secrets.sh
 #
 # - Creates deploy/.env from deploy/.env.example if there is none: mode 600, readable by root only.
-# - Fills POSTGRES_PASSWORD, AXYON_OWNER_DB_PASSWORD and AXYON_API_DB_PASSWORD (32 random bytes, hex)
-#   and AXYON_SECRET_KEY (32 random bytes, base64) wherever they are empty. A value already there is
+# - Fills POSTGRES_PASSWORD, AXYON_OWNER_DB_PASSWORD, AXYON_API_DB_PASSWORD and
+#   AXYON_PORTAL_DB_PASSWORD (32 random bytes, hex) and AXYON_SECRET_KEY (32 random bytes, base64) wherever they are empty. A value already there is
 #   never changed: data sealed with AXYON_SECRET_KEY can't be opened with another one.
 # - Leaves AXYON_DEPLOYMENT, AXYON_OWNER_EMAIL and AXYON_ALLOWED_EMAIL_DOMAINS as they are: they are
 #   not secrets, and they are the operator's to fill in (step 5). It says which are still empty.
@@ -48,7 +48,7 @@ trap 'rm -f "$tmp"' EXIT
 while IFS= read -r line || [[ -n "$line" ]]; do
   value=''
   case "$line" in
-    POSTGRES_PASSWORD= | AXYON_OWNER_DB_PASSWORD= | AXYON_API_DB_PASSWORD=) value=$(hex32) ;;
+    POSTGRES_PASSWORD= | AXYON_OWNER_DB_PASSWORD= | AXYON_API_DB_PASSWORD= | AXYON_PORTAL_DB_PASSWORD=) value=$(hex32) ;;
     AXYON_SECRET_KEY=) value=$(b64_32) ;;
   esac
   if [[ -n "$value" ]]; then
@@ -71,7 +71,7 @@ if ((${#made[@]})); then
 else
   printf 'Every secret already had a value; nothing was changed.\n'
 fi
-for key in POSTGRES_PASSWORD AXYON_OWNER_DB_PASSWORD AXYON_API_DB_PASSWORD AXYON_SECRET_KEY; do
+for key in POSTGRES_PASSWORD AXYON_OWNER_DB_PASSWORD AXYON_API_DB_PASSWORD AXYON_PORTAL_DB_PASSWORD AXYON_SECRET_KEY; do
   while IFS= read -r line; do
     [[ "$line" == "$key=" ]] && die "$key is still empty in $env_file (is its line missing or changed?)."
   done <"$env_file"

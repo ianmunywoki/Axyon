@@ -16,7 +16,8 @@
 # empty: this never writes over data. pg_restore runs as axyon_restore, an ordinary role (not a
 # superuser), so a backup can't run anything a superuser could. Then the copy is checked, as that
 # role: the migrations and the tables with forced row-level security match the manifest, everything
-# belongs to axyon_owner, and every journal entry balances. Exits non-zero if anything is wrong.
+# belongs to axyon_owner (the client portal's functions to axyon_portal_reader, and closed to everybody
+# else), and every journal entry balances. Exits non-zero if anything is wrong.
 #
 # The third form keeps the private key on your own machine and sends only the decrypted stream (for
 # example over ssh), with the manifest and its .sig copied beside it; the stream is held encrypted to
@@ -152,9 +153,9 @@ restorer() {
     --tuples-only --no-align -v ON_ERROR_STOP=1 --dbname="$target" "$@"
 }
 
-roles=$(admin postgres -c "select count(*) from pg_roles where rolname in ('axyon_owner', 'axyon_api', 'axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_restore')") ||
+roles=$(admin postgres -c "select count(*) from pg_roles where rolname in ('axyon_owner', 'axyon_api', 'axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_portal', 'axyon_portal_reader', 'axyon_portal_api', 'axyon_restore')") ||
   die "could not reach the postgres service. Start it first: docker compose -f deploy/docker-compose.yml up -d postgres"
-[[ "$roles" == 8 ]] || die "the Axyon roles (axyon_worker and axyon_restore included) are missing from this Postgres. Run deploy/postgres/bootstrap.sql and restore-role.sql first (the bundled Postgres does both on its first start; on one made before axyon_worker existed, run bootstrap.sql again)."
+[[ "$roles" == 11 ]] || die "the Axyon roles (axyon_worker, the client portal's three and axyon_restore included) are missing from this Postgres. Run deploy/postgres/bootstrap.sql and restore-role.sql first (the bundled Postgres does both on its first start; on one made before one of them existed, run both again)."
 
 if [[ "$(admin postgres -c "select count(*) from pg_database where datname = '$target'")" == 1 ]]; then
   tables=$(admin "$target" -c "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'")
@@ -163,14 +164,21 @@ else
   admin postgres -c "create database \"$target\"" >/dev/null
 fi
 admin "$target" -c "alter schema public owner to axyon_owner" -c "revoke create on schema public from public" >/dev/null
-admin postgres -c "revoke all on database \"$target\" from public" -c "grant connect on database \"$target\" to axyon_owner, axyon_api, axyon_restore" >/dev/null
+admin postgres -c "revoke all on database \"$target\" from public" -c "grant connect on database \"$target\" to axyon_owner, axyon_api, axyon_portal_api, axyon_restore" >/dev/null
+# The client portal's functions belong to a role of their own (migration 0074). PostgreSQL hands one over
+# only to a role that may create in the schema: for the length of the restore, and never after it.
+admin "$target" -c "grant create on schema public to axyon_portal_reader" >/dev/null
+close_reader() { admin "$target" -c "revoke create on schema public from axyon_portal_reader" >/dev/null; }
 
 log "Restoring into database $target, as axyon_restore …"
 SECONDS=0
 feed | "${compose[@]}" exec -T postgres pg_restore --username=axyon_restore --no-password --dbname="$target" \
-  --exit-on-error --single-transaction ||
+  --exit-on-error --single-transaction || {
+  close_reader || true
   die "pg_restore failed (see above). It ran as one transaction, so nothing was kept in $target."
+}
 took=$SECONDS
+close_reader || die "could not take back the right to create that axyon_portal_reader had during the restore. Do it by hand in $target: revoke create on schema public from axyon_portal_reader;"
 
 # ------------------------------------------------------------------ check the copy
 migrations=$(restorer -c "select count(*) || ' ' || coalesce(max(name), 'none') from axyon_schema_migrations") ||
@@ -181,6 +189,11 @@ strangers=$(restorer -c "select count(*) from (
     select c.relowner as o from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'
     union all select p.proowner from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public') x
   where o <> 'axyon_owner'::regrole")
+strangers=$((strangers - $(restorer -c "select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proowner = 'axyon_portal_reader'::regrole and p.proname like 'portal\\_%'")))
+# A function with its owner's rights that everybody may call: a restore without the reader's rights leaves
+# the portal's functions so, and PostgreSQL only warns.
+wide_open=$(restorer -c "select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and (p.prosecdef or p.proowner = 'axyon_portal_reader'::regrole)
+  and p.prorettype <> 'trigger'::regtype and exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0)")
 counts=$(restorer -c "select (select count(*) from companies) || ' companies, ' || (select count(*) from users) || ' people, ' ||
   (select count(*) from invoices) || ' invoices, ' || (select count(*) from journal_entries) || ' journal entries'")
 unbalanced=$(restorer -c "select count(*) from (select entry_id from journal_lines group by entry_id having sum(debit_minor) <> sum(credit_minor)) as x")
@@ -188,10 +201,11 @@ if [[ "$target" != axyon ]]; then admin postgres -c "revoke connect on database 
 
 log "Restored in ${took}s. Migrations: ${migrations% *} (newest ${migrations#* }). Tables with forced row-level security: $rls. Contents: $counts."
 [[ "$strangers" == 0 ]] || die "$strangers objects in the restored schema don't belong to axyon_owner."
+[[ "$wide_open" == 0 ]] || die "$wide_open functions that run with their owner's rights can be called by everybody in the restored copy. Run restore-role.sql again and restore once more."
 [[ -z "$expected_migrations" || "${migrations% *}" == "$expected_migrations" ]] || die "the copy has ${migrations% *} migrations; the manifest says $expected_migrations."
 [[ -z "$expected_rls" || "$rls" == "$expected_rls" ]] || die "the copy has $rls tables with forced row-level security; the manifest says $expected_rls."
 [[ "$unbalanced" == 0 ]] || die "$unbalanced journal entries don't balance in the restored copy."
-log "Everything belongs to axyon_owner, the schema matches the manifest, and every journal entry balances. Restore check passed."
+log "Everything belongs to its owner, the schema matches the manifest, and every journal entry balances. Restore check passed."
 if [[ "$target" == axyon ]]; then
   admin postgres -c "revoke connect on database axyon from axyon_restore" >/dev/null || true
 else

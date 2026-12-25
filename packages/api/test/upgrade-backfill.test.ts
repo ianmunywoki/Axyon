@@ -65,6 +65,7 @@ describe('upgrading a database that already holds companies', () => {
     await pg.exec(`
       create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
       create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin;
+      create role axyon_portal nologin; create role axyon_portal_reader nologin; grant axyon_portal_reader to axyon_owner;
       alter schema public owner to axyon_owner;
     `);
     const files = loadMigrations();
@@ -146,6 +147,7 @@ describe('upgrading a database that already holds companies', () => {
     await pg.exec(`
       create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
       create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin;
+      create role axyon_portal nologin; create role axyon_portal_reader nologin; grant axyon_portal_reader to axyon_owner;
       alter schema public owner to axyon_owner;
     `);
     const files = loadMigrations();
@@ -361,6 +363,7 @@ describe('upgrading a database that already holds companies', () => {
       await pg.exec(`
         create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
         create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin;
+        create role axyon_portal nologin; create role axyon_portal_reader nologin; grant axyon_portal_reader to axyon_owner;
         alter schema public owner to axyon_owner;
       `);
       return pg;

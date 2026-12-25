@@ -64,6 +64,8 @@ services:
       # Read once, by postgres/bootstrap.sql, the first time the database is created.
       AXYON_OWNER_DB_PASSWORD: ${AXYON_OWNER_DB_PASSWORD:?set AXYON_OWNER_DB_PASSWORD in deploy/.env}
       AXYON_API_DB_PASSWORD: ${AXYON_API_DB_PASSWORD:?set AXYON_API_DB_PASSWORD in deploy/.env}
+      # Empty until gen-secrets.sh makes it: then the client portal's login can't sign in.
+      AXYON_PORTAL_DB_PASSWORD: ${AXYON_PORTAL_DB_PASSWORD:-}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/bootstrap.sql:/docker-entrypoint-initdb.d/10-axyon-bootstrap.sql:ro
@@ -133,6 +135,10 @@ services:
       # off, the public pay routes and both webhooks are not served and no provider keys can be saved.
       AXYON_ONLINE_PAYMENTS: ${AXYON_ONLINE_PAYMENTS:-off}
       AXYON_WORKER: ${AXYON_WORKER:-on}
+      # The client portal: off unless deploy/.env says on. Its login is its own, looked at only then:
+      # a page that outsiders reach never sits on a connection that could act as staff.
+      AXYON_PORTAL: ${AXYON_PORTAL:-off}
+      AXYON_PORTAL_DATABASE_URL: postgres://axyon_portal_api:${AXYON_PORTAL_DB_PASSWORD:-}@postgres:5432/axyon
       # Database connections to open at most. Each can hold about 50 MB in postgres, so raise
       # AXYON_POSTGRES_MEMORY with it.
       AXYON_DB_CONNECTIONS: ${AXYON_DB_CONNECTIONS:-10}

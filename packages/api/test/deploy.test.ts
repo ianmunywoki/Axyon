@@ -19,6 +19,7 @@ import {
   type MigrationClient,
   type MigrationFile,
 } from '../src/migrator.js';
+import { portalLoginProblems, portalProblems } from '../src/portal-checks.js';
 import { SecretBox } from '../src/security/crypto.js';
 import {
   checkEnvironment,
@@ -30,6 +31,8 @@ import {
   describeDatabaseUrl,
   environmentProblems,
   placeholderProblem,
+  portalFromEnv,
+  portalSettingsProblems,
   reservedDomain,
   schemaState,
   secretKeyProblem,
@@ -56,6 +59,11 @@ async function bootstrap(pg: PGlite): Promise<void> {
     create role axyon_worker nologin;
     create role axyon_api login noinherit nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
     grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker to axyon_api;
+    create role axyon_portal nologin;
+    create role axyon_portal_reader nologin;
+    create role axyon_portal_api login noinherit nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
+    grant axyon_portal to axyon_portal_api with inherit false, set true;
+    grant axyon_portal_reader to axyon_owner with inherit false, set true;
     alter schema public owner to axyon_owner;
   `);
 }
@@ -597,7 +605,7 @@ describe('the database role at start-up', () => {
     // database, so there everyone holds it (PostgreSQL's default), which is the case to refuse. The answer after
     // bootstrap.sql's REVOKE is tested on PostgreSQL itself (startup-temp.race.test.ts).
     const problems = await as(pg, 'axyon_api', () => temporaryTableProblems(query(pg)));
-    expect(problems).toEqual([expect.stringMatching(/^axyon_api, axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker may create temporary tables in this database.*REVOKE ALL ON DATABASE "\w+" FROM PUBLIC;/)]);
+    expect(problems).toEqual([expect.stringMatching(/^axyon_api, axyon_app, axyon_auth, axyon_portal, axyon_portal_api, axyon_portal_reader, axyon_provisioner, axyon_public, axyon_worker may create temporary tables in this database.*REVOKE ALL ON DATABASE "\w+" FROM PUBLIC;/)]);
     // What is done with the answer: nobody named, nothing to say; one role named, that role.
     const answer = (rows: object[]) => ({ query: async () => ({ rows }) }) as never;
     expect(await temporaryTableProblems(answer([]))).toEqual([]);
@@ -631,7 +639,11 @@ describe('the database role at start-up', () => {
   it('refuses a login role that could switch to the owner or any other role', async () => {
     await pg.exec('create role api_reach login noinherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_owner to api_reach');
     const problems = await as(pg, 'api_reach', () => databaseRoleProblems(query(pg)));
-    expect(problems).toEqual(['api_reach can switch to role axyon_owner, which the API never needs: REVOKE axyon_owner FROM api_reach;']);
+    expect(problems).toEqual([
+      'api_reach can switch to role axyon_owner, which the API never needs: REVOKE axyon_owner FROM api_reach;',
+      // The owner may become the reader, to make the portal's functions; so may whoever can become the owner.
+      'api_reach can switch to role axyon_portal_reader, which the API never needs: REVOKE axyon_portal_reader FROM api_reach;',
+    ]);
   });
 
   it('refuses a login role missing one of the five', async () => {
@@ -716,12 +728,73 @@ describe('the database role at start-up', () => {
   });
 });
 
+describe('the client portal’s login and settings at start-up (migration 0074)', () => {
+  const on = { NODE_ENV: 'production', AXYON_PORTAL: 'on', AXYON_PORTAL_DATABASE_URL: 'postgres://axyon_portal_api:0123456789abcdef@postgres:5432/axyon' };
+
+  it('is off unless told, and a slip stops the server', () => {
+    expect([portalFromEnv({}), portalFromEnv({ AXYON_PORTAL: '' }), portalFromEnv({ AXYON_PORTAL: 'off' }), portalFromEnv({ AXYON_PORTAL: 'on' })]).toEqual([false, false, false, true]);
+    for (const v of ['yes', 'On', 'on ', '1']) expect(() => portalFromEnv({ AXYON_PORTAL: v }), v).toThrow(/must be "on" or "off"/);
+  });
+
+  it('never runs on the login staff’s requests use', () => {
+    expect(portalSettingsProblems({ NODE_ENV: 'production', AXYON_PORTAL_DATABASE_URL: 'nonsense' })).toEqual([]); // off: not looked at
+    expect(portalSettingsProblems(on)).toEqual([]);
+    expect(portalSettingsProblems({ ...on, AXYON_PORTAL_DATABASE_URL: undefined })).toEqual([expect.stringMatching(/AXYON_PORTAL_DATABASE_URL is not set/)]);
+    expect(portalSettingsProblems({ ...on, AXYON_PORTAL_DATABASE_URL: 'postgres://axyon_api:0123456789abcdef@postgres:5432/axyon' })).toEqual(['AXYON_PORTAL_DATABASE_URL must connect as axyon_portal_api.']);
+    expect(portalSettingsProblems({ ...on, AXYON_PORTAL_DATABASE_URL: 'postgres://axyon_portal_api:@postgres:5432/axyon' })).toEqual([expect.stringMatching(/has no password/)]);
+    expect(portalSettingsProblems({ ...on, AXYON_PORTAL_DATABASE_URL: 'postgres://axyon_portal_api:0123456789abcdef@db.example.com/axyon' }).join()).toMatch(/verify-full/);
+    expect(environmentProblems({ ...on, AXYON_PORTAL_DATABASE_URL: undefined }).join()).toMatch(/AXYON_PORTAL_DATABASE_URL is not set/);
+  });
+
+  describe('on a database set up as production is', () => {
+    let pg: PGlite;
+    const query = { query: (t: string, params?: unknown[]) => pg.query(t, params) as never };
+    beforeAll(async () => {
+      pg = await freshDatabase();
+      await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { log: quiet }));
+    });
+    afterAll(async () => { await pg.close(); });
+
+    it('finds nothing wrong, asked by the API’s own login', async () => {
+      expect(await as(pg, 'axyon_api', () => portalProblems(query))).toEqual([]);
+      expect(await as(pg, 'axyon_portal_api', () => portalLoginProblems(query))).toEqual([]);
+    });
+    it('refuses any login but the portal’s own, and that one with more than its one role', async () => {
+      expect(await as(pg, 'axyon_api', () => portalLoginProblems(query))).toEqual([expect.stringMatching(/connects as axyon_api\. It must be axyon_portal_api/)]);
+      expect(await portalLoginProblems(query)).toEqual([expect.stringMatching(/connects as postgres/)]);
+      await pg.exec('grant select on companies to axyon_portal_api');
+      expect(await as(pg, 'axyon_portal_api', () => portalLoginProblems(query))).toEqual([expect.stringMatching(/has 1 right\(s\) of its own/)]);
+      await pg.exec('revoke select on companies from axyon_portal_api; revoke axyon_portal from axyon_portal_api');
+      expect(await as(pg, 'axyon_portal_api', () => portalLoginProblems(query))).toEqual(['axyon_portal_api is not a member of axyon_portal: GRANT axyon_portal TO axyon_portal_api;']);
+      await pg.exec('grant axyon_portal to axyon_portal_api with inherit false, set true');
+    });
+    it('lets the reader own the portal’s functions and nothing else in the schema', async () => {
+      await pg.exec(`create function portal_x() returns int language sql security definer set search_path = public, pg_temp as $$ select 1 $$; alter function portal_x() owner to axyon_portal_reader`);
+      expect(await as(pg, 'axyon_api', () => databaseRoleProblems(query))).toEqual([]);
+      await pg.exec('alter table masked_fields owner to axyon_portal_reader');
+      expect(await as(pg, 'axyon_api', () => databaseRoleProblems(query))).toEqual([expect.stringMatching(/belong to 2 different roles \(axyon_owner: functions, tables, the schema; axyon_portal_reader: tables\)/)]);
+      await pg.exec('alter table masked_fields owner to axyon_owner; drop function portal_x()');
+    });
+    it('without the roles, 0074 stops and says what to run, and nothing of it is kept', async () => {
+      const bare = new PGlite();
+      await bare.exec(`create role axyon_owner login; create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; alter schema public owner to axyon_owner`);
+      await expect(as(bare, 'axyon_owner', () => applyMigrations(asClient(bare), { log: quiet }))).rejects.toThrow(/portal_identity.* failed and was rolled back.*Role axyon_portal does not exist.*bootstrap\.sql again/s);
+      await bare.exec('create role axyon_portal nologin; create role axyon_portal_reader nologin');
+      await expect(as(bare, 'axyon_owner', () => applyMigrations(asClient(bare), { log: quiet }))).rejects.toThrow(/is not a member of axyon_portal_reader/);
+      await bare.exec('grant axyon_portal_reader to axyon_owner with inherit false, set true');
+      expect((await as(bare, 'axyon_owner', () => applyMigrations(asClient(bare), { log: quiet }))).applied[0]).toMatch(/portal_identity/);
+      await bare.close();
+    });
+  });
+});
+
 describe('the restore role (deploy/postgres/restore-role.sql)', () => {
   /** What restore-role.sql does, in plain SQL. */
   const restoreRole = `
     create role axyon_restore login bypassrls;
     alter role axyon_restore nosuperuser nocreatedb nocreaterole noreplication password null;
-    grant axyon_owner to axyon_restore with inherit true, set true;`;
+    grant axyon_owner to axyon_restore with inherit true, set true;
+    grant axyon_portal_reader to axyon_restore with inherit true, set true;`;
   /**
    * A database on disk, set up by the administrator, then opened in a session whose own user is
    * axyon_restore, as restore.sh connects (pg_restore --username=axyon_restore). Not SET ROLE from a

@@ -41,7 +41,9 @@ case "$all" in
   *"exec -T postgres psql"*)
     case "$all" in
       *"coalesce((select max(name)"*) echo "8 0008_second_step_hardening.sql 41" ;;
-      *"from pg_roles"*) echo 8 ;;
+      *"from pg_roles"*) echo 11 ;;
+      *"grantee = 0"*) echo "\${STUB_OPEN:-0}" ;;
+      *"'axyon_portal_reader'::regrole"*) echo "\${STUB_PORTAL:-0}" ;;
       *"from pg_database"*) echo 0 ;;
       *"coalesce(max(name), 'none')"*) echo "8 0008_second_step_hardening.sql" ;;
       *"'axyon_owner'::regrole"*) echo "\${STUB_STRANGERS:-0}" ;;
@@ -131,9 +133,9 @@ run('deploy scripts', () => {
       const first = gen();
       expect(first.status, first.stderr).toBe(0);
       const values = Object.fromEntries(readFileSync(envFile, 'utf8').split('\n').filter((l) => /^[A-Z_]+=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
-      for (const k of ['POSTGRES_PASSWORD', 'AXYON_OWNER_DB_PASSWORD', 'AXYON_API_DB_PASSWORD']) expect(values[k]).toMatch(/^[0-9a-f]{64}$/);
+      for (const k of ['POSTGRES_PASSWORD', 'AXYON_OWNER_DB_PASSWORD', 'AXYON_API_DB_PASSWORD', 'AXYON_PORTAL_DB_PASSWORD']) expect(values[k]).toMatch(/^[0-9a-f]{64}$/);
       expect(Buffer.from(values.AXYON_SECRET_KEY!, 'base64')).toHaveLength(32);
-      expect(new Set([values.POSTGRES_PASSWORD, values.AXYON_OWNER_DB_PASSWORD, values.AXYON_API_DB_PASSWORD]).size).toBe(3);
+      expect(new Set([values.POSTGRES_PASSWORD, values.AXYON_OWNER_DB_PASSWORD, values.AXYON_API_DB_PASSWORD, values.AXYON_PORTAL_DB_PASSWORD]).size).toBe(4);
       expect(values.AXYON_DOMAIN).toBe('axyon.radd.co.ke');
       expect(statSync(envFile).mode & 0o777).toBe(0o600);
       expect(statSync(join(root, 'gen', 'etc', 'signing.key')).mode & 0o777).toBe(0o600);

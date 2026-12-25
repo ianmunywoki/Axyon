@@ -4,6 +4,7 @@
 #
 #   sudo deploy/rotate-db-password.sh axyon_api      then: docker compose -f deploy/docker-compose.yml up -d --no-deps api
 #   sudo deploy/rotate-db-password.sh axyon_owner    (used by the next migrate run)
+#   sudo deploy/rotate-db-password.sh axyon_portal_api    then restart the API, as for axyon_api
 #
 # The new password (32 random bytes, hex) never appears on a command line, in sudo's log or in shell
 # history: it is made from /dev/urandom through a pipe, written into deploy/.env with the shell's own
@@ -24,7 +25,8 @@ die() {
 case "${1-}" in
   axyon_api) key=AXYON_API_DB_PASSWORD ;;
   axyon_owner) key=AXYON_OWNER_DB_PASSWORD ;;
-  *) die "say which login: axyon_api or axyon_owner." ;;
+  axyon_portal_api) key=AXYON_PORTAL_DB_PASSWORD ;;
+  *) die "say which login: axyon_api, axyon_owner or axyon_portal_api." ;;
 esac
 role=$1
 if [[ $EUID -ne 0 && -z "${AXYON_ENV_FILE:-}" ]]; then die "run it as root: sudo deploy/rotate-db-password.sh $role"; fi
@@ -56,7 +58,7 @@ mv -f "$tmp" "$env_file"
 trap - EXIT
 
 printf 'New password set for %s, in Postgres and in %s.\n' "$role" "$env_file"
-if [[ "$role" == axyon_api ]]; then
+if [[ "$role" != axyon_owner ]]; then
   printf 'Now restart the API with it: docker compose -f deploy/docker-compose.yml up -d --no-deps api\n'
 else
   printf 'The next migrate run uses it (docker compose -f deploy/docker-compose.yml up -d).\n'
