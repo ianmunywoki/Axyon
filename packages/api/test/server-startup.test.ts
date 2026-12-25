@@ -46,7 +46,7 @@ class Exit extends Error {
   }
 }
 
-const SETTINGS = ['AXYON_DEPLOYMENT', 'AXYON_OWNER_EMAIL', 'AXYON_ALLOWED_EMAIL_DOMAINS', 'DATABASE_URL', 'AXYON_SECRET_KEY', 'NODE_ENV', 'PORT', 'AXYON_TRUST_PROXY', 'AXYON_DB_CONNECTIONS', 'AXYON_PASSWORD_THREADS'];
+const SETTINGS = ['AXYON_DEPLOYMENT', 'AXYON_OWNER_EMAIL', 'AXYON_ALLOWED_EMAIL_DOMAINS', 'DATABASE_URL', 'AXYON_SECRET_KEY', 'NODE_ENV', 'PORT', 'AXYON_TRUST_PROXY', 'AXYON_DB_CONNECTIONS', 'AXYON_PASSWORD_THREADS', 'AXYON_PORTAL', 'AXYON_PORTAL_DATABASE_URL', 'AXYON_PUBLIC_URL'];
 const saved: Record<string, string | undefined> = {};
 let errors: string[] = [];
 let privateDb: PGlite;
@@ -147,6 +147,34 @@ describe('server.ts refuses to start', () => {
       const r = await server({ AXYON_DEPLOYMENT: 'open', AXYON_PASSWORD_THREADS: bad });
       expect(r.code).toBe(1);
       expect(r.printed).toContain('AXYON_PASSWORD_THREADS must be a whole number from 1 to 8');
+    }
+    expect(state.pools).toBe(0);
+  });
+
+  it('with a client portal setting it cannot read; and gives the portal connections of its own, only when it is on and has a login', async () => {
+    state.db = openDb;
+    for (const bad of ['yes', 'On', '1']) {
+      const r = await server({ AXYON_DEPLOYMENT: 'open', AXYON_PORTAL: bad });
+      expect(r.code).toBe(1);
+      expect(r.printed).toContain('AXYON_PORTAL must be "on" or "off"');
+    }
+    expect(state.pools).toBe(0);
+    state.db = privateDb; // stops after the pools are made
+    const url = 'postgres://axyon_portal_api:x@localhost/axyon';
+    for (const [env, pools, max] of [[{ AXYON_PORTAL_DATABASE_URL: url }, 1, 10], [{ AXYON_PORTAL: 'off', AXYON_PORTAL_DATABASE_URL: url }, 1, 10], [{ AXYON_PORTAL: 'on' }, 1, 10], [{ AXYON_PORTAL: 'on', AXYON_PORTAL_DATABASE_URL: url }, 2, 4]] as [Record<string, string>, number, number][]) {
+      state.pools = 0;
+      await server({ AXYON_DEPLOYMENT: 'open', ...env });
+      expect([state.pools, state.max], JSON.stringify(env)).toEqual([pools, max]);
+    }
+  });
+
+  it('in production, with the client portal on and no login of its own for it, before it touches the database', async () => {
+    state.db = openDb;
+    const production = { NODE_ENV: 'production', AXYON_DEPLOYMENT: 'private', AXYON_OWNER_EMAIL: 'owner@radd.co.ke', AXYON_ALLOWED_EMAIL_DOMAINS: 'radd.co.ke', AXYON_PUBLIC_URL: 'https://axyon.radd.co.ke', AXYON_TRUST_PROXY: '172.30.10.10', AXYON_PORTAL: 'on' };
+    for (const [env, says] of [[{}, 'AXYON_PORTAL_DATABASE_URL is not set'], [{ AXYON_PORTAL_DATABASE_URL: 'postgres://axyon_api:x@postgres:5432/axyon' }, 'must connect as axyon_portal_api']] as [Record<string, string>, string][]) {
+      const r = await server({ ...production, ...env });
+      expect(r.code).toBe(1);
+      expect(r.printed).toContain(says);
     }
     expect(state.pools).toBe(0);
   });

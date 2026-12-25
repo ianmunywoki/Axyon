@@ -3,7 +3,7 @@
 --
 --   dc exec -T postgres psql -U postgres -d axyon < deploy/postgres/portal-on.sql
 --
--- It goes by the names (migration 0074): every function named portal_... belongs to axyon_portal_reader, and
+-- It goes by the names (migration portal_identity): every function named portal_... belongs to axyon_portal_reader, and
 -- the ones with their owner's rights are those a client's session may call. The API checks all of it as it
 -- starts, and refuses if anything is not so. Safe to run again.
 \set ON_ERROR_STOP on

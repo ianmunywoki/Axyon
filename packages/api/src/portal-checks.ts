@@ -1,7 +1,7 @@
 import type { Queryable } from './migrator.js';
 
 /**
- * What the database must say about the client portal before the API serves anyone (migration 0074; the
+ * What the database must say about the client portal before the API serves anyone (migration portal_identity; the
  * plan's 3.7 and Fable's musts M1, M3 and M4). Read from the catalogue, so it holds for the real
  * database and not only for the migrations as written. The test portal-reads-register.test.ts runs
  * the same checks, and goes further: it has every table, and why.

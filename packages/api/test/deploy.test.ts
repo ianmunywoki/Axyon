@@ -728,7 +728,7 @@ describe('the database role at start-up', () => {
   });
 });
 
-describe('the client portal’s login and settings at start-up (migration 0074)', () => {
+describe('the client portal’s login and settings at start-up', () => {
   const on = { NODE_ENV: 'production', AXYON_PORTAL: 'on', AXYON_PORTAL_DATABASE_URL: 'postgres://axyon_portal_api:0123456789abcdef@postgres:5432/axyon' };
 
   it('is off unless told, and a slip stops the server', () => {
@@ -775,7 +775,7 @@ describe('the client portal’s login and settings at start-up (migration 0074)'
       expect(await as(pg, 'axyon_api', () => databaseRoleProblems(query))).toEqual([expect.stringMatching(/belong to 2 different roles \(axyon_owner: functions, tables, the schema; axyon_portal_reader: tables\)/)]);
       await pg.exec('alter table masked_fields owner to axyon_owner; drop function portal_x()');
     });
-    it('without the roles, 0074 stops and says what to run, and nothing of it is kept', async () => {
+    it('without the roles, the migration stops and says what to run, and nothing of it is kept', async () => {
       const bare = new PGlite();
       await bare.exec(`create role axyon_owner login; create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; alter schema public owner to axyon_owner`);
       await expect(as(bare, 'axyon_owner', () => applyMigrations(asClient(bare), { log: quiet }))).rejects.toThrow(/portal_identity.* failed and was rolled back.*Role axyon_portal does not exist.*bootstrap\.sql again/s);

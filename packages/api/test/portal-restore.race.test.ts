@@ -91,7 +91,7 @@ describe.skipIf(!recent)('the deployment’s own scripts, with the portal’s fu
     expect(r.stderr).not.toMatch(/WARNING/);
     expect(await starts(copy)).toEqual([]);
     const shape = `select (select json_agg(x order by x.f) from (select p.oid::regprocedure::text as f, pg_get_userbyid(p.proowner) as o, p.prosecdef, array(select a::text from unnest(p.proacl) a order by 1) as acl from pg_proc p where p.pronamespace = 'public'::regnamespace) x) as fns,
-      (select json_agg(x order by x.t, x.n) from (select c.relname as t, y.polname as n, y.polpermissive, y.polcmd, y.polroles::regrole[]::text as r, pg_get_expr(y.polqual, y.polrelid) as q from pg_policy y join pg_class c on c.oid = y.polrelid) x) as policies,
+      (select json_agg(x order by x.t, x.n) from (select c.relname as t, y.polname as n, y.polpermissive, y.polcmd, array(select o::regrole::text from unnest(y.polroles) o order by 1) as r, pg_get_expr(y.polqual, y.polrelid) as q from pg_policy y join pg_class c on c.oid = y.polrelid) x) as policies,
       (select json_agg(x order by x.t, x.c) from (select c.relname as t, a.attname as c, a.attacl::text as acl from pg_attribute a join pg_class c on c.oid = a.attrelid where a.attacl is not null and c.relnamespace = 'public'::regnamespace) x) as columns`;
     const [first, second] = await Promise.all([name, copy].map((d) => as(d, undefined, async (c) => (await c.query(shape)).rows[0])));
     expect(second).toEqual(first);

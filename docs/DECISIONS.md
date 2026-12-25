@@ -3806,3 +3806,65 @@ New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by
 - **What is left of the review's M1.** Someone with `clients:create` or `clients:edit` could still put an outside address of their own on a contact before the request is raised. The shortened address stands beside every such rating. PT-3's rating, from the client's own sign-in, has no such gap.
 - **PT-3** must check that whoever writes as the client is the request's contact, because their message renews the address asked.
 - **PT-3**: rating from the portal (`via` is ready for it), and service reports there.
+
+## 2026-12-25 · The client portal, step 1: two roles and the proof
+
+The first of eight steps of the client portal (design of waves 2 and 3, section 6; Fable's reading of the plan). Migration `portal_identity`. **The portal is off, and has no page, route, table or function yet.** Nobody outside can reach anything new.
+
+### What was built
+
+- **`axyon_portal`**: what a signed-in client will act as. It holds no right on any table, ever. It may call the portal's functions and nothing else that runs with somebody else's rights.
+- **`axyon_portal_reader`**: owns those functions, so they run with its rights: named columns of named tables, under row-level security.
+- **`axyon_portal_api`**: a login of its own that can become `axyon_portal` and nothing else, on a pool of four connections, opened only while `AXYON_PORTAL=on`. At most 8 connections, 10 seconds a statement, 15 seconds idle in a transaction.
+- **Start-up refuses** if any of this is not so, whether the portal is on or off (`portal-checks.ts`).
+- **`portal-off.sql` and `portal-on.sql`**, for going back to an older version and forward again. `restore.sh`, `rotate-db-password.sh`, `gen-secrets.sh` and the guide know the new roles.
+- **A register of what the portal may read** (`portal-reads.register.ts`): 154 tables, each with a reason, all closed today. A new table fails the test until somebody has written down why. The 133 ordinary functions that everybody may call are listed by name too.
+- **Five trigger functions that everybody could call by name are closed to them.** The triggers run as before.
+
+### Changes to the approved design. For Ian to confirm before the portal is switched on
+
+Built meanwhile under AP-026, as Theo and Fable recommend.
+
+1. **What holds a client to their own rows** (Q1; replaces layer 4 of 6.4). The design had the portal's functions run as the schema's owner, held by a policy on every table. That owner reads every column and passes every guard, and a new table is open until someone remembers a policy. With a reader role, rows are held as well, columns are held too, and a new table is closed until someone opens it.
+2. **A code in the sign-in email, beside the link** (Q3; changes W2-D16). Without it, asking on a laptop and reading on a phone is a dead end. **It adds a risk the link did not have: a person can be talked into reading a code out.** The email will say that nobody ever asks for it, and a sign-in by code from a browser we don't know will be told by email.
+3. **Two more risks to accept** (Q12). Somebody inside who alone knows an outside address could invite it as a client: only the owner invites at first, and the old address is told of a change. And anyone who knows a client's address can cause sign-in emails to it, up to a limit.
+4. **An address of its own for the portal** (Q4) before clients can upload or sign, and before a second company uses it.
+5. **Smaller answers, all as recommended**: someone who works here can't also be a client's portal user (Q5); access unused for 180 days stops (Q6); a quote shows once it was sent, an invoice at once (Q7); the invitation names who invited (Q8).
+6. **For the data protection adviser, before the first real client** (Q9): what a client is told, how long records of what they opened are kept, and the agreement between company and server.
+
+### Found while building
+
+- **An UPDATE that reads its row must also pass the read policies on the new row.** So spending a link or ending a session can't use `where` on a column or `returning`: it changes the one row the policies leave open, and the row count is the answer.
+- **A wrong code** is counted by a trigger, which writes the old count plus one whatever is sent.
+- **The policy on sessions compares the row itself** and so shows a person only the session they are in. Listing their other sessions, or ending them, needs one more function that runs as the schema's owner. **There were to be six; a seventh needs Fable's reading (step 3).** Those functions are the only place where the owner's rights remain, and are named `for_portal_...`.
+- **The policies of quotes and of their timeline would call each other for ever.** So the reader can see the ids of timeline lines on the company's shared quotes. Ids only, and no function sends them.
+- **"Only the newest version of a file" can't be a policy**, since it would read its own table. It is held when staff mark a file as shared (step 8).
+- **The company rule on the portal's own tables is for `axyon_app` only.** The company isn't known until the session is found.
+- **Rights are granted by column, never by table.** A right on a table would open columns added later.
+- **A restore could have left the portal's functions open to everybody**: PostgreSQL only warns when it can't take a right away. The restoring role now holds the reader's rights, and `restore.sh` fails if one is open.
+
+### Proved, and where
+
+A skeleton of every table, policy, grant and look-up in the plan is built in a test database and attacked: other clients, other companies, ended and late sessions, ungranted columns (`invoices.created_by`), a code without its browser and a browser without its code. Then each rule is loosened in turn, and the proof or the start-up check must notice.
+
+| What | Where |
+| --- | --- |
+| The proof on PGlite 17.5 (`portal-roles.test.ts`) | Here and on the Mac |
+| The proof on a real server, with the real logins (`portal-roles.race.test.ts`) | PostgreSQL 16 here, 17 on the Mac |
+| `bootstrap.sql`, a real `backup.sh` and `restore.sh`, `portal-off.sql`, `portal-on.sql` (`portal-restore.race.test.ts`) | PostgreSQL 16 and 17.12, here |
+| Going back: the start-up of `10c2912`, as `axyon_api`, on this database with the skeleton | By hand, 17.12. It refuses; after `portal-off.sql` it finds nothing wrong; after `bootstrap.sql` and `portal-on.sql` it refuses again |
+
+### Rolling back
+
+Run `portal-off.sql` first, then the older version (`docs/DEPLOY.md`, "Rolling back"). An older version won't start without it.
+
+### Not verified
+
+- **The restore rehearsal doesn't run in GitHub's checks or on the Mac.** It skips itself without `psql`, `pg_dump`, `age`, `openssl` and `flock`. Run it by hand when a backup or role file changes, until the check installs `age` and the version 17 client.
+- Nothing has run on a live server.
+
+### Still to do
+
+- Steps 2 to 8. Fable reads this step first.
+- The run that answers sign-in requests must take one staff connection in the whole process (M4). There are no requests to answer until step 3.
+- Before switching on: `AXYON_POSTGRES_MEMORY=1280m`. The portal's connections pass today's ceiling.

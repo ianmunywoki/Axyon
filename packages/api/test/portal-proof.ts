@@ -111,7 +111,7 @@ export const QUESTIONS: Question[] = [
     }
   }],
   ['a session that ended, was idle, is past its time or never was, reads nothing anywhere', async (p) => {
-    for (const s of [SESSION.ended, SESSION.idle, SESSION.late, hash(0xff)]) for (const t of Object.keys(READS)) expect(await list(p, t, s), t).toBe('P0074');
+    for (const s of [SESSION.ended, SESSION.idle, SESSION.late, hash(0xff)]) for (const t of Object.keys(READS)) expect(await list(p, t, s), t).toBe('PTL01');
   }],
   ['before a client is chosen, a session reads the person and the company’s front, and none of a client’s records', async (p) => {
     const some = ['portal_settings', 'portal_users', 'portal_access', 'portal_sessions', 'portal_browsers', 'companies', 'company_branding', 'clients', 'client_contacts'];
@@ -125,7 +125,7 @@ export const QUESTIONS: Question[] = [
       const table = /update (\w+)/.exec(change)![1]!;
       await p.sql.exec(`create table kept as select * from ${table}; begin; set local session_replication_role = replica; ${change}; commit`);
       try {
-        expect(await list(p, 'invoices', SESSION.one), change).toBe('P0074');
+        expect(await list(p, 'invoices', SESSION.one), change).toBe('PTL01');
       } finally {
         await p.sql.exec(`begin; set local session_replication_role = replica; delete from ${table}; insert into ${table} select * from kept; drop table kept; commit`);
       }
@@ -185,13 +185,13 @@ export const QUESTIONS: Question[] = [
     expect(await open(A, LINK.one, hash(0xd4))).toBe('ok');
     expect(await open(A, LINK.one, hash(0xd5))).toBe('no');
     expect(await list(p, 'portal_users', hash(0xd4))).toEqual([id(kinds.person, '1')]);
-    expect(await list(p, 'portal_users', hash(0xd5))).toBe('P0074');
+    expect(await list(p, 'portal_users', hash(0xd5))).toBe('PTL01');
     // Signing out ends that session and no other, though its statement names none.
     const live = async () => (await p.sql.query<{ n: number }>(`select count(*)::int as n from portal_sessions where revoked_at is null`)).rows[0]!.n;
     const before = await live();
     expect((await asClient<{ n: number }>(p, `select portal_leave($1::bytea) as n`, [bytes(hash(0xd4))])).rows).toEqual([{ n: 1 }]);
     expect(await live()).toBe(before - 1);
-    expect(await list(p, 'portal_users', hash(0xd4))).toBe('P0074');
+    expect(await list(p, 'portal_users', hash(0xd4))).toBe('PTL01');
   }],
   ['the browser’s mark alone opens no row: a wrong code shows nobody, and is counted (M2)', async (p) => {
     const nobody = { links: 0, people: 0, access: 0, clients: 0, contacts: 0 };

@@ -1,4 +1,4 @@
--- 0074: the client portal, part 1 (PT-1; design section 6 of waves 2 and 3, the plan and Fable's
+-- The client portal, part 1 (PT-1; design section 6 of waves 2 and 3, the plan and Fable's
 -- reading of it; docs/DECISIONS.md, 25 Dec 2026, "The client portal").
 --
 -- STEP 1 OF THE PART: the two database roles, and nothing they can use yet.

@@ -165,7 +165,7 @@ else
 fi
 admin "$target" -c "alter schema public owner to axyon_owner" -c "revoke create on schema public from public" >/dev/null
 admin postgres -c "revoke all on database \"$target\" from public" -c "grant connect on database \"$target\" to axyon_owner, axyon_api, axyon_portal_api, axyon_restore" >/dev/null
-# The client portal's functions belong to a role of their own (migration 0074). PostgreSQL hands one over
+# The client portal's functions belong to a role of their own. PostgreSQL hands one over
 # only to a role that may create in the schema: for the length of the restore, and never after it.
 admin "$target" -c "grant create on schema public to axyon_portal_reader" >/dev/null
 close_reader() { admin "$target" -c "revoke create on schema public from axyon_portal_reader" >/dev/null; }

@@ -1,6 +1,6 @@
 /**
  * WHAT A CLIENT CAN READ: every table there is, and what the client portal's functions may do with it
- * (migration 0074; docs/DECISIONS.md, 25 Dec 2026, "The client portal"). The database is closed by default:
+ * (migration portal_identity; docs/DECISIONS.md, 25 Dec 2026, "The client portal"). The database is closed by default:
  * a table or column nobody granted can't be read. This file is the other half: somebody has decided, and
  * written down why. portal-reads-register.test.ts compares it with the catalogue, both ways.
  *

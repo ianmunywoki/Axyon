@@ -7,7 +7,7 @@
 --                  forged or damaged backup. BYPASSRLS, to read back every company's rows when
 --                  checking a restored copy (row-level security is forced on Axyon's tables). A
 --                  member of axyon_owner, to create the schema's objects and hand them over to it, and
---                  of axyon_portal_reader, which owns the client portal's functions (0074): only with its
+--                  of axyon_portal_reader, which owns the client portal's functions: only with its
 --                  rights can a restore close those functions to everybody else again. PostgreSQL
 --                  only warns otherwise, and leaves them open.
 --

@@ -1,10 +1,10 @@
 /**
  * A skeleton of the client portal, for the proof of step 1 of PT-1 (Fable's must M5): the tables cut
  * down to what the policies ask, EVERY policy and column grant of the plan's 3.3 to 3.6, and functions
- * written rightly and wrongly on top of the roles of migration 0074. It is made in a test database and
- * nowhere else. Step 2 writes the real tables into 0074, and step 7 the money side into 0075, from here.
+ * written rightly and wrongly on top of the roles of the migration portal_identity. It is made in a test database and
+ * nowhere else. Step 2 writes the real tables into that migration, and step 7 the money side into the next, from here.
  *
- * It is made by the schema's owner, an ordinary role, in the one way 0074's header allows.
+ * It is made by the schema's owner, an ordinary role, in the one way the migration's header allows.
  */
 
 /** Columns the reader may SELECT (the plan's 3.6), by table. */
@@ -123,7 +123,7 @@ const LOOKUPS = `
     select s.company_id into c from portal_session() s;
     perform set_config('app.company_id', coalesce(c::text, ''), true);
     if c is null or not exists (select 1 from portal_now()) then
-      raise exception 'This sign-in has ended' using errcode = 'P0074';
+      raise exception 'This sign-in has ended' using errcode = 'PTL01';
     end if;
   end $$;`;
 export const LOOKUP_NAMES = ['portal_session()', 'portal_link()', 'portal_person()', 'portal_site()', 'portal_now()', 'portal_company()', 'portal_client()', 'portal_sees(text)', 'portal_enter(bytea)'];
@@ -238,7 +238,7 @@ const CALLS: { sig: string; body: string }[] = [
 const nameOf = (sig: string) => { const [, n, args] = /^(\w+)\((.*)\)$/.exec(sig)!; return `${n}(${args!.split(',').filter(Boolean).map((a) => a.trim().split(' ')[1]).join(', ')})`; };
 export const CALL_NAMES = CALLS.map((c) => nameOf(c.sig));
 
-/** Before and after making functions as the reader (0074's header). */
+/** Before and after making functions as the reader (the migration's header). */
 export const asReader = (sql: string) => `
   select set_config('axyon.back_to', current_user, true);
   grant create on schema public to axyon_portal_reader;

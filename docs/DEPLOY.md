@@ -75,7 +75,8 @@ Why it is laid out this way:
 | `deploy/postgres/bootstrap.sql`, `restore-role.sql` | Create the database roles. Run by themselves on the bundled Postgres's first start. |
 | `deploy/backup.sh`, `deploy/restore.sh` | Encrypted, signed backups; verified restores and the restore drill. |
 | `deploy/alert.sh`, `deploy/systemd/*` | The nightly backup timer, an alert to a person when it fails, and the encrypted swap. |
-| `deploy/rotate-db-password.sh` | A new password for `axyon_api` or `axyon_owner`, in Postgres and `.env` together. |
+| `deploy/rotate-db-password.sh` | A new password for `axyon_api`, `axyon_owner` or `axyon_portal_api`, in Postgres and `.env` together. |
+| `deploy/postgres/portal-off.sql`, `portal-on.sql` | Take the client portal's roles out of use before going back to a version from before the migration `portal_identity`, and put them back ([Rolling back](#rolling-back)). |
 | `packages/api/src/migrate.ts` | The migration runner (`npm run migrate`, or the `migrate` service). |
 | `packages/api/src/provision.ts` | The set-up command (`npm run provision`) that creates the deployment's one company and its owner's account, once (step 12). |
 
@@ -230,7 +231,7 @@ Now set up the encrypted swap (step 2), before any secret exists.
 sudo deploy/gen-secrets.sh
 ```
 
-It creates `deploy/.env` (readable by root only), fills the three database passwords and `AXYON_SECRET_KEY` with fresh random values, and creates the **backup signing key** at `/etc/axyon/backup-signing.key`. It never changes a value that is already there, so running it again is safe.
+It creates `deploy/.env` (readable by root only), fills the four database passwords and `AXYON_SECRET_KEY` with fresh random values, and creates the **backup signing key** at `/etc/axyon/backup-signing.key`. It never changes a value that is already there, so running it again is safe.
 
 No secret ever appears on a command line: they are read from `/dev/urandom` through pipes and written by the shell itself, so none reaches sudo's log, the process list or your shell history. **Don't generate secrets any other way** (for example `sudo sed … $(openssl rand …)`: sudo would log every value). Check, now and before go-live, that the log holds none:
 
@@ -294,7 +295,7 @@ dc ps                     # wait for postgres to show "healthy" (up to a minute 
 dc logs postgres | grep -i -E "error|axyon-bootstrap|axyon-restore-role"
 ```
 
-On its very first start (an empty `pgdata` volume), Postgres runs `deploy/postgres/bootstrap.sql` and `restore-role.sql`, which create `axyon_owner`, `axyon_api`, the five roles the API switches between and `axyon_restore`, with the passwords from `.env`. Check:
+On its very first start (an empty `pgdata` volume), Postgres runs `deploy/postgres/bootstrap.sql` and `restore-role.sql`, which create `axyon_owner`, `axyon_api`, `axyon_portal_api`, the five roles the API switches between, the client portal's two and `axyon_restore`, with the passwords from `.env`. Check:
 
 ```bash
 dc exec postgres psql -U postgres -d axyon -c '\du axyon*' -c '\drg axyon_api'
@@ -491,9 +492,12 @@ The API refuses to start with a trust setting that would let a client choose its
 | `axyon_provisioner` | no | Creates a workspace, subscription and company: here, only for the set-up command (step 12). The only role that may read or write the database's record of a private deployment. | — |
 | `axyon_public` | no | Client links: may only call a few narrow functions. | — |
 | `axyon_worker` | no | The background worker (repeating invoice drafts, re-checking open online payments, sending documents to eTIMS, sending email, noting when depreciation is ready, watching the help desk's targets): can read no table, and may only claim a job, finish it, ask each job what is due (ids only), and record what KRA returned for an eTIMS submission take and record an email it sends, and mark a help desk target missed, tell people so and close what has stayed resolved (all it writes for a company; `axyon_app` can't). The rest of the work runs as `axyon_app`, company by company. | — |
-| `axyon_restore` | socket only | `restore.sh` restores as it: not a superuser, so a restored backup can't run programs or read server files. `BYPASSRLS` to read back the copy; a member of `axyon_owner`. No password: it can't sign in over the network. | — |
+| `axyon_portal` | no | What a client signed in to the client portal acts as (the migration `portal_identity`). It may call the portal's functions and holds **no right on any table**. | — |
+| `axyon_portal_reader` | no | Owns the portal's functions, so they run with its rights: named columns of named tables, under row-level security, and nothing else. Only `axyon_owner` (to create those functions) and `axyon_restore` may become it. | — |
+| `axyon_portal_api` | yes | The portal's own login. `NOINHERIT`; can switch to `axyon_portal` and to nothing else, so a page that outsiders reach never sits on a connection that could act as staff. At most 8 connections. Used only while `AXYON_PORTAL=on`. | `deploy/.env`, given to the **API only** |
+| `axyon_restore` | socket only | `restore.sh` restores as it: not a superuser, so a restored backup can't run programs or read server files. `BYPASSRLS` to read back the copy; a member of `axyon_owner` and of `axyon_portal_reader`. No password: it can't sign in over the network. | — |
 
-`deploy/postgres/bootstrap.sql` and `restore-role.sql` make them. They contain no password and are safe to run again. `axyon_worker` came with migration 0027: on a database made before it, run `bootstrap.sql` again (as the administrator) before migrating, or the migration stops and says so ([Updating](#updating) has the command). The postgres container keeps the two login passwords in its environment after first start (it is the administrator anyway); `deploy/rotate-db-password.sh` changes them.
+`deploy/postgres/bootstrap.sql` and `restore-role.sql` make them. They contain no password and are safe to run again. `axyon_worker` came with migration 0027: on a database made before it, run `bootstrap.sql` again (as the administrator) before migrating, or the migration stops and says so ([Updating](#updating) has the command). The client portal's three came with `portal_identity`, in the same way: run **both** files again before that migration. The postgres container keeps the login passwords in its environment after first start (it is the administrator anyway); `deploy/rotate-db-password.sh` changes them.
 
 ### Start-up checks
 
@@ -502,6 +506,7 @@ Whatever `NODE_ENV` says, the API refuses to start, and says why, if:
 - `AXYON_DEPLOYMENT` is missing, blank or neither `private` nor `open`; `private` lacks `AXYON_OWNER_EMAIL` or `AXYON_ALLOWED_EMAIL_DOMAINS`; either is blank or can't be read; or the owner's domain isn't one of the allowed ones. Nothing falls back to open sign-up.
 - `AXYON_ONLINE_PAYMENTS` is anything other than `on`, `off` or unset (unset is off).
 - `AXYON_WORKER` is anything other than `on`, `off` or unset (unset is on).
+- `AXYON_PORTAL` is anything other than `on`, `off` or unset (unset is off).
 - `AXYON_DB_CONNECTIONS` is anything other than a whole number from 2 to 50, or unset (unset is 10).
 - `AXYON_PASSWORD_THREADS` is anything other than a whole number from 1 to 8, or unset (unset is 2).
 - its settings disagree with the database's own record (written by the set-up command in step 12): the database belongs to a private deployment and the settings don't say private, or name another owner; or the settings say private and the database holds a company the set-up command didn't make; or the database can't be read, or lacks migration 0010.
@@ -517,6 +522,8 @@ Unless `NODE_ENV` is `development` or `test` (a typo, "staging" or no `NODE_ENV`
 - the database login is a superuser; has `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`; inherits the five roles' rights (isn't `NOINHERIT`); is missing one of them; can switch to any other role (the owner, an administrator, `pg_read_all_data`…); owns the database, the schema, a table or a function; holds rights of its own; or may create objects in the schema; or if any of the five roles can log in or has been given more than it should;
 - anything in the schema belongs to a role other than one ordinary owner (for example a table made by hand as `postgres`, whose functions would get round row-level security);
 - the database login, or any of the five roles it switches to, may create temporary tables in the database (PostgreSQL gives that right to everyone by default, and `deploy/postgres/bootstrap.sql` takes it away with `REVOKE ALL ON DATABASE … FROM PUBLIC`). A database made by `bootstrap.sql` passes. On a managed database, or where someone has since granted rights on the database, the message names the roles and the statement to run as the administrator; then start the API again;
+- anything that keeps the client portal apart is not as the migration `portal_identity` leaves it, whether the portal is on or off: `axyon_portal` holds a right on a table; `axyon_portal_reader` holds one on a whole table, owns anything but the functions named `portal_…`, or can be reached by another login; a function that runs with its owner's rights can be called by everybody; a table the portal reads lacks its row policy. Each message names the role, table or function (`packages/api/src/portal-checks.ts`);
+- `AXYON_PORTAL=on` and `AXYON_PORTAL_DATABASE_URL` is missing, has no password, or connects as anyone but `axyon_portal_api`;
 - the schema has migrations pending, or an applied migration has changed since.
 
 A schema *newer* than the build (after a rollback) is allowed, with a note in the log.
@@ -567,6 +574,8 @@ sudo journalctl -k --since -7d | grep -i "out of memory"     # nothing
 
 **To change one**: work the sum through again first. `AXYON_DB_CONNECTIONS` and `AXYON_POSTGRES_MEMORY` go together (50 MB for each connection). So do `AXYON_PASSWORD_THREADS` and `AXYON_API_MEMORY` (140 MB for each thread). A `_HEAP_MB` is only JavaScript's share: raise the container's ceiling by as much. The API works the postgres and api sums through at every start and logs a `MEMORY WARNING` when they don't fit. Then `dc up -d`; changing `postgres` restarts the database, a few seconds' pause.
 
+**The client portal** (`AXYON_PORTAL`, off) opens four connections of its own, another 200 MB in `postgres`: 1,184 in all, over its ceiling. Before switching it on, set `AXYON_POSTGRES_MEMORY=1280m`. Every ceiling reached is then 2,880 + 350 = 3,230, and with a build of new packages 5,230, still inside memory and swap.
+
 Ten connections serve far more than ten people: each is held for one request's few milliseconds. When all are busy, a request waits up to 10 seconds, then fails with an error that is logged.
 
 **Password checks** (`AXYON_PASSWORD_THREADS`, two): each takes about 0.3 seconds of a processor. They have threads of their own, so nothing else waits behind them. Four for each thread may be running or waiting, eight in all, which clears in two to three seconds; anyone after that is told to wait a few seconds and try again. One address may have two of them (an IPv6 /56 counts as one), and two of the eight are kept for signed-in people and for networks someone has been signed in from in the last 30 days, since the API last started. (On an open deployment, only people whose company has been here a week count, so a stranger can't sign up and take them.) Nobody waits more than ten seconds: a check with no answer by then is given up, its thread is replaced, and the person is told to try again. If they keep being told so, see [Sign-in is being flooded](#sign-in-is-being-flooded). On a server with more processors, raise the number to match them, with the memory.
@@ -597,6 +606,19 @@ dc exec postgres psql -U postgres -d axyon -c '\drg axyon_api'    # axyon_worker
 
 It prints "has no password yet" for the two logins: that is the file saying it set none, not that they have none. On a managed Postgres, run the file as in [A managed Postgres instead](#a-managed-postgres-instead), step 2, without the `\password` lines.
 
+**The first update that brings the migration `portal_identity` (the client portal's roles).** The same, with both files, and a password for the new login. The portal itself stays off (`AXYON_PORTAL`).
+
+```bash
+sudo grep -q '^AXYON_PORTAL_DB_PASSWORD=' deploy/.env || echo 'AXYON_PORTAL_DB_PASSWORD=' | sudo tee -a deploy/.env >/dev/null
+for f in 10-axyon-bootstrap.sql 20-axyon-restore-role.sql; do
+  dc exec -T postgres env -u AXYON_OWNER_DB_PASSWORD -u AXYON_API_DB_PASSWORD -u AXYON_PORTAL_DB_PASSWORD \
+    psql -U postgres -d axyon -f /docker-entrypoint-initdb.d/$f
+done
+sudo deploy/rotate-db-password.sh axyon_portal_api       # makes its password, in Postgres and in .env together
+```
+
+Without the second file a later **restore** would leave the portal's functions open to everybody: PostgreSQL only warns. `restore.sh` checks for it and fails.
+
 The API and web server are replaced one after the other: expect a few seconds of errors during the switch. Rebuild with `--pull` at least monthly even without code changes, and merge Dependabot's base-image updates, to pick up security fixes.
 
 A change to `deploy/caddy/Caddyfile` takes effect with `dc restart edge` (the edge has no admin endpoint to reload through).
@@ -612,6 +634,14 @@ dc up -d
 ```
 
 The older build sees migrations it doesn't know, logs a note and runs anyway. That is safe **only because migrations are written to keep the previous version working**: they add tables, columns and functions; they don't rename or drop what the previous version uses (that waits for a later release). If a release ever breaks that rule, rolling back means restoring the backup taken just before the update, losing everything since: say so in the release notes before deploying it.
+
+**Going back to a version from before the migration `portal_identity`** needs one step first. That version refuses to start on a database with a role or an owner it doesn't know:
+
+```bash
+dc exec -T postgres psql -U postgres -d axyon < deploy/postgres/portal-off.sql     # from the newer version's files
+```
+
+It closes every function of the client portal and hands them to `axyon_owner`; no row is touched. To go forward again: `bootstrap.sql` as in [Updating](#updating), then `portal-on.sql` the same way as `portal-off.sql`, then `rotate-db-password.sh axyon_portal_api`, then the newer version. To stop the portal in a hurry without going back, `AXYON_PORTAL=off` and `dc up -d api` is enough.
 
 Keep the last three versions' images; remove older ones with `sudo docker image rm axyon-api:<tag> axyon-web:<tag>`.
 
@@ -702,7 +732,7 @@ docker compose -f deploy/docker-compose.yml up -d postgres
 deploy/restore.sh --signer /path/to/axyon-backup-signing.pub --identity /path/to/axyon-backup.key axyon-<timestamp>.dump.age
 ```
 
-`restore.sh` first checks the manifest's **signature** against the offline public key and the file's size and **SHA-256** against the manifest, and refuses before decrypting anything if either fails. Then it decrypts and restores into a new database `axyon_restore_check` in one transaction, **as `axyon_restore`, not as a superuser**, and checks the copy as that role: the migrations and the tables with forced row-level security match the manifest, everything belongs to `axyon_owner`, and **every journal entry balances**. It never writes over a database that has tables in it.
+`restore.sh` first checks the manifest's **signature** against the offline public key and the file's size and **SHA-256** against the manifest, and refuses before decrypting anything if either fails. Then it decrypts and restores into a new database `axyon_restore_check` in one transaction, **as `axyon_restore`, not as a superuser**, and checks the copy as that role: the migrations and the tables with forced row-level security match the manifest, everything belongs to `axyon_owner` (the client portal's functions to `axyon_portal_reader`, closed to everybody else), and **every journal entry balances**. It never writes over a database that has tables in it.
 
 Write the result in the drill log (date, backup file, how long the restore took, the counts, who did it, pass or fail). Then remove everything:
 
@@ -914,11 +944,12 @@ Tick each item, with the date and who checked it.
 | --- | --- | --- |
 | `AXYON_DOMAIN` | `.env` | `axyon.radd.co.ke`. Sets the certificate and `AXYON_PUBLIC_URL`. |
 | `AXYON_VERSION` | `.env` | Image tag: the git commit deployed. |
-| `POSTGRES_PASSWORD`, `AXYON_OWNER_DB_PASSWORD`, `AXYON_API_DB_PASSWORD` | `.env` | Made by `gen-secrets.sh`; changed by `rotate-db-password.sh`. |
+| `POSTGRES_PASSWORD`, `AXYON_OWNER_DB_PASSWORD`, `AXYON_API_DB_PASSWORD`, `AXYON_PORTAL_DB_PASSWORD` | `.env` | Made by `gen-secrets.sh`; changed by `rotate-db-password.sh`. |
 | `AXYON_SECRET_KEY` | `.env` | Made by `gen-secrets.sh`. Irreplaceable: keep offline too. |
 | `AXYON_DEPLOYMENT` | `.env` | `private`: this stack is a private deployment. The API does not start without it. |
 | `AXYON_ONLINE_PAYMENTS` | `.env` | `off` (the default, and Gate 1's setting): clients pay by the details on their invoice and payments are recorded in Money in; the public pay routes and both webhooks are not served, and no provider keys can be saved. `on` only for the online-payments phase. Anything else stops the API. |
 | `AXYON_WORKER` | `.env` (optional) | Unset or `on`: this API process runs the background worker, which makes repeating invoice drafts on their dates, re-checks open online payments every 5 minutes (it asks no provider anything while `AXYON_ONLINE_PAYMENTS` is off), sends invoices and credit notes to eTIMS every minute for companies that have turned it on, watches the help desk's targets every 5 minutes, and notes when a month of depreciation is ready (it never posts one). `off`: it runs no background jobs, so run at least one API process with it on; while it is off everywhere, documents reach eTIMS only when someone presses Send now, and nobody is told that a help desk target is near or missed. With several API processes the database lets one run a job at a time, so leaving it on everywhere is safe. |
+| `AXYON_PORTAL` | `.env` | `off` (the default): none of the client portal's pages or routes is served. `on` only once both of its parts are in, reviewed, and Ian has said so; it needs `AXYON_PORTAL_DB_PASSWORD`, and more [memory](#memory). Anything else stops the API. |
 | `AXYON_DB_CONNECTIONS` | `.env` (optional) | Database connections the API opens at most, 2 to 50. Unset: 10. Anything else stops the API. See [Memory](#memory). |
 | `AXYON_PASSWORD_THREADS` | `.env` (optional) | Password checks that run at once, 1 to 8, 140 MB each. Unset: 2. Anything else stops the API. See [Memory](#memory). |
 | `AXYON_POSTGRES_MEMORY`, `AXYON_API_MEMORY`, `AXYON_WEB_MEMORY` | `.env` (optional) | Each container's ceiling. Unset: `1024m`, `896m`, `512m`. See [Memory](#memory). |
@@ -929,7 +960,7 @@ Tick each item, with the date and who checked it.
 | `BACKUP_SIGNING_KEY` | `.env` | Default `/etc/axyon/backup-signing.key`. Never inside `BACKUP_DIR`. |
 | `BACKUP_DIR`, `BACKUP_KEEP_DAILY`, `BACKUP_KEEP_WEEKLY`, `BACKUP_KEEP_MANUAL`, `BACKUP_AFTER_HOOK`, `BACKUP_PING_URL` | `.env` | See `deploy/backup.sh`. |
 | `ALERT_WEBHOOK_URL`, `ALERT_COMMAND` | `.env` | See `deploy/alert.sh`. |
-| `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `AXYON_PUBLIC_URL`, `AXYON_TRUST_PROXY`, `NODE_ENV` | compose file | Built from the values above. |
+| `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `AXYON_PORTAL_DATABASE_URL`, `AXYON_PUBLIC_URL`, `AXYON_TRUST_PROXY`, `NODE_ENV` | compose file | Built from the values above. |
 | `AXYON_TRUST_PROXY_ACKNOWLEDGED` | not set | Only `yes` accepts a trust setting that lets a client choose its address. Don't. |
 | `AXYON_API_URL` | build argument | `http://api:8080`. Next.js fixes it into the web image when it is built. |
 | `MIGRATION_LOCK_TIMEOUT_MS` | migrate job | Default 30000. |

@@ -70,7 +70,7 @@ export function pgDatabase(pool: pg.Pool): Database {
 //
 // Apart from Database on purpose: nothing written for staff can ask for the portal's role, and nothing
 // written for the portal can ask for another. No company and no person is given: the functions find
-// them from the session (migration 0074).
+// them from the session (migration portal_identity).
 
 export interface PortalDatabase {
   run<T>(fn: (sql: Sql) => Promise<T>): Promise<T>;

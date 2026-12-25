@@ -29,7 +29,7 @@
 --                taking and recording an email it sends (0031), which SQL run as axyon_app can't
 --                do). A database made before 0027 gets it by running this
 --                file again, before that migration (docs/DEPLOY.md, Updating).
---   axyon_portal NOLOGIN (migration 0074). What a client signed in to the portal acts as: it may call
+--   axyon_portal NOLOGIN (migration portal_identity). What a client signed in to the portal acts as: it may call
 --                the portal's functions and holds no right on any table. Only axyon_portal_api may
 --                switch to it, never axyon_api.
 --   axyon_portal_reader
@@ -37,7 +37,7 @@
 --                axyon_owner's: it may read named columns of named tables, under row-level security,
 --                and nothing else. Only axyon_owner may become it (to create those functions). No
 --                other login may, and the API refuses to start if one can.
---                A database made before 0074 gets both, and the login below, by running this file
+--                A database made before that migration gets both, and the login below, by running this file
 --                again, before that migration.
 --   axyon_portal_api
 --                LOGIN NOINHERIT, a member of axyon_portal alone: the portal's own connections

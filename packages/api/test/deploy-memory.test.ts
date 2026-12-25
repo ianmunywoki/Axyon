@@ -72,6 +72,12 @@ describe('settings that must move together (review of 2529817, L3)', () => {
   it('warns when more connections, threads or JavaScript memory are asked for than a ceiling carries', () => {
     expect(memoryWarnings({ ...asDeployed, AXYON_DB_CONNECTIONS: '50' }, CEILINGS.api)).toEqual([expect.stringContaining('50 connections can need 2984')]);
     expect(memoryWarnings({ ...asDeployed, AXYON_DB_CONNECTIONS: '50', AXYON_POSTGRES_MEMORY: '3g' }, CEILINGS.api)).toEqual([]);
+    // The client portal's own four connections: the guide says to raise the ceiling before it goes on.
+    expect(memoryWarnings({ ...asDeployed, AXYON_PORTAL: 'on' }, CEILINGS.api)).toEqual([expect.stringContaining('14 connections can need 1184')]);
+    expect(memoryWarnings({ ...asDeployed, AXYON_PORTAL: 'on', AXYON_POSTGRES_MEMORY: '1280m' }, CEILINGS.api)).toEqual([]);
+    expect(guide).toContain('AXYON_POSTGRES_MEMORY=1280m');
+    expect(setting('AXYON_PORTAL')).toBe('off');
+    expect(fallbacks('AXYON_PORTAL')).toEqual(['off']);
     expect(memoryWarnings({ ...asDeployed, AXYON_PASSWORD_THREADS: '4' }, CEILINGS.api)).toEqual([expect.stringContaining('its settings can need 1125')]);
     expect(memoryWarnings({ ...asDeployed, NODE_OPTIONS: '--max-old-space-size=900' }, CEILINGS.api)).toHaveLength(1);
   });

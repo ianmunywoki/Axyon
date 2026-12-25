@@ -50,7 +50,7 @@ describe.skipIf(!RACE_PG_URL)('the client portal’s roles, on PostgreSQL', () =
       const read = (s: string) => db.run(async (sql) => (await sql.query<{ v: string }>(`select portal_all_invoices($1::bytea) as v`, [Buffer.from(s, 'hex')])).rows.map((r) => r.v));
       expect(await read(SESSION.one)).toEqual([id(kinds.invoice, '1')]);
       expect(await me()).toBe(before);
-      await expect(read(SESSION.ended)).rejects.toMatchObject({ code: 'P0074' });
+      await expect(read(SESSION.ended)).rejects.toMatchObject({ code: 'PTL01' });
       expect(await me()).toBe(before);
       expect(await read(SESSION.two)).toEqual([id(kinds.invoice, '2')]);
       await expect(db.run((sql) => sql.query('set local role axyon_app'))).rejects.toMatchObject({ code: '42501' });

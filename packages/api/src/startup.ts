@@ -524,7 +524,7 @@ export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
   // by a superuser or a BYPASSRLS role (a hand-run psql -f, a restore with --no-owner) would get round
   // row-level security, whoever calls it.
   // One exception: the client portal's functions belong to a role of their own, so that they run with
-  // less than the owner's rights (migration 0074). What it may own is portalProblems()'s to check.
+  // less than the owner's rights (migration portal_identity). What it may own is portalProblems()'s to check.
   const owners = (await sql.query<{ rolname: string; rolsuper: boolean; rolbypassrls: boolean; what: string }>(
     `select r.rolname, r.rolsuper, r.rolbypassrls, string_agg(distinct o.what, ', ' order by o.what) as what
        from (select c.relowner as owner, 'tables' as what

@@ -1,4 +1,4 @@
--- Axyon: take the client portal's roles out of use, so that a version from before migration 0074 can run
+-- Axyon: take the client portal's roles out of use, so that a version from before the migration portal_identity can run
 -- (docs/DEPLOY.md, "Rolling back"). Run by a superuser, before the older version starts:
 --
 --   dc exec -T postgres psql -U postgres -d axyon < deploy/postgres/portal-off.sql
