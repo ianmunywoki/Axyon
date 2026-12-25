@@ -22,15 +22,24 @@ export interface PortalFunctions {
   calls: readonly string[];
   /** Every function that runs with the schema owner's rights and that the reader may call. Each one needs a review of its own. */
   helpers: readonly string[];
+  /** Every trigger that runs with the schema owner's rights on a table the reader may write, as `table: name()`: a client's request could set it off. */
+  triggers: readonly string[];
 }
-/** As this build has them. Step 1 of PT-1 has none. */
-export const PORTAL_FUNCTIONS: PortalFunctions = { calls: [], helpers: [] };
+/** As this build has them. Nothing calls the portal yet: its functions come with signing in. */
+export const PORTAL_FUNCTIONS: PortalFunctions = {
+  calls: [],
+  helpers: [],
+  // Each acts on the row's own person and company, and only where staff switch something off.
+  triggers: ['portal_access: end_shut_access()', 'portal_users: end_disabled_person()'],
+};
 
 /** These decide what a client sees of a document, for a link and in the portal: with the caller's rights, always. */
 export const CALLERS_RIGHTS = ['document_for_client', 'etims_public', 'public_lines'] as const;
 
-/** A table may have, beside its two, one more policy for the reader: said here by name. */
+/** A table may have, beside its two, one more policy for the reader: said here by name, and then it must be there. */
 export const EXTRA_POLICIES: Readonly<Record<string, string>> = {
+  // A new session is only ever for whoever has just proved who they are (Fable's F1 of step 1).
+  portal_sessions: 'portal_made restrictive INSERT',
   // A wrong code is counted by an UPDATE that can read nothing (M2).
   portal_sign_in_tokens: 'portal_try permissive UPDATE',
 };
@@ -38,9 +47,19 @@ export const EXTRA_POLICIES: Readonly<Record<string, string>> = {
 /** Read before anyone is known, for the front page, and it holds nothing of a client: a company's own switches. */
 const WITHOUT_SESSION = 'portal_settings';
 
-/** Text turned into SQL, or a change of role, in a function's body. */
-const BUILDS_SQL = /\bexecute\b|\bformat\s*\(|\bset\s+(local\s+|session\s+)*(role|session)\b|set_config\s*\(\s*'(role|session_authorization)'/i;
-const bare = (src: string) => src.replace(/--.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+/**
+ * Words that build SQL from text, or change what is there. The reader owns its functions, so inside one it
+ * could grant or alter them. Read in the source as it stands, comments and strings too: a comment taken out
+ * first can hide what follows it. A comment that needs one of these words says it another way.
+ */
+const CHANGES_SQL = new RegExp([
+  String.raw`\b(execute|grant|revoke|alter|create|drop|truncate|reassign|call|copy|listen|notify|load|prepare|deallocate|import|security|refresh)\b`,
+  String.raw`\bcomment\s+on\b`, String.raw`\bdo\b(?!\s+(nothing|update)\b)`, String.raw`\bformat\s*\(`, String.raw`\bset\s+(local\s+|session\s+)*(role|session)\b`,
+  // Functions that run a text they are given.
+  String.raw`\w*_to_xml\w*`, String.raw`\bts_(stat|rewrite)\b`, String.raw`\bdblink\w*`,
+  // A setting is one of our own, by its name.
+  String.raw`\bset_config\b(?!\s*\(\s*'app\.)`,
+].join('|'), 'i');
 
 const RELATIONS = `c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f')`;
 
@@ -99,6 +118,11 @@ export async function portalProblems(sql: Queryable, expected: PortalFunctions =
   }
   const [create] = await q<{ c: boolean }>(`select has_schema_privilege($1, 'public', 'CREATE') as c`, [READER_ROLE]);
   if (create!.c) problems.push(`${READER_ROLE} may create objects in the public schema: REVOKE CREATE ON SCHEMA public FROM ${READER_ROLE};`);
+  for (const n of await q<{ role: string; n: string }>(
+    `select r.role, n.nspname as n from pg_namespace n cross join unnest($1::text[]) as r(role)
+      where n.nspname not in ('public', 'pg_catalog', 'information_schema') and has_schema_privilege(r.role, n.oid, 'USAGE, CREATE') order by 1, 2`, [[PORTAL_ROLE, READER_ROLE]])) {
+    problems.push(`${n.role} may use the schema ${n.n}, whose tables nobody has decided about: REVOKE ALL ON SCHEMA ${n.n} FROM ${n.role}, PUBLIC;`);
+  }
   for (const o of await q<{ what: string }>(
     `select distinct 'the table or view ' || c.relname as what from pg_class c where c.relowner = (select oid from pg_roles where rolname = $1)
       union all select 'the schema ' || nspname from pg_namespace where nspowner = (select oid from pg_roles where rolname = $1)
@@ -107,10 +131,10 @@ export async function portalProblems(sql: Queryable, expected: PortalFunctions =
   }
 
   // ---------------------------------------------------------------- functions
-  const fns = await q<{ f: string; name: string; owner: string; schema_owner: string; definer: boolean; path: boolean; everyone: boolean; portal: boolean; reader: boolean; others: string[]; src: string; atomic: boolean; lang: string }>(
+  const fns = await q<{ f: string; name: string; owner: string; schema_owner: string; definer: boolean; path: boolean; settings: number; everyone: boolean; portal: boolean; reader: boolean; others: string[]; src: string; atomic: boolean; lang: string }>(
     `select p.proname || '(' || oidvectortypes(p.proargtypes) || ')' as f, p.proname as name, o.rolname as owner,
             (select pg_get_userbyid(c.relowner) from pg_class c where c.oid = 'public.companies'::regclass) as schema_owner,
-            p.prosecdef as definer, coalesce(p.proconfig @> array['search_path=public, pg_temp'], false) as path,
+            p.prosecdef as definer, coalesce(p.proconfig @> array['search_path=public, pg_temp'], false) as path, coalesce(cardinality(p.proconfig), 0) as settings,
             exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0 and a.privilege_type = 'EXECUTE') as everyone,
             has_function_privilege($1, p.oid, 'EXECUTE') as portal, has_function_privilege($2, p.oid, 'EXECUTE') as reader,
             array(select r.rolname::text from aclexplode(p.proacl) a join pg_roles r on r.oid = a.grantee where a.privilege_type = 'EXECUTE' and r.oid <> p.proowner and r.rolname <> $1 order by 1) as others,
@@ -120,10 +144,10 @@ export async function portalProblems(sql: Queryable, expected: PortalFunctions =
     const readers = f.owner === READER_ROLE;
     if (f.name.startsWith('portal_') !== readers) problems.push(readers ? `${READER_ROLE} owns ${f.f}, whose name does not begin with portal_.` : `${f.f} belongs to ${f.owner}. Every function named portal_… belongs to ${READER_ROLE}.`);
     if (readers) {
-      if (!f.path) problems.push(`${f.f} must have its search_path set to public, pg_temp.`);
+      if (!f.path || f.settings !== 1) problems.push(`${f.f} must have its search_path set to public, pg_temp, and no other setting.`);
       if (f.everyone || f.others.length) problems.push(`${f.f} may be called by ${[...(f.everyone ? ['everybody'] : []), ...f.others].join(', ')}. Only ${PORTAL_ROLE} may call the portal's functions. (Revoke it as ${READER_ROLE}: as the schema's owner PostgreSQL only warns.)`);
       if (f.definer !== f.portal) problems.push(f.definer ? `${f.f} runs with the reader's rights and ${PORTAL_ROLE} may not call it.` : `${f.f} runs with the caller's rights and ${PORTAL_ROLE} may call it.`);
-      if (f.atomic || !['sql', 'plpgsql'].includes(f.lang) || BUILDS_SQL.test(bare(f.src))) problems.push(`${f.f} builds SQL from text, changes role, or can't be read here. The reader owns its functions, so it could open them to everybody.`);
+      if (f.atomic || !['sql', 'plpgsql'].includes(f.lang) || CHANGES_SQL.test(f.src)) problems.push(`${f.f} builds SQL from text, changes what is there, changes role, or can't be read here. The reader owns its functions, so it could open them to everybody.`);
       if (f.portal && !expected.calls.includes(f.f)) problems.push(`A client's session may call ${f.f}, which this build does not know.`);
     } else if (f.definer) {
       if (f.portal) problems.push(`${f.f} runs with ${f.owner}'s rights and a client's session may call it: REVOKE EXECUTE ON FUNCTION ${f.f} FROM PUBLIC, ${PORTAL_ROLE};`);
@@ -134,6 +158,13 @@ export async function portalProblems(sql: Queryable, expected: PortalFunctions =
   }
   for (const f of expected.calls) if (!fns.some((x) => x.f === f && x.portal && x.owner === READER_ROLE)) problems.push(`A client's session can't call ${f}, which this build needs.`);
   for (const f of expected.helpers) if (!fns.some((x) => x.f === f && x.name.startsWith('for_portal_') && x.owner === x.schema_owner)) problems.push(`${f} must be there, belong to the schema's owner, and be named for_portal_….`);
+
+  // A trigger with its owner's rights, on a table the reader may write, acts for whoever sent the request.
+  const set = (await q<{ f: string }>(
+    `select distinct c.relname || ': ' || p.proname || '()' as f from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_proc p on p.oid = t.tgfoid
+      where not t.tgisinternal and p.prosecdef and c.relnamespace = 'public'::regnamespace and has_any_column_privilege($1, c.oid, 'INSERT, UPDATE') order by 1`, [READER_ROLE])).map((r) => r.f);
+  for (const f of set) if (!expected.triggers.includes(f)) problems.push(`The trigger ${f} runs with its owner's rights on a table the portal's functions may write. This build does not know it.`);
+  for (const f of expected.triggers) if (!set.includes(f)) problems.push(`The trigger ${f} is not there, and this build needs it.`);
 
   // ---------------------------------------------------------------- rows
   const open = await q<{ t: string; view: boolean; held: boolean }>(
@@ -149,11 +180,14 @@ export async function portalProblems(sql: Queryable, expected: PortalFunctions =
     if (t.view) { problems.push(`${READER_ROLE} may read ${t.t}, a view: it would show what its owner may see.`); continue; }
     if (!t.held) problems.push(`${t.t} is open to the portal's functions, and row-level security isn't on and forced there.`);
     const on = policies.filter((p) => p.t === t.t);
-    const scope = on.filter((p) => !p.permissive);
+    const said = (p: { name: string; permissive: boolean; command: string }) => `${p.name} ${p.permissive ? 'permissive' : 'restrictive'} ${p.command}`;
+    const extra = on.find((p) => said(p) === EXTRA_POLICIES[t.t]);
+    if (EXTRA_POLICIES[t.t] && (!extra?.mine || !/portal_/.test(extra.checks ?? ''))) problems.push(`${t.t} needs its policy ${EXTRA_POLICIES[t.t]}, asking whose it is.`);
+    const scope = on.filter((p) => !p.permissive && p !== extra);
     const s = scope[0];
     if (scope.length !== 1 || s!.name !== 'portal_scope' || s!.command !== 'ALL' || !s!.mine || !s!.using || !s!.checks) problems.push(`${t.t} needs exactly one restrictive policy for the portal: portal_scope, for all commands, with a check.`);
     for (const e of [s?.using, s?.checks]) if (e && t.t !== WITHOUT_SESSION && !/portal_/.test(e)) problems.push(`portal_scope on ${t.t} doesn't ask whose session it is: ${e.slice(0, 80)}`);
-    const lets = on.filter((p) => p.permissive && `${p.name} permissive ${p.command}` !== EXTRA_POLICIES[t.t]);
+    const lets = on.filter((p) => p.permissive && p !== extra);
     if (lets.length !== 1 || !['company_isolation', 'portal_read'].includes(lets[0]!.name)) problems.push(`${t.t} needs exactly one policy that lets the portal's functions in (company_isolation or portal_read). It has ${lets.map((p) => p.name).join(', ') || 'none'}.`);
     for (const p of on) if (p.definers.length) problems.push(`Policy ${p.name} on ${t.t} asks ${p.definers.join(', ')}, which runs with its owner's rights.`);
   }

@@ -35,6 +35,11 @@ const MESSAGE_KINDS = {
     body: (g) => [`${g.p('inviter')} at ${g.company} has invited you to their client portal, where you can see your documents and messages with them.`, 'Open this link to start:', g.link,
       `It works once, for ${g.n('days')} days. If you weren’t expecting it, ignore this message.`],
   },
+  // Written by the database itself (shut_access_of_contact), to the address the person had: a test holds the words to these.
+  portal_closed: {
+    subject: (g) => `Your access to ${g.company}’s client portal has ended`,
+    body: (g) => [`Your access to ${g.company}’s client portal for ${g.p('client')} has ended, because ${g.p('because')}.`, `Not expected? Contact ${g.p('contact')}.`],
+  },
   signing_request: {
     subject: (g) => `${g.company} asks you to sign: ${g.p('document')}`,
     body: (g) => [`${g.p('sender')} at ${g.company} asks you to read and sign “${g.p('document')}”.`, g.opt('note', 2000), 'Read it here:', g.link, 'The link is yours alone. Please don’t forward it.'],
@@ -71,7 +76,7 @@ export const isMessageKind = (k: unknown): k is MessageKind => typeof k === 'str
 
 /** What the owner's log calls each kind. */
 export const KIND_WORDS: Record<MessageKind, string> = {
-  mail_test: 'Test message', portal_sign_in: 'Portal sign-in link', portal_invite: 'Portal invitation', signing_request: 'Request to sign',
+  mail_test: 'Test message', portal_sign_in: 'Portal sign-in link', portal_invite: 'Portal invitation', portal_closed: 'Portal access ended', signing_request: 'Request to sign',
   signing_reminder: 'Reminder to sign', signing_done: 'Signed by everyone', ticket_received: 'Ticket received', ticket_reply: 'Ticket reply',
   ticket_rating: 'How did we do?', statement: 'Statement',
 };

@@ -17,7 +17,9 @@ export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals'
   // The help desk: clients' requests (migration 0044).
   'desk',
   // Documents: the company library, every file one can see, and how long files are kept (migration 0050).
-  'documents'] as const;
+  'documents',
+  // The client portal: who at a client may sign in, and what they see (migration portal_identity).
+  'portal'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -68,6 +70,8 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       // The asset register: capitalising, depreciation and asking to dispose. Approving a disposal stays with the owner.
       ['assets', 'view'], ['assets', 'create'], ['assets', 'edit'],
       ['documents', 'view'], ['documents', 'create'],
+      // Who at a client may sign in to the portal. Letting them in stays with the owner.
+      ['portal', 'view'],
       // Pay runs, payslips and salaries, to check the payroll journals and file the returns (Ian, 23 Dec
       // 2026, AP-017: given back, view only). Not hr: the Accountant reads pay runs, never people's
       // records. Not the export of the PAYE, SHIF and NSSF files, which stays with the owner.
@@ -79,7 +83,7 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
   // take a payment and write the invoice off.
   {
     name: 'Billing',
-    grants: [['invoices', 'view'], ['invoices', 'create'], ['clients', 'view'], ['clients', 'create'], ['payments', 'view'], ['projects', 'view'], ['documents', 'view'], ['documents', 'create']],
+    grants: [['invoices', 'view'], ['invoices', 'create'], ['clients', 'view'], ['clients', 'create'], ['payments', 'view'], ['projects', 'view'], ['documents', 'view'], ['documents', 'create'], ['portal', 'view']],
   },
   // Supplier bills only (accounts payable): record bills and add suppliers. Paying stays with the owner.
   // Raises purchase orders and sees stock levels to know what to order; approving orders stays with the owner.
@@ -97,7 +101,7 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
     grants: [['projects', 'view'], ['projects', 'create'], ['projects', 'edit'], ['clients', 'view'], ['crm', 'view'], ['desk', 'view'], ['documents', 'view'], ['documents', 'create']],
   },
   // Answers clients' requests: raises, assigns, replies and closes them, and sees whose they are. No money.
-  { name: 'Support agent', grants: [['desk', 'view'], ['desk', 'create'], ['desk', 'edit'], ['clients', 'view'], ['documents', 'view'], ['documents', 'create']] },
+  { name: 'Support agent', grants: [['desk', 'view'], ['desk', 'create'], ['desk', 'edit'], ['clients', 'view'], ['documents', 'view'], ['documents', 'create'], ['portal', 'view']] },
   // Leads, deals and follow-ups, and turning a qualified lead into a client. No invoices, money or books.
   { name: 'Sales', grants: [['crm', 'view'], ['crm', 'create'], ['crm', 'edit'], ['clients', 'view'], ['clients', 'create'], ['documents', 'view'], ['documents', 'create']] },
   // Read-only books for an auditor, adviser or investor. No pipeline, projects, people or pay, and so no
@@ -148,10 +152,12 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   desk: ['view', 'create', 'edit', 'approve', 'admin'],
   // As the design sets them (5.4). `approve` (signing for the company) is checked once DOC-3 is built.
   documents: ['view', 'create', 'edit', 'approve', 'admin'],
+  // Edit: letting a client's people in, and switching them off. Admin: turning the portal on, and its sections.
+  portal: ['view', 'edit', 'admin'],
 };
 
 /** Grants that open nothing without another one, from a different area. The role editor ticks it too. */
-export const GRANT_NEEDS: Record<string, string> = { 'banking:create': 'statements:view', 'banking:edit': 'statements:view', 'payouts:create': 'payments:view' };
+export const GRANT_NEEDS: Record<string, string> = { 'banking:create': 'statements:view', 'banking:edit': 'statements:view', 'payouts:create': 'payments:view', 'portal:edit': 'clients:view' };
 
 /** Held by standard roles but checked nowhere yet. Kept as they are when the owner edits a role. */
 export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'];
@@ -179,6 +185,8 @@ export const DUTY_CONFLICTS: { id: string; needs: string[]; level: 'stopped' | '
   { id: 'publish-own-articles', needs: ['desk:edit', 'desk:approve'], level: 'watch', words: 'Writes help articles and publishes them to clients.' },
   { id: 'approve-own-payouts', needs: ['payouts:create', 'banking:approve'], level: 'stopped', words: 'Records Paystack payouts by hand and approves them. Axyon stops anyone approving their own.' },
   { id: 'prepare-and-sign', needs: ['documents:create', 'documents:approve'], level: 'watch', words: 'Prepares contracts and signs them for the company.' },
+  { id: 'change-and-invite', needs: ['clients:edit', 'portal:edit'], level: 'watch', words: 'Can change a client’s address and then let it in to the portal. Axyon stops it for 7 days after the change, except for the owner.' },
+  { id: 'open-the-portal', needs: ['portal:edit'], level: 'privileged', words: 'Lets people outside the company see a client’s records.' },
   { id: 'manage-people', needs: ['users:edit'], level: 'privileged', words: 'Changes who can do what: give it to as few people as possible.' },
   { id: 'invite-people', needs: ['users:create'], level: 'privileged', words: 'Brings new people into the company.' },
   { id: 'company-settings', needs: ['settings:edit'], level: 'privileged', words: 'Changes company details and brings in data, opening balances included.' },

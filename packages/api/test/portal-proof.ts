@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import { applyMigrations, loadMigrations, type MigrationClient } from '../src/migrator.js';
-import { portalProblems, type PortalFunctions } from '../src/portal-checks.js';
+import { PORTAL_FUNCTIONS, portalProblems, type PortalFunctions } from '../src/portal-checks.js';
 import { A, asReader, B, BROWSER, CALL_NAMES, CODE, hash, id, kinds, LINK, READS, SEED, SESSION, SKELETON } from './portal-skeleton.js';
 
 /**
@@ -43,9 +43,18 @@ export const ROLES = `
   grant axyon_portal to axyon_portal_api with inherit false, set true;
   grant axyon_portal_reader to axyon_owner with inherit false, set true;
   alter schema public owner to axyon_owner;
-  revoke create on schema public from public;`;
+  revoke create on schema public from public;
+  do $$ begin
+    if current_database() = 'template1' then
+      -- The embedded database, which can't GRANT on itself: the same rights, written where they are kept.
+      update pg_database set datacl = '{axyon_owner=c/postgres,axyon_api=c/postgres,axyon_portal_api=c/postgres}'::aclitem[] where datname = 'template1';
+    else
+      execute format('revoke all on database %I from public', current_database());
+      execute format('grant connect on database %I to axyon_owner, axyon_api, axyon_portal_api', current_database());
+    end if;
+  end $$;`;
 
-export const expected: PortalFunctions = { calls: CALL_NAMES, helpers: [] };
+export const expected: PortalFunctions = { ...PORTAL_FUNCTIONS, calls: CALL_NAMES };
 
 /** Every migration by the runner, as the schema's own login; then the skeleton and its rows. */
 export async function prepare(p: Proof): Promise<void> {
@@ -118,10 +127,11 @@ export const QUESTIONS: Question[] = [
     for (const t of Object.keys(READS)) expect((await list(p, t, SESSION.unchosen)).length > 0, t).toBe(some.includes(t));
   }],
   ['access switched off, a person disabled, a contact moved, a client put away, the portal off: nothing, at the next statement', async (p) => {
-    for (const change of [`update portal_access set revoked_at = now() where id = '${id(kinds.access, '1')}'`, `update portal_users set status = 'disabled' where id = '${id(kinds.person, '1')}'`,
+    for (const change of [`update portal_access set revoked_at = now(), revoked_why = 'switched_off' where id = '${id(kinds.access, '1')}'`, `update portal_users set status = 'disabled', disabled_at = now() where id = '${id(kinds.person, '1')}'`,
       `update client_contacts set email = 'other@c.example' where id = '${id(kinds.contact, '1')}'`, `update client_contacts set archived_at = now() where id = '${id(kinds.contact, '1')}'`,
       `update clients set archived_at = now() where id = '${id(kinds.client, '1')}'`, `update portal_settings set is_on = false where company_id = '${A}'`,
-      `update portal_access set last_used_at = now() - interval '181 days' where id = '${id(kinds.access, '1')}'`]) {
+      `update portal_access set first_used_at = now() - interval '200 days', last_used_at = now() - interval '181 days' where id = '${id(kinds.access, '1')}'`,
+      `update portal_access set granted_at = now() - interval '181 days' where id = '${id(kinds.access, '1')}'`]) {
       const table = /update (\w+)/.exec(change)![1]!;
       await p.sql.exec(`create table kept as select * from ${table}; begin; set local session_replication_role = replica; ${change}; commit`);
       try {
@@ -153,7 +163,7 @@ export const QUESTIONS: Question[] = [
   }],
   ['a function that forgets to ask whose session it is reads nothing of a client, whatever settings were made up before', async (p) => {
     const forged = `select set_config('app.company_id', '${A}', true), set_config('app.portal_client_id', '${id(kinds.client, '2')}', true), set_config('app.portal_session', '${hash(0xee)}', true), set_config('app.portal_token', '${hash(0xee)}', true),
-      set_config('app.portal_browser', '${BROWSER}', true), set_config('app.portal_code', '${hash(0xee)}', true), set_config('app.user_id', '${id(99, '1')}', true)`;
+      set_config('app.portal_browser', '${BROWSER}', true), set_config('app.portal_code', '${hash(0xee)}', true), set_config('app.portal_new', '${SESSION.two}', true), set_config('app.portal_work', 'on', true), set_config('app.user_id', '${id(99, '1')}', true)`;
     // The front page's own facts, for a company whose portal is on: no more than its front page shows.
     const front = ['companies', 'company_branding', 'portal_settings'];
     for (const t of Object.keys(READS)) {
@@ -164,7 +174,8 @@ export const QUESTIONS: Question[] = [
   }],
   ['every switch that opens a policy for the schema’s owner, turned on, opens nothing here', async (p) => {
     const { rows } = await p.sql.query<{ s: string }>(`select distinct m[1] as s from pg_policy y, regexp_matches(coalesce(pg_get_expr(polqual, polrelid), '') || coalesce(pg_get_expr(polwithcheck, polrelid), ''), 'current_setting\\(''(app\\.[a-z_]+)''', 'g') as m`);
-    const switches = rows.map((r) => r.s).filter((s) => !s.startsWith('app.portal_') && !['app.company_id', 'app.user_id', 'app.token_hash'].includes(s));
+    const switches = rows.map((r) => r.s).filter((s) => !['app.portal_session', 'app.portal_token', 'app.portal_browser', 'app.portal_code', 'app.portal_new', 'app.company_id', 'app.user_id', 'app.token_hash'].includes(s));
+    expect(switches).toContain('app.portal_work');
     expect(switches.length).toBeGreaterThan(5);
     const on = `select ${switches.map((s) => `set_config('${s}', 'on', true)`).join(', ')}, set_config('app.token_hash', '${hash(1)}', true)`;
     for (const [t, ids] of Object.entries(sees('1'))) expect(await list(p, t, SESSION.one, on), t).toEqual(ids);
@@ -244,8 +255,66 @@ export const QUESTIONS: Question[] = [
     await p.sql.exec('begin');
     try {
       await p.sql.exec(`select set_config('app.portal_session', '${SESSION.two}', true); set local role axyon_portal_reader`);
-      await expect(p.sql.query(`update portal_sessions set revoked_at = now() where revoked_at is null`)).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/new row violates row-level security policy/) });
+      await expect(p.sql.query(`update portal_sessions set revoked_at = now(), revoked_why = 'signed_out' where revoked_at is null`)).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/new row violates row-level security policy/) });
     } finally { await p.sql.exec('rollback'); }
+  }],
+  ['a wrong function makes a session for nobody but whoever the spent link is for (Fable’s F1)', async (p) => {
+    const [one, two, three] = [id(kinds.person, '1'), id(kinds.person, '2'), id(kinds.person, '3')];
+    const mine = [id(kinds.access, '1'), id(kinds.client, '1')];
+    const open = async (token: string | null, person: string, access: (string | null)[], company: string, how: string) => {
+      const r = await asClient<{ r: string }>(p, `select portal_wrong_open($1::bytea, $2::bytea, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7) as r`, [token && bytes(token), bytes(hash(0xe1)), person, access[0], access[1], company, how]);
+      return r.code ? `${r.code} ${/row-level security/.test(r.message!)}` : r.rows[0]!.r;
+    };
+    const no = '42501 true';
+    expect(await open(LINK.wrong, two, [null, null], A, 'invite'), 'somebody else').toBe(no);
+    expect(await open(LINK.wrong, two, [id(kinds.access, '2'), id(kinds.client, '2')], A, 'invite'), 'somebody else, and their client').toBe(no);
+    expect(await open(LINK.wrong, three, [null, null], B, 'invite'), 'another company').toBe(no);
+    expect(await open(LINK.wrong, one, [id(kinds.access, '2'), id(kinds.client, '2')], A, 'invite'), 'another client').toBe(no);
+    expect(await open(LINK.wrong, one, mine, A, 'link'), 'proved another way than it was').toBe(no);
+    expect(await open(LINK.wrong, one, mine, A, 'unspent'), 'a link not spent').toBe(no);
+    expect(await open(null, one, mine, A, 'invite'), 'no link at all').toBe(no);
+    expect(await open(LINK.late, one, mine, A, 'invite'), 'a link past its time').toBe(no);
+    const seat = await asClient(p, `select portal_wrong_seat($1::bytea, $2::uuid, $3::uuid)`, [bytes(hash(0xe2)), two, A]);
+    expect(seat, 'under the setting of the session one is in').toMatchObject({ code: '42501' });
+    // The right one is let in: so the lines above mean something. And one link makes one session, however it is asked.
+    expect(await open(LINK.wrong, one, mine, A, 'invite')).toBe('ok');
+    expect(await list(p, 'invoices', hash(0xe1))).toEqual([id(kinds.invoice, '1')]);
+    expect(await open(LINK.wrong, one, mine, A, 'invite')).toBe(no);
+  }],
+  ['choosing another client makes a session for the same person alone, no fresher and no longer (F1)', async (p) => {
+    const [one, two] = [id(kinds.person, '1'), id(kinds.person, '2')];
+    await p.sql.exec(`insert into portal_sessions (company_id, token_hash, portal_user_id, proven_by, proved_at, expires_at) values ('${A}', '\\x${hash(0xe3)}', '${one}', 'link', now() - interval '1 hour', now() + interval '1 hour')`);
+    const change = async (fresh: string, person: string, whose: '1' | '2', o: { company?: string; how?: string; fresh?: boolean; longer?: string } = {}) => {
+      const r = await asClient<{ r: string }>(p, `select portal_change($1::bytea, $2::bytea, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, $9::interval) as r`,
+        [bytes(hash(0xe3)), bytes(fresh), person, id(kinds.access, whose), id(kinds.client, whose), o.company ?? A, o.how ?? null, o.fresh ?? false, o.longer ?? '0']);
+      return r.code ?? r.rows[0]!.r;
+    };
+    const next = hash(0xe4);
+    expect(await change(next, two, '2'), 'somebody else').toBe('42501');
+    expect(await change(next, one, '2'), 'a client of somebody else').toBe('42501');
+    expect(await change(next, one, '1', { company: B }), 'another company').toBe('42501');
+    expect(await change(next, one, '1', { fresh: true }), 'proved afresh').toBe('42501');
+    expect(await change(next, one, '1', { longer: '1 minute' }), 'lasting longer').toBe('42501');
+    expect(await change(next, one, '1', { how: 'code' }), 'proved another way').toBe('42501');
+    expect(await change(next, one, '1')).toBe('ok');
+    expect(await list(p, 'invoices', next)).toEqual([id(kinds.invoice, '1')]);
+    expect(await list(p, 'portal_users', hash(0xe3)), 'the one that was left').toBe('PTL01');
+    // Left, it makes no other.
+    expect(await change(hash(0xe5), one, '1')).toBe('PTL01');
+  }],
+  ['a wrong function adds a code or a browser for nobody but its own person (F1)', async (p) => {
+    const add = async (what: string, whose: string, company = A) => (await asClient(p, `select ${what}($1::bytea, $2::uuid, $3::uuid)`, [bytes(SESSION.two), whose, company])).code ?? 'ok';
+    expect(await add('portal_wrong_add_code', id(kinds.session, '1'))).toBe('42501');
+    expect(await add('portal_wrong_add_code', id(kinds.session, '3'), B)).toBe('42501');
+    expect(await add('portal_wrong_add_code', id(kinds.session, '2'))).toBe('ok');
+    expect(await add('portal_wrong_browser', id(kinds.person, '1'))).toBe('42501');
+    expect(await add('portal_wrong_browser', id(kinds.person, '3'), B)).toBe('42501');
+    expect(await add('portal_wrong_browser', id(kinds.person, '2'))).toBe('ok');
+  }],
+  ['a client’s role makes no temporary table, and nothing else', async (p) => {
+    expect(await asClient(p, 'create temporary table mine (a int)')).toMatchObject({ code: '42501', message: expect.stringMatching(/temporary/) });
+    expect((await asClient(p, 'create table mine (a int)')).code).toBe('42501');
+    expect((await asClient(p, 'create schema mine')).code).toBe('42501');
   }],
   ['a function’s right to be called can be closed only from inside the reader’s role (F3)', async (p) => {
     await p.as('axyon_owner', async () => {
@@ -281,6 +350,18 @@ export const LOOSENED: [string, string, RegExp][] = [
   ['the same for the lines', `alter function public_lines(jsonb) security definer`, /public_lines\(jsonb\) must run with the caller's rights/],
   ['a policy that asks a function with its owner’s rights', `alter function portal_client() security definer`, /asks portal_client, which runs with its owner's rights/],
   ['SQL built from text', `create or replace function portal_front(p_company uuid) returns text language plpgsql security definer set search_path = public, pg_temp as $$ begin execute 'select 1'; return null; end $$`, /portal_front\(uuid\) builds SQL from text/],
+  ['the reader’s own power over its functions, used plainly (F2)', `create or replace function portal_front(p_company uuid) returns text language plpgsql security definer set search_path = public, pg_temp as $$ begin grant all on function portal_front(uuid) to public; return null; end $$`, /portal_front\(uuid\) builds SQL from text, changes what is there/],
+  ['the same, to loosen one', `create or replace function portal_front(p_company uuid) returns text language plpgsql security definer set search_path = public, pg_temp as $$ begin alter function portal_front(uuid) reset search_path; return null; end $$`, /portal_front\(uuid\) builds SQL from text/],
+  ['SQL built from text behind what looks like a comment (F2)', `create or replace function portal_front(p_company uuid) returns text language plpgsql security definer set search_path = public, pg_temp as $$ declare x text; begin x := 'a--b'; execute 'select 1'; return null; end $$`, /portal_front\(uuid\) builds SQL from text/],
+  ['a block of its own', `create or replace function portal_front(p_company uuid) returns text language plpgsql security definer set search_path = public, pg_temp as $$ begin do 'begin end'; return null; end $$`, /portal_front\(uuid\) builds SQL from text/],
+  ['a text handed to a function that runs it', `create or replace function portal_front(p_company uuid) returns text language plpgsql security definer set search_path = public, pg_temp as $$ begin return query_to_xml('select 1', true, true, ''); end $$`, /portal_front\(uuid\) builds SQL from text/],
+  ['a setting that is not one of ours', `create or replace function portal_front(p_company uuid) returns text language plpgsql security definer set search_path = public, pg_temp as $$ begin return set_config('search' || '_path', 'x', true); end $$`, /portal_front\(uuid\) builds SQL from text/],
+  ['a function that sets more than its path', `alter function portal_front(uuid) set work_mem = '1GB'`, /portal_front\(uuid\) must have its search_path set to public, pg_temp, and no other setting/],
+  ['a trigger with its owner’s rights on what a client’s request writes (F3)', `create function quietly() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$ begin return null; end $$; revoke all on function quietly() from public; create trigger more after insert on portal_asks for each row execute function quietly()`, /The trigger portal_asks: quietly\(\) runs with its owner's rights/],
+  ['the trigger that ends sessions taken away', `drop trigger portal_access_off on portal_access`, /The trigger portal_access: end_shut_access\(\) is not there/],
+  ['a session for anybody (F1)', `drop policy portal_made on portal_sessions`, /portal_sessions needs its policy portal_made restrictive INSERT/],
+  ['the same, asking nothing', `drop policy portal_made on portal_sessions; create policy portal_made on portal_sessions as restrictive for insert to axyon_portal_reader with check (true)`, /portal_sessions needs its policy portal_made restrictive INSERT/],
+  ['another schema (L1)', `create schema aside; grant usage on schema aside to public`, /axyon_portal may use the schema aside/],
   ['a function with no path of its own', `alter function portal_front(uuid) reset search_path`, /portal_front\(uuid\) must have its search_path set/],
   ['a portal function for staff', `grant execute on function portal_front(uuid) to axyon_app`, /portal_front\(uuid\) may be called by axyon_app/],
   ['the reader able to make things', `grant create on schema public to axyon_portal_reader`, /may create objects in the public schema/],
