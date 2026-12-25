@@ -329,7 +329,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
  */
 export const ATTENTION_ORDER = [
   'payment_disputed', 'arrivals_to_confirm', 'overdue', 'bills_due', 'requests_late', 'my_tasks', 'crm_followups',
-  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting',
+  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting', 'asset_additions_waiting',
   'orders_to_approve', 'bills_to_match', 'stock_counts_waiting', 'money_in_waiting_approval', 'payouts_to_approve', 'settlement_held', 'payout_unseen', 'money_parked',
   'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'depreciation_ready', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
 ] as const;
