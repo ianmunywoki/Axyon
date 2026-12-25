@@ -3762,6 +3762,7 @@ Waves 2 and 3 design, section 7.1; the plan was read by Fable before any code (n
 
 - `memberships.is_agent` is a copy of `users.is_agent`, kept by the database. Looking it up in `users` made `app_can()` about 70% slower.
 - **Four lists ask `app_can()` once and no longer once a row**: requests, tasks, projects, time. Their words are the same.
+- **The role can be taken out again.** Following DEPLOY.md's own words for that (`drop role`) once made every question about anyone's rights an error, because `app_in_rules_role()` named a role that was gone. It now answers no, and a test takes the role out.
 - Limits, notices and message kinds: wave 3's kinds are not added here. They have been rows since 0031, and each part adds its own.
 
 | Timed on PostgreSQL 16 (medians of three runs, a busy two-processor machine) | Before | After |

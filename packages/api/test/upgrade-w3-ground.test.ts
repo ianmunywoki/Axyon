@@ -94,6 +94,10 @@ it('gives everyone who is there the answers they had', async () => {
   expect(await rows()).toEqual(wereRows);
   expect((await pg.query(`select 1 from memberships where expires_at is not null or is_agent`)).rows).toEqual([]);
   expect((await pg.query(`select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not (relrowsecurity and relforcerowsecurity) and relname in ('memberships', 'users', 'audit_log')`)).rows).toEqual([]);
+
+  // Taken out for good, as docs/DEPLOY.md says: nobody's answers change, and nothing asks for a role that is gone.
+  await pg.exec('drop owned by axyon_rules; drop role axyon_rules');
+  expect(await answers(pg, people)).toEqual(now);
 }, 120_000);
 
 it('stops, changing nothing, when the rules role was not made first, and says what to run', async () => {
