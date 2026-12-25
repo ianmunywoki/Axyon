@@ -71,6 +71,29 @@ type Image = { type: string; data: Uint8Array };
 /** A picture the writer has read. */
 type Opened = { width: number; height: number };
 
+/** Whether a JPEG's own header gives a size and the colours a PDF can hold: grey, three or four. */
+function plainJpeg(buf: Buffer): boolean {
+  if (buf[0] !== 0xff || buf[1] !== 0xd8) return false;
+  for (let i = 2; i + 4 <= buf.length;) {
+    if (buf[i] !== 0xff) return false;
+    const marker = buf[i + 1]!;
+    // Padding, and marks with nothing behind them.
+    if (marker === 0xff) { i += 1; continue; }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+    const len = buf.readUInt16BE(i + 2);
+    if (len < 2 || i + 2 + len > buf.length) return false;
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      if (len < 8) return false;
+      const colours = buf[i + 9]!;
+      return buf[i + 4] === 8 && buf.readUInt16BE(i + 5) > 0 && buf.readUInt16BE(i + 7) > 0 && [1, 3, 4].includes(colours) && len === 8 + 3 * colours;
+    }
+    // The picture itself begins, or it ends, with no size said.
+    if (marker === 0xda || marker === 0xd9) return false;
+    i += 2 + len;
+  }
+  return false;
+}
+
 /**
  * A picture the writer can place, or null. JPEGs and plain PNGs go in as they are, never decoded. A
  * see-through PNG must be unpacked, so first it is unpacked here with a hard stop at the size its own
@@ -79,7 +102,7 @@ type Opened = { width: number; height: number };
 export function placeable(image: Image | null): Buffer | null {
   if (!image) return null;
   const buf = Buffer.from(image.data.buffer, image.data.byteOffset, image.data.byteLength);
-  if (image.type === 'image/jpeg') return buf[0] === 0xff && buf[1] === 0xd8 ? buf : null;
+  if (image.type === 'image/jpeg') return plainJpeg(buf) ? buf : null;
   if (image.type !== 'image/png' || buf.length < 45 || buf.toString('latin1', 12, 16) !== 'IHDR') return null;
   const [w, h, bits, kind, interlaced] = [buf.readUInt32BE(16), buf.readUInt32BE(20), buf[24]!, buf[25]!, buf[28]!];
   const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[kind];

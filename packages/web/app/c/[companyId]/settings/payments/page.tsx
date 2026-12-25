@@ -14,7 +14,7 @@ interface PaymentSettings {
   canEdit: boolean;
   publicUrl?: string;
   reachable?: boolean;
-  paystack: { enabled: boolean; live?: boolean; publicKey?: string | null; secretLast4?: string | null; hasSigningSecret?: boolean; webhookUrl?: string | null };
+  paystack: { enabled: boolean; live?: boolean; publicKey?: string | null; secretLast4?: string | null; hasSigningSecret?: boolean; webhookUrl?: string | null; payoutAccountId?: string | null; payoutAccounts?: { id: string; name: string }[] };
   mpesa: { enabled: boolean; live?: boolean; type?: 'paybill' | 'till'; shortcode?: string | null; till?: string | null; keyLast4?: string | null; hasPasskey?: boolean };
 }
 
@@ -109,12 +109,42 @@ function PaystackCard({ companyId, s, onSaved }: { companyId: string; s: Payment
           </div>
         </div>
       )}
+      {p.secretLast4 && <PayoutAccount companyId={companyId} p={p} onSaved={(payoutAccountId) => onSaved({ ...s, paystack: { ...p, payoutAccountId } })} />}
       <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
         {saved && <span className="small muted row" style={{ gap: 4 }}><Check size={14} aria-hidden /> Saved</span>}
         {p.enabled && <button className="btn btn-ghost" onClick={() => save(false)}>Turn off</button>}
         <button className="btn btn-primary" onClick={() => save(true)}>{p.enabled ? 'Save' : 'Save and turn on'}</button>
       </div>
     </section>
+  );
+}
+
+/** Which of the company's accounts Paystack pays into: saved as it is chosen. Without it no payout can be booked. */
+function PayoutAccount({ companyId, p, onSaved }: { companyId: string; p: PaymentSettings['paystack']; onSaved: (id: string) => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  async function choose(id: string) {
+    if (!id) return;
+    setError(null);
+    setState('saving');
+    try {
+      onSaved((await api<{ id: string }>(`/v1/companies/${companyId}/settings/payments/payout-account`, { method: 'PUT', body: { moneyAccountId: id } })).id);
+      setState('saved');
+    } catch (err) {
+      setState('idle');
+      setError(err instanceof ApiError ? err.message : 'Could not save.');
+    }
+  }
+  return (
+    <div className="field">
+      <label className="label" htmlFor="payout-account">Paystack pays out to</label>
+      <select id="payout-account" className="input" value={p.payoutAccountId ?? ''} disabled={state === 'saving'} aria-describedby="payout-account-hint" onChange={(e) => void choose(e.target.value)}>
+        {!p.payoutAccountId && <option value="">Choose an account</option>}
+        {(p.payoutAccounts ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+      </select>
+      <span className="hint" id="payout-account-hint" aria-live="polite">{state === 'saved' ? 'Saved. ' : ''}The account you gave Paystack for your money. Axyon records each payout there, less Paystack’s fees.</span>
+      <ErrorNote message={error} />
+    </div>
   );
 }
 

@@ -7,7 +7,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { StockTabs } from '@/components/StockTabs';
 import { api, ApiError } from '@/lib/api';
 import { formatDate, todayIso } from '@/lib/money';
-import { ORDER_STATUS, parseQuantity, qty, type ReceivingOrder, type StockLocation } from '@/lib/stock';
+import { ORDER_STATUS, parseQuantity, qty, qtyUnit, type ReceivingOrder, type StockLocation } from '@/lib/stock';
 import { useApi } from '@/lib/useApi';
 import '@/app/stock.css';
 
@@ -108,7 +108,7 @@ function ReceiveForm({ companyId, order, locations, onCancel, onDone }: { compan
           const en = entries[l.line]!;
           return (
             <div className="st-line st-4" key={l.line}>
-              <div><b>{l.description}</b><span className="small muted" style={{ display: 'block' }}>{qty(l.toCome)}{l.unit ? ` ${l.unit}` : ''} still to come of {qty(l.ordered)}</span></div>
+              <div><b>{l.description}</b><span className="small muted" style={{ display: 'block' }}>{qtyUnit(l.toCome, l.unit)} still to come of {qty(l.ordered)}</span></div>
               <label className="field"><span className="label">Arrived</span><input className="input mono num" inputMode="decimal" value={en.quantity} onChange={(e) => set(l.line, { quantity: e.target.value })} placeholder="0" /></label>
               <button type="button" className="btn btn-sm" onClick={() => set(l.line, { quantity: String(l.toCome) })}>All {qty(l.toCome)}</button>
               <span />

@@ -76,6 +76,12 @@ export function canonicalEmail(tenancy: Tenancy, email: unknown): string {
   return tenancy.allowedEmailDomains ? s.replace(/\.+$/, '') : s;
 }
 
+/**
+ * What two addresses are compared by: a dot may end any domain ("a@radd.co.ke." is a@radd.co.ke), so
+ * it never tells two apart. One address is one account (0057, users_one_address). In SQL: rtrim(email, '.').
+ */
+export const emailKey = (canonical: string): string => canonical.replace(/\.+$/, '');
+
 /** "radd.co.ke" or "radd.co.ke or radd.africa", for messages to people already signed in. */
 export function domainList(tenancy: Tenancy): string {
   const d = tenancy.allowedEmailDomains ?? [];

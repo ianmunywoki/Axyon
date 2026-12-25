@@ -133,7 +133,12 @@ describe('the PDF writer', () => {
 
   it('refuses a letterhead it can’t read, leaves out such a logo, and never answers with a fault (review L2)', async () => {
     const cut = png(620, 877, 2, Buffer.alloc((620 * 3 + 1) * 877)).subarray(0, -12);
-    for (const bad of [{ type: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) }, { type: 'image/jpeg', data: Buffer.concat([Buffer.from([0xff, 0xd8]), randomBytes(500)]) }, { type: 'image/png', data: cut }]) {
+    // A size header cut short, no size and five colours, one colour that isn't told, and twelve bits a colour (N3).
+    const sof = (...rest: number[]) => ({ type: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xc0, ...rest, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0, 0xff, 0xd9]) });
+    const three = [1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0];
+    expect(placeable(sof(0, 17, 8, 0, 9, 0, 9, 3, ...three))).not.toBeNull();
+    const cutShort = { type: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0]) };
+    for (const bad of [cutShort, sof(0, 23, 8, 0, 0, 0, 0, 5, ...three, ...three.slice(0, 6)), sof(0, 17, 8, 0, 9, 0, 0, 3, ...three), sof(0, 14, 8, 0, 9, 0, 9, 2, ...three.slice(0, 6)), sof(0, 14, 8, 0, 9, 0, 9, 3, ...three.slice(0, 6)), sof(0, 17, 12, 0, 9, 0, 9, 3, ...three), { type: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) }, { type: 'image/jpeg', data: Buffer.concat([Buffer.from([0xff, 0xd8]), randomBytes(500)]) }, { type: 'image/png', data: cut }]) {
       await expect(drawPdf(CO, doc([para('Habari')]), { logo: null, letterhead: { first: bad, next: null } })).rejects.toMatchObject({ status: 422, code: 'LETTERHEAD_NOT_USABLE' });
       expect((await drawPdf(CO, doc([para('Habari')]), { logo: bad, letterhead: null })).pages).toBe(1);
     }
@@ -211,6 +216,23 @@ describe('turns at the writer (review M3)', () => {
     await d.end('b1');
     expect(d.begun).toEqual(['a1', 'b1', 'a2', 'c1']);
     for (const x of ['a2', 'c1', 'a3', 'a4']) await d.end(x);
+    await Promise.all(all);
+  });
+
+  it('serves first whoever has drawn least in the last minute (N2)', async () => {
+    const d = desk({ shareMs: 60_000 });
+    const all = [d.draw('a', 1, 10_000), d.draw('b', 1, 10_000), d.draw('a', 2), d.draw('b', 2), d.draw('c', 1, 5000), d.draw('d', 1)];
+    await tick();
+    await d.end('a1');
+    // a and b were waiting before c and d, which have drawn nothing yet.
+    expect(d.begun).toEqual(['a1', 'b1', 'c1']);
+    await d.end('b1');
+    expect(d.begun.at(-1)).toBe('d1');
+    all.push(d.draw('c', 2));
+    await d.end('c1');
+    // c has drawn five seconds, the others ten.
+    expect(d.begun.at(-1)).toBe('c2');
+    for (const x of ['d1', 'c2', 'a2', 'b2']) await d.end(x);
     await Promise.all(all);
   });
 

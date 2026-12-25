@@ -2,6 +2,7 @@ import { KENYA_SERVICES_CHART, accountsForFramework } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict } from '../errors.js';
+import type { ClientAddress } from '../security/client-address.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
 import { canonicalEmail, emailAllowed } from '../tenancy.js';
 import { takePasswordCheckSlot } from '../security/throttle.js';
@@ -132,7 +133,7 @@ async function recordedAsPrivate(sql: Sql): Promise<boolean> {
  * which holds even if the API is started with the settings missing; and by the database itself,
  * which refuses the company row in the same transaction.
  */
-export async function signUp(deps: Deps, input: SignUpInput): Promise<{ companyId: string; userId: string; trialEndsAt: string }> {
+export async function signUp(deps: Deps, input: SignUpInput, client: ClientAddress): Promise<{ companyId: string; userId: string; trialEndsAt: string }> {
   if (deps.tenancy.ownerEmail) throw signUpClosed();
   // The database's own record, whatever the settings say. Read before anything that was sent, so
   // the answer is the same for everyone here too.
@@ -157,7 +158,7 @@ export async function signUp(deps: Deps, input: SignUpInput): Promise<{ companyI
   if (problem) throw badRequest('WEAK_PASSWORD', problem);
 
   // A slow, memory-hard hash: it takes one of the process's password-check slots like sign-in does.
-  const release = takePasswordCheckSlot(deps.signInThrottle);
+  const release = takePasswordCheckSlot(deps.signInThrottle, client);
   let passwordHash: string;
   try {
     passwordHash = await hashPassword(input.password, deps.passwordParams);

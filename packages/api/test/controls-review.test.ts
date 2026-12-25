@@ -346,7 +346,7 @@ describe('the same fault, looked for in every document the guard trusts', () => 
 describe('the Lows that are closed here', () => {
   it('L1: a reserved limit key is not proposed by SQL, shown, or co-signed', async () => {
     const propose = `insert into approval_limit_changes (id, company_id, key, from_minor, to_minor, reason, proposed_by) values ($1, $2, $3, 500000, 90000000, 'By hand', $4)`;
-    for (const key of ['fx_writeoff', 'bank_charge_kept', 'purchase_order']) {
+    for (const key of ['fx_writeoff', 'purchase_order']) {
       expect((await sql(accountant.id, propose, [randomUUID(), A.companyId, key, accountant.id]))?.message, key).toBe('That limit is not in use yet');
     }
     // One that is there all the same (written by the schema's owner) is off the page and can't be co-signed through the API.

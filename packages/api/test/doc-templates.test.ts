@@ -7,7 +7,7 @@ import { cleanBlocks, cleanText, oneLine } from '../src/services/doc-templates.j
 import { asApp, line, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
 import { flat, pdfPages } from './pdf-text.js';
 
-// Documents, part 2 (DOC-2, migration 0062): templates, their fields, and documents made from them. Each
+// Documents, part 2 (DOC-2, migration doc_templates): templates, their fields, and documents made from them. Each
 // rule in the API and, by plain SQL as the app's own database role, in the database. The migrations run as
 // an ordinary owner, as in production.
 
@@ -117,6 +117,9 @@ describe('text of any shape', () => {
     expect(slowest((t) => fillBlocks([{ type: 'paragraph', text: '{{client.name}}' }], { 'client.name': t }, [], null))).toBeLessThan(1500);
     expect(slowest((t) => withExamples(t, FIELDS))).toBeLessThan(1500);
     expect(cleanText('a\u0301\u0323 Ng\u0303\u0303')).toBe('a\u0301\u0323 Ng\u0303\u0303'.normalize('NFC'));
+    // Cleaned twice is cleaned once, so a template saved unchanged makes no new version (N4).
+    const odd = ['a' + '\u0301\u200d'.repeat(30), 'a' + '\u0301\ufe0f\u0316'.repeat(9), '\u0958' + '\u0301'.repeat(12), 'e\ud800\u0301', '\u1100\u200b\u1161', 'a\u0000\u0301', ...shapes.map((t) => t.slice(0, 5000))];
+    for (const t of odd) for (const clean of [cleanText, oneLine]) expect(clean(clean(t))).toBe(clean(t));
     expect(cleanBlocks([{ type: 'paragraph', text: `a {{${' '.repeat(3000)}client.name }}` }])).toEqual([p('a {{client.name}}')]);
   });
 });
@@ -395,7 +398,13 @@ describe('making a document', () => {
     expect(await from(d.file.id)).toMatchObject({ unreviewed: false, addedBy: null, template: { version: 1 } });
     const later = await A.c.post(`${base}/attachments`, { on: 'client', id: client, name: 'other.pdf', data: d.shown.toString('base64'), versionOf: d.file.id });
     // Whichever version is asked for, what is shown is the newest, and nothing vouches for it.
-    for (const id of [later.body.id, d.file.id]) expect(await from(id)).toMatchObject({ unreviewed: null, addedBy: expect.any(String), template: { version: 1 } });
+    for (const id of [later.body.id, d.file.id]) expect(await from(id)).toMatchObject({ unreviewed: null, addedBy: expect.any(String), firstUnreviewed: false, template: { version: 1 } });
+    // A signed copy of one no advocate had read still says that of the first version (N1).
+    const u = await template([p('Between {{company.legal_name}} and {{client.name}}.')], 'nda');
+    const n1 = await made(A, { templateId: u.id, clientId: client }, { type: 'client', id: client }, { unreviewedIsFine: true });
+    expect(await from(n1.file.id)).toMatchObject({ unreviewed: true, addedBy: null, firstUnreviewed: true });
+    const copy = await A.c.post(`${base}/attachments`, { on: 'client', id: client, name: 'signed.pdf', data: n1.shown.toString('base64'), versionOf: n1.file.id });
+    expect(await from(copy.body.id)).toMatchObject({ unreviewed: null, firstUnreviewed: true });
     const own = await A.c.post(`${base}/attachments`, { on: 'client', id: client, name: 'b.txt', data: Buffer.from('x').toString('base64') });
     expect(await from(own.body.id)).toBeNull();
   });

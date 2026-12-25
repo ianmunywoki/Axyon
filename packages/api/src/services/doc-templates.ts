@@ -6,25 +6,33 @@ import { type Block, FIELD, FIELDS, KINDS, LEGAL_KINDS, SOURCES, type SourceArea
 import { assertCan, type Actor } from './permissions.js';
 import { assertDate, isUuid, kenyaDate } from './validate.js';
 
-// Documents, part 2 (DOC-2; migration 0062): the templates. Making a document from one: services/doc-merge.ts.
+// Documents, part 2 (DOC-2; migration doc_templates): the templates. Making a document from one: services/doc-merge.ts.
 // The database checks each rule here again, gives a version its number, and works out its fields itself.
 
 export const TEMPLATE_LIMITS = { blocks: 300, heading: 200, paragraph: 8000, items: 60, item: 2000, all: 100_000 } as const;
+
+/** At most eight accents on one letter: no writing needs more. */
+const fewAccents = (s: string) => s.replace(/(\p{M}{8})\p{M}+/gu, '$1');
+/**
+ * One form for each accented letter. Putting a long run of accents in order takes time that grows with its
+ * square, on the API's own thread, so they are cut first; and again after, because putting a letter in its
+ * one form can add an accent. Nothing is taken out later that could bring two runs together, so text
+ * cleaned twice is the same as cleaned once (review of 4018f35, N4).
+ */
+const inOneForm = (s: string) => fewAccents(fewAccents(s).normalize('NFC'));
 
 /**
  * Text as Axyon keeps it for a document: one form for each accented letter, no control characters, and
  * none of the unseen ones that hide or turn text round. Line breaks stay, never more than one empty line.
  */
 export function cleanText(value: string): string {
-  // At most eight accents on one letter (no writing needs more): putting a long run of them in order takes
-  // time that grows with its square, on the API's own thread.
-  return value.replace(/(\p{M}{8})\p{M}+/gu, '$1').normalize('NFC')
+  return inOneForm(value
     .replace(/\r\n?|[\u2028\u2029\u0085\u000b\u000c]/g, '\n')
     .replace(/[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufe00-\ufe0f\ufeff\ufff9-\uffff]/g, '')
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u0009\u000e-\u001f\u007f-\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, ' ')
     // Half of a letter pair on its own is no letter.
     .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0009\u000e-\u001f\u007f-\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, ' '))
     .split('\n').map((line) => line.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 export const oneLine = (value: string) => cleanText(value).split('\n').map((line) => line.trim()).filter(Boolean).join(', ').replace(/ {2,}/g, ' ');

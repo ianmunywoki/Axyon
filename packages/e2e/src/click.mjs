@@ -224,7 +224,7 @@ export async function publicPages({ set, owner, ids, base, report }) {
     ['/', '/'], ['/sign-in', '/sign-in'], ['/signup', '/signup'], ['/sign-in/verify', '/sign-in/verify'], ['/sign-in/setup', '/sign-in/setup'],
     ['/d/[token] (invoice)', `/d/${await link('invoice', ids.invoice)}`], ['/d/[token] (quote)', `/d/${await link('quote', ids.quote)}`],
     ['/d/[token] (credit note)', `/d/${await link('credit_note', ids.creditNote)}`], ['/d/[token] (dead link)', `/d/${dead}`],
-    ['/join/[token]', `/join/${invited.token}`], ['/join/[token] (dead link)', `/join/${dead}`], ['/pay/return', '/pay/return'], ['/pay/demo', '/pay/demo'],
+    ['/join/[token]', `/join/${invited.token}`], ['/join/[token] (dead link)', `/join/${dead}`], ['/rate/[token] (dead link)', `/rate/${dead}`], ['/pay/return', '/pay/return'], ['/pay/demo', '/pay/demo'],
     ['a page that does not exist', '/no-such-page'],
   ];
   const missed = PUBLIC.filter((p) => !visits.some(([v]) => v.startsWith(p)));

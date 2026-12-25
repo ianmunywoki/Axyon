@@ -3,7 +3,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp, SESSION_COOKIE } from '../src/app.js';
 import { pgliteDatabase, type Database } from '../src/db.js';
 import { assertSettingsMatchDatabase } from '../src/deployment.js';
@@ -94,6 +94,14 @@ async function signIn(app: FastifyInstance, email: string, password: string, sec
 const count = async (pg: PGlite, table: string, where = 'true', params: unknown[] = []) =>
   (await pg.query<{ n: number }>(`select count(*)::int as n from ${table} where ${where}`, params)).rows[0]!.n;
 
+// A database a test opened for itself is closed as the test ends: kept to the end of the file, all of them
+// together took 4 GB, and the machine killed the run.
+let kept = [0, 0];
+beforeEach(() => { kept = [apps.length, open.length]; });
+afterEach(async () => {
+  for (const app of apps.splice(kept[0]!)) await app.close();
+  for (const pg of open.splice(kept[1]!)) await pg.close();
+});
 afterAll(async () => {
   for (const app of apps) await app.close();
   for (const pg of open) await pg.close();
@@ -758,7 +766,7 @@ describe('before it serves anyone, the API checks its settings against the datab
     await provisionCompany((await serve(privateDb, RADD_PRIVATE)).deps, { companyName: 'RADD Limited', ownerName: 'Ian Munywoki', password: OWNER_PASSWORD });
     openDb = await freshDb();
     expect((await new Client((await serve(openDb, OPEN_PLATFORM)).app).post('/v1/signup', signUpBody('first@radd.co.ke'))).status).toBe(201);
-  });
+  }, 60_000); // Three databases, each with every migration: more than ten seconds on a busy machine.
 
   const check = (pg: PGlite, tenancy: Tenancy) => assertSettingsMatchDatabase(pgliteDatabase(pg), tenancy);
 

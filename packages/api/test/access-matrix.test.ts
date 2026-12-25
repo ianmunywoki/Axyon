@@ -228,7 +228,12 @@ describe('the access matrix', () => {
     // Money in.
     ['GET', '/payments', 'payments:view'], ['GET', `/receipts/${X}`, 'payments:view'], ['POST', `/invoices/${X}/receipts`, 'payments:create', {}],
     ['POST', `/receipts/${X}/reversal`, 'payments:edit', {}], ['POST', `/receipts/${X}/certificate`, 'payments:create', {}],
-    ['GET', '/payments/review', 'payments:view'], ['POST', `/payments/review/${X}/dismiss`, 'payments:create', {}],
+    ['GET', '/payments/review', 'payments:view'], ['POST', `/payments/review/${X}/dismiss`, (r) => has(r, 'payments:create') && has(r, 'banking:edit'), {}],
+    ['GET', '/arrivals/to-confirm', 'payments:view'], ['GET', `/arrivals/${X}`, 'payments:view'], ['POST', `/arrivals/${X}/plan`, 'payments:create', {}], ['POST', `/arrivals/${X}/confirm`, 'payments:create', {}],
+    ['GET', '/arrivals/decided?state=set_aside', 'payments:view'], ['GET', `/arrivals/${X}/choices`, 'payments:create'], ['GET', '/arrivals/decided?state=awaiting_approval', { any: ['payments:view', 'payments:approve'] }],
+    ['POST', `/arrivals/${X}/undo/plan`, 'payments:edit', {}], ['POST', `/arrivals/${X}/undo`, 'payments:edit', { reason: 'Wrong invoice' }], ['POST', `/arrivals/${X}/reopen`, 'payments:edit', { reason: 'Not that one' }],
+    ['POST', `/arrivals/${X}/set-aside`, { all: ['payments:create', 'banking:edit'] }, { reason: 'test_payment' }],
+    ['POST', `/arrivals/${X}/approval`, 'payments:approve', { approve: true, requestKey: X }], ['POST', `/arrivals/${X}/withdraw`, 'payments:create', {}],
     // Spend: suppliers and bills.
     ['GET', '/suppliers', 'bills:view'], ['GET', `/suppliers/${X}`, 'bills:view'], ['POST', '/suppliers', 'bills:create', {}], ['PUT', `/suppliers/${X}`, 'bills:edit', {}],
     ['GET', '/bills', 'bills:view'], ['GET', '/bills/summary', 'bills:view'], ['GET', `/bills/${X}`, 'bills:view'], ['POST', '/bills', 'bills:create', {}],
@@ -353,7 +358,20 @@ describe('the access matrix', () => {
     ['PUT', `/invoices/${X}/etims-number`, 'invoices:create', {}], ['PUT', `/invoices/${X}/etims-rate`, 'invoices:create', {}],
     ['PUT', `/credit-notes/${X}/etims-number`, 'invoices:edit', {}],
     // Money accounts (Gate 2, G2-01): seen with money in or banking; added and changed by the company's owner alone.
+    // Currencies (FX-1). A correction asks more than the route does: fx.test.ts.
+    ['GET', '/currencies', { any: ['invoices:view', 'payments:view', 'banking:view', 'journals:view'] }], ['GET', '/currencies/USD/rates', { any: ['invoices:view', 'payments:view', 'banking:view', 'journals:view'] }],
+    ['PUT', '/currencies/USD', 'owner', { on: 'maybe' }], ['POST', '/currencies/USD/off', 'owner'], ['POST', '/currencies/USD/rates', { any: ['invoices:create', 'payments:create'] }, {}],
+    ['GET', '/currencies/USD/balances', { any: ['banking:view', 'reports:view'] }], ['GET', '/currencies/USD/own-value-journals', 'journals:view'],
     ['GET', '/money-accounts', { any: ['payments:view', 'banking:view'] }], ['POST', '/money-accounts', 'owner', {}], ['PUT', `/money-accounts/${X}`, 'owner', {}],
+    // Statements (G2-10): seen, imported, and read and withdrawn, each with its own grant.
+    ['GET', '/statements', 'statements:view'], ['GET', `/statements/${X}`, 'statements:view'], ['POST', `/statements/${X}/withdraw`, { all: ['banking:edit', 'statements:view'] }, {}],
+    ['GET', `/money-accounts/${X}/statement-profile`, 'statements:view'], ['PUT', `/money-accounts/${X}/statement-profile`, { all: ['banking:edit', 'statements:view'] }, {}],
+    ['POST', `/money-accounts/${X}/statements/preview`, { all: ['banking:create', 'statements:view'] }, {}], ['POST', `/money-accounts/${X}/statements`, { all: ['banking:create', 'statements:view'] }, {}],
+    // Paystack's payouts (Gate 2, G2-04): seen with money in; recorded by hand by whoever keeps the bank side, and approved or decided on by someone else; where they go is the owner's.
+    ['GET', '/payouts', 'payments:view'], ['GET', '/payouts/glance', 'payments:view'], ['POST', '/payouts', { all: ['payouts:create', 'payments:view'] }, {}],
+    ['POST', `/payouts/${X}/approval`, { all: ['banking:approve', 'payments:view'] }, {}], ['POST', `/payouts/${X}/decline`, { any: ['payouts:create', 'banking:approve'] }, {}],
+    ['POST', `/payouts/${X}/decision`, { all: ['banking:approve', 'payments:view'] }, {}],
+    ['PUT', '/settings/payments/payout-account', 'owner', {}],
     // Goods and stock (0028). Whether the company holds goods: read by everyone, switched by company-settings admins.
     ['GET', '/stock/settings', 'member'], ['PUT', '/stock/settings', 'settings:edit', { enabled: 'maybe' }],
     ['GET', '/stock/items', 'inventory:view'], ['GET', `/stock/items/${X}`, 'inventory:view'], ['POST', '/stock/items', 'inventory:edit', {}],
@@ -400,6 +418,23 @@ describe('the access matrix', () => {
     ['PUT', `/desk/requests/${X}`, 'desk:edit', {}], ['PUT', `/desk/requests/${X}`, { all: ['desk:edit', 'clients:view'] }, { clientId: X }],
     ['POST', `/desk/requests/${X}/status`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/assign`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/merge`, 'desk:edit', {}],
     ['POST', `/desk/requests/${X}/messages/${X}/remove`, 'desk:edit'],
+    ['POST', `/desk/requests/${X}/messages/${X}/cancel-email`, 'member'],
+    // Hours, targets and support plans (0045).
+    ['GET', '/desk/setup', 'desk:view'], ['PUT', '/desk/settings', 'desk:admin', {}], ['PUT', '/desk/targets', 'desk:admin', {}],
+    ['GET', '/desk/plans/choices', { all: ['desk:admin', 'clients:view'] }], ['POST', '/desk/plans', { all: ['desk:admin', 'clients:view'] }, {}],
+    // Time on a request (0061): one's own by whoever may answer it, which the request decides; somebody else's with projects:edit. And the month's report.
+    ['POST', `/desk/requests/${X}/time`, 'member', {}], ['POST', `/desk/requests/${X}/time`, 'projects:edit', { userId: X }],
+    ['GET', `/desk/requests/${X}/projects`, { all: ['desk:edit', 'projects:view'] }], ['PUT', `/desk/requests/${X}/project`, { all: ['desk:edit', 'projects:view'] }, {}],
+    ['GET', '/desk/reports?month=2026-01', 'desk:view'], ['GET', `/desk/reports/${X}/2026-01`, 'desk:view'], ['POST', `/desk/reports/${X}/2026-01`, { all: ['desk:approve', 'desk:view'] }, {}],
+    ['PUT', `/desk/plans/${X}`, 'desk:admin', {}], ['POST', `/desk/plans/${X}/end`, 'desk:admin'],
+    // Saved replies and help articles (0049). Publishing goes by who the article is for: clients, desk:approve; staff, desk:edit.
+    ['GET', '/desk/canned', { any: ['desk:create', 'desk:edit'] }], ['POST', '/desk/canned', 'desk:create', {}], ['POST', '/desk/canned', { all: ['desk:create', 'desk:edit'] }, { shared: true }],
+    ['PUT', `/desk/canned/${X}`, { any: ['desk:create', 'desk:edit'] }, {}], ['PUT', `/desk/canned/${X}`, 'desk:edit', { shared: true }], ['POST', `/desk/canned/${X}/archive`, { any: ['desk:create', 'desk:edit'] }],
+    ['GET', `/desk/requests/${X}/canned/${X}`, 'desk:create'],
+    ['GET', '/desk/articles', 'desk:view'], ['POST', '/desk/articles', 'desk:edit', {}], ['GET', `/desk/articles/${X}`, 'desk:view'], ['POST', `/desk/articles/${X}/read`, 'desk:view'],
+    ['POST', `/desk/articles/${X}/versions`, 'desk:edit', {}], ['GET', `/desk/articles/${X}/versions/${X}`, { any: ['desk:edit', 'desk:approve'] }], ['PUT', `/desk/articles/${X}/audience`, 'desk:edit', {}],
+    ['POST', `/desk/articles/${X}/publish`, 'desk:approve', { versionId: X, audience: 'clients' }], ['POST', `/desk/articles/${X}/publish`, 'desk:edit', { versionId: X, audience: 'staff' }],
+    ['POST', `/desk/articles/${X}/status`, { any: ['desk:edit', 'desk:approve'] }, {}],
     // Documents (0050). The list and the library; folders by their record's own rules; one file is found first, through its
     // record's rules, so it is 404 and never 403; how long files are kept, and holds, are documents:admin's.
     ['GET', '/files', 'documents:view'], ['GET', '/attachments?on=library', 'documents:view'], ['POST', '/attachments', { all: ['documents:view', 'documents:create'] }, { on: 'library', name: 'a.txt', data: '' }],
@@ -410,7 +445,7 @@ describe('the access matrix', () => {
     ['PUT', `/attachments/${X}/keeping`, 'documents:admin', {}], ['PUT', `/attachments/${X}/hold`, 'documents:admin', {}],
     ['POST', `/attachments/${X}/take-back`, 'member'], ['POST', `/attachments/${X}/mistake`, 'owner', {}], ['POST', `/attachments/${X}/remove-name`, 'owner', {}],
     ['GET', '/retention-rules', 'documents:admin'], ['PUT', '/retention-rules/contract', 'documents:admin', {}],
-    // Templates, and documents made from them (0062). What a template is filled from is checked against each record's own area: doc-templates.test.ts.
+    // Templates, and documents made from them (doc_templates). What a template is filled from is checked against each record's own area: doc-templates.test.ts.
     ['GET', '/doc-templates', 'documents:view'], ['GET', '/doc-templates/fields', 'documents:view'], ['GET', `/doc-templates/${X}`, 'documents:view'], ['GET', '/made-documents', 'documents:view'],
     ['POST', '/doc-templates', 'documents:edit', {}], ['PUT', `/doc-templates/${X}`, 'documents:edit', {}], ['POST', `/doc-templates/${X}/archive`, 'documents:edit'], ['POST', `/doc-templates/${X}/restore`, 'documents:edit'],
     ['POST', `/doc-templates/${X}/review`, 'owner', {}],
@@ -471,7 +506,8 @@ describe('the access matrix', () => {
   /** The request each page makes to load (or, for a "new" page, to save). */
   const PAGE_API: Record<PageKey, [string, string, unknown?] | null> = {
     home: ['GET', '/home'], invoices: ['GET', '/invoices'], newInvoice: ['POST', '/invoices', {}], services: ['GET', '/catalogue'],
-    quotes: ['GET', '/quotes'], newQuote: ['POST', '/quotes', {}], moneyIn: ['GET', '/payments'], recurring: ['GET', '/recurring-invoices'],
+    quotes: ['GET', '/quotes'], newQuote: ['POST', '/quotes', {}], moneyIn: ['GET', '/payments'], payouts: ['GET', '/payouts'],
+    statements: ['GET', '/statements'], importStatement: ['POST', '/money-accounts/{bank}/statements/preview', {}], recurring: ['GET', '/recurring-invoices'],
     bills: ['GET', '/bills'], newBill: ['POST', '/bills', {}], suppliers: ['GET', '/suppliers'], newSupplier: ['POST', '/suppliers', {}],
     pettyCash: ['GET', '/petty-cash'], claims: ['GET', '/claims'], clients: ['GET', '/clients'], newClient: ['POST', '/clients', {}],
     employees: ['GET', '/people/employees'], newEmployee: ['POST', '/people/employees', {}], leave: ['GET', '/people/leave'],
@@ -483,14 +519,16 @@ describe('the access matrix', () => {
     monthEnd: ['GET', '/month-end/2026-11'], journals: ['GET', '/journals/requests'], newJournal: ['POST', '/journals', {}],
     settingsSecurity: null, settingsKeyboard: null, settingsCompany: ['GET', '/settings/company'], settingsLook: ['GET', '/settings/look'],
     settingsTeam: ['GET', '/team'], settingsRoles: ['GET', '/roles'], settingsLimits: ['GET', '/approval-limits'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
-    settingsPayments: ['GET', '/settings/payments'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], etimsQueue: ['GET', '/etims/submissions'],
+    settingsPayments: ['GET', '/settings/payments'], settingsMoneyAccounts: ['GET', '/money-accounts'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], settingsCurrencies: ['GET', '/currencies'], settingsDesk: ['PUT', '/desk/settings', {}], etimsQueue: ['GET', '/etims/submissions'],
     purchaseOrders: ['GET', '/purchase-orders'], newPurchaseOrder: ['POST', '/purchase-orders', {}], stock: ['GET', '/stock/items'],
     newStockItem: ['POST', '/stock/items', {}], stockReceive: ['GET', '/stock/receiving'], stockCounts: ['GET', '/stock/counts'],
     stockMovements: ['GET', '/stock/movements'], stockLocations: ['GET', '/stock/locations'],
     assets: ['GET', '/assets'], newAsset: ['POST', '/assets', {}], equipment: ['GET', '/equipment'], vehicles: ['GET', '/assets/vehicles'],
     depreciation: ['GET', '/assets/depreciation'], assetTax: ['GET', '/assets/tax'],
     helpDesk: ['GET', '/desk/requests'], newRequest: ['POST', '/desk/requests', {}],
+    helpArticles: ['GET', '/desk/articles'], newArticle: ['POST', '/desk/articles', {}], savedReplies: ['GET', '/desk/canned'],
     documents: ['GET', '/files'], library: ['GET', '/attachments?on=library'], keepingFiles: ['GET', '/retention-rules'],
+    serviceReports: ['GET', '/desk/reports?month=2026-01'],
     templates: ['GET', '/doc-templates'], newDocument: ['POST', '/made-documents/preview', {}],
   };
   const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
@@ -498,6 +536,7 @@ describe('the access matrix', () => {
   it('shows each page (and each rail item) to exactly the roles whose requests it can make', async () => {
     const wrong: string[] = [];
     await freshDatabase();
+    const bank = (await pg.query<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'bank'`, [companyId])).rows[0]!.id;
     for (const r of roles) {
       const can = webCan(r);
       for (const key of Object.keys(PAGES) as PageKey[]) {
@@ -507,7 +546,7 @@ describe('the access matrix', () => {
           if (!shown) wrong.push(`${r.name}: ${key} is hidden but needs nothing`);
           continue;
         }
-        const res = await r.c.req(call[0], `${base}${call[1]}`, call[2]);
+        const res = await r.c.req(call[0], `${base}${call[1].replace('{bank}', bank)}`, call[2]);
         if (shown !== opens(res.status)) wrong.push(`${r.name} ${key}: shown=${shown}, API ${res.status}`);
       }
       // Every rail item lands on a page this person may open; Home and their own work are always there.

@@ -705,6 +705,10 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   hit text;
 begin
+  -- Only about the caller's own row: it says nothing of another company, or of what somebody else has made.
+  if n.company_id is distinct from app_company_id() or n.created_by is distinct from app_user_id() then
+    return null;
+  end if;
   perform set_config('app.attachment_usage', 'on', true);
   if (select count(*) from file_folders f where f.company_id = n.company_id and f.archived_at is null
         and (f.project_id, f.task_id, f.lead_id, f.deal_id, f.client_id, f.invoice_id, f.quote_id, f.bill_id, f.supplier_id, f.ticket_id, f.in_library)

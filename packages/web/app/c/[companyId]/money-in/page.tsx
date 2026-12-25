@@ -6,6 +6,8 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { PaymentSheet, usePaystackOn, type SheetInvoice } from '@/components/PaymentSheet';
+import { PaystackLine } from '@/components/PaystackLine';
+import { DecidedPayments } from '@/components/DecidedPayments';
 import { SalesTabs } from '@/components/SalesTabs';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
@@ -27,7 +29,7 @@ import { useClientFilter } from '@/lib/clientFilter';
 const COLUMNS: Record<'date' | 'client' | 'invoice' | 'channel' | 'reference' | 'by' | 'amount', Column<ReceivedItem>> = {
   date: { value: (r) => r.date, first: 'desc' },
   client: { value: (r) => r.client },
-  invoice: { value: (r) => r.invoice.number },
+  invoice: { value: (r) => r.invoice?.number ?? null },
   channel: { value: (r) => CHANNEL_SHORT[r.channel] },
   reference: { value: (r) => r.reference },
   by: { value: (r) => (r.online ? 'Online' : r.recordedBy) },
@@ -72,7 +74,7 @@ function MoneyIn() {
     return { ...loadedList, items, total: items.length, truncated: false, last30 };
   }, [loadedList, clientFilter.clientId, clientFilter.rows]);
   const clientTotal = (list?.items ?? []).filter((r) => !r.reversed).reduce((t, r) => t + r.amount, 0);
-  const { data: unpaid, reload: reloadUnpaid } = useApi<InvoiceSummary[]>(can('invoices:view') ? `/v1/companies/${companyId}/invoices?status=open&limit=5000` : null);
+  const { data: unpaid, error: unpaidError, reload: reloadUnpaid } = useApi<InvoiceSummary[]>(can('invoices:view') ? `/v1/companies/${companyId}/invoices?status=open&limit=5000` : null);
   const { data: totals, reload: reloadTotals } = useApi<InvoicesTotals>(can('invoices:view') ? `/v1/companies/${companyId}/invoices/summary` : null);
   const paystack = usePaystackOn(companyId, canRecord);
   const [sheet, setSheet] = useState<{ invoice: SheetInvoice; amount?: number } | null>(null);
@@ -121,6 +123,8 @@ function MoneyIn() {
         ) : ' '}
       </p>
 
+      <PaystackLine companyId={companyId} today={today} />
+
       {canRecord && (
         <section className="card arrived" aria-labelledby="arrived-h">
           <h2 className="heading" id="arrived-h"><label htmlFor="arrived">What arrived?</label></h2>
@@ -164,13 +168,13 @@ function MoneyIn() {
             {q.trim() ? `${found.suggestions.length} unpaid invoice${found.suggestions.length === 1 ? '' : 's'} match` : ''}
           </p>
           {!unpaid ? (
-            <p className="small muted">Loading the unpaid invoices…</p>
+            unpaidError ? <ErrorNote message={unpaidError} /> : <p className="small muted">Loading the unpaid invoices…</p>
           ) : q.trim() ? (
             found.suggestions.length ? (
               <Suggestions id="arrived-list" items={found.suggestions} today={today} onPick={(s) => openSheet(s.invoice, s.amount)} />
             ) : (
               <p className="small muted" role="note">
-                No unpaid invoice matches {found.amount !== null ? kes(found.amount).replace('KES ', '') : `“${q.trim()}”`}. Check the {found.amount !== null ? 'amount' : 'spelling'}, or choose the invoice below.
+                No unpaid invoice matches {found.amount !== null ? kes(found.amount).replace(/KES\s/, '') : `“${q.trim()}”`}. Check the {found.amount !== null ? 'amount' : 'spelling'}, or choose the invoice below.
               </p>
             )
           ) : open.length === 0 ? (
@@ -189,6 +193,8 @@ function MoneyIn() {
           )}
         </section>
       )}
+
+      {!clientFilter.clientId && <DecidedPayments companyId={companyId} onChanged={recorded} />}
 
       {list && <Arrivals list={list} linked={linked} onPick={linked.setPick} receiptHref={(id) => `${base}/money-in/${id}`} />}
 
@@ -265,7 +271,7 @@ function Received({ list, loading, error, today, base, canCreateInvoice, linked 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const items = picked.rows ?? [];
-    return needle ? items.filter((r) => [r.client, r.invoice.number, r.reference ?? '', r.number ?? '', r.clientCode ?? ''].some((s) => s.toLowerCase().includes(needle))) : items;
+    return needle ? items.filter((r) => [r.client, r.invoice?.number ?? 'credit', r.reference ?? '', r.number ?? '', r.clientCode ?? ''].some((s) => s.toLowerCase().includes(needle))) : items;
   }, [picked.rows, q]);
   const { sorted, sort, toggle } = useSort('money-in', rows, COLUMNS, { key: 'date', dir: 'desc' });
   const body = useRef<HTMLTableSectionElement>(null);
@@ -321,7 +327,7 @@ function Received({ list, loading, error, today, base, canCreateInvoice, linked 
                       <td colSpan={7}>{dayLabel(r.date, today)}</td>
                     </tr>
                   ),
-                  <tr key={r.id} data-key={r.id} className={`link${r.reversed ? ' reversed' : ''}`} onClick={() => router.push(`${base}/money-in/${r.id}`)}
+                  <tr key={r.id} data-key={r.id} className={`${r.invoice ? 'link' : ''}${r.reversed ? ' reversed' : ''}`} onClick={r.invoice ? () => router.push(`${base}/money-in/${r.id}`) : undefined}
                     data-hot={receivedInFocus(hover, r, from, to) || undefined}
                     onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(r.id); }} onPointerLeave={() => setHover(null)}>
                     <td>{formatDate(r.date)}</td>
@@ -329,10 +335,10 @@ function Received({ list, loading, error, today, base, canCreateInvoice, linked 
                       {r.client}
                       {r.clientCode && <span className="code" style={{ display: 'block' }}>{r.clientCode}</span>}
                     </td>
-                    <td className="mono"><Link href={`${base}/invoices/${r.invoice.id}`} onClick={(e) => e.stopPropagation()}>{r.invoice.number}</Link></td>
+                    <td className={r.invoice ? 'mono' : 'muted'}>{r.invoice ? <Link href={`${base}/invoices/${r.invoice.id}`} onClick={(e) => e.stopPropagation()}>{r.invoice.number}</Link> : 'Kept as credit'}</td>
                     <td>{CHANNEL_SHORT[r.channel]}</td>
                     <td className="mono">
-                      <Link href={`${base}/money-in/${r.id}`} style={{ color: 'inherit' }}>{r.reference ?? '–'}</Link>
+                      {r.invoice ? <Link href={`${base}/money-in/${r.id}`} style={{ color: 'inherit' }}>{r.reference ?? '–'}</Link> : r.reference ?? '–'}
                       {!r.reversed && r.arrival && r.arrival.invoices > 1 && (
                         <span className="small muted" style={{ display: 'block' }}>One payment of {kes(r.arrival.amount)} for {r.arrival.invoices} invoices</span>
                       )}
@@ -357,7 +363,7 @@ function Received({ list, loading, error, today, base, canCreateInvoice, linked 
             )}
           </table>
         </div>
-      ) : (
+      ) : error ? null : (
         <CardSkeleton />
       )}
     </section>

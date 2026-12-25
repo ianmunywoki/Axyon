@@ -51,7 +51,8 @@ describe('Cover: days of stock left', () => {
 describe('quantities and words', () => {
   it('reads and writes quantities to three decimal places', () => {
     expect([parseQuantity('2.5'), parseQuantity('1,200'), parseQuantity('0'), parseQuantity('1.0005'), parseQuantity('-1'), parseQuantity('')]).toEqual([2.5, 1200, 0, null, null, null]);
-    expect([qty(2.5), qty(1200), qtyUnit(12, 'ream'), qtyUnit(3, null)]).toEqual(['2.5', '1,200', '12 ream', '3']);
+    expect([qty(2.5), qty(1200), qtyUnit(12, 'ream'), qtyUnit(3, null)]).toEqual(['2.5', '1,200', '12 reams', '3']);
+    expect([qtyUnit(1, 'piece'), qtyUnit(3, 'piece'), qtyUnit(0, 'card'), qtyUnit(2, 'Box'), qtyUnit(2.5, 'kg'), qtyUnit(4, 'pieces')]).toEqual(['1 piece', '3 pieces', '0 cards', '2 Boxes', '2.5 kg', '4 pieces']);
     expect([coverWords(0), coverWords(1), coverWords(9), coverWords(21), coverWords(120), coverWords(900)]).toEqual(['none left', '1 day', '9 days', 'about 3 weeks', 'about 4 months', 'over 2 years']);
   });
 });

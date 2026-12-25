@@ -27,8 +27,9 @@ const tooLong = () => new ApiError(422, 'DOCUMENT_TOO_LONG', `This document is t
 const busy = () => new ApiError(503, 'BUSY', 'Many documents are being made just now. Try again in a minute.');
 
 /**
- * Whose turn it is. Each company has a line of its own, and the lines are served one after the other, so
- * a company with ten documents waiting holds nobody back but itself (review of 6e5988d, M3).
+ * Whose turn it is. Each company has a line of its own. The next place goes to the company that has drawn
+ * the least in the last minute, and between equals to the one that has waited longest: whoever sends one
+ * short document goes ahead of those on their second long one (reviews of 6e5988d, M3, and 4018f35, N2).
  */
 export function drawingTurns(limits = { atOnce: PDF_AT_ONCE, each: PDF_WAITING_EACH, all: PDF_WAITING, waitMs: PDF_WAIT_MS, shareMs: PDF_SHARE_MS }, now: () => number = () => performance.now()) {
   const drawing = new Set<string>();
@@ -42,9 +43,15 @@ export function drawingTurns(limits = { atOnce: PDF_AT_ONCE, each: PDF_WAITING_E
     return recent.reduce((n, u) => n + u.ms, 0);
   };
   const next = () => {
-    for (const [company, line] of lines) {
-      if (drawing.size >= limits.atOnce) return;
-      if (drawing.has(company)) continue;
+    while (drawing.size < limits.atOnce) {
+      let company: string | null = null;
+      let least = Infinity;
+      for (const c of lines.keys()) {
+        const ms = drawing.has(c) ? Infinity : spent(c);
+        if (ms < least) [company, least] = [c, ms];
+      }
+      if (company === null) return;
+      const line = lines.get(company)!;
       const go = line.shift()!;
       lines.delete(company);
       if (line.length) lines.set(company, line);

@@ -57,7 +57,7 @@ const MESSAGE_KINDS = {
   },
   ticket_rating: {
     subject: (g) => `How did we do? (${g.p('number', 40)})`,
-    body: (g) => [`${g.company} has closed “${g.p('title')}” (${g.p('number', 40)}).`, 'Tell us how we did. It takes a moment:', g.link],
+    body: (g) => [`${g.company} has closed “${g.p('title')}” (${g.p('number', 40)}).`, 'Tell us how we did. It takes a moment:', g.link, 'The link works once, for 30 days.'],
   },
   statement: {
     subject: (g) => `Your statement from ${g.company}, ${g.p('period', 60)}`,
@@ -88,8 +88,8 @@ export function headerText(value: unknown, max: number, label: string): string {
   if (s.length > max) throw badRequest('TOO_LONG', `${label} is too long (keep it under ${max} characters)`);
   return s;
 }
-/** Text can't stand in for the token's place. */
-const plain = (s: string) => s.replaceAll(SECRET_MARK, '[axyon:secret]');
+/** Text can't stand in for the token's place. Round brackets, so that what is left can't fold back into the mark. */
+const plain = (s: string) => s.replaceAll(SECRET_MARK, '(axyon:secret)');
 
 /** The subject and the text of a message. `link` is the whole address, with SECRET_MARK where a token goes. */
 export function buildMessage(kind: MessageKind, company: string, link: string | null, params: LayoutParams): { subject: string; body: string } {
