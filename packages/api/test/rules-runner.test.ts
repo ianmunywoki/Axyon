@@ -432,6 +432,18 @@ describe('when something fails', () => {
     expect(await ends(id)).toEqual(['failed LOST']);
   });
 
+  it('what waits ends with the switch itself, before any runner looks', async () => {
+    for (const [path, who, code] of [['off', k.accountant, 'RULE_OFF'], ['', k.A, 'PAUSED']] as const) {
+      await k.wipe();
+      const id = await k.makeRule(k.accountant);
+      await k.invoice();
+      await k.as('axyon_worker', { keep: true }, (q) => q(`select rules_dispatch(50)`));
+      expect(await ends(id)).toEqual(['queued']);
+      k.ok(await who.c.post(path ? `${k.A.base}/rules/${id}/off` : `${k.A.base}/rules/pause`));
+      expect(await ends(id), code).toEqual([`skipped ${code}`]);
+    }
+  });
+
   it('changed, or switched off, while it waited or was taken: it does nothing', async () => {
     for (const how of ['off', 'changed', 'paused'] as const) {
       await k.wipe();

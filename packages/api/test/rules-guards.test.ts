@@ -131,7 +131,9 @@ describe('on, off and paused', () => {
   it('on: its author alone, allowed to make rules and to see what it waits for', async () => {
     const id = await k.makeRule(k.accountant, {}, false);
     const on = `update automation_rules set status = 'on' where id = $1`;
-    for (const who of [k.A.userId, partner.id, editor.id, k.pm.id, k.viewer.id]) expect((await app(who, on, [id]))?.code ?? 'nothing', who).toMatch(/42501|nothing/);
+    for (const who of [k.A.userId, partner.id, editor.id, k.pm.id]) expect((await app(who, on, [id]))?.code, who).toBe('42501');
+    // Someone who may not see it changes no row.
+    expect(await k.as('axyon_app', { person: k.viewer.id }, (q) => q(`${on} returning 1`, [id]))).toEqual([]);
     expect(await k.status(id)).toMatchObject({ status: 'off' });
     expect(await app(k.accountant.id, on, [id])).toBeNull();
     const [r] = await k.q<{ r: string }>(`select role_id as r from memberships where user_id = $1`, [k.accountant.id]);
