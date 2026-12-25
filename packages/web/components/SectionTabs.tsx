@@ -29,7 +29,7 @@ export function SectionTabs({ name, tabs }: { name: string; tabs: SectionTab[] }
   }, [at, tabs.length]);
   if (tabs.length < 2) return null;
   return (
-    <nav ref={strip} className="sales-tabs no-print" aria-label={name} style={{ '--tab-vt': `tab-${name.toLowerCase()}` } as React.CSSProperties}>
+    <nav ref={strip} className="sales-tabs no-print" aria-label={name} style={{ '--tab-vt': `tab-${name.toLowerCase().replace(/ /g, '-')}` } as React.CSSProperties}>
       {tabs.map(({ href, label, icon: Icon, on }) => (
         <Link key={href} href={href} aria-current={on ? 'page' : undefined}>
           <Icon size={15} strokeWidth={1.7} aria-hidden /> {label}

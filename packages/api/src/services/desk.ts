@@ -6,6 +6,7 @@ import { workingMinutesBetween, type WeekHours } from './desk-clock.js';
 import { queueMessage } from './messages.js';
 import { notify } from './notices.js';
 import { assertCan, type Actor } from './permissions.js';
+import { unfilled } from './placeholders.js';
 import { isUuid } from './validate.js';
 
 // The help desk's requests (migration 0044; "ticket" in code, "request" on screen). Who sees one is
@@ -44,7 +45,7 @@ const LIST_LIMIT = 500;
 const HIDDEN = /[\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 
 /** One line of text: control characters become spaces. */
-function line(value: unknown, max: number, label: string): string | null {
+export function line(value: unknown, max: number, label: string): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') throw badRequest('INVALID_FIELD', `${label} must be text`);
   // eslint-disable-next-line no-control-regex
@@ -54,14 +55,15 @@ function line(value: unknown, max: number, label: string): string | null {
 }
 
 /** Text of several lines, kept as typed. Only characters no keyboard types are taken out. */
-function text(value: unknown, label: string): string | null {
+export function text(value: unknown, label: string, max = TEXT_MAX): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') throw badRequest('INVALID_FIELD', `${label} must be text`);
   // Refused before the clean-up reads it.
-  if (value.length > TEXT_MAX * 2) throw badRequest('TOO_LONG', `${label} is too long (keep it under 10,000 characters)`);
+  const tooLong = () => badRequest('TOO_LONG', `${label} is too long (keep it under ${max.toLocaleString('en-GB')} characters)`);
+  if (value.length > max * 2) throw tooLong();
   // eslint-disable-next-line no-control-regex
   const s = value.replace(HIDDEN, '').replace(/\r\n?|[\u0085\u2028\u2029]/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '').trim();
-  if (s.length > TEXT_MAX) throw badRequest('TOO_LONG', `${label} is too long (keep it under 10,000 characters)`);
+  if (s.length > max) throw tooLong();
   return s || null;
 }
 
@@ -492,6 +494,9 @@ export async function addMessage(sql: Sql, deps: Deps, actor: Actor, id: string,
   if (kind !== 'reply' && kind !== 'note') throw badRequest('INVALID_KIND', 'Say whether this is a reply to the client or a note for staff');
   const body = text(input?.body, 'The message');
   if (!body) throw badRequest('INVALID_MESSAGE', 'Write something first');
+  // A saved reply's mark with nothing put in for it never goes to a client.
+  const gap = kind === 'reply' ? unfilled(body) : null;
+  if (gap) throw badRequest('UNFILLED_NAME', `${gap} is still to be filled in. Write it yourself or take it out.`);
   if (r.status === 'closed') throw conflict('REQUEST_CLOSED', `${r.number} is closed and takes no more messages. Raise a new request instead.`);
   const { rows: lately } = await sql.query<{ n: number }>(`select desk_messages_lately() as n`);
   if (lately[0]!.n >= MESSAGES_PER_HOUR) throw tooMany(`You’ve written ${MESSAGES_PER_HOUR} replies and notes in the last hour, the most one person can. Try again later.`);
