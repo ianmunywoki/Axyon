@@ -123,8 +123,8 @@ afterAll(async () => {
 });
 
 describe('the ledger guard (0029a): a journal entry needs the thing it records', () => {
-  const RULES = ['invoice', 'receipt', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening', 'petty_cash', 'transfer', 'expense_claim', 'stock', 'asset', 'depreciation'];
-  const NOT_YET = ['settlement', 'other_receipt', 'bank_charge', 'refund', 'credit_applied', 'fx_revaluation'];
+  const RULES = ['invoice', 'receipt', 'bill', 'bill_payment', 'payroll', 'journal', 'reversal', 'credit_note', 'opening', 'petty_cash', 'transfer', 'expense_claim', 'stock', 'asset', 'depreciation', 'settlement'];
+  const NOT_YET = ['other_receipt', 'bank_charge', 'refund', 'credit_applied', 'fx_revaluation'];
 
   it('has a rule for every source type that something posts, and refuses the rest', async () => {
     const { def } = await one<{ def: string }>(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'journal_entries_source_type_check'`);
@@ -263,6 +263,57 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
     // And a reversal is not reversed.
     const reversal = await entryOf('receipts', receipt, 'reversal_entry_id');
     expect((await forge(A.userId, 'reversal', receipt, { reversalOf: reversal, lines: await mirrorOf(reversal) }))?.code).toBe('23514');
+  });
+
+  it('settlement: the real one posts when a second person approves it; forged, it needs a payout approved now, by the writer, for its own figures', async () => {
+    const key = { publicKey: 'pk_live_abcdefghijklmnop', secretKey: 'sk_live_abcdefghijklmnop1234', enabled: true }; // gitleaks:allow (made-up key)
+    expect((await A.c.put(`${base}/settings/payments/paystack`, key)).status).toBe(200);
+    const bank = (await one<{ id: string }>(`select id from money_accounts where company_id = $1 and ledger_account = '1010'`, [A.companyId])).id;
+    /** A client pays through Paystack, and the Accountant records a payout of it by hand. */
+    const recorded = async (n: number) => {
+      const inv = await invoiceFor(A, advice());
+      const token = (await A.c.post(`${base}/documents/invoice/${inv.id}/link`)).body.token as string;
+      const reference = (await A.c.post(`/v1/public/documents/${token}/pay/paystack`, { email: 'pay@mto.example' })).body.reference as string;
+      kit.fake.paystack.set(reference, { status: 'success', reference, amount: inv.gross, currency: 'KES', id: 7_700 + n, paidAt: new Date(nowMs).toISOString(), channel: 'card', fees: 1_740, domain: 'live' });
+      expect((await A.c.post(`/v1/public/documents/${token}/pay/paystack/verify`, { reference })).body.status).toBe('succeeded');
+      const arrival = (await one<{ id: string }>(`select arrival_id as id from receipts where invoice_id = $1`, [inv.id])).id;
+      const r = await accountant.c.post(`${base}/payouts`, { date: TODAY, moneyAccountId: bank, amount: inv.gross - 1_740, payments: [arrival], reference: `GUARD-${n}`, requestKey: randomUUID() });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      return { id: r.body.id as string, gross: inv.gross, net: inv.gross - 1_740 };
+    };
+    const real = await recorded(1);
+    const sides = (p: { gross: number; net: number }): [string, number, number][] => [['1010', p.net, 0], ['6320', 1_740, 0], ['1025', 0, p.gross]];
+    const waits = await recorded(2);
+    expect((await A.c.post(`${base}/payouts/${real.id}/approval`)).status).toBe(200);
+    const before = await entries();
+    // A second entry for one in the books; one still waiting; none at all; another company's words for it; no grant.
+    expect((await forge(A.userId, 'settlement', real.id, { lines: sides(real), preparedBy: accountant.id, approvedBy: A.userId }))?.code).toBe('23514');
+    expect((await forge(A.userId, 'settlement', waits.id, { lines: sides(waits), preparedBy: accountant.id, approvedBy: A.userId }))?.code).toBe('23514');
+    expect((await forge(A.userId, 'settlement', randomUUID(), { lines: sides(waits) }))?.code).toBe('23514');
+    expect((await forge(null, 'settlement', waits.id, { lines: sides(waits) }))?.code).toBe('42501');
+    for (const who of [accountant.id, billing.id, viewer.id]) expect((await forge(who, 'settlement', waits.id, { lines: sides(waits) }))?.code).toBe('42501');
+    // The owner approving by SQL, with an entry of another shape or in another name each time.
+    const approveIt = async (q: Q, e: string) => {
+      const p = await q(`select p.id from payment_attempts p join arrival_evidence x on x.attempt_id = p.id join provider_settlements s on x.arrival_id = any (s.payments) where s.id = $1`, [waits.id]);
+      await q(`insert into settlement_charges (company_id, settlement_id, arrival_id, attempt_id, amount_minor, fee_minor) select $1, id, payments[1], $3, gross_minor, fees_minor from provider_settlements where id = $2`, [A.companyId, waits.id, p.rows[0]!.id]);
+      await q(`update provider_settlements set state = 'booked', journal_entry_id = $2, decided_by = $3, decided_at = now() where id = $1`, [waits.id, e, A.userId]);
+    };
+    const good = { preparedBy: accountant.id, approvedBy: A.userId, then: approveIt };
+    for (const lines of [
+      [['1020', waits.net, 0], ['6320', 1_740, 0], ['1025', 0, waits.gross]], // another account of theirs
+      [['1010', waits.net - 100, 0], ['6320', 1_840, 0], ['1025', 0, waits.gross]], // more in fees
+      [['1010', waits.net, 0], ['6320', 1_740, 0], ['1100', 0, waits.gross]], // off what a client owes
+      [['1010', waits.net, 0], ['6320', 1_740, 0], ['6100', 500, 0], ['1025', 0, waits.gross], ['4000', 0, 500]], // something extra
+    ] as [string, number, number][][]) expect((await forge(A.userId, 'settlement', waits.id, { ...good, lines }))?.code, JSON.stringify(lines)).toBe('23514');
+    expect((await forge(A.userId, 'settlement', waits.id, { ...good, lines: sides(waits), preparedBy: A.userId, approvedBy: null }))?.code).toBe('23514');
+    expect((await forge(A.userId, 'settlement', waits.id, { ...good, lines: sides(waits), approvedBy: null }))?.code).toBe('23514');
+    expect((await forge(A.userId, 'settlement', waits.id, { ...good, lines: sides(waits), date: '2026-12-16' }))?.code).toBe('23514');
+    // And there is no way back out of one: nothing reverses a payout.
+    const entry = await entryOf('provider_settlements', real.id);
+    expect((await forge(A.userId, 'reversal', real.id, { reversalOf: entry, lines: await mirrorOf(entry) }))?.message).toMatch(/not reversed this way/);
+    expect(await entries()).toBe(before);
+    // As it should be, it goes in.
+    expect(await forge(A.userId, 'settlement', waits.id, { ...good, lines: sides(waits) })).toBeNull();
   });
 
   it('bill and bill payment: the real ones post; forged, each needs its own document and grant', async () => {

@@ -226,6 +226,10 @@ export function paystackSettlementEntry(args: {
   fee: Minor;
   net: Minor;
   preparedBy: string;
+  /** The ledger account of the bank or M-Pesa account Paystack pays into. Left out: the standard bank account. */
+  payoutAccount?: string;
+  /** Paystack's own number for the payout, for the memo. Left out: `id`. */
+  reference?: string;
 }): EntryInput {
   assertMinor(args.gross);
   assertMinor(args.fee);
@@ -235,9 +239,9 @@ export function paystackSettlementEntry(args: {
   }
   return {
     date: args.date,
-    memo: `Paystack settlement ${args.id}`,
+    memo: `Paystack settlement ${args.reference ?? args.id}`,
     lines: [
-      { account: ACCOUNTS.bankKes, debit: args.net },
+      { account: args.payoutAccount ?? ACCOUNTS.bankKes, debit: args.net },
       { account: ACCOUNTS.paymentProcessingFees, debit: args.fee, memo: 'Paystack fees' },
       { account: ACCOUNTS.paystackClearing, credit: args.gross },
     ].filter((l) => (l.debit ?? l.credit ?? 0) > 0),

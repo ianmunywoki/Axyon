@@ -22,6 +22,8 @@ export const PAGES = {
   // Bank and M-Pesa statements (Gate 2, G2-10).
   statements: { path: '/money-in/statements', perm: 'statements:view' },
   importStatement: { path: '/money-in/statements/import', perm: (can) => can('statements:view') && can('banking:create') },
+  // What Paystack holds and has paid out (Gate 2, G2-04).
+  payouts: { path: '/money-in/payouts', perm: 'payments:view' },
   recurring: { path: '/recurring', perm: 'invoices:view' },
   bills: { path: '/spend', perm: 'bills:view' },
   newBill: { path: '/spend/bills/new', perm: 'bills:create' },
@@ -104,6 +106,7 @@ const REFUSED: Partial<Record<PageKey, [title: string, cannot: string]>> = {
   newRequest: ['New request', 'raise requests'],
   invoices: ['Invoices', 'see invoices'], newInvoice: ['New invoice', 'make invoices'], services: ['Services', 'see the services list'],
   quotes: ['Quotes', 'see quotes'], newQuote: ['New quote', 'make quotes'], moneyIn: ['Money in', 'see money received'],
+  payouts: ['Paystack payouts', 'see money received'],
   statements: ['Statements', 'see bank and M-Pesa statements'], importStatement: ['Import a statement', 'import statements'],
   recurring: ['Repeating invoices', 'see repeating invoices'], etimsQueue: ['eTIMS', 'see what is sent to KRA'],
   bills: ['Bills', 'see bills'], newBill: ['Record a bill', 'record bills'], suppliers: ['Suppliers', 'see suppliers'],
@@ -230,7 +233,8 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
   assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal someone else asked for' } },
   controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
-  banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts, by name and last four digits', create: 'Import bank and M-Pesa statements', edit: 'Say how a bank’s file is read, and withdraw a statement' } },
+  banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts, by name and last four digits', create: 'Import bank and M-Pesa statements', edit: 'Say how a bank’s file is read, and withdraw a statement', approve: 'Approve a Paystack payout someone else recorded, and settle one that doesn’t agree' } },
+  payouts: { area: 'Paystack payouts', actions: { create: 'Record a Paystack payout by hand, for someone else to approve' } },
   statements: { area: 'Bank statements', actions: { view: 'See bank statement lines, which can show salaries and who paid' } },
   inventory: { area: 'Stock', actions: { view: 'See goods and how many are where', create: 'Receive goods, move stock and count it', edit: 'Add and change goods, their prices and locations', approve: 'Approve stock counts and adjustments' } },
   purchasing: { area: 'Purchase orders', actions: { view: 'See purchase orders and their prices', create: 'Raise and send purchase orders', approve: 'Approve purchase orders someone else raised, and bills that don’t match their order' } },
