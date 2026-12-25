@@ -17,6 +17,7 @@ import '@/app/assets.css';
 
 const fig = (c: number) => formatMoney(c).replace(/\.00$/, '');
 const km = (n: number | null) => (n === null ? '–' : `${n.toLocaleString('en-KE')} km`);
+const ORIGIN: Record<string, string | undefined> = { opening: 'Brought in from before Axyon', owner: 'Put in by the owners, no bill', paid: 'Paid for, no bill' };
 const DISPOSAL_STATUS = { pending: 'Waiting for approval', approved: 'Approved', declined: 'Declined', withdrawn: 'Withdrawn' } as const;
 
 /** One asset: what it is and where, its depreciation, who has held it, its disposal, and for a vehicle its fuel and trips. */
@@ -88,7 +89,7 @@ export default function AssetPage() {
           <div><dt>Cost</dt><dd className="figure">{fig(a.cost)}</dd></div>
           <div><dt>Depreciation so far</dt><dd className="figure">{fig(a.accumulated)}</dd></div>
           <div><dt>Book value</dt><dd className="figure"><b>{active ? fig(a.bookValue) : '–'}</b></dd></div>
-          <div><dt>{a.origin === 'opening' ? 'Owned since' : 'Bought'}</dt><dd>{formatDate(a.acquiredOn)}{a.origin === 'opening' && <span className="small muted" style={{ display: 'block' }}>Brought in from before Axyon</span>}</dd></div>
+          <div><dt>{a.origin === 'opening' ? 'Owned since' : a.origin === 'owner' ? 'Came in' : 'Bought'}</dt><dd>{formatDate(a.acquiredOn)}{ORIGIN[a.origin] && <span className="small muted" style={{ display: 'block' }}>{ORIGIN[a.origin]}</span>}</dd></div>
           {a.bill && <div><dt>Bill</dt><dd><Link href={`/c/${companyId}/spend/bills/${a.bill.id}`}>{a.bill.number}</Link>{a.supplier ? ` · ${a.supplier}` : ''}</dd></div>}
           <div><dt>Depreciation</dt><dd>{methodWords(a)}{a.residual > 0 && <span className="small muted" style={{ display: 'block' }}>down to {fig(a.residual)}</span>}</dd></div>
           {active && <div><dt>Fully depreciated</dt><dd>{a.fullyDepreciatedIn ? monthName(a.fullyDepreciatedIn) : 'Already'}</dd></div>}
@@ -419,7 +420,14 @@ function VehicleSection({ detail, api0, companyId, run }: { detail: AssetDetail;
                   <td className="small">{t.purpose}<div className="muted figure">{t.startKm.toLocaleString('en-KE')} to {t.endKm.toLocaleString('en-KE')}</div></td>
                   <td className="num figure">{km(t.km)}</td>
                   <td className="small">{t.project ? (detail.can.seeProjects && t.projectId ? <Link href={`/c/${companyId}/projects/${t.projectId}`}>{t.project}</Link> : t.project) : '–'}</td>
-                  <td className="num figure">{t.billable ? fig(t.amount) : '–'}</td>
+                  <td className="num figure">
+                    {t.billable ? fig(t.amount) : '–'}
+                    {t.billable && t.amount > 0 && (
+                      <span className="small muted" style={{ display: 'block' }}>
+                        {t.invoice ? <Link href={`/c/${companyId}/invoices/${t.invoice.id}`}>{t.invoice.number}</Link> : t.billed ? 'Billed' : detail.can.billMileage && t.clientId ? <Link href={`/c/${companyId}/invoices/new?client=${t.clientId}`}>Bill it</Link> : 'Not billed'}
+                      </span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

@@ -21,7 +21,8 @@ export function GoodsCard({ companyId, admin }: { companyId: string; admin: bool
   if (!draft || !data) return null;
   // Someone who can't change it sees nothing here unless the company holds goods.
   if (!admin && !data.enabled) return null;
-  const changed = draft.enabled !== data.enabled || draft.valuation !== data.valuation || draft.allowNegative !== data.allowNegative;
+  const changed = draft.enabled !== data.enabled || draft.valuation !== data.valuation || draft.allowNegative !== data.allowNegative
+    || draft.invoiceSerials !== data.invoiceSerials || draft.invoiceLocation !== data.invoiceLocation;
   const set = (patch: Partial<StockSettings>) => { setSaved(false); setDraft({ ...draft, ...patch }); };
 
   async function save(e: React.FormEvent) {
@@ -29,7 +30,7 @@ export function GoodsCard({ companyId, admin }: { companyId: string; admin: bool
     setBusy(true);
     setError(null);
     try {
-      const next = await api<StockSettings>(`/v1/companies/${companyId}/stock/settings`, { method: 'PUT', body: { enabled: draft!.enabled, valuation: draft!.valuation, allowNegative: draft!.allowNegative } });
+      const next = await api<StockSettings>(`/v1/companies/${companyId}/stock/settings`, { method: 'PUT', body: { enabled: draft!.enabled, valuation: draft!.valuation, allowNegative: draft!.allowNegative, invoiceSerials: draft!.invoiceSerials, invoiceLocation: draft!.invoiceLocation } });
       // Switching it on or off changes what everyone's menu shows: load the app afresh.
       if (next.enabled !== data!.enabled) return window.location.reload();
       setData(next);
@@ -66,6 +67,17 @@ export function GoodsCard({ companyId, admin }: { companyId: string; admin: bool
             <input type="checkbox" checked={draft.allowNegative} disabled={!admin || !data.canAllowNegative} onChange={(e) => set({ allowNegative: e.target.checked })} style={{ marginTop: 4 }} />
             <span><b>Let stock go below zero</b><span className="small muted" style={{ display: 'block' }}>Off, an invoice is refused when there isn’t enough stock. On, it goes through, and the cost is set right when the goods are received.{admin && !data.canAllowNegative ? ' Only the company owner can change this.' : ''}</span></span>
           </label>
+          <fieldset className="stack" style={{ gap: 8, border: 0, margin: 0, padding: 0 }}>
+            <legend className="label" style={{ padding: 0, marginBottom: 8 }}>On invoices, under each line of goods, print</legend>
+            <label className="row" style={{ gap: 10, alignItems: 'flex-start' }}>
+              <input type="checkbox" checked={draft.invoiceSerials} disabled={!admin} onChange={(e) => set({ invoiceSerials: e.target.checked })} style={{ marginTop: 4 }} />
+              <span>The serial numbers sold<span className="small muted" style={{ display: 'block' }}>Useful for warranty claims. Credit notes print the ones that came back.</span></span>
+            </label>
+            <label className="row" style={{ gap: 10, alignItems: 'flex-start' }}>
+              <input type="checkbox" checked={draft.invoiceLocation} disabled={!admin} onChange={(e) => set({ invoiceLocation: e.target.checked })} style={{ marginTop: 4 }} />
+              <span>Where the goods left from<span className="small muted" style={{ display: 'block' }}>Both are always kept on the invoice in Axyon. A change here applies to invoices issued from now on.</span></span>
+            </label>
+          </fieldset>
         </>
       )}
       {admin && (
