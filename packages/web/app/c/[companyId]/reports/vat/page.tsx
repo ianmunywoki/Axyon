@@ -9,7 +9,8 @@ import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import type { VatSummaryData } from '@/lib/api';
 import { todayIso } from '@/lib/money';
-import { amt, downloadCsv, shortDate } from '@/lib/periods';
+import { downloadCsv } from '@/lib/csv';
+import { amt, shortDate } from '@/lib/periods';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
 

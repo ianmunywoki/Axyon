@@ -182,10 +182,12 @@ function RoleEditor({ role, data, base, onClose, onSaved }: { role: RoleRecord; 
       next.add(grant);
       // Doing anything in an area means seeing it.
       if (data.editable[module]?.includes('view')) next.add(view);
+      if (data.grantNeeds[grant]) next.add(data.grantNeeds[grant]);
     } else {
       next.delete(grant);
       // Not seeing an area means doing nothing in it.
       if (grant === view) for (const g of [...next]) if (g.startsWith(`${module}:`)) next.delete(g);
+      for (const [g, needs] of Object.entries(data.grantNeeds)) if (needs === grant) next.delete(g);
     }
     setGrants(next);
   }

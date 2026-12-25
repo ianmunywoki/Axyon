@@ -7,7 +7,8 @@ import { useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { todayIso } from '@/lib/money';
-import { amt, downloadCsv, shortDate } from '@/lib/periods';
+import { downloadCsv } from '@/lib/csv';
+import { amt, shortDate } from '@/lib/periods';
 import { useApi } from '@/lib/useApi';
 import { useWidth } from '@/lib/useWidth';
 

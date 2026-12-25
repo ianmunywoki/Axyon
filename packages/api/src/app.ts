@@ -35,6 +35,7 @@ import { registerRoleRoutes } from './routes/roles.js';
 import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
 import { registerEtimsRoutes } from './routes/etims.js';
 import { registerBankingRoutes } from './routes/banking.js';
+import { registerStatementRoutes } from './routes/statements.js';
 import { registerStockRoutes } from './routes/stock.js';
 import { registerAssetRoutes } from './routes/assets.js';
 import { registerMessageRoutes } from './routes/messages.js';
@@ -947,6 +948,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   // eTIMS through KRA (routes/etims.ts).
   registerEtimsRoutes(app, deps, inCompany);
   registerBankingRoutes(app, deps, inCompany);
+  registerStatementRoutes(app, deps, inCompany, (req, family, limit) =>
+    limiter.allow(`${family}:${fullSession(req).userId}:${companyKey((req.params as { companyId: string }).companyId)}`, limit));
   registerStockRoutes(app, deps, inCompany);
   registerAssetRoutes(app, deps, inCompany);
   // Settings › Email and the notices on Home (routes/messages.ts).

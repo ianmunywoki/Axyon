@@ -8,7 +8,8 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import type { BalanceSheetData, BsGroup } from '@/lib/api';
 import { todayIso } from '@/lib/money';
-import { amt, downloadCsv, shortDate } from '@/lib/periods';
+import { downloadCsv } from '@/lib/csv';
+import { amt, shortDate } from '@/lib/periods';
 import { useApi } from '@/lib/useApi';
 
 /** What the company owns, what it owes, and what is left for the owners, on one date. */
