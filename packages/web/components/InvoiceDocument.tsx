@@ -1,11 +1,13 @@
 'use client';
 
+import { chargesVat } from '@axyon/ledger';
 import QRCode from 'qrcode';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ClientOnInvoice, CompanyDetails, Look, Margins, VatCode } from '@/lib/api';
 import { type DocEtims, kenyaDateTime } from '@/lib/etims';
 import { formatDate } from '@/lib/money';
 import '@/app/etims.css';
+import '@/app/goods.css';
 
 /**
  * An invoice exactly as the client receives it: A4 pages, on the company's letterhead or in Axyon's
@@ -15,6 +17,8 @@ import '@/app/etims.css';
 
 export interface DocLine {
   description: string;
+  /** Smaller, under the description: serial numbers, where the goods left from. */
+  detail?: string;
   quantity?: number;
   rate?: number;
   net: number;
@@ -118,7 +122,7 @@ function plan(doc: DocData, margins: { first: Margins; next: Margins }, builtIn:
   const clientExtra = (doc.client?.address ? textLines(doc.client.address, 40) : 0) + (doc.client?.email ? 1 : 0) + (doc.client?.contactName ? 1 : 0);
   const head = (builtIn ? 30 : 0) + 44 + clientExtra * 4.2;
   const tableHead = 9;
-  const lineH = (i: number) => 4 + textLines(doc.lines[i]!.description, descChars) * 4.4;
+  const lineH = (i: number) => 4 + textLines(doc.lines[i]!.description, descChars) * 4.4 + (doc.lines[i]!.detail ? 1 + textLines(doc.lines[i]!.detail, descChars) * 4 : 0);
   const pay = company.paymentInstructions ? 9 + textLines(company.paymentInstructions, Math.floor(width * 0.55)) * 4.2 : 0;
   const etims = doc.etims?.signature ? 34 : doc.etims?.manualNumber ? 9 : 0;
   const tail = 34 + (doc.paid ? 12 : 0) + (doc.notes ? 8 + textLines(doc.notes, Math.floor(width * 0.55)) * 4.2 : 0) + pay + etims;
@@ -191,7 +195,7 @@ export function InvoiceDocument(props: DocProps) {
                 style={{ top: `${m.top}mm`, right: `${m.right}mm`, bottom: `${m.bottom}mm`, left: `${m.left}mm` }}
               >
                 {n === 0 ? <FirstPageHead {...props} builtIn={builtIn} /> : <ContinuedHead doc={doc} page={n + 1} pages={pages.length} />}
-                {p.lines.length > 0 && <LinesTable doc={doc} indexes={p.lines} />}
+                {p.lines.length > 0 && <LinesTable doc={doc} vat={showsVat(company, doc)} indexes={p.lines} />}
                 {p.tail && <Tail {...props} />}
                 <div className="doc-pageno">
                   {pages.length > 1 ? `Page ${n + 1} of ${pages.length}` : ''}
@@ -275,7 +279,10 @@ function ContinuedHead({ doc, page, pages }: { doc: DocData; page: number; pages
   );
 }
 
-function LinesTable({ doc, indexes }: { doc: DocData; indexes: number[] }) {
+/** A company that isn't registered for VAT says nothing of it on its paper, unless the document does charge VAT (one from before, or its credit note). */
+const showsVat = (company: Pick<CompanyDetails, 'vatRegistered'>, doc: DocData) => company.vatRegistered !== false || doc.vat !== 0 || doc.lines.some((l) => chargesVat(l.vat));
+
+function LinesTable({ doc, indexes, vat }: { doc: DocData; indexes: number[]; vat: boolean }) {
   return (
     <table className="doc-table">
       <thead>
@@ -283,7 +290,7 @@ function LinesTable({ doc, indexes }: { doc: DocData; indexes: number[] }) {
           <th>Description</th>
           <th className="doc-num" style={{ width: '13mm' }}>Qty</th>
           <th className="doc-num" style={{ width: '26mm' }}>Rate</th>
-          <th className="doc-num" style={{ width: '15mm' }}>VAT</th>
+          {vat && <th className="doc-num" style={{ width: '15mm' }}>VAT</th>}
           <th className="doc-num" style={{ width: '28mm' }}>Amount</th>
         </tr>
       </thead>
@@ -294,10 +301,13 @@ function LinesTable({ doc, indexes }: { doc: DocData; indexes: number[] }) {
           const rate = l.rate ?? l.net;
           return (
             <tr key={i}>
-              <td style={{ whiteSpace: 'pre-line' }}>{l.description || <span className="doc-placeholder">Description</span>}</td>
+              <td style={{ whiteSpace: 'pre-line' }}>
+                {l.description || <span className="doc-placeholder">Description</span>}
+                {l.detail && <div className="doc-detail">{l.detail}</div>}
+              </td>
               <td className="doc-num">{qty(q)}</td>
               <td className="doc-num">{money(rate)}</td>
-              <td className="doc-num">{VAT_LABEL[l.vat]}</td>
+              {vat && <td className="doc-num">{VAT_LABEL[l.vat]}</td>}
               <td className="doc-num">{money(l.net)}</td>
             </tr>
           );
@@ -377,7 +387,7 @@ function Tail({ doc, company }: DocProps) {
         {kind === 'quote' && (
           <div>
             <div className="doc-label">Validity</div>
-            <div>This quotation is valid until {formatDate(doc.dueDate)}. Prices are in Kenya shillings and include VAT where shown.</div>
+            <div>This quotation is valid until {formatDate(doc.dueDate)}. Prices are in Kenya shillings{showsVat(company, doc) ? ' and include VAT where shown' : ''}.</div>
           </div>
         )}
         {doc.notes && (
@@ -395,8 +405,8 @@ function Tail({ doc, company }: DocProps) {
         )}
       </div>
       <div className="doc-totals">
-        <div><span>Subtotal</span><span>{money(doc.net)}</span></div>
-        <div><span>VAT</span><span>{money(doc.vat)}</span></div>
+        {showsVat(company, doc) && <><div><span>Subtotal</span><span>{money(doc.net)}</span></div>
+        <div><span>VAT</span><span>{money(doc.vat)}</span></div></>}
         <div className="doc-grand"><span>{kind === 'credit_note' ? 'Total credited KES' : 'Total KES'}</span><span>{money(doc.gross)}</span></div>
         {kind === 'invoice' && credited > 0 && <div><span>Credited</span><span>−{money(credited)}</span></div>}
         {kind === 'invoice' && (doc.paid || credited) ? (

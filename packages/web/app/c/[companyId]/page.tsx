@@ -343,6 +343,16 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/assets`,
       });
     }
+    if (a.kind === 'asset_additions_waiting') {
+      out.push({
+        id: 'asset_additions_waiting',
+        tone: 'warning',
+        title: `${counted(a.count!, 'asset')} with no bill waiting for approval`,
+        detail: 'Asked for by someone else · nothing is in the books until a second person approves',
+        verb: 'Review',
+        href: `${base}/assets`,
+      });
+    }
     if (a.kind === 'depreciation_ready') {
       const month = new Date(`${a.month!}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
       out.push({
@@ -355,12 +365,12 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
       });
     }
     if (a.kind === 'vat_not_registered') {
-      const what = [a.count && counted(a.count, 'invoice'), a.repeating && counted(a.repeating, 'repeating invoice'), a.quotes && counted(a.quotes, 'quote')].filter(Boolean) as string[];
+      const what = [a.count && counted(a.count, 'invoice'), a.repeating && counted(a.repeating, 'repeating invoice'), a.drafts && counted(a.drafts, 'waiting draft'), a.quotes && counted(a.quotes, 'quote'), a.assets && counted(a.assets, 'asset sold', 'assets sold')].filter(Boolean) as string[];
       out.push({
         id: 'vat_not_registered',
         tone: 'critical',
-        title: 'VAT charged, but you aren’t registered for it',
-        detail: `${what.join(', ').replace(/^./, (c) => c.toUpperCase())}${a.amount ? ` · KES\u00a0${amount(a.amount)} of VAT` : ''}. If you are registered, say so in Company details. If not, ask your accountant how to put it right.`,
+        title: 'VAT is charged, but Company details say you aren’t registered',
+        detail: `${what.join(', ').replace(/^./, (c) => c.toUpperCase())}${a.amount ? ` · KES\u00a0${amount(a.amount)} of VAT` : ''}. Until you answer, Axyon issues nothing with VAT. If you are registered, say so in Company details. If not, ask your accountant how to put it right.`,
         verb: 'Check',
         href: `${base}/settings/company`,
       });

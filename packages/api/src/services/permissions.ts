@@ -175,6 +175,7 @@ export const DUTY_CONFLICTS: { id: string; needs: string[]; level: 'stopped' | '
   { id: 'approve-own-counts', needs: ['inventory:create', 'inventory:approve'], level: 'watch', words: 'Counts stock and approves the differences. Axyon stops it above the stock adjustment limit, not below.' },
   { id: 'order-and-receive', needs: ['purchasing:create', 'inventory:create'], level: 'watch', words: 'Orders goods and records them as received.' },
   { id: 'dispose-own-assets', needs: ['assets:edit', 'assets:approve'], level: 'stopped', words: 'Asks to sell or write off assets and approves it. Axyon stops anyone approving their own.' },
+  { id: 'add-own-assets', needs: ['assets:create', 'assets:approve'], level: 'stopped', words: 'Asks to add an asset with no bill and approves it. Axyon stops anyone approving their own.' },
   { id: 'publish-own-articles', needs: ['desk:edit', 'desk:approve'], level: 'watch', words: 'Writes help articles and publishes them to clients.' },
   { id: 'approve-own-payouts', needs: ['payouts:create', 'banking:approve'], level: 'stopped', words: 'Records Paystack payouts by hand and approves them. Axyon stops anyone approving their own.' },
   { id: 'prepare-and-sign', needs: ['documents:create', 'documents:approve'], level: 'watch', words: 'Prepares contracts and signs them for the company.' },

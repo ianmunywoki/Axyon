@@ -72,8 +72,8 @@ export default function CompanyDetailsPage() {
         {saved && checkVat && (
           <div className="alert alert-warning" role="note"><AlertTriangle size={16} aria-hidden /><span>
             {checkVat === 'on'
-              ? <>New lines now start with 16% VAT. Your services keep the VAT they had, so <Link href={`/c/${companyId}/invoices/services`}>check each one</Link>.</>
-              : <>Axyon adds no VAT to what you sell from now on. <Link href={`/c/${companyId}/recurring`}>Repeating invoices</Link> that charge VAT make no more drafts: end each one and set it up again without VAT.</>}
+              ? <>New lines now start with VAT at the standard rate. Your services keep the VAT they had, so <Link href={`/c/${companyId}/invoices/services`}>check each one</Link>.</>
+              : <>Axyon adds no VAT to what you sell from now on. <Link href={`/c/${companyId}/recurring`}>Repeating invoices</Link> that charge VAT wait: end each one and set it up again without VAT. VAT on new bills stays in the cost.</>}
           </span></div>
         )}
         <fieldset disabled={!admin} className="stack" style={{ border: 0, padding: 0, margin: 0, gap: 18 }}>
@@ -100,7 +100,7 @@ export default function CompanyDetailsPage() {
                   <input type="checkbox" checked={draft.vatRegistered} onChange={(e) => { setSaved(false); setDraft({ ...draft, vatRegistered: e.target.checked }); }} style={{ width: 18, height: 18, accentColor: 'var(--axis)' }} />
                   Registered for VAT
                 </label>
-                <span className="hint">Ticked: new lines start with 16% VAT, and the monthly return is on your Home calendar. Not ticked: Axyon adds no VAT to what you sell.</span>
+                <span className="hint">Ticked: new lines start with VAT at the standard rate, and the monthly return is on your Home calendar. Not ticked: Axyon adds no VAT to what you sell, and keeps VAT you pay in the cost.</span>
               </div>
             </div>
             <div className="grid-2">

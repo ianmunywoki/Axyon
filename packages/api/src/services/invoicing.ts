@@ -1,5 +1,6 @@
 import {
   LedgerError,
+  creditedVat,
   creditNoteEntry,
   invoiceEntry,
   invoiceTotals,
@@ -9,6 +10,7 @@ import {
   applyRate,
   type Account,
   type Channel,
+  type CreditLine,
   type Invoice,
   type VatCode,
 } from '@axyon/ledger';
@@ -16,7 +18,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { clientForInvoice } from './clients.js';
-import { activeLetterheadId, addEvent, assertMayChargeVat, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, ruleDate, timeline, type ClientOnDocument, type LineInput } from './documents.js';
+import { activeLetterheadId, addEvent, assertMayChargeVat, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, ruleDate, timeline, type CleanLine, type ClientOnDocument, type LineInput } from './documents.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
 import { addArrivalEvent, addEvidence, allocate, arrivalByRef, arrivalElsewhere, cleanRef, createArrival, type HeldRef, refScope } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
@@ -24,7 +26,8 @@ import { confirmTyped, decidedByKey, holdAsCredit } from './inbox.js';
 import { moneyAccountFor } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
 import { documentEtims, queueEtimsCreditNote, queueEtimsSale } from './etims.js';
-import { goodsOnInvoice, issueStockForInvoice, returnStockForCreditNote } from './stock.js';
+import { freeTrips, linesWithTrips, mileageOnInvoice, recordTrips } from './mileage.js';
+import { goodsDetail, goodsOnInvoice, planReturnForCreditNote, planStockForInvoice } from './stock.js';
 
 const CHANNELS: readonly Channel[] = ['bank', 'mpesa', 'wise', 'paystack'];
 /** How each way of paying names its reference, in messages. */
@@ -45,7 +48,7 @@ export interface CreateInvoiceInput {
   /** A note printed on the invoice. */
   notes?: string | null;
   lines: InvoiceLineInput[];
-  /** Where stocked items on the invoice are taken from. Left out: the main location. */
+  /** Where stocked items on the invoice are taken from, for lines that don't say. Left out: the main location. */
   stockLocationId?: string | null;
 }
 
@@ -91,6 +94,8 @@ export function expectedWithholding(net: number, vat: number, issueDate: string,
 
 export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: CreateInvoiceInput, opts: { quoteId?: string } = {}) {
   assertCan(actor, 'invoices', 'create');
+  // Billing trips takes seeing them, asked before anything is read (services/mileage.ts).
+  if (Array.isArray(input?.lines) && input.lines.some((l) => l?.tripIds !== undefined && l?.tripIds !== null)) assertCan(actor, 'assets', 'view');
   const c = await clientForInvoice(sql, input?.clientId);
   const issueDate = assertDate(input.issueDate, 'Issue date');
   const today = kenyaDate(deps.now());
@@ -104,10 +109,15 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
 
   await lockCompany(sql, actor.companyId);
   const ledger = await ledgerFor(sql, actor.companyId);
-  const lines = cleanLines(ledger, input.lines);
-  assertMayChargeVat(actor, lines);
+  // A line for mileage takes its quantity and price from its trips (services/mileage.ts).
+  const given = await linesWithTrips(sql, actor, c.id, input.lines);
+  const cleaned = cleanLines(ledger, given.lines);
+  assertMayChargeVat(actor, cleaned);
 
   const number = await nextNumber(sql, 'invoices', 'INV', issueDate);
+  // What leaves stock, and from where, is worked out first: the invoice keeps the place and the serial numbers on its lines.
+  const stock = await planStockForInvoice(sql, deps, actor, number, cleaned, given.lines, input.stockLocationId);
+  const lines = stock.lines;
   // The ledger tags each line with the client ID, which never changes even if the name does.
   const invoice: Invoice = { id: deps.newId(), number, date: issueDate, client: c.code, lines, preparedBy: actor.userId };
 
@@ -136,7 +146,8 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
   await queueEtimsSale(sql, deps, actor, { id: invoice.id, number });
   // Stocked items leave stock at issue, at cost (services/stock.ts). In this transaction: not enough
   // stock, or a locked period, and the invoice is not issued either.
-  await issueStockForInvoice(sql, deps, actor, { id: invoice.id, number, date: issueDate, lines }, input.stockLocationId);
+  await stock.commit({ id: invoice.id, date: issueDate });
+  await recordTrips(sql, actor, { id: invoice.id, number }, given.trips);
   await addEvent(sql, actor, 'invoice', invoice.id, 'issued', quoteId ? { detail: { fromQuote: quoteId } } : {});
   await audit(sql, actor, 'invoice.issued', 'invoice', invoice.id, { number, gross: totals.gross, client: c.name, clientCode: c.code }, 'invoice.issued');
   return getInvoice(sql, actor, invoice.id);
@@ -155,7 +166,7 @@ interface InvoiceRow {
   terms_days: number | null;
   notes: string | null;
   letterhead_id: string | null;
-  lines: (Invoice['lines'][number] & { quantity?: number; rate?: number; itemId?: string })[];
+  lines: (Invoice['lines'][number] & Pick<CleanLine, 'quantity' | 'rate' | 'itemId' | 'locationId' | 'location' | 'serials' | 'detail'>)[];
   net_minor: string;
   vat_minor: string;
   gross_minor: string;
@@ -228,6 +239,8 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
   return {
     /** Goods this invoice took out of stock, and how many have come back: quantities only. */
     goods: row.lines.some((l) => l.itemId) ? await goodsOnInvoice(sql, row.id) : [],
+    /** Lines that charge for trips, and whether a credit note has freed them. */
+    mileage: await mileageOnInvoice(sql, row.id),
     id: row.id,
     number: row.number,
     client: row.client,
@@ -665,8 +678,11 @@ export interface CreditNoteInput {
   lines?: { line: number; net: number }[];
   /** KRA's reason code (01 to 06), needed when the invoice went to KRA through eTIMS. */
   etimsReason?: string | null;
-  /** Goods coming back into stock: the invoice line's index and how many. Nothing returns unless it is listed. */
-  returns?: { line: number; quantity: number }[];
+  /**
+   * Goods coming back into stock: the invoice line's index and how many, with the serial numbers where the
+   * item is kept by them (needed unless all of the line comes back). Nothing returns unless it is listed.
+   */
+  returns?: { line: number; quantity: number; serials?: string[] }[];
 }
 
 /**
@@ -690,9 +706,16 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
 
   // What each line can still be credited: its net, less what earlier credit notes took from it.
   const invLines = row.lines as (InvoiceRow['lines'][number])[];
-  const { rows: earlier } = await sql.query<{ lines: { sourceLine?: number; net: number }[] }>(`select lines from credit_notes where invoice_id = $1::uuid`, [row.id]);
+  const { rows: earlier } = await sql.query<{ vat: string; lines: { sourceLine?: number; net: number; vatMinor?: number }[] }>(`select lines, vat_minor::text as vat from credit_notes where invoice_id = $1::uuid`, [row.id]);
   const prior = invLines.map(() => 0);
-  for (const n of earlier) for (const l of n.lines) if (Number.isInteger(l.sourceLine) && prior[l.sourceLine!] !== undefined) prior[l.sourceLine!]! += l.net;
+  // And the VAT: rounding a small part up each time must not take back more than the invoice charged.
+  const pack = rulesFor(ruleDate(row.issue_date));
+  const vatLeft = invLines.map((l) => creditedVat({ net: l.net, vat: l.vat }, pack));
+  for (const n of earlier) for (const l of n.lines) if (Number.isInteger(l.sourceLine) && prior[l.sourceLine!] !== undefined) {
+    prior[l.sourceLine!]! += l.net;
+    vatLeft[l.sourceLine!]! -= creditedVat({ vat: invLines[l.sourceLine!]!.vat, ...l }, pack);
+  }
+  const vatLeftInAll = Math.max(0, Number(row.vat_minor) - earlier.reduce((t, n) => t + Number(n.vat), 0));
   const left = invLines.map((l, i) => Math.max(0, l.net - prior[i]!));
 
   let picks: { line: number; net: number }[];
@@ -723,20 +746,43 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
       return { line, net };
     });
   }
-  const lines = picks.map((p) => {
+  const number = await nextNumber(sql, 'credit_notes', 'CN', date);
+  // Goods coming back, and which serial numbers: printed on the credit note's line as they were on the invoice's.
+  const stock = await planReturnForCreditNote(sql, deps, actor, number, { id: row.id, number: row.number, lines: invLines }, input.returns);
+  const lines: (CreditLine & { sourceLine: number })[] = picks.map((p) => {
     const l = invLines[p.line]!;
-    return { description: l.description.split('\n')[0]!, net: p.net, vat: l.vat, revenueAccount: l.revenueAccount, dimensions: l.dimensions ?? {}, sourceLine: p.line };
+    const serials = stock.back.get(p.line);
+    const detail = serials && stock.config ? goodsDetail({ ...stock.config, invoiceLocation: false }, { serials }) : undefined;
+    return {
+      description: l.description.split('\n')[0]!, net: p.net, vat: l.vat, revenueAccount: l.revenueAccount, dimensions: l.dimensions ?? {}, sourceLine: p.line,
+      ...(serials ? { serials } : {}), ...(detail ? { detail } : {}),
+    };
   });
-  let totals = lineTotals(lines, ruleDate(row.issue_date));
+  const noteTotals = () => {
+    let vatOver = vatLeftInAll;
+    let net = 0;
+    let vat = 0;
+    for (const l of lines) {
+      delete l.vatMinor;
+      const atRate = creditedVat(l, pack);
+      const back = Math.min(atRate, Math.max(0, vatLeft[l.sourceLine]!), vatOver);
+      if (back !== atRate) l.vatMinor = back;
+      vatOver -= back;
+      net += l.net;
+      vat += back;
+    }
+    return { net, vat, gross: net + vat };
+  };
+  let totals = noteTotals();
   if (input.full && lines.length > 0) {
     // Part-paid: nudge the last line a cent at a time so the credit meets what is owed as closely as VAT rounding allows.
     const last = lines[lines.length - 1]!;
     for (let n = 0; n < 50 && totals.gross < outstanding && last.net < left[last.sourceLine]!; n++) {
       last.net += 1;
-      totals = lineTotals(lines, ruleDate(row.issue_date));
+      totals = noteTotals();
       if (totals.gross > outstanding) {
         last.net -= 1;
-        totals = lineTotals(lines, ruleDate(row.issue_date));
+        totals = noteTotals();
         break;
       }
     }
@@ -744,11 +790,10 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
   if (totals.gross <= 0) throw badRequest('INVALID_LINES', 'The credit must be more than zero');
   if (totals.gross > outstanding) throw unprocessable('MORE_THAN_OWED', `This credit (KES ${totals.gross / 100}) is more than the KES ${outstanding / 100} still owed on ${row.number}`);
 
-  const number = await nextNumber(sql, 'credit_notes', 'CN', date);
   const id = deps.newId();
   const ledger = await ledgerFor(sql, actor.companyId);
   // VAT on a credit note follows the rate of the original invoice.
-  const entry = creditNoteEntry({ id, number, date, client: ledgerClient(row), invoiceId: row.id, lines, preparedBy: actor.userId }, rulesFor(ruleDate(row.issue_date)));
+  const entry = creditNoteEntry({ id, number, date, client: ledgerClient(row), invoiceId: row.id, lines, preparedBy: actor.userId }, pack);
   const entryId = await postEntry(sql, deps, ledger, actor, entry);
   await sql.query(
     `insert into credit_notes (id, company_id, number, issue_date, invoice_id, client_details, issuer_details, reason, lines, net_minor, vat_minor, gross_minor,
@@ -758,7 +803,9 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
       JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, await activeLetterheadId(sql), actor.userId],
   );
   await queueEtimsCreditNote(sql, deps, actor, { id, number, invoiceId: row.id, reasonCode: input.etimsReason });
-  await returnStockForCreditNote(sql, deps, actor, { id, number, date }, { id: row.id, number: row.number, lines: invLines }, input.returns);
+  await stock.commit({ id, date });
+  // Mileage on a line now credited in full can be billed again.
+  await freeTrips(sql, actor, row.id, { id, number }, lines.filter((l) => l.net >= left[l.sourceLine]!).map((l) => l.sourceLine));
   const remaining = outstanding - totals.gross;
   const { rows: paid } = await sql.query<{ n: number }>(`select count(*)::int as n from receipts where invoice_id = $1::uuid and reversed_at is null`, [row.id]);
   const status = remaining > 0 ? row.status : paid[0]!.n > 0 ? 'paid' : 'credited';
