@@ -56,7 +56,7 @@ Why it is laid out this way:
 
 - **Only the edge can be reached from the internet.** No container publishes a port: Caddy binds 80 and 443 on the host, so the host firewall applies to them. The API and the database are on internal Docker networks. The API's address can't be typed into a browser.
 - **The client's address can't be faked, and it is the real one.** Sign-in limits, rate limits and audit logs count by client address. The edge sees the visitor's real IPv4 or IPv6 address and overwrites `X-Forwarded-For` with it; the web server passes it on unchanged; the API believes it only from the web server's fixed address. See [Client addresses](#client-addresses).
-- **Least privilege in the database.** The API logs in as `axyon_api`, which can do nothing until it switches to one of five narrow roles for each transaction, under row-level security. Only the one-shot migrate job has the schema owner's password. See [Database roles](#database-roles).
+- **Least privilege in the database.** The API logs in as `axyon_api`, which can do nothing until it switches to one of six narrow roles for each transaction, under row-level security. Only the one-shot migrate job has the schema owner's password. See [Database roles](#database-roles).
 - **A private deployment.** The API runs with `AXYON_DEPLOYMENT=private`: one company, RADD's own, never charged, owned by `AXYON_OWNER_EMAIL`, with accounts only at `AXYON_ALLOWED_EMAIL_DOMAINS`. Public sign-up is closed by the API from the first start, and the edge refuses `/v1/signup` too; once the company exists, the database itself refuses any other, for every role. The company is created from the server by its owner, typing at a terminal ([step 12](#12-the-company-and-its-owner)), never from the web: sign-up can't yet prove who controls an address, so whoever knew the owner's address could otherwise take the owner's seat first.
 - **The API refuses to start if it is set up wrongly.** It checks its settings, its database role and the schema version first, and its settings against the database's own record of the deployment, and says exactly what to fix (see [Start-up checks](#start-up-checks)).
 - **Exactly one API container.** Sign-in and request limits are kept in the API process's memory. Two API containers would each keep their own, doubling every limit, so don't scale the API out until the limits are shared.
@@ -294,13 +294,13 @@ dc ps                     # wait for postgres to show "healthy" (up to a minute 
 dc logs postgres | grep -i -E "error|axyon-bootstrap|axyon-restore-role"
 ```
 
-On its very first start (an empty `pgdata` volume), Postgres runs `deploy/postgres/bootstrap.sql` and `restore-role.sql`, which create `axyon_owner`, `axyon_api`, the five roles the API switches between and `axyon_restore`, with the passwords from `.env`. Check:
+On its very first start (an empty `pgdata` volume), Postgres runs `deploy/postgres/bootstrap.sql` and `restore-role.sql`, which create `axyon_owner`, `axyon_api`, the six roles the API switches between and `axyon_restore`, with the passwords from `.env`. Check:
 
 ```bash
 dc exec postgres psql -U postgres -d axyon -c '\du axyon*' -c '\drg axyon_api'
 ```
 
-`\du` must show `axyon_api` with **No inheritance**, and `\drg` its membership of `axyon_app`, `axyon_auth`, `axyon_provisioner`, `axyon_public` and `axyon_worker` (with "SET", without "INHERIT"). See [Database roles](#database-roles) for what each is, and for a managed Postgres.
+`\du` must show `axyon_api` with **No inheritance**, and `\drg` its membership of `axyon_app`, `axyon_auth`, `axyon_provisioner`, `axyon_public`, `axyon_worker` and `axyon_reports` (with "SET", without "INHERIT"). See [Database roles](#database-roles) for what each is, and for a managed Postgres.
 
 ### 9. Run the migrations
 
@@ -491,9 +491,10 @@ The API refuses to start with a trust setting that would let a client choose its
 | `axyon_provisioner` | no | Creates a workspace, subscription and company: here, only for the set-up command (step 12). The only role that may read or write the database's record of a private deployment. | — |
 | `axyon_public` | no | Client links: may only call a few narrow functions. | — |
 | `axyon_worker` | no | The background worker (repeating invoice drafts, re-checking open online payments, sending documents to eTIMS, sending email, noting when depreciation is ready, watching the help desk's targets): can read no table, and may only claim a job, finish it, ask each job what is due (ids only), and record what KRA returned for an eTIMS submission take and record an email it sends, and mark a help desk target missed, tell people so and close what has stayed resolved (all it writes for a company; `axyon_app` can't). The rest of the work runs as `axyon_app`, company by company. | — |
+| `axyon_reports` | no | Built reports: reads the report views of migration 0070 and nothing else in a company's books, each only for someone whose role may see it, and writes nothing. Every transaction in it is read-only and is stopped after 8 seconds. | — |
 | `axyon_restore` | socket only | `restore.sh` restores as it: not a superuser, so a restored backup can't run programs or read server files. `BYPASSRLS` to read back the copy; a member of `axyon_owner`. No password: it can't sign in over the network. | — |
 
-`deploy/postgres/bootstrap.sql` and `restore-role.sql` make them. They contain no password and are safe to run again. `axyon_worker` came with migration 0027: on a database made before it, run `bootstrap.sql` again (as the administrator) before migrating, or the migration stops and says so ([Updating](#updating) has the command). The postgres container keeps the two login passwords in its environment after first start (it is the administrator anyway); `deploy/rotate-db-password.sh` changes them.
+`deploy/postgres/bootstrap.sql` and `restore-role.sql` make them. They contain no password and are safe to run again. `axyon_worker` came with migration 0027 and `axyon_reports` with 0070: on a database made before either, run `bootstrap.sql` again (as the administrator) before migrating, or the migration stops and says so ([Updating](#updating) has the command). The postgres container keeps the two login passwords in its environment after first start (it is the administrator anyway); `deploy/rotate-db-password.sh` changes them.
 
 ### Start-up checks
 
@@ -514,9 +515,9 @@ Unless `NODE_ENV` is `development` or `test` (a typo, "staging" or no `NODE_ENV`
 - `AXYON_PUBLIC_URL` isn't a bare `https://` address (no path, no sign-in details, no trailing slash, not localhost);
 - `AXYON_PAYMENTS_DEMO` is set at all (it is a development setting);
 - `AXYON_TRUST_PROXY` can't be read, or would let a client choose its own address without `AXYON_TRUST_PROXY_ACKNOWLEDGED=yes` ([Client addresses](#client-addresses)); or `PORT` can't be read;
-- the database login is a superuser; has `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`; inherits the five roles' rights (isn't `NOINHERIT`); is missing one of them; can switch to any other role (the owner, an administrator, `pg_read_all_data`…); owns the database, the schema, a table or a function; holds rights of its own; or may create objects in the schema; or if any of the five roles can log in or has been given more than it should;
+- the database login is a superuser; has `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`; inherits the six roles' rights (isn't `NOINHERIT`); is missing one of them; can switch to any other role (the owner, an administrator, `pg_read_all_data`…); owns the database, the schema, a table or a function; holds rights of its own; or may create objects in the schema; or if any of the six roles can log in or has been given more than it should;
 - anything in the schema belongs to a role other than one ordinary owner (for example a table made by hand as `postgres`, whose functions would get round row-level security);
-- the database login, or any of the five roles it switches to, may create temporary tables in the database (PostgreSQL gives that right to everyone by default, and `deploy/postgres/bootstrap.sql` takes it away with `REVOKE ALL ON DATABASE … FROM PUBLIC`). A database made by `bootstrap.sql` passes. On a managed database, or where someone has since granted rights on the database, the message names the roles and the statement to run as the administrator; then start the API again;
+- the database login, or any of the six roles it switches to, may create temporary tables in the database (PostgreSQL gives that right to everyone by default, and `deploy/postgres/bootstrap.sql` takes it away with `REVOKE ALL ON DATABASE … FROM PUBLIC`). A database made by `bootstrap.sql` passes. On a managed database, or where someone has since granted rights on the database, the message names the roles and the statement to run as the administrator; then start the API again;
 - the schema has migrations pending, or an applied migration has changed since.
 
 A schema *newer* than the build (after a rollback) is allowed, with a note in the log.
@@ -596,6 +597,14 @@ dc exec postgres psql -U postgres -d axyon -c '\drg axyon_api'    # axyon_worker
 ```
 
 It prints "has no password yet" for the two logins: that is the file saying it set none, not that they have none. On a managed Postgres, run the file as in [A managed Postgres instead](#a-managed-postgres-instead), step 2, without the `\password` lines.
+
+**The first update that brings migration 0070 (the report builder).** The same again, for the role `axyon_reports`: run `bootstrap.sql` just before the update, with the command above, then update. If you then give up the update, or go back to a version from before it, take the role back first: the older API won't start while its login can switch to a role it doesn't know. The same after restoring an older backup to run with an older version.
+
+```bash
+dc exec postgres psql -U postgres -d axyon -c 'revoke axyon_reports from axyon_api'
+```
+
+The views and the role can stay: nothing older reads them. Run the newer `bootstrap.sql` again when you update again.
 
 The API and web server are replaced one after the other: expect a few seconds of errors during the switch. Rebuild with `--pull` at least monthly even without code changes, and merge Dependabot's base-image updates, to pick up security fixes.
 

@@ -43,7 +43,7 @@ async function databaseBefore0027(withWorkerRole: boolean): Promise<PGlite> {
   await pg.exec(`
     create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
     create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin;
-    ${withWorkerRole ? 'create role axyon_worker nologin;' : ''}
+    ${withWorkerRole ? 'create role axyon_worker nologin; create role axyon_reports nologin;' : ''}
     alter schema public owner to axyon_owner;
   `);
   const before = loadMigrations().filter((f) => f.name < '0027');

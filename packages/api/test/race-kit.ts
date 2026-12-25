@@ -22,7 +22,11 @@ export const raceNowMs = Date.parse('2026-12-10T08:00:00Z');
 
 export interface RaceDb { pool: pg.Pool; deps: Deps; close: () => Promise<void> }
 
-export async function makeRaceDb(): Promise<RaceDb> {
+/**
+ * `ordinaryOwner`: the migrations run as axyon_owner, a role that is no superuser, as in production. Row
+ * policies then bind whatever runs with its owner's rights: a definer function, or a view.
+ */
+export async function makeRaceDb(opts: { ordinaryOwner?: boolean } = {}): Promise<RaceDb> {
   if (!RACE_PG_URL) throw new Error('AXYON_TEST_PG_URL is not set');
   const name = `axyon_race_${randomBytes(6).toString('hex')}`;
   const admin = new pg.Client({ connectionString: RACE_PG_URL });
@@ -30,7 +34,7 @@ export async function makeRaceDb(): Promise<RaceDb> {
   // Roles belong to the whole server: two files starting together must not both try to make them.
   await admin.query(`select pg_advisory_lock(27027)`);
   try {
-    for (const role of ['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker']) {
+    for (const role of [...(opts.ordinaryOwner ? ['axyon_owner'] : []), 'axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_reports']) {
       const { rows } = await admin.query(`select 1 from pg_roles where rolname = $1`, [role]);
       if (!rows[0]) await admin.query(`create role ${role} nologin`);
     }
@@ -41,7 +45,15 @@ export async function makeRaceDb(): Promise<RaceDb> {
   const target = new URL(RACE_PG_URL);
   target.pathname = `/${name}`;
   const pool = new pg.Pool({ connectionString: target.toString(), max: 12 });
-  for (const m of migrations()) await pool.query(m.sql);
+  if (opts.ordinaryOwner) await pool.query(`alter schema public owner to axyon_owner`);
+  const c = await pool.connect();
+  try {
+    if (opts.ordinaryOwner) await c.query(`set role axyon_owner`);
+    for (const m of migrations()) await c.query(m.sql);
+  } finally {
+    await c.query(`reset role`).catch(() => undefined);
+    c.release();
+  }
   const deps = defaultDeps(pgDatabase(pool), new SecretBox(randomBytes(32)), { now: () => new Date(raceNowMs), passwordParams: { N: 2 ** 10, r: 8, p: 1 } });
   return {
     pool,

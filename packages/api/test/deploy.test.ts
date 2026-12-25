@@ -53,9 +53,9 @@ async function bootstrap(pg: PGlite): Promise<void> {
     create role axyon_auth nologin;
     create role axyon_provisioner nologin;
     create role axyon_public nologin;
-    create role axyon_worker nologin;
+    create role axyon_worker nologin; create role axyon_reports nologin;
     create role axyon_api login noinherit nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
-    grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker to axyon_api;
+    grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_reports to axyon_api;
     alter schema public owner to axyon_owner;
   `);
 }
@@ -597,7 +597,7 @@ describe('the database role at start-up', () => {
     // database, so there everyone holds it (PostgreSQL's default), which is the case to refuse. The answer after
     // bootstrap.sql's REVOKE is tested on PostgreSQL itself (startup-temp.race.test.ts).
     const problems = await as(pg, 'axyon_api', () => temporaryTableProblems(query(pg)));
-    expect(problems).toEqual([expect.stringMatching(/^axyon_api, axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker may create temporary tables in this database.*REVOKE ALL ON DATABASE "\w+" FROM PUBLIC;/)]);
+    expect(problems).toEqual([expect.stringMatching(/^axyon_api, axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_reports, axyon_worker may create temporary tables in this database.*REVOKE ALL ON DATABASE "\w+" FROM PUBLIC;/)]);
     // What is done with the answer: nobody named, nothing to say; one role named, that role.
     const answer = (rows: object[]) => ({ query: async () => ({ rows }) }) as never;
     expect(await temporaryTableProblems(answer([]))).toEqual([]);
@@ -616,25 +616,25 @@ describe('the database role at start-up', () => {
   });
 
   it('refuses a login role that inherits the roles’ rights', async () => {
-    await pg.exec('create role api_inherit login inherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker to api_inherit');
+    await pg.exec('create role api_inherit login inherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_reports to api_inherit');
     const problems = await as(pg, 'api_inherit', () => databaseRoleProblems(query(pg)));
-    expect(problems).toHaveLength(5);
+    expect(problems).toHaveLength(6);
     expect(problems[0]).toMatch(/must be NOINHERIT/);
   });
 
   it('refuses BYPASSRLS, CREATEROLE and the like', async () => {
-    await pg.exec('create role api_powers login noinherit bypassrls createrole; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker to api_powers');
+    await pg.exec('create role api_powers login noinherit bypassrls createrole; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_reports to api_powers');
     const problems = await as(pg, 'api_powers', () => databaseRoleProblems(query(pg)));
     expect(problems).toEqual([expect.stringMatching(/has BYPASSRLS, CREATEROLE\. It needs none: ALTER ROLE api_powers NOBYPASSRLS NOCREATEROLE;/)]);
   });
 
   it('refuses a login role that could switch to the owner or any other role', async () => {
-    await pg.exec('create role api_reach login noinherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_owner to api_reach');
+    await pg.exec('create role api_reach login noinherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_reports, axyon_owner to api_reach');
     const problems = await as(pg, 'api_reach', () => databaseRoleProblems(query(pg)));
     expect(problems).toEqual(['api_reach can switch to role axyon_owner, which the API never needs: REVOKE axyon_owner FROM api_reach;']);
   });
 
-  it('refuses a login role missing one of the five', async () => {
+  it('refuses a login role missing one of the six', async () => {
     await pg.exec('create role api_partial login noinherit; grant axyon_app to api_partial');
     const problems = await as(pg, 'api_partial', () => databaseRoleProblems(query(pg)));
     expect(problems).toEqual([
@@ -642,6 +642,7 @@ describe('the database role at start-up', () => {
       'api_partial is not a member of axyon_provisioner: GRANT axyon_provisioner TO api_partial;',
       'api_partial is not a member of axyon_public: GRANT axyon_public TO api_partial;',
       'api_partial is not a member of axyon_worker: GRANT axyon_worker TO api_partial;',
+      'api_partial is not a member of axyon_reports: GRANT axyon_reports TO api_partial;',
     ]);
   });
 
@@ -657,7 +658,7 @@ describe('the database role at start-up', () => {
   });
 
   it('refuses a login role that owns the database', async () => {
-    await pg.exec('create role api_dbo login noinherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker to api_dbo');
+    await pg.exec('create role api_dbo login noinherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_reports to api_dbo');
     const db = (await pg.query<{ db: string }>('select current_database() as db')).rows[0]!.db;
     await pg.exec(`alter database "${db}" owner to api_dbo`);
     try {
@@ -670,7 +671,7 @@ describe('the database role at start-up', () => {
   });
 
   it('refuses a login role that owns something', async () => {
-    await pg.exec('create role api_owns login noinherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker to api_owns; create table public.stray (x int); alter table public.stray owner to api_owns');
+    await pg.exec('create role api_owns login noinherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_reports to api_owns; create table public.stray (x int); alter table public.stray owner to api_owns');
     try {
       expect(await as(pg, 'api_owns', () => databaseRoleProblems(query(pg)))).toEqual([
         expect.stringMatching(/^api_owns owns tables\./),
@@ -681,7 +682,7 @@ describe('the database role at start-up', () => {
     }
   });
 
-  it('refuses one of the five roles being able to log in', async () => {
+  it('refuses one of the six roles being able to log in', async () => {
     await pg.exec('alter role axyon_public login');
     try {
       expect(await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg)))).toEqual([

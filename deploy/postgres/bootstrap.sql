@@ -17,7 +17,8 @@
 --                else. An ordinary role: not a superuser, no BYPASSRLS, can't create roles or
 --                databases. The SECURITY DEFINER functions the migrations create run as this role,
 --                so it must stay ordinary; the migration runner refuses anything else.
---   axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker
+--   axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker,
+--   axyon_reports
 --                NOLOGIN. The API switches to one of these for each transaction (db.ts). The
 --                migrations would create them too, but only a role allowed to create roles could:
 --                creating them here means axyon_owner never needs that power.
@@ -27,7 +28,10 @@
 --                taking and recording an email it sends (0031), which SQL run as axyon_app can't
 --                do). A database made before 0027 gets it by running this
 --                file again, before that migration (docs/DEPLOY.md, Updating).
---   axyon_api    LOGIN NOINHERIT, a member of those five and of nothing else. The API's login
+--                axyon_reports (migration 0070) is what built reports run in: it can read the report
+--                views and nothing else, and write nothing. The same goes for a database made before
+--                0070: run this file again first.
+--   axyon_api    LOGIN NOINHERIT, a member of those six and of nothing else. The API's login
 --                (DATABASE_URL). It holds no rights of its own: every query runs after SET LOCAL ROLE.
 --                The API checks all of this at start-up and refuses to run if it isn't so.
 
@@ -37,7 +41,7 @@ select 'create role axyon_owner login'
  where not exists (select from pg_roles where rolname = 'axyon_owner') \gexec
 
 select format('create role %I nologin', r)
-  from unnest(array['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker']) as r
+  from unnest(array['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_reports']) as r
  where not exists (select from pg_roles where rolname = r) \gexec
 
 select 'create role axyon_api login noinherit'
@@ -47,9 +51,9 @@ alter role axyon_api noinherit;
 -- From PostgreSQL 16 each membership carries its own INHERIT option: say it explicitly.
 select current_setting('server_version_num')::int >= 160000 as pg16 \gset
 \if :pg16
-grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker to axyon_api with inherit false, set true;
+grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_reports to axyon_api with inherit false, set true;
 \else
-grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker to axyon_api;
+grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_reports to axyon_api;
 \endif
 
 -- The schema belongs to axyon_owner; nobody else may create anything in it.

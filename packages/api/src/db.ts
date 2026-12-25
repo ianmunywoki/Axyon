@@ -6,11 +6,11 @@ export interface Sql {
 }
 
 /**
- * Database roles (see migrations/0002; axyon_worker, which can read no table, in 0027). Every unit of work runs in one transaction under exactly
+ * Database roles (see migrations/0002; axyon_worker, which can read no table, in 0027; axyon_reports, which reads the report views and writes nothing, in 0070). Every unit of work runs in one transaction under exactly
  * one of them, with the company and user set for row-level security.
  */
-export type DbRole = 'axyon_app' | 'axyon_auth' | 'axyon_provisioner' | 'axyon_public' | 'axyon_worker';
-const ROLES: ReadonlySet<DbRole> = new Set(['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker']);
+export type DbRole = 'axyon_app' | 'axyon_auth' | 'axyon_provisioner' | 'axyon_public' | 'axyon_worker' | 'axyon_reports';
+const ROLES: ReadonlySet<DbRole> = new Set(['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_reports']);
 
 export interface DbContext {
   companyId?: string;
@@ -21,6 +21,11 @@ export interface Database {
   run<T>(role: DbRole, ctx: DbContext, fn: (sql: Sql) => Promise<T>): Promise<T>;
 }
 
+/** Built reports: read-only, all of it from one moment, and never for long. */
+const REPORTS = 'isolation level repeatable read read only';
+/** How long a statement of a report may take, and the whole of its transaction, in milliseconds. */
+export const REPORT_LIMITS = { statement: 5_000, transaction: 8_000, lock: 1_000 };
+
 async function enter(sql: Sql, role: DbRole, ctx: DbContext): Promise<void> {
   if (!ROLES.has(role)) throw new Error(`Unknown database role ${String(role)}`);
   await sql.query(`set local role ${role}`);
@@ -28,6 +33,19 @@ async function enter(sql: Sql, role: DbRole, ctx: DbContext): Promise<void> {
     ctx.companyId ?? '',
     ctx.userId ?? '',
   ]);
+  if (role !== 'axyon_reports') return;
+  await sql.query(
+    `select set_config('statement_timeout', $1::text, true), set_config('lock_timeout', $2::text, true), set_config('idle_in_transaction_session_timeout', $3::text, true),
+            set_config('max_parallel_workers_per_gather', '0', true)`,
+    [String(REPORT_LIMITS.statement), String(REPORT_LIMITS.lock), String(REPORT_LIMITS.transaction)],
+  );
+  // PostgreSQL 17 can end a transaction for its whole length, however busy it keeps itself.
+  await sql.query(`select set_config('transaction_timeout', $1::text, true) where current_setting('server_version_num')::int >= 170000`, [String(REPORT_LIMITS.transaction)]);
+}
+
+/** Some of the tables' own rules let work through when no person is set. A report always has one, and a company. */
+function assertWho(role: DbRole, ctx: DbContext): void {
+  if (role === 'axyon_reports' && !(ctx.companyId && ctx.userId)) throw new Error('A report runs for a person, in a company');
 }
 
 interface TransactionCapable {
@@ -37,11 +55,15 @@ interface TransactionCapable {
 /** PGlite (tests, local demos). */
 export function pgliteDatabase(db: TransactionCapable): Database {
   return {
-    run: (role, ctx, fn) =>
-      db.transaction(async (tx) => {
+    run: async (role, ctx, fn) => {
+      assertWho(role, ctx);
+      return db.transaction(async (tx) => {
+        // PGlite begins the transaction itself, so this is its first statement and not part of BEGIN.
+        if (role === 'axyon_reports') await tx.query(`set transaction ${REPORTS}`);
         await enter(tx, role, ctx);
         return fn(tx);
-      }),
+      });
+    },
   };
 }
 
@@ -49,9 +71,15 @@ export function pgliteDatabase(db: TransactionCapable): Database {
 export function pgDatabase(pool: pg.Pool): Database {
   return {
     async run(role, ctx, fn) {
+      assertWho(role, ctx);
       const client = await pool.connect();
+      // The database may end a connection while it is ours (a report past its time): with nobody listening,
+      // that would stop the whole process. The next query on it fails, and says so.
+      let gone: Error | undefined;
+      const lost = (err: Error) => { gone = err; };
+      client.on('error', lost);
       try {
-        await client.query('begin');
+        await client.query(role === 'axyon_reports' ? `begin ${REPORTS}` : 'begin');
         await enter(client as unknown as Sql, role, ctx);
         const result = await fn(client as unknown as Sql);
         await client.query('commit');
@@ -60,7 +88,9 @@ export function pgDatabase(pool: pg.Pool): Database {
         await client.query('rollback').catch(() => undefined);
         throw err;
       } finally {
-        client.release();
+        client.off('error', lost);
+        // One that is gone is thrown away and not given to the next.
+        client.release(gone);
       }
     },
   };

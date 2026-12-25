@@ -102,7 +102,7 @@ describe('migration 0010: applying it', () => {
     open.push(db);
     await db.exec(`
       create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
-      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin;
+      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_reports nologin;
       alter schema public owner to axyon_owner;
     `);
     await db.exec('set role axyon_owner');
