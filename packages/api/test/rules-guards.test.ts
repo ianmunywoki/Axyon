@@ -45,6 +45,8 @@ describe('writing one', () => {
     for (const [what, r] of Object.entries({
       'a viewer': await write(k.viewer.id), 'an employee': await write(k.employee.id), 'who may only change': await write(editor.id),
       'in the owner’s name': await write(k.accountant.id, { author: k.A.userId }), 'made by the owner': await write(k.accountant.id, { by: k.A.userId }), 'its version by the owner': await write(k.accountant.id, { writer: k.A.userId }),
+      // By someone who may change everyone's as well: the version alone would not stop them.
+      'by the owner, in another’s name': await write(k.A.userId, { author: k.accountant.id }), 'by the owner, made by another': await write(k.A.userId, { by: k.accountant.id }),
       'of what they can’t see': await write(k.pm.id), 'at a second version': await write(k.accountant.id, { version: 2 }),
     })) expect(r?.code, what).toBe('42501');
     expect((await app(null, `insert into automation_rules (company_id, author_id, created_by) values ($1, $2, $2)`, [k.A.companyId, k.A.userId]))?.code).toBe('42501');
@@ -182,6 +184,18 @@ describe('another company', () => {
     k.kit.clock.ms += 61_000;
     for (const tell of [{ members: [k.viewer.id] }, { roles: [role] }]) expect((await B.c.post(`${B.base}/rules`, k.rule({ tell }))).status).toBe(400);
     expect((await B.c.post(`${B.base}/rules`, k.rule({ tell: { members: [B.userId] }, conditions: [{ field: 'client', op: 'is', value: k.client }] }))).status).toBe(400);
+  });
+});
+
+describe('someone who sees only their own', () => {
+  it('reads no rule, version or run of another’s, by SQL', async () => {
+    const theirs = await k.makeRule(k.accountant);
+    const mine = await k.makeRule(own);
+    await k.invoice();
+    await k.pass();
+    const seen = (t: string, col: string) => k.as('axyon_app', { person: own.id }, (q) => q<{ id: string }>(`select distinct ${col} as id from ${t}`)).then((r) => r.map((x) => x.id));
+    expect([await seen('automation_rules', 'id'), await seen('automation_rule_versions', 'rule_id'), await seen('automation_runs', 'rule_id')]).toEqual([[mine], [mine], [mine]]);
+    expect((await k.runs(theirs)).length).toBe(1);
   });
 });
 
