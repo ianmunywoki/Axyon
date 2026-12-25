@@ -465,7 +465,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'tell_owner_of_mail()': { says: 'with its owner’s rights, for a trigger #cedefac9', why: 'Tells the owner that an email was held or failed (0031).' },
   'worker_claim(text,integer,integer,text,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #a95f2b90', why: 'Takes a job, for the worker (0027).' },
   'worker_finish(uuid,text,integer,integer,integer,integer,text,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #0b21afe4', why: 'Finishes a job, for the worker (0027).' },
-  'app_ceiling(text,text)': { says: 'asked by the guards #f556eeaf', why: 'What a rule, or an AI agent, may ever be allowed, whatever its author or its role may: a rule nothing, an agent seeing what its token opens now (0065, 0072).' },
+  'app_ceiling(text,text)': { says: 'asked by the guards #5059c4e8', why: 'What a rule, or an AI agent, may ever be allowed, whatever its author or its role may: a rule nothing, an agent seeing what its token opens now (0065, 0072).' },
   'app_in_agent_role()': { says: 'asked by the guards #c71395d2', why: 'This work has the agents’ role’s rights, inside a function with its owner’s rights too, and however the session logged in (0072).' },
   'app_in_rules_role()': { says: 'asked by the guards #3fb800bf', why: 'This work has the rules role’s rights, inside a function with its owner’s rights too, and however the session logged in (0065).' },
   'app_owner_session()': { says: 'asked by the guards #ddcd7149', why: 'The schema’s owner itself at work, never a function that runs with its rights (0065).' },

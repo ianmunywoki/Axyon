@@ -833,7 +833,9 @@ begin
     end if;
     return public.app_agent_may('read:' || p_module);
   end if;
-  return not public.app_person_is_agent();
+  -- (app_can() itself leaves an agent nothing but `view`, so only then is this left to ask. It is asked for
+  -- every row somebody brings in.)
+  return p_action <> 'view' or not public.app_person_is_agent();
 end $$;
 
 -- ------------------------------------------------------------------ what the agents' role may read
