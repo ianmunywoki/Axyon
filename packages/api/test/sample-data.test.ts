@@ -331,6 +331,28 @@ describe('sample data (npm run dev:seed)', () => {
     await pg.close();
   }, 600_000);
 
+  it('fills a named company that has no clients yet: what needs clients waits, and comes once there are some', async () => {
+    setClock(`${TODAY}T06:00:00Z`);
+    const { pg, deps } = await database();
+    const app = buildApp(defaultDeps(pgliteDatabase(pg), box, { passwordParams: { N: 2 ** 10, r: 8, p: 1 } }));
+    await app.ready();
+    const signup = await app.inject({ method: 'POST', url: '/v1/signup', payload: { companyName: 'Mpya Traders Ltd', plan: 'business', ownerName: 'Neema Owner', email: 'neema@mpya.example', password: 'Nairobi rains in November' } });
+    expect(signup.statusCode).toBe(201);
+    await app.close();
+    const id: string = signup.json().companyId;
+    const first = await seedSample(pg, deps, { company: 'Mpya Traders Ltd' });
+    expect(first.added.some((a) => a.startsWith('people'))).toBe(true);
+    expect(first.added.some((a) => /leads|projects|repeating/.test(a))).toBe(false);
+    expect(await n(pg, `from crm_leads where company_id = $1`, id)).toBe(0);
+    const ctx: SeedContext = { pg, deps, owner: { id: signup.json().userId, email: 'neema@mpya.example', name: 'Neema Owner' }, today: TODAY, companyId: id };
+    for (const [i, name] of ['Mto Water Services', 'Kilimani School', 'Pwani Traders', 'Baraka Logistics'].entries()) {
+      await actIn(ctx)(ctx.owner.id, (sql, a) => createClient(sql, deps, a, { name, kraPin: `P05123456${i}A`, email: `accounts${i}@client.example` }));
+    }
+    const second = await seedSample(pg, deps, { company: 'Mpya Traders Ltd' });
+    expect(second.added).toEqual(expect.arrayContaining(['leads, deals and follow-ups', 'projects, tasks and time']));
+    await pg.close();
+  }, 600_000);
+
   // Review of pull request 52, L8, and its second review: naming a company is not enough to have its books opened.
   it('refuses to run in production, and opens locked books only for a company the seed made itself', async () => {
     setClock(`${TODAY}T06:00:00Z`);

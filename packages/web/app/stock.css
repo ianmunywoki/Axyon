@@ -51,7 +51,14 @@ tr[data-out] td:first-child { box-shadow: inset 3px 0 0 var(--critical); }
 .st-line.st-4 { grid-template-columns: minmax(180px, 2fr) repeat(2, minmax(90px, 1fr)) auto; }
 .st-line .label { font-size: 12px; color: var(--ink-muted); }
 .st-extra { grid-column: 1 / -1; display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
-@media (max-width: 720px) { .st-line, .st-line.st-4 { grid-template-columns: 1fr 1fr; } .st-line > :first-child { grid-column: 1 / -1; } }
-.st-facts { display: grid; gap: 4px 24px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+@media (max-width: 720px) {
+  .st-line, .st-line.st-4 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .st-line > :first-child { grid-column: 1 / -1; }
+  .st-line > .btn-icon { justify-self: end; }
+  /* What the line comes to, on one line of its own with the button that removes it. */
+  .st-line > .st-amount { display: flex; align-items: center; justify-content: flex-start; gap: 10px; }
+  .st-line:not(:last-child) { padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+}
+.st-facts { margin: 0; display: grid; gap: 4px 24px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
 .st-facts dt { font-size: 12px; color: var(--ink-muted); }
 .st-facts dd { margin: 0 0 8px; font-weight: 500; }

@@ -6,13 +6,10 @@ import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackLink } from '@/components/Connected';
-import { ClosedPage } from '@/components/ClosedPage';
 import { ErrorNote } from '@/components/ErrorNote';
 import { SalesTabs } from '@/components/SalesTabs';
-import { useCompany } from '@/components/Shell';
 import { CardSkeleton, PageSkeleton } from '@/components/Skeleton';
 import { StatementColumns } from '@/components/StatementColumns';
-import { canOpen } from '@/lib/access';
 import { api, ApiError } from '@/lib/api';
 import { formatDate, formatMoney } from '@/lib/money';
 import { amt } from '@/lib/periods';
@@ -24,8 +21,6 @@ import { plural } from '@/lib/viz/format';
 import '@/app/statements.css';
 
 export default function ImportStatementPage() {
-  const { can } = useCompany();
-  if (!canOpen('importStatement', can)) return <ClosedPage title="Import a statement" cannot="import statements" />;
   return (
     <Suspense fallback={<PageSkeleton />}>
       <ImportStatement />

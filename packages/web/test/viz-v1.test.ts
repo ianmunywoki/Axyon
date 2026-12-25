@@ -227,7 +227,7 @@ describe('Pace', () => {
 
   it('labels each bar plainly', () => {
     expect(paceLabel(pr('a', { timeValue: 620_000, startDate: '2026-12-01', endDate: '2026-12-31' }), TODAY)).toBe('62% used, 53% of the time gone');
-    expect(paceLabel(pr('a', { timeValue: 1_084_000 }), TODAY)).toMatch(/^over by KES 840, \d+% of the time gone$/);
+    expect(paceLabel(pr('a', { timeValue: 1_084_000 }), TODAY)).toMatch(/^over by KES\u00a0840, \d+% of the time gone$/);
     expect(paceLabel(pr('a', { budget: null, hours: 64 }), TODAY)).toBe('64 h logged · no budget');
     expect(paceLabel(pr('a', { status: 'planned', startDate: '2027-01-04' }), TODAY)).toBe('planned, starts 4 Jan');
   });

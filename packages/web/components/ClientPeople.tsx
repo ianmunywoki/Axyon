@@ -55,7 +55,7 @@ export function ClientPeople({ companyId, clientId, clientName, list, onChange }
       ) : people.length === 0 ? (
         <p className="small muted" style={{ margin: 0 }}>Nobody yet.{can('clients:create') ? ` Add the people you deal with at ${clientName}.` : ''}</p>
       ) : (
-        <ul className="people-list">
+        <ul className="contact-list">
           {people.map((p) => (
             <li key={p.id}>
               <div className="people-who">
