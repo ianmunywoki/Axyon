@@ -5,7 +5,7 @@ import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.j
 import { newToken, tokenHash } from '../security/crypto.js';
 import type { ClientAddress } from '../security/client-address.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
-import { canonicalEmail, domainList, emailAllowed } from '../tenancy.js';
+import { canonicalEmail, domainList, emailAllowed, emailKey } from '../tenancy.js';
 import { takePasswordCheckSlot } from '../security/throttle.js';
 import { audit, lockCompany } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -68,12 +68,12 @@ export async function invite(sql: Sql, deps: Deps, actor: Actor, input: { email?
   if (role[0].name === 'Owner' && !actor.isOwner) throw forbidden('Only the company owner can invite another Owner.');
   await assertRoleWithinReach(sql, actor, input.roleId);
   const { rows: already } = await sql.query(
-    `select 1 from memberships m join users u on u.id = m.user_id where lower(u.email) = $1 and m.status = 'active'`,
-    [email],
+    `select 1 from memberships m join users u on u.id = m.user_id where rtrim(u.email, '.') = $1 and m.status = 'active'`,
+    [emailKey(email)],
   );
   if (already[0]) throw conflict('ALREADY_MEMBER', `${email} is already in this company`);
   // A fresh invitation replaces any earlier one for the same email.
-  await sql.query(`update invitations set revoked_at = now() where email = $1 and accepted_at is null and revoked_at is null`, [email]);
+  await sql.query(`update invitations set revoked_at = now() where rtrim(email, '.') = $1 and accepted_at is null and revoked_at is null`, [emailKey(email)]);
   const token = newToken();
   const id = deps.newId();
   // The database stamps the expiry, because the database judges it (listTeam, joinCompany and
@@ -134,6 +134,8 @@ export async function changeRole(sql: Sql, actor: Actor, userId: string, input: 
   await assertRoleWithinReach(sql, actor, input.roleId!);
   // Nor change someone who can do more than you.
   await assertRoleWithinReach(sql, actor, m.role_id);
+  // The role they already have: nothing changes, so nothing is recorded and their invitations stay.
+  if (m.role_id === input.roleId) return { ok: true };
   await sql.query(`update memberships set role_id = $2::uuid where user_id = $1::uuid`, [userId, input.roleId]);
   // Invitations they sent may give more than their new role can (review of PR 38, L4).
   await revokeInvitationsBy(sql, userId);
@@ -170,7 +172,7 @@ export async function invitationForJoin(deps: Deps, token: string) {
   if (!info || !emailAllowed(deps.tenancy, info.email)) throw notFound('Invitation');
   // Whether they already have an Axyon account decides between "sign in" and "create a password".
   const exists = await db.run('axyon_auth', {}, async (sql) => {
-    const { rows } = await sql.query(`select 1 from users where lower(email) = $1`, [info.email]);
+    const { rows } = await sql.query(`select 1 from users where rtrim(email, '.') = $1`, [emailKey(info.email ?? '')]);
     return Boolean(rows[0]);
   });
   return { company: info.company, role: info.role, email: info.email, invitedBy: info.invitedBy, expiresAt: info.expiresAt, hasAccount: exists };
@@ -240,7 +242,7 @@ export async function acceptAsNewUser(deps: Deps, token: string, input: { name?:
 /** Someone with an account, signed in as the invited email address. */
 export async function acceptAsSignedIn(deps: Deps, token: string, user: { id: string; email: string }) {
   const inv = await claim(deps, token);
-  if (canonicalEmail(deps.tenancy, user.email) !== inv.email) throw forbidden(`This invitation is for ${inv.email}. Sign in with that address to accept it.`);
+  if (emailKey(canonicalEmail(deps.tenancy, user.email)) !== emailKey(inv.email)) throw forbidden(`This invitation is for ${inv.email}. Sign in with that address to accept it.`);
   await joinCompany(deps.db, inv, user.id);
   return { companyId: inv.companyId };
 }
