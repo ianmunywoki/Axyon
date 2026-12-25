@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
-import { holding, trade, type Company, type ReportKit } from './reports-kit.js';
+import { holding, trade, work, type ReportKit } from './reports-kit.js';
 
 /**
  * What stands between a built report and what its viewer may not see, once its SQL is written: the views of
@@ -15,17 +15,26 @@ export const VIEWS: Record<string, { area: string; tables: string[] }> = {
   report_invoices: { area: 'invoices:view', tables: ['clients', 'credit_notes', 'invoices', 'receipts'] },
   report_money_in: { area: 'payments:view', tables: ['arrival_allocations', 'arrivals', 'client_credits', 'clients', 'invoices', 'journal_entries', 'money_accounts', 'receipts'] },
   report_bills: { area: 'bills:view', tables: ['bills', 'suppliers'] },
+  report_time: { area: 'projects:view', tables: ['clients', 'projects', 'time_entries', 'users'] },
+  report_requests: { area: 'desk:view', tables: ['clients', 'tickets', 'time_entries', 'users'] },
+  report_deals: { area: 'crm:view', tables: ['crm_deals', 'crm_stages', 'users'] },
+  report_stock: { area: 'inventory:view', tables: ['catalogue_items', 'stock_locations', 'stock_movements', 'stock_settings'] },
+  report_payroll: { area: 'payroll:view', tables: ['pay_run_lines', 'pay_runs'] },
 };
 /** A column that needs more than its view. */
-const MORE: Record<string, { column: string; needs: string }[]> = { report_ledger: [{ column: 'claimed_by', needs: 'claims:view' }] };
+const MORE: Record<string, { column: string; needs: string }[]> = {
+  report_ledger: [{ column: 'claimed_by', needs: 'claims:view' }],
+  report_requests: [{ column: 'hours', needs: 'projects:view' }],
+};
 
 /** Policies of the tables' owner, which a view reads its tables as, each opened by a setting. Read against the view before it is added here. */
-const KEYED = ['arrivals worker_scan app.worker_scan'];
+const KEYED = ['arrivals worker_scan app.worker_scan', 'projects desk_time app.desk_time', 'tickets desk_watch app.desk_watch', 'time_entries desk_time app.desk_time'];
 /** Grants the tables' policies ask that are neither reports:view nor the view's own, and why no row is lost for want of one. */
 const ASKED_ELSE: Record<string, string> = {
   'report_money_in payments:create': 'one of several, any of which lets a row through: payments:view is another',
   'report_money_in payments:edit': 'the same', 'report_money_in payments:approve': 'the same',
   'report_money_in banking:view': 'the same', 'report_money_in banking:edit': 'the same',
+  'report_requests projects:view': 'time on a request: the column is empty without it, and the request is there',
 };
 
 /** Every column the views hold in place. A migration that changes the type of one drops its view first, and makes it again. */
@@ -34,15 +43,27 @@ const PINNED = [
   'arrival_allocations: company_id credit_id reversed_at',
   'arrivals: company_id id money_account_id',
   'bills: bill_date company_id gross_minor id net_minor number status supplier_details supplier_id vat_minor wht_minor',
+  'catalogue_items: company_id id name sku',
   'client_credits: amount_minor arrival_id channel client_id company_id id journal_entry_id',
   'clients: code company_id id name',
   'credit_notes: company_id id invoice_id issue_date net_minor number',
+  'crm_deals: company_id created_at division id owner_id stage_id title value_minor',
+  'crm_stages: company_id id name outcome probability',
   'invoices: client client_id company_id credited_minor currency gross_minor id import_batch_id issue_date net_minor number status vat_minor',
   'journal_entries: company_id entry_date id memo seq source_id source_type',
   'journal_lines: account_code client company_id credit_minor debit_minor division entry_id line_no memo person project service',
   'money_accounts: company_id id name',
+  'pay_run_lines: company_id employee gross_minor levy_employee_minor levy_employer_minor net_minor nita_minor nssf_employee_minor nssf_employer_minor other_deductions_minor paye_minor run_id shif_minor',
+  'pay_runs: company_id id period status',
+  'projects: client_id code company_id id name',
   'receipts: amount_minor arrival_id channel company_id id invoice_id number receipt_date reversed_at withheld_income_tax_minor withheld_vat_minor',
+  'stock_locations: company_id id name',
+  'stock_movements: company_id id item_id kind location_id moved_on quantity value_minor',
+  'stock_settings: company_id enabled',
   'suppliers: company_id id name',
+  'tickets: assignee_id breached_resolution breached_response client_id company_id id merged_into number opened_at priority status',
+  'time_entries: billable company_id entry_date hours id project_id ticket_id time_bill_id user_id',
+  'users: display_name id',
 ];
 
 type Row = Record<string, unknown>;
@@ -52,7 +73,8 @@ export function reportViewSuite(title: string, make: () => Promise<Subject>): vo
   describe(title, () => {
     let s: Subject;
     let A: Awaited<ReturnType<typeof trade>>;
-    let B: Company;
+    let B: Awaited<ReturnType<typeof trade>>;
+    let W: Awaited<ReturnType<typeof work>>;
     const people = new Map<string, { id: string; grants: string[] }>();
     const q = async <T = Row>(sql: string, params: unknown[] = []) => (await s.kit.pg.query<T>(sql, params)).rows;
     /** Run as a report is run: its role, its transaction, one person in one company. */
@@ -70,6 +92,8 @@ export function reportViewSuite(title: string, make: () => Promise<Subject>): vo
       s = await make();
       A = await trade(s.kit, 'ian@alpha.co.ke', 'Alpha');
       B = await trade(s.kit, 'ann@beta.co.ke', 'Beta', 3);
+      W = await work(s.kit, A);
+      await work(s.kit, B);
       people.set('Owner', { id: A.userId, grants: SYSTEM_ROLES.find((r) => r.name === 'Owner')!.grants.map((g) => g.join(':')) });
       // A person in each standard role, and in roles of the company's own that hold one area and nothing else.
       const add = async (name: string, grants: string[]) => {
@@ -89,7 +113,7 @@ export function reportViewSuite(title: string, make: () => Promise<Subject>): vo
       }
       await add('Admin of its area', ['reports:admin', 'invoices:admin']);
       await add('Reports alone', ['reports:view']);
-      await add('Someone who left', ['reports:view', 'invoices:view', 'payments:view', 'bills:view']);
+      await add('Someone who left', [...new Set(['reports:view', ...everything.map((v) => VIEWS[v]!.area)])]);
       await q(`update memberships set status = 'removed' where user_id = $1`, [people.get('Someone who left')!.id]);
       people.get('Someone who left')!.grants = [];
       people.set('Nobody here', { id: B.userId, grants: [] });
@@ -173,8 +197,8 @@ export function reportViewSuite(title: string, make: () => Promise<Subject>): vo
           expect(h, r.v).toMatch(/\( SELECT app_can\('reports'::text, 'view'::text\) AS app_can\)/);
           expect(h, r.v).toContain(`( SELECT app_can('${m}'::text, '${a}'::text) AS app_can)`);
           expect(h, r.v).toContain('( SELECT app_company_id() AS app_company_id)');
-          // An inner join only where a row can't be without the other: a line and its entry.
-          expect(h.match(/(?<!LEFT )JOIN /g)?.length ?? 0, r.v).toBe(r.v === 'report_ledger' ? 1 : 0);
+          // An inner join only where a row can't be without the other: a line and its entry, a payslip and its run.
+          expect(h.match(/(?<!LEFT )JOIN /g)?.length ?? 0, r.v).toBe(['report_ledger', 'report_payroll'].includes(r.v) ? 1 : 0);
         }
       }
     });
@@ -232,8 +256,14 @@ export function reportViewSuite(title: string, make: () => Promise<Subject>): vo
       report_money_in: `select (select count(*) from receipts where company_id = $1 and reversed_at is null and channel <> 'credit')::int + (select count(*) from client_credits where company_id = $1)::int as n,
                                ((select coalesce(sum(amount_minor), 0) from receipts where company_id = $1 and reversed_at is null and channel <> 'credit') + (select coalesce(sum(amount_minor), 0) from client_credits where company_id = $1))::text as sum`,
       report_bills: `select count(*)::int as n, sum(gross_minor)::text as sum from bills where company_id = $1`,
+      report_time: `select count(*)::int as n, sum(hours)::text as sum from time_entries where company_id = $1`,
+      report_requests: `select count(*)::int as n, sum(length(priority))::text as sum from tickets where company_id = $1 and merged_into is null`,
+      report_deals: `select count(*)::int as n, sum(value_minor)::text as sum from crm_deals where company_id = $1`,
+      report_stock: `select count(*)::int as n, sum(value_minor)::text as sum from stock_movements where company_id = $1`,
+      report_payroll: `select count(distinct coalesce(l.employee ->> 'division', '-'))::int as n, sum(l.gross_minor)::text as sum from pay_run_lines l join pay_runs r on r.id = l.run_id where l.company_id = $1 and r.status = 'approved'`,
     };
-    const SUM: Record<string, string> = { report_ledger: 'debit_minor', report_invoices: 'gross_minor', report_money_in: 'amount_minor', report_bills: 'gross_minor' };
+    const SUM: Record<string, string> = { report_ledger: 'debit_minor', report_invoices: 'gross_minor', report_money_in: 'amount_minor', report_bills: 'gross_minor',
+      report_time: 'hours', report_requests: 'length(priority)', report_deals: 'value_minor', report_stock: 'value_minor', report_payroll: 'gross_minor' };
     const seen = async (v: string, companyId: string, userId: string, before: string[] = []) =>
       (await as<{ n: number; sum: string | null }>(companyId, userId, `select count(*)::int as n, sum(${SUM[v]})::text as sum from ${v}`, before))[0]!;
     const truth = async (v: string, companyId: string) => (await q<{ n: number; sum: string }>(TRUTH[v]!, [companyId]))[0]!;
@@ -298,7 +328,45 @@ export function reportViewSuite(title: string, make: () => Promise<Subject>): vo
       expect(await q(`select distinct e.source_type from journal_lines l join journal_entries e on e.id = l.entry_id where l.person is not null`)).toEqual([{ source_type: 'expense_claim' }]);
     });
 
+    it('leaves time on a request empty without the projects area, and every request there', async () => {
+      const hours = async (name: string) => (await as<Row>(A.companyId, people.get(name)!.id, `select count(*)::int as n, count(hours)::int as said, sum(hours)::text as hours from report_requests`))[0];
+      expect(await hours('With hours')).toEqual({ n: 3, said: 3, hours: '1.50' });
+      expect(await hours('Only report_requests')).toEqual({ n: 3, said: 0, hours: null });
+    });
+
+    it('shows no goods where the company holds none', async () => {
+      const set = (on: boolean) => s.kit.pg.query(`update stock_settings set enabled = ${on} where company_id = $1`, [A.companyId]);
+      await set(false);
+      try { expect((await seen('report_stock', A.companyId, A.userId)).n).toBe(0); expect((await seen('report_stock', B.companyId, B.userId)).n).toBeGreaterThan(0); } finally { await set(true); }
+    });
+
     // ---------------------------------------------------------------- what they say
+
+    it('says of time, requests, deals, goods and pay what their pages say', async () => {
+      const [t] = await as<Row>(A.companyId, A.userId, `select sum(hours)::float8 as all, sum(hours) filter (where billable)::float8 as billable, sum(billed_hours)::float8 as billed, count(distinct person_name)::int as people, count(*) filter (where project_name is null or client_name is null)::int as nameless from report_time`);
+      expect(t).toEqual({ all: 8.75, billable: 7.5, billed: 2.5, people: 2, nameless: 0 });
+      const who = (await A.c.get(`${A.base}/time/by-person?from=2026-11-01&to=2026-12-31`)).body as { name: string; hours: number }[];
+      expect(await as(A.companyId, A.userId, `select person_name as name, sum(hours)::float8 as hours from report_time group by 1 order by 2 desc, 1`)).toEqual(who.map(({ name, hours }) => ({ name, hours })));
+
+      const asked = await as<Row>(A.companyId, A.userId, `select client_name as client, priority, assignee_name as who, hours::float8 as hours from report_requests order by number`);
+      expect(asked).toEqual([{ client: 'Alpha Clinic', priority: 'urgent', who: 'amina', hours: 1.5 }, { client: 'Alpha School', priority: 'normal', who: null, hours: 0 }, { client: null, priority: 'normal', who: null, hours: 0 }]);
+
+      const pipe = (await A.c.get(`${A.base}/crm/pipeline`)).body as { totals: { stageId: string; count: number; value: number; weighted: number }[] };
+      const deals = await as<{ id: string; n: number; value: string; likely: string }>(A.companyId, A.userId, `select stage_id as id, count(*)::int as n, sum(value_minor)::text as value, sum(likely_minor)::text as likely from report_deals group by 1`);
+      expect(deals.map((d) => [d.id, d.n, Number(d.value), Number(d.likely)]).sort()).toEqual(pipe.totals.filter((x) => x.count).map((x) => [x.stageId, x.count, x.value, x.weighted]).sort());
+
+      const goods = await as<Row>(A.companyId, A.userId, `select item_name as item, location_name as place, sum(quantity)::float8 as quantity, sum(value_minor)::text as value from report_stock group by 1, 2 order by 1, 2`);
+      expect(goods.map((g) => [g.item, g.quantity])).toEqual([['Cable', 12.5], ['Router', expect.any(Number)], ['Router', expect.any(Number)]]);
+      const [books] = await as<{ v: string }>(A.companyId, A.userId, `select sum(debit_minor - credit_minor)::text as v from report_ledger where account_code = '1200'`);
+      expect(goods.reduce((n, g) => n + Number(g.value), 0)).toBe(Number(books!.v));
+
+      const run = (await A.c.get(`${A.base}/payroll/runs/${W.payRun}`)).body as { totals: { gross: number; netPay: number } };
+      const pay = await as<Row>(A.companyId, A.userId, `select division, period, to_char(day, 'YYYY-MM-DD') as day, gross_minor::text as gross, deductions_minor::text as off, net_minor::text as net, employer_minor::text as employer from report_payroll order by division nulls last`);
+      expect(pay.map((p) => [p.division, p.period, p.day])).toEqual([['Digital', '2026-11', '2026-11-01'], [null, '2026-11', '2026-11-01']]);
+      const total = (k: string) => pay.reduce((n, p) => n + Number(p[k]), 0);
+      expect([total('gross'), total('net'), total('gross') - total('off')]).toEqual([run.totals.gross, run.totals.netPay, run.totals.netPay]);
+      expect(total('employer')).toBeGreaterThan(0);
+    });
 
     it('says of invoices, sales and what is owed what the books and the pages say', async () => {
       const [i] = await as<Row>(A.companyId, A.userId, `select sum(net_minor)::text as net, sum(net_minor) filter (where not brought_in)::text as own, sum(credited_net_minor)::text as credited, sum(owed_minor)::text as owed, count(*) filter (where kind = 'invoice')::int as n from report_invoices`);

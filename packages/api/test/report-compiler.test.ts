@@ -32,6 +32,9 @@ function madeUp(r: ReturnType<typeof random>, v: () => string): Definition {
     const value = () => (f.codes ? r.pick([...f.codes.keys()]) : v());
     return { field: f.key, op, ...(op === 'is_empty' ? {} : { value: op === 'one_of' ? Array.from({ length: r.int(1, 8) }, value) : value() }) };
   });
+  // What adds up only within one item is asked for by item.
+  const within = measures.map((k) => set.measures.get(k)!.within).find((x) => x);
+  if (within && !groupBy.includes(within)) groupBy.splice(0, 1, within);
   const all = r.chance(0.1);
   const period = all ? { preset: 'all' as const } : r.chance(0.3) ? { from: '2026-02-03', to: r.pick(['2026-02-03', '2026-11-30']) } : { preset: r.pick(PRESETS.filter((p) => p.value !== 'custom')).value as 'this_year' };
   const shown = [...groupBy, ...measures];
@@ -80,8 +83,9 @@ describe('the text of a report’s SQL', () => {
     // Work in the reports role is asked for in one place, and its SQL is a Sentence.
     expect(src.filter(([, t]) => /run\(\s*'axyon_reports'/.test(t)).map(([f]) => f)).toEqual(['services/built-reports.ts']);
     const service = src.find(([f]) => f === 'services/built-reports.ts')![1];
-    expect([...service.matchAll(/sql\.query/g)]).toHaveLength(1);
-    expect(service).toContain('sql.query<R>(s.text, [...s.values])');
+    const viewer = service.slice(service.indexOf('async function asViewer'), service.indexOf('\n}\n', service.indexOf('async function asViewer')));
+    expect([...viewer.matchAll(/sql\.query/g)]).toHaveLength(1);
+    expect(viewer).toContain('sql.query<R>(s.text, [...s.values])');
     // A tag with a value in it would not compile; nor is one hidden from the compiler.
     for (const [f, t] of src) for (const m of t.matchAll(/fixed`([^`]*)`/g)) expect(m[1], f).not.toContain('${');
     for (const f of ['services/report-catalogue.ts', 'services/report-compiler.ts', 'services/report-sql.ts', 'services/built-reports.ts']) expect(src.find(([n]) => n === f)![1], f).not.toMatch(/as any|as unknown as|@ts-/);
@@ -160,6 +164,11 @@ describe('the catalogue', () => {
     expect(needs({})).toEqual(['reports:view']);
     expect(needs({ groupBy: ['claimed_by'] })).toContain('claims:view');
     expect(needs({ filters: [{ field: 'claimed_by', op: 'is_empty' }] })).toContain('claims:view');
+  });
+  it('adds up a quantity only for one item at a time', () => {
+    const ask = (o: object) => () => readReport({ dataset: 'stock', measures: ['value', 'quantity'], period: { preset: 'all' }, ...o });
+    for (const o of [{}, { groupBy: ['kind'] }, { filters: [{ field: 'item', op: 'is_not', value: 'a' }] }, { filters: [{ field: 'item', op: 'one_of', value: ['a', 'b'] }] }, { filters: [{ field: 'item', op: 'is_empty' }] }]) expect(ask(o), JSON.stringify(o)).toThrow(/one thing at a time/);
+    for (const o of [{ groupBy: ['kind', 'item'] }, { filters: [{ field: 'item', op: 'is', value: 'a' }] }, { groupBy: ['month'], filters: [{ field: 'item', op: 'one_of', value: ['a'] }] }]) expect(ask(o), JSON.stringify(o)).not.toThrow();
   });
   it('writes its other questions with parameters too', () => {
     for (const s of all) for (const f of s.fields.values()) {

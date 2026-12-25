@@ -8,7 +8,7 @@ import { SecretBox } from '../src/security/crypto.js';
 import { builtAgainstFixed, NINE } from './fixed-reports.js';
 import { makeKit, onboard, type Kit } from './gate2-kit.js';
 import { putHistory } from './made-up-books.js';
-import { TODAY, trade } from './reports-kit.js';
+import { TODAY, trade, work } from './reports-kit.js';
 import { tickingDatabase } from './ticking-db.js';
 
 /**
@@ -24,6 +24,7 @@ describe('built reports and the fixed ones', () => {
 
   it('agree on a small company', async () => {
     const o = await trade(kit, 'ian@same.co.ke', 'Same');
+    await work(kit, o);
     const { differ, checked } = await builtAgainstFixed(kit.deps, o.companyId, o.userId, NINE);
     expect(differ).toEqual([]);
     expect(checked).toBeGreaterThan(200);

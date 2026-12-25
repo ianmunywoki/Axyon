@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CATALOGUE } from '../src/services/report-catalogue.js';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
 import { asApp, makeKit, member, refusal, SESSION, type Client, type Kit } from './gate2-kit.js';
-import { holding, TODAY, trade } from './reports-kit.js';
+import { holding, TODAY, trade, work } from './reports-kit.js';
 
 /** Saved and shared reports, what is behind a line, and the file (RB-1, step c). */
 let kit: Kit;
@@ -19,6 +19,7 @@ const spend = { dataset: 'bills', groupBy: ['supplier'], measures: ['net'], peri
 beforeAll(async () => {
   kit = await makeKit(Date.parse(`${TODAY}T08:00:00Z`), {}, { ordinaryOwner: true });
   A = await trade(kit, 'ian@alpha.co.ke', 'Alpha');
+  await work(kit, A);
   B = await trade(kit, 'ann@beta.co.ke', 'Beta', 3);
   accountant = await member(kit, A.companyId, 'faith@alpha.co.ke', 'Accountant');
   viewer = await member(kit, A.companyId, 'otieno@alpha.co.ke', 'Viewer');
@@ -31,7 +32,7 @@ describe('what is behind a line', () => {
     let lines = 0;
     for (const set of CATALOGUE.values()) {
       for (const [i, m] of [...set.measures.keys()].entries()) {
-        const group = [...set.fields.keys()][i % set.fields.size]!;
+        const group = set.measures.get(m)!.within ?? [...set.fields.keys()][i % set.fields.size]!;
         const report = { dataset: set.key, groupBy: [group, ...(group === 'month' ? [] : ['month'])], measures: [m], period: { preset: 'all' }, filters: set.key === 'ledger' ? [{ field: 'source', op: 'is_not', value: 'journal' }] : [] };
         tick();
         const r = (await A.c.post(url('/run'), report)).body;
@@ -81,6 +82,11 @@ describe('what is behind a line', () => {
       'invoices: day invoices invoices:view, number invoices invoices:view, words invoices invoices:view; to invoice invoices:view, credit_note invoices:view',
       'money_in: day moneyIn payments:view, number moneyIn payments:view, words moneyIn payments:view; to payment payments:view',
       'bills: day bills bills:view, number bills bills:view, words bills bills:view; to bill bills:view',
+      'time: day projects projects:view, number projects projects:view, words projects projects:view; to project projects:view',
+      'requests: day helpDesk desk:view, number helpDesk desk:view, words helpDesk desk:view; to request desk:view',
+      'deals: day pipeline crm:view, number pipeline crm:view, words pipeline crm:view; to deal crm:view',
+      'stock: day stockMovements inventory:view, number stockMovements inventory:view, words stockMovements inventory:view; to item inventory:view',
+      'payroll: day payroll payroll:view, number payroll payroll:view, words payroll payroll:view; to pay_run payroll:view',
       'ledger: day trialBalance reports:view, number trialBalance reports:view, words trialBalance reports:view; to invoice invoices:view, credit_note invoices:view, receipt payments:view, bill bills:view',
     ]);
     for (const s of CATALOGUE.values()) for (const v of Object.values(s.behind.shown)) expect(['reports:view', ...s.needs]).toContain(v.needs);

@@ -5,7 +5,7 @@ import { ApiError, badRequest, conflict, forbidden, notFound, unprocessable } fr
 import { audit } from './books.js';
 import { assertCan, type Action, type Actor, type Module } from './permissions.js';
 import { CATALOGUE, CATALOGUE_VERSION, needsOf, type Field, type Need } from './report-catalogue.js';
-import { compile, compileBehind, compileChoices, compileMay, compileNames, datesOf, readReport, REPORT_CAPS, tooMany, type Report } from './report-compiler.js';
+import { compile, compileBehind, compileChoices, compileMay, compileNames, datesOf, oneOnly, readReport, REPORT_CAPS, tooMany, type Report } from './report-compiler.js';
 import type { Sentence } from './report-sql.js';
 import type { Slots } from './report-slots.js';
 import { isUuid, kenyaDate } from './validate.js';
@@ -58,7 +58,7 @@ export function describeCatalogue(actor: Actor) {
     sets: [...CATALOGUE.values()].filter((s) => may(s.needs)).map((s) => ({
       key: s.key, words: s.words, about: s.about, day: s.day, start: s.start,
       fields: [...s.fields.values()].filter((f) => may(f.needs)).map((f) => ({ key: f.key, words: f.words, about: f.about, month: f.month ?? false, codes: f.codes ? [...f.codes].map(([value, label]) => ({ value, label })) : null })),
-      measures: [...s.measures.values()].filter((m) => may(m.needs)).map((m) => ({ key: m.key, words: m.words, about: m.about, unit: m.unit })),
+      measures: [...s.measures.values()].filter((m) => may(m.needs)).map((m) => ({ key: m.key, words: m.words, about: m.about, unit: m.unit, within: m.within ?? null })),
     })),
   };
 }
@@ -113,11 +113,13 @@ export async function runReport(b: Built, report: Report, most: number) {
     values: measures.map((_, i) => figure(r[`m${i}`]!)),
     before: compared ? measures.map((_, i) => figure(r[`b${i}`]!)) : null,
   })) : [];
+  // What adds up only within one item has no total over several.
+  const whole = measures.map((m) => !m.within || oneOnly(report.filters, m.within));
   const total = {
-    values: measures.map((_, i) => figure(raw[0]?.[`t${i}`] ?? '0')),
-    before: compared ? measures.map((_, i) => figure(raw[0]?.[`tb${i}`] ?? '0')) : null,
+    values: measures.map((_, i) => (whole[i] ? figure(raw[0]?.[`t${i}`] ?? '0') : null)),
+    before: compared ? measures.map((_, i) => (whole[i] ? figure(raw[0]?.[`tb${i}`] ?? '0') : null)) : null,
   };
-  const less = (all: number[], shown: (r: Row) => number[]) => all.map((t, i) => rounded(t - rows.reduce((a, r) => a + shown(r)[i]!, 0)));
+  const less = (all: (number | null)[], shown: (r: Row) => number[]) => all.map((t, i) => t === null ? null : rounded(t - rows.reduce((a, r) => a + shown(r)[i]!, 0)));
   return {
     definition, dates: { from: dates.from, to: dates.to, compare: dates.compare, all: 'preset' in definition.period && definition.period.preset === 'all' }, today,
     title: titleOf(report),
@@ -292,8 +294,8 @@ export async function exportReport(b: Built, body: unknown) {
   if (saved !== null && !isUuid(saved)) throw badRequest('INVALID_REPORT', 'The report can’t be read');
   const r = await runReport(b, report, REPORT_CAPS.groups);
   // Only what Axyon worked out is a number in the file. Everything else is text, whatever it looks like.
-  const amount = (v: number, i: number) => (r.measures[i]!.unit === 'money' ? v / 100 : v);
-  const line = (labels: string[], values: number[], before: number[] | null): CsvValue[] => [...labels, ...values.flatMap((v, i) => (before ? [amount(v, i), amount(before[i]!, i)] : [amount(v, i)]))];
+  const amount = (v: number | null, i: number) => (v === null ? '' : r.measures[i]!.unit === 'money' ? v / 100 : v);
+  const line = (labels: string[], values: (number | null)[], before: (number | null)[] | null): CsvValue[] => [...labels, ...values.flatMap((v, i) => (before ? [amount(v, i), amount(before[i]!, i)] : [amount(v, i)]))];
   const wide = Math.max(1, r.columns.length);
   const beside = (first: string): string[] => [first, ...Array<string>(wide - 1).fill('')];
   const rows: CsvValue[][] = [

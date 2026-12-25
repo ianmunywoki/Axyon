@@ -4,7 +4,7 @@ import { buildApp } from '../src/app.js';
 import { REPORT_LIMITS } from '../src/db.js';
 import { makeRaceDb, RACE_PG_URL, raceNowMs, type RaceDb } from './race-kit.js';
 import { builtAgainstFixed, NINE } from './fixed-reports.js';
-import { trade } from './reports-kit.js';
+import { trade, work } from './reports-kit.js';
 import { reportViewSuite } from './report-views.js';
 
 /**
@@ -30,7 +30,9 @@ describe.skipIf(!RACE_PG_URL)('on PostgreSQL', () => {
       const app = buildApp(deps);
       try {
         await app.ready();
-        const o = await trade({ app, deps, clock, pg: { query: (sql, params) => db.pool.query(sql, params) as never } }, 'ian@same.co.ke', 'Same');
+        const kit = { app, deps, clock, pg: { query: (sql: string, params?: unknown[]) => db.pool.query(sql, params) as never } };
+        const o = await trade(kit, 'ian@same.co.ke', 'Same');
+        await work(kit, o);
         expect((await builtAgainstFixed(deps, o.companyId, o.userId, NINE)).differ).toEqual([]);
       } finally { await app.close(); await db.close(); }
     }, 120_000);

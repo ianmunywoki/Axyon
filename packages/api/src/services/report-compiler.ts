@@ -84,6 +84,9 @@ function period(input: unknown): Definition['period'] {
   return { from, to };
 }
 
+/** Is the report about one of these alone? Then even what adds up only within it has a total. */
+export const oneOnly = (filters: Report['filters'], key: string): boolean => filters.some((f) => f.field.key === key && f.values.length === 1 && (f.op === 'is' || f.op === 'one_of'));
+
 /** Reads what was sent or saved. Everything in it is on the list, or it is refused. */
 export function readReport(input: unknown, catalogue: ReadonlyMap<string, DataSet> = CATALOGUE): Report {
   const m = shape(input, 'The report', ['dataset', 'groupBy', 'measures', 'filters', 'period', 'compare', 'sort', 'top'], ['dataset', 'measures', 'period']);
@@ -104,6 +107,7 @@ export function readReport(input: unknown, catalogue: ReadonlyMap<string, DataSe
     if (field.codes) for (const c of values) find(field.codes, c);
     return { field, op, values };
   });
+  for (const x of measures) if (x.within && !groupBy.some((g) => g.key === x.within) && !oneOnly(filters, x.within)) throw bad(`“${x.words}” is for one thing at a time. Group it by ${set.fields.get(x.within)!.words.toLowerCase()}, or choose one`);
   const compare = m.get('compare') ?? 'none';
   if (compare !== 'none' && compare !== 'previous' && compare !== 'last_year') throw bad('Compare with nothing, the period before, or a year earlier');
   const when = period(m.get('period'));

@@ -56,6 +56,55 @@ export async function trade(kit: ReportKit, email: string, name: string, scale =
   return { ...o, clinic, school, landlord, designer, invoices: { one, two, three }, staff };
 }
 
+/**
+ * The rest of a company's work, for the other views: time (one entry billed), requests (one merged into
+ * another, both with time on them), deals (one won), goods in two places, and an approved pay run of three
+ * people in two divisions, with a draft of the next month beside it.
+ */
+export async function work(kit: ReportKit, o: Awaited<ReturnType<typeof trade>>) {
+  const { c, base, clinic, school, staff } = o;
+  const project = async (name: string, clientId: string) => ok(await c.post(`${base}/projects`, { name, clientId, billingType: 'time_and_materials', rate: 500_000, status: 'active' })).body.id as string;
+  const [site, audit] = [await project('Clinic network', clinic), await project('School audit', school)];
+  const log = async (body: object) => ok(await c.post(`${base}/time`, body)).body.id as string;
+  const billed = await log({ projectId: site, date: '2026-12-01', hours: 2.5 });
+  await log({ projectId: site, date: '2026-12-02', hours: 1.25, billable: false, userId: staff.id });
+  await log({ projectId: audit, date: '2026-11-30', hours: 3, userId: staff.id });
+  ok(await c.post(`${base}/projects/${site}/time-bills`, { entryIds: [billed], groupBy: 'person' }));
+
+  const ask = async (subject: string, more: object) => ok(await c.post(`${base}/desk/requests`, { subject, ...more })).body.request.id as string;
+  const [down, again] = [await ask('Till down', { clientId: clinic, priority: 'urgent' }), await ask('Till still down', { clientId: clinic })];
+  await ask('New laptop', { clientId: school });
+  await ask('Ours', {});
+  ok(await c.post(`${base}/desk/requests/${down}/assign`, { assigneeId: staff.id }));
+  for (const r of [down, again]) ok(await c.req('PUT', `${base}/desk/requests/${r}/project`, { projectId: site }));
+  ok(await c.post(`${base}/desk/requests/${down}/time`, { date: '2026-12-03', hours: 1.5 }));
+  ok(await c.post(`${base}/desk/requests/${again}/time`, { date: '2026-12-03', hours: 0.5 }));
+  ok(await c.post(`${base}/desk/requests/${again}/merge`, { into: down }));
+
+  const won = ((await c.get(`${base}/crm/stages`)).body as { id: string; outcome: string }[]).find((x) => x.outcome === 'won')!.id;
+  ok(await c.post(`${base}/crm/deals`, { title: 'Clinic cameras', clientId: clinic, value: 3_333_333, division: 'Cybersecurity' }));
+  ok(await c.post(`${base}/crm/deals`, { title: 'School Wi-Fi', clientId: school, value: 7_000_001, ownerId: staff.id }));
+  ok(await c.post(`${base}/crm/deals`, { title: 'Clinic website', clientId: clinic, value: 1_000_000, division: 'Digital', stageId: won }));
+
+  ok(await c.req('PUT', `${base}/stock/settings`, { enabled: true }));
+  const main = (await c.get(`${base}/stock/locations`)).body[0].id as string;
+  const van = ok(await c.post(`${base}/stock/locations`, { name: 'Van', kind: 'van' })).body.find((l: { name: string }) => l.name === 'Van').id as string;
+  const item = async (name: string, sku: string) => ok(await c.post(`${base}/stock/items`, { name, sku, unit: 'piece', salePrice: 65_000, purchasePrice: 48_000 })).body.id as string;
+  const [cable, router] = [await item('Cable', 'CAB-1'), await item('Router', 'RTR-1')];
+  ok(await c.post(`${base}/stock/opening`, { date: '2026-12-01', lines: [{ itemId: cable, locationId: main, quantity: 12.5, unitCost: 10_000 }, { itemId: router, locationId: main, quantity: 4, unitCost: 700_000 }] }));
+  ok(await c.post(`${base}/stock/transfers`, { date: '2026-12-02', fromLocationId: main, toLocationId: van, lines: [{ itemId: router, quantity: 1 }] }));
+
+  const hire = (name: string, basicSalary: number, more: object = {}) => c.post(`${base}/people/employees`, { name, startDate: '2024-03-01', contractType: 'permanent', pay: { basicSalary }, ...more });
+  ok(await hire('Wanjiru Kamau', 4_000_050, { division: 'Digital' }));
+  ok(await hire('Otieno Odhiambo', 12_000_000, { division: 'Digital' }));
+  ok(await hire('Achieng Were', 9_000_075));
+  const run = async (period: string) => ok(await c.post(`${base}/payroll/runs`, { period })).body.run as { id: string; version: string };
+  const november = await run('2026-11');
+  ok(await c.post(`${base}/payroll/runs/${november.id}/approve`, { version: november.version }));
+  await run('2026-12');
+  return { site, audit, down, again, main, van, cable, router, payRun: november.id };
+}
+
 /** A person in a role of the company's own, holding exactly these grants. */
 export async function holding(kit: ReportKit, companyId: string, domain: string, name: string, grants: readonly string[]): Promise<{ c: Client; id: string }> {
   const { rows } = await kit.pg.query<{ id: string }>(`insert into roles (company_id, name) values ($1, $2) returning id`, [companyId, name]);

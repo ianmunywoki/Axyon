@@ -1,6 +1,11 @@
 import type { Deps } from '../src/deps.js';
 import { runReport } from '../src/services/built-reports.js';
 import { agedReceivables, balanceSheet, cashFlow, profitAndLossReport, trialBalance } from '../src/services/reports.js';
+import { pipeline } from '../src/services/crm.js';
+import { listRequests } from '../src/services/desk.js';
+import { getPayRun, listPayRuns } from '../src/services/payroll.js';
+import { TIME_BY_PERSON_DAYS, timeByPerson } from '../src/services/projects.js';
+import { listStockItems } from '../src/services/stock.js';
 import { listInvoices, invoiceSummary } from '../src/services/invoicing.js';
 import { listPayments } from '../src/services/money-in.js';
 import { spendSummary } from '../src/services/bills.js';
@@ -16,12 +21,14 @@ import type { Sql } from '../src/db.js';
  * PostgreSQL (built-equals-fixed.race.test.ts).
  */
 type Per = { from: string; to: string };
-const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+/** To three places: hours and quantities have decimals. */
+const sum = (xs: (number | null)[]) => Math.round(xs.reduce<number>((a, b) => a + b!, 0) * 1000) / 1000;
 const tidy = (m: Map<string, number>) => Object.fromEntries([...m].filter(([, v]) => v !== 0).sort(([a], [b]) => (a < b ? -1 : 1)));
 
 export async function builtAgainstFixed(deps: Deps, companyId: string, userId: string, periods: Per[], documents = true): Promise<{ differ: string[]; checked: number }> {
   const fixed = <T>(fn: (sql: Sql, actor: Actor) => Promise<T>) => deps.db.run('axyon_app', { companyId, userId }, async (sql) => fn(sql, await loadActor(sql, companyId, userId)));
   const actor = await fixed(async (_s, a) => a);
+  const goods = actor.can('inventory', 'view');
   const slots = reportSlots(1);
   const run = (d: object) => runReport({ deps, slots, actor }, readReport({ compare: 'none', ...d }), 5_000);
   const differ: string[] = [];
@@ -69,25 +76,32 @@ export async function builtAgainstFixed(deps: Deps, companyId: string, userId: s
     // Sales after credit notes are the books' income from invoices and credit notes, each month.
     if (documents) same(`${at}: sales and the books`, await by({ dataset: 'invoices', groupBy: ['month'], measures: ['after_credits'], period: p }), await by({ dataset: 'ledger', groupBy: ['month'], measures: ['income'], period: p, filters: [{ field: 'source', op: 'one_of', value: ['invoice', 'credit_note'] }] }));
 
+    // Hours by person, as the projects page adds them up.
+    if (documents && (Date.parse(p.to) - Date.parse(p.from)) / 86_400_000 < TIME_BY_PERSON_DAYS) {
+      const people = await fixed((s, a) => timeByPerson(s, a, p));
+      same(`${at}: time by person`, await by({ dataset: 'time', groupBy: ['person'], measures: ['hours'], period: p }), tidy(new Map(people.map((x) => [x.userId, x.hours]))));
+      same(`${at}: time to bill, by person`, await by({ dataset: 'time', groupBy: ['person'], measures: ['hours'], period: p, filters: [{ field: 'billable', op: 'is', value: 'yes' }] }), tidy(new Map(people.map((x) => [x.userId, x.billableHours]))));
+    }
+
     // A report agrees with itself.
-    for (const [set, m] of [['ledger', 'debit'], ...(documents ? [['invoices', 'gross'], ['money_in', 'amount'], ['bills', 'gross']] : [])] as [string, string][]) {
+    for (const [set, m] of [['ledger', 'debit'], ...(documents ? [['invoices', 'gross'], ['money_in', 'amount'], ['bills', 'gross'], ['time', 'hours'], ['requests', 'hours'], ['deals', 'value'], ...(goods ? [['stock', 'value']] : []), ['payroll', 'gross']] : [])] as [string, string][]) {
       const d = { dataset: set, measures: [m], period: p };
-      const field = { ledger: 'source', invoices: 'client', money_in: 'channel', bills: 'supplier' }[set]!;
+      const field = { ledger: 'source', invoices: 'client', money_in: 'channel', bills: 'supplier', time: 'person', requests: 'client', deals: 'stage', stock: 'item', payroll: 'division' }[set]!;
       const whole = (await run({ ...d, groupBy: [] })).total.values[0]!;
       const one = await run({ ...d, groupBy: [field] });
       const two = await run({ ...d, groupBy: [field, 'month'] });
       const top = await run({ ...d, groupBy: [field, 'month'], top: 2 });
-      same(`${at}: ${set}, one whole however it is grouped`, [sum(one.rows.map((r) => r.values[0]!)), one.total.values[0], sum(two.rows.map((r) => r.values[0]!)), sum(top.rows.map((r) => r.values[0]!)) + (top.others?.values[0] ?? 0)], [whole, whole, whole, whole]);
+      same(`${at}: ${set}, one whole however it is grouped`, [sum(one.rows.map((r) => r.values[0]!)), one.total.values[0], sum(two.rows.map((r) => r.values[0]!)), sum([...top.rows.map((r) => r.values[0]!), top.others?.values[0] ?? 0])], [whole, whole, whole, whole]);
       if (one.rows[0]?.keys[0]) {
         const v = one.rows[0].keys[0];
         const part = async (op: string) => (await run({ ...d, groupBy: [], filters: [{ field, op, value: v }] })).total.values[0]!;
-        same(`${at}: ${set}, is and is not`, (await part('is')) + (await part('is_not')), whole);
+        same(`${at}: ${set}, is and is not`, sum([await part('is'), await part('is_not')]), whole);
       }
       if (p.from < p.to) {
         const mid = new Date((Date.parse(p.from) + Date.parse(p.to)) / 2).toISOString().slice(0, 10);
         const next = new Date(Date.parse(mid) + 86_400_000).toISOString().slice(0, 10);
         const half = async (x: Per) => (x.from > x.to ? 0 : (await run({ ...d, groupBy: [], period: x })).total.values[0]!);
-        same(`${at}: ${set}, two halves`, (await half({ from: p.from, to: mid })) + (await half({ from: next, to: p.to })), whole);
+        same(`${at}: ${set}, two halves`, sum([await half({ from: p.from, to: mid }), await half({ from: next, to: p.to })]), whole);
       }
     }
   }
@@ -108,6 +122,31 @@ export async function builtAgainstFixed(deps: Deps, companyId: string, userId: s
   }
   const spend = await fixed((s, a) => spendSummary(s, deps, a));
   same('bills still to pay', [(await run({ dataset: 'bills', measures: ['owed'], ...all })).total.values[0], (await run({ dataset: 'bills', measures: ['gross', 'count'], filters: [{ field: 'status', op: 'is', value: 'unpaid' }], ...all })).total.values], [spend.owed, [spend.owedGross, spend.unpaid]]);
+
+  const pipe = await fixed((s, a) => pipeline(s, deps, a));
+  const deals = await run({ dataset: 'deals', groupBy: ['stage'], measures: ['value', 'count', 'likely'], ...all });
+  const stages = [...pipe.totals].filter((t) => t.count).map((t) => [t.stageId, t.value, t.count, t.weighted]).sort();
+  same('deals, and the pipeline', deals.rows.map((r) => [r.keys[0]!, ...r.values]).sort(), stages);
+  const asked = await fixed(async (s, a) => {
+    const lists = [...(await listRequests(s, a, { show: 'open' })).requests, ...(await listRequests(s, a, { show: 'closed' })).requests];
+    const merged = new Set((await s.query<{ id: string }>(`select id from tickets where merged_into is not null`)).rows.map((r) => r.id));
+    return lists.filter((r) => !merged.has(r.id));
+  });
+  same('requests, and their list', (await run({ dataset: 'requests', measures: ['count', 'late_reply', 'late_end'], ...all })).total.values, [asked.length, asked.filter((r) => r.missed.firstReply).length, asked.filter((r) => r.missed.resolution).length]);
+  same('requests, by client', await by({ dataset: 'requests', groupBy: ['client'], measures: ['count'], ...all }), tidy(asked.reduce((m, r) => m.set(r.client?.id ?? '-', (m.get(r.client?.id ?? '-') ?? 0) + 1), new Map<string, number>())));
+  if (goods) {
+    const { items } = await fixed((s, a) => listStockItems(s, deps, a, { all: true }));
+    same('stock, item by item: how many', await by({ dataset: 'stock', groupBy: ['item'], measures: ['quantity'], ...all }), tidy(new Map(items.map((i) => [i.id, i.onHand]))));
+    same('stock, item by item: what it is worth', await by({ dataset: 'stock', groupBy: ['item'], measures: ['value'], ...all }), tidy(new Map(items.map((i) => [i.id, (i as { value?: number | null }).value ?? 0]))));
+  }
+  const runs = (await fixed((s, a) => listPayRuns(s, deps, a))).runs.filter((r) => r.status === 'approved');
+  const paid = await run({ dataset: 'payroll', groupBy: ['month'], measures: ['gross', 'deductions', 'net', 'employer'], ...all });
+  const pages: unknown[] = [];
+  for (const r of [...runs].sort((a, b) => (a.period < b.period ? -1 : 1))) {
+    const t = (await fixed((s, a) => getPayRun(s, deps, a, r.id))).totals;
+    pages.push([r.period, t.gross, t.gross - t.netPay, t.netPay, t.nssfEmployer + t.housingLevyEmployer + t.nita]);
+  }
+  same('pay runs, month by month', paid.rows.map((r) => [r.keys[0], ...r.values]), pages);
   return { differ, checked };
 }
 

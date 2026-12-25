@@ -144,7 +144,76 @@ select b.company_id, b.id as document_id, b.number, b.bill_date as day, b.suppli
  where b.company_id = (select public.app_company_id())
    and (select public.app_can('reports', 'view')) and (select public.app_can('bills', 'view'));
 
-grant select on report_ledger, report_invoices, report_money_in, report_bills to axyon_reports;
+-- -------------------------------------------------------------------------------------------- time
+
+create view report_time with (security_barrier) as
+select t.company_id, t.id as entry_id, t.entry_date as day, t.project_id, p.code as project_code, p.name as project_name, p.client_id, c.name as client_name,
+       t.user_id as person_id, u.display_name as person_name, t.billable, t.hours, case when t.time_bill_id is not null then t.hours else 0 end as billed_hours
+  from public.time_entries t
+  left join public.projects p on p.id = t.project_id and p.company_id = t.company_id
+  left join public.clients c on c.id = p.client_id and c.company_id = t.company_id
+  left join public.users u on u.id = t.user_id
+ where t.company_id = (select public.app_company_id())
+   and (select public.app_can('reports', 'view')) and (select public.app_can('projects', 'view'));
+
+-- ------------------------------------------------------------------------------ requests for help
+
+-- By the day each was raised, in Kenya. One merged into another is not here, nor is the time spent on it.
+-- What was asked is not here either.
+create view report_requests with (security_barrier) as
+select t.company_id, t.id as request_id, t.number, (t.opened_at at time zone 'Africa/Nairobi')::date as day, t.client_id, c.name as client_name,
+       t.priority, t.status, t.assignee_id, u.display_name as assignee_name, t.breached_response as late_reply, t.breached_resolution as late_end,
+       -- Time is the projects area's, on a request too.
+       case when (select public.app_can('projects', 'view')) then coalesce((
+         select sum(e.hours) from public.time_entries e where e.ticket_id = t.id and e.company_id = (select public.app_company_id())), 0) end as hours
+  from public.tickets t
+  left join public.clients c on c.id = t.client_id and c.company_id = t.company_id
+  left join public.users u on u.id = t.assignee_id
+ where t.company_id = (select public.app_company_id()) and t.merged_into is null
+   and (select public.app_can('reports', 'view')) and (select public.app_can('desk', 'view'));
+
+-- ------------------------------------------------------------------------------------------- deals
+
+-- The likely value is rounded for each deal, as the pipeline does it.
+create view report_deals with (security_barrier) as
+select d.company_id, d.id as deal_id, d.title, (d.created_at at time zone 'Africa/Nairobi')::date as day, d.stage_id, s.name as stage_name, s.outcome,
+       d.owner_id, u.display_name as owner_name, d.division, d.value_minor, round(d.value_minor * coalesce(s.probability, 0) / 100.0)::bigint as likely_minor
+  from public.crm_deals d
+  left join public.crm_stages s on s.id = d.stage_id and s.company_id = d.company_id
+  left join public.users u on u.id = d.owner_id
+ where d.company_id = (select public.app_company_id())
+   and (select public.app_can('reports', 'view')) and (select public.app_can('crm', 'view'));
+
+-- ------------------------------------------------------------------------------------------- goods
+
+-- Only where the company holds goods, as every page of the stock area.
+create view report_stock with (security_barrier) as
+select m.company_id, m.id as movement_id, m.moved_on as day, m.item_id, i.name as item_name, i.sku, m.location_id, l.name as location_name, m.kind, m.quantity, m.value_minor
+  from public.stock_movements m
+  left join public.catalogue_items i on i.id = m.item_id and i.company_id = m.company_id
+  left join public.stock_locations l on l.id = m.location_id and l.company_id = m.company_id
+ where m.company_id = (select public.app_company_id())
+   and (select g.enabled from public.stock_settings g where g.company_id = (select public.app_company_id()))
+   and (select public.app_can('reports', 'view')) and (select public.app_can('inventory', 'view'));
+
+-- ---------------------------------------------------------------------------------------- pay runs
+
+-- Approved runs, added up by the division on the payslips as it was then. Never a person, and never how many:
+-- but a division of one is still one person's pay, and whoever may read this may open every payslip.
+-- A run counts on the first day of the month it pays for.
+create view report_payroll with (security_barrier) as
+select l.company_id, l.run_id, r.period, make_date(left(r.period, 4)::int, right(r.period, 2)::int, 1) as day, nullif(btrim(l.employee ->> 'division'), '') as division,
+       sum(l.gross_minor)::bigint as gross_minor,
+       sum(l.paye_minor + l.nssf_employee_minor + l.shif_minor + l.levy_employee_minor + l.other_deductions_minor)::bigint as deductions_minor,
+       sum(l.net_minor)::bigint as net_minor,
+       sum(l.nssf_employer_minor + l.levy_employer_minor + l.nita_minor)::bigint as employer_minor
+  from public.pay_run_lines l
+  join public.pay_runs r on r.id = l.run_id and r.company_id = l.company_id
+ where l.company_id = (select public.app_company_id()) and r.company_id = (select public.app_company_id()) and r.status = 'approved'
+   and (select public.app_can('reports', 'view')) and (select public.app_can('payroll', 'view'))
+ group by l.company_id, l.run_id, r.period, nullif(btrim(l.employee ->> 'division'), '');
+
+grant select on report_ledger, report_invoices, report_money_in, report_bills, report_time, report_requests, report_deals, report_stock, report_payroll to axyon_reports;
 
 -- ---------------------------------------------------------------------------------- saved reports
 

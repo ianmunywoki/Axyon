@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
-import { CATALOGUE } from '../src/services/report-catalogue.js';
-import { makeKit, member, type Client, type Kit } from './gate2-kit.js';
-import { holding, TODAY, trade } from './reports-kit.js';
+import { CATALOGUE, needsOf } from '../src/services/report-catalogue.js';
+import { makeKit, member, SESSION, type Client, type Kit } from './gate2-kit.js';
+import { holding, TODAY, trade, work } from './reports-kit.js';
 
 /** Built reports through the API, on a small company whose every figure is worked out by hand below. */
 let kit: Kit;
@@ -92,6 +92,46 @@ describe('what a report says', () => {
   }, 60_000);
 });
 
+describe('the rest of a company’s work', () => {
+  let w: Awaited<ReturnType<typeof work>>;
+  beforeAll(async () => { w = await work(kit, A); }, 60_000);
+  const all = { period: { preset: 'all' } };
+  const lines = async (body: object) => { const r = await run({ ...all, ...body }); expect(r.status, JSON.stringify(r.body)).toBe(200); return r.body; };
+  it('hours by person, requests, deals and pay', async () => {
+    const time = await lines({ dataset: 'time', groupBy: ['person', 'billable'], measures: ['hours', 'billed'], sort: { by: 'person', direction: 'up' } });
+    expect(time.rows.map((r: { labels: string[]; values: number[] }) => [...r.labels, ...r.values])).toEqual([['amina', 'Not billed', 1.25, 0], ['amina', 'Can be billed', 3, 0], [expect.any(String), 'Can be billed', 4.5, 2.5]]);
+    expect(time.total.values).toEqual([8.75, 2.5]);
+    const asked = await lines({ dataset: 'requests', groupBy: ['client'], measures: ['count', 'hours'], sort: { by: 'client', direction: 'up' } });
+    expect(asked.rows.map((r: { labels: string[]; values: number[] }) => [...r.labels, ...r.values])).toEqual([['Alpha Clinic', 1, 1.5], ['Alpha School', 1, 0], ['None given', 1, 0]]);
+    const deals = await lines({ dataset: 'deals', groupBy: ['outcome'], measures: ['value', 'count'] });
+    expect(deals.rows.map((r: { labels: string[]; values: number[] }) => [...r.labels, ...r.values])).toEqual([['Open', 10_333_334, 2], ['Won', 1_000_000, 1]]);
+    const pay = await lines({ dataset: 'payroll', groupBy: ['division'], measures: ['gross', 'deductions', 'net'] });
+    expect(pay.rows.map((r: { labels: string[]; values: number[] }) => [r.labels[0], r.values[0]])).toEqual([['Digital', 16_000_050], ['None given', 9_000_075]]);
+    for (const r of [...pay.rows.map((x: { values: number[] }) => x.values), pay.total.values]) expect(r[0] - r[1]).toBe(r[2]);
+  });
+  it('a quantity has a total for one item, and none over several: on the page and in the file', async () => {
+    const q = { dataset: 'stock', groupBy: ['item'], measures: ['quantity', 'value'] };
+    const r = await lines({ ...q, sort: { by: 'item', direction: 'up' } });
+    expect(r.rows.map((x: { labels: string[]; values: number[] }) => [x.labels[0], x.values[0]])).toEqual([['Cable', 12.5], ['Router', 4]]);
+    expect(r.total.values).toEqual([null, 125_000 + 2_800_000]);
+    expect((await lines({ ...q, top: 1 })).others.values[0]).toBeNull();
+    const one = await lines({ ...q, groupBy: ['location'], filters: [{ field: 'item', op: 'is', value: w.router }] });
+    expect(one.total.values).toEqual([4, 2_800_000]);
+    expect((await run({ ...all, ...q, groupBy: ['location'] })).status).toBe(400);
+    const file = await kit.app.inject({ method: 'POST', url: `${A.base}/built-reports/export`, payload: { report: { ...all, ...q } }, headers: { cookie: `${SESSION}=${A.c.cookie}` } });
+    expect(file.statusCode).toBe(200);
+    expect(file.body.trim().split(/\r?\n/).at(-1)).toBe('"Total",,29250');
+  });
+  it('what is behind a line leads to its own page', async () => {
+    const at = async (dataset: string, groupBy: string, measure: string, key: string | null) => { kit.clock.ms += 2_100; return (await A.c.post(`${A.base}/built-reports/behind`, { report: { dataset, groupBy: [groupBy], measures: [measure], ...all }, keys: [key] })).body; };
+    expect(await at('time', 'project', 'hours', w.audit)).toMatchObject({ count: 1, total: 3, items: [{ day: '2026-11-30', words: 'amina', amount: 3, link: { kind: 'project', id: w.audit } }] });
+    expect(await at('requests', 'client', 'count', A.clinic)).toMatchObject({ count: 1, items: [{ words: 'Alpha Clinic', link: { kind: 'request', id: w.down } }] });
+    expect(await at('deals', 'division', 'value', 'Digital')).toMatchObject({ count: 1, total: 1_000_000, items: [{ number: 'Won', words: 'Clinic website', link: { kind: 'deal' } }] });
+    expect(await at('stock', 'item', 'quantity', w.router)).toMatchObject({ count: 3, total: 4, items: [{ number: 'RTR-1', words: 'Router' }, {}, {}] });
+    expect(await at('payroll', 'division', 'gross', 'Digital')).toMatchObject({ count: 1, total: 16_000_050, items: [{ number: '2026-11', words: 'Digital', link: { kind: 'pay_run', id: w.payRun } }] });
+  });
+});
+
 describe('who sees what', () => {
   const grantsOf = (role: string) => new Set(SYSTEM_ROLES.find((r) => r.name === role)!.grants.map((g) => g.join(':')));
   it('each standard role runs the sets it may, and gets exactly the owner’s figures; else it is refused', async () => {
@@ -101,7 +141,7 @@ describe('who sees what', () => {
       expect(own.status, set.key).toBe(200);
       for (const [role, c] of people) {
         const r = await run(body, c);
-        const may = ['reports:view', ...set.needs].every((n) => grantsOf(role).has(n));
+        const may = needsOf(set, body.measures.map((m) => set.measures.get(m)!)).every((n) => grantsOf(role).has(n));
         expect(r.status, `${role} ${set.key}`).toBe(may ? 200 : 403);
         if (may) expect(r.body, `${role} ${set.key}`).toEqual(own.body);
         else expect(Object.keys(r.body)).toEqual(['error']);

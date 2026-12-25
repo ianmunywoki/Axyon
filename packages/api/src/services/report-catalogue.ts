@@ -36,6 +36,8 @@ export interface Measure {
   /** What is added up, one row at a time. Every measure is a sum, so a total is always the whole. */
   of: Fixed;
   unit: 'money' | 'count' | 'hours' | 'quantity';
+  /** Only adds up within one of these: litres and boxes don't. The report is grouped by it, or asks for one of it; a total over several is never said. */
+  within?: string;
   needs?: readonly Need[];
   shown: Shown;
 }
@@ -84,6 +86,12 @@ const AGED: Shown = { page: 'agedReceivables', needs: 'reports:view' };
 const INV: Shown = { page: 'invoices', needs: 'invoices:view' };
 const PAY: Shown = { page: 'moneyIn', needs: 'payments:view' };
 const BILL: Shown = { page: 'bills', needs: 'bills:view' };
+const WORK: Shown = { page: 'projects', needs: 'projects:view' };
+const ASK: Shown = { page: 'helpDesk', needs: 'desk:view' };
+const PROMISED: Shown = { page: 'serviceReports', needs: 'desk:view' };
+const DEAL: Shown = { page: 'pipeline', needs: 'crm:view' };
+const GOODS: Shown = { page: 'stockMovements', needs: 'inventory:view' };
+const WAGES: Shown = { page: 'payroll', needs: 'payroll:view' };
 
 export const SOURCES = {
   invoice: 'Invoice', receipt: 'Payment from a client', settlement: 'Paystack payout', bill: 'Bill', bill_payment: 'Paying a bill', payroll: 'Payroll', journal: 'Journal',
@@ -188,8 +196,100 @@ const ledger: DataSet = {
   ]),
 };
 
+const time: DataSet = {
+  key: 'time', words: 'Time', about: 'Hours people worked on projects.', day: 'the day of the work',
+  behind: { number: fixed`x.project_code`, words: fixed`x.person_name`, order: fixed`x.entry_id::text`, kind: fixed`'project'`, id: fixed`x.project_id::text`,
+    links: new Map([['project', WORK]]), shown: { day: WORK, number: WORK, words: WORK } },
+  view: fixed`report_time`, needs: ['projects:view'], start: { groupBy: 'person', measure: 'hours' },
+  fields: keyed([
+    { key: 'person', words: 'Person', about: 'Whose time it is.', value: fixed`x.person_id::text`, label: fixed`x.person_name`, shown: WORK },
+    { key: 'project', words: 'Project', about: 'What it was for.', value: fixed`x.project_id::text`, label: fixed`x.project_code || ' ' || x.project_name`, shown: WORK },
+    { key: 'client', words: 'Client', about: 'The project’s client.', value: fixed`x.client_id::text`, label: fixed`x.client_name`, shown: WORK },
+    month('When the work was done.', WORK),
+    { key: 'billable', words: 'Can be billed', about: 'Whether the client can be charged for it.', value: fixed`case when x.billable then 'yes' else 'no' end`, codes: codes({ yes: 'Can be billed', no: 'Not billed' }), shown: WORK },
+  ]),
+  measures: keyed([
+    { key: 'hours', words: 'Hours', about: 'Hours worked.', unit: 'hours', of: fixed`x.hours`, shown: WORK },
+    { key: 'billed', words: 'Hours billed', about: 'Hours already on an invoice, or on a draft of one.', unit: 'hours', of: fixed`x.billed_hours`, shown: WORK },
+  ]),
+};
+
+const requests: DataSet = {
+  key: 'requests', words: 'Requests for help', about: 'What clients asked your help desk for. One merged into another is not counted.', day: 'the day it was raised',
+  behind: { number: fixed`x.number`, words: fixed`x.client_name`, order: fixed`x.number`, kind: fixed`'request'`, id: fixed`x.request_id::text`,
+    links: new Map([['request', ASK]]), shown: { day: ASK, number: ASK, words: ASK } },
+  view: fixed`report_requests`, needs: ['desk:view'], start: { groupBy: 'client', measure: 'count' },
+  fields: keyed([
+    { key: 'client', words: 'Client', about: 'Who asked.', value: fixed`x.client_id::text`, label: fixed`x.client_name`, shown: ASK },
+    month('When it was raised.', ASK),
+    { key: 'priority', words: 'Priority', about: 'How urgent it is.', value: fixed`x.priority`, codes: codes({ urgent: 'Urgent', high: 'High', normal: 'Normal', low: 'Low' }), shown: ASK },
+    { key: 'status', words: 'Status', about: 'Where it stands today.', value: fixed`x.status`, codes: codes({ new: 'New', open: 'Open', waiting_client: 'Waiting for the client', resolved: 'Resolved', closed: 'Closed' }), shown: ASK },
+    { key: 'assignee', words: 'Assigned to', about: 'Who has it today.', value: fixed`x.assignee_id::text`, label: fixed`x.assignee_name`, shown: ASK },
+  ]),
+  measures: keyed([
+    { key: 'count', words: 'Requests', about: 'How many were raised.', unit: 'count', of: fixed`1`, shown: ASK },
+    { key: 'late_reply', words: 'Late first replies', about: 'How many missed the target for a first reply.', unit: 'count', of: fixed`case when x.late_reply then 1 else 0 end`, shown: PROMISED },
+    { key: 'late_end', words: 'Resolved late', about: 'How many missed the target for being resolved.', unit: 'count', of: fixed`case when x.late_end then 1 else 0 end`, shown: PROMISED },
+    { key: 'hours', words: 'Hours spent', about: 'Everyone’s time on them. Time on a request merged into another is not in it.', unit: 'hours', of: fixed`x.hours`, needs: ['projects:view'], shown: WORK },
+  ]),
+};
+
+const deals: DataSet = {
+  key: 'deals', words: 'Deals', about: 'What you hope to sell, and what you won.', day: 'the day it was added',
+  behind: { number: fixed`x.stage_name`, words: fixed`x.title`, order: fixed`x.deal_id::text`, kind: fixed`'deal'`, id: fixed`x.deal_id::text`,
+    links: new Map([['deal', DEAL]]), shown: { day: DEAL, number: DEAL, words: DEAL } },
+  view: fixed`report_deals`, needs: ['crm:view'], start: { groupBy: 'stage', measure: 'value' },
+  fields: keyed([
+    { key: 'stage', words: 'Stage', about: 'Where it stands today.', value: fixed`x.stage_id::text`, label: fixed`x.stage_name`, shown: DEAL },
+    { key: 'outcome', words: 'Outcome', about: 'Still open, won or lost.', value: fixed`x.outcome`, codes: codes({ open: 'Open', won: 'Won', lost: 'Lost' }), shown: DEAL },
+    { key: 'owner', words: 'Looked after by', about: 'Whose deal it is.', value: fixed`x.owner_id::text`, label: fixed`x.owner_name`, shown: DEAL },
+    month('When it was added.', DEAL),
+    { key: 'division', words: 'Division', about: 'The division it is for.', value: fixed`x.division`, shown: DEAL },
+  ]),
+  measures: keyed([
+    { key: 'value', words: 'Worth', about: 'What the deals come to.', unit: 'money', of: fixed`x.value_minor`, shown: DEAL },
+    { key: 'count', words: 'Deals', about: 'How many.', unit: 'count', of: fixed`1`, shown: DEAL },
+    { key: 'likely', words: 'Likely value', about: 'What each is worth, times the chance of winning at its stage.', unit: 'money', of: fixed`x.likely_minor`, shown: DEAL },
+  ]),
+};
+
+const stock: DataSet = {
+  key: 'stock', words: 'Stock movements', about: 'Goods that came in, went out, moved or were counted.', day: 'the day they moved',
+  behind: { number: fixed`x.sku`, words: fixed`x.item_name`, order: fixed`x.movement_id::text`, kind: fixed`'item'`, id: fixed`x.item_id::text`,
+    links: new Map([['item', GOODS]]), shown: { day: GOODS, number: GOODS, words: GOODS } },
+  view: fixed`report_stock`, needs: ['inventory:view'], start: { groupBy: 'item', measure: 'value' },
+  fields: keyed([
+    { key: 'item', words: 'Item', about: 'Which goods.', value: fixed`x.item_id::text`, label: fixed`x.item_name`, shown: GOODS },
+    { key: 'location', words: 'Location', about: 'Where they moved.', value: fixed`x.location_id::text`, label: fixed`x.location_name`, shown: GOODS },
+    { key: 'kind', words: 'What happened', about: 'Received, sold, counted and so on.', value: fixed`x.kind`,
+      codes: codes({ opening: 'Opening stock', received: 'Received', sold: 'Sold', returned: 'Returned', transferred: 'Moved', adjusted: 'Adjusted', counted: 'Counted' }), shown: GOODS },
+    month('When they moved.', GOODS),
+  ]),
+  measures: keyed([
+    { key: 'value', words: 'Change in value', about: 'What the movements did to the value of your stock. Goods sold are below zero.', unit: 'money', of: fixed`x.value_minor`, shown: GOODS },
+    { key: 'quantity', words: 'Change in quantity', about: 'In less out. Only for one item at a time: litres and boxes don’t add up.', unit: 'quantity', within: 'item', of: fixed`x.quantity`, shown: GOODS },
+  ]),
+};
+
+const payroll: DataSet = {
+  key: 'payroll', words: 'Pay runs', about: 'What approved pay runs came to, by month and division. Never a person: but a division of one is that person’s pay.', day: 'the month it pays for',
+  behind: { number: fixed`x.period`, words: fixed`coalesce(x.division, 'No division')`, order: fixed`x.run_id::text`, kind: fixed`'pay_run'`, id: fixed`x.run_id::text`,
+    links: new Map([['pay_run', WAGES]]), shown: { day: WAGES, number: WAGES, words: WAGES } },
+  view: fixed`report_payroll`, needs: ['payroll:view'], start: { groupBy: 'month', measure: 'gross' },
+  fields: keyed([
+    month('The month it pays for.', WAGES),
+    { key: 'division', words: 'Division', about: 'The division on the payslips, as it was then. A division of one is that person’s pay.', value: fixed`x.division`, shown: WAGES },
+  ]),
+  measures: keyed([
+    { key: 'gross', words: 'Pay before deductions', about: 'Salaries, allowances and extras, before anything comes off.', unit: 'money', of: fixed`x.gross_minor`, shown: WAGES },
+    { key: 'deductions', words: 'Deductions', about: 'PAYE, NSSF, SHIF, the housing levy and everything else that came off.', unit: 'money', of: fixed`x.deductions_minor`, shown: WAGES },
+    { key: 'net', words: 'Take-home pay', about: 'What people were to be paid.', unit: 'money', of: fixed`x.net_minor`, shown: WAGES },
+    { key: 'employer', words: 'Paid on top by you', about: 'The company’s own NSSF, housing levy and NITA.', unit: 'money', of: fixed`x.employer_minor`, shown: WAGES },
+  ]),
+};
+
 /** In the order the page offers them. */
-export const CATALOGUE: ReadonlyMap<string, DataSet> = keyed([invoices, moneyIn, bills, ledger]);
+export const CATALOGUE: ReadonlyMap<string, DataSet> = keyed([invoices, moneyIn, bills, time, requests, deals, stock, payroll, ledger]);
 
 /** Every grant a report needs: to open reports, the set's, and those of each column it uses, wherever it uses it. */
 export function needsOf(set: DataSet, used: readonly (Field | Measure)[]): Need[] {
