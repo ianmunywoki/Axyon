@@ -3,6 +3,7 @@ import type { Sql } from '../src/db.js';
 import { createClient, updateClient } from '../src/services/clients.js';
 import { addContact, archiveContact, listContacts, makePrimaryContact } from '../src/services/contacts.js';
 import { loadActor, type Actor } from '../src/services/permissions.js';
+import { clientAddress } from '../src/security/client-address.js';
 import { signUp } from '../src/services/onboarding.js';
 import { makeRaceDb, RACE_PG_URL, type RaceDb } from './race-kit.js';
 
@@ -19,7 +20,7 @@ describe.skipIf(!RACE_PG_URL)('a client’s people, changed by several at once',
 
   beforeAll(async () => {
     db = await makeRaceDb();
-    ({ companyId, userId } = await signUp(db.deps, { companyName: 'Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'race@x.example', password: 'Nairobi rains in November' }));
+    ({ companyId, userId } = await signUp(db.deps, { companyName: 'Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'race@x.example', password: 'Nairobi rains in November' }, clientAddress(undefined)));
   }, 60_000);
   afterAll(async () => {
     await db?.close();

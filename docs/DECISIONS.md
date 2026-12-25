@@ -1734,6 +1734,392 @@ The full suite runs in CI on the pull request's head, with the race tests on Pos
 - **DOC-1** adds the `documents` area, the library's pages, `library` to the API's list of what a file can be on, and re-creates `guard_attachment_update` next.
 - Bringing in more than one contact for each client from a file; one place to see every file under a client (its invoices' and quotes' files are on their own pages).
 
+## 2026-12-23 · G2-10 statement import
+
+Part G2-10 of the Gate 2 design (10 Dec 2026, sections 5.1 to 5.5 and 9), as corrected by the waves 2 and 3 design (section 3.3). Migration `0044a_statements.sql`. Nothing here posts to the books or matches anything. The design reserved 0036; it became 0044a on 24 Dec because the help desk (0044) merged first and the runner refuses a file that sorts before one already applied. From here on, migration numbers follow the order of merging.
+
+Built first on `axyon/gate2-statements-pre` and carried commit by commit to `axyon/gate2-statements-2` (from W2-00's head 54920e5), and from there to `axyon/gate2-statements` once W2-00 was on main, where it was checked against the design again and put right: the rows are now kept, a file is read before the company's lock, a closed page says so at once, and the pages were looked at on a phone and a desktop.
+
+### The plan (written before the code)
+
+**Tables** (each: row-level security enabled and forced, `company_isolation`, composite keys, no delete, `TRUNCATE` refused)
+- `statement_profiles`: how one money account's file is read. A version for each save, never changed: the headings (the signature), the mapping, who saved it.
+- `statement_imports`: one file brought in: account, profile version, file name, size and hash (as the browser says), hash of the rows (the server's), counts, dates, opening and closing balance, who and when, and, if withdrawn, who, when and why.
+- `statement_lines`: one line at the bank: account, the import that first brought it, its place, date, value date, time, signed cents, balance, description, reference, the bank's own id, fingerprint, occurrence, state (`open`, `matched`, `set_aside`, `withdrawn`).
+- `statement_line_seen`: a line met again in a later import, and its place there.
+- `statement_import_rows`: the rows an import was read from, those left out included (design 9.1 and D5), cleaned as a line's text is. Phone numbers keep three digits, and account numbers four. No page or route shows them.
+
+**Guards** (all as the app role; whoever did it and when are stamped by the database)
+- Reading any of the five tables needs `statements:view`, by a row policy beside the company's own.
+- A profile needs `banking:edit`. An import and its lines need `banking:create`. Both need `statements:view` as well. Withdrawing needs `banking:edit` and a reason.
+- An import is written as `loading`, filled, then made `live`. At that step the database checks the counts, that the rows are kept, that every balance follows from the one before, that the file joins what the account already holds, and that no overlap disagrees. After it, nothing can be added. A `loading` import can't be committed.
+- The database works out each line's fingerprint. Unique while live: account, fingerprint, occurrence; and account, rows hash. The company lock is taken by the database too, so two imports at once queue.
+- A line never changes. Its only move is `open` to `withdrawn`, when no live import holds it any more.
+- Hook for G2-12 and G2-14: `statement_import_held(import)` says why an import can't be withdrawn. It knows matched lines now; the checked period is added there.
+
+**Grants**: `axyon_app` may select and insert on the five tables, update an import's status, counts and withdrawal columns, and a line's state. Nobody else.
+`banking:create` and `banking:edit` leave the reserved list and appear in the role editor. Their defaults do not change: Accountant view, create and edit; Viewer view; approve the Owner's alone. `statements:view` is new (AP-025, under "Decided while building").
+
+**Routes** (under `/v1/companies/:companyId`)
+
+| Route | `assertCan` |
+| --- | --- |
+| `GET /statements` | `statements:view` |
+| `GET /statements/:importId` | `statements:view` |
+| `GET /money-accounts/:accountId/statement-profile` | `statements:view` |
+| `PUT /money-accounts/:accountId/statement-profile` | `banking:edit` and `statements:view` |
+| `POST /money-accounts/:accountId/statements/preview` | `banking:create` and `statements:view` |
+| `POST /money-accounts/:accountId/statements` | `banking:create` and `statements:view` |
+| `POST /statements/:importId/withdraw` | `banking:edit` and `statements:view` |
+
+**The parser** (in the browser, in a Web Worker, no dependency): comma, semicolon or tab, guessed and changeable; quoted fields with line breaks and doubled quotes; all line endings; UTF-8 with or without its mark, else Windows-1252. Refused by content: PDF, Excel, anything binary. Limits: 10 MB a file, 5,000 rows, 40 columns, 500 characters a cell, 20 seconds.
+**The server** checks again as if there were no browser: 5,000 rows, 40 columns, 500 characters a cell, 2 MB a body on two routes, signed in before the body is read; 20 checks and 6 imports a minute, and 10 imports an hour, for each person in each company.
+
+**Reading rows** is one pure module, `packages/ledger/src/statement.ts`, used by the server to decide and by the browser to show "Read as". Money goes from text to whole cents with no floating point. A row that can't be read stops the import and is named with its reason.
+
+**CSV out** is one helper, `packages/ledger/src/csv-export.ts`. Every download moves to it, and a test fails if any other file builds CSV.
+
+### What was built
+
+- **Sales › Statements** (`/money-in/statements`): the dates each bank and M-Pesa account's statements cover, as one picture linked to the table, and every statement with what it opens and closes on. Reached from the Sales tabs and the command bar.
+- **Import a statement**: choose the account and the CSV file, say once which column is which, see every line and every problem by row, then import. The file is read in the browser and never sent.
+- **One statement**: what it adds up to, its lines in the bank's order, search, a CSV download, and withdrawing it with a reason.
+- **One CSV helper.** The six report downloads, the payroll returns and the import templates all use it now (finding F6 closed). The payroll returns ask it for a plainer form (S-M2 below). For the rest it quotes all text and puts an apostrophe before anything a spreadsheet could run: `=`, `+`, `-`, `@` and their full-width forms, also after spaces or hidden characters, and a leading tab or line break.
+- **Sample data**: two bank statements that overlap by a week and one from M-Pesa, made from the payments the sample company already holds, plus a few lines the books don't have.
+
+### Decided while building
+
+- **Who sees statement lines: the Owner and the Accountant, not the Viewer** (Ian, 24 Dec 2026, AP-025, item 1). A line can show a salary or who paid.
+  - It is a grant of its own, `statements:view`, in an area of its own as petty cash and approval limits are. The Roles page calls it "See bank statement lines", and the owner can give it or take it away.
+  - Every statement route, page and command, the Sales tab, and the row policy on the five tables ask for it. `banking:view` now means the money accounts by name and last four digits, which the Viewer keeps (AP-017).
+  - Importing, mapping and withdrawing need it beside `banking:create` or `banking:edit`. The Roles page ticks it with them, and the API refuses a role that has one without it.
+  - Migration 0044a gives it to the standard Owner and Accountant roles of every company, and takes nothing away. A role of the owner's own does not get it.
+- **Who may do what.** Importing needs `banking:create`. Saying how a file is read needs `banking:edit`, the first time too (the design's table said `banking:create`). So a role with only "import" can use a saved layout but not set one. The Accountant has both.
+- **A first statement may start anywhere. After that each must join.** With balances, a new statement shares lines with one already held, or starts exactly where one ends (or ends where one starts). If not, Axyon says which days are missing and imports nothing. Withdrawing one from the middle can leave a gap; the picture shows it.
+- **Where two statements overlap, the shared lines must be one unbroken run where they join.** Anything else means the bank changed something or it is the wrong account, and is refused.
+- **Without a balance column** Axyon says it can't check for missing lines. An account's statements all have balances, or none has. A line on the first or last day that looks like one already held is shown, and the person confirms they looked.
+- **A line stays while any live statement shows it.** Withdrawing one of two overlapping statements takes only the lines the other doesn't show.
+- **A failed payment on an M-Pesa statement** is left out by its status, and listed. So is every total and "balance brought forward". A row is left out for its words only if it also has no date or no amount, so a payment to "Total Energies" is never hidden.
+- **Phone numbers** in details and payer names keep their last three digits. On M-Pesa the reference is treated the same way, because the payer types it. A bank's reference is kept whole.
+- **Text is stored as the bank wrote it**, `=` and all, except that hidden, control and direction-changing characters are removed (design 5.4). So a leading tab is gone before the text is stored; the CSV helper guards against one all the same.
+
+### Different from the design
+
+- **The bank's own id is not unique by itself.** M-Pesa is commonly understood to list a payment and its charge under one receipt number. The unique key is the id with the amount, so the charge is not lost as a duplicate.
+- **The rows are kept cleaned, not letter for letter.** 9.1 asks for the rows as received and also for phone numbers to be cut. So the kept rows can't be hashed again to the stored hash, which is of the rows as sent.
+- **"Can't be withdrawn" covers matched and set-aside lines only.** 5.5 also names a line with an arrival, and a checked period. Neither exists yet: G2-12 and G2-14 add them to `statement_import_held()`.
+- **Limits by the minute** (20 checks, 6 imports) as other imports have, beside the design's 10 imports an hour.
+- **`statement_line_seen` also keeps the line's place**, so the database can check an overlapping statement's balances from start to end.
+- **Lines are placed and checked inside the company's lock; the file is read before it** (R19). The largest file allowed took 2 to 5 seconds in all on a busy machine, measured before reading moved out.
+
+### Review and fixes
+
+One independent security review at 2404a66 (23 Dec 2026): no Critical, no High, 2 Medium, 7 Low; "merge after S-M1 and S-M2". A commit for each, each with a test that failed before it. Migration 0044a was changed in place, before any merge.
+
+- **S-M1, the bank's id without balances.** Where a file has no balance column, nothing else catches a line the bank changed.
+  - An id already held with another amount, on days the file covers, is now a problem named by its row, and the database refuses it too. The way out is to withdraw the earlier statement. Only when the file no longer shows the held line: a charge added under the id of a line that is still there goes in (the reviewer's follow-up).
+  - On other days it goes in, with a note naming the row and the earlier line.
+  - A line with a bank id on the file's first or last day that looks already held is shown for the person to confirm, as lines without an id are.
+- **S-M2, the payroll returns.** The PAYE, SHIF, NSSF and housing levy files are main's bytes again: no byte-order mark, quotes only where a cell needs them. `csvText` has an `upload` option for it, which only `payrollReturn` uses. The guard against formulas is the helper's own, which also catches a sign after a space; main's caught only a first character.
+- **S-L1.** An import has exactly one line in each place.
+- **S-L2.** The database takes no mapping for Paystack or an archived account.
+- **S-L3.** Account numbers are cut to four digits in every kept row, not only above the headings. Dates, amounts, the bank's reference and the transaction id stay whole.
+- **S-L4.** Phone numbers with dots or brackets, in pairs, or with no 0 in front are cut too. A 10-digit number starting 01 stays when the text calls it a reference ("Ref 0100012345"). In M-Pesa's own reference column it is still cut, because there it is more likely a phone.
+- **S-L5.** Characters that show nothing (the tag block, Hangul fillers, the blank Braille cell, variation selectors) leave the stored text, and count as spaces before a sign in a CSV.
+- **S-L6.** Importing, checking, mapping and withdrawing need the grant to see statements as well (`statements:view` since AP-025), because their answers say what the account holds.
+- **S-L7, further than the review asked.** Reading the five statement tables needs that grant in the database, not only in the API: a line can show a salary. Work done for a company with no person set (the worker, and links Axyon makes in G2-12) still reads that company's lines and no other's. A later part that reads lines for a person needs that person to hold `statements:view`. To keep the largest import as quick as before (under a second on a scratch PostgreSQL 16), lines are checked once for each statement that writes them, not once each.
+
+### For Ian
+
+- **A transaction id may appear twice at the bank.** The design makes it unique for each account. Axyon makes the id and the amount unique together, because M-Pesa is understood to show a payment and its charge under one receipt number. Recommended: keep, and check it on a real export.
+- **Changing how a file is read needs `banking:edit`,** the first time too. The design's table gave it to anyone who imports. The Accountant has both.
+- **A gap stops an import.** With balances, December can't go in before November is complete if October is already there. Recommended: keep. It is the design's rule.
+- **A statement is what somebody imported, not proof from the bank.** A CSV can be edited before it is imported. Axyon checks that the balances follow and records who imported it.
+- **PDF and Excel files are refused**, with what to do instead. Excel comes with G2-15.
+- **Settings › Money accounts still has no page.** The design gave it to this part once and to wave 1 once. Until it is built, a second bank account can be added only through the API.
+
+### Not verified
+
+- **No real statement from RADD's bank, or any bank, has been seen.** These are assumptions: the headings Axyon recognises, day-first dates, separate debit and credit columns, and all of the M-Pesa layout (headings, money out with a minus, the "Completed" status, the charge sharing a receipt number, newest first). A person confirms the columns the first time, so a wrong guess is seen, not imported.
+- **The pages were looked at outside the running app**: the real pages in a throwaway bundle, in headless Chrome, with answers the API gave for the sample company, at 1320 and 390 pixels wide and in dark mode. The step that reads the file in a worker was replaced there. The build was read instead: the worker is a file from Axyon's own address, which the content security policy allows. Choosing a file in the running app, dropping one, Safari and a screen reader have not been tried.
+- **PostgreSQL 17 has not run this.** The race tests passed on a scratch PostgreSQL 16; everything else ran on PGlite.
+- **Whether a bank lists lines of one day in the order of its balances.** If one doesn't, its file is refused with the row named.
+
+### Still to do
+
+- **G2-12**: matching, arrivals from lines, and their reasons in `statement_import_held()`. With it, the duty pair "imports statements and confirms payments from them" (design 3.2), which would describe nothing today.
+- **G2-14**: the checked period in `statement_import_held()`, lines before the opening date, the duty pair "imports and marks checked", and `banking:approve` in the role editor.
+- **G2-15**: Excel files, and each bank's own layout, once RADD sends a sample from its bank and its M-Pesa portal.
+- **Settings › Money accounts**: no part owns the page.
+- **When the page gate of `axyon/click-fixes-2` is merged**: give `statements` and `importStatement` their words there. `components/ClosedPage.tsx` can then go, except on one statement's page, which has no entry in the page map.
+- A phone or account number written in an unusual way is kept as it is: joined to a word (JOHN0712345678), a digit at a time, or in another script's digits. Only the forms the tests list are cut.
+- **The payroll return files** stay as they were on main until one of each kind has been taken by its real portal.
+
+### Tests
+
+New: `statements.test.ts` and `csv-export.test.ts` (API and database), `statements.race.test.ts` (5, on real PostgreSQL), `upgrade-statements.test.ts`, and `statement.test.ts` and `statements.test.ts` in the ledger and web packages. Counts are in the pull request.
+## 2026-12-23 · Sign-in: Ink and Echo, layered
+
+Ian chose the design for the pages before the app, "Ink and Echo" with the motion "Layered Ink", on 23 Dec 2026, and approved the built page on 24 Dec 2026 (AP-024). This builds it from the designer's final reference.
+
+**What it covers.** Every page in the shared frame (`AuthFrame`): sign-in, the second step (authenticator, recovery code, new phone), set-up, sign-up and invitations. Only the frame, its styles and two class names changed. What the forms send, check, say and where they lead is as it was.
+
+**Decided**
+- **Fixed colours.** The frame sets every colour token itself, so no company's colours and neither the light nor the dark setting reach these pages. The redrawn mark is used here and nowhere else.
+- **Motion says nothing.** The script hears pointer moves, focus, clicks, and the page being hidden or brought back. It hears no key or input event and sees no value, error or answer. Tests hold this.
+- **A pause button** (AP-026, RADD-DIR-01): the motion goes on for as long as the page is open, and WCAG 2.2.2 asks for a way to stop it. A small button in the picture's bottom right corner, after the form in tab order, holds the whole still and plays it again. The choice is remembered in this browser (cookie `axyon_motion`, sent back so the page arrives still; it says nothing about the person).
+- **Less motion** gets the approved still, and no button. A hidden tab pauses. Before any script loads, the page is whole and the form is there.
+- **The security policy is unchanged.** There is no library and no outside request.
+- Styles are in `app/auth.css` (layout, colours, still) and `app/auth-motion.css`. The old frame's rules left `globals.css`.
+
+- **The lines light outwards from the mark** (Ian, 24 Dec 2026, 08:15): as in the first motion, "Calm", with its own values. When the X and the dot are done, the mark takes a breath of light and one band of light leaves it, ring after ring; then every five seconds. The light is under the ink, so it shows through each ring wherever the ring has drifted.
+
+**Where the design did not say, the closest choice**
+- The lamp that crosses under the mark is dimmed from 0.5 to 0.2, so the outward light leads.
+- The outward light fades out before the card. In Calm it also reached the rings above and beside it; Ian asked for nothing beside the form.
+- The X, the dot and the slash are a drawing of their own over the innermost sheet and move with it. Drawn in the sheet itself, as in the reference, the X made the browser paint that ink again on every frame, and on a phone part of it could arrive late: for a moment the light stood bare.
+- One band of light at a time. If a field takes focus or Continue is pressed while an echo is at the mark, only the sheets give. Later than that, the old echo fades, the ripple goes out, and the next echo waits for it.
+- In a big window the picture grows and the form keeps its size. The reference enlarges the whole page, which would work against a visitor who zooms in.
+- Up to 900px wide (the reference says 760px) the page takes the phone layout, as before: the words and the card no longer fit side by side.
+- In a window up to 800px tall, the words under the mark sit 12 to 20px higher, for a margin at the foot.
+- Forms longer than sign-in: in windows up to 960px tall the card is tighter, and on sign-up the company name and KRA PIN share a line. At 1280 x 720 a message on sign-up, set-up or a new account makes the page scroll a little (40 to 70px), with the button still in view.
+- The sheets and the card arrive once in a visit. The X of the mark draws itself on every page (Ian, 23 Dec 2026, 21:43), whatever led there, and again when the browser's Back button brings a kept page back. Where a long form on a phone puts the mark below the fold, the X waits until the mark is in view.
+
+**Checked** in Chrome at 1440 x 900, 1280 x 720 and 390 x 844. Frames of the motion taken at the same moments as the reference match it.
+
+**Not verified**: Safari, Firefox, a real phone, a screen reader, and power use on a real graphics card. On a machine with no graphics card, the moving page took about one whole processor core in Chrome (96%; the designer's reference 104% in the same run); still or hidden, about 1%.
+## 2026-12-23 · The ledger guard, the Accountant's view of pay runs, and petty cash under the co-signed limit (AP-017)
+
+Three controls Ian approved on 23 Dec 2026 (approval AP-017), in one migration, `0029a_ledger_guard.sql`. Built on wave 1's head before it merged (branch `axyon/controls-pre`), then moved onto main.
+
+1. **The ledger guard.** The database now refuses a journal entry unless the thing it records stands behind it. This closes M4's ledger half from the security review of pull request 52, and what was left of its stock half.
+2. **The Accountant sees pay runs again**, to read only.
+3. **The petty cash limit is a co-signed approval limit**, like the journal, stock and asset limits.
+
+### The migration's name: `0029a_ledger_guard.sql`
+
+- **Why a letter.** The migration has to run after wave 1's last (`0029_assets.sql`) and before wave 2's first (`0030_…`), because wave 2's migrations register journal source types with the guard it creates. Wave 2 owns 0030 to 0053 and wave 3 0054 to 0066, and nothing that exists is renumbered. No four-digit number is left between 0029 and 0030.
+- **What read migration names, and what was found** (every place was read):
+  - `packages/db/src/index.ts` lists the files with `readdirSync().sort()`: by code unit, so `0029_assets.sql` < `0029a_ledger_guard.sql` < `0030_…` (`_` is 0x5F, `a` is 0x61). Safe as it was.
+  - `packages/api/src/migrator.ts` (the production runner) was the one place that assumed four digits and an underscore: its name rule was `^\d{4}_[a-z0-9_]+\.sql$`, and "two files share a number" compared the first four characters. It would have refused the file. **Changed, as little as possible:** one optional lower-case letter after the digits; the number that must be unique is everything before the first underscore (`0029` and `0029a` are two numbers; two `0029a` files are refused); and the files are sorted by code unit instead of `localeCompare`, so the runner, `packages/db` and `planMigrations` (which already compares with `<`) can never disagree about order. For every name that existed before, the order is the same as it was: four digits decide it.
+  - Applied migrations are tracked by **name** (primary key of `axyon_schema_migrations`, with the file's SHA-256), never by a number parsed out of the name. "Out of order" is `pending name < newest applied name`, by code unit: `0029a` is in order after `0029` and refused if a `0030` is already in, like any other late file.
+  - `packages/api/src/dev-db.ts` tracks by name. The tests apply `migrations()` in order, or filter with `name <= '0027_arrivals.sql'`, `name >= '0023'` and the like: all by code unit, all still right.
+  - `deploy/backup.sh` and `deploy/restore.sh` read `count(*)` and `max(name)` from `axyon_schema_migrations`. The count is what a restore is checked against. `max(name)` is printed as "newest migration" and compared with nothing. Under a linguistic database collation `max(name)` could print `0029_assets.sql` as the newest while `0029a` is the last one in (it cannot once any `0030` is applied). Nothing reads it, so it is left alone.
+  - `docs/DEPLOY.md` describes the runner and names no pattern.
+- **Not chosen.** A free four-digit number after wave 3 (0067) would apply after the migrations that depend on it. The unused 0014 sorts before migrations already applied, which the runner refuses. Changing the runner by one optional letter is the smaller thing.
+- `deploy.test.ts` covers the rule: the lettered name sorts between, two files with the same lettered number are refused, looser names are refused, and a lettered file is refused once a later number is applied.
+
+### 1. The ledger guard
+
+**What was open.** Journals have had no permission rule in the database since 0001. As the app's own database role, by SQL, an Employee with no grants posted balanced entries with source `stock`, `asset` and `depreciation` and nothing behind them (proven on PostgreSQL 16 by the first review). The API never sends that; the database took it.
+
+**What holds now.** A journal entry commits only when:
+- the thing it says it records exists, in the same company;
+- that thing is in the right state, and points back at this entry (so a document has one entry, never a second);
+- the amounts agree, where that is cheap to check (see the table);
+- the entry's control side is on the account that kind of posting always uses (receivables for an invoice, payables for a bill, petty cash for a voucher, the bank or M-Pesa for a payment's channel), so a document can't carry an entry of another shape for its amount;
+- the entry touches no other control account (`journal_strays`). Money, receivables, payables and tax are what the journal rule keeps for a second person, so no other kind of entry reaches them except in its own way: an invoice never touches the bank, a depreciation run touches no control account at all;
+- the person signed in holds the grant that thing needs, and is the person the entry and the document name.
+
+Each source type has its rule in one function, `journal_rule_<source type>(journal_entries)`. A source type with no such function is refused.
+
+**How it runs.**
+- **At commit.** An entry is written before the document that points at it (the document's foreign key needs the entry first), so the check is deferred: constraint triggers `journal_entries_source_guard` and `journal_lines_source_guard`, both calling `check_journal_entry_source`. `SET CONSTRAINTS` can run them sooner, never skip them. Only the table's owner can disable them.
+- **It hangs on the entry's lines, not only on the entry.** Found on taking the part over (23 Dec): a deferred check that is made to run early (`SET CONSTRAINTS ALL IMMEDIATE`) has run for good, and lines could still be written in the same transaction. An Accountant's journal of KES 10 passed the check and then grew by KES 500,000 against the bank (test first, then the fix). Now every line queues the check, and it runs in full for the entry's last line. Lines are written in order, each numbered after the last (`guard_journal_line_insert`), so the last line is the one written last, and whenever lines are added the check is still to come. The entry's own trigger only refuses an entry with fewer than two lines.
+- **Who is exempt is settled when the row is written.** The trigger's `WHEN` clause is evaluated straight after the insert, as the role inserting. An entry and lines written by the schema's owner, by a superuser, or inside a `SECURITY DEFINER` function they own (a migration's backfill, a restore, a definer function added later) are not queued for the check. Such a function writes an entry and its lines together: lines it added to an entry the app's role wrote would not be checked. The app's role always is, with or without a person set. Nothing a session does afterwards changes what was queued: `SET ROLE` to the worker's or the provisioner's role, or `RESET ROLE`, before commit is refused too (checked on PostgreSQL 16 with production's role set-up).
+- **With the rights of the person committing**, not the owner's: a rule sees what that person may see.
+- **The worker and the provisioner.** Neither role may insert into the ledger at all. The worker's jobs post as the app's role with no person set. The one such posting is a payment a provider confirmed (`receipt`, below).
+- **Lines.** A line is written in the same transaction as its entry and never afterwards (`journal_lines_with_entry`): an entry is stamped with the time of the transaction that writes it, whatever the writer sent, and a line's entry must carry that time.
+- **UPDATE, DELETE, ON CONFLICT, TRUNCATE.** The app's role has never had UPDATE or DELETE on entries or lines, and `forbid_change` refuses both for every role. `ON CONFLICT DO UPDATE` needs the UPDATE right and is refused; `DO NOTHING` changes nothing. New: TRUNCATE is refused for every role by its own trigger, since it skips row triggers. All proven by test as the app's role.
+- **An entry with no lines** never reached 0001's balance check, which fires on lines. The guard refuses it, in 0001's own words.
+- **Period locks.** 0001 refuses an entry dated in a locked period, but any member could move the lock by SQL. `guard_period_lock`: locking forward needs `reports:approve`, in the locker's own name; moving a lock back is the registered owner's alone. This is the API's rule, now also in the database.
+- **The period lock and a posting at the same moment.** 0001 reads the lock as the entry is written. By SQL, a transaction that had written its entry and then stayed open could commit after the books were locked over it. Now every posting holds its company's period shared until its transaction ends (an advisory lock, in `journal_entries_stamp`), and moving the lock takes it alone: locking waits for postings under way, and a posting that waited for a lock reads it again and is refused. Postings never wait for each other. Race-tested on PostgreSQL.
+- **A document keeps its entry.** Where the app's role may write a document's link to its entry at all (a voucher is posted after it is written), the link goes from empty to an entry once and then stays (`guard_entry_link`, on ten tables). Otherwise a document could be pointed at a second, forged entry while the first stayed in the books.
+- **Journals waiting for a second person.** `journal_requests` had only the API between a request and its approval: by SQL an approver could write a request in a colleague's name and approve it. `guard_journal_request`: a request is written pending by its preparer (`journals:create`), and decided once, now, by someone else with `journals:approve`.
+
+**Every source type** (the 20 values of `journal_entries_source_type_check`):
+
+| Source type | What it records | State it must be in | Grant | Amounts |
+| --- | --- | --- | --- | --- |
+| `invoice` | The invoice (`invoices`), not an imported one | Issued in this transaction, by the writer | `invoices:create` | Entry total = the invoice's gross. Dated the issue date |
+| `credit_note` | The credit note, against its invoice | Issued now, by the writer | `invoices:edit` | Total = the note's gross |
+| `receipt` | Money allocated from an arrival (`arrival_allocations` name the entry), with its receipt | Live allocations of this entry only; the receipt not reversed | A person: `payments:create`, their own receipt. No person: only a Paystack or M-Pesa arrival, confirmed, resting on a payment attempt for that invoice settled in this transaction | Every side: the money on the accounts it arrived in, the tax withheld on its two accounts, all of it off receivables and client credits |
+| `bill` | The supplier bill | Recorded now, by the writer | `bills:create` | Total = the bill's gross. Dated the bill date |
+| `bill_payment` | The payment of a bill | Recorded now, by the writer, against its bill | `bills:approve` | Every side: payables, the channel for the amount paid, withholding tax payable for the tax withheld |
+| `payroll` | A pay run, or a payment of what an approved run owes | Run: approved now by the writer; prepared by someone else, or by the owner alone and marked so. Payment: recorded now by the writer | `payroll:approve` | Run: net pay in the entry = the run's net pay (the other totals are not compared). Payment: total = its amount |
+| `journal` | A manual journal: posted by its preparer, or a request a second person approved, or a withholding certificate | Direct: by the owner, or below the co-signed journal limit and away from every control account. Request: approved now by someone other than its preparer. Certificate: recorded now by the writer | `journals:create`; `journals:approve`; `payments:create` | Request: the same lines, account for account and amount for amount. Certificate: its amount, which is the tax its receipt withheld, between the two withholding accounts only. Direct: the limit |
+| `reversal` | The mirror image of one earlier entry of the same company | The entry it reverses is not a reversal and not already reversed (0001's unique index), and what records the reversal names both | By what is reversed: see below | Every line mirrored exactly |
+| `opening` | The opening balances (`import_batches`), or an unpaid invoice brought forward | Brought in now, by the writer | Balances: the owner alone. Invoices: the owner or `settings:edit` | Invoice: total = its gross. **Balances: not checked**: the figures are the file's, kept nowhere else |
+| `petty_cash` | A voucher paid, or a cash count's difference booked | Voucher: posted. Its writer alone at or under the co-signed petty cash limit (or the owner); above it, someone else. Count: booked by someone else; the owner's own by the owner | `pettycash:create`; `pettycash:approve` | Total = the voucher's amount, or the count's difference |
+| `transfer` | A petty cash top-up | Recorded now, by the writer | `pettycash:create` | Total = its amount |
+| `expense_claim` | An approved claim, paid | Paid now, by the writer | `claims:approve` | Total = the claim's total |
+| `stock` | The value of goods moved (a goods received note, a sale, a return, a count, opening stock), or a bill's price differences against its order | Every movement of the document written now by the writer; one `stock` entry for it. A goods received note and an approved count point back at the entry. A bill: recorded now, from an order | The document's: `inventory:create`, `invoices:create`, `invoices:edit`, `inventory:approve`, the owner (opening stock), `bills:create` | What the entry adds to the stock accounts of the items moved = what the movements add to their value; every other line is on a cost account, goods received not invoiced or opening balance equity. **Price differences: not re-computed**, but held between goods received not invoiced and cost accounts, and to no more than the bill and the order's prices for what it bills, together |
+| `asset` | A disposal, an asset brought in from earlier records, or a bill line moved to an asset account | Disposal: approved now by the writer. Brought in: by the owner. Bill line: registered now by the writer | `assets:approve`; the owner with `assets:create`; `assets:create` | Disposal: the cost off the asset's account, the sale price and VAT on the disposal's channel and on output VAT, a total of cost + VAT + the gain the disposal states, and every line on the category's accounts, gain or loss (**catch-up depreciation and the book value are the disposal's own figures, not re-computed**). Bill line: total = cost, from a cost or equipment account to an equipment account. Brought in: total = cost |
+| `depreciation` | A month's run | Posted now, by the writer; dated the month's last day | `assets:edit` | Total = the run's total, charged to expense accounts against accumulated depreciation and nothing else (the charge per asset is not re-computed) |
+| `settlement`, `other_receipt`, `bank_charge`, `refund`, `credit_applied` | Nothing posts these yet (wave 2) | | | No rule, so **refused** until the part that first posts one adds its rule |
+
+**Reversals**, by what is reversed (`journal_reversal_rule_<source type>(reversal, original)`; a type with no such function is not reversed this way):
+- `receipt`: `payments:edit`, recorded on the receipt, in the reverser's name.
+- `petty_cash`: a voided voucher, `pettycash:edit`, recorded on the voucher. A booked count is not reversed.
+- `depreciation`: an undone run, `assets:edit`, recorded on the run.
+- `opening`: the opening balances, the owner alone, recorded on their batch.
+- `journal`: the owner alone. No screen does this; the owner may post the same lines as a journal of their own, so it gives nobody anything new. The development seed uses it.
+
+### Adding a journal source type
+
+For any later migration (wave 2's first is `fx_revaluation`). **Do not re-create `check_journal_entry_source` or any `journal_rule_…` function that exists.**
+
+1. Add the value to `journal_entries_source_type_check` (and to `SourceType` in the ledger).
+2. Create **one function**, named exactly `journal_rule_<source type>`, taking the entry and returning nothing:
+   `create function journal_rule_fx_revaluation(e journal_entries) returns void language plpgsql stable set search_path = public, pg_temp as $$ … $$;`
+   - It raises to refuse: errcode `42501` when the person may not post it, `23514` when no document stands behind it. Returning means "allowed".
+   - In it: find the document by its key (`journal_uuid(e.source_id)` turns the text into a uuid or null, and never raises), in `e.company_id`. Check that it points back at `e.id`, its state, who wrote it (`app_user_id()`), the grant (`app_can`), and the amount (`journal_total(e.id)` is the entry's debits).
+   - Hold the entry to its document on its control side (`journal_side(e.id, array['1010'])` is what the entry adds to those accounts) and end with `journal_strays(e.id, array[…the control accounts this posting uses…])`: true means it touches another one, and is refused.
+   - Keep it to indexed look-ups. Write it in PL/pgSQL, not SQL: a SQL function called from a trigger is planned again for every statement.
+3. If such an entry may be reversed, also create `journal_reversal_rule_<source type>(e journal_entries, orig journal_entries)`. Without it, it can't be.
+4. Only the schema's owner can do this: the guard counts a function as a rule only when the role that owns `journal_entries` owns it, and the app's role cannot create functions. That is the whole registration; there is no table to fill in.
+5. Add the new type to `RULES` in `test/ledger-guard.test.ts`, and test its forgeries as that file does ("a later migration adds a source type" shows the pattern).
+
+Until a type has its function, every entry of that type from the app's role is refused, with "nothing posts journal entries of type … yet".
+
+**Switching on a reserved limit key** (`purchase_order`, `bank_charge_kept`, `fx_writeoff`): re-create `approval_limit_reserved_keys()` without the key (`create or replace function`, an immutable SQL function returning `text[]`), and take the key out of `RESERVED_LIMIT_KEYS` in `services/limits.ts`. Until then the database refuses a change to it, and the API neither shows nor co-signs one.
+
+### Stock: a movement agrees with its document
+
+What the second review left "partly closed" (same class as L7). 0028 checks that the document a movement names exists; a real id then stood in for a made-up one. New deferred trigger `stock_movements_with_document` (0028 is not edited; its own checks still run first, in their own words):
+- **Goods received**: the note is written in this transaction by the same person, and the movements add up to the note's quantity for the item. Not its value: goods that fill a gap left by selling below zero go in at less than the note's value, by design.
+- **Sold**: the invoice is issued in this transaction, and the movements add up to what its lines sell of the item.
+- **Returned**: the credit note is issued in this transaction, and no more of the item has come back on the invoice's credit notes than it sold. (A credit note does not record how many came back, so "no more than was sold" is the most that can be held.)
+- **Counted or adjusted**: the count is approved in this transaction by the same person, and the movements add up to its differences for the item. A count is approved once, so it is used once.
+
+The reviewers' three (Billing `sold` -5 on an invoice with no goods, the Storekeeper `received` +500 on a note for 10, an approver `adjusted` -30 on a count approved earlier) are tests, and are refused.
+
+### What the guard does not do
+
+- **The person signed in is a setting of the session** (`app.user_id`), as for every rule in the database. SQL run as the app's role that sets it to another person's id is that person, to this guard as to all the others. And a provider's payment posts with no person set, checked against rows (the arrival, its evidence, the payment attempt) that the app's role can itself write. Both are closed by the go-live requirement already on the list: separate database logins (L9), after which the worker's postings can be tied to the worker's role.
+- **Someone who holds the grant can still write the document by SQL.** The guard ties an entry to its document; it does not re-check everything the API checks about the document (L7: a count's value per line, a bill's lines, a voucher's VAT). A person with `invoices:create` can write an invoice row and its entry by SQL, as they can through the API, without the API's checks on the lines.
+- **The other side of an entry is held away from control accounts, not to particular accounts**: which income accounts an invoice credits, which cost accounts a bill or a claim debits. Those are the document's own lines, and checking them is the rest of L7. (A payment, a top-up, a voucher, a certificate and a brought-forward invoice are held on every side.)
+- **Amounts not checked**: opening balances; a bill's price differences against its order (bounded, not re-computed); a disposal's catch-up depreciation and book value; a depreciation run's charge per asset; a pay run's totals other than net pay.
+- **The value of a stock movement is the writer's.** The guard holds a `stock` entry to its movements' value when it is checked. It does not re-compute what goods are worth, and movements whose value has no entry at all (or that are written after the entry's check was run early) are not caught here: quantities are held to the document (below), values are the rest of L7.
+- **Advisory locks are shared by everyone on the app's role.** The period lock above, like the API's own company lock, can be taken by any SQL run as the app's role, for any company, for as long as its transaction stays open: postings would wait. That is a way to hold things up, not to change anything, and it was already so for the company lock.
+- **The control account list is in two places**: `CONTROL_ACCOUNTS` in `services/reports.ts` and `journal_control_accounts()` in the database. A test compares them. Change both together.
+
+### Speed
+
+Measured on PostgreSQL 16.16 on the build machine, which was shared and loaded (load average 7 to 10 on 2 CPUs), so the absolute figures move a great deal between rounds and the difference is what to read.
+- **The ledger writes of one invoice, as the guard stands now** (the entry, four lines and the invoice row, as the app's role; 1,000 postings in a transaction, five rounds each way, alternating): **0.4 to 1.2 ms a posting with the guard's four triggers switched off (median 0.7), 0.7 to 1.4 ms with them on (median 1.2; one round of 3.9 under load).** About half a millisecond a posting.
+- **One invoice posting through the API** (`POST /invoices`, three lines; four runs of 300 on a database without 0029a and one with it; measured on the first version of the guard, before the check moved onto the lines): medians of 19 to 32 ms before and 22 to 38 ms after. The spread between runs was larger than the difference.
+- Where the time goes, of the half millisecond: the rule itself at commit (about 0.3 ms: six to eight look-ups), and the two triggers on each line (two look-ups by primary key as it is written, one at commit).
+- Two things made the first version cost 4 to 5 ms and were changed: `is_schema_admin()` reads the `pg_tables` view (0.4 ms a call), so the hot path asks `journal_writer_is_admin()`, which reads `pg_class` and `pg_roles` directly; and helpers called from triggers are PL/pgSQL, whose plans are kept for the session. Every look-up is by primary key or by an index this migration adds.
+- Not measured on an idle machine or on PostgreSQL 17.
+
+### 2. The Accountant sees pay runs again
+
+- The standard Accountant has `payroll:view` again: pay runs, payslips and salaries. `SYSTEM_ROLES`, and an insert-only backfill for existing companies' standard Accountant role (an owner's own edits are left alone; nothing is removed).
+- **No `hr`**: the Accountant reads pay runs and salaries, never people's records. In the database too: `employee_pay` yes, `employees` no (tested as the app's role).
+- **Not the download of the PAYE, SHIF and NSSF files.** `payroll:export` was a separate grant before 0024 and was the owner's alone (0016's backfill gave the Accountant `payroll:view` and nothing else; "HR and Kenyan payroll" above says the same). So there was nothing to give back, and it is not added.
+- The rail shows the Accountant "People", opening on Payroll, as it did before 17 Dec.
+- The access matrix, `lib/access.ts` (the role's one-line summary) and the tests of the defaults are updated.
+
+### 3. Petty cash under the co-signed limit rule
+
+- **Before**: the amount above which a voucher needs someone else lived in `petty_cash_policy`, and anyone with `pettycash:admin` changed it alone (`PUT /petty-cash/policy`).
+- **Now** it is approval limit `petty_cash`: proposed with `controls:edit`, co-signed with `controls:approve`, never by the proposer; the owner signs alone only when no other person could co-sign, and it is marked so. Same service, tables and triggers as the other limits (`services/limits.ts`, `guard_limit_change`, `guard_approval_limit`). It is on Settings › Approval limits; the petty cash page shows the limit and links there.
+- **Each company's own amount is carried across** as it stood. A company that never set one keeps KES 5,000. `approval_limits` holds at most KES 100 million; `petty_cash_policy` allowed more, and a company that had set more gets KES 100 million.
+- The old route is gone (404). The old table stays as the record, and the app's role can only read it.
+- The ledger guard reads the same limit (`app_petty_cash_limit()`): a voucher above it is not posted by its writer, by SQL either.
+- **The limit keys** are exactly `journal`, `stock_adjustment`, `asset_capitalisation`, `petty_cash`, `purchase_order`, `bank_charge_kept`, `fx_writeoff`, in both check constraints and in `LIMIT_KEYS`. This migration owns the two constraints from here on. The last three are reserved for wave 2 (`RESERVED_LIMIT_KEYS`): not on the page, not proposable through the API. Defaults: `bank_charge_kept` KES 500, `fx_writeoff` KES 5,000, `purchase_order` none yet. The part that switches one on takes it out of `RESERVED_LIMIT_KEYS`.
+- By SQL, someone with `controls:edit` and a co-signer could set a reserved key's amount before it is in use. Two people would have signed it; it does nothing until the key is switched on.
+
+### Tests
+
+- `test/ledger-guard.test.ts` (20): every source type has a rule or is refused; the reviewer's M4 proof ported (an Employee, `stock`, `asset`, `depreciation`, with and without `SET CONSTRAINTS`); for each kind of entry the real path through the API, then forgeries by SQL as the app's role: no document, another company's, the wrong state, the right document and no grant, a second entry, lines added later, UPDATE, DELETE, ON CONFLICT, TRUNCATE, a role change before commit; the stock proofs; the period lock; registering a new source type, and a rule made by anyone but the owner not counting. Then the Accountant by role, and the petty cash limit by role, against the guards, and on upgrade.
+- Also in that file: lines written after the check was run early, lines out of order, and for an invoice, a bill line made an asset, a disposal and a depreciation run, the right document with an entry of another shape (out of the bank, off payables, with lines left over).
+- `test/ledger-guard.race.test.ts` (5, PostgreSQL only): two sessions posting for one voucher at the same moment post one entry; two reversals of one entry post one; the books are locked only once a posting under way has finished, with or without its check run early; a posting written while the books were being locked over its date is refused.
+- `test/upgrade-backfill.test.ts`: a database at 0024 goes through 0025 to 0029a one at a time; 0029a adds `Accountant payroll:view` and nothing else, carries the petty cash amount, sets the keys.
+- **Existing tests changed, and why.** None was weakened for the guard. `packages/db/test/schema.test.ts`: its Owner role had no grants at all, so its fixture now gives it `journals:create` and `reports:approve`, as every real Owner role has; no assertion changed. Changed because the rule changed (items 2 and 3): the Accountant's default in `hr-payroll`, `visuals-v1`, the web access test and the access matrix; the petty cash limit test (the one-person route is gone); the limits listed in `stock` and `roles`.
+- Also run once on a scratch PostgreSQL 16 set up like production (an ordinary owner role, one login that switches roles): every migration applies as the owner; the Employee's forgeries are refused, also after `SET LOCAL ROLE` to the worker's or provisioner's role and after `RESET ROLE`; the owner's own journal posts; a definer function of the owner's posts.
+
+### For Ian
+
+- **Your accountant can see pay runs and salaries again, and nothing else about staff.** They still can't download the PAYE, SHIF and NSSF files: that was yours alone before as well. Say if you want it given.
+- **The petty cash limit now takes two people to change**, in Settings › Approval limits, like the journal limit. On your own, with nobody else able to co-sign, you still change it alone, and it is marked so. Companies keep the amount they had.
+- **Done under your rule of 17 Dec (AP-014, the journal limit is fine "if it doesn't touch bank"):** a bank or M-Pesa account you add later now counts as a control account, so a journal that touches it needs a second person whatever its size.
+- **Should journals against payroll liabilities, stock and goods received not invoiced also always need a second person?** Today PAYE, NSSF, SHIF, housing levy and net pay owed (2120 to 2150), inventory (1200) and goods received not invoiced (2005) are not control accounts, so an Accountant posts a journal under KES 250,000 against them alone. The record has never called them control accounts, so nothing was changed.
+- **"Everything in petty cash" (`pettycash:admin`) is still offered on the Roles page** though its one job, setting the limit, has moved. It should be retired; that touches roles that hold it, so it waits for your word.
+
+### Not verified
+
+- **PostgreSQL 17**, which production runs: CI's `races` job is the first run of this on 17. Locally the suite ran on PGlite, and the race file and the production-like check on PostgreSQL 16.16.
+- **The production-like check** (an ordinary owner role, one login that switches roles) was run on the first version of the guard and not again after the check moved onto the lines. The exemption rests on the same `WHEN` clause as before.
+- **Forgeries by SQL of a bill from an order, a stock document, a claim, a pay run and a payment** are not written out as tests for the "another shape" rule: their real paths pass with it (the whole suite), and the rule was read against the code that posts them. An invoice, a bill line made an asset, a disposal and a depreciation run are tested both ways.
+- **Nothing was opened in a browser.** The two changed pages (Approval limits, petty cash) typecheck and build.
+- **Speed on a quiet machine.** The figures above are from a loaded one.
+- **Bulk import** (up to 5,000 brought-forward invoices in one transaction) passes its tests; its time with the guard was not measured.
+- No independent review yet: this change is security-sensitive and gets one before merge.
+
+### Still to do
+
+- Separate database logins for the worker and the app (L9, already a go-live requirement): then tie the no-person `receipt` rule to the worker's role, and the person to something the app's role can't set.
+- The rest of L7: rules on the documents themselves (a count's value per line, the value of a stock movement, a bill's `match_status` on insert, a capitalised line's cost, a disposal's and a run's own figures, the eTIMS sequence tables), and the amounts listed under "What the guard does not do".
+- Payroll liabilities, inventory and goods received not invoiced as control accounts, if Ian says so (above).
+- Retire `pettycash:admin` from the role editor (for Ian, above).
+- Wave 2: a rule for each source type it starts posting (`settlement`, `other_receipt`, `bank_charge`, `refund`, `credit_applied`, `fx_revaluation`), and switching on its three limit keys.
+- A credit note does not record the quantities returned; if it did, returns could be held to it exactly.
+
+### The review of the ledger guard (24 Dec 2026)
+
+An independent security review of pull request 59 at `a9d0d9c`: Critical 1, High 2, Medium 1, Low 8. None was a regression (on main the same people post anything at all), and the guard held against everyone without the grant. What was open: for three older documents the "second person" and the "right state" a rule checked were written by the forger in the same transaction. Each finding below is a permanent test, the reviewer's forgery by SQL as the app's role (`test/controls-review.test.ts`), written first and seen to fail.
+
+- **C1, closed.** `expense_claims`, `petty_cash_vouchers` and `petty_cash_counts` (0015) had nothing but row-level security: an Accountant approved and paid their own claim, wrote a voucher above the limit "in the owner's name" and approved it, and booked a count "the owner made". Now each has a guard (`guard_expense_claim`, `guard_petty_cash_voucher`, `guard_petty_cash_count`): the writer is the person signed in, a record starts in its first state with nothing decided, and it is decided once, by the person signed in, who is someone else wherever the API asks for someone else (the owner approves their own claim and books their own count, as in the API). The voucher guard holds the limit too. The claim rule wants a decider other than the claimant.
+- **H1, closed.** A voucher's "expense account" took any account. The guard wants an expense account in use; the rule wants it too (for vouchers written before), holds input VAT to the voucher's VAT, and ends with `journal_strays`. A cash count's entry also ends with it.
+- **H2, closed.** A goods received note was held only to "an approved order still waiting". `guard_goods_receipt_within_order`: each line is a line of its order, for the order's item; received so far, this note included, is no more than ordered; its value is the quantity at the order's price. And goods go into stock for no more than the note's value for the item.
+- **M1, closed.** `journal_entries_reversal_named`: only a `reversal` names the entry it reverses, so no other entry uses up an entry's one reversal. `NOT VALID`, so it holds for every entry from now on and an old row can't stop an upgrade.
+- **L1, closed.** A reserved limit key can't be proposed or written by SQL (`approval_limit_reserved_keys`), and the API neither lists nor co-signs a change to one.
+- **L2, closed.** By SQL too, the books are locked only through days that have passed in Kenya, and the current month only by the company's owner.
+- **L3, closed.** Credit notes never add up to more than their invoice.
+- **L4, part closed.** Money accounts added later are control accounts (For Ian, above). Payroll liabilities, 1200 and 2005 are for Ian.
+- **L5, part closed.** The period key is 64 bits, so two companies no longer share one. Any SQL as the app's role can still hold it and delay postings (as it can the API's company lock).
+- **L6, L7, L8: not changed.** See Still to do, below.
+
+**The same fault, looked for in every document a rule trusts.** For each source type: the tables its rule reads, and what stops someone who holds the grant writing a false name or state into them.
+
+| Source type | Tables the rule trusts | Who is named, and what holds it |
+| --- | --- | --- |
+| `invoice`, `opening` (invoice) | `invoices`, `import_batches` | Only the writer (`created_by` must be the person signed in). No second person |
+| `credit_note` | `credit_notes`, `invoices` | Only the writer. The total credited is held to the invoice (L3) |
+| `receipt` | `receipts`, `arrivals`, `arrival_allocations`, `money_accounts`, `payment_attempts` | The writer: `guard_receipt_insert` (0012), the arrival guards (0027). **With no person: rows the app's role can write itself (L8), closed by separate logins** |
+| `bill` | `bills` | The writer. **Had the fault:** nothing held `created_by`, which 0024's "whoever recorded a bill doesn't pay it" reads. Closed: `guard_bill_recorded_by` |
+| `bill_payment` | `bill_payments`, `bills` | Payer is not the recorder (0024), the match is approved (0028), and now the payment is the bill's total |
+| `payroll` | `pay_runs`, `payroll_payments` | Preparer: 0016's insert policy and no right to change it. Approver: `pay_run_guard` and a table check (not the preparer unless the owner, marked). **Had a gap:** a payment against a run not yet approved. Closed in the rule |
+| `journal` | `journal_requests`, `wht_certificates`, `receipts` | Preparer and decider: `guard_journal_request` (0029a). Certificate: only the writer |
+| `reversal` | `receipts`, `petty_cash_vouchers`, `depreciation_runs`, `import_batches` | Reverser: `guard_receipt_reversal` (0012), the voucher guard (C1), `guard_depreciation_run` (0029), owner only for opening balances |
+| `opening` (balances) | `import_batches` | The owner alone, as the writer |
+| `petty_cash` | `petty_cash_vouchers`, `petty_cash_counts` | **Had the fault (C1).** Closed |
+| `transfer` | `petty_cash_topups` | Only the writer |
+| `expense_claim` | `expense_claims` | **Had the fault (C1).** Closed |
+| `stock` | `stock_movements`, `goods_receipts`, `stock_counts`, `invoices`, `credit_notes`, `bills`, `purchase_orders` | Counter and approver: `guard_stock_count` (0028). Receiver: `guard_goods_receipt` (0028). **Had the fault for quantity and cost (H2).** Closed |
+| `asset` | `asset_disposals`, `fixed_assets`, `capitalised_bill_lines`, `asset_categories` | Asker and approver: `guard_asset_disposal` (0029). Others: only the writer, by row policy |
+| `depreciation` | `depreciation_runs` | Only the writer: `guard_depreciation_run` (0029) |
+
+Nothing found needed a change to who may do what.
+
+**Also in this round.**
+- **0029a after 0030, 0031 and 0044.** `0030_w2_ground.sql`, `0031_messages_out.sql` and `0044_desk_tickets.sql` merged first, so a database can hold them without 0029a, and the runner refused any file numbered before the newest applied. It now lets this one file follow those three, by name (`MAY_FOLLOW` in `migrator.ts`): they touch nothing in common with it, and a test applies them in both orders on an ordinary owner role and compares constraints, triggers, functions and grants. After any other later migration 0029a is still refused, and so is any other late file.
+- **The TEMP right.** Several protections in the database (the roles' grants read by `app_can`, the approval limits, the trigger-depth checks) rest on the app's roles not being able to create temporary tables, which only `deploy/postgres/bootstrap.sql` takes away. In production the API, and the worker inside it, now refuse to start while the login role or any role it switches to holds TEMP on the database, and say what to run (`temporaryTableProblems`). Tested on the embedded database (which can't revoke it, so the refusal) and on PostgreSQL (before and after the revoke).
+
+**Still to do, from the review.**
+- L6: two SQL sessions that each post and then each move the period lock deadlock (one is refused after the deadlock timeout). Not reachable through the API, which takes the company lock first.
+- L7: between migrating and deploying, the previous API on this schema: `PUT /petty-cash/policy` fails, and a bulk import fails if its lines arrive out of order. Deploy the API straight after migrating; DELIVERY's rollback note says the same.
+- L8 and L9: a payment with no person set rests on rows the app's role writes itself. Separate database logins for the worker and the app.
+- L5's other half: the advisory locks are open to any SQL as the app's role.
+- A payroll payment is held to an approved run and to its channel, not to what the run still owes.
+- Not verified this round: PostgreSQL 17 beyond CI's `races` job; the forgeries the reviewer read and did not run (`asset`, `depreciation`, `bill_payment`, `payroll`, `opening`, `transfer` by a person who holds the grant) are now partly tests here (`bill_payment`, `payroll`), the rest as before.
+
+**The fix check (24 Dec, head `2708327`).** All ten fixes held. One new Medium and three Lows, closed:
+- **M2** (also on main before this part). A posting reads the period lock after taking the period key, but a `REPEATABLE READ` or `SERIALIZABLE` session reads its old snapshot: one begun before the books were locked posted into the locked month. Journal entries from anyone but the schema's owner are now refused unless the transaction is read committed (`guard_journal_entry_insert`, error 25001). The API posts at read committed everywhere (no service sets another level). The reviewer's proof is a race test. This also closes FL2 (the credit note bound read from an old snapshot).
+- **FL1.** A claim, a voucher or a count is marked paid only with the entry that records it: of that kind, naming it, written in the same transaction (`journal_entry_is_for`).
+- **FL3.** `docs/DEPLOY.md` lists the start-up refusal over the TEMP right, and what to run.
 ## 2026-12-23 · G2-11 the matching engine
 
 A pure module in the ledger package that suggests what a bank statement line or a money arrival is, how sure that is, and why. It reads no database and no clock, posts nothing and changes nothing. Nothing calls it yet: G2-12 applies its suggestions. The specification is the Gate 2 design of 10 Dec, sections 5.6 and 5.7, with 3.3 and 3.5 of the waves 2 and 3 design.
@@ -2022,6 +2408,339 @@ Counts: 1,286 passed and 16 skipped, with W2-01 in. The skipped are the race tes
 - **PT-1 and PT-3**: the foreign keys for the two portal-user columns, the portal's own policies, the function that writes `client` messages, and what such a message does to a waiting or resolved request. The test that lists every function reading `ticket_messages` must be changed on purpose when that function comes.
 - A client's requests on the client's own page.
 
+## 2026-12-23 · Click-through fixes
+
+The browser test of 23 Dec 2026 (pull request 58, `docs/reviews/click-through-2026-12-23.md` there) opened every page as every role and found 5 things broken, 4 access findings and 57 addresses where something looked wrong. This part fixes them. No new feature, no migration, no new dependency, and no change to who may do what beyond closing the four access findings.
+
+### Access
+
+- **Home's news goes by permission (Access 1, a security fix).** `GET /home` sent everybody the latest events with everything recorded about them: an asset's cost, a month's depreciation, and it would have sent a disposal's price and gain. Now `services/events.ts` holds two lists of what is allowed: which module's `view` grant each kind of event needs (by the part of its code before the dot), and the few details of each the page draws. An event whose kind is not listed goes to nobody, so a new module's events cannot leak by being forgotten. The filter is in the query, so hidden events no longer push a person's own out of the last eight either.
+- **Payment news now needs `payments:view`.** It went by `invoices:view`. Every standard role that has one has the other, so only a role a company made itself can notice.
+- **The same fault was on an invoice's timeline.** Someone with invoices but not Money in was refused the list of receipts, yet the timeline sent each payment's amount, reference and receipt. Payment lines now need `payments:view`, and each line carries only what the page draws. The other histories (an asset's, stock movements, a client's page, arrivals, limits, roles) were checked and already ask for the right grant.
+- **A page you may not open says so at once, alone (Access 2 and 3).** One gate around every page (`components/PageGate.tsx`, words in `lib/access.ts`) shows the page's name and one sentence, instead of an empty list or a form filled in for nothing. The API refuses exactly as before; the page only says it sooner.
+- **Goods switched off is given as the reason.** The API and the page both say the company holds no goods, not that the person's role lacks something. Any member may already read that setting.
+- **Journals shows New journal only to those who may post one (Access 4).**
+
+- **Pages that came in while this was built** follow the same rules: the help desk, Settings › Email, and the People and Files cards. The help desk's New request had a refusal of its own; the shared gate says the same words now. No help desk or email event reaches Recent, because neither has been given a place in the list.
+
+### Broken
+
+- **Report totals** were drawn as small boxes with the figures cut off, because the rows shared a class name (`key`) with the keyboard-shortcut key. The rows are now `grand`, and a test keeps `key` for keyboard keys. On a phone the two amount columns are narrower, so account names are readable.
+- **Print pages** shrink to the window on a phone. Printed or saved as PDF, the paper is always real size.
+- **Recording a payment** says "Nothing was recorded" only after an attempt that was stopped.
+- **Money in** no longer shows loading rows for ever when it is refused or fails; the drawer in Trial balance had the same fault.
+- **`npm run dev:seed`** no longer stops for a named company with no clients: leads and deals wait until there are some.
+
+### Looks
+
+- **Fixed once, in what the pages share**: tab strips and filter switches scroll inside themselves; "KES" is joined to its figure by a space that never breaks (a test finds any that isn't); tables on a phone keep each column as wide as its words and scroll inside their card; buttons beside a title go to a second line; the company's logo stays whole.
+- **Home**: words for every event code (a test fails when a code has none); chart words are left out where they would touch, and the tax dates become a list on a phone; dots find free space, and show a figure only where it can be read; a long Needs attention list has the other widgets beside it.
+- **Cash ahead** says what it leaves out: pay and payroll taxes, VAT, overdue invoices and new sales. The estimate itself is unchanged.
+- **The client's copy of a document** has the company's colours before the company first saves its look. **A fully paid invoice no longer prints "How to pay"**, on the link, on screen or on paper.
+- An unknown address has a page of its own, with a way back.
+- **Pages the first run had only measured** were looked at by eye: about 60, at both widths, and the changed ones in dark mode. That found and fixed a cramped New journal, Repeating invoices, Withholding certificates, Cash flow balances and purchase order lines on a phone, the pay run's names squeezed to a word a line, a VAT summary with its last column out of view, and "3 piece" in the stock list.
+- **The new People card on a client** used the class name of the card Settings › People is drawn on. It has its own now, and a test keeps shared card classes in one file.
+
+### Left as it is
+
+- **"VAT payable" among the assets on the Balance sheet** (Looks wrong 7). Account 1160, input VAT, has that line name in the chart of accounts. It is an accounting question, so the chart was not touched. **For the accountant**: should 1160 be shown as "VAT receivable" (or netted against 2100) on the Balance sheet?
+
+### For Ian
+
+- A paid invoice, printed again, no longer carries your payment instructions. Say if you want them kept on paper.
+- The pay run's table shows plain figures, with "in Kenyan shillings" under it, so all its columns fit.
+
+### Not verified
+
+- **A real phone, Safari and Firefox.** The phone width is Chrome at 390 by 844.
+- **Paper.** Print pages were looked at on screen, in Chrome. Nothing was printed, and no PDF was saved.
+- **Payment lines hidden from a company's own role** (invoices without Money in) are tested through the API, not clicked.
+- **Dark mode** by eye only on the pages whose colours changed. The rest were measured.
+- The independent review of Access 1.
+
+### Still to do
+
+- **The development server stops answering after about 7,400 requests.** Its memory grows by roughly a quarter of a megabyte a request, and at about 2.2 GB every request gets a 500 until it is restarted. `main` at 0f83575 does exactly the same, so this part did not cause it. It was measured only on the development database, which runs inside the API's own process. **Not known: whether the API grows the same way on PostgreSQL.** Check that before going live.
+- **A full click-through now passes that number.** The last roles of a long run then report hundreds of false findings. Until the cause is fixed, the harness should restart the API part-way.
+
+## 2026-12-24 · Memory: the development database, the request limits and the containers
+
+The API failed after about 7,400 requests in development. The question was whether production would too. It would not. Branch `axyon/memory`, no migration.
+
+### What was found
+
+- **The leak was PGlite 0.3.7, the development and test database, alone.** It never emptied one of PostgreSQL's working areas (`MessageContext`), so every statement stayed in memory. It happens with no Axyon code at all.
+- **The API does not leak.** 32,000 requests over 155 addresses, with writes and the background worker, on PostgreSQL 16: 27.3 MB of JavaScript memory at request 1,000 and at 32,000; 140 MB in all, then 151. One database connection used without a break settled at 50 MB.
+
+### PGlite 0.3.7 → 0.3.16
+
+- **Why it was held, and what answers it.** The one reason recorded (17 Dec 2026) is that the tests must run the same PostgreSQL major as production, 17, and 0.6.1 embeds 19. 0.3.16 embeds 17.5, as 0.3.7 did. The hold on 0.4 and later stays, in `.github/dependabot.yml`.
+- **0.3.16 does not leak**: 209 MB for the database at the first request and at the 32,000th.
+- **The package**: development only, so not in the production images. No install script and no dependencies. The lock file's SHA-512 is the registry's and the downloaded file's.
+- **A folder made by 0.3.7 opens with its data intact.** A sample company, 123 tables and 2,911 rows: a hash of every table was the same. After 0.3.16 had written to it, 0.3.7 opened it again, all tables the same, and could write.
+- **Back up the folder first all the same**: stop `dev:api`, then copy `.axyon-dev` whole. It holds the key as well as the data, so keep the copy as private as the original. Going back was tried once, on sample data, after a clean stop.
+
+### A ceiling on the request limits (`security/rate-limiter.ts`)
+
+- **100,000 keys for each limiter**, about 20 MB, or 38 when every key is a long link name. Before, the number grew with the traffic of the last minute: a million keys took 193 MB.
+- **When it is full, a new key takes the place of the oldest one still under its limit.** A key at its limit is never pushed out before its minute is over, so a flood can't free an address that is held back. Only if all 100,000 are at their limit is a new one refused.
+- **The trade.** In a flood of more than 100,000 new keys a minute, a visitor still under their limit may start again at one, so an attacker with that many addresses gets some requests more. The other choice was to refuse every new key once full, as sign-in does. That suits passwords, but here it would let the flood shut out every client opening an invoice.
+- **The other end of it.** A million requests in one minute, from some 1,700 addresses, could put every place at its limit; every new link is then refused until the minute is over. That is beyond what this server can take in any case (review, L1).
+- **Addresses, public links and signed-in people are now counted apart.** A first version kept addresses and links together, and a test showed one address pushing out its own count by naming many links. Nothing done without signing in can now touch the counts of people who have.
+- **The address is counted before the link**, so one that is over its limit adds nothing more to remember. An address is therefore also charged for requests refused because the link itself is over its limit.
+- **Sign-in's own counts** already stopped at 200,000. One was added after the review (below).
+
+### Memory in production (docs/DEPLOY.md, "Memory", with the sums)
+
+- **A ceiling for every container**: postgres 1,024 MB, api 896, web 512, edge 192, migrate 256. The containers don't use swap.
+- **Database connections: 20 → 10**, now a setting, `AXYON_DB_CONNECTIONS` (2 to 50, anything else stops the API). Twenty at 50 MB would have been 1 GB for connections alone.
+- **Password checks run two at a time, not four.** Each takes 128 MB. On two processors 16 checks took as long either way and peaked at 297 MB, not 552. How strong the check is has not changed.
+- **2 GB of swap is now part of setting up the server**, for building images while Axyon runs. It is encrypted (below).
+- **The web server's cache folder went from 256 MB to 32.** It is held in memory, and no page uses it.
+
+### The security review of `2529817`, and what was done
+
+24 Dec 2026: Critical 0, High 0, Medium 3, Low 4. All on this branch, each with a test unless it says otherwise.
+
+**M2, sign-in could be kept shut by one address for a while, or by some 63 for good.** Older than this branch.
+
+- **One address may have two password checks running or waiting**, an IPv6 /56 counting as one address.
+- **Eight places in all, not 32**: four for each password thread. Eight at full strength took 2.9 to 3.5 seconds here with five other jobs on two processors, and 1.7 seconds of each processor's own time; the reviewer measured 2.3. Past that the answer is "busy", as before.
+- **Password checks have threads of their own** (`security/password-pool.ts`, Node's `worker_threads`, no new package). Behind a full queue, eight name lookups were back in 14 ms and eight file reads in 34; the first check took 750. Before, they waited 2,188. Eight checks peaked at 340 MB on two threads, from 58, and 85 were left after. `UV_THREADPOOL_SIZE` is gone from the compose file. `AXYON_PASSWORD_THREADS` sets the number, 1 to 8, two unless set.
+- **Two of the eight places are kept** for signed-in people and for networks someone was fully signed in from in the last 30 days.
+- **They are kept for the network, not for the network and the account.** The brief preferred the account, if that told nobody who has one. It would: many people share an address (an office, a phone company's customers). With the queue full, one of them could type an email and learn from "wrong password" instead of "busy" that it has an account, used from there. By network alone the email makes no difference. What a full queue does show is that somebody on one's own network uses this Axyon.
+- **An IPv6 /56 has 200 wrong passwords in 15 minutes**, besides the 50 for each /64 in it. Without this, three home connections with 256 /64s each could hold the open places for good. It is 200 and not 50 because a phone company may give each phone in a /56 a /64 of its own.
+- **Refusals are the same with and without an account**, in words and work: "busy" is said before anything is looked up, and a wrong password costs one hash of the same strength either way. Before, the first unknown email after each start cost two.
+- **What is left.** A flood from enough networks (three at any moment, and about 64 IPv4 addresses or 16 IPv6 homes to keep it up) can still keep out someone who signs in from a network not seen lately. The networks are kept in memory, so a restart forgets them until a signed-in person's next visit. Two strangers' checks at a time can also hold back others on their own network.
+
+**M1, a full limiter cost each new key some 150 times the work.** The order is now a chain of its own, never a walk over the `Map`. A new key costs 0.9 µs below the ceiling and 1.5 at it; over 200,000 more, 1.1.
+
+**M3, swap could hold secrets in the clear.** The runbook now makes encrypted swap, with a random key at each start (`deploy/systemd/axyon-swap.service`), before any secret is on the server. It says why, gives the checks to run, the check that containers are kept out of it, and what to do in an incident and when the server is given up. A unit file of our own, not `/etc/crypttab`: the order of the steps is then plain to read, and the file is only opened once the disk can be written to.
+
+**The Lows.** L1: recorded above. L2: `/tmp`, the web cache and `/dev/shm` are in the sums and made smaller, and PostgreSQL no longer splits a query between processes, whose memory was in no sum. L3: the API works the sums through at every start, from its own ceiling and the database's, and logs a `MEMORY WARNING`. L4: the runbook watches the restart count (by reading only).
+
+### Tests
+
+New: `rate-limiter.test.ts` (11), `deploy-memory.test.ts` (11, which hold the guide's sums to the compose file), `sign-in-queue.test.ts` (10, the reviewer's 32 tries among them), and two more in `server-startup.test.ts`. 34 more tests than `main`; the totals are in the pull request. The skipped are the race tests, which need a real PostgreSQL (they have run since: below). Typecheck, build and gitleaks pass.
+
+Changed on purpose: three tests sent more than two password checks at once from one address, or asked for a place without saying for whom. `vitest.config.ts` gives a file's set-up 60 seconds, not 10, because running every migration takes that long on a busy machine.
+
+### The check of `6503564`, and what was done
+
+25 Dec 2026: the findings above closed; three new Lows. Each is closed here, with a test (`sign-in-queue.test.ts`).
+
+- **N1, work that can't be sent to a password thread** fails that one request, and the thread is free for the next. The log gets a plain sentence, not the reason, which can quote what was sent.
+- **N2, a time limit: ten seconds**, the wait in the queue included (a full queue takes two to four). Past it the person gets the ordinary "busy", the same for an email with an account and one without, and the try isn't counted. The log says what happened. The stuck thread is stopped, and its replacement opens once it has gone, not before: Node can't interrupt a hash already under way (tried: it ended when the hash did), and it holds its 128 MB until then. Two at once would break the memory sums.
+- **N3, the kept places can't be earned by signing up.** On an open deployment, only someone in a company that has been here **seven days** makes a network familiar, or uses a kept place to change a password. "A company that already existed when they signed in" was the first idea. It leaks nothing, but it fails: whoever makes a company can sign out and in again, and it then existed. Where sign-up is closed (Gate 1) everyone in the company counts from the first day, as nobody can make one. It is asked only of someone past both steps, so it tells a visitor nothing about any account.
+- **What N3 leaves.** Someone patient can sign up, wait a week, and then make several networks familiar with one account. A limit on networks for each person belongs with moving them to the database ("Still to do"), before sign-up opens.
+- **The runbook has "Sign-in is being flooded"**: how to see it, blocking a network at the edge or the firewall, what a protection service would add and cost, and that a restart forgets the familiar networks. The commands that read the log were tried on a line the API wrote; the Caddy and ufw ones were not run (neither is on this machine).
+- **Two race tests** (`contacts`, `desk`) called `signUp()` without the visitor's address and failed. Fixed; all race tests pass on PostgreSQL 16.
+- **`tenancy.test.ts` closes each database as its test ends** (from `axyon/trial-all`, `0b66fe6`): 2.2 GB at most, not 4.
+
+### Not verified
+
+- **PostgreSQL 17 and Node 26.** The measurements ran on PostgreSQL 16 and Node 22.
+- **The ceilings on a real server.** There was no Docker here, only a check that the compose file reads as meant. The figures for the system, Caddy, the health check and autovacuum are estimates.
+- **The encrypted swap.** The unit file was checked with `systemd-analyze verify` only: this machine's kernel has no dm-crypt. The runbook's checks, and the restart, are the real test.
+- **`max_parallel_workers_per_gather` and the containers' own swap limit**, for want of Docker.
+- CI has not run on this branch.
+
+### Still to do
+
+- **Keep the sign-in counts, and the networks signed in from, in the database** (L4), so that a restart doesn't forget them. Before a second company or open sign-up, and with a limit on how many networks one person can make familiar.
+- **For Ian: what is left of M2** (above), as a risk to accept in writing for Gate 1. The runbook step the reviewer asked for first is there.
+- **The sign-in page could try again by itself** after "busy". Today the person presses the button again.
+- At first deployment, run step 2's swap checks, before and after a restart of the server.
+- At first deployment, run the checks under "Memory" in `docs/DEPLOY.md` during a build and again after a week, and correct the sums.
+- The click-through's advice to restart the API part-way (`axyon/click-fixes-2`) is no longer needed once both are on `main`.
+## 2026-12-24 · SD-2 targets and support plans
+
+The second part of the Help desk (design, section 4). Migration 0045. Decisions W2-D9 (a client who owes late still gets help, with a word to staff) and W2-D10 (the starting targets and hours) are Ian's, approved as recommended (AP-026). The first commit fixes the five Lows from the fix check of SD-1.
+
+### What was built
+
+- **Working hours, targets and support plans**, in Settings › Help desk, for `desk:admin`. A plan ties a client to a repeating invoice and a project, with hours included and, if wanted, targets of its own. One active plan for each client; ended, never deleted.
+- **The clock.** Each request has a time its first reply is due and a time it is due to be resolved, in working time: no nights, closed days or Kenyan public holidays. Waiting for the client doesn't count toward resolving.
+- **The worker's watch** (`desk.watch`, every five minutes): tells the assignee at 75% of a target, marks a miss and tells the people with `desk:edit`, says when a request has lain unassigned for 30 working minutes, and closes what has stayed resolved. Each once.
+- **On screen**: the clock line now runs from opened to due, past due in red and no other colour. The list has a Target column and opens with the most urgent first. The request says "First reply due in 2 working hours", its plan, and whether the client has an invoice more than 30 days late. Home lists requests past their target.
+- **Sample data**: one plan, and the dozen requests stand on both sides of their targets.
+
+### Decided while building
+
+- **The database keeps the clock.** The design puts it in `services/desk-clock.ts`. That module is there, pure and table-tested, and the screens use it. But a due time written by the API could be written by any SQL the API's role runs, so `time_ticket` (a trigger) works out due times, stops and misses itself, and no role has a grant on those columns. The two clocks are held together by a test: 15 named cases and 400 picked at random.
+- **The holidays are a table** (`kenya_holidays`), the ledger's list copied, and a test compares them. When the ledger's list gains a day or a year, a migration adds it here too, or the test fails. A year without a list has no holidays, which can only make a due time earlier.
+- **A promise is kept as it was made.** New targets or plans count for requests raised, or given another priority or client, from then on. New hours count only for requests raised from then on: a request keeps the hours it was raised under.
+- **A change of priority or client counts from when the request was raised**, not from the change. So a request made urgent late may be past its target at once. This is what other help desks do. Lowering a priority does give more time; it is in the request's history, and SD-4's report should count it.
+- **A miss stays a miss**, whatever the request becomes afterwards.
+- **The clock also stands still while a request is resolved**, so one reopened after three days isn't late for those days.
+- **Each target is warned about once.** The design has one escalation level for both. A request warned about its first reply would then never be warned about being resolved, so each target has its own mark, and the level (1 warned, 2 missed) is the higher of the two.
+- **With nobody assigned, the 75% warning goes to the people with `desk:edit`.**
+- **The late-invoice word** goes to people with `desk:view`, on requests a plan covers. It never says which invoice or how much.
+- **An email still waiting follows its contact** (F1): to a new address, or nowhere if they are archived or the request now names someone else.
+- **200 replies and notes an hour for each person** in the database (F4), over the API's 20 a minute, on every request together.
+- **Whoever wrote a reply can stop its email** while it waits (F5), on the request's page.
+
+### Review and fixes
+
+One independent security review of `5d3d363` (24 Dec 2026): Critical 0, High 0, Medium 2, Low 6, "merge as is". Fixed in `0045` itself, each with a test:
+
+- **M1.** Time stood still is kept exactly, so moving a request to waiting and back many times gains only the time that really went by.
+- **M2.** Every miss is told once, whoever marked it: the worker, or a change that came first. One on a request closed since is told too.
+- **L1.** A change of priority or client first marks what was already missed.
+- **L2.** A request keeps the working hours it was raised under.
+- **L3.** Waiting email whose contact changes address joins the new address's ten an hour. What is over is held.
+- **L4.** The 200 an hour counts messages on requests the writer no longer sees. The count is one function that answers with a number.
+- **L5.** Settings › Help desk says up to which year the holidays are known, and warns from October of that year.
+- **L6, in part.** A miss is told only to people who can open the request, and the worker's index holds only the requests it may need. Left as they are: any member can read the company's hours and targets by SQL (the clock runs as whoever changes a request), and being given a request again is said again.
+
+### Different from the design, section 4
+
+- **The starting targets are not rows.** No row means the starting value (`desk_promise`), so a company that never opens the page has them, and there is nothing to add for new companies.
+- More columns on `tickets` than listed: what was promised, when 75% is reached, since when it stands still, and what has been said.
+- `rating_on` is on `desk_settings`, off, with nothing on screen until SD-4.
+
+### Tests
+
+New: `desk-clock.test.ts` (19), `desk-targets.test.ts` (22, as an ordinary database owner; every refusal also by plain SQL), `upgrade-desk-targets.test.ts` (1, 0045 over a help desk in use). Added to: `desk-mail.test.ts` (4), `desk.test.ts` (1), `desk.race.test.ts` (1: eight workers at once, six plans at once), the access matrix, `sample-data.test.ts`, the web's `desk.test.ts`.
+
+The count before and after is in pull request 70, from CI, which ran the full suite. All 17 race tests also passed here, on PostgreSQL 16 with UTF-8.
+
+### For Ian
+
+- **A late change of priority can be late at once** (above). The other choice is to count from the change.
+- **Reopening after "resolved" doesn't count the days between.** The design says only that waiting for the client doesn't count.
+- **The Support agent can't set hours, targets or plans.** Only the Owner can, until you give a role that right.
+- **2027's Idd days and the election day are not counted** until they are gazetted and added, as with the housing levy.
+
+### Not verified
+
+- Chrome only, at 1440 and 390 wide. PostgreSQL 17 runs only the race tests, in CI.
+
+### Still to do
+
+- **The holiday list for 2028** (the ledger's, and `kenya_holidays` with it), before October 2027.
+- **SD-3** (articles) and **SD-4** (time, ratings, the monthly report: hours used against `hours_included`, and `rating_on`).
+- **Pull request 62** (Home's news and the page gate): the help desk still writes nothing to `activity_events`, so there is no event to allow there. Its `REFUSED` list needs words for `helpDesk`, `newRequest` and `settingsDesk`.
+- **PT-3**: what a client's own message does to a request that waits for them, and its clock.
+## 2026-12-24 · G2-04 Paystack fees, payouts and settlements
+
+Gate 2 design, sections 6.5, 7.2 (P5, P7) and 7.4, with the corrections in section 3.3 of the waves 2 and 3 design. Branch `axyon/gate2-settlements`, migration `0046_settlements.sql` (0033 in the design; numbers now follow merge order). **Online payments stay off.** While `AXYON_ONLINE_PAYMENTS` is off the hourly job does nothing, and Paystack has never been called: everything was built and tested against a fake.
+
+### What was built
+
+- **Payouts book themselves.** Every hour the worker (`payments.payouts`) asks Paystack which payouts it has made to each company with live keys. Each is one entry, source `settlement`, through the ledger's own `paystackSettlementEntry`: Dr the account Paystack pays into, Dr 6320 the fees, Cr 1025 what the clients paid.
+- **Never a guess.** A payout is booked only when every payment in it is one Axyon holds, confirmed, for the same amount, in no other payout, and every figure agrees to the cent: each payment's amount and fee add up to Paystack's totals, and the totals to each other. Otherwise it waits (`held`) with one of ten reasons and is looked at again every hour, so it books itself once the reason has gone. `pending` and `failed` payouts post nothing. A payout dated in a locked period is booked today, as an online payment is.
+- **By hand** (Money in › Paystack payouts › Record a payout), for when Paystack can't be asked. The person gives Paystack's number for the payout and types what arrived; Axyon proposes the payments that come to it. The fees are Paystack's own, kept from when each payment was confirmed, never typed. **Nothing is booked until a second person approves it**, and it stays marked "Not seen at Paystack yet" until Paystack reports the same payout. See "The decision that was reversed".
+- **What people see.** A page, Paystack payouts: what Paystack holds and when it usually lands, payments with it for more than five working days, one linked picture (paid in above the line, paid out below), and both tables. One line on Money in. Paystack's fee and the payout on each payment's own page. Home: `settlement_held`, `payment_disputed`, `payouts_to_approve` and `payout_unseen`.
+- **Disputes** are a notice and post nothing. A signed `charge.dispute.*` event is only a hint: the dispute is read again from Paystack, and the hourly job lists them too, so a lost message is caught. No name, email or card is kept.
+- **Settings › Online payments › Paystack pays out to**: the owner's choice of bank or M-Pesa account. Until it is made, payouts wait.
+
+### The decision that was reversed: one person recording a payout
+
+This part first let the Accountant record a payout by hand with no second person, on the ground that "the payments, amounts and fees can't be made up; only the day and which of your own accounts are the person's word". The security review of `1980fb1` showed that this was wrong twice:
+
+- **The fee could be made up (H1).** It was read from `payment_attempts.detail`, which anyone in the company could rewrite by SQL. A fee of KES 17.40 was turned into KES 500, and the payout booked with it.
+- **Nothing ever checked the person's word (H2).** A payout that never came, or went to another account, silenced the only warning that money was missing. Paystack wasn't asked about it again, and one that Paystack did report was matched on its figures alone, wrong account included.
+
+So it is reversed, on Theo's instruction of 24 Dec 2026:
+
+- **A second person approves it** (`banking:approve`, the Owner by default). Whoever recorded it can't. Nothing about it can be changed after it is recorded, by anyone, so nobody else has had a hand in it: to change one, take it back and record it again. The registered owner approves their own only while no other active person could, with a note, and it is marked so. That is the rule for a bill that doesn't match its order (AP-020).
+- **Paystack's own word is needed after that.** It is matched only when the number, the amount (what clients paid, the fees, what arrived), the day, the account the owner chose and the payments are all the same. If any one differs, both sides are shown and it waits for a person. Someone who didn't record it may say "it's the same payout" when only the number, the day or the account differs. When the sum or the payments differ, or Paystack says it failed, that is refused.
+- **Paystack is asked from the oldest payout it hasn't shown**, for 90 days. While Paystack is connected, one it hasn't shown after five working days from its date goes to the owner's Home. One that Paystack reports with something different is not called missing: it is under "to look at".
+- **If Paystack reports the payments before anyone has approved**, Axyon books Paystack's own payout, and the one recorded by hand is closed.
+
+### Who may do what
+
+| Action | Needs |
+| --- | --- |
+| See payouts, disputes and the line on Money in | `payments:view` |
+| Record a payout by hand, and take back one's own | `payouts:create` and `payments:view` (Owner and Accountant) |
+| Approve or turn down one | `banking:approve` and `payments:view` (Owner), never whoever recorded it, but for the registered owner when nobody else could |
+| Say "it's the same payout", or close one that will never be booked, with a note | The same, never whoever recorded the payout it is compared with |
+| Say one Paystack never showed was looked into | The company's owner |
+| Choose where Paystack pays out | The company's owner |
+| Book what Paystack reported | System work only, with no person set |
+
+Recording has an action of its own, `payouts:create` (the review of the joins, M1; AP-026, least privilege). It was first `banking:edit`, which since pull request 61 also says how a bank's file is read and brings sight of bank statement lines (AP-025): a role made only to record payouts would have seen salaries. The Roles page calls it "Record a Paystack payout by hand", under Paystack payouts, and ticks `payments:view` with it. `banking:approve` is now checked, so the role editor offers it; only the Owner role holds it until an owner gives it to another.
+
+**Who starts with it.** Owner (every action of every area) and Accountant. In an existing company 0046 gives it to every role that held `banking:edit` with `payments:view`, which is who could do this work, and to nobody else; it takes nothing away. So the Accountant can do exactly what it could, and a role of a company's own that records payouts gains nothing else.
+
+### What the database holds (each tested by SQL as the app's role)
+
+- **What Paystack said about a payment** (its amount, its fee, its id) is in `paystack_figures`: written once, with no person set, in the transaction that confirms the payment. No UPDATE, DELETE or TRUNCATE. The fee in every payout, by hand or not, must be that one.
+- **An online payment that succeeded stays as it was**, for Axyon too. A person changes an attempt only to deal with one held for review, and can't start one. (The inbox, G2-05, brings a guard of its own with the same rule for people; both can stand.)
+- A person writes a payout only by hand, in their own name, whole, and waiting. It is booked only by someone else with the grant, in one transaction with its payments and its entry (prepared by one, approved by the other). What Paystack said is written only with no person set. A booked or matched payout never changes, but for Paystack's own word for its state. No DELETE; TRUNCATE refused.
+- **Days and accounts.** By hand: not ahead of today, not before its newest payment, into a bank or M-Pesa account in use, checked when it is recorded and again when it is approved. From Paystack: the same days, and only the account the owner chose.
+- `matched` is refused unless the number, the figures, the day and the account are the same as those of the payout recorded by hand.
+- What a person decides about a payout is in `payout_decisions`: once, with a note, never changed. Paystack's own row stays as Paystack gave it, and one a person closed is never booked after that.
+- At commit, a booked payout's payments add up to its gross and its fees, and its entry has exactly the three sides above. One that isn't booked holds no payments.
+- A payment is in one payout, for good (primary key on the arrival). It must be this company's, confirmed, in the Paystack account, for its own amount.
+- Once paid out, a payment can't be reversed, shrink or grow (`arrivals_settled`, error `P0046`, shown as `PAID_OUT`). The row is held while it goes into a payout, so the two can't cross.
+- Reading needs a payments or banking grant, in the database as well.
+- `axyon_worker` may call one function more, `due_settlement_syncs`: company ids only.
+
+**The ledger guard.** `journal_rule_settlement` is here, and `settlement` has moved from `NOT_YET` to `RULES` in `ledger-guard.test.ts`. The entry must be for a payout booked in this transaction, by the person approving it, with exactly its three sides, on its day, prepared by whoever recorded it. There is no reversal rule, so a payout can't be reversed.
+
+### Checked with Paystack's documentation (24 Dec 2026, through a page reader; stored copies of 22 and 23 Dec)
+
+- List Settlements and List Settlement Transactions, https://paystack.com/docs/api/settlement/ : `status` is `pending`, `success` or `failed`; `subaccount=none` gives the main account's own; `from` must be within three years; lists come in pages, with `meta.pageCount`.
+- **The design had one field the wrong way round.** Paystack defines none of the figures, but in all five sample settlements read `total_processed - total_fees = total_amount`. So `total_processed` is what clients paid and `total_amount` is already less fees. Axyon books only when that holds, and `effective_amount = total_amount - deductions`.
+- Disputes, https://paystack.com/docs/api/dispute/ : statuses `awaiting-merchant-feedback`, `awaiting-bank-feedback`, `pending`, `resolved`; `dueAt`.
+- Manage Disputes, https://paystack.com/docs/payments/manage-disputes/ : 16 hours to answer, then Paystack accepts the dispute for the business and refunds the client from its Paystack balance. That is why Home carries it in red, which the design did not ask for.
+- Webhooks, https://paystack.com/docs/payments/webhooks/ : three dispute events, and none for a settlement, so payouts are polled.
+
+### Review and fixes
+
+One independent security review of `1980fb1` (24 Dec 2026): Critical 0, High 2, Medium 2, Low 7, "do not merge yet". Each proof is now a test the other way round, in `settlements-review.test.ts` unless another file is named.
+
+- **H1 and H2**: above.
+- **M1** (days and accounts held only by the API): above, under what the database holds.
+- **M2**: main is merged in, and `ledger-guard.test.ts` takes a real payout and forged ones through the guard.
+- **L1.** The same signed dispute message sent again asks Paystack once in five minutes at most, and not at all once it is resolved. A dispute that moves on in between is caught by its own message or by the hourly list.
+- **L2.** The run's time is looked at before every page.
+- **L3.** A booked payout is read again for two weeks. If Paystack changes its word, it shows under "Needs a look".
+- **L4.** A payout Paystack dates before one of its own payments is in the books today. Paystack's date is kept beside it.
+- **L5.** A payout that can never be booked can be closed, with a note.
+- **L6.** Who gains what is written above.
+- **L7** (the cash flow report): still to do, below.
+
+This new head needs a review of its own.
+
+### Tests
+
+1,625 on main (this branch's count less its own), 1,673 with this part: 1,646 passed and 27 skipped in the full run of `ef5591e`, after which only words in this file changed. The 27 skipped are the race tests, and all 27 passed on a scratch PostgreSQL 16. Typecheck, the build and gitleaks passed. New: `settlements.test.ts` (16), `settlements-review.test.ts` (16), `settlements.race.test.ts` (4), the web's `payouts.test.ts` (11) and one more in `ledger-guard.test.ts`. GitHub Actions had no minutes left on 24 Dec, so all of it ran on the build machine. PostgreSQL 17 has not run this.
+
+### Different from the design
+
+- `settlement_charges` names the arrival, and the online attempt behind it, instead of a `settlement_id` on `payment_attempts`. A payment typed in by hand on Paystack has no attempt and is paid out like any other, and G2-05's guard will refuse a person's change to an attempt.
+- Four small tables more: `payment_disputes` (a stored event can't be updated with what Paystack answers), `settlement_syncs` (whose turn it is), `paystack_figures` and `payout_decisions` (from the review).
+- The payout account is chosen here, because payouts can't be booked without it. **G2-03 uses `payment_settings.paystack_payout_account` and does not add its own.**
+
+### For Ian
+
+- **A payout recorded by hand now needs a second person.** This reverses what this part first recommended. By default the Accountant records and the owner approves; you can give the approval to someone else in Settings › Roles.
+- **The number and the day must be Paystack's**, as its Payouts page shows them. Someone who types the bank's own reference instead gets a payout that waits for a person once Paystack reports it. Recommended: keep, because a number that agrees is what shows it is the same money.
+- **A payout with a refund or a lost dispute taken off it waits.** Booking those comes with refunds (G2-08). Until then refund clients outside Paystack, or expect that payout to wait.
+- **A disputed payment is red on Home**, because Paystack allows 16 hours. Recommended: keep.
+
+For the accountant, through Ian: whether any of Paystack's fee carries VAT or excise RADD can use. All of it is an expense until then.
+
+### Not verified
+
+- Paystack was never called. The meaning of the settlement figures is read from its samples, not stated by Paystack; a wrong reading makes payouts wait, not post wrongly.
+- That Kenyan payouts take two working days: the design's figure from Paystack's Kenya pricing page. On 24 Dec that address served the Nigerian page. It decides only the words "usually in your account by" and when a payment counts as late.
+- How refunds and disputes appear in `deductions`, and whether a subaccount split changes the figures.
+- The pages were looked at in Chrome only, at 1440 and 390 wide and in dark, with made-up data. On a phone the tabs above Money in run off the side, as on main; pull request 62 has that.
+
+### Still to do
+
+- **G2-08**: match a payout's `deductions` to refunds, and widen `provider_settlements_figures`, which allows none today.
+- **Undoing a payout recorded by hand that never came.** A journal puts the books right today, and the owner marks it as looked into. Its payments still count as paid out.
+- A payout recorded by hand that Paystack hasn't shown is asked for during 90 days. After that it stays on the owner's Home until they say it was looked into.
+- Payments confirmed before this part have no figures in `paystack_figures`, so they can't be in a payout recorded by hand; Paystack's own report books them. Online payments have never been on, so there should be none.
+- **G2-03**: charges Axyon did not start become arrivals; until then a payout that holds one waits. Showing "last ran" for this job in the go-live checklist.
+- The cash flow report puts Paystack's fee under transfers between accounts, where `settlement` was filed before this part.
+- L9 (one login for every database role) applies here too: what Paystack reported is known by there being no person set.
 ## 2026-12-24 · SD-3 saved replies and help articles
 
 Part SD-3 of the Help desk (design, section 4). Branch `axyon/desk-knowledge`, migration `0049_desk_knowledge.sql`. On screen a canned reply is a "saved reply".

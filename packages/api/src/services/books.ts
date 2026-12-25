@@ -2,6 +2,7 @@ import { Ledger, LedgerError, type Account, type EntryInput, type PostedLine } f
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { unprocessable } from '../errors.js';
+import type { EventCode } from './events.js';
 import type { Actor } from './permissions.js';
 
 // Shared by every service that writes to the books.
@@ -62,7 +63,8 @@ export async function postEntry(sql: Sql, deps: Deps, ledger: Ledger, actor: Act
 /**
  * Many entries at once (an import of up to 5,000 invoices): each is checked with the ledger engine
  * exactly as postEntry does, then all are written in two statements. The database checks balance
- * and period again for every one. Call with the company lock held.
+ * and period again for every one, and wants each entry's lines in order (0029a). Call with the
+ * company lock held.
  */
 export async function postEntries(sql: Sql, deps: Deps, ledger: Ledger, actor: Actor, inputs: EntryInput[]): Promise<string[]> {
   if (inputs.length === 0) return [];
@@ -89,13 +91,14 @@ export async function postEntries(sql: Sql, deps: Deps, ledger: Ledger, actor: A
     `insert into journal_lines (entry_id, company_id, line_no, account_code, debit_minor, credit_minor, division, client, project, service, person, cost_centre, memo)
      select x.entry_id, $2::uuid, x.line_no, x.account_code, x.debit_minor, x.credit_minor, x.division, x.client, x.project, x.service, x.person, x.cost_centre, x.memo
        from jsonb_to_recordset($1::jsonb) as x(entry_id uuid, line_no int, account_code text, debit_minor bigint, credit_minor bigint, division text, client text,
-                                               project text, service text, person text, cost_centre text, memo text)`,
+                                               project text, service text, person text, cost_centre text, memo text)
+      order by x.entry_id, x.line_no`,
     [JSON.stringify(lines), actor.companyId],
   );
   return checked.map((c) => c.id);
 }
 
-export async function audit(sql: Sql, actor: Actor, action: string, targetType: string, targetId: string, detail: Record<string, unknown>, event?: string) {
+export async function audit(sql: Sql, actor: Actor, action: string, targetType: string, targetId: string, detail: Record<string, unknown>, event?: EventCode) {
   await sql.query(
     `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, $2::uuid, $3, $4, $5, $6::jsonb)`,
     [actor.companyId, actor.userId, action, targetType, targetId, JSON.stringify(detail)],

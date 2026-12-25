@@ -18,4 +18,10 @@ export const forbidden = (message = 'Your role does not allow this') => new ApiE
 export const notFound = (what = 'That record') => new ApiError(404, 'NOT_FOUND', `${what} was not found`);
 export const conflict = (code: string, message: string) => new ApiError(409, code, message);
 export const unprocessable = (code: string, message: string) => new ApiError(422, code, message);
+/** The one answer when a password can't be checked now, for whatever reason and whatever email was typed. `cause` is for our log only. */
+export const busy = (cause?: Error) => {
+  const err = new ApiError(503, 'BUSY', 'Axyon is busy checking other sign-ins. Wait a few seconds and try again.');
+  if (cause) err.cause = cause;
+  return err;
+};
 export const tooMany = (message: string) => new ApiError(429, 'TOO_MANY_ATTEMPTS', message);

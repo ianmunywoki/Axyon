@@ -5,11 +5,13 @@ import { assertSettingsMatchDatabase } from './deployment.js';
 import { defaultDeps } from './deps.js';
 import { parseTrustProxy, trustProxyWarning } from './security/client-address.js';
 import { SecretBox } from './security/crypto.js';
+import { usePasswordThreads } from './security/password-pool.js';
+import { signInLimits, signInThrottle } from './security/throttle.js';
 import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
 import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
 import { registerStandardJobs } from './jobs.js';
 import { describeWorker, startWorker, workerFromEnv } from './worker.js';
-import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDatabaseUrl, schemaState, startupChecksApply } from './startup.js';
+import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectionsFromEnv, describeDatabaseUrl, memoryWarnings, passwordThreadsFromEnv, schemaState, startupChecksApply, temporaryTableProblems } from './startup.js';
 
 /**
  * Production entry point.
@@ -44,6 +46,12 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDat
  *                       open online payments).
  *                       Unset or "on": it runs them; with several API processes, the database lets one run a
  *                       job at a time. Anything else stops start-up (worker.ts).
+ *   AXYON_DB_CONNECTIONS
+ *                       Database connections to open at most, 2 to 50. Unset: 10. Anything else stops start-up.
+ *                       Each one can hold about 50 MB in PostgreSQL (docs/DEPLOY.md, "Memory").
+ *   AXYON_PASSWORD_THREADS
+ *                       Password checks that run at once, 1 to 8. Unset: 2. Anything else stops start-up. Each takes
+ *                       128 MB while it runs; four times as many may be running or waiting (security/throttle.ts).
  *   PORT                default 8080
  *
  * Before it listens, in this order, each saying why it stops:
@@ -68,16 +76,21 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, describeDat
 let tenancy: Tenancy;
 let onlinePayments: boolean;
 let worker: boolean;
+let dbConnections: number;
+let passwordThreads: number;
 try {
   tenancy = tenancyFromEnv(process.env, { requireKind: true });
   onlinePayments = onlinePaymentsFromEnv(process.env);
   worker = workerFromEnv(process.env);
+  dbConnections = dbConnectionsFromEnv(process.env);
+  passwordThreads = passwordThreadsFromEnv(process.env);
 } catch (err) {
   // A setting that is missing, blank, partial or unreadable stops the server: it never falls back to open sign-up.
   if (!(err instanceof ConfigError)) throw err;
   console.error(err.message);
   process.exit(1);
 }
+usePasswordThreads(passwordThreads);
 const checked = startupChecksApply(process.env);
 
 function refuseToStart(problems: string[]): never {
@@ -99,7 +112,7 @@ const trust = process.env.AXYON_TRUST_PROXY;
 // Read before the database is touched: a missing or malformed key stops the server here.
 const box = SecretBox.fromBase64(process.env.AXYON_SECRET_KEY);
 // A connection that can't be had in ten seconds is an error to report, never a request that hangs.
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 20, connectionTimeoutMillis: 10_000, application_name: 'axyon-api' });
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: dbConnections, connectionTimeoutMillis: 10_000, application_name: 'axyon-api' });
 // An idle connection that drops (database restart) must not take the process down with it.
 pool.on('error', (err) => console.error('Database connection lost:', err.message));
 const db = pgDatabase(pool);
@@ -109,6 +122,7 @@ if (checked) {
   const problems: string[] = [];
   try {
     problems.push(...(await databaseRoleProblems(pool)));
+    problems.push(...(await temporaryTableProblems(pool)));
     const schema = await schemaState(db);
     problems.push(...schema.problems);
     notes.push(...schema.notes);
@@ -136,6 +150,7 @@ try {
 // so that it is started again with the settings that match (deployment.ts then checks them).
 let stopping = false;
 const deps = defaultDeps(db, box, {
+  signInThrottle: signInThrottle(() => new Date(), signInLimits(passwordThreads)),
   session: { maxAgeMs: 12 * 3_600_000, idleMs: 3_600_000, secureCookie: process.env.NODE_ENV !== 'development' },
   tenancy,
   settingsMismatch: (message) => {
@@ -156,6 +171,11 @@ if (tenancy.ownerEmail && !privateCompany) {
 }
 for (const note of notes) app.log.info(note);
 for (const w of warnings) app.log.warn(`SECURITY WARNING: ${w}`);
+if (checked) {
+  // Linux's own figure for this container; without a ceiling it is nothing, or more than any server has.
+  const ceiling = Math.round(process.constrainedMemory() / 1_048_576);
+  for (const w of memoryWarnings(process.env, ceiling > 0 && ceiling < 1_048_576 ? ceiling : null)) app.log.warn(`MEMORY WARNING: ${w}`);
+}
 const warning = trustProxyWarning(parseTrustProxy(trust), process.env.NODE_ENV !== 'development');
 if (warning) app.log.warn(warning);
 if (checked) {
