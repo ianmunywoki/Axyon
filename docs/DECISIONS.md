@@ -2463,3 +2463,93 @@ The browser test of 23 Dec 2026 (pull request 58, `docs/reviews/click-through-20
 - **The development server stops answering after about 7,400 requests.** Its memory grows by roughly a quarter of a megabyte a request, and at about 2.2 GB every request gets a 500 until it is restarted. `main` at 0f83575 does exactly the same, so this part did not cause it. It was measured only on the development database, which runs inside the API's own process. **Not known: whether the API grows the same way on PostgreSQL.** Check that before going live.
 - **A full click-through now passes that number.** The last roles of a long run then report hundreds of false findings. Until the cause is fixed, the harness should restart the API part-way.
 
+## 2026-12-24 · Memory: the development database, the request limits and the containers
+
+The API failed after about 7,400 requests in development. The question was whether production would too. It would not. Branch `axyon/memory`, no migration.
+
+### What was found
+
+- **The leak was PGlite 0.3.7, the development and test database, alone.** It never emptied one of PostgreSQL's working areas (`MessageContext`), so every statement stayed in memory. It happens with no Axyon code at all.
+- **The API does not leak.** 32,000 requests over 155 addresses, with writes and the background worker, on PostgreSQL 16: 27.3 MB of JavaScript memory at request 1,000 and at 32,000; 140 MB in all, then 151. One database connection used without a break settled at 50 MB.
+
+### PGlite 0.3.7 → 0.3.16
+
+- **Why it was held, and what answers it.** The one reason recorded (17 Dec 2026) is that the tests must run the same PostgreSQL major as production, 17, and 0.6.1 embeds 19. 0.3.16 embeds 17.5, as 0.3.7 did. The hold on 0.4 and later stays, in `.github/dependabot.yml`.
+- **0.3.16 does not leak**: 209 MB for the database at the first request and at the 32,000th.
+- **The package**: development only, so not in the production images. No install script and no dependencies. The lock file's SHA-512 is the registry's and the downloaded file's.
+- **A folder made by 0.3.7 opens with its data intact.** A sample company, 123 tables and 2,911 rows: a hash of every table was the same. After 0.3.16 had written to it, 0.3.7 opened it again, all tables the same, and could write.
+- **Back up the folder first all the same**: stop `dev:api`, then copy `.axyon-dev` whole. It holds the key as well as the data, so keep the copy as private as the original. Going back was tried once, on sample data, after a clean stop.
+
+### A ceiling on the request limits (`security/rate-limiter.ts`)
+
+- **100,000 keys for each limiter**, about 20 MB, or 38 when every key is a long link name. Before, the number grew with the traffic of the last minute: a million keys took 193 MB.
+- **When it is full, a new key takes the place of the oldest one still under its limit.** A key at its limit is never pushed out before its minute is over, so a flood can't free an address that is held back. Only if all 100,000 are at their limit is a new one refused.
+- **The trade.** In a flood of more than 100,000 new keys a minute, a visitor still under their limit may start again at one, so an attacker with that many addresses gets some requests more. The other choice was to refuse every new key once full, as sign-in does. That suits passwords, but here it would let the flood shut out every client opening an invoice.
+- **The other end of it.** A million requests in one minute, from some 1,700 addresses, could put every place at its limit; every new link is then refused until the minute is over. That is beyond what this server can take in any case (review, L1).
+- **Addresses, public links and signed-in people are now counted apart.** A first version kept addresses and links together, and a test showed one address pushing out its own count by naming many links. Nothing done without signing in can now touch the counts of people who have.
+- **The address is counted before the link**, so one that is over its limit adds nothing more to remember. An address is therefore also charged for requests refused because the link itself is over its limit.
+- **Sign-in's own counts** already stopped at 200,000. One was added after the review (below).
+
+### Memory in production (docs/DEPLOY.md, "Memory", with the sums)
+
+- **A ceiling for every container**: postgres 1,024 MB, api 896, web 512, edge 192, migrate 256. The containers don't use swap.
+- **Database connections: 20 → 10**, now a setting, `AXYON_DB_CONNECTIONS` (2 to 50, anything else stops the API). Twenty at 50 MB would have been 1 GB for connections alone.
+- **Password checks run two at a time, not four.** Each takes 128 MB. On two processors 16 checks took as long either way and peaked at 297 MB, not 552. How strong the check is has not changed.
+- **2 GB of swap is now part of setting up the server**, for building images while Axyon runs. It is encrypted (below).
+- **The web server's cache folder went from 256 MB to 32.** It is held in memory, and no page uses it.
+
+### The security review of `2529817`, and what was done
+
+24 Dec 2026: Critical 0, High 0, Medium 3, Low 4. All on this branch, each with a test unless it says otherwise.
+
+**M2, sign-in could be kept shut by one address for a while, or by some 63 for good.** Older than this branch.
+
+- **One address may have two password checks running or waiting**, an IPv6 /56 counting as one address.
+- **Eight places in all, not 32**: four for each password thread. Eight at full strength took 2.9 to 3.5 seconds here with five other jobs on two processors, and 1.7 seconds of each processor's own time; the reviewer measured 2.3. Past that the answer is "busy", as before.
+- **Password checks have threads of their own** (`security/password-pool.ts`, Node's `worker_threads`, no new package). Behind a full queue, eight name lookups were back in 14 ms and eight file reads in 34; the first check took 750. Before, they waited 2,188. Eight checks peaked at 340 MB on two threads, from 58, and 85 were left after. `UV_THREADPOOL_SIZE` is gone from the compose file. `AXYON_PASSWORD_THREADS` sets the number, 1 to 8, two unless set.
+- **Two of the eight places are kept** for signed-in people and for networks someone was fully signed in from in the last 30 days.
+- **They are kept for the network, not for the network and the account.** The brief preferred the account, if that told nobody who has one. It would: many people share an address (an office, a phone company's customers). With the queue full, one of them could type an email and learn from "wrong password" instead of "busy" that it has an account, used from there. By network alone the email makes no difference. What a full queue does show is that somebody on one's own network uses this Axyon.
+- **An IPv6 /56 has 200 wrong passwords in 15 minutes**, besides the 50 for each /64 in it. Without this, three home connections with 256 /64s each could hold the open places for good. It is 200 and not 50 because a phone company may give each phone in a /56 a /64 of its own.
+- **Refusals are the same with and without an account**, in words and work: "busy" is said before anything is looked up, and a wrong password costs one hash of the same strength either way. Before, the first unknown email after each start cost two.
+- **What is left.** A flood from enough networks (three at any moment, and about 64 IPv4 addresses or 16 IPv6 homes to keep it up) can still keep out someone who signs in from a network not seen lately. The networks are kept in memory, so a restart forgets them until a signed-in person's next visit. Two strangers' checks at a time can also hold back others on their own network.
+
+**M1, a full limiter cost each new key some 150 times the work.** The order is now a chain of its own, never a walk over the `Map`. A new key costs 0.9 µs below the ceiling and 1.5 at it; over 200,000 more, 1.1.
+
+**M3, swap could hold secrets in the clear.** The runbook now makes encrypted swap, with a random key at each start (`deploy/systemd/axyon-swap.service`), before any secret is on the server. It says why, gives the checks to run, the check that containers are kept out of it, and what to do in an incident and when the server is given up. A unit file of our own, not `/etc/crypttab`: the order of the steps is then plain to read, and the file is only opened once the disk can be written to.
+
+**The Lows.** L1: recorded above. L2: `/tmp`, the web cache and `/dev/shm` are in the sums and made smaller, and PostgreSQL no longer splits a query between processes, whose memory was in no sum. L3: the API works the sums through at every start, from its own ceiling and the database's, and logs a `MEMORY WARNING`. L4: the runbook watches the restart count (by reading only).
+
+### Tests
+
+New: `rate-limiter.test.ts` (11), `deploy-memory.test.ts` (11, which hold the guide's sums to the compose file), `sign-in-queue.test.ts` (10, the reviewer's 32 tries among them), and two more in `server-startup.test.ts`. 34 more tests than `main`; the totals are in the pull request. The skipped are the race tests, which need a real PostgreSQL (they have run since: below). Typecheck, build and gitleaks pass.
+
+Changed on purpose: three tests sent more than two password checks at once from one address, or asked for a place without saying for whom. `vitest.config.ts` gives a file's set-up 60 seconds, not 10, because running every migration takes that long on a busy machine.
+
+### The check of `6503564`, and what was done
+
+25 Dec 2026: the findings above closed; three new Lows. Each is closed here, with a test (`sign-in-queue.test.ts`).
+
+- **N1, work that can't be sent to a password thread** fails that one request, and the thread is free for the next. The log gets a plain sentence, not the reason, which can quote what was sent.
+- **N2, a time limit: ten seconds**, the wait in the queue included (a full queue takes two to four). Past it the person gets the ordinary "busy", the same for an email with an account and one without, and the try isn't counted. The log says what happened. The stuck thread is stopped, and its replacement opens once it has gone, not before: Node can't interrupt a hash already under way (tried: it ended when the hash did), and it holds its 128 MB until then. Two at once would break the memory sums.
+- **N3, the kept places can't be earned by signing up.** On an open deployment, only someone in a company that has been here **seven days** makes a network familiar, or uses a kept place to change a password. "A company that already existed when they signed in" was the first idea. It leaks nothing, but it fails: whoever makes a company can sign out and in again, and it then existed. Where sign-up is closed (Gate 1) everyone in the company counts from the first day, as nobody can make one. It is asked only of someone past both steps, so it tells a visitor nothing about any account.
+- **What N3 leaves.** Someone patient can sign up, wait a week, and then make several networks familiar with one account. A limit on networks for each person belongs with moving them to the database ("Still to do"), before sign-up opens.
+- **The runbook has "Sign-in is being flooded"**: how to see it, blocking a network at the edge or the firewall, what a protection service would add and cost, and that a restart forgets the familiar networks. The commands that read the log were tried on a line the API wrote; the Caddy and ufw ones were not run (neither is on this machine).
+- **Two race tests** (`contacts`, `desk`) called `signUp()` without the visitor's address and failed. Fixed; all race tests pass on PostgreSQL 16.
+- **`tenancy.test.ts` closes each database as its test ends** (from `axyon/trial-all`, `0b66fe6`): 2.2 GB at most, not 4.
+
+### Not verified
+
+- **PostgreSQL 17 and Node 26.** The measurements ran on PostgreSQL 16 and Node 22.
+- **The ceilings on a real server.** There was no Docker here, only a check that the compose file reads as meant. The figures for the system, Caddy, the health check and autovacuum are estimates.
+- **The encrypted swap.** The unit file was checked with `systemd-analyze verify` only: this machine's kernel has no dm-crypt. The runbook's checks, and the restart, are the real test.
+- **`max_parallel_workers_per_gather` and the containers' own swap limit**, for want of Docker.
+- CI has not run on this branch.
+
+### Still to do
+
+- **Keep the sign-in counts, and the networks signed in from, in the database** (L4), so that a restart doesn't forget them. Before a second company or open sign-up, and with a limit on how many networks one person can make familiar.
+- **For Ian: what is left of M2** (above), as a risk to accept in writing for Gate 1. The runbook step the reviewer asked for first is there.
+- **The sign-in page could try again by itself** after "busy". Today the person presses the button again.
+- At first deployment, run step 2's swap checks, before and after a restart of the server.
+- At first deployment, run the checks under "Memory" in `docs/DEPLOY.md` during a build and again after a week, and correct the sums.
+- The click-through's advice to restart the API part-way (`axyon/click-fixes-2`) is no longer needed once both are on `main`.
