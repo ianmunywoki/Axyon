@@ -3806,3 +3806,46 @@ New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by
 - **What is left of the review's M1.** Someone with `clients:create` or `clients:edit` could still put an outside address of their own on a contact before the request is raised. The shortened address stands beside every such rating. PT-3's rating, from the client's own sign-in, has no such gap.
 - **PT-3** must check that whoever writes as the client is the request's contact, because their message renews the address asked.
 - **PT-3**: rating from the portal (`via` is ready for it), and service reports there.
+
+## 2026-12-25 · The report builder (RB-1), step a: who can read what
+
+Part RB-1 of the waves 2 and 3 design (section 8). Migration `0070_report_builder.sql`. The plan was read by Fable before any code was written: no redesign, eight musts for this part. This step holds the database side; nothing in the app uses it yet.
+
+### How it is held
+
+- **Built reports run in a database role of their own, `axyon_reports`.** It can read four views (five more come with step d) and write nothing. The API's own role can read every table of a company, and most tables ask no permission by themselves, so one slip in the list of reports would have been a leak. The design had them run as the app's role.
+- **What the role is for, plainly.** It holds a slip in the catalogue of reports. It does not hold SQL written by a stranger: the API's login may switch to any of its roles. The compiler (step b) holds that, by taking no SQL from anyone, and the read-only transaction behind it.
+- **The view's own conditions are the control.** Each names the company on what it reads, and asks for `reports:view` and its area's grant. Row-level security behind it is the company rule and nothing more: a view reads with its owner's rights, and the owner has policies of its own that a setting opens (`app.desk_watch` and others). The tests turn every one of those settings and nothing more shows.
+- **All or nothing.** Time, requests and leave show someone without the grant their own rows, and refuse nothing, so a sum over them is short with no error. A view shows a person every row it is about or none. It holds for any role a company makes, not only the standard ones. A name is joined so that a missing one never loses the row.
+- **A report has a person, a company and little time.** It won't start without both. Its transaction is read-only and all from one moment. A statement is stopped at 5 seconds and the whole at 8 (the second needs PostgreSQL 17, which production runs). When the database ends a connection, the API throws it away and carries on; before, that could have stopped the process.
+
+### What the four views say
+
+- **Invoices.** A credit note is a row of its own on its own day. So "sales after credit notes" is, month by month, the books' income from invoices and credit notes. Invoices brought in from earlier books are still owed here and were no sale of these. Void ones are left out.
+- **Money in** is what the Money in page counts. **Bills**: still to pay is what the supplier gets, after tax kept back. **The books**: every line, opening balances included, as in the trial balance.
+- **"Claimed by"** (whose expense claim an entry paid) needs `claims:view`, as the claims page does. The design said `hr:view`. The name also stands in the entry's words, which the account's page shows today to anyone with `reports:view`.
+
+### For whoever writes a later migration
+
+- A view holds its columns in place. To change the type of one, or drop it, drop the view first and make it again. `packages/api/test/report-views.ts` lists every column held (FX-2 will meet `invoices`).
+- A new policy `to current_user` on a table a view reads is read against that view, and added to the list in the same file. A test fails until it is.
+
+### Put right on the way
+
+- **A draft invoice for time** could be opened, issued or deleted with `invoices:create` alone. Someone in a role of the company's own without `projects:view` would have issued it with only their own time marked as invoiced. All three now ask for both. No standard role changes: Accountant and Billing hold both.
+- **Leave waiting, on Home** now asks for `hr:view` beside `hr:approve`. Nobody could meet the fault through Axyon: Settings makes no role that decides leave and can't see it.
+- **The cash-basis profit and loss** is worked out in memory, and had no limit. Past 25,000 entries it is refused, counted before any is read, and Accrual is offered. (Measured on this busy machine: 0.6 seconds of work for 20,000 entries, 3.2 for 40,000.) The accrual page loads the books the same way and still has no limit: under "Still to do".
+
+### Rollback
+
+Revoke `axyon_reports` from `axyon_api` first, or the older API won't start (`docs/DEPLOY.md`, Updating). Then the older code. The views and the role can stay.
+
+### For Ian to confirm
+
+- Downloading a built report will need `reports:export`: the Owner and the Accountant, not the Viewer. The fixed reports' own Excel buttons stay open to whoever sees the page, so a Viewer may download the trial balance and not a built report of the same lines.
+
+### Still to do
+
+- Steps b to d (the catalogue and compiler, saving and downloading, five more views and the pages), then cash basis as step e.
+- A limit, or a lighter way of working, for the accrual profit and loss on very large books.
+- Tried on PostgreSQL 16 here. The 8-second limit on a whole transaction needs 17.
