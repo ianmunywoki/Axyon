@@ -455,6 +455,15 @@ export interface JournalInput {
  * shortfall or write off what a client owes, so it needs a second person unless the owner posts it.
  */
 /**
+ * Accounts a manual journal also can't touch without a second person, though they are not control
+ * accounts for any other kind of entry (stock and payroll post to them every day): what payroll
+ * owes (2120 to 2150), stock (1200) and goods received not invoiced (2005). Ian, 24 Dec 2026,
+ * AP-025 item 6. The same list as journal_second_person_accounts() in the database (0056); a test
+ * compares them.
+ */
+export const SECOND_PERSON_ACCOUNTS = new Set(['1200', '2005', '2120', '2125', '2127', '2130', '2135', '2140', '2145', '2150']);
+
+/**
  * The standard control accounts. A company's own are these and the ledger account of every money
  * account it has added since (a second bank account, another till): controlAccounts, below.
  */
@@ -811,7 +820,7 @@ export async function recordCertificate(sql: Sql, deps: Deps, actor: Actor, rece
  */
 export async function controlAccounts(sql: Sql): Promise<Set<string>> {
   const { rows } = await sql.query<{ code: string }>(`select ledger_account as code from money_accounts`);
-  return new Set([...CONTROL_ACCOUNTS, ...rows.map((r) => r.code)]);
+  return new Set([...CONTROL_ACCOUNTS, ...SECOND_PERSON_ACCOUNTS, ...rows.map((r) => r.code)]);
 }
 
 // ------------------------------------------------------------- chart of accounts
