@@ -35,6 +35,9 @@ export const EXTRA_POLICIES: Readonly<Record<string, string>> = {
   portal_sign_in_tokens: 'portal_try permissive UPDATE',
 };
 
+/** Read before anyone is known, for the front page, and it holds nothing of a client: a company's own switches. */
+const WITHOUT_SESSION = 'portal_settings';
+
 /** Text turned into SQL, or a change of role, in a function's body. */
 const BUILDS_SQL = /\bexecute\b|\bformat\s*\(|\bset\s+(local\s+|session\s+)*(role|session)\b|set_config\s*\(\s*'(role|session_authorization)'/i;
 const bare = (src: string) => src.replace(/--.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -82,7 +85,7 @@ export async function portalProblems(sql: Queryable, expected: PortalFunctions =
   for (const t of await q<{ t: string }>(
     `select c.relname as t from pg_class c where (${RELATIONS} and (has_table_privilege($1, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
                                                   or has_any_column_privilege($1, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')))
-        or (c.relnamespace = 'public'::regnamespace and c.relkind = 'S' and has_sequence_privilege($1, c.oid, 'USAGE, SELECT, UPDATE')) order by 1`, [PORTAL_ROLE])) {
+        or (c.relnamespace = 'public'::regnamespace and case when c.relkind = 'S' then has_sequence_privilege($1, c.oid, 'USAGE, SELECT, UPDATE') else false end) order by 1`, [PORTAL_ROLE])) {
     problems.push(`${PORTAL_ROLE} holds a right on ${t.t}. A client's session may call functions and read no table: REVOKE ALL ON ${t.t} FROM ${PORTAL_ROLE}, PUBLIC;`);
   }
   for (const t of await q<{ t: string; what: string }>(
@@ -90,7 +93,7 @@ export async function portalProblems(sql: Queryable, expected: PortalFunctions =
        from pg_class c cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) as p(what)
       where ${RELATIONS} and has_table_privilege($1, c.oid, p.what) group by 1
       union all
-     select c.relname, 'the sequence' from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'S' and has_sequence_privilege($1, c.oid, 'USAGE, SELECT, UPDATE') order by 1`, [READER_ROLE])) {
+     select c.relname, 'the sequence' from pg_class c where c.relnamespace = 'public'::regnamespace and case when c.relkind = 'S' then has_sequence_privilege($1, c.oid, 'USAGE, SELECT, UPDATE') else false end order by 1`, [READER_ROLE])) {
     // A right on the whole table takes in every column added later.
     problems.push(`${READER_ROLE} holds ${t.what} on all of ${t.t}. It is given columns by name, so that a new one stays closed.`);
   }
@@ -139,7 +142,7 @@ export async function portalProblems(sql: Queryable, expected: PortalFunctions =
   const policies = await q<{ t: string; name: string; command: string; permissive: boolean; mine: boolean; using: string | null; checks: string | null; definers: string[] }>(
     `select c.relname as t, y.polname as name, case y.polcmd when '*' then 'ALL' when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' else 'DELETE' end as command,
             y.polpermissive as permissive, not (0 = any (y.polroles)) as mine, pg_get_expr(y.polqual, y.polrelid) as using, pg_get_expr(y.polwithcheck, y.polrelid) as checks,
-            array(select p.proname::text from pg_depend d join pg_proc p on p.oid = d.refobjid where d.classid = 'pg_policy'::regclass and d.objid = y.oid and d.refclassid = 'pg_proc'::regclass and p.prosecdef) as definers
+            array(select distinct p.proname::text from pg_depend d join pg_proc p on p.oid = d.refobjid where d.classid = 'pg_policy'::regclass and d.objid = y.oid and d.refclassid = 'pg_proc'::regclass and p.prosecdef) as definers
        from pg_policy y join pg_class c on c.oid = y.polrelid
       where c.relnamespace = 'public'::regnamespace and (0 = any (y.polroles) or exists (select 1 from unnest(y.polroles) as o where o <> 0 and pg_has_role($1, o, 'MEMBER'))) order by 1, 2`, [READER_ROLE]);
   for (const t of open) {
@@ -149,7 +152,7 @@ export async function portalProblems(sql: Queryable, expected: PortalFunctions =
     const scope = on.filter((p) => !p.permissive);
     const s = scope[0];
     if (scope.length !== 1 || s!.name !== 'portal_scope' || s!.command !== 'ALL' || !s!.mine || !s!.using || !s!.checks) problems.push(`${t.t} needs exactly one restrictive policy for the portal: portal_scope, for all commands, with a check.`);
-    for (const e of [s?.using, s?.checks]) if (e && !/portal_/.test(e)) problems.push(`portal_scope on ${t.t} doesn't ask whose session it is: ${e.slice(0, 80)}`);
+    for (const e of [s?.using, s?.checks]) if (e && t.t !== WITHOUT_SESSION && !/portal_/.test(e)) problems.push(`portal_scope on ${t.t} doesn't ask whose session it is: ${e.slice(0, 80)}`);
     const lets = on.filter((p) => p.permissive && `${p.name} permissive ${p.command}` !== EXTRA_POLICIES[t.t]);
     if (lets.length !== 1 || !['company_isolation', 'portal_read'].includes(lets[0]!.name)) problems.push(`${t.t} needs exactly one policy that lets the portal's functions in (company_isolation or portal_read). It has ${lets.map((p) => p.name).join(', ') || 'none'}.`);
     for (const p of on) if (p.definers.length) problems.push(`Policy ${p.name} on ${t.t} asks ${p.definers.join(', ')}, which runs with its owner's rights.`);
