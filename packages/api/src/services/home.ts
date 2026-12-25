@@ -5,6 +5,7 @@ import type { Deps } from '../deps.js';
 import { NOT_BROUGHT_FORWARD } from './books.js';
 import type { Actor } from './permissions.js';
 import { crmFollowUpsDue } from './crm.js';
+import { lateRequests } from './desk-plans.js';
 import { recentEvents } from './events.js';
 import { rolesReviewDue } from './roles.js';
 import { limitChangesWaiting } from './limits.js';
@@ -257,6 +258,9 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   // Follow-ups on leads and deals due today or earlier, for the person they belong to.
   const followUps = await crmFollowUpsDue(sql, actor, today);
   if (followUps) attention.push(followUps);
+  // Help desk requests past their target: all of them for whoever runs the desk, else one's own.
+  const late = await lateRequests(sql, actor);
+  if (late) attention.push(late);
 
   const setup = {
     logo: company.has_logo,
@@ -319,7 +323,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
  * late or unexplained, then your own late work, then what waits for your decision, then what is coming.
  */
 export const ATTENTION_ORDER = [
-  'payments_review', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
+  'payments_review', 'overdue', 'bills_due', 'requests_late', 'my_tasks', 'crm_followups',
   'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting',
   'orders_to_approve', 'bills_to_match', 'stock_counts_waiting',
   'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'depreciation_ready', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
