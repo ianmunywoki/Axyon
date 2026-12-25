@@ -125,9 +125,11 @@ export async function accountMatching(sql: Sql, deps: Deps, actor: Actor, accoun
   const { rows: counts } = await sql.query<{ open_in: number; open_out: number; waiting: number; answered: number; first: string | null; last: string | null; out_minor: string; in_minor: string }>(
     `select count(*) filter (where l.state = 'open' and l.amount_minor > 0)::int as open_in, count(*) filter (where l.state = 'open' and l.amount_minor < 0)::int as open_out,
             coalesce(-sum(l.amount_minor) filter (where l.state = 'open' and l.amount_minor < 0), 0)::text as out_minor, coalesce(sum(l.amount_minor) filter (where l.state = 'open' and l.amount_minor > 0), 0)::text as in_minor,
-            count(*) filter (where l.state = 'matched' and not statement_line_explained(l.id))::int as waiting, count(*) filter (where l.state = 'matched' and statement_line_explained(l.id))::int as answered,
+            count(*) filter (where l.state = 'matched' and a.state in ('to_confirm', 'awaiting_approval') and h.door = 'arrived')::int as waiting, count(*) filter (where l.state = 'matched' and statement_line_explained(l.id))::int as answered,
             min(l.line_date)::text as first, max(l.line_date)::text as last
-       from statement_lines l where l.money_account_id = $1::uuid and l.state <> 'withdrawn'`, [account.id]);
+       from statement_lines l left join statement_match_lines x on x.statement_line_id = l.id and x.live left join statement_matches h on h.id = x.match_id
+       left join statement_match_moves m on m.match_id = h.id and m.live and h.door = 'arrived' left join arrivals a on a.id = m.arrival_id
+      where l.money_account_id = $1::uuid and l.state <> 'withdrawn'`, [account.id]);
   const c = counts[0]!;
   const { rows: open } = await sql.query<LineRow>(`${LINE} where l.money_account_id = $1::uuid and l.state = 'open' order by l.line_date desc, l.created_at desc, l.position desc limit ${LISTED}`, [account.id]);
   const { rows: waiting } = await sql.query<LineRow>(`${LINE} where l.money_account_id = $1::uuid and l.state = 'matched' and h.door = 'arrived' and a.state in ('to_confirm', 'awaiting_approval') order by l.line_date desc, l.id limit ${LISTED}`, [account.id]);
