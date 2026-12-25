@@ -248,7 +248,7 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
     expected: client ? expectedWithholding(net, vat, row.issue_date, client) : null,
     creditNotes: credits.map((c) => ({ id: c.id, number: c.number, date: c.issue_date, gross: Number(c.gross_minor), reason: c.reason })),
     quote: quote[0] ?? null,
-    timeline: await timeline(sql, 'invoice', row.id),
+    timeline: await timeline(sql, actor, 'invoice', row.id),
     letterhead,
     journalEntryId: row.journal_entry_id,
     /** Brought in from the company's earlier records (Settings › Bring in data), not issued in Axyon. */
@@ -790,7 +790,7 @@ export async function getCreditNote(sql: Sql, actor: Actor, id: string) {
   return {
     id: c.id, number: c.number, issueDate: c.issue_date, invoice: { id: c.invoice_id, number: c.invoice_number }, client: c.client_details.name,
     clientDetails: c.client_details, issuer: c.issuer_details, reason: c.reason, lines: c.lines, net: Number(c.net_minor), vat: Number(c.vat_minor),
-    gross: Number(c.gross_minor), letterhead, timeline: await timeline(sql, 'credit_note', c.id),
+    gross: Number(c.gross_minor), letterhead, timeline: await timeline(sql, actor, 'credit_note', c.id),
     etims: await documentEtims(sql, 'credit_note', c.id),
   };
 }

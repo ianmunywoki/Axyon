@@ -23,7 +23,7 @@ import '@/app/viz-money.css';
 type Read = { title: React.ReactNode; detail?: React.ReactNode; action?: ReadoutAction | null };
 
 const fig = (c: number) => wholeKes(c);
-const kes = (c: number) => `KES ${wholeKes(c)}`;
+const kes = (c: number) => `KES\u00a0${wholeKes(c)}`;
 
 /** The kinds of pick the Float Line makes: one movement, or a day. */
 export const FLOAT_PICKS = ['move', 'day'] as const;
@@ -210,7 +210,7 @@ export function FloatLine({ box, today, linked, onPick, onShowVoucher, topUp }: 
             <path className="fl-wait-line" d={`M${l.points[l.points.length - 1]!.x},${l.waiting.fromY}H${l.waiting.x}V${l.waiting.toY}`} />
             <circle className="fl-wait-dot" cx={l.waiting.x} cy={l.waiting.toY} r={r} />
             {!narrow && (
-              <text className="fl-wait-label" x={l.waiting.x - 9} y={l.waiting.toY + 4} textAnchor="end">
+              <text className="fl-wait-label" x={Math.min(l.waiting.x - 9, l.points[l.points.length - 1]!.x - 7)} y={l.waiting.toY + 4} textAnchor="end">
                 {waiting.length} waiting · would leave {fig(l.waiting.after)}
               </text>
             )}

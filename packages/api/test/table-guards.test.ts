@@ -116,6 +116,8 @@ describe('the register', () => {
     const link = await body('guard_document_link');
     expect(await differs(link.replace(`interval '180 days'`, `interval '9000 days'`))).toHaveLength(1);
     expect(await differs((await body('app_can')).replace(`and rp.scope = 'all'`, ''))).toEqual(['app_can(text,text)']);
+    // A rule the currency guard calls by name (0059).
+    expect((await differs((await body('journal_fx_rule_reversal')).replace('begin', 'begin\n  return;'))).length).toBeGreaterThan(0);
     // Rows let go, and a trigger that looks the same.
     expect(await differs('alter table desk_counters disable row level security')).toEqual([expect.stringMatching(/^axyon_app desk_counters: .*ROWS OPEN$/)]);
     expect(await differs('alter table file_space_policy no force row level security')).toEqual([expect.stringMatching(/ROWS NOT FORCED$/)]);
@@ -137,7 +139,7 @@ const columnsOf = (table: string) => q<Column>(
 
 /** Something else of the same type. */
 const other = (type: string): string => {
-  if (/^(integer|bigint|smallint|numeric)/.test(type)) return `coalesce(#, 0) + 1`;
+  if (/^(integer|bigint|smallint|numeric)/.test(type) && !type.endsWith('[]')) return `coalesce(#, 0) + 1`;
   if (type === 'boolean') return `not coalesce(#, false)`;
   if (/^timestamp/.test(type)) return `now() - interval '9 days'`;
   if (type === 'date') return `coalesce(#, current_date) - 9`;
@@ -205,6 +207,7 @@ describe('someone with no grants, by SQL as the app’s role', () => {
           for (const [as, person] of [['as oneself', nobody], ['in the owner’s name', owner]] as const) {
             if (MEMBERS[table]?.insert && as === 'as oneself') continue;
             const v = { ...(real!.v as Record<string, unknown>), ...PROBE[table]?.with };
+            for (const [name, sql] of Object.entries(PROBE[table]?.ask ?? {})) v[name] = (await q<{ v: unknown }>(sql))[0]!.v;
             for (const c of cols) if (c.type === 'uuid' && (/_by$/.test(c.name) || c.name === mine) && v[c.name]) v[c.name] = person;
             if (cols.some((c) => c.name === 'id' && c.type === 'uuid')) v.id = randomUUID();
             const names = give.map((c) => c.name).join(', ');

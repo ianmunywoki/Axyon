@@ -260,6 +260,9 @@ describe('references', () => {
   });
 });
 
+/** An entry that isn't written now: refused by this part's check at commit (0053), and before it by the table's own guard (0058). */
+const NOT_NOW = /posted as it is decided|recorded with the journal entry that records it, written now/;
+
 describe('what a payment was for is posted, now, for the same amounts', () => {
   let inv: { id: string; gross: number };
   let old: string;
@@ -277,7 +280,7 @@ describe('what a payment was for is posted, now, for the same amounts', () => {
     // F-c: a receipt for more than its share.
     expect((await pay({ cash: 10_000, receiptAmount: 900_000 }))?.code).toMatch(/P0027|23514/);
     // F-e: an allocation, and a receipt, on an entry written long ago.
-    expect((await pay({ cash: 5_000, oldEntry: old }))?.message).toMatch(/posted as it is decided|written now/);
+    expect((await pay({ cash: 5_000, oldEntry: old }))?.message).toMatch(NOT_NOW);
     // A day that isn't the payment's.
     expect((await pay({ cash: 10_000, entryDate: '2026-12-09' }))?.message).toMatch(/on the day it arrived/);
     // M10: the debt left standing, and client credits credited in its place.
@@ -304,7 +307,7 @@ describe('what a payment was for is posted, now, for the same amounts', () => {
       await q(`insert into receipts (id, company_id, invoice_id, receipt_date, channel, reference, amount_minor, withheld_income_tax_minor, withheld_vat_minor, match_kind, journal_entry_id, created_by, arrival_id) values ($1, $2, $3, $4, 'bank', 'X', 5000, 0, 0, 'full', $5, $6, $7)`, [id, co.companyId, second, D, old, acc.id, a]);
       await q(`insert into arrival_allocations (company_id, arrival_id, kind, amount_minor, receipt_id, account_code, journal_entry_id) values ($1, $2, 'invoice', 5000, $3, '1100', $4)`, [co.companyId, a, id, old]);
     });
-    expect(r?.message).toMatch(/posted as it is decided|written now/);
+    expect(r?.message).toMatch(NOT_NOW);
   });
   let invoice2: Promise<string>;
   beforeAll(() => {
@@ -315,7 +318,12 @@ describe('what a payment was for is posted, now, for the same amounts', () => {
   it('F-b: a receipt "from credit" with no credit, and M9: made-up tax, mark nothing as paid', async () => {
     const small = await invoice(co, 100_000);
     const base = (o: { entry: string; channel: string }) => [randomUUID(), co.companyId, small.id, D, o.channel, 116_000, o.entry, acc.id];
-    expect((await sql(acc.id, `insert into receipts (id, company_id, invoice_id, receipt_date, channel, amount_minor, withheld_income_tax_minor, withheld_vat_minor, match_kind, journal_entry_id, created_by) values ($1, $2, $3, $4, $5, $6, 0, 0, 'full', $7, $8)`, base({ entry: old, channel: 'credit' })))?.message).toMatch(/a credit the client had|written now/);
+    expect((await sql(acc.id, `insert into receipts (id, company_id, invoice_id, receipt_date, channel, amount_minor, withheld_income_tax_minor, withheld_vat_minor, match_kind, journal_entry_id, created_by) values ($1, $2, $3, $4, $5, $6, 0, 0, 'full', $7, $8)`, base({ entry: old, channel: 'credit' })))?.message).toMatch(new RegExp(`a credit the client had|${NOT_NOW.source}`));
+    // The same on an entry written now, so what refuses it is this part's own check of the receipt (0053).
+    expect((await as(acc.id, async (q) => {
+      await useCredit(q, acc.id, randomUUID(), small.id, 116_000, { noUse: true });
+      await q('set constraints receipts_backed immediate');
+    }))?.message).toMatch(/a credit the client had/);
     // KES 1 of money, and the rest of the invoice "kept back as tax".
     expect((await pay({ cash: 100, wht: 115_900, invoiceId: small.id }))?.message).toMatch(/not tax/);
     expect((await pay({ cash: 95_000, wht: 5_000, whvat: 16_000, invoiceId: small.id }))).toBeNull();
@@ -371,7 +379,7 @@ describe('credits', () => {
       return sql(who, `insert into client_credits (${Object.keys(r).join(', ')}) values (${Object.keys(r).map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(r));
     };
     expect((await row(viewer.id))?.code).toBe('42501');
-    expect((await row(acc.id))?.message).toMatch(/a share of money that arrived|recorded with the payment it came from/);
+    expect((await row(acc.id))?.message).toMatch(/a share of money that arrived|A credit is recorded with the payment it came from/);
     expect((await row(null))?.code).toBe('42501');
     expect((await row(acc.id, { client_id: null }))?.code).toBe('23514');
     const make = (o: Parameters<typeof creditFor>[4] = {}, amount = 10_000) => as(acc.id, async (q) => {

@@ -19,6 +19,8 @@ export type LedgerErrorCode =
   | 'VAT_NEEDS_ETIMS'
   | 'INVALID_SOURCE'
   | 'NOTHING_TO_BOOK'
+  // Foreign money (fx.ts)
+  | 'FOREIGN_AMOUNT'
   // Fixed assets
   | 'INVALID_LIFE'
   | 'INVALID_RATE'

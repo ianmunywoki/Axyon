@@ -153,14 +153,14 @@ describe('H1: what Paystack said about a payment', () => {
 
   it('leaves a person the one thing they do: deal with a payment held for review, once', async () => {
     const p = await paid(a, 3_000, 52);
-    await kit.pg.query(`insert into payment_attempts (company_id, invoice_id, provider, reference, amount_minor, status, detail) select company_id, invoice_id, 'paystack', 'AXPHELD0001', 500, 'needs_review', '{"reason": "paid but not confirmed in time"}' from payment_attempts where id = $1`, [p.attempt]);
+    await kit.pg.query(`insert into payment_attempts (company_id, invoice_id, provider, reference, amount_minor, status, detail) select company_id, invoice_id, 'paystack', 'AXPHELD0001', 500, 'needs_review', '{"reason": "amount differs", "paystack": {"domain": "test", "expectedDomain": "live", "amount": 500, "currency": "KES"}}' from payment_attempts where id = $1`, [p.attempt]);
     const held = (await one<{ id: string }>(`select id from payment_attempts where reference = 'AXPHELD0001'`)).id;
     const set = (who: string, text: string) => sql(who, `update payment_attempts set ${text} where id = $1`, [held]);
     expect((await set(viewer.id, `status = 'dismissed'`))?.code).toBe('42501');
     expect((await set(accountant.id, `status = 'succeeded'`))?.code).toBe('42501');
     expect((await set(accountant.id, `status = 'dismissed', detail = '{}'`))?.code).toBe('42501');
     expect((await set(accountant.id, `status = 'dismissed', detail = detail || '{"fees": 9}'`))?.code).toBe('42501');
-    expect((await accountant.c.post(`${a.base}/payments/review/${held}/dismiss`, { reason: 'provider_says_not_paid' })).status).toBe(200);
+    expect((await accountant.c.post(`${a.base}/payments/review/${held}/dismiss`, { reason: 'test_payment' })).status).toBe(200);
     expect((await set(accountant.id, `status = 'resolved'`))?.code).toBe('42501');
     await byHand([p]);
   });
@@ -211,6 +211,28 @@ describe('H2: a payout recorded by hand needs a second person', () => {
     expect((await approve(partner.c, mine.body.id)).body).toMatchObject({ state: 'booked', soleSigner: false });
     // The partner leaves: from here on the owner is the only one who could.
     await kit.pg.query(`update memberships set status = 'removed' where company_id = $1 and user_id = $2`, [a.companyId, partner.id]);
+  });
+
+  it('recording is an action of its own: it brings no sight of bank statements, and keeping the bank side doesn’t bring it', async () => {
+    expect((await a.c.post(`${a.base}/roles`, { name: 'Payout clerk', grants: ['payouts:create'] })).body.error.message).toMatch(/money received/);
+    for (const [name, grants] of [['Payout clerk', ['payouts:create', 'payments:view']], ['Bank keeper', ['banking:view', 'banking:edit', 'statements:view', 'payments:view']]] as const) {
+      expect((await a.c.post(`${a.base}/roles`, { name, grants })).status).toBe(201);
+    }
+    const clerk = await member(kit, a.companyId, 'clerk@review.example', 'Payout clerk');
+    const keeper = await member(kit, a.companyId, 'keeper@review.example', 'Bank keeper');
+    const p = await paid(a, 5_000, 87);
+    expect((await record(keeper.c, [p])).status).toBe(403);
+    expect((await keeper.c.get(`${a.base}/payouts`)).body).toMatchObject({ canRecord: false, accounts: [] });
+    const r = await record(clerk.c, [p]);
+    expect([r.status, JSON.stringify(r.body)]).toEqual([201, expect.any(String)]);
+    expect((await clerk.c.get(`${a.base}/statements`)).status).toBe(403);
+    // The same by SQL: a copy of it, in each one's own name.
+    const copy = (who: string) => sql(who, `insert into provider_settlements (company_id, origin, state, settled_on, gross_minor, fees_minor, deductions_minor, net_minor, payout_account_id, reference, payments, request_key, created_by)
+      select company_id, 'hand', 'waiting', settled_on, gross_minor, fees_minor, 0, net_minor, payout_account_id, 'COPY1', payments, gen_random_uuid(), $2 from provider_settlements where id = $1`, [r.body.id, who]);
+    expect((await copy(keeper.id))?.message).toMatch(/recording Paystack payouts/);
+    expect((await copy(clerk.id))?.message ?? '').not.toMatch(/recording Paystack payouts/);
+    expect((await sql(keeper.id, `update provider_settlements set state = 'declined', decided_by = $2, decided_at = now() where id = $1`, [r.body.id, keeper.id]))?.code).toBe('42501');
+    expect((await clerk.c.post(`${a.base}/payouts/${r.body.id}/decline`, { note: 'Typed twice' })).status).toBe(200);
   });
 
   it('or is the registered owner alone while nobody else could, with a note, and marked so', async () => {

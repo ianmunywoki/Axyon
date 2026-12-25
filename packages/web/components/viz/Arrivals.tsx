@@ -21,7 +21,7 @@ import '@/app/viz-money.css';
 
 type Read = { title: React.ReactNode; detail?: React.ReactNode; action?: ReadoutAction | null };
 
-const kes = (c: number) => `KES ${wholeKes(c)}`;
+const kes = (c: number) => `KES\u00a0${wholeKes(c)}`;
 const TOP = 18;
 const PLOT = 176;
 const H = TOP + PLOT + 24;

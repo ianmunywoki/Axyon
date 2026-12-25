@@ -40,6 +40,11 @@ export async function whatTheDatabaseSays(pg: PGlite) {
       seen.add('*');
       for (const [name, body] of fns) if (/^journal_(reversal_)?rule_/.test(name)) out += `\n${reached(body, seen)}`;
     }
+    // And the currency guard its own (journal_fx_rule_<source type>, 0059), the same way.
+    if (/journal_fx_rule_%s/.test(out) && !seen.has('fx')) {
+      seen.add('fx');
+      for (const [name, body] of fns) if (/^journal_fx_rule_/.test(name)) out += `\n${reached(body, seen)}`;
+    }
     return out;
   };
   const asks = (src: string, args: string[] = []): string[] => {

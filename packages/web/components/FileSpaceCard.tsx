@@ -2,6 +2,7 @@
 
 import { CircleCheck } from 'lucide-react';
 import { useState } from 'react';
+import { BACKUP_WORDS } from '@/lib/documents';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ErrorNote } from '@/components/ErrorNote';
 import { api, ApiError } from '@/lib/api';
@@ -118,7 +119,7 @@ export function FileSpaceCard({ companyId }: { companyId: string }) {
       {asking && (
         <ConfirmDialog
           title="Free this space?"
-          body="Removed files, and files nobody posted within a day, are deleted for good. Who added and removed each one stays in the record. This can’t be undone."
+          body={<>Removed files, and files nobody posted within a day, are deleted. Who added and removed each one stays in the record. This can’t be undone. {BACKUP_WORDS}</>}
           confirm={`Free ${size(data.canFree)}`}
           danger
           onConfirm={free}

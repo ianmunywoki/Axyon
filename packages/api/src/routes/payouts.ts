@@ -8,7 +8,7 @@ type InCompany = <T>(req: FastifyRequest, fn: (sql: Sql, actor: Actor) => Promis
 
 /**
  * Paystack's payouts (Gate 2, part G2-04): what Paystack holds, what it has paid out, and disputes, for
- * people who see money in; recording a payout by hand, for people who keep the bank side of the books,
+ * people who see money in; recording a payout by hand (payouts:create),
  * and approving it or deciding about one that waits, for someone else (banking:approve); and where Paystack pays out, for the company's owner. None of these ever calls Paystack.
  */
 export function registerPayoutRoutes(app: FastifyInstance, deps: Deps, inCompany: InCompany): void {

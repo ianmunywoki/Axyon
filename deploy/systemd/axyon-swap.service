@@ -1,0 +1,23 @@
+# Encrypted swap for the Axyon server (docs/DEPLOY.md, step 2: how to install it, why, and how to check it).
+#
+# What Linux moves out of memory can hold keys and passwords. The key made here is random, new at each
+# start and only ever in memory, so whatever was written to /swapfile can't be read after a restart,
+# from a snapshot, or from a disk that is handed back. Nothing in swap is needed again after a restart.
+[Unit]
+Description=Axyon encrypted swap (a new random key at each start)
+RequiresMountsFor=/swapfile
+After=local-fs.target
+Before=docker.service
+ConditionPathExists=/swapfile
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 --key-file /dev/urandom /swapfile axyon-swap
+ExecStart=/usr/sbin/mkswap /dev/mapper/axyon-swap
+ExecStart=/usr/sbin/swapon /dev/mapper/axyon-swap
+ExecStop=/usr/sbin/swapoff /dev/mapper/axyon-swap
+ExecStop=/usr/sbin/cryptsetup close axyon-swap
+
+[Install]
+WantedBy=multi-user.target

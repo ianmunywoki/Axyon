@@ -477,6 +477,8 @@ export interface TrialBalanceRow {
   unadjusted: number;
   compare: number | null;
   review: { by: string; at: string; note: string | null; stale: boolean } | null;
+  /** A dollar account's own money, beside its KES. */
+  foreign?: { currency: string; amount: number };
 }
 
 export interface ReportNote {
@@ -511,6 +513,8 @@ export interface AccountTransactions {
   closing: number;
   transactions: {
     entryId: string; seq: number; date: string; memo: string; entryMemo: string; source: string; adjusting: boolean;
+    /** Why the entry's dollars are not at the day's rate. */
+    valueReason?: string;
     invoice: { id: string; number: string } | null; client: { code: string; name: string } | null; division: string | null;
     debit: number; credit: number; balance: number;
   }[];
@@ -521,7 +525,13 @@ export interface JournalRequest {
   id: string;
   date: string;
   memo: string;
-  lines: { account: string; name: string; debit?: number; credit?: number; dimensions?: { division?: string } }[];
+  lines: { account: string; name: string; debit?: number; credit?: number; dimensions?: { division?: string }; foreign?: { currency: string; amount: number } }[];
+  /** For one waiting with dollars in it: the day's rate, to read beside the rate its lines imply. */
+  dayRate?: { date: string; rate: string } | null;
+  /** The reader entered the rate it uses: someone else approves it ('no'), or the owner with a note while nobody else can. */
+  rateApproval?: 'no' | 'note';
+  /** Approved by the owner alone, who had also entered its rate. */
+  oneSigner?: boolean;
   total: number;
   reason: 'control_account' | 'over_limit';
   status: 'pending' | 'approved' | 'rejected';
@@ -533,6 +543,9 @@ export interface JournalRequest {
   canDecide: boolean;
 }
 
+/** Untraced money one way, with the entries behind it (the first 200). */
+export interface UntracedSide { amount: number; compare: number | null; count: number; entries: { date: string; memo: string; source: string; amount: number }[] }
+
 export interface ProfitAndLoss {
   from: string;
   to: string;
@@ -540,6 +553,14 @@ export interface ProfitAndLoss {
   division: string | null;
   compare: { from: string; to: string } | null;
   sections: { key: string; label: string; accounts: { code: string; name: string; amount: number; compare: number | null }[]; total: number; compareTotal: number | null }[];
+  /** Cash basis only: what is kept out of the result. For the whole company, whatever division is chosen. */
+  cash: {
+    moneyIn: number;
+    /** Money that can't be traced to an income or a cost. `large`: over 1% of the money that came in. */
+    untraced: { in: UntracedSide; out: UntracedSide; large: boolean } | null;
+    /** A company that has held stock: the result has no cost of goods in it, so it isn't a profit. */
+    goods: { costOfGoodsSold: number; paidForStock: number; comparePaid: number | null } | null;
+  } | null;
   totals: { revenue: number; grossProfit: number; operatingProfit: number; profitBeforeTax: number; profitAfterTax: number };
   compareTotals: ProfitAndLoss['totals'] | null;
   byDivision: { key: string; revenue: number; directCost: number; margin: number }[];
@@ -629,12 +650,15 @@ export interface Attention {
     | 'quotes_accepted' | 'pay_run_waiting' | 'claims_waiting' | 'claims_to_pay' | 'petty_cash_waiting' | 'leave_waiting' | 'journals_waiting'
     | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
     | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
-    | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready'
+    | 'asset_renewals' | 'asset_disposals_waiting' | 'depreciation_ready' | 'requests_late'
     | 'settlement_held' | 'payment_disputed' | 'payouts_to_approve' | 'payout_unseen'
     | 'money_in_waiting_approval' | 'money_parked';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
+  /** requests_late: whether these are the person's own, and the one longest past its target. */
+  mine?: boolean;
+  request?: { id: string; number: string };
   /** Not sent for crm_followups. */
   amount: number;
   dueDate?: string;
@@ -867,6 +891,8 @@ export interface RoleRecord {
 export interface RolesData {
   roles: RoleRecord[];
   editable: Record<string, string[]>;
+  /** A grant that opens nothing without another, from a different area. */
+  grantNeeds: Record<string, string>;
   conflictRules: (RoleConflict & { needs: string[] })[];
   lastReview: { at: string; by: string } | null;
   reviewEveryDays: number;
@@ -893,7 +919,7 @@ export interface BalanceSheetData {
   totals: { assets: number; liabilities: number; equity: number };
   balanced: boolean;
 }
-export interface BsGroup { line: string; total: number; accounts: { code: string; name: string; amount: number }[] }
+export interface BsGroup { line: string; total: number; accounts: { code: string; name: string; amount: number; foreign?: { currency: string; amount: number } }[] }
 
 export interface VatSummaryData {
   from: string;

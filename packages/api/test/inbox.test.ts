@@ -56,7 +56,11 @@ describe('what a waiting payment was for', () => {
     expect(await one(`select a.confirmed_by, r.created_by, r.reference, r.channel, p.status, p.receipt_id = r.id as linked from arrivals a join receipts r on r.arrival_id = a.id join payment_attempts p on p.id = a.attempt_id where a.id = $1`, [h.arrival]))
       .toEqual({ confirmed_by: acc.id, created_by: acc.id, reference: h.reference, channel: 'mpesa', status: 'resolved', linked: true });
     expect(await status(inv.id)).toBe('paid');
-    expect((await co.c.get(`${co.base}/arrivals/${h.arrival}`)).body.timeline.map((t: { kind: string }) => t.kind)).toEqual(['arrived', 'confirmed']);
+    // Its own timeline, with the details written down for each kind of line and nothing else.
+    expect((await co.c.get(`${co.base}/arrivals/${h.arrival}`)).body.timeline).toEqual([
+      expect.objectContaining({ kind: 'arrived', by: null, detail: { amount: 116_000, channel: 'mpesa', case: 'amount_differs' } }),
+      expect.objectContaining({ kind: 'confirmed', by: expect.any(String), detail: { amount: 116_000, channel: 'mpesa', invoices: [inv.number], credit: 0 } }),
+    ]);
     expect((await confirm(acc.c, co.base, h.arrival, { outcome: 'invoices', invoiceIds: [inv.id] })).plan.body.error.code).toBe('ALREADY_DECIDED');
   });
 

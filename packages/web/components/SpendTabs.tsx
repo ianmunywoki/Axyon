@@ -1,10 +1,10 @@
 'use client';
 
 import { ClipboardList, Coins, ReceiptText, Store } from 'lucide-react';
-import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { canOpen } from '@/lib/access';
 import { useCompany } from './Shell';
+import { SectionTabs } from './SectionTabs';
 
 /** Bills, the suppliers who send them, and petty cash: everything going out. */
 export function SpendTabs({ companyId }: { companyId: string }) {
@@ -17,16 +17,5 @@ export function SpendTabs({ companyId }: { companyId: string }) {
     { href: `${base}/suppliers`, label: 'Suppliers', icon: Store, on: path.startsWith(`${base}/suppliers`), show: canOpen('suppliers', can) },
     { href: `${base}/petty-cash`, label: 'Petty cash', icon: Coins, on: path.startsWith(`${base}/petty-cash`), show: canOpen('pettyCash', can) },
   ].filter((t) => t.show);
-  return (
-    <nav className="sales-tabs" aria-label="Spend" style={{ '--tab-vt': 'tab-spend' } as React.CSSProperties}>
-      {tabs.map((t) => {
-        const Icon = t.icon;
-        return (
-          <Link key={t.href} href={t.href} aria-current={t.on ? 'page' : undefined}>
-            <Icon size={15} strokeWidth={1.7} aria-hidden /> {t.label}
-          </Link>
-        );
-      })}
-    </nav>
-  );
+  return <SectionTabs name="Spend" tabs={tabs} />;
 }

@@ -5,14 +5,14 @@ import { endSession, endsSession } from './session';
 
 /**
  * Files on tasks and their comments, on projects, on leads, deals and their notes, and on clients,
- * invoices, quotes, bills and suppliers, and on requests and their messages. Pictures are
+ * invoices, quotes, bills and suppliers, on requests and their messages, and in the library. Pictures are
  * redrawn here in the browser before upload, as the other picture uploads are: only plain pixels reach
  * the server, without the photo's location or anything hidden in the file. The server decides what
  * every file is from its bytes; the checks here only give a quicker, friendlier answer.
  */
 
 export type FileKind = 'image' | 'pdf' | 'word' | 'excel' | 'powerpoint' | 'csv' | 'text' | 'email';
-export type ParentType = 'project' | 'task' | 'lead' | 'deal' | 'client' | 'invoice' | 'quote' | 'bill' | 'supplier' | 'ticket' | 'ticket_message';
+export type ParentType = 'project' | 'task' | 'lead' | 'deal' | 'client' | 'invoice' | 'quote' | 'bill' | 'supplier' | 'ticket' | 'ticket_message' | 'library';
 
 export type From =
   | { type: 'comment'; id: string; taskId: string; label: string | null; detail: string | null }
@@ -22,6 +22,7 @@ export type From =
   | { type: 'lead'; id: string; label: string | null }
   | { type: 'ticket'; id: string; label: string | null }
   | { type: 'ticket_message'; id: string; ticketId: string | null; label: string | null; staffOnly: boolean }
+  | { type: 'library'; id: null; label: null }
   | { type: 'project' | 'client' | 'invoice' | 'quote' | 'bill' | 'supplier'; id: string; label: string | null };
 
 export interface Attachment {
@@ -39,13 +40,53 @@ export interface Attachment {
   addedAt: string;
   from: From;
   canRemove: boolean;
+  /** Take this version back (24 hours), or take it out as a mistake (the owner): its contents go for good. */
+  canTakeBack: boolean;
+  canErase: boolean;
+  /** Which version this is (the newest, in a list), and how many there are. */
+  version: number;
+  versions: number;
+  folderId: string | null;
+  keep: Keep;
+  direct: boolean;
+  canMove: boolean;
+  canSeeOpens: boolean;
+}
+
+export type KeepKind = 'contract' | 'signed' | 'tax_record' | 'hr' | 'general';
+/** What a file is kept as, until when, and whether it must stay for now. */
+export interface Keep { kind: KeepKind; until: string | null; hold: boolean; kept: boolean }
+export interface FileFolder { id: string; name: string; parentId: string | null; canEdit: boolean }
+
+/** A file added by mistake and taken out: what stays of it. */
+export interface Erased {
+  id: string;
+  how: 'taken_back' | 'mistake';
+  /** Null where the name had to go too. */
+  name: string | null;
+  size: number;
+  sha256: string;
+  version: number;
+  keptAs: KeepKind;
+  reason: string | null;
+  /** Who had the name removed, when and why. */
+  nameRemoved: { by: string; at: string; reason: string } | null;
+  addedBy: string;
+  addedAt: string;
+  removedBy: string;
+  removedAt: string;
 }
 
 export interface AttachmentList {
   files: Attachment[];
+  erased: Erased[];
   /** Your own files waiting for a comment or note on this record. */
   drafts: Attachment[];
   canAdd: boolean;
+  folders: FileFolder[];
+  canAddFolder: boolean;
+  /** On invoices and bills: how many years a file added here must stay. */
+  keptYears: number | null;
   maxBytes: number;
   maxPerPost: number;
 }
@@ -105,6 +146,7 @@ export function fromText(f: From): string {
     case 'quote': return f.label ? `Quote ${f.label}` : 'The quote';
     case 'bill': return f.label ? `Bill ${f.label}` : 'The bill';
     case 'supplier': return f.label ?? 'The supplier';
+    case 'library': return 'Library';
     case 'ticket': return f.label ? `Request ${f.label}` : 'The request';
     case 'ticket_message': return `${f.staffOnly ? 'Staff note on' : 'Message on'} ${f.label ?? 'a request'}`;
   }
@@ -124,6 +166,7 @@ export function fromHref(companyId: string, f: From): string | null {
     case 'quote': return `${c}/quotes/${f.id}`;
     case 'bill': return `${c}/spend/bills/${f.id}`;
     case 'supplier': return `${c}/spend/suppliers/${f.id}`;
+    case 'library': return `${c}/documents/library`;
     case 'ticket': return `${c}/help-desk/${f.id}`;
     case 'ticket_message': return f.ticketId ? `${c}/help-desk/${f.ticketId}#message-${f.id}` : null;
   }
@@ -242,19 +285,22 @@ function base64(blob: Blob): Promise<string> {
 
 // ------------------------------------------------------------- upload
 
+/** Where a file goes: a record, or the library (whose id is empty); in one of its folders, or as a new version of a file there. */
+export interface UploadTarget { on: ParentType; id: string; draft?: boolean; folderId?: string | null; versionOf?: string }
 export interface UploadHandle { done: Promise<Attachment>; abort: () => void }
 
 /**
  * Send one prepared file, reporting progress (0 to 1). Only the name and the bytes are sent: no type,
  * as the server reads that from the bytes.
  */
-export function uploadFile(companyId: string, target: { on: ParentType; id: string; draft?: boolean }, file: { blob: Blob; name: string }, onProgress: (share: number) => void): UploadHandle {
+export function uploadFile(companyId: string, target: UploadTarget, file: { blob: Blob; name: string }, onProgress: (share: number) => void): UploadHandle {
   const xhr = new XMLHttpRequest();
   let aborted = false;
   const done = (async () => {
     const data = await base64(file.blob);
     if (aborted) throw new ApiError(0, 'ABORTED', 'Stopped.');
-    const body = JSON.stringify({ on: target.on, id: target.id, name: file.name, data, ...(target.draft ? { draft: true } : {}) });
+    const body = JSON.stringify({ on: target.on, id: target.id, name: file.name, data, ...(target.draft ? { draft: true } : {}),
+      ...(target.folderId ? { folderId: target.folderId } : {}), ...(target.versionOf ? { versionOf: target.versionOf } : {}) });
     return new Promise<Attachment>((resolve, reject) => {
       xhr.open('POST', `/v1/companies/${companyId}/attachments`);
       xhr.setRequestHeader('content-type', 'application/json');

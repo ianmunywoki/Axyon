@@ -19,9 +19,12 @@ export const metadata: Metadata = {
 
 /** Light, dark or automatic (follow the device). Read on the server so the page never flashes the wrong colours. */
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const theme = (await cookies()).get('axyon_theme')?.value;
+  const jar = await cookies();
+  const theme = jar.get('axyon_theme')?.value;
+  // The picture behind sign-in was paused on this device: sent still, so it never starts to move (app/auth-motion.css).
+  const still = jar.get('axyon_motion')?.value === 'still';
   return (
-    <html lang="en-KE" {...(theme === 'light' || theme === 'dark' ? { 'data-theme': theme } : {})}>
+    <html lang="en-KE" {...(theme === 'light' || theme === 'dark' ? { 'data-theme': theme } : {})} {...(still ? { 'data-motion': 'still' } : {})}>
       <body>{children}</body>
     </html>
   );

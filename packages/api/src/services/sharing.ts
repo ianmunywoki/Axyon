@@ -6,7 +6,7 @@ import { newToken, tokenHash } from '../security/crypto.js';
 import { audit, lockCompany } from './books.js';
 import { addEvent, type DocType } from './documents.js';
 import { assertCan, type Actor } from './permissions.js';
-import { readableShade } from './settings.js';
+import { defaultDocumentLook, readableShade } from './settings.js';
 import { isUuid } from './validate.js';
 
 // Sharing a document with the client: an unguessable link (32 random bytes) that opens the
@@ -107,12 +107,10 @@ export async function publicDocument(sql: Sql, token: string, countView: boolean
   const doc = rows[0]?.doc;
   if (!doc) throw notFound('Document');
   // The client's view uses the company's colours, with the button colour made readable as in the app.
-  const look = doc.look as { primaryColor: string; secondaryColor: string; actionSource: string } | undefined;
-  if (look) {
-    const base = look.actionSource === 'primary' ? look.primaryColor : look.secondaryColor;
-    (look as Record<string, unknown>).actionColor = readableShade(base);
-  }
-  return doc;
+  // A company that has not saved a look yet has Axyon's starting one, here as in the app.
+  const look = (doc.look ?? defaultDocumentLook()) as { primaryColor: string; secondaryColor: string; inkColor: string; actionSource: string };
+  const base = look.actionSource === 'primary' ? look.primaryColor : look.actionSource === 'ink' ? look.inkColor : look.secondaryColor;
+  return { ...doc, look: { ...look, actionColor: readableShade(base) } };
 }
 
 export async function publicImage(sql: Sql, token: string, kind: string): Promise<{ type: string; data: Buffer }> {

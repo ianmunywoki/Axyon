@@ -5,6 +5,8 @@ import type { Deps } from '../deps.js';
 import { NOT_BROUGHT_FORWARD } from './books.js';
 import type { Actor } from './permissions.js';
 import { crmFollowUpsDue } from './crm.js';
+import { lateRequests } from './desk-plans.js';
+import { recentEvents } from './events.js';
 import { rolesReviewDue } from './roles.js';
 import { limitChangesWaiting } from './limits.js';
 import { etimsAttention } from './etims.js';
@@ -188,7 +190,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     }
 
     // Cash ahead: today's balance plus invoices as they fall due. Overdue invoices are left out
-    // until paid; bills and payroll join once Axyon records them.
+    // until paid. Pay runs, payroll taxes and VAT are left out, and the page says so.
     const inflows = new Map<string, number>();
     for (const i of receivables?.invoices ?? []) if (i.daysToDue >= 0 && i.daysToDue <= 30) inflows.set(i.dueDate, (inflows.get(i.dueDate) ?? 0) + i.outstanding);
     // Bills going out on their due dates (overdue ones today), net of the withholding tax kept back.
@@ -253,16 +255,15 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
     divisions = { month: thisMonth.slice(0, 7), total: divRows.reduce((t, r) => t + r.amount, 0), rows: divRows };
   }
 
-  const { rows: events } = await sql.query<{ type: string; payload: Record<string, unknown>; occurred_at: Date; subject_id: string }>(
-    `select type, payload, occurred_at, subject_id from activity_events order by occurred_at desc limit 8`,
-  );
-  const recent = events
-    .filter((e) => (e.type.startsWith('invoice.') || e.type.startsWith('payment.') ? canInvoices : true))
-    .map((e) => ({ type: e.type, at: new Date(e.occurred_at).toISOString(), subjectId: e.subject_id, ...e.payload }));
+  // Only news of areas this person may view, with only what the page draws (events.ts).
+  const recent = await recentEvents(sql, actor);
 
   // Follow-ups on leads and deals due today or earlier, for the person they belong to.
   const followUps = await crmFollowUpsDue(sql, actor, today);
   if (followUps) attention.push(followUps);
+  // Help desk requests past their target: all of them for whoever runs the desk, else one's own.
+  const late = await lateRequests(sql, actor);
+  if (late) attention.push(late);
 
   const setup = {
     logo: company.has_logo,
@@ -327,7 +328,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
  * late or unexplained, then your own late work, then what waits for your decision, then what is coming.
  */
 export const ATTENTION_ORDER = [
-  'arrivals_to_confirm', 'payment_disputed', 'overdue', 'bills_due', 'my_tasks', 'crm_followups',
+  'payment_disputed', 'arrivals_to_confirm', 'overdue', 'bills_due', 'requests_late', 'my_tasks', 'crm_followups',
   'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting',
   'orders_to_approve', 'bills_to_match', 'stock_counts_waiting', 'money_in_waiting_approval', 'payouts_to_approve', 'settlement_held', 'payout_unseen', 'money_parked',
   'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'depreciation_ready', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',

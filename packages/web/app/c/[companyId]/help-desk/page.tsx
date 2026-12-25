@@ -5,25 +5,28 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useMemo, useRef, useState } from 'react';
 import '@/app/help-desk.css';
+import { DeskTabs } from '@/components/DeskTabs';
 import { ErrorNote } from '@/components/ErrorNote';
 import { Chip } from '@/components/ProjectTabs';
 import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import { ClockLine, REQUEST_PICKS } from '@/components/viz/ClockLine';
 import { PickChip } from '@/components/viz/VizFrame';
-import { ageWords, PRIORITIES, PRIORITY_WORDS, STATUS_WORDS, STATUSES, summary, type RequestList, type RequestSummary } from '@/lib/desk';
+import { ageWords, missedWords, PRIORITIES, PRIORITY_WORDS, STATUS_WORDS, STATUSES, summary, timingShort, timingWords, type RequestList, type RequestSummary } from '@/lib/desk';
 import { useLinked } from '@/lib/linked';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
 import { usePickFilter } from '@/lib/viz/pick';
 
-const COLUMNS: Record<'request' | 'client' | 'priority' | 'status' | 'assignee' | 'opened', Column<RequestSummary>> = {
+const COLUMNS: Record<'request' | 'client' | 'priority' | 'status' | 'assignee' | 'opened' | 'target', Column<RequestSummary>> = {
   request: { value: (r) => r.number },
   client: { value: (r) => r.client?.name },
   priority: { value: (r) => PRIORITIES.indexOf(r.priority) },
   status: { value: (r) => STATUSES.indexOf(r.status) },
   assignee: { value: (r) => r.assignee?.name },
   opened: { value: (r) => r.openedAt, first: 'desc' },
+  // Nearest its target first; those whose clock stands still after them; the closed by whether they missed.
+  target: { value: (r) => (r.timing ? (r.timing.paused ? 1e9 : r.timing.left) : Number(!r.missed.firstReply) + Number(!r.missed.resolution)) },
 };
 
 /** Clients' requests: every one for people who see the help desk, one's own for everyone else. */
@@ -47,7 +50,7 @@ export default function HelpDeskPage() {
     kinds: REQUEST_PICKS, rows: filtered, matches: (p, r) => r.id === p.id,
     label: (p) => { const r = all?.find((x) => x.id === p.id); return r ? `${r.number} · ${r.subject}` : null; },
   });
-  const { sorted, sort, toggle } = useSort('requests', rows, COLUMNS, { key: 'opened', dir: 'desc' });
+  const { sorted, sort, toggle } = useSort('requests', rows, COLUMNS, { key: 'target', dir: 'asc' });
   const body = useRef<HTMLTableSectionElement>(null);
   useRowMotion(body, sorted.map((r) => r.id).join());
   const href = (id: string) => `/c/${companyId}/help-desk/${id}`;
@@ -70,6 +73,7 @@ export default function HelpDeskPage() {
   }
   return (
     <main className="page">
+      <DeskTabs companyId={companyId} />
       <div className="row-between">
         <h1 className="title">{seesAll ? 'Help desk' : 'My requests'}</h1>
         {can('desk:create') && <Link className="btn btn-primary" href={`/c/${companyId}/help-desk/new`}><Plus size={18} aria-hidden /> New request</Link>}
@@ -97,7 +101,7 @@ export default function HelpDeskPage() {
         )}
       </div>
 
-      {show === 'open' && filtered && <ClockLine requests={filtered} now={now} linked={linked} onPick={linked.setPick} hrefOf={href} />}
+      {show === 'open' && filtered && <ClockLine requests={filtered} linked={linked} onPick={linked.setPick} hrefOf={href} />}
       <PickChip pick={pick} label={chipLabel} onClear={() => linked.setPick(null)} />
 
       {data && sorted.length === 0 ? (
@@ -118,6 +122,7 @@ export default function HelpDeskPage() {
                 <SortTh k="status" sort={sort} onSort={toggle}>Status</SortTh>
                 <SortTh k="assignee" sort={sort} onSort={toggle}>Assigned to</SortTh>
                 <SortTh k="opened" sort={sort} onSort={toggle}>Opened</SortTh>
+                <SortTh k="target" sort={sort} onSort={toggle}>Target</SortTh>
               </tr>
             </thead>
             <tbody ref={body}>
@@ -125,12 +130,13 @@ export default function HelpDeskPage() {
                 <tr key={r.id} data-key={r.id} data-hot={linked.hover === r.id || undefined} style={{ cursor: 'pointer' }}
                   onPointerEnter={(e) => { if (e.pointerType !== 'touch') linked.setHover(r.id); }} onPointerLeave={() => linked.setHover(null)}
                   onClick={(e) => { if (!(e.target as HTMLElement).closest('a')) router.push(href(r.id)); }}>
-                  <td><span className="desk-subject"><Link href={href(r.id)} onFocus={() => linked.setHover(r.id)} onBlur={() => linked.setHover(null)}>{r.subject}</Link><span className="code small">{r.number}{r.category ? ` · ${r.category}` : ''}</span></span></td>
+                  <td><span className="desk-subject"><Link href={href(r.id)} onFocus={() => linked.setHover(r.id)} onBlur={() => linked.setHover(null)}>{r.subject}</Link><span className="code small">{r.number}{r.category ? ` · ${r.category}` : ''}</span>{r.timing && <span className={`desk-narrow${r.timing.late ? ' desk-late' : ' muted'}`}>{timingShort(r.timing)}</span>}</span></td>
                   <td className="desk-client">{r.client?.name ?? <span className="muted">None</span>}{r.contact?.name && r.contact.name !== r.client?.name && <span className="small muted" style={{ display: 'block' }}>{r.contact.name}</span>}</td>
                   <td>{PRIORITY_WORDS[r.priority]}</td>
                   <td><Chip key={r.status} {...STATUS_WORDS[r.status]} /></td>
                   <td>{r.assignee?.name ?? <span className="muted">Nobody yet</span>}</td>
                   <td className="desk-age" title={new Date(r.openedAt).toLocaleString('en-GB')}>{ageWords(r.openedAt, now)}</td>
+                  <td className="desk-age" title={r.timing ? timingWords(r.timing) : undefined}>{r.timing ? <span className={r.timing.late ? 'desk-late' : r.timing.paused ? 'muted' : undefined}>{timingShort(r.timing)}</span> : missedWords(r.missed)}</td>
                 </tr>
               ))}
             </tbody>

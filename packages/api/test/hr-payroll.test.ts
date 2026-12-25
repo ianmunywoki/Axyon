@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
-import { calculatePay, kes, payrollRulesFor } from '@axyon/ledger';
+import { calculatePay, csvText, kes, payrollRulesFor } from '@axyon/ledger';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, SESSION_COOKIE } from '../src/app.js';
@@ -11,7 +11,7 @@ import { RETURNS_PER_MINUTE } from '../src/routes/people.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
-import { csvCell, workOutLine } from '../src/services/payroll.js';
+import { workOutLine } from '../src/services/payroll.js';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
 
 // People (employees, leave, self-service) and Kenyan payroll (pay runs, approval, payments, payslips, returns).
@@ -882,6 +882,39 @@ describe('people and payroll', () => {
       expect(log.rows.map((r) => r.detail.kind)).toEqual(['paye', 'shif', 'nssf']);
     });
 
+    it('writes the return files byte for byte as they were before the one CSV helper', async () => {
+      // Taken from main's own code (e153a6e): no byte-order mark, and quotes only where a cell needs them.
+      // Change these only once a real portal has taken the new form.
+      const was: Record<string, string[]> = {
+        paye: [
+          'PIN of Employee,Name of Employee,Residential Status,Type of Employee,Person with Disability,Exemption Certificate Number,Total Cash Pay,Value of Car Benefit,Meals,Non-Cash Benefits,Value of Housing,Other Benefits,SHIF,NSSF and Pension Contributions,Post Retirement Medical Fund,Mortgage Interest,Affordable Housing Levy,Exemption for Persons with Disability,Taxable Pay,Tax Payable,Personal Relief,Insurance Relief,PAYE Tax (Self Assessed)',
+          ',Hana HR,Resident,Primary Employee,No,,100000.00,0.00,0.00,0.00,0.00,0.00,2750.00,6000.00,0.00,0.00,1500.00,0.00,89750.00,21708.35,2400.00,0.00,19308.35',
+          'A098765432B,Otieno Odhiambo,Resident,Primary Employee,No,,120000.00,0.00,0.00,0.00,0.00,0.00,3300.00,6480.00,0.00,0.00,1800.00,0.00,108420.00,27309.35,2400.00,0.00,24909.35',
+          'A012345678Z,Wanjiru Kamau,Resident,Primary Employee,No,,50000.00,0.00,0.00,0.00,0.00,0.00,1375.00,3000.00,0.00,0.00,750.00,0.00,44875.00,8245.85,2400.00,0.00,5845.85',
+        ],
+        shif: [
+          'Payroll Number,ID Number,Name of Employee,SHIF Number,KRA PIN,Gross Pay,SHIF Contribution,Period',
+          'EMP-0004,,Hana HR,,,100000.00,2750.00,2026-12',
+          'EMP-0002,,Otieno Odhiambo,,A098765432B,120000.00,3300.00,2026-12',
+          'EMP-0001,28123456,Wanjiru Kamau,CR0012345,A012345678Z,50000.00,1375.00,2026-12',
+        ],
+        nssf: [
+          'Payroll Number,Name of Employee,ID Number,KRA PIN,NSSF Number,Gross Pay,Employee Tier I,Employee Tier II,Employer Tier I,Employer Tier II,Total Contribution,Period',
+          'EMP-0004,Hana HR,,,,100000.00,540.00,5460.00,540.00,5460.00,12000.00,2026-12',
+          'EMP-0002,Otieno Odhiambo,,A098765432B,,120000.00,540.00,5940.00,540.00,5940.00,12960.00,2026-12',
+          'EMP-0001,Wanjiru Kamau,28123456,A012345678Z,2001234567,50000.00,540.00,2460.00,540.00,2460.00,6000.00,2026-12',
+        ],
+        housing_levy: [
+          'Member Number (ID Number),Member Name,KRA PIN,Gross Salary,Basic Salary,Member Contribution - Housing Levy (A),Employer Contribution (B),Total Contribution (A+B) (Ksh)',
+          ',Hana HR,,100000.00,100000.00,1500.00,1500.00,3000.00',
+          ',Otieno Odhiambo,A098765432B,120000.00,120000.00,1800.00,1800.00,3600.00',
+          '28123456,Wanjiru Kamau,A012345678Z,50000.00,40000.00,750.00,750.00,1500.00',
+          'Sum of Total Contribution,,,,,,,8100.00',
+        ],
+      };
+      for (const [kind, lines] of Object.entries(was)) expect((await o.c.get(`${base}/payroll/runs/${run}/returns/${kind}`)).body.csv, kind).toBe(`${lines.join('\r\n')}\r\n`);
+    });
+
     it('limits how many files one person takes in a minute', async () => {
       // Someone not signed in is refused before the limit is counted, however often they try.
       for (let i = 0; i < RETURNS_PER_MINUTE + 2; i++) expect((await new Client().get(`${base}/payroll/runs/${run}/returns/nssf`)).status).toBe(401);
@@ -891,6 +924,7 @@ describe('people and payroll', () => {
     });
 
     it('never lets a name start a spreadsheet formula', () => {
+      const csvCell = (v: string | number | null) => csvText([[v]], { upload: true }).slice(0, -2);
       expect(csvCell('=HYPERLINK("http://x")')).toBe(`"'=HYPERLINK(""http://x"")"`);
       expect(csvCell('+254712')).toBe(`'+254712`);
       expect(csvCell('Wanjiru, K')).toBe('"Wanjiru, K"');

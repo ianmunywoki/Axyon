@@ -9,6 +9,7 @@
 
 .linked-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 18px 20px 16px;
   /* A new card settles into place once; no motion for people who asked for less (globals.css). */
@@ -35,10 +36,15 @@
   color: var(--ink);
   transition: background var(--t-fast, 120ms) var(--ease-out);
 }
+@media (max-width: 640px) {
+  /* The name keeps at least half the line; a status or an amount that no longer fits goes under it. */
+  .linked-row { flex-wrap: wrap; justify-content: flex-end; gap: 4px 10px; }
+  .linked-row > .linked-main { flex-basis: 55%; }
+}
 a.linked-row:hover { background: var(--surface); text-decoration: none; }
 a.linked-row:focus-visible { outline-offset: 0; }
 .linked-row-plain { cursor: default; }
-.linked-main { display: grid; flex: 1; min-width: 0; }
+.linked-main { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-width: 0; }
 .linked-name { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .linked-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .linked-right { font-size: 14px; white-space: nowrap; }
