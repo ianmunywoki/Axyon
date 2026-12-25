@@ -298,8 +298,11 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     }
     // The database (0044a, 0068): a statement line, its match, or an entry a line is matched to.
     if (pgCode(err) === 'P0036') {
-      const matched = (err as { constraint?: string }).constraint === 'entry_matched';
-      return reply.status(409).send({ error: matched
+      const which = (err as { constraint?: string }).constraint;
+      if (which === 'one_line_each') {
+        return reply.status(409).send({ error: { code: 'ANOTHER_LINE', message: 'That payment is matched to a statement line of its own, so this is another payment. Nothing was changed. If its match is wrong, end it first, under Statements.' } });
+      }
+      return reply.status(409).send({ error: which === 'entry_matched'
         ? { code: 'SEEN_AT_BANK', message: 'A bank statement line is matched to this, so it can’t be taken back. End the match first, under Statements. Nothing was changed.' }
         : { code: 'NOT_NOW', message: 'That can’t be done with this statement line any more. Nothing was changed. Look at it again.' } });
     }

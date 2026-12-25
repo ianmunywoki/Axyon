@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { lookOver, lookOverAll } from '../src/services/statement-payments.js';
 import { makeKit, type Client, type Kit, type member } from './gate2-kit.js';
-import { company, confirm, customRole, invoice, lineOn, team, type Co } from './inbox-kit.js';
+import { company, confirm, customRole, held, invoice, lineOn, team, type Co } from './inbox-kit.js';
 
 // Matching a statement's lines to the books by hand (G2-12), through the API: what is matched, what isn't,
 // what a match does not do, and money in that waits to be confirmed. Against plain SQL: matches-guards.test.ts.
@@ -166,6 +166,33 @@ describe('a match', () => {
     expect((await one<{ n: number }>(`select count(*)::int as n from arrival_evidence where arrival_id = $1 and kind = 'statement' and withdrawn_at is not null`, [paid])).n).toBe(1);
     expect((await back()).status).toBeLessThan(300);
     expect((await arrival(paid)).state).toBe('reversed');
+  });
+});
+
+describe('what the bank shows', () => {
+  it('is never said not to have come: a payment M-Pesa did not confirm, once a line is matched to it', async () => {
+    const inv = await invoice(co, 100_000);
+    const h = await held(kit, co, inv.id, { reason: 'paid but not confirmed in time', said: 22_200, paidOn: '2026-12-08' });
+    const mpesa = (await one<{ id: string }>(`select money_account_id as id from arrivals where id = $1`, [h.arrival])).id;
+    const m = await match([await line(mpesa, 22_200, '2026-12-08')], [{ arrivalId: h.arrival }]);
+    expect(m.done.status, JSON.stringify(m.done.body)).toBe(201);
+    const r = await co.c.post(`${co.base}/arrivals/${h.arrival}/set-aside`, { reason: 'provider_says_not_paid' });
+    expect([r.status, r.body.error?.code], JSON.stringify(r.body)).toEqual([409, 'SEEN_AT_BANK']);
+    expect((await arrival(h.arrival)).state).toBe('to_confirm');
+    await end(m.done.body.matchId);
+    expect((await co.c.post(`${co.base}/arrivals/${h.arrival}/set-aside`, { reason: 'provider_says_not_paid' })).status).toBe(200);
+  });
+
+  it('is one receipt for one line: a payment with a line of its own is not the double of another', async () => {
+    const inv = await invoice(co, 1_000_000);
+    const paid = await receive(main, inv, 33_300, '2026-12-05', 'RTGSDOUBLE');
+    const [l1, l2] = [await line(main, 33_300, '2026-12-05'), await line(main, 33_300, '2026-12-06')];
+    expect((await match([l1], [{ arrivalId: paid }])).done.status).toBe(201);
+    await lookOver(kit.deps, co.companyId, main);
+    const second = (await waits(l2))!;
+    const same = await confirm(confirmer.c, co.base, second, { outcome: 'same_payment', sameAs: paid });
+    expect([same.done.status, same.done.body.error?.code]).toEqual([409, 'NOT_THE_SAME']);
+    expect((await arrival(second)).state).toBe('to_confirm');
   });
 });
 

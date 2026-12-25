@@ -534,7 +534,7 @@ begin
   select count(*) into n from statement_match_moves m join arrivals f on f.id = m.arrival_id and f.company_id = m.company_id
    where m.company_id = a.company_id and m.live and coalesce(f.duplicate_of, f.id) = coalesce(a.duplicate_of, a.id);
   if n > 1 then
-    raise exception 'Axyon: one payment answers for one match, and its double shares it' using errcode = 'P0036';
+    raise exception 'Axyon: one payment answers for one match, and its double shares it' using errcode = 'P0036', constraint = 'one_line_each';
   end if;
   return null;
 end $$;

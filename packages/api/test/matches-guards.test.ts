@@ -141,6 +141,10 @@ describe('what a match adds up to', () => {
     const again = await line(2_000);
     expect((await tryIt({ lines: [again], entries: [e] }))?.code).toBe('23505');
     expect((await tryIt({ lines: [l], entries: [await entry(2_000)] }))?.code).toMatch(/23505|P0036/);
+    // Nor a line whose statement is withdrawn.
+    const gone = await lineOn(kit, co.companyId, bank, 2_500, D);
+    expect((await co.c.post(`${co.base}/statements/${gone.import}/withdraw`, { reason: 'The wrong file' })).status).toBe(200);
+    expect(await tryIt({ lines: [gone.line], entries: [await entry(2_500)] })).toMatchObject(no('P0036', 'matched already, or gone'));
     // One more side added to it later.
     const id = (await one<{ m: string }>(`select match_id as m from statement_match_lines where statement_line_id = $1`, [l])).m;
     expect(await as(matcher.id, (q) => q(`insert into statement_match_lines (match_id, company_id, money_account_id, statement_line_id) values ($1, $2, $3, $4)`, [id, co.companyId, bank, l2]))).toMatchObject(no('P0036', 'made whole'));
@@ -286,6 +290,15 @@ describe('a payment from a statement', () => {
       await q(`insert into arrival_decisions (company_id, arrival_id, kind, words, decided_by) values ($1, $2, 'reopened', 'Bring it back', $3)`, [co.companyId, w.arrival, co.userId]);
       await q(`update arrivals set state = 'to_confirm' where id = $1`, [w.arrival]);
     })).not.toBeNull();
+  });
+
+  it('shares its line with the payment it doubles: one receipt never answers for two lines', async () => {
+    const w = await waiting(9_300, '2026-12-06');
+    const paid = await typed(9_300, 'FORGEPAID4');
+    const double = `update arrivals set state = 'set_aside', set_aside_reason = 'duplicate_of', duplicate_of = $2, confirm_key = gen_random_uuid(), confirm_digest = decode(repeat('ab', 32), 'hex') where id = $1`;
+    expect(await as(co.userId, (q) => q(double, [w.arrival, paid]))).toBeNull();
+    const l = await line(9_300);
+    expect(await as(matcher.id, (q) => make(q, { by: matcher.id, lines: [l], arrivals: [paid] }))).toMatchObject(no('P0036', 'one payment answers for one match'));
   });
 
   it('keeps no word of the bank’s: neither its reason nor its reference can carry one', async () => {
