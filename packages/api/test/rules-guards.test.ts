@@ -199,6 +199,13 @@ describe('someone who sees only their own', () => {
   });
 });
 
+describe('handing a rule on', () => {
+  it('is refused in the statement that switches it on, so nobody finds a running rule in their name', async () => {
+    const id = await k.makeRule(k.accountant, {}, false);
+    expect(await app(k.accountant.id, `update automation_rules set status = 'on', author_id = $2 where id = $1`, [id, k.A.userId])).toMatchObject({ code: '42501' });
+  });
+});
+
 describe('whoever runs the server', () => {
   const doc = readFileSync(new URL('../../../docs/DEPLOY.md', import.meta.url), 'utf8');
   it('pauses every company with the statement of docs/DEPLOY.md, as the schema’s owner', async () => {
