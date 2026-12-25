@@ -176,6 +176,31 @@ export function openingAssetEntry(input: { id: string; date: string; name: strin
 }
 
 /**
+ * An asset with no bill: its cost against what paid for it. From the owners, against capital they
+ * introduced (3050); paid for straight away, off the money account it was paid from. Depreciation
+ * starts from nothing, in the month it was acquired.
+ */
+export function unbilledAssetEntry(input: {
+  id: string; date: string; name: string; cost: Minor; account: string; from: { kind: 'owner' } | { kind: 'paid'; account: string }; reference?: string | null; preparedBy: string; approvedBy?: string;
+}): EntryInput {
+  positive(input.cost, 'The cost');
+  const owner = input.from.kind === 'owner';
+  const credit = input.from.kind === 'owner' ? ACCOUNTS.capitalIntroduced : input.from.account;
+  if (credit === input.account) throw new LedgerError('INVALID_LINE', 'An asset is not paid for from its own account');
+  return {
+    date: input.date,
+    memo: `${owner ? 'Asset brought in by the owners' : 'Asset paid for'}: ${input.name}`.slice(0, 500),
+    lines: [
+      { account: input.account, debit: input.cost, memo: input.name.slice(0, 300) },
+      { account: credit, credit: input.cost, memo: (owner ? 'Brought in by the owners' : `Paid, no bill${input.reference ? ` · ${input.reference}` : ''}`).slice(0, 300) },
+    ],
+    source: { type: 'asset', id: input.id },
+    preparedBy: input.preparedBy,
+    ...(input.approvedBy ? { approvedBy: input.approvedBy } : {}),
+  };
+}
+
+/**
  * One month's depreciation over the register, as one journal on the month's last day: Dr each
  * expense account, Cr each accumulated depreciation account, added up by account. Null when there
  * is nothing to charge (the run is still recorded, with no journal).
