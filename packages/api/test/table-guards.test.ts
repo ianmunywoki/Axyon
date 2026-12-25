@@ -116,6 +116,8 @@ describe('the register', () => {
     const link = await body('guard_document_link');
     expect(await differs(link.replace(`interval '180 days'`, `interval '9000 days'`))).toHaveLength(1);
     expect(await differs((await body('app_can')).replace(`and rp.scope = 'all'`, ''))).toEqual(['app_can(text,text)']);
+    // A rule the currency guard calls by name (0059).
+    expect((await differs((await body('journal_fx_rule_reversal')).replace('begin', 'begin\n  return;'))).length).toBeGreaterThan(0);
     // Rows let go, and a trigger that looks the same.
     expect(await differs('alter table desk_counters disable row level security')).toEqual([expect.stringMatching(/^axyon_app desk_counters: .*ROWS OPEN$/)]);
     expect(await differs('alter table file_space_policy no force row level security')).toEqual([expect.stringMatching(/ROWS NOT FORCED$/)]);

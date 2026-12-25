@@ -564,7 +564,7 @@ export async function listPayouts(sql: Sql, deps: Deps, actor: Actor) {
     `select to_json(y.asked_at)#>>'{}' as asked, to_json(y.answered_at)#>>'{}' as answered, m.id as account_id, m.name as account
        from companies c left join settlement_syncs y on y.company_id = c.id left join payment_settings p on p.company_id = c.id
        left join money_accounts m on m.id = p.paystack_payout_account and m.company_id = p.company_id and m.archived_at is null`);
-  const { rows: accounts } = await sql.query<{ id: string; name: string }>(`select id, name from money_accounts where kind in ('bank', 'mpesa') and archived_at is null order by ledger_account`);
+  const { rows: accounts } = await sql.query<{ id: string; name: string }>(`select id, name from money_accounts where kind in ('bank', 'mpesa') and currency = 'KES' and archived_at is null order by ledger_account`);
   const asks = await connected(sql, deps);
   const lateBefore = workingDaysFrom(today, -LATE_AFTER);
   const approver = actor.can('banking', 'approve');

@@ -173,7 +173,7 @@ function StepRow({ step: s, m, busy, link, onSet, onClear }: {
   const [why, setWhy] = useState('');
   const [bank, setBank] = useState('');
   const [mpesa, setMpesa] = useState('');
-  const live = s.live as Record<string, number> & { accounts?: { code: string; name: string; balance: number }[] } | null;
+  const live = s.live as Record<string, number> & { accounts?: { code: string; name: string; balance: number; foreign?: { currency: string; amount: number } }[] } | null;
   const canTick = m.canTick && s.state === 'open';
   const isBank = s.key === 'bank_mpesa';
   const bankCents = balance(bank);
@@ -196,7 +196,7 @@ function StepRow({ step: s, m, busy, link, onSet, onClear }: {
         <span className="sr-only"> · {s.state === 'open' ? 'open' : s.state === 'done' ? 'done' : 'skipped'}</span>
         {facts && <div className="small muted">{facts}</div>}
         {isBank && live?.accounts && (
-          <div className="small muted">In the books on {formatDate(m.to)}: {live.accounts.map((a) => `${a.name} ${formatMoney(a.balance)}`).join(' · ')}</div>
+          <div className="small muted">In the books on {formatDate(m.to)}: {live.accounts.map((a) => `${a.name} ${formatMoney(a.balance)}${a.foreign ? ` (${formatMoney(a.foreign.amount, a.foreign.currency)})` : ''}`).join(' · ')}</div>
         )}
         {s.state === 'done' && !s.auto && s.by && (
           <div className="small">Ticked by {s.by}, {when(s.at!)}{s.figures ? ` · statements: ${[s.figures.bank !== undefined && `bank ${formatMoney(s.figures.bank)}`, s.figures.mpesa !== undefined && `M-Pesa ${formatMoney(s.figures.mpesa)}`].filter(Boolean).join(', ')}` : ''}</div>

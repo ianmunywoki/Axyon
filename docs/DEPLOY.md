@@ -890,6 +890,10 @@ Tick each item, with the date and who checked it.
 **Payments** (if going live with online payments)
 - [ ] Every item in [Payments go-live](#payments-go-live).
 
+**US dollars** (if the company's owner will switch them on, Settings › Currencies)
+- [ ] No dollars are held in the books over a month's end that is reported on, until month-end restating (part FX-4) is in: until then a dollar account is shown at the shillings it was recorded at.
+- [ ] The accountant has answered the eleven points in `docs/DECISIONS.md`, "FX-1 Currency foundation", before the first US dollar invoice (part FX-2).
+
 **Monitoring and response**
 - [ ] Uptime check, certificate expiry, backup ping, disk alerts set up.
 - [ ] Container logs shipped off the server.
