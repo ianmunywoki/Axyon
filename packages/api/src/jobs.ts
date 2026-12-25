@@ -7,6 +7,7 @@ import { heldPaymentsJob } from './services/inbox.js';
 import { paymentSweepJob } from './services/payments.js';
 import { recurringDraftsJob } from './services/recurring.js';
 import { payoutsJob } from './services/settlements.js';
+import { statementPaymentsJob } from './services/statement-payments.js';
 import { registerJob } from './worker.js';
 
 /**
@@ -18,6 +19,7 @@ import { registerJob } from './worker.js';
  *   payments.sweep       every 5 minutes    open online payments, asked of the provider again
  *   payments.payouts     every hour         what Paystack has paid out, less its fees, and disputes
  *   payments.held        every 5 minutes    held online payments that still have no place in To confirm; asks nobody
+ *   statements.look      every minute       money in on a statement that the books don't hold, made into payments waiting to be confirmed
  *   etims.send           every minute       invoices and credit notes due to go to KRA
  *   assets.depreciation  four times a day   notes a month of depreciation that is ready to run; posts nothing
  *   mail.out             every minute       email waiting to go out through each company's own mail server
@@ -29,6 +31,7 @@ export function registerStandardJobs(): void {
   registerJob(paymentSweepJob);
   registerJob(payoutsJob);
   registerJob(heldPaymentsJob);
+  registerJob(statementPaymentsJob);
   registerJob(etimsSenderJob);
   registerJob(depreciationReminderJob);
   registerJob(mailOutJob);

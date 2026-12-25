@@ -152,7 +152,7 @@ export interface ArrivalRow {
 const ARRIVAL = `
   select a.id, a.amount_minor::text as amount, a.arrived_on::text as arrived_on, a.state, a.origin, a.review_case, a.client_id, to_json(a.created_at)#>>'{}' as created_at,
          m.id as account_id, m.kind as account_kind, m.name as account_name, m.ledger_account,
-         p.id as attempt_id, coalesce(p.provider_reference, p.reference, (select f.reference from arrival_refs f where f.arrival_id = a.id and f.released_at is null order by f.added_at, f.id limit 1)) as reference, p.amount_minor::text as asked,
+         p.id as attempt_id, coalesce(p.provider_reference, p.reference, (select f.reference from arrival_refs f where f.arrival_id = a.id and f.released_at is null and f.reference !~ '^STM[0-9A-F]{32}$' order by f.added_at, f.id limit 1)) as reference, p.amount_minor::text as asked,
          i.id as invoice_id, i.number as invoice_number, i.client_id as payer_id, i.client as payer,
          c.id as clash_id, c.state as clash_state, c.amount_minor::text as clash_amount, c.arrived_on::text as clash_on, c.money_account_id as clash_account,
          coalesce(c.origin in ('hand', 'paste') and not arrival_is_evidenced(c.id, c.company_id), false) as clash_typed,
@@ -482,6 +482,7 @@ async function work(sql: Sql, deps: Deps, actor: Actor, a: ArrivalRow, d: Decisi
       `Nothing was recorded. This payment’s reference is already held by ${a.clash_receipt_number ? `receipt ${a.clash_receipt_number}` : 'another payment'} of ${kes(Number(a.clash_amount))} on ${day(a.clash_on!)}. If that one was typed wrongly, it has to be reversed first.`,
       { arrivalId: a.clash_id });
   }
+  await assertNotInBooks(sql, a);
   if (isOpen(d.outcome)) {
     const open = await workOpen(sql, deps, a, d.outcome, { reason: d.open?.reason ?? null, account: d.open?.account ?? null, otherAccountId: d.open?.otherAccountId ?? null, invoiceIds: d.invoiceIds }, lock, (ids, l) => invoiceRows(sql, ids, l));
     const waits = open.second && !actor.isOwner;
@@ -541,6 +542,21 @@ async function work(sql: Sql, deps: Deps, actor: Actor, a: ArrivalRow, d: Decisi
     stamp: stampOf([a.id, amount, a.account_id, a.arrived_on, d.outcome, d.part, client.id, client.code,
       shares.map((s) => [s.invoiceId, s.invoice.status, s.invoice.gross, s.invoice.credited, s.invoice.settled, s.cash, s.withheldIncomeTax, s.withheldVat, s.kind, s.creditFirst, s.postedOn]), rest, credit, postedOn]),
   };
+}
+
+/**
+ * Money on a statement that the books may hold already isn't recorded a second time: the same amount is
+ * there, near that day, with no statement line of its own. Somebody who sees the statement matches the
+ * line to it, or says it is another payment. (0068 refuses it too.)
+ */
+export async function assertNotInBooks(sql: Sql, a: ArrivalRow): Promise<void> {
+  if (a.origin !== 'statement') return;
+  const { rows } = await sql.query<{ on_day: string; kind: string }>(
+    `select t.on_day::text as on_day, t.kind from statement_twins($1::uuid, $2::date, $3::bigint, $4::uuid) t
+      where not exists (select 1 from statement_match_moves m where m.arrival_id = $4::uuid and m.live and m.cleared) order by abs(t.on_day - $2::date), t.on_day limit 1`, [a.account_id, a.arrived_on, a.amount, a.id]);
+  if (rows[0]) {
+    throw new ApiError(409, 'MAY_BE_RECORDED', `${kes(Number(a.amount))} of ${day(rows[0].on_day)} ${rows[0].kind === 'payout' ? `is on its way to ${a.account_name} from Paystack` : `is already in your books on ${a.account_name}`}, and not yet matched to a statement. Match this line to it, or say it is another payment. Somebody who can match statement lines does that, under Statements.`, { accountId: a.account_id });
+  }
 }
 
 /** The day a decision about a payment is recorded: the day it came, or today when that day is locked. Parked money: the day it was parked, by the same rule, so its account moves once. */

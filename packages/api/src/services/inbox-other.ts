@@ -5,7 +5,7 @@ import { badRequest, conflict, forbidden, notFound, unprocessable } from '../err
 import { addArrivalEvent, allocate } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { activeLetterheadId, addEvent, issuerSnapshot, nextNumber, ruleDate } from './documents.js';
-import { arrivalRow, dayToPost, kes, day, leaveParked, stampOf, type ArrivalRow, type InvoiceRow } from './inbox.js';
+import { arrivalRow, assertNotInBooks, dayToPost, kes, day, leaveParked, stampOf, type ArrivalRow, type InvoiceRow } from './inbox.js';
 import { approvalLimit } from './limits.js';
 import { assertCan, type Actor } from './permissions.js';
 import { isUuid, optionalText } from './validate.js';
@@ -172,6 +172,7 @@ export async function decideAsk(sql: Sql, deps: Deps, actor: Actor, id: string, 
     await audit(sql, actor, 'arrival.declined', 'arrival', a.id, { outcome: ask.outcome, amount: Number(a.amount), askedBy: ask.decided_by, note });
     return { arrivalId: a.id, state: a.state === 'parked' ? 'parked' : 'to_confirm' };
   }
+  await assertNotInBooks(sql, a);
   const { rows: still } = await sql.query<{ ok: boolean }>(`select member_can($1::uuid, $2::uuid, 'payments', 'create') as ok`, [actor.companyId, ask.decided_by]);
   if (!still[0]!.ok) throw conflict('ASKER_GONE', `${ask.asker ?? 'The person who asked'} may no longer record payments, so this can’t be done in their name. Decline it, and somebody else can ask.`);
   const invoice = ask.plan.find((p) => p.kind === 'invoice')?.invoice;

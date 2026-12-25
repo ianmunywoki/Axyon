@@ -8,7 +8,9 @@ import { ApiError, badRequest, conflict, notFound, tooMany, unprocessable } from
 import { audit, lockCompany } from './books.js';
 import { accountIsUsd } from './fx.js';
 import type { MoneyKind } from './money-accounts.js';
+import { letGoOfImport } from './matches.js';
 import { assertCan, type Actor } from './permissions.js';
+import { letGo } from './statement-payments.js';
 import { isUuid, kenyaDate } from './validate.js';
 
 // Statement import (Gate 2 design, 5.3 to 5.5; migration 0044a). The browser reads a CSV file and
@@ -497,7 +499,9 @@ async function readImport(sql: Sql, actor: Actor, importId: string, withLines: b
   const row = (await sql.query<ImportRow>(`select ${IMPORT_COLUMNS} from ${IMPORT_FROM} where i.id = $1::uuid`, [importId])).rows[0];
   if (!row) throw notFound('That statement');
   const account = await accountFor(sql, row.account);
-  const held = (await sql.query<{ held: string | null }>(`select statement_import_held($1::uuid) as held`, [importId])).rows[0]!.held;
+  // What stops it from being withdrawn. A payment decided once and undone since takes the owner, and stops nobody else's other work.
+  const stops = (await sql.query<{ held: string | null }>(`select statement_withdrawal($1::uuid) as held`, [importId])).rows[0]!.held;
+  const held = stops === 'owner' && actor.isOwner ? null : stops;
   const { rows: lines } = withLines ? await sql.query<{
     id: string; position: number; row_no: number; date: string; value_date: string | null; time: string | null; amount: string; balance: string | null; description: string; reference: string | null;
     bank_id: string | null; payer: string | null; again: boolean; state: string;
@@ -519,7 +523,7 @@ async function readImport(sql: Sql, actor: Actor, importId: string, withLines: b
 }
 
 /** Take a whole import back, with the reason. Its lines go with it, except those another statement still holds. */
-export async function withdrawStatement(sql: Sql, actor: Actor, importId: string, body: Record<string, unknown>) {
+export async function withdrawStatement(sql: Sql, deps: Deps, actor: Actor, importId: string, body: Record<string, unknown>) {
   assertCan(actor, 'banking', 'edit');
   assertCan(actor, 'statements', 'view');
   if (!isUuid(importId)) throw notFound('That statement');
@@ -528,11 +532,15 @@ export async function withdrawStatement(sql: Sql, actor: Actor, importId: string
   await lockCompany(sql, actor.companyId);
   const cur = await readImport(sql, actor, importId, false);
   if (cur.import.status === 'withdrawn') throw conflict('ALREADY_WITHDRAWN', 'This statement was already withdrawn.');
-  if (cur.held) throw conflict('IN_USE', 'Some of these lines are already matched, so the statement stays. Undo the matches first. Nothing was changed.');
+  if (cur.held === 'owner') throw new ApiError(403, 'OWNER_DECIDES', 'Somebody decided one of these payments before, and it was undone. Only the owner can withdraw this statement now.');
+  if (cur.held === 'decided') throw conflict('IN_USE', 'Some of these lines are payments that somebody has decided, so the statement stays. Undo those first, in Money in. Nothing was changed.');
+  if (cur.held) throw conflict('IN_USE', 'Some of these lines are already matched, so the statement stays. End the matches first. Nothing was changed.');
+  const going = await letGoOfImport(sql, importId);
   await sql.query(`update statement_imports set status = 'withdrawn', withdrawn_reason = $2 where id = $1::uuid`, [importId, reason]);
   const { rows } = await sql.query<{ gone: number; kept: number }>(
     `select count(*) filter (where l.state = 'withdrawn')::int as gone, count(*) filter (where l.state <> 'withdrawn')::int as kept from statement_lines l
       where l.import_id = $1::uuid or l.id in (select line_id from statement_line_seen where import_id = $1::uuid)`, [importId]);
-  await audit(sql, actor, 'statement.withdrawn', 'statement_import', importId, { moneyAccountId: cur.import.accountId, reason, linesWithdrawn: rows[0]!.gone, linesKept: rows[0]!.kept });
+  for (const arrival of going) await letGo(sql, deps, actor.userId, arrival, 'statement_withdrawn');
+  await audit(sql, actor, 'statement.withdrawn', 'statement_import', importId, { moneyAccountId: cur.import.accountId, reason, linesWithdrawn: rows[0]!.gone, linesKept: rows[0]!.kept, paymentsLetGo: going.length });
   return { import: (await readImport(sql, actor, importId, false)).import, withdrawn: rows[0]!.gone, kept: rows[0]!.kept };
 }

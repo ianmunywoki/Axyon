@@ -41,6 +41,7 @@ import { registerEtimsRoutes } from './routes/etims.js';
 import { registerBankingRoutes } from './routes/banking.js';
 import { registerFxRoutes } from './routes/fx.js';
 import { registerStatementRoutes } from './routes/statements.js';
+import { registerMatchRoutes } from './routes/matches.js';
 import { registerPayoutRoutes } from './routes/payouts.js';
 import { registerInboxRoutes } from './routes/inbox.js';
 import { registerStockRoutes } from './routes/stock.js';
@@ -115,6 +116,9 @@ function personLimit(method: string, route: string | undefined): { family: strin
   }
   if (method === 'POST' && route === `${COMPANY_ROUTE}/desk/articles/:articleId/read`) {
     return { family: 'ar', limit: ARTICLE_READS_PER_MINUTE, message: 'That’s a lot of articles in one minute. Wait a minute and try again.' };
+  }
+  if (route.startsWith(`${COMPANY_ROUTE}/statement-matches`) || route.startsWith(`${COMPANY_ROUTE}/statement-lines/`)) {
+    return { family: 'sm', limit: INBOX_PER_MINUTE, message: 'That’s a lot of tries in one minute. Wait a minute and try again.' };
   }
   if (route.startsWith(`${COMPANY_ROUTE}/arrivals/`)) {
     return { family: method === 'POST' && route.endsWith('/confirm') ? 'ac' : 'ib', limit: INBOX_PER_MINUTE, message: 'That’s a lot of tries in one minute. Wait a minute and try again.' };
@@ -291,6 +295,13 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     // The database (0027, 0053) refused what the service let through: a payment that has moved on.
     if (pgCode(err) === 'P0027') {
       return reply.status(409).send({ error: { code: 'NOT_NOW', message: 'That can’t be done with this payment any more. Nothing was changed. Open it again.' } });
+    }
+    // The database (0044a, 0068): a statement line, its match, or an entry a line is matched to.
+    if (pgCode(err) === 'P0036') {
+      const matched = (err as { constraint?: string }).constraint === 'entry_matched';
+      return reply.status(409).send({ error: matched
+        ? { code: 'SEEN_AT_BANK', message: 'A bank statement line is matched to this, so it can’t be taken back. End the match first, under Statements. Nothing was changed.' }
+        : { code: 'NOT_NOW', message: 'That can’t be done with this statement line any more. Nothing was changed. Look at it again.' } });
     }
     // Two people's changes stood in each other's way, and this one was stopped. Nothing of it was kept.
     if (pgCode(err) === '40P01') {
@@ -980,6 +991,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     limiter.allow(`${family}:${fullSession(req).userId}:${companyKey((req.params as { companyId: string }).companyId)}`, limit));
   registerStatementRoutes(app, deps, inCompany, (req, family, limit) =>
     limiter.allow(`${family}:${fullSession(req).userId}:${companyKey((req.params as { companyId: string }).companyId)}`, limit));
+  registerMatchRoutes(app, deps, inCompany);
   registerPayoutRoutes(app, deps, inCompany);
   // The payments inbox: what waits for a person (routes/inbox.ts).
   registerInboxRoutes(app, deps, inCompany);

@@ -158,7 +158,8 @@ export async function releaseRefs(sql: Sql, arrivalId: string, person: string, n
   // reference is handed to it here and now, so it can't be typed in again in between (0053 checks it).
   const { rows: waiting } = await sql.query<{ id: string }>(`select id from arrivals where clash_arrival_id = $1::uuid and state = 'to_confirm' order by created_at, id limit 1`, [arrivalId]);
   if (waiting[0]) {
-    for (const f of freed) {
+    // Not Axyon's own reference for a statement line: that one is that line's alone.
+    for (const f of freed.filter((x) => !/^STM[0-9A-F]{32}$/.test(x.reference))) {
       await sql.query(
         `insert into arrival_refs (company_id, arrival_id, scope, reference, kind, added_by, added_at) values (app_company_id(), $1::uuid, $2, $3, 'typed', $4::uuid, $5::timestamptz)
          on conflict (company_id, scope, reference) where released_at is null do nothing`, [waiting[0].id, f.scope, f.reference, person, now]);
