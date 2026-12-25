@@ -1,5 +1,7 @@
 /** Projects, tasks and time: what the API sends, and the words the interface uses for it. */
 
+import { formatDate } from './money';
+
 export type ProjectStatus = 'planned' | 'active' | 'on_hold' | 'done' | 'cancelled';
 export type BillingType = 'fixed_price' | 'time_and_materials' | 'not_billable';
 export type TaskStatus = 'todo' | 'in_progress' | 'waiting' | 'done';
@@ -132,6 +134,10 @@ export const TASK_RANK: Record<TaskStatus, number> = { in_progress: 0, waiting: 
 
 export const PRIORITY: Record<Priority, string> = { urgent: 'Urgent', high: 'High', normal: 'Normal', low: 'Low' };
 export const PRIORITY_RANK: Record<Priority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+
+/** A project's dates in words, with one, both or neither known. */
+export const projectDates = (start: string | null, end: string | null) =>
+  start && end ? `${formatDate(start)} to ${formatDate(end)}` : start ? `From ${formatDate(start)}, no end date yet` : end ? `Until ${formatDate(end)}` : 'Not set';
 
 /** 7.5 → "7.5", 2.25 → "2.25", 3 → "3". */
 export const hours = (h: number) => (Math.round(h * 100) / 100).toLocaleString('en-KE', { maximumFractionDigits: 2 });

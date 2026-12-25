@@ -20,12 +20,26 @@ import { allows, type Can, PAGES, type PageKey, railItems, SEARCH_SOURCES, searc
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 const nowMs = Date.parse('2026-12-17T08:00:00Z');
+/** The app's clock: a minute later for each role, so the company's uploads a minute are never what refuses a request. */
+let clockMs = nowMs;
 /** An id that exists nowhere: an allowed request gets 404 or 400 for it, never 403. */
 const X = '00000000-0000-4000-8000-000000000000';
 let pg: PGlite;
 let app: FastifyInstance;
 /** The route each request of the coverage check reached, by the row number it carried. */
 const reached = new Map<string, string>();
+
+/**
+ * The same data in a fresh database. PGlite 0.3.7 never gives back the memory a statement used, and this
+ * table asks so much that it reaches the 2 GB a WebAssembly program may have. 0.3.16 does give it back
+ * (branch axyon/memory): this can go once that is in.
+ */
+async function freshDatabase() {
+  const data = await pg.dumpDataDir('none');
+  await pg.close();
+  pg = new PGlite({ loadDataDir: data });
+  await pg.waitReady;
+}
 
 class Client {
   cookie?: string;
@@ -82,7 +96,7 @@ const webCan = (r: Role): Can => (p) => (p === 'brand:edit' || p === 'roles:edit
 beforeAll(async () => {
   pg = new PGlite();
   for (const m of migrations()) await pg.exec(m.sql);
-  app = buildApp(defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { now: () => new Date(nowMs), passwordParams: FAST }));
+  app = buildApp(defaultDeps(pgliteDatabase({ transaction: (fn) => pg.transaction(fn as never) as never }), new SecretBox(randomBytes(32)), { now: () => new Date(clockMs), passwordParams: FAST }));
   // Which registered route a request reached, whatever it answered (onSend runs for refusals too).
   app.addHook('onSend', async (req) => {
     const row = req.headers['x-matrix-row'];
@@ -341,6 +355,15 @@ describe('the access matrix', () => {
     ['PUT', `/credit-notes/${X}/etims-number`, 'invoices:edit', {}],
     // Money accounts (Gate 2, G2-01): seen with money in or banking; added and changed by the company's owner alone.
     ['GET', '/money-accounts', { any: ['payments:view', 'banking:view'] }], ['POST', '/money-accounts', 'owner', {}], ['PUT', `/money-accounts/${X}`, 'owner', {}],
+    // Statements (G2-10): seen, imported, and read and withdrawn, each with its own grant.
+    ['GET', '/statements', 'statements:view'], ['GET', `/statements/${X}`, 'statements:view'], ['POST', `/statements/${X}/withdraw`, { all: ['banking:edit', 'statements:view'] }, {}],
+    ['GET', `/money-accounts/${X}/statement-profile`, 'statements:view'], ['PUT', `/money-accounts/${X}/statement-profile`, { all: ['banking:edit', 'statements:view'] }, {}],
+    ['POST', `/money-accounts/${X}/statements/preview`, { all: ['banking:create', 'statements:view'] }, {}], ['POST', `/money-accounts/${X}/statements`, { all: ['banking:create', 'statements:view'] }, {}],
+    // Paystack's payouts (Gate 2, G2-04): seen with money in; recorded by hand by whoever keeps the bank side, and approved or decided on by someone else; where they go is the owner's.
+    ['GET', '/payouts', 'payments:view'], ['GET', '/payouts/glance', 'payments:view'], ['POST', '/payouts', { all: ['payouts:create', 'payments:view'] }, {}],
+    ['POST', `/payouts/${X}/approval`, { all: ['banking:approve', 'payments:view'] }, {}], ['POST', `/payouts/${X}/decline`, { any: ['payouts:create', 'banking:approve'] }, {}],
+    ['POST', `/payouts/${X}/decision`, { all: ['banking:approve', 'payments:view'] }, {}],
+    ['PUT', '/settings/payments/payout-account', 'owner', {}],
     // Goods and stock (0028). Whether the company holds goods: read by everyone, switched by company-settings admins.
     ['GET', '/stock/settings', 'member'], ['PUT', '/stock/settings', 'settings:edit', { enabled: 'maybe' }],
     ['GET', '/stock/items', 'inventory:view'], ['GET', `/stock/items/${X}`, 'inventory:view'], ['POST', '/stock/items', 'inventory:edit', {}],
@@ -387,11 +410,36 @@ describe('the access matrix', () => {
     ['PUT', `/desk/requests/${X}`, 'desk:edit', {}], ['PUT', `/desk/requests/${X}`, { all: ['desk:edit', 'clients:view'] }, { clientId: X }],
     ['POST', `/desk/requests/${X}/status`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/assign`, 'desk:edit', {}], ['POST', `/desk/requests/${X}/merge`, 'desk:edit', {}],
     ['POST', `/desk/requests/${X}/messages/${X}/remove`, 'desk:edit'],
+    ['POST', `/desk/requests/${X}/messages/${X}/cancel-email`, 'member'],
+    // Hours, targets and support plans (0045).
+    ['GET', '/desk/setup', 'desk:view'], ['PUT', '/desk/settings', 'desk:admin', {}], ['PUT', '/desk/targets', 'desk:admin', {}],
+    ['GET', '/desk/plans/choices', { all: ['desk:admin', 'clients:view'] }], ['POST', '/desk/plans', { all: ['desk:admin', 'clients:view'] }, {}],
+    ['PUT', `/desk/plans/${X}`, 'desk:admin', {}], ['POST', `/desk/plans/${X}/end`, 'desk:admin'],
+    // Saved replies and help articles (0049). Publishing goes by who the article is for: clients, desk:approve; staff, desk:edit.
+    ['GET', '/desk/canned', { any: ['desk:create', 'desk:edit'] }], ['POST', '/desk/canned', 'desk:create', {}], ['POST', '/desk/canned', { all: ['desk:create', 'desk:edit'] }, { shared: true }],
+    ['PUT', `/desk/canned/${X}`, { any: ['desk:create', 'desk:edit'] }, {}], ['PUT', `/desk/canned/${X}`, 'desk:edit', { shared: true }], ['POST', `/desk/canned/${X}/archive`, { any: ['desk:create', 'desk:edit'] }],
+    ['GET', `/desk/requests/${X}/canned/${X}`, 'desk:create'],
+    ['GET', '/desk/articles', 'desk:view'], ['POST', '/desk/articles', 'desk:edit', {}], ['GET', `/desk/articles/${X}`, 'desk:view'], ['POST', `/desk/articles/${X}/read`, 'desk:view'],
+    ['POST', `/desk/articles/${X}/versions`, 'desk:edit', {}], ['GET', `/desk/articles/${X}/versions/${X}`, { any: ['desk:edit', 'desk:approve'] }], ['PUT', `/desk/articles/${X}/audience`, 'desk:edit', {}],
+    ['POST', `/desk/articles/${X}/publish`, 'desk:approve', { versionId: X, audience: 'clients' }], ['POST', `/desk/articles/${X}/publish`, 'desk:edit', { versionId: X, audience: 'staff' }],
+    ['POST', `/desk/articles/${X}/status`, { any: ['desk:edit', 'desk:approve'] }, {}],
+    // Documents (0050). The list and the library; folders by their record's own rules; one file is found first, through its
+    // record's rules, so it is 404 and never 403; how long files are kept, and holds, are documents:admin's.
+    ['GET', '/files', 'documents:view'], ['GET', '/attachments?on=library', 'documents:view'], ['POST', '/attachments', { all: ['documents:view', 'documents:create'] }, { on: 'library', name: 'a.txt', data: '' }],
+    ['POST', '/file-folders', 'documents:edit', { on: 'library' }], ['POST', '/file-folders', { all: ['clients:view', 'clients:edit'] }, { on: 'client', id: X, name: 'A' }],
+    ['POST', '/file-folders', { all: ['invoices:view', 'invoices:create'] }, { on: 'invoice', id: X, name: 'A' }], ['POST', '/file-folders', 'member', { on: 'task', id: X, name: 'A' }],
+    ['PUT', `/file-folders/${X}`, 'member', {}], ['POST', `/file-folders/${X}/archive`, 'member'],
+    ['GET', `/attachments/${X}`, 'member'], ['PUT', `/attachments/${X}/folder`, 'member', {}],
+    ['PUT', `/attachments/${X}/keeping`, 'documents:admin', {}], ['PUT', `/attachments/${X}/hold`, 'documents:admin', {}],
+    ['POST', `/attachments/${X}/take-back`, 'member'], ['POST', `/attachments/${X}/mistake`, 'owner', {}], ['POST', `/attachments/${X}/remove-name`, 'owner', {}],
+    ['GET', '/retention-rules', 'documents:admin'], ['PUT', '/retention-rules/contract', 'documents:admin', {}],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
     const wrong: string[] = [];
     for (const r of roles) {
+      clockMs += 61_000;
+      if (roles.indexOf(r) % 5 === 4) await freshDatabase();
       for (const [method, path, rule, body] of ROUTES) {
         const res = await r.c.req(method, `${base}${path}`, body);
         const allowed = expected(rule, r);
@@ -441,7 +489,8 @@ describe('the access matrix', () => {
   /** The request each page makes to load (or, for a "new" page, to save). */
   const PAGE_API: Record<PageKey, [string, string, unknown?] | null> = {
     home: ['GET', '/home'], invoices: ['GET', '/invoices'], newInvoice: ['POST', '/invoices', {}], services: ['GET', '/catalogue'],
-    quotes: ['GET', '/quotes'], newQuote: ['POST', '/quotes', {}], moneyIn: ['GET', '/payments'], recurring: ['GET', '/recurring-invoices'],
+    quotes: ['GET', '/quotes'], newQuote: ['POST', '/quotes', {}], moneyIn: ['GET', '/payments'], payouts: ['GET', '/payouts'],
+    statements: ['GET', '/statements'], importStatement: ['POST', '/money-accounts/{bank}/statements/preview', {}], recurring: ['GET', '/recurring-invoices'],
     bills: ['GET', '/bills'], newBill: ['POST', '/bills', {}], suppliers: ['GET', '/suppliers'], newSupplier: ['POST', '/suppliers', {}],
     pettyCash: ['GET', '/petty-cash'], claims: ['GET', '/claims'], clients: ['GET', '/clients'], newClient: ['POST', '/clients', {}],
     employees: ['GET', '/people/employees'], newEmployee: ['POST', '/people/employees', {}], leave: ['GET', '/people/leave'],
@@ -453,18 +502,22 @@ describe('the access matrix', () => {
     monthEnd: ['GET', '/month-end/2026-11'], journals: ['GET', '/journals/requests'], newJournal: ['POST', '/journals', {}],
     settingsSecurity: null, settingsKeyboard: null, settingsCompany: ['GET', '/settings/company'], settingsLook: ['GET', '/settings/look'],
     settingsTeam: ['GET', '/team'], settingsRoles: ['GET', '/roles'], settingsLimits: ['GET', '/approval-limits'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
-    settingsPayments: ['GET', '/settings/payments'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], etimsQueue: ['GET', '/etims/submissions'],
+    settingsPayments: ['GET', '/settings/payments'], settingsMoneyAccounts: ['GET', '/money-accounts'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], settingsDesk: ['PUT', '/desk/settings', {}], etimsQueue: ['GET', '/etims/submissions'],
     purchaseOrders: ['GET', '/purchase-orders'], newPurchaseOrder: ['POST', '/purchase-orders', {}], stock: ['GET', '/stock/items'],
     newStockItem: ['POST', '/stock/items', {}], stockReceive: ['GET', '/stock/receiving'], stockCounts: ['GET', '/stock/counts'],
     stockMovements: ['GET', '/stock/movements'], stockLocations: ['GET', '/stock/locations'],
     assets: ['GET', '/assets'], newAsset: ['POST', '/assets', {}], equipment: ['GET', '/equipment'], vehicles: ['GET', '/assets/vehicles'],
     depreciation: ['GET', '/assets/depreciation'], assetTax: ['GET', '/assets/tax'],
     helpDesk: ['GET', '/desk/requests'], newRequest: ['POST', '/desk/requests', {}],
+    helpArticles: ['GET', '/desk/articles'], newArticle: ['POST', '/desk/articles', {}], savedReplies: ['GET', '/desk/canned'],
+    documents: ['GET', '/files'], library: ['GET', '/attachments?on=library'], keepingFiles: ['GET', '/retention-rules'],
   };
   const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
 
   it('shows each page (and each rail item) to exactly the roles whose requests it can make', async () => {
     const wrong: string[] = [];
+    await freshDatabase();
+    const bank = (await pg.query<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'bank'`, [companyId])).rows[0]!.id;
     for (const r of roles) {
       const can = webCan(r);
       for (const key of Object.keys(PAGES) as PageKey[]) {
@@ -474,7 +527,7 @@ describe('the access matrix', () => {
           if (!shown) wrong.push(`${r.name}: ${key} is hidden but needs nothing`);
           continue;
         }
-        const res = await r.c.req(call[0], `${base}${call[1]}`, call[2]);
+        const res = await r.c.req(call[0], `${base}${call[1].replace('{bank}', bank)}`, call[2]);
         if (shown !== opens(res.status)) wrong.push(`${r.name} ${key}: shown=${shown}, API ${res.status}`);
       }
       // Every rail item lands on a page this person may open; Home and their own work are always there.
@@ -491,18 +544,18 @@ describe('the access matrix', () => {
   it('labels the rail by what each role has', () => {
     const rail = (name: string) => railItems(webCan(roles.find((r) => r.name === name)!)).map((i) => `${i.label} ${i.path}`);
     expect(rail('Employee')).toEqual(['Home ', 'My requests /help-desk', 'People /people/me', 'My tasks /tasks']);
-    expect(rail('Sales')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'My tasks /tasks']);
+    expect(rail('Sales')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'My tasks /tasks', 'Documents /documents']);
     expect(rail('HR')).toEqual(['Home ', 'People /people', 'My tasks /tasks']);
     // No people's records or pipeline for the Accountant (Kenya Data Protection Act minimisation; 17 Dec
     // 2026). Pay runs came back to read on 23 Dec 2026 (AP-017): People opens on Payroll, as it did before.
-    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'People /people/payroll', 'Projects /projects', 'Assets /assets', 'Reports /reports']);
-    expect(rail('Billing')).toEqual(['Home ', 'Sales /invoices', 'Clients /clients', 'Projects /projects']);
+    expect(rail('Accountant')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'People /people/payroll', 'Projects /projects', 'Assets /assets', 'Documents /documents', 'Reports /reports']);
+    expect(rail('Billing')).toEqual(['Home ', 'Sales /invoices', 'Clients /clients', 'Projects /projects', 'Documents /documents']);
     expect(rail('Purchases')).toEqual(['Home ', 'Spend /spend', 'Stock /stock', 'My tasks /tasks']);
     // The storekeeper has the store and nothing of the books.
     expect(rail('Storekeeper')).toEqual(['Home ', 'Stock /stock', 'My tasks /tasks']);
-    expect(rail('Support agent')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'My tasks /tasks']);
-    expect(rail('Project manager')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'Pipeline /pipeline', 'Projects /projects']);
-    expect(rail('Viewer')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'My tasks /tasks', 'Assets /assets', 'Reports /reports']);
+    expect(rail('Support agent')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'My tasks /tasks', 'Documents /documents']);
+    expect(rail('Project manager')).toEqual(['Home ', 'Clients /clients', 'Help desk /help-desk', 'Pipeline /pipeline', 'Projects /projects', 'Documents /documents']);
+    expect(rail('Viewer')).toEqual(['Home ', 'Sales /invoices', 'Spend /spend', 'Stock /stock', 'Clients /clients', 'My tasks /tasks', 'Assets /assets', 'Documents /documents', 'Reports /reports']);
     expect(rail('Project lead')).toEqual(['Home ', 'Clients /clients', 'Pipeline /pipeline', 'Projects /projects']);
   });
 

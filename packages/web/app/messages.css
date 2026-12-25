@@ -1,6 +1,9 @@
 /* Email out and notices: "For you" on Home, and Settings › Email. */
 
 .for-you ul { list-style: none; margin: 4px 0 0; padding: 6px 22px; border-radius: 22px; background: var(--surface-raised); box-shadow: var(--card-shadow); }
+@media (max-width: 720px) {
+  .for-you .todo > div:first-child { flex: 1 1 100% !important; }
+}
 .for-you .label { padding: 0 4px; margin: 0; }
 
 .mail-test { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }

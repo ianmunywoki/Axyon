@@ -1,7 +1,7 @@
 import type { Ledger } from './ledger.js';
-import { ACCOUNTS } from './chart/kenya-services.js';
+import { cashPeriod, type CashPeriod } from './cash-basis.js';
 import type { Minor } from './money.js';
-import type { Account, DimensionKey, PostedEntry, PostedLine } from './types.js';
+import type { Account, DimensionKey, Dimensions } from './types.js';
 
 export type Basis = 'accrual' | 'cash';
 
@@ -54,25 +54,24 @@ export interface ProfitAndLoss {
   tax: Minor;
   profitAfterTax: Minor;
   byAccount: Map<string, Minor>;
+  /** Cash basis only: what is known and in no figure above. For the whole company, whatever the filter. */
+  apart: Pick<CashPeriod, 'untraced' | 'stock' | 'moneyIn'> | null;
 }
-
-const CASH_ACCOUNTS = new Set(['1010', '1015', '1020', '1025', '1030', '1035']);
 
 /**
  * One ledger, two views.
  * - Accrual: income and costs on the date they are invoiced or billed.
- * - Cash: invoice and bill income and costs recognised in proportion to how much of the
- *   document was settled in the period (withheld taxes count as settled, because they are
- *   tax credits). Manual entries count only if they touch a cash account, so depreciation and
- *   accruals drop out of the cash view.
+ * - Cash: income and costs when the money that settles them moves. The rule, and all of its working,
+ *   is in cash-basis.ts. `cashAccounts` are the company's own accounts beyond the standard ones.
  */
 export function profitAndLoss(
   ledger: Ledger,
-  options: { from: string; to: string; basis?: Basis; filter?: Partial<Record<DimensionKey, string>> },
+  options: { from: string; to: string; basis?: Basis; filter?: Partial<Record<DimensionKey, string>>; cashAccounts?: ReadonlySet<string>; /** Worked out once for several filters. */ period?: CashPeriod },
 ): ProfitAndLoss {
   const basis = options.basis ?? 'accrual';
   const byAccount = new Map<string, Minor>();
-  const add = (line: PostedLine, factor: number) => {
+  let apart: ProfitAndLoss['apart'] = null;
+  const add = (line: { account: string; dimensions: Dimensions }, net: Minor) => {
     if (options.filter) {
       for (const [k, v] of Object.entries(options.filter) as [DimensionKey, string][]) {
         if (line.dimensions[k] !== v) return;
@@ -80,67 +79,19 @@ export function profitAndLoss(
     }
     const section = plSection(line.account);
     if (!section) return;
-    const signed = isIncome(section) ? line.credit - line.debit : line.debit - line.credit;
-    byAccount.set(line.account, (byAccount.get(line.account) ?? 0) + Math.round(signed * factor));
+    byAccount.set(line.account, (byAccount.get(line.account) ?? 0) + (isIncome(section) ? -net : net));
   };
 
   if (basis === 'accrual') {
     for (const entry of ledger.journal) {
       if (entry.date < options.from || entry.date > options.to) continue;
-      for (const line of entry.lines) add(line, 1);
+      for (const line of entry.lines) add(line, line.debit - line.credit);
     }
   } else {
-    const documents = new Map<string, PostedEntry[]>();
-    const settledInPeriod = new Map<string, Minor>();
-    for (const entry of ledger.journal) {
-      const s = entry.source;
-      if (s.type === 'invoice' || s.type === 'bill') {
-        documents.set(s.id, [...(documents.get(s.id) ?? []), entry]);
-      }
-      if (s.type === 'reversal' && s.documentId && documents.has(s.documentId)) {
-        documents.set(s.documentId, [...(documents.get(s.documentId) ?? []), entry]);
-      }
-      // A payment reversed (recorded by mistake) takes back what it settled, in the period of the
-      // reversal. It is the payment's mirror: receivables debited, or payables credited. A
-      // document's own reversal moves them the other way and settles nothing.
-      if (s.type === 'reversal' && s.documentId && entry.date >= options.from && entry.date <= options.to) {
-        const undone = entry.lines.reduce(
-          (a, l) => a + (l.account === ACCOUNTS.receivables ? l.debit : 0) + (l.account === ACCOUNTS.payables ? l.credit : 0),
-          0,
-        );
-        if (undone) settledInPeriod.set(s.documentId, (settledInPeriod.get(s.documentId) ?? 0) - undone);
-      }
-      // A client's credit used on an invoice settles it as a payment does: the money came before.
-      if ((s.type === 'receipt' || s.type === 'credit_applied' || s.type === 'bill_payment') && s.documentId) {
-        if (entry.date < options.from || entry.date > options.to) continue;
-        const settled = entry.lines
-          .filter((l) => l.account === ACCOUNTS.receivables || l.account === ACCOUNTS.payables)
-          .reduce((a, l) => a + l.credit + l.debit, 0);
-        settledInPeriod.set(s.documentId, (settledInPeriod.get(s.documentId) ?? 0) + settled);
-      }
-    }
-    for (const [docId, entries] of documents) {
-      const settled = settledInPeriod.get(docId);
-      if (!settled) continue;
-      const original = entries.find((e) => e.source.type === 'invoice' || e.source.type === 'bill');
-      if (!original) continue;
-      const gross = original.lines
-        .filter((l) => l.account === ACCOUNTS.receivables || l.account === ACCOUNTS.payables)
-        .reduce((a, l) => a + l.debit + l.credit, 0);
-      if (gross === 0) continue;
-      const factor = Math.min(1, settled / gross);
-      for (const entry of entries) for (const line of entry.lines) add(line, factor);
-    }
-    for (const entry of ledger.journal) {
-      if (entry.date < options.from || entry.date > options.to) continue;
-      const t = entry.source.type;
-      if (t === 'invoice' || t === 'bill' || t === 'receipt' || t === 'bill_payment') continue;
-      // A reversal of an invoice or bill is counted with its document above; any other reversal (a
-      // voided petty cash voucher) counts like the entry it reverses: in full, if it touches cash.
-      if (t === 'reversal' && (!entry.source.documentId || documents.has(entry.source.documentId))) continue;
-      if (!entry.lines.some((l) => CASH_ACCOUNTS.has(l.account))) continue;
-      for (const line of entry.lines) add(line, 1);
-    }
+    const period = options.period ?? cashPeriod(ledger, options.from, options.to, options.cashAccounts);
+    for (const line of period.lines) add(line, line.net);
+    apart = { untraced: period.untraced, stock: period.stock, moneyIn: period.moneyIn };
+    for (const [code, amount] of byAccount) if (amount === 0) byAccount.delete(code);
   }
 
   const total = (section: PlSection) =>
@@ -169,6 +120,7 @@ export function profitAndLoss(
     tax,
     profitAfterTax: profitBeforeTax - tax,
     byAccount,
+    apart,
   };
 }
 
@@ -180,13 +132,14 @@ function isIncome(section: PlSection): boolean {
 export function profitabilityBy(
   ledger: Ledger,
   dimension: DimensionKey,
-  options: { from: string; to: string; basis?: Basis },
+  options: { from: string; to: string; basis?: Basis; cashAccounts?: ReadonlySet<string> },
 ): { key: string; revenue: Minor; directCost: Minor; margin: Minor }[] {
   const keys = new Set<string>();
   for (const entry of ledger.journal) for (const l of entry.lines) if (l.dimensions[dimension]) keys.add(l.dimensions[dimension]!);
+  const period = options.basis === 'cash' ? cashPeriod(ledger, options.from, options.to, options.cashAccounts) : undefined;
   return [...keys]
     .map((key) => {
-      const pl = profitAndLoss(ledger, { ...options, filter: { [dimension]: key } });
+      const pl = profitAndLoss(ledger, { ...options, ...(period ? { period } : {}), filter: { [dimension]: key } });
       return { key, revenue: pl.revenue, directCost: pl.costOfServices, margin: pl.grossProfit };
     })
     .sort((a, b) => b.margin - a.margin);

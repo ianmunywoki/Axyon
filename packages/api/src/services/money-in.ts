@@ -117,6 +117,8 @@ interface ReceiptRow {
   invoice_id: string; invoice_number: string; invoice_status: string; issue_date: string; due_date: string; gross_minor: string; client: string;
   client_details: ClientOnDocument | null; invoice_issuer: Record<string, string | null> | null; invoice_letterhead: string | null;
   online: boolean; certificate: boolean; arrival_id: string | null;
+  /** Paystack's fee on the whole payment, once it is known; and the day it was paid out to the company. */
+  paystack_fee: string | null; paid_out_on: string | null; paid_out_to: string | null;
   /** A provider reported this money, whatever way it was recorded; and part of it is held as the client's credit. */
   reported: boolean; part_credit: boolean;
 }
@@ -132,9 +134,15 @@ async function receiptRow(sql: Sql, id: string, forUpdate = false): Promise<Rece
             i.gross_minor::text as gross_minor, i.client, i.client_details, i.issuer_details as invoice_issuer, i.letterhead_id as invoice_letterhead,
             exists (select 1 from payment_attempts a where a.receipt_id = r.id and a.status = 'succeeded') as online,
             exists (select 1 from wht_certificates w where w.receipt_id = r.id) as certificate, r.arrival_id,
+            coalesce(c.fee_minor::text, (select f.fee_minor::text from arrival_evidence x join paystack_figures f on f.attempt_id = x.attempt_id and f.company_id = x.company_id
+                                          where x.arrival_id = r.arrival_id and x.kind = 'provider' limit 1)) as paystack_fee,
+            s.settled_on::text as paid_out_on, pm.name as paid_out_to,
             coalesce((select a.origin not in ('hand', 'paste') or arrival_is_evidenced(a.id, a.company_id) from arrivals a where a.id = r.arrival_id), false) as reported,
             exists (select 1 from arrival_allocations l where l.arrival_id = r.arrival_id and l.kind = 'client_credit') as part_credit
        from receipts r join invoices i on i.id = r.invoice_id
+       left join settlement_charges c on c.arrival_id = r.arrival_id
+       left join provider_settlements s on s.id = c.settlement_id
+       left join money_accounts pm on pm.id = s.payout_account_id
        left join users u on u.id = r.created_by
        left join users ru on ru.id = r.reversed_by
       where r.id = $1::uuid${forUpdate ? ' for update of r' : ''}`,
@@ -152,6 +160,9 @@ function reversalBlock(r: ReceiptRow, locked: string | null): { code: string; me
   }
   if (r.online || r.reported) {
     return { code: 'PAID_ONLINE', message: 'This payment was confirmed by Paystack or M-Pesa, so it can’t be reversed here: the money would have to be refunded, which Axyon can’t do yet.' };
+  }
+  if (r.paid_out_on) {
+    return { code: 'PAID_OUT', message: `Paystack paid this out to ${r.paid_out_to ?? 'your account'} on ${day(r.paid_out_on)}, so it can’t be reversed here.` };
   }
   if (r.part_credit) {
     return { code: 'PART_HELD_AS_CREDIT', message: 'Part of this payment is held as the client’s credit, so it can’t be reversed here yet.' };
@@ -214,6 +225,8 @@ export async function getReceipt(sql: Sql, actor: Actor, id: string) {
     reversed: r.reversed_at ? { at: r.reversed_at, by: r.reversed_by, reason: r.reversal_reason, entryId: r.reversal_entry_id } : null,
     journalEntryId: r.journal_entry_id,
     arrivalId: r.arrival_id,
+    // What Paystack kept (for the whole payment, which may have paid other invoices too), and when it paid the rest out.
+    paystack: r.channel === 'paystack' ? { fee: r.paystack_fee === null ? null : Number(r.paystack_fee), paidOutOn: r.paid_out_on, paidOutTo: r.paid_out_to } : null,
     // Whether it could be reversed, and if not, why; `canReverse` is whether this person may.
     reversible: block ? { ok: false, code: block.code, why: block.message } : { ok: true },
     canReverse: actor.can('payments', 'edit'),

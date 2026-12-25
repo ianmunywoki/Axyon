@@ -32,6 +32,8 @@
 .etims-day .none { height: 2px; background: var(--line-strong); }
 .etims-days[data-linked='true'] .etims-day:not([data-on='true']) span { opacity: 0.3; }
 .etims-day-labels { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; font-size: 11px; color: var(--ink-muted); text-align: center; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.etims-day-labels span { width: max-content; justify-self: center; white-space: nowrap; }
+.etims-day-labels span:last-child { justify-self: end; }
 tr[data-dim='true'] { opacity: 0.35; }
 @media (prefers-reduced-motion: reduce) {
   .etims-day span { transition: none; }

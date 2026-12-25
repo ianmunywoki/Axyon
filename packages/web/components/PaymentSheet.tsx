@@ -30,6 +30,9 @@ export interface SheetInvoice {
 const ORDER: Channel[] = ['mpesa', 'bank', 'wise', 'paystack'];
 const REFERENCE = /^[A-Z0-9][A-Z0-9 ./_#:-]{2,99}$/;
 const typed = (minor: number) => `${Math.floor(minor / 100).toLocaleString('en-KE')}${minor % 100 ? `.${String(minor % 100).padStart(2, '0')}` : ''}`;
+/** Whether any field has something wrong with it. A field that was corrected stays as a key with nothing in it. */
+export const anyProblem = (fields: Record<string, string | undefined>) => Object.values(fields).some(Boolean);
+
 interface Problem { message: string; code?: string; details?: Record<string, unknown> }
 
 /**
@@ -93,7 +96,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
     if (!r) f.reference = `Enter the ${REFERENCE_LABEL[channel].toLowerCase()}. It is what stops one payment being counted twice.`;
     else if (!REFERENCE.test(r)) f.reference = 'Use 3 to 100 letters and digits (spaces and . / - _ # : are fine).';
     setFields(f);
-    return Object.keys(f).length === 0;
+    return !anyProblem(f);
   }
 
   async function submit(opts: { sameTransfer?: boolean } = {}) {
@@ -127,6 +130,8 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
 
   const close = () => ref.current?.close();
   const dup = problem?.code === 'DUPLICATE_PAYMENT' ? problem.details as { receiptId?: string; sameInvoice?: boolean; otherMethod?: boolean } | undefined : undefined;
+  // Said only after an attempt that was stopped here: correcting a field clears it, and typing alone never shows it.
+  const refused = anyProblem(fields);
   const owed = problem?.code === 'OVERPAYMENT' ? Number(problem.details?.owed) : null;
 
   return (
@@ -157,7 +162,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
             <p className="small muted">Still owed <span className="figure" style={{ color: 'var(--ink)' }}>{kes(invoice.outstanding)}</span></p>
           </div>
 
-          {(problem || Object.values(fields).some(Boolean)) && (
+          {(problem || refused) && (
             <div className="alert alert-critical" role="alert" style={{ display: 'grid', gap: 8, color: 'var(--ink)' }}>
               <span style={{ color: 'var(--critical)' }}>{problem?.message ?? 'Nothing was recorded. Check the fields marked below.'}</span>
               {(dup || owed || problem?.code === 'PERIOD_LOCKED' || problem?.code === 'ALREADY_PAID') && (
