@@ -477,6 +477,7 @@ export const ROWS: Record<string, Make> = {
   expense_receipts: ({ company, owner }) => ({ company_id: company, kind: 'claim', image: bytes(120), width: 200, height: 200, uploaded_by: owner }),
   file_opens: ({ company, owner }) => ({ company_id: company, attachment_id: id, user_id: owner, day: '2026-12-01' }),
   file_space_policy: ({ company, owner }) => ({ company_id: company, person_daily_bytes: 20_000_000, updated_by: owner }),
+  doc_template_reviews: ({ company, owner }) => ({ company_id: company, version_id: id, advocate: 'x', reviewed_on: '2026-12-01', marked_by: owner }),
   fx_rates: ({ company, owner }) => ({ company_id: company, currency: 'USD', rate_date: '2026-12-01', version: 1, rate: 129, source: 'cbk', entered_by: owner }),
   import_batches: ({ company, owner }) => ({ company_id: company, kind: 'clients', file_sha256: bytes(32), row_count: 1, added: 1, skipped: 0, created_by: owner }),
   letterhead_images: ({ company }) => ({ company_id: company, sha256: bytes(32), image: bytes(10), type: 'image/png' }),
@@ -493,5 +494,7 @@ export const ROWS: Record<string, Make> = {
   retention_rules: ({ company, owner }) => ({ company_id: company, kind: 'contract', keep_years: 7, updated_by: owner }),
   settlement_charges: ({ company }) => ({ company_id: company, settlement_id: id, arrival_id: id, amount_minor: 100, fee_minor: 1 }),
   settlement_syncs: ({ company }) => ({ company_id: company, asked_at: at }),
+  sign_envelopes: ({ company, owner }) => ({ id, company_id: company, title: 'x', attachment_id: id, document_sha256: bytes(32), document_bytes: 1, generated_id: id, turns: 'any', limits_version: 1, expires_days: 1, expires_at: at, sent_by: owner, status: 'sent' }),
+  sign_signers: ({ company }) => ({ id, company_id: company, envelope_id: id, position: 1, who: 'other', name: 'x', for_name: 'x', address: 'a@b.example' }),
   ticket_removed_words: ({ company }) => ({ company_id: company, message_id: id, body: 'x' }),
 };

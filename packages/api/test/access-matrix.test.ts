@@ -96,7 +96,7 @@ const webCan = (r: Role): Can => (p) => (p === 'brand:edit' || p === 'roles:edit
 beforeAll(async () => {
   pg = new PGlite();
   for (const m of migrations()) await pg.exec(m.sql);
-  app = buildApp(defaultDeps(pgliteDatabase({ transaction: (fn) => pg.transaction(fn as never) as never }), new SecretBox(randomBytes(32)), { now: () => new Date(clockMs), passwordParams: FAST }));
+  app = buildApp(defaultDeps(pgliteDatabase({ transaction: (fn) => pg.transaction(fn as never) as never }), new SecretBox(randomBytes(32)), { now: () => new Date(clockMs), passwordParams: FAST, signing: true }));
   // Which registered route a request reached, whatever it answered (onSend runs for refusals too).
   app.addHook('onSend', async (req) => {
     const row = req.headers['x-matrix-row'];
@@ -449,6 +449,9 @@ describe('the access matrix', () => {
     ['GET', '/doc-templates', 'documents:view'], ['GET', '/doc-templates/fields', 'documents:view'], ['GET', `/doc-templates/${X}`, 'documents:view'], ['GET', '/made-documents', 'documents:view'],
     ['POST', '/doc-templates', 'documents:edit', {}], ['PUT', `/doc-templates/${X}`, 'documents:edit', {}], ['POST', `/doc-templates/${X}/archive`, 'documents:edit'], ['POST', `/doc-templates/${X}/restore`, 'documents:edit'],
     ['POST', `/doc-templates/${X}/review`, 'owner', {}],
+    // Documents out for signature. Whether one may see its file, or its client's people, comes after: signing.test.ts.
+    ['GET', '/signing', 'documents:view'], ['GET', `/signing/${X}`, 'documents:view'], ['POST', '/signing/plan', 'documents:create', {}], ['POST', '/signing', 'documents:create', {}],
+    ['POST', `/signing/${X}/call-off`, { any: ['documents:create', 'documents:edit'] }, { reason: 'Because' }],
     ['POST', '/made-documents/preview', 'documents:create', {}], ['POST', '/made-documents', 'documents:create', {}],
   ];
 
