@@ -222,15 +222,18 @@ describe.skipIf(!RACE_PG_URL)('one credit, two people, on PostgreSQL', () => {
 
   it('refuses any isolation but read committed, where one person would not see the other', async () => {
     const c = await credit();
-    const client = await db.pool.connect();
-    try {
-      await client.query('begin isolation level repeatable read');
-      await client.query('set local role axyon_app');
-      await client.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [companyId, owner]);
-      await expect(askSql(c.id, 100)(client as unknown as Sql)).rejects.toMatchObject({ code: '25001' });
-    } finally {
-      await client.query('rollback');
-      client.release();
+    const inv = await invoice();
+    for (const write of [askSql(c.id, 100), useSql(c.id, inv.id, 100)]) {
+      const client = await db.pool.connect();
+      try {
+        await client.query('begin isolation level repeatable read');
+        await client.query('set local role axyon_app');
+        await client.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [companyId, owner]);
+        await expect(write(client as unknown as Sql)).rejects.toMatchObject({ code: '25001' });
+      } finally {
+        await client.query('rollback');
+        client.release();
+      }
     }
     await clear();
   });

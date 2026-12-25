@@ -52,7 +52,8 @@ describe('using credit on an invoice', () => {
     expect([await leftOf(kit, old.credit), await leftOf(kit, newer.credit)]).toEqual([0, 40_000]);
     const after = await inv(i.id);
     expect(after).toMatchObject({ status: 'part_paid', outstanding: 76_000, credit: { available: 40_000 } });
-    expect(after.receipts).toEqual([expect.objectContaining({ number: null, channel: 'credit', fromCredit: true, canTakeBack: true, withheldIncomeTax: 0, withheldVat: 0 }), expect.objectContaining({ amount: 10_000 })]);
+    // Both in one moment, so in either order.
+    expect([...after.receipts].sort((x, y) => y.amount - x.amount)).toEqual([expect.objectContaining({ number: null, channel: 'credit', fromCredit: true, canTakeBack: true, withheldIncomeTax: 0, withheldVat: 0 }), expect.objectContaining({ amount: 10_000 })]);
     expect(after.timeline.at(-1)).toMatchObject({ kind: 'part_paid', detail: { amount: 40_000, fromCredit: true } });
     // The rest of it, all that is left: the invoice still owes.
     const rest = await use(acc.c, co, i.id);

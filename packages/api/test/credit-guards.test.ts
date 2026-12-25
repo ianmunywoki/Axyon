@@ -224,6 +224,8 @@ describe('credit used later, by SQL', () => {
     expect((await back(editor.id, { date: '2026-12-11' }))?.message).toMatch(/on the day it was recorded/);
     expect((await back(editor.id, { status: null }))?.message).toMatch(/owes it again/);
     expect((await back(editor.id, { status: 'paid' }))?.message).toMatch(/as its payments and credit notes say/);
+    // Nor a second entry for a use that is in the books.
+    expect((await tried(acc.id, (q) => entry(q, acc.id, 'credit_applied', id, [['2025', 2_000, 0], ['1100', 0, 2_000]], { doc: inv.id, date: '2026-12-11' })))?.code).toBe('23514');
     // The entry alone, or the receipt alone, is neither.
     expect((await tried(editor.id, (q) => mirror(q, editor.id, e, id)))?.code).toMatch(/42501|23514/);
     expect((await tried(editor.id, (q) => q(`update receipts set reversed_at = now(), reversed_by = $2, reversal_reason = 'By hand', reversal_entry_id = $3 where id = $1`, [id, editor.id, e])))?.code).toMatch(/P0027|23514/);
@@ -396,6 +398,13 @@ describe('a refund, by SQL', () => {
     }))?.code).toMatch(/23514|42501/);
     // An entry of this kind with no refund behind it, and a refund "paid" by an entry of another day's.
     expect((await tried(acc.id, (q) => entry(q, acc.id, 'refund', id, [['2025', 7_000, 0], ['1010', 0, 7_000]])))?.code).toBe('23514');
+    // Nor a second entry for one that is paid, the day it is paid and later.
+    const paid = (await newRefund(7_000, 'paid')).id;
+    for (const day of ['2026-12-12', '2026-12-13']) {
+      at(day);
+      expect((await tried(acc.id, (q) => entry(q, acc.id, 'refund', paid, [['2025', 7_000, 0], ['1010', 0, 7_000]], { date: '2026-12-12', approvedBy: approver.id })))?.code, day).toBe('23514');
+    }
+    at('2026-12-12');
     // Its account is archived meanwhile.
     await kit.pg.exec(`begin; set local session_replication_role = replica; update money_accounts set archived_at = now() where id = '${bank}'; commit;`);
     expect((await go(acc.id, { paidOn: '2026-12-12' }))?.code).toMatch(/23514|P00/);
