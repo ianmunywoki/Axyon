@@ -11,6 +11,8 @@ import { SYSTEM_ROLES } from './permissions.js';
 
 export const PLANS = ['starter', 'growth', 'business', 'enterprise'] as const;
 export type Plan = (typeof PLANS)[number];
+/** The plans anyone may start on. Enterprise is agreed with RADD, company by company, never chosen at sign-up. */
+export const SIGN_UP_PLANS: readonly Plan[] = ['starter', 'growth', 'business'];
 
 export interface SignUpInput {
   companyName: string;
@@ -153,7 +155,7 @@ export async function signUp(deps: Deps, input: SignUpInput, client: ClientAddre
   if (!companyName) throw badRequest('INVALID_COMPANY', 'Enter the company name');
   if (!ownerName) throw badRequest('INVALID_NAME', 'Enter your name');
   if (kraPin && !KRA_PIN.test(kraPin)) throw badRequest('INVALID_KRA_PIN', 'A KRA PIN looks like P051234567A');
-  if (!PLANS.includes(input.plan)) throw badRequest('INVALID_PLAN', `Choose one of: ${PLANS.join(', ')}`);
+  if (!SIGN_UP_PLANS.includes(input.plan)) throw badRequest('INVALID_PLAN', `Choose one of: ${SIGN_UP_PLANS.join(', ')}`);
   const problem = passwordProblem(input.password, email);
   if (problem) throw badRequest('WEAK_PASSWORD', problem);
 
