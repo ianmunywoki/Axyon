@@ -3876,11 +3876,11 @@ Changed because the rule changed: `ledger-guard` (`refund` now has a rule), and 
 
 **Every new rule in the migration was taken out in turn**: each refusal, each condition of the two ledger rules and of who may sign, each lock: 111 changes, and two pairs. The first round found three rules that nothing tested: that a credit counts for nothing once its payment is decided again; and that a use and its request carry the name of whoever is signed in. Each has its forgery now. One test failed at random in that round and had made 17 results worthless. It is fixed, and those were tried again.
 
-38 changes still make no test fail:
+39 changes still make no test fail:
 
-- 34 stand behind another rule. The forgery for each was tried with the rule gone, and something else refused it. Most are in the ledger's two rules, which say again what the table's guards say, and where the entry's total and its sides catch the same forgery. With both checks for "more than is left" gone at once, a test fails, for refunds and for uses.
-- 3 are locks that a lock taken a moment earlier makes unneeded: on a use (its request took it), and on taking back a receipt or a share. Tried on PostgreSQL 17. The two locks that matter, on a refund and on a request, each make a race test fail.
-- 1 was not tried: credit used in the same transaction that made it, by a second person. `guard_client_credit_use` refuses it, as it did in 0060.
+- 30 stand behind another rule: the forgery was tried with the rule gone, and something else refused it. Most are conditions of the ledger's two rules, which say again what the tables' guards say, or where the entry's total and its sides catch the same thing. With both checks for "more than is left" gone at once, a test fails, for refunds and for uses.
+- 3 are locks that a lock taken a moment earlier makes unneeded: on a use (its request took it), and on taking back a receipt or a share. Tried on PostgreSQL 17. The two that matter, on a refund and on a request, each make a race test fail.
+- **6 have no forgery of their own**: credit used in the transaction that made it, by a second person (0060's rule); in the ledger's rule for credit, that the receipt is one from credit, made by this person, not taken back, and has its credit (0060's too); and in the refund's, that the account is in shillings, which the refund's guard also asks.
 
 ### Not verified
 
