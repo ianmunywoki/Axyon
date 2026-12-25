@@ -268,8 +268,9 @@ describe('a payment Paystack has paid out', () => {
     expect(await syncPayouts(kit.deps, co.companyId)).toMatchObject({ errors: 0 });
     expect(await one(`select state, held_reason from provider_settlements where provider_id = '88002'`)).toEqual({ state: 'booked', held_reason: null });
     expect(await moved()).toEqual([0, -58_000, 57_130, 870]);
-    // The same by hand, asked for and approved.
+    // The same by hand, asked for and approved, once Paystack's fee is known.
     const second = await pay(777_003);
+    await kit.pg.query(`insert into paystack_figures (attempt_id, company_id, provider_id, amount_minor, fee_minor) select attempt_id, company_id, '777003', 58000, 870 from arrivals where id = $1 on conflict (attempt_id) do nothing`, [second.arrival]);
     const bank = (await one<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'bank'`, [co.companyId])).id;
     const made = await co.c.post(`${co.base}/payouts`, { date: '2026-12-10', moneyAccountId: bank, amount: 57_130, payments: [second.arrival], reference: 'HPARKED01', requestKey: randomUUID() });
     expect(made.status, JSON.stringify(made.body)).toBe(201);

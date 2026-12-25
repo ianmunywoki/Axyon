@@ -89,7 +89,7 @@ describe('money received, across three months', () => {
     expect(pl.totals.profitAfterTax).toBe(7_000);
 
     // A payment taken back, and a refund taken back, leave no trace in either figure.
-    expect((await co.c.post(`${co.base}/receipts/${taken}/reversal`, { reason: 'Typed twice' })).status).toBe(200);
+    expect((await co.c.post(`${co.base}/receipts/${taken}/reversal`, { reason: 'Typed twice' })).status).toBe(201);
     await pages({ month: 0, all: 125_000, back: 30_000 }, 3);
     expect((await co.c.post(`${co.base}/refunds/${r}/take-back`, { reason: 'Never sent' })).status).toBe(200);
     await pages({ month: 0, all: 125_000, back: 0 }, 3);
@@ -106,17 +106,10 @@ describe('money received, across three months', () => {
 
   it('a project counts the payments on its invoices, and names credit used on them without counting it', async () => {
     const project = (await co.c.post(`${co.base}/projects`, { name: 'Support year', clientId: co.clientId })).body.id as string;
-    const task = await co.c.post(`${co.base}/projects/${project}/time`, { date: '2026-12-08', hours: 1, billable: true, description: 'Work' });
-    void task;
     const inv = await invoice(co, 50_000, { issueDate: '2026-12-08', vat: 'exempt' });
-    // The invoice made from the project's time, as projects.ts writes it.
-    await kit.pg.exec('begin');
-    await kit.pg.exec(`set local session_replication_role = replica`);
-    const cols = (await kit.pg.query<{ c: string }>(`select column_name as c from information_schema.columns where table_name = 'time_bills' and is_nullable = 'NO' and column_default is null`)).rows.map((r) => r.c);
-    const known: Record<string, unknown> = { company_id: co.companyId, project_id: project, invoice_id: inv.id, created_by: co.userId };
-    const all = [...new Set([...cols, 'invoice_id'])];
-    await kit.pg.query(`insert into time_bills (${all.join(', ')}) values (${all.map((_, i) => `$${i + 1}`).join(', ')})`, all.map((c) => known[c] ?? null));
-    await kit.pg.exec('commit');
+    // The invoice made from the project's time, as projects.ts leaves it.
+    await kit.pg.exec(`begin; set local session_replication_role = replica;
+      insert into time_bills (company_id, project_id, client_id, status, group_by, lines, invoice_id, created_by) values ('${co.companyId}', '${project}', '${co.clientId}', 'invoiced', 'task', '[{}]', '${inv.id}', '${co.userId}'); commit;`);
     await use(acc.c, co, inv.id, 30_000);
     const r = await acc.c.post(`${co.base}/invoices/${inv.id}/receipts`, { date: '2026-12-08', channel: 'bank', amount: 20_000, reference: 'FTPROJ001', requestKey: crypto.randomUUID() });
     expect(r.status).toBe(201);
