@@ -108,7 +108,7 @@ export async function getQuote(sql: Sql, deps: Deps, actor: Actor, id: string) {
     response: q.responded_at ? { at: q.responded_at, name: q.responded_name, via: q.responded_via } : null,
     invoice,
     letterhead,
-    timeline: await timeline(sql, 'quote', q.id),
+    timeline: await timeline(sql, actor, 'quote', q.id),
   };
 }
 

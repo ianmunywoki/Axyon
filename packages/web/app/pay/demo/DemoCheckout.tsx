@@ -3,7 +3,7 @@
 import { CreditCard, Lock } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import { formatMoney } from '@/lib/money';
+import { formatMoney, moneyDigits } from '@/lib/money';
 
 /** Local demo of a Paystack checkout (development only: see page.tsx). */
 export function DemoCheckout() {
@@ -34,7 +34,7 @@ export function DemoCheckout() {
       <div className="card stack" style={{ maxWidth: 400, width: '100%', gap: 14, padding: 28 }}>
         <span className="pay-test">Demo checkout: no real money moves</span>
         <div className="row" style={{ gap: 10 }}><CreditCard size={20} aria-hidden /><b>Paystack (demo)</b></div>
-        <div className="big-figure"><span className="cur">KES</span>{order ? formatMoney(amount).replace('KES ', '') : '…'}</div>
+        <div className="big-figure"><span className="cur">KES</span>{order ? moneyDigits(amount) : '…'}</div>
         <div className="field"><span className="label">Card number</span><input className="input mono" value="4084 0840 8408 4081" readOnly /></div>
         {failed && <div className="alert alert-critical">This demo payment is no longer open. Start again from the invoice.</div>}
         <button className="btn btn-primary btn-block" disabled={busy || !order?.reference} onClick={pay}>{busy ? 'Paying…' : `Pay ${formatMoney(amount)}`}</button>

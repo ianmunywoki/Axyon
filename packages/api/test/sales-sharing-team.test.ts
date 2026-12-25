@@ -130,6 +130,8 @@ describe('quotes, credit notes and client links', () => {
     expect(pub.body).toMatchObject({ type: 'quote', number: 'QUO-2026-0001', gross: 4_640_000, status: 'open' });
     const text = JSON.stringify(pub.body);
     for (const secret of [o.companyId, clientId, 'revenueAccount', 'dimensions', 'withholdsIncomeTax', '4010']) expect(text).not.toContain(secret);
+    // No look saved yet: the client sees the colours the company itself sees, not a black page.
+    expect(pub.body.look).toMatchObject({ primaryColor: '#2D4BD8', actionColor: (await o.c.get(`${base}/settings/look`)).body.actionColor, hasLogo: false });
     expect(pub.body.lines[0]).toEqual({ description: 'Website phase 2', quantity: 1, rate: 4_000_000, net: 4_000_000, vat: 'standard' });
   });
 

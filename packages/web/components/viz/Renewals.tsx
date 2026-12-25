@@ -9,9 +9,10 @@ import { formatDate } from '@/lib/money';
 import { stagger } from '@/lib/motion';
 import { useWidth } from '@/lib/useWidth';
 import { useEntrance } from '@/lib/viz/entrance';
-import { type KeyItem, plural, VizKeys } from '@/lib/viz/format';
+import { type KeyItem, plural, textWidth, VizKeys } from '@/lib/viz/format';
 import { parseKey } from '@/lib/viz/pick';
 import { layoutRenewals, RENEWAL_HORIZON, RENEWAL_LANES, renewalKey, renewalMatches, type RenewalMark } from '@/lib/viz/renewals';
+import { fitLabels } from '@/lib/viz/spacing';
 import '@/app/assets.css';
 
 // Renewals: what falls due on the company's assets over the next 90 days. One lane each for
@@ -94,6 +95,9 @@ export function Renewals({ assets, linked, onPick, hrefOf }: {
   const byId = new Map(l.marks.map((m) => [m.id, m]));
   const sentence = `Renewals over the next ${RENEWAL_HORIZON} days: ${RENEWAL_LANES.map((w) => `${RENEWAL[w].toLowerCase()} ${l.lanes.find((x) => x.what === w)!.count}`).join(', ')}; ${l.overdue} overdue.`;
   const H = l.height;
+  // The first and last days are named first, then those between that have room.
+  const byNeed = [...l.ticks].sort((a, b) => Number(b.days === 0) - Number(a.days === 0) || Number(b.days === RENEWAL_HORIZON) - Number(a.days === RENEWAL_HORIZON));
+  const named = new Set(fitLabels(byNeed.map((t) => ({ days: t.days, x: t.x > l.x1 - 28 ? l.x1 : t.x, anchor: t.x > l.x1 - 28 ? 'end' as const : 'middle' as const, width: textWidth(t.label, 11) })), W, 6).map((t) => t.days));
 
   return (
     <VizFrame
@@ -117,7 +121,7 @@ export function Renewals({ assets, linked, onPick, hrefOf }: {
           {l.ticks.map((t) => (
             <g key={t.days}>
               <line className={t.days === 0 ? 'rn-tick rn-tick-today' : 'rn-tick'} x1={t.x} x2={t.x} y1={4} y2={4 + laneH * l.lanes.length} />
-              <text className="rn-tick-label" x={t.x > l.x1 - 28 ? l.x1 : t.x} y={H - 3} textAnchor={t.x > l.x1 - 28 ? 'end' : 'middle'}>{t.label}</text>
+              {named.has(t.days) && <text className="rn-tick-label" x={t.x > l.x1 - 28 ? l.x1 : t.x} y={H - 3} textAnchor={t.x > l.x1 - 28 ? 'end' : 'middle'}>{t.label}</text>}
             </g>
           ))}
           {l.overdue > 0 && <text className="rn-tick-label rn-late" x={l.x0 + (l.xToday - l.x0 - 4) / 2} y={H - 3} textAnchor="middle">{narrow ? 'Late' : 'Overdue'}</text>}

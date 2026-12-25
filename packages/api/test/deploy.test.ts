@@ -131,7 +131,7 @@ describe('migration files', () => {
     expect(plan.outOfOrder).toEqual([]);
     // 0030_w2_ground.sql, 0031_messages_out.sql and 0044_desk_tickets.sql merged first, so a database may hold
     // them without 0029a: that one late arrival is allowed by name (MAY_FOLLOW), and planned to apply.
-    const known = loadMigrations().filter((f) => f.name < '0045');
+    const known = loadMigrations().filter((f) => f.name < '0044a');
     const upTo = (last: string) => known.filter((f) => f.name <= last && f.name !== '0029a_ledger_guard.sql').map((f) => ({ name: f.name, checksum: f.checksum }));
     for (const last of ['0030_w2_ground.sql', '0031_messages_out.sql', '0044_desk_tickets.sql']) {
       const plan2 = planMigrations(known, upTo(last));
