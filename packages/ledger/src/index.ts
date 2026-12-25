@@ -4,6 +4,7 @@ export * from './types.js';
 export * from './ledger.js';
 export * from './posting.js';
 export * from './petty-cash.js';
+export * from './cash-basis.js';
 export * from './reports.js';
 export * from './rules/kenya.js';
 export * from './chart/kenya-services.js';
