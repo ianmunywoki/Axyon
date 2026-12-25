@@ -86,6 +86,18 @@ describe('making an agent', () => {
     const other = (await k.q<{ id: string }>(`select id from roles where company_id = $1 and name = 'Viewer'`, [k.B.companyId]))[0]!.id;
     expect(await k.refused('axyon_app', { company: k.B.companyId, person: k.B.userId }, `select bring_it('${k.B.companyId}', '${a.userId}', '${other}')`)).toMatchObject({ code: '42501', message: expect.stringMatching(/no AI agent joins/) });
     expect(await k.refused('axyon_app', owner(), `select move_it('${a.userId}', '${ids!.viewer}')`)).toMatchObject({ code: '42501', message: expect.stringMatching(/no AI agent joins/) });
+    // Not even its own membership again, were it lost: only the transaction that made it brings it in. (A caller may
+    // set `app.agents` beforehand; the guard then sees the agent, and still says no.)
+    await k.kit.pg.exec('begin');
+    try {
+      await k.kit.pg.exec(`set local session_replication_role = replica; delete from memberships where user_id = '${a.userId}'; set local session_replication_role = origin; set local role axyon_app`);
+      await k.kit.pg.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true), set_config('app.agents', 'on', true)`, [A.companyId, A.userId]);
+      await expect(k.q(`select bring_it('${A.companyId}', '${a.userId}', '${ids!.mine}')`)).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/no AI agent joins/) });
+    } finally {
+      await k.kit.pg.exec('rollback');
+    }
+    // Nor does that setting show anyone more: rows about agents stay with whoever may see agents.
+    expect(await k.as('axyon_app', { person: k.viewer.id }, async (q) => { await q(`select set_config('app.agents', 'on', true)`); return [...await q('select id from agents'), ...await q('select id from api_tokens'), ...await q(`select id from users where is_agent and id not in (select user_id from memberships)`)]; })).toEqual([]);
     // And a person never has an agent's role.
     expect(await k.refused('axyon_app', owner(), `update memberships set role_id = '${ids!.mine}' where user_id = '${k.viewer.id}'`)).toMatchObject({ code: '42501', message: expect.stringMatching(/belongs to an AI agent/) });
     expect(await k.refused('axyon_app', owner(), `insert into invitations (company_id, email, role_id, token_hash, invited_by, expires_at) values ('${A.companyId}', 'y@people.co.ke', '${ids!.mine}', ${HASH}, '${A.userId}', now() + interval '1 day')`)).toMatchObject({ code: '42501', message: expect.stringMatching(/belongs to an AI agent/) });
@@ -203,6 +215,15 @@ describe('a token', () => {
     const theirs = await k.agent({}, k.B);
     expect(await k.refused('axyon_app', owner(), addToken(theirs.id))).not.toBeNull();
     expect(await k.refused('axyon_app', owner(), addToken(theirs.id, { company: k.B.companyId }))).not.toBeNull();
+    // An agent somebody else set up, though the owner asks.
+    await k.kit.pg.exec('begin');
+    try {
+      await k.kit.pg.exec(`set local session_replication_role = replica; update agents set set_up_by = '${k.partner.id}' where id = '${a.id}'; set local session_replication_role = origin; set local role axyon_app`);
+      await k.kit.pg.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [A.companyId, A.userId]);
+      await expect(k.q(addToken(a.id))).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/who set this agent up/) });
+    } finally {
+      await k.kit.pg.exec('rollback');
+    }
     // Whatever the writer says of who and when.
     expect((await k.refused('axyon_app', owner(), addToken(a.id).replace('(company_id,', '(created_by, company_id,').replace('values (', `values ('${k.viewer.id}', `)))?.code).toBe('42501');
     const live = await k.live();
@@ -257,7 +278,8 @@ describe('stopping every agent', () => {
       await k.kit.pg.exec('rollback');
     }
     // The settings gone; and everyone stopped with a token somehow left standing.
-    for (const sql of ['delete from agent_settings', 'update agent_settings set all_stopped = true']) {
+    // Or whoever set it up past the end of their time.
+    for (const sql of ['delete from agent_settings', 'update agent_settings set all_stopped = true', `update memberships set expires_at = now() - interval '1 second' where user_id = '${A.userId}'`]) {
       await k.kit.pg.exec('begin');
       try {
         await k.kit.pg.exec(`set local session_replication_role = replica; ${sql}; set local role axyon_auth`);

@@ -3999,6 +3999,8 @@ So about 0.04 ms for each record brought in. The import in the app does far more
 
 New: `agents.test.ts`, `agents-token.test.ts`, `agents-never.test.ts`, `agents-sign-in.test.ts`, `agents-second-person.test.ts`, `agents.race.test.ts`, `upgrade-agents.test.ts`, the web's `agents.test.ts`. Added to: the register of table guards, the access matrix, worker, sample data, the start-up checks.
 
+28 conditions were taken out one at a time, in the guards, the token's own question, the policies and the routes. A test failed for each but one, which changes nothing: the agents' addresses skip looking for a session, and what they answer never uses one.
+
 ### For Ian to confirm
 
 Built meanwhile as recommended (AP-026).
