@@ -65,6 +65,20 @@ export async function signingKit(opts: { ordinaryOwner?: boolean } = { ordinaryO
     if (res.status !== 201) throw new Error(JSON.stringify(res.body));
     return res.body as { id: string; fileId: string; signers: { id: string }[] };
   };
+  let first: string | null = null;
+  /** The same document over again, copied in the database, so that nothing is drawn. */
+  const copy = async () => {
+    first ??= await doc();
+    const id = kit.deps.newId();
+    await kit.pg.transaction(async (tx) => {
+      await tx.exec('set local session_replication_role = replica');
+      const clone = (table: string, where: string, change: string) => tx.query(`insert into ${table} select (jsonb_populate_record(t, to_jsonb(t) || ${change})).* from ${table} t where ${where} = $1`, [first]);
+      await clone('attachments', 'id', `jsonb_build_object('id', '${id}', 'version_of', '${id}', 'added_at', now())`);
+      await tx.query(`insert into attachment_blobs (attachment_id, company_id, bytes) select $2, company_id, bytes from attachment_blobs where attachment_id = $1`, [first, id]);
+      await clone('generated_documents', 'attachment_id', `jsonb_build_object('id', gen_random_uuid(), 'attachment_id', '${id}')`);
+    });
+    return id;
+  };
   const sql = (user: string | null, text: string, params: unknown[] = [], companyId = A.companyId) => refusal(() => asApp(kit, companyId, user, (q) => q(text, params)));
   /** The same, as the role that owns the tables, with everything it can switch on switched on. */
   const asOwner = <T>(fn: (q: Q) => Promise<T>, companyId = A.companyId) => kit.pg.transaction(async (tx) => {
@@ -73,14 +87,14 @@ export async function signingKit(opts: { ordinaryOwner?: boolean } = { ordinaryO
     return fn((text, params) => tx.query(text, params) as never);
   });
   const owns = (text: string, params: unknown[] = []) => refusal(() => asOwner((q) => q(text, params)));
-  return { kit, A, B, who, client, other, amina, brian, stranger, template, contact, doc, ask, plan, send, sent, sql, asOwner, owns, mailOn, post };
+  return { kit, A, B, who, client, other, amina, brian, stranger, template, contact, doc, copy, ask, plan, send, sent, sql, asOwner, owns, mailOn, post };
 }
 export type SigningKit = Awaited<ReturnType<typeof signingKit>>;
 
 /** An envelope and its signers by SQL, as a person, in one step. */
-export function rawSend(k: SigningKit, user: string, file: string, change: { envelope?: Record<string, unknown>; signers?: Record<string, unknown>[]; companyId?: string } = {}) {
+export function rawSend(k: SigningKit, user: string, file: string, change: { envelope?: Record<string, unknown>; signers?: Record<string, unknown>[]; companyId?: string; id?: string } = {}) {
   const companyId = change.companyId ?? k.A.companyId;
-  const id = k.kit.deps.newId();
+  const id = change.id ?? k.kit.deps.newId();
   const put = (q: Q, table: string, row: Record<string, unknown>) => q(`insert into ${table} (${Object.keys(row).join(', ')}) values (${Object.keys(row).map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(row));
   return refusal(() => asApp(k.kit, companyId, user, async (q) => {
     await put(q, 'sign_envelopes', { id, company_id: companyId, title: 'By hand', attachment_id: file, turns: 'any', limits_version: 1, expires_days: 30, ...change.envelope });
@@ -89,4 +103,14 @@ export function rawSend(k: SigningKit, user: string, file: string, change: { env
     await q(`set constraints all immediate`);
     return { rows: [] };
   }));
+}
+
+/** One that is out: to Amina, then the owner for the company, in turn. */
+export async function out(k: SigningKit, user = k.A.userId) {
+  const file = await k.copy();
+  const id = k.kit.deps.newId();
+  const said = await rawSend(k, user, file, { id, envelope: { turns: 'in_turn' }, signers: [{ who: 'contact', contact_id: k.amina }, { who: 'member', user_id: k.A.userId }] });
+  if (said) throw new Error(said.message);
+  const { rows } = await k.kit.pg.query<{ id: string }>(`select id from sign_signers where envelope_id = $1 order by position`, [id]);
+  return { id, fileId: file, signers: rows };
 }

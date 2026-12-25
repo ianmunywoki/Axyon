@@ -1,4 +1,4 @@
--- 0067: documents, part 3 (DOC-3 of the waves 2 and 3 design, section 5), first of six parts: what is out
+-- Documents, part 3 (DOC-3 of the waves 2 and 3 design, section 5), first of six parts: what is out
 -- for signature, to whom, and everything the database refuses about it. The plan, with the security
 -- review's thirteen musts folded in, is recorded in docs/DECISIONS.md ("DOC-3 part 1").
 --
@@ -18,7 +18,7 @@
 -- already, so that part 2 can only do what they allow.
 --
 -- Forward-safe: new tables, new columns that start empty, one function widened (attachment_sent, as 0050
--- asks). Rollback: revert the code. Leaving 0067 applied is harmless; a document still out for signature
+-- asks). Rollback: revert the code. Leaving this applied is harmless; a document still out for signature
 -- can't be removed until it is called off.
 
 begin;

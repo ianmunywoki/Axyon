@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { asApp, refusal } from './gate2-kit.js';
-import { rawSend, signingKit, type SigningKit } from './signing-kit.js';
+import { out, rawSend, signingKit, type SigningKit } from './signing-kit.js';
 
 // Documents out for signature, by plain SQL: as the app's own role, as the public one, and as the role that owns the
 // tables, which the signing pages of part 2 will run as. What the plan calls "for every writer" is tried as that one.
@@ -15,22 +15,22 @@ const SIGN = `status = 'signed', decided_at = now(), signature_kind = 'typed', s
 
 describe('sending, as the app’s role', () => {
   it('takes the sender, the time, the fingerprint, names and addresses from nobody', async () => {
-    const file = await k.doc();
+    const file = await k.copy();
     expect(await rawSend(k, k.who.Clerk!.id, file, { signers: [{ who: 'contact', contact_id: k.amina, name: 'Mallory', for_name: 'Evil', address: 'm@evil.example' }, { who: 'member', user_id: k.A.userId, name: 'X', address: 'x@evil.example' }] })).toBeNull();
     const { rows: [e] } = await k.kit.pg.query<Record<string, unknown>>(`select id, status, sent_by, client_id, document_sha256 = (select sha256(b.bytes) from attachment_blobs b where b.attachment_id = e.attachment_id) as same from sign_envelopes e where attachment_id = $1`, [file]);
     expect(e).toMatchObject({ status: 'sent', sent_by: k.who.Clerk!.id, client_id: k.client, same: true });
     const { rows } = await k.kit.pg.query(`select name, for_name, address, address_set_by from sign_signers where envelope_id = $1 order by position`, [e!.id]);
     expect(rows).toEqual([{ name: 'Amina Wanjirũ', for_name: 'Kilima Ltd', address: 'amina@kilima.example', address_set_by: k.A.userId }, { name: 'Ian Owner', for_name: 'Duka Works Limited', address: 'ian@duka.example', address_set_by: null }]);
-    for (const [column, value] of [['status', 'sent'], ['sent_by', k.A.userId], ['document_sha256', '\\x00'], ['expires_at', '2030-01-01'], ['generated_id', k.A.userId], ['certificate', 'x'], ['cleared_at', '2026-01-01']]) {
-      expect((await rawSend(k, k.A.userId, await k.doc(), { envelope: { [column!]: value } }))?.code, column).toBe('42501');
+    for (const [column, value] of [['status', 'sent'], ['sent_by', k.A.userId], ['document_sha256', new Uint8Array(32)], ['expires_at', '2030-01-01'], ['generated_id', k.A.userId], ['certificate', 'x'], ['cleared_at', '2026-01-01']]) {
+      expect((await rawSend(k, k.A.userId, await k.copy(), { envelope: { [column!]: value } }))?.code, column).toBe('42501');
     }
     for (const [column, value] of [['status', 'signed'], ['address_set_by', k.A.userId], ['stopped', 'archived'], ['signature_text', 'x']]) {
-      expect((await rawSend(k, k.A.userId, await k.doc(), { signers: [{ who: 'contact', contact_id: k.amina, [column!]: value }] }))?.code, column).toBe('42501');
+      expect((await rawSend(k, k.A.userId, await k.copy(), { signers: [{ who: 'contact', contact_id: k.amina, [column!]: value }] }))?.code, column).toBe('42501');
     }
   });
 
   it('refuses whoever may not, and whatever isn’t whole', async () => {
-    const file = await k.doc();
+    const file = await k.copy();
     for (const name of ['Viewer', 'Signer', 'Nothing']) expect((await rawSend(k, k.who[name]!.id, file))?.code, name).toBe('42501');
     // A contact, without the right to see clients (and a client's file, which they can't see either).
     expect((await rawSend(k, k.who['No clients']!.id, file))?.code).toBe('42501');
@@ -67,7 +67,7 @@ describe('sending, as the app’s role', () => {
     await k.kit.pg.query(`insert into generated_documents (id, company_id, version_id, resolved, resolved_sha256, attachment_id, created_by) select gen_random_uuid(), company_id, version_id, resolved, resolved_sha256, $1, created_by from generated_documents where company_id = $2 limit 1`, [liar, k.A.companyId]);
     await k.kit.pg.exec(`alter table generated_documents enable trigger generated_documents_guard`);
     expect((await rawSend(k, k.A.userId, liar))?.message).toMatch(/isn't what it was/);
-    const file = await k.doc();
+    const file = await k.copy();
     expect((await rawSend(k, k.B.userId, file, { companyId: k.B.companyId }))?.message).toMatch(/no such file/);
     expect((await rawSend(k, k.A.userId, file, { envelope: { company_id: k.B.companyId } }))?.code).toBe('42501');
     await k.mailOn(k.A.companyId, false);
@@ -81,13 +81,13 @@ describe('sending, as the app’s role', () => {
   });
 
   it('refuses a signer added later, to somebody else’s, or to nothing', async () => {
-    const s = await k.sent();
+    const s = await out(k);
     const add = (user: string, envelope: string) => k.sql(user, `insert into sign_signers (id, company_id, envelope_id, position, who, contact_id) values (gen_random_uuid(), $1, $2, 3, 'contact', $3)`, [k.A.companyId, envelope, k.brian]);
     for (const [user, envelope] of [[k.A.userId, s.id], [k.who.Clerk!.id, s.id], [k.A.userId, k.A.userId]]) expect((await add(user!, envelope!))?.message).toMatch(/named as a document is sent/);
   });
 
   it('holds at 50 a person and 100 a company in a day', async () => {
-    const file = await k.doc();
+    const file = await k.copy();
     const fill = (n: number, by: string) => k.kit.pg.query(
       `insert into sign_envelopes (id, company_id, title, attachment_id, document_sha256, document_bytes, generated_id, turns, limits_version, expires_days, expires_at, sent_by, status, ended_at)
        select gen_random_uuid(), company_id, 'Filler', attachment_id, document_sha256, document_bytes, generated_id, turns, 1, 1, now(), $2, 'expired', now() from (select * from sign_envelopes limit 1) e, generate_series(1, $1::int)`, [n, by]);
@@ -106,7 +106,7 @@ describe('sending, as the app’s role', () => {
 
 describe('afterwards, nothing changes but as it may', () => {
   it('gives no role of the API an update, a delete or a truncate, nor sight of what it shouldn’t read', async () => {
-    const s = await k.sent();
+    const s = await out(k);
     for (const t of TABLES) {
       for (const text of [`update ${t} set company_id = company_id`, `delete from ${t}`, `truncate ${t} cascade`]) {
         const said = await k.sql(k.A.userId, t === 'sign_texts' ? text.replace('company_id = company_id', 'body = body') : text);
@@ -127,7 +127,7 @@ describe('afterwards, nothing changes but as it may', () => {
   });
 
   it('refuses the owner of the tables every move that isn’t one, and every other change', async () => {
-    const s = await k.sent();
+    const s = await out(k);
     const env = (set: string) => k.owns(`update sign_envelopes set ${set} where id = $1`, [s.id]);
     for (const set of [`title = 'Other'`, `document_sha256 = sha256('x')`, `expires_at = now() + interval '1 year'`, `sent_by = '${k.who.Clerk!.id}'`, `status = 'new'`, `status = 'expired'`, `status = 'declined'`,
       `status = 'completed', certificate = 'c', evidence = 'e', certificate_sha256 = sha256('c'), evidence_sha256 = sha256('e')`, `status = 'signed', certificate = 'c', evidence = 'e', certificate_sha256 = sha256('c'), evidence_sha256 = sha256('e')`,
@@ -139,16 +139,19 @@ describe('afterwards, nothing changes but as it may', () => {
     expect((await signer(second!.id, SIGN))?.message).toMatch(/turn yet/);
     expect((await signer(second!.id, `status = 'declined', decided_at = now(), decline_reason = 'Not me'`))?.message).toMatch(/turn yet/);
     for (const text of [`update sign_events set kind = 'signed'`, `update sign_events set at = now() - interval '1 day'`, `update sign_events set detail = null, ip = null`]) expect((await k.owns(`${text} where envelope_id = $1`, [s.id]))?.code, text).toBe('42501');
-    for (const t of TABLES) for (const text of [`delete from ${t}`, `truncate ${t} cascade`]) expect((await k.owns(text))?.message, text).toMatch(/is not allowed|never change/);
-    expect((await k.owns(`update sign_texts set body = 'Other words' where kind = 'consent'`))?.code).toBe('42501');
+    for (const t of TABLES) for (const text of [`delete from ${t}`, `truncate ${t} cascade`]) {
+      // Past the policies as well.
+      expect((await refusal(() => k.kit.pg.query(text)))?.message, text).toMatch(/is not allowed|never change/);
+    }
+    expect((await refusal(() => k.kit.pg.query(`update sign_texts set body = 'Other words' where kind = 'consent'`)))?.code).toBe('42501');
     expect(await state(s.id)).toBe('sent');
   });
 
   it('takes one decision each, in turn, and ends as it must', async () => {
-    const s = await k.sent();
+    const s = await out(k);
     const [first, second] = s.signers;
     // Links switched off stop a decision; and once off they stay.
-    const stopped = await k.sent();
+    const stopped = await out(k);
     expect(await k.owns(`update sign_signers set stopped = 'archived' where id = $1`, [stopped.signers[0]!.id])).toBeNull();
     expect((await k.owns(`update sign_signers set ${SIGN} where id = $1`, [stopped.signers[0]!.id]))?.message).toMatch(/links are off/);
     expect((await k.owns(`update sign_signers set stopped = null where id = $1`, [stopped.signers[0]!.id]))?.code).toBe('42501');
@@ -164,14 +167,14 @@ describe('afterwards, nothing changes but as it may', () => {
     expect((await k.sql(k.A.userId, `select sign_void($1, 'Changed my mind')`, [s.id]))?.code).toBe('P0001');
     for (const set of [`status = 'voided', ended_by = '${k.A.userId}', end_reason = 'Because', ended_at = now()`, `status = 'sent'`, `status = 'completed'`, `certificate = 'd', certificate_sha256 = sha256('d')`]) expect((await k.owns(`update sign_envelopes set ${set} where id = $1`, [s.id]))?.code, set).toBe('42501');
 
-    const no = await k.sent();
+    const no = await out(k);
     expect(await k.owns(`update sign_signers set status = 'declined', decline_reason = 'My name is wrong' where id = $1`, [no.signers[0]!.id])).toBeNull();
     expect(await k.owns(`update sign_envelopes set status = 'declined', ended_at = now() where id = $1`, [no.id])).toBeNull();
     expect((await k.owns(`update sign_signers set ${SIGN} where id = $1`, [no.signers[1]!.id]))?.message).toMatch(/no longer out/);
   });
 
   it('refuses a signature past its time, by the database’s own clock', async () => {
-    const s = await k.sent();
+    const s = await out(k);
     await k.kit.pg.exec(`set session_replication_role = replica`);
     await k.kit.pg.query(`update sign_envelopes set expires_at = now() - interval '1 second' where id = $1`, [s.id]);
     await k.kit.pg.exec(`set session_replication_role = origin`);
@@ -190,7 +193,7 @@ describe('afterwards, nothing changes but as it may', () => {
 
 describe('calling off, by SQL', () => {
   it('has one answer for "no such thing" and "not yours", and can’t be talked round', async () => {
-    const s = await k.sent();
+    const s = await out(k);
     const off = (user: string | null, id = s.id, companyId = k.A.companyId, reason = 'Because') => k.sql(user, `select sign_void($1, $2)`, [id, reason], companyId);
     const none = await off(k.A.userId, k.A.userId);
     expect(none?.code).toBe('42501');
@@ -224,18 +227,18 @@ describe('who gave an address', () => {
 
 describe('the names go with the file, and only then', () => {
   it('not while it is out, on hold, or still there; nor for one that everyone signed', async () => {
-    const s = await k.sent();
+    const s = await out(k);
     const why = `cleared_at = now(), cleared_why = 'x', title = null, message = null, end_reason = null`;
     await k.sql(k.A.userId, `select sign_void($1, 'Because')`, [s.id]);
     expect((await k.owns(`update sign_envelopes set ${why} where id = $1`, [s.id]))?.message).toMatch(/only with its file/);
     expect((await k.owns(`update sign_events set ip = null, user_agent = null, detail = null where envelope_id = $1`, [s.id]))?.code).toBe('42501');
-    const out = await k.sent();
+    const still = await out(k);
     // By the tables' owner too, straight past the functions that take files out.
-    for (const set of [`deleted_at = now(), deleted_by = '${k.A.userId}'`, `erased = true`, `space_freed_at = now()`]) expect((await k.owns(`update attachments set ${set} where id = $1`, [out.fileId]))?.code, set).toBe('PSIGN');
+    for (const set of [`deleted_at = now(), deleted_by = '${k.A.userId}'`, `erased = true`, `space_freed_at = now()`]) expect((await k.owns(`update attachments set ${set} where id = $1`, [still.fileId]))?.code, set).toBe('PSIGN');
   });
 
   it('empties addresses and browsers once, in the same step, and nothing else', async () => {
-    const s = await k.sent();
+    const s = await out(k);
     await k.asOwner((q) => q(`select sign_event($1, $2, 'code_asked', null, '41.90.1.2', 'Firefox', 'am…@kilima.example')`, [s.id, s.signers[0]!.id]));
     await k.sql(k.A.userId, `select sign_void($1, 'Because')`, [s.id]);
     expect(await k.sql(k.A.userId, `select erase_mistaken_file($1, 'Personal', false)`, [s.fileId])).toBeNull();
