@@ -273,7 +273,7 @@ create table automation_runs (
 );
 create index automation_runs_waiting on automation_runs (company_id, next_at) where status in ('queued', 'running');
 create index automation_runs_done on automation_runs (company_id, finished_at) where status = 'done';
-create index automation_runs_rule on automation_runs (rule_id, queued_at desc);
+create index automation_runs_rule on automation_runs (rule_id, queued_at desc, id);
 create index automation_runs_event on automation_runs (event_id);
 
 create table automation_settings (
