@@ -34,11 +34,6 @@ create table sign_texts (
   created_at               timestamptz not null default now(),
   primary key (kind, version)
 );
-alter table sign_texts enable row level security;
-alter table sign_texts force row level security;
-create policy anyone on sign_texts for select using (true);
-grant select on sign_texts to axyon_app;
-
 insert into sign_texts (kind, version, body) values
   ('consent', 1,
    'I am <name>. I have opened this document and I agree to sign it electronically, for <who>. I am allowed to sign for them. '
@@ -57,6 +52,12 @@ insert into sign_texts (kind, version, body) values
    || E'\n7. The times are this server''s clock, not a time stamp from a licensed authority.'
    || E'\n8. The seal shows that nothing changed after sealing. It is a check against tampering, not a signing certificate from a licensed provider.'
    || E'\n9. Axyon does not claim that this is an "advanced electronic signature". Whether this record is enough for your document is a question for an advocate.');
+
+-- After the words are in: new ones, or the day an advocate read them, are added by a migration that lifts FORCE while it does.
+alter table sign_texts enable row level security;
+alter table sign_texts force row level security;
+create policy anyone on sign_texts for select using (true);
+grant select on sign_texts to axyon_app;
 
 /** The version of a text in use now: the newest. */
 create or replace function sign_text_version(p_kind text) returns int
@@ -199,7 +200,7 @@ create table sign_signers (
   decided_at         timestamptz,
   signature_kind     text check (signature_kind in ('typed', 'drawn')),
   signature_text     text check (mail_header_ok(signature_text, 120) and length(btrim(signature_text)) > 0 and not has_hidden_characters(signature_text)),
-  signature_strokes  jsonb check (sign_strokes_ok(signature_strokes)),
+  signature_strokes  jsonb check (signature_strokes is null or sign_strokes_ok(signature_strokes)),
   authorised         boolean,
   consent_version    int,
   seen_sha256        bytea check (octet_length(seen_sha256) = 32),
@@ -472,7 +473,9 @@ begin
 end $$;
 revoke all on function sign_envelope_whole() from public;
 create constraint trigger sign_envelopes_whole after insert on sign_envelopes deferrable initially deferred for each row execute function sign_envelope_whole();
+alter table notice_kinds no force row level security;
 insert into notice_kinds (kind, from_people) values ('signing_address', false);
+alter table notice_kinds force row level security;
 
 /** Whether this company can send documents for signature: its email is on. A yes or no, for someone who may send them. */
 create or replace function sign_mail_is_on() returns boolean
