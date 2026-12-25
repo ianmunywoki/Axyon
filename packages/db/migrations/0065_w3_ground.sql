@@ -57,7 +57,8 @@ begin
   if current_setting('role', true) = 'axyon_rules' or session_user = 'axyon_rules' then
     return true;
   end if;
-  if pg_has_role(session_user, 'axyon_rules', 'USAGE') then
+  -- (By to_regrole: null, and so no, where the role was taken out again. Its name alone would be an error, for everyone.)
+  if pg_has_role(session_user, to_regrole('axyon_rules'), 'USAGE') then
     return not (select r.rolsuper from pg_roles r where r.rolname = session_user);
   end if;
   return false;
