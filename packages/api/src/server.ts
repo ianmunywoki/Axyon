@@ -123,6 +123,15 @@ const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: dbCo
 pool.on('error', (err) => console.error('Database connection lost:', err.message));
 const db = pgDatabase(pool);
 
+// Signing can't be on for real people before it is whole and an advocate has read its words.
+if (checked && signing) {
+  const problems = await signingProblems(db).catch((err: Error) => [`AXYON_SIGNING is on, and the words people sign under could not be read (${err.name}). Set it to off.`]);
+  if (problems.length) {
+    await pool.end().catch(() => undefined);
+    refuseToStart(problems);
+  }
+}
+
 const notes: string[] = [];
 if (checked) {
   const problems: string[] = [];
@@ -132,7 +141,6 @@ if (checked) {
     const schema = await schemaState(db);
     problems.push(...schema.problems);
     notes.push(...schema.notes);
-    if (signing && !schema.problems.length) problems.push(...(await signingProblems(db)));
     if (!problems.length) notes.push(`Start-up checks passed: ${describeDatabaseUrl(process.env.DATABASE_URL!)}, schema at ${schema.newest ?? '(none)'}.`);
   } catch (err) {
     problems.push(`Could not check ${describeDatabaseUrl(process.env.DATABASE_URL!)}: ${(err as Error).message}`);

@@ -3892,3 +3892,76 @@ One independent security review at `6e5988d` (25 Dec 2026): 2 High, 4 Medium, 3 
 - The memory watch needs Node 22.16 or later (the container runs 26); without it, only the heap, the size and the time are limited.
 - A WebP logo doesn't print on a PDF (the name does). Bold or linked words inside a paragraph. Other scripts.
 - By plain SQL as the app's role, a person could store words that differ from their PDF. They could upload any PDF anyway; DOC-3's check above closes it for signing.
+
+## 2026-12-25 · DOC-3 part 1: documents out for signature
+
+Part 3 of Documents and signing (waves 2 and 3 design, section 5), the first of its six parts. The migration `signing`. What is out for signature, to whom, and everything the database refuses about it. **No link is made, no email is sent, and nobody can sign yet.** Signing is off, and on a server it can't be switched on.
+
+The plan was read by an independent reviewer (Fable) before a line was written: 13 musts, all taken. The parts: **1** tables, guards, states, plan, send, call off (this one) · **2** links, codes, the public page · **3** signing for the company · **4** keys, the seal, the check page · **5** uploaded PDFs · **6** the list and its picture, notices, then a quote accepted by signing, as its own approval. Each has its own migration and review.
+
+### Nothing here is settled law
+
+- **A Kenyan advocate has not read anything here** (W2-D13): not the consent, not the list of what not to sign here, not the statement of what the record shows. All three are drafts in the database (`sign_texts`), and every answer that carries them says so.
+- The design requires this sentence. It is **quoted from the design and not confirmed by an advocate**: "Axyon records an electronic signature under KICA section 2. It is not an advanced electronic signature and is not for documents the law requires to be signed in a prescribed way. A Kenyan advocate has not yet reviewed the consent wording or the list of documents not to sign."
+- The design's sources, as it reports them, read on 17 Dec 2026. **I looked up nothing for this part.** Kenya Information and Communications Act, 1998, Revised Edition 2020, sections 2, 83B, 83G to 83K, 83O, 83P and 83R ([the Communications Authority's copy](https://ca.go.ke/sites/default/files/CA/Statutes%20and%20Regulations/Kenya-Information-and-Communication-Act-1998.pdf)); the Business Laws (Amendment) Act, 2020 and the Law of Contract Act, section 3(6), [through a law firm's summary](https://cms.law/en/ken/publication/key-amendments-under-the-business-laws-amendment-act-no.-1-of-2020), not the Acts themselves.
+- **Held by the server, not by memory**: with `AXYON_SIGNING=on`, the production API doesn't start while a part is missing or while the newest version of any of the three texts has no day on which an advocate read it.
+
+### Who may do what
+
+| Action | Needs |
+| --- | --- |
+| See what is out, and what has ended | `documents:view`, and to see the file: its record's own rule, and "drawn from" (a proposal made from a quote stays with those who see quotes) |
+| Plan and send | `documents:create`; `clients:view` to name a client's contact |
+| Call off | Whoever sent it, while they hold `documents:create`; or `documents:edit` |
+| Be named to sign for the company | `documents:approve` |
+
+No new grant, and no role changes.
+
+### What holds, in the API and the database
+
+- **Only a document Axyon itself made can go out**, in its first version. An uploaded PDF can show one thing here and another in a different reader, and Axyon can't tell (review, M3); that is part 5. The API draws the document again and compares it to the byte before it goes: words changed by SQL, or a logo changed since, stop it ("Make the document again"). This closes the point DOC-2 left open for signing. By plain SQL as the app's role, someone could still pass off a file with false words behind it; part 4 draws it again before anything is sealed.
+- **The fingerprint is worked out from the stored bytes**, not from what the file's row says of itself.
+- **Names and addresses are copied** from the contact or the member. The caller says who, never at which address. Only somebody who is neither is typed in, and is marked so.
+- **Nobody signs as an outsider from inside**: an address that belongs to an active member is refused, plus tags included. A contact of another client than the document's is refused.
+- **Who gave a contact's address, and when, is now kept** (`client_contacts`), by the database. The plan points out one given in the last 7 days, by the sender, by nobody known, typed in, or at our own domain. **The owner is told at once** when a sender who isn't the owner sends to an address they gave in the last 7 days or typed in (M2).
+- **What was shown is what goes.** The plan has a mark; if the people, an address or the document change before "Send", it is refused.
+- **An envelope is never half made**: it goes in as `new`, and a check as the transaction ends makes it `sent` or refuses the lot (M11). One signing at a time for a file. 50 a person and 100 a company in 24 hours.
+- **After that nothing changes but by the listed moves**: sent to signed, declined, voided or expired. Once everyone has signed it can't be called off. **These rules hold for the role that owns the tables too**, because the signing pages of part 2 run as that role. No role of the API has UPDATE or DELETE on any of it. The rules for a decision (its turn, in time, the right document, the current consent, once) are here already, ready for part 2.
+- **A file that is out can't be removed, taken back or taken out**, by anyone, the company's owner included, until it is called off.
+- **Names go with the file** (AP-026): when the contents of a file are deleted after its signing has ended, the names, addresses, reasons, network addresses and browsers go in the same step. What stays says that something was out, when, how it ended, and who cleared the rest, when and why. Judged by what is found, not by who asks (M12).
+- **Whether a client has a file** (`attachment_sent`) is a mark on the file, which part 2 sets with the first link. Asking the signing tables would have answered "no" for whoever can't see them.
+
+### For Ian to confirm
+
+Built as recommended meanwhile (AP-026):
+
+| | Built as |
+| --- | --- |
+| No member ever sees a signer's link, so no signing over WhatsApp, and none while the company's email is off | Yes |
+| Everyone from outside gives a code from their email before they see the document | Yes, in part 2 |
+| Someone in the company can still name their own private mailbox as a client's | Accepted when sending, shown to the owner, and to be printed on the record. Not while it waits (part 2) |
+| Someone other than the owner can't sign for the company what they sent, or made | Yes, in part 3 |
+| People who aren't in the client list can be named, by a typed address | Yes, marked, and the owner is told |
+| **Codes should go from a mail server Axyon runs, not the company's own**, because whoever runs a company's mail server can read both the link and the code | **Yes, before any client signs. It needs a mail server from you. Until then signing stays off** |
+| Where the seal's public fingerprints are published, in one place RADD doesn't run | Needed before go-live (part 4) |
+
+**For the advocate**, besides the wording: the words "seal", "signed" and "certificate"; whether drawn signatures need special care as personal data; who answers to signers for their data and what they must be told; whether a signer may withdraw before the others sign; how a company must sign its own contracts; how long signed papers and network addresses may be kept.
+
+### Tests
+
+New: `signing.test.ts` (21), `signing-guards.test.ts` (14: plain SQL as the app's role, the other roles and the tables' owner), `signing.race.test.ts` (5, real PostgreSQL only), `upgrade-signing.test.ts` (1). Extended: the access matrix, the register of table guards (DOC-2's lines too), server start-up. DOC-2's race test was given the argument that `signUp` now needs.
+
+### Not verified
+
+- No page exists for any of this yet; nothing was opened in a browser.
+- The reviewer's other questions for a builder (whether pdf.js can report what M3 asks) belong to part 5.
+- The rules weren't taken out one by one to see their tests fail.
+
+### Still to do
+
+- **Parts 2 to 6.** Part 2 must: set `link_made_at` with the first link; stop links when a contact's address or name, or the company's mail server, changes; count codes apart from other email (M9); read everything again at each public call (M13); say on every certificate that the link and the code went through the company's own mail server (M1).
+- Part 3: refuse the sender, whoever added the file and whoever made the document as the company's signer, the owner excepted; move `prepare-and-sign` to "stopped".
+- Part 4: a name the PDF writer has no letters for should be refused when sending, not found when sealing. Refuse a sealed copy as a new envelope. `attachments_clear_signings` covers signings that ended unfinished; completed ones need the sealed copy's rule.
+- By SQL, someone with `documents:view` and no `clients:view` can read an address in full that the API shortens for them.
+- `attachment_sent()`: PT-2 starts from this text.
+- The page gate and the web pages come with part 2 and part 6. The owner's notice leads to Documents until then.

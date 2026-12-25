@@ -46,7 +46,7 @@ class Exit extends Error {
   }
 }
 
-const SETTINGS = ['AXYON_DEPLOYMENT', 'AXYON_OWNER_EMAIL', 'AXYON_ALLOWED_EMAIL_DOMAINS', 'DATABASE_URL', 'AXYON_SECRET_KEY', 'NODE_ENV', 'PORT', 'AXYON_TRUST_PROXY', 'AXYON_DB_CONNECTIONS', 'AXYON_PASSWORD_THREADS'];
+const SETTINGS = ['AXYON_DEPLOYMENT', 'AXYON_OWNER_EMAIL', 'AXYON_ALLOWED_EMAIL_DOMAINS', 'DATABASE_URL', 'AXYON_SECRET_KEY', 'NODE_ENV', 'PORT', 'AXYON_TRUST_PROXY', 'AXYON_DB_CONNECTIONS', 'AXYON_PASSWORD_THREADS', 'AXYON_SIGNING', 'AXYON_PUBLIC_URL'];
 const saved: Record<string, string | undefined> = {};
 let errors: string[] = [];
 let privateDb: PGlite;
@@ -149,6 +149,17 @@ describe('server.ts refuses to start', () => {
       expect(r.printed).toContain('AXYON_PASSWORD_THREADS must be a whole number from 1 to 8');
     }
     expect(state.pools).toBe(0);
+  });
+
+  it('with signing on before it is whole and an advocate has read its words, or set to anything unclear', async () => {
+    state.db = openDb;
+    const unclear = await server({ AXYON_DEPLOYMENT: 'open', AXYON_SIGNING: 'yes' });
+    expect([unclear.code, unclear.printed]).toEqual([1, expect.stringContaining('AXYON_SIGNING must be "on" or "off"')]);
+    expect(state.pools).toBe(0);
+    const on = await server({ NODE_ENV: 'production', AXYON_DEPLOYMENT: 'open', AXYON_PUBLIC_URL: 'https://axyon.radd.co.ke', AXYON_SIGNING: 'on' });
+    expect(on.code).toBe(1);
+    expect(on.printed).toContain('signing isn’t finished');
+    expect(on.printed).toContain('no advocate has read the words people sign under (consent, limits, statement)');
   });
 
   it('with open settings on a database set up as private', async () => {
