@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { Armchair, CalendarClock, CalendarDays, Car, ClipboardCheck, ClipboardList, Coins, FolderKanban, HandCoins, ListChecks, MapPin, Package, PackageCheck, PackagePlus, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
 import { BookOpen, BookPlus, Files, Library, LifeBuoy, LockKeyhole, MessageSquarePlus, MessageSquareQuote } from 'lucide-react';
-import { File as FileGeneric, FileSpreadsheet, Mail, Presentation } from 'lucide-react';
+import { File as FileGeneric, FileSpreadsheet, Globe, Mail, Presentation } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useCompany } from '@/components/Shell';
@@ -192,6 +192,7 @@ const GO: CommandDef[] = [
   { title: 'Online payments', context: 'Settings', icon: CreditCard, path: '/settings/payments', perm: 'settings:edit', words: ['m-pesa', 'mpesa', 'paystack', 'payment links', 'settings'] },
   { title: 'Money accounts', context: 'Settings', icon: Wallet, ...page('settingsMoneyAccounts'), words: ['bank account', 'bank', 'm-pesa', 'mpesa', 'till', 'paybill', 'wise', 'paystack', 'money accounts', 'settings'] },
   { title: 'eTIMS (KRA)', context: 'Settings', icon: CreditCard, ...page('settingsEtims'), words: ['etims', 'kra', 'tax invoice', 'oscu', 'control unit', 'settings'] },
+  { title: 'Currencies', context: 'Settings', icon: Globe, path: '/settings/currencies', perm: 'roles:edit', words: ['usd', 'us dollars', 'exchange rate', 'forex', 'foreign currency', 'central bank rate', 'settings'] },
   { title: 'Email', context: 'Settings', icon: Mail, ...page('settingsEmail'), words: ['email', 'mail server', 'smtp', 'sent messages', 'sender', 'settings'] },
   { title: 'eTIMS queue', context: 'Sales', icon: CreditCard, ...page('etimsQueue'), words: ['etims', 'kra', 'sent to kra', 'waiting', 'retry'] },
   { title: 'Help desk hours, targets and plans', context: 'Settings', icon: LifeBuoy, ...page('settingsDesk'), words: ['support plans', 'sla', 'targets', 'working hours', 'response time', 'retainer', 'settings'] },

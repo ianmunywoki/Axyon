@@ -117,9 +117,10 @@ export function tabsOf(name, can) {
     Documents: ['documents', 'library', 'keepingFiles'],
     Assets: ['assets', 'equipment', 'vehicles', 'depreciation', 'assetTax'],
     'Help desk': ['helpDesk', 'helpArticles', 'savedReplies'],
-    Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsMoneyAccounts', 'settingsPayments', 'settingsEtims', 'settingsEmail', 'settingsDesk'],
+    Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsMoneyAccounts', 'settingsCurrencies', 'settingsPayments', 'settingsEtims', 'settingsEmail', 'settingsDesk'],
   }[name];
-  return keys?.filter((k) => open(k, can)).map((k) => PAGES[k].path);
+  // Only the owner is shown Currencies while the company has no dollars, and the sample companies have none (settings/layout.tsx).
+  return keys?.filter((k) => open(k, can) && (k !== 'settingsCurrencies' || can('roles:edit'))).map((k) => PAGES[k].path);
 }
 
 export const moduleOf = (path) => {

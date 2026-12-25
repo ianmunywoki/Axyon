@@ -9,7 +9,7 @@ import { Modal } from '@/components/Crm';
 import { ErrorNote } from '@/components/ErrorNote';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
-import { ADDABLE, KIND, type MoneyAccount, type MoneyAccounts, type MoneyKind, usedFor } from '@/lib/moneyAccounts';
+import { ADDABLE, KIND, kindOf, type MoneyAccount, type MoneyAccounts, type MoneyKind, usedFor } from '@/lib/moneyAccounts';
 import { useApi } from '@/lib/useApi';
 
 const ICON = { bank: Landmark, mpesa: Smartphone, paystack: CreditCard, wise: Globe } as const;
@@ -55,7 +55,7 @@ export default function MoneyAccountsPage() {
         <span className="share-icon"><Icon size={18} aria-hidden /></span>
         <div className="ma-what">
           <div className="ma-name"><b>{a.name}</b>{a.lastFour && <span className="figure muted" aria-label={`ending ${a.lastFour}`}>·· {a.lastFour}</span>}</div>
-          <span className="small muted">{KIND[a.kind].label}. {a.archived ? 'Takes no more money.' : usedFor(a)}</span>
+          <span className="small muted">{kindOf(a)}. {a.archived ? 'Takes no more money.' : usedFor(a)}</span>
         </div>
         {data.canEdit && (
           <div className="ma-acts">

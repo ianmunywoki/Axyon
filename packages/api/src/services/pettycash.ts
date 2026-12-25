@@ -7,12 +7,11 @@ import {
   rulesFor,
   type EntryInput,
   type Ledger,
-  type PostedLine,
 } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
-import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
+import { audit, ledgerFor, lockCompany, mirrorLines, postEntry } from './books.js';
 import { imageSize } from './brand.js';
 import { approvalLimit } from './limits.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -81,44 +80,15 @@ export async function postReversal(sql: Sql, deps: Deps, ledger: Ledger, actor: 
     [entryId],
   );
   if (!e[0]) throw notFound('Journal entry');
-  const { rows: lines } = await sql.query<{ account_code: string; debit: string; credit: string; division: string | null; client: string | null; project: string | null; service: string | null; person: string | null; cost_centre: string | null }>(
-    `select account_code, debit_minor::text as debit, credit_minor::text as credit, division, client, project, service, person, cost_centre
-       from journal_lines where entry_id = $1::uuid order by line_no`,
-    [entryId],
-  );
   const id = deps.newId();
   const input: EntryInput = {
     date,
     memo: `Reversal of “${e[0].memo}”: ${reason}`.slice(0, 500),
     preparedBy: actor.userId,
     source: { type: 'reversal', id, documentId: e[0].document_id ?? e[0].source_id },
-    lines: lines.map((l) => ({
-      account: l.account_code,
-      debit: Number(l.credit),
-      credit: Number(l.debit),
-      dimensions: {
-        ...(l.division ? { division: l.division } : {}), ...(l.client ? { client: l.client } : {}), ...(l.project ? { project: l.project } : {}),
-        ...(l.service ? { service: l.service } : {}), ...(l.person ? { person: l.person } : {}), ...(l.cost_centre ? { costCentre: l.cost_centre } : {}),
-      },
-    })),
+    lines: await mirrorLines(sql, entryId),
   };
-  const checked = ledgerCall(() => ledger.check(input));
-  const { rows } = await sql.query<{ next: string }>(`select (coalesce(max(seq), 0) + 1)::text as next from journal_entries`);
-  await sql.query(
-    `insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, document_id, prepared_by, reversal_of)
-     values ($1::uuid, $2::uuid, $3::bigint, $4::date, $5, 'reversal', $6, $7, $8::uuid, $9::uuid)`,
-    [id, actor.companyId, rows[0]!.next, date, input.memo, id, checked.source.documentId ?? null, actor.userId, entryId],
-  );
-  let n = 0;
-  for (const l of checked.lines as PostedLine[]) {
-    const d = l.dimensions;
-    await sql.query(
-      `insert into journal_lines (entry_id, company_id, line_no, account_code, debit_minor, credit_minor, division, client, project, service, person, cost_centre, memo)
-       values ($1::uuid, $2::uuid, $3, $4, $5::bigint, $6::bigint, $7, $8, $9, $10, $11, $12, $13)`,
-      [id, actor.companyId, ++n, l.account, l.debit, l.credit, d.division ?? null, d.client ?? null, d.project ?? null, d.service ?? null, d.person ?? null, d.costCentre ?? null, l.memo ?? null],
-    );
-  }
-  return id;
+  return postEntry(sql, deps, ledger, actor, input, { id, reversalOf: entryId });
 }
 
 // ------------------------------------------------------------------ the approval limit

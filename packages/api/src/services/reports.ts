@@ -3,6 +3,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { assertAccountsInUse, audit, ledgerFor, lockCompany, NOT_BROUGHT_FORWARD, postEntry } from './books.js';
+import { assertJournalForeign, foreignHeld, rateApproval, rateFor } from './fx.js';
 import { approvalLimit, DEFAULT_LIMITS } from './limits.js';
 import { cashAccounts } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -57,6 +58,8 @@ export interface TrialBalanceRow {
   unadjusted: number;
   compare: number | null;
   review: { by: string; at: string; note: string | null; stale: boolean } | null;
+  /** A foreign account's own money at the period's end, beside its KES. Left out of every other line. */
+  foreign?: { currency: string; amount: number };
 }
 
 /** The comparison period: given explicitly (the app knows "last quarter"), or worked out from the period. */
@@ -101,6 +104,7 @@ export async function trialBalance(sql: Sql, deps: Deps, actor: Actor, opts: { f
   );
   const reviewed = new Map(reviews.map((r) => [r.account_code, r]));
 
+  const held = await foreignHeld(sql, to);
   const lines: TrialBalanceRow[] = rows
     .map((r) => {
       const opening = Number(r.opening);
@@ -126,9 +130,10 @@ export async function trialBalance(sql: Sql, deps: Deps, actor: Actor, opts: { f
           const stale = rv.last_seq !== rv.seq_now || Number(rv.closing_minor) !== closing;
           return { by: rv.by, at: rv.at, note: rv.note, stale };
         })(),
+        ...(held.has(r.code) ? { foreign: held.get(r.code)! } : {}),
       };
     })
-    .filter((r) => r.opening || r.debit || r.credit || r.closing || r.compare);
+    .filter((r) => r.opening || r.debit || r.credit || r.closing || r.compare || r.foreign?.amount);
 
   const sumDr = (pick: (r: TrialBalanceRow) => number) => lines.reduce((t, r) => t + Math.max(pick(r), 0), 0);
   const sumCr = (pick: (r: TrialBalanceRow) => number) => lines.reduce((t, r) => t + Math.max(-pick(r), 0), 0);
@@ -226,8 +231,8 @@ export async function accountTransactions(sql: Sql, deps: Deps, actor: Actor, co
       where l.account_code = $1 and e.entry_date < $2::date`,
     [code, from],
   );
-  const { rows } = await sql.query<{ entry_id: string; seq: string; entry_date: string; memo: string; source_type: SourceType; source_id: string; document_id: string | null; is_adjusting: boolean; debit_minor: string; credit_minor: string; client: string | null; division: string | null; line_memo: string | null }>(
-    `select e.id as entry_id, e.seq::text as seq, e.entry_date::text as entry_date, e.memo, e.source_type, e.source_id, e.document_id, e.is_adjusting,
+  const { rows } = await sql.query<{ entry_id: string; seq: string; entry_date: string; memo: string; source_type: SourceType; source_id: string; document_id: string | null; is_adjusting: boolean; value_reason: string | null; debit_minor: string; credit_minor: string; client: string | null; division: string | null; line_memo: string | null }>(
+    `select e.id as entry_id, e.seq::text as seq, e.entry_date::text as entry_date, e.memo, e.source_type, e.source_id, e.document_id, e.is_adjusting, e.fx_value_reason as value_reason,
             l.debit_minor::text as debit_minor, l.credit_minor::text as credit_minor, l.client, l.division, l.memo as line_memo
        from journal_lines l join journal_entries e on e.id = l.entry_id
       where l.account_code = $1 and e.entry_date between $2::date and $3::date
@@ -261,6 +266,7 @@ export async function accountTransactions(sql: Sql, deps: Deps, actor: Actor, co
       entryMemo: r.memo,
       source: r.source_type,
       adjusting: r.is_adjusting,
+      ...(r.value_reason ? { valueReason: r.value_reason } : {}),
       invoice: isUuid(invoiceId) && numbers.has(invoiceId) ? { id: invoiceId, number: numbers.get(invoiceId)! } : null,
       client: r.client ? { code: r.client, name: clientNames.get(r.client) ?? r.client } : null,
       division: r.division,
@@ -275,10 +281,13 @@ export async function accountTransactions(sql: Sql, deps: Deps, actor: Actor, co
 
 // --------------------------------------------------------- profit and loss
 
-/** Rebuild the company's ledger in memory from the database, for reports that need every entry. */
+/**
+ * Rebuild the company's ledger in memory from the database, for reports that need every entry. In KES:
+ * the accounts are given no currency, so entries already posted are never asked for foreign amounts.
+ */
 async function loadLedger(sql: Sql, companyId: string, to: string): Promise<Ledger> {
   const base = await ledgerFor(sql, companyId);
-  const ledger = new Ledger({ companyId, accounts: base.chart.map((a) => ({ ...a, active: true })) });
+  const ledger = new Ledger({ companyId, accounts: base.chart.map(({ currency: _, ...a }) => ({ ...a, active: true })) });
   const { rows: entries } = await sql.query<{ id: string; entry_date: string; memo: string; source_type: SourceType; source_id: string; document_id: string | null; prepared_by: string; approved_by: string | null; reversal_of: string | null }>(
     `select id, entry_date::text as entry_date, memo, source_type, source_id, document_id, prepared_by, approved_by, reversal_of
        from journal_entries where entry_date <= $1::date order by seq`,
@@ -447,7 +456,9 @@ export async function agedReceivables(sql: Sql, deps: Deps, actor: Actor, opts: 
 export interface JournalInput {
   date: string;
   memo: string;
-  lines: { account: string; debit?: number; credit?: number; division?: string; memo?: string }[];
+  lines: { account: string; debit?: number; credit?: number; division?: string; memo?: string; foreign?: { currency?: unknown; amount?: unknown } | null }[];
+  /** Why its dollars are not at the day's rate. The owner's alone, for dollars already held (services/fx.ts). */
+  valueReason?: unknown;
 }
 
 /**
@@ -483,19 +494,22 @@ function cleanJournal(input: JournalInput, today: string) {
     const credit = l.credit ? assertAmount(l.credit, `Line ${i + 1} credit`) : 0;
     if ((debit > 0) === (credit > 0)) throw badRequest('INVALID_LINES', `Line ${i + 1} needs a debit or a credit, not both`);
     const division = optionalText(l.division, 100, 'Division');
-    return { account: String(l.account), debit: debit || undefined, credit: credit || undefined, dimensions: division ? { division } : {}, ...(l.memo ? { memo: String(l.memo).slice(0, 200) } : {}) };
+    // A foreign account's line also says how many dollars, in cents. Which lines may: assertJournalForeign.
+    if (l.foreign !== undefined && l.foreign !== null && (typeof l.foreign !== 'object' || l.foreign.currency !== 'USD')) throw badRequest('INVALID_LINES', `Line ${i + 1}: a foreign amount is in USD`);
+    const fx = l.foreign ? { currency: 'USD' as const, amount: assertAmount(l.foreign.amount, `Line ${i + 1} dollars`) } : undefined;
+    return { account: String(l.account), debit: debit || undefined, credit: credit || undefined, dimensions: division ? { division } : {}, ...(l.memo ? { memo: String(l.memo).slice(0, 200) } : {}), ...(fx ? { fx } : {}) };
   });
   const total = lines.reduce((t, l) => t + (l.debit ?? 0), 0);
   return { date, memo, lines, total };
 }
 
-async function postChecked(sql: Sql, deps: Deps, actor: Actor, j: ReturnType<typeof cleanJournal>, preparedBy: string, approvedBy?: string) {
+async function postChecked(sql: Sql, deps: Deps, actor: Actor, j: ReturnType<typeof cleanJournal>, preparedBy: string, approvedBy?: string, fxValueReason?: string) {
   const ledger = await ledgerFor(sql, actor.companyId);
   // Every manual journal counts as an adjustment, so none can be kept out of the adjusted trial balance.
   return postEntry(
     sql, deps, ledger, actor,
     { date: j.date, memo: j.memo, lines: j.lines, source: { type: 'journal', id: deps.newId() }, preparedBy, ...(approvedBy ? { approvedBy } : {}) },
-    { adjusting: true },
+    { adjusting: true, ...(fxValueReason ? { fxValueReason } : {}) },
   );
 }
 
@@ -508,6 +522,7 @@ export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: Jou
   const j = cleanJournal(input, kenyaDate(deps.now()));
   await lockCompany(sql, actor.companyId);
   // Check the journal against the ledger now, so a bad one is refused before anyone is asked to approve it.
+  const own = await assertJournalForeign(sql, j.date, j.lines, actor.isOwner, input.valueReason);
   const ledger = await ledgerFor(sql, actor.companyId);
   try {
     ledger.check({ date: j.date, memo: j.memo, lines: j.lines, preparedBy: actor.userId });
@@ -531,27 +546,38 @@ export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: Jou
     await audit(sql, actor, 'journal.submitted', 'journal_request', id, { date: j.date, memo: j.memo, total: j.total, reason });
     return { status: 'pending' as const, requestId: id, reason };
   }
-  const entryId = await postChecked(sql, deps, actor, j, actor.userId);
-  await audit(sql, actor, 'journal.posted', 'journal_entry', entryId, { date: j.date, memo: j.memo, total: j.total });
+  const entryId = await postChecked(sql, deps, actor, j, actor.userId, undefined, own?.reason);
+  await audit(sql, actor, 'journal.posted', 'journal_entry', entryId, { date: j.date, memo: j.memo, total: j.total, ...(own ? { ownValue: own } : {}) });
   return { status: 'posted' as const, id: entryId };
 }
 
 export async function listJournalRequests(sql: Sql, actor: Actor) {
   assertCan(actor, 'journals', 'view');
-  const { rows } = await sql.query<{ id: string; entry_date: string; memo: string; lines: unknown; total_minor: string; reason: string; status: string; prepared_by: string; preparer: string; prepared_at: string; decider: string | null; decided_at: string | null; decision_note: string | null }>(
-    `select r.id, r.entry_date::text as entry_date, r.memo, r.lines, r.total_minor::text as total_minor, r.reason, r.status, r.prepared_by,
+  const { rows } = await sql.query<{ id: string; entry_date: string; memo: string; lines: unknown; total_minor: string; reason: string; status: string; prepared_by: string; preparer: string; prepared_at: string; decider: string | null; decided_at: string | null; decision_note: string | null; rate_sole_signer: boolean }>(
+    `select r.id, r.entry_date::text as entry_date, r.memo, r.rate_sole_signer, r.lines, r.total_minor::text as total_minor, r.reason, r.status, r.prepared_by,
             p.display_name as preparer, r.prepared_at::text as prepared_at, d.display_name as decider, r.decided_at::text as decided_at, r.decision_note
        from journal_requests r join users p on p.id = r.prepared_by left join users d on d.id = r.decided_by
       order by (r.status = 'pending') desc, r.prepared_at desc limit 100`,
   );
   const { rows: acc } = await sql.query<{ code: string; name: string }>(`select code, name from accounts`);
   const names = new Map(acc.map((a) => [a.code, a.name]));
+  // For one waiting with dollars in it: the day's rate, to read beside the rate its lines imply.
+  const rates = new Map<string, Awaited<ReturnType<typeof rateFor>>>();
+  const approval = new Map<string, Awaited<ReturnType<typeof rateApproval>>>();
+  if (actor.can('journals', 'approve')) {
+    for (const r of rows) if (r.status === 'pending' && r.prepared_by !== actor.userId && (r.lines as { fx?: unknown }[]).some((l) => l.fx)) approval.set(r.id, await rateApproval(sql, actor, r.entry_date, r.prepared_by));
+  }
+  for (const r of rows) if (r.status === 'pending' && !rates.has(r.entry_date) && (r.lines as { fx?: unknown }[]).some((l) => l.fx)) rates.set(r.entry_date, await rateFor(sql, r.entry_date));
   return rows.map((r) => ({
     id: r.id, date: r.entry_date, memo: r.memo,
-    lines: (r.lines as { account: string }[]).map((l) => ({ ...l, name: names.get(l.account) ?? l.account })),
+    lines: (r.lines as { account: string; fx?: { currency: string; amount: number } }[]).map(({ fx, ...l }) => ({ ...l, name: names.get(l.account) ?? l.account, ...(fx ? { foreign: fx } : {}) })),
+    ...(rates.has(r.entry_date) && (r.lines as { fx?: unknown }[]).some((l) => l.fx) ? { dayRate: rates.get(r.entry_date) ?? null } : {}),
     total: Number(r.total_minor), reason: r.reason, status: r.status,
     preparedBy: r.preparer, preparedAt: r.prepared_at, decidedBy: r.decider, decidedAt: r.decided_at, note: r.decision_note,
     canDecide: r.status === 'pending' && actor.can('journals', 'approve') && r.prepared_by !== actor.userId,
+    // In dollars, for someone who entered the rate it uses: 'no' (someone else approves it), or 'note' (the owner, with nobody else to).
+    ...(approval.has(r.id) && approval.get(r.id) !== 'yes' ? { rateApproval: approval.get(r.id) } : {}),
+    ...(r.rate_sole_signer ? { oneSigner: true } : {}),
   }));
 }
 
@@ -572,7 +598,13 @@ export async function decideJournal(sql: Sql, deps: Deps, actor: Actor, id: stri
   const note = optionalText(input.note, 300, 'Note');
   let entryId: string | null = null;
   if (input.approve) {
-    const j = cleanJournal({ date: r.entry_date, memo: r.memo, lines: (r.lines as { account: string; debit?: number; credit?: number; dimensions?: { division?: string }; memo?: string }[]).map((l) => ({ account: l.account, debit: l.debit, credit: l.credit, division: l.dimensions?.division, memo: l.memo })) }, kenyaDate(deps.now()));
+    const j = cleanJournal({ date: r.entry_date, memo: r.memo, lines: (r.lines as { account: string; debit?: number; credit?: number; dimensions?: { division?: string }; memo?: string; fx?: { currency: string; amount: number } }[]).map((l) => ({ account: l.account, debit: l.debit, credit: l.credit, division: l.dimensions?.division, memo: l.memo, foreign: l.fx })) }, kenyaDate(deps.now()));
+    await assertJournalForeign(sql, j.date, j.lines, false);
+    if (j.lines.some((l) => l.fx)) {
+      const may = await rateApproval(sql, actor, j.date, r.prepared_by);
+      if (may === 'no') throw forbidden('You entered the exchange rate this journal uses, so someone else who may approve journals approves it.');
+      if (may === 'note' && (note ?? '').length < 3) throw badRequest('NOTE_REQUIRED', 'You entered the exchange rate this journal uses, and nobody else can approve it. Say why it is right: it is kept as approved by one signer.');
+    }
     entryId = await postChecked(sql, deps, actor, j, r.prepared_by, actor.userId);
   }
   await sql.query(
@@ -677,14 +709,16 @@ export async function balanceSheet(sql: Sql, deps: Deps, actor: Actor, opts: { a
       group by a.code, a.name, a.type, a.statement_line order by a.code`,
     [asOf],
   );
+  const held = await foreignHeld(sql, asOf);
   const group = (type: Account['type'], sign: 1 | -1) => {
-    const lines = new Map<string, { line: string; total: number; accounts: { code: string; name: string; amount: number }[] }>();
+    const lines = new Map<string, { line: string; total: number; accounts: { code: string; name: string; amount: number; foreign?: { currency: string; amount: number } }[] }>();
     for (const r of rows.filter((x) => x.type === type)) {
       const amount = sign * Number(r.balance);
-      if (!amount) continue;
+      const foreign = held.get(r.code);
+      if (!amount && !foreign?.amount) continue;
       const g = lines.get(r.statement_line) ?? { line: r.statement_line, total: 0, accounts: [] };
       g.total += amount;
-      g.accounts.push({ code: r.code, name: r.name, amount });
+      g.accounts.push({ code: r.code, name: r.name, amount, ...(foreign ? { foreign } : {}) });
       lines.set(r.statement_line, g);
     }
     return [...lines.values()];
@@ -830,9 +864,12 @@ export async function controlAccounts(sql: Sql): Promise<Set<string>> {
 /** Every active account, for choosing one in a journal. */
 export async function listAccounts(sql: Sql, actor: Actor) {
   if (!actor.can('journals', 'view') && !actor.can('reports', 'view') && !actor.can('bills', 'view')) assertCan(actor, 'journals', 'view');
-  const { rows } = await sql.query<{ code: string; name: string; type: string; contra: boolean }>(`select code, name, type, is_contra as contra from accounts where is_active order by code`);
+  const { rows } = await sql.query<{ code: string; name: string; type: string; contra: boolean; currency: string | null }>(
+    `select a.code, a.name, a.type, a.is_contra as contra, m.currency from accounts a
+       left join money_accounts m on m.company_id = a.company_id and m.ledger_account = a.code and m.currency <> 'KES' where a.is_active order by a.code`);
   const control = await controlAccounts(sql);
-  return rows.map((r) => ({ ...r, control: control.has(r.code) }));
+  // The currency only where it is a foreign one: a company without USD sees no such field.
+  return rows.map(({ currency, ...r }) => ({ ...r, control: control.has(r.code), ...(currency ? { currency } : {}) }));
 }
 
 // ------------------------------------------------------------------ cash flow
@@ -876,6 +913,7 @@ export async function cashFlow(sql: Sql, deps: Deps, actor: Actor, opts: { from?
       where ${CASH} group by a.code, a.name order by a.code`,
     [to],
   );
+  const held = await foreignHeld(sql, to);
   // Gate 2's sources (0027): a refund goes back to a client; other money in and bank charges are "other";
   // credit used on an invoice moves no cash, so it never reaches here.
   const LABEL: Record<string, string> = { receipt: 'clients', refund: 'clients', bill_payment: 'suppliers', settlement: 'transfers', transfer: 'transfers', payroll: 'payroll', other_receipt: 'other', bank_charge: 'other' };
@@ -910,7 +948,7 @@ export async function cashFlow(sql: Sql, deps: Deps, actor: Actor, opts: { from?
     closing: balance,
     months: list,
     totals: list.reduce((t, m) => ({ clients: t.clients + m.clients, suppliers: t.suppliers + m.suppliers, payroll: t.payroll + m.payroll, transfers: t.transfers + m.transfers, other: t.other + m.other }), { clients: 0, suppliers: 0, payroll: 0, transfers: 0, other: 0 }),
-    accounts: accounts.map((a) => ({ code: a.code, name: a.name, balance: Number(a.v) })),
+    accounts: accounts.map((a) => ({ code: a.code, name: a.name, balance: Number(a.v), ...(held.has(a.code) ? { foreign: held.get(a.code)! } : {}) })),
   };
 }
 

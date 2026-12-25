@@ -9,6 +9,7 @@ import { useCompany } from '@/components/Shell';
 import { api, ApiError, type AccountTransactions, type TrialBalance, type TrialBalanceRow } from '@/lib/api';
 import { downloadCsv } from '@/lib/csv';
 import { PRESETS, amt, presetRange, previousRange, shortDate, type Preset } from '@/lib/periods';
+import { formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { CardSkeleton } from '@/components/Skeleton';
 
@@ -228,7 +229,7 @@ function GroupRows({ g, view, tb, cols, onOpen, onReview }: {
       {g.rows.map((r) => (
         <tr key={r.code} className="tb-row" onClick={() => onOpen(r)}>
           <td className="code">{r.code}</td>
-          <td><button className="link-btn" style={{ fontWeight: 500, color: 'var(--ink)', padding: 0, textAlign: 'left' }} onClick={(e) => { e.stopPropagation(); onOpen(r); }}>{r.name}</button></td>
+          <td><button className="link-btn" style={{ fontWeight: 500, color: 'var(--ink)', padding: 0, textAlign: 'left' }} onClick={(e) => { e.stopPropagation(); onOpen(r); }}>{r.name}</button>{r.foreign && <span className="small muted figure" style={{ display: 'block' }}>Holds {formatMoney(r.foreign.amount, r.foreign.currency)}</span>}</td>
           {view === 'simple' && (
             <>
               <td className="num figure">{r.closing > 0 ? amt(r.closing) : ''}</td>
@@ -305,6 +306,7 @@ function AccountDrawer({ companyId, row, from, to, onClose }: { companyId: strin
                       {t.invoice ? <Link href={`/c/${companyId}/invoices/${t.invoice.id}`}>{t.invoice.number}</Link> : t.entryMemo}
                       {t.client && <span className="small muted"> · {t.client.name}</span>}
                       {t.adjusting && <span className="tag" style={{ marginLeft: 6 }}>Journal</span>}
+                      {t.valueReason && <span className="small" style={{ display: 'block' }}>Not at the day’s rate: {t.valueReason}</span>}
                       {t.memo !== t.entryMemo && !t.invoice && <span className="small muted" style={{ display: 'block' }}>{t.memo}</span>}
                     </td>
                     <td className="num figure">{t.debit ? amt(t.debit) : <span style={{ color: 'var(--ink-muted)' }}>−{amt(t.credit)}</span>}</td>

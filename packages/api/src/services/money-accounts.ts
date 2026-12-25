@@ -3,6 +3,7 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, lockCompany } from './books.js';
+import { accountIsUsd, currencyOn } from './fx.js';
 import type { Actor } from './permissions.js';
 import { assertDate, isUuid } from './validate.js';
 
@@ -31,10 +32,11 @@ const EXTRA_CODES: Record<MoneyKind, string[]> = {
   paystack: [],
   wise: [],
 };
-/** Why an account can't be archived (money_account_stays, 0052), in words. */
-const STAYS: Record<'not_empty' | 'last_of_kind' | 'standard' | 'journal_waiting' | 'money_waiting' | 'payouts', { code: string; words: (a: { name: string; kind: MoneyKind }) => string }> = {
+/** Why an account can't be archived (money_account_stays, 0052 and 0059), in words. */
+const STAYS: Record<'not_empty' | 'last_of_kind' | 'receives_foreign' | 'standard' | 'journal_waiting' | 'money_waiting' | 'payouts', { code: string; words: (a: { name: string; kind: MoneyKind }) => string }> = {
   not_empty: { code: 'NOT_EMPTY', words: (a) => `${a.name} still holds money in the books, so it can’t be archived.` },
   last_of_kind: { code: 'LAST_OF_KIND', words: (a) => `${a.name} is the only ${a.kind === 'mpesa' ? 'M-Pesa' : a.kind} account, so it stays.` },
+  receives_foreign: { code: 'STILL_DEFAULT', words: (a) => `${a.name} is the account that receives US dollars. Choose another in Settings › Currencies first.` },
   standard: { code: 'STANDARD_ACCOUNT', words: (a) => `Bills, salaries and online payments go through ${a.name} by themselves, so it stays. You can rename it.` },
   journal_waiting: { code: 'STILL_IN_USE', words: (a) => `A journal that touches ${a.name} is waiting for approval. Decide it first.` },
   money_waiting: { code: 'STILL_IN_USE', words: (a) => `Money that came into ${a.name} is still waiting to be recorded. Deal with it first.` },
@@ -42,6 +44,14 @@ const STAYS: Record<'not_empty' | 'last_of_kind' | 'standard' | 'journal_waiting
 };
 /** Seven digits in a row, or nine with spaces, dots, dashes or strokes between: an account number, not a name. As in 0052. */
 const WHOLE_NUMBER = /[0-9]{7}|[0-9](?:[ ./-]?[0-9]){8}/;
+/**
+ * Ledger codes for a US dollar account, in order. Never 1035, which every company has as its KES Wise
+ * account: an account keeps one currency for life. Only a code with no entries at all is taken.
+ */
+const USD_CODES: Partial<Record<MoneyKind, string[]>> = {
+  bank: ['1015', '1011', '1012', '1013', '1014', '1016', '1017', '1018', '1019'],
+  wise: ['1036', '1037', '1038', '1039'],
+};
 const HINT = /^[A-Z0-9][A-Z0-9 -]{1,39}$/;
 
 export interface MoneyAccount {
@@ -152,6 +162,9 @@ export async function createMoneyAccount(sql: Sql, deps: Deps, actor: Actor, inp
   const lastFour = cleanLastFour(input.lastFour);
   const hints = cleanHints(input.hintWords);
   const opening = cleanOpening(input.openingDate);
+  const currency = input.currency ?? 'KES';
+  if (currency !== 'KES' && currency !== 'USD') throw badRequest('INVALID_CURRENCY', 'An account is in KES or USD.');
+  if (currency === 'USD' && !USD_CODES[kind]) throw badRequest('INVALID_CURRENCY', 'Only a bank or a Wise account can hold US dollars.');
 
   await lockCompany(sql, actor.companyId);
   const { rows: taken } = await sql.query<{ code: string; mine: boolean }>(
@@ -161,6 +174,7 @@ export async function createMoneyAccount(sql: Sql, deps: Deps, actor: Actor, inp
   const used = new Set(taken.map((t) => t.code));
   const { rows: sameName } = await sql.query(`select 1 from money_accounts where lower(name) = lower($1) and archived_at is null`, [name]);
   if (sameName[0]) throw conflict('NAME_TAKEN', `There is already an account called ${name}. Nothing was added.`);
+  if (currency === 'USD') return createUsdAccount(sql, deps, actor, { kind, name, lastFour, hints, opening });
   // The standard account first, if this company somehow has none of the kind; then the next free code.
   const standardFree = !taken.find((t) => t.code === STANDARD_CODE[kind])?.mine;
   const code = standardFree ? STANDARD_CODE[kind] : EXTRA_CODES[kind].find((c) => !used.has(c));
@@ -183,7 +197,35 @@ export async function createMoneyAccount(sql: Sql, deps: Deps, actor: Actor, inp
     [id, actor.companyId, kind, name, code, lastFour, hints, opening, actor.userId],
   );
   // Never the account number: only that its last four digits were given.
-  await audit(sql, actor, 'money_account.added', 'money_account', id, { kind, name, ledgerAccount: code, hasLastFour: !!lastFour, hintWords: hints.length, openingDate: opening });
+  await audit(sql, actor, 'money_account.added', 'money_account', id, { kind, name, ledgerAccount: code, currency: 'KES', hasLastFour: !!lastFour, hintWords: hints.length, openingDate: opening });
+  return shape((await sql.query<Row>(`select ${COLUMNS} from money_accounts where id = $1::uuid`, [id])).rows[0]!);
+}
+
+/** A US dollar bank or Wise account, on a cash account of its own that never had an entry, so its dollars are whole from the first. */
+async function createUsdAccount(sql: Sql, deps: Deps, actor: Actor, a: { kind: MoneyKind; name: string; lastFour: string | null; hints: string[]; opening: string | null }) {
+  if (!(await currencyOn(sql))) throw conflict('CURRENCY_OFF', 'US dollars are off. Switch them on first, in Settings › Currencies. Nothing was added.');
+  const codes = USD_CODES[a.kind]!;
+  const { rows: held } = await sql.query<{ code: string; free: boolean }>(
+    `select c.code, c.is_active and not c.is_contra and c.type = 'asset' and c.statement_line = 'Cash and cash equivalents'
+            and not exists (select 1 from money_accounts m where m.company_id = c.company_id and m.ledger_account = c.code)
+            and not exists (select 1 from journal_lines l where l.company_id = c.company_id and l.account_code = c.code) as free
+       from accounts c where c.code = any($1::text[])`, [codes]);
+  const code = codes.find((c) => held.find((h) => h.code === c)?.free ?? true);
+  if (!code) throw unprocessable('NO_ROOM', 'There is no room for another US dollar account of this kind. Nothing was added.');
+  await assertNameFree(sql, a.name, code, 'Nothing was added.');
+  if (!held.some((h) => h.code === code)) {
+    await sql.query(
+      `insert into accounts (company_id, code, name, type, statement_line) values ($1::uuid, $2, $3, 'asset', 'Cash and cash equivalents')`,
+      [actor.companyId, code, a.name],
+    );
+  }
+  const id = deps.newId();
+  await sql.query(
+    `insert into money_accounts (id, company_id, kind, name, ledger_account, currency, last_four, hint_words, opening_date, created_by, updated_by)
+     values ($1::uuid, $2::uuid, $3, $4, $5, 'USD', $6, $7::text[], $8::date, $9::uuid, $9::uuid)`,
+    [id, actor.companyId, a.kind, a.name, code, a.lastFour, a.hints, a.opening, actor.userId],
+  );
+  await audit(sql, actor, 'money_account.added', 'money_account', id, { kind: a.kind, name: a.name, ledgerAccount: code, currency: 'USD', hasLastFour: !!a.lastFour, hintWords: a.hints.length, openingDate: a.opening });
   return shape((await sql.query<Row>(`select ${COLUMNS} from money_accounts where id = $1::uuid`, [id])).rows[0]!);
 }
 
@@ -197,6 +239,7 @@ export async function updateMoneyAccount(sql: Sql, actor: Actor, id: string, inp
   if (!isUuid(id)) throw notFound('Money account');
   if (!input || typeof input !== 'object') throw badRequest('INVALID_ACCOUNT', 'Send the changes as JSON');
   if (input.archived !== undefined && typeof input.archived !== 'boolean') throw badRequest('INVALID_FIELD', 'archived must be true or false');
+  if (input.currency !== undefined) throw badRequest('CURRENCY_FIXED', 'An account keeps its currency for good. Add another account for another currency. Nothing was changed.');
   await lockCompany(sql, actor.companyId);
   const cur = (await sql.query<Row>(`select ${COLUMNS} from money_accounts where id = $1::uuid for update`, [id])).rows[0];
   if (!cur) throw notFound('Money account');
@@ -212,7 +255,7 @@ export async function updateMoneyAccount(sql: Sql, actor: Actor, id: string, inp
   }
   if (name !== cur.name) await assertNameFree(sql, name, cur.ledger_account, 'Nothing was changed.');
   if (archived && cur.archived_at === null) {
-    // The database's own rule (0052), asked first so the answer comes in words.
+    // The database's own rule (0052, 0059), asked first so the answer comes in words.
     const why = (await sql.query<{ why: keyof typeof STAYS | null }>(`select money_account_stays($1::uuid) as why`, [id])).rows[0]!.why;
     if (why) throw conflict(STAYS[why].code, `${STAYS[why].words(cur)} Nothing was changed.`);
   }
@@ -235,8 +278,8 @@ export async function updateMoneyAccount(sql: Sql, actor: Actor, id: string, inp
 }
 
 /**
- * The money account a payment by this way of paying goes to: the one named (it must be live and of
- * that kind), or else the standard one, or the oldest live one of the kind.
+ * The KES money account a payment by this way of paying goes to: the one named (it must be live and of
+ * that kind; a dollar account is refused until part FX-3), or else the standard one, or the oldest live one of the kind.
  */
 export async function moneyAccountFor(sql: Sql, kind: MoneyKind, id?: string | null): Promise<{ id: string; kind: MoneyKind; ledgerAccount: string; name: string; standard: boolean }> {
   if (id !== undefined && id !== null) {
@@ -245,10 +288,11 @@ export async function moneyAccountFor(sql: Sql, kind: MoneyKind, id?: string | n
     const r = rows[0];
     if (!r || r.kind !== kind) throw badRequest('INVALID_MONEY_ACCOUNT', 'That is not one of your money accounts for this way of paying.');
     if (r.archived_at !== null) throw conflict('ACCOUNT_ARCHIVED', `${r.name} is archived. Choose another account. Nothing was recorded.`);
+    if (r.currency !== 'KES') throw accountIsUsd(r.name);
     return { id: r.id, kind, ledgerAccount: r.ledger_account, name: r.name, standard: r.ledger_account === STANDARD_CODE[kind] };
   }
   const { rows } = await sql.query<Row>(
-    `select ${COLUMNS} from money_accounts where kind = $1 and archived_at is null order by ledger_account = $2 desc, created_at, id limit 1`,
+    `select ${COLUMNS} from money_accounts where kind = $1 and currency = 'KES' and archived_at is null order by ledger_account = $2 desc, created_at, id limit 1`,
     [kind, STANDARD_CODE[kind]],
   );
   const r = rows[0];

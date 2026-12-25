@@ -3,7 +3,7 @@ import { ACCOUNTS, applyRate, csvText, rulesFor, vatRate, type EntryInput, type 
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, forbidden, unprocessable } from '../errors.js';
-import { audit, ledgerFor, lockCompany, postEntries, postEntry } from './books.js';
+import { audit, ledgerFor, lockCompany, mirrorLines, postEntries, postEntry } from './books.js';
 import { assertCsvSize, CellProblem, cellAmount, cellDate, cellInteger, cellPhone, cellText, checkColumns, parseCsv, type CsvRecord, type CsvTable } from './csv.js';
 import { formatNumber, lastUsedNumber, NUMBERING, ruleDate, type NumberedDoc } from './documents.js';
 import { assertCan, type Action, type Actor, type Module } from './permissions.js';
@@ -458,7 +458,8 @@ async function planOpening(sql: Sql, deps: Deps, actor: Actor, table: CsvTable, 
   const opening = await activeOpening(sql);
   if (opening) problems.push(`Opening balances as at ${opening.opening_date} are already in (brought in by ${opening.by}). Reverse them first if these should replace them.`);
 
-  const { rows: accounts } = await sql.query<{ code: string; name: string; is_active: boolean }>(`select code, name, is_active from accounts`);
+  const { rows: accounts } = await sql.query<{ code: string; name: string; is_active: boolean; foreign: boolean }>(
+    `select a.code, a.name, a.is_active, coalesce(m.currency <> 'KES', false) as "foreign" from accounts a left join money_accounts m on m.ledger_account = a.code and m.company_id = a.company_id`);
   const byCode = new Map(accounts.map((a) => [a.code, a]));
   const amounts = new Map<string, number>();
   const seen = new Map<string, number>();
@@ -468,6 +469,7 @@ async function planOpening(sql: Sql, deps: Deps, actor: Actor, table: CsvTable, 
     if (!/^\d{4}$/.test(code)) fail('An account code is four digits, like 1010. Use the codes in Axyon’s chart of accounts.');
     const account = byCode.get(code) ?? fail(`There is no account ${code} in Axyon's chart of accounts.`);
     if (!account.is_active) fail(`${code} ${account.name} is switched off.`);
+    if (account.foreign) fail(`${code} holds US dollars. Leave it out here, and enter it as a journal with its dollar amount.`);
     const theirs = cellText(get('account_name'), 'The account name', 200);
     const debit = cellAmount(get('debit'), 'The debit') ?? 0;
     const credit = cellAmount(get('credit'), 'The credit') ?? 0;
@@ -708,19 +710,11 @@ export async function reverseOpeningBalances(sql: Sql, deps: Deps, actor: Actor,
   if (lock && opening.opening_date <= lock) {
     throw unprocessable('PERIOD_LOCKED', `The books are locked through ${lock}, so the opening balances on ${opening.opening_date} can't be reversed. The owner can reopen the books first.`);
   }
-  const { rows: lines } = await sql.query<{ account_code: string; debit_minor: string; credit_minor: string; client: string | null; division: string | null }>(
-    `select account_code, debit_minor::text as debit_minor, credit_minor::text as credit_minor, client, division from journal_lines where entry_id = $1::uuid order by line_no`,
-    [opening.journal_entry_id],
-  );
   const ledger = await ledgerFor(sql, actor.companyId);
   const entryId = await postEntry(sql, deps, ledger, actor, {
     date: opening.opening_date,
     memo: `Reversal of opening balances as at ${opening.opening_date}: ${reason}`,
-    lines: lines.map((l) => ({
-      account: l.account_code,
-      ...(Number(l.debit_minor) > 0 ? { credit: Number(l.debit_minor) } : { debit: Number(l.credit_minor) }),
-      dimensions: { ...(l.client ? { client: l.client } : {}), ...(l.division ? { division: l.division } : {}) },
-    })),
+    lines: await mirrorLines(sql, opening.journal_entry_id),
     source: { type: 'reversal', id: deps.newId(), documentId: opening.id },
     preparedBy: actor.userId,
   }, { reversalOf: opening.journal_entry_id });

@@ -84,6 +84,8 @@ export const PAGES = {
   settingsEmail: { path: '/settings/email', perm: 'roles:edit' },
   // The help desk's working hours, targets and support plans.
   settingsDesk: { path: '/settings/help-desk', perm: 'desk:admin' },
+  // US dollars and the day's rates: changed by the owner, read by whoever sees invoices, money in, the bank or journals.
+  settingsCurrencies: { path: '/settings/currencies', perm: (can) => can('invoices:view') || can('payments:view') || can('banking:view') || can('journals:view') },
   etimsQueue: { path: '/invoices/etims', perm: 'invoices:view' },
   assets: { path: '/assets', perm: 'assets:view' },
   // Making an asset starts from a bill line, so it needs sight of bills as well.
@@ -134,7 +136,7 @@ const REFUSED: Partial<Record<PageKey, [title: string, cannot: string]>> = {
   trialBalance: ['Trial balance', 'see reports'], monthEnd: ['Month-end close', 'see the month-end checklist'],
   journals: ['Journals', 'see journals'], newJournal: ['New journal', 'post journals'],
   settingsTeam: ['People', 'see who is on the team'], settingsRoles: ['Roles', 'change what each role can do'], settingsLimits: ['Approval limits', 'see approval limits'],
-  settingsImport: ['Bring in data', 'bring in data'], settingsEtims: ['eTIMS (KRA)', 'connect eTIMS'], settingsMoneyAccounts: ['Money accounts', 'see the company’s money accounts'], settingsEmail: ['Email', 'set up the company’s email'], settingsDesk: ['Help desk', 'set up the help desk'],
+  settingsImport: ['Bring in data', 'bring in data'], settingsEtims: ['eTIMS (KRA)', 'connect eTIMS'], settingsMoneyAccounts: ['Money accounts', 'see the company’s money accounts'], settingsEmail: ['Email', 'set up the company’s email'], settingsDesk: ['Help desk', 'set up the help desk'], settingsCurrencies: ['Currencies', 'see currencies and exchange rates'],
   assets: ['Assets', 'see the asset register'], newAsset: ['New asset', 'add assets'], equipment: ['Small items', 'see small items'], vehicles: ['Vehicles', 'see vehicles'],
   depreciation: ['Depreciation', 'see depreciation'], assetTax: ['Tax view', 'see the asset register'],
 };
@@ -241,7 +243,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   hr: { area: 'People', actions: { view: 'See employee records and leave', create: 'Add employees and record leave', edit: 'Change employee records', approve: 'Approve or decline leave' } },
   payroll: { area: 'Payroll', actions: { view: 'See pay runs and salaries', create: 'Prepare pay runs and set pay', approve: 'Approve pay runs and record paying them', export: 'Download the PAYE, SHIF and NSSF files' } },
   reports: { area: 'Reports', actions: { view: 'Open the reports and the month-end checklist', edit: 'Tick off accounts and month-end steps', approve: 'Lock the books and close a month' } },
-  journals: { area: 'Journals', actions: { view: 'See journals', create: 'Post journals', approve: 'Approve a journal someone else posted' } },
+  journals: { area: 'Journals', actions: { view: 'See journals', create: 'Post journals', approve: 'Approve a journal someone else posted, and correct exchange rates' } },
   settings: { area: 'Company settings', actions: { edit: 'Change company details, and bring in data' } },
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
   assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal someone else asked for' } },
@@ -278,6 +280,7 @@ export const OWNER_ALONE = [
   'Change what each role can do',
   'Change the brand (or appoint a brand manager to)',
   'Set up online payments, and add or change money accounts',
+  'Switch US dollars on or off, and enter the first exchange rate or one far from the others',
   'Connect eTIMS to KRA',
   'Reopen locked books, and bring in opening balances and assets from before Axyon',
   'Link an employee’s sign-in to their record',

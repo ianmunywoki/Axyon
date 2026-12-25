@@ -96,7 +96,7 @@ export async function getPaymentSettings(sql: Sql, deps: Deps, actor: Actor) {
   }
   const https = deps.publicUrl.startsWith('https://');
   // Where Paystack may pay out: the company's bank and M-Pesa accounts in use (settlements.ts).
-  const { rows: accounts } = await sql.query<{ id: string; name: string }>(`select id, name from money_accounts where kind in ('bank', 'mpesa') and archived_at is null order by ledger_account`);
+  const { rows: accounts } = await sql.query<{ id: string; name: string }>(`select id, name from money_accounts where kind in ('bank', 'mpesa') and currency = 'KES' and archived_at is null order by ledger_account`);
   return {
     available,
     canEdit: true,
