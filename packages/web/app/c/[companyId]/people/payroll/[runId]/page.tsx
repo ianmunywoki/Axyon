@@ -10,6 +10,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { DraftRulesNote, Mark, PeopleTabs } from '@/components/PeopleTabs';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError } from '@/lib/api';
+import { downloadApiCsv } from '@/lib/csv';
 import { formatDate, formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { ITEM_KINDS, monthName, type PayRunDetail } from '@/lib/people';
 import { useApi } from '@/lib/useApi';
@@ -71,11 +72,7 @@ export default function PayRunPage() {
   async function download(kind: 'paye' | 'shif' | 'nssf' | 'housing_levy') {
     setProblem(null);
     try {
-      const file = await api<{ filename: string; csv: string }>(`${base}/returns/${kind}`);
-      const url = URL.createObjectURL(new Blob([file.csv], { type: 'text/csv' }));
-      const a = Object.assign(document.createElement('a'), { href: url, download: file.filename });
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadApiCsv(await api<{ filename: string; csv: string }>(`${base}/returns/${kind}`));
     } catch (err) {
       setProblem(err instanceof ApiError ? err.message : 'Could not make the file.');
     }

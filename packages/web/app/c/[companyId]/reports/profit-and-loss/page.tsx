@@ -8,7 +8,8 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import type { ProfitAndLoss } from '@/lib/api';
 import { DIVISIONS } from '@/lib/labels';
-import { PRESETS, amt, downloadCsv, presetRange, previousRange, shortDate, type Preset } from '@/lib/periods';
+import { downloadCsv } from '@/lib/csv';
+import { PRESETS, amt, presetRange, previousRange, shortDate, type Preset } from '@/lib/periods';
 import { useApi } from '@/lib/useApi';
 
 export default function ProfitAndLossPage() {
