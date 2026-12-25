@@ -51,9 +51,10 @@ let m = 0;
  * A line of an account's statement, as somebody outside the team imported it: written straight in, so that
  * a test can have one line of any amount on any day. `lineOn` gives its id; it is open.
  */
-export async function lineOn(kit: Kit, companyId: string, account: string, amount: number, on: string, o: { bankId?: string | null; reference?: string | null; description?: string; payer?: string | null; by?: string } = {}): Promise<{ line: string; import: string }> {
+export async function lineOn(kit: Kit, companyId: string, account: string, amount: number, on: string, o: { bankId?: string | null; reference?: string | null; description?: string; payer?: string | null; by?: string; occurrence?: number } = {}): Promise<{ line: string; import: string }> {
   m += 1;
   const by = o.by ?? (await kit.pg.query<{ id: string }>(`insert into users (email, display_name) values ($1, 'Statement Importer') on conflict (email) do update set display_name = excluded.display_name returning id`, [`importer@${companyId}.example`])).rows[0]!.id;
+  if (!o.by) await kit.pg.query(`insert into memberships (company_id, user_id, role_id) select $1, $2, id from roles where company_id = $1 and name = 'Viewer' on conflict do nothing`, [companyId, by]);
   const profile = (await kit.pg.query<{ id: string }>(`with had as (select id from statement_profiles where money_account_id = $2 limit 1), made as (
       insert into statement_profiles (company_id, money_account_id, version, headings, signature, mapping, saved_by) select $1, $2, 1, array['Date', 'Amount'], 'date|amount', '{}'::jsonb, $3 where not exists (select 1 from had) returning id)
     select id from had union all select id from made`, [companyId, account, by])).rows[0]!.id;
@@ -62,8 +63,8 @@ export async function lineOn(kit: Kit, companyId: string, account: string, amoun
     // As the runner may: its triggers are for people's imports, which statements.test.ts goes through.
     await tx.query(`insert into statement_imports (id, company_id, money_account_id, profile_id, file_name, file_size, file_hash, rows_hash, row_count, line_count, new_count, seen_count, left_out_count, first_date, last_date, status, imported_by)
       values ($1, $2, $3, $4, 'bank.csv', 100, $5, $8, 1, 1, 1, 0, 0, $6, $6, 'live', $7)`, [imported, companyId, account, profile, 'ab'.repeat(32), on, by, imported.replaceAll('-', '').repeat(2)]);
-    await tx.query(`insert into statement_lines (id, company_id, money_account_id, import_id, position, row_no, line_date, amount_minor, description, reference, bank_id, payer_text, fingerprint, occurrence) values ($1, $2, $3, $4, 1, 1, $5, $6, $7, $8, $9, $10, $11, 1)`,
-      [id, companyId, account, imported, on, amount, o.description ?? `A line ${m}`, o.reference ?? null, o.bankId === undefined ? `STMT${String(m).padStart(6, '0')}` : o.bankId, o.payer ?? null, 'ab'.repeat(32)]);
+    await tx.query(`insert into statement_lines (id, company_id, money_account_id, import_id, position, row_no, line_date, amount_minor, description, reference, bank_id, payer_text, fingerprint, occurrence) values ($1, $2, $3, $4, 1, 1, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [id, companyId, account, imported, on, amount, o.description ?? `A line ${m}`, o.reference ?? null, o.bankId === undefined ? `STMT${String(m).padStart(6, '0')}` : o.bankId, o.payer ?? null, 'ab'.repeat(32), o.occurrence ?? 1]);
   });
   return { line: id, import: imported };
 }

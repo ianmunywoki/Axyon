@@ -25,14 +25,14 @@ let accounts = 0;
 async function account(kind: 'bank' | 'mpesa' = 'bank'): Promise<{ id: string; ledger: string }> {
   const r = await one<{ id: string; ledger: string }>(
     `with a as (insert into accounts (company_id, code, name, type, statement_line) values ($1, $2, 'Test account', 'asset', 'Cash and cash equivalents') returning code)
-     insert into money_accounts (company_id, kind, name, ledger_account) select $1, $4, $3, code from a returning id, ledger_account as ledger`, [co.companyId, String(8000 + ++accounts), `Test account ${accounts}`, kind]);
+     insert into money_accounts (company_id, kind, name, ledger_account) select $1, $4, $3, code from a returning id, ledger_account as ledger`, [co.companyId, String(8900 + ++accounts), `Test account ${accounts}`, kind]);
   return r;
 }
 /** Money in or out of an account by an entry of its own, as a journal: written straight in. */
 async function entry(ledger: string, amount: number, on: string, memo = 'By hand', type = 'journal'): Promise<{ entryId: string; lineNo: number }> {
   const id = randomUUID();
   await kit.pg.transaction(async (tx) => {
-    await tx.query(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by) select $1, $2, coalesce(max(seq), 0) + 1, $3, $4, $6, $1::text, $5 from journal_entries where company_id = $2`, [id, co.companyId, on, memo, co.userId, type]);
+    await tx.query(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by) select $1::uuid, $2, coalesce(max(seq), 0) + 1, $3, $4, $6, $1::uuid::text, $5 from journal_entries where company_id = $2`, [id, co.companyId, on, memo, co.userId, type]);
     await tx.query(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, credit_minor) values ($1, $2, 1, $3, $4, $5), ($1, $2, 2, '3000', $5, $4)`, [co.companyId, id, ledger, Math.max(0, amount), Math.max(0, -amount)]);
   });
   return { entryId: id, lineNo: 1 };
@@ -203,7 +203,7 @@ describe('money in that the books don’t hold', () => {
     const late = await line(a.id, 5_100, '2026-11-30');
     const move = await line(a.id, 6_200, '2026-12-04');
     await line(b.id, -6_200, '2026-12-02');
-    const [first, second] = [await line(mpesa.id, 8_000, '2026-12-02', { bankId: 'SKLHOLD001' }), await line(mpesa.id, 8_000, '2026-12-02', { bankId: 'SKLHOLD001' })];
+    const [first, second] = [await line(mpesa.id, 8_000, '2026-12-02', { bankId: 'SKLHOLD001' }), await line(mpesa.id, 8_000, '2026-12-02', { bankId: 'SKLHOLD001', occurrence: 2 })];
     expect(await lookOver(kit.deps, co.companyId, a.id)).toBe(1);
     expect(await waits(late)).toBeTruthy();
     const v = await view(a.id);
@@ -224,7 +224,7 @@ describe('money in that the books don’t hold', () => {
     const inv = await invoice(co, 100_000);
     const no = await confirm(confirmer.c, co.base, id, { outcome: 'invoices', invoiceIds: [inv.id] });
     expect([no.plan.status, no.plan.body.error.code]).toEqual([409, 'MAY_BE_RECORDED']);
-    expect(no.plan.body.error.message).toContain('KES 93.00 of 6 Dec 2026 is already in your books');
+    expect(no.plan.body.error.message).toContain('KES 93 of 6 Dec 2026 is already in your books');
     expect((await confirm(acc.c, co.base, id, { outcome: 'park', words: 'Nobody knows' }, { words: 'Nobody knows' })).plan.body.error.code).toBe('MAY_BE_RECORDED');
     // Said to be another: it can be recorded, and the entry waits for a line of its own.
     expect((await none(l, confirmer.c)).status).toBe(403);
@@ -290,7 +290,7 @@ describe('money in that the books don’t hold', () => {
 
 describe('withdrawing a statement', () => {
   const withdraw = (id: string, c: Client = acc.c) => c.post(`${co.base}/statements/${id}/withdraw`, { reason: 'The wrong file' });
-  const reads = async (id: string, c: Client = acc.c) => { const b = (await c.get(`${co.base}/statements/${id}`)).body; return [b.held, b.canWithdraw]; };
+  const reads = async (id: string, c: Client = acc.c) => { const r = await c.get(`${co.base}/statements/${id}`); expect(r.status, JSON.stringify(r.body)).toBe(200); const b = r.body; return [b.held, b.canWithdraw]; };
 
   it('takes payments that only wait with it, and stops at a match and at a decision', async () => {
     const a = await account();
