@@ -19,6 +19,9 @@ export const PAGES = {
   quotes: { path: '/quotes', perm: 'invoices:view' },
   newQuote: { path: '/quotes/new', perm: 'invoices:create' },
   moneyIn: { path: '/money-in', perm: 'payments:view' },
+  // Bank and M-Pesa statements (Gate 2, G2-10).
+  statements: { path: '/money-in/statements', perm: 'statements:view' },
+  importStatement: { path: '/money-in/statements/import', perm: (can) => can('statements:view') && can('banking:create') },
   recurring: { path: '/recurring', perm: 'invoices:view' },
   bills: { path: '/spend', perm: 'bills:view' },
   newBill: { path: '/spend/bills/new', perm: 'bills:create' },
@@ -91,13 +94,65 @@ export const PAGES = {
 } satisfies Record<string, { path: string; perm?: Rule }>;
 
 export type PageKey = keyof typeof PAGES;
+/** Pages with a rule, which therefore need words for someone they are closed to (checked by access.test.ts). */
+export const guardedPages = () => (Object.keys(PAGES) as PageKey[]).filter((k) => pageRule(k) !== undefined);
 export const pageRule = (key: PageKey): Rule | undefined => (PAGES[key] as { perm?: Rule }).perm;
 export const canOpen = (key: PageKey, can: Can) => allows(pageRule(key), can);
+
+/** What each page is called, and what someone who may not open it is told they can't do. Pages open to everyone have none. */
+const REFUSED: Partial<Record<PageKey, [title: string, cannot: string]>> = {
+  newRequest: ['New request', 'raise requests'],
+  invoices: ['Invoices', 'see invoices'], newInvoice: ['New invoice', 'make invoices'], services: ['Services', 'see the services list'],
+  quotes: ['Quotes', 'see quotes'], newQuote: ['New quote', 'make quotes'], moneyIn: ['Money in', 'see money received'],
+  statements: ['Statements', 'see bank and M-Pesa statements'], importStatement: ['Import a statement', 'import statements'],
+  recurring: ['Repeating invoices', 'see repeating invoices'], etimsQueue: ['eTIMS', 'see what is sent to KRA'],
+  bills: ['Bills', 'see bills'], newBill: ['Record a bill', 'record bills'], suppliers: ['Suppliers', 'see suppliers'],
+  newSupplier: ['New supplier', 'add suppliers'], pettyCash: ['Petty cash', 'see petty cash'],
+  purchaseOrders: ['Purchase orders', 'see purchase orders'], newPurchaseOrder: ['New purchase order', 'raise purchase orders'],
+  stock: ['Stock', 'see stock'], newStockItem: ['New item', 'add stock items'], stockReceive: ['Receive goods', 'receive goods'],
+  stockCounts: ['Stock counts', 'see stock counts'], stockMovements: ['Movements', 'see stock movements'], stockLocations: ['Locations', 'see stock locations'],
+  clients: ['Clients', 'see clients'], newClient: ['New client', 'add clients'],
+  employees: ['Employees', 'see employee records'], newEmployee: ['New employee', 'add employees'], leave: ['Leave', 'see the team’s leave'], payroll: ['Payroll', 'see payroll'],
+  pipeline: ['Pipeline', 'see the pipeline'], leads: ['Leads', 'see leads'], stages: ['Pipeline stages', 'change the pipeline’s stages'],
+  projects: ['Projects', 'see every project'], newProject: ['New project', 'add projects'],
+  reports: ['Reports', 'see reports'], profitAndLoss: ['Profit and loss', 'see reports'], balanceSheet: ['Balance sheet', 'see reports'], cashFlow: ['Cash flow', 'see reports'],
+  agedReceivables: ['Money owed by age', 'see reports'], vat: ['VAT summary', 'see reports'], withholding: ['Withholding tax', 'see reports'],
+  trialBalance: ['Trial balance', 'see reports'], monthEnd: ['Month-end close', 'see the month-end checklist'],
+  journals: ['Journals', 'see journals'], newJournal: ['New journal', 'post journals'],
+  settingsTeam: ['People', 'see who is on the team'], settingsRoles: ['Roles', 'change what each role can do'], settingsLimits: ['Approval limits', 'see approval limits'],
+  settingsImport: ['Bring in data', 'bring in data'], settingsEtims: ['eTIMS (KRA)', 'connect eTIMS'], settingsEmail: ['Email', 'set up the company’s email'], settingsDesk: ['Help desk', 'set up the help desk'],
+  assets: ['Assets', 'see the asset register'], newAsset: ['New asset', 'add assets'], equipment: ['Small items', 'see small items'], vehicles: ['Vehicles', 'see vehicles'],
+  depreciation: ['Depreciation', 'see depreciation'], assetTax: ['Tax view', 'see the asset register'],
+};
+/** Where "Your role can't" would not be the whole truth. */
+const REFUSED_IN_FULL: Partial<Record<PageKey, { title: string; message: string }>> = {
+  helpDesk: { title: 'My requests', message: 'Your role does not show clients’ requests, and none is assigned to you.' },
+};
+/** Pages that already lead someone elsewhere or explain themselves. */
+const SPEAKS_FOR_ITSELF: PageKey[] = ['home', 'myRecord'];
+
+/**
+ * A page this person may not open, said at once and in place of the page: its name and one plain
+ * sentence. Null when they may. The API refuses the same things on its own; this only spares them an
+ * empty page, or a form they fill in for nothing. `path` is the address under /c/<company>.
+ */
+export function refusedPage(path: string, can: Can, holdsGoods: boolean): { title: string; message: string } | null {
+  const key = (Object.keys(PAGES) as PageKey[]).find((k) => PAGES[k].path === path);
+  if (!key || SPEAKS_FOR_ITSELF.includes(key) || canOpen(key, can)) return null;
+  // People leads those who may not see the team to payroll, or to their own record.
+  if (key === 'employees' && (canOpen('payroll', can) || canOpen('myRecord', can))) return null;
+  if (REFUSED_IN_FULL[key]) return REFUSED_IN_FULL[key];
+  const [title, cannot] = REFUSED[key]!;
+  if (!holdsGoods && GOODS_AREAS.some((m) => pageRule(key) === `${m}:view` || pageRule(key) === `${m}:create` || pageRule(key) === `${m}:edit`)) {
+    return { title, message: 'This company doesn’t sell or hold goods, so it has no stock or purchase orders. The owner can change that in Settings › Company details and tax.' };
+  }
+  return { title, message: `Your role can’t ${cannot}. Ask your company admin if you need to.` };
+}
 
 /** The main menu. Each item goes to the first page under it this person may open, and shows only if there is one. */
 export const RAIL = [
   { key: 'home', label: 'Home', pages: ['home'], exact: true },
-  { key: 'sales', label: 'Sales', pages: ['invoices', 'moneyIn'], also: ['/quotes', '/credit-notes', '/money-in', '/recurring'] },
+  { key: 'sales', label: 'Sales', pages: ['invoices', 'moneyIn', 'statements'], also: ['/quotes', '/credit-notes', '/money-in', '/recurring'] },
   { key: 'spend', label: 'Spend', pages: ['bills', 'pettyCash', 'purchaseOrders'], also: ['/spend'] },
   { key: 'stock', label: 'Stock', pages: ['stock', 'stockReceive'] },
   { key: 'clients', label: 'Clients', pages: ['clients'] },
@@ -175,7 +230,8 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
   assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal someone else asked for' } },
   controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
-  banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts' } },
+  banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts, by name and last four digits', create: 'Import bank and M-Pesa statements', edit: 'Say how a bank’s file is read, and withdraw a statement' } },
+  statements: { area: 'Bank statements', actions: { view: 'See bank statement lines, which can show salaries and who paid' } },
   inventory: { area: 'Stock', actions: { view: 'See goods and how many are where', create: 'Receive goods, move stock and count it', edit: 'Add and change goods, their prices and locations', approve: 'Approve stock counts and adjustments' } },
   purchasing: { area: 'Purchase orders', actions: { view: 'See purchase orders and their prices', create: 'Raise and send purchase orders', approve: 'Approve purchase orders someone else raised, and bills that don’t match their order' } },
 };
@@ -189,7 +245,7 @@ const ACTION_ORDER = ['view', 'create', 'edit', 'approve', 'export', 'delete', '
  * anyone may claim expenses, and a claim is never edited. Left out of a role's description, so the
  * page never promises what Axyon can't do (or suggests a role is needed for what everyone may do).
  */
-export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit', 'banking:create', 'banking:edit'];
+export const RESERVED_GRANTS = ['invoices:export', 'bills:export', 'reports:export', 'claims:create', 'claims:edit'];
 
 /** Everyone has these, whatever their role. */
 export const EVERYONE_CAN = [
@@ -213,7 +269,7 @@ export const OWNER_ALONE = [
 /** One line for each standard role, shown wherever a role is chosen. */
 export const ROLE_SUMMARY: Record<string, string> = {
   Owner: 'Everything. A few things stay with the company’s owner alone.',
-  Accountant: 'The books: sales, money in and the money accounts, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Sees pay runs and salaries, not people’s records.',
+  Accountant: 'The books: sales, money in, the money accounts and bank statements, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Sees pay runs and salaries, not people’s records.',
   Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant.',
   Purchases: 'Recording supplier bills and adding suppliers, and raising purchase orders. Paying and approving stay with the owner.',
   Storekeeper: 'Receives goods, moves stock and counts it. No approvals and no prices.',
@@ -221,7 +277,7 @@ export const ROLE_SUMMARY: Record<string, string> = {
   'Project manager': 'Projects, tasks and everyone’s time, starting a project from a won deal, and seeing clients’ requests. No money.',
   'Support agent': 'Answers clients’ requests and keeps the help articles. No money.',
   Sales: 'Leads, deals and follow-ups, and adding clients. No invoices, money or books.',
-  Viewer: 'Reads the books and the asset register, for an auditor or adviser. Changes nothing; no pipeline, people or pay.',
+  Viewer: 'Reads the books and the asset register, for an auditor or adviser. Changes nothing; no bank statement lines, pipeline, people or pay.',
   Employee: 'Only their own record, payslips, leave, tasks, time and claims, and requests assigned to them. A free seat.',
 };
 

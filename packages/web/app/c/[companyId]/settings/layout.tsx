@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { PageGate } from '@/components/PageGate';
 import { useCompany } from '@/components/Shell';
 import { canOpen } from '@/lib/access';
 
@@ -65,7 +66,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
         ))}
         {!admin && <p className="small muted" style={{ padding: '16px 10px' }}>Company settings can be changed by your company’s owners and admins. The brand is looked after by the owner and their brand manager.</p>}
       </nav>
-      <div style={{ minWidth: 0 }}>{children}</div>
+      <div style={{ minWidth: 0 }}><PageGate>{children}</PageGate></div>
     </div>
   );
 }

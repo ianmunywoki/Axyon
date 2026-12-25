@@ -1,4 +1,5 @@
-import { randomBytes, scrypt as scryptCb, timingSafeEqual, type ScryptOptions } from 'node:crypto';
+import { randomBytes, timingSafeEqual, type ScryptOptions } from 'node:crypto';
+import { scryptOnThread } from './password-pool.js';
 
 /**
  * Password hashing with scrypt (memory-hard, built into Node, no native add-ons).
@@ -6,10 +7,7 @@ import { randomBytes, scrypt as scryptCb, timingSafeEqual, type ScryptOptions } 
  * and old hashes still verify (and get upgraded on next sign-in).
  */
 
-const scrypt = (password: string, salt: Buffer, keylen: number, options: ScryptOptions) =>
-  new Promise<Buffer>((resolve, reject) =>
-    scryptCb(password.normalize('NFKC'), salt, keylen, options, (err, key) => (err ? reject(err) : resolve(key))),
-  );
+const scrypt = (password: string, salt: Buffer, keylen: number, options: ScryptOptions) => scryptOnThread(password.normalize('NFKC'), salt, keylen, options);
 
 export interface HashParams {
   N: number;
@@ -78,9 +76,12 @@ export async function verifyPassword(password: string, stored: string, current: 
   return { ok, needsRehash: ok && (N < current.N || r < current.r || p < current.p) };
 }
 
-let dummy: Promise<string> | undefined;
-/** Spend the same time as a real check when the email is unknown, so timing does not reveal accounts. */
+const dummySalt = randomBytes(16);
+const dummyKey = randomBytes(KEY_LEN);
+/**
+ * Spend the same time as a real check when the email is unknown, so timing does not reveal accounts:
+ * one hash and one comparison, the first time too.
+ */
 export async function burnPasswordCheck(password: string, params: HashParams = DEFAULT_PARAMS): Promise<void> {
-  dummy ??= hashPassword('axyon-timing-equaliser', params);
-  await verifyPassword(password, await dummy, params);
+  timingSafeEqual(await scrypt(password, dummySalt, KEY_LEN, { ...params, maxmem: 256 * params.N * params.r }), dummyKey);
 }

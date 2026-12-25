@@ -130,8 +130,12 @@ describe('products and stock', () => {
     // Even the owner's grants count for nothing while it is off.
     expect((await o.c.get(`${base}/access`)).body.permissions.filter((p: string) => /^(inventory|purchasing):/.test(p))).toEqual([]);
     for (const path of ['/stock/items', '/stock/locations', '/stock/counts', '/stock/movements', '/purchase-orders', '/stock/receiving']) {
-      expect((await o.c.get(`${base}${path}`)).status, path).toBe(403);
+      const refused = await o.c.get(`${base}${path}`);
+      expect(refused.status, path).toBe(403);
+      // The true reason, not the owner's role.
+      expect(refused.body.error.message, path).toMatch(/^This company doesn’t sell or hold goods/);
     }
+    expect((await o.c.get(`${base}/access`)).body.holdsGoods).toBe(false);
     expect((await o.c.post(`${base}/stock/items`, { name: 'Paper' })).status).toBe(403);
     expect((await o.c.get(`${base}/approval-limits`)).body.limits.map((l: { key: string }) => l.key)).toEqual(['journal', 'asset_capitalisation', 'petty_cash']);
     // The database refuses goods too, whatever the app does.

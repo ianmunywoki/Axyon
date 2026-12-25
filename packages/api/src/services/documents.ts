@@ -199,12 +199,36 @@ export async function addEvent(sql: Sql, actor: Actor | null, docType: DocType, 
   );
 }
 
-export async function timeline(sql: Sql, docType: DocType, docId: string) {
-  const { rows } = await sql.query<{ kind: string; channel: string | null; detail: Record<string, unknown>; at: string; who: string | null }>(
+/**
+ * The details of each kind of line the pages draw. The database keeps more (a payment's reference,
+ * the quote an invoice came from); nothing outside this list is sent.
+ */
+const TIMELINE_DETAIL: Record<EventKind, readonly string[]> = {
+  issued: ['broughtIn', 'issueDate'],
+  shared: [],
+  viewed: [],
+  accepted: ['via', 'name', 'role'],
+  declined: ['via', 'name', 'reason'],
+  converted: ['invoice', 'invoiceId'],
+  credited: ['creditNote', 'creditNoteId', 'amount'],
+  paid: ['amount'],
+  part_paid: ['amount'],
+  link_revoked: [],
+  payment_reversed: ['amount', 'receipt', 'receiptId', 'reason'],
+};
+/** Lines about money received: for people who may see Money in, as the receipts on an invoice are. */
+const PAYMENT_LINES: readonly string[] = ['paid', 'part_paid', 'payment_reversed'] satisfies EventKind[];
+
+/** What happened to a document, oldest first, cut to what this person may see. */
+export async function timeline(sql: Sql, actor: Pick<Actor, 'can'>, docType: DocType, docId: string) {
+  const { rows } = await sql.query<{ kind: EventKind; channel: string | null; detail: Record<string, unknown>; at: string; who: string | null }>(
     `select e.kind, e.channel, e.detail, e.at::text as at, u.display_name as who
        from document_events e left join users u on u.id = e.actor_id
-      where e.doc_type = $1 and e.doc_id = $2::uuid order by e.at, e.id`,
-    [docType, docId],
+      where e.doc_type = $1 and e.doc_id = $2::uuid and e.kind = any($3::text[]) order by e.at, e.id`,
+    [docType, docId, Object.keys(TIMELINE_DETAIL).filter((k) => actor.can('payments', 'view') || !PAYMENT_LINES.includes(k))],
   );
-  return rows.map((r) => ({ kind: r.kind, channel: r.channel, detail: r.detail, at: r.at, by: r.who }));
+  return rows.map((r) => ({
+    kind: r.kind, channel: r.channel, at: r.at, by: r.who,
+    detail: Object.fromEntries(TIMELINE_DETAIL[r.kind].filter((k) => r.detail[k] !== undefined).map((k) => [k, r.detail[k]])),
+  }));
 }

@@ -33,7 +33,7 @@ export default function PrintReceipt() {
         <span className="small muted">To save a PDF, choose “Save as PDF” as the printer.</span>
         <button className="btn btn-primary" onClick={() => window.print()}><Printer size={16} aria-hidden /> Print or save PDF</button>
       </div>
-      <InvoiceDocument companyId={companyId} {...issuedAs(r, company, look)} logoUrl={logoUrl} letterhead={r.letterhead} scale={1} doc={receiptDoc(r)} />
+      <InvoiceDocument companyId={companyId} {...issuedAs(r, company, look)} logoUrl={logoUrl} letterhead={r.letterhead} scale="fit" doc={receiptDoc(r)} />
     </main>
   );
 }

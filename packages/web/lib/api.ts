@@ -699,6 +699,8 @@ export interface RoleRecord {
 export interface RolesData {
   roles: RoleRecord[];
   editable: Record<string, string[]>;
+  /** A grant that opens nothing without another, from a different area. */
+  grantNeeds: Record<string, string>;
   conflictRules: (RoleConflict & { needs: string[] })[];
   lastReview: { at: string; by: string } | null;
   reviewEveryDays: number;
