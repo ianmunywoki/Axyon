@@ -165,7 +165,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app month_end_steps':
     'INSERT month_end_steps_guard [oneself, reports:edit] · UPDATE (state figures note done_by done_at) month_end_steps_guard [oneself, reports:edit] · DELETE month_end_steps_guard [oneself, reports:edit] · ROWS HELD #ee04016b',
   'axyon_app notices':
-    'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] + notices_rule [oneself] · UPDATE (read_at) notices_guard [oneself] + own_notices_read [oneself] · ROWS HELD #b780fb53',
+    'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] + notices_rule [oneself] · UPDATE (read_at) notices_guard [oneself] + own_notices_read [oneself] · ROWS HELD #170f4976',
   'axyon_app outbound_messages':
     'INSERT outbound_messages_guard [oneself, owner] + outbound_messages_rating [oneself] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · UPDATE (status) outbound_messages_guard [oneself, owner] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · ROWS HELD #44911f51',
   'axyon_app pay_run_items':
@@ -319,7 +319,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_rules audit_log':
     'INSERT audit_log_via [oneself] + audit_log_who [member, oneself, owner] · ROWS HELD #1f9365df',
   'axyon_rules notices':
-    'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] + notices_rule [oneself] · ROWS HELD #4d3be3ed',
+    'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] + notices_rule [oneself] · ROWS HELD #9f513f29',
 };
 
 /**
@@ -386,8 +386,8 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'app_can(text,text)': { says: 'asked by the guards #ef8cb8a2', why: 'The person signed in holds this grant here (0021, 0065). Every guard rests on it.' },
   'app_company_id()': { says: 'asked by the guards #f492108d', why: 'The company this work is for: a setting of the session (0001).' },
   'app_day_is_open(uuid,date)': { says: 'asked by the guards #dec30053', why: 'The books are not locked over a day (0058).' },
-  'app_is_brand_keeper(uuid)': { says: 'asked by the guards #996cf516', why: 'The owner, or the brand manager they chose (0004).' },
-  'app_is_company_owner()': { says: 'asked by the guards #66a6b9c0', why: 'The person signed in registered this company (0016).' },
+  'app_is_brand_keeper(uuid)': { says: 'asked by the guards #41cd60ab', why: 'The owner, or the brand manager they chose (0004).' },
+  'app_is_company_owner()': { says: 'asked by the guards #7a92ab77', why: 'The person signed in registered this company, and is still in it (0016, 0065).' },
   'app_is_member()': { says: 'asked by the guards #2889f6d7', why: 'The person signed in is an active member here (0058).' },
   'app_is_own_employee(uuid)': { says: 'asked by the guards #b0a7d6a7', why: 'An employee’s record is the person’s own, by their linked account (0016).' },
   'app_journal_limit()': { says: 'asked by the guards #90de1939', why: 'The amount above which a journal waits for a second person (0029a).' },

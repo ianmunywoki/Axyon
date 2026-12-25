@@ -138,8 +138,11 @@ describe('in the middle of a real run, with the company’s owner as its author'
       await q(`select rules_begin($1, $2)`, [t.run, t.token]);
       return q(`select app_can('journals', 'create') as j, app_can('automation', 'view') as a, app_rules_live() as live`);
     }))).toEqual([{ j: false, a: false, live: true }]);
-    // Whether it is the owner's it can't even ask: it may not read who that is. (Told no where it could: w3-ground.test.ts.)
-    for (const ask of ['select app_is_company_owner()', 'select app_is_brand_keeper(app_company_id())']) expect(await during(ask)).toMatchObject({ code: '42501' });
+    // Nor is it the owner, whoever wrote the rule: a plain no, since an error would read as "its author lost a right" and stop it.
+    expect(await k.as('axyon_rules', { person: o, run: t.run }, async (q) => {
+      await q(`select rules_begin($1, $2)`, [t.run, t.token]);
+      return q(`select app_is_company_owner() as owner, app_is_brand_keeper(app_company_id()) as brand`);
+    })).toEqual([{ owner: false, brand: false }]);
   });
 
   it('writes one line of the audit log: that it ran. No other, in nobody else’s name', async () => {
@@ -196,6 +199,14 @@ describe('without a run that is under way', () => {
     // Begun and left so by a transaction that is over: as a second connection would find it.
     await k.as('axyon_rules', { ...ctx, keep: true }, async (q) => { expect((await q<{ v: string }>(`select rules_begin($1, $2) as v`, [t.run, t.token]))[0]!.v).toBe('go'); });
     await none('begun elsewhere');
+    // In the very transaction it was begun in, and for its author alone: named as someone else, nothing is live.
+    await k.kit.pg.exec(`update automation_runs set begun_in = null`);
+    await k.as('axyon_rules', ctx, async (q) => {
+      const live = async (who: string) => { await q(`select set_config('app.user_id', $1, true)`, [who]); return (await q<{ l: boolean }>(`select app_rules_live() as l`))[0]!.l; };
+      await q(`select rules_begin($1, $2)`, [t.run, t.token]);
+      expect([await live(k.A.userId), await live(k.accountant.id), await live(k.A.userId)]).toEqual([true, false, true]);
+    });
+    await k.as('axyon_rules', { ...ctx, keep: true }, (q) => q(`select rules_begin($1, $2)`, [t.run, t.token]));
     // Begun twice.
     expect(await k.refused('axyon_rules', ctx, `select rules_begin($1, $2)`, [t.run, t.token])).toMatchObject({ code: 'P0066', message: expect.stringMatching(/not yours to begin/) });
   });

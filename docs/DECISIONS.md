@@ -3760,7 +3760,7 @@ Waves 2 and 3 design, section 7.1; the plan was read by Fable before any code (n
 
 ### Decided while building
 
-- `memberships.is_agent` is a copy of `users.is_agent`, kept by the database. Looking it up in `users` made `app_can()` about 70% slower.
+- `memberships.is_agent` is a copy of `users.is_agent`, held to it by a foreign key that carries a change across. Looking it up in `users` made `app_can()` about 70% slower.
 - **Four lists ask `app_can()` once and no longer once a row**: requests, tasks, projects, time. Their words are the same.
 - **The role can be taken out again.** Following DEPLOY.md's own words for that (`drop role`) once made every question about anyone's rights an error, because `app_in_rules_role()` named a role that was gone. It now answers no, and a test takes the role out.
 - Limits, notices and message kinds: wave 3's kinds are not added here. They have been rows since 0031, and each part adds its own.
@@ -3777,9 +3777,20 @@ Waves 2 and 3 design, section 7.1; the plan was read by Fable before any code (n
 - **Readers of `memberships`** that look at its end: `app_can`, `app_is_member`, `app_is_brand_keeper`, `member_can`; in the API `loadActor` and the two in `auth.ts`. **Those that don't yet** are listed in `w3-ground.test.ts`, which fails when a new one comes.
 - **"Not the owner" and "not allowed"**: the test reads every function there is. Each leads to a refusal, but for two that were read by hand (`app_role_within_reach`, `guard_ticket`), where "no" is the stricter answer too.
 
+### Review and fixes
+
+One independent security review (Fable, `a5a7c65`, 25 Dec 2026): Critical 0, High 0, Medium 1, Low 4. It found no way to make `app_can()` say yes where it said no. Fixed in 0065 itself, each with a test that failed before:
+
+- **W-M1**: the copy of "is an agent" was carried across by a trigger, which did nothing, silently, when the schema's owner made the change in a migration. An agent would then have kept a person's rights. A key holds the two equal now.
+- **W-L1**: the owner's own say (`app_is_company_owner()`) ended neither with their membership nor when it was taken away. It does now.
+- **W-L2**: in the rules role, asking about the owner or the brand's keeper was an error where nothing could be read. It is a plain no.
+- **W-L3**: two guards had no test that failed without them: an agent named in `member_can()`, and a session signed in as the rules role.
+- **W-L4**: this entry said "answered no" too widely. In 0065 alone `app_can()` asked by the rules role itself is an error, since the role can read nothing yet; 0066 lets it read the two tables, and it is a no.
+
 ### Still to do
 
 - **L9, separate database logins**, stays a go-live requirement. The API's one login can switch to any of its roles, so the rules role stops a mistake or a rule that goes too far, not someone who already runs SQL as that login.
+- **AG-1**, when a migration makes someone an agent: as the schema's owner under row security, `update users` finds nobody and says nothing. Lift FORCE for it, and check the count.
 - **TB-3** sets the first end dates. It settles each reader on the list first, stops the rules of someone whose membership runs out, and never gives the owner's membership an end.
 - **AG-1**: a role for agents, then the guard on joining, then `agent_proposal` off the reserved list.
 - When 0062 to 0064 are merged: the same searches again, and the reserved limit keys compared if 0064 changes them.
