@@ -49,6 +49,7 @@ const RECORDS = {
   '/people/me/payslips/[lineId]': ['people:me', (i) => i.ownLine],
   '/help-desk/[requestId]': ['desk:see', (i) => i.request],
   '/help-desk/articles/[articleId]': ['desk:view', (i) => i.article],
+  '/help-desk/reports/[clientId]/[month]': ['desk:view', (i) => i.report],
   '/assets/[assetId]': ['assets:view', (i) => i.asset],
   '/assets/[assetId]/label': ['assets:view', (i) => i.asset],
 };
@@ -60,7 +61,7 @@ const OTHERS = [
 /** Settings on its own opens Company look. */
 const FIXED = { '/settings': undefined };
 /** Pages outside a company, opened signed out (publicPages in click.mjs). */
-export const PUBLIC = ['/', '/d/[token]', '/join/[token]', '/pay/demo', '/pay/return', '/sign-in', '/sign-in/setup', '/sign-in/verify', '/signup'];
+export const PUBLIC = ['/', '/d/[token]', '/join/[token]', '/pay/demo', '/pay/return', '/rate/[token]', '/sign-in', '/sign-in/setup', '/sign-in/verify', '/signup'];
 
 const byPath = new Map(Object.entries(PAGES).map(([key, p]) => [p.path, { key, rule: p.perm }]));
 
@@ -116,7 +117,7 @@ export function tabsOf(name, can) {
     Projects: ['projects', 'tasks', 'timesheet'],
     Documents: ['documents', 'library', 'keepingFiles'],
     Assets: ['assets', 'equipment', 'vehicles', 'depreciation', 'assetTax'],
-    'Help desk': ['helpDesk', 'helpArticles', 'savedReplies'],
+    'Help desk': ['helpDesk', 'helpArticles', 'savedReplies', 'serviceReports'],
     Settings: ['settingsSecurity', 'settingsKeyboard', 'settingsCompany', 'settingsLook', 'settingsTeam', 'settingsRoles', 'settingsLimits', 'settingsImport', 'settingsLetterhead', 'settingsMoneyAccounts', 'settingsCurrencies', 'settingsPayments', 'settingsEtims', 'settingsEmail', 'settingsDesk'],
   }[name];
   // Only the owner is shown Currencies while the company has no dollars, and the sample companies have none (settings/layout.tsx).
@@ -145,7 +146,12 @@ export async function findIds(owner, sessions, base) {
   const tasks = await get(owner, '/tasks');
   const { employees } = await get(owner, '/people/employees');
   const kevin = employees.find((e) => e.name === 'Kevin Ochieng') ?? employees[0];
+  // Last month, which the sample company's support plan covers whatever day this runs.
+  const lastMonth = new Date(Date.now() + 3 * 3_600_000);
+  lastMonth.setUTCDate(0);
+  const month = lastMonth.toISOString().slice(0, 7);
   const shared = {
+    report: [need((await get(owner, `/desk/reports?month=${month}`)).rows[0], 'service report').clientId, month],
     invoice: need(invoices.find((i) => i.status === 'paid') ?? invoices[0], 'invoice').id,
     quote: need((await get(owner, '/quotes'))[0], 'quote').id,
     creditNote: need(creditNote, 'credit note'),

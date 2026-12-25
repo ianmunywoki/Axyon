@@ -48,6 +48,17 @@ export interface RequestMessage {
   /** What became of its email: only for who wrote it, and the owner. */
   email: 'waiting' | 'sent' | 'not_sent' | null;
 }
+/** Time spent on a request, for staff alone. */
+export interface RequestTime {
+  /** Where it goes. No id for someone who can’t open projects. */
+  project: { id: string | null; name: string; open: boolean } | null;
+  /** Everyone’s hours, or only this person’s. */
+  everyones: boolean;
+  hours: number;
+  entries: { id: string; date: string; hours: number; note: string | null; billable: boolean; by: { id: string; name: string }; canRemove: boolean }[];
+  canLog: boolean;
+  canChoose: boolean;
+}
 export interface RequestEvent { kind: string; field: string | null; from: string | null; to: string | null; by: string | null; at: string }
 export interface RequestDetail {
   request: Omit<RequestSummary, 'contact'> & {
@@ -59,6 +70,9 @@ export interface RequestDetail {
   };
   messages: RequestMessage[];
   events: RequestEvent[];
+  time: RequestTime;
+  /** What the client said when asked how it went. Null: they haven’t been asked. `to`: the address asked, shortened, for someone who may see the contact. `problem`: why no link reached them. */
+  rating: { askedAt: string; until: string; given: { score: number; comment: string | null; at: string } | null; to: string | null; waiting: boolean; problem: string | null } | null;
   /** The statuses it can go to next, for someone who may move it. */
   moves: RequestStatus[];
   can: { answer: boolean; edit: boolean; removeMessages: boolean; /** The request names someone who can be emailed. */ email: boolean; openClient: boolean };
@@ -135,6 +149,9 @@ export const timingShort = (t: Timing) => (t.paused ? (t.late ? 'Late, waiting' 
 /** A closed request's targets. */
 export const missedWords = (m: RequestSummary['missed']) => (m.firstReply && m.resolution ? 'Both missed' : m.firstReply ? 'First reply late' : m.resolution ? 'Resolved late' : 'Met');
 
+/** What each score is called, on the page a client answers on and beside their answer. */
+export const SCORE_WORDS: Record<number, string> = { 1: 'Poor', 2: 'Not good', 3: 'All right', 4: 'Good', 5: 'Very good' };
+
 const STATUS_LOWER = (s: string | null) => (s && Object.hasOwn(STATUS_WORDS, s) ? STATUS_WORDS[s as RequestStatus].label.toLowerCase() : 'another status');
 const PRIORITY_LOWER = (s: string | null) => (s && Object.hasOwn(PRIORITY_WORDS, s) ? PRIORITY_WORDS[s as Priority].toLowerCase() : 'another priority');
 
@@ -147,9 +164,11 @@ export function eventWords(e: RequestEvent): string {
     case 'priority': return `changed the priority from ${PRIORITY_LOWER(e.from)} to ${PRIORITY_LOWER(e.to)}`;
     case 'edited':
       if (e.field === 'subject') return `changed the subject from “${e.from}”`;
+      if (e.field === 'project') return e.to ? `sent its time to ${e.to}` : 'sent its time back to the plan’s project';
       if (!e.to) return `took off the ${e.field}${e.from ? ` ${e.from}` : ''}`;
       return e.from ? `changed the ${e.field} from ${e.from} to ${e.to}` : `set the ${e.field} to ${e.to}`;
     case 'merged': return e.to ? `merged it into ${e.to}` : `merged ${e.from ?? 'another request'} into it`;
+    case 'rated': return `rated it ${SCORE_WORDS[Number(e.to)]?.toLowerCase() ?? ''} (${e.to} of 5)`;
     case 'target_missed': return `marked ${e.to === 'first_reply' ? 'the first reply' : 'it'} past its target`;
     case 'escalation': return 'said its target was close';
     case 'message_removed': return `removed a ${e.from === 'note' ? 'staff note' : e.from === 'client' ? 'message from the client' : 'reply'}`;
@@ -194,4 +213,11 @@ export function textParts(text: string): TextPart[] {
     plain(piece.slice(address.length));
   }
   return parts;
+}
+
+/** Where a request's rating stands, when there is no answer. */
+export function askedWords(r: NonNullable<RequestDetail['rating']>, when: (iso: string) => string, now: number): string {
+  if (r.problem) return r.problem;
+  if (r.waiting) return 'The email asking them is waiting to go.';
+  return `Asked ${when(r.askedAt)}${r.to ? ` at ${r.to}` : ''}. ${Date.parse(r.until) > now ? 'No answer yet.' : 'No answer came.'}`;
 }

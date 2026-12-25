@@ -155,6 +155,7 @@ const GO: CommandDef[] = [
   { title: 'Documents', context: 'Every file you can see', icon: Files, ...page('documents'), words: ['files', 'attachments', 'papers', 'uploads', 'all files'], primary: true },
   { title: 'Library', context: 'Documents', icon: Library, ...page('library'), words: ['company files', 'policies', 'folders', 'shared files', 'documents'] },
   { title: 'Keeping files', context: 'Documents', icon: LockKeyhole, ...page('keepingFiles'), words: ['retention', 'how long', 'legal hold', 'years', 'records', 'documents'] },
+  { title: 'Service reports', context: 'Help desk', icon: ClipboardList, ...page('serviceReports'), words: ['monthly report', 'sla report', 'targets met', 'hours used', 'ratings', 'support report'] },
   { title: 'People', context: 'Employees', icon: Contact, ...page('employees'), words: ['employees', 'staff', 'hr', 'team', 'records'], primary: true },
   { title: 'Leave', context: 'People', icon: CalendarDays, ...page('leave'), words: ['holiday', 'annual leave', 'sick leave', 'time off', 'absence', 'hr'] },
   { title: 'Payroll', context: 'People', icon: Coins, ...page('payroll'), words: ['pay runs', 'salaries', 'wages', 'paye', 'shif', 'nssf', 'payslips', 'housing levy'] },

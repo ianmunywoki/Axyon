@@ -143,7 +143,7 @@ describe('the moves of an arrival', () => {
     // And it stays there in this part.
     for (const state of ['to_confirm', 'confirmed', 'reversed']) expect((await sql(co.userId, `update arrivals set state = $2, set_aside_reason = null, set_aside_by = null, set_aside_at = null, reversed_by = case when $2 = 'reversed' then $3::uuid end, reversed_at = case when $2 = 'reversed' then now() end where id = $1`, [t.arrival, state, co.userId]))?.code, state).toBe('P0027');
     await kit.pg.query(`update users set is_agent = true where id = $1`, [acc.id]);
-    expect((await sql(acc.id, ASIDE, [w.arrival, 'provider_says_not_paid']))?.message).toMatch(/a person decides/);
+    expect((await sql(acc.id, ASIDE, [w.arrival, 'provider_says_not_paid']))?.message).toMatch(/a person decides|does not allow changing this/); // an agent holds no grant but view (0065), so whichever asks first
     await kit.pg.query(`update users set is_agent = false where id = $1`, [acc.id]);
   });
 

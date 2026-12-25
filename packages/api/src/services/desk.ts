@@ -3,6 +3,8 @@ import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, tooMany } from '../errors.js';
 import { audit, lockCompany } from './books.js';
 import { workingMinutesBetween, type WeekHours } from './desk-clock.js';
+import { ratingOf } from './desk-ratings.js';
+import { timeOf } from './desk-time.js';
 import { queueMessage } from './messages.js';
 import { notify } from './notices.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -161,10 +163,10 @@ const shape = (r: Row) => ({
 });
 
 /** Whether this person may answer a request they can see. */
-const answers = (actor: Actor, r: { assignee_id: string | null }) => actor.can('desk', 'create') || r.assignee_id === actor.userId;
+export const answers = (actor: Actor, r: { assignee_id: string | null }) => actor.can('desk', 'create') || r.assignee_id === actor.userId;
 
 /** One request, if this person can see it: to anyone else it does not exist. */
-async function ticketRow(sql: Sql, id: string, hold = false): Promise<Row> {
+export async function ticketRow(sql: Sql, id: string, hold = false): Promise<Row> {
   if (!isUuid(id)) throw notFound('Request');
   const { rows } = await sql.query<Row>(`${SELECT} where t.id = $1::uuid${hold ? ' for update of t' : ''}`, [id]);
   if (!rows[0]) throw notFound('Request');
@@ -172,7 +174,7 @@ async function ticketRow(sql: Sql, id: string, hold = false): Promise<Row> {
 }
 
 /** Hold one that is about to change. A closed one stays as it is. */
-async function holdOpen(sql: Sql, id: string): Promise<Row> {
+export async function holdOpen(sql: Sql, id: string): Promise<Row> {
   const r = await ticketRow(sql, id, true);
   if (r.status === 'closed') throw conflict('REQUEST_CLOSED', `${r.number} is closed and stays as it is. Raise a new request instead.`);
   return r;
@@ -251,11 +253,13 @@ export async function getRequest(sql: Sql, actor: Actor, id: string) {
                  when e.kind = 'merged' and e.from_value is not null then coalesce((select number from tickets where id = e.from_value::uuid), 'another request')
                  when e.field = 'client' then (select name from clients where id = e.from_value::uuid)
                  when e.field = 'contact' then (select name from client_contacts where id = e.from_value::uuid)
+                 when e.field = 'project' and e.from_value is not null then coalesce((select name from projects where id = e.from_value::uuid), 'another project')
                  else e.from_value end as from_value,
             case when e.kind = 'assignment' then (select display_name from users where id = e.to_value::uuid)
                  when e.kind = 'merged' and e.to_value is not null then coalesce((select number from tickets where id = e.to_value::uuid), 'another request')
                  when e.field = 'client' then (select name from clients where id = e.to_value::uuid)
                  when e.field = 'contact' then (select name from client_contacts where id = e.to_value::uuid)
+                 when e.field = 'project' and e.to_value is not null then coalesce((select name from projects where id = e.to_value::uuid), 'another project')
                  else e.to_value end as to_value
        from ticket_events e left join users u on u.id = e.actor_id
       where e.ticket_id = $1::uuid order by e.at, e.seq`,
@@ -287,6 +291,8 @@ export async function getRequest(sql: Sql, actor: Actor, id: string) {
       removed: m.removed_at ? { at: iso(m.removed_at)!, by: m.remover ?? 'Someone who has left' } : null,
     })),
     events: events.map((e) => ({ kind: e.kind, field: e.field, from: e.from_value, to: e.to_value, by: e.actor_id ? (e.actor ?? 'Someone who has left') : null, at: iso(e.at)! })),
+    time: await timeOf(sql, actor, { id: r.id, closed: !open, answers: answers(actor, r) }),
+    rating: await ratingOf(sql, r.id),
     moves: canEdit ? MOVES[r.status] : [],
     can: { answer: open && answers(actor, r), edit: open && canEdit, removeMessages: canEdit, email: Boolean(r.emails), openClient: actor.can('clients', 'view') },
   };

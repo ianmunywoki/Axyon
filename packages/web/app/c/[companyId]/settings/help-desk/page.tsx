@@ -54,7 +54,7 @@ export default function HelpDeskSettingsPage() {
   return (
     <main className="page page-narrow">
       {head}
-      <HoursCard key={`h${JSON.stringify([data.hours, data.autoCloseDays])}`} setup={data} save={async (body) => setData(await api<DeskSetup>(`${path}/settings`, { method: 'PUT', body }))} />
+      <HoursCard key={`h${JSON.stringify([data.hours, data.autoCloseDays, data.ratingOn])}`} setup={data} save={async (body) => setData(await api<DeskSetup>(`${path}/settings`, { method: 'PUT', body }))} />
       <TargetsCard key={`t${JSON.stringify(data.targets)}`} targets={data.targets} save={async (targets) => setData(await api<DeskSetup>(`${path}/targets`, { method: 'PUT', body: { targets } }))} />
 
       <section className="card stack" aria-labelledby="plans-h">
@@ -149,6 +149,7 @@ function useSaving(otherwise: string) {
 function HoursCard({ setup, save }: { setup: DeskSetup; save: (body: object) => Promise<void> }) {
   const [days, setDays] = useState(() => setup.hours.map((d) => ({ on: d !== null, opens: clockText(d?.opens ?? 480), closes: clockText(d?.closes ?? 1020) })));
   const [close, setClose] = useState(String(setup.autoCloseDays));
+  const [rating, setRating] = useState(setup.ratingOn);
   const s = useSaving('The hours could not be saved.');
   const set = (i: number, p: Partial<(typeof days)[number]>) => { s.touched(); setDays((cur) => cur.map((d, n) => (n === i ? { ...d, ...p } : d))); };
   const read = (): DayHours[] | null => {
@@ -160,7 +161,7 @@ function HoursCard({ setup, save }: { setup: DeskSetup; save: (body: object) => 
     <form className="card stack" aria-labelledby="hours-h" onSubmit={(e) => {
       e.preventDefault();
       if (!hours) return s.setProblem('On each working day, work must end after it starts.');
-      void s.run(() => save({ hours, autoCloseDays: Number(close) }));
+      void s.run(() => save({ hours, autoCloseDays: Number(close), ratingOn: rating }));
     }}>
       <h2 className="heading" id="hours-h" style={{ fontSize: 15 }}>Working hours</h2>
       <p className="small muted" style={{ margin: 0 }}>Targets count only these hours, Nairobi time. Kenyan public holidays never count. Axyon knows them up to the end of {setup.holidays.through}.</p>
@@ -184,6 +185,10 @@ function HoursCard({ setup, save }: { setup: DeskSetup; save: (body: object) => 
         <span className="row" style={{ gap: 8 }}><input className="input figure" style={{ width: 84 }} type="number" min={1} max={90} step={1} required value={close} onChange={(e) => { s.touched(); setClose(e.target.value); }} /> days</span>
         <span className="hint">Until then the client can still answer and it can be reopened.</span>
       </label>
+      <div className="field">
+        <label className="check"><input type="checkbox" checked={rating} onChange={(e) => { s.touched(); setRating(e.target.checked); }} /> Ask clients how it went</label>
+        <span className="hint">When a request is closed, whoever asked gets one email with a link to rate it from 1 to 5, at the address they had when the request was raised. It needs your company’s email to be on, and nobody is asked more than once a day.</span>
+      </div>
       <ErrorNote message={s.problem} />
       <SaveRow busy={s.busy} saved={s.saved} label="Save hours" />
     </form>

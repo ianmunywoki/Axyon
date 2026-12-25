@@ -21,7 +21,9 @@ export interface Plan {
   /** Null: the company's own targets. */
   targets: Targets | null;
 }
-export interface DeskSetup { /** `runningOut`: the last year Axyon knows the public holidays of is nearly over, or past. */ holidays: { through: number; runningOut: boolean }; hours: DayHours[]; autoCloseDays: number; targets: Targets; plans: Plan[]; can: { change: boolean } }
+export interface DeskSetup { /** `runningOut`: the last year Axyon knows the public holidays of is nearly over, or past. */ holidays: { through: number; runningOut: boolean }; hours: DayHours[]; autoCloseDays: number;
+  /** Whether clients are asked how it went. */
+  ratingOn: boolean; targets: Targets; plans: Plan[]; can: { change: boolean } }
 
 export const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
