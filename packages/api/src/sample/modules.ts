@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { payrollRulesFor } from '@axyon/ledger';
+import { payrollRulesFor, startingVat } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import { audit, ledgerFor } from '../services/books.js';
 import { createClaim, decideClaim, payClaim } from '../services/claims.js';
@@ -603,12 +603,12 @@ async function addRecurring(ctx: SeedContext): Promise<boolean> {
   const accountant = await ensureStaff(ctx, 'accountant');
   await actIn(ctx)(accountant, (sql, a) => createSchedule(sql, deps, a, {
     clientId: pick('kijani', 0).id, frequency: 'monthly', dayOfMonth: 1, startDate: d.monthStart(d.month(0)),
-    lines: [{ description: 'Managed security monitoring, monthly', quantity: 1, rate: 2_400_000, vat: 'standard', account: '4000', division: 'Cybersecurity' }],
+    lines: [{ description: 'Managed security monitoring, monthly', quantity: 1, rate: 2_400_000, vat: startingVat(a.vatRegistered), account: '4000', division: 'Cybersecurity' }],
     notes: 'Monitoring of firewalls, email and laptops, as in the accepted quote.',
   }));
   await actIn(ctx)(owner.id, (sql, a) => createSchedule(sql, deps, a, {
     clientId: pick('amani', 1).id, frequency: 'quarterly', dayOfMonth: 15, startDate: d.monthStart(d.month(1)), times: 4,
-    lines: [{ description: 'Phishing simulation and staff refresher, quarterly', quantity: 1, rate: 5_400_000, vat: 'standard', account: '4040', division: 'Cybersecurity' }],
+    lines: [{ description: 'Phishing simulation and staff refresher, quarterly', quantity: 1, rate: 5_400_000, vat: startingVat(a.vatRegistered), account: '4040', division: 'Cybersecurity' }],
   }));
   return true;
 }

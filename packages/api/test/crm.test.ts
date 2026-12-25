@@ -11,6 +11,7 @@ import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
 import { phoneKey } from '../src/services/crm.js';
+import { registerForVat } from './vat-kit.js';
 
 // CRM: leads, deals and stages, activities, converting a lead to a client and a won deal to a quote.
 
@@ -43,6 +44,7 @@ class Client {
 async function onboard(email: string, companyName: string) {
   const c = new Client();
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Ian Owner', email, password: 'Nairobi rains in November' });
+  await registerForVat(pg, signup.body.companyId);
   await c.post('/v1/auth/login', { email, password: 'Nairobi rains in November' });
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.post('/v1/auth/mfa/verify', { code: totp(setup.body.secret, nowMs) });

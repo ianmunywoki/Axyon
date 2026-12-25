@@ -1,5 +1,6 @@
 'use client';
 
+import { startingVat } from '@axyon/ledger';
 import { Pencil, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -24,14 +25,14 @@ const COLUMNS: Record<'name' | 'division' | 'vat' | 'price' | 'kra', Column<Cata
 };
 
 type Form = { id?: string; name: string; description: string; unit: string; price: string; vat: VatCode; revenueAccount: string; division: string; active: boolean };
-const blank: Form = { name: '', description: '', unit: '', price: '', vat: 'standard', revenueAccount: '4000', division: '', active: true };
+const blank: Omit<Form, 'vat'> = { name: '', description: '', unit: '', price: '', revenueAccount: '4000', division: '', active: true };
 
 /** The services and prices a company bills most, so invoice lines fill themselves in. */
 export default function ServicesPage() {
   const { companyId } = useParams<{ companyId: string }>();
-  const { can } = useCompany();
+  const { can, vatRegistered } = useCompany();
   const { data, error, reload } = useApi<CatalogueItem[]>(`/v1/companies/${companyId}/catalogue?all=true`);
-  const [form, setForm] = useState<Form>(blank);
+  const [form, setForm] = useState<Form>({ ...blank, vat: startingVat(vatRegistered) });
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // KRA's lists for eTIMS, and the service whose KRA codes are being set.
@@ -49,7 +50,7 @@ export default function ServicesPage() {
     setProblem(null);
     setForm(item
       ? { id: item.id, name: item.name, description: item.description ?? '', unit: item.unit ?? '', price: (item.unitPrice / 100).toFixed(2), vat: item.vat, revenueAccount: item.revenueAccount, division: item.division ?? '', active: item.active }
-      : blank);
+      : { ...blank, vat: startingVat(vatRegistered) });
     dialog.current?.showModal();
   }
 

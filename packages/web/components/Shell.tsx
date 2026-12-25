@@ -26,6 +26,10 @@ interface CompanyCtx {
   permissions: Set<string>;
   /** Whether the company sells or holds goods: without it nobody has stock or purchase orders. */
   holdsGoods: boolean;
+  /** Company details say it is registered for VAT: without it nothing it sells carries VAT. */
+  vatRegistered: boolean;
+  /** Company details were saved: the forms follow at once, without loading the app again. */
+  setVatRegistered: (registered: boolean) => void;
   can: (perm: string) => boolean;
   refreshLook: () => Promise<void>;
   logoUrl: string | null;
@@ -55,6 +59,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   const [look, setLook] = useState<Look | null>(null);
   const [perms, setPerms] = useState<Set<string>>(new Set());
   const [holdsGoods, setHoldsGoods] = useState(false);
+  const [vatRegistered, setVatRegistered] = useState(false);
   const [menu, setMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -65,7 +70,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   }, [companyId]);
 
   useEffect(() => {
-    Promise.all([api<Me>('/v1/me'), api<Look>(`/v1/companies/${companyId}/settings/look`), api<{ permissions: string[]; holdsGoods: boolean }>(`/v1/companies/${companyId}/access`),
+    Promise.all([api<Me>('/v1/me'), api<Look>(`/v1/companies/${companyId}/settings/look`), api<{ permissions: string[]; holdsGoods: boolean; vatRegistered: boolean }>(`/v1/companies/${companyId}/access`),
       // Someone linked to an employee record sees People for their own record, whatever their role.
       api<{ linked: boolean }>(`/v1/companies/${companyId}/people/me/linked`).catch(() => ({ linked: false })),
       // Someone with a request of their own sees it, whatever their role.
@@ -76,6 +81,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
         setLook(l);
         applyLook(l);
         setHoldsGoods(a.holdsGoods);
+        setVatRegistered(a.vatRegistered);
         setPerms(new Set([...a.permissions, ...(own.linked ? ['people:me'] : []), ...(desk.any ? ['desk:see'] : [])]));
       })
       .catch((err) => router.replace(signInRedirect(err) ?? '/sign-in'));
@@ -134,7 +140,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   }
 
   return (
-    <Ctx.Provider value={{ me, companyId, companyName: company.legalName, look, permissions: perms, holdsGoods, can, refreshLook, logoUrl }}>
+    <Ctx.Provider value={{ me, companyId, companyName: company.legalName, look, permissions: perms, holdsGoods, vatRegistered, setVatRegistered, can, refreshLook, logoUrl }}>
       <div className="shell" data-backdrop={hasBackdrop(look) ? look.pattern : undefined}>
         <nav className="rail" aria-label="Main">
           {logoUrl ? (

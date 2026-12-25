@@ -1,6 +1,8 @@
 'use client';
 
+import { startingVat } from '@axyon/ledger';
 import { useState } from 'react';
+import { useCompany } from '@/components/Shell';
 import { api, ApiError } from '@/lib/api';
 import type { EtimsCodes } from '@/lib/etims';
 import { parseMoney } from '@/lib/money';
@@ -14,6 +16,7 @@ const VAT = [['standard', 'Standard (16%)'], ['reduced', 'Reduced (8%)'], ['zero
 
 /** Add an item, or change one: what it is, its prices, when to reorder, how it is tracked and where it posts. */
 export function StockItemForm({ companyId, item, onSaved }: { companyId: string; item?: StockItemDetail; onSaved: (item: StockItemDetail) => void }) {
+  const { vatRegistered } = useCompany();
   const moved = (item?.movements.length ?? 0) > 0;
   const [name, setName] = useState(item?.name ?? '');
   const [sku, setSku] = useState(item?.sku ?? '');
@@ -21,7 +24,7 @@ export function StockItemForm({ companyId, item, onSaved }: { companyId: string;
   const [kind, setKind] = useState<'stocked' | 'non_stocked'>(item?.kind ?? 'stocked');
   const [salePrice, setSalePrice] = useState(money(item?.salePrice));
   const [purchasePrice, setPurchasePrice] = useState(money(item?.purchasePrice));
-  const [vat, setVat] = useState(item?.vat ?? 'standard');
+  const [vat, setVat] = useState<string>(item?.vat ?? startingVat(vatRegistered));
   const [reorderLevel, setReorderLevel] = useState(item?.reorderLevel?.toString() ?? '');
   const [reorderQuantity, setReorderQuantity] = useState(item?.reorderQuantity?.toString() ?? '');
   const [tracking, setTracking] = useState<'none' | 'batch' | 'expiry' | 'serial'>(item?.trackSerials ? 'serial' : item?.trackExpiry ? 'expiry' : item?.trackBatches ? 'batch' : 'none');
