@@ -2,6 +2,7 @@ import { realProviders, type PaymentProviders } from './payments/providers.js';
 import { randomUUID } from 'node:crypto';
 import type { Database } from './db.js';
 import { dnsResolver, type ResolveHost } from './mail/address.js';
+import type { CodeMail } from './signing-switch.js';
 import { smtpSender, type MailSender } from './mail/sender.js';
 import type { SecretBox } from './security/crypto.js';
 import { DEFAULT_PARAMS, type HashParams } from './security/password.js';
@@ -39,6 +40,11 @@ export interface Deps {
   onlinePayments: boolean;
   /** Whether documents may go out for signature here. Off unless the server is started with AXYON_SIGNING=on (signing-switch.ts). */
   signing: boolean;
+  /**
+   * The platform's own mail server, for the codes signers give (services/signing-codes.ts). Never a company's: whoever
+   * runs that could read both the link and the code. Null: no code can go, so nobody can sign.
+   */
+  codeMail: CodeMail | null;
   /** The address clients and providers reach Axyon on (for payment return pages and M-Pesa callbacks). */
   publicUrl: string;
   /** Work started after a reply has gone (webhook processing). Tests wait on it. */
@@ -77,6 +83,7 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     providers: realProviders(),
     onlinePayments: false,
     signing: false,
+    codeMail: null,
     publicUrl: process.env.AXYON_PUBLIC_URL ?? 'http://localhost:3000',
     later: (job) => {
       setImmediate(() => {

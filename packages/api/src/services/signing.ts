@@ -9,12 +9,13 @@ import { shortAddress } from './desk-ratings.js';
 import { drawsTheSame, inOrder } from './doc-merge.js';
 import { cleanText, oneLine } from './doc-templates.js';
 import { assertCan, type Actor } from './permissions.js';
+import { signSoon } from './signing-job.js';
 import { isUuid } from './validate.js';
 
-// Documents out for signature, part 1 of DOC-3: working out what would be sent and to whom, sending it, seeing
-// what is out, and calling it off. Every rule is the database's too (the signing migration): this says the same
-// things sooner and more kindly. No link is made here, no email goes, and nobody can sign yet (part 2). No
-// member ever sees a link, then or later: whoever holds one can sign with it.
+// Documents out for signature (DOC-3): working out what would be sent and to whom, sending it, seeing what is out,
+// and calling it off. Every rule is the database's too (the signing migrations): this says the same things sooner
+// and more kindly. Links are the worker's (signing-job.ts), and no member ever sees one: whoever holds a link can
+// sign with it. The page behind a link: signing-public.ts.
 //
 // Nothing here says what a signature is worth in law. The words people agree to, and the list of what not to
 // sign here, are drafts until a Kenyan advocate has read them, and every answer that carries them says so.
@@ -168,7 +169,7 @@ export async function planSigning(deps: Deps, inCompany: InCompany, input: Signi
   return plan;
 }
 
-/** Send what the plan showed, or nothing. In part 1 it is recorded as out, and no link is made. */
+/** Send what the plan showed, or nothing. The first link goes once the worker has drawn the document again. */
 export async function sendForSigning(deps: Deps, inCompany: InCompany, input: SigningInput) {
   const first = await inCompany((sql, actor) => workOut(sql, deps, actor, input));
   const confirmed = (plan: typeof first.plan) => {
@@ -180,7 +181,7 @@ export async function sendForSigning(deps: Deps, inCompany: InCompany, input: Si
   confirmed(first.plan);
   // Drawn while no database connection waits, then everything is read again.
   await assertDrawsTheSame(inCompany, first.plan.file.id);
-  return inCompany(async (sql, actor) => {
+  const out = await inCompany(async (sql, actor) => {
     const { plan } = await workOut(sql, deps, actor, input);
     confirmed(plan);
     const id = deps.newId();
@@ -209,6 +210,8 @@ export async function sendForSigning(deps: Deps, inCompany: InCompany, input: Si
     await audit(sql, actor, 'signing.sent', 'sign_envelope', id, { attachment: plan.file.id, signers: plan.signers.length, turns: plan.turns, days: plan.expiresDays, unreviewed: plan.unreviewed });
     return getSigning(sql, actor, id);
   });
+  signSoon(deps, first.companyId);
+  return out;
 }
 
 // ------------------------------------------------------------------ what is out
@@ -216,13 +219,13 @@ export async function sendForSigning(deps: Deps, inCompany: InCompany, input: Si
 const STATES = ['sent', 'signed', 'completed', 'declined', 'voided', 'expired'] as const;
 interface Row {
   id: string; title: string | null; attachment_id: string; turns: 'in_turn' | 'any'; message: string | null; status: (typeof STATES)[number]; sent_by: string; sender: string; sent_at: Date; expires_at: Date;
-  ended_at: Date | null; ended_by: string | null; end_reason: string | null; cleared_at: Date | null; unreviewed_said: boolean;
+  ended_at: Date | null; stored: string; ended_by: string | null; end_reason: string | null; cleared_at: Date | null; unreviewed_said: boolean;
   signers: { id: string; position: number; who: Who; name: string | null; for_name: string | null; address: string | null; status: string; stopped: string | null; decided_at: string | null; decline_reason: string | null }[];
 }
 /** One whose time is up reads as expired, whether or not the worker has come round to saying so. */
 const STATE = `case when e.status = 'sent' and e.expires_at <= now() then 'expired' else e.status end`;
 const SELECT = `
-  select e.id, e.title, e.attachment_id, e.turns, e.message, ${STATE} as status, e.sent_by, u.display_name as sender, e.sent_at, e.expires_at, e.ended_at, x.display_name as ended_by, e.end_reason, e.cleared_at, e.unreviewed_said,
+  select e.id, e.title, e.attachment_id, e.turns, e.message, ${STATE} as status, e.status as stored, e.sent_by, u.display_name as sender, e.sent_at, e.expires_at, e.ended_at, x.display_name as ended_by, e.end_reason, e.cleared_at, e.unreviewed_said,
          (select jsonb_agg(jsonb_build_object('id', s.id, 'position', s.position, 'who', s.who, 'name', s.name, 'for_name', s.for_name, 'address', s.address, 'status', s.status, 'stopped', s.stopped,
                                               'decided_at', s.decided_at, 'decline_reason', s.decline_reason) order by s.position) from sign_signers s where s.envelope_id = e.id) as signers
     from sign_envelopes e join users u on u.id = e.sent_by left join users x on x.id = e.ended_by`;
@@ -242,7 +245,8 @@ function shape(actor: Actor, r: Row) {
       /** Whose turn it is. In any order, everyone who hasn't signed. */
       next: next !== null && s.status === 'waiting' && (r.turns === 'any' || s.position === next),
     })),
-    canCallOff: r.status === 'sent' && ((r.sent_by === actor.userId && actor.can('documents', 'create')) || actor.can('documents', 'edit')),
+    // One whose time is up too, until the worker has come round to it (review of c821b57, L1).
+    canCallOff: r.stored === 'sent' && ((r.sent_by === actor.userId && actor.can('documents', 'create')) || actor.can('documents', 'edit')),
   };
 }
 
@@ -273,7 +277,7 @@ export async function callOffSigning(sql: Sql, actor: Actor, id: string, input: 
   const reason = typeof input.reason === 'string' ? cleanText(input.reason).trim() : '';
   if (reason.length < 3) throw badRequest('REASON_NEEDED', 'Say why, for the record');
   if (reason.length > 500) throw badRequest('TOO_LONG', 'Keep the reason under 500 characters');
-  if (now.state !== 'sent') throw conflict('NOT_OUT', 'This document is no longer out for signature.');
+  if (!now.canCallOff) throw conflict('NOT_OUT', 'This document is no longer out for signature.');
   try {
     await sql.query(`select sign_void($1::uuid, $2)`, [id, reason]);
   } catch (err) {
@@ -282,4 +286,14 @@ export async function callOffSigning(sql: Sql, actor: Actor, id: string, input: 
   }
   await audit(sql, actor, 'signing.called_off', 'sign_envelope', id, {});
   return getSigning(sql, actor, id);
+}
+
+/** What is on record once everyone has signed: the record they all get, or the company's own evidence behind it. As it was written, letter for letter: its fingerprint is of these very bytes. */
+export async function readRecord(sql: Sql, actor: Actor, id: string, what: 'certificate' | 'evidence') {
+  assertCan(actor, 'documents', what === 'certificate' ? 'view' : 'admin');
+  const now = await getSigning(sql, actor, id);
+  const { rows } = await sql.query<{ text: string | null; sha256: string | null }>(`select sign_read($1::uuid, $2) as text, encode(${what}_sha256, 'hex') as sha256 from sign_envelopes where id = $1::uuid`, [now.id, what]);
+  if (!rows[0]?.text) throw conflict('NOT_YET', 'There is no record yet: not everyone has signed.');
+  if (what === 'evidence') await audit(sql, actor, 'signing.evidence_read', 'sign_envelope', id, {});
+  return { text: rows[0].text, sha256: rows[0].sha256 };
 }

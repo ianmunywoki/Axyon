@@ -7,6 +7,7 @@ import { heldPaymentsJob } from './services/inbox.js';
 import { paymentSweepJob } from './services/payments.js';
 import { recurringDraftsJob } from './services/recurring.js';
 import { payoutsJob } from './services/settlements.js';
+import { signingJob } from './services/signing-job.js';
 import { registerJob } from './worker.js';
 
 /**
@@ -23,6 +24,7 @@ import { registerJob } from './worker.js';
  *   mail.out             every minute       email waiting to go out through each company's own mail server
  *   desk.watch           every 5 minutes    help desk targets: warnings, misses, unassigned requests, closing
  *   desk.ratings         every 10 minutes   "how did we do?" to whoever asked, once their request is closed
+ *   documents.signing    every minute       documents out for signature: drawn again, links, reminders, running out
  */
 export function registerStandardJobs(): void {
   registerJob(recurringDraftsJob);
@@ -34,4 +36,5 @@ export function registerStandardJobs(): void {
   registerJob(mailOutJob);
   registerJob(deskWatchJob);
   registerJob(deskRatingsJob);
+  registerJob(signingJob);
 }

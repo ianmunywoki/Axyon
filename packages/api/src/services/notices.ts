@@ -8,7 +8,8 @@ import { isUuid } from './validate.js';
 
 /** The kinds there are: the rows of `notice_kinds`. The words for each are in the web app (lib/notices.ts). */
 export const NOTICE_KINDS = ['mail_over_limit', 'mail_failed', 'mail_trouble', 'request_assigned',
-  'request_reply_soon', 'request_due_soon', 'request_reply_late', 'request_late', 'request_unassigned', 'signing_address'] as const;
+  'request_reply_soon', 'request_due_soon', 'request_reply_late', 'request_late', 'request_unassigned', 'signing_address',
+  'signing_all_signed', 'signing_declined', 'signing_expired', 'signing_stopped', 'signing_link_trouble', 'signing_drawn_other'] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 
 export interface NewNotice {

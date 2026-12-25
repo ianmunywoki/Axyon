@@ -330,21 +330,29 @@ export async function makeDocument(deps: Deps, inCompany: InCompany, input: File
  * by SQL are not those of the file: then nobody can say what the file shows, and it isn't sent for signature.
  */
 export async function drawsTheSame(inCompany: InCompany, attachmentId: string): Promise<boolean> {
-  const frozen = await inCompany(async (sql, actor) => {
-    const { rows: [g] } = await sql.query<{ resolved: { drawing: number; doc: DrawnDoc; letterheadId: string | null; logoSha256: string | null } | null; sha: string; has_next: boolean | null }>(
-      `select g.resolved, encode(a.sha256, 'hex') as sha, (select l.next_hash is not null from letterheads l where l.id = (g.resolved ->> 'letterheadId')::uuid) as has_next
-         from generated_documents g join attachments a on a.id = g.attachment_id where g.attachment_id = $1::uuid`, [attachmentId]);
-    if (!g?.resolved || g.resolved.drawing !== DRAWING) return null;
-    const { doc, letterheadId, logoSha256 } = g.resolved;
-    const letterhead = letterheadId && g.has_next !== null
-      ? { first: await letterheadImage(sql, letterheadId, 'first'), next: g.has_next ? await letterheadImage(sql, letterheadId, 'next') : null } : null;
-    const logo = logoSha256 ? await getLogo(sql) : null;
-    if ((letterheadId && !letterhead) || (logoSha256 && (!logo || sha256(logo.data).toString('hex') !== logoSha256))) return null;
-    return { companyId: actor.companyId, doc, pictures: { logo, letterhead }, sha: g.sha };
+  const { frozen, sha, companyId } = await inCompany(async (sql, actor) => {
+    const { rows: [g] } = await sql.query<{ resolved: Frozen | null; sha: string }>(
+      `select g.resolved, encode(a.sha256, 'hex') as sha from generated_documents g join attachments a on a.id = g.attachment_id where g.attachment_id = $1::uuid`, [attachmentId]);
+    return { frozen: await withPictures(sql, g?.resolved ?? null), sha: g?.sha ?? '', companyId: actor.companyId };
   });
-  if (!frozen) return false;
-  const { pdf } = await drawPdf(frozen.companyId, frozen.doc, frozen.pictures);
-  return sha256(pdf).toString('hex') === frozen.sha;
+  return drawsAs(companyId, frozen, sha);
+}
+
+/** What generated_documents.resolved holds. */
+export interface Frozen { drawing: number; doc: DrawnDoc; letterheadId: string | null; logoSha256: string | null }
+/** A document's frozen words with the pictures it was drawn with, or null when this version can't draw it as it was. */
+export async function withPictures(sql: Sql, frozen: Frozen | null) {
+  if (!frozen || frozen.drawing !== DRAWING) return null;
+  const { doc, letterheadId, logoSha256 } = frozen;
+  const { rows: [l] } = letterheadId ? await sql.query<{ has_next: boolean }>(`select next_hash is not null as has_next from letterheads where id = $1::uuid`, [letterheadId]) : { rows: [] };
+  const letterhead = letterheadId && l ? { first: await letterheadImage(sql, letterheadId, 'first'), next: l.has_next ? await letterheadImage(sql, letterheadId, 'next') : null } : null;
+  const logo = logoSha256 ? await getLogo(sql) : null;
+  if ((letterheadId && !letterhead) || (logoSha256 && (!logo || sha256(logo.data).toString('hex') !== logoSha256))) return null;
+  return { doc, pictures: { logo, letterhead } };
+}
+/** Whether it comes out as the file with that fingerprint, byte for byte. */
+export async function drawsAs(companyId: string, frozen: Awaited<ReturnType<typeof withPictures>>, sha: string): Promise<boolean> {
+  return frozen !== null && sha256((await drawPdf(companyId, frozen.doc, frozen.pictures)).pdf).toString('hex') === sha;
 }
 
 interface MadeRow { id: string; attachment_id: string; template_id: string; template: string; kind: string; version_no: number; unreviewed: boolean }

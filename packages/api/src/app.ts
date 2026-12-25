@@ -38,7 +38,7 @@ import { registerDeskKnowledgeRoutes } from './routes/desk-knowledge.js';
 import { registerAttachmentRoutes } from './routes/attachments.js';
 import { registerDocumentRoutes } from './routes/document-store.js';
 import { registerTemplateRoutes } from './routes/doc-templates.js';
-import { registerSigningRoutes } from './routes/signing.js';
+import { registerSigningPages, registerSigningRoutes } from './routes/signing.js';
 import { registerRoleRoutes } from './routes/roles.js';
 import { registerPayrollSettingsRoutes } from './routes/payroll-settings.js';
 import { registerEtimsRoutes } from './routes/etims.js';
@@ -71,7 +71,7 @@ export function redactUrl(url: string): string {
   // Such a path is refused before anything else runs; it is never logged as sent.
   if (pathOf(url).includes('%')) return '[encoded path]';
   return url
-    .replace(/\/v1\/public\/(documents|invitations|ratings)\/[^/?#]+/, '/v1/public/$1/[token]')
+    .replace(/\/v1\/public\/(documents|invitations|ratings|signing)\/[^/?#]+/, '/v1/public/$1/[token]')
     .replace(/\/v1\/webhooks\/mpesa\/[^/?#]+/, '/v1/webhooks/mpesa/[token]');
 }
 
@@ -224,7 +224,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   app.addHook('onRequest', async (req) => {
     if (!req.url.startsWith('/v1/public/')) return;
     const write = req.method !== 'GET';
-    const m = /^\/v1\/public\/(documents|invitations|ratings)\/([^/?#]+)/.exec(req.url);
+    const m = /^\/v1\/public\/(documents|invitations|ratings|signing)\/([^/?#]+)/.exec(req.url);
     const link = m ? `${m[1]}:${m[2]!.slice(0, 64)}` : 'none';
     // Per address counted as sign-in counts it (an IPv6 /64 is one). An address that can't tell
     // clients apart (private, missing) gets no bucket: shared, one visitor could fill it for everyone.
@@ -949,6 +949,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     publicHeaders(reply).send(await publicRun((sql) => publicRating(sql, (req.params as { token: string }).token))));
   app.post('/v1/public/ratings/:token', async (req, reply) =>
     publicHeaders(reply).send(await publicRun((sql) => publicRate(sql, (req.params as { token: string }).token, req.body))));
+
+  registerSigningPages(app, deps, publicHeaders, (link) => linkLimiter.allow(`l:signing:${link.slice(0, 64)}:file`, 10));
 
   app.get('/v1/public/invitations/:token', async (req, reply) => {
     const { token } = req.params as { token: string };

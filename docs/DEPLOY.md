@@ -501,7 +501,8 @@ Whatever `NODE_ENV` says, the API refuses to start, and says why, if:
 
 - `AXYON_DEPLOYMENT` is missing, blank or neither `private` nor `open`; `private` lacks `AXYON_OWNER_EMAIL` or `AXYON_ALLOWED_EMAIL_DOMAINS`; either is blank or can't be read; or the owner's domain isn't one of the allowed ones. Nothing falls back to open sign-up.
 - `AXYON_ONLINE_PAYMENTS` is anything other than `on`, `off` or unset (unset is off).
-- `AXYON_SIGNING` is anything other than `on`, `off` or unset (unset is off); or it is `on` while signing isn't finished, or while no advocate has read the words people sign under. Leave it off for now.
+- `AXYON_SIGNING` is anything other than `on`, `off` or unset (unset is off); or it is `on` while signing isn't finished, or while no advocate has read the words people sign under, or without a mail server for the codes. Leave it off for now.
+- Some of `AXYON_CODE_MAIL_HOST`, `_PORT`, `_USER`, `_PASSWORD` and `_FROM` are set and not all, or one can't be used: the platform's own mail server, for the codes signers give. Leave all five empty until there is one.
 - `AXYON_WORKER` is anything other than `on`, `off` or unset (unset is on).
 - `AXYON_DB_CONNECTIONS` is anything other than a whole number from 2 to 50, or unset (unset is 10).
 - `AXYON_PASSWORD_THREADS` is anything other than a whole number from 1 to 8, or unset (unset is 2).

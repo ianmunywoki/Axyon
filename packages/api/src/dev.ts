@@ -7,7 +7,7 @@ import { assertSettingsMatchDatabase } from './deployment.js';
 import { defaultDeps } from './deps.js';
 import { demoProviders } from './payments/providers.js';
 import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
-import { describeSigning, signingFromEnv } from './signing-switch.js';
+import { codeMailFromEnv, describeSigning, signingFromEnv, type CodeMail } from './signing-switch.js';
 import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
 
 /**
@@ -30,10 +30,12 @@ let tenancy: Tenancy;
 // Online payments stay on for the local demo unless AXYON_ONLINE_PAYMENTS=off.
 let onlinePayments: boolean;
 let signing: boolean;
+let codeMail: CodeMail | null;
 try {
   tenancy = tenancyFromEnv(process.env);
   onlinePayments = onlinePaymentsFromEnv(process.env, true);
   signing = signingFromEnv(process.env);
+  codeMail = codeMailFromEnv(process.env);
 } catch (err) {
   if (!(err instanceof ConfigError)) throw err;
   console.error(err.message);
@@ -60,6 +62,7 @@ const deps = defaultDeps(pgliteDatabase(pg), box, {
   tenancy,
   onlinePayments,
   signing,
+  codeMail,
   ...(demo ? { providers: demoProviders(publicUrl) } : {}),
 });
 console.log(describeOnlinePayments(onlinePayments));

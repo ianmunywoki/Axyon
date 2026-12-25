@@ -16,6 +16,9 @@ const request = (n: Notice, title: string): NoticeWords => ({
   title, detail: String(n.params.number ?? 'At the help desk'), verb: 'Open it', path: n.subject ? `/help-desk/${n.subject.id}` : '/help-desk',
 });
 
+/** About a document out for signature. */
+const signing = (title: string, detail: string): NoticeWords => ({ title, detail, verb: 'See documents', path: '/documents' });
+
 const WORDS: Record<string, (n: Notice) => NoticeWords> = {
   mail_over_limit: (n) => ({
     title: 'Some email is being held back',
@@ -41,6 +44,12 @@ const WORDS: Record<string, (n: Notice) => NoticeWords> = {
     verb: 'See documents',
     path: '/documents',
   }),
+  signing_all_signed: () => signing('Everyone has signed a document', 'The last person has signed it'),
+  signing_declined: () => signing('Someone declined to sign', 'The document is no longer out for signature'),
+  signing_expired: () => signing('A document ran out of time to be signed', 'Send it again if it is still wanted'),
+  signing_stopped: () => signing('Someone can no longer sign', 'Their address or your mail server changed, or too many wrong codes were tried · call it off and send a new one'),
+  signing_link_trouble: () => signing('A request to sign didn’t go out', 'The email failed three times · check the address and your email settings'),
+  signing_drawn_other: () => signing('A document was not sent to be signed', 'Axyon drew it again and it came out differently · call it off, make it again and send the new one'),
   mail_failed: () => ({
     title: 'An email couldn’t be delivered',
     detail: 'Axyon has stopped trying · the log says why',

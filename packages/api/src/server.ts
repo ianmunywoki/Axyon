@@ -9,7 +9,7 @@ import { usePasswordThreads } from './security/password-pool.js';
 import { signInLimits, signInThrottle } from './security/throttle.js';
 import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
 import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
-import { describeSigning, signingFromEnv, signingProblems } from './signing-switch.js';
+import { codeMailFromEnv, describeSigning, signingFromEnv, signingProblems, type CodeMail } from './signing-switch.js';
 import { registerStandardJobs } from './jobs.js';
 import { describeWorker, startWorker, workerFromEnv } from './worker.js';
 import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectionsFromEnv, describeDatabaseUrl, memoryWarnings, passwordThreadsFromEnv, schemaState, startupChecksApply, temporaryTableProblems } from './startup.js';
@@ -46,6 +46,8 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectio
  *   AXYON_SIGNING       "on" lets documents go out for signature. Unset or "off": nothing can be sent. On a server
  *                       it can't be on yet: not before every part is built and an advocate has read the words
  *                       people sign under (signing-switch.ts). Anything else stops start-up.
+ *   AXYON_CODE_MAIL_HOST, AXYON_CODE_MAIL_PORT, AXYON_CODE_MAIL_USER, AXYON_CODE_MAIL_PASSWORD, AXYON_CODE_MAIL_FROM
+ *                       The platform's own mail server, for the codes signers give. All or none; anything else stops start-up.
  *   AXYON_WORKER        "off" stops this process running background jobs (repeating invoice drafts, the sweep of
  *                       open online payments).
  *                       Unset or "on": it runs them; with several API processes, the database lets one run a
@@ -80,6 +82,7 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectio
 let tenancy: Tenancy;
 let onlinePayments: boolean;
 let signing: boolean;
+let codeMail: CodeMail | null;
 let worker: boolean;
 let dbConnections: number;
 let passwordThreads: number;
@@ -87,6 +90,7 @@ try {
   tenancy = tenancyFromEnv(process.env, { requireKind: true });
   onlinePayments = onlinePaymentsFromEnv(process.env);
   signing = signingFromEnv(process.env);
+  codeMail = codeMailFromEnv(process.env);
   worker = workerFromEnv(process.env);
   dbConnections = dbConnectionsFromEnv(process.env);
   passwordThreads = passwordThreadsFromEnv(process.env);
@@ -125,7 +129,7 @@ const db = pgDatabase(pool);
 
 // Signing can't be on for real people before it is whole and an advocate has read its words.
 if (checked && signing) {
-  const problems = await signingProblems(db).catch((err: Error) => [`AXYON_SIGNING is on, and the words people sign under could not be read (${err.name}). Set it to off.`]);
+  const problems = await signingProblems(db, codeMail).catch((err: Error) => [`AXYON_SIGNING is on, and the words people sign under could not be read (${err.name}). Set it to off.`]);
   if (problems.length) {
     await pool.end().catch(() => undefined);
     refuseToStart(problems);
@@ -176,6 +180,7 @@ const deps = defaultDeps(db, box, {
   },
   onlinePayments,
   signing,
+  codeMail,
 });
 const app = buildApp(deps, { logger: true, ...(trust ? { trustProxy: trust } : {}) });
 // First, which rules are in force; then what the checks found.

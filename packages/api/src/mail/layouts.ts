@@ -20,6 +20,8 @@ interface Layout {
   body: (g: Given) => (string | null)[];
 }
 
+const YOURS_ALONE = 'The link is yours alone. Please don’t forward it. The page asks for a code, which Axyon emails to this same address.';
+
 const MESSAGE_KINDS = {
   mail_test: {
     subject: (g) => `Test message from ${g.company}`,
@@ -35,13 +37,18 @@ const MESSAGE_KINDS = {
     body: (g) => [`${g.p('inviter')} at ${g.company} has invited you to their client portal, where you can see your documents and messages with them.`, 'Open this link to start:', g.link,
       `It works once, for ${g.n('days')} days. If you weren’t expecting it, ignore this message.`],
   },
+  // The words of these three are the database's too (sign_words): it takes no others.
   signing_request: {
     subject: (g) => `${g.company} asks you to sign: ${g.p('document')}`,
-    body: (g) => [`${g.p('sender')} at ${g.company} asks you to read and sign “${g.p('document')}”.`, g.opt('note', 2000), 'Read it here:', g.link, 'The link is yours alone. Please don’t forward it.'],
+    body: (g) => [`${g.p('sender')} at ${g.company} asks you to read and sign “${g.p('document')}”.`, g.opt('note', 2000), 'Read it here:', g.link, YOURS_ALONE, g.opt('draft')],
   },
   signing_reminder: {
     subject: (g) => `Reminder to sign: ${g.p('document')}`,
-    body: (g) => [`“${g.p('document')}” from ${g.company} is still waiting for your signature.`, 'Read it here:', g.link, 'The link is yours alone. Please don’t forward it.'],
+    body: (g) => [`“${g.p('document')}” from ${g.company} is still waiting for your signature.`, 'Read it here:', g.link, YOURS_ALONE, g.opt('draft')],
+  },
+  signing_ended: {
+    subject: (g) => `No longer for signing: ${g.p('document')}`,
+    body: (g) => [`“${g.p('document')}” from ${g.company} is no longer waiting for signatures. ${g.p('why')}`, 'You don’t need to do anything.', g.opt('draft')],
   },
   signing_done: {
     subject: (g) => `Signed by everyone: ${g.p('document')}`,
@@ -72,7 +79,7 @@ export const isMessageKind = (k: unknown): k is MessageKind => typeof k === 'str
 /** What the owner's log calls each kind. */
 export const KIND_WORDS: Record<MessageKind, string> = {
   mail_test: 'Test message', portal_sign_in: 'Portal sign-in link', portal_invite: 'Portal invitation', signing_request: 'Request to sign',
-  signing_reminder: 'Reminder to sign', signing_done: 'Signed by everyone', ticket_received: 'Ticket received', ticket_reply: 'Ticket reply',
+  signing_reminder: 'Reminder to sign', signing_ended: 'No longer for signing', signing_done: 'Signed by everyone', ticket_received: 'Ticket received', ticket_reply: 'Ticket reply',
   ticket_rating: 'How did we do?', statement: 'Statement',
 };
 
