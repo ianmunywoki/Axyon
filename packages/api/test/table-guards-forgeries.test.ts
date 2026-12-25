@@ -264,7 +264,7 @@ describe('links, details, the pipeline and what waits', () => {
     for (const [who, says] of [[null, '23514'], [accountant.id, '42501'], [viewer.id, '42501']] as const) expect(await code(who, ...start('succeeded'))).toBe(says);
     expect(await code(viewer.id, ...start('created'))).toBe('42501');
     expect(await code(null, ...start('created'))).toBe('let in');
-    for (const who of [null, accountant.id]) expect(await code(who, `update payment_attempts set status = 'succeeded' where invoice_id = $1`, [i.id])).toBe('42501');
+    for (const who of [null, accountant.id]) expect(await code(who, `update payment_attempts set status = 'succeeded' where invoice_id = $1`, [i.id])).toMatch(/42501|23514/); // 0046's guard asks for Paystack's figures first
     expect(await code(accountant.id, `insert into payment_events (company_id, provider, event_key, body) values ($1, 'paystack', 'x', '{}')`, [A.companyId])).toBe('42501');
   });
   it('a line of a bank statement goes only with its statement, by who may withdraw one', async () => {

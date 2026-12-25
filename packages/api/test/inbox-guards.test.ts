@@ -102,7 +102,7 @@ describe('the moves of an arrival', () => {
     w = await held(kit, co, inv.id, { said: 116_000 });
   });
 
-  it('refuses every move this part doesn’t open, for the owner too', async () => {
+  it('refuses every move without the decision it needs, for the owner too', async () => {
     const o = co.userId;
     const done = await typed((await invoice(co, 10_000)).id, 11_600, 'GMOVE1');
     for (const state of ['parked', 'awaiting_approval']) {
@@ -111,7 +111,7 @@ describe('the moves of an arrival', () => {
     }
     expect((await sql(o, `update arrivals set state = 'reversed', reversed_by = $2, reversed_at = now() where id = $1`, [w.arrival, o]))?.code).toBe('P0027');
     for (const state of ['to_confirm', 'set_aside']) expect((await sql(o, `update arrivals set state = $2 where id = $1`, [done.arrivalId, state]))?.code, state).toBe('P0027');
-    expect((await sql(o, ASIDE, [w.arrival, 'before_opening_date']))?.message).toMatch(/not open yet/);
+    expect((await sql(o, ASIDE, [w.arrival, 'before_opening_date']))?.message).toMatch(/opening balances/);
     // Confirmed with nothing posted: refused at commit. Without a key: at once.
     expect((await sql(o, CONFIRM, [w.arrival, co.clientId]))?.code).toBe('P0027');
     expect((await sql(o, `update arrivals set state = 'confirmed' where id = $1`, [w.arrival]))?.message).toMatch(/one-time key/);
@@ -292,7 +292,7 @@ describe('what a payment was for is posted, now, for the same amounts', () => {
       const a = await arrivalByHand(q, acc.id, 10_000);
       const e = await entry(q, acc.id, 'other_receipt', randomUUID(), [['1010', 10_000, 0], ['4590', 0, 10_000]]);
       await q(`insert into arrival_allocations (company_id, arrival_id, kind, amount_minor, account_code, journal_entry_id) values ($1, $2, 'other', 10000, '4590', $3)`, [co.companyId, a, e]);
-    }))?.code).toMatch(/P0027|42501/);
+    }))?.code).toMatch(/P0027|42501|23514/);
   });
 
   it('checks again whatever is written after the checks were made to run early', async () => {
@@ -386,8 +386,8 @@ describe('credits', () => {
       await creditFor(q, acc.id, await arrivalByHand(q, acc.id, 10_000), amount, o);
     });
     expect(await make()).toBeNull();
-    expect((await make({ oldEntry: old }))?.code).toMatch(/P0027|23514/);
-    expect((await make({}, 9_000))?.code).toMatch(/P0027|23514/); // a part with no place
+    expect((await make({ oldEntry: old }))?.code).toBe('23514');
+    expect((await make({}, 9_000))?.code).toBe('P0027'); // a part with no place
     expect((await make({ lines: [['1010', 10_000, 0], ['2025', 0, 9_000], ['4590', 0, 1_000]] }))?.code).toMatch(/P0027|23514/);
     expect((await make({ lines: [['6100', 10_000, 0], ['2025', 0, 10_000]] }))?.code).toBe('23514');
     expect((await make({ clientId: other.clientId }))?.code).toBe('23503');
@@ -425,7 +425,7 @@ describe('credits', () => {
     expect((await as(viewer.id, (q) => useCredit(q, viewer.id, credit, next.id, 10_000)))?.code).toBe('42501');
   });
 
-  it('M2: a share is taken back only by its own entry’s reversal, and money held as credit not at all', async () => {
+  it('M2: a share is taken back only by its own entry’s reversal, and money held as credit only with its whole payment', async () => {
     const inv = await invoice(co, 100_000);
     const paid = await typed(inv.id, 5_000, 'GBACK001');
     const old = (await one<{ e: string }>(`select id as e from journal_entries where company_id = $1 and source_type = 'invoice' limit 1`, [co.companyId])).e;
@@ -441,12 +441,12 @@ describe('credits', () => {
     const over = await typed((await invoice(co, 10_000)).id, 20_000, 'GBACK002', { rest: 'client_credit' });
     const c = await one<{ id: string; e: string }>(`select id, journal_entry_id as e from client_credits where arrival_id = $1`, [over.arrivalId]);
     expect((await sql(co.userId, `update arrival_allocations set reversed_at = now(), reversed_by_entry = $2 where credit_id = $1`, [c.id, old]))?.code).toBe('P0027');
-    // Even with an entry that mirrors it: neither of the two new kinds can be reversed.
+    // Even with an entry that mirrors it: a credit comes back only with the whole payment (0060).
     expect((await as(co.userId, async (q) => {
       const e = await entry(q, co.userId, 'reversal', c.id, [['1010', 0, 8_400], ['2025', 8_400, 0]], { reversalOf: c.e });
       await q(`update arrival_allocations set reversed_at = now(), reversed_by_entry = $2 where credit_id = $1`, [c.id, e]);
     }))?.code).toMatch(/P0027|42501/);
-    expect((await sql(co.userId, `update arrivals set state = 'reversed', reversed_by = $2, reversed_at = now() where id = $1`, [over.arrivalId, co.userId]))?.message).toMatch(/held as the client/);
+    expect((await sql(co.userId, `update arrivals set state = 'reversed', reversed_by = $2, reversed_at = now() where id = $1`, [over.arrivalId, co.userId]))?.code).toBe('P0027');
     expect((await sql(co.userId, `update arrivals set amount_minor = amount_minor - 1 where id = $1`, [over.arrivalId]))?.message).toMatch(/held as the client/);
   });
 });

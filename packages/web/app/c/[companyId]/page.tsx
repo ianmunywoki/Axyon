@@ -121,6 +121,26 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/money-in/payouts`,
       });
     }
+    if (a.kind === 'money_in_waiting_approval') {
+      out.push({
+        id: 'money_in_waiting_approval',
+        tone: 'warning',
+        title: `${words[a.count!] ?? a.count} payment${a.count === 1 ? '' : 's'} received to approve`,
+        detail: `KES\u00a0${amount(a.amount)}, not in the books until you approve what ${a.count === 1 ? 'it was' : 'they were'} for`,
+        verb: 'Check it',
+        href: `${base}/money-in`,
+      });
+    }
+    if (a.kind === 'money_parked') {
+      out.push({
+        id: 'money_parked',
+        tone: 'warning',
+        title: `${words[a.count!] ?? a.count} payment${a.count === 1 ? '' : 's'} still not identified`,
+        detail: `KES\u00a0${amount(a.amount)} parked for over a month. Say what ${a.count === 1 ? 'it was' : 'they were'} for`,
+        verb: 'Identify',
+        href: `${base}/money-in`,
+      });
+    }
     if (a.kind === 'payout_unseen') {
       out.push({
         id: 'payout_unseen',

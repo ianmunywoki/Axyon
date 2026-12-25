@@ -230,6 +230,10 @@ describe('the access matrix', () => {
     ['POST', `/receipts/${X}/reversal`, 'payments:edit', {}], ['POST', `/receipts/${X}/certificate`, 'payments:create', {}],
     ['GET', '/payments/review', 'payments:view'], ['POST', `/payments/review/${X}/dismiss`, (r) => has(r, 'payments:create') && has(r, 'banking:edit'), {}],
     ['GET', '/arrivals/to-confirm', 'payments:view'], ['GET', `/arrivals/${X}`, 'payments:view'], ['POST', `/arrivals/${X}/plan`, 'payments:create', {}], ['POST', `/arrivals/${X}/confirm`, 'payments:create', {}],
+    ['GET', '/arrivals/decided?state=set_aside', 'payments:view'], ['GET', `/arrivals/${X}/choices`, 'payments:create'], ['GET', '/arrivals/decided?state=awaiting_approval', { any: ['payments:view', 'payments:approve'] }],
+    ['POST', `/arrivals/${X}/undo/plan`, 'payments:edit', {}], ['POST', `/arrivals/${X}/undo`, 'payments:edit', { reason: 'Wrong invoice' }], ['POST', `/arrivals/${X}/reopen`, 'payments:edit', { reason: 'Not that one' }],
+    ['POST', `/arrivals/${X}/set-aside`, { all: ['payments:create', 'banking:edit'] }, { reason: 'test_payment' }],
+    ['POST', `/arrivals/${X}/approval`, 'payments:approve', { approve: true, requestKey: X }], ['POST', `/arrivals/${X}/withdraw`, 'payments:create', {}],
     // Spend: suppliers and bills.
     ['GET', '/suppliers', 'bills:view'], ['GET', `/suppliers/${X}`, 'bills:view'], ['POST', '/suppliers', 'bills:create', {}], ['PUT', `/suppliers/${X}`, 'bills:edit', {}],
     ['GET', '/bills', 'bills:view'], ['GET', '/bills/summary', 'bills:view'], ['GET', `/bills/${X}`, 'bills:view'], ['POST', '/bills', 'bills:create', {}],

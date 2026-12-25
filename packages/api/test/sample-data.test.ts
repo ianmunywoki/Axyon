@@ -3,7 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
-import { pgliteDatabase } from '../src/db.js';
+import { tickingDatabase } from './ticking-db.js';
 import { defaultDeps } from '../src/deps.js';
 import { SAMPLE_NAME, addSalesSamples, addSpendSamples, createSampleCompany, seedSample } from '../src/sample/company.js';
 import { SeedStop, actIn, lockedThrough, madeBySeed, withBooksReopened, type Owner, type SeedContext } from '../src/sample/kit.js';
@@ -34,7 +34,7 @@ async function database(onlinePayments = true) {
   const { rows } = await pg.query<{ id: string }>(`insert into users (email, display_name) values ('owner@seed.test', 'Sample Owner') returning id`);
   const owner: Owner = { id: rows[0]!.id, email: 'owner@seed.test', name: 'Sample Owner' };
   // Online payments on, as npm run dev:seed has them.
-  const deps = defaultDeps(pgliteDatabase(pg), box, { onlinePayments });
+  const deps = defaultDeps(tickingDatabase(pg), box, { onlinePayments });
   return { pg, owner, deps };
 }
 
@@ -352,7 +352,7 @@ describe('sample data (npm run dev:seed)', () => {
   it('fills a named company that has no clients yet: what needs clients waits, and comes once there are some', async () => {
     setClock(`${TODAY}T06:00:00Z`);
     const { pg, deps } = await database();
-    const app = buildApp(defaultDeps(pgliteDatabase(pg), box, { passwordParams: { N: 2 ** 10, r: 8, p: 1 } }));
+    const app = buildApp(defaultDeps(tickingDatabase(pg), box, { passwordParams: { N: 2 ** 10, r: 8, p: 1 } }));
     await app.ready();
     const signup = await app.inject({ method: 'POST', url: '/v1/signup', payload: { companyName: 'Mpya Traders Ltd', plan: 'business', ownerName: 'Neema Owner', email: 'neema@mpya.example', password: 'Nairobi rains in November' } });
     expect(signup.statusCode).toBe(201);
@@ -401,7 +401,7 @@ describe('sample data (npm run dev:seed)', () => {
     expect([await lockedThrough(ctx), await unlocks()]).toEqual([lock, 2]);
 
     // A real company: made by signing up, not by the seed, with its books locked through November.
-    const app = buildApp(defaultDeps(pgliteDatabase(pg), box, { passwordParams: { N: 2 ** 10, r: 8, p: 1 } }));
+    const app = buildApp(defaultDeps(tickingDatabase(pg), box, { passwordParams: { N: 2 ** 10, r: 8, p: 1 } }));
     await app.ready();
     const signup = await app.inject({ method: 'POST', url: '/v1/signup', payload: { companyName: 'Halisi Traders Ltd', plan: 'business', ownerName: 'Halima Owner', email: 'halima@halisi.example', password: 'Nairobi rains in November' } });
     expect(signup.statusCode).toBe(201);

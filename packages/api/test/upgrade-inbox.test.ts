@@ -32,6 +32,8 @@ async function asOwner<T>(pg: PGlite, fn: () => Promise<T>): Promise<T> {
 const files = loadMigrations();
 const upgrade = (pg: PGlite, sql?: (s: string) => string) =>
   asOwner(pg, () => applyMigrations(asClient(pg), { files: files.map((f) => (sql && f.name === '0053_inbox.sql' ? { ...f, sql: sql(f.sql) } : f)).filter((f) => f.name <= '0053_inbox.sql'), log: quiet }));
+/** The rest, as production has them before the API starts. */
+const newest = (pg: PGlite) => asOwner(pg, () => applyMigrations(asClient(pg), { files, log: quiet }));
 
 async function before() {
   const pg = new PGlite();
@@ -102,6 +104,7 @@ describe('0053 on a database with online payments held for a person', () => {
     expect([await books(pg), await grants(pg)]).toEqual(was);
     // FORCE is back on every table it was lifted from, and those with no amount are still listed.
     expect((await pg.query(`select relname from pg_class where relrowsecurity and not relforcerowsecurity`)).rows).toEqual([]);
+    await newest(pg);
     const list = (await o.c.get(`${o.base}/arrivals/to-confirm`)).body;
     expect([list.count, list.held.length]).toEqual([6, 3]);
   }, 60_000);
@@ -110,6 +113,7 @@ describe('0053 on a database with online payments held for a person', () => {
     const { pg, o, ids } = await before();
     await pg.query(`update money_accounts set archived_at = now() where company_id = $1 and kind = 'paystack'`, [o.companyId]);
     await upgrade(pg);
+    await newest(pg);
     const list = (await o.c.get(`${o.base}/arrivals/to-confirm`)).body;
     expect(list.count).toBe(4);
     expect(list.held.map((h: { attemptId: string }) => h.attemptId)).toEqual(expect.arrayContaining([ids.differs, ids.test, ids.usd]));

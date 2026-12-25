@@ -231,7 +231,7 @@ export const searchSources = (can: Can): SearchSource[] => SEARCH_ORDER.filter((
 /** What each permission lets someone do, in the words a business owner uses. `admin` covers every action of its module. */
 const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'create' | 'edit' | 'approve' | 'export' | 'delete' | 'admin', string>> }> = {
   invoices: { area: 'Sales', actions: { view: 'See quotes, invoices and repeating invoices', create: 'Make quotes and invoices, and send them', edit: 'Credit invoices, record a client’s answer, and pause or end repeating invoices' } },
-  payments: { area: 'Money in', actions: { view: 'See money received', create: 'Record payments from clients', edit: 'Reverse a payment recorded by mistake' } },
+  payments: { area: 'Money in', actions: { view: 'See money received', create: 'Record payments from clients', edit: 'Reverse a payment recorded by mistake, or undo what one was put against', approve: 'Approve money in that someone else asked about: other income, a loan, a transfer, a bank’s charge' } },
   clients: { area: 'Clients', actions: { view: 'See clients, their people and their files', create: 'Add clients and their people', edit: 'Change and archive clients and their people, and add files to clients' } },
   bills: { area: 'Spend', actions: { view: 'See bills and suppliers', create: 'Record bills and add suppliers', edit: 'Change suppliers', approve: 'Record paying a bill' } },
   pettycash: { area: 'Petty cash', actions: { view: 'See petty cash', create: 'Write vouchers, top up and count cash', edit: 'Change boxes and void vouchers', approve: 'Approve vouchers and counts someone else made' } },

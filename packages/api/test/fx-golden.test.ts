@@ -2,13 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { pgliteDatabase } from '../src/db.js';
 import { defaultDeps } from '../src/deps.js';
 import { SAMPLE_NAME, seedSample } from '../src/sample/company.js';
 import { actIn, type SeedContext } from '../src/sample/kit.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { enterRate, foreignBalances, setCurrency } from '../src/services/fx.js';
 import { goldenReports } from './fx-golden-reports.js';
+import { tickingDatabase } from './ticking-db.js';
 import { createMoneyAccount } from '../src/services/money-accounts.js';
 import { balanceSheet, postJournal, trialBalance } from '../src/services/reports.js';
 
@@ -26,7 +26,7 @@ beforeAll(async () => {
   for (const m of migrations()) await pg.exec(m.sql);
   const { rows } = await pg.query<{ id: string }>(`insert into users (email, display_name) values ('owner@golden.test', 'Sample Owner') returning id`);
   const owner = { id: rows[0]!.id, email: 'owner@golden.test', name: 'Sample Owner' };
-  const deps = defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { onlinePayments: true });
+  const deps = defaultDeps(tickingDatabase(pg), new SecretBox(randomBytes(32)), { onlinePayments: true });
   await seedSample(pg, deps);
   ctx = { pg, deps, owner, today: TODAY, companyId: (await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME])).rows[0]!.id };
 }, 600_000);
