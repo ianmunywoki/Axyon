@@ -18,12 +18,14 @@
 --   * An entry whose line is matched is not reversed: the match ends first.
 --   * A statement whose lines only made payments that still wait can be withdrawn, and they go with it.
 --
+-- Accounts that hold statements already are looked over once after the upgrade, by the worker.
+--
 -- Nothing here posts to the books. No AI agent, and no work without a person, ends a match.
 --
 -- Functions re-created here are whole copies, with the change named beside each. From 0027:
 -- guard_arrival_evidence. From 0044a: guard_statement_line, statement_import_held. From 0046: can_read_payouts.
 -- From 0053: guard_arrival_ref, arrival_is_evidenced. From 0058: guard_statement_lines_by. From 0060:
--- guard_arrival, record_arrival_decision, check_arrival_confirmed. (test/matches-copies.test.ts holds each to
+-- guard_arrival, record_arrival_decision, check_arrival_confirmed. (test/matches-guards.test.ts holds each to
 -- its original but for the lines it names.)
 --
 -- Forward-safe: new tables, empty columns, a wider list of reasons. The new key on journal_lines reads that
@@ -579,7 +581,12 @@ create constraint trigger arrival_evidence_matched after insert on arrival_evide
 create or replace function refuse_reversing_matched() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
-  if not journal_writer_is_admin() and exists (select 1 from statement_match_moves m where m.company_id = new.company_id and m.journal_entry_id = new.reversal_of and m.live) then
+  if journal_writer_is_admin() then
+    return new;
+  end if;
+  -- In turn with whoever is matching it now: they take this lock too.
+  perform pg_advisory_xact_lock(hashtextextended(new.company_id::text, 0));
+  if exists (select 1 from statement_match_moves m where m.company_id = new.company_id and m.journal_entry_id = new.reversal_of and m.live) then
     raise exception 'Axyon: a statement line is matched to this entry. End the match first' using errcode = 'P0036', constraint = 'entry_matched';
   end if;
   return new;
@@ -1299,5 +1306,12 @@ language sql stable set search_path = public, pg_temp as $$
               when exists (select 1 from theirs where state <> 'to_confirm') then 'decided'
               when exists (select 1 from theirs where decided) then 'owner' end
 $$;
+
+-- Accounts that hold statements from before this are due a look.
+alter table statement_imports no force row level security;
+alter table statement_passes no force row level security;
+insert into statement_passes (company_id, money_account_id) select distinct company_id, money_account_id from statement_imports where status = 'live';
+alter table statement_imports force row level security;
+alter table statement_passes force row level security;
 
 commit;

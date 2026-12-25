@@ -107,7 +107,7 @@ describe.skipIf(!RACE_PG_URL)('statements imported at once', () => {
       const [a, b] = [days(1, 6), days(4, 9)];
       const first = await bring(id, a, await digest(id, a));
       const d = await digest(id, b);
-      const [out, into] = await Promise.allSettled([act((sql, x) => withdrawStatement(sql, deps, x, first.import.id, { reason: 'A race test' })), bring(id, b, d)]);
+      const [out, into] = await Promise.allSettled([act((sql, x) => withdrawStatement(sql, db.deps, x, first.import.id, { reason: 'A race test' })), bring(id, b, d)]);
       expect(out.status).toBe('fulfilled');
       // Second in after the withdrawal: told to check again, and then every line is its own.
       if (into.status === 'rejected') {

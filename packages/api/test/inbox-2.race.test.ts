@@ -10,6 +10,8 @@ import { createCreditNote, recordReceipt } from '../src/services/invoicing.js';
 import { loadActor, type Actor } from '../src/services/permissions.js';
 import { lockPeriod } from '../src/services/reports.js';
 import { approvePayout, recordPayout } from '../src/services/settlements.js';
+import { lineStanding, makeWaiting } from '../src/services/statement-payments.js';
+import { putLine } from './inbox-kit.js';
 import { makeRaceDb, RACE_PG_URL, raceNowMs, type RaceDb } from './race-kit.js';
 
 // Undo and approval with two people at once, on real connections (the plan's races R13, R1b, N7, N9).
@@ -90,13 +92,8 @@ describe.skipIf(!RACE_PG_URL)('undo and approval at the same moment, on PostgreS
   };
   /** A line of the bank's statement, and somebody's ask about it. */
   async function asked(amount = 5_000, on = '2026-12-08') {
-    n += 1;
-    const id = randomUUID();
-    await system(async (sql) => {
-      await sql.query(`insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin) values ($1, $2, $3, $4, $5, 'to_confirm', 'statement')`, [id, companyId, bank, amount, on]);
-      await sql.query(`insert into arrival_refs (company_id, arrival_id, scope, reference, kind) values ($1, $2, $3, $4, 'statement')`, [companyId, id, `bank:${bank}`, `RACEST${n}`]);
-      await sql.query(`insert into arrival_evidence (company_id, arrival_id, kind, rank) values ($1, $2, 'statement', 2)`, [companyId, id]);
-    });
+    const { line } = await putLine((sql, params) => db.pool.query(sql, params), companyId, bank, amount, on);
+    const id = await system(async (sql) => (await makeWaiting(sql, db.deps, companyId, { id: bank, kind: 'bank' }, [(await lineStanding(sql, line))!], null))[0]!.arrivalId);
     const body = { outcome: 'other', reason: 'director', words: 'From Ian, for the rent' };
     await confirm(id, body, accountant);
     expect(await state(id)).toBe('awaiting_approval');

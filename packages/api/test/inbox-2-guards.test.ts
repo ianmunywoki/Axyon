@@ -285,6 +285,31 @@ describe('other money in, by SQL', () => {
     expect(await one(`select state, confirmed_by, approved_by from arrivals where id = $1`, [id])).toEqual({ state: 'confirmed', confirmed_by: acc.id, approved_by: null });
   });
 
+  it('is not put in the books while they hold the amount unmatched: an entry, a typed payment, or a payout on its way (0068)', async () => {
+    const go = (id: string, n: number) => as(co.userId, async (q) => { await ask(q, co.userId, id, n); await into(q, id); await post(q, id, 'other', '4590', n, co.userId); });
+    const twin = { code: 'P0027', message: expect.stringContaining('the same amount is in the books') };
+    const by = { entry: await openMoney(kit, co, 710_001), typed: await openMoney(kit, co, 710_002), payout: await openMoney(kit, co, 710_003), far: await openMoney(kit, co, 710_004) };
+    const entry = async (n: number, on: string) => {
+      const e = randomUUID();
+      await kit.pg.query(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by) select $1::uuid, $2, max(seq) + 1, $3, 'By hand', 'journal', $1::uuid::text, $4 from journal_entries where company_id = $2`, [e, co.companyId, on, co.userId]);
+      await kit.pg.query(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, credit_minor) values ($1, $2, 1, '1010', $3, 0), ($1, $2, 2, '3000', 0, $3)`, [co.companyId, e, n]);
+    };
+    await entry(710_001, '2026-12-15');
+    await entry(710_004, '2026-12-16');
+    const inv = await invoice(co, 1_000_000);
+    expect((await co.c.post(`${co.base}/invoices/${inv.id}/receipts`, { date: '2026-12-02', channel: 'bank', amount: 710_002, reference: 'GTWIN0002', requestKey: randomUUID() })).status).toBe(201);
+    await kit.pg.exec(`set session_replication_role = replica`);
+    await kit.pg.query(`insert into provider_settlements (company_id, origin, provider_id, state, settled_on, net_minor, payout_account_id) values ($1, 'provider', 'GTWINPAYOUT', 'pending', '2026-12-08', $3, $2)`, [co.companyId, bank, 710_003]);
+    await kit.pg.exec(`set session_replication_role = origin`);
+    expect(await go(by.entry, 710_001)).toMatchObject(twin);
+    expect(await go(by.typed, 710_002)).toMatchObject(twin);
+    expect(await go(by.payout, 710_003)).toMatchObject(twin);
+    // More than a week away is other money; and so is what somebody who sees the statement has said is other.
+    expect(await go(by.far, 710_004)).toBeNull();
+    await kit.deps.db.run('axyon_app', { companyId: co.companyId, userId: co.userId }, (q) => q.query(`update statement_matches set cleared_by = $2, cleared_at = now() where id in (select match_id from statement_match_moves where arrival_id = $1)`, [by.entry, co.userId]));
+    expect(await go(by.entry, 710_001)).toBeNull();
+  });
+
   it('at the journal limit it is for two, by SQL too; and an agent decides nothing', async () => {
     const id = await openMoney(kit, co, 25_000_000);
     const go = (who: string) => as(who, async (q) => { await ask(q, who, id, 25_000_000); await into(q, id); await post(q, id, 'other', '4590', 25_000_000, who); });
