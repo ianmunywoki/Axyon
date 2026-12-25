@@ -20,7 +20,7 @@ export const invoiceStatusRank = (status: string, overdue: boolean) => (overdue 
 export const QUOTE_RANK: Record<string, number> = { open: 0, accepted: 1, converted: 2, declined: 3, expired: 4 };
 export const billStatusRank = (b: { status: string; overdue: boolean }) => (b.status === 'paid' ? 2 : b.overdue ? 0 : 1);
 
-export const CHANNELS = { mpesa: 'M-Pesa', bank: 'Bank transfer', wise: 'Wise', paystack: 'Paystack' } as const;
+export const CHANNELS = { mpesa: 'M-Pesa', bank: 'Bank transfer', wise: 'Wise', paystack: 'Paystack', credit: 'Client’s credit' } as const;
 /** Short names, for the sheet's choices and tight columns. */
 export const CHANNEL_SHORT = { mpesa: 'M-Pesa', bank: 'Bank', wise: 'Wise', paystack: 'Paystack' } as const;
 /** What each way of paying calls its reference. */

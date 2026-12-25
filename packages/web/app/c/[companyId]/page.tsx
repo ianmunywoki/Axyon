@@ -80,12 +80,12 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/invoices?status=issued`,
       });
     }
-    if (a.kind === 'payments_review') {
+    if (a.kind === 'arrivals_to_confirm') {
       out.push({
-        id: 'payments_review',
+        id: 'arrivals_to_confirm',
         tone: 'critical',
         title: `${words[a.count!] ?? a.count} online payment${a.count === 1 ? '' : 's'} to check`,
-        detail: `KES\u00a0${amount(a.amount)} arrived but didn’t match what was asked, or was already recorded. Nothing was posted.`,
+        detail: `${a.amount ? `KES\u00a0${amount(a.amount)}` : 'Money'} arrived online and Axyon couldn’t record it by itself. Say what it was for.`,
         verb: 'Check',
         href: `${base}/invoices`,
       });

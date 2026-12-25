@@ -28,7 +28,7 @@ import { useClientFilter } from '@/lib/clientFilter';
 const COLUMNS: Record<'date' | 'client' | 'invoice' | 'channel' | 'reference' | 'by' | 'amount', Column<ReceivedItem>> = {
   date: { value: (r) => r.date, first: 'desc' },
   client: { value: (r) => r.client },
-  invoice: { value: (r) => r.invoice.number },
+  invoice: { value: (r) => r.invoice?.number ?? null },
   channel: { value: (r) => CHANNEL_SHORT[r.channel] },
   reference: { value: (r) => r.reference },
   by: { value: (r) => (r.online ? 'Online' : r.recordedBy) },
@@ -268,7 +268,7 @@ function Received({ list, loading, error, today, base, canCreateInvoice, linked 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const items = picked.rows ?? [];
-    return needle ? items.filter((r) => [r.client, r.invoice.number, r.reference ?? '', r.number ?? '', r.clientCode ?? ''].some((s) => s.toLowerCase().includes(needle))) : items;
+    return needle ? items.filter((r) => [r.client, r.invoice?.number ?? 'credit', r.reference ?? '', r.number ?? '', r.clientCode ?? ''].some((s) => s.toLowerCase().includes(needle))) : items;
   }, [picked.rows, q]);
   const { sorted, sort, toggle } = useSort('money-in', rows, COLUMNS, { key: 'date', dir: 'desc' });
   const body = useRef<HTMLTableSectionElement>(null);
@@ -324,7 +324,7 @@ function Received({ list, loading, error, today, base, canCreateInvoice, linked 
                       <td colSpan={7}>{dayLabel(r.date, today)}</td>
                     </tr>
                   ),
-                  <tr key={r.id} data-key={r.id} className={`link${r.reversed ? ' reversed' : ''}`} onClick={() => router.push(`${base}/money-in/${r.id}`)}
+                  <tr key={r.id} data-key={r.id} className={`${r.invoice ? 'link' : ''}${r.reversed ? ' reversed' : ''}`} onClick={r.invoice ? () => router.push(`${base}/money-in/${r.id}`) : undefined}
                     data-hot={receivedInFocus(hover, r, from, to) || undefined}
                     onPointerEnter={(e) => { if (e.pointerType !== 'touch') setHover(r.id); }} onPointerLeave={() => setHover(null)}>
                     <td>{formatDate(r.date)}</td>
@@ -332,10 +332,10 @@ function Received({ list, loading, error, today, base, canCreateInvoice, linked 
                       {r.client}
                       {r.clientCode && <span className="code" style={{ display: 'block' }}>{r.clientCode}</span>}
                     </td>
-                    <td className="mono"><Link href={`${base}/invoices/${r.invoice.id}`} onClick={(e) => e.stopPropagation()}>{r.invoice.number}</Link></td>
+                    <td className={r.invoice ? 'mono' : 'muted'}>{r.invoice ? <Link href={`${base}/invoices/${r.invoice.id}`} onClick={(e) => e.stopPropagation()}>{r.invoice.number}</Link> : 'Kept as credit'}</td>
                     <td>{CHANNEL_SHORT[r.channel]}</td>
                     <td className="mono">
-                      <Link href={`${base}/money-in/${r.id}`} style={{ color: 'inherit' }}>{r.reference ?? '–'}</Link>
+                      {r.invoice ? <Link href={`${base}/money-in/${r.id}`} style={{ color: 'inherit' }}>{r.reference ?? '–'}</Link> : r.reference ?? '–'}
                       {!r.reversed && r.arrival && r.arrival.invoices > 1 && (
                         <span className="small muted" style={{ display: 'block' }}>One payment of {kes(r.arrival.amount)} for {r.arrival.invoices} invoices</span>
                       )}

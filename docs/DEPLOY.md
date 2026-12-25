@@ -851,6 +851,7 @@ Online payments (Paystack, M-Pesa) need, before real money goes through:
 - [ ] **Keys entered by the owner only**, in Settings › Online payments: Paystack secret key and webhook signing secret; Daraja consumer key and secret, shortcode and passkey. Keys are sealed with `AXYON_SECRET_KEY` and never shown again.
 - [ ] **Paystack webhook** set to the address shown on that page (`https://axyon.radd.co.ke/v1/webhooks/paystack/…`).
 - [ ] **Sandbox first**, then one small live payment of each kind (card and M-Pesa) end to end: paid, posted to the ledger, receipt shown, and nothing posted twice when the provider retries.
+- [ ] **Both parts of the payments inbox are in: migrations 0053 (G2-05) and 0060 (G2-06).** With the first alone, some things a person decides can't be undone: a typed overpayment kept as credit; a payment M-Pesa never confirmed, once a person confirms it; and something set aside by mistake, or confirmed by its provider afterwards. A payment whose code is on another provider payment of another amount also has no way out until G2-06.
 - [ ] **Decide about payments still open after an hour.** There is no scheduled sweep yet: today they are re-checked when the client returns or the provider retries (`docs/DECISIONS.md`).
 
 ---
