@@ -32,11 +32,14 @@
 .ml-more[open] > summary::before { transform: rotate(45deg); }
 @media (max-width: 720px) {
   .ml-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table-wrap > .ml-table { width: 100%; min-width: 0; }
   .ml-table, .ml-table tbody, .ml-table tfoot { display: block; }
   .ml-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 16px; border-top: 1px solid var(--line); }
   .ml-table tbody:first-of-type tr:first-child { border-top: 0; }
-  .ml-table td { display: block; padding: 0; border: 0; height: auto; }
+  .ml-table tr > td { display: block; padding: 0; border: 0; height: auto; }
+  .table-wrap > .ml-table td { max-width: none; }
   .ml-table td.num { grid-column: 2; }
+  .ml-table tbody td.num { grid-row: 1; }
   .ml-table td.num::before { content: attr(data-way) ' '; font-weight: 400; color: var(--ink-muted); }
   .ml-table td[data-none], .ml-table td:empty { display: none; }
   .ml-table td.st-date { grid-row: 1; color: var(--ink-soft); }

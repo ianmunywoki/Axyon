@@ -308,6 +308,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
         ? { code: 'SEEN_AT_BANK', message: 'A bank statement line is matched to this, so it can’t be taken back. Unmatch it first, under Statements. Nothing was changed.' }
         : { code: 'NOT_NOW', message: 'That can’t be done with this statement line any more. Nothing was changed. Look at it again.' } });
     }
+    // A payment from a statement came in for the same money a moment ago (0068): the sheet asks when it is sent again.
+    if (pgCode(err) === 'P0027' && (err as { constraint?: string }).constraint === 'on_a_statement') {
+      return reply.status(409).send({ error: { code: 'ON_STATEMENT', message: 'Nothing was recorded yet. Your statement already shows this money. If this is a different payment, say so and it is recorded.' } });
+    }
     // Two people's changes stood in each other's way, and this one was stopped. Nothing of it was kept.
     if (pgCode(err) === '40P01') {
       return reply.status(409).send({ error: { code: 'TRY_AGAIN', message: 'Someone else was changing the same thing. Nothing was changed. Try again.' } });

@@ -55,6 +55,16 @@ const made = async (m: Made) => {
   expect(r).toBeNull();
   return id;
 };
+/** A waiting payment from a line, written straight in as `who`, with any references besides its own. */
+async function waits(q: Q, o: { companyId: string; account: string; line: string; amount: number; on: string; who: string | null; extra?: [string, string][] }): Promise<string> {
+  const id = randomUUID();
+  await q(`insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin) values ($1, $2, $3, $4, $5, 'to_confirm', 'statement')`, [id, o.companyId, o.account, o.amount, o.on]);
+  for (const [scope, reference] of [[`bank:${o.account}`, lineReference(o.line)] as [string, string], ...(o.extra ?? [])]) {
+    await q(`insert into arrival_refs (company_id, arrival_id, scope, reference, kind, added_by) values ($1, $2, $3, $4, 'statement', $5)`, [o.companyId, id, scope, reference, o.who]);
+  }
+  await make(q, { by: o.who, companyId: o.companyId, account: o.account, door: 'arrived', lines: [o.line], arrivals: [id] });
+  return id;
+}
 /** Money in that waits, with its line: as Axyon makes it. */
 async function waiting(amount: number, on = D): Promise<{ line: string; arrival: string; match: string }> {
   const l = await line(amount, on);
@@ -63,9 +73,9 @@ async function waiting(amount: number, on = D): Promise<{ line: string; arrival:
   return { line: l, ...r };
 }
 /** A payment typed by hand and confirmed, written as the database lets the app write it. */
-async function typed(amount: number, reference: string): Promise<string> {
+async function typed(amount: number, reference: string, more: object = {}): Promise<string> {
   const inv = await co.c.post(`${co.base}/invoices`, { clientId: co.clientId, issueDate: '2026-12-01', termsDays: 14, lines: [{ description: 'Support', quantity: 1, rate: 1_000_000, vat: 'standard', account: '4010' }] });
-  const r = await co.c.post(`${co.base}/invoices/${inv.body.id}/receipts`, { date: D, channel: 'bank', amount, reference, requestKey: randomUUID() });
+  const r = await co.c.post(`${co.base}/invoices/${inv.body.id}/receipts`, { date: D, channel: 'bank', amount, reference, requestKey: randomUUID(), ...more });
   expect(r.status, JSON.stringify(r.body)).toBe(201);
   return r.body.arrivalId as string;
 }
@@ -310,11 +320,63 @@ describe('a payment from a statement', () => {
 
   it('shares its line with the payment it doubles: one receipt never answers for two lines', async () => {
     const w = await waiting(9_300, '2026-12-06');
-    const paid = await typed(9_300, 'FORGEPAID4');
+    const paid = await typed(9_300, 'FORGEPAID4', { anotherPayment: true });
     const double = `update arrivals set state = 'set_aside', set_aside_reason = 'duplicate_of', duplicate_of = $2, confirm_key = gen_random_uuid(), confirm_digest = decode(repeat('ab', 32), 'hex') where id = $1`;
     expect(await as(co.userId, (q) => q(double, [w.arrival, paid]))).toBeNull();
     const l = await line(9_300);
     expect(await as(matcher.id, (q) => make(q, { by: matcher.id, lines: [l], arrivals: [paid] }))).toMatchObject(no('P0036', 'one payment answers for one match'));
+  });
+
+  it('is not made of money from before the opening balances, whoever asks by SQL', async () => {
+    const mine = await company(kit, 'ian@opened.co.ke', 'Opened Ltd');
+    const its = (await one<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'bank'`, [mine.companyId])).id;
+    const batch = randomUUID();
+    await kit.pg.query(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by) values ($1, $2, 1, '2026-11-30', 'Opening', 'opening', 'x', $3)`, [batch, mine.companyId, mine.userId]);
+    await kit.pg.query(`insert into import_batches (id, company_id, kind, file_sha256, row_count, added, skipped, opening_date, journal_entry_id, created_by) values ($1, $2, 'opening_balances', decode(repeat('00', 32), 'hex'), 1, 1, 0, '2026-11-30', $1, $3)`, [batch, mine.companyId, mine.userId]);
+    for (const [who, on, code] of [[null, '2026-11-20', 'P0036'], [mine.userId, '2026-11-29', 'P0036'], [null, '2026-11-30', null]] as const) {
+      const l = (await lineOn(kit, mine.companyId, its, 11_600, on)).line;
+      const r = await as(who, (q) => waits(q, { companyId: mine.companyId, account: its, line: l, amount: 11_600, on, who }), mine.companyId);
+      expect(r?.code ?? null, `${who} ${on}`).toBe(code);
+      if (code) expect(r!.message).toContain('opening balances hold that money');
+    }
+  });
+
+  it('holds no reference but its line’s own: not another payment’s M-Pesa code, by a person or none', async () => {
+    const make = async (who: string | null, extra: [string, string][], o: Parameters<typeof lineOn>[5] = {}) => {
+      const l = await line(12_100, D, bank, o);
+      return as(who, (q) => waits(q, { companyId: co.companyId, account: bank, line: l, amount: 12_100, on: D, who, extra }));
+    };
+    for (const [who, occurrence] of [[matcher.id, 1], [null, 2]] as const) {
+      expect(await make(who, [['mpesa', 'SLK4H7R2T0']])).toMatchObject(no('P0036', 'not the one on its statement line'));
+      expect(await make(who, [[`bank:${bank}`, 'FTNOTMINE1']], { bankId: 'FTMINE0001', occurrence })).toMatchObject(no('P0036', 'not the one on its statement line'));
+      expect(await make(who, [[`bank:${second}`, 'FTMINE0002']], { bankId: 'FTMINE0002', occurrence })).toMatchObject(no('P0036', 'not the one on its statement line'));
+    }
+    expect(await make(matcher.id, [[`bank:${bank}`, 'FTMINE0003']], { bankId: 'FTMINE0003' })).toBeNull();
+    // So the real payment with that code is recorded.
+    const inv = await co.c.post(`${co.base}/invoices`, { clientId: co.clientId, issueDate: '2026-12-01', termsDays: 14, lines: [{ description: 'Support', quantity: 1, rate: 1_000_000, vat: 'standard', account: '4010' }] });
+    expect((await co.c.post(`${co.base}/invoices/${inv.body.id}/receipts`, { date: '2026-12-06', channel: 'mpesa', amount: 500_000, reference: 'SLK4H7R2T0', requestKey: randomUUID() })).status).toBe(201);
+    // Nor is one said to be a statement's put on a payment typed by hand.
+    const hand = await typed(12_300, 'FORGEPAID9');
+    expect(await as(null, (q) => q(`insert into arrival_refs (company_id, arrival_id, scope, reference, kind) values ($1, $2, 'mpesa', 'SLK4H7R2T1', 'statement')`, [co.companyId, hand]))).not.toBeNull();
+  });
+
+  it('is not typed in again beside itself, by SQL, unless whoever records it says it is another', async () => {
+    await waiting(12_500);
+    const type = (another: boolean, amount = 12_500, on = D) => as(confirmer.id, async (q) => {
+      // Asked at once here, before the rule that every typed payment has its shares.
+      await q(`set constraints arrivals_typed_once immediate`);
+      await q(`insert into arrivals (company_id, money_account_id, amount_minor, arrived_on, state, origin, client_id, prepared_by, confirmed_by, another_payment) values ($1, $2, $3, $4, 'confirmed', 'hand', $5, $6, $6, $7)`,
+        [co.companyId, bank, amount, on, co.clientId, confirmer.id, another]);
+    });
+    const once = 'a payment from a statement is here';
+    expect(await type(false)).toMatchObject(no('P0027', once));
+    expect(await type(false, 12_500, '2026-12-12')).toMatchObject(no('P0027', once));
+    // Then only its own shares are missing, which is every typed payment's rule (0027).
+    for (const r of [await type(true), await type(false, 12_501), await type(false, 12_500, '2026-12-13')]) expect(r!.message).toContain('allocated 0');
+    const w = await waiting(12_600);
+    expect((await as(co.userId, (q) => q(`update arrivals set another_payment = true where id = $1`, [w.arrival])))?.code).toMatch(/P0027|23514/);
+    const hand = await typed(12_700, 'FORGEPAID8');
+    expect(await as(co.userId, (q) => q(`update arrivals set another_payment = true where id = $1`, [hand]))).toMatchObject(no('P0027', 'stays as it was'));
   });
 
   it('keeps no word of the bank’s: neither its reason nor its reference can carry one', async () => {
@@ -322,6 +384,22 @@ describe('a payment from a statement', () => {
     for (const [ref, kept] of [['FT26001ABC', 'FT26001ABC'], ['ft26001abc', 'FT26001ABC'], ['SALARY WANJIKU 1', null], ['WANJIKU', null], ['0712345678', null], ['254712345678', null], ['+254712345678', null], ['12345', null], [null, null]]) {
       expect((await one<{ r: string | null }>(`select statement_reference($1) as r`, [ref])).r, String(ref)).toBe(kept);
     }
+  });
+});
+
+describe('a payout on its way', () => {
+  it('is asked by whoever works with payments, as a day, and read by no one more than before', async () => {
+    await customRole(kit, co.companyId, 'Approves only', ['payments:approve']);
+    await customRole(kit, co.companyId, 'Neither', ['clients:view']);
+    const join = team(kit, co, 'forge.co.ke');
+    const [approver, neither] = [await join('Approves only'), await join('Neither')];
+    await kit.pg.exec('set session_replication_role = replica');
+    await kit.pg.query(`insert into provider_settlements (company_id, origin, provider_id, state, settled_on, net_minor, payout_account_id) values ($1, 'provider', 'ONITSWAY1', 'pending', $3, 999100, $2)`, [co.companyId, bank, D]);
+    await kit.pg.exec('set session_replication_role = origin');
+    const ask = (who: string, companyId = co.companyId) => asApp(kit, companyId, who, async (q) => [(await q(`select payout_on_its_way($1, $2, 999100)::text as d`, [bank, D])).rows[0]!.d, (await q('select 1 from provider_settlements')).rows.length]);
+    expect(await ask(approver.id)).toEqual([D, 0]);
+    expect(await ask(neither.id)).toEqual([null, 0]);
+    expect((await ask(other.userId, other.companyId))[0]).toBeNull();
   });
 });
 
@@ -334,6 +412,21 @@ describe('looking over the lines', () => {
     expect(await as(null, (q) => q(`update statement_passes set done_at = now() where money_account_id = $1`, [second]))).toBeNull();
     // Which accounts are due, over every company, is the worker's to ask.
     expect((await as(co.userId, (q) => q(`select * from due_statement_passes(now(), 10)`)))?.code).toBe('42501');
+  });
+
+  it('lets one that fails wait longer each time, behind the others, and forgets once it goes through', async () => {
+    const due = async (minutes: number) => (await kit.pg.transaction(async (tx) => {
+      await tx.query('set local role axyon_worker');
+      return (await tx.query<{ a: string }>(`select money_account_id as a from due_statement_passes(now() + $1::int * interval '1 minute', 50)`, [minutes])).rows;
+    })).map((r) => r.a);
+    await kit.pg.query(`delete from statement_passes`).catch(() => undefined);
+    await as(null, (q) => q(`insert into statement_passes (company_id, money_account_id, wanted_at) values ($1, $2, now() + interval '1 second'), ($1, $3, now() + interval '1 second') on conflict (company_id, money_account_id) do update set wanted_at = now() + interval '1 second', done_at = now(), failures = 0, failed_at = null`, [co.companyId, bank, second]));
+    expect(new Set(await due(0))).toEqual(new Set([bank, second]));
+    await as(null, (q) => q(`update statement_passes set failures = 3, failed_at = now() where money_account_id = $1`, [bank]));
+    expect([await due(1), await due(7), await due(9)]).toEqual([[second], [second], [second, bank]]);
+    expect((await as(matcher.id, (q) => q(`update statement_passes set failures = 0 where money_account_id = $1`, [bank])))?.code).toBe('42501');
+    await lookOver(kit.deps, co.companyId, bank);
+    expect(await one(`select failures, failed_at from statement_passes where money_account_id = $1`, [bank])).toEqual({ failures: 0, failed_at: null });
   });
 });
 
@@ -352,7 +445,7 @@ describe('the functions 0068 wrote again', () => {
   };
   const mine = migrations().find((m) => m.name.endsWith('_statement_matches.sql'))!.name;
   // How many lines of each the part before had that are gone: every one was read, and is named in docs/DECISIONS.md.
-  it.each([['guard_arrival', 12], ['record_arrival_decision', 2], ['check_arrival_confirmed', 2], ['guard_arrival_ref', 5], ['arrival_is_evidenced', 3], ['guard_arrival_evidence', 3], ['guard_statement_line', 2], ['guard_statement_lines_by', 1], ['statement_import_held', 3], ['can_read_payouts', 1]] as const)('%s keeps its other lines', (name, most) => {
+  it.each([['guard_arrival', 12], ['record_arrival_decision', 2], ['check_arrival_confirmed', 2], ['guard_arrival_ref', 5], ['arrival_is_evidenced', 3], ['guard_arrival_evidence', 3], ['guard_statement_line', 2], ['guard_statement_lines_by', 1], ['statement_import_held', 3], ['assert_asked', 1]] as const)('%s keeps its other lines', (name, most) => {
     const [was, now] = [text(name, (f) => f < mine), text(name, (f) => f <= mine)];
     const left = [...now];
     const gone = was.filter((l) => { const at = left.indexOf(l); if (at < 0) return true; left.splice(at, 1); return false; });

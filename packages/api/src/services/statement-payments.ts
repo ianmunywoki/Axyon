@@ -132,7 +132,7 @@ export async function lookOver(deps: Deps, companyId: string, accountId: string,
   }
   await inCompany((sql) => sql.query(
     `insert into statement_passes (company_id, money_account_id, wanted_at, done_at) values ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz)
-     on conflict (company_id, money_account_id) do update set done_at = $3::timestamptz`, [companyId, accountId, started]));
+     on conflict (company_id, money_account_id) do update set done_at = $3::timestamptz, failures = 0, failed_at = null`, [companyId, accountId, started]));
   return made;
 }
 
@@ -146,7 +146,7 @@ export const statementPaymentsJob: JobSpec = {
     const { rows } = await sql.query<{ company_id: string; money_account_id: string }>(`select company_id, money_account_id from due_statement_passes($1::timestamptz, $2::int)`, [deps.now().toISOString(), PASS_LIMIT]);
     return rows.map((r) => ({ companyId: r.company_id, item: r.money_account_id }));
   },
-  handle: async (deps, companyId, items, _inCompany, budget) => {
+  handle: async (deps, companyId, items, inCompany, budget) => {
     let changed = 0;
     let errors = 0;
     for (const id of items) {
@@ -155,7 +155,10 @@ export const statementPaymentsJob: JobSpec = {
         changed += await lookOver(deps, companyId, id, budget);
       } catch (err) {
         // Somebody typed the same payment a moment ago: the next look sees it.
-        if (pgCode(err) !== '23505') errors += 1;
+        if (pgCode(err) === '23505') continue;
+        errors += 1;
+        // It waits longer each time, and behind the others, so that one account never holds the rest up.
+        await inCompany((sql) => sql.query(`update statement_passes set failures = failures + 1, failed_at = $2::timestamptz where money_account_id = $1::uuid`, [id, deps.now().toISOString()]));
       }
     }
     return { changed, errors };

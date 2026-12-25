@@ -262,6 +262,56 @@ describe('money in that the books don’t hold', () => {
     expect((await match([l2], [typed])).done.status).toBe(201);
   });
 
+  it('is asked about when the same money is typed by hand afterwards: before it is confirmed, and after', async () => {
+    const [inv, other] = [await invoice(co, 200_000), await invoice(co, 200_000)];
+    const l = await line(main, 232_000, '2026-12-07');
+    await lookOver(kit.deps, co.companyId, main);
+    const id = (await waits(l))!;
+    const type = (more: object = {}) => co.c.post(`${co.base}/invoices/${other.id}/receipts`, { date: '2026-12-08', channel: 'bank', amount: 232_000, reference: 'TYPEDLATER9', requestKey: randomUUID(), ...more });
+    const first = await type();
+    expect([first.status, first.body.error.code, first.body.error.details]).toEqual([409, 'ON_STATEMENT', { amount: 232_000, date: '2026-12-07', waits: true }]);
+    expect(first.body.error.message).toContain('already shows KES 2,320 on 7 Dec 2026, waiting to be confirmed');
+    expect((await confirm(confirmer.c, co.base, id, { outcome: 'invoices', invoiceIds: [inv.id] })).done.status).toBe(201);
+    const before = await entries();
+    const again = await type();
+    expect([again.status, again.body.error.code, again.body.error.details.waits, typeof again.body.error.details.receiptId]).toEqual([409, 'ON_STATEMENT', false, 'string']);
+    expect(await entries()).toBe(before);
+    // Said to be another, it is recorded, with the name of whoever said so.
+    const said = await type({ anotherPayment: true });
+    expect(said.status, JSON.stringify(said.body)).toBe(201);
+    expect(await one(`select another_payment, prepared_by from arrivals where id = $1`, [said.body.arrivalId])).toEqual({ another_payment: true, prepared_by: co.userId });
+    expect(await one(`select detail->'anotherThanOnStatement'->>'arrival' as a from audit_log where action = 'payment.recorded' and target_id = $1`, [said.body.receiptId])).toEqual({ a: id });
+  });
+
+  it('is other income only with a second person when it rests on one’s own import, the owner included while somebody else could approve', async () => {
+    const a = await account();
+    const own = async (by: string, amount: number) => {
+      const l = await line(a.id, amount, '2026-12-05', { by });
+      await lookOver(kit.deps, co.companyId, a.id);
+      return (await waits(l))!;
+    };
+    const say = (c: Client, id: string) => confirm(c, co.base, id, { outcome: 'other', reason: 'interest', words: 'Interest for November' });
+    // Somebody else's import: as it was. One's own: it waits, for the Accountant.
+    expect((await say(acc.c, await own(importer.id, 5_010))).done.body).toMatchObject({ state: 'confirmed' });
+    const mine = await own(acc.id, 5_020);
+    const r = await say(acc.c, mine);
+    expect([r.plan.body.waits, r.done.body.waiting, (await arrival(mine)).state]).toEqual([true, true, 'awaiting_approval']);
+    // The owner is alone in it while nobody else could approve money in, and not after.
+    expect((await say(co.c, await own(co.userId, 5_030))).done.body).toMatchObject({ state: 'confirmed' });
+    await customRole(kit, co.companyId, 'Approves money in', ['payments:approve']);
+    const approver = await team(kit, co, 'match.co.ke')('Approves money in');
+    const his = await own(co.userId, 5_040);
+    expect((await say(co.c, his)).done.body).toMatchObject({ waiting: true });
+    const ask = (await one<{ id: string }>(`select id from arrival_decisions where arrival_id = $1 and kind = 'asked'`, [his])).id;
+    expect((await co.c.post(`${co.base}/arrivals/${his}/approval`, { approve: true, askId: ask, requestKey: randomUUID() })).status).toBeGreaterThanOrEqual(400);
+    const yes = await approver.c.post(`${co.base}/arrivals/${his}/approval`, { approve: true, askId: ask, requestKey: randomUUID() });
+    expect(yes.status, JSON.stringify(yes.body)).toBeLessThan(300);
+    expect((await arrival(his)).state).toBe('confirmed');
+    // An invoice paid is a client's money, and takes no second person for it.
+    const inv = await invoice(co, 100_000);
+    expect((await confirm(acc.c, co.base, await own(acc.id, 5_050), { outcome: 'invoices', invoiceIds: [inv.id] })).done.status).toBe(201);
+  });
+
   it('is let go when its line is matched to what the books hold, and never opened again as it was', async () => {
     const a = await account();
     const l = await line(a.id, 14_400, '2026-12-05', { bankId: 'FTLETGO77' });
