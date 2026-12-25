@@ -86,7 +86,7 @@ export function phoneScreenshot(): Buffer {
   ]);
 }
 
-/** A one-page PDF proposal, written out by hand with a correct cross-reference table. */
+/** A one-page PDF proposal. */
 export function proposalPdf(): Buffer {
   const lines = [
     'Water telemetry dashboards: proposal, version 2',
@@ -96,6 +96,11 @@ export function proposalPdf(): Buffer {
     'Dashboards: levels, flow and alerts by SMS.',
     'Price: KES 3,200,000 before VAT, in three stages.',
   ];
+  return paperPdf(lines);
+}
+
+/** A one-page PDF of these lines, the first as its heading, with a correct cross-reference table. */
+export function paperPdf(lines: string[]): Buffer {
   const text = lines.map((l, i) => `BT /F1 ${i === 0 ? 16 : 11} Tf 64 ${760 - i * 22} Td (${l.replace(/[\\()]/g, (c) => `\\${c}`)}) Tj ET`).join('\n');
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',

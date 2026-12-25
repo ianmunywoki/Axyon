@@ -121,7 +121,7 @@ const AREA: Record<Module, string> = {
   invoices: 'Sales', payments: 'Money in', clients: 'Clients', bills: 'Spend', pettycash: 'Petty cash', claims: 'Claims',
   crm: 'Pipeline', projects: 'Projects', hr: 'People', payroll: 'Payroll', reports: 'Reports', journals: 'Journals',
   settings: 'Settings', users: 'Team', controls: 'Approval limits', banking: 'Bank and money accounts', statements: 'Bank statements', payouts: 'Paystack payouts',
-  inventory: 'Stock', purchasing: 'Purchase orders', assets: 'Assets', desk: 'Help desk',
+  inventory: 'Stock', purchasing: 'Purchase orders', assets: 'Assets', desk: 'Help desk', documents: 'Documents',
 };
 
 /** Plain Latin letters, digits, spaces and simple punctuation: no look-alike or invisible characters (review of PR 38, L2). */
