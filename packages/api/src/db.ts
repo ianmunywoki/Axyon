@@ -66,6 +66,50 @@ export function pgDatabase(pool: pg.Pool): Database {
   };
 }
 
+// ---------------------------------------------------------------- the client portal's own way in
+//
+// Apart from Database on purpose: nothing written for staff can ask for the portal's role, and nothing
+// written for the portal can ask for another. No company and no person is given: the functions find
+// them from the session (migration 0074).
+
+export interface PortalDatabase {
+  run<T>(fn: (sql: Sql) => Promise<T>): Promise<T>;
+}
+
+/** Everything is `local`: at the end of the transaction, kept or not, the connection is as it was. */
+async function enterPortal(sql: Sql): Promise<void> {
+  await sql.query('set local role axyon_portal');
+  await sql.query(`select set_config('statement_timeout', '5000', true), set_config('lock_timeout', '2000', true), set_config('app.company_id', '', true), set_config('app.user_id', '', true)`);
+}
+
+/** On the portal's own pool, whose login can switch to this role alone (AXYON_PORTAL_DATABASE_URL). */
+export function pgPortalDatabase(pool: pg.Pool): PortalDatabase {
+  return {
+    async run(fn) {
+      const client = await pool.connect();
+      let broken = false;
+      try {
+        await client.query('begin');
+        await enterPortal(client as unknown as Sql);
+        const result = await fn(client as unknown as Sql);
+        await client.query('commit');
+        return result;
+      } catch (err) {
+        // One that can't even be rolled back is thrown away, never given to the next request.
+        await client.query('rollback').catch(() => { broken = true; });
+        throw err;
+      } finally {
+        client.release(broken);
+      }
+    },
+  };
+}
+
+/** Tests and local demos. */
+export function pglitePortalDatabase(db: TransactionCapable): PortalDatabase {
+  return { run: (fn) => db.transaction(async (tx) => { await enterPortal(tx); return fn(tx); }) };
+}
+
 /** Postgres error code, when there is one (23505 = unique violation, P000x = Axyon triggers). */
 export function pgCode(err: unknown): string | undefined {
   const code = (err as { code?: unknown } | null)?.code;

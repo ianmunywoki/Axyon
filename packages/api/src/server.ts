@@ -1,6 +1,6 @@
 import pg from 'pg';
 import { buildApp } from './app.js';
-import { pgDatabase } from './db.js';
+import { pgDatabase, pgPortalDatabase } from './db.js';
 import { assertSettingsMatchDatabase } from './deployment.js';
 import { defaultDeps } from './deps.js';
 import { parseTrustProxy, trustProxyWarning } from './security/client-address.js';
@@ -9,9 +9,10 @@ import { usePasswordThreads } from './security/password-pool.js';
 import { signInLimits, signInThrottle } from './security/throttle.js';
 import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
 import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
+import { portalLoginProblems, portalProblems } from './portal-checks.js';
 import { registerStandardJobs } from './jobs.js';
 import { describeWorker, startWorker, workerFromEnv } from './worker.js';
-import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectionsFromEnv, describeDatabaseUrl, memoryWarnings, passwordThreadsFromEnv, schemaState, startupChecksApply, temporaryTableProblems } from './startup.js';
+import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectionsFromEnv, describeDatabaseUrl, memoryWarnings, passwordThreadsFromEnv, PORTAL_DB_CONNECTIONS, portalFromEnv,  schemaState, startupChecksApply, temporaryTableProblems } from './startup.js';
 
 /**
  * Production entry point.
@@ -52,6 +53,11 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectio
  *   AXYON_PASSWORD_THREADS
  *                       Password checks that run at once, 1 to 8. Unset: 2. Anything else stops start-up. Each takes
  *                       128 MB while it runs; four times as many may be running or waiting (security/throttle.ts).
+ *   AXYON_PORTAL        "on" serves the client portal. Unset or "off": none of its routes exists. Anything else stops
+ *                       start-up.
+ *   AXYON_PORTAL_DATABASE_URL
+ *                       The portal's own database login (axyon_portal_api). Needed when the portal is on, and
+ *                       looked at only then: the portal never runs on the login staff's requests use.
  *   PORT                default 8080
  *
  * Before it listens, in this order, each saying why it stops:
@@ -78,12 +84,14 @@ let onlinePayments: boolean;
 let worker: boolean;
 let dbConnections: number;
 let passwordThreads: number;
+let portalOn: boolean;
 try {
   tenancy = tenancyFromEnv(process.env, { requireKind: true });
   onlinePayments = onlinePaymentsFromEnv(process.env);
   worker = workerFromEnv(process.env);
   dbConnections = dbConnectionsFromEnv(process.env);
   passwordThreads = passwordThreadsFromEnv(process.env);
+  portalOn = portalFromEnv(process.env);
 } catch (err) {
   // A setting that is missing, blank, partial or unreadable stops the server: it never falls back to open sign-up.
   if (!(err instanceof ConfigError)) throw err;
@@ -116,6 +124,11 @@ const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: dbCo
 // An idle connection that drops (database restart) must not take the process down with it.
 pool.on('error', (err) => console.error('Database connection lost:', err.message));
 const db = pgDatabase(pool);
+// The client portal's own login and its own few connections, so that outsiders can't take the staff's.
+const portalUrl = portalOn ? process.env.AXYON_PORTAL_DATABASE_URL : undefined;
+const portalPool = portalUrl ? new pg.Pool({ connectionString: portalUrl, max: PORTAL_DB_CONNECTIONS, connectionTimeoutMillis: 5_000, application_name: 'axyon-portal' }) : null;
+portalPool?.on('error', (err) => console.error('Portal database connection lost:', err.message));
+const endPools = () => Promise.all([pool.end(), portalPool?.end()]);
 
 const notes: string[] = [];
 if (checked) {
@@ -123,6 +136,8 @@ if (checked) {
   try {
     problems.push(...(await databaseRoleProblems(pool)));
     problems.push(...(await temporaryTableProblems(pool)));
+    problems.push(...(await portalProblems(pool)));
+    if (portalPool) problems.push(...(await portalLoginProblems(portalPool)));
     const schema = await schemaState(db);
     problems.push(...schema.problems);
     notes.push(...schema.notes);
@@ -131,7 +146,7 @@ if (checked) {
     problems.push(`Could not check ${describeDatabaseUrl(process.env.DATABASE_URL!)}: ${(err as Error).message}`);
   }
   if (problems.length) {
-    await pool.end().catch(() => undefined);
+    await endPools().catch(() => undefined);
     refuseToStart(problems);
   }
 }
@@ -143,7 +158,7 @@ try {
 } catch (err) {
   // Never print any other error itself: it could carry connection details.
   console.error(err instanceof ConfigError ? err.message : `The database could not be read, so nothing was started. Check DATABASE_URL and that the migrations are applied. ${err instanceof Error ? `(${err.name})` : ''}`);
-  await pool.end().catch(() => undefined);
+  await endPools().catch(() => undefined);
   process.exit(1);
 }
 // The database made private while this API runs with open settings (a sign-up finds it out): stop,
@@ -157,15 +172,17 @@ const deps = defaultDeps(db, box, {
     if (stopping) return;
     stopping = true;
     app.log.error(message);
-    void app.close().then(() => pool.end()).catch(() => undefined).finally(() => process.exit(1));
+    void app.close().then(endPools).catch(() => undefined).finally(() => process.exit(1));
   },
   onlinePayments,
+  ...(portalPool ? { portal: pgPortalDatabase(portalPool) } : {}),
 });
 const app = buildApp(deps, { logger: true, ...(trust ? { trustProxy: trust } : {}) });
 // First, which rules are in force; then what the checks found.
 app.log.info(describeTenancy(tenancy));
 app.log.info(describeOnlinePayments(onlinePayments));
 app.log.info(describeWorker(worker));
+if (portalOn && !portalPool) app.log.warn('AXYON_PORTAL is on, but AXYON_PORTAL_DATABASE_URL is not set: the client portal is not served.');
 if (tenancy.ownerEmail && !privateCompany) {
   app.log.info('This private deployment has no company yet. Its owner creates it with npm run provision, on the server at a terminal (docs/DEPLOY.md, step 12).');
 }
@@ -199,6 +216,6 @@ const stopWorker = worker ? startWorker(deps, { info: (m) => app.log.info(m), er
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     stopWorker();
-    void app.close().then(() => pool.end()).then(() => process.exit(0));
+    void app.close().then(endPools).then(() => process.exit(0));
   });
 }

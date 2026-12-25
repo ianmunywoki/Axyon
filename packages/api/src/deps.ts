@@ -1,6 +1,6 @@
 import { realProviders, type PaymentProviders } from './payments/providers.js';
 import { randomUUID } from 'node:crypto';
-import type { Database } from './db.js';
+import type { Database, PortalDatabase } from './db.js';
 import { dnsResolver, type ResolveHost } from './mail/address.js';
 import { smtpSender, type MailSender } from './mail/sender.js';
 import type { SecretBox } from './security/crypto.js';
@@ -10,6 +10,11 @@ import { tenancyFromEnv, type Tenancy } from './tenancy.js';
 
 export interface Deps {
   db: Database;
+  /**
+   * The client portal's own connections, and with them its routes: without this there are none. Set only
+   * when AXYON_PORTAL=on, from AXYON_PORTAL_DATABASE_URL (server.ts).
+   */
+  portal?: PortalDatabase;
   box: SecretBox;
   now: () => Date;
   newId: () => string;

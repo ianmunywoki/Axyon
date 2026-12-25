@@ -2,6 +2,7 @@ import type { Database } from './db.js';
 import { loadMigrations, planMigrations, planProblems, readApplied, type MigrationFile, type Queryable } from './migrator.js';
 import { clientAddress, parseTrustProxy, type TrustProxy } from './security/client-address.js';
 import { DEFAULT_PASSWORD_THREADS } from './security/password-pool.js';
+import { PORTAL_LOGIN, PORTAL_ROLE, READER_ROLE } from './portal-checks.js';
 import { ConfigError } from './tenancy.js';
 
 /**
@@ -46,6 +47,40 @@ export function passwordThreadsFromEnv(env: Record<string, string | undefined>):
   throw new ConfigError('AXYON_PASSWORD_THREADS must be a whole number from 1 to 8 (or left unset, which is 2).');
 }
 
+/** Database connections of the client portal's own, so that outsiders can never take the staff's. Under the 8 its login may have. */
+export const PORTAL_DB_CONNECTIONS = 4;
+
+/**
+ * AXYON_PORTAL: whether this deployment serves the client portal. Off unless it says `on`. Anything else
+ * stops start-up. While off, none of its routes is served.
+ */
+export function portalFromEnv(env: Record<string, string | undefined>): boolean {
+  const raw = env.AXYON_PORTAL;
+  if (raw === undefined || raw === '' || raw === 'off') return false;
+  if (raw === 'on') return true;
+  throw new ConfigError('AXYON_PORTAL must be "on" or "off" (or left unset, which is off).');
+}
+
+/** AXYON_PORTAL_DATABASE_URL, looked at only while the portal is on: the portal never runs on the staff's login. */
+export function portalSettingsProblems(env: NodeJS.ProcessEnv): string[] {
+  if (env.AXYON_PORTAL !== 'on') return [];
+  const url = env.AXYON_PORTAL_DATABASE_URL;
+  if (!url) return ['AXYON_PORTAL is on and AXYON_PORTAL_DATABASE_URL is not set. The client portal needs a database login of its own (docs/DEPLOY.md, "Database roles").'];
+  const problems: string[] = [];
+  const tls = databaseTlsProblem('AXYON_PORTAL_DATABASE_URL', url);
+  if (tls) problems.push(tls);
+  const placeholder = placeholderProblem('AXYON_PORTAL_DATABASE_URL', url);
+  if (placeholder) problems.push(placeholder);
+  try {
+    const u = new URL(url);
+    if (decodeURIComponent(u.username) !== PORTAL_LOGIN) problems.push(`AXYON_PORTAL_DATABASE_URL must connect as ${PORTAL_LOGIN}.`);
+    if (!u.password) problems.push(`AXYON_PORTAL_DATABASE_URL has no password: AXYON_PORTAL_DB_PASSWORD is empty in deploy/.env. Make one with deploy/rotate-db-password.sh ${PORTAL_LOGIN}.`);
+  } catch {
+    if (!tls) problems.push('AXYON_PORTAL_DATABASE_URL is not a valid address.');
+  }
+  return problems;
+}
+
 /** The sums of docs/DEPLOY.md, "Memory", in MB. deploy-memory.test.ts holds the guide and the compose file to them. */
 export const MEMORY = {
   /** A password thread at work: scrypt’s 128, and about 12 for the thread itself (measured). */
@@ -76,7 +111,8 @@ export function memoryWarnings(env: Record<string, string | undefined>, ceilingM
     warnings.push(`This container may use ${ceilingMb} MB, but its settings can need ${api} (AXYON_API_HEAP_MB ${heap}, ${threads} password threads). Raise AXYON_API_MEMORY or lower the others.`);
   }
   const postgres = megabytes(env.AXYON_POSTGRES_MEMORY);
-  const connections = dbConnectionsFromEnv(env);
+  // The client portal has connections of its own, once it is switched on.
+  const connections = dbConnectionsFromEnv(env) + (env.AXYON_PORTAL === 'on' ? PORTAL_DB_CONNECTIONS : 0);
   const needed = connections * MEMORY.dbConnection + MEMORY.postgresRest;
   if (postgres !== null && needed > postgres) {
     warnings.push(`The database may use ${postgres} MB, but ${connections} connections can need ${needed}. Raise AXYON_POSTGRES_MEMORY or lower AXYON_DB_CONNECTIONS.`);
@@ -280,6 +316,7 @@ export function checkEnvironment(env: NodeJS.ProcessEnv): EnvironmentCheck {
     problems.push(`PORT "${env.PORT}" is not a port number (1 to 65535).`);
   }
 
+  problems.push(...portalSettingsProblems(env));
   problems.push(...deploymentSettingsProblems(env));
   return { problems, warnings };
 }
@@ -486,12 +523,15 @@ export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
   // Everything in the schema belongs to one ordinary role. A table or SECURITY DEFINER function owned
   // by a superuser or a BYPASSRLS role (a hand-run psql -f, a restore with --no-owner) would get round
   // row-level security, whoever calls it.
+  // One exception: the client portal's functions belong to a role of their own, so that they run with
+  // less than the owner's rights (migration 0074). What it may own is portalProblems()'s to check.
   const owners = (await sql.query<{ rolname: string; rolsuper: boolean; rolbypassrls: boolean; what: string }>(
     `select r.rolname, r.rolsuper, r.rolbypassrls, string_agg(distinct o.what, ', ' order by o.what) as what
        from (select c.relowner as owner, 'tables' as what
                from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'
              union all
              select p.proowner, 'functions' from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public'
+                and not (p.proname like 'portal\\_%' and p.proowner = (select oid from pg_roles where rolname = '${READER_ROLE}'))
              union all
              select n.nspowner, 'the schema' from pg_namespace n where n.nspname = 'public') o
        join pg_roles r on r.oid = o.owner
@@ -547,7 +587,7 @@ export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
  * holds it. Apart from databaseRoleProblems so that the embedded test database, which can't revoke
  * rights on a database, can test the rest.
  */
-export async function temporaryTableProblems(sql: Queryable, roles: readonly string[] = ['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker']): Promise<string[]> {
+export async function temporaryTableProblems(sql: Queryable, roles: readonly string[] = [...API_ROLES, PORTAL_ROLE, READER_ROLE, PORTAL_LOGIN]): Promise<string[]> {
   const { rows } = await sql.query<{ rolname: string; db: string }>(
     `select r.rolname, current_database() as db from pg_roles r
       where (r.rolname = current_user or r.rolname = any($1::text[])) and has_database_privilege(r.oid, current_database(), 'TEMP')
