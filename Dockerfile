@@ -87,6 +87,8 @@ COPY --from=build-api /app/packages/db/dist packages/db/dist
 COPY --from=build-api /app/packages/db/migrations packages/db/migrations
 COPY --from=build-api /app/packages/api/package.json packages/api/
 COPY --from=build-api /app/packages/api/dist packages/api/dist
+# The fonts the PDF writer embeds (packages/api/assets/fonts).
+COPY --from=build-api /app/packages/api/assets packages/api/assets
 USER node
 EXPOSE 8080
 # Healthy = ready to serve: the database answers (GET /ready).

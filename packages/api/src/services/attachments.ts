@@ -267,8 +267,12 @@ export function decodeFile(data: unknown): Buffer {
 
 export const tooLarge = () => new ApiError(413, 'FILE_TOO_LARGE', 'That file is over 10 MB. Keep each file under 10 MB.');
 
-/** Add one file to a record, or as a draft for a comment or note about to be posted. */
-export async function uploadAttachment(sql: Sql, deps: Deps, actor: Actor, input: UploadInput) {
+/**
+ * Add one file to a record, or as a draft for a comment or note about to be posted. `drawnFrom`, for a
+ * document Axyon made (services/doc-merge.ts), names the areas it was filled from: only people who may
+ * see them all can open it (0062). Never taken from a request.
+ */
+export async function uploadAttachment(sql: Sql, deps: Deps, actor: Actor, input: UploadInput, drawnFrom: readonly string[] = []) {
   const i = input ?? {};
   const parent = await parentFor(sql, actor, i.on, i.id, true);
   if (i.draft !== undefined && typeof i.draft !== 'boolean') throw badRequest('INVALID_FILE', 'Draft must be true or false');
@@ -316,9 +320,9 @@ export async function uploadAttachment(sql: Sql, deps: Deps, actor: Actor, input
   if (place.versionOf || place.folderId) await placeFor(sql, actor, parent, draft, i);
   const sha256 = createHash('sha256').update(buf).digest();
   await sql.query(
-    `insert into attachments (id, company_id, ${COLUMN[parent.type]}, draft, name, kind, mime, size_bytes, sha256, width, height, uploaded_by, created_at, version_of, folder_id)
-     values ($1::uuid, $2::uuid, $3::${parent.type === 'library' ? 'boolean' : 'uuid'}, $4::boolean, $5, $6, $7, $8::int, $9::bytea, $10::int, $11::int, $12::uuid, $13::timestamptz, $14::uuid, $15::uuid)`,
-    [id, actor.companyId, parent.id, draft, name, type.kind, type.mime, buf.length, sha256, type.width ?? null, type.height ?? null, actor.userId, deps.now().toISOString(), place.versionOf, place.folderId],
+    `insert into attachments (id, company_id, ${COLUMN[parent.type]}, draft, name, kind, mime, size_bytes, sha256, width, height, uploaded_by, created_at, version_of, folder_id, drawn_from)
+     values ($1::uuid, $2::uuid, $3::${parent.type === 'library' ? 'boolean' : 'uuid'}, $4::boolean, $5, $6, $7, $8::int, $9::bytea, $10::int, $11::int, $12::uuid, $13::timestamptz, $14::uuid, $15::uuid, $16::text[])`,
+    [id, actor.companyId, parent.id, draft, name, type.kind, type.mime, buf.length, sha256, type.width ?? null, type.height ?? null, actor.userId, deps.now().toISOString(), place.versionOf, place.folderId, drawnFrom],
   );
   await sql.query(`insert into attachment_blobs (attachment_id, company_id, bytes) values ($1::uuid, $2::uuid, $3::bytea)`, [id, actor.companyId, buf]);
   await audit(sql, actor, 'attachment.uploaded', 'attachment', id, {
