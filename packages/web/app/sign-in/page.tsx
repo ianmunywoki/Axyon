@@ -60,7 +60,7 @@ export default function SignInPage() {
         </button>
         {mode === 'open' && (
           <p className="muted">
-            New to Axyon? <Link href="/signup">Start a one-month trial</Link>
+            New to Axyon? <Link href="/signup">Create your company</Link>
           </p>
         )}
         {/* A private Axyon takes no sign-ups: no trial, no plans, nothing to pay. */}
