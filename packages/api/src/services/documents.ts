@@ -27,6 +27,11 @@ export interface LineInput {
   service?: string;
   /** The catalogue item sold. Issuing an invoice takes stocked items out of stock (services/stock.ts). */
   itemId?: string;
+  /** Invoices only: where the goods leave from, and which ones, for an item kept by serial number (services/stock.ts). */
+  stockLocationId?: string | null;
+  serials?: string[] | null;
+  /** Invoices only: the trips the line charges for. The quantity and price are theirs (services/mileage.ts). */
+  tripIds?: string[] | null;
 }
 
 export interface CleanLine {
@@ -38,6 +43,12 @@ export interface CleanLine {
   revenueAccount: string;
   dimensions: Record<string, string>;
   itemId?: string;
+  /** On an issued invoice: the place its goods left from and the serial numbers sold, as the stock movements have them. */
+  locationId?: string;
+  location?: string;
+  serials?: string[];
+  /** Words printed under the description: serial numbers and place, where the company prints them. */
+  detail?: string;
 }
 
 function lineAmount(l: LineInput, i: number): { quantity?: number; rate?: number; net: number } {

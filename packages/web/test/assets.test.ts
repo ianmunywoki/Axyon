@@ -111,19 +111,20 @@ describe('the renewals visual', () => {
 });
 
 describe('who sees assets', () => {
-  it('shows Assets to the roles that hold it, and making an asset only with sight of bills', () => {
+  it('shows Assets to the roles that hold it, and making an asset to whoever may add one', () => {
     const rail = (name: string) => railItems(can(grants(name))).map((i) => i.label);
     expect(rail('Accountant')).toContain('Assets');
     expect(rail('Viewer')).toContain('Assets');
     for (const name of ['HR', 'Employee', 'Sales', 'Billing', 'Purchases', 'Project manager']) expect(rail(name), name).not.toContain('Assets');
     expect(canOpen('newAsset', can(grants('Accountant')))).toBe(true);
     expect(canOpen('newAsset', can(grants('Viewer')))).toBe(false);
-    expect(canOpen('newAsset', can(['assets:view', 'assets:create']))).toBe(false);
+    // Without sight of bills too (0063): an asset can come with no bill. The bill's own way still asks for it, on the page and in the API.
+    expect(canOpen('newAsset', can(['assets:view', 'assets:create']))).toBe(true);
     for (const page of ['assets', 'equipment', 'vehicles', 'depreciation', 'assetTax'] as const) {
       expect(canOpen(page, can(grants('Viewer'))), page).toBe(true);
       expect(canOpen(page, can(grants('HR'))), page).toBe(false);
     }
-    expect(describeRole(['assets:approve']).can).toEqual(['Approve a disposal someone else asked for']);
+    expect(describeRole(['assets:approve']).can).toEqual(['Approve a disposal, or an asset with no bill, that someone else asked for']);
     expect(describeRole(grants('HR')).cannotSee).toContain('Assets');
     expect(describeRole(grants('Viewer')).cannotSee).not.toContain('Assets');
     expect(EVERYONE_CAN.some((line) => line.includes('equipment'))).toBe(true);

@@ -54,7 +54,7 @@ export default function VehiclesPage() {
       <h1 className="title">Vehicles</h1>
       <p className="lead">
         {data && active.length > 0 && <>You have <b className="figure" style={{ color: 'var(--ink)' }}>{active.length}</b> {active.length === 1 ? 'vehicle' : 'vehicles'}{fuel > 0 && <>, with <span className="figure">{fig(fuel)}</span> of fuel logged in {year}</>}. </>}
-        A vehicle is an asset in the Vehicles category: open one to record its registration, log fuel and trips, and bill mileage to a project.
+        A vehicle is an asset in the Vehicles category: open one to record its registration, log fuel and trips, and bill mileage to a project. Billable trips are offered when you invoice the project’s client.
       </p>
       <ErrorNote message={error} />
       {data && data.vehicles.length === 0 && !loading ? (
@@ -93,7 +93,7 @@ export default function VehiclesPage() {
                     </td>
                     <td className="num figure">{v.fuelThisYear ? fig(v.fuelThisYear) : '–'}{v.litresThisYear > 0 && <span className="small muted" style={{ display: 'block' }}>{v.litresThisYear.toLocaleString('en-KE')} litres</span>}</td>
                     <td className="num figure">{v.kmThisYear ? `${v.kmThisYear.toLocaleString('en-KE')} km` : '–'}</td>
-                    <td className="num figure">{v.billableThisYear ? fig(v.billableThisYear) : '–'}</td>
+                    <td className="num figure">{v.billableThisYear ? fig(v.billableThisYear) : '–'}{v.toBill > 0 && <span className="small muted" style={{ display: 'block' }}>{fig(v.toBill)} to bill</span>}</td>
                   </tr>
                 );
               })}
