@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { REPORT_LIMITS } from '../src/db.js';
 import { makeRaceDb, RACE_PG_URL, raceNowMs, type RaceDb } from './race-kit.js';
+import { builtAgainstFixed, NINE } from './fixed-reports.js';
+import { trade } from './reports-kit.js';
 import { reportViewSuite } from './report-views.js';
 
 /**
@@ -18,6 +20,20 @@ describe.skipIf(!RACE_PG_URL)('on PostgreSQL', () => {
     const app = buildApp(deps);
     await app.ready();
     return { kit: { app, deps, clock, pg: { query: (sql, params) => db.pool.query(sql, params) as never } }, ordinary: true, close: async () => { await app.close(); await db.close(); } };
+  });
+
+  describe('built reports and the fixed ones', () => {
+    it('agree to the cent on a small company, as an ordinary owner has it', async () => {
+      const db = await makeRaceDb({ ordinaryOwner: true });
+      const clock = { ms: raceNowMs };
+      const deps = { ...db.deps, now: () => new Date(clock.ms) };
+      const app = buildApp(deps);
+      try {
+        await app.ready();
+        const o = await trade({ app, deps, clock, pg: { query: (sql, params) => db.pool.query(sql, params) as never } }, 'ian@same.co.ke', 'Same');
+        expect((await builtAgainstFixed(deps, o.companyId, o.userId, NINE)).differ).toEqual([]);
+      } finally { await app.close(); await db.close(); }
+    }, 120_000);
   });
 
   describe('a report and time', () => {
