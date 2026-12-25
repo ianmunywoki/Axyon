@@ -135,6 +135,7 @@ const GO: CommandDef[] = [
   { title: 'Quotes', context: 'Sales', icon: FileSignature, path: '/quotes', perm: 'invoices:view', words: ['estimates', 'quotations', 'proposals', 'sales'], keys: ['G', 'Q'], primary: true },
   { title: 'Money in', context: 'Sales', icon: Wallet, path: '/money-in', perm: 'payments:view', words: ['payments', 'received', 'receipts', 'paid', 'm-pesa', 'mpesa', 'bank', 'wise', 'sales'], keys: ['G', 'M'], primary: true },
   { title: 'Statements', context: 'Sales · Money in', icon: Landmark, ...page('statements'), words: ['bank statement', 'mpesa statement', 'm-pesa', 'reconcile', 'reconciliation', 'bank lines', 'balance'] },
+  { title: 'Paystack payouts', context: 'Sales · Money in', icon: Landmark, path: '/money-in/payouts', perm: 'payments:view', words: ['settlement', 'settlements', 'paystack', 'payout', 'fees', 'disputes', 'chargeback', 'money in'] },
   { title: 'Services list', context: 'Sales', icon: List, path: '/invoices/services', perm: 'invoices:view', words: ['catalogue', 'products', 'prices', 'items'] },
   { title: 'Bills', context: 'Spend', icon: ReceiptText, path: '/spend', perm: 'bills:view', words: ['spend', 'expenses', 'payables', 'purchases', 'to pay'], keys: ['G', 'B'], primary: true },
   { title: 'Suppliers', context: 'Spend', icon: Store, path: '/spend/suppliers', perm: 'bills:view', words: ['vendors', 'spend'], keys: ['G', 'S'], primary: true },

@@ -462,9 +462,10 @@ describe('the banking permission', () => {
 
   it('offers only what Axyon checks today in the role editor, and keeps the rest as it is', async () => {
     const roles = (await o.c.get(`${o.base}/roles`)).body;
-    expect(roles.editable.banking).toEqual(['view', 'create', 'edit']);
-    // The owner's own role may be given what is built, and not yet approving.
+    expect(roles.editable.banking).toEqual(['view', 'create', 'edit', 'approve']);
+    // The owner's own role may be given what is built; importing needs the right to see statements too.
     expect((await o.c.post(`${o.base}/roles`, { name: 'Bank reader', grants: ['banking:view'] })).status).toBe(201);
-    expect((await o.c.post(`${o.base}/roles`, { name: 'Bank approver', grants: ['banking:view', 'banking:approve'] })).status).toBe(400);
+    expect((await o.c.post(`${o.base}/roles`, { name: 'Bank approver', grants: ['banking:view', 'banking:approve'] })).status).toBe(201);
+    expect((await o.c.post(`${o.base}/roles`, { name: 'Bank importer', grants: ['banking:view', 'banking:create'] })).status).toBe(400);
   });
 });

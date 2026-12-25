@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp, SESSION_COOKIE } from '../src/app.js';
 import { pgliteDatabase } from '../src/db.js';
 import { defaultDeps, type Deps } from '../src/deps.js';
-import type { PaymentProviders, PaystackTransaction } from '../src/payments/providers.js';
+import type { PaymentProviders, PaystackDispute, PaystackSettled, PaystackSettlement, PaystackTransaction } from '../src/payments/providers.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
@@ -30,6 +30,14 @@ export interface Kit {
     stk: { phone: string; amount: number; callbackUrl: string; checkoutId: string }[];
     query: string | null;
     asked: string[];
+    /** Paystack's payouts, newest first as it lists them, the payments inside each, and its disputes. */
+    payouts: PaystackSettlement[];
+    inside: Map<string, PaystackSettled[]>;
+    disputes: PaystackDispute[];
+    /** Page size of every list (the real one is 100). */
+    perPage: number;
+    /** Paystack answers nothing about payouts or disputes. */
+    payoutsDown: boolean;
   };
   flush: () => Promise<void>;
   close: () => Promise<void>;
@@ -72,7 +80,12 @@ export async function makeKit(startMs: number, overrides: Partial<Deps> = {}, op
   await pg.exec('reset role');
   const clock = { ms: startMs };
   const jobs: (() => Promise<void>)[] = [];
-  const fake: Kit['fake'] = { paystack: new Map(), paystackDown: null, stk: [], query: '0', asked: [] };
+  const fake: Kit['fake'] = { paystack: new Map(), paystackDown: null, stk: [], query: '0', asked: [], payouts: [], inside: new Map(), disputes: [], perPage: 100, payoutsDown: false };
+  const paged = <T>(what: string, all: T[], page: number) => {
+    fake.asked.push(`${what}#${page}`);
+    if (fake.payoutsDown) throw new Error('Paystack is not answering');
+    return { items: all.slice((page - 1) * fake.perPage, page * fake.perPage), pages: Math.max(1, Math.ceil(all.length / fake.perPage)) };
+  };
   let checkoutN = 0;
   const providers: PaymentProviders = {
     paystack: {
@@ -84,6 +97,10 @@ export async function makeKit(startMs: number, overrides: Partial<Deps> = {}, op
         if (fake.paystackDown !== null && reference.startsWith(fake.paystackDown)) throw new Error('Paystack is not answering');
         return fake.paystack.get(reference) ?? null;
       },
+      async settlements(_secret, from, page) { return paged(`payouts:${from}`, fake.payouts, page); },
+      async settlementCharges(_secret, id, page) { return paged(`inside:${id}`, fake.inside.get(id) ?? [], page); },
+      async disputes(_secret, from, page) { return paged(`disputes:${from}`, fake.disputes, page); },
+      async dispute(_secret, id) { return paged(`dispute:${id}`, fake.disputes.filter((d) => d.id === id), 1).items[0] ?? null; },
     },
     mpesa: {
       async token() { return 'bearer'; },

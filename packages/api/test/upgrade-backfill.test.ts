@@ -160,8 +160,8 @@ describe('upgrading a database that already holds companies', () => {
     // 0024 had also taken payroll away from the Accountant: 0029a gives the view back.
     const NEW_AREAS: Record<string, string[]> = { '0027': ['banking'], '0028': ['inventory', 'purchasing'], '0029': ['assets'], '0029a': ['payroll'] };
     const newAreas = Object.entries(NEW_AREAS).filter(([number]) => number !== '0029a').flatMap(([, areas]) => areas);
-    // The help desk and its Support agent (0044), and seeing statement lines (0044a), come later still (below).
-    const beforeDesk = SYSTEM_ROLES.filter((r) => r.name !== 'Support agent').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => m !== 'desk' && m !== 'statements') }));
+    // The help desk and its Support agent (0044), and seeing statement lines (0044a), and recording payouts (0046), come later still (below).
+    const beforeDesk = SYSTEM_ROLES.filter((r) => r.name !== 'Support agent').map((r) => ({ name: r.name, grants: r.grants.filter(([m]) => m !== 'desk' && m !== 'statements' && m !== 'payouts') }));
     const at0024 = beforeDesk.filter((r) => r.name !== 'Storekeeper').map((r) => ({
       name: r.name, grants: r.grants.filter(([m]) => !newAreas.includes(m) && !(r.name === 'Accountant' && m === 'payroll')),
     }));
@@ -293,7 +293,26 @@ describe('upgrading a database that already holds companies', () => {
       expect(withDesk[n]!.filter((g) => !withLines[n]!.includes(g))).toEqual([]);
       expect(withLines[n]!.filter((g) => !withDesk[n]!.includes(g)).sort()).toEqual(['Accountant statements:view', ...['admin', 'approve', 'create', 'delete', 'edit', 'export', 'view'].map((a) => `Owner statements:${a}`)]);
     }
-    expect(withLines[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
+    expect(withLines[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)).filter((g) => !g.includes(' payouts:')));
+
+    // Recording a payout by hand (0046): Owner, and every role that held banking:edit with payments:view, a
+    // company's own included. That one grant, nothing taken, and nobody who had only half of it.
+    await pg.exec(['Clerk banking:edit payments:view', 'Everything banking:admin payments:admin', 'Half banking:edit', 'Other half payments:view banking:view banking:approve'].map((r) => {
+      const at = r.search(/ (banking|payments):/);
+      return `insert into roles (company_id, name, is_system) values ('${C(2)}', '${r.slice(0, at)}', false);` + r.slice(at + 1).split(' ').map((g) =>
+        `insert into role_permissions (company_id, role_id, module, action) select company_id, id, '${g.split(':')[0]}', '${g.split(':')[1]}' from roles where company_id = '${C(2)}' and name = '${r.slice(0, at)}';`).join('');
+    }).join(''));
+    await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0046'), log: quiet }));
+    held = [await grants(1), await grants(2)];
+    expect((await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0047'), log: quiet }))).applied).toEqual(['0046_settlements.sql']);
+    const withPayouts = [await grants(1), await grants(2)];
+    for (const n of [0, 1]) {
+      expect(held[n]!.filter((g) => !withPayouts[n]!.includes(g))).toEqual([]);
+      expect(withPayouts[n]!.filter((g) => !held[n]!.includes(g)).sort()).toEqual([
+        'Accountant payouts:create', ...['admin', 'approve', 'create', 'delete', 'edit', 'export', 'view'].map((a) => `Owner payouts:${a}`),
+        ...(n === 1 ? ['own Clerk payouts:create', 'own Everything payouts:create'] : [])].sort());
+    }
+    expect(withPayouts[0]).toEqual(expected(SYSTEM_ROLES.map((r) => r.name)));
 
     // Every account the five add, for both companies; and every table forced again.
     const { rows: accounts } = await pg.query<{ code: string; n: number }>(
