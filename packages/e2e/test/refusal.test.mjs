@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { guardedPages, PAGES, refusedPage } from '../../web/lib/access.ts';
 import { isRefusal } from '../src/refusal.mjs';
 
 test('the app’s refusals are recognised, alone or among a page’s other words', () => {
@@ -37,6 +38,7 @@ test('words that only look like a refusal are not one', () => {
     'Project owner Olive Owner Add task Due date',
     'Ask your accountant if you are not sure.',
     'Ask a question',
+    'Your role can’t be changed here.',
     'Only the name and start date are needed now.',
     'Only their own tasks, time, claims and record.',
     'Paying bills needs payment approval rights. Ask the owner.',
@@ -44,4 +46,17 @@ test('words that only look like a refusal are not one', () => {
     'Invoiced but not yet paid',
     '',
   ]) assert.equal(isRefusal(s), false, s);
+});
+
+test('every page the web app closes to someone says so in words this test knows', () => {
+  let said = 0;
+  for (const key of guardedPages()) {
+    for (const holdsGoods of [true, false]) {
+      const r = refusedPage(PAGES[key].path, () => false, holdsGoods);
+      if (!r) continue;
+      said += 1;
+      assert.equal(isRefusal(`${r.title} ${r.message}`), true, key);
+    }
+  }
+  assert.ok(said > 100);
 });

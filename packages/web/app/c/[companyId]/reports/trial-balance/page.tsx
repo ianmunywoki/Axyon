@@ -7,7 +7,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type AccountTransactions, type TrialBalance, type TrialBalanceRow } from '@/lib/api';
-import { PRESETS, amt, downloadCsv, presetRange, previousRange, shortDate, type Preset } from '@/lib/periods';
+import { downloadCsv } from '@/lib/csv';
+import { PRESETS, amt, presetRange, previousRange, shortDate, type Preset } from '@/lib/periods';
 import { useApi } from '@/lib/useApi';
 import { CardSkeleton } from '@/components/Skeleton';
 
@@ -95,7 +96,7 @@ export default function TrialBalancePage() {
           </div>
           {tb && (
             <span className={`tag ${tb.balanced ? 'tag-success' : 'tag-critical'}`} style={{ height: 30, padding: '0 14px', fontSize: 13 }}>
-              {tb.balanced ? <><Check size={14} aria-hidden style={{ marginRight: 6 }} /> Balanced · KES {amt(tb.totals.closingDebit)} each side</> : 'Out of balance'}
+              {tb.balanced ? <><Check size={14} aria-hidden style={{ marginRight: 6 }} /> Balanced · KES&nbsp;{amt(tb.totals.closingDebit)} each side</> : 'Out of balance'}
             </span>
           )}
         </div>
@@ -292,7 +293,7 @@ function AccountDrawer({ companyId, row, from, to, onClose }: { companyId: strin
         </div>
         <div className="drawer-body">
           <ErrorNote message={error} />
-          {!data ? <CardSkeleton rows={6} /> : (
+          {!data ? !error && <CardSkeleton rows={6} /> : (
             <table className="table">
               <thead><tr><th>Date</th><th>What</th><th className="num">In / out</th><th className="num">Balance</th></tr></thead>
               <tbody>

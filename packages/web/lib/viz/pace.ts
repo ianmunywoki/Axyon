@@ -102,7 +102,7 @@ export function paceLabel(p: PcProject, today: string): string {
   if (p.status === 'planned') return p.startDate ? `planned, starts ${shortDate(p.startDate)}` : 'planned';
   if (p.status === 'done') return used === null ? 'done · no budget' : `done · ${pct(used)} used`;
   if (used === null) return `${Math.round(p.hours * 10) / 10} h logged · no budget`;
-  if (isOver(p)) return `over by KES ${wholeKes(p.timeValue - p.budget!)}, ${time}`;
+  if (isOver(p)) return `over by KES\u00a0${wholeKes(p.timeValue - p.budget!)}, ${time}`;
   return `${pct(used)} used, ${time}`;
 }
 

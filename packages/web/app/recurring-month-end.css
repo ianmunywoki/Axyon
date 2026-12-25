@@ -7,6 +7,13 @@
 .plain-list .grow { flex: 1; min-width: 0; }
 .plain-list .side { text-align: right; white-space: nowrap; }
 
+@media (max-width: 640px) {
+  /* A draft with buttons: its amount and what to do with it go under its name. */
+  .plain-list > li.with-actions { flex-wrap: wrap; }
+  .plain-list > li.with-actions .side { flex-basis: 100%; padding-left: 36px; text-align: left; }
+  .plain-list > li.with-actions .side > .row { justify-content: flex-start !important; flex-wrap: wrap; }
+}
+
 /* A status mark: a small ring, filled when done. Colour only says status. */
 .mark { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; margin-top: 1px; border: 1.5px solid var(--line-strong, var(--line)); color: transparent; }
 .mark[data-state='done'] { background: var(--success); border-color: var(--success); color: var(--surface-raised, #fff); }

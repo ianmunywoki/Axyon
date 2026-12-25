@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { PageGate } from '@/components/PageGate';
 import { useCompany } from '@/components/Shell';
 import { canOpen } from '@/lib/access';
 
@@ -33,6 +34,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
         ...(canOpen('settingsLimits', can) ? [{ href: `${base}/limits`, label: 'Approval limits', meta: '' }] : []),
         // The mail server Axyon sends through: the company's owner alone.
         ...(canOpen('settingsEmail', can) ? [{ href: `${base}/email`, label: 'Email', meta: '' }] : []),
+        ...(canOpen('settingsDesk', can) ? [{ href: `${base}/help-desk`, label: 'Help desk', meta: '' }] : []),
         // Clients, unpaid invoices and opening balances from earlier records: owner and settings admins only.
         ...(admin ? [{ href: `${base}/import`, label: 'Bring in data', meta: '' }] : []),
       ],
@@ -65,7 +67,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
         ))}
         {!admin && <p className="small muted" style={{ padding: '16px 10px' }}>Company settings can be changed by your company’s owners and admins. The brand is looked after by the owner and their brand manager.</p>}
       </nav>
-      <div style={{ minWidth: 0 }}>{children}</div>
+      <div style={{ minWidth: 0 }}><PageGate>{children}</PageGate></div>
     </div>
   );
 }

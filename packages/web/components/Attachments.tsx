@@ -42,7 +42,7 @@ export interface DraftItem {
  * Files added to one record: as drafts for a comment or note (posted with it), or straight onto the
  * record. Each is prepared and sent at once, with its own progress and its own error.
  */
-export function useFileUploads(companyId: string, target: { on: ParentType; id: string }, opts: { draft: boolean; existing?: Attachment[]; limit?: number; onUploaded?: (a: Attachment) => void }) {
+export function useFileUploads(companyId: string, target: { on: ParentType; id: string; folderId?: string | null }, opts: { draft: boolean; existing?: Attachment[]; limit?: number; onUploaded?: (a: Attachment) => void }) {
   const [items, setItems] = useState<DraftItem[]>([]);
   const [announce, setAnnounce] = useState('');
   // The list as it is now, so adding and removing never run their work inside a state update.

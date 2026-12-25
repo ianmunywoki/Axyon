@@ -43,3 +43,15 @@
 
 .inline-form { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); align-items: end; }
 .bill-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 12px 14px; border-radius: 14px; background: var(--ctl-well, var(--surface)); -webkit-backdrop-filter: var(--ctl-blur, none); backdrop-filter: var(--ctl-blur, none); }
+
+/* Logging time: one line where there is room for it, with a day field as wide as a date needs. */
+.time-form .time-note { grid-column: span 2; }
+.time-form .time-billable { min-height: 42px; }
+@media (min-width: 1200px) {
+  .time-form { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.2fr) 160px 84px minmax(0, 1.8fr) auto auto; gap: 12px; }
+  .time-form .time-note { grid-column: auto; }
+}
+@media (max-width: 640px) {
+  .time-form { grid-template-columns: minmax(0, 1fr) 96px; }
+  .time-form > :nth-child(-n + 2), .time-form .time-note { grid-column: 1 / -1; }
+}

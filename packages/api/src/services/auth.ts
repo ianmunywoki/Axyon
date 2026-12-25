@@ -106,13 +106,14 @@ export async function login(deps: Deps, email: string, password: string, meta: R
   const allowed = emailAllowed(deps.tenancy, normalised);
   // A password-check slot first: a flood past the process's limit is refused before it is counted
   // or remembered (Fable v6 L3, L4).
-  const release = takePasswordCheckSlot(deps.signInThrottle);
+  const client = meta.client ?? clientAddress(meta.ip);
+  const release = takePasswordCheckSlot(deps.signInThrottle, client);
   let attempt: Attempt | null = null;
   let row: { id: string; password_hash: string; totp_enabled: boolean } | undefined;
   let ok = false;
   let upgraded: string | null = null;
   try {
-    attempt = deps.signInThrottle.begin(meta.client ?? clientAddress(meta.ip), normalised);
+    attempt = deps.signInThrottle.begin(client, normalised);
     if (!attempt) throw tooMany('Too many sign-in attempts. Wait 15 minutes and try again.');
     row = await deps.db.run('axyon_auth', {}, async (sql) => {
       const { rows } = await sql.query<{ id: string; password_hash: string; totp_enabled: boolean }>(
@@ -204,6 +205,29 @@ export async function resolveSession(deps: Deps, token: string | undefined): Pro
       secondStep: s.second_step_method, mfaPassedAt: s.mfa_passed_at ? new Date(s.mfa_passed_at).toISOString() : null,
       passwordVersion: s.password_version,
     };
+  });
+}
+
+/** How long a company must have been here before its people count as familiar. */
+const NEWCOMER_MS = 7 * 86_400_000;
+
+/**
+ * Whether this fully signed-in person may use the password-check places kept from strangers, and make
+ * their network familiar (security/throttle.ts; review of 6503564, N3). They must belong to a company
+ * that has been here a week. "Already there when they signed in" would stop nobody: whoever makes a
+ * company can sign out and in again. Where sign-up is closed no stranger can make one, so everyone may,
+ * the owner on the first day included. It is asked only of someone past both steps of sign-in, so a
+ * visitor learns nothing from it about any account.
+ */
+export async function mayKeepPlaces(deps: Deps, session: Session): Promise<boolean> {
+  if (deps.tenancy.ownerEmail) return true;
+  return deps.db.run('axyon_auth', {}, async (sql) => {
+    const { rows } = await sql.query(
+      `select 1 from memberships m join companies c on c.id = m.company_id
+        where m.user_id = $1::uuid and m.status = 'active' and c.created_at <= $2::timestamptz limit 1`,
+      [session.userId, new Date(deps.now().getTime() - NEWCOMER_MS).toISOString()],
+    );
+    return rows.length > 0;
   });
 }
 
@@ -523,7 +547,7 @@ export async function startAuthenticatorReplacement(
   // Every way on is refused while sign-in is paused, so say so before any slow work (Fable v6 L3).
   await refuseIfPaused(deps, session);
   // The password first, so a wrong one never spends a recovery code.
-  const release = takePasswordCheckSlot(deps.signInThrottle);
+  const release = takePasswordCheckSlot(deps.signInThrottle, meta.client ?? clientAddress(meta.ip), await mayKeepPlaces(deps, session));
   let attempt: Attempt;
   let passwordOk = false;
   try {
@@ -795,7 +819,7 @@ export async function changePassword(
 
   // The new hash is made whether or not the current password is right, so a wrong one is answered
   // after about the same work as a right one. Both hashes run in one password-check slot.
-  const release = takePasswordCheckSlot(deps.signInThrottle);
+  const release = takePasswordCheckSlot(deps.signInThrottle, meta.client ?? clientAddress(meta.ip), await mayKeepPlaces(deps, session));
   let attempt: Attempt;
   let ok = false;
   let newHash: string;

@@ -14,7 +14,7 @@ import { useCompany } from '@/components/Shell';
 import type { CreditNoteDetail } from '@/lib/api';
 import { docEtims } from '@/lib/etims';
 import { issuedAs } from '@/lib/issued';
-import { formatDate, formatMoney } from '@/lib/money';
+import { formatDate, formatMoney, moneyDigits } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { useDocAssets } from '@/lib/useDocAssets';
 import { PageSkeleton } from '@/components/Skeleton';
@@ -45,7 +45,7 @@ export default function CreditNotePage() {
         <section className="card stack" style={{ gap: 14 }}>
           <div>
             <div className="small muted">Credited, with VAT</div>
-            <div className="big-figure"><span className="cur">KES</span>−{formatMoney(n.gross).replace('KES ', '')}</div>
+            <div className="big-figure"><span className="cur">KES</span>−{moneyDigits(n.gross)}</div>
           </div>
           <div className="soft-box" style={{ fontSize: 13 }}><span className="muted">Reason · </span>{n.reason}</div>
           <p className="small muted">Revenue {formatMoney(n.net)} and output VAT {formatMoney(n.vat)} were reversed in your books on {formatDate(n.issueDate)}.</p>
