@@ -202,7 +202,19 @@ describe('calling off, by SQL', () => {
     const { rows } = await k.kit.pg.query<{ id: string }>(`insert into roles (company_id, name) values ($1, 'Blind editor') returning id`, [k.A.companyId]);
     for (const g of ['view', 'create', 'edit']) await k.kit.pg.query(`insert into role_permissions (company_id, role_id, module, action) values ($1, $2, 'documents', $3)`, [k.A.companyId, rows[0]!.id, g]);
     await k.kit.pg.query(`update memberships set role_id = $1 where user_id = $2`, [rows[0]!.id, k.who.Signer!.id]);
-    expect(await refusal(() => asApp(k.kit, k.A.companyId, k.who.Signer!.id, async (q) => { await q(`select set_config('app.attachment_usage', 'on', true), set_config('app.signing', 'on', true), set_config('app.attachment_space', 'on', true)`); return q(`select sign_void($1, 'Because')`, [s.id]); }))).toEqual(none);
+    const talked = (id: string) => refusal(() => asApp(k.kit, k.A.companyId, k.who.Signer!.id, async (q) => { await q(`select set_config('app.attachment_usage', 'on', true), set_config('app.signing', 'on', true), set_config('app.attachment_space', 'on', true)`); return q(`select sign_void($1, 'Because')`, [id]); }));
+    expect(await talked(s.id)).toEqual(none);
+    // Each of the two rules alone: on a client's record, filled from nothing; and in the library, filled from a client.
+    const alone = async (set: string) => {
+      const x = await out(k);
+      await k.kit.pg.exec(`set session_replication_role = replica`);
+      await k.kit.pg.query(`update attachments set ${set} where id = $1`, [x.fileId]);
+      await k.kit.pg.exec(`set session_replication_role = origin`);
+      return talked(x.id);
+    };
+    expect(await alone(`drawn_from = '{}'`)).toEqual(none);
+    expect(await alone(`client_id = null, in_library = true`)).toEqual(none);
+    expect(await alone(`client_id = null, in_library = true, drawn_from = '{}'`)).toBeNull();
     expect((await off(k.A.userId, s.id, k.A.companyId, 'no'))?.code).toBe('23514');
     expect(await off(k.A.userId)).toBeNull();
     expect((await off(k.A.userId))?.code).toBe('P0001');
@@ -240,6 +252,8 @@ describe('the names go with the file, and only then', () => {
   it('empties addresses and browsers once, in the same step, and nothing else', async () => {
     const s = await out(k);
     await k.asOwner((q) => q(`select sign_event($1, $2, 'code_asked', null, '41.90.1.2', 'Firefox', 'am…@kilima.example')`, [s.id, s.signers[0]!.id]));
+    // Not before the envelope's own names go.
+    expect((await k.owns(`update sign_events set ip = null, user_agent = null, detail = null where envelope_id = $1 and ip is not null`, [s.id]))?.code).toBe('42501');
     await k.sql(k.A.userId, `select sign_void($1, 'Because')`, [s.id]);
     expect(await k.sql(k.A.userId, `select erase_mistaken_file($1, 'Personal', false)`, [s.fileId])).toBeNull();
     const { rows } = await k.kit.pg.query<{ kind: string; at: unknown }>(`select kind, host(ip) as ip, user_agent, detail from sign_events where envelope_id = $1 order by seq`, [s.id]);

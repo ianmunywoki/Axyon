@@ -3949,13 +3949,14 @@ Built as recommended meanwhile (AP-026):
 
 ### Tests
 
-New: `signing.test.ts` (21), `signing-guards.test.ts` (14: plain SQL as the app's role, the other roles and the tables' owner), `signing.race.test.ts` (5, real PostgreSQL only), `upgrade-signing.test.ts` (1). Extended: the access matrix, the register of table guards (DOC-2's lines too), server start-up. DOC-2's race test was given the argument that `signUp` now needs.
+New: `signing.test.ts` (21), `signing-guards.test.ts` (14: plain SQL as the app's role, the other roles and the tables' owner), `signing.race.test.ts` (5, real PostgreSQL only), `upgrade-signing.test.ts` (1). Extended: the access matrix, the register of table guards (DOC-2's lines too), server start-up. DOC-2's race test was given the argument that `signUp` now needs. With each of 15 rules taken out in turn, a test failed. Three had no test of their own at first, and have one now.
+
+The race test found one fault: a signature given just before a document was called off could be dated after it, because a transaction that waits its turn keeps the time it began. Decisions, ends and time limits now use the moment itself, under the document's lock.
 
 ### Not verified
 
 - No page exists for any of this yet; nothing was opened in a browser.
 - The reviewer's other questions for a builder (whether pdf.js can report what M3 asks) belong to part 5.
-- The rules weren't taken out one by one to see their tests fail.
 
 ### Still to do
 
