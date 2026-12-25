@@ -6,6 +6,7 @@ import type { ClientOnInvoice, CompanyDetails, Look, Margins, VatCode } from '@/
 import { type DocEtims, kenyaDateTime } from '@/lib/etims';
 import { formatDate } from '@/lib/money';
 import '@/app/etims.css';
+import '@/app/goods.css';
 
 /**
  * An invoice exactly as the client receives it: A4 pages, on the company's letterhead or in Axyon's
@@ -15,6 +16,8 @@ import '@/app/etims.css';
 
 export interface DocLine {
   description: string;
+  /** Smaller, under the description: serial numbers, where the goods left from. */
+  detail?: string;
   quantity?: number;
   rate?: number;
   net: number;
@@ -118,7 +121,7 @@ function plan(doc: DocData, margins: { first: Margins; next: Margins }, builtIn:
   const clientExtra = (doc.client?.address ? textLines(doc.client.address, 40) : 0) + (doc.client?.email ? 1 : 0) + (doc.client?.contactName ? 1 : 0);
   const head = (builtIn ? 30 : 0) + 44 + clientExtra * 4.2;
   const tableHead = 9;
-  const lineH = (i: number) => 4 + textLines(doc.lines[i]!.description, descChars) * 4.4;
+  const lineH = (i: number) => 4 + textLines(doc.lines[i]!.description, descChars) * 4.4 + (doc.lines[i]!.detail ? 1 + textLines(doc.lines[i]!.detail, descChars) * 4 : 0);
   const pay = company.paymentInstructions ? 9 + textLines(company.paymentInstructions, Math.floor(width * 0.55)) * 4.2 : 0;
   const etims = doc.etims?.signature ? 34 : doc.etims?.manualNumber ? 9 : 0;
   const tail = 34 + (doc.paid ? 12 : 0) + (doc.notes ? 8 + textLines(doc.notes, Math.floor(width * 0.55)) * 4.2 : 0) + pay + etims;
@@ -294,7 +297,10 @@ function LinesTable({ doc, indexes }: { doc: DocData; indexes: number[] }) {
           const rate = l.rate ?? l.net;
           return (
             <tr key={i}>
-              <td style={{ whiteSpace: 'pre-line' }}>{l.description || <span className="doc-placeholder">Description</span>}</td>
+              <td style={{ whiteSpace: 'pre-line' }}>
+                {l.description || <span className="doc-placeholder">Description</span>}
+                {l.detail && <div className="doc-detail">{l.detail}</div>}
+              </td>
               <td className="doc-num">{qty(q)}</td>
               <td className="doc-num">{money(rate)}</td>
               <td className="doc-num">{VAT_LABEL[l.vat]}</td>

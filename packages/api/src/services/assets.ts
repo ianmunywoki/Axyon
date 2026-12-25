@@ -33,7 +33,8 @@ import { assertAmount, assertDate, isUuid, kenyaDate, optionalBool, optionalText
 //  * An asset costs more than the company's capitalisation limit (KES 5,000 unless a co-signed change
 //    says otherwise, services/limits.ts); anything cheaper is a small item (services/equipment.ts).
 //  * An asset comes from a supplier bill's line (its cost is moved to the asset account if the bill
-//    put it elsewhere), or from before Axyon (the owner alone brings those in).
+//    put it elsewhere), from before Axyon (the owner alone brings those in), or with no bill: the
+//    owners put it in, or it was paid for straight from a money account (services/asset-additions.ts).
 //  * Depreciation runs month by month, in order, one journal a month. A month is never run twice.
 //  * A sale or write-off is asked for by one person and approved by another, the owner excepted.
 // Every posting goes through the ledger engine; the database checks the same rules again (0029).
@@ -64,7 +65,7 @@ const DEPRECIATION_EXPENSE = '6700';
 
 // ------------------------------------------------------------------ helpers
 
-function ledgerCall<T>(fn: () => T): T {
+export function ledgerCall<T>(fn: () => T): T {
   try {
     return fn();
   } catch (err) {
@@ -278,7 +279,7 @@ export async function updateCategory(sql: Sql, deps: Deps, actor: Actor, id: str
   return listCategories(sql, deps, actor);
 }
 
-async function categoryFor(sql: Sql, deps: Deps, actor: Actor, id: unknown): Promise<Category> {
+export async function categoryFor(sql: Sql, deps: Deps, actor: Actor, id: unknown): Promise<Category> {
   if (!isUuid(id)) throw badRequest('CATEGORY_REQUIRED', 'Choose a category');
   const c = (await categories(sql, deps, actor)).find((x) => x.id === id);
   if (!c || c.archived) throw badRequest('CATEGORY_REQUIRED', 'Choose a category');
@@ -290,7 +291,7 @@ async function categoryFor(sql: Sql, deps: Deps, actor: Actor, id: unknown): Pro
 interface AssetRow {
   id: string; tag: string; name: string; category_id: string; category: string; kind: AssetKind; method: DepreciationMethod; life_months: number | null; rate_bp: number | null;
   asset_account: string; accum_account: string; expense_account: string; tax_class: string | null;
-  serial_number: string | null; cost: string; residual: string; acquired_on: string; origin: 'bill' | 'opening'; supplier_id: string | null; supplier: string | null;
+  serial_number: string | null; cost: string; residual: string; acquired_on: string; origin: 'bill' | 'opening' | 'owner' | 'paid'; supplier_id: string | null; supplier: string | null;
   bill_id: string | null; bill_number: string | null; bill_line: number | null; location: string | null; condition: Condition; warranty_end: string | null; insurance_end: string | null;
   notes: string | null; status: 'active' | 'disposed'; disposed_on: string | null; accumulated: string; through: string | null; opening_accumulated: string;
   holder_id: string | null; holder_employee: string | null; holder: string | null; held_since: string | null;
@@ -466,16 +467,16 @@ async function billLine(sql: Sql, billId: unknown, lineNo: unknown) {
   };
 }
 
-async function nextTags(sql: Sql, count: number): Promise<string[]> {
+export async function nextTags(sql: Sql, count: number): Promise<string[]> {
   const { rows } = await sql.query<{ n: number }>(`select coalesce(max(substring(tag from '^AST-([0-9]{1,9})$')::int), 0) as n from fixed_assets`);
   return Array.from({ length: count }, (_, i) => `AST-${String(rows[0]!.n + 1 + i).padStart(4, '0')}`);
 }
 
-interface AssetDetailsInput {
+export interface AssetDetailsInput {
   name?: unknown; tag?: unknown; serialNumber?: unknown; location?: unknown; condition?: unknown; warrantyEnd?: unknown; insuranceEnd?: unknown; notes?: unknown; residual?: unknown;
 }
 
-function cleanDetails(input: AssetDetailsInput, fallback: { name?: string; condition?: Condition } = {}) {
+export function cleanDetails(input: AssetDetailsInput, fallback: { name?: string; condition?: Condition } = {}) {
   const tag = optionalText(input.tag, 24, 'Tag number');
   if (tag && !TAG.test(tag)) throw badRequest('INVALID_TAG', 'A tag number uses letters, digits, dashes and slashes, like AST-0042');
   return {
@@ -491,7 +492,7 @@ function cleanDetails(input: AssetDetailsInput, fallback: { name?: string; condi
   };
 }
 
-const tooSmall = (cost: number, limit: number) =>
+export const tooSmall = (cost: number, limit: number) =>
   unprocessable('SMALL_ITEM', `${kes(cost)} is not more than ${kes(limit)}, so this is a small item, not an asset. Add it under Equipment instead.`);
 
 /**
@@ -554,8 +555,8 @@ export async function createAssetFromBill(sql: Sql, deps: Deps, actor: Actor, in
   return { assets: ids, asset: await getAsset(sql, deps, actor, ids[0]!) };
 }
 
-async function insertAsset(sql: Sql, actor: Actor, a: {
-  id: string; tag: string; categoryId: string; cost: number; acquiredOn: string; origin: 'bill' | 'opening'; supplierId: string | null; billId: string | null; billLine: number | null;
+export async function insertAsset(sql: Sql, actor: Actor, a: {
+  id: string; tag: string; categoryId: string; cost: number; acquiredOn: string; origin: 'bill' | 'opening' | 'owner' | 'paid'; supplierId: string | null; billId: string | null; billLine: number | null;
   accumulated: number; through: string | null; entryId: string | null; details: ReturnType<typeof cleanDetails>;
 }) {
   const d = a.details;
@@ -582,7 +583,7 @@ async function insertAsset(sql: Sql, actor: Actor, a: {
  */
 export async function createOpeningAsset(sql: Sql, deps: Deps, actor: Actor, input: AssetDetailsInput & { categoryId?: unknown; cost?: unknown; acquiredOn?: unknown; accumulated?: unknown; asAt?: unknown; inBooks?: unknown }) {
   assertCan(actor, 'assets', 'create');
-  if (!actor.isOwner) throw forbidden('Only the company owner brings in assets from before Axyon. Assets bought since come from their bills.');
+  if (!actor.isOwner) throw forbidden('Only the company owner brings in assets from before Axyon. Assets that came since come from their bills, or are added without one.');
   const d = cleanDetails(input ?? {});
   const cost = assertAmount(input.cost, 'Cost');
   const accumulated = input.accumulated === undefined || input.accumulated === null ? 0 : assertAmount(input.accumulated, 'Depreciation already charged', true);
@@ -712,16 +713,16 @@ export async function getAsset(sql: Sql, deps: Deps, actor: Actor, id: string) {
       returnedOn: k.returned_on, conditionIn: k.condition_in, returnNote: k.return_note,
     })),
     disposals: disposals.map((d) => toDisposal(d, actor)),
-    vehicle: r.kind === 'vehicles' ? await vehicleDetail(sql, id) : null,
+    vehicle: r.kind === 'vehicles' ? await vehicleDetail(sql, id, actor.can('invoices', 'view')) : null,
     isVehicle: r.kind === 'vehicles',
     can: {
       edit: actor.can('assets', 'edit') && r.status === 'active', log: actor.can('assets', 'create') && r.status === 'active',
-      seeBill: actor.can('bills', 'view'), seeProjects: actor.can('projects', 'view'),
+      seeBill: actor.can('bills', 'view'), seeProjects: actor.can('projects', 'view'), billMileage: actor.can('invoices', 'create'),
     },
   };
 }
 
-async function vehicleDetail(sql: Sql, assetId: string) {
+async function vehicleDetail(sql: Sql, assetId: string, seesInvoices: boolean) {
   const { rows } = await sql.query<{ registration: string; logbook_number: string | null; make_model: string | null; inspection_due: string | null; service_due_on: string | null; service_due_km: number | null; odometer_km: number | null; rate: string | null }>(
     `select registration, logbook_number, make_model, inspection_due::text as inspection_due, service_due_on::text as service_due_on, service_due_km, odometer_km,
             rate_per_km_minor::text as rate from vehicles where asset_id = $1::uuid`,
@@ -734,10 +735,11 @@ async function vehicleDetail(sql: Sql, assetId: string) {
        from vehicle_fuel where asset_id = $1::uuid order by filled_on desc, created_at desc limit 200`,
     [assetId],
   );
-  const { rows: trips } = await sql.query<{ id: string; trip_date: string; start_km: number; end_km: number; purpose: string; driver: string | null; project_id: string | null; project: string | null; billable: boolean; rate: string | null; amount: string }>(
+  const { rows: trips } = await sql.query<{ id: string; trip_date: string; start_km: number; end_km: number; purpose: string; driver: string | null; project_id: string | null; project: string | null; billable: boolean; rate: string | null; amount: string; client_id: string | null; invoice_id: string | null; invoice_number: string | null }>(
     `select t.id, t.trip_date::text as trip_date, t.start_km, t.end_km, t.purpose, t.driver, t.project_id, p.name as project, t.billable,
-            t.rate_per_km_minor::text as rate, t.amount_minor::text as amount
-       from vehicle_trips t left join projects p on p.id = t.project_id where t.asset_id = $1::uuid order by t.trip_date desc, t.created_at desc limit 200`,
+            t.rate_per_km_minor::text as rate, t.amount_minor::text as amount, p.client_id, x.invoice_id, i.number as invoice_number
+       from vehicle_trips t left join projects p on p.id = t.project_id
+       left join invoice_trips x on x.trip_id = t.id and x.released_at is null left join invoices i on i.id = x.invoice_id where t.asset_id = $1::uuid order by t.trip_date desc, t.created_at desc limit 200`,
     [assetId],
   );
   return {
@@ -749,6 +751,8 @@ async function vehicleDetail(sql: Sql, assetId: string) {
     trips: trips.map((t) => ({
       id: t.id, date: t.trip_date, startKm: t.start_km, endKm: t.end_km, km: t.end_km - t.start_km, purpose: t.purpose, driver: t.driver,
       projectId: t.project_id, project: t.project, billable: t.billable, ratePerKm: t.rate === null ? null : Number(t.rate), amount: Number(t.amount),
+      // On an invoice already; which one is for people who see invoices.
+      billed: t.invoice_id !== null, invoice: t.invoice_id && seesInvoices ? { id: t.invoice_id, number: t.invoice_number! } : null, clientId: t.client_id,
     })),
   };
 }
@@ -1189,6 +1193,8 @@ export async function assetAttention(sql: Sql, actor: Actor, today: string): Pro
       [actor.userId, actor.isOwner],
     );
     if (rows[0]!.n > 0) out.push({ kind: 'asset_disposals_waiting', tone: 'warning', count: rows[0]!.n });
+    const { rows: asked } = await sql.query<{ n: number }>(`select count(*)::int as n from asset_additions where status = 'pending' and (requested_by <> $1::uuid or $2::boolean)`, [actor.userId, actor.isOwner]);
+    if (asked[0]!.n > 0) out.push({ kind: 'asset_additions_waiting', tone: 'warning', count: asked[0]!.n });
   }
   // A month that has ended and not been run, for whoever may run it. Nothing is posted until they do.
   if (actor.can('assets', 'edit')) {

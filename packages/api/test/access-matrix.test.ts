@@ -218,6 +218,8 @@ describe('the access matrix', () => {
     // Sales: invoices, quotes, credit notes, sharing, repeating invoices.
     ['GET', '/invoices', 'invoices:view'], ['GET', '/invoices/summary', 'invoices:view'], ['GET', '/invoices/next-number', 'invoices:view'],
     ['GET', `/invoices/${X}`, 'invoices:view'], ['POST', '/invoices', 'invoices:create', {}],
+    // For the invoice editor (0063): where goods are, and a client's trips to bill, which also takes seeing the vehicles.
+    ['GET', `/invoices/goods?item=${X}`, 'invoices:create'], ['GET', `/invoices/trips-to-bill?client=${X}`, { all: ['invoices:create', 'assets:view'] }],
     ['POST', `/invoices/${X}/credit-notes`, 'invoices:edit', {}], ['GET', `/credit-notes/${X}`, 'invoices:view'],
     ['GET', '/quotes', 'invoices:view'], ['GET', `/quotes/${X}`, 'invoices:view'], ['POST', '/quotes', 'invoices:create', {}],
     ['POST', `/quotes/${X}/response`, 'invoices:edit', {}], ['POST', `/quotes/${X}/convert`, 'invoices:create', {}],
@@ -396,6 +398,9 @@ describe('the access matrix', () => {
     ['POST', '/assets/categories', 'assets:edit', {}], ['PUT', `/assets/categories/${X}`, 'assets:edit', {}],
     ['GET', `/assets/bill-lines/${X}/1`, { all: ['assets:create', 'bills:view'] }], ['POST', '/assets', { all: ['assets:create', 'bills:view'] }, {}],
     ['POST', '/assets/opening', (r) => r.isOwner, {}],
+    // With no bill (0063): asked for with assets:create, decided with assets:approve.
+    ['GET', '/assets/additions', 'assets:view'], ['POST', '/assets/additions', 'assets:create', {}],
+    ['POST', `/assets/additions/${X}/decision`, 'assets:approve', {}], ['POST', `/assets/additions/${X}/withdraw`, 'assets:create'],
     ['GET', '/assets/depreciation', 'assets:view'], ['POST', '/assets/depreciation/runs', 'assets:edit', {}],
     ['POST', `/assets/depreciation/runs/${X}/undo`, 'assets:edit', {}],
     ['GET', '/assets/tax', 'assets:view'], ['GET', '/assets/vehicles', 'assets:view'],
@@ -518,7 +523,7 @@ describe('the access matrix', () => {
     purchaseOrders: ['GET', '/purchase-orders'], newPurchaseOrder: ['POST', '/purchase-orders', {}], stock: ['GET', '/stock/items'],
     newStockItem: ['POST', '/stock/items', {}], stockReceive: ['GET', '/stock/receiving'], stockCounts: ['GET', '/stock/counts'],
     stockMovements: ['GET', '/stock/movements'], stockLocations: ['GET', '/stock/locations'],
-    assets: ['GET', '/assets'], newAsset: ['POST', '/assets', {}], equipment: ['GET', '/equipment'], vehicles: ['GET', '/assets/vehicles'],
+    assets: ['GET', '/assets'], newAsset: ['POST', '/assets/additions', {}], equipment: ['GET', '/equipment'], vehicles: ['GET', '/assets/vehicles'],
     depreciation: ['GET', '/assets/depreciation'], assetTax: ['GET', '/assets/tax'],
     helpDesk: ['GET', '/desk/requests'], newRequest: ['POST', '/desk/requests', {}],
     helpArticles: ['GET', '/desk/articles'], newArticle: ['POST', '/desk/articles', {}], savedReplies: ['GET', '/desk/canned'],
