@@ -76,6 +76,8 @@ export const PAGES = {
   settingsImport: { path: '/settings/import', perm: 'settings:edit' },
   settingsLetterhead: { path: '/settings/letterhead' },
   settingsPayments: { path: '/settings/payments' },
+  // Where the company holds its money. Seeing the accounts is a grant; adding and changing them is the company's owner alone.
+  settingsMoneyAccounts: { path: '/settings/money-accounts', perm: (can) => can('payments:view') || can('banking:view') },
   // The eTIMS connection is the company owner's alone (`roles:edit` is how the web knows the owner).
   settingsEtims: { path: '/settings/etims', perm: 'roles:edit' },
   // The mail server Axyon sends through, and the log of what it sent: the owner's alone too.
@@ -132,7 +134,7 @@ const REFUSED: Partial<Record<PageKey, [title: string, cannot: string]>> = {
   trialBalance: ['Trial balance', 'see reports'], monthEnd: ['Month-end close', 'see the month-end checklist'],
   journals: ['Journals', 'see journals'], newJournal: ['New journal', 'post journals'],
   settingsTeam: ['People', 'see who is on the team'], settingsRoles: ['Roles', 'change what each role can do'], settingsLimits: ['Approval limits', 'see approval limits'],
-  settingsImport: ['Bring in data', 'bring in data'], settingsEtims: ['eTIMS (KRA)', 'connect eTIMS'], settingsEmail: ['Email', 'set up the company’s email'], settingsDesk: ['Help desk', 'set up the help desk'],
+  settingsImport: ['Bring in data', 'bring in data'], settingsEtims: ['eTIMS (KRA)', 'connect eTIMS'], settingsMoneyAccounts: ['Money accounts', 'see the company’s money accounts'], settingsEmail: ['Email', 'set up the company’s email'], settingsDesk: ['Help desk', 'set up the help desk'],
   assets: ['Assets', 'see the asset register'], newAsset: ['New asset', 'add assets'], equipment: ['Small items', 'see small items'], vehicles: ['Vehicles', 'see vehicles'],
   depreciation: ['Depreciation', 'see depreciation'], assetTax: ['Tax view', 'see the asset register'],
 };
