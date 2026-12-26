@@ -815,7 +815,7 @@ describe('the restore role (deploy/postgres/restore-role.sql)', () => {
     const pg = await freshDatabase();
     await as(pg, 'axyon_owner', () => applyMigrations(asClient(pg), { log: quiet }));
     await pg.exec(restoreRole);
-    expect(await as(pg, 'axyon_api', () => databaseRoleProblems({ query: (t, p) => pg.query(t, p) as never }))).toEqual([]);
+    expect(await as(pg, 'axyon_api', () => databaseRoleProblems({ query: (t, p) => pg.query(t, p) as never }, { ...loginOf('people'), roles: API_ROLES }))).toEqual([]);
     await pg.close();
   });
 });
