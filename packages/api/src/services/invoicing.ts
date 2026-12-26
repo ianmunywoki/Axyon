@@ -74,6 +74,8 @@ export interface ReceiptInput {
   sameTransfer?: boolean;
   /** Another of the company's bank accounts holds a payment with this reference, and the person says this is a different one. */
   sameReference?: boolean;
+  /** A bank statement shows a payment of this amount near this day already, and the person says this is another one. */
+  anotherPayment?: boolean;
   /**
    * Which of the company's money accounts it arrived in, when there is more than one for this way of
    * paying (a second bank account). Left out: the standard one. It must be the company's own, live,
@@ -428,7 +430,7 @@ async function alreadyHeld(sql: Sql, reference: string, first: HeldRef): Promise
   const typed = first.origin === 'hand' || first.origin === 'paste';
   const where = h.receipt ? `: receipt ${h.receipt}, against ${h.invoice}` : first.state === 'confirmed' ? ', and is kept as the client’s credit' : '';
   return new ApiError(409, 'DUPLICATE_PAYMENT',
-    `Nothing was recorded. Payment ${reference} was already ${typed ? 'recorded' : 'received online'}, through ${METHOD[h.kind] ?? h.kind} on ${day(first.arrivedOn)}${where}. One code is one payment, whatever way it is typed.`,
+    `Nothing was recorded. Payment ${reference} ${typed ? 'was already recorded' : first.origin === 'statement' ? 'is already on your bank statement' : 'was already received online'}, through ${METHOD[h.kind] ?? h.kind} on ${day(first.arrivedOn)}${where}. One code is one payment, whatever way it is typed.`,
     { otherMethod: true, arrivalId: first.arrivalId, ...(h.receipt_id ? { receiptId: h.receipt_id, invoice: { id: h.invoice_id, number: h.invoice }, date: first.arrivedOn } : {}) });
 }
 
@@ -446,6 +448,16 @@ async function inAnotherBank(sql: Sql, scope: string, reference: string): Promis
       where f.reference = $2 and f.scope like 'bank:%' and f.scope <> $1 and f.released_at is null order by f.added_at, f.id limit 1`, [scope, reference]);
   const r = rows[0];
   return r ? { id: r.id, amount: Number(r.amount), date: r.date, account: r.account, client: r.client, receipt: r.receipt, receiptId: r.receipt_id } : null;
+}
+
+/** A payment from this account's statement for the same money, near this day, that stands or waits (0068 refuses the second one too). */
+async function onStatement(sql: Sql, accountId: string, date: string, amount: number): Promise<{ id: string; amount: number; date: string; waits: boolean; receipt: string | null; receiptId: string | null } | null> {
+  const { rows } = await sql.query<{ id: string; date: string; state: string; receipt: string | null; receipt_id: string | null }>(
+    `select a.id, a.arrived_on::text as date, a.state, r.number as receipt, r.id as receipt_id from arrivals a
+       left join lateral (select x.id, x.number from receipts x where x.arrival_id = a.id and x.reversed_at is null order by x.created_at, x.id limit 1) r on true
+      where a.id = statement_payment_like($1::uuid, $2::date, $3::bigint, app_company_id())`, [accountId, date, amount]);
+  const r = rows[0];
+  return r ? { id: r.id, amount, date: r.date, waits: r.state === 'to_confirm' || r.state === 'awaiting_approval', receipt: r.receipt, receiptId: r.receipt_id } : null;
 }
 
 /**
@@ -476,6 +488,7 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   }
   if (input.sameTransfer !== undefined && typeof input.sameTransfer !== 'boolean') throw badRequest('INVALID_FIELD', 'sameTransfer must be true or false');
   if (input.sameReference !== undefined && typeof input.sameReference !== 'boolean') throw badRequest('INVALID_FIELD', 'sameReference must be true or false');
+  if (input.anotherPayment !== undefined && typeof input.anotherPayment !== 'boolean') throw badRequest('INVALID_FIELD', 'anotherPayment must be true or false');
   if (input.moneyAccountId !== undefined && input.moneyAccountId !== null && !isUuid(input.moneyAccountId)) {
     throw badRequest('INVALID_MONEY_ACCOUNT', 'That is not one of your money accounts.');
   }
@@ -596,6 +609,15 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
       { amount: twin.amount, date: twin.date, ...(sees ? { client: twin.client, receiptId: twin.receiptId } : {}) });
   }
 
+  // The same money can have come in from a bank statement first (0068). With what the transfer paid already.
+  const shown = await onStatement(sql, account.id, date, amount + (held?.amount ?? 0));
+  if (shown && input.anotherPayment !== true) {
+    const sees = actor.can('payments', 'view');
+    throw new ApiError(409, 'ON_STATEMENT',
+      `Nothing was recorded yet. Your statement for ${account.name} already shows ${kes(shown.amount)} on ${day(shown.date)}, ${shown.waits ? 'waiting to be confirmed under Payments to check. If it is this payment, record it from there.' : `and it is in the books${shown.receipt ? `, as receipt ${shown.receipt}` : ''}.`} If this is a different payment, say so and it is recorded.`,
+      { amount: shown.amount, date: shown.date, waits: shown.waits, ...(sees && shown.receiptId ? { receiptId: shown.receiptId } : {}) });
+  }
+
   const match = matchReceipt(amount, invoice, { outstanding });
   const over = match.kind === 'overpayment';
   if (over && (input.rest !== 'client_credit' || held)) {
@@ -616,12 +638,12 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
     if (held) {
       // The same transfer paying a further invoice: one arrival, grown by this part, with a receipt for each invoice.
       arrivalId = held.arrivalId;
-      await sql.query(`update arrivals set amount_minor = amount_minor + $2::bigint, updated_at = $3::timestamptz where id = $1::uuid`, [arrivalId, amount, deps.now().toISOString()]);
+      await sql.query(`update arrivals set amount_minor = amount_minor + $2::bigint, updated_at = $3::timestamptz, another_payment = another_payment or $4::boolean where id = $1::uuid`, [arrivalId, amount, deps.now().toISOString(), !!shown]);
       await addEvidence(sql, actor.companyId, arrivalId, 'typed', actor.userId, deps.now().toISOString());
     } else {
       arrivalId = await createArrival(sql, deps, {
         companyId: actor.companyId, moneyAccountId: account.id, amount, arrivedOn: date, origin: 'hand', clientId: row.client_id, person: actor.userId, requestKey,
-        refs: [{ scope, reference: cleaned, kind: 'typed' }], evidence: { kind: 'typed' },
+        refs: [{ scope, reference: cleaned, kind: 'typed' }], evidence: { kind: 'typed' }, anotherPayment: !!shown,
       });
     }
     const entryId = await postEntry(sql, deps, ledger, actor, receiptEntry(
@@ -653,7 +675,8 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
     { invoice: row.number, client: row.client, amount: paid, channel: input.channel, match: kind, reference, number, arrival: arrivalId,
       ...(account.standard ? {} : { moneyAccount: account.id }), ...(same[0] ? { sameTransferAs: same.map((r) => r.number) } : {}),
       // The person was shown the other payment, and said that this is a different one.
-      ...(twin ? { differentPaymentConfirmed: { sameReferenceAs: twin.id, amount: twin.amount, date: twin.date } } : {}) },
+      ...(twin ? { differentPaymentConfirmed: { sameReferenceAs: twin.id, amount: twin.amount, date: twin.date } } : {}),
+      ...(shown ? { anotherThanOnStatement: { arrival: shown.id, amount: shown.amount, date: shown.date } } : {}) },
     'payment.received');
   const review = online[0]?.review;
   if (review) {

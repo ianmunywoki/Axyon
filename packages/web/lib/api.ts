@@ -183,7 +183,7 @@ export interface ToConfirm {
   count: number;
   amount: number;
   truncated: boolean;
-  items: (WaitingPayment & { actions: InboxAction[]; /** No client's payment link behind it. */ open: boolean; /** Two amounts with one reference: this person, the owner, may say which stands. */ ownerSays: boolean; couldBe: { arrivalId: string; date: string; receipt: { id: string; number: string | null } | null }[] })[];
+  items: (WaitingPayment & { actions: InboxAction[]; /** No client's payment link behind it. */ open: boolean; /** The opening balances hold it already: it is only set aside. */ beforeOpening: boolean; /** Two amounts with one reference: this person, the owner, may say which stands. */ ownerSays: boolean; couldBe: { arrivalId: string; date: string; receipt: { id: string; number: string | null } | null }[] })[];
   /** Held with no amount in shillings, or before Axyon could give it a place. */
   held: { attemptId: string; provider: 'mpesa' | 'paystack'; reference: string; asked: number; currency: string | null; at: string; reasons: ('test_payment' | 'provider_says_not_paid')[]; invoice: { id: string; number: string }; client: string }[];
   /** Set aside as never paid, and confirmed by the provider since. */
@@ -212,7 +212,7 @@ export interface DecidedPayments {
   items: {
     id: string; amount: number; date: string; account: { kind: Channel; name: string }; by: string; mine: boolean; at: string; words: string | null; paidOut: boolean;
     became?: string | null;
-    reason?: 'duplicate_of' | 'test_payment' | 'provider_says_not_paid' | 'before_opening_date';
+    reason?: 'duplicate_of' | 'test_payment' | 'provider_says_not_paid' | 'before_opening_date' | 'statement_withdrawn' | 'matched_elsewhere';
     sameAs?: { arrivalId: string; receipt: { id: string; number: string | null } | null } | null;
     canReopen?: boolean;
     ask: { id: string; outcome: 'other' | 'transfer' | 'bank_charge'; reasonWords: string | null; account: { code: string; name: string } | null; invoice: string | null; charge: number | null } | null;

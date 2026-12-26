@@ -871,6 +871,10 @@ Keep a record: what happened, when, what was done, by whom.
 
 ---
 
+## Bank statements: before anybody confirms from them
+
+After the upgrade that brings bank matching, Axyon looks over the statements that are already in, once, and money in that the books don't seem to hold waits under Payments to check. Have somebody match the old lines first (Statements, then See lines). Money recorded in another shape, such as one deposit typed as two receipts, is not recognised by its amount and would otherwise be recorded twice.
+
 ## Payments go-live
 
 Online payments (Paystack, M-Pesa) need, before real money goes through:

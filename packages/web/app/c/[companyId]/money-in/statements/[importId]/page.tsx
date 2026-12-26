@@ -32,6 +32,12 @@ const COLUMNS: Record<'date' | 'details' | 'out' | 'in' | 'balance', Column<Line
   in: { value: (l) => (l.amount > 0 ? l.amount : null), first: 'desc' },
   balance: { value: (l) => l.balance, first: 'desc' },
 };
+/** Why a statement can't be withdrawn yet. */
+const HOLDS: Record<NonNullable<StatementDetail['held']>, string> = {
+  matched: 'Some of these lines are matched, so this statement can’t be withdrawn. Unmatch those first, under their account’s lines.',
+  decided: 'Some of these lines are payments somebody has decided, so this statement can’t be withdrawn. Undo those first, in Money in.',
+  owner: 'Somebody decided one of these payments before, and it was undone, so only the owner can withdraw this statement.',
+};
 /** Rows drawn at first: a year's statement can have thousands. */
 const FIRST = 200;
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' });
@@ -119,7 +125,7 @@ function Statement() {
           {again > 0 && ` ${plural(again, 'line')} ${again === 1 ? 'was' : 'were'} already on an earlier statement and ${again === 1 ? 'is' : 'are'} counted once.`}
           {s.leftOut > 0 && ` ${plural(s.leftOut, 'row')} that ${s.leftOut === 1 ? 'is' : 'are'} not a payment, like a total, ${s.leftOut === 1 ? 'was' : 'were'} left out.`}
         </p>
-        {data.held && <p className="small muted">Some of these lines are already matched, so this statement can’t be withdrawn.</p>}
+        {data.held && !s.withdrawn && <p className="small muted">{HOLDS[data.held]}</p>}
       </section>
 
       <section className="stack" style={{ gap: 12 }} aria-labelledby="lines-h">
@@ -150,6 +156,7 @@ function Statement() {
                       {l.description || <span className="muted">No details</span>}
                       {(l.bankId || l.reference || l.payer) && <span className="small muted" style={{ display: 'block' }}>{[l.bankId, l.reference, l.payer].filter(Boolean).join(' · ')}</span>}
                       {l.again && <span className="small muted" style={{ display: 'block' }}>Also on an earlier statement</span>}
+                      {l.state === 'matched' && <span className="small muted" style={{ display: 'block' }}>{l.explained ? 'In your books' : 'Waiting to be confirmed'}</span>}
                     </td>
                     <td className="num"><span className="figure">{l.amount < 0 ? amt(-l.amount) : ''}</span></td>
                     <td className="num"><span className="figure">{l.amount > 0 ? amt(l.amount) : ''}</span></td>
@@ -169,7 +176,7 @@ function Statement() {
           </div>
         )}
         {!all && sorted.length > FIRST && <div><button className="btn" onClick={() => setAll(true)}>Show all {sorted.length.toLocaleString('en-KE')} lines</button></div>}
-        <p className="small muted"><Link href={base}>All statements</Link></p>
+        <p className="small muted"><Link href={`${base}/match/${account.id}`}>Match these lines to your books</Link> · <Link href={base}>All statements</Link></p>
       </section>
 
       {asking && (
@@ -179,7 +186,7 @@ function Statement() {
           confirm="Withdraw it"
           body={
             <span className="stack" style={{ gap: 10 }}>
-              <span>Its lines stop counting, except any that another statement shows too. It stays on record with your reason, and the right file can then be imported. This can’t be undone.</span>
+              <span>Its lines stop counting, except any that another statement shows too, and payments they made that nobody has confirmed go with them. It stays on record with your reason, and the right file can then be imported. This can’t be undone.</span>
               <label className="field">
                 <span className="label">Why</span>
                 <input className="input" minLength={5} maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="This was the other account’s file" />

@@ -8,7 +8,9 @@ import { ApiError, badRequest, conflict, notFound, tooMany, unprocessable } from
 import { audit, lockCompany } from './books.js';
 import { accountIsUsd } from './fx.js';
 import type { MoneyKind } from './money-accounts.js';
+import { letGoOfImport } from './matches.js';
 import { assertCan, type Actor } from './permissions.js';
+import { letGo } from './statement-payments.js';
 import { isUuid, kenyaDate } from './validate.js';
 
 // Statement import (Gate 2 design, 5.3 to 5.5; migration 0044a). The browser reads a CSV file and
@@ -477,11 +479,14 @@ export async function listStatements(sql: Sql, deps: Deps, actor: Actor) {
          join statement_imports i on i.id = s.import_id and i.status = 'live' order by s.line_id, i.imported_at, i.id) x group by 1`);
   const extra = new Map(taken.map((t) => [t.id, t.n]));
   const imports = rows.map((r) => ({ ...importView(r), own: r.status === 'live' ? r.added + (extra.get(r.id) ?? 0) : 0 }));
+  // Lines nothing in the books answers for yet (matching: services/matches.ts).
+  const { rows: open } = await sql.query<{ id: string; n: number }>(`select money_account_id as id, count(*)::int as n from statement_lines where state = 'open' group by 1`);
+  const toExplain = new Map(open.map((o) => [o.id, o.n]));
   const out = [];
   for (const a of accounts) {
     const held = await liveImports(sql, a.id);
     if (a.archived && !imports.some((i) => i.accountId === a.id)) continue;
-    out.push({ id: a.id, kind: a.kind, name: a.name, lastFour: a.last_four, archived: a.archived, mapped: a.mapped, hasBalance: held.length > 0 && held[0]!.opening !== null, coverage: coverageOf(held, shares) });
+    out.push({ id: a.id, kind: a.kind, name: a.name, lastFour: a.last_four, archived: a.archived, mapped: a.mapped, hasBalance: held.length > 0 && held[0]!.opening !== null, coverage: coverageOf(held, shares), toExplain: toExplain.get(a.id) ?? 0 });
   }
   return { asOf: kenyaDate(deps.now()), accounts: out, imports, total: total[0]!.n, canImport: actor.can('banking', 'create'), canMap: actor.can('banking', 'edit') };
 }
@@ -497,13 +502,15 @@ async function readImport(sql: Sql, actor: Actor, importId: string, withLines: b
   const row = (await sql.query<ImportRow>(`select ${IMPORT_COLUMNS} from ${IMPORT_FROM} where i.id = $1::uuid`, [importId])).rows[0];
   if (!row) throw notFound('That statement');
   const account = await accountFor(sql, row.account);
-  const held = (await sql.query<{ held: string | null }>(`select statement_import_held($1::uuid) as held`, [importId])).rows[0]!.held;
+  // What stops it from being withdrawn. A payment decided once and undone since takes the owner, and stops nobody else's other work.
+  const stops = (await sql.query<{ held: string | null }>(`select statement_withdrawal($1::uuid) as held`, [importId])).rows[0]!.held;
+  const held = stops === 'owner' && actor.isOwner ? null : stops;
   const { rows: lines } = withLines ? await sql.query<{
     id: string; position: number; row_no: number; date: string; value_date: string | null; time: string | null; amount: string; balance: string | null; description: string; reference: string | null;
-    bank_id: string | null; payer: string | null; again: boolean; state: string;
+    bank_id: string | null; payer: string | null; again: boolean; state: string; explained: boolean;
   }>(
     `select l.id, m.position, m.row_no, l.line_date::text as date, l.value_date::text as value_date, l.line_time::text as time, l.amount_minor::text as amount, l.balance_minor::text as balance,
-            l.description, l.reference, l.bank_id, l.payer_text as payer, m.again, l.state
+            l.description, l.reference, l.bank_id, l.payer_text as payer, m.again, l.state, l.state = 'matched' and statement_line_explained(l.id) as explained
        from (select id as line_id, position, row_no, false as again from statement_lines where import_id = $1::uuid
              union all select line_id, position, row_no, true from statement_line_seen where import_id = $1::uuid) m
        join statement_lines l on l.id = m.line_id order by m.position`, [importId]) : { rows: [] };
@@ -512,14 +519,14 @@ async function readImport(sql: Sql, actor: Actor, importId: string, withLines: b
     account: { id: account.id, name: account.name, kind: account.kind, lastFour: account.lastFour },
     lines: lines.map((l) => ({
       id: l.id, position: l.position, row: l.row_no, date: l.date, valueDate: l.value_date, time: l.time, amount: Number(l.amount), balance: l.balance === null ? null : Number(l.balance),
-      description: l.description, reference: l.reference, bankId: l.bank_id, payer: l.payer, again: l.again, state: l.state,
+      description: l.description, reference: l.reference, bankId: l.bank_id, payer: l.payer, again: l.again, state: l.state, explained: l.explained,
     })),
     held, canWithdraw: actor.can('banking', 'edit') && row.status === 'live' && held === null,
   };
 }
 
 /** Take a whole import back, with the reason. Its lines go with it, except those another statement still holds. */
-export async function withdrawStatement(sql: Sql, actor: Actor, importId: string, body: Record<string, unknown>) {
+export async function withdrawStatement(sql: Sql, deps: Deps, actor: Actor, importId: string, body: Record<string, unknown>) {
   assertCan(actor, 'banking', 'edit');
   assertCan(actor, 'statements', 'view');
   if (!isUuid(importId)) throw notFound('That statement');
@@ -528,11 +535,15 @@ export async function withdrawStatement(sql: Sql, actor: Actor, importId: string
   await lockCompany(sql, actor.companyId);
   const cur = await readImport(sql, actor, importId, false);
   if (cur.import.status === 'withdrawn') throw conflict('ALREADY_WITHDRAWN', 'This statement was already withdrawn.');
-  if (cur.held) throw conflict('IN_USE', 'Some of these lines are already matched, so the statement stays. Undo the matches first. Nothing was changed.');
+  if (cur.held === 'owner') throw new ApiError(403, 'OWNER_DECIDES', 'Somebody decided one of these payments before, and it was undone. Only the owner can withdraw this statement now.');
+  if (cur.held === 'decided') throw conflict('IN_USE', 'Some of these lines are payments that somebody has decided, so the statement stays. Undo those first, in Money in. Nothing was changed.');
+  if (cur.held) throw conflict('IN_USE', 'Some of these lines are already matched, so the statement stays. Unmatch them first. Nothing was changed.');
+  const going = await letGoOfImport(sql, importId);
   await sql.query(`update statement_imports set status = 'withdrawn', withdrawn_reason = $2 where id = $1::uuid`, [importId, reason]);
   const { rows } = await sql.query<{ gone: number; kept: number }>(
     `select count(*) filter (where l.state = 'withdrawn')::int as gone, count(*) filter (where l.state <> 'withdrawn')::int as kept from statement_lines l
       where l.import_id = $1::uuid or l.id in (select line_id from statement_line_seen where import_id = $1::uuid)`, [importId]);
-  await audit(sql, actor, 'statement.withdrawn', 'statement_import', importId, { moneyAccountId: cur.import.accountId, reason, linesWithdrawn: rows[0]!.gone, linesKept: rows[0]!.kept });
+  for (const arrival of going) await letGo(sql, deps, actor.userId, arrival, 'statement_withdrawn');
+  await audit(sql, actor, 'statement.withdrawn', 'statement_import', importId, { moneyAccountId: cur.import.accountId, reason, linesWithdrawn: rows[0]!.gone, linesKept: rows[0]!.kept, paymentsLetGo: going.length });
   return { import: (await readImport(sql, actor, importId, false)).import, withdrawn: rows[0]!.gone, kept: rows[0]!.kept };
 }

@@ -369,6 +369,9 @@ describe('the access matrix', () => {
     ['GET', '/statements', 'statements:view'], ['GET', `/statements/${X}`, 'statements:view'], ['POST', `/statements/${X}/withdraw`, { all: ['banking:edit', 'statements:view'] }, {}],
     ['GET', `/money-accounts/${X}/statement-profile`, 'statements:view'], ['PUT', `/money-accounts/${X}/statement-profile`, { all: ['banking:edit', 'statements:view'] }, {}],
     ['POST', `/money-accounts/${X}/statements/preview`, { all: ['banking:create', 'statements:view'] }, {}], ['POST', `/money-accounts/${X}/statements`, { all: ['banking:create', 'statements:view'] }, {}],
+    // Matching their lines (G2-12): seen with the statements; made, ended and said to be none of these by whoever keeps the bank side.
+    ['GET', `/money-accounts/${X}/matching`, 'statements:view'], ['GET', `/statement-lines/${X}/choices`, 'statements:view'],
+    ...(['/statement-matches/plan', '/statement-matches', `/statement-matches/${X}/end`, `/statement-lines/${X}/none-of-these`] as const).map((p): [string, string, ApiRule, unknown?] => ['POST', p, { all: ['banking:edit', 'statements:view'] }, {}]),
     // Paystack's payouts (Gate 2, G2-04): seen with money in; recorded by hand by whoever keeps the bank side, and approved or decided on by someone else; where they go is the owner's.
     ['GET', '/payouts', 'payments:view'], ['GET', '/payouts/glance', 'payments:view'], ['POST', '/payouts', { all: ['payouts:create', 'payments:view'] }, {}],
     ['POST', `/payouts/${X}/approval`, { all: ['banking:approve', 'payments:view'] }, {}], ['POST', `/payouts/${X}/decline`, { any: ['payouts:create', 'banking:approve'] }, {}],
