@@ -741,7 +741,7 @@ Write the result in the drill log (date, backup file, how long the restore took,
 docker compose -f deploy/docker-compose.yml down -v && cd .. && rm -rf axyon-drill
 ```
 
-A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault into the drill's `deploy/.env`, **set `AXYON_WORKER=off` there** (with the real key, the drill's copy could otherwise send the email that was waiting when the backup was taken), start the whole stack locally, and sign in as a test person, to prove the key and the data belong together. The owner's address and the domains must be the server's: the API checks them against the restored database's record of the deployment, and refuses to start if they differ.
+A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault into the drill's `deploy/.env`, **set `AXYON_WORKER=off` there** (with the real key, the drill's copy could otherwise send the email that was waiting when the backup was taken), start the whole stack locally, and sign in as a test person, to prove the key and the data belong together. The owner's address must be the server's: the API checks it against the restored database and refuses to start if it differs. Copy the domains from the server too: **nothing checks those**, and a wider list lets more addresses in.
 
 ### Disaster recovery (a new server)
 
@@ -761,7 +761,8 @@ A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault i
    (Copy `axyon-backup-signing.pub` from the vault too. `sudo` can't ask for a password here, since the data is using the connection, so give your user a temporary `NOPASSWD` rule for `/opt/axyon/deploy/restore.sh` and remove it afterwards.)
 3. Email that was waiting when the backup was taken may have gone out since. Axyon never sends a message past its life (15 minutes to 48 hours, by kind), so this matters for a backup less than two days old. If a company has email on, start with `AXYON_WORKER=off` in `deploy/.env`, have its owner look at Settings › Email and cancel what already went, then remove the setting and run `dc up -d` again.
    `dc up -d`: the migrate job finds everything already applied, and the API starts. Don't run the set-up command (step 12): the restored database already has its company and its record of the deployment, and the command would refuse anyway.
-4. Point DNS at the new server; check as in step 11; take a backup.
+4. **Take out again the files taken out since the backup.** A restore brings back each of them, with its name. If the old database can still be read, its record says which they were: on it, as the database administrator, `select company_id, name, how, removed_at from file_erasures where removed_at > '<time of the backup>' order by removed_at;`. Otherwise ask each company's owner. The people who took them out do it again, in the app.
+5. Point DNS at the new server; check as in step 11; take a backup.
 
 ---
 
@@ -911,6 +912,19 @@ Tick each item, with the date and who checked it.
 - [ ] Sign-up is closed: `https://axyon.radd.co.ke/v1/auth/options` answers `{"signUp":"closed"}`, and `POST /v1/signup` answers 404 from the edge (step 11).
 - [ ] **Online payments off** (Gate 1): `deploy/.env` has `AXYON_ONLINE_PAYMENTS=off`; the API log reads "Online payments: off"; `POST https://axyon.radd.co.ke/v1/webhooks/paystack/x` and `GET …/v1/public/documents/x/pay` answer 404; Settings › Online payments says they are switched off.
 - [ ] Ian ran the set-up command himself, at a terminal on the server, and created RADD's company (step 12); he signed in, set up two-step sign-in and stored his recovery codes offline. No agent or other person ran the command or has his credentials.
+
+**The database** (`docs/DECISIONS.md` says why each is here)
+- [ ] **Separate database logins for the API's roles and for the worker (L9).** Not built yet. Until it is, code that reached the API's login could act as any person or as the worker, whatever the database's own rules say.
+- [ ] If this database was in use before migration `0058`: client links that last longer than 180 days, and accounts added or renamed, have been listed and read by Ian ("Table guards", L2). A new database has none.
+- [ ] No money account posts to an account that doesn't hold money. As the administrator (`dc exec postgres psql -U postgres -d axyon`), this must list nothing; the migration `go_live_lows` warns with a count when there are any:
+  ```sql
+  select m.company_id, m.name, m.ledger_account, a.name as posts_to, a.type, a.statement_line from money_accounts m
+    left join accounts a on a.company_id = m.company_id and a.code = m.ledger_account
+   where a.code is null or a.type <> 'asset' or a.statement_line <> 'Cash and cash equivalents' or a.is_contra or not a.is_active;
+  ```
+  For each one: look at what was posted through it, correct it by journal with the accountant, then archive it.
+- [ ] No invitation is waiting at an address with a plus sign (Settings › People says "This link doesn't work"). Withdraw it and invite the person at their own address.
+- [ ] The list of Kenyan public holidays has been read by the accountant or a lawyer, and covers every year people may book leave in (`docs/DECISIONS.md`, "Go-live lows").
 
 **Data safety**
 - [ ] Nightly backup timer enabled; first backup taken and **signed**; `last-success` recent.
