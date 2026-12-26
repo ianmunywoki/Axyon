@@ -77,8 +77,14 @@ describe('upgrading to matching', () => {
       and relname in ('statement_matches', 'statement_match_lines', 'statement_match_moves', 'statement_passes', 'statement_lines', 'statement_imports', 'arrivals', 'arrival_evidence', 'journal_lines')`);
     expect(loose).toEqual([]);
 
-    // Today's code looks with the part after this one in place too (0069).
+    // Matches of every kind made before the part after this one (0069) stay as they were; today's code looks with it in place.
+    const heads = async () => (await pg.query(`select to_jsonb(h) as h from statement_matches h order by id`)).rows;
+    await pg.exec('set session_replication_role = replica');
+    for (const [door, by] of [['person', o.userId], ['arrived', null], ['arrived', o.userId]]) await pg.query(`insert into statement_matches (company_id, money_account_id, door, made_by, ended_by, ended_at, end_note) values ($1, $2, $3, $4, $5, now(), 'Over')`, [o.companyId, bank, door, by, o.userId]);
+    await pg.exec('set session_replication_role = origin');
+    const made = await heads();
     await run(pg, () => true);
+    expect(await heads()).toEqual(made);
     // The next look: the accounts that hold statements are due, and only what the books don't hold waits.
     expect((await lookOverAll(deps)).changed).toBe(1);
     const state = async (l: { line: string }) => (await pg.query<{ s: string }>(`select state as s from statement_lines where id = $1`, [l.line])).rows[0]!.s;

@@ -4208,3 +4208,63 @@ The fix check at `4018f35` cleared it for merge, with four new Lows. All are clo
 - The memory watch needs Node 22.16 or later (the container runs 26); without it, only the heap, the size and the time are limited.
 - A WebP logo doesn't print on a PDF (the name does). Bold or linked words inside a paragraph. Other scripts.
 - By plain SQL as the app's role, a person could store words that differ from their PDF. They could upload any PDF anyway; DOC-3's check above closes it for signing.
+
+## 2026-12-26 · G2-12 part B: bank matching, what Axyon links by itself
+
+The second of five parts. Migration `statement_links`. Axyon now matches a line to the books by itself in two cases, and says what it thinks of the lines it leaves.
+
+### What was built
+
+- **By the bank's own reference.** The bank's id for a line, or a bank account's reference column, is the reference of exactly one payment, bill payment or petty cash top-up on that account, for the same money.
+- **By a Paystack payout** that is in the books, whose net is the line's amount, when it is the only one it could be.
+- **"Matched for you"** on the account's page: each line with the bank's words and who paid, beside what it was matched to, so that a wrong one is seen. Unmatch works as for any other.
+- **What Axyon thinks of the rest**: "Looks like a bill payment of 3 Dec 2026: Siri Traders", or "Could be ...". What it is sure of is chosen already when the line is opened. Nothing is saved until a person says so.
+- **"Look again"**, for whoever may match.
+- **Home** says how many lines are still to explain once they are a week old, to whoever may match them.
+
+### The rules, held in the database as well
+
+- **The database proves each link for itself** (`statement_link_proven`), whatever the matching engine said. The engine has to be Certain too, so a link needs both.
+- **Never from the bank's words or who paid.** The function reads neither, and a test looks. A reference counts only when the bank wrote it as one word of 6 to 30 letters and digits, with a digit in it. Never a phone number, and never one of our own invoice numbers.
+- **M-Pesa's and Wise's reference columns are never proof**, because the payer types there. Their own transaction ids are.
+- **A bank uses references again**, so for a bank the payment is within 3 days of the line. More than one payment with the reference, whatever its amount, proves nothing. Nor do two lines with it for the same money.
+- **A payout**: from 1 day before the line to 9 days before it, one payout of that net in any state, one line of that amount, and nothing else in the books of that amount near.
+- **A pair somebody has unmatched is never made again.**
+- **Across the end of a locked month, or from before the opening balances**: left to a person.
+- **Nobody signed in can write a link as Axyon's**, and Axyon ends none, except that they end with their statement when it is withdrawn.
+
+### Decided while building
+
+- **Money in waits as a payment only when the engine sees nothing in it**: no entry, payout, transfer between our own accounts, or money going back, at any level. Part A asked about the same amount alone.
+- **Axyon's links don't hold a withdrawal up.** What they pointed at was in the books without them. A person's match still does.
+- **`statement_suggestions` is a cache.** It holds ids, levels and reason codes, and none of the bank's words. No act reads it, and it is written afresh at each look. Names are joined as the page is read, with the reader's own rights.
+- **No separate thread for the engine.** SPEED
+- **A look isn't asked for by every posting.** It comes after an import, a match or its end, "Look again", and every hour.
+
+### Functions written again
+
+Whole copies of part A's, each held to its original by a test: `guard_statement_match`, `guard_statement_match_side`, `assert_statement_match`, `statement_withdrawal`.
+
+### Tests
+
+New: `statement-links.test.ts` (41), one more race in `matches.race.test.ts`, and the matches made before the upgrade in `upgrade-matches.test.ts`. MUTANTS
+
+### For Ian to confirm
+
+- **Axyon matches these two by itself, with nobody asked** (AP-025 allowed the first). It moves no money, and each can be unmatched.
+- **Home speaks up after a week**, so that what was imported yesterday isn't a warning.
+
+### Not verified
+
+- **No real bank or M-Pesa file.** How each bank writes its reference is a guess, so how often Axyon links by itself is not known.
+- Refunds (0064) and payments of pay runs and claims are not linked by reference. A person matches those.
+
+### Still to do
+
+- "Match these 12" for lines Axyon is sure of: one click for all. Each takes three now.
+- When 0064 is in, a refund's reference can prove a link: one more line in `statement_link_proven`.
+- Parts C, D and E, as listed under part A.
+
+### Going back
+
+Revert the code and leave the migration. The old code shows Axyon's links nowhere, but their lines count as matched, and it can't withdraw their statement. To give the lines back, withdraw or unmatch before reverting.
