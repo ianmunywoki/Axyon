@@ -608,6 +608,28 @@ revoke axyon_rules from axyon_api;
 
 then start the older version, and from then on run only **its** `bootstrap.sql`: the newer one grants the role again. The database keeps 0065: for everyone in it every answer is the same, and older code doesn't read what it added. The role stays, with `usage` on the schema and nothing else. To remove it for good (only while 0066 is not in): `drop owned by axyon_rules; drop role axyon_rules;`.
 
+**Going back to a version from before refunds (the migration named `credit_refunds`).** The database keeps the migration, and nothing in the books changes. But the older version doesn't know refunds: one that was asked for or approved **goes on holding its client's credit, and no page shows it**. A payment whose credit is held that way can't be undone either; the older page tries, and gives an error without a reason. So deal with every open refund **first, while the newer version still runs**. List them, as the administrator:
+
+```bash
+dc exec -T postgres psql -U postgres -d axyon <<'SQL'
+select c.legal_name as company, k.name as client, to_char(r.amount_minor / 100.0, 'FM999,999,990.00') as kes, r.state, r.asked_at::date as asked, r.id
+  from refunds r join companies c on c.id = r.company_id join clients k on k.id = r.client_id and k.company_id = r.company_id
+ where r.state in ('asked', 'approved') order by company, asked;
+SQL
+```
+
+Then, in Axyon, in each company, settle each one:
+
+| It is | The money | Do this |
+| --- | --- | --- |
+| Asked | Hasn't been sent | Whoever asked withdraws it, or an approver declines it. The credit is free again |
+| Approved | Hasn't been sent | Whoever asked or approved withdraws it |
+| Approved | **Has been sent** | Record it as paid, with its date and reference. Withdrawing it would leave the credit there to be given a second time |
+
+If nobody knows whether the money went, look in the bank or M-Pesa statement before choosing. Go back only when the list is empty. **Never change these rows by SQL**: nothing would be posted, and the record would be wrong.
+
+If the older version is running already, put the newer one back, settle the list, then go back again. Credit used on an invoice after its payment stays right in the older version, but can't be taken back there.
+
 **The update that brings the VAT rule (the migration named `vat_unregistered`).** From then on a company whose Company details don't say "Registered for VAT" can't issue an invoice or a quote with VAT, its repeating invoices that charge VAT make no drafts, and VAT on its new bills stays in the cost. The box starts unticked, so a company that is registered but never ticked it stops invoicing with VAT that day. **Before the update**, list the companies this will touch, and have each one's owner answer in Settings › Company details and tax:
 
 ```bash

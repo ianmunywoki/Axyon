@@ -4211,3 +4211,5 @@ Nothing is wrong while it is off: the pay addresses and both webhooks answer 404
 - nobody ever decides to go live: a live key is enough.
 
 G2-03 closes these and brings the new list. Documents only: no code changed here.
+
+**Also here: going back from client credit and refunds** (part 1 of G2-08; its security review, M2). DEPLOY, "Updates and rollback", now says how to find open refunds and settle them first, because an older version holds their credit and shows them to nobody.
