@@ -3,7 +3,7 @@
 // an empty list means "nothing yet".
 
 export interface LinkedInvoice { id: string; number: string; issueDate: string; dueDate: string; status: string; gross: number; outstanding: number; overdue: boolean }
-export interface LinkedPayment { id: string; number: string | null; date: string; channel: string; amount: number; invoiceId: string; invoiceNumber: string }
+export interface LinkedPayment { id: string; number: string | null; date: string; channel: string; amount: number; /** None for money kept as the client's credit. */ invoiceId: string | null; invoiceNumber: string | null; /** Their credit used on the invoice: shown, and in no total. */ fromCredit?: boolean }
 export interface LinkedDeal { id: string; title: string; value: number; stage: string; probability: number; expectedClose: string | null; closedAt: string | null }
 
 export interface ClientConnections {

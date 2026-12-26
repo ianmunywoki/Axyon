@@ -417,10 +417,10 @@ function ProjectLinks({ c, companyId, projectName }: { c: ProjectConnections; co
         </LinkedCard>
       )}
       {c.payments && (
-        <LinkedCard id="pj-payments" title="Money in" summary={c.payments.count ? `${kesShort(c.payments.total)} received` : undefined} empty="Nothing received yet.">
+        <LinkedCard id="pj-payments" title="Money in" summary={c.payments.items.length ? `${kesShort(c.payments.total)} received` : undefined} empty="Nothing received yet.">
           {c.payments.items.slice(0, 5).map((x) => (
             <LinkedRow key={x.id} href={`${base}/money-in/${x.id}`} title={`${CHANNELS[x.channel as keyof typeof CHANNELS] ?? x.channel} · ${formatDate(x.date)}`}
-              meta={<>For <span className="mono">{x.invoiceNumber}</span></>} right={kesShort(x.amount)} />
+              meta={<>For <span className="mono">{x.invoiceNumber}</span>{x.fromCredit && ', not counted as received'}</>} right={kesShort(x.amount)} />
           ))}
         </LinkedCard>
       )}
