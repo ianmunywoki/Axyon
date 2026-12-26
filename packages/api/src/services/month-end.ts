@@ -2,6 +2,7 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, unprocessable } from '../errors.js';
 import { audit, lockCompany } from './books.js';
+import { creditsAgainstBooks } from './credits.js';
 import { foreignHeld } from './fx.js';
 import { assertCan, type Actor } from './permissions.js';
 import { lockPeriod, unlockPeriod } from './reports.js';
@@ -130,6 +131,8 @@ export async function monthEnd(sql: Sql, deps: Deps, actor: Actor, month: unknow
     today,
     closed,
     lockedThrough,
+    /** Clients' credit now: account 2025 against the credits themselves. Null for people who may not see payments. */
+    credit: await creditsAgainstBooks(sql, actor),
     monthOver: to < today,
     open,
     steps,

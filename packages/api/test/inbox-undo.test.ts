@@ -27,6 +27,7 @@ const undo = async (id: string, c: Client = co.c, reason = 'Put against the wron
 };
 const reopen = (id: string, c: Client = co.c) => c.post(`${co.base}/arrivals/${id}/reopen`, { reason: 'It was not that one' });
 const typeIn = (inv: string, o: Record<string, unknown>, c: Client = co.c) => c.post(`${co.base}/invoices/${inv}/receipts`, { date: '2026-12-08', channel: 'mpesa', requestKey: randomUUID(), ...o });
+const approvePayout = async (id: string) => { const r = await second.c.post(`${co.base}/payouts/${id}/approval`, { note: 'Seen on the statement' }); return r; };
 const inbox = async () => (await co.c.get(`${co.base}/arrivals/to-confirm`)).body;
 /** S5: what the ledger holds for clients, and for money nobody knows, is what the records say, after everything here. */
 async function agrees() {
@@ -240,6 +241,45 @@ describe('a payment Paystack has paid out', () => {
     expect((after['1100'] ?? 0) - (before['1100'] ?? 0)).toBe(58_000);
     await agrees();
     expect((await undo(arrival)).plan.body.error.code).toBe('RECORDED_BY_AXYON');
+  });
+
+  it('F8 (G2-08): parked before Paystack pays it out, it is paid out all the same, and identified after: nothing is left in 1025 or 2030', async () => {
+    const pay = async (n: number) => {
+      const inv = await invoice(co, 100_000);
+      const token = (await co.c.post(`${co.base}/documents/invoice/${inv.id}/link`)).body.token as string;
+      const anon = new Client(kit.app);
+      const ref = (await anon.post(`/v1/public/documents/${token}/pay/paystack`, { email: 'pay@client.co.ke' })).body.reference as string;
+      kit.fake.paystack.set(ref, { status: 'success', reference: ref, amount: 58_000, currency: 'KES', id: n, paidAt: new Date(kit.clock.ms).toISOString(), channel: 'mobile_money', fees: 870, domain: 'live' });
+      await anon.post(`/v1/public/documents/${token}/pay/paystack/verify`, { reference: ref });
+      await kit.flush();
+      const arrival = (await inbox()).items.find((i: { asked: { invoice: { id: string } } | null }) => i.asked?.invoice.id === inv.id).id as string;
+      expect((await confirm(acc.c, co.base, arrival, { outcome: 'park', words: 'Nobody knows what this was for' })).done.status).toBe(201);
+      expect(await state(arrival)).toBe('parked');
+      return { inv, ref, arrival };
+    };
+    const start = await books();
+    const moved = async () => { const b = await books(); return ['1025', '2030', '1010', '6320'].map((c) => (b[c] ?? 0) - (start[c] ?? 0)); };
+    const first = await pay(777_002);
+    expect(await moved()).toEqual([58_000, -58_000, 0, 0]);
+    // What Paystack holds counts it: its money is there.
+    expect(((await co.c.get(`${co.base}/payouts`)).body.holding.items as { id: string }[]).map((x) => x.id)).toContain(first.arrival);
+    kit.fake.payouts.unshift({ id: '88002', domain: 'live', status: 'success', currency: 'KES', processed: 58_000, fees: 870, amount: 57_130, effective: 57_130, deductions: 0, date: new Date(kit.clock.ms).toISOString() });
+    kit.fake.inside.set('88002', [{ id: '777002', reference: first.ref, status: 'success', currency: 'KES', amount: 58_000, fees: 870 }]);
+    expect(await syncPayouts(kit.deps, co.companyId)).toMatchObject({ errors: 0 });
+    expect(await one(`select state, held_reason from provider_settlements where provider_id = '88002'`)).toEqual({ state: 'booked', held_reason: null });
+    expect(await moved()).toEqual([0, -58_000, 57_130, 870]);
+    // The same by hand, asked for and approved, once Paystack's fee is known.
+    const second = await pay(777_003);
+    await kit.pg.query(`insert into paystack_figures (attempt_id, company_id, provider_id, amount_minor, fee_minor) select attempt_id, company_id, '777003', 58000, 870 from arrivals where id = $1 on conflict (attempt_id) do nothing`, [second.arrival]);
+    const bank = (await one<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'bank'`, [co.companyId])).id;
+    const made = await co.c.post(`${co.base}/payouts`, { date: '2026-12-10', moneyAccountId: bank, amount: 57_130, payments: [second.arrival], reference: 'HPARKED01', requestKey: randomUUID() });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    expect((await approvePayout(made.body.id)).status).toBe(200);
+    expect(await moved()).toEqual([0, -116_000, 114_260, 1_740]);
+    // Then somebody knows what they were for.
+    for (const p of [first, second]) expect((await confirm(acc.c, co.base, p.arrival, { outcome: 'invoices', invoiceIds: [p.inv.id] })).done.status).toBe(201);
+    expect(await moved()).toEqual([0, 0, 114_260, 1_740]);
+    await agrees();
   });
 });
 

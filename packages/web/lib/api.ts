@@ -122,6 +122,9 @@ export interface Receipt {
   withheldIncomeTax: number;
   withheldVat: number;
   match: string;
+  /** The client's credit used on the invoice: no money came in. `canTakeBack`: used after it was made, and this person may take it back. */
+  fromCredit?: boolean;
+  canTakeBack?: boolean;
   reversed: { at: string; reason: string | null } | null;
 }
 
@@ -154,6 +157,8 @@ export interface ReceivedList {
   truncated: boolean;
   /** What came in over the last 30 days, over every payment. */
   last30: number;
+  /** Paid back to clients, never taken off what was received: over the last 30 days, and each refund, newest first. */
+  givenBack: { last30: number; total: number; items: { id: string; date: string; amount: number; reference: string; client: string; clientId: string; account: string }[] };
   asOf: string;
   /** The same 30 days (from..to, both counted) by day and method, over every payment, reversed ones left out. */
   arrivals: { from: string; to: string; byDay: { date: string; channel: ReceivedItem['channel']; amount: number; count: number }[] };
@@ -257,9 +262,44 @@ export interface ReceiptDetail {
   canReverse: boolean;
   /** The payment to undo whole, when this can't be reversed by itself. */
   undo: string | null;
+  /** The client's credit, used after it was made: it goes back by itself. */
+  takeBack: boolean;
   /** Paid through Paystack: its fee on the whole payment (null when it isn't known), and when and where it paid the rest out. */
   paystack: { fee: number | null; paidOutOn: string | null; paidOutTo: string | null } | null;
 }
+
+/** A client's credit being paid back by hand (services/credits.ts). `can`: what this person may do about it now. */
+export interface Refund {
+  id: string;
+  state: 'asked' | 'approved' | 'paid' | 'reversed' | 'declined' | 'withdrawn';
+  amount: number;
+  reason: string;
+  client: { id: string; name: string };
+  creditDate: string;
+  account: { id: string; name: string; kind: Channel };
+  asked: { by: string; mine: boolean; at: string };
+  approved: { by: string; at: string; note: string | null; alone: boolean } | null;
+  ended: { by: string; at: string; note: string | null } | null;
+  paid: { by: string; on: string; reference: string; entryId: string } | null;
+  reversed: { by: string; at: string; reason: string } | null;
+  lapsed: boolean;
+  earliest: string | null;
+  can: { approve: boolean; alone: boolean; decline: boolean; withdraw: boolean; pay: boolean; takeBack: boolean };
+}
+
+/** A client's credit: what is left of each payment kept as credit, and where the rest went. */
+export interface ClientCredit {
+  client: { id: string; name: string };
+  left: number;
+  credits: { id: string; amount: number; left: number; date: string; channel: Channel; reference: string | null; invoice: string | null; arrivalId: string; refundable: boolean }[];
+  uses: { receiptId: string; amount: number; date: string; by: string | null; invoice: { id: string; number: string }; reversed: { at: string; reason: string | null } | null; canTakeBack: boolean }[];
+  refunds: Refund[];
+  accounts: { id: string; kind: Channel; name: string }[];
+  canUse: boolean;
+}
+
+/** What using credit on an invoice would do, and the stamp of it. */
+export interface CreditUsePlan { invoice: { id: string; number: string }; amount: number; owed: number; available: number; leaves: number; date: string; from: { date: string; amount: number }[]; lines: string[]; stamp: string }
 
 export type HeldReason = 'hand_differs' | 'changed_since' | 'unknown_charge' | 'charge_waiting' | 'charge_differs' | 'charge_settled' | 'deduction' | 'figures' | 'currency' | 'too_many' | 'no_payout_account' | 'not_posted';
 
@@ -418,6 +458,8 @@ export interface InvoiceDetail {
   /** Brought in from the company's earlier records (Settings › Bring in data), not issued in Axyon. */
   imported?: boolean;
   receipts?: Receipt[];
+  /** What the client has in credit, while the invoice owes something and this person may use it. */
+  credit?: { available: number } | null;
   /** eTIMS: where the invoice stands with KRA, or the number recorded from KRA's portal. */
   etims?: import('./etims').EtimsOnDocument;
 }
@@ -453,7 +495,7 @@ export interface ClientSummary extends Client {
 export interface ClientDetail {
   client: Client;
   invoices: { id: string; number: string; issueDate: string; dueDate: string; status: string; gross: number; outstanding: number; overdue: boolean }[];
-  payments?: { id: string; invoiceId: string; invoiceNumber: string; date: string; channel: string; reference: string | null; amount: number; withheldIncomeTax: number; withheldVat: number }[];
+  payments?: { /** Their credit used on the invoice: no money came in. */ fromCredit?: boolean; id: string; invoiceId: string; invoiceNumber: string; date: string; channel: string; reference: string | null; amount: number; withheldIncomeTax: number; withheldVat: number }[];
   totals: { invoiced: number; received?: number; withheld?: number; owed: number; overdue: number };
 }
 
@@ -662,7 +704,7 @@ export interface Attention {
     | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
     | 'asset_renewals' | 'asset_disposals_waiting' | 'asset_additions_waiting' | 'depreciation_ready' | 'requests_late'
     | 'settlement_held' | 'payment_disputed' | 'payouts_to_approve' | 'payout_unseen'
-    | 'money_in_waiting_approval' | 'money_parked';
+    | 'money_in_waiting_approval' | 'money_parked' | 'refunds_to_approve' | 'refunds_to_pay' | 'refund_taken_back';
   tone: 'critical' | 'warning';
   count?: number;
   overdue?: number;
@@ -1159,4 +1201,6 @@ export interface MonthEnd {
   canTick: boolean;
   canClose: boolean;
   canReopen: boolean;
+  /** Clients' credit now: account 2025 against the credits themselves. Null when this person may not see payments. */
+  credit: { books: number; credits: number; agree: boolean; clients: string[] } | null;
 }

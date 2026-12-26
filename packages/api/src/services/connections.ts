@@ -2,6 +2,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { conflict, notFound } from '../errors.js';
 import { audit } from './books.js';
+import { RECEIVED, receivedBetween } from './money-in.js';
 import { assertCan, type Actor } from './permissions.js';
 import { createProject, type ProjectInput } from './projects.js';
 import { isUuid, kenyaDate } from './validate.js';
@@ -27,9 +28,11 @@ const invoiceItem = (today: string) => (r: InvoiceRow) => {
   };
 };
 
-type PaymentRow = { id: string; number: string | null; receipt_date: string; channel: string; amount_minor: string; invoice_id: string; invoice_number: string };
+type PaymentRow = { id: string; number: string | null; receipt_date: string; channel: string; amount_minor: string; invoice_id: string | null; invoice_number: string | null };
 const paymentItem = (r: PaymentRow) => ({
   id: r.id, number: r.number, date: r.receipt_date, channel: r.channel, amount: Number(r.amount_minor), invoiceId: r.invoice_id, invoiceNumber: r.invoice_number,
+  // The client's credit used on the invoice: no money came in, so no count or total has it.
+  ...(r.channel === 'credit' ? { fromCredit: true } : {}),
 });
 const PAYMENT_COLUMNS = `r.id, r.number, r.receipt_date::text as receipt_date, r.channel, r.amount_minor::text as amount_minor, r.invoice_id, i.number as invoice_number`;
 
@@ -148,17 +151,15 @@ export async function clientConnections(sql: Sql, deps: Deps, actor: Actor, clie
     };
   }
 
-  // Payments need both, as on the client page itself: what was paid, and against which invoice.
+  // Payments need both, as on the client page itself: what was paid, and against which invoice. Money kept as credit has none.
   if (actor.can('invoices', 'view') && actor.can('payments', 'view')) {
     const { rows } = await sql.query<PaymentRow>(
-      `select ${PAYMENT_COLUMNS} from receipts r join invoices i on i.id = r.invoice_id
-        where i.client_id = $1::uuid and r.reversed_at is null order by r.receipt_date desc, r.created_at desc limit $2::int`,
+      `${RECEIVED} select ${PAYMENT_COLUMNS} from received r left join invoices i on i.id = r.invoice_id
+        where coalesce(i.client_id, r.client_id) = $1::uuid and r.reversed_at is null order by r.receipt_date desc, r.created_at desc limit $2::int`,
       [clientId, SHORT_LIST],
     );
-    const total = await count(sql,
-      `select count(*)::int as n, coalesce(sum(r.amount_minor), 0)::text as v from receipts r join invoices i on i.id = r.invoice_id where i.client_id = $1::uuid and r.reversed_at is null`,
-      [clientId]);
-    out.payments = { count: total.n, total: total.v, items: rows.map(paymentItem) };
+    const total = await receivedBetween(sql, { clientId });
+    out.payments = { count: total.count, total: total.amount, items: rows.map(paymentItem) };
   }
 
   return out;
@@ -238,7 +239,8 @@ export async function projectConnections(sql: Sql, deps: Deps, actor: Actor, pro
           )
         : { rows: [] as PaymentRow[] };
       const list = pay.map(paymentItem);
-      out.payments = { count: list.length, total: list.reduce((s, x) => s + x.amount, 0), items: list };
+      const total = ids.length ? await receivedBetween(sql, { invoiceIds: ids }) : { count: 0, amount: 0 };
+      out.payments = { count: total.count, total: total.amount, items: list };
     }
   }
   return out;

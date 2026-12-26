@@ -83,6 +83,12 @@ async function work(sql: Sql, actor: Actor, id: string): Promise<Worked> {
     `select i.number from client_credit_uses u join client_credits c on c.id = u.credit_id join journal_entries o on o.id = c.journal_entry_id join journal_entries e on e.id = u.journal_entry_id join receipts r on r.id = u.receipt_id join invoices i on i.id = r.invoice_id
       where c.arrival_id = $1::uuid and r.reversed_at is null and e.posted_at <> o.posted_at limit 1`, [id]);
   if (later[0]) throw conflict('CREDIT_USED', `The credit from this payment has been used on ${later[0].number} since. Take that back first.`);
+  const { rows: refund } = await sql.query<{ amount: string; paid_on: string | null }>(
+    `select r.amount_minor::text as amount, r.paid_on::text as paid_on from refunds r join client_credits c on c.id = r.credit_id where c.arrival_id = $1::uuid and r.state not in ('declined', 'withdrawn', 'reversed') order by r.paid_on nulls last limit 1`, [id]);
+  if (refund[0]) {
+    throw conflict('CREDIT_REFUNDED', refund[0].paid_on ? `${kes(Number(refund[0].amount))} of the credit from this payment was refunded on ${day(refund[0].paid_on)}. Take that refund back first.`
+      : `A refund of ${kes(Number(refund[0].amount))} from this payment’s credit is waiting. Withdraw it first.`);
+  }
   const locked = await lockedThrough(sql);
   const shut = parts.find((p) => undoDate(p.entry_date, locked) === null);
   if (shut) throw unprocessable('PERIOD_LOCKED', `The books are locked to ${day(locked!)}, and this was recorded on ${day(shut.entry_date)}. Nothing was changed. The owner can reopen them first.`);

@@ -63,6 +63,8 @@ export interface DocData {
     /** What the invoice still owed once this payment was in. */
     balanceAfter: number | null;
     reversed: { at: string; reason: string | null } | null;
+    /** Paid from the client's credit: no money came in, so the paper says what it is and never "received". */
+    fromCredit?: boolean;
   };
 }
 
@@ -213,6 +215,7 @@ export function InvoiceDocument(props: DocProps) {
 function FirstPageHead({ company, logoUrl, doc, builtIn, look }: DocProps & { builtIn: boolean }) {
   const name = company.tradingName || company.legalName;
   const kind = doc.kind ?? 'invoice';
+  const fromCredit = kind === 'receipt' && !!doc.receipt?.fromCredit;
   const terms = kind !== 'invoice' ? null : doc.termsDays === 0 ? 'Due on receipt' : doc.termsDays ? `${doc.termsDays} days` : null;
   return (
     <>
@@ -235,22 +238,22 @@ function FirstPageHead({ company, logoUrl, doc, builtIn, look }: DocProps & { bu
       )}
       <div className="doc-title-row">
         <div>
-          <div className="doc-title">{TITLE[kind]}</div>
+          <div className="doc-title">{fromCredit ? 'Credit used' : TITLE[kind]}</div>
           {!builtIn && company.kraPin && <div className="doc-soft">{company.tradingName || company.legalName} · KRA PIN {company.kraPin}</div>}
         </div>
         <dl className="doc-meta">
-          <div><dt>{NO_LABEL[kind]}</dt><dd>{doc.number}</dd></div>
-          <div><dt>{kind === 'quote' ? 'Date' : kind === 'receipt' ? 'Received' : 'Issued'}</dt><dd>{formatDate(doc.issueDate)}</dd></div>
+          {!fromCredit && <div><dt>{NO_LABEL[kind]}</dt><dd>{doc.number}</dd></div>}
+          <div><dt>{kind === 'quote' ? 'Date' : fromCredit ? 'Used on' : kind === 'receipt' ? 'Received' : 'Issued'}</dt><dd>{formatDate(doc.issueDate)}</dd></div>
           {kind === 'invoice' && <div><dt>Due</dt><dd>{formatDate(doc.dueDate)}{terms ? <span className="doc-soft"> · {terms}</span> : null}</dd></div>}
           {kind === 'quote' && <div><dt>Valid until</dt><dd>{formatDate(doc.dueDate)}</dd></div>}
           {kind === 'credit_note' && doc.invoiceNumber && <div><dt>Against invoice</dt><dd>{doc.invoiceNumber}</dd></div>}
           {kind === 'receipt' && doc.receipt && <div><dt>For invoice</dt><dd>{doc.receipt.invoiceNumber}</dd></div>}
-          {kind === 'receipt' && doc.receipt && <div><dt>Paid by</dt><dd>{doc.receipt.paidBy}{doc.receipt.reference ? <span className="doc-soft"> · {doc.receipt.reference}</span> : null}</dd></div>}
+          {kind === 'receipt' && !fromCredit && doc.receipt && <div><dt>Paid by</dt><dd>{doc.receipt.paidBy}{doc.receipt.reference ? <span className="doc-soft"> · {doc.receipt.reference}</span> : null}</dd></div>}
           {doc.poNumber && <div><dt>Your PO</dt><dd>{doc.poNumber}</dd></div>}
         </dl>
       </div>
       <div className="doc-billto">
-        <div className="doc-label">{TO_LABEL[kind]}</div>
+        <div className="doc-label">{fromCredit ? 'Credit of' : TO_LABEL[kind]}</div>
         {doc.client ? (
           <>
             <div className="doc-client-name">{doc.client.name}</div>
@@ -325,7 +328,7 @@ function ReceiptTail({ doc }: { doc: DocData }) {
     <>
       {r.reversed && (
         <div className="doc-reversed" role="note">
-          Reversed on {formatDate(r.reversed.at.slice(0, 10))}{r.reversed.reason ? `: ${r.reversed.reason}` : ''}. This payment is no longer in the books.
+          {r.fromCredit ? 'Taken back' : 'Reversed'} on {formatDate(r.reversed.at.slice(0, 10))}{r.reversed.reason ? `: ${r.reversed.reason}` : ''}. {r.fromCredit ? 'The invoice owes this again, and the client has the credit again.' : 'This payment is no longer in the books.'}
         </div>
       )}
       <table className="doc-table">
@@ -337,7 +340,7 @@ function ReceiptTail({ doc }: { doc: DocData }) {
         </thead>
         <tbody>
           <tr>
-            <td>Payment for invoice {r.invoiceNumber}, by {r.paidBy}{r.reference ? `, reference ${r.reference}` : ''}</td>
+            <td>{r.fromCredit ? `Credit from an earlier payment, used on invoice ${r.invoiceNumber}` : <>Payment for invoice {r.invoiceNumber}, by {r.paidBy}{r.reference ? `, reference ${r.reference}` : ''}</>}</td>
             <td className="doc-num">{money(r.amount)}</td>
           </tr>
           {r.withheldIncomeTax > 0 && (
@@ -356,10 +359,10 @@ function ReceiptTail({ doc }: { doc: DocData }) {
       </table>
       <div className="doc-tail">
         <div className="doc-tail-left">
-          <div>{r.reversed ? 'This receipt is kept for the record only.' : 'Thank you for your payment.'}</div>
+          <div>{r.reversed ? 'Kept for the record only.' : r.fromCredit ? 'This is not a receipt. No new money was received.' : 'Thank you for your payment.'}</div>
         </div>
         <div className="doc-totals">
-          <div className="doc-grand"><span>Received KES</span><span>{money(r.amount)}</span></div>
+          <div className="doc-grand"><span>{r.fromCredit ? 'Credit used KES' : 'Received KES'}</span><span>{money(r.amount)}</span></div>
           {withheld > 0 && <div><span>Settled on {r.invoiceNumber}</span><span>{money(r.amount + withheld)}</span></div>}
           <div><span>Invoice total</span><span>{money(r.invoiceGross)}</span></div>
           {r.balanceAfter !== null && <div className="doc-grand"><span>Balance due</span><span>{money(r.balanceAfter)}</span></div>}

@@ -1,6 +1,6 @@
 'use client';
 
-import { CircleCheck, Copy, FileMinus, Printer, Repeat, Send, Wallet } from 'lucide-react';
+import { CircleCheck, Copy, FileMinus, PiggyBank, Printer, Repeat, Send, Wallet } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
@@ -11,6 +11,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { EtimsCard } from '@/components/EtimsCard';
 import { ShareDialog } from '@/components/ShareDialog';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
+import { TakeBackDialog, UseCreditDialog } from '@/components/CreditDialogs';
 import { PaymentSheet, sheetInvoiceFrom, usePaystackOn } from '@/components/PaymentSheet';
 import { RecordFiles } from '@/components/RecordFiles';
 import { useCompany } from '@/components/Shell';
@@ -46,6 +47,8 @@ function Invoice() {
   const [crediting, setCrediting] = useState(false);
   const [notice, setNotice] = useState<string | null>(params.get('issued') ? 'Invoice issued and posted to your books.' : null);
   const [paying, setPaying] = useState(false);
+  const [using, setUsing] = useState(false);
+  const [back, setBack] = useState<{ receiptId: string; amount: number; invoice: string; date: string } | null>(null);
   const paystack = usePaystackOn(companyId, can('payments:create'));
   const base = `/c/${companyId}`;
 
@@ -111,6 +114,11 @@ function Invoice() {
             {open && inv.receipts !== undefined && can('payments:create') && (
               <button className="btn btn-primary" onClick={() => setPaying(true)}>
                 <Wallet size={18} aria-hidden /> Record payment
+              </button>
+            )}
+            {inv.credit && inv.credit.available > 0 && (
+              <button className="btn" onClick={() => setUsing(true)}>
+                <PiggyBank size={16} aria-hidden /> Use their credit
               </button>
             )}
             {can('invoices:create') && inv.status !== 'void' && (
@@ -206,11 +214,12 @@ function Invoice() {
                         {r.channel === 'credit' ? 'from the client’s credit' : `by ${CHANNELS[r.channel]}`} <span className="muted">· {formatDate(r.date)}</span>
                       </div>
                       <div className="small muted">
-                        {r.reference ? <span className="mono">{r.reference}</span> : r.channel === 'credit' ? 'The money came before the invoice' : 'No reference'}
+                        {r.reference ? <span className="mono">{r.reference}</span> : r.channel === 'credit' ? 'Money they paid you earlier' : 'No reference'}
                         {r.number && <> · receipt <span className="mono">{r.number}</span></>}
                         {r.withheldIncomeTax + r.withheldVat > 0 && ` · ${formatMoney(r.withheldIncomeTax + r.withheldVat)} tax withheld`}
                       </div>
-                      {r.reversed && <div className="small" style={{ color: 'var(--critical)' }}>Reversed{r.reversed.reason ? `: ${r.reversed.reason}` : ''}</div>}
+                      {r.canTakeBack && <button className="btn btn-sm btn-ghost" style={{ marginTop: 4 }} aria-label={`Take back ${formatMoney(r.amount)} of credit`} onClick={() => setBack({ receiptId: r.id, amount: r.amount, invoice: inv.number, date: r.date })}>Take it back</button>}
+                      {r.reversed && <div className="small" style={{ color: 'var(--critical)' }}>{r.fromCredit ? 'Taken back' : 'Reversed'}{r.reversed.reason ? `: ${r.reversed.reason}` : ''}</div>}
                     </div>
                   </li>
                 ))}
@@ -307,6 +316,9 @@ function Invoice() {
           }}
         />
       )}
+
+      {using && inv.credit && <UseCreditDialog companyId={companyId} invoice={inv} available={inv.credit.available} onClose={() => setUsing(false)} onDone={(words) => { setUsing(false); setNotice(words); reload(); }} />}
+      {back && <TakeBackDialog companyId={companyId} use={back} onClose={() => setBack(null)} onDone={(words) => { setBack(null); setNotice(words); reload(); }} />}
 
       {paying && (
         <PaymentSheet

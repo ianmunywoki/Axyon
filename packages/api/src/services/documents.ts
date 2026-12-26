@@ -237,10 +237,11 @@ const TIMELINE_DETAIL: Record<EventKind, readonly string[]> = {
   declined: ['via', 'name', 'reason'],
   converted: ['invoice', 'invoiceId'],
   credited: ['creditNote', 'creditNoteId', 'amount'],
-  paid: ['amount'],
-  part_paid: ['amount'],
+  // `fromCredit`: from the client's credit, so no money came in.
+  paid: ['amount', 'fromCredit'],
+  part_paid: ['amount', 'fromCredit'],
   link_revoked: [],
-  payment_reversed: ['amount', 'receipt', 'receiptId', 'reason'],
+  payment_reversed: ['amount', 'receipt', 'receiptId', 'reason', 'fromCredit'],
 };
 /** Lines about money received: for people who may see Money in, as the receipts on an invoice are. */
 const PAYMENT_LINES: readonly string[] = ['paid', 'part_paid', 'payment_reversed'] satisfies EventKind[];

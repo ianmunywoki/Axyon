@@ -131,6 +131,36 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/money-in`,
       });
     }
+    if (a.kind === 'refunds_to_approve') {
+      out.push({
+        id: 'refunds_to_approve',
+        tone: 'warning',
+        title: `${words[a.count!] ?? a.count} refund${a.count === 1 ? '' : 's'} to approve`,
+        detail: `KES\u00a0${amount(a.amount)} of clients’ credit to pay back`,
+        verb: 'Check it',
+        href: `${base}/money-in`,
+      });
+    }
+    if (a.kind === 'refunds_to_pay') {
+      out.push({
+        id: 'refunds_to_pay',
+        tone: 'warning',
+        title: `${words[a.count!] ?? a.count} refund${a.count === 1 ? '' : 's'} to pay`,
+        detail: `KES\u00a0${amount(a.amount)} approved. Pay the client, then record it`,
+        verb: 'See it',
+        href: `${base}/money-in`,
+      });
+    }
+    if (a.kind === 'refund_taken_back') {
+      out.push({
+        id: 'refund_taken_back',
+        tone: 'warning',
+        title: a.count === 1 ? 'A refund you approved was undone' : `${words[a.count!] ?? a.count} refunds you approved were undone`,
+        detail: `KES\u00a0${amount(a.amount)} is the client’s credit again`,
+        verb: 'See why',
+        href: `${base}/money-in`,
+      });
+    }
     if (a.kind === 'money_parked') {
       out.push({
         id: 'money_parked',
@@ -805,7 +835,7 @@ function MoneyIn({ r, base, anyIssued, tall }: { r: NonNullable<HomeData['receiv
 }
 
 function Flow({ f }: { f: NonNullable<HomeData['flow']> }) {
-  if (f.invoiced === 0 && f.paid === 0) return <Empty title="Nothing invoiced this month yet" text="Once you invoice and get paid, you’ll see the money move from invoiced to paid here." />;
+  if (f.invoiced === 0 && f.paid === 0) return <Empty title="Nothing invoiced this month yet" text="Once you invoice and get paid, you’ll see the money move from invoiced to received here." />;
   const month = new Date(`${f.month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' });
   const [box, W] = useWidth<HTMLDivElement>(420);
   const top = Math.max(f.invoiced, f.paid, 1);
@@ -817,12 +847,12 @@ function Flow({ f }: { f: NonNullable<HomeData['flow']> }) {
   const gap = Math.max(0, a - p);
   return (
     <div ref={box}>
-      <div className="small muted">{month}, from invoiced to paid</div>
+      <div className="small muted">{month}, from invoiced to received</div>
       <div className="grid-2" style={{ gap: 8, marginTop: 12 }}>
         <div><div className="small muted">Invoiced</div><Kes cents={f.invoiced} className="heading" /></div>
-        <div><div className="small muted">Paid</div><Kes cents={f.paid} className="heading" /></div>
+        <div><div className="small muted">Received</div><Kes cents={f.paid} className="heading" /></div>
       </div>
-      <svg width={W} height={200} viewBox={`0 0 ${W} 200`} role="img" aria-label={`${month}: KES\u00a0${amount(f.invoiced)} invoiced, KES\u00a0${amount(f.paid)} paid`} style={{ width: '100%', height: 200, display: 'block', marginTop: 12 }}>
+      <svg width={W} height={200} viewBox={`0 0 ${W} 200`} role="img" aria-label={`${month}: KES\u00a0${amount(f.invoiced)} invoiced, KES\u00a0${amount(f.paid)} received`} style={{ width: '100%', height: 200, display: 'block', marginTop: 12 }}>
         <path d={`M12 20 C ${R / 2} 20, ${R / 2} 30, ${R} 30 L ${R} ${30 + p} C ${R / 2} ${30 + p}, ${R / 2} ${20 + p}, 12 ${20 + p} Z`} fill="var(--axis)" fillOpacity=".3" />
         {gap > 0 && <path d={`M12 ${20 + p} C ${R / 2} ${20 + p}, ${R / 2} ${48 + p}, ${R} ${48 + p} L ${R} ${48 + p + gap} C ${R / 2} ${48 + p + gap}, ${R / 2} ${20 + a}, 12 ${20 + a} Z`} fill="var(--axis)" fillOpacity=".1" />}
         <rect x="0" y="20" width="12" height={a} rx="3" fill="var(--axis)" />

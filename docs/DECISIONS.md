@@ -3943,6 +3943,93 @@ Each is built as written, until you say otherwise.
 - The new key on `journal_lines` reads the whole table once under a lock. The upgrade stops if a payment from a statement is there already with no line behind it; no released code makes one.
 - Accounts that hold statements already are looked over by the worker in the first minutes. Expect their unexplained money in under Payments to check. **Match old statements before anybody confirms from them**: a deposit typed as two receipts is not recognised by its amount.
 - **Going back**: revert the code and leave the migration. The old code then can't withdraw a statement whose lines are matched, or made payments (refused, nothing changed); it shows no words for payments set aside for the two new reasons; and typing a payment that a statement shows answers with a plain error, where the page now asks. Everything else works. Putting back the database's copy from before the upgrade loses what was entered since, so it is the last resort.
+## 2026-12-25 · G2-08 client credit and refunds, the first half
+
+The first half of part G2-08: a client's credit used on an invoice, and refunded by hand. Migration `0064_credit_refunds.sql`. Fable read the plan before any code was written: fifteen musts and seven shoulds for this half, all taken. Refunds through Paystack are the second half, with a later migration. Nothing here talks to Paystack.
+
+### What was built
+
+- **Use credit on an invoice.** "Use their credit" on the invoice's page: any amount up to what is owed and what is left, the oldest credit first. Dated today. No tax, and no receipt number, because no money came in: it was counted when the client paid it.
+- **Take it back**, alone, with a reason. The invoice owes it again and the client has it again. Credit used in the same decision that made it still goes back only with that payment.
+- **Refund by hand.** Somebody asks, somebody else approves, the money is sent from the company's own bank or phone, and somebody says so with the reference. Axyon never sends it. The entry is Dr 2025 clients' credit, Cr the account. It is neither income nor a cost.
+- The credit is held from the moment a refund is asked for. Declined, withdrawn or taken back, it is free again.
+- On screen: "Credit" on the client's page, "Refunds to clients" on Money in, and three lines on Home: to approve, to pay, and one you approved that was taken back.
+
+### Who decides
+
+| What | Who |
+| --- | --- |
+| Use credit; ask for a refund; say it is paid | `payments:create` |
+| Approve or decline a refund | `payments:approve`, and never one's own |
+| Withdraw one not yet paid | Whoever asked, or whoever approved |
+| Take back credit used, or a paid refund | `payments:edit`, with a reason. A refund: not whoever said it was paid, but for the owner |
+
+- **Nobody approves a refund of money they had a hand in**: whoever asked, made the credit, typed, confirmed or approved the payment, or decided anything about it. The database works that out from the records.
+- **Credit that rests on somebody's typing** is the owner's to approve, since a typed payment can be made up. If the owner typed it or asked, a second person approves.
+- **The owner alone.** The registered owner approves their own only while nobody else active could, as with payouts (0046), and says why. The database works it out, and marks it "alone". An AI agent counts for nobody. It stands on AP-026 (Theo's recommended answers are yes), and is on the list for Ian to confirm.
+- If whoever approved it may not any more when it is paid, it goes back to be approved, and nothing is recorded. The same if the owner approved alone and somebody else could by then.
+- One pair of duties, not two: "Says what money in was for, or asks for a refund, and approves it".
+
+### What the database holds (each tested by SQL as the app's role)
+
+- **`credit_left(credit)` is the one answer** to what is left: nothing unless the payment is confirmed and its share stands; else the amount, less what invoices took, less every refund not declined, withdrawn or taken back. A state nobody thought of holds the money. The guards, the services and the pages all ask it.
+- The company's lock comes first, then the sum in a statement of its own, and again at commit, from the use and from the refund. Only in a read committed transaction.
+- **`credit_use_requests`** keeps the one-time key, because one request can draw on several credits. A key sent again gives the first answer; with anything else in it, it is refused.
+- **`refunds`** moves one step at a time. Who and when are the database's. The credit, client, amount, account and reason never change. **`refund_events`** is written by a trigger and by nobody else.
+- Undoing a payment is refused while its credit is used later or held by a refund. The words name the invoice or the refund.
+- 0064 re-creates four guards of 0060 and one of 0053, each whole with its change named above it. Run `inbox-2-guards.test.ts` after changing any.
+
+### Money received is one figure
+
+`RECEIVED` in `money-in.ts` is the one definition: each invoice's share of a payment, and money kept as credit, on the day it arrived. Credit used later is never in it. Home, Money in, the client's page, their connections and a project's all use it.
+
+- **Home's month changes in two ways.** It counted credit when it was used and not when it arrived. And it counted the tax a client kept back, which isn't money received. The word there is now "Received".
+- **Money given back is its own figure**, beside what was received and never taken off it. The cash flow, which follows the bank, shows the two together.
+- Month end says when account 2025 and the credits themselves don't agree. Only a journal can cause that.
+
+### Also fixed: a parked payment that Paystack pays out
+
+A payout holding a parked payment waited for ever, because the payout looked only for confirmed ones. The money is in the Paystack account either way. It is now paid out as usual, and identified afterwards.
+
+### For Ian
+
+- **Q1. The owner alone.** As built: only while nobody else active could approve. A wider rule is yours to give.
+- **Q4. Money through Paystack is not refunded by hand** until the second half is in. It can be used on an invoice. Until then a refund made on Paystack's own pages has to be put right by your accountant with a journal.
+
+### Still to do
+
+- **VAT on credit** held for a client, and on credit paid back. Axyon books none. An accountant has not confirmed that this is right.
+- **Tax kept back on an invoice part paid from credit.** Credit used later carries no tax. If the client keeps back tax on such an invoice, the last payment has to carry it.
+- **Axyon doesn't check where a refund by hand was sent.** It records the reference that was typed. Matching it to a statement line comes with G2-12, which should also refuse taking back a refund that is matched.
+- **Whoever imported a statement** may approve a refund of money that only that statement shows. A payment doesn't yet say which statement line it came from. G2-12 adds that link, and then this rule.
+- **The Paystack half** (Fable's instructions 23 to 28): disputes, never more than the payment, a payout's deductions, a rollback query, and what one person may do alone.
+
+### Tests
+
+New: `credits.test.ts` (12), `credit-guards.test.ts` (19, plain SQL as the app's role), `credit-figures.test.ts` (3: a credit that arrives in October, is used in November and part refunded in December, with every page's figure in each month), `credits.race.test.ts` (8, PostgreSQL only), `upgrade-credit.test.ts` (1), one in `inbox-undo.test.ts` for the parked payout, and `packages/web/test/credits.test.ts` (5). After every test in `credits.test.ts`, 2025 is compared with the credits, client by client.
+
+Changed because the rule changed: `ledger-guard` (`refund` now has a rule), and `inbox-guards` (credit made earlier is refused for want of a request, no longer because it isn't built). The upgrade tests of 0053 and 0060 lend their older database what today's API asks of it.
+
+**Looked at** in Chrome on a production build, at 1440 and 390, light and dark: the client, Money in, the invoice, credit used, Home and every dialog. Nothing scrolls sideways. Put right after it:
+
+- **Credit used on an invoice was shown, and could be printed, as a receipt**: "Received KES 6,600. Thank you for your payment." No money had come in. The page and the paper now say "Credit used", and the paper says it is not a receipt.
+- "Take it back" meant two things. For a refund it is now "Undo refund".
+- "It's paid" is now "I've paid it", and the steps say plainly that Axyon doesn't send the money.
+- "Send the money from Bank" is now "Pay the client from your Bank account". Words such as "a reversing entry" are gone from these dialogs.
+
+**Every new rule in the migration was taken out in turn**: each refusal, each condition of the two ledger rules and of who may sign, each lock: 111 changes, and two pairs. The first round found three rules that nothing tested: that a credit counts for nothing once its payment is decided again; and that a use and its request carry the name of whoever is signed in. Each has its forgery now. One test failed at random in that round and had made 17 results worthless. It is fixed, and those were tried again.
+
+33 changes still make no test fail:
+
+- 30 stand behind another rule: the forgery was tried with the rule gone, and something else refused it. Most are conditions of the ledger's two rules, which say again what the tables' guards say, or where the entry's total and its sides catch the same thing. With both checks for "more than is left" gone at once, a test fails, for refunds and for uses.
+- 3 are locks that a lock taken a moment earlier makes unneeded: on a use (its request took it), and on taking back a receipt or a share. Tried on PostgreSQL 17. The two that matter, on a refund and on a request, each make a race test fail.
+
+Six more had no forgery. For five, a guard always stops them first, so the ledger's rule is now asked directly, with one fact changed under an honest entry. The sixth, a second person using credit as it is made, is asked of its own guard. Each fails without its condition.
+
+### Not verified
+
+- The words changed after the pages were looked at were read in tests, not seen again in a browser.
+- No real refund has been paid and recorded.
 ## 2026-12-25 · Unconfirmed prices leave the sign-up page
 
 A finding of the plan for plans and seats (F1 and F2), confirmed by its security reading (G1). No migration.

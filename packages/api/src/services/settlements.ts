@@ -90,8 +90,12 @@ export function workingDaysFrom(date: string, n: number): string {
 
 // ------------------------------------------------------------ what Paystack holds
 
+/** Payments in the books, so in the Paystack account: what one was for may still be unknown (`parked`), but its money is there and is paid out. */
+const IN_THE_BOOKS: readonly string[] = ['confirmed', 'parked'];
+const BOOKED = `a.state in ('confirmed', 'parked')`;
+
 /** Payments in the Paystack account that no payout holds yet. */
-const UNSETTLED = `a.state = 'confirmed' and m.kind = 'paystack'
+const UNSETTLED = `${BOOKED} and m.kind = 'paystack'
   and not exists (select 1 from settlement_charges c where c.arrival_id = a.id and c.company_id = a.company_id)`;
 
 /** The payment's Paystack attempt: its own, or that of the same payment reported twice and set aside. */
@@ -188,7 +192,7 @@ async function judge(sql: Sql, s: PaystackSettlement, charges: PaystackSettled[]
     if (byRef && byId && byRef.id !== byId.id) return { ok: false, reason: 'charge_differs' };
     const held = byRef ?? byId;
     if (!held || !held.paystack) return { ok: false, reason: 'unknown_charge' };
-    if (held.state !== 'confirmed') return { ok: false, reason: 'charge_waiting' };
+    if (!IN_THE_BOOKS.includes(held.state)) return { ok: false, reason: 'charge_waiting' };
     if (c.status !== 'success' || c.currency !== 'KES' || c.fees === null || c.amount !== held.amount || (held.fee !== null && held.fee !== c.fees) || !PROVIDER_ID.test(c.id)) return { ok: false, reason: 'charge_differs' };
     // The same payment listed twice: Paystack's list can't be added up.
     if (parts.some((p) => p.arrivalId === held.id)) return { ok: false, reason: 'figures' };
@@ -717,7 +721,7 @@ export async function recordPayout(sql: Sql, deps: Deps, actor: Actor, input: Re
   const account = await moneyAccountFor(sql, kind[0].kind, input.moneyAccountId);
 
   const { rows } = await sql.query<ChargeRow & { attempt: string | null; paystack_id: string | null; ours: boolean }>(
-    `select a.id, a.arrived_on::text as date, a.amount_minor::text as amount, p.fee::text as fee, p.id as attempt, p.paystack_id, c.settlement_id as settlement, a.state = 'confirmed' and m.kind = 'paystack' as ours
+    `select a.id, a.arrived_on::text as date, a.amount_minor::text as amount, p.fee::text as fee, p.id as attempt, p.paystack_id, c.settlement_id as settlement, ${BOOKED} and m.kind = 'paystack' as ours
        from arrivals a join money_accounts m on m.id = a.money_account_id and m.company_id = a.company_id ${ATTEMPT}
        left join settlement_charges c on c.arrival_id = a.id and c.company_id = a.company_id
       where a.id = any ($1::uuid[]) order by a.arrived_on, a.id for update of a`, [ids]);
@@ -778,7 +782,7 @@ export async function approvePayout(sql: Sql, deps: Deps, actor: Actor, id: stri
   }
   const account = await moneyAccountFor(sql, p.kind, p.account);
   const { rows } = await sql.query<ChargeRow & { attempt: string | null; paystack_id: string | null; ours: boolean }>(
-    `select a.id, a.arrived_on::text as date, a.amount_minor::text as amount, p.fee::text as fee, p.id as attempt, p.paystack_id, c.settlement_id as settlement, a.state = 'confirmed' and m.kind = 'paystack' as ours
+    `select a.id, a.arrived_on::text as date, a.amount_minor::text as amount, p.fee::text as fee, p.id as attempt, p.paystack_id, c.settlement_id as settlement, ${BOOKED} and m.kind = 'paystack' as ours
        from arrivals a join money_accounts m on m.id = a.money_account_id and m.company_id = a.company_id ${ATTEMPT}
        left join settlement_charges c on c.arrival_id = a.id and c.company_id = a.company_id
       where a.id = any ($1::uuid[]) order by a.arrived_on, a.id for update of a`, [p.payments]);

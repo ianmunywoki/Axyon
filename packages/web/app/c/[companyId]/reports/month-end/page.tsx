@@ -110,6 +110,9 @@ function MonthEndChecklist() {
           {m.closed && (
             <div className="alert alert-success" role="status"><Lock size={16} aria-hidden style={{ color: 'var(--success)' }} /><span>{monthName(m.month)} is closed. The books are locked through {formatDate(m.lockedThrough!)}.</span></div>
           )}
+          {m.credit && !m.credit.agree && (
+            <div className="alert alert-warning" role="note"><span>Account 2025, clients’ credit, holds {formatMoney(m.credit.books)}, and the credits themselves come to {formatMoney(m.credit.credits)}{m.credit.clients.length ? ` (${m.credit.clients.slice(0, 5).join(', ')})` : ''}. A journal probably touched it. Ask your accountant to look before you close.</span></div>
+          )}
           <ol className="plain-list" aria-label={`Steps for ${monthName(m.month)}`}>
             {m.steps.map((s) => (
               <StepRow key={s.key} step={s} m={m} busy={busy} link={links[s.key]}
