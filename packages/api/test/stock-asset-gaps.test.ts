@@ -605,7 +605,7 @@ describe('an asset without a bill', () => {
     const news = (by: string, type: string) => asApp(by, (q) => q(`insert into activity_events (company_id, type, subject_type, subject_id, payload) values ($1, $2, 'asset', $3, '{}')`, [A.companyId, type, ok.body.asset.asset.id]));
     expect((await news(approver.id, 'asset.depreciated'))?.code).toBe('42501');
     expect((await news(viewer.id, 'asset.added'))?.code).toBe('42501');
-    // And only of the asset they are approving, as they do (0085; review of 86, N1): not of it again later, nor of another asset or a bill.
+    // And only of the asset they are approving, as they do (go_live_lows; review of 86, N1): not of it again later, nor of another asset or a bill.
     expect((await news(approver.id, 'asset.added'))?.code).toBe('42501');
     const other = await one<{ id: string }>(`select id from fixed_assets where company_id = $1 and id <> $2 limit 1`, [A.companyId, ok.body.asset.asset.id]);
     for (const about of [`'asset', '${other.id}'`, `'bill', '${other.id}'`]) {

@@ -97,7 +97,8 @@ export default function PeoplePage() {
                 <span className="person-avatar person-pending" aria-hidden><Mail size={15} /></span>
                 <div className="person-who">
                   <b>{i.email}</b>
-                  <div className="small muted">Invited as {i.role} by {i.by} · link works until {formatDate(i.expiresAt.slice(0, 10))}</div>
+                  <div className="small muted">Invited as {i.role} by {i.by}{i.closed ? '' : ` · link works until ${formatDate(i.expiresAt.slice(0, 10))}`}</div>
+                  {i.closed && <div className="small" style={{ color: 'var(--warning)' }}>This link doesn’t work: Axyon no longer accepts this address. Withdraw it, and invite the person at their own work address, without a plus sign.</div>}
                 </div>
                 {t.canInvite && <button className="btn btn-sm btn-ghost" onClick={() => revoke(i.id)}>Withdraw</button>}
               </div>

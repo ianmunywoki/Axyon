@@ -1,5 +1,6 @@
 'use client';
 
+import { KENYA_HOLIDAY_YEARS } from '@axyon/ledger';
 import { useState } from 'react';
 import { api, ApiError } from '@/lib/api';
 import { formatDate, todayIso } from '@/lib/money';
@@ -28,7 +29,7 @@ export function LeavePanel({ leave, own, onCancel }: { leave: LeaveSummary; own?
           </tbody>
         </table>
       </div>
-      <p className="small muted">Working days leave out Saturdays, Sundays and Kenyan public holidays. A holiday declared after leave was asked for isn’t taken off it: cancel and ask again. Leave carried over from last year is not shown.</p>
+      <p className="small muted">Working days leave out Saturdays, Sundays and Kenyan public holidays. Axyon has the holidays of {KENYA_HOLIDAY_YEARS.join(' and ')}, and for any other year leaves out weekends alone. A holiday declared after leave was asked for isn’t taken off it: cancel and ask again. Leave carried over from last year is not shown.</p>
       {leave.requests.length > 0 && (
         <div className="table-wrap">
           <table className="table">

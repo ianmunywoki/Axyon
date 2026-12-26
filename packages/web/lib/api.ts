@@ -877,7 +877,7 @@ export interface PublicDoc {
 
 export interface TeamData {
   members: { id: string; name: string; email: string; role: string; roleId: string; status: string; joined: string; isOwner: boolean; isBrandManager: boolean; isYou: boolean }[];
-  invitations: { id: string; email: string; role: string; createdAt: string; expiresAt: string; by: string }[];
+  invitations: { id: string; email: string; role: string; createdAt: string; expiresAt: string; by: string; /** Sent to an address no longer accepted here: its link doesn't work. */ closed?: boolean }[];
   /** grants: "module:action", for the role's plain-English description (lib/access.ts describeRole). */
   roles: { id: string; name: string; isSystem: boolean; grants: string[] }[];
   canInvite: boolean;

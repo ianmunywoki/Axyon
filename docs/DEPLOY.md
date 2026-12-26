@@ -895,6 +895,15 @@ Tick each item, with the date and who checked it.
 **The database** (`docs/DECISIONS.md` says why each is here)
 - [ ] **Separate database logins for the API's roles and for the worker (L9).** Not built yet. Until it is, code that reached the API's login could act as any person or as the worker, whatever the database's own rules say.
 - [ ] If this database was in use before migration `0058`: client links that last longer than 180 days, and accounts added or renamed, have been listed and read by Ian ("Table guards", L2). A new database has none.
+- [ ] No money account posts to an account that doesn't hold money. As the administrator (`dc exec postgres psql -U postgres -d axyon`), this must list nothing; the migration `go_live_lows` warns with a count when there are any:
+  ```sql
+  select m.company_id, m.name, m.ledger_account, a.name as posts_to, a.type, a.statement_line from money_accounts m
+    left join accounts a on a.company_id = m.company_id and a.code = m.ledger_account
+   where a.code is null or a.type <> 'asset' or a.statement_line <> 'Cash and cash equivalents' or a.is_contra or not a.is_active;
+  ```
+  For each one: look at what was posted through it, correct it by journal with the accountant, then archive it.
+- [ ] No invitation is waiting at an address with a plus sign (Settings › People says "This link doesn't work"). Withdraw it and invite the person at their own address.
+- [ ] The list of Kenyan public holidays has been read by the accountant or a lawyer, and covers every year people may book leave in (`docs/DECISIONS.md`, "Go-live lows").
 
 **Data safety**
 - [ ] Nightly backup timer enabled; first backup taken and **signed**; `last-success` recent.

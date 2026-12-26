@@ -3966,19 +3966,19 @@ Fable read `6f71459`: one High, three Medium, six Low. Each one closed has a for
 
 ## 2026-12-25 · Go-live lows
 
-Small things the reviews left for before going live, gathered in one part. Migration `0085_go_live_lows.sql` for the three only the database can hold: new triggers beside the guards already there, none of which is re-created. No data is changed.
+Small things the reviews left for before going live, gathered in one part. Migration `0065a_go_live_lows.sql` (reviewed as 0085; the number is in the file's name alone) for the three only the database can hold: new triggers beside the guards already there, none of which is re-created. No data is changed.
 
-### Closed by 0085, each by SQL only until now
+### Closed by the migration, each by SQL only until now
 
-- **News that an asset was added** (review of pull request 86, N1). Whoever may approve assets and not add them could write that line about any asset or bill. Now only about the one they are approving, as they approve it.
-- **A money account posts to an account that holds money** (reviews of 75 and 79). `0052` and `0059` hold the number, and `0058` what may be added to the chart. An older chart could still have an account of another kind under a bank's number. Asked when a money account is added or brought back into use; one there already keeps working.
+- **News that an asset was added** (review of pull request 86, N1). Whoever may approve assets and not add them could write that line about any asset or bill. Now only about the one they are approving, as they approve it. The same for news that one was sold or written off, for everyone (review of 94, L4).
+- **A money account posts to an account that holds money** (reviews of 75 and 79). `0052` and `0059` hold the number, and `0058` what may be added to the chart. An older chart could still have an account of another kind under a bank's number. Asked when a money account is added or brought back into use. One there already keeps working, so that nothing stops at an upgrade: the migration warns with a count, and the go-live checklist has the query that lists them and what to do (review of 94, L1).
 - **A session that has ended stays ended** (review of 81). The role that signs people in could clear the end of one. The first end now stands; ending it twice is no fault.
 
 ### Closed without the database
 
 - **The approval screen names who typed the exchange rate**, and when, if it is more than 5% from the nearest day before or after it, and says so when that is the person asking (review of 79, N2). It informs; it stops nobody. The company's first rate has nothing to be compared with.
-- **One person, one account, on a private deployment** (review of 6, L-2). "ian+1@radd.co.ke" reaches Ian's own mailbox, so it could be a second person who approves the first one's work. It can't be invited or join any more. Signing in is untouched, so nobody who has such an account loses it. The open platform is as before.
-- **Leave no longer counts Kenyan public holidays as working days**, from the list the payroll rules already have. Calendar leave (maternity, paternity, pre-adoptive) is as before. Leave already asked for keeps its days. A year with no list yet (2028) leaves out weekends alone.
+- **One person, one account, on a private deployment** (review of 6, L-2). "ian+1@radd.co.ke" reaches Ian's own mailbox, so it could be a second person who approves the first one's work. It can't be invited or join any more. An invitation already out to such an address answers "not found" to the person, so Settings › People now tells whoever sent it that the link doesn't work, and what to do (review of 94, L2). Signing in is untouched, so nobody who has such an account loses it. The open platform is as before. It stops this one way of holding two accounts, not all: a second name set up on the mail server is still a second address.
+- **Leave no longer counts Kenyan public holidays as working days**, from the list the payroll rules already have. Calendar leave (maternity, paternity, pre-adoptive) is as before. Leave already asked for keeps its days. A year with no list yet (2028) leaves out weekends alone, and the page says which years Axyon has.
 - **New journal doesn't offer an archived money account.** Choosing one was refused, with the reason.
 - **Company look keeps unsaved changes** when a logo or picture is uploaded.
 - **The deployment guide**: after a restore, take out again the files taken out since the backup; the go-live checklist names separate database logins and the look at older data that "Table guards" asks for. It also said the API checks the allowed email domains against the database. It doesn't, and the guide now says so.
@@ -4007,7 +4007,7 @@ The owner's "reopen with no date", reopening held by the database (`0029a`), the
 
 ### Tests
 
-`go-live-lows.test.ts` (8) and the web's `keep-unsaved.test.ts` (2) are new; more is asked in `stock-asset-gaps.test.ts` (N1) and the ledger's `kenya-payroll.test.ts` (leave). With 0085 taken out, the tests of its three guards fail. The register of table guards has four new lines.
+`go-live-lows.test.ts` (8), `upgrade-go-live-lows.test.ts` (2) and the web's `keep-unsaved.test.ts` (2) are new; more is asked in `stock-asset-gaps.test.ts` (N1), `assets.test.ts` (news of an asset sold) and the ledger's `kenya-payroll.test.ts` (leave). With the migration taken out, the tests of its three guards fail. The register of table guards has four changed lines.
 
 ### For Ian to confirm
 
@@ -4018,10 +4018,15 @@ The owner's "reopen with no date", reopening held by the database (`0029a`), the
 
 - The Act says "working days" for annual leave. That public holidays are not among them is common practice, and was not checked against a source here.
 - The three changed pages (Journals, New journal, Company look) were type-checked and built, not opened in a browser.
-- No review yet.
+- **The list of public holidays has not been reviewed** by an accountant or a lawyer. The Act was not read: the dates come from summaries (its own header says so). It used to move one due date. It now moves people's leave, and so their final pay.
+- Reviewed at `a3ba6c4` (pull request 94): nothing Critical or High, one Medium (the number) and four Lows, all closed here. The commit that closes them has not been reviewed.
 
 ### Still to do
 
+- **The holiday list, every year** (`packages/ledger/src/rules/kenya-holidays.ts`), by whoever looks after the rule packs:
+  - now: have it read by the accountant or a lawyer;
+  - 2027: add the Idd days and election day once they are in the Gazette. Until then they count as leave;
+  - by October each year, starting with 2028 in October 2027: the next year's, before anyone books leave across December.
 - **Separate database logins (L9)**, before going live.
 - The rest of the table above.
 ## 2026-12-25 · DOC-2 templates, and documents made from records

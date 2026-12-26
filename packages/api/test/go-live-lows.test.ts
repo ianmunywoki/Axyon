@@ -4,7 +4,7 @@ import { fxCompany, fxKit, kenyaDay, type FxCompany } from './fx-kit.js';
 import { asApp, Client, makeKit, onboard, refusal, type Kit } from './gate2-kit.js';
 
 /**
- * Small things the reviews left for before going live (migration 0085, and four that need none). The news
+ * Small things the reviews left for before going live (the migration go_live_lows, and what needs none). The news
  * of an asset is tested where assets are approved (stock-asset-gaps.test.ts), days of leave in the ledger.
  */
 let kit: Kit;
@@ -16,7 +16,7 @@ beforeAll(async () => {
 });
 afterAll(() => kit.close());
 
-describe('a money account posts to an account that holds money (0085)', () => {
+describe('a money account posts to an account that holds money', () => {
   const chart = (code: string, type: string, line: string, active = true) =>
     kit.pg.query(`insert into accounts (company_id, code, name, type, statement_line, is_active) values ($1, $2, $3, $4, $5, $6)`, [co.companyId, code, `Old ${code}`, type, line, active]);
   const point = (code: string, name = `Bank ${code}`) => co.sql(co.owner.userId, (q) =>
@@ -48,7 +48,7 @@ describe('a money account posts to an account that holds money (0085)', () => {
   });
 });
 
-describe('a session that has ended stays ended (0085)', () => {
+describe('a session that has ended stays ended', () => {
   const signing = (sql: string, params: unknown[]) => refusal(() => kit.pg.transaction(async (tx) => { await tx.query('set local role axyon_auth'); await tx.query(sql, params); }));
   it('for the role that signs people in, whatever it writes', async () => {
     const id = (await co.one<{ id: string }>(`select id from sessions where user_id = $1 and revoked_at is null`, [co.viewer.id])).id;
@@ -103,8 +103,12 @@ describe('one person, one account, where a deployment keeps to its own domains (
       expect(out.status).toBe(201);
       const join = () => new Client(k.app).get(`/v1/public/invitations/${out.body.token}`);
       expect((await join()).status).toBe(200);
+      const waiting = async () => (await o.c.get(`${o.base}/team`)).body.invitations;
+      expect((await waiting())[0]).not.toHaveProperty('closed');
       await k.pg.query(`update invitations set email = 'janice+2@radd.co.ke' where company_id = $1 and email = 'janice@radd.co.ke'`, [o.companyId]);
       expect((await join()).status).toBe(404);
+      // Whoever sent it is told: the person invited only sees "not found".
+      expect(await waiting()).toMatchObject([{ email: 'janice+2@radd.co.ke', closed: true }]);
       expect((await new Client(k.app).post(`/v1/public/invitations/${out.body.token}/accept`, { name: 'Janice', password: 'Long rains in Kisumu town' })).status).toBe(404);
     } finally {
       await k.close();
