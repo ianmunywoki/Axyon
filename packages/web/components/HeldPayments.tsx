@@ -28,6 +28,12 @@ export const openAgain = (id: string, amount: number): Answer => ({
   button: 'Open it again', reason: 'reason', path: `${id}/reopen`, body: {}, said: `${kes(amount)} is waiting to be confirmed again.`,
 });
 
+/** Money the opening balances hold: nothing is recorded, and it leaves the list. */
+const inOpening = (id: string, amount: number): Answer => ({
+  title: `Take ${kes(amount)} off this list?`, lines: ['It came before your opening balances, which hold it already. Nothing is recorded.', 'You can open it again from Money in.'],
+  button: 'Take it off', path: `${id}/set-aside`, body: { reason: 'before_opening_date' }, said: `${kes(amount)} is off the list. Your opening balances hold it.`,
+});
+
 /**
  * Online payments Axyon couldn't record by itself, on the Invoices page until To confirm has its own
  * place in Money in (G2-07). Every button shows what will happen before anything is saved, in the
@@ -80,8 +86,10 @@ export function HeldPayments({ companyId }: { companyId: string }) {
                 <span>{p.asked?.client}</span>
                 <span className="small muted">{p.open ? p.account.name : providerName(p.account.kind)} · {formatDate(p.arrivedOn)}{p.reference && <> · <span className="mono">{p.reference.toUpperCase()}</span></>}{p.asked && <> · {invoiceLink(p.asked.invoice)}</>}</span>
               </div>
-              <p className="small muted why">{whyItWaits(p, p.actions)}</p>
-              {data.canConfirm && (
+              <p className="small muted why">{p.beforeOpening ? `It came before your opening balances, which hold it already.${data.canSetAside ? '' : ' Someone who can set payments aside, like the Accountant, takes it off this list.'}` : whyItWaits(p, p.actions)}</p>
+              {p.beforeOpening ? data.canSetAside && (
+                <div className="do"><button className="btn btn-sm" aria-label={`${name} is in the opening balances`} onClick={() => setOpen({ what: 'answer', answer: inOpening(p.id, p.amount) })}>Take it off this list</button></div>
+              ) : data.canConfirm && (
                 <div className="do">
                   {p.actions.includes('record') && p.asked && (
                     <button className="btn btn-sm" aria-label={`Record ${name} against ${p.asked.invoice.number}`} onClick={() => plan(`Record ${kes(p.amount)}?`, 'Record it', { outcome: 'invoices', invoiceIds: [p.asked!.invoice.id] })}>Record it</button>

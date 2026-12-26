@@ -356,6 +356,24 @@ export async function ownValueJournals(sql: Sql, actor: Actor, code: string) {
   return { items: rows.map((r) => ({ ...r, lines: r.lines.map((l) => ({ ...l, rate: impliedRate(Math.abs(l.kes), l.dollars) })) })) };
 }
 
+/** Who typed a rate that is far from the days around it, when, and the day it is far from. */
+export interface RateDoubt { by: string; byId: string; at: string; near: { date: string; rate: string } }
+
+/**
+ * For whoever approves a journal in dollars: a rate more than 5% from the nearest day before or after it
+ * has the name of the person who typed it, since that may be the one asking (review of pull request 79, N2).
+ */
+export async function rateDoubt(sql: Sql, rate: Rate | null): Promise<RateDoubt | null> {
+  if (!rate) return null;
+  const { rows } = await sql.query<{ date: string; rate: string }>(
+    `select rate_date::text as date, rate::text as rate from fx_rate_compared($1, $2::date) where near and not own order by rate_date`, [CURRENCY, rate.date]);
+  const near = rows.find((n) => fxBeyond(millionths(rate.rate), millionths(n.rate), NEAR));
+  if (!near) return null;
+  const { rows: typed } = await sql.query<{ by: string; byId: string; at: string }>(
+    `select coalesce(u.display_name, 'Someone who has left') as by, r.entered_by as "byId", r.entered_at::text as at from fx_rates r left join users u on u.id = r.entered_by where r.id = $1::uuid`, [rate.id]);
+  return typed[0] ? { ...typed[0], near } : null;
+}
+
 /**
  * May this person approve a journal in dollars for that day? Not when they entered its rate, whichever
  * version. The owner may only while nobody else could, with a note (guard_journal_request_rate, 0059).

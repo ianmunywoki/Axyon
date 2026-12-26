@@ -5,7 +5,7 @@ import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.j
 import { newToken, tokenHash } from '../security/crypto.js';
 import type { ClientAddress } from '../security/client-address.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
-import { canonicalEmail, domainList, emailAllowed, emailKey } from '../tenancy.js';
+import { canonicalEmail, domainList, emailAllowed, emailIsOwnName, emailKey } from '../tenancy.js';
 import { takePasswordCheckSlot } from '../security/throttle.js';
 import { audit, lockCompany } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -18,7 +18,7 @@ import { EMAIL, isUuid, optionalText } from './validate.js';
 const INVITE_DAYS = 7;
 const TOKEN = /^[A-Za-z0-9_-]{40,60}$/;
 
-export async function listTeam(sql: Sql, actor: Actor) {
+export async function listTeam(sql: Sql, deps: Deps, actor: Actor) {
   assertCan(actor, 'users', 'view');
   const { rows: members } = await sql.query<{ id: string; name: string; email: string; role: string; role_id: string; status: string; joined: string; is_owner: boolean; is_brand_manager: boolean }>(
     `select u.id, u.display_name as name, u.email, r.name as role, r.id as role_id, m.status, m.created_at::text as joined,
@@ -44,7 +44,9 @@ export async function listTeam(sql: Sql, actor: Actor) {
       id: m.id, name: m.name, email: m.email, role: m.role, roleId: m.role_id, status: m.status, joined: m.joined,
       isOwner: m.is_owner, isBrandManager: m.is_brand_manager, isYou: m.id === actor.userId,
     })),
-    invitations: invites.map((i) => ({ id: i.id, email: i.email, role: i.role, createdAt: i.created_at, expiresAt: i.expires_at, by: i.by })),
+    invitations: invites.map((i) => ({ id: i.id, email: i.email, role: i.role, createdAt: i.created_at, expiresAt: i.expires_at, by: i.by,
+      // Its link answers "not found" (invitationForJoin): whoever sent it is told, since nobody else will.
+      ...(emailAllowed(deps.tenancy, i.email) && emailIsOwnName(deps.tenancy, i.email) ? {} : { closed: true }) })),
     roles: roles.map((r) => ({ id: r.id, name: r.name, isSystem: r.is_system, grants: grants.filter((g) => g.role_id === r.id).map((g) => `${g.module}:${g.action}`) })),
     canInvite: actor.can('users', 'create'),
     canManage: actor.can('users', 'edit'),
@@ -60,6 +62,9 @@ export async function invite(sql: Sql, deps: Deps, actor: Actor, input: { email?
   // Checked before anything is looked up. The inviter is signed in, so the domains can be named.
   if (!emailAllowed(deps.tenancy, email)) {
     throw new ApiError(403, 'EMAIL_NOT_ALLOWED', `Only ${domainList(deps.tenancy)} addresses can be invited here. Use the person’s work address.`);
+  }
+  if (!emailIsOwnName(deps.tenancy, email)) {
+    throw new ApiError(403, 'EMAIL_NOT_ALLOWED', 'Use the person’s address without the plus sign and what follows it: it is the same mailbox, and one person has one account.');
   }
   if (!isUuid(input.roleId)) throw badRequest('INVALID_ROLE', 'Choose a role');
   const { rows: role } = await sql.query<{ name: string }>(`select name from roles where id = $1::uuid`, [input.roleId]);
@@ -169,7 +174,7 @@ export async function invitationForJoin(deps: Deps, token: string) {
     return rows[0]?.v ?? null;
   });
   // An invitation to an address this deployment no longer accepts reads as if it never existed.
-  if (!info || !emailAllowed(deps.tenancy, info.email)) throw notFound('Invitation');
+  if (!info || !emailAllowed(deps.tenancy, info.email) || !emailIsOwnName(deps.tenancy, info.email)) throw notFound('Invitation');
   // Whether they already have an Axyon account decides between "sign in" and "create a password".
   const exists = await db.run('axyon_auth', {}, async (sql) => {
     const { rows } = await sql.query(`select 1 from users where rtrim(email, '.') = $1`, [emailKey(info.email ?? '')]);
@@ -185,7 +190,7 @@ async function claim(deps: Deps, token: string) {
     return rows[0]?.v ?? null;
   });
   // Every way of joining passes here: no account or membership comes from an address outside the allowed domains.
-  if (!info || !emailAllowed(deps.tenancy, info.email)) throw notFound('Invitation');
+  if (!info || !emailAllowed(deps.tenancy, info.email) || !emailIsOwnName(deps.tenancy, info.email)) throw notFound('Invitation');
   return { ...info, email: canonicalEmail(deps.tenancy, info.email) };
 }
 

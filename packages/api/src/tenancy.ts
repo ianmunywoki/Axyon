@@ -68,6 +68,15 @@ export function emailAllowed(tenancy: Tenancy, email: unknown): boolean {
 }
 
 /**
+ * True when a new account may be made for this address. Where domains are limited, a plus sign in the name is
+ * refused: "ian+1@radd.co.ke" reaches ian@radd.co.ke, so one person could hold two accounts and approve their
+ * own work (review of pull request 6, L-2). Asked when someone is invited or joins, never at sign-in, so nobody
+ * who has an account loses it.
+ */
+export const emailIsOwnName = (tenancy: Tenancy, email: unknown): boolean =>
+  !tenancy.allowedEmailDomains || !String(email ?? '').split('@')[0]!.includes('+');
+
+/**
  * An address as stored and looked up: trimmed, lower case. Where domains are limited, a trailing dot
  * on the domain is dropped as well, so one mailbox is one account.
  */

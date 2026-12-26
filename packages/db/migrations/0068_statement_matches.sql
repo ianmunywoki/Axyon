@@ -485,7 +485,7 @@ begin
     raise exception 'Axyon: a matched payment names the line that shows it' using errcode = 'P0036';
   end if;
   if h.door = 'arrived' then
-    -- Money from before the opening balances is in them already (asked as the match is made: balances can be brought in later).
+    -- Money from before the opening balances is in them already (asked as the match is made. Balances brought in later: check_arrival_confirmed).
     if h.made_at = now() and exists (
          select 1 from statement_match_lines l join statement_lines s on s.id = l.statement_line_id and s.company_id = l.company_id
            join import_batches b on b.company_id = s.company_id and b.kind = 'opening_balances' and b.journal_entry_id is not null and b.reversed_at is null and s.line_date < b.opening_date
@@ -746,7 +746,7 @@ language sql stable as $$
     from memberships m join role_permissions rp on rp.role_id = m.role_id and rp.company_id = m.company_id and rp.scope = 'all'
     join users u on u.id = m.user_id
    where m.company_id = app_company_id() and m.status = 'active' and m.user_id <> app_user_id() and not u.is_agent
-     and rp.module = 'payments' and rp.action in ('approve', 'admin')
+     and (m.expires_at is null or m.expires_at > now()) and rp.module = 'payments' and rp.action in ('approve', 'admin')
 $$;
 
 -- ------------------------------------------------------------------- others' functions, whole, with what changes
@@ -1194,6 +1194,12 @@ begin
      and not exists (select 1 from arrival_evidence e where e.arrival_id = a.id and e.company_id = a.company_id
                         and (e.rank = 1 or (e.kind = 'typed' and e.added_by = a.confirmed_by))) then
     raise exception 'Axyon: a payment the provider didn''t confirm is confirmed by someone who checked it' using errcode = 'P0027';
+  end if;
+  -- The opening balances can be brought in after a statement: they hold what came before their day. Set aside as that,
+  -- it leaves the list. (Parked money is in the books by then, and is still identified.)
+  if a.origin = 'statement' and old.state <> 'parked'
+     and exists (select 1 from import_batches b where b.company_id = a.company_id and b.kind = 'opening_balances' and b.journal_entry_id is not null and b.reversed_at is null and a.arrived_on < b.opening_date) then
+    raise exception 'Axyon: the opening balances hold that money already' using errcode = 'P0027';
   end if;
   -- Money on a statement that the books may hold already is not recorded a second time, until somebody who
   -- sees the statement has said that it is another payment.
