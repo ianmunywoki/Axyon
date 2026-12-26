@@ -10,6 +10,7 @@ import { createCreditNote, recordReceipt } from '../src/services/invoicing.js';
 import { reversePayment } from '../src/services/money-in.js';
 import { loadActor, type Actor } from '../src/services/permissions.js';
 import { makeRaceDb, RACE_PG_URL, raceNowMs, type RaceDb } from './race-kit.js';
+import { registerForVat } from './vat-kit.js';
 
 // The inbox with two people at once, on real connections (the plan's races R1, R2, R4, R5, R10, R13, N1,
 // N2, N5). Runs only against a real PostgreSQL (race-kit.ts); skipped on the embedded database.
@@ -34,6 +35,7 @@ describe.skipIf(!RACE_PG_URL)('the payments inbox at the same moment, on Postgre
       return res.body ? res.json() : undefined;
     };
     const s = await req('POST', '/v1/signup', { companyName: 'Inbox Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'ian@inboxrace.co.ke', password: 'Nairobi rains in November' });
+    await registerForVat(db.pool, s.companyId);
     await req('POST', '/v1/auth/login', { email: 'ian@inboxrace.co.ke', password: 'Nairobi rains in November' });
     const setup = await req('POST', '/v1/auth/mfa/setup', {});
     await req('POST', '/v1/auth/mfa/verify', { code: totp(setup.secret, raceNowMs) });

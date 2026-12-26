@@ -1,3 +1,4 @@
+import { startingVat, type VatCode } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
@@ -676,7 +677,7 @@ export async function timeByPerson(sql: Sql, actor: Actor, opts: { from?: string
 
 // -------------------------------------------------------- billing time
 
-interface BillLine { description: string; quantity: number; rate: number; vat: 'standard'; account: string; division?: string; project?: string }
+interface BillLine { description: string; quantity: number; rate: number; vat: VatCode; account: string; division?: string; project?: string }
 
 /**
  * Put unbilled, billable time from a time-and-materials project on a draft invoice. One line per task
@@ -725,7 +726,7 @@ export async function billTime(sql: Sql, deps: Deps, actor: Actor, projectId: st
       description: `${project.name}: ${g.label}`.slice(0, 500),
       quantity: g.centiHours / 100,
       rate: g.rate,
-      vat: 'standard',
+      vat: startingVat(actor.vatRegistered),
       account: '4000',
       ...(project.division ? { division: project.division } : {}),
       project: project.code,

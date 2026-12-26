@@ -1,5 +1,6 @@
 'use client';
 
+import { startingVat } from '@axyon/ledger';
 import { CircleCheck, FileUp, History, LayoutTemplate, Lock, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
@@ -16,7 +17,7 @@ const DEFAULT = { first: { top: 45, right: 18, bottom: 30, left: 18 }, next: { t
 type Page = 'first' | 'next';
 type Side = keyof Margins;
 
-const SAMPLE: DocData = {
+const sample = (vatRegistered: boolean): DocData => ({
   number: 'INV-2026-0021',
   issueDate: todayIso(),
   dueDate: addDaysIso(todayIso(), 30),
@@ -24,15 +25,15 @@ const SAMPLE: DocData = {
   poNumber: 'LPO-7781',
   client: { code: 'CL-26-0001', name: 'Sample Client Ltd', country: 'KE', kraPin: 'P051234567A', taxId: null, email: 'accounts@client.co.ke', address: null, contactName: null },
   lines: [
-    { description: 'Website redesign, milestone 2', quantity: 1, rate: 2_000_000, net: 2_000_000, vat: 'standard' },
-    { description: 'Managed IT support, per user', quantity: 12, rate: 450_000, net: 5_400_000, vat: 'standard' },
-    { description: 'Security review', quantity: 1, rate: 1_500_000, net: 1_500_000, vat: 'standard' },
+    { description: 'Website redesign, milestone 2', quantity: 1, rate: 2_000_000, net: 2_000_000, vat: startingVat(vatRegistered) },
+    { description: 'Managed IT support, per user', quantity: 12, rate: 450_000, net: 5_400_000, vat: startingVat(vatRegistered) },
+    { description: 'Security review', quantity: 1, rate: 1_500_000, net: 1_500_000, vat: startingVat(vatRegistered) },
   ],
   net: 8_900_000,
-  vat: 1_424_000,
-  gross: 10_324_000,
+  vat: vatRegistered ? 1_424_000 : 0,
+  gross: vatRegistered ? 10_324_000 : 8_900_000,
   notes: null,
-};
+});
 
 export default function LetterheadPage() {
   const { companyId, look, logoUrl, can, refreshLook } = useCompany();
@@ -262,7 +263,7 @@ export default function LetterheadPage() {
               company ? (
                 <>
                   <p className="small muted" style={{ marginBottom: 10 }}>How invoices look now: the Axyon design with your logo.</p>
-                  <InvoiceDocument companyId={companyId} company={company} look={look} logoUrl={logoUrl} letterhead={null} doc={SAMPLE} scale="fit" />
+                  <InvoiceDocument companyId={companyId} company={company} look={look} logoUrl={logoUrl} letterhead={null} doc={sample(company.vatRegistered)} scale="fit" />
                 </>
               ) : null
             ) : (
@@ -280,7 +281,7 @@ export default function LetterheadPage() {
                     logoUrl={logoUrl}
                     letterhead={{ id: active?.id ?? 'draft', margins, hasNext: false }}
                     letterheadImages={{ first: imgUrl('first') ?? '' }}
-                    doc={SAMPLE}
+                    doc={sample(company.vatRegistered)}
                     scale={1}
                   />
                 ) : null}

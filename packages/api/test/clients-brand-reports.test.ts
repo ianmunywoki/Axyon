@@ -10,6 +10,7 @@ import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
 import { imageSize } from '../src/services/brand.js';
+import { registerForVat } from './vat-kit.js';
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 let nowMs = Date.parse('2026-11-26T08:00:00Z');
@@ -39,6 +40,7 @@ class Client {
 async function onboard(email: string, companyName: string) {
   const c = new Client();
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Ian Owner', email, password: 'Nairobi rains in November' });
+  await registerForVat(pg, signup.body.companyId);
   await c.post('/v1/auth/login', { email, password: 'Nairobi rains in November' });
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.post('/v1/auth/mfa/verify', { code: totp(setup.body.secret, nowMs) });

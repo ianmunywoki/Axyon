@@ -354,6 +354,7 @@ function BoxSheet({ companyId, onClose, onDone }: { companyId: string; onClose: 
 }
 
 function VoucherSheet({ companyId, box, onClose, onDone }: { companyId: string; box: BoxDetail; onClose: () => void; onDone: (v: Voucher) => void }) {
+  const { vatRegistered } = useCompany();
   const { data: accounts } = useApi<{ code: string; name: string }[]>(`/v1/companies/${companyId}/claims/accounts`);
   const [date, setDate] = useState(todayIso());
   const [payee, setPayee] = useState('');
@@ -372,7 +373,7 @@ function VoucherSheet({ companyId, box, onClose, onDone }: { companyId: string; 
     <Sheet title={`Pay out of ${box.name}`} onClose={onClose} onSubmit={(e) => {
       e.preventDefault();
       if (!cents) return s.setError('Enter the amount paid.');
-      const vatCents = hasEtims && vat.trim() ? parseMoney(vat) : 0;
+      const vatCents = vatRegistered && hasEtims && vat.trim() ? parseMoney(vat) : 0;
       if (vatCents === null) return s.setError('Enter the VAT as shown on the receipt, or leave it empty.');
       void s.run(async () => {
         const receiptId = file ? await uploadReceipt(companyId, 'voucher', file) : null;
@@ -404,7 +405,7 @@ function VoucherSheet({ companyId, box, onClose, onDone }: { companyId: string; 
         <div className="grid-2">
           <label className="field"><span className="label">eTIMS number</span><input className="input mono" value={etims} onChange={(e) => setEtims(e.target.value.toUpperCase())} maxLength={80} /></label>
           <label className="field"><span className="label">Seller’s KRA PIN</span><input className="input mono" value={pin} onChange={(e) => setPin(e.target.value.toUpperCase())} maxLength={11} placeholder="P051234567A" /></label>
-          <label className="field"><span className="label">VAT on the receipt</span><input className="input mono" inputMode="decimal" value={vat} onChange={(e) => setVat(e.target.value)} placeholder="0" /><span className="hint">Claimed only with both the eTIMS number and the PIN.</span></label>
+          {vatRegistered && <label className="field"><span className="label">VAT on the receipt</span><input className="input mono" inputMode="decimal" value={vat} onChange={(e) => setVat(e.target.value)} placeholder="0" /><span className="hint">Claimed only with both the eTIMS number and the PIN.</span></label>}
         </div>
       )}
       <label className="field"><span className="label">Receipt photo <span className="muted">(optional)</span></span><input className="input" type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></label>

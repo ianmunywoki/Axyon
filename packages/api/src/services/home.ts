@@ -7,6 +7,7 @@ import type { Actor } from './permissions.js';
 import { crmFollowUpsDue } from './crm.js';
 import { lateRequests } from './desk-plans.js';
 import { recentEvents } from './events.js';
+import { vatNotRegistered } from './vat.js';
 import { rolesReviewDue } from './roles.js';
 import { limitChangesWaiting } from './limits.js';
 import { etimsAttention } from './etims.js';
@@ -285,6 +286,9 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
 
   // From every other module, each only for the people its permission names.
   attention.push(...(await moduleAttention(sql, actor, today)));
+  // VAT charged, or about to be, by a company whose details say it isn't registered.
+  const vat = await vatNotRegistered(sql, actor);
+  if (vat) attention.push({ kind: 'vat_not_registered', tone: 'critical', count: vat.invoices, amount: vat.amount, repeating: vat.repeating, quotes: vat.quotes, drafts: vat.drafts, assets: vat.assets });
   // The owner looks over who can do what at least every 90 days (an access review).
   const review = await rolesReviewDue(sql, deps, actor);
   if (review) attention.push({ kind: 'roles_review', tone: 'warning', lastAt: review.lastAt });

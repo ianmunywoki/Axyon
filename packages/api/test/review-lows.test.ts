@@ -11,6 +11,7 @@ import { SecretBox } from '../src/security/crypto.js';
 import { totp } from '../src/security/totp.js';
 import { provisionCompany, SETTINGS_OUT_OF_DATE } from '../src/services/onboarding.js';
 import type { Tenancy } from '../src/tenancy.js';
+import { registerForVat } from './vat-kit.js';
 
 // The Low findings batched for Gate 1: the client address stored at any length (review of 34d7183,
 // L14); wrong codes between the owner's sign-ins (L15); an API whose database became private after
@@ -64,10 +65,11 @@ class Client {
 }
 
 /** Sign up, set up the authenticator and keep the first recovery codes. */
-async function onboard(app: FastifyInstance, email: string, companyName: string) {
+async function onboard(app: FastifyInstance, email: string, companyName: string, pg?: PGlite) {
   const c = new Client(app);
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Owner', email, password: PASSWORD });
   expect(signup.status).toBe(201);
+  if (pg) await registerForVat(pg, signup.body.companyId);
   await c.post('/v1/auth/login', { email, password: PASSWORD });
   const secret = (await c.post('/v1/auth/mfa/setup')).body.secret as string;
   const done = await c.post('/v1/auth/mfa/verify', { code: totp(secret, nowMs) });
@@ -258,7 +260,7 @@ describe('money owed and kept back, case by case', () => {
     nowMs = Date.parse('2026-11-29T08:00:00Z');
     pg = await freshDb();
     const { app } = await serve(pg);
-    const o = await onboard(app, 'owner@cases.co.ke', 'Cases Ltd');
+    const o = await onboard(app, 'owner@cases.co.ke', 'Cases Ltd', pg);
     owner = o.c;
     base = `/v1/companies/${o.companyId}`;
   });
