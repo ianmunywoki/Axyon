@@ -56,9 +56,9 @@ Why it is laid out this way:
 
 - **Only the edge can be reached from the internet.** No container publishes a port: Caddy binds 80 and 443 on the host, so the host firewall applies to them. The API and the database are on internal Docker networks. The API's address can't be typed into a browser.
 - **The client's address can't be faked, and it is the real one.** Sign-in limits, rate limits and audit logs count by client address. The edge sees the visitor's real IPv4 or IPv6 address and overwrites `X-Forwarded-For` with it; the web server passes it on unchanged; the API believes it only from the web server's fixed address. See [Client addresses](#client-addresses).
-- **Least privilege in the database.** The API logs in as `axyon_api`, which can do nothing until it switches to one of five narrow roles for each transaction, under row-level security. Only the one-shot migrate job has the schema owner's password. See [Database roles](#database-roles).
+- **Least privilege in the database.** The API has six logins, one for each kind of work: people signed in, background work and payment providers, sign-in, client links, claiming jobs, and joining. Each can do nothing until it takes its own narrow role for one transaction, under row-level security, and none can take another's. Only the one-shot migrate job has the schema owner's password. See [Database roles](#database-roles).
 - **A private deployment.** The API runs with `AXYON_DEPLOYMENT=private`: one company, RADD's own, never charged, owned by `AXYON_OWNER_EMAIL`, with accounts only at `AXYON_ALLOWED_EMAIL_DOMAINS`. Public sign-up is closed by the API from the first start, and the edge refuses `/v1/signup` too; once the company exists, the database itself refuses any other, for every role. The company is created from the server by its owner, typing at a terminal ([step 12](#12-the-company-and-its-owner)), never from the web: sign-up can't yet prove who controls an address, so whoever knew the owner's address could otherwise take the owner's seat first.
-- **The API refuses to start if it is set up wrongly.** It checks its settings, its database role and the schema version first, and its settings against the database's own record of the deployment, and says exactly what to fix (see [Start-up checks](#start-up-checks)).
+- **The API refuses to start if it is set up wrongly.** It checks its settings, its database logins and the schema version first, and its settings against the database's own record of the deployment, and says exactly what to fix (see [Start-up checks](#start-up-checks)).
 - **Exactly one API container.** Sign-in and request limits are kept in the API process's memory. Two API containers would each keep their own, doubling every limit, so don't scale the API out until the limits are shared.
 - **Containers are locked down:** read-only file systems, no Linux capabilities (the edge keeps only the right to use ports 80 and 443), no privilege gains, non-root users for the app, logs capped at 50 MB per container. Base images and CI actions are pinned to exact digests and commits.
 
@@ -72,10 +72,11 @@ Why it is laid out this way:
 | `deploy/.env.example` | Every setting. `deploy/gen-secrets.sh` turns it into `deploy/.env` (never committed). |
 | `deploy/gen-secrets.sh` | Makes `deploy/.env` and every secret in it, and the backup signing key, without any secret on a command line. |
 | `deploy/caddy/Caddyfile` | The edge. |
-| `deploy/postgres/bootstrap.sql`, `restore-role.sql` | Create the database roles. Run by themselves on the bundled Postgres's first start. |
+| `deploy/postgres/bootstrap.sql`, `restore-role.sql` | Create the database roles and logins. Run by themselves on the bundled Postgres's first start. |
+| `deploy/db-logins.sh` | Makes the API's database logins and gives them their passwords (`--make`), keeps each to its own role (`--separate`), joins them again before going back to an old version (`--rejoin`), and checks them (`--check`). Its SQL is in `deploy/postgres/`. |
 | `deploy/backup.sh`, `deploy/restore.sh` | Encrypted, signed backups; verified restores and the restore drill. |
 | `deploy/alert.sh`, `deploy/systemd/*` | The nightly backup timer, an alert to a person when it fails, and the encrypted swap. |
-| `deploy/rotate-db-password.sh` | A new password for `axyon_api` or `axyon_owner`, in Postgres and `.env` together. |
+| `deploy/rotate-db-password.sh` | A new password for one database login, in Postgres and `.env` together. |
 | `packages/api/src/migrate.ts` | The migration runner (`npm run migrate`, or the `migrate` service). |
 | `packages/api/src/provision.ts` | The set-up command (`npm run provision`) that creates the deployment's one company and its owner's account, once (step 12). |
 
@@ -230,7 +231,7 @@ Now set up the encrypted swap (step 2), before any secret exists.
 sudo deploy/gen-secrets.sh
 ```
 
-It creates `deploy/.env` (readable by root only), fills the three database passwords and `AXYON_SECRET_KEY` with fresh random values, and creates the **backup signing key** at `/etc/axyon/backup-signing.key`. It never changes a value that is already there, so running it again is safe.
+It creates `deploy/.env` (readable by root only), fills the eight database passwords and `AXYON_SECRET_KEY` with fresh random values, and creates the **backup signing key** at `/etc/axyon/backup-signing.key`. It never changes a value that is already there, so running it again is safe. In a `deploy/.env` from an earlier version it adds the password lines that came since. It never adds a missing `AXYON_SECRET_KEY` line: it stops, because a new key can't open what the old one sealed.
 
 No secret ever appears on a command line: they are read from `/dev/urandom` through pipes and written by the shell itself, so none reaches sudo's log, the process list or your shell history. **Don't generate secrets any other way** (for example `sudo sed … $(openssl rand …)`: sudo would log every value). Check, now and before go-live, that the log holds none:
 
@@ -286,7 +287,7 @@ sudo docker image ls | grep axyon
 
 This makes `axyon-api:<version>` and `axyon-web:<version>`. No secret goes into either image: they are given secrets only when they start.
 
-### 8. Start the database (this creates the roles)
+### 8. Start the database and make its logins
 
 ```bash
 dc up -d postgres
@@ -294,13 +295,25 @@ dc ps                     # wait for postgres to show "healthy" (up to a minute 
 dc logs postgres | grep -i -E "error|axyon-bootstrap|axyon-restore-role"
 ```
 
-On its very first start (an empty `pgdata` volume), Postgres runs `deploy/postgres/bootstrap.sql` and `restore-role.sql`, which create `axyon_owner`, `axyon_api`, the six roles the API switches between and `axyon_restore`, with the passwords from `.env`. Check:
+On its very first start (an empty `pgdata` volume), Postgres runs `deploy/postgres/bootstrap.sql` and `restore-role.sql`, which create every role and login. Then give the API's logins their passwords from `.env`, and check them:
 
 ```bash
-dc exec postgres psql -U postgres -d axyon -c '\du axyon*' -c '\drg axyon_api'
+sudo deploy/db-logins.sh --make
+sudo deploy/db-logins.sh --check
 ```
 
-`\du` must show `axyon_api` with **No inheritance**, and `\drg` its membership of `axyon_app`, `axyon_auth`, `axyon_provisioner`, `axyon_public`, `axyon_worker` and `axyon_rules` (with "SET", without "INHERIT"). See [Database roles](#database-roles) for what each is, and for a managed Postgres.
+`--check` must print these six lines and no fault:
+
+```
+axyon_api takes axyon_app
+axyon_auth_api takes axyon_auth
+axyon_joining_api takes axyon_provisioner
+axyon_public_api takes axyon_public
+axyon_system_api takes axyon_app
+axyon_worker_api takes axyon_rules, axyon_worker
+```
+
+See [Database roles](#database-roles) for what each is, and for a managed Postgres.
 
 ### 9. Run the migrations
 
@@ -485,16 +498,30 @@ The API refuses to start with a trust setting that would let a client choose its
 | --- | --- | --- | --- |
 | `postgres` | yes | Administrator (superuser) of the bundled Postgres. Backups and emergencies only. | `deploy/.env` (`POSTGRES_PASSWORD`) |
 | `axyon_owner` | yes | Owns the schema; runs migrations. An ordinary role: not a superuser, no `BYPASSRLS`, can't create roles or databases. | `deploy/.env`, given to the **migrate job only** |
-| `axyon_api` | yes | The API's login. `NOINHERIT`: holds no rights of its own until it switches role. | `deploy/.env`, given to the **API only** |
+| `axyon_api` | yes | The requests of people signed in. Takes `axyon_app`, and sees nothing until a person is named. | `deploy/.env`, given to the **API only**, like the five below |
+| `axyon_system_api` | yes | Work that is nobody's: background jobs inside a company, and what payment providers tell us. Takes `axyon_app`, and never counts as a person. | as above |
+| `axyon_auth_api` | yes | Sign-in, sessions, and looking up every request's session. Takes `axyon_auth`. **The most valuable: it could sign in as anyone.** | as above |
+| `axyon_public_api` | yes | Client links. Takes `axyon_public`. | as above |
+| `axyon_worker_api` | yes | Claiming background jobs, and companies' own rules. Takes `axyon_worker` and `axyon_rules`. | as above |
+| `axyon_joining_api` | yes | Joining a company, and the set-up command (step 12). Takes `axyon_provisioner`. | as above |
 | `axyon_app` | no | Everything a signed-in person does, inside one company, under row-level security. | — |
 | `axyon_auth` | no | Sign-in and sessions; the only role that can read password hashes. | — |
 | `axyon_provisioner` | no | Creates a workspace, subscription and company: here, only for the set-up command (step 12). The only role that may read or write the database's record of a private deployment. | — |
 | `axyon_public` | no | Client links: may only call a few narrow functions. | — |
 | `axyon_worker` | no | The background worker (repeating invoice drafts, re-checking open online payments, sending documents to eTIMS, sending email, noting when depreciation is ready, watching the help desk's targets): can read no table, and may only claim a job, finish it, ask each job what is due (ids only), and record what KRA returned for an eTIMS submission take and record an email it sends, and mark a help desk target missed, tell people so and close what has stayed resolved (all it writes for a company; `axyon_app` can't). The rest of the work runs as `axyon_app`, company by company. | — |
 | `axyon_rules` | no | A company's automatic rules act in it (wave 3). Whatever a person's rights are, in this role every question about them is answered no, so a rule has only what the role itself is given: nothing until migration 0066. | — |
+| `axyon_backup` | socket only | `backup.sh` reads the whole database as it, and can change nothing. No password: it can't sign in over the network. | — |
 | `axyon_restore` | socket only | `restore.sh` restores as it: not a superuser, so a restored backup can't run programs or read server files. `BYPASSRLS` to read back the copy; a member of `axyon_owner`. No password: it can't sign in over the network. | — |
 
-`deploy/postgres/bootstrap.sql` and `restore-role.sql` make them. They contain no password and are safe to run again. `axyon_worker` came with migration 0027: on a database made before it, run `bootstrap.sql` again (as the administrator) before migrating, or the migration stops and says so ([Updating](#updating) has the command). `axyon_rules` came with 0065 in the same way. The postgres container keeps the two login passwords in its environment after first start (it is the administrator anyway); `deploy/rotate-db-password.sh` changes them.
+Each of the API's logins is `NOINHERIT` and holds no right of its own until it takes its role. `deploy/postgres/bootstrap.sql` and `restore-role.sql` make them all. They contain no password and are safe to run again. `deploy/db-logins.sh --make` runs both, so it also adds a role that came with a later version, and then sets the passwords. The postgres container keeps `axyon_owner`'s and `axyon_api`'s first passwords in its environment; the other five are never given to it.
+
+**What this protects.** A fault that let someone run SQL of their own stays within that login: a client link can't read a table, a member's request can't read a password hash or act as the worker, and nobody's request can do a payment provider's work. **What it doesn't:**
+
+- SQL on `axyon_api` could still name any person in any company, the owner included. Closing that is a second part, DL-2 ([Go-live checklist](#go-live-checklist-gate-1-a8-cutover)).
+- SQL on `axyon_auth_api` could make a session for anyone.
+- Someone who runs *code* in the API's container has every password in it, and `AXYON_SECRET_KEY`.
+
+**Every night** `backup.sh` checks the logins as `--check` does. If one can take more or less than its role, the backup is kept, the run fails, and the alert says which login and what to run. The usual cause would be an older version's `bootstrap.sql` run by mistake: `dc stop api`, `sudo deploy/db-logins.sh --separate`, `dc up -d`.
 
 ### Start-up checks
 
@@ -503,21 +530,23 @@ Whatever `NODE_ENV` says, the API refuses to start, and says why, if:
 - `AXYON_DEPLOYMENT` is missing, blank or neither `private` nor `open`; `private` lacks `AXYON_OWNER_EMAIL` or `AXYON_ALLOWED_EMAIL_DOMAINS`; either is blank or can't be read; or the owner's domain isn't one of the allowed ones. Nothing falls back to open sign-up.
 - `AXYON_ONLINE_PAYMENTS` is anything other than `on`, `off` or unset (unset is off).
 - `AXYON_WORKER` is anything other than `on`, `off` or unset (unset is on).
-- `AXYON_DB_CONNECTIONS` is anything other than a whole number from 2 to 50, or unset (unset is 10).
+- `AXYON_DB_CONNECTIONS` is anything other than a whole number from 13 to 50, or unset (unset is 15). Below 13, fewer than three would be left for people.
 - `AXYON_PASSWORD_THREADS` is anything other than a whole number from 1 to 8, or unset (unset is 2).
 - its settings disagree with the database's own record (written by the set-up command in step 12): the database belongs to a private deployment and the settings don't say private, or name another owner; or the settings say private and the database holds a company the set-up command didn't make; or the database can't be read, or lacks migration 0010.
 
 Unless `NODE_ENV` is `development` or `test` (a typo, "staging" or no `NODE_ENV` at all gets the checks; the image sets `production`), it also refuses to start, and says why, if:
 
 - `AXYON_OWNER_EMAIL` or `AXYON_ALLOWED_EMAIL_DOMAINS` holds a stand-in (`<owner>@…`, `REPLACE_ME`) or a domain kept for examples and tests (`example.com`, `.test` …), which development allows (the set-up command refuses these too);
-- `DATABASE_URL` is missing or malformed, still holds a placeholder, or points at a database that isn't local or private without exactly one `sslmode`, set to `verify-full`; or `MIGRATION_DATABASE_URL` has been given to the API (only the migrate job may have the owner's password);
+- `DATABASE_URL`, or the address of any of the other five logins (`AXYON_SYSTEM_DATABASE_URL`, `AXYON_AUTH_DATABASE_URL`, `AXYON_PUBLIC_DATABASE_URL`, `AXYON_WORKER_DATABASE_URL`, `AXYON_JOINING_DATABASE_URL`), is missing or malformed, still holds a placeholder, names a login other than its own, or points at a database that isn't local or private without exactly one `sslmode`, set to `verify-full`; or `MIGRATION_DATABASE_URL` has been given to the API (only the migrate job may have the owner's password);
 - `AXYON_SECRET_KEY` is missing, isn't 32 bytes of base64, or doesn't look random;
 - `AXYON_PUBLIC_URL` isn't a bare `https://` address (no path, no sign-in details, no trailing slash, not localhost);
 - `AXYON_PAYMENTS_DEMO` is set at all (it is a development setting);
 - `AXYON_TRUST_PROXY` can't be read, or would let a client choose its own address without `AXYON_TRUST_PROXY_ACKNOWLEDGED=yes` ([Client addresses](#client-addresses)); or `PORT` can't be read;
-- the database login is a superuser; has `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`; inherits the six roles' rights (isn't `NOINHERIT`); is missing one of them; can switch to any other role (the owner, an administrator, `pg_read_all_data`…); owns the database, the schema, a table or a function; holds rights of its own; or may create objects in the schema; or if any of the five roles can log in or has been given more than it should;
+- a database login can't sign in; is a superuser; has `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`; inherits its role's rights (isn't `NOINHERIT`); is missing its role; can take any other role (another login's, the owner, an administrator, `pg_read_all_data`…); owns the database, the schema, a table or a function; holds rights of its own; or may create objects in the schema; or if any of the roles can log in or has been given more than it should. A server that still has one login for everything is refused with the command that puts it right;
+- anyone else can take one of the roles or logins. An administrator that is a superuser is passed over, and so is a managed server's administrator listed as a member that can neither take nor inherit the role;
+- two logins are not connected to the same database;
 - anything in the schema belongs to a role other than one ordinary owner (for example a table made by hand as `postgres`, whose functions would get round row-level security);
-- the database login, or any of the six roles it switches to, may create temporary tables in the database (PostgreSQL gives that right to everyone by default, and `deploy/postgres/bootstrap.sql` takes it away with `REVOKE ALL ON DATABASE … FROM PUBLIC`). A database made by `bootstrap.sql` passes. On a managed database, or where someone has since granted rights on the database, the message names the roles and the statement to run as the administrator; then start the API again;
+- a database login, or any of the roles, may create temporary tables in the database (PostgreSQL gives that right to everyone by default, and `deploy/postgres/bootstrap.sql` takes it away with `REVOKE ALL ON DATABASE … FROM PUBLIC`). A database made by `bootstrap.sql` passes. On a managed database, or where someone has since granted rights on the database, the message names the roles and the statement to run as the administrator; then start the API again;
 - the schema has migrations pending, or an applied migration has changed since.
 
 A schema *newer* than the build (after a rollback) is allowed, with a note in the log.
@@ -530,10 +559,13 @@ To use a managed PostgreSQL 17 (in Kenya, if the provider has one):
 2. Create a database called `axyon`. As its administrator, with psql 15 or later:
    ```bash
    psql "postgres://ADMIN@HOST:5432/axyon?sslmode=verify-full" -f deploy/postgres/bootstrap.sql
-   psql "postgres://ADMIN@HOST:5432/axyon?sslmode=verify-full" -c '\password axyon_owner' -c '\password axyon_api'
+   psql "postgres://ADMIN@HOST:5432/axyon?sslmode=verify-full" \
+     -c '\password axyon_owner' -c '\password axyon_api' -c '\password axyon_system_api' -c '\password axyon_auth_api' \
+     -c '\password axyon_public_api' -c '\password axyon_worker_api' -c '\password axyon_joining_api'
+   psql "postgres://ADMIN@HOST:5432/axyon?sslmode=verify-full" -tA -f deploy/postgres/check-logins.sql      # must print nothing
    ```
-   `\password` sends only a hash: the password is never shown, logged or kept in history. Put the same passwords in `deploy/.env` with `sudoedit` (not on a command line). If the administrator isn't a superuser it may first need `GRANT axyon_owner TO <administrator>` (revoke it afterwards). `restore-role.sql` needs a superuser; without one, restore with the provider's own tools and run `restore.sh`'s checks by hand.
-3. Change the host in `DATABASE_URL` and `MIGRATION_DATABASE_URL` and add TLS: `…@HOST:5432/axyon?sslmode=verify-full` (plus `&sslrootcert=/run/ca.pem` if the provider's CA isn't a public one, mounting that file in both services). Both refuse to start without `verify-full` to a host that isn't private. Connect directly, not through a pooler in transaction mode.
+   `\password` sends only a hash: the password is never shown, logged or kept in history. Put the same passwords in `deploy/.env` with `sudoedit` (not on a command line). If the administrator isn't a superuser it may first need `GRANT axyon_owner TO <administrator>` (revoke it afterwards). `restore-role.sql` (for `axyon_restore` and `axyon_backup`) needs a superuser; without one, back up and restore with the provider's own tools and run `restore.sh`'s checks by hand. `db-logins.sh` and `rotate-db-password.sh` work with the bundled Postgres only: here, use `\password`, and run `deploy/postgres/separate-logins.sql` or `rejoin-logins.sql` with `-f` where this guide says `--separate` or `--rejoin`.
+3. Change the host in `MIGRATION_DATABASE_URL` and in the API's six addresses (`DATABASE_URL` and the five `AXYON_…_DATABASE_URL`), and add TLS: `…@HOST:5432/axyon?sslmode=verify-full` (plus `&sslrootcert=/run/ca.pem` if the provider's CA isn't a public one, mounting that file in both services). The API and the migrate job refuse to start without `verify-full` to a host that isn't private. Connect directly, not through a pooler in transaction mode.
 4. Allow connections only from the server's address.
 5. Backups: see `BACKUP_DATABASE_URL` in `deploy/backup.sh`, and keep the provider's own backups switched on.
 
@@ -547,18 +579,30 @@ The sums, in MB, for a server with 4 GB (about 3,900 usable):
 
 | Container | Ceiling | What it is made of |
 | --- | --- | --- |
-| `postgres` | 1,024 | 10 API connections × 50 = 500; shared buffers 128; up to three autovacuum workers × 64 = 192; the backup, `migrate` and the server's own processes about 100; `/dev/shm` at most 64. 984 in all, 40 spare. Queries are not split between processes, which would take more. |
+| `postgres` | 1,024 | The API's 15 connections, 510 (the table below); shared buffers 128; up to three autovacuum workers × 64 = 192; the backup, `migrate` and the server's own processes about 100; `/dev/shm` at most 64. 994 in all, 30 spare. Queries are not split between processes, which would take more. |
 | `api` | 896 | JavaScript 384 (the request limits are inside it: at most about 40 for each limiter that is full); two password threads × 140 = 280; Node itself about 120; the health check, a second Node, about 45; `/tmp` at most 16. 845 in all, 51 spare. |
 | `web` | 512 | JavaScript 256; Node and Next.js about 130; the health check about 45; its cache at most 32 and `/tmp` 16. 479 in all, 33 spare. |
 | `edge` | 192 | Caddy is told to stay under 160. |
 | **All four** | **2,624** | |
+
+The API's connections, and what each may hold in Postgres. They open when first needed and close after ten idle seconds, so these are the most there can be:
+
+| Login | Connections | MB each | MB |
+| --- | --- | --- | --- |
+| `axyon_api` | 5 | 50 | 250 |
+| `axyon_system_api` | 2 | 50 | 100 |
+| `axyon_auth_api` | 3 | 20 | 60 |
+| `axyon_public_api` | 2 | 15 | 30 |
+| `axyon_worker_api` | 2 | 25 | 50 |
+| `axyon_joining_api` | 1 | 20 | 20 |
+| **All** | **15** | | **510** |
 
 - **Every ceiling reached at once**: 2,624 + 350 for the system = 2,974. That leaves about 900.
 - **An ordinary day** is far lower: postgres about 430, api 200, web 190, edge 50, the system 350. About 1,220, which leaves about 2,680.
 - **Building the images** (step 7, and every update) needs about 1,200 at once, and 2,000 when the packages have changed, because both images then install theirs together. On an ordinary day that fits in memory. With every ceiling reached it does not (2,974 + 2,000 = 4,974), which is what the 2 GB of swap is for: 3,900 + 2,048 = 5,948.
 - `migrate` (256) runs on its own, before the new API starts and never during a build.
 
-Measured on 24 Dec 2026, outside Docker: a connection held 50 after 6,000 requests on PostgreSQL 16; the API 151 after 32,000; 16 password checks sent at once peaked at 297 on two threads, 552 on four, and took as long either way; the web server 190 after 1,500 pages; the web build 748, the API's compile 418, one package install 979. The system, Caddy, the health check and the autovacuum figures are estimates. Compare with the real server in its first week, and after a build:
+Measured on 24 Dec 2026, outside Docker: a connection held 50 after 6,000 requests on PostgreSQL 16 (on 26 Dec, over 3,000 lighter requests on separate logins, not counting shared buffers: people's 15 at most, the worker's 9, joining 7, client links 4, sign-in 3; the system login's was not measured); the API 151 after 32,000; 16 password checks sent at once peaked at 297 on two threads, 552 on four, and took as long either way; the web server 190 after 1,500 pages; the web build 748, the API's compile 418, one package install 979. The system, Caddy, the health check and the autovacuum figures are estimates. Compare with the real server in its first week, and after a build:
 
 ```bash
 free -m; sudo docker stats --no-stream          # use against each ceiling
@@ -566,9 +610,9 @@ for s in postgres api web edge; do sudo docker inspect -f '{{.Name}} stopped for
 sudo journalctl -k --since -7d | grep -i "out of memory"     # nothing
 ```
 
-**To change one**: work the sum through again first. `AXYON_DB_CONNECTIONS` and `AXYON_POSTGRES_MEMORY` go together (50 MB for each connection). So do `AXYON_PASSWORD_THREADS` and `AXYON_API_MEMORY` (140 MB for each thread). A `_HEAP_MB` is only JavaScript's share: raise the container's ceiling by as much. The API works the postgres and api sums through at every start and logs a `MEMORY WARNING` when they don't fit. Then `dc up -d`; changing `postgres` restarts the database, a few seconds' pause.
+**To change one**: work the sum through again first. `AXYON_DB_CONNECTIONS` and `AXYON_POSTGRES_MEMORY` go together: the other logins keep their 10, people get the rest, and each of theirs is 50 MB. So do `AXYON_PASSWORD_THREADS` and `AXYON_API_MEMORY` (140 MB for each thread). A `_HEAP_MB` is only JavaScript's share: raise the container's ceiling by as much. The API works the postgres and api sums through at every start and logs a `MEMORY WARNING` when they don't fit. Then `dc up -d`; changing `postgres` restarts the database, a few seconds' pause.
 
-Ten connections serve far more than ten people: each is held for one request's few milliseconds. When all are busy, a request waits up to 10 seconds, then fails with an error that is logged.
+Five connections serve far more than five people: each is held for one request's few milliseconds. When a login's are all busy, its next request waits up to 10 seconds, then fails with an error that is logged. The other logins aren't held up: people's slow reports don't stop sign-in, and a flood of client links doesn't stop staff.
 
 **Password checks** (`AXYON_PASSWORD_THREADS`, two): each takes about 0.3 seconds of a processor. They have threads of their own, so nothing else waits behind them. Four for each thread may be running or waiting, eight in all, which clears in two to three seconds; anyone after that is told to wait a few seconds and try again. One address may have two of them (an IPv6 /56 counts as one), and two of the eight are kept for signed-in people and for networks someone has been signed in from in the last 30 days, since the API last started. (On an open deployment, only people whose company has been here a week count, so a stranger can't sign up and take them.) Nobody waits more than ten seconds: a check with no answer by then is given up, its thread is replaced, and the person is told to try again. If they keep being told so, see [Sign-in is being flooded](#sign-in-is-being-flooded). On a server with more processors, raise the number to match them, with the memory.
 
@@ -586,27 +630,28 @@ dc up -d                         # runs migrate, then replaces api and web
 dc ps && dc logs --since 5m api | grep -E "Private deployment for|Start-up checks|will not start|SECURITY WARNING"
 ```
 
-**The first update that brings migration 0027 (wave 1: arrivals and the background worker).** A database made before it lacks the role `axyon_worker`, and the migration owner may not create roles. Make the role first, as the database's administrator, by running `bootstrap.sql` again; then update as above. Until it exists, `migrate` stops at 0027 and says so, nothing is half applied, and the API that is running carries on.
+**The first update that brings separate database logins (26 Dec 2026).** Before it, the API had one login for everything. Do this instead of the block above, in this order, the first three commands straight after each other:
 
 ```bash
-# The bundled Postgres. `env -u` keeps the passwords out of this run, so the two logins keep the
-# passwords they have now (the container still holds the ones it was first started with).
-dc exec -T postgres env -u AXYON_OWNER_DB_PASSWORD -u AXYON_API_DB_PASSWORD \
-  psql -U postgres -d axyon -f /docker-entrypoint-initdb.d/10-axyon-bootstrap.sql
-dc exec postgres psql -U postgres -d axyon -c '\drg axyon_api'    # axyon_worker is now listed, with SET and without INHERIT
+cd /opt/axyon
+sudo git fetch && sudo git checkout <new commit or tag>
+sudo deploy/gen-secrets.sh           # adds the five new passwords. Until then Docker Compose refuses every command
+sudo deploy/db-logins.sh --make      # makes the logins, and raises AXYON_DB_CONNECTIONS to 15 if it is less
+sudo sed -i "s|^AXYON_VERSION=.*|AXYON_VERSION=$(git rev-parse --short HEAD)|" deploy/.env
+dc build --pull
+sudo deploy/backup.sh --manual
+dc stop api                          # from here until the new one is healthy, people see an error: about a minute
+sudo deploy/db-logins.sh --separate
+dc up -d
+dc ps && dc logs --since 5m api | grep -E "Private deployment for|Start-up checks|will not start|SECURITY WARNING"
+sudo deploy/db-logins.sh --check
 ```
 
-It prints "has no password yet" for the two logins: that is the file saying it set none, not that they have none. On a managed Postgres, run the file as in [A managed Postgres instead](#a-managed-postgres-instead), step 2, without the `\password` lines.
+- The version that is running carries on until `dc stop api`. You can stop at any line before that, for as long as you like; from `--make` on, the nightly backup works too. Its run ends with an alert that the logins aren't separate yet; the backup is kept.
+- If `--separate` is forgotten, the new API refuses to start and says to run it. Nothing is lost.
+- `--make` also adds the roles that came with migrations 0027 (`axyon_worker`) and 0065 (`axyon_rules`), which the migration owner may not create. Without them `migrate` stops at those migrations and says so.
 
-**The first update that brings migration 0065 (wave 3).** The same, for the role `axyon_rules`: run `bootstrap.sql` of the **new** version first, with the command above, then update. `migrate` stops at 0065 and says so until it is there.
-
-**Going back to a version from before 0065.** The older API refuses to start when its login can switch to a role it doesn't know. As the administrator, first:
-
-```sql
-revoke axyon_rules from axyon_api;
-```
-
-then start the older version, and from then on run only **its** `bootstrap.sql`: the newer one grants the role again. The database keeps 0065: for everyone in it every answer is the same, and older code doesn't read what it added. The role stays, with `usage` on the schema and nothing else. To remove it for good (only while 0066 is not in): `drop owned by axyon_rules; drop role axyon_rules;`.
+**A later version that brings a new role or login** says so in its notes: run `gen-secrets.sh` and `db-logins.sh --make` after the checkout, as above.
 
 The API and web server are replaced one after the other: expect a few seconds of errors during the switch. Rebuild with `--pull` at least monthly even without code changes, and merge Dependabot's base-image updates, to pick up security fixes.
 
@@ -622,6 +667,20 @@ sudo sed -i "s|^AXYON_VERSION=.*|AXYON_VERSION=<previous tag>|" deploy/.env
 dc up -d
 ```
 
+**To a version from before separate database logins**, join the logins first, **from the newer checkout**, because the older one has no such script:
+
+```bash
+dc stop api
+sudo deploy/db-logins.sh --rejoin                  # axyon_api takes every role again; the other five can't sign in
+sudo git checkout <the older commit>
+sudo sed -i "s|^AXYON_VERSION=.*|AXYON_VERSION=<previous tag>|" deploy/.env
+dc up -d
+```
+
+No data is touched, and the migration stays: with one login it changes nothing. Leave the new lines in `deploy/.env`. The older API may log a `MEMORY WARNING` about 15 connections: set `AXYON_DB_CONNECTIONS=10` if it will stay for long. To come forward again, follow the update above.
+
+If the older version is from **before migration 0065** as well, its API refuses a login that can take a role it doesn't know. After `--rejoin`, as the administrator: `revoke axyon_rules from axyon_api;`. From then on run only that version's own `bootstrap.sql`.
+
 The older build sees migrations it doesn't know, logs a note and runs anyway. That is safe **only because migrations are written to keep the previous version working**: they add tables, columns and functions; they don't rename or drop what the previous version uses (that waits for a later release). If a release ever breaks that rule, rolling back means restoring the backup taken just before the update, losing everything since: say so in the release notes before deploying it.
 
 Keep the last three versions' images; remove older ones with `sudo docker image rm axyon-api:<tag> axyon-web:<tag>`.
@@ -635,11 +694,12 @@ Keep the last three versions' images; remove older ones with `sudo docker image 
 `deploy/backup.sh`, run by a systemd timer at 02:30 Nairobi time:
 
 1. reads the schema's state (migrations recorded, tables with forced row-level security);
-2. runs `pg_dump` in custom format inside the Postgres container, as the administrator, and streams it straight into `age`, encrypted to the **public** key `BACKUP_AGE_RECIPIENT`, hashing it on the way (nothing unencrypted touches the disk);
+2. runs `pg_dump` in custom format inside the Postgres container, as `axyon_backup`, which can read everything and change nothing, and streams it straight into `age`, encrypted to the **public** key `BACKUP_AGE_RECIPIENT`, hashing it on the way (nothing unencrypted touches the disk);
 3. writes a **manifest** (the file's size and SHA-256, the dump's SHA-256, the schema's state, the time) and **signs** it with the signing key in `/etc/axyon` (outside the backup folder);
 4. keeps the newest backup of each of the last **14 days** in `daily/` and of each of the last **8 ISO weeks** in `weekly/`, however many runs a day (manual runs, `--manual`, go to `manual/`, last 10 kept, and never push a night out);
 5. runs `BACKUP_AFTER_HOOK` (copy off the server), and removes old backups **only after it succeeds**;
-6. pings `BACKUP_PING_URL` (a dead man's switch), and writes `last-success`.
+6. checks that every database login still takes its own role and no other ([Database roles](#database-roles)); if not, it fails here, with the backup kept (not with `--manual`);
+7. pings `BACKUP_PING_URL` (a dead man's switch), and writes `last-success`.
 
 Each backup is three files: `axyon-<UTC time>.dump.age`, `….manifest`, `….manifest.sig`. It stops with an error, keeping nothing half-written and removing nothing, if anything fails; systemd then runs `deploy/alert.sh`, which posts to `ALERT_WEBHOOK_URL` and/or runs `ALERT_COMMAND`, and the ping service raises its own alarm when the pings stop. The server can't read its own backups (only the offline private key can), and nobody who can only write to the backup folder or the off-site copy can make one that a restore accepts.
 
@@ -697,16 +757,14 @@ scp you@server:'/var/backups/axyon/daily/axyon-<timestamp>.dump.age*' .     # th
 
 # 2. A throwaway Postgres from the same compose file (any passwords; nothing else starts). Compose
 #    wants every setting it names, so the deployment's own three are here too, as on the server.
-(umask 077; cat > deploy/.env <<EOF
-POSTGRES_PASSWORD=$(openssl rand -hex 16)
-AXYON_OWNER_DB_PASSWORD=$(openssl rand -hex 16)
-AXYON_API_DB_PASSWORD=$(openssl rand -hex 16)
-AXYON_SECRET_KEY=$(openssl rand -base64 32)
-AXYON_DEPLOYMENT=private
-AXYON_OWNER_EMAIL=ian@radd.co.ke
-AXYON_ALLOWED_EMAIL_DOMAINS=radd.co.ke
-EOF
-)
+(umask 077; {
+  # One made-up password for every empty password line in the example file.
+  grep -oE '^[A-Z_]+_PASSWORD=$' deploy/.env.example | while read -r line; do echo "$line$(openssl rand -hex 32)"; done
+  echo "AXYON_SECRET_KEY=$(openssl rand -base64 32)"
+  echo AXYON_DEPLOYMENT=private
+  echo AXYON_OWNER_EMAIL=ian@radd.co.ke
+  echo AXYON_ALLOWED_EMAIL_DOMAINS=radd.co.ke
+} > deploy/.env)
 docker compose -f deploy/docker-compose.yml up -d postgres
 
 # 3. Verify, restore and check.
@@ -721,7 +779,7 @@ Write the result in the drill log (date, backup file, how long the restore took,
 docker compose -f deploy/docker-compose.yml down -v && cd .. && rm -rf axyon-drill
 ```
 
-A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault into the drill's `deploy/.env`, **set `AXYON_WORKER=off` there** (with the real key, the drill's copy could otherwise send the email that was waiting when the backup was taken), start the whole stack locally, and sign in as a test person, to prove the key and the data belong together. The owner's address must be the server's: the API checks it against the restored database and refuses to start if it differs. Copy the domains from the server too: **nothing checks those**, and a wider list lets more addresses in.
+A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault into the drill's `deploy/.env`, **set `AXYON_WORKER=off` there** (with the real key, the drill's copy could otherwise send the email that was waiting when the backup was taken), give the logins their passwords (`sudo deploy/db-logins.sh --make`), restore with `--into axyon`, start the whole stack locally, and sign in as a test person, to prove the key and the data belong together. The owner's address must be the server's: the API checks it against the restored database and refuses to start if it differs. Copy the domains from the server too: **nothing checks those**, and a wider list lets more addresses in.
 
 ### Disaster recovery (a new server)
 
@@ -732,6 +790,7 @@ A deeper drill, once a quarter: put the real `AXYON_SECRET_KEY` from the vault i
                                         # AXYON_OWNER_EMAIL and AXYON_ALLOWED_EMAIL_DOMAINS as before
    sudo deploy/gen-secrets.sh
    ```
+   The database passwords are new ones: a backup holds no logins, and step 8 makes them on this server.
    The owner's address must be the one the company was set up for: the API checks it against the restored database and refuses to start if it differs.
 2. Copy the backup's `.manifest` and `.manifest.sig` to the new server (they hold nothing secret), for example into `/root/`. On your offline machine, decrypt and stream the backup itself; the key stays with you, and the server holds what arrives encrypted to a one-off key in memory until it matches the signed manifest:
    ```bash
@@ -781,9 +840,22 @@ dc exec postgres psql -U postgres -d axyon -c "update sessions set revoked_at = 
 **Give a database login a new password** (Postgres and `deploy/.env` together, nothing on a command line):
 
 ```bash
-sudo deploy/rotate-db-password.sh axyon_api && dc up -d --no-deps api
+sudo deploy/rotate-db-password.sh axyon_api && dc up -d --no-deps api      # and so for axyon_system_api, axyon_auth_api,
+                                                                          # axyon_public_api, axyon_worker_api, axyon_joining_api
 sudo deploy/rotate-db-password.sh axyon_owner         # used by the next migrate run
 ```
+
+If `deploy/.env` or the API's container may have been read, change all seven, `axyon_auth_api` first, then end every session.
+
+**Shut one kind of work while the rest goes on**, for example client links while they are being abused:
+
+```bash
+dc exec postgres psql -U postgres -d axyon -c "alter role axyon_public_api nologin" \
+  -c "select pg_terminate_backend(pid) from pg_stat_activity where usename = 'axyon_public_api'"
+dc exec postgres psql -U postgres -d axyon -c "alter role axyon_public_api login"      # open it again
+```
+
+People signed in carry on. The API's `/ready` answers 503 and its container shows as unhealthy meanwhile, which stops nothing by itself. **Don't restart the API while a login is shut**: it refuses to start without all six. `axyon_system_api` stops background jobs and payment providers' messages, `axyon_joining_api` stops people joining. Shutting `axyon_auth_api` stops everyone.
 
 **If `AXYON_SECRET_KEY` may have leaked**, every sealed value (authenticator keys, payment provider keys) must be treated as exposed: there is no re-sealing tool yet. Rotate the payment providers' keys at Paystack and Safaricom, and ask everyone to move two-step sign-in to a new authenticator (Settings › Sign-in and security).
 
@@ -893,7 +965,9 @@ Tick each item, with the date and who checked it.
 - [ ] Ian ran the set-up command himself, at a terminal on the server, and created RADD's company (step 12); he signed in, set up two-step sign-in and stored his recovery codes offline. No agent or other person ran the command or has his credentials.
 
 **The database** (`docs/DECISIONS.md` says why each is here)
-- [ ] **Separate database logins for the API's roles and for the worker (L9).** Not built yet. Until it is, code that reached the API's login could act as any person or as the worker, whatever the database's own rules say.
+- [ ] **Separate database logins (L9, DL-1)**: `sudo deploy/db-logins.sh --check` prints the six lines of step 8 and no fault, and the API log's "Start-up checks passed" line says "and 5 more logins".
+- [ ] **The rehearsal of that update and of going back** ("Updating" and "Rolling back") done once on a copy with Docker, on PostgreSQL 17: date ____________________. The tests ran both on a real PostgreSQL, but without Docker.
+- [ ] **DL-2: the person and the company can still be chosen by SQL on `axyon_api`.** Not built yet. It needs a fault nobody knows of, and one company loses nothing to another while there is only one. Either DL-2 is in, or Ian has accepted this in writing for RADD alone: ____________________. **It must be in before a second company, open sign-up, or any access for people outside RADD that uses `axyon_api`.**
 - [ ] If this database was in use before migration `0058`: client links that last longer than 180 days, and accounts added or renamed, have been listed and read by Ian ("Table guards", L2). A new database has none.
 - [ ] No money account posts to an account that doesn't hold money. As the administrator (`dc exec postgres psql -U postgres -d axyon`), this must list nothing; the migration `go_live_lows` warns with a count when there are any:
   ```sql
@@ -939,12 +1013,12 @@ Tick each item, with the date and who checked it.
 | --- | --- | --- |
 | `AXYON_DOMAIN` | `.env` | `axyon.radd.co.ke`. Sets the certificate and `AXYON_PUBLIC_URL`. |
 | `AXYON_VERSION` | `.env` | Image tag: the git commit deployed. |
-| `POSTGRES_PASSWORD`, `AXYON_OWNER_DB_PASSWORD`, `AXYON_API_DB_PASSWORD` | `.env` | Made by `gen-secrets.sh`; changed by `rotate-db-password.sh`. |
+| `POSTGRES_PASSWORD`, `AXYON_OWNER_DB_PASSWORD`, `AXYON_API_DB_PASSWORD`, `AXYON_SYSTEM_DB_PASSWORD`, `AXYON_AUTH_DB_PASSWORD`, `AXYON_PUBLIC_DB_PASSWORD`, `AXYON_WORKER_DB_PASSWORD`, `AXYON_JOINING_DB_PASSWORD` | `.env` | Made by `gen-secrets.sh`; given to the API's logins by `db-logins.sh --make`; changed by `rotate-db-password.sh` (`POSTGRES_PASSWORD` apart). Not needed in the vault: a lost one is made again. |
 | `AXYON_SECRET_KEY` | `.env` | Made by `gen-secrets.sh`. Irreplaceable: keep offline too. |
 | `AXYON_DEPLOYMENT` | `.env` | `private`: this stack is a private deployment. The API does not start without it. |
 | `AXYON_ONLINE_PAYMENTS` | `.env` | `off` (the default, and Gate 1's setting): clients pay by the details on their invoice and payments are recorded in Money in; the public pay routes and both webhooks are not served, and no provider keys can be saved. `on` only for the online-payments phase. Anything else stops the API. |
 | `AXYON_WORKER` | `.env` (optional) | Unset or `on`: this API process runs the background worker, which makes repeating invoice drafts on their dates, re-checks open online payments every 5 minutes (it asks no provider anything while `AXYON_ONLINE_PAYMENTS` is off), sends invoices and credit notes to eTIMS every minute for companies that have turned it on, watches the help desk's targets every 5 minutes, and notes when a month of depreciation is ready (it never posts one). `off`: it runs no background jobs, so run at least one API process with it on; while it is off everywhere, documents reach eTIMS only when someone presses Send now, and nobody is told that a help desk target is near or missed. With several API processes the database lets one run a job at a time, so leaving it on everywhere is safe. |
-| `AXYON_DB_CONNECTIONS` | `.env` (optional) | Database connections the API opens at most, 2 to 50. Unset: 10. Anything else stops the API. See [Memory](#memory). |
+| `AXYON_DB_CONNECTIONS` | `.env` (optional) | Database connections the API opens at most, all six logins together, 13 to 50. Ten are the other logins'; people get the rest. Unset: 15. Anything else stops the API. See [Memory](#memory). |
 | `AXYON_PASSWORD_THREADS` | `.env` (optional) | Password checks that run at once, 1 to 8, 140 MB each. Unset: 2. Anything else stops the API. See [Memory](#memory). |
 | `AXYON_POSTGRES_MEMORY`, `AXYON_API_MEMORY`, `AXYON_WEB_MEMORY` | `.env` (optional) | Each container's ceiling. Unset: `1024m`, `896m`, `512m`. See [Memory](#memory). |
 | `AXYON_API_HEAP_MB`, `AXYON_WEB_HEAP_MB` | `.env` (optional) | JavaScript's share of the ceiling, in MB. Unset: 384 and 256. |
@@ -954,7 +1028,7 @@ Tick each item, with the date and who checked it.
 | `BACKUP_SIGNING_KEY` | `.env` | Default `/etc/axyon/backup-signing.key`. Never inside `BACKUP_DIR`. |
 | `BACKUP_DIR`, `BACKUP_KEEP_DAILY`, `BACKUP_KEEP_WEEKLY`, `BACKUP_KEEP_MANUAL`, `BACKUP_AFTER_HOOK`, `BACKUP_PING_URL` | `.env` | See `deploy/backup.sh`. |
 | `ALERT_WEBHOOK_URL`, `ALERT_COMMAND` | `.env` | See `deploy/alert.sh`. |
-| `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `AXYON_PUBLIC_URL`, `AXYON_TRUST_PROXY`, `NODE_ENV` | compose file | Built from the values above. |
+| `DATABASE_URL`, `AXYON_SYSTEM_DATABASE_URL`, `AXYON_AUTH_DATABASE_URL`, `AXYON_PUBLIC_DATABASE_URL`, `AXYON_WORKER_DATABASE_URL`, `AXYON_JOINING_DATABASE_URL`, `MIGRATION_DATABASE_URL`, `AXYON_PUBLIC_URL`, `AXYON_TRUST_PROXY`, `NODE_ENV` | compose file | Built from the values above. |
 | `AXYON_TRUST_PROXY_ACKNOWLEDGED` | not set | Only `yes` accepts a trust setting that lets a client choose its address. Don't. |
 | `AXYON_API_URL` | build argument | `http://api:8080`. Next.js fixes it into the web image when it is built. |
 | `MIGRATION_LOCK_TIMEOUT_MS` | migrate job | Default 30000. |

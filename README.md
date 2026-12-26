@@ -35,12 +35,15 @@ npm run dev:web   # web app on http://localhost:3000
 
 Open http://localhost:3000, start a trial, scan the code with your authenticator app, and issue an invoice.
 
-To run the API against a real PostgreSQL: create the roles with `deploy/postgres/bootstrap.sql`, apply the migrations as the schema owner, then start the API as its own login role (`NOINHERIT`, a member of `axyon_app`, `axyon_auth`, `axyon_provisioner`, `axyon_public` and `axyon_worker`):
+To run the API against a real PostgreSQL: create the roles with `deploy/postgres/bootstrap.sql`, apply the migrations as the schema owner, then start the API with its six logins, one for each kind of work (`docs/DEPLOY.md`, "Database roles"). Give each a password first, in psql with `\password`:
 
 ```bash
 npm run build
 MIGRATION_DATABASE_URL=postgres://axyon_owner:...@host/axyon npm run migrate      # add -- --check to only check
-NODE_ENV=development DATABASE_URL=postgres://axyon_api:...@host/axyon AXYON_SECRET_KEY=$(openssl rand -base64 32) AXYON_DEPLOYMENT=open npm start
+export DATABASE_URL=postgres://axyon_api:...@host/axyon AXYON_SYSTEM_DATABASE_URL=postgres://axyon_system_api:...@host/axyon \
+  AXYON_AUTH_DATABASE_URL=postgres://axyon_auth_api:...@host/axyon AXYON_PUBLIC_DATABASE_URL=postgres://axyon_public_api:...@host/axyon \
+  AXYON_WORKER_DATABASE_URL=postgres://axyon_worker_api:...@host/axyon AXYON_JOINING_DATABASE_URL=postgres://axyon_joining_api:...@host/axyon
+NODE_ENV=development AXYON_SECRET_KEY=$(openssl rand -base64 32) AXYON_DEPLOYMENT=open npm start
 ```
 
 (`NODE_ENV=development` skips the start-up checks and the Secure cookie flag, for plain http on your own computer. Anywhere else, leave it out: the checks run unless `NODE_ENV` is `development` or `test`.)
@@ -52,7 +55,8 @@ The API reads its settings from the environment at start-up. Keep secrets in the
 
 | Setting | What it does | If unset |
 | --- | --- | --- |
-| `DATABASE_URL` | PostgreSQL connection for the API's login role | Required |
+| `DATABASE_URL` | PostgreSQL connection for the requests of people signed in (`axyon_api`) | Required |
+| `AXYON_SYSTEM_DATABASE_URL`, `AXYON_AUTH_DATABASE_URL`, `AXYON_PUBLIC_DATABASE_URL`, `AXYON_WORKER_DATABASE_URL`, `AXYON_JOINING_DATABASE_URL` | The same for the API's five other logins: `docs/DEPLOY.md`, "Database roles" | Required |
 | `AXYON_SECRET_KEY` | 32 random bytes, base64. Seals authenticator seeds, payment keys and client link tokens | Required: the API does not start |
 | `AXYON_PUBLIC_URL` | The https address people and payment providers reach Axyon on. The only place the host name is set | `http://localhost:3000` |
 | `AXYON_TRUST_PROXY` | Which proxy may say where a request came from: the web server's address (the supported layout), a number of proxies, or `true`. Sign-in limits and audit logs depend on it | None trusted; a warning is logged in production |

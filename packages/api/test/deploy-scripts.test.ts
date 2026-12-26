@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DB_LOGINS } from '../src/db-logins.js';
 
 /**
  * The deployment scripts (deploy/*.sh), run for real with age, openssl and flock, and with stand-ins
@@ -38,10 +39,10 @@ printf '%s\\n' "docker $all" >> "$STUB/docker.log"
 case "$all" in
   *"exec -T postgres pg_dump"*) [ -n "$STUB_DUMP_FAILS" ] && { echo "pg_dump: error: connection failed" >&2; head -c 300 "$STUB/dump.bin"; exit 1; }; cat "$STUB/dump.bin" ;;
   *"exec -T postgres pg_restore"*) cat > "$STUB/restored.bin" ;;
-  *"exec -T postgres psql"*)
+  *"exec -T postgres psql"*|*"exec -T postgres env -u AXYON_OWNER_DB_PASSWORD -u AXYON_API_DB_PASSWORD psql"*)
     case "$all" in
       *"coalesce((select max(name)"*) echo "8 0008_second_step_hardening.sql 41" ;;
-      *"from pg_roles"*) echo 9 ;;
+      *"from pg_roles"*) echo "\${STUB_ROLES:-15}" ;;
       *"from pg_database"*) echo 0 ;;
       *"coalesce(max(name), 'none')"*) echo "8 0008_second_step_hardening.sql" ;;
       *"'axyon_owner'::regrole"*) echo "\${STUB_STRANGERS:-0}" ;;
@@ -49,7 +50,9 @@ case "$all" in
       *"companies, "*) echo "1 companies, 2 people, 3 invoices, 4 journal entries" ;;
       *"journal_lines"*) echo "\${STUB_UNBALANCED:-0}" ;;
       *" -c "*) : ;;
-      *) [ -n "$STUB_PSQL_FAILS" ] && exit 2; cat > "$STUB/stdin.sql" ;;
+      *) [ -n "$STUB_PSQL_FAILS" ] && exit 2; cat > "$STUB/stdin.sql"
+         # The question whether every login keeps to its role (deploy/postgres/check-logins.sql).
+         grep -q '^with expected (role, login)' "$STUB/stdin.sql" && printf '%s' "$STUB_LOOSE"; exit 0 ;;
     esac ;;
   *) echo "unexpected docker call: $all" >&2; exit 9 ;;
 esac
@@ -117,7 +120,7 @@ run('deploy scripts', () => {
       // Every command the script runs goes through a wrapper that records its arguments.
       const wrap = join(root, 'wrap');
       mkdirSync(wrap, { recursive: true });
-      for (const tool of ['od', 'tr', 'head', 'base64', 'cp', 'chmod', 'mktemp', 'mv', 'mkdir', 'dirname', 'basename', 'realpath', 'stat', 'id', 'openssl', 'cat']) {
+      for (const tool of ['od', 'tr', 'head', 'tail', 'base64', 'cp', 'chmod', 'mktemp', 'mv', 'mkdir', 'dirname', 'basename', 'realpath', 'stat', 'id', 'openssl', 'cat']) {
         writeFileSync(join(wrap, tool), `#!/bin/bash\nprintf '%s\\n' "${tool} $*" >> "${join(root, 'argv.log')}"\nexec ${which(tool)} "$@"\n`, { mode: 0o755 });
       }
       const envFile = join(root, 'gen', '.env');
@@ -131,16 +134,17 @@ run('deploy scripts', () => {
       const first = gen();
       expect(first.status, first.stderr).toBe(0);
       const values = Object.fromEntries(readFileSync(envFile, 'utf8').split('\n').filter((l) => /^[A-Z_]+=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
-      for (const k of ['POSTGRES_PASSWORD', 'AXYON_OWNER_DB_PASSWORD', 'AXYON_API_DB_PASSWORD']) expect(values[k]).toMatch(/^[0-9a-f]{64}$/);
+      const passwords = ['POSTGRES_PASSWORD', 'AXYON_OWNER_DB_PASSWORD', ...DB_LOGINS.map((l) => l.password)];
+      for (const k of passwords) expect(values[k], k).toMatch(/^[0-9a-f]{64}$/);
       expect(Buffer.from(values.AXYON_SECRET_KEY!, 'base64')).toHaveLength(32);
-      expect(new Set([values.POSTGRES_PASSWORD, values.AXYON_OWNER_DB_PASSWORD, values.AXYON_API_DB_PASSWORD]).size).toBe(3);
+      expect(new Set(passwords.map((k) => values[k])).size).toBe(8);
       expect(values.AXYON_DOMAIN).toBe('axyon.radd.co.ke');
       expect(statSync(envFile).mode & 0o777).toBe(0o600);
       expect(statSync(join(root, 'gen', 'etc', 'signing.key')).mode & 0o777).toBe(0o600);
       expect(first.stdout).toMatch(/BEGIN PUBLIC KEY/);
 
       const argv = readFileSync(join(root, 'argv.log'), 'utf8');
-      for (const k of ['POSTGRES_PASSWORD', 'AXYON_OWNER_DB_PASSWORD', 'AXYON_API_DB_PASSWORD', 'AXYON_SECRET_KEY']) {
+      for (const k of [...passwords, 'AXYON_SECRET_KEY']) {
         expect(argv).not.toContain(values[k]);
         expect(first.stdout + first.stderr).not.toContain(values[k]);
       }
@@ -166,6 +170,33 @@ run('deploy scripts', () => {
       expect(second.stdout).not.toMatch(/Fill in yourself/);
       expect(readFileSync(envFile, 'utf8')).toBe(before);
       expect(statSync(envFile).mode & 0o777).toBe(0o600);
+    });
+
+    it('adds the passwords that came since to a file from an earlier version, and never a new application key', () => {
+      const dir = join(root, 'gen-older');
+      mkdirSync(dir, { recursive: true });
+      const envFile = join(dir, '.env');
+      const gen = () =>
+        spawnSync(which('bash'), [join(deploy, 'gen-secrets.sh')], { env: { PATH: process.env.PATH!, HOME: root, AXYON_ENV_FILE: envFile, BACKUP_SIGNING_KEY: join(dir, 'keys', 'signing.key') }, encoding: 'utf8' });
+      // Made up here; no line for the five that came with separate logins, and no newline at the end.
+      const old = `AXYON_DB_CONNECTIONS=10\nPOSTGRES_PASSWORD=one\nAXYON_OWNER_DB_PASSWORD=two\nAXYON_API_DB_PASSWORD=three\nAXYON_SECRET_KEY=four`;
+      writeFileSync(envFile, old, { mode: 0o600 });
+      const r = gen();
+      expect(r.status, r.stderr).toBe(0);
+      const now = readFileSync(envFile, 'utf8');
+      expect(now.startsWith(`${old}\n`)).toBe(true);
+      const added = DB_LOGINS.map((l) => l.password).filter((k) => k !== 'AXYON_API_DB_PASSWORD');
+      expect(now.slice(old.length + 1).trimEnd().split('\n').map((l) => l.replace(/=[0-9a-f]{64}$/, ''))).toEqual(added);
+      for (const k of added) expect(r.stdout + r.stderr).not.toContain(new RegExp(`^${k}=(.*)$`, 'm').exec(now)![1]);
+      expect(gen().stdout).toMatch(/nothing was changed/);
+      expect(readFileSync(envFile, 'utf8')).toBe(now);
+
+      const keyless = 'POSTGRES_PASSWORD=one\n';
+      writeFileSync(envFile, keyless);
+      const stopped = gen();
+      expect(stopped.status).toBe(1);
+      expect(stopped.stderr).toMatch(/no AXYON_SECRET_KEY line[\s\S]*offline vault[\s\S]*Nothing was changed/);
+      expect(readFileSync(envFile, 'utf8')).toBe(keyless);
     });
 
     it('makes the signing key where backup.sh will look for it: the environment first, then the env file', () => {
@@ -270,7 +301,7 @@ run('deploy scripts', () => {
     it('changes the password in Postgres and in the env file together, never on a command line', () => {
       const wrap = join(root, 'wrap-rotate');
       mkdirSync(wrap, { recursive: true });
-      for (const tool of ['od', 'tr', 'mktemp', 'chmod', 'mv', 'dirname']) {
+      for (const tool of ['od', 'tr', 'mktemp', 'chmod', 'mv', 'dirname', 'sort', 'paste', 'sed']) {
         writeFileSync(join(wrap, tool), `#!/bin/bash\nprintf '%s\\n' "${tool} $*" >> "${join(root, 'argv-rotate.log')}"\nexec ${which(tool)} "$@"\n`, { mode: 0o755 });
       }
       // The stand-in Postgres gets the full PATH; the script under test does not.
@@ -284,7 +315,8 @@ run('deploy scripts', () => {
       const r = rotate('axyon_api');
       expect(r.status, r.stderr).toBe(0);
       const fresh = /^AXYON_API_DB_PASSWORD=([0-9a-f]{64})$/m.exec(readFileSync(envFile, 'utf8'))![1]!;
-      expect(readFileSync(join(stub, 'stdin.sql'), 'utf8')).toBe(`alter role axyon_api password '${fresh}';\n`);
+      expect(readFileSync(join(stub, 'stdin.sql'), 'utf8')).toBe(
+        `begin;\nset local log_min_error_statement = 'panic';\nset local log_statement = 'none';\nset local log_min_duration_statement = -1;\nalter role axyon_api password '${fresh}';\ncommit;\n`);
       expect(readFileSync(envFile, 'utf8')).toContain('AXYON_OWNER_DB_PASSWORD=owner-value\n');
       expect(statSync(envFile).mode & 0o777).toBe(0o600);
       expect(readFileSync(join(root, 'argv-rotate.log'), 'utf8')).not.toContain(fresh);
@@ -296,6 +328,7 @@ run('deploy scripts', () => {
       expect(failed.stderr).toMatch(/Postgres did not take the new password\. Nothing was changed/);
       expect(readFileSync(envFile, 'utf8')).toBe(before);
       expect(rotate('postgres').status).toBe(1);
+      expect(rotate('axyon_backup').stderr).toMatch(/say which login: axyon_owner, axyon_api, axyon_auth_api, axyon_joining_api, axyon_public_api, axyon_system_api, axyon_worker_api\./);
     });
   });
 
@@ -324,6 +357,22 @@ run('deploy scripts', () => {
       const curl = readFileSync(join(stub, 'curl.log'), 'utf8');
       expect(curl.split('\n').filter((l) => l.startsWith('curl ')).join('\n')).not.toContain('secret-uuid');
       expect(curl).toContain('url = "https://hc.example/ping/secret-uuid"');
+    });
+
+    it('asks every night whether each database login keeps to its role: if not it fails, and keeps the backup', () => {
+      clean();
+      const loose = 'axyon_api can take axyon_auth, and must not. Run: revoke axyon_auth from axyon_api;';
+      const r = sh('backup.sh', [], { STUB_LOOSE: loose, BACKUP_PING_URL: 'https://hc.example/ping/secret-uuid' });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(loose);
+      expect(files('daily').filter((f) => f.endsWith('.dump.age'))).toHaveLength(1);
+      expect(existsSync(join(root, 'backups', 'last-success'))).toBe(false);
+      // The ping service hears of a failure, never of a success.
+      expect([...readFileSync(join(stub, 'curl.log'), 'utf8').matchAll(/^url = "(.*)"$/gm)].map((m) => m[1])).toEqual(['https://hc.example/ping/secret-uuid/fail']);
+      // In the middle of an update the logins may still be joined: a run by hand doesn't ask.
+      expect(sh('backup.sh', ['--manual'], { STUB_LOOSE: loose }).status).toBe(0);
+      // Nothing here is done as the administrator.
+      expect(readFileSync(join(stub, 'docker.log'), 'utf8')).not.toContain('--username=postgres');
     });
 
     it('keeps the newest backup of each of the last 14 days and of each of the last 8 weeks, however many runs a day', () => {
@@ -428,6 +477,17 @@ run('deploy scripts', () => {
       expect(log.find((l) => l.includes('pg_restore'))).toMatch(/--username=axyon_restore/);
       // Nothing that reads the restored data runs as the administrator.
       for (const l of log.filter((x) => x.includes('--username=postgres'))) expect(l).not.toMatch(/companies|journal_lines|axyon_schema_migrations/);
+    });
+
+    it('counts every role and login first, and after a restore for real says when a login may take too much', () => {
+      const args = ['--signer', signer(), '--identity', join(keys, 'age.key')];
+      const missing = restore([...args, file], { STUB_ROLES: '9' });
+      expect(missing.status).toBe(1);
+      expect(missing.stderr).toMatch(/db-logins\.sh --make/);
+      expect(restored()).toBeNull();
+      const loose = 'axyon_api can take axyon_auth, and must not. Run: revoke axyon_auth from axyon_api;';
+      const r = restore([...args, '--into', 'axyon', file], { STUB_LOOSE: loose });
+      expect(r.stdout + r.stderr).toContain(loose);
     });
 
     it('refuses a changed backup, a forged manifest and a wrong signature, before decrypting anything', () => {
