@@ -11,7 +11,7 @@ import { ConfigError } from './tenancy.js';
  */
 
 /** The roles the API's login role switches to, one per transaction (see db.ts). */
-export const API_ROLES = ['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_rules'] as const;
+export const API_ROLES = ['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_rules', 'axyon_agent'] as const;
 
 /**
  * Whether the start-up checks run: always, unless NODE_ENV says development or test. A typo, a
@@ -381,9 +381,9 @@ function powers(r: RoleRow): string[] {
 }
 
 /**
- * The login role in DATABASE_URL must be an ordinary NOINHERIT role that can switch to the six API
+ * The login role in DATABASE_URL must be an ordinary NOINHERIT role that can switch to the seven API
  * roles and to nothing else, with none of the powers that get round row-level security, and must own
- * nothing. The same goes for the six roles themselves. Run on a plain connection (no role switched).
+ * nothing. The same goes for the seven roles themselves. Run on a plain connection (no role switched).
  */
 export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
   const problems: string[] = [];
@@ -402,7 +402,7 @@ export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
     ];
   }
   if (roles.includes(who as (typeof API_ROLES)[number])) {
-    return [`DATABASE_URL connects as ${who} itself. Use a separate login role (axyon_api) that is granted the six roles.`];
+    return [`DATABASE_URL connects as ${who} itself. Use a separate login role (axyon_api) that is granted the seven roles.`];
   }
   const own = powers(me);
   if (own.length) problems.push(`The API’s login role ${who} has ${own.join(', ')}. It needs none: ALTER ROLE ${who} ${own.map((p) => `NO${p}`).join(' ')};`);
@@ -437,7 +437,7 @@ export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
     if (m.rolcanlogin) problems.push(`Role ${m.name} can log in. Only axyon_api may, then switch to it: ALTER ROLE ${m.name} NOLOGIN PASSWORD NULL;`);
   }
 
-  // Any other role the login role or the six could switch to (an owner, an administrator, pg_*).
+  // Any other role the login role or the seven could switch to (an owner, an administrator, pg_*).
   const reach = (await sql.query<{ subject: string; via: string }>(
     `select s.rolname as subject, r.rolname as via
        from pg_roles s

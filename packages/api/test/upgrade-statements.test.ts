@@ -27,7 +27,7 @@ describe('0044a: statements, added by an ordinary owner', () => {
   it('adds five tables, forced, and changes nothing else', async () => {
     await pg.exec(`
       create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
-      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin;
+      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; create role axyon_agent nologin;
       alter schema public owner to axyon_owner;
     `);
     const client: MigrationClient = { query: (t, p) => pg.query(t, p) as never, exec: (s) => pg.exec(s) };

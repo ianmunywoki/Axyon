@@ -244,7 +244,7 @@ describe('H2: a payout recorded by hand needs a second person', () => {
     // An AI agent never counts as the second person.
     const agent = await member(kit, a.companyId, 'agent@review.example', 'Owner');
     expect((await approve(a.c, r.body.id, 'In the bank statement')).status).toBe(403);
-    await kit.pg.query(`update users set is_agent = true where id = $1`, [agent.id]);
+    await kit.pg.query(`update users set is_agent = true, email = replace(email, '@', '+') || '@agents.invalid' where id = $1`, [agent.id]);
     const ok = await approve(a.c, r.body.id, 'In the bank statement');
     expect(ok.body, JSON.stringify(ok.body)).toMatchObject({ state: 'booked', soleSigner: true });
     expect(await one(`select e.prepared_by, e.approved_by, s.sole_signer, s.decision_note from provider_settlements s join journal_entries e on e.id = s.journal_entry_id where s.id = $1`, [r.body.id]))

@@ -36,7 +36,7 @@ const upgrade = (pg: PGlite, sql: (s: string) => string = (s) => s) => asOwner(p
 async function before() {
   const pg = new PGlite();
   await pg.exec(`create role axyon_owner nosuperuser nocreatedb nocreaterole nobypassrls; create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin;
-                 create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; alter schema public owner to axyon_owner;`);
+                 create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; create role axyon_agent nologin; alter schema public owner to axyon_owner;`);
   await asOwner(pg, () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0060'), log: quiet }));
   // Today's API asks when a membership ends (0065): lent, and taken back before the upgrade.
   await pg.exec(`alter table memberships add column expires_at timestamptz, add column is_agent boolean not null default false`);

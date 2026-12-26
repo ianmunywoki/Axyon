@@ -418,7 +418,7 @@ describe('approval limits: proposed by one person, co-signed by another', () => 
 
   it('lets the owner change it alone only while nobody else can co-sign, and says so', async () => {
     // An AI agent holding the Owner role can't sign in, so it doesn't count as a co-signer (review L3).
-    const { rows: agent } = await pg.query<{ id: string }>(`insert into users (email, display_name, is_agent) values ('bea@limits.co.ke', 'Bea', true) returning id`);
+    const { rows: agent } = await pg.query<{ id: string }>(`insert into users (email, display_name, is_agent) values ('bea@agents.invalid', 'Bea', true) returning id`);
     await pg.query(`insert into memberships (company_id, user_id, role_id) select $1, $2, id from roles where company_id = $1 and name = 'Owner'`, [companyId, agent[0]!.id]);
     const alone = await owner.post(`${base}/approval-limits/journal/changes`, { amount: 40_000_000, reason: 'Back down a little' });
     expect(alone.body.pending).toEqual([]);

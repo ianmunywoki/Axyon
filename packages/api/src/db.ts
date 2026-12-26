@@ -7,17 +7,19 @@ export interface Sql {
 
 /**
  * Database roles (see migrations/0002; axyon_worker, which can read no table, in 0027; axyon_rules, in
- * which a rule acts and every question about its author's rights is answered no, in 0065). Every unit of work runs in one transaction under exactly
+ * which a rule acts and every question about its author's rights is answered no, in 0065; axyon_agent, in which AI agents work, in 0072). Every unit of work runs in one transaction under exactly
  * one of them, with the company and user set for row-level security.
  */
-export type DbRole = 'axyon_app' | 'axyon_auth' | 'axyon_provisioner' | 'axyon_public' | 'axyon_worker' | 'axyon_rules';
-const ROLES: ReadonlySet<DbRole> = new Set(['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_rules']);
+export type DbRole = 'axyon_app' | 'axyon_auth' | 'axyon_provisioner' | 'axyon_public' | 'axyon_worker' | 'axyon_rules' | 'axyon_agent';
+const ROLES: ReadonlySet<DbRole> = new Set(['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_rules', 'axyon_agent']);
 
 export interface DbContext {
   companyId?: string;
   userId?: string;
   /** The run a rule is on (0065). Set in every transaction, so nothing is left over from the one before. */
   runId?: string;
+  /** The hash of the token an AI agent came with (0072). Set in every transaction, for the same reason. */
+  agentToken?: string;
 }
 
 export interface Database {
@@ -27,10 +29,11 @@ export interface Database {
 async function enter(sql: Sql, role: DbRole, ctx: DbContext): Promise<void> {
   if (!ROLES.has(role)) throw new Error(`Unknown database role ${String(role)}`);
   await sql.query(`set local role ${role}`);
-  await sql.query(`select set_config('app.company_id', $1::text, true), set_config('app.user_id', $2::text, true), set_config('app.run_id', $3::text, true)`, [
+  await sql.query(`select set_config('app.company_id', $1::text, true), set_config('app.user_id', $2::text, true), set_config('app.run_id', $3::text, true), set_config('app.agent_token', $4::text, true)`, [
     ctx.companyId ?? '',
     ctx.userId ?? '',
     ctx.runId ?? '',
+    ctx.agentToken ?? '',
   ]);
 }
 

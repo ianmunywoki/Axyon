@@ -60,8 +60,12 @@ export function emailDomain(email: unknown): string | null {
   return domain || null;
 }
 
+/** Addresses at this domain are AI agents' alone (0072). `.invalid` never exists, so nobody reads mail there. */
+export const isAgentAddress = (email: unknown): boolean => emailDomain(email) === 'agents.invalid';
+
 /** True when this address may hold an account here. The whole domain must match a listed one exactly. */
 export function emailAllowed(tenancy: Tenancy, email: unknown): boolean {
+  if (isAgentAddress(email)) return false;
   if (!tenancy.allowedEmailDomains) return true;
   const domain = emailDomain(email);
   return domain !== null && tenancy.allowedEmailDomains.includes(domain);

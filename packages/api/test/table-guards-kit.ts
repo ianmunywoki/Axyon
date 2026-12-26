@@ -97,6 +97,9 @@ export async function whatTheDatabaseSays(pg: PGlite) {
     for (const t of triggers) {
       // Enabled, and for the command. (A statement trigger is asked once, whatever the rows: it covers them all.)
       if (t.tbl !== g.tbl || !t.on || !(t.type & EVENT[command])) continue;
+      // On every table (0072): it asks what someone is, person or AI agent, never what they may do, so it covers
+      // nothing. That it is there, whole and on: agents-never.test.ts. What it does: TRUSTED has its mark.
+      if (t.fn === 'app_no_agent_writes' && t.name === 'no_agent_writes') continue;
       const src = reached(fns.get(t.fn) ?? '');
       // Held to some of the columns only, it covers the command when those are all the role may change.
       if (command === 'UPDATE' && t.only && !(g.columns ?? '*').split(' ').every((c) => t.only!.split(' ').includes(c))) continue;

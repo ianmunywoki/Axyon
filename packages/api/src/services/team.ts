@@ -5,7 +5,7 @@ import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.j
 import { newToken, tokenHash } from '../security/crypto.js';
 import type { ClientAddress } from '../security/client-address.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
-import { canonicalEmail, domainList, emailAllowed, emailKey } from '../tenancy.js';
+import { canonicalEmail, domainList, emailAllowed, emailKey, isAgentAddress } from '../tenancy.js';
 import { takePasswordCheckSlot } from '../security/throttle.js';
 import { audit, lockCompany } from './books.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -33,7 +33,7 @@ export async function listTeam(sql: Sql, actor: Actor) {
       where i.accepted_at is null and i.revoked_at is null and i.expires_at > now()
       order by i.created_at desc`,
   );
-  const { rows: roles } = await sql.query<{ id: string; name: string; is_system: boolean }>(`select id, name, is_system from roles order by is_system desc, name`);
+  const { rows: roles } = await sql.query<{ id: string; name: string; is_system: boolean }>(`select id, name, is_system from roles where not for_agents order by is_system desc, name`);
   // What each role may do, so the page can say it in words before anyone is given it. Only grants over
   // all records count (as in loadActor).
   const { rows: grants } = await sql.query<{ role_id: string; module: string; action: string }>(
@@ -56,13 +56,13 @@ export async function invite(sql: Sql, deps: Deps, actor: Actor, input: { email?
   assertCan(actor, 'users', 'create');
   await lockCompany(sql, actor.companyId);
   const email = canonicalEmail(deps.tenancy, input?.email);
-  if (!EMAIL.test(email) || email.length > 200) throw badRequest('INVALID_EMAIL', 'Enter a valid email address');
+  if (!EMAIL.test(email) || isAgentAddress(email) || email.length > 200) throw badRequest('INVALID_EMAIL', 'Enter a valid email address');
   // Checked before anything is looked up. The inviter is signed in, so the domains can be named.
   if (!emailAllowed(deps.tenancy, email)) {
     throw new ApiError(403, 'EMAIL_NOT_ALLOWED', `Only ${domainList(deps.tenancy)} addresses can be invited here. Use the person’s work address.`);
   }
   if (!isUuid(input.roleId)) throw badRequest('INVALID_ROLE', 'Choose a role');
-  const { rows: role } = await sql.query<{ name: string }>(`select name from roles where id = $1::uuid`, [input.roleId]);
+  const { rows: role } = await sql.query<{ name: string }>(`select name from roles where id = $1::uuid and not for_agents`, [input.roleId]);
   if (!role[0]) throw badRequest('INVALID_ROLE', 'Choose a role');
   // Only the owner can bring in another Owner.
   if (role[0].name === 'Owner' && !actor.isOwner) throw forbidden('Only the company owner can invite another Owner.');
@@ -113,7 +113,7 @@ async function memberRow(sql: Sql, userId: string) {
   if (!isUuid(userId)) throw notFound('Person');
   const { rows } = await sql.query<{ role: string; role_id: string; status: string; is_owner: boolean }>(
     `select r.name as role, r.id as role_id, m.status, c.owner_user_id = m.user_id as is_owner
-       from memberships m join roles r on r.id = m.role_id join companies c on c.id = m.company_id where m.user_id = $1::uuid`,
+       from memberships m join roles r on r.id = m.role_id join companies c on c.id = m.company_id where m.user_id = $1::uuid and not m.is_agent`,
     [userId],
   );
   if (!rows[0]) throw notFound('Person');
@@ -128,7 +128,7 @@ export async function changeRole(sql: Sql, actor: Actor, userId: string, input: 
   if (m.is_owner) throw forbidden('The owner’s role cannot be changed.');
   if (userId === actor.userId) throw forbidden('You cannot change your own role.');
   if (!isUuid(input?.roleId)) throw badRequest('INVALID_ROLE', 'Choose a role');
-  const { rows: role } = await sql.query<{ name: string }>(`select name from roles where id = $1::uuid`, [input.roleId]);
+  const { rows: role } = await sql.query<{ name: string }>(`select name from roles where id = $1::uuid and not for_agents`, [input.roleId]);
   if (!role[0]) throw badRequest('INVALID_ROLE', 'Choose a role');
   if ((role[0].name === 'Owner' || m.role === 'Owner') && !actor.isOwner) throw forbidden('Only the company owner can give or take the Owner role.');
   await assertRoleWithinReach(sql, actor, input.roleId!);

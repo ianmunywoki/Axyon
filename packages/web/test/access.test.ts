@@ -108,7 +108,7 @@ describe('a page someone may not open', () => {
     }
   });
   it('covers every form that makes something new', () => {
-    for (const path of ['/clients/new', '/invoices/new', '/quotes/new', '/projects/new', '/people/new', '/spend/suppliers/new', '/reports/journals/new', '/stock/items/new', '/spend/bills/new', '/spend/orders/new', '/money-in/statements/import']) {
+    for (const path of ['/clients/new', '/invoices/new', '/quotes/new', '/projects/new', '/people/new', '/spend/suppliers/new', '/reports/journals/new', '/stock/items/new', '/spend/bills/new', '/spend/orders/new', '/money-in/statements/import', '/settings/agents/new']) {
       expect(refusedPage(path, (p) => !/:(create|edit)$/.test(p), true)?.title, path).toBeTruthy();
     }
   });

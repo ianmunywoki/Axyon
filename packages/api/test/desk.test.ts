@@ -569,7 +569,7 @@ describe('staff notes never leave', () => {
         where table_name in ('tickets', 'ticket_messages', 'ticket_events', 'desk_counters', 'ticket_removed_words') and grantee in ('axyon_app', 'axyon_auth', 'axyon_public', 'axyon_provisioner', 'axyon_worker', 'PUBLIC')`);
     // Inserts and updates are granted on named columns, so only SELECT is on a whole table (and the counter's insert).
     expect(grants.map((x) => x.g).sort()).toEqual(['axyon_app desk_counters INSERT', 'axyon_app desk_counters SELECT', 'axyon_app ticket_events SELECT', 'axyon_app ticket_messages SELECT', 'axyon_app tickets SELECT']);
-    for (const role of ['axyon_public', 'axyon_auth', 'axyon_worker', 'axyon_rules', 'axyon_provisioner']) {
+    for (const role of ['axyon_public', 'axyon_auth', 'axyon_worker', 'axyon_rules', 'axyon_agent', 'axyon_provisioner']) {
       expect(await refusal(() => kit.pg.transaction(async (tx) => {
         await tx.query(`set local role ${role}`);
         await tx.query(`select body from ticket_messages`);

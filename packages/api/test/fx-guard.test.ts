@@ -133,12 +133,12 @@ describe('fx_rates', () => {
     for (const who of [co.sales.id, co.viewer.id, null]) expect(await add(who, 130)).toBe('42501');
     expect(await add(co.owner.userId, 130, { company: other.companyId })).toBe('42501');
     // An AI agent, whatever its role.
-    await kit.pg.query(`update users set is_agent = true where id = $1`, [co.partner.id]);
+    await kit.pg.query(`update users set is_agent = true, email = replace(email, '@', '+') || '@agents.invalid' where id = $1`, [co.partner.id]);
     expect(await add(co.partner.id, 130)).toBe('42501');
     expect((await co.sql(co.partner.id, async (q) => {
       expect((await q(`select fx_may_correct_rate() as ok`)).rows[0]!.ok).toBe(false);
     }))).toBeNull();
-    await kit.pg.query(`update users set is_agent = false where id = $1`, [co.partner.id]);
+    await kit.pg.query(`update users set is_agent = false, email = replace(replace(email, '@agents.invalid', ''), '+', '@') where id = $1`, [co.partner.id]);
   });
 
   it('must 1: a correction is the owner’s, or someone’s who may approve journals; invoices:edit is not enough', async () => {

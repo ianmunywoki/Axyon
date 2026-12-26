@@ -4,7 +4,7 @@ import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict } from '../errors.js';
 import type { ClientAddress } from '../security/client-address.js';
 import { hashPassword, passwordProblem } from '../security/password.js';
-import { canonicalEmail, emailAllowed } from '../tenancy.js';
+import { canonicalEmail, emailAllowed, isAgentAddress } from '../tenancy.js';
 import { takePasswordCheckSlot } from '../security/throttle.js';
 import { seedMoneyAccounts } from './money-accounts.js';
 import { SYSTEM_ROLES } from './permissions.js';
@@ -147,7 +147,7 @@ export async function signUp(deps: Deps, input: SignUpInput, client: ClientAddre
   const companyName = String(input.companyName ?? '').trim();
   const ownerName = String(input.ownerName ?? '').trim();
   const kraPin = input.kraPin ? String(input.kraPin).trim().toUpperCase() : null;
-  if (!EMAIL.test(email)) throw badRequest('INVALID_EMAIL', 'Enter a valid email address');
+  if (!EMAIL.test(email) || isAgentAddress(email)) throw badRequest('INVALID_EMAIL', 'Enter a valid email address');
   // Before anything else is checked or looked up, so the answer never depends on who has an account.
   if (!emailAllowed(deps.tenancy, email)) {
     throw new ApiError(403, 'EMAIL_NOT_ALLOWED', 'This Axyon accepts only its own organization’s email addresses. Use your work address.');

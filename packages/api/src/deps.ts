@@ -37,6 +37,8 @@ export interface Deps {
    * both webhooks and the demo checkout are not served at all, and no provider keys can be saved.
    */
   onlinePayments: boolean;
+  /** Whether AI agents may read here with a token. Off unless the server is started with AXYON_AGENTS=on (agents-switch.ts): then /v1/agent/ is not served at all. */
+  agents: boolean;
   /** The address clients and providers reach Axyon on (for payment return pages and M-Pesa callbacks). */
   publicUrl: string;
   /** Work started after a reply has gone (webhook processing). Tests wait on it. */
@@ -74,6 +76,7 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     signInThrottle: signInThrottle(() => deps.now()),
     providers: realProviders(),
     onlinePayments: false,
+    agents: false,
     publicUrl: process.env.AXYON_PUBLIC_URL ?? 'http://localhost:3000',
     later: (job) => {
       setImmediate(() => {

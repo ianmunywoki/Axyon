@@ -40,6 +40,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
         // The mail server Axyon sends through: the company's owner alone.
         ...(canOpen('settingsEmail', can) ? [{ href: `${base}/email`, label: 'Email', meta: '' }] : []),
         ...(canOpen('settingsDesk', can) ? [{ href: `${base}/help-desk`, label: 'Help desk', meta: '' }] : []),
+        ...(canOpen('settingsAgents', can) ? [{ href: `${base}/agents`, label: 'AI agents', meta: '' }] : []),
         // Clients, unpaid invoices and opening balances from earlier records: owner and settings admins only.
         ...(admin ? [{ href: `${base}/import`, label: 'Bring in data', meta: '' }] : []),
       ],

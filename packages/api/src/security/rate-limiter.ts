@@ -5,6 +5,8 @@ const WINDOW_MS = 60_000;
 export interface RateLimiter {
   /** Count one request under this key: false once it has had `limit` in its minute. */
   allow(key: string, limit: number): boolean;
+  /** Whether this key has reached its limit in the minute under way. Counts nothing. */
+  full(key: string): boolean;
   /** How many keys are kept (for tests and monitoring). */
   size(): number;
 }
@@ -89,6 +91,10 @@ export function rateLimiter(now: () => Date, maxKeys = MAX_LIMITER_KEYS): RateLi
         limited.set(key, h);
       }
       return true;
+    },
+    full(key) {
+      const held = limited.get(key);
+      return held !== undefined && !over(held, now().getTime());
     },
     size: () => counting.size + limited.size,
   };

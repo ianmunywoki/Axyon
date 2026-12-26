@@ -191,6 +191,8 @@ export async function resolveSession(deps: Deps, token: string | undefined): Pro
          join users u on u.id = s.user_id
          join user_credentials c on c.user_id = s.user_id
         where s.token_hash = decode($1, 'hex')
+          -- An AI agent never has one: the database refuses it (0072). Asked here too.
+          and not u.is_agent
           and s.revoked_at is null
           and s.password_version = c.password_version
           and s.expires_at > $2::timestamptz
@@ -503,6 +505,27 @@ export async function recoveryCodeStatus(deps: Deps, session: Session): Promise<
  * session is fully signed in, so a stolen session alone can't mint codes. All earlier codes stop
  * working in the same transaction. The new codes are returned this once.
  */
+/**
+ * The authenticator's code again, spent here, before something that a stolen session alone must not do (making an
+ * AI agent's token). A recovery code doesn't count, and a wrong one counts towards the lock like any other.
+ */
+export async function confirmWithAuthenticator(deps: Deps, session: Session, code: unknown, meta: RequestMeta, what: 'agent_token'): Promise<void> {
+  const ok = await deps.db.run('axyon_auth', {}, async (sql) => {
+    const cred = await lockSecondStep(sql, session);
+    if (!cred?.totp_enabled) throw conflict('MFA_NOT_STARTED', 'Set up your authenticator app first');
+    assertNotLocked(cred.locked_until, deps);
+    const step = matchTotp(deps, session.userId, cred, code);
+    if (step === null) {
+      await refuseCode(sql, deps, session.userId, cred, meta, 'mfa.confirm_refused', { for: what });
+      return false;
+    }
+    await sql.query(`update user_credentials set totp_last_step = $2::bigint, ${CLEAR_FAILURES} where user_id = $1::uuid`, [session.userId, step.toString()]);
+    return true;
+  });
+  // Thrown after the transaction, so the wrong code stays counted. 403: the session is fine.
+  if (!ok) throw new ApiError(403, 'INVALID_CODE', 'That code did not work. Enter the code your authenticator app shows now. If you have just used one, wait for the next.');
+}
+
 export async function regenerateRecoveryCodes(deps: Deps, session: Session, code: unknown, meta: RequestMeta): Promise<{ codes: string[]; remaining: number; createdAt: string }> {
   const result = await deps.db.run('axyon_auth', {}, async (sql) => {
     const cred = await lockSecondStep(sql, session);

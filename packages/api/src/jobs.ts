@@ -1,3 +1,4 @@
+import { agentsForgetJob } from './services/agents.js';
 import { depreciationReminderJob } from './services/assets.js';
 import { deskWatchJob } from './services/desk-plans.js';
 import { deskRatingsJob } from './services/desk-ratings.js';
@@ -23,6 +24,7 @@ import { registerJob } from './worker.js';
  *   mail.out             every minute       email waiting to go out through each company's own mail server
  *   desk.watch           every 5 minutes    help desk targets: warnings, misses, unassigned requests, closing
  *   desk.ratings         every 10 minutes   "how did we do?" to whoever asked, once their request is closed
+ *   agents.forget        once a day         what AI agents asked for, more than a year ago
  */
 export function registerStandardJobs(): void {
   registerJob(recurringDraftsJob);
@@ -34,4 +36,5 @@ export function registerStandardJobs(): void {
   registerJob(mailOutJob);
   registerJob(deskWatchJob);
   registerJob(deskRatingsJob);
+  registerJob(agentsForgetJob);
 }

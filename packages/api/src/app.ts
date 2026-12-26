@@ -48,6 +48,8 @@ import { registerInboxRoutes } from './routes/inbox.js';
 import { registerStockRoutes } from './routes/stock.js';
 import { registerAssetRoutes } from './routes/assets.js';
 import { registerMessageRoutes } from './routes/messages.js';
+import { AGENT_PATH, agentTokenIn, registerAgentReads, registerAgentRoutes } from './routes/agents.js';
+import { tokenRefused } from './services/agent-reads.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -96,6 +98,9 @@ export const MAIL_CHECKS_PER_MINUTE = 10;
 /** Reading the payments inbox and asking what a decision would do; and, counted apart, deciding. */
 export const INBOX_PER_MINUTE = 60;
 
+/** Changes to a company's AI agents by one person in a minute. */
+export const AGENT_CHANGES_PER_MINUTE = 20;
+
 const COMPANY_ROUTE = '/v1/companies/:companyId';
 /** Every route that takes an image upload (a PUT with a large body). */
 export const UPLOAD_ROUTES: ReadonlySet<string> = new Set(['logo', 'letterhead', 'background'].map((s) => `${COMPANY_ROUTE}/settings/${s}`));
@@ -120,6 +125,10 @@ function personLimit(method: string, route: string | undefined): { family: strin
   }
   if (route.startsWith(`${COMPANY_ROUTE}/arrivals/`)) {
     return { family: method === 'POST' && route.endsWith('/confirm') ? 'ac' : 'ib', limit: INBOX_PER_MINUTE, message: 'That’s a lot of tries in one minute. Wait a minute and try again.' };
+  }
+  }
+  if (method !== 'GET' && method !== 'HEAD' && (route === `${COMPANY_ROUTE}/agents` || route.startsWith(`${COMPANY_ROUTE}/agents/`))) {
+    return { family: 'ag', limit: AGENT_CHANGES_PER_MINUTE, message: 'That’s a lot of changes in one minute. Wait a minute and try again.' };
   }
   // Only the company's owner gets further, so a limit on the person is a limit on the company too.
   if ((method === 'PUT' && route === `${COMPANY_ROUTE}/settings/email`) || (method === 'POST' && route === `${COMPANY_ROUTE}/settings/email/test`)) {
@@ -187,6 +196,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   app.register(cookie);
   app.decorateRequest('session', null);
+  app.decorateRequest('agent', null);
 
   const setSessionCookie = (reply: FastifyReply, token: string) =>
     reply.setCookie(SESSION_COOKIE, token, {
@@ -235,7 +245,15 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   const phoneLimiter = rateLimiter(deps.now);
   const allowPhone = (key: string) => phoneLimiter.allow(`p:${key}`, 3);
 
+  // An AI agent's token is good at the agents' own addresses and nowhere else: it is never looked up as a
+  // session, and a session is never looked at there (routes/agents.ts).
   app.addHook('onRequest', async (req) => {
+    if (!req.url.startsWith(AGENT_PATH) && agentTokenIn(req)) throw tokenRefused();
+  });
+  if (deps.agents) registerAgentReads(app, deps, rateLimiter(deps.now, options.limiterKeys));
+
+  app.addHook('onRequest', async (req) => {
+    if (req.url.startsWith(AGENT_PATH)) return;
     req.session = await resolveSession(deps, tokenFrom(req));
     if (!req.session?.mfaPassed) return;
     const client = clientAddress(req.ip);
@@ -992,6 +1010,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   registerAssetRoutes(app, deps, inCompany);
   // Settings › Email and the notices on Home (routes/messages.ts).
   registerMessageRoutes(app, deps, inCompany);
+  registerAgentRoutes(app, deps, inCompany, (req) => ({ session: fullSession(req), meta: meta(req) }));
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.
   app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'No such endpoint' } }));

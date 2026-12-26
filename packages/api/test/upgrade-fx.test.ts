@@ -91,7 +91,7 @@ describe('0059: the currency foundation, added by an ordinary owner', () => {
   it('adds two tables, forced, and leaves the books, the accounts and the grants as they were', async () => {
     await pg.exec(`
       create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
-      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin;
+      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; create role axyon_agent nologin;
       alter schema public owner to axyon_owner;`);
     const client: MigrationClient = { query: (t, p) => pg.query(t, p) as never, exec: (s) => pg.exec(s) };
     const files = loadMigrations().filter((f) => f.name <= NAME);

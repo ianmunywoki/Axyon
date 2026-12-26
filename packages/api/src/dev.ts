@@ -7,6 +7,7 @@ import { assertSettingsMatchDatabase } from './deployment.js';
 import { defaultDeps } from './deps.js';
 import { demoProviders } from './payments/providers.js';
 import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './tenancy.js';
+import { agentsFromEnv, describeAgents } from './agents-switch.js';
 import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
 
 /**
@@ -28,9 +29,11 @@ if (process.env.NODE_ENV === 'production' || process.env.DATABASE_URL !== undefi
 let tenancy: Tenancy;
 // Online payments stay on for the local demo unless AXYON_ONLINE_PAYMENTS=off.
 let onlinePayments: boolean;
+let agents: boolean;
 try {
   tenancy = tenancyFromEnv(process.env);
   onlinePayments = onlinePaymentsFromEnv(process.env, true);
+  agents = agentsFromEnv(process.env);
 } catch (err) {
   if (!(err instanceof ConfigError)) throw err;
   console.error(err.message);
@@ -56,10 +59,12 @@ const deps = defaultDeps(pgliteDatabase(pg), box, {
   publicUrl,
   tenancy,
   onlinePayments,
+  agents,
   ...(demo ? { providers: demoProviders(publicUrl) } : {}),
 });
 console.log(describeOnlinePayments(onlinePayments));
 if (demo && onlinePayments) console.log('Online payments: local demo (set AXYON_PAYMENTS_DEMO=0 to use the Paystack and Safaricom sandboxes)');
+console.log(describeAgents(agents));
 console.log(describeTenancy(deps.tenancy));
 const app = buildApp(deps, { logger: true });
 const port = Number(process.env.PORT ?? 8080);

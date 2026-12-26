@@ -119,7 +119,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
               exists (select 1 from company_branding b where b.logo is not null) as has_logo,
               (select count(*)::int from invoices) as invoices,
               (select count(*)::int from receipts where reversed_at is null) as receipts,
-              (select count(*)::int from memberships where status = 'active') as members
+              (select count(*)::int from memberships where status = 'active' and not is_agent) as members
          from companies c`,
     )
   ).rows[0]!;

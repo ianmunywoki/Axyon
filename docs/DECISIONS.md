@@ -3861,6 +3861,93 @@ New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by
 - **PT-3** must check that whoever writes as the client is the request's contact, because their message renews the address asked.
 - **PT-3**: rating from the portal (`via` is ready for it), and service reports there.
 
+## 2026-12-25 · AG-1 AI agents who can read, and nothing else
+
+Part AG-1 of wave 3 (design, section 9). Branch `axyon/agents-main`, migration `0072_agents.sql`, on W3-00 (0065) with main in it. It doesn't need AU-1 (0066), and stands without it. The plan and its reading: `plan_ag-1_2.md`, `plan_ag-1_2_fable.md`. **Off** unless the server says `AXYON_AGENTS=on`, which waits for the wave's security round. No AI model is chosen or called, and nothing here calls out.
+
+### What there is
+
+- **Settings › AI agents.** The company's owner sets up an agent: a name, what it may read (clients, invoices, bills and suppliers, money that arrived), and how many records in a day. It starts switched off.
+- **A token** for it, shown once. It needs the owner's authenticator code, lasts 30 days unless they say otherwise and 90 at most. Three at once for an agent, ten agents for a company.
+- **Five lists for the agent**, under `/v1/agent/`, and one address that says who it is. A few fields of each record: no tax number, phone, email, address, note, line, or payer's words.
+- **What it read**: each request, with the list, how many records, when, and from which address. Kept a year.
+- **Stops**: switch one off, stop one (its tokens are gone for good), stop every agent, or the server's own switch.
+
+### What holds, in the database
+
+- **An agent is never taken for a person.** Its address ends in `@agents.invalid`, which nobody can sign up with. It is refused a password and a session, whoever writes them. `app_can()` says no to it outside its own role, and every address of a company is "not found" to it.
+- **It writes nothing.** Its own role, `axyon_agent`, may read eight tables, by column, and write none. In a person's role it could still have written a to-do or a line in the audit log, which any member may, with no grant: so the trigger `no_agent_writes` is on every table that the app's role or the joining role may write.
+- **What it reads is an overlap**, asked in every statement: its own role, the token's scopes, a closed list, and what whoever set it up may see themselves, now. Whoever set it up must be the company's registered owner now, and still here.
+- **A token is asked for by its hash**, which no role may read. Knowing the ids of an agent and a company opens nothing. Wrong, over, revoked, switched off and stopped have one answer.
+- **Making an agent has one way**, `agent_make()`, for the owner. The guard on memberships lets an agent in only in the transaction that made it, by what the tables hold and not by which function runs.
+- **The database writes every line about agents in the audit log**, and refuses one written by hand.
+- **It is never the second person.** `agents-second-person.test.ts` reads every query and function that asks who is in a company: each leaves agents out, or says why not. Five didn't: the pipeline's list of owners and its check, the people counted on Home and Roles, and changing someone's role.
+
+| Limit | How much | At it |
+| --- | --- | --- |
+| Requests of a token in a minute; of an address | 120; 600 | "Wait a minute" |
+| Failed tokens from an address in a minute; from addresses that can't be told apart, together | 30; 300 | Nothing more is looked up for them |
+| Requests of an agent in a day; records | 10,000; 20,000, or fewer if the owner says | "Tomorrow", and nothing is sent |
+| Records in one answer | 100 | The next page |
+
+The minute limits live in one server process's memory. The day limits are in the database, and are the real ceiling.
+
+### Decided while building
+
+- **A role of its own for each agent**, and not four shared ones: a change for one can't widen another. It is on no list of roles, and even the owner's SQL can't change it.
+- **Lists of its own with few fields**, and not the staff pages' answers, which hold tax numbers, phones and notes.
+- **Projects are left out**: their row policy looks into tasks, which the role may not read.
+- **`agent_proposal`, the limit on a proposal, stays reserved** until AG-2, the first part to use it. So do the numbers of proposals.
+- **A request that gives no records is written down too** (the reading asked for 1 to 100): it still says what somebody looked for.
+- **The picture "Work done"** on Settings › AI agents comes with AG-2, when there is work to show.
+
+### For whoever writes the next migration
+
+A table that the app's role or the joining role may write needs this trigger, or `agents-never.test.ts` fails and prints the line:
+
+`create trigger no_agent_writes before insert or update or delete on <table> for each statement execute function app_no_agent_writes();`
+
+**Four functions are re-created by more than one part**: `app_ceiling`, `stamp_audit_via` (with the check on `via_kind`), `guard_membership_ground`, `approval_limit_reserved_keys`. Copy the last text whole. The tests of the part whose line is lost fail.
+
+**When AU-1 joins**: its list of people a rule may tell must leave agents out (`and not m.is_agent`), and `agents-second-person.test.ts` asks for a line about each of its queries. The loop at the end of 0072 reaches 0066's tables on a new database; a database that already has 0072 needs the trigger in the part's own migration.
+
+### Timed
+
+On a PostgreSQL 16 with a login like production's, on a machine that eight builders share (load 15), the quietest of several rounds:
+
+| | Before | After |
+| --- | --- | --- |
+| `app_can()` once, for a person | 43 µs | 65 µs |
+| A statement that writes, over its own work | 13 µs | 37 µs |
+| 5,000 clients brought in by one bare SQL statement | 1.19 to 1.40 s | 1.38 to 1.73 s |
+
+So about 0.04 ms for each record brought in. The import in the app does far more for each. Long lists ask once and not once a row (0065).
+
+### Tests
+
+New: `agents.test.ts`, `agents-token.test.ts`, `agents-never.test.ts`, `agents-sign-in.test.ts`, `agents-second-person.test.ts`, `agents.race.test.ts`, `upgrade-agents.test.ts`, the web's `agents.test.ts`. Added to: the register of table guards, the access matrix, worker, sample data, the start-up checks.
+
+28 conditions were taken out one at a time, in the guards, the token's own question, the policies and the routes. A test failed for each but one, which changes nothing: the agents' addresses skip looking for a session, and what they answer never uses one.
+
+### For Ian to confirm
+
+Built meanwhile as recommended (AP-026).
+
+- **Only the company's registered owner sets up agents and makes tokens** (Q8). Others may be allowed to switch off, stop and revoke.
+- **A token lasts 90 days at most and needs an authenticator code**; a recovery code doesn't count (Q9).
+- **RADD's own agents may use tokens on RADD's own company** (Q11). What they read then goes to the model they run on. For any other company only after a data processing agreement, advice on the Data Protection Act 2019, and a database login of its own for agents.
+
+### Not verified
+
+- **That the API sees an agent's real address through the web app.** It does when `AXYON_TRUST_PROXY` is set as DEPLOY says; until that is seen on a server, all agents may count as one address.
+- The pages in a browser. Real work timed on PostgreSQL 17 on a quiet machine.
+- What the Data Protection Act 2019 asks after a breach (section 43): the request log is there to answer it, and nobody has checked the wording.
+
+### Still to do
+
+- **Before agents are switched on for any company but RADD** (the reading's S1, S7): a login of its own for the agent addresses; a list of addresses a token works from; telling the owner when a token is first used from a new address, and seven days before it ends.
+- **The authenticator step is held in the API alone.** By SQL as the app's role the owner can add a token without it. The database writes its line in the log all the same. Closed with separate logins (L9).
+- **AG-2**: proposals that a person confirms. It brings `stamp_audit_via`'s new branch, `agent_proposal`, and the payer's words, one payment at a time.
 ## 2026-12-25 · Unconfirmed prices leave the sign-up page
 
 A finding of the plan for plans and seats (F1 and F2), confirmed by its security reading (G1). No migration.
