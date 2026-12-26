@@ -13,6 +13,7 @@ import { approvePayout, recordPayout } from '../src/services/settlements.js';
 import { lineStanding, makeWaiting } from '../src/services/statement-payments.js';
 import { putLine } from './inbox-kit.js';
 import { makeRaceDb, RACE_PG_URL, raceNowMs, type RaceDb } from './race-kit.js';
+import { registerForVat } from './vat-kit.js';
 
 // Undo and approval with two people at once, on real connections (the plan's races R13, R1b, N7, N9).
 // Runs only against a real PostgreSQL (race-kit.ts); skipped on the embedded database.
@@ -38,6 +39,7 @@ describe.skipIf(!RACE_PG_URL)('undo and approval at the same moment, on PostgreS
       return res.body ? res.json() : undefined;
     };
     const s = await req('POST', '/v1/signup', { companyName: 'Undo Race Ltd', plan: 'business', ownerName: 'Ian Owner', email: 'ian@undorace.co.ke', password: 'Nairobi rains in November' });
+    await registerForVat(db.pool, s.companyId);
     await req('POST', '/v1/auth/login', { email: 'ian@undorace.co.ke', password: 'Nairobi rains in November' });
     const setup = await req('POST', '/v1/auth/mfa/setup', {});
     await req('POST', '/v1/auth/mfa/verify', { code: totp(setup.secret, raceNowMs) });

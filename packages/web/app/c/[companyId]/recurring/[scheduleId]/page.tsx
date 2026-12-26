@@ -1,6 +1,6 @@
 'use client';
 
-import { CircleCheck, Pause, Play, Square } from 'lucide-react';
+import { AlertTriangle, CircleCheck, Pause, Play, Square } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
@@ -67,6 +67,13 @@ function Schedule() {
         <div className="alert alert-success" role="status"><CircleCheck size={16} aria-hidden style={{ color: 'var(--success)' }} /><span>Saved. On each date a draft waits on Home for you to check and issue.</span></div>
       )}
       <ErrorNote message={error ?? problem} />
+      {s?.waitsForVat && (
+        <div className="alert alert-warning" role="note"><AlertTriangle size={16} aria-hidden /><span>
+          This repeating invoice waits: it charges VAT, and Company details say you aren’t registered for it. No draft is made. Its dates are kept, and once you are registered the drafts for those dates are made too, with VAT, so check each one.
+          {can('settings:edit') ? <> If you are registered, <Link href={`${base}/settings/company`}>say so in Company details</Link>.</> : ' If you are registered, ask your company admin to say so.'}{' '}
+          If not, end it and set it up again without VAT.
+        </span></div>
+      )}
       {s && (
         <>
           <section className="card stack" style={{ gap: 8 }}>

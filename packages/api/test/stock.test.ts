@@ -11,6 +11,7 @@ import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
 import { conflictsOf, SYSTEM_ROLES } from '../src/services/permissions.js';
 import { allocate } from '../src/services/stock.js';
+import { registerForVat } from './vat-kit.js';
 
 // Products and stock, with purchase orders (services/stock.ts, services/purchasing.ts, migration
 // 0028): the module switch, items and who sees prices, every posting, both valuation methods,
@@ -65,6 +66,7 @@ async function asApp<T>(companyId: string, userId: string, fn: (q: (t: string, p
 async function company(name: string, email: string) {
   const c = new Client();
   const signup = await c.post('/v1/signup', { companyName: name, plan: 'business', ownerName: 'Ian Owner', email, password: 'Nairobi rains in November' });
+  await registerForVat(pg, signup.body.companyId);
   await signIn(c, email, 'Nairobi rains in November');
   return { c, companyId: signup.body.companyId as string, userId: signup.body.userId as string, base: `/v1/companies/${signup.body.companyId}` };
 }

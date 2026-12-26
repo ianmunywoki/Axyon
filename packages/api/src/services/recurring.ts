@@ -1,9 +1,10 @@
+import { chargesVat } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { ledgerFor, audit, lockCompany } from './books.js';
 import { clientForInvoice } from './clients.js';
-import { cleanLines, lineTotals, type CleanLine } from './documents.js';
+import { assertMayChargeVat, cleanLines, lineTotals, type CleanLine } from './documents.js';
 import { createInvoice, type CreateInvoiceInput } from './invoicing.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
@@ -114,7 +115,10 @@ const SCHEDULE_COLUMNS = `r.id, r.client_id, c.name as client_name, r.lines, r.t
   (select count(*)::int from recurring_invoice_drafts d where d.schedule_id = r.id and d.status = 'ready') as ready`;
 const SCHEDULE_FROM = `from recurring_invoices r join clients c on c.id = r.client_id left join users u on u.id = r.created_by`;
 
-function scheduleView(r: ScheduleRow, today: string) {
+/** It charges VAT and the company isn't registered: the schedule makes no draft, and a draft made before can't be issued as it is. The pages say so. */
+const waitsForVat = (actor: Actor, lines: CleanLine[]) => !actor.vatRegistered && lines.some((l) => chargesVat(l.vat));
+
+function scheduleView(actor: Actor, r: ScheduleRow, today: string) {
   const totals = lineTotals(r.lines, r.next_date ?? today);
   return {
     id: r.id,
@@ -140,6 +144,7 @@ function scheduleView(r: ScheduleRow, today: string) {
     fromInvoiceId: r.source_invoice_id,
     createdBy: r.creator,
     createdAt: r.created_at,
+    waitsForVat: r.status !== 'ended' && waitsForVat(actor, r.lines),
   };
 }
 
@@ -161,6 +166,7 @@ export async function createSchedule(sql: Sql, deps: Deps, actor: Actor, input: 
   const client = await clientForInvoice(sql, input.clientId);
   const ledger = await ledgerFor(sql, actor.companyId);
   const lines = cleanLines(ledger, input.lines);
+  assertMayChargeVat(actor, lines);
   const termsDays = input.termsDays ?? client.paymentTermsDays;
   if (typeof termsDays !== 'number' || !Number.isInteger(termsDays) || termsDays < 0 || termsDays > 365) {
     throw badRequest('INVALID_TERMS', 'Payment terms are between 0 and 365 days');
@@ -225,7 +231,7 @@ export async function listSchedules(sql: Sql, deps: Deps, actor: Actor) {
     `select ${SCHEDULE_COLUMNS} ${SCHEDULE_FROM}
       order by (r.status = 'ended'), r.next_date nulls last, c.name limit 500`,
   );
-  return rows.map((r) => scheduleView(r, today));
+  return rows.map((r) => scheduleView(actor, r, today));
 }
 
 /** One schedule and its history: every draft it made, and the invoice each became. */
@@ -239,7 +245,7 @@ export async function getSchedule(sql: Sql, deps: Deps, actor: Actor, id: string
     [r.id],
   );
   return {
-    ...scheduleView(r, kenyaDate(deps.now())),
+    ...scheduleView(actor, r, kenyaDate(deps.now())),
     history: rows.map((d) => ({ id: d.id, date: d.run_date, status: d.status, invoiceId: d.invoice_id, invoiceNumber: d.number, madeAt: d.made_at, decidedBy: d.decider, decidedAt: d.decided_at })),
   };
 }
@@ -304,12 +310,15 @@ export async function endSchedule(sql: Sql, deps: Deps, actor: Actor, id: string
  * active schedule or just one. Each schedule row is locked first, so a second run waits and then finds
  * nothing left; the unique key (schedule, date) is the last word if anything still overlaps. Returns
  * how many drafts were made.
+ *
+ * A schedule that charges VAT makes none while the company isn't registered for it: it stays due, and Home and the Repeating page say so.
  */
 export async function makeDueDrafts(sql: Sql, today: string, scheduleId?: string): Promise<number> {
   const { rows } = await sql.query<{ id: string; client_id: string; lines: unknown; terms_days: number; po_number: string | null; notes: string | null; frequency: Frequency; day_of_month: number | null; last_day: boolean; end_date: string | null; max_count: number | null; made_count: number; next_date: string }>(
     `select id, client_id, lines, terms_days, po_number, notes, frequency, day_of_month, last_day, end_date::text as end_date, max_count, made_count, next_date::text as next_date
        from recurring_invoices
       where status = 'active' and next_date <= $1::date and ($2::uuid is null or id = $2::uuid)
+        and (app_vat_registered() or not lines_charge_vat(lines))
       order by next_date, id
       for update`,
     [today, scheduleId ?? null],
@@ -373,12 +382,12 @@ const DRAFT_SELECT = `select d.id, d.schedule_id, d.run_date::text as run_date, 
        d.status, d.invoice_id, r.frequency
   from recurring_invoice_drafts d join clients c on c.id = d.client_id join recurring_invoices r on r.id = d.schedule_id`;
 
-function draftView(d: DraftRow) {
+function draftView(actor: Actor, d: DraftRow) {
   const t = lineTotals(d.lines, d.run_date);
   return {
     id: d.id, scheduleId: d.schedule_id, date: d.run_date, clientId: d.client_id, client: d.client_name, frequency: d.frequency,
     lines: d.lines, termsDays: d.terms_days, poNumber: d.po_number, notes: d.notes, status: d.status, invoiceId: d.invoice_id,
-    net: t.net, vat: t.vat, gross: t.gross,
+    net: t.net, vat: t.vat, gross: t.gross, waitsForVat: d.status === 'ready' && waitsForVat(actor, d.lines),
   };
 }
 
@@ -386,7 +395,7 @@ function draftView(d: DraftRow) {
 export async function listReadyDrafts(sql: Sql, actor: Actor) {
   assertCan(actor, 'invoices', 'view');
   const { rows } = await sql.query<DraftRow>(`${DRAFT_SELECT} where d.status = 'ready' order by d.run_date, c.name limit 500`);
-  return rows.map(draftView);
+  return rows.map((d) => draftView(actor, d));
 }
 
 export async function getDraft(sql: Sql, actor: Actor, id: string) {
@@ -394,7 +403,7 @@ export async function getDraft(sql: Sql, actor: Actor, id: string) {
   if (!isUuid(id)) throw notFound('Draft');
   const { rows } = await sql.query<DraftRow>(`${DRAFT_SELECT} where d.id = $1::uuid`, [id]);
   if (!rows[0]) throw notFound('Draft');
-  return draftView(rows[0]);
+  return draftView(actor, rows[0]);
 }
 
 async function readyDraft(sql: Sql, id: string) {

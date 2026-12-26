@@ -1,4 +1,4 @@
-import { ACCOUNTS, applyRate, fromMilli, rulesFor, stockEntry, toMilli, vatRate, type Ledger, type StockLeg, type VatCode } from '@axyon/ledger';
+import { ACCOUNTS, applyRate, fromMilli, rulesFor, startingVat, stockEntry, toMilli, vatRate, type Ledger, type StockLeg, type VatCode } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
@@ -182,7 +182,7 @@ async function cleanOrder(sql: Sql, deps: Deps, actor: Actor, input: OrderInput)
     const qty = assertQty(raw.quantity, `${label} quantity`);
     if (item?.trackSerials && qty % 1000 !== 0) throw badRequest('INVALID_QUANTITY', `${label}: ${item.name} is tracked by serial number, so order whole units`);
     const unitPrice = assertAmount(raw.unitPrice ?? item?.purchasePrice, `${label} price`, true);
-    const vat = (raw.vat ?? item?.vat ?? 'standard') as VatCode;
+    const vat = (raw.vat ?? (actor.vatRegistered ? item?.vat : null) ?? startingVat(actor.vatRegistered)) as VatCode;
     if (!VAT_CODES.includes(vat)) throw badRequest('INVALID_VAT', `${label}: VAT must be one of ${VAT_CODES.join(', ')}`);
     const stocked = item?.kind === 'stocked';
     const account = stocked ? GRNI : costAccount(ledger, raw.account ?? (item?.kind === 'non_stocked' ? item.costAccount : null) ?? sup[0].default_account, label);

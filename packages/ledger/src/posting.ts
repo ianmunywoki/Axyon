@@ -77,12 +77,21 @@ export type ReceiptMatch =
  * income tax (on the amount before VAT) and, for appointed agents, less 2% withholding VAT.
  * Those deductions are tax credits for the seller, not money still owed.
  */
+/** A credit note's line. `vatMinor` only where the rate would take back more than the invoice's line has left (rounding, over several notes). */
+export type CreditLine = Invoice['lines'][number] & { vatMinor?: Minor };
+
+/** The VAT a credit note's line takes back. */
+export const creditedVat = (l: Pick<CreditLine, 'net' | 'vat' | 'vatMinor'>, pack: RulePack): Minor => l.vatMinor ?? applyRate(l.net, vatRate(pack, l.vat));
+
 /**
  * A credit note against an invoice: the mirror of the invoice entry. Revenue and output VAT come
  * back, and what the client owes goes down. Dr revenue (per line), Dr output VAT, Cr receivables.
  */
-export function creditNoteEntry(note: { id: string; number: string; date: string; client: string; invoiceId: string; lines: Invoice['lines']; preparedBy: string }, pack: RulePack = rulesFor(note.date)): EntryInput {
-  const totals = invoiceTotals({ id: note.id, number: note.number, date: note.date, client: note.client, lines: note.lines, preparedBy: note.preparedBy }, pack);
+export function creditNoteEntry(note: { id: string; number: string; date: string; client: string; invoiceId: string; lines: CreditLine[]; preparedBy: string }, pack: RulePack = rulesFor(note.date)): EntryInput {
+  if (note.lines.length === 0) throw new LedgerError('INVALID_DOCUMENT', 'A credit note needs at least one line');
+  const net = sum(note.lines.map((l) => l.net));
+  const vat = sum(note.lines.map((l) => creditedVat(l, pack)));
+  const totals = { net, vat, gross: net + vat };
   const lines: LineInput[] = [
     ...note.lines.map((l) => ({
       account: l.revenueAccount,
@@ -274,6 +283,8 @@ export interface Bill {
   wht: WhtCategory;
   lines: BillLine[];
   preparedBy: string;
+  /** False for a company that isn't registered for VAT: the VAT stays in the cost. Left out, it is claimed where the papers allow it. */
+  claimsVat?: boolean;
 }
 
 export type BillFlag =
@@ -306,7 +317,8 @@ export function checkBill(bill: Bill): BillFlag[] {
 export function billEntry(bill: Bill, pack: RulePack = rulesFor(bill.date)): { entry: EntryInput; flags: BillFlag[] } {
   const totals = billTotals(bill, pack);
   const flags = checkBill(bill);
-  const vatClaimable = !flags.some((f) => f.code === 'ETIMS_MISSING' || f.code === 'PIN_MISSING');
+  const registered = bill.claimsVat !== false;
+  const vatClaimable = registered && !flags.some((f) => f.code === 'ETIMS_MISSING' || f.code === 'PIN_MISSING');
   const lines: LineInput[] = bill.lines.map((l) => {
     const lineVat = applyRate(l.net, vatRate(pack, l.vat));
     return {
@@ -319,7 +331,7 @@ export function billEntry(bill: Bill, pack: RulePack = rulesFor(bill.date)): { e
   if (totals.vat > 0) {
     if (vatClaimable) {
       lines.push({ account: ACCOUNTS.inputVat, debit: totals.vat });
-    } else {
+    } else if (registered) {
       flags.push({ code: 'INPUT_VAT_NOT_CLAIMED', message: 'Input VAT left in the cost until a valid eTIMS invoice is attached', amount: totals.vat });
     }
   }

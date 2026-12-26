@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { payrollRulesFor } from '@axyon/ledger';
+import { payrollRulesFor, startingVat } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import { audit, ledgerFor } from '../services/books.js';
 import { createClaim, decideClaim, payClaim } from '../services/claims.js';
@@ -483,10 +483,11 @@ async function addPettyCash(ctx: SeedContext): Promise<boolean> {
   await asKeeper((sql, a) => topUp(sql, deps, a, box.id, { date: on(0), channel: 'bank', amount: float, reference: bankRef(deps) }));
   const voucher = (n: number, payee: string, description: string, account: string, amount: number, extra: Record<string, unknown> = {}) =>
     asKeeper((sql, a) => createVoucher(sql, deps, a, box.id, { date: on(n), payee, description, account, amount, ...extra }));
+  const vatRegistered = await own(async (_sql, a) => a.vatRegistered);
   await voucher(1, 'Naivas Supermarket', 'Tea, milk and sugar for the office', '6040', 185_000);
   await voucher(3, 'Bolt', 'Taxi to Kilima Logistics, Mombasa Road', '5040', 120_000);
   await voucher(6, 'Safaricom', 'Airtime for the service desk phone', '6120', 100_000);
-  await voucher(8, 'Java House, Westlands', 'Lunch meeting with Nuru Pharmacy', '6410', 464_000, { vat: 64_000, etimsInvoiceNumber: 'KRAMW0112260008841', supplierPin: 'P000000013Q' });
+  await voucher(8, 'Java House, Westlands', 'Lunch meeting with Nuru Pharmacy', '6410', 464_000, { vat: vatRegistered ? 64_000 : 0, etimsInvoiceNumber: 'KRAMW0112260008841', supplierPin: 'P000000013Q' });
   const plumber = await voucher(11, 'Mama Lucy Plumbing Works', 'Fix the kitchen sink and replace the tap', '6500', Math.max(650_000, approvalThreshold + 150_000));
   if (plumber.status === 'awaiting_approval') await own((sql, a) => decideVoucher(sql, deps, a, plumber.id, { approve: true }));
   const refill = (await own((sql, a) => getBox(sql, a, box.id))).toTopUp;
@@ -603,12 +604,12 @@ async function addRecurring(ctx: SeedContext): Promise<boolean> {
   const accountant = await ensureStaff(ctx, 'accountant');
   await actIn(ctx)(accountant, (sql, a) => createSchedule(sql, deps, a, {
     clientId: pick('kijani', 0).id, frequency: 'monthly', dayOfMonth: 1, startDate: d.monthStart(d.month(0)),
-    lines: [{ description: 'Managed security monitoring, monthly', quantity: 1, rate: 2_400_000, vat: 'standard', account: '4000', division: 'Cybersecurity' }],
+    lines: [{ description: 'Managed security monitoring, monthly', quantity: 1, rate: 2_400_000, vat: startingVat(a.vatRegistered), account: '4000', division: 'Cybersecurity' }],
     notes: 'Monitoring of firewalls, email and laptops, as in the accepted quote.',
   }));
   await actIn(ctx)(owner.id, (sql, a) => createSchedule(sql, deps, a, {
     clientId: pick('amani', 1).id, frequency: 'quarterly', dayOfMonth: 15, startDate: d.monthStart(d.month(1)), times: 4,
-    lines: [{ description: 'Phishing simulation and staff refresher, quarterly', quantity: 1, rate: 5_400_000, vat: 'standard', account: '4040', division: 'Cybersecurity' }],
+    lines: [{ description: 'Phishing simulation and staff refresher, quarterly', quantity: 1, rate: 5_400_000, vat: startingVat(a.vatRegistered), account: '4040', division: 'Cybersecurity' }],
   }));
   return true;
 }

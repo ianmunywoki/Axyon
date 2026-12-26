@@ -16,7 +16,7 @@ import { createCreditNote, createInvoice, getCreditNote, getInvoice, invoiceSumm
 import { convertQuote, createQuote, getQuote, listQuotes, nextQuoteNumber, respondToQuote } from './services/quotes.js';
 import { getOrCreateLink, publicDocument, publicImage, publicRespondQuote, recordShared, revokeLink } from './services/sharing.js';
 import { acceptAsNewUser, acceptAsSignedIn, changeRole, invitationForJoin, invite, listTeam, removeMember, revokeInvitation } from './services/team.js';
-import type { DocType } from './services/documents.js';
+import { VAT_NOT_REGISTERED, type DocType } from './services/documents.js';
 import { publicRate, publicRating } from './services/desk-ratings.js';
 import { getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, updatePaystack, verifyPaystackReturn } from './services/payments.js';
 import { getReceipt, listPayments, reversePayment } from './services/money-in.js';
@@ -330,6 +330,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     if (pgCode(err) === 'P0059') {
       return reply.status(422).send({ error: { code: 'CURRENCY_RULE', message: 'That doesn’t fit the rules for foreign money. Nothing was recorded. Open the page again and check it.' } });
     }
+    // The database's own rule: VAT charged or claimed by a company that isn't registered for it, past what the service asks first (a race).
+    if (pgCode(err) === 'PXVAT') {
+      return reply.status(422).send({ error: { code: 'VAT_NOT_REGISTERED', message: VAT_NOT_REGISTERED } });
+    }
     const status = (err as { statusCode?: number }).statusCode;
     if (status === 413) {
       return reply.status(413).send({ error: { code: 'TOO_LARGE', message: 'That is too large to send.' } });
@@ -470,7 +474,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   });
 
   app.get('/v1/companies/:companyId/access', async (req) =>
-    inCompany(req, async (_sql, actor) => ({ permissions: actor.granted, holdsGoods: actor.holdsGoods })),
+    inCompany(req, async (_sql, actor) => ({ permissions: actor.granted, holdsGoods: actor.holdsGoods, vatRegistered: actor.vatRegistered })),
   );
 
   app.get('/v1/companies/:companyId/home', async (req) => inCompany(req, (sql, actor) => homeSummary(sql, deps, actor)));

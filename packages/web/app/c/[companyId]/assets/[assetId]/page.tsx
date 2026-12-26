@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { AssetTabs } from '@/components/AssetTabs';
 import { CustodyDialog, type CustodyTarget } from '@/components/CustodyDialog';
 import { ErrorNote } from '@/components/ErrorNote';
+import { useCompany } from '@/components/Shell';
 import { Mark } from '@/components/PeopleTabs';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
@@ -245,6 +246,7 @@ function DisposeForm({ detail, onCancel, onSave }: { detail: AssetDetail; onCanc
   const [kind, setKind] = useState<'sale' | 'write_off'>('sale');
   const [date, setDate] = useState(todayIso());
   const [proceeds, setProceeds] = useState('');
+  const { vatRegistered } = useCompany();
   const [vat, setVat] = useState('exempt');
   const [channel, setChannel] = useState('bank');
   const [reason, setReason] = useState('');
@@ -266,8 +268,8 @@ function DisposeForm({ detail, onCancel, onSave }: { detail: AssetDetail; onCanc
           <>
             <label className="field"><span className="label">Sold for, before VAT (KES)</span><input className="input figure" inputMode="decimal" required value={proceeds} onChange={(e) => setProceeds(e.target.value)} /></label>
             <label className="field"><span className="label">VAT on the sale</span>
-              <select className="select" value={vat} onChange={(e) => setVat(e.target.value)}><option value="exempt">None</option><option value="standard">Standard rate</option><option value="zero">Zero rate</option></select>
-              <span className="hint">Ask your accountant if you are not sure.</span>
+              <select className="select" value={vat} onChange={(e) => setVat(e.target.value)}><option value="exempt">None</option>{vatRegistered && <option value="standard">Standard rate</option>}<option value="zero">Zero rate</option></select>
+              <span className="hint">{vatRegistered ? 'Ask your accountant if you are not sure.' : 'Axyon adds no VAT: Company details say you aren’t registered for it.'}</span>
             </label>
             <label className="field"><span className="label">Paid into</span>
               <select className="select" value={channel} onChange={(e) => setChannel(e.target.value)}><option value="bank">Bank</option><option value="mpesa">M-Pesa</option></select>

@@ -9,6 +9,7 @@ import type { PaymentProviders, PaystackDispute, PaystackSettled, PaystackSettle
 import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
+import { registerForVat } from './vat-kit.js';
 
 /**
  * What the Gate 2 foundation tests share (arrivals.test.ts, worker.test.ts): an app on the embedded
@@ -134,6 +135,7 @@ export async function makeKit(startMs: number, overrides: Partial<Deps> = {}, op
 export async function onboard(kit: Kit, email: string, companyName: string) {
   const c = new Client(kit.app);
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Ian Owner', email, password: 'Nairobi rains in November' });
+  await registerForVat(kit.pg, signup.body.companyId);
   await c.post('/v1/auth/login', { email, password: 'Nairobi rains in November' });
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.post('/v1/auth/mfa/verify', { code: totp(setup.body.secret, kit.clock.ms) });

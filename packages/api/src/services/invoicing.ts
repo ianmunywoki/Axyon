@@ -1,5 +1,6 @@
 import {
   LedgerError,
+  creditedVat,
   creditNoteEntry,
   invoiceEntry,
   invoiceTotals,
@@ -9,6 +10,7 @@ import {
   applyRate,
   type Account,
   type Channel,
+  type CreditLine,
   type Invoice,
   type VatCode,
 } from '@axyon/ledger';
@@ -16,7 +18,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { clientForInvoice } from './clients.js';
-import { activeLetterheadId, addEvent, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, ruleDate, timeline, type CleanLine, type ClientOnDocument, type LineInput } from './documents.js';
+import { activeLetterheadId, addEvent, assertMayChargeVat, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, ruleDate, timeline, type CleanLine, type ClientOnDocument, type LineInput } from './documents.js';
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
 import { addArrivalEvent, addEvidence, allocate, arrivalByRef, arrivalElsewhere, cleanRef, createArrival, type HeldRef, refScope } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
@@ -112,6 +114,7 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
   // A line for mileage takes its quantity and price from its trips (services/mileage.ts).
   const given = await linesWithTrips(sql, actor, c.id, input.lines);
   const cleaned = cleanLines(ledger, given.lines);
+  assertMayChargeVat(actor, cleaned);
 
   const number = await nextNumber(sql, 'invoices', 'INV', issueDate);
   // What leaves stock, and from where, is worked out first: the invoice keeps the place and the serial numbers on its lines.
@@ -726,9 +729,16 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
 
   // What each line can still be credited: its net, less what earlier credit notes took from it.
   const invLines = row.lines as (InvoiceRow['lines'][number])[];
-  const { rows: earlier } = await sql.query<{ lines: { sourceLine?: number; net: number }[] }>(`select lines from credit_notes where invoice_id = $1::uuid`, [row.id]);
+  const { rows: earlier } = await sql.query<{ vat: string; lines: { sourceLine?: number; net: number; vatMinor?: number }[] }>(`select lines, vat_minor::text as vat from credit_notes where invoice_id = $1::uuid`, [row.id]);
   const prior = invLines.map(() => 0);
-  for (const n of earlier) for (const l of n.lines) if (Number.isInteger(l.sourceLine) && prior[l.sourceLine!] !== undefined) prior[l.sourceLine!]! += l.net;
+  // And the VAT: rounding a small part up each time must not take back more than the invoice charged.
+  const pack = rulesFor(ruleDate(row.issue_date));
+  const vatLeft = invLines.map((l) => creditedVat({ net: l.net, vat: l.vat }, pack));
+  for (const n of earlier) for (const l of n.lines) if (Number.isInteger(l.sourceLine) && prior[l.sourceLine!] !== undefined) {
+    prior[l.sourceLine!]! += l.net;
+    vatLeft[l.sourceLine!]! -= creditedVat({ vat: invLines[l.sourceLine!]!.vat, ...l }, pack);
+  }
+  const vatLeftInAll = Math.max(0, Number(row.vat_minor) - earlier.reduce((t, n) => t + Number(n.vat), 0));
   const left = invLines.map((l, i) => Math.max(0, l.net - prior[i]!));
 
   let picks: { line: number; net: number }[];
@@ -762,7 +772,7 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
   const number = await nextNumber(sql, 'credit_notes', 'CN', date);
   // Goods coming back, and which serial numbers: printed on the credit note's line as they were on the invoice's.
   const stock = await planReturnForCreditNote(sql, deps, actor, number, { id: row.id, number: row.number, lines: invLines }, input.returns);
-  const lines = picks.map((p) => {
+  const lines: (CreditLine & { sourceLine: number })[] = picks.map((p) => {
     const l = invLines[p.line]!;
     const serials = stock.back.get(p.line);
     const detail = serials && stock.config ? goodsDetail({ ...stock.config, invoiceLocation: false }, { serials }) : undefined;
@@ -771,16 +781,31 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
       ...(serials ? { serials } : {}), ...(detail ? { detail } : {}),
     };
   });
-  let totals = lineTotals(lines, ruleDate(row.issue_date));
+  const noteTotals = () => {
+    let vatOver = vatLeftInAll;
+    let net = 0;
+    let vat = 0;
+    for (const l of lines) {
+      delete l.vatMinor;
+      const atRate = creditedVat(l, pack);
+      const back = Math.min(atRate, Math.max(0, vatLeft[l.sourceLine]!), vatOver);
+      if (back !== atRate) l.vatMinor = back;
+      vatOver -= back;
+      net += l.net;
+      vat += back;
+    }
+    return { net, vat, gross: net + vat };
+  };
+  let totals = noteTotals();
   if (input.full && lines.length > 0) {
     // Part-paid: nudge the last line a cent at a time so the credit meets what is owed as closely as VAT rounding allows.
     const last = lines[lines.length - 1]!;
     for (let n = 0; n < 50 && totals.gross < outstanding && last.net < left[last.sourceLine]!; n++) {
       last.net += 1;
-      totals = lineTotals(lines, ruleDate(row.issue_date));
+      totals = noteTotals();
       if (totals.gross > outstanding) {
         last.net -= 1;
-        totals = lineTotals(lines, ruleDate(row.issue_date));
+        totals = noteTotals();
         break;
       }
     }
@@ -791,7 +816,7 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
   const id = deps.newId();
   const ledger = await ledgerFor(sql, actor.companyId);
   // VAT on a credit note follows the rate of the original invoice.
-  const entry = creditNoteEntry({ id, number, date, client: ledgerClient(row), invoiceId: row.id, lines, preparedBy: actor.userId }, rulesFor(ruleDate(row.issue_date)));
+  const entry = creditNoteEntry({ id, number, date, client: ledgerClient(row), invoiceId: row.id, lines, preparedBy: actor.userId }, pack);
   const entryId = await postEntry(sql, deps, ledger, actor, entry);
   await sql.query(
     `insert into credit_notes (id, company_id, number, issue_date, invoice_id, client_details, issuer_details, reason, lines, net_minor, vat_minor, gross_minor,

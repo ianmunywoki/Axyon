@@ -322,6 +322,8 @@ export async function createBill(sql: Sql, deps: Deps, actor: Actor, input: Bill
     wht: supplier.whtCategory,
     lines,
     preparedBy: actor.userId,
+    // A company that isn't registered keeps the VAT in the cost, until the accountant says otherwise (DECISIONS, 25 Dec 2026).
+    claimsVat: actor.vatRegistered,
   };
   let posted;
   let totals;
