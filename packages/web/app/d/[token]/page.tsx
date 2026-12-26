@@ -91,14 +91,20 @@ export default function PublicDocumentPage() {
     documentFooter: doc.issuer?.documentFooter ?? doc.look?.documentFooter ?? null,
     pattern: 'none', patternStrength: 0, hasBackground: false, backgroundVersion: null, documentStyle: doc.letterhead ? 'letterhead' : 'axyon', logoVersion: null,
   } as Look;
-  const credited = doc.credited ?? 0;
+  // In dollars, everything the client sees is the dollars; the shillings are the tax line alone.
+  const f = doc.foreign;
+  const credited = f ? f.credited ?? 0 : doc.credited ?? 0;
   const paid = doc.paid ?? 0;
-  const balance = doc.gross - credited - paid;
+  const gross = f?.gross ?? doc.gross;
+  const balance = gross - credited - paid;
   const quoteOpen = doc.type === 'quote' && doc.status === 'open' && (doc.expiryDate ?? doc.dueDate) >= new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10);
   const quoteExpired = doc.type === 'quote' && doc.status === 'open' && !quoteOpen;
   const data: DocData = {
     kind: doc.type, number: doc.number, issueDate: doc.issueDate, dueDate: doc.dueDate, termsDays: doc.termsDays ?? null, poNumber: doc.poNumber,
-    client: doc.client ? { ...doc.client, code: doc.client.code ?? '' } : null, lines: doc.lines, net: doc.net, vat: doc.vat, gross: doc.gross,
+    client: doc.client ? { ...doc.client, code: doc.client.code ?? '' } : null, 
+    ...(f
+      ? { currency: 'USD' as const, lines: f.lines, net: f.net, vat: f.vat, gross: f.gross, ...(f.rate && f.rateDay ? { tax: { net: doc.net, vat: doc.vat, gross: doc.gross, rate: f.rate, day: f.rateDay, centralBank: f.rateSource === 'cbk' } } : {}) }
+      : { lines: doc.lines, net: doc.net, vat: doc.vat, gross: doc.gross }),
     paid, credited, notes: doc.notes ?? null, reason: doc.reason ?? null, invoiceNumber: doc.invoiceNumber ?? null, status: doc.status,
   };
 
@@ -118,7 +124,7 @@ export default function PublicDocumentPage() {
       <main className="public-main">
         <section className="public-summary no-print" aria-label="Summary">
           <div className="small muted">{TYPE[doc.type]} <span className="mono">{doc.number}</span>{doc.client ? <> · for {doc.client.name}</> : null}</div>
-          <div className="public-total figure"><span className="cur">KES</span>{moneyDigits(doc.type === 'invoice' ? balance : doc.gross)}</div>
+          <div className="public-total figure"><span className="cur">{doc.currency ?? 'KES'}</span>{moneyDigits(doc.type === 'invoice' ? balance : gross)}</div>
           <div className="small" style={{ color: 'var(--ink-soft)' }}>
             {doc.type === 'invoice' && (balance <= 0 ? 'Paid in full. Thank you.' : `${paid > 0 || credited > 0 ? 'Balance due' : 'Due'} ${formatDate(doc.dueDate)}`)}
             {doc.type === 'quote' && (doc.status === 'open' ? (quoteOpen ? `Valid until ${formatDate(doc.expiryDate ?? doc.dueDate)}` : `Expired ${formatDate(doc.expiryDate ?? doc.dueDate)}`) : null)}
@@ -209,7 +215,7 @@ function RespondDialog({ accept, doc, name, base, onClose, onDone }: { accept: b
         </div>
         {accept && (
           <div className="soft-box" style={{ fontSize: 13 }}>
-            <b className="figure">{formatMoney(doc.gross)}</b> including VAT, from {name}. Valid until {formatDate(doc.expiryDate ?? doc.dueDate)}.
+            <b className="figure">{formatMoney(doc.foreign?.gross ?? doc.gross, doc.currency)}</b> including VAT, from {name}. Valid until {formatDate(doc.expiryDate ?? doc.dueDate)}.
           </div>
         )}
         {error && <div className="alert alert-critical" role="alert">{error}</div>}
@@ -230,7 +236,7 @@ function RespondDialog({ accept, doc, name, base, onClose, onDone }: { accept: b
         <div className="row" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <button className={`btn ${accept ? 'btn-primary' : 'btn-danger'}`} disabled={busy}>
-            {accept ? <CircleCheck size={16} aria-hidden /> : <CircleX size={16} aria-hidden />} {busy ? 'Sending…' : accept ? `Accept quote · ${formatMoney(doc.gross)}` : 'Decline quote'}
+            {accept ? <CircleCheck size={16} aria-hidden /> : <CircleX size={16} aria-hidden />} {busy ? 'Sending…' : accept ? `Accept quote · ${formatMoney(doc.foreign?.gross ?? doc.gross, doc.currency)}` : 'Decline quote'}
           </button>
         </div>
       </form>

@@ -1,15 +1,16 @@
 'use client';
 
-import { Check, ExternalLink, Globe, Landmark, Lock, Plus } from 'lucide-react';
+import { Check, Globe, Landmark, Lock, Plus } from 'lucide-react';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
 import '@/app/currencies.css';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Modal } from '@/components/Crm';
 import { ErrorNote } from '@/components/ErrorNote';
+import { RateForm } from '@/components/RateForm';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
-import { CBK_RATES, type Currency, type ForeignBalance, isRate, isWeekend, type RateRow, rateDay, showRate } from '@/lib/currencies';
+import { type Currency, type ForeignBalance, type RateRow, rateDay, showRate } from '@/lib/currencies';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 
@@ -115,6 +116,14 @@ export default function CurrenciesPage() {
         <Accounts companyId={companyId} usd={usd} items={held.items} busy={busy} onAdded={refresh} onDefault={(id, name) => put({ defaultAccountId: id }, id ? `${name} receives US dollars.` : 'No account is named to receive US dollars.')} />
       )}
 
+      {usd.on && (
+        <section className="card stack" aria-labelledby="cur-docs">
+          <h2 className="heading" id="cur-docs" style={{ fontSize: 16 }}>Invoices in dollars</h2>
+          <p className="small" style={{ margin: 0 }}>Quotes, invoices and repeating invoices can be in dollars. Each invoice keeps the rate of its own day for good, and your books and KRA get the shillings.</p>
+          <p className="small" style={{ margin: 0 }}><b>Two things to know first.</b> A payment for a dollar invoice can’t be recorded in Axyon yet. And how VAT is worked out in shillings on one, and what it says about tax, still waits for an accountant’s answer. Until both are settled, don’t send one to a client.</p>
+        </section>
+      )}
+
       {usd.on && usd.paymentInstructions !== undefined && (
         <HowToPay key={usd.paymentInstructions ?? ''} text={usd.paymentInstructions} canEdit={usd.can.change} busy={busy} onSave={(t) => put({ paymentInstructions: t }, 'Saved. Clients will see it on US dollar invoices, which come in a later step.')} />
       )}
@@ -127,80 +136,13 @@ export default function CurrenciesPage() {
       {asking && (
         <ConfirmDialog
           title="Switch off US dollars?"
-          body="No new rate, dollar account or dollar journal is taken while it’s off. What is recorded stays in the books, can be read, and can be reversed. You can switch it on again."
+          body="No new rate, dollar account, journal, quote or invoice is taken while it’s off, and repeating invoices in dollars wait. What is recorded stays in the books, can be read, and can be reversed. You can switch it on again."
           confirm="Switch off"
           onCancel={() => setAsking(false)}
           onConfirm={() => change(() => api(`${path}/USD/off`, { method: 'POST', body: {} }), 'US dollars are off.')}
         />
       )}
     </main>
-  );
-}
-
-function RateForm({ path, usd, rates, onSaved }: { path: string; usd: Currency; rates: RateRow[]; onSaved: (words: string) => Promise<void> }) {
-  const today = todayIso();
-  const [date, setDate] = useState(today);
-  const [rate, setRate] = useState('');
-  const [again, setAgain] = useState('');
-  const [source, setSource] = useState<'cbk' | 'entered'>(isWeekend(today) ? 'entered' : 'cbk');
-  const [note, setNote] = useState('');
-  const [twice, setTwice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const now = rates.find((r) => r.date === date && r.current);
-  const correcting = !!now || date < today;
-  const weekend = isWeekend(date);
-  const needsNote = correcting || source === 'entered';
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    if (!isRate(rate)) return setError('Type the rate as shillings for one dollar, like 129.45.');
-    setBusy(true);
-    try {
-      const r = await api<{ entered: boolean }>(path, { method: 'POST', body: { rate: rate.trim(), date, source, note: note.trim() || null, seenVersion: now?.version ?? 0, ...(twice ? { rateAgain: again.trim() } : {}) } });
-      await onSaved(r.entered ? `${rate.trim()} is the rate for ${formatDate(date)}.` : `${rate.trim()} was the rate for ${formatDate(date)} already.`);
-      setRate('');
-      setAgain('');
-      setNote('');
-      setTwice(null);
-    } catch (err) {
-      // Far from the last one: ask for it a second time, and say what it was compared with.
-      if (err instanceof ApiError && err.code === 'TYPE_IT_AGAIN') setTwice(err.message);
-      else setError(wentWrong(err));
-    }
-    setBusy(false);
-  }
-
-  const blocked = correcting && !usd.can.correct;
-  return (
-    <form className="stack" style={{ gap: 14 }} onSubmit={submit}>
-      <ErrorNote message={error} />
-      <div className="cur-form">
-        <div className="field"><label htmlFor="cur-date">Day</label><input id="cur-date" className="input" type="date" max={today} required value={date} onChange={(e) => { setDate(e.target.value); setTwice(null); if (isWeekend(e.target.value)) setSource('entered'); }} /></div>
-        {!blocked && <div className="field"><label htmlFor="cur-new">Shillings for one dollar</label><input id="cur-new" className="input figure" inputMode="decimal" autoComplete="off" required maxLength={10} placeholder={usd.rate ? showRate(usd.rate.rate) : '129.45'} value={rate} onChange={(e) => { setRate(e.target.value); setTwice(null); setAgain(''); }} /></div>}
-        {!blocked && <div className="field wide">
-          <span className="label" id="cur-src">Where it comes from</span>
-          <div className="segmented" role="group" aria-labelledby="cur-src" style={{ justifySelf: 'start' }}>
-            <button type="button" aria-pressed={source === 'cbk'} disabled={weekend} onClick={() => setSource('cbk')}>Central Bank</button>
-            <button type="button" aria-pressed={source === 'entered'} onClick={() => setSource('entered')}>Somewhere else</button>
-          </div>
-          <span className="hint">{weekend ? 'The Central Bank publishes none on a weekend. Axyon uses Friday’s by itself.' : <a href={CBK_RATES} target="_blank" rel="noopener noreferrer">See the Central Bank’s rates <ExternalLink size={12} aria-hidden style={{ verticalAlign: -1 }} /></a>}</span>
-        </div>}
-        {!blocked && needsNote && <div className="field wide"><label htmlFor="cur-note">{correcting ? 'Why it is being corrected' : 'Which rate it is'}</label><input id="cur-note" className="input" required minLength={3} maxLength={100} placeholder={correcting ? 'For example: typed 129.45 for 129.54' : 'For example: Equity Bank, selling'} value={note} onChange={(e) => setNote(e.target.value)} /></div>}
-        {twice && (
-          <div className="field wide" role="alert">
-            <label htmlFor="cur-again">Type the rate again</label>
-            <input id="cur-again" className="input figure" style={{ maxWidth: 220 }} inputMode="decimal" autoComplete="off" autoFocus required maxLength={10} value={again} onPaste={(e) => e.preventDefault()} onChange={(e) => setAgain(e.target.value)} />
-            <span className="hint">{twice}</span>
-          </div>
-        )}
-      </div>
-      <div className="row-between">
-        <span className="small muted">{blocked ? (now ? 'That day has a rate. The owner, or someone who may approve journals, corrects it.' : 'You can enter today’s rate. An earlier day’s is entered by the owner, or someone who may approve journals.') : now ? `${showRate(now.rate)} now. Yours will take its place, and both are kept.` : ''}</span>
-        {!blocked && <button className="btn btn-primary" disabled={busy || !rate.trim()}>{busy ? 'Saving…' : now ? 'Correct the rate' : 'Enter the rate'}</button>}
-      </div>
-    </form>
   );
 }
 

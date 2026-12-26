@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { asApp, makeKit, refusal, type Kit, type member } from './gate2-kit.js';
+import { turnToDollars } from './fx-kit.js';
 import { company, confirm, customRole, held, invoice, team, type Co, type Held } from './inbox-kit.js';
 
 // The payments inbox against plain SQL (migration 0053): run as the app's own database role, inside one
@@ -343,7 +344,7 @@ describe('what a payment was for is posted, now, for the same amounts', () => {
     expect(await pay({ cash: 11_600, invoiceId: small.id })).toBeNull();
     expect((await pay({ cash: 1_000, invoiceId: small.id }))?.message).toMatch(/beyond its total/);
     const usd = await invoice(co, 10_000);
-    await kit.pg.query(`update invoices set currency = 'USD' where id = $1`, [usd.id]);
+    await turnToDollars(kit.pg, usd.id);
     expect((await pay({ cash: 1_000, invoiceId: usd.id }))?.message).toMatch(/Kenya shillings/);
   });
 
@@ -414,7 +415,7 @@ describe('credits', () => {
     expect((await flow(200_000, { amount: 111_000, wht: 5_000 }))?.message).toMatch(/only when the whole payment/);
     expect(await flow(111_000, { amount: 111_000, wht: 5_000 })).toBeNull();
     const usd = await invoice(co, 100_000);
-    await kit.pg.query(`update invoices set currency = 'USD' where id = $1`, [usd.id]);
+    await turnToDollars(kit.pg, usd.id);
     expect((await flow(20_000, { amount: 10_000, invoiceId: usd.id }))?.message).toMatch(/Kenya shillings/);
     // One made earlier, or by someone else, or an old one with no client: not in this part.
     const h = await held(kit, co, inv.id, { said: 30_000 });

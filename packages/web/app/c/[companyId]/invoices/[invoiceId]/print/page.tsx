@@ -8,6 +8,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { InvoiceDocument } from '@/components/InvoiceDocument';
 import { useCompany } from '@/components/Shell';
 import type { InvoiceDetail } from '@/lib/api';
+import { onPaper } from '@/lib/dollars';
 import { useApi } from '@/lib/useApi';
 import { issuedAs } from '@/lib/issued';
 import { useDocAssets } from '@/lib/useDocAssets';
@@ -40,7 +41,7 @@ export default function PrintInvoice() {
         scale="fit"
         doc={{
           number: inv.number, issueDate: inv.issueDate, dueDate: inv.dueDate, termsDays: inv.termsDays, poNumber: inv.poNumber,
-          client: inv.clientDetails, lines: inv.lines, net: inv.net, vat: inv.vat, gross: inv.gross, paid: inv.gross - inv.credited - inv.outstanding, credited: inv.credited,
+          client: inv.clientDetails, ...onPaper(inv), paid: inv.gross - inv.credited - inv.outstanding, credited: inv.foreign?.credited ?? inv.credited,
           notes: inv.notes, status: inv.status,
         }}
       />

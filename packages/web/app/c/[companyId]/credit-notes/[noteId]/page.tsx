@@ -12,6 +12,7 @@ import { InvoiceDocument } from '@/components/InvoiceDocument';
 import { ShareDialog } from '@/components/ShareDialog';
 import { useCompany } from '@/components/Shell';
 import type { CreditNoteDetail } from '@/lib/api';
+import { onPaper } from '@/lib/dollars';
 import { docEtims } from '@/lib/etims';
 import { issuedAs } from '@/lib/issued';
 import { formatDate, formatMoney, moneyDigits } from '@/lib/money';
@@ -45,7 +46,8 @@ export default function CreditNotePage() {
         <section className="card stack" style={{ gap: 14 }}>
           <div>
             <div className="small muted">Credited, with VAT</div>
-            <div className="big-figure"><span className="cur">KES</span>−{moneyDigits(n.gross)}</div>
+            <div className="big-figure"><span className="cur">{n.currency ?? 'KES'}</span>−{moneyDigits(n.foreign?.gross ?? n.gross)}</div>
+            {n.foreign && <span className="fx-beside figure">{formatMoney(n.gross)}, at the invoice’s own rate</span>}
           </div>
           <div className="soft-box" style={{ fontSize: 13 }}><span className="muted">Reason · </span>{n.reason}</div>
           <p className="small muted">Revenue {formatMoney(n.net)} and output VAT {formatMoney(n.vat)} were reversed in your books on {formatDate(n.issueDate)}.</p>
@@ -71,7 +73,7 @@ export default function CreditNotePage() {
             logoUrl={logoUrl}
             letterhead={n.letterhead}
             scale="fit"
-            doc={{ kind: 'credit_note', number: n.number, issueDate: n.issueDate, dueDate: n.issueDate, termsDays: null, poNumber: null, client: c, lines: n.lines, net: n.net, vat: n.vat, gross: n.gross, notes: null, reason: n.reason, invoiceNumber: n.invoice.number }}
+            doc={{ kind: 'credit_note', number: n.number, issueDate: n.issueDate, dueDate: n.issueDate, termsDays: null, poNumber: null, client: c, ...onPaper(n), notes: null, reason: n.reason, invoiceNumber: n.invoice.number }}
           />
         ) : <div className="muted">Loading…</div>}
       </aside>
@@ -85,7 +87,8 @@ export default function CreditNotePage() {
         docId={n.id}
         number={n.number}
         client={{ id: c.id, name: n.client, email: c.email, contactName: c.contactName }}
-        amount={n.gross}
+        amount={n.foreign?.gross ?? n.gross}
+        currency={n.currency}
         date={n.issueDate}
       />
     </main>

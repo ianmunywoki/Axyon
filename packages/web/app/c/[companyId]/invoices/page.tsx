@@ -15,6 +15,8 @@ import { PickChip } from '@/components/viz/VizFrame';
 import { api, type InvoicesTotals, type InvoiceSummary } from '@/lib/api';
 import { invoiceStatusRank } from '@/lib/labels';
 import { type Pick, pickMatches, useCheckedPick, useLinked, useReducedMotion } from '@/lib/linked';
+import '@/app/dollars.css';
+import { own } from '@/lib/dollars';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { mergeById } from '@/lib/recents';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
@@ -175,6 +177,7 @@ function Invoices() {
             <>
               Clients owe <b className="figure" style={{ color: 'var(--ink)' }}>{formatMoney(totals.owed)}</b> on {totals.unpaid} invoice{totals.unpaid === 1 ? '' : 's'}
               {totals.overdueCount > 0 ? <>; <b className="figure" style={{ color: 'var(--critical)' }}>{formatMoney(totals.overdue)}</b> is overdue.</> : '.'}
+              {totals.foreignOwed ? <> That includes {formatMoney(totals.foreignOwed, 'USD')}, at the rates of its invoices.</> : null}
             </>
           )
         ) : ' '}
@@ -266,8 +269,8 @@ function Invoices() {
                     {inv.daysOverdue > 0 && <span className="small" style={{ display: 'block', color: 'var(--critical)' }}>{inv.daysOverdue} day{inv.daysOverdue === 1 ? '' : 's'} late</span>}
                   </td>
                   <td><StatusChip status={inv.status} /></td>
-                  <td className="num figure">{formatMoney(inv.gross)}</td>
-                  <td className="num figure" style={{ color: inv.outstanding === 0 ? 'var(--ink-muted)' : undefined }}>{inv.outstanding === 0 ? '–' : formatMoney(inv.outstanding)}</td>
+                  <td className="num figure">{own(inv.gross, inv.foreign?.gross)}{inv.foreign && <span className="fx-beside">{formatMoney(inv.gross)}</span>}</td>
+                  <td className="num figure" style={{ color: inv.outstanding === 0 ? 'var(--ink-muted)' : undefined }}>{inv.outstanding === 0 ? '–' : own(inv.outstanding, inv.foreign?.owed)}{inv.foreign && inv.outstanding > 0 && <span className="fx-beside">{formatMoney(inv.outstanding)}</span>}</td>
                 </tr>
               ))}
             </tbody>

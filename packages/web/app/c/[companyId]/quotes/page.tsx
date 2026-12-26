@@ -15,6 +15,8 @@ import { PickChip } from '@/components/viz/VizFrame';
 import type { QuoteSummary } from '@/lib/api';
 import { QUOTE_RANK } from '@/lib/labels';
 import { type Pick, pickMatches, useCheckedPick, useLinked, useReducedMotion } from '@/lib/linked';
+import '@/app/dollars.css';
+import { own } from '@/lib/dollars';
 import { formatDate, formatMoney, todayIso } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
@@ -196,7 +198,7 @@ export default function QuotesPage() {
                       {x.status === 'open' && left <= 7 && <span className="small" style={{ display: 'block', color: 'var(--warning-ink)' }}>{left === 0 ? 'Last day' : `${left} day${left === 1 ? '' : 's'} left`}</span>}
                     </td>
                     <td><StatusChip status={x.status} quote /></td>
-                    <td className="num figure">{formatMoney(x.gross)}</td>
+                    <td className="num figure">{own(x.gross, x.foreign?.gross)}{x.foreign && <span className="fx-beside">{formatMoney(x.gross)}</span>}</td>
                   </tr>
                 );
               })}

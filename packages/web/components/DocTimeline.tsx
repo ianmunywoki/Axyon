@@ -52,7 +52,7 @@ export function DocTimeline({ events, base, kind }: { events: TimelineEvent[]; b
             break;
           case 'credited':
             icon = FileMinus;
-            text = <>Credit note {d.creditNoteId ? <Link href={`${base}/credit-notes/${String(d.creditNoteId)}`} className="mono">{String(d.creditNote)}</Link> : String(d.creditNote ?? '')} for <span className="figure">{formatMoney(Number(d.amount ?? 0))}</span>{by}</>;
+            text = <>Credit note {d.creditNoteId ? <Link href={`${base}/credit-notes/${String(d.creditNoteId)}`} className="mono">{String(d.creditNote)}</Link> : String(d.creditNote ?? '')} for <span className="figure">{d.foreignAmount ? formatMoney(Number(d.foreignAmount), 'USD') : formatMoney(Number(d.amount ?? 0))}</span>{by}</>;
             break;
           case 'paid':
           case 'part_paid':

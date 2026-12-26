@@ -181,7 +181,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'recurring_drafts',
         tone: 'warning',
         title: `${words[a.count!] ?? a.count} repeating invoice${a.count === 1 ? '' : 's'} ready to check`,
-        detail: `KES\u00a0${amount(a.amount)} in drafts · nothing is issued until you say so`,
+        detail: `${[a.amount || !a.foreignAmount ? `KES\u00a0${amount(a.amount)}` : '', a.foreignAmount ? `USD\u00a0${amount(a.foreignAmount)}` : ''].filter(Boolean).join(' and ')} in drafts · nothing is issued until you say so`,
         verb: 'Check',
         href: `${base}/recurring`,
       });

@@ -4,6 +4,7 @@ import { ArrowLeft, Printer } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect } from 'react';
 import type { CreditNoteDetail, QuoteDetail } from '@/lib/api';
+import { onPaper } from '@/lib/dollars';
 import { docEtims } from '@/lib/etims';
 import { issuedAs } from '@/lib/issued';
 import { useApi } from '@/lib/useApi';
@@ -29,11 +30,11 @@ export function PrintDocument({ companyId, kind, id }: { companyId: string; kind
     kind === 'quote'
       ? (() => {
           const q = data as QuoteDetail;
-          return { kind, number: q.number, issueDate: q.issueDate, dueDate: q.expiryDate, termsDays: null, poNumber: q.poNumber, client: q.clientDetails, lines: q.lines, net: q.net, vat: q.vat, gross: q.gross, notes: q.notes };
+          return { kind, number: q.number, issueDate: q.issueDate, dueDate: q.expiryDate, termsDays: null, poNumber: q.poNumber, client: q.clientDetails, ...onPaper(q), notes: q.notes };
         })()
       : (() => {
           const c = data as CreditNoteDetail;
-          return { kind, number: c.number, issueDate: c.issueDate, dueDate: c.issueDate, termsDays: null, poNumber: null, client: c.clientDetails, lines: c.lines, net: c.net, vat: c.vat, gross: c.gross, notes: null, reason: c.reason, invoiceNumber: c.invoice.number, etims: docEtims(c.etims) };
+          return { kind, number: c.number, issueDate: c.issueDate, dueDate: c.issueDate, termsDays: null, poNumber: null, client: c.clientDetails, ...onPaper(c), notes: null, reason: c.reason, invoiceNumber: c.invoice.number, etims: docEtims(c.etims) };
         })();
   return (
     <main className="print-view">

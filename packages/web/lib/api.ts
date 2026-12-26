@@ -1,5 +1,6 @@
 /** The browser's client for the Axyon API. Same origin, cookie session, JSON only. */
 
+import type { InDollars } from './dollars';
 import { endSession, endsSession } from './session';
 
 export class ApiError extends Error {
@@ -62,9 +63,14 @@ export interface InvoicesTotals {
   owed: number;
   overdueCount: number;
   overdue: number;
+  /** Of what is owed, the part that is in dollars. */
+  foreignOwed?: number;
 }
 
-export interface InvoiceSummary {
+/** A row of a list for an invoice in dollars: what it says, and what is still owed on it. */
+export interface ListedInDollars { currency?: 'USD'; foreign?: { gross: number; owed: number } }
+
+export interface InvoiceSummary extends ListedInDollars {
   id: string;
   number: string;
   client: string;
@@ -104,6 +110,8 @@ export interface InvoiceLine {
   serials?: string[];
   /** Printed under the description: serial numbers and place, where the company prints them. */
   detail?: string;
+  /** On a document in dollars: `net` above is shillings, and this is what the line says. */
+  fx?: import('./dollars').LineDollars;
 }
 
 /** Goods an invoice took out of stock, by the place they left from, and how many have come back on credit notes. */
@@ -387,7 +395,7 @@ export interface ClientOnInvoice {
   withholdsVat: boolean;
 }
 
-export interface InvoiceDetail {
+export interface InvoiceDetail extends InDollars {
   id: string;
   number: string;
   client: string;
@@ -405,7 +413,7 @@ export interface InvoiceDetail {
   vat: number;
   gross: number;
   credited: number;
-  creditNotes: { id: string; number: string; date: string; gross: number; reason: string }[];
+  creditNotes: { id: string; number: string; date: string; gross: number; foreignGross?: number; reason: string }[];
   goods?: InvoiceGoods[];
   /** Lines (from 0) that charge for trips; freed once a credit note took the line back. */
   mileage?: { line: number; trips: number; km: number; amount: number; freed: boolean }[];
@@ -441,6 +449,8 @@ export interface Client {
   notes: string | null;
   archived: boolean;
   createdAt: string;
+  /** What a new document for them starts in, where it isn't shillings. */
+  defaultCurrency?: 'USD';
 }
 
 export interface ClientSummary extends Client {
@@ -452,9 +462,9 @@ export interface ClientSummary extends Client {
 
 export interface ClientDetail {
   client: Client;
-  invoices: { id: string; number: string; issueDate: string; dueDate: string; status: string; gross: number; outstanding: number; overdue: boolean }[];
+  invoices: { id: string; number: string; issueDate: string; dueDate: string; status: string; gross: number; outstanding: number; overdue: boolean; foreign?: { gross: number; owed: number } }[];
   payments?: { id: string; invoiceId: string; invoiceNumber: string; date: string; channel: string; reference: string | null; amount: number; withheldIncomeTax: number; withheldVat: number }[];
-  totals: { invoiced: number; received?: number; withheld?: number; owed: number; overdue: number };
+  totals: { invoiced: number; received?: number; withheld?: number; owed: number; overdue: number; foreignOwed?: number };
 }
 
 export interface CatalogueItem {
@@ -581,6 +591,8 @@ export interface AgedReceivables {
   clients: { clientId: string | null; code: string | null; name: string; total: number; buckets: Record<AgeBucket, number>; invoices: { id: string; number: string; dueDate: string; outstanding: number; bucket: AgeBucket }[] }[];
   totals: Record<AgeBucket, number>;
   total: number;
+  /** Of the total, the part owed in dollars. */
+  foreignTotal?: number;
 }
 export type AgeBucket = 'current' | 'd1_30' | 'd31_60' | 'd61_90' | 'd90plus';
 
@@ -792,7 +804,7 @@ export interface TimelineEvent {
 
 export type QuoteStatus = 'open' | 'accepted' | 'declined' | 'converted' | 'expired';
 
-export interface QuoteSummary {
+export interface QuoteSummary extends InDollars {
   id: string;
   number: string;
   client: string;
@@ -805,7 +817,7 @@ export interface QuoteSummary {
   invoiceId: string | null;
 }
 
-export interface QuoteDetail {
+export interface QuoteDetail extends InDollars {
   id: string;
   number: string;
   issueDate: string;
@@ -826,7 +838,7 @@ export interface QuoteDetail {
   timeline: TimelineEvent[];
 }
 
-export interface CreditNoteDetail {
+export interface CreditNoteDetail extends InDollars {
   id: string;
   number: string;
   issueDate: string;
@@ -853,7 +865,7 @@ export interface LinkInfo {
   views: number;
 }
 
-export interface PublicDoc {
+export interface PublicDoc extends InDollars<PublicDollars> {
   type: 'invoice' | 'quote' | 'credit_note';
   number: string;
   issueDate: string;
@@ -879,6 +891,8 @@ export interface PublicDoc {
   look: { primaryColor: string; secondaryColor: string; inkColor: string; neutralColor: string; actionSource: 'primary' | 'secondary' | 'ink'; actionColor: string; warmth: number; documentFooter: string | null; hasLogo: boolean } | null;
   expiresAt: string;
 }
+/** A dollar document on its link: its own lines and totals. A dollar quote sends no shillings at all. */
+export interface PublicDollars { lines: { description: string; detail?: string; quantity?: number; rate?: number; net: number; vat: VatCode }[]; net: number; vat: number; gross: number; credited?: number; rate?: string; rateDay?: string; rateSource?: 'cbk' | 'entered' }
 
 export interface TeamData {
   members: { id: string; name: string; email: string; role: string; roleId: string; status: string; joined: string; isOwner: boolean; isBrandManager: boolean; isYou: boolean }[];
@@ -1082,7 +1096,10 @@ export interface ImportStatus {
 
 // ------------------------------------------------- recurring invoices, month end
 
-export interface RecurringSchedule {
+/** What a repeating invoice comes to: shillings, or dollars alone (`foreign`), whose shillings are worked out the day it is issued. */
+interface Repeating extends InDollars { net: number | null; vat: number | null; gross: number | null }
+
+export interface RecurringSchedule extends Repeating {
   id: string;
   clientId: string;
   client: string;
@@ -1101,18 +1118,17 @@ export interface RecurringSchedule {
   poNumber: string | null;
   notes: string | null;
   lines: InvoiceLine[];
-  net: number;
-  vat: number;
-  gross: number;
   fromInvoiceId: string | null;
   createdBy: string | null;
   createdAt: string;
   /** It charges VAT and the company isn't registered: no draft is made until that changes. */
   waitsForVat: boolean;
+  /** It is in dollars and dollars are off: no draft is made until they are on. */
+  waitsForDollars?: boolean;
   history?: { id: string; date: string; status: 'ready' | 'issued' | 'skipped'; invoiceId: string | null; invoiceNumber: string | null; madeAt: string; decidedBy: string | null; decidedAt: string | null }[];
 }
 
-export interface RecurringDraft {
+export interface RecurringDraft extends Repeating {
   id: string;
   scheduleId: string;
   date: string;
@@ -1125,9 +1141,6 @@ export interface RecurringDraft {
   notes: string | null;
   status: 'ready' | 'issued' | 'skipped';
   invoiceId: string | null;
-  net: number;
-  vat: number;
-  gross: number;
   /** Made with VAT, and the company isn't registered now. */
   waitsForVat: boolean;
 }

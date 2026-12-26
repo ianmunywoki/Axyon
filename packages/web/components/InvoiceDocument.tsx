@@ -5,8 +5,10 @@ import QRCode from 'qrcode';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ClientOnInvoice, CompanyDetails, Look, Margins, VatCode } from '@/lib/api';
 import { type DocEtims, kenyaDateTime } from '@/lib/etims';
+import { taxLine } from '@/lib/dollars';
 import { formatDate } from '@/lib/money';
 import '@/app/etims.css';
+import '@/app/dollars.css';
 import '@/app/goods.css';
 
 /**
@@ -36,6 +38,10 @@ export interface DocData {
   termsDays: number | null;
   poNumber: string | null;
   client: Pick<ClientOnInvoice, 'code' | 'name' | 'country' | 'kraPin' | 'taxId' | 'email' | 'address' | 'contactName'> | null;
+  /** USD: every amount here is dollars. Left out: shillings. */
+  currency?: 'USD';
+  /** On an invoice or credit note in dollars: the shillings for tax in Kenya, and the rate they are at (lib/dollars.ts). */
+  tax?: { net: number; vat: number; gross: number; rate: string; day: string; centralBank: boolean };
   lines: DocLine[];
   net: number;
   vat: number;
@@ -125,7 +131,7 @@ function plan(doc: DocData, margins: { first: Margins; next: Margins }, builtIn:
   const lineH = (i: number) => 4 + textLines(doc.lines[i]!.description, descChars) * 4.4 + (doc.lines[i]!.detail ? 1 + textLines(doc.lines[i]!.detail, descChars) * 4 : 0);
   const pay = company.paymentInstructions ? 9 + textLines(company.paymentInstructions, Math.floor(width * 0.55)) * 4.2 : 0;
   const etims = doc.etims?.signature ? 34 : doc.etims?.manualNumber ? 9 : 0;
-  const tail = 34 + (doc.paid ? 12 : 0) + (doc.notes ? 8 + textLines(doc.notes, Math.floor(width * 0.55)) * 4.2 : 0) + pay + etims;
+  const tail = 34 + (doc.paid ? 12 : 0) + (doc.notes ? 8 + textLines(doc.notes, Math.floor(width * 0.55)) * 4.2 : 0) + pay + etims + (doc.tax ? 13 : 0);
 
   const pages: PagePlan[] = [];
   let page: PagePlan = { lines: [], tail: false };
@@ -387,7 +393,7 @@ function Tail({ doc, company }: DocProps) {
         {kind === 'quote' && (
           <div>
             <div className="doc-label">Validity</div>
-            <div>This quotation is valid until {formatDate(doc.dueDate)}. Prices are in Kenya shillings{showsVat(company, doc) ? ' and include VAT where shown' : ''}.</div>
+            <div>This quotation is valid until {formatDate(doc.dueDate)}. Prices are in {doc.currency ? 'US dollars (USD)' : 'Kenya shillings'}{showsVat(company, doc) ? ' and include VAT where shown' : ''}.{doc.currency ? ' The shilling amount for tax is worked out on the day of the invoice.' : ''}</div>
           </div>
         )}
         {doc.notes && (
@@ -407,7 +413,7 @@ function Tail({ doc, company }: DocProps) {
       <div className="doc-totals">
         {showsVat(company, doc) && <><div><span>Subtotal</span><span>{money(doc.net)}</span></div>
         <div><span>VAT</span><span>{money(doc.vat)}</span></div></>}
-        <div className="doc-grand"><span>{kind === 'credit_note' ? 'Total credited KES' : 'Total KES'}</span><span>{money(doc.gross)}</span></div>
+        <div className="doc-grand"><span>{kind === 'credit_note' ? 'Total credited' : 'Total'} {doc.currency ?? 'KES'}</span><span>{money(doc.gross)}</span></div>
         {kind === 'invoice' && credited > 0 && <div><span>Credited</span><span>−{money(credited)}</span></div>}
         {kind === 'invoice' && (doc.paid || credited) ? (
           <>
@@ -417,6 +423,7 @@ function Tail({ doc, company }: DocProps) {
         ) : null}
       </div>
     </div>
+    {doc.tax && <p className="doc-tax">Amounts are in US dollars (USD). {taxLine(doc.tax, showsVat(company, doc))}</p>}
     {(kind === 'invoice' || kind === 'credit_note') && doc.etims && <EtimsBlock etims={doc.etims} />}
     </>
   );

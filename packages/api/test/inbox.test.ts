@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { holdLeftOver, lateWord } from '../src/services/inbox.js';
 import { Client, line, makeKit, SK, stkCallback, type Kit, type member } from './gate2-kit.js';
+import { turnToDollars } from './fx-kit.js';
 import { company, confirm, customRole, entriesOf, held, invoice, team, type Co } from './inbox-kit.js';
 
 // The payments inbox, part 1 (G2-05, migration 0053), through the API: what a person can say a waiting
@@ -335,7 +336,7 @@ describe('whose money it is (M5)', () => {
     const h = await held(kit, co, paid.id, { said: 11_600 });
     expect((await acc.c.post(`${co.base}/arrivals/${h.arrival}/plan`, { outcome: 'invoices', invoiceIds: [paid.id] })).body.error.code).toBe('ALREADY_PAID');
     const usd = await invoice(co, 10_000);
-    await kit.pg.query(`update invoices set currency = 'USD' where id = $1`, [usd.id]);
+    await turnToDollars(kit.pg, usd.id);
     expect((await acc.c.post(`${co.base}/arrivals/${h.arrival}/plan`, { outcome: 'invoices', invoiceIds: [usd.id] })).body.error.code).toBe('NOT_KES');
     expect((await acc.c.post(`${co.base}/arrivals/${h.arrival}/plan`, { outcome: 'invoices', invoiceIds: [randomUUID()] })).status).toBe(404);
     expect((await acc.c.post(`${co.base}/arrivals/${h.arrival}/plan`, { outcome: 'a_gift' })).body.error.code).toBe('INVALID_OUTCOME');

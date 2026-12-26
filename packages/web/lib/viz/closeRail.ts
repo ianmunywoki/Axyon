@@ -10,17 +10,20 @@ export function railSummary(steps: readonly { state: StepState }[]): string {
   return parts.filter(Boolean).join(' · ');
 }
 
-type Schedule = { status: string; frequency: 'monthly' | 'quarterly' | 'yearly'; gross: number; nextDate: string | null; client: string };
+type Schedule = { status: string; frequency: 'monthly' | 'quarterly' | 'yearly'; gross: number | null; foreign?: { gross: number }; nextDate: string | null; client: string };
 
 /**
  * About what the running repeating invoices bill each month, from their gross: monthly × 1,
  * quarterly ÷ 3, yearly ÷ 12. Cents, rounded. And the next one due.
  */
-export function repeatingSummary(schedules: readonly Schedule[]): { count: number; monthly: number; next: Schedule | null } {
+export function repeatingSummary(schedules: readonly Schedule[]): { count: number; monthly: number; monthlyDollars?: number; next: Schedule | null } {
   const per = { monthly: 1, quarterly: 3, yearly: 12 } as const;
   const active = schedules.filter((s) => s.status === 'active');
   const next = active
     .filter((s) => s.nextDate)
-    .sort((a, b) => a.nextDate!.localeCompare(b.nextDate!) || b.gross - a.gross || a.client.localeCompare(b.client))[0] ?? null;
-  return { count: active.length, monthly: Math.round(active.reduce((t, s) => t + s.gross / per[s.frequency], 0)), next };
+    .sort((a, b) => a.nextDate!.localeCompare(b.nextDate!) || (b.gross ?? 0) - (a.gross ?? 0) || a.client.localeCompare(b.client))[0] ?? null;
+  // Shillings and dollars apart: a schedule in dollars has no shillings until it is issued.
+  const monthly = Math.round(active.reduce((t, s) => t + (s.gross ?? 0) / per[s.frequency], 0));
+  const monthlyDollars = Math.round(active.reduce((t, s) => t + (s.foreign?.gross ?? 0) / per[s.frequency], 0));
+  return { count: active.length, monthly, ...(monthlyDollars > 0 ? { monthlyDollars } : {}), next };
 }

@@ -9,6 +9,7 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { describeRepeat } from '@/components/RepeatFields';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type RecurringSchedule } from '@/lib/api';
+import { comesTo, own } from '@/lib/dollars';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import '../../../../recurring-month-end.css';
@@ -67,6 +68,9 @@ function Schedule() {
         <div className="alert alert-success" role="status"><CircleCheck size={16} aria-hidden style={{ color: 'var(--success)' }} /><span>Saved. On each date a draft waits on Home for you to check and issue.</span></div>
       )}
       <ErrorNote message={error ?? problem} />
+      {s?.waitsForDollars && (
+        <div className="alert alert-warning" role="note"><AlertTriangle size={16} aria-hidden /><span>This repeating invoice waits: it is in US dollars, and they are switched off. No draft is made. Its dates are kept, and once dollars are on again the drafts for them are made.</span></div>
+      )}
       {s?.waitsForVat && (
         <div className="alert alert-warning" role="note"><AlertTriangle size={16} aria-hidden /><span>
           This repeating invoice waits: it charges VAT, and Company details say you aren’t registered for it. No draft is made. Its dates are kept, and once you are registered the drafts for those dates are made too, with VAT, so check each one.
@@ -79,14 +83,14 @@ function Schedule() {
           <section className="card stack" style={{ gap: 8 }}>
             <div className="row-between">
               <span><span className={`tag ${s.status === 'active' ? 'tag-success' : s.status === 'paused' ? 'tag-warning' : ''}`}>{STATUS[s.status]}</span> <span className="muted">{describeRepeat(s.frequency, s.dayOfMonth, s.lastDay)}</span></span>
-              <span className="figure" style={{ fontWeight: 600 }}>{formatMoney(s.gross)}</span>
+              <span className="figure" style={{ fontWeight: 600 }}>{comesTo(s)}</span>
             </div>
             <div className="small muted">
               Started {formatDate(s.startDate)} · {ends}{s.status === 'active' && s.nextDate ? ` · next draft ${formatDate(s.nextDate)}` : ''} · payment terms {s.termsDays} days
               {s.fromInvoiceId && <> · <Link href={`${base}/invoices/${s.fromInvoiceId}`}>from an invoice</Link></>}
             </div>
             <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
-              {s.lines.map((l, i) => <li key={i}>{l.description.split('\n')[0]} · {formatMoney(l.net)} before VAT</li>)}
+              {s.lines.map((l, i) => <li key={i}>{l.description.split('\n')[0]} · {own(l.net, l.fx?.net)} before VAT</li>)}
             </ul>
           </section>
 

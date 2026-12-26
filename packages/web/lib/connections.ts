@@ -2,7 +2,7 @@
 // out, not sent empty, when the person's role may not see it: "undefined" means "not yours to see",
 // an empty list means "nothing yet".
 
-export interface LinkedInvoice { id: string; number: string; issueDate: string; dueDate: string; status: string; gross: number; outstanding: number; overdue: boolean }
+export interface LinkedInvoice { id: string; number: string; issueDate: string; dueDate: string; status: string; gross: number; outstanding: number; overdue: boolean; foreign?: { gross: number; owed: number } }
 export interface LinkedPayment { id: string; number: string | null; date: string; channel: string; amount: number; invoiceId: string; invoiceNumber: string }
 export interface LinkedDeal { id: string; title: string; value: number; stage: string; probability: number; expectedClose: string | null; closedAt: string | null }
 

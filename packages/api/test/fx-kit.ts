@@ -74,3 +74,14 @@ export async function dollarCompany(kit: Kit, name: string) {
   };
 }
 export type DollarCompany = Awaited<ReturnType<typeof dollarCompany>>;
+
+/**
+ * An invoice in shillings turned into one in dollars where it lies, as the schema's owner: for tests of parts
+ * that take shillings alone, at whatever clock they run. Its dollars are whole and its rate a real row's.
+ */
+export async function turnToDollars(pg: { query: (sql: string, params?: unknown[]) => Promise<unknown> }, invoiceId: string) {
+  await pg.query(`insert into company_currencies (company_id, currency, enabled_by, updated_by) select company_id, 'USD', created_by, created_by from invoices where id = $1 on conflict do nothing`, [invoiceId]);
+  await pg.query(`insert into fx_rates (company_id, currency, rate_date, version, rate, source, note, entered_by) select company_id, 'USD', issue_date, 1, 129, 'entered', 'Bank rate', created_by from invoices where id = $1 on conflict do nothing`, [invoiceId]);
+  await pg.query(`update invoices i set currency = 'USD', fx_rate_id = r.id, fx_rate_day = r.rate_date, fx_rate_used = r.rate, fx_net_minor = 100, fx_vat_minor = 16, fx_gross_minor = 116, fx_credited_minor = 0
+                    from fx_rates r where i.id = $1 and r.company_id = i.company_id and r.currency = 'USD' and r.rate_date = i.issue_date and r.version = 1`, [invoiceId]);
+}

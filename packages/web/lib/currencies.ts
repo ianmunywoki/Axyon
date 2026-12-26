@@ -47,3 +47,9 @@ export function atRate(kes: number, dollars: number, rate: string): boolean {
 
 /** Which day's rate is in force, in words: today's, or an earlier day's. */
 export const rateDay = (r: Rate, today: string): string => (r.date === today ? 'today' : `from ${formatDate(r.date)}`);
+
+/** The rate in force on a day, from the list of rates: that day's current one, or the newest from up to five days before. The server asks the same of the database. */
+export function rateOn(rates: readonly RateRow[], day: string): RateRow | null {
+  const from = new Date(Date.parse(`${day}T00:00:00Z`) - 5 * 86_400_000).toISOString().slice(0, 10);
+  return rates.filter((r) => r.current && r.date <= day && r.date >= from).sort((a, b) => b.date.localeCompare(a.date))[0] ?? null;
+}

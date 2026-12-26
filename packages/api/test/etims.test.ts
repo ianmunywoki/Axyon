@@ -617,32 +617,32 @@ describe('eTIMS', () => {
     expect((await new Client().get(`/v1/public/documents/${token}`)).body.etims).toMatchObject({ mode: 'sandbox', invcNo: Number(credit!.invc_no) });
   });
 
-  it('reports an invoice in dollars in shillings at the rate on the invoice, never a guessed one', async () => {
-    const inv = await invoice(owner, [line('Website build', 100_000)]);
-    // Axyon issues in shillings today; an invoice in dollars arrives by import or a later currency feature.
-    await pg.query(`update invoices set currency = 'USD' where id = $1`, [inv.id]);
-    const before = calls('saveTrnsSalesOsdc').length;
-    const held = await owner.post(`${base}/etims/send`);
-    expect(held.body.results[0].error).toContain(`${inv.number} is in USD`);
-    expect(await submission(inv.id)).toMatchObject({ status: 'queued', last_error_code: 'NEEDS_RATE', next_attempt_at: null });
-    expect(calls('saveTrnsSalesOsdc').length).toBe(before);
+  it('sends a dollar invoice’s own shillings, once converted and never again, and its credit note’s (FX-2, musts 1 and 2)', async () => {
+    const ok = async (r: Promise<{ status: number; body: any }>, status = 200) => { const x = await r; expect(x.status, JSON.stringify(x.body)).toBe(status); return x.body; }; // eslint-disable-line @typescript-eslint/no-explicit-any
+    await ok(owner.put(`${base}/currencies/USD`, { on: true }));
+    await ok(owner.post(`${base}/currencies/USD/rates`, { rate: '129.2575', rateAgain: '129.2575', date: '2026-12-17', source: 'cbk', note: 'As published', seenVersion: 0 }), 201);
+    // USD 1,000.00 and 16%, at 129.2575: KES 129,257.50 and 20,681.20.
+    const inv = await invoice(owner, [line('Website build', 100_000)], { currency: 'USD' });
+    expect(inv).toMatchObject({ net: 12_925_750, vat: 2_068_120, gross: 14_993_870, foreign: { gross: 116_000, rate: '129.2575' } });
+    // An API from before this part looks for a rate here, finds none and sends nothing. It could never send 129 times the sale.
+    expect((await pg.query(`select fx_rate, fx_rate_source, fx_rate_date from invoices where id = $1`, [inv.id])).rows).toEqual([{ fx_rate: null, fx_rate_source: null, fx_rate_date: null }]);
+    expect((await owner.put(`${base}/invoices/${inv.id}/etims-rate`, { rate: '1', source: 'entered' })).status).toBe(404);
 
-    expect((await viewer.c.put(`${base}/invoices/${inv.id}/etims-rate`, { rate: '129.25', source: 'cbk' })).status).toBe(403);
-    const bad: [Record<string, unknown>, string][] = [[{ rate: '0', source: 'cbk' }, 'INVALID_RATE'], [{ rate: 'about 130', source: 'cbk' }, 'INVALID_RATE'], [{ rate: '129.25' }, 'INVALID_RATE_SOURCE'],
-      [{ rate: '129.25', source: 'cbk', date: '2027-01-01' }, 'INVALID_DATE']];
-    for (const [body, code] of bad) expect((await owner.put(`${base}/invoices/${inv.id}/etims-rate`, body)).body.error?.code, JSON.stringify(body)).toBe(code);
-    expect((await owner.put(`${base}/invoices/${first.id}/etims-rate`, { rate: '129.25', source: 'cbk' })).body.error.code).toBe('NO_RATE_NEEDED');
-    const rated = await billing.c.put(`${base}/invoices/${inv.id}/etims-rate`, { rate: '129.2575', source: 'cbk', date: '2026-12-17' });
-    expect(rated.body).toMatchObject({ currency: 'USD', rate: { rate: 129.2575, source: 'cbk', date: '2026-12-17' } });
-    expect((await audits('etims.rate_recorded')).at(-1)).toMatchObject({ actor_id: billing.id, detail: { document: inv.number, currency: 'USD', rate: '129.2575', source: 'cbk' } });
-    // With its rate, it is due again, and the worker takes it.
-    expect(await runEtimsSender(deps)).toMatchObject({ companies: 1, sent: 1, failed: 0 });
-    // USD 1,000.00 + 160.00 VAT at 129.2575: KES 129,257.50 + 20,681.20.
-    expect(lastCall('saveTrnsSalesOsdc').body).toMatchObject({ taxblAmtB: 149938.7, taxAmtB: 20681.2, totAmt: 149938.7,
-      remark: 'USD 1,160.00 at 129.2575 KES (Central Bank of Kenya rate for 2026-12-17)' });
-    expect((await submission(inv.id))!.reported).toEqual({ currency: 'USD', net: 12_925_750, vat: 2_068_120, gross: 14_993_870, rate: 129.2575, rateSource: 'cbk', rateDate: '2026-12-17', documentGross: 116_000 });
-    // KRA has it at that rate: it can't change now.
-    expect((await owner.put(`${base}/invoices/${inv.id}/etims-rate`, { rate: '130', source: 'entered' })).body.error.code).toBe('ETIMS_SENT');
+    expect(await runEtimsSender(deps)).toMatchObject({ sent: 1, failed: 0 });
+    const sale = lastCall('saveTrnsSalesOsdc').body;
+    expect(sale).toMatchObject({ taxblAmtB: 149938.7, taxAmtB: 20681.2, totAmt: 149938.7, remark: 'USD 1,160.00 at 129.2575 KES (Central Bank of Kenya rate for 2026-12-17)' });
+    const reported = (await submission(inv.id))!.reported;
+    expect(reported).toEqual({ currency: 'USD', net: 12_925_750, vat: 2_068_120, gross: 14_993_870, rate: '129.2575', rateSource: 'cbk', rateDate: '2026-12-17', documentGross: 116_000 });
+    // What KRA is told, what the invoice says and what the books hold are one figure.
+    const books = async (entry: string) => Number((await pg.query<{ v: string }>(`select (debit_minor + credit_minor)::text as v from journal_lines where entry_id = $1 and account_code = '1100'`, [entry])).rows[0]!.v);
+    expect([Math.round(sale.totAmt * 100), await books(inv.journalEntryId)]).toEqual([inv.gross, inv.gross]);
+
+    const note = await ok(owner.post(`${base}/invoices/${inv.id}/credit-notes`, { date: '2026-12-17', reason: 'Agreed less', lines: [{ line: 0, net: 33_333 }], etimsReason: '06' }), 201);
+    expect(await runEtimsSender(deps)).toMatchObject({ sent: 1, failed: 0 });
+    const back = lastCall('saveTrnsSalesOsdc').body;
+    expect(back).toMatchObject({ rcptTyCd: 'R', trdInvcNo: note.number, remark: expect.stringContaining('USD 386.66 at 129.2575 KES') });
+    const { rows } = await pg.query<{ e: string }>(`select journal_entry_id as e from credit_notes where id = $1`, [note.id]);
+    expect([Math.round(back.totAmt * 100), await books(rows[0]!.e)]).toEqual([note.gross, note.gross]);
   });
 
   it('holds what was queued in one mode when eTIMS moves to another, and sends nothing while it is off', async () => {

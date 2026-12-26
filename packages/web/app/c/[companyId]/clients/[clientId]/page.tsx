@@ -15,6 +15,7 @@ import { api, type ClientDetail } from '@/lib/api';
 import { type ClientConnections, forClient } from '@/lib/connections';
 import type { ContactList } from '@/lib/contacts';
 import { CHANNELS, countryName, QUOTE_STATUS, STATUS, termsLabel } from '@/lib/labels';
+import { own } from '@/lib/dollars';
 import { formatDate, formatMoney, moneyDigits } from '@/lib/money';
 import { PROJECT_STATUS } from '@/lib/projects';
 import { useApi } from '@/lib/useApi';
@@ -96,6 +97,7 @@ function ClientView() {
             <div>
               <div className="small muted">Owes you</div>
               <div className="big-figure" style={{ color: totals.overdue > 0 ? 'var(--critical)' : undefined }}><span className="cur">KES</span>{moneyDigits(totals.owed)}</div>
+              {totals.foreignOwed ? <div className="small muted figure">{formatMoney(totals.foreignOwed, 'USD')} of it is in dollars</div> : null}
               {totals.overdue > 0 && <div className="small" style={{ color: 'var(--critical)' }}>{formatMoney(totals.overdue)} overdue</div>}
             </div>
             <div>
@@ -234,7 +236,7 @@ function ClientLinks({ c, clientId, name, base }: { c: ClientConnections; client
             {c.invoices.items.map((i) => {
               const st = i.overdue ? { label: 'Overdue', tone: 'critical' } : STATUS[i.status] ?? { label: i.status, tone: 'neutral' };
               return <LinkedRow key={i.id} href={`${base}/invoices/${i.id}`} title={<span className="mono">{i.number}</span>}
-                meta={i.outstanding > 0 ? `${kes(i.outstanding)} still owed · due ${formatDate(i.dueDate)}` : `Issued ${formatDate(i.issueDate)}`} right={kes(i.gross)} status={st} />;
+                meta={i.outstanding > 0 ? `${i.foreign ? own(i.outstanding, i.foreign.owed) : kes(i.outstanding)} still owed · due ${formatDate(i.dueDate)}` : `Issued ${formatDate(i.issueDate)}`} right={i.foreign ? own(i.gross, i.foreign.gross) : kes(i.gross)} status={st} />;
             })}
           </LinkedCard>
         )}

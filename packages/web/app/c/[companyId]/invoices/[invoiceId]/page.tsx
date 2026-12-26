@@ -16,6 +16,7 @@ import { RecordFiles } from '@/components/RecordFiles';
 import { useCompany } from '@/components/Shell';
 import { StatusChip } from '@/components/StatusChip';
 import { type InvoiceDetail } from '@/lib/api';
+import { onPaper, own, rateWords } from '@/lib/dollars';
 import { docEtims } from '@/lib/etims';
 import { CHANNELS, MATCH, REVENUE_ACCOUNTS, VAT_OPTIONS } from '@/lib/labels';
 import { formatDate, formatMoney, moneyDigits, todayIso } from '@/lib/money';
@@ -83,13 +84,15 @@ function Invoice() {
           <div className="row" style={{ gap: 28, flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <div>
               <div className="small muted">Total</div>
-              <div className="big-figure"><span className="cur">KES</span>{moneyDigits(inv.gross)}</div>
+              <div className="big-figure"><span className="cur">{inv.currency ?? 'KES'}</span>{moneyDigits(inv.foreign?.gross ?? inv.gross)}</div>
+              {inv.foreign && <span className="fx-beside figure">{formatMoney(inv.gross)}</span>}
             </div>
             <div>
               <div className="small muted">Still owed</div>
               <div className="big-figure" style={{ color: inv.outstanding > 0 && late ? 'var(--critical)' : inv.outstanding === 0 ? 'var(--success)' : 'var(--ink)' }}>
-                <span className="cur">KES</span>{moneyDigits(inv.outstanding)}
+                <span className="cur">{inv.currency ?? 'KES'}</span>{moneyDigits(inv.foreign?.owed ?? inv.outstanding)}
               </div>
+              {inv.foreign && <span className="fx-beside figure">{formatMoney(inv.outstanding)}</span>}
             </div>
           </div>
           {inv.gross > 0 && (
@@ -98,7 +101,17 @@ function Invoice() {
               {inv.credited > 0 && <span className="credited" style={{ width: `${(inv.credited / inv.gross) * 100}%` }} />}
             </div>
           )}
-          {inv.expected && inv.expected.receive < inv.gross && open && inv.credited === 0 && (
+          {inv.foreign?.rate && (
+            <p className="small muted">
+              Booked at {rateWords(inv.foreign.rate)} shillings to the dollar, the {inv.foreign.rateSource === 'cbk' ? 'Central Bank' : 'company’s'} rate for {formatDate(inv.foreign.rateDate!)}. It keeps that rate for good.
+              {inv.foreign.rateSince && <> That day’s rate has been corrected since, to {rateWords(inv.foreign.rateSince)}: if it matters, credit this invoice and issue it again.</>}
+            </p>
+          )}
+          {inv.foreign && open && <p className="small muted">A payment for a dollar invoice can’t be recorded in Axyon yet.</p>}
+          {inv.foreign && inv.expected && inv.expected.incomeTax + inv.expected.vat > 0 && open && inv.credited === 0 && (
+            <p className="small muted">The client withholds tax: about {formatMoney(inv.expected.incomeTax + inv.expected.vat)} at this rate. How it is worked out on a dollar invoice is for your accountant to confirm.</p>
+          )}
+          {!inv.foreign && inv.expected && inv.expected.receive < inv.gross && open && inv.credited === 0 && (
             <p className="small muted">
               Expect <b className="figure" style={{ color: 'var(--ink)' }}>{formatMoney(inv.expected.receive)}</b> in your account: the client withholds{' '}
               {[inv.expected.incomeTax && `${formatMoney(inv.expected.incomeTax)} income tax`, inv.expected.vat && `${formatMoney(inv.expected.vat)} VAT`].filter(Boolean).join(' and ')}.
@@ -108,13 +121,13 @@ function Invoice() {
             <p className="small muted">Brought in from your earlier records: what the client still owed then. It is paid like any invoice, but it is not counted as a sale in Axyon.</p>
           )}
           <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-            {open && inv.receipts !== undefined && can('payments:create') && (
+            {open && !inv.foreign && inv.receipts !== undefined && can('payments:create') && (
               <button className="btn btn-primary" onClick={() => setPaying(true)}>
                 <Wallet size={18} aria-hidden /> Record payment
               </button>
             )}
             {can('invoices:create') && inv.status !== 'void' && (
-              <button className={`btn ${open && !(inv.receipts !== undefined && can('payments:create')) ? 'btn-primary' : ''}`} onClick={() => setSharing(true)}>
+              <button className={`btn ${open && !(!inv.foreign && inv.receipts !== undefined && can('payments:create')) ? 'btn-primary' : ''}`} onClick={() => setSharing(true)}>
                 <Send size={16} aria-hidden /> Send to client
               </button>
             )}
@@ -226,7 +239,7 @@ function Invoice() {
               <Link key={n.id} href={`${base}/credit-notes/${n.id}`} className="client-card client-link">
                 <div className="client-avatar" aria-hidden style={{ background: 'var(--critical-soft)', color: 'var(--critical)' }}><FileMinus size={16} /></div>
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ fontWeight: 600, color: 'var(--ink)' }}><span className="mono">{n.number}</span> · <span className="figure">−{formatMoney(n.gross)}</span></div>
+                  <div style={{ fontWeight: 600, color: 'var(--ink)' }}><span className="mono">{n.number}</span> · <span className="figure">−{own(n.gross, n.foreignGross)}</span></div>
                   <div className="small muted">{formatDate(n.date)} · {n.reason}</div>
                 </div>
               </Link>
@@ -253,7 +266,7 @@ function Invoice() {
                     <td>{accountLabel(l.revenueAccount)}</td>
                     <td>{l.dimensions?.division ?? <span className="muted">–</span>}</td>
                     <td>{vatLabel(l.vat)}</td>
-                    <td className="num figure">{formatMoney(l.net)}</td>
+                    <td className="num figure">{formatMoney(l.net)}{l.fx && <span className="fx-beside">{formatMoney(l.fx.net, 'USD')}</span>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -272,7 +285,7 @@ function Invoice() {
             scale="fit"
             doc={{
               number: inv.number, issueDate: inv.issueDate, dueDate: inv.dueDate, termsDays: inv.termsDays, poNumber: inv.poNumber,
-              client: c, lines: inv.lines, net: inv.net, vat: inv.vat, gross: inv.gross, paid, credited: inv.credited, notes: inv.notes, status: inv.status,
+              client: c, ...onPaper(inv), paid, credited: inv.foreign?.credited ?? inv.credited, notes: inv.notes, status: inv.status,
               etims: docEtims(inv.etims),
             }}
           />
@@ -291,7 +304,8 @@ function Invoice() {
         docId={inv.id}
         number={inv.number}
         client={{ id: c?.id, name: inv.client, email: c?.email, contactName: c?.contactName }}
-        amount={inv.outstanding > 0 ? inv.outstanding : inv.gross}
+        amount={inv.foreign ? inv.foreign.owed || inv.foreign.gross : inv.outstanding > 0 ? inv.outstanding : inv.gross}
+        currency={inv.currency}
         date={inv.dueDate}
       />
       {crediting && (
@@ -302,7 +316,7 @@ function Invoice() {
           invoice={inv}
           onIssued={(note) => {
             setCrediting(false);
-            setNotice(`Credit note ${note.number} issued for ${formatMoney(note.gross)} and posted to your books.`);
+            setNotice(`Credit note ${note.number} issued for ${own(note.gross, note.foreign?.gross)} and posted to your books.`);
             reload();
           }}
         />

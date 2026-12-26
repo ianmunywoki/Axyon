@@ -62,6 +62,7 @@ export default function AgedReceivablesPage() {
             <div>
               <div className="small muted">Clients owe you, as at {shortDate(data.asOf)}</div>
               <div className="big-figure"><span className="cur">KES</span>{amt(data.total)}</div>
+              {data.foreignTotal ? <div className="small muted">That includes USD&nbsp;{amt(data.foreignTotal)}, in shillings at the rates of its invoices.</div> : null}
             </div>
             {data.total > 0 && (
               <>

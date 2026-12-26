@@ -14,6 +14,7 @@ import { RecordFiles } from '@/components/RecordFiles';
 import { useCompany } from '@/components/Shell';
 import { StatusChip } from '@/components/StatusChip';
 import { api, ApiError, type InvoiceDetail, type QuoteDetail } from '@/lib/api';
+import { onPaper, own } from '@/lib/dollars';
 import { issuedAs } from '@/lib/issued';
 import { formatDate, formatMoney, moneyDigits, todayIso } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
@@ -72,7 +73,8 @@ function Quote() {
           <div className="row" style={{ gap: 28, flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <div>
               <div className="small muted">Total, with VAT</div>
-              <div className="big-figure"><span className="cur">KES</span>{moneyDigits(q.gross)}</div>
+              <div className="big-figure"><span className="cur">{q.currency ?? 'KES'}</span>{moneyDigits(q.foreign?.gross ?? q.gross)}</div>
+              {q.foreign && <span className="fx-beside figure">about {formatMoney(q.gross)} when it was written</span>}
             </div>
             {q.status === 'open' && (
               <div>
@@ -149,7 +151,7 @@ function Quote() {
             logoUrl={logoUrl}
             letterhead={q.letterhead}
             scale="fit"
-            doc={{ kind: 'quote', number: q.number, issueDate: q.issueDate, dueDate: q.expiryDate, termsDays: null, poNumber: q.poNumber, client: c, lines: q.lines, net: q.net, vat: q.vat, gross: q.gross, notes: q.notes }}
+            doc={{ kind: 'quote', number: q.number, issueDate: q.issueDate, dueDate: q.expiryDate, termsDays: null, poNumber: q.poNumber, client: c, ...onPaper(q), notes: q.notes }}
           />
         ) : <div className="muted">Loading…</div>}
       </aside>
@@ -164,7 +166,8 @@ function Quote() {
         docId={q.id}
         number={q.number}
         client={{ id: c.id, name: q.client, email: c.email, contactName: c.contactName }}
-        amount={q.gross}
+        amount={q.foreign?.gross ?? q.gross}
+        currency={q.currency}
         date={q.expiryDate}
       />
       {answer !== null && (
@@ -173,8 +176,8 @@ function Quote() {
       {converting && (
         <ConfirmDialog
           title={`Turn ${q.number} into an invoice?`}
-          body={<>This issues an invoice to <b>{q.client}</b> for <b className="figure">{formatMoney(q.gross)}</b>, dated today, and posts it to your books. The quote is then marked invoiced.{q.status === 'expired' ? ' The quote has expired: check the prices still stand.' : ''}</>}
-          confirm={`Issue invoice · ${formatMoney(q.gross)}`}
+          body={<>This issues an invoice to <b>{q.client}</b> for <b className="figure">{own(q.gross, q.foreign?.gross)}</b>, dated today, and posts it to your books{q.foreign ? ' at today’s exchange rate' : ''}. The quote is then marked invoiced.{q.status === 'expired' ? ' The quote has expired: check the prices still stand.' : ''}</>}
+          confirm={`Issue invoice · ${own(q.gross, q.foreign?.gross)}`}
           onCancel={() => setConverting(false)}
           onConfirm={async () => {
             try {

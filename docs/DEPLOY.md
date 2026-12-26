@@ -617,6 +617,18 @@ SQL
 
 No rows: nobody is touched. The migration changes no document. After the update, Home tells such a company's owner in red, and its Repeating page says which invoices wait and why. Ticking the box puts everything back. A company with VAT to claim on bills recorded from then on, and not yet ticked, has that VAT in the cost: tick first, record after.
 
+**The update that brings dollar documents (the migration named `fx_documents`).** It adds quotes, invoices and credit notes in US dollars, and changes nothing that exists. Axyon never made an invoice in another currency before it, so one that says it is was written by hand: the update stops and names it. **Before the update**, this returns no rows:
+
+```sql
+-- Invoices that say they are in another currency
+select c.legal_name as company, i.number, i.currency
+  from invoices i join companies c on c.id = i.company_id
+ where i.currency <> 'KES' or i.fx_rate is not null
+ order by 1, 2;
+```
+
+If you have to go back to the version before it, you can, with eTIMS on: the older version finds no rate on a dollar invoice, says so, and leaves it unsent. It can't send its shillings multiplied again. It shows a dollar invoice in shillings.
+
 The API and web server are replaced one after the other: expect a few seconds of errors during the switch. Rebuild with `--pull` at least monthly even without code changes, and merge Dependabot's base-image updates, to pick up security fixes.
 
 A change to `deploy/caddy/Caddyfile` takes effect with `dc restart edge` (the edge has no admin endpoint to reload through).
@@ -912,8 +924,10 @@ Tick each item, with the date and who checked it.
 - [ ] Every item in [Payments go-live](#payments-go-live).
 
 **US dollars** (if the company's owner will switch them on, Settings › Currencies)
+- [ ] **US dollars stay off for real companies until payments in dollars (part FX-3) are in.** Until then a dollar invoice can be issued and credited, and can't be paid in Axyon.
+- [ ] No dollar invoice is open over a month's end that is reported on, until month-end restating (part FX-4) is in.
 - [ ] No dollars are held in the books over a month's end that is reported on, until month-end restating (part FX-4) is in: until then a dollar account is shown at the shillings it was recorded at.
-- [ ] The accountant has answered the eleven points in `docs/DECISIONS.md`, "FX-1 Currency foundation", before the first US dollar invoice (part FX-2).
+- [ ] The accountant has answered the eleven points in `docs/DECISIONS.md`, "FX-1 Currency foundation", and the ones added in "FX-2 Dollar documents", before the first real US dollar invoice.
 
 **Monitoring and response**
 - [ ] Uptime check, certificate expiry, backup ping, disk alerts set up.

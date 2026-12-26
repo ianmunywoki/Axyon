@@ -1,0 +1,4 @@
+/* Documents in US dollars (part FX-2): the tax line on the paper, and shillings beside dollars on the pages. */
+.doc-tax { margin: 5mm 0 0; padding-top: 2.4mm; border-top: 1px solid #e4dfd8; font-size: 9pt; line-height: 1.45; color: #6b6560; }
+.fx-beside { display: block; font-size: 12px; font-weight: 400; color: var(--ink-muted); white-space: nowrap; }
+.fx-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }

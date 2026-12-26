@@ -20,6 +20,8 @@ interface Props {
   number: string;
   client: { id?: string | null; name: string; email?: string | null; contactName?: string | null };
   amount: number;
+  /** The document's own currency, when it isn't shillings: the message names the amount in it. */
+  currency?: 'USD';
   /** Due date (invoice), valid-until (quote) or issue date (credit note). */
   date: string;
 }
@@ -78,7 +80,7 @@ export function ShareDialog(p: Props) {
   useEffect(() => {
     if (!url) return;
     const hello = p.client.contactName ? p.client.contactName.split(' ')[0] : p.client.name;
-    const total = formatMoney(p.amount);
+    const total = formatMoney(p.amount, p.currency);
     const lines =
       p.kind === 'quote'
         ? `Hello ${hello}, here is our quote ${p.number} for ${total}, valid until ${formatDate(p.date)}. You can review and accept it here:`
@@ -86,7 +88,7 @@ export function ShareDialog(p: Props) {
           ? `Hello ${hello}, here is invoice ${p.number} from ${p.companyName} for ${total}, due ${formatDate(p.date)}. View and download it here:`
           : `Hello ${hello}, here is credit note ${p.number} from ${p.companyName} for ${total}. View it here:`;
     setMessage(`${lines}\n${url}\n\nThank you,\n${p.companyName}`);
-  }, [url, p.kind, p.number, p.amount, p.date, p.companyName, p.client.name, p.client.contactName]);
+  }, [url, p.kind, p.number, p.amount, p.currency, p.date, p.companyName, p.client.name, p.client.contactName]);
 
   async function record(channel: 'email' | 'whatsapp' | 'link') {
     try {

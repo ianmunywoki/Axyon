@@ -1,12 +1,14 @@
 'use client';
 
-import { applyRate, chargesVat, rulesFor, startingVat, vatRate, type VatCode } from '@axyon/ledger';
+import { applyRate, chargesVat, foreignLine, rulesFor, startingVat, sumForeign, vatRate, type VatCode } from '@axyon/ledger';
 import { BookmarkPlus, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ClientPicker } from '@/components/ClientPicker';
+import { Modal } from '@/components/Crm';
 import { ErrorNote } from '@/components/ErrorNote';
+import { RateForm } from '@/components/RateForm';
 import { GoodsOnLine } from '@/components/GoodsOnLine';
 import { MileageToBill } from '@/components/MileageToBill';
 import { RepeatFields, repeatBody, repeatProblem, startRepeat, type Repeat } from '@/components/RepeatFields';
@@ -15,7 +17,10 @@ import { useCompany } from '@/components/Shell';
 import { api, ApiError, signInRedirect, type CatalogueItem, type ClientSummary, type InvoiceDetail, type RecurringDraft } from '@/lib/api';
 import { goodsDetail, mileageWords, type GoodsInfo, type TripLine } from '@/lib/goods';
 import { DIVISIONS, REVENUE_ACCOUNTS, TERMS, vatOptions } from '@/lib/labels';
-import { addDaysIso, formatMoney, moneyDigits, parseMoney, todayIso } from '@/lib/money';
+import { type Currency, rateOn, type RateRow } from '@/lib/currencies';
+import { rateWords } from '@/lib/dollars';
+import { addDaysIso, formatDate, formatMoney, moneyDigits, parseMoney, todayIso } from '@/lib/money';
+import { useApi } from '@/lib/useApi';
 import { useDocAssets } from '@/lib/useDocAssets';
 import { hours as fmtHours, type TimeBill } from '@/lib/projects';
 import { PageSkeleton } from '@/components/Skeleton';
@@ -45,6 +50,7 @@ interface Draft {
   dueDate: string;
   poNumber: string;
   notes: string;
+  currency?: 'USD';
   lines: Omit<Line, 'key' | 'more'>[];
 }
 
@@ -114,6 +120,18 @@ function Editor({ kind }: { kind: EditorKind }) {
   const [repeat, setRepeat] = useState<Repeat | null>(!isQuote && !recurringDraftId && params.get('repeat') ? startRepeat(todayIso()) : null);
   // Kept on this device only for a new invoice of its own: not for a recurring draft, a schedule or billed time.
   const keepLocal = !recurringDraftId && !repeat && !timeBillId;
+  // Dollars: offered only where the company has them on, and never for time, whose rates are in shillings.
+  const [currency, setCurrency] = useState<'KES' | 'USD'>('KES');
+  const inUsd = currency === 'USD';
+  const { data: currencies, reload: reloadUsd } = useApi<{ items: Currency[] }>(can('invoices:create') ? `/v1/companies/${companyId}/currencies` : null);
+  const usd = currencies?.items[0]?.on ? currencies.items[0] : undefined;
+  const { data: rates, reload: reloadRates } = useApi<{ items: RateRow[] }>(usd ? `/v1/companies/${companyId}/currencies/USD/rates` : null);
+  const [enteringRate, setEnteringRate] = useState(false);
+  const today = todayIso();
+  // An invoice takes its own day's rate. A quote's is only for your lists: its invoice takes its day's.
+  const rateDay = isQuote && issueDate > today ? today : issueDate;
+  const rate = inUsd && !repeat && rates ? rateOn(rates.items, rateDay) : null;
+  const price = (cents: number) => (cents / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const dueDate = terms === 'custom' ? customDue : addDaysIso(issueDate, terms);
   const update = (key: number, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -186,11 +204,12 @@ function Editor({ kind }: { kind: EditorKind }) {
           setCustomDue(addDaysIso(d.date, d.termsDays));
           setPoNumber(d.poNumber ?? '');
           setNotes(d.notes ?? '');
+          setCurrency(d.currency ?? 'KES');
           setLines(d.lines.map((l) => ({
             key: nextKey++,
             description: l.description,
             quantity: String(l.quantity ?? 1),
-            rate: ((l.rate ?? l.net) / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+            rate: price(l.fx ? l.fx.rate ?? l.fx.net : l.rate ?? l.net),
             vat: vatFor(l.vat),
             account: l.revenueAccount,
             division: l.dimensions?.division ?? '',
@@ -203,11 +222,13 @@ function Editor({ kind }: { kind: EditorKind }) {
         if (inv) {
           if (inv.clientDetails) setClient(await loadClient(inv.clientDetails.id));
           setNotes(inv.notes ?? '');
+          // In its own currency: a dollar line's shillings are never read as its price.
+          setCurrency(inv.currency ?? 'KES');
           setLines(inv.lines.map((l) => ({
             key: nextKey++,
             description: l.description,
             quantity: String(l.quantity ?? 1),
-            rate: ((l.rate ?? l.net) / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+            rate: price(l.fx ? l.fx.rate ?? l.fx.net : l.rate ?? l.net),
             vat: vatFor(l.vat),
             account: l.revenueAccount,
             division: l.dimensions?.division ?? '',
@@ -229,6 +250,7 @@ function Editor({ kind }: { kind: EditorKind }) {
             setCustomDue(d.dueDate);
             setPoNumber(d.poNumber);
             setNotes(d.notes);
+            setCurrency(d.currency === 'USD' ? 'USD' : 'KES');
             if (d.lines?.length) setLines(d.lines.map((l) => ({ ...l, vat: vatFor(l.vat), key: nextKey++, more: false })));
             setRestored(true);
           }
@@ -249,7 +271,7 @@ function Editor({ kind }: { kind: EditorKind }) {
       try {
         if (empty) localStorage.removeItem(draftKey(companyId, kind));
         else {
-          const d: Draft = { clientId: client?.id ?? null, issueDate, terms, dueDate: customDue, poNumber, notes, lines: lines.map(({ key: _k, more: _m, ...l }) => l) };
+          const d: Draft = { clientId: client?.id ?? null, issueDate, terms, dueDate: customDue, poNumber, notes, ...(inUsd ? { currency: 'USD' as const } : {}), lines: lines.map(({ key: _k, more: _m, ...l }) => l) };
           localStorage.setItem(draftKey(companyId, kind), JSON.stringify(d));
         }
       } catch {
@@ -257,7 +279,7 @@ function Editor({ kind }: { kind: EditorKind }) {
       }
     }, 400);
     return () => clearTimeout(t);
-  }, [companyId, client, issueDate, terms, customDue, poNumber, notes, lines, keepLocal]);
+  }, [companyId, client, issueDate, terms, customDue, poNumber, notes, lines, keepLocal, inUsd]);
 
   useEffect(() => {
     if (isQuote) return;
@@ -289,6 +311,8 @@ function Editor({ kind }: { kind: EditorKind }) {
       setTerms(TERMS.some((t) => t.value === c.paymentTermsDays) ? c.paymentTermsDays : 'custom');
       if (!TERMS.some((t) => t.value === c.paymentTermsDays)) setCustomDue(addDaysIso(issueDate, c.paymentTermsDays));
     }
+    // Start in the client's own currency, while no price has been typed.
+    if (c && usd && !deal && !timeBillId && !recurringDraftId && lines.every((l) => !l.rate.trim())) setCurrency(c.defaultCurrency ?? 'KES');
     if (c) {
       if (c.defaultDivision) setLines((ls) => ls.map((l) => (l.division ? l : { ...l, division: c.defaultDivision! })));
     }
@@ -303,14 +327,23 @@ function Editor({ kind }: { kind: EditorKind }) {
     setClient(null);
     setPoNumber('');
     setNotes('');
+    setCurrency('KES');
     setLines([newLine()]);
     setRestored(false);
+  }
+
+  /** A price means something else in another currency, so prices are typed again. */
+  function switchCurrency(to: 'KES' | 'USD') {
+    if (to === currency) return;
+    setCurrency(to);
+    setLines((ls) => ls.filter((l) => !(to === 'USD' && l.tripIds)).map((l) => ({ ...l, rate: '' })).concat(ls.every((l) => to === 'USD' && l.tripIds) ? [newLine()] : []));
   }
 
   function applyItem(key: number, item: CatalogueItem) {
     update(key, {
       description: item.description ? `${item.name}\n${item.description}` : item.name,
-      rate: (item.unitPrice / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+      // The list's prices are shillings: in dollars, the price is typed.
+      ...(inUsd ? {} : { rate: price(item.unitPrice) }),
       vat: vatFor(item.vat),
       account: item.revenueAccount,
       ...(item.division ? { division: item.division } : {}),
@@ -361,6 +394,23 @@ function Editor({ kind }: { kind: EditorKind }) {
     return { net, vat, gross: net + vat, docLines, wht, whvat };
   }, [lines, issueDate, client, goods, repeat]);
 
+  // The shillings the books will get: each line's dollars at the rate, by the server's own arithmetic.
+  const shillings = useMemo(() => {
+    if (!calc || !rate) return null;
+    try {
+      const t = sumForeign(calc.docLines.map((l) => foreignLine(l.net, l.vat, rate.rate, rulesFor(issueDate))));
+      return { net: t.net, vat: t.vat, gross: t.net + t.vat };
+    } catch {
+      return null;
+    }
+  }, [calc, rate, issueDate]);
+
+  // A client chosen before the currencies had loaded still starts in their own.
+  useEffect(() => {
+    if (usd && client?.defaultCurrency && !params.get('from') && !restored && !deal && !timeBillId && !recurringDraftId && lines.every((l) => !l.rate.trim())) setCurrency(client.defaultCurrency);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usd?.currency]);
+
   const doc: DocData | null = calc && {
     kind,
     number: number || '—',
@@ -374,10 +424,15 @@ function Editor({ kind }: { kind: EditorKind }) {
     vat: calc.vat,
     gross: calc.gross,
     notes: notes.trim() || null,
+    ...(inUsd ? { currency: 'USD' as const } : {}),
+    ...(inUsd && !isQuote && rate && shillings ? { tax: { ...shillings, rate: rate.rate, day: rate.date, centralBank: rate.source === 'cbk' } } : {}),
   };
 
   const problems = [
     !client && `Choose who the ${word} is for.`,
+    inUsd && !usd && currencies && 'US dollars are off. The company’s owner switches them on in Settings › Currencies.',
+    inUsd && !isQuote && !repeat && issueDate > today && 'An invoice in dollars is dated today or earlier: a day to come has no exchange rate yet.',
+    inUsd && !repeat && rates && !rate && `There is no exchange rate for ${formatDate(rateDay)}. Enter it first.`,
     ...lines.map((l, i) => {
       if (!l.description.trim()) return `Line ${i + 1} needs a description.`;
       if (parseQty(l.quantity) === null) return `Line ${i + 1}: the quantity must be above zero.`;
@@ -419,7 +474,7 @@ function Editor({ kind }: { kind: EditorKind }) {
         const termsDays = terms === 'custom' ? Math.max(0, Math.round((Date.parse(customDue) - Date.parse(issueDate)) / 86_400_000)) : terms;
         const s = await api<{ id: string }>(`/v1/companies/${companyId}/recurring-invoices`, {
           method: 'POST',
-          body: { clientId: client!.id, termsDays, poNumber: poNumber.trim() || null, notes: notes.trim() || null, lines: cleanLines, ...repeatBody(repeat), ...(params.get('from') && !params.get('fromQuote') ? { fromInvoiceId: params.get('from') } : {}) },
+          body: { clientId: client!.id, termsDays, poNumber: poNumber.trim() || null, notes: notes.trim() || null, lines: cleanLines, ...(inUsd ? { currency } : {}), ...repeatBody(repeat), ...(params.get('from') && !params.get('fromQuote') ? { fromInvoiceId: params.get('from') } : {}) },
         });
         router.push(`/c/${companyId}/recurring/${s.id}?saved=1`);
       } catch (err) {
@@ -441,6 +496,7 @@ function Editor({ kind }: { kind: EditorKind }) {
             : terms === 'custom' ? { dueDate: customDue } : { termsDays: terms }),
           poNumber: poNumber.trim() || null,
           notes: notes.trim() || null,
+          ...(inUsd ? { currency, seenRateId: rate?.id ?? null } : {}),
           // Time billed from a project is tagged with the project's code.
           lines: timeBill ? cleanLines.map((l) => ({ ...l, project: timeBill.projectCode })) : cleanLines,
         },
@@ -455,6 +511,8 @@ function Editor({ kind }: { kind: EditorKind }) {
       const to = signInRedirect(err);
       if (to) return router.replace(to);
       setError(err instanceof ApiError ? err.message : `The ${word} could not be created.`);
+      // Another rate came into force meanwhile: show it, and let the person look before sending again.
+      if (err instanceof ApiError && err.code === 'RATE_CHANGED') reloadRates();
       setBusy(false);
     }
   }
@@ -532,6 +590,16 @@ function Editor({ kind }: { kind: EditorKind }) {
               <output id="dueDate" className="input input-static">{new Date(`${dueDate}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}</output>
             )}
           </div>}
+          {/* A quote, a draft and billed time keep the currency they came in. */}
+          {(usd || inUsd) && !timeBill && !recurringDraftId && (
+            <div className="field">
+              <label htmlFor="currency">Currency</label>
+              <select id="currency" className="select" value={currency} onChange={(e) => switchCurrency(e.target.value as 'KES' | 'USD')}>
+                <option value="KES">Kenya shillings</option>
+                <option value="USD">US dollars</option>
+              </select>
+            </div>
+          )}
           <div className="field">
             <label htmlFor="po">Client PO / LPO</label>
             <input id="po" className="input" value={poNumber} onChange={(e) => setPoNumber(e.target.value)} maxLength={60} placeholder="Optional" />
@@ -548,7 +616,7 @@ function Editor({ kind }: { kind: EditorKind }) {
             <Link className="small" href={`/c/${companyId}/invoices/services`}>Services list</Link>
           </div>
           <div className="line-head" aria-hidden>
-            <span>Description</span><span className="num">Qty</span><span className="num">Price (KES)</span><span className="num">Amount</span><span />
+            <span>Description</span><span className="num">Qty</span><span className="num">Price ({currency})</span><span className="num">Amount</span><span />
           </div>
           {lines.map((l, i) => {
             const lineNet = Math.round((parseQty(l.quantity) ?? 0) * (parseMoney(l.rate) ?? 0));
@@ -594,7 +662,7 @@ function Editor({ kind }: { kind: EditorKind }) {
                       {REVENUE_ACCOUNTS.map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
                     </select>
                   )}
-                  {can('invoices:edit') && !known && !l.tripIds && l.description.trim() && parseMoney(l.rate) !== null && (
+                  {can('invoices:edit') && !inUsd && !known && !l.tripIds && l.description.trim() && parseMoney(l.rate) !== null && (
                     <button type="button" className="link-btn small" style={{ marginLeft: 'auto' }} onClick={() => saveToCatalogue(l)}>
                       <BookmarkPlus size={13} aria-hidden style={{ verticalAlign: -2 }} /> Save to services
                     </button>
@@ -607,7 +675,7 @@ function Editor({ kind }: { kind: EditorKind }) {
               </div>
             );
           })}
-          {!isQuote && !repeat && client && can('invoices:create') && can('assets:view') && (
+          {!isQuote && !repeat && !inUsd && client && can('invoices:create') && can('assets:view') && (
             <MileageToBill companyId={companyId} clientId={client.id} used={new Set(lines.flatMap((l) => l.tripIds ?? []))} onAdd={addMileage} />
           )}
           <div>
@@ -625,17 +693,31 @@ function Editor({ kind }: { kind: EditorKind }) {
         {calc ? (
           <section className="editor-totals" aria-live="polite">
             <div className="totals-grid">
-              <span className="muted">Subtotal</span><span className="figure">{formatMoney(calc.net)}</span>
-              <span className="muted">VAT</span><span className="figure">{formatMoney(calc.vat)}</span>
-              <span className="grand-l">Total</span><span className="figure grand-v">{formatMoney(calc.gross)}</span>
+              <span className="muted">Subtotal</span><span className="figure">{formatMoney(calc.net, currency)}</span>
+              <span className="muted">VAT</span><span className="figure">{formatMoney(calc.vat, currency)}</span>
+              <span className="grand-l">Total</span><span className="figure grand-v">{formatMoney(calc.gross, currency)}</span>
             </div>
+            {inUsd && repeat && <p className="small muted">Its shillings are worked out at the rate of the day each one is issued.</p>}
+            {inUsd && !repeat && (
+              <div className="fx-note" role="status">
+                {rate && shillings
+                  ? <span className="muted">At {rateWords(rate.rate)} ({rate.source === 'cbk' ? 'Central Bank' : rate.note}, {formatDate(rate.date)}) that is <b className="figure" style={{ color: 'var(--ink)' }}>{formatMoney(shillings.gross)}</b>{isQuote ? ' today. Its invoice takes the rate of its own day.' : ' in your books.'}</span>
+                  : rates && <span style={{ color: 'var(--warning-ink)' }}>There is no exchange rate for {formatDate(rateDay)} or the five days before it.</span>}
+                {rates && !rate && usd?.can.type && <button type="button" className="btn btn-sm" onClick={() => setEnteringRate(true)}>Enter the rate</button>}
+                {rates && !rate && !(rateDay === today || usd?.can.correct) && !isQuote && <button type="button" className="btn btn-sm" onClick={() => setIssueDate(today)}>Date it today</button>}
+              </div>
+            )}
+            {inUsd && !isQuote && usd && !usd.paymentInstructions && (
+              <p className="small" style={{ color: 'var(--warning-ink)' }}>It will say nothing on how to pay: no dollar account is given in {usd.can.change ? <Link href={`/c/${companyId}/settings/currencies`}>Settings › Currencies</Link> : 'Settings › Currencies'}. Your paybill is never printed on it.</p>
+            )}
+            {inUsd && !isQuote && <p className="small muted">A payment for it can’t be recorded in Axyon yet, and its tax line waits for an accountant’s answer.</p>}
             {!vatRegistered && (
               <p className="small muted">
                 No VAT is added: Company details say you aren’t registered for it.{' '}
                 {can('settings:edit') ? <Link href={`/c/${companyId}/settings/company`}>Change that if you are</Link> : 'Tell your company admin if you are.'}
               </p>
             )}
-            {client && (calc.wht > 0 || calc.whvat > 0) && calc.gross > 0 && (
+            {client && !inUsd && (calc.wht > 0 || calc.whvat > 0) && calc.gross > 0 && (
               <p className="receive">
                 You’ll receive <b className="figure">{formatMoney(calc.gross - calc.wht - calc.whvat)}</b>: {client.name.replace(/ (Ltd|Limited|PLC)\.?$/i, '')} withholds{' '}
                 {[calc.wht > 0 && `${formatMoney(calc.wht)} income tax`, calc.whvat > 0 && `${formatMoney(calc.whvat)} VAT`].filter(Boolean).join(' and ')}.
@@ -656,13 +738,18 @@ function Editor({ kind }: { kind: EditorKind }) {
           {isQuote ? 'A quote doesn’t touch your books. Once the client accepts, turn it into an invoice in one step.' : repeat ? 'Nothing is issued by itself. On each date a draft waits on Home for you to check and issue.' : 'Issuing posts it to your books. After that, corrections are made with a credit note, never by editing.'}
         </p>
       </form>
+      {enteringRate && usd && (
+        <Modal labelId="rate-title" title={`Exchange rate for ${formatDate(rateDay)}`} onClose={() => setEnteringRate(false)}>
+          <RateForm path={`/v1/companies/${companyId}/currencies/USD/rates`} usd={usd} rates={rates?.items ?? []} day={rateDay} onSaved={async () => { reloadRates(); reloadUsd(); setEnteringRate(false); }} />
+        </Modal>
+      )}
 
       <aside className={`editor-preview${showPreview ? ' is-open' : ''}`} aria-label="Preview: what the client receives">
         <div className="small muted" style={{ marginBottom: 10 }}>
           Preview · {letterheadDoc ? 'on your letterhead' : 'Axyon design with your logo'}
         </div>
         {company && doc ? (
-          <InvoiceDocument companyId={companyId} company={company} look={look} logoUrl={logoUrl} letterhead={letterheadDoc} doc={doc} scale="fit" />
+          <InvoiceDocument companyId={companyId} company={inUsd ? { ...company, paymentInstructions: usd?.paymentInstructions ?? null } : company} look={look} logoUrl={logoUrl} letterhead={letterheadDoc} doc={doc} scale="fit" />
         ) : (
           <div className="muted">Loading preview…</div>
         )}

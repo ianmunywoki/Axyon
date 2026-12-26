@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { api, ApiError, type Client } from '@/lib/api';
 import { clientChanges } from '@/lib/contacts';
 import { COUNTRIES, DIVISIONS, TERMS } from '@/lib/labels';
+import { useApi } from '@/lib/useApi';
 import { ErrorNote } from './ErrorNote';
 
 export type ClientDraft = Partial<Omit<Client, 'id' | 'code' | 'createdAt' | 'archived'>>;
@@ -33,6 +34,9 @@ export function ClientForm({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const set = (patch: ClientDraft) => setF((x) => ({ ...x, ...patch }));
+  // Offered only where the company has dollars on.
+  const { data: currencies } = useApi<{ items: { on: boolean }[] }>(compact ? null : `/v1/companies/${companyId}/currencies`);
+  const usdOn = !compact && !!currencies?.items[0]?.on;
   const kenyan = (f.country ?? 'KE') === 'KE';
   const pin = (f.kraPin ?? '').toUpperCase().replace(/\s/g, '');
   const pinBad = kenyan && pin.length > 0 && !PIN.test(pin);
@@ -55,6 +59,7 @@ export function ClientForm({
       withholdsIncomeTax: Boolean(f.withholdsIncomeTax),
       withholdsVat: Boolean(f.withholdsVat),
       notes: f.notes || null,
+      ...(usdOn ? { defaultCurrency: f.defaultCurrency ?? 'KES' } : {}),
       ...(client ? {} : { joinedYear: Number(f.joinedYear ?? thisYear) }),
     };
     try {
@@ -156,6 +161,15 @@ export function ClientForm({
           <span>Withholds 2% VAT <span className="muted">(appointed withholding VAT agents)</span></span>
         </label>
       </fieldset>
+      {usdOn && (
+        <div className="field">
+          <label htmlFor="cf-currency">New invoices and quotes start in</label>
+          <select id="cf-currency" className="select" value={f.defaultCurrency ?? 'KES'} onChange={(e) => set({ defaultCurrency: e.target.value === 'USD' ? 'USD' : undefined })}>
+            <option value="KES">Kenya shillings</option>
+            <option value="USD">US dollars</option>
+          </select>
+        </div>
+      )}
       {!compact && (
         <div className="field">
           <label htmlFor="cf-notes">Notes</label>

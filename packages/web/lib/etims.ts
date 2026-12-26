@@ -29,7 +29,7 @@ export interface EtimsSubmission {
   queuedAt: string;
   sentAt: string | null;
   control: EtimsControl | null;
-  reported: { currency: string; net: number; vat: number; gross: number; rate?: number; rateSource?: string; rateDate?: string } | null;
+  reported: { currency: string; net: number; vat: number; gross: number; rate?: string | number; rateSource?: string; rateDate?: string } | null;
 }
 
 /** eTIMS as an invoice or credit note carries it. */
@@ -37,8 +37,6 @@ export interface EtimsOnDocument {
   mode: 'off' | EtimsMode;
   submission: EtimsSubmission | null;
   manualNumber: string | null;
-  currency: string;
-  rate: { rate: number; source: 'entered' | 'cbk'; date: string } | null;
 }
 
 /** As printed: from the API's document, or from the client's link. */

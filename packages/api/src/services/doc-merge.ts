@@ -37,7 +37,7 @@ export function figure(cents: number): string {
   return `${cents < 0 ? '−' : ''}${String(Math.floor(abs / 100)).replace(/\B(?=(\d{3})+$)/g, ',')}.${String(abs % 100).padStart(2, '0')}`;
 }
 /** The currency and its figure never part at the end of a line (a no-break space, as on every page: the web's formatMoney). */
-const kes = (cents: number) => `KES\u00a0${figure(cents)}`;
+const money = (cents: number, currency: string) => `${currency}\u00a0${figure(cents)}`;
 /** Written by Axyon from the quote's own figures, so not cleaned as people's text is. */
 const AMOUNTS: ReadonlySet<string> = new Set(['quote.net', 'quote.vat', 'quote.total']);
 const quantity = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(2).replace(/0$/, ''));
@@ -63,7 +63,7 @@ export interface FileInput extends MakeInput {
 
 interface QuoteRow {
   id: string; number: string; issue_date: string; expiry_date: string; client_id: string; client_details: { name: string }; po_number: string | null; notes: string | null;
-  lines: { description: string; quantity?: number; rate?: number; net: number; vat: string }[]; net: string; vat: string; gross: string; status: string;
+  lines: { description: string; quantity?: number; rate?: number; net: number; vat: string; fx?: { rate?: number; net: number } }[]; currency: string; net: string; vat: string; gross: string; status: string;
 }
 
 /** Everything a document is filled from, read as this person. */
@@ -86,7 +86,8 @@ async function readSources(sql: Sql, actor: Actor, t: TemplateRow, input: MakeIn
   };
   const quote = await one<QuoteRow>('invoices',
     `select id, number, issue_date::text as issue_date, expiry_date::text as expiry_date, client_id, client_details, po_number, notes, lines,
-            net_minor::text as net, vat_minor::text as vat, gross_minor::text as gross, status from quotes where id = $1::uuid`);
+            -- In the quote's own currency: a dollar quote's shillings are for lists, and never leave the company.
+            currency, coalesce(fx_net_minor, net_minor)::text as net, coalesce(fx_vat_minor, vat_minor)::text as vat, coalesce(fx_gross_minor, gross_minor)::text as gross, status from quotes where id = $1::uuid`);
   const deal = await one<{ id: string; title: string; client_id: string | null; company: string | null; person: string | null }>('crm',
     `select d.id, d.title, d.client_id, coalesce(c.name, l.company_name) as company, l.person_name as person
        from crm_deals d left join crm_leads l on l.id = d.lead_id left join clients c on c.id = d.client_id where d.id = $1::uuid`);
@@ -112,21 +113,23 @@ const country = (code: string) => {
   try { return /^[A-Z]{2}$/.test(code) ? new Intl.DisplayNames(['en-GB'], { type: 'region' }).of(code) ?? code : code; } catch { return code; }
 };
 
-interface CompanyRow { legal_name: string; trading_name: string | null; kra_pin: string | null; address: string | null; phone: string | null; email: string | null; website: string | null; payment_instructions: string | null; me: string }
+interface CompanyRow { legal_name: string; trading_name: string | null; kra_pin: string | null; address: string | null; phone: string | null; email: string | null; website: string | null; payment_instructions: string | null; pay_in_dollars: string | null; me: string }
 
 /** What each field says. Null: the record has nothing there. */
 function valuesOf(c: CompanyRow, today: string, s: Sources): Record<string, string | null> {
   const { client, quote, deal, project } = s;
   return {
     'company.name': c.trading_name || c.legal_name, 'company.legal_name': c.legal_name, 'company.kra_pin': c.kra_pin, 'company.address': c.address, 'company.phone': c.phone,
-    'company.email': c.email, 'company.website': c.website, 'company.how_to_pay': c.payment_instructions, 'document.date': longDate(today), 'sender.name': c.me,
+    'company.email': c.email, 'company.website': c.website, 
+    // Beside a dollar quote, where dollars are paid: never the paybill.
+    'company.how_to_pay': quote && quote.currency !== 'KES' ? c.pay_in_dollars : c.payment_instructions, 'document.date': longDate(today), 'sender.name': c.me,
     ...(client && {
       'client.name': client.name, 'client.code': client.code, 'client.contact_name': client.contact_name, 'client.address': client.address, 'client.kra_pin': client.kra_pin,
       'client.tax_id': client.tax_id, 'client.email': client.email, 'client.phone': client.phone, 'client.country': country(client.country),
     }),
     ...(quote && {
       'quote.number': quote.number, 'quote.date': longDate(quote.issue_date), 'quote.valid_until': longDate(quote.expiry_date), 'quote.reference': quote.po_number, 'quote.notes': quote.notes,
-      'quote.net': kes(Number(quote.net)), 'quote.vat': kes(Number(quote.vat)), 'quote.total': kes(Number(quote.gross)),
+      'quote.net': money(Number(quote.net), quote.currency), 'quote.vat': money(Number(quote.vat), quote.currency), 'quote.total': money(Number(quote.gross), quote.currency),
     }),
     ...(deal && { 'deal.title': deal.title, 'deal.company': deal.company, 'deal.person': deal.person }),
     ...(project && {
@@ -222,12 +225,12 @@ async function prepare(sql: Sql, deps: Deps, actor: Actor, input: MakeInput) {
   const answers = cleanAnswers(t, input.answers);
 
   const { rows: [c] } = await sql.query<CompanyRow>(
-    `select legal_name, trading_name, kra_pin, address, phone, email, website, payment_instructions, (select display_name from users where id = $1::uuid) as me from companies`, [actor.userId]);
+    `select legal_name, trading_name, kra_pin, address, phone, email, website, payment_instructions, (select k.payment_instructions from company_currencies k where k.currency = 'USD') as pay_in_dollars, (select display_name from users where id = $1::uuid) as me from companies`, [actor.userId]);
   const company = c!;
   const today = kenyaDate(deps.now());
   const lines: Extract<DrawnBlock, { type: 'lines' }> | null = s.quote && {
-    type: 'lines', currency: 'KES',
-    rows: s.quote.lines.map((l) => ({ description: (LEGAL_KINDS.includes(t.kind) ? oneLine : cleanText)(l.description) || '–', quantity: quantity(l.quantity ?? 1), rate: figure(l.rate ?? l.net), vat: VAT_WORD[l.vat] ?? '', amount: figure(l.net) })),
+    type: 'lines', currency: s.quote.currency,
+    rows: s.quote.lines.map(({ fx, ...q }) => (fx ? { ...q, rate: fx.rate, net: fx.net } : q)).map((l) => ({ description: (LEGAL_KINDS.includes(t.kind) ? oneLine : cleanText)(l.description) || '–', quantity: quantity(l.quantity ?? 1), rate: figure(l.rate ?? l.net), vat: VAT_WORD[l.vat] ?? '', amount: figure(l.net) })),
     net: figure(Number(s.quote.net)), vat: figure(Number(s.quote.vat)), total: figure(Number(s.quote.gross)),
   };
   const { blocks, missing } = fillBlocks(t.blocks, valuesOf(company, today, s), answers, lines, LEGAL_KINDS.includes(t.kind));

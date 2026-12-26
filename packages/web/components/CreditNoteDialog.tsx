@@ -4,6 +4,7 @@ import { applyRate, rulesFor, vatRate } from '@axyon/ledger';
 import { FileMinus, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, type CreditNoteDetail, type InvoiceDetail } from '@/lib/api';
+import { rateWords } from '@/lib/dollars';
 import { CREDIT_REASONS } from '@/lib/etims';
 import { formatMoney, parseMoney, todayIso } from '@/lib/money';
 import { ErrorNote } from './ErrorNote';
@@ -48,7 +49,13 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
     if (!open && d.open) d.close();
   }, [open]);
 
+  // A dollar invoice is credited in dollars, at its own rate: the shillings follow.
+  const usd = invoice.foreign;
+  const owed = usd ? usd.owed! : invoice.outstanding;
+  const said = (cents: number) => formatMoney(cents, invoice.currency);
+  const upTo = (l: InvoiceDetail['lines'][number]) => l.fx?.net ?? l.net;
   const effect = useMemo(() => {
+    if (mode === 'full' && usd) return { gross: usd.owed!, vat: Math.round((usd.vat * usd.owed!) / Math.max(1, usd.gross)), ok: usd.owed! > 0 };
     if (mode === 'full') return { gross: invoice.outstanding, vat: Math.round((invoice.vat * invoice.outstanding) / Math.max(1, invoice.gross)), ok: invoice.outstanding > 0 };
     let pack;
     try {
@@ -64,7 +71,7 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
       if (!a.trim()) return;
       const net = parseMoney(a);
       const line = invoice.lines[i]!;
-      if (net === null || net <= 0 || net > line.net) {
+      if (net === null || net <= 0 || net > upTo(line)) {
         ok = false;
         return;
       }
@@ -73,7 +80,8 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
       vat += v;
       gross += net + v;
     });
-    return { gross, vat, ok: ok && any && gross <= invoice.outstanding };
+    return { gross, vat, ok: ok && any && gross <= owed };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, amounts, invoice]);
 
   async function submit(e: React.FormEvent) {
@@ -135,7 +143,7 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
           <div className="stack" style={{ gap: 8 }}>
             {invoice.lines.map((l, i) => (
               <div key={i} className="row" style={{ gap: 12 }}>
-                <span style={{ flex: 1, minWidth: 0, fontSize: 13 }}>{l.description.split('\n')[0]}<span className="small muted figure" style={{ display: 'block' }}>Up to {formatMoney(l.net)} before VAT</span></span>
+                <span style={{ flex: 1, minWidth: 0, fontSize: 13 }}>{l.description.split('\n')[0]}<span className="small muted figure" style={{ display: 'block' }}>Up to {said(upTo(l))} before VAT</span></span>
                 <input className="input mono num" style={{ width: 150 }} inputMode="decimal" placeholder="0.00" aria-label={`Credit for line ${i + 1}, before VAT`}
                   value={amounts[i]} onChange={(e) => setAmounts((a) => a.map((x, n) => (n === i ? e.target.value : x)))} />
               </div>
@@ -196,13 +204,14 @@ export function CreditNoteDialog({ open, onClose, companyId, invoice, onIssued }
           </label>
         )}
         <div className="soft-box" style={{ fontSize: 13 }}>
-          Owed goes from <b className="figure">{formatMoney(invoice.outstanding)}</b> to <b className="figure">{formatMoney(Math.max(0, invoice.outstanding - effect.gross))}</b>
-          {effect.vat > 0 && <> · output VAT falls by about <span className="figure">{formatMoney(effect.vat)}</span></>}
+          Owed goes from <b className="figure">{said(owed)}</b> to <b className="figure">{said(Math.max(0, owed - effect.gross))}</b>
+          {effect.vat > 0 && <> · output VAT falls by about <span className="figure">{said(effect.vat)}</span></>}
+          {usd?.rate && <>. Your books take it back at the invoice’s own rate, {rateWords(usd.rate)}</>}
         </div>
         <div className="row" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <button className="btn btn-primary" disabled={busy || !effect.ok}>
-            <FileMinus size={16} aria-hidden /> {busy ? 'Issuing…' : `Issue credit note · ${formatMoney(effect.gross)}`}
+            <FileMinus size={16} aria-hidden /> {busy ? 'Issuing…' : `Issue credit note · ${said(effect.gross)}`}
           </button>
         </div>
       </form>

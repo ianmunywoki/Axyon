@@ -20,7 +20,7 @@ export function EtimsCard({ companyId, kind, docId, number, etims, canSend, canR
   docId: string;
   number: string;
   etims: EtimsOnDocument;
-  /** May press "Send now" and enter a rate (invoices:create). */
+  /** May press "Send now" (invoices:create). */
   canSend: boolean;
   /** May record the number from KRA's portal (invoices:create; for a credit note, invoices:edit). */
   canRecord: boolean;
@@ -29,9 +29,6 @@ export function EtimsCard({ companyId, kind, docId, number, etims, canSend, canR
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [manual, setManual] = useState(etims.manualNumber ?? '');
-  const [rate, setRate] = useState(etims.rate ? String(etims.rate.rate) : '');
-  const [source, setSource] = useState<'cbk' | 'entered'>(etims.rate?.source ?? 'cbk');
-  const [rateDate, setRateDate] = useState(etims.rate?.date ?? todayIso());
   const base = `/v1/companies/${companyId}`;
   const s = etims.submission;
   const what = kind === 'invoice' ? 'invoice' : 'credit note';
@@ -54,11 +51,9 @@ export function EtimsCard({ companyId, kind, docId, number, etims, canSend, canR
   });
   const saveNumber = (value: string | null) => act(() =>
     api(`${base}/${kind === 'invoice' ? 'invoices' : 'credit-notes'}/${docId}/etims-number`, { method: 'PUT', body: { number: value } }));
-  const saveRate = () => act(() => api(`${base}/invoices/${docId}/etims-rate`, { method: 'PUT', body: { rate: rate.trim(), source, date: rateDate } }));
 
   // Nothing to show: eTIMS is off, nothing was recorded, and this person can't record anything.
   if (!s && etims.mode === 'off' && !etims.manualNumber && !canRecord) return null;
-  const foreign = etims.currency !== 'KES';
 
   return (
     <section className="stack" style={{ gap: 8 }}>
@@ -121,29 +116,6 @@ export function EtimsCard({ companyId, kind, docId, number, etims, canSend, canR
               </form>
             )}
           </>
-        )}
-
-        {kind === 'invoice' && foreign && s?.status !== 'sent' && (
-          <div className="stack" style={{ gap: 8 }}>
-            <p className="small muted" style={{ margin: 0 }}>
-              This invoice is in {etims.currency}. KRA takes invoices in Kenya shillings, so it is reported at the rate you record here. Axyon never guesses one.
-              {etims.rate ? ` Recorded: ${etims.rate.rate} (${etims.rate.source === 'cbk' ? 'Central Bank rate' : 'your own rate'} for ${formatDate(etims.rate.date)}).` : ''}
-            </p>
-            {canSend && (
-              <form className="row" style={{ gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }} onSubmit={(e) => { e.preventDefault(); void saveRate(); }}>
-                <label className="field" style={{ width: 130 }}><span className="label">KES for 1 {etims.currency}</span>
-                  <input className="input mono num" inputMode="decimal" required value={rate} onChange={(e) => setRate(e.target.value)} placeholder="129.25" /></label>
-                <label className="field"><span className="label">Where it is from</span>
-                  <select className="select" value={source} onChange={(e) => setSource(e.target.value as 'cbk' | 'entered')}>
-                    <option value="cbk">Central Bank of Kenya, for the day</option>
-                    <option value="entered">Our own rate</option>
-                  </select></label>
-                <label className="field"><span className="label">Rate’s date</span>
-                  <input className="input" type="date" required max={todayIso()} value={rateDate} onChange={(e) => setRateDate(e.target.value)} /></label>
-                <button className="btn btn-sm" disabled={busy || !rate.trim()}>Save rate</button>
-              </form>
-            )}
-          </div>
         )}
       </div>
     </section>

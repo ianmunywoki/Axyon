@@ -357,7 +357,7 @@ describe('the access matrix', () => {
     ['POST', '/etims/codes/refresh', (r) => r.isOwner || has(r, 'invoices:edit')],
     ['PUT', `/catalogue/${X}/etims`, 'invoices:edit', {}], ['POST', `/catalogue/${X}/etims/register`, 'invoices:edit'],
     ['GET', '/etims/submissions', 'invoices:view'], ['POST', '/etims/send', 'invoices:create'], ['POST', `/etims/submissions/${X}/retry`, 'invoices:create'],
-    ['PUT', `/invoices/${X}/etims-number`, 'invoices:create', {}], ['PUT', `/invoices/${X}/etims-rate`, 'invoices:create', {}],
+    ['PUT', `/invoices/${X}/etims-number`, 'invoices:create', {}],
     ['PUT', `/credit-notes/${X}/etims-number`, 'invoices:edit', {}],
     // Money accounts (Gate 2, G2-01): seen with money in or banking; added and changed by the company's owner alone.
     // Currencies (FX-1). A correction asks more than the route does: fx.test.ts.

@@ -9,6 +9,7 @@ import { describeRepeat } from '@/components/RepeatFields';
 import { SalesTabs } from '@/components/SalesTabs';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type RecurringDraft, type RecurringSchedule } from '@/lib/api';
+import { comesTo } from '@/lib/dollars';
 import { formatDate, formatMoney } from '@/lib/money';
 import { useApi } from '@/lib/useApi';
 import { repeatingSummary } from '@/lib/viz/closeRail';
@@ -61,8 +62,8 @@ export default function RecurringPage() {
       {sum.count > 0 ? (
         <>
           <p className="lead">
-            {sum.count} schedule{sum.count === 1 ? '' : 's'} bill about <b className="figure" style={{ color: 'var(--ink)' }}>{whole(sum.monthly)}</b> a month.
-            {sum.next && <> Next: {sum.next.client} on {shortDate(sum.next.nextDate!)}, <span className="figure">{whole(sum.next.gross)}</span>.</>}
+            {sum.count} schedule{sum.count === 1 ? '' : 's'} bill about <b className="figure" style={{ color: 'var(--ink)' }}>{whole(sum.monthly)}{sum.monthlyDollars && <> and {formatMoney(sum.monthlyDollars, 'USD').replace(/\.00$/, '')}</>}</b> a month.
+            {sum.next && <> Next: {sum.next.client} on {shortDate(sum.next.nextDate!)}, <span className="figure">{comesTo(sum.next).replace(/\.00$/, '')}</span>.</>}
           </p>
           <p className="small muted" style={{ marginTop: -8 }}>On each date Axyon prepares a draft. You check it and issue it: nothing goes to a client, or to KRA, by itself.</p>
         </>
@@ -91,7 +92,7 @@ export default function RecurringPage() {
                   <div className="small muted">Dated {formatDate(d.date)} · {d.lines.length} line{d.lines.length === 1 ? '' : 's'}{d.waitsForVat && ' · Waiting: it charges VAT'}</div>
                 </div>
                 <div className="side">
-                  <div className="figure">{formatMoney(d.gross)}</div>
+                  <div className="figure">{comesTo(d)}</div>
                   <div className="row" style={{ gap: 6, marginTop: 6, justifyContent: 'flex-end' }}>
                     {can('invoices:edit') && <button className="btn btn-sm btn-ghost" onClick={() => skip(d)}>Skip this one</button>}
                     {can('invoices:create') && <Link className="btn btn-sm btn-primary" href={`${base}/invoices/new?draft=${d.id}`}><Check size={14} aria-hidden /> Check and issue</Link>}
@@ -113,10 +114,10 @@ export default function RecurringPage() {
                 <span className="mark" data-state={s.status === 'active' ? 'done' : s.status === 'paused' ? 'waiting' : undefined} aria-hidden />
                 <div className="grow">
                   <Link href={`${base}/recurring/${s.id}`}><b>{s.client}</b></Link>
-                  <div className="small muted">{describeRepeat(s.frequency, s.dayOfMonth, s.lastDay)}{s.waitsForVat && ' · Waiting: it charges VAT'}</div>
+                  <div className="small muted">{describeRepeat(s.frequency, s.dayOfMonth, s.lastDay)}{s.waitsForVat && ' · Waiting: it charges VAT'}{s.waitsForDollars && ' · Waiting: US dollars are off'}</div>
                 </div>
                 <div className="side">
-                  <div className="figure">{formatMoney(s.gross)}</div>
+                  <div className="figure">{comesTo(s)}</div>
                   <div className="small muted">{s.status === 'active' && s.nextDate ? `Next ${formatDate(s.nextDate)}` : STATUS[s.status]}</div>
                 </div>
               </li>
