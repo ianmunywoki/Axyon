@@ -16,7 +16,7 @@ it('leaves contacts and files as they were, with no word on who gave an address 
   pg = new PGlite();
   await pg.exec(`
     create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
-    create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin;
+    create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin;
     alter schema public owner to axyon_owner;`);
   const signing = loadMigrations().find((f) => f.name.endsWith('_signing.sql'))!.name;
   const run = async (goes: (name: string) => boolean) => {

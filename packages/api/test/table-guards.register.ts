@@ -59,7 +59,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app catalogue_items':
     'INSERT catalogue_items_added [inventory:edit, invoices:edit, oneself] + catalogue_items_stock_guard [inventory:edit, invoices:edit] · UPDATE (name description unit unit_price_minor vat revenue_account division active updated_at etims_item_class etims_item_type etims_pkg_unit etims_qty_unit etims_tax_type etims_origin etims_item_code kind sku inventory_account cost_account purchase_price_minor reorder_level reorder_qty track_batches track_expiry track_serials) catalogue_items_stock_guard [inventory:edit, invoices:edit] · ROWS HELD #613630fd',
   'axyon_app client_contacts':
-    'INSERT client_contacts_1_guard [clients:create, clients:edit, oneself] + client_contacts_2_address [oneself] · UPDATE (name email phone job_title is_primary gets archived_at updated_at) client_contacts_1_guard [clients:create, clients:edit, oneself] + client_contacts_2_address [oneself] + client_contacts_signing [oneself, owner] · ROWS HELD #4a4b0c5a',
+    'INSERT client_contacts_1_guard [clients:create, clients:edit, oneself] + client_contacts_2_address [oneself] · UPDATE (name email phone job_title is_primary gets archived_at updated_at) client_contacts_1_guard [clients:create, clients:edit, oneself] + client_contacts_2_address [oneself] + client_contacts_signing [oneself, owner] · ROWS HELD #0a811f45',
   'axyon_app client_credit_uses':
     'INSERT client_credit_uses_guard [oneself, payments:create] · ROWS HELD #e30e2fd1',
   'axyon_app client_credits':
@@ -169,7 +169,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app letterheads':
     'INSERT letterheads_keeper [brand keeper] · UPDATE (active) letterheads_keeper [brand keeper] · ROWS HELD #7f22a2bd',
   'axyon_app mail_settings':
-    'INSERT mail_settings_guard [oneself, owner] + owner_only [owner] · UPDATE (mode host port username password_sealed from_name from_address reply_to) mail_settings_guard [oneself, owner] + mail_settings_signing [oneself, owner] + owner_only [owner] · ROWS HELD #88117df0',
+    'INSERT mail_settings_guard [oneself, owner] + owner_only [owner] · UPDATE (mode host port username password_sealed from_name from_address reply_to) mail_settings_guard [oneself, owner] + mail_settings_signing [oneself, owner] + owner_only [owner] · ROWS HELD #f1b3e5ec',
   'axyon_app memberships':
     'UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #09350de1',
   'axyon_app money_accounts':
@@ -179,7 +179,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app notices':
     'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] · UPDATE (read_at) notices_guard [oneself] + own_notices_read [oneself] · ROWS HELD #e7b354a7',
   'axyon_app outbound_messages':
-    'INSERT outbound_messages_guard [oneself, owner] + outbound_messages_rating [oneself] + outbound_messages_signing [oneself] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · UPDATE (status) outbound_messages_guard [oneself, owner] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · ROWS HELD #24398a26',
+    'INSERT outbound_messages_guard [oneself, owner] + outbound_messages_rating [oneself] + outbound_messages_signing [oneself] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · UPDATE (status) outbound_messages_guard [oneself, owner] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · ROWS HELD #5b70ab97',
   'axyon_app pay_run_items':
     'INSERT pay_run_items_not_own [owner] + pay_run_items_add [payroll:create] · DELETE pay_run_items_not_own [owner] + pay_run_items_remove [payroll:create] · ROWS HELD #1f1314d9',
   'axyon_app pay_run_lines':
@@ -241,9 +241,9 @@ export const REGISTER: Record<string, string> = {
   'axyon_app settlement_syncs':
     'INSERT settlement_syncs_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · UPDATE (asked_at answered_at) settlement_syncs_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #e651174b',
   'axyon_app sign_envelopes':
-    'INSERT sign_envelopes_guard [documents:create, oneself] + sign_envelope_add [documents:create, oneself] · ROWS HELD #5a102e20',
+    'INSERT sign_envelopes_guard [documents:create, oneself] + sign_envelope_add [documents:create, oneself] · ROWS HELD #1e918847',
   'axyon_app sign_signers':
-    'INSERT sign_signers_guard [clients:view, documents:create, oneself] + sign_signer_add [documents:create] · ROWS HELD #f6c25e17',
+    'INSERT sign_signers_guard [clients:view, documents:create, oneself] + sign_signer_add [documents:create] · ROWS HELD #a6a55e62',
   'axyon_app statement_import_rows':
     'INSERT statement_import_rows_guard [oneself] · ROWS HELD #e507aec2',
   'axyon_app statement_imports':

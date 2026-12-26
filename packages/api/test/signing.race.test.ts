@@ -182,7 +182,7 @@ describe.skipIf(!RACE_PG_URL)('a document out for signature, several people at o
     expect([...ends].every((x) => x === 'signed' || x === 'voided')).toBe(true);
     for (let n = 0; n < 10; n++) {
       const client = randomUUID(), contact = randomUUID(), e = randomUUID();
-      await db.pool.query(`insert into clients (id, company_id, name, code, joined_year, seq, created_by) values ($1, $2, $3, $4, 2026, $5, $6)`, [client, companyId, `C ${client}`, `CL-26-0${900 + n}`, 900 + n, userId]);
+      await db.pool.query(`insert into clients (id, company_id, name, code, joined_year, seq, kra_pin, created_by) values ($1, $2, $3, $4, 2026, $5, 'P0510009' || lpad($5::text, 2, '0') || 'A', $6)`, [client, companyId, `C ${client}`, `CL-26-00${10 + n}`, 10 + n, userId]);
       await db.pool.query(`insert into client_contacts (id, company_id, client_id, name, email, created_by) values ($1, $2, $3, 'K', $4, $5)`, [contact, companyId, client, `k${n}@x.example`, userId]);
       const f = await copy();
       await app(async (sql) => {
