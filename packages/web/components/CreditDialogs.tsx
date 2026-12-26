@@ -113,7 +113,7 @@ export function TakeBackDialog({ companyId, use, onClose, onDone }: { companyId:
     }
   }
   return (
-    <Frame title={`Take ${kes(use.amount)} back?`} lines={[`${use.invoice} owes ${kes(use.amount)} again, and the client has it as credit.`, `A reversing entry is dated ${formatDate(use.date)}, the day it was used. Nothing is deleted.`]} error={error} onClose={onClose} onSubmit={() => void submit()} button="Take it back" busy={busy} danger>
+    <Frame title={`Take ${kes(use.amount)} back?`} lines={[`${use.invoice} owes ${kes(use.amount)} again, and the client has it as credit.`, `Your books keep both, dated ${formatDate(use.date)}, the day it was used. Nothing is deleted.`]} error={error} onClose={onClose} onSubmit={() => void submit()} button="Take it back" busy={busy} danger>
       <Field label="Why">{(id) => <input id={id} className="input" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />}</Field>
     </Frame>
   );
@@ -136,7 +136,7 @@ export function AskRefundDialog({ companyId, credit, accounts, client, onClose, 
     setError(null);
     try {
       await api(`/v1/companies/${companyId}/refunds`, { method: 'POST', body: { creditId: credit.id, amount, accountId: account, reason: reason.trim(), requestKey } });
-      onDone(`Asked. ${kes(amount)} is held for ${client}, and waits for somebody to approve it.`);
+      onDone(`Asked. ${kes(amount)} is set aside for ${client} until somebody approves it.`);
     } catch (err) {
       if (!(err instanceof ApiError && err.code === 'OFFLINE')) setRequestKey(newKey());
       setError(said(err));
@@ -145,7 +145,7 @@ export function AskRefundDialog({ companyId, credit, accounts, client, onClose, 
   }
   return (
     <Frame title={`Pay ${client} back`} about={`${kes(credit.left)} is left of the ${kes(credit.amount)} that came on ${formatDate(credit.date)}.`} error={error} onClose={onClose} onSubmit={() => void submit()} button="Ask for approval" busy={busy}
-      lines={['It is held from now on, so nobody uses it meanwhile. Nothing is in the books yet.', 'Somebody else approves it. Then you send the money from your bank or phone, and say so here.']}>
+      lines={['The money is set aside, so nobody uses it for an invoice meanwhile.', 'Somebody else approves it. Then you pay the client from your bank or phone, and record it here. Axyon doesn’t send the money.']}>
       <Field label="Amount (KES)">{(id) => <input id={id} className="input mono num" inputMode="decimal" autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} aria-invalid={!amount} />}</Field>
       <Field label="Paid from">{(id) => (
         <select id={id} className="input" value={account} onChange={(e) => setAccount(e.target.value)}>
@@ -178,7 +178,7 @@ export function RefundDialog({ companyId, refund: r, step, onClose, onDone }: { 
     const body = step === 'paid' ? { paidOn, reference } : step === 'takeBack' ? { reason: words.trim() } : { ...(words.trim() ? { note: words.trim() } : {}), ...(step === 'approve' || step === 'decline' ? { decision: step } : {}) };
     try {
       await api(`/v1/companies/${companyId}/refunds/${r.id}/${PATH[step]}`, { method: 'POST', body });
-      onDone({ approve: `Approved. ${kes(r.amount)} can be paid to ${r.client.name}.`, decline: 'Declined. The client keeps the credit.', withdraw: 'Withdrawn. The client keeps the credit.', paid: `${kes(r.amount)} paid back to ${r.client.name}, and recorded.`, takeBack: 'Taken back. The client has the credit again.' }[step]);
+      onDone({ approve: `Approved. ${kes(r.amount)} can be paid to ${r.client.name}.`, decline: 'Declined. The client keeps the credit.', withdraw: 'Withdrawn. The client keeps the credit.', paid: `${kes(r.amount)} paid back to ${r.client.name}, and recorded.`, takeBack: 'Undone. The client has the credit again.' }[step]);
     } catch (err) {
       setError(said(err));
       setBusy(false);

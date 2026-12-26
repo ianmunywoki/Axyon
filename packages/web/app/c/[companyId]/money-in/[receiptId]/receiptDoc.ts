@@ -26,6 +26,7 @@ export function receiptDoc(r: ReceiptDetail): DocData {
       withheldIncomeTax: r.withheldIncomeTax,
       withheldVat: r.withheldVat,
       balanceAfter: r.balanceAfter,
+      ...(r.channel === 'credit' ? { fromCredit: true } : {}),
       // The day it was reversed, in Kenya.
       reversed: r.reversed ? { at: new Date(Date.parse(r.reversed.at) + 3 * 3_600_000).toISOString(), reason: r.reversed.reason } : null,
     },

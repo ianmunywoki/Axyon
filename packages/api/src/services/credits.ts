@@ -118,7 +118,7 @@ async function workUse(sql: Sql, deps: Deps, invoiceId: string, amountIn: unknow
   const lines = [
     `${kes(amount)} of ${invoice.client}’s credit pays ${invoice.number}, ${amount === owed ? 'in full' : `which then still owes ${kes(owed - amount)}`}.`,
     available === amount ? 'That is all of their credit.' : `They keep ${kes(available - amount)} of credit.`,
-    'No money moves and no receipt number is used: the money was counted when it arrived.',
+    'No new money comes in: you counted it when they paid it. So there is no receipt.',
   ];
   const stamp = createHash('sha256').update(JSON.stringify([invoice.id, invoice.status, owed, amount, today, parts.map((p) => [p.creditId, p.amount]), available])).digest('hex');
   return { invoice, amount, owed, available, parts, today, lines, stamp };
@@ -295,7 +295,7 @@ async function heldRefund(sql: Sql, actor: Actor, id: string): Promise<RefundRow
 const answer = async (sql: Sql, actor: Actor, id: string) => refundShape(actor, (await refundRows(sql, actor, { id }))[0]!);
 const MOVED: Record<RefundState, string> = {
   asked: 'This refund is waiting to be approved.', approved: 'This refund has been approved, and waits to be paid.', paid: 'This refund has been paid.',
-  reversed: 'This refund has been taken back.', declined: 'This refund was declined.', withdrawn: 'This refund was withdrawn.',
+  reversed: 'This refund has been undone.', declined: 'This refund was declined.', withdrawn: 'This refund was withdrawn.',
 };
 const movedOn = (r: RefundRow) => conflict('MOVED_ON', `${MOVED[r.state]} Nothing was changed.`);
 

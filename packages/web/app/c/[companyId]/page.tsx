@@ -146,7 +146,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         id: 'refunds_to_pay',
         tone: 'warning',
         title: `${words[a.count!] ?? a.count} refund${a.count === 1 ? '' : 's'} to pay`,
-        detail: `KES\u00a0${amount(a.amount)} approved. Send the money, then say so`,
+        detail: `KES\u00a0${amount(a.amount)} approved. Pay the client, then record it`,
         verb: 'See it',
         href: `${base}/money-in`,
       });
@@ -155,7 +155,7 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
       out.push({
         id: 'refund_taken_back',
         tone: 'warning',
-        title: a.count === 1 ? 'A refund you approved was taken back' : `${words[a.count!] ?? a.count} refunds you approved were taken back`,
+        title: a.count === 1 ? 'A refund you approved was undone' : `${words[a.count!] ?? a.count} refunds you approved were undone`,
         detail: `KES\u00a0${amount(a.amount)} is the client’s credit again`,
         verb: 'See why',
         href: `${base}/money-in`,
@@ -824,7 +824,7 @@ function MoneyIn({ r, base, anyIssued, tall }: { r: NonNullable<HomeData['receiv
 }
 
 function Flow({ f }: { f: NonNullable<HomeData['flow']> }) {
-  if (f.invoiced === 0 && f.paid === 0) return <Empty title="Nothing invoiced this month yet" text="Once you invoice and get paid, you’ll see the money move from invoiced to paid here." />;
+  if (f.invoiced === 0 && f.paid === 0) return <Empty title="Nothing invoiced this month yet" text="Once you invoice and get paid, you’ll see the money move from invoiced to received here." />;
   const month = new Date(`${f.month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' });
   const [box, W] = useWidth<HTMLDivElement>(420);
   const top = Math.max(f.invoiced, f.paid, 1);

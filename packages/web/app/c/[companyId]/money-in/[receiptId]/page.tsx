@@ -42,12 +42,12 @@ export default function ReceiptPage() {
     <main className="invoice-view">
       <div className="invoice-side stack" style={{ gap: 22 }}>
         <div className="stack" style={{ gap: 4 }}>
-          <BackLink fallback={{ href: `${base}/money-in`, label: 'Sales · Money in' }} name={r.number ?? 'Payment'} />
+          <BackLink fallback={{ href: `${base}/money-in`, label: 'Sales · Money in' }} name={r.number ?? (r.channel === 'credit' ? 'Credit used' : 'Payment')} />
           <div className="row" style={{ flexWrap: 'wrap' }}>
-            <h1 className="title" style={{ fontSize: 26, lineHeight: '32px' }}>{r.number ?? 'Payment'}</h1>
-            {r.reversed
+            <h1 className="title" style={{ fontSize: 26, lineHeight: '32px' }}>{r.number ?? (r.channel === 'credit' ? 'Credit used' : 'Payment')}</h1>
+            {r.channel === 'credit' && !r.reversed ? null : r.reversed
               ? <span className="chip tone-critical"><span className="dot" aria-hidden />{r.channel === 'credit' ? 'Taken back' : 'Reversed'}</span>
-              : <span className="chip tone-success"><span className="dot" aria-hidden />{r.channel === 'credit' ? 'From credit' : 'Received'}</span>}
+              : <span className="chip tone-success"><span className="dot" aria-hidden />Received</span>}
           </div>
           <p className="muted">
             {formatDate(r.date)} · {r.client} · for <Link className="mono" href={`${base}/invoices/${r.invoice.id}`}>{r.invoice.number}</Link>
@@ -63,13 +63,13 @@ export default function ReceiptPage() {
 
         <section className="card stack" style={{ gap: 14 }}>
           <div>
-            <div className="small muted">{r.channel === 'credit' ? 'Credit used' : 'Received'}</div>
+            <div className="small muted">{r.channel === 'credit' ? 'From their credit' : 'Received'}</div>
             <div className="big-figure" style={r.reversed ? { textDecoration: 'line-through', color: 'var(--ink-muted)' } : undefined}>
               <span className="cur">KES</span>{kes(r.amount).replace(/KES\s/, '')}
             </div>
           </div>
           <dl className="facts">
-            <div><dt>Paid by</dt><dd>{CHANNELS[r.channel]}{r.reference ? <> · <span className="mono">{r.reference}</span></> : null}</dd></div>
+            {r.channel !== 'credit' && <div><dt>Paid by</dt><dd>{CHANNELS[r.channel]}{r.reference ? <> · <span className="mono">{r.reference}</span></> : null}</dd></div>}
             {withheld > 0 && <div><dt>Tax the client kept</dt><dd>{kes(withheld)}, until their withholding certificate comes</dd></div>}
             {r.paystack && (r.paystack.fee !== null || r.paystack.paidOutOn) && (
               <div><dt>Through Paystack</dt><dd>
@@ -83,8 +83,8 @@ export default function ReceiptPage() {
           </dl>
           {r.reversed && (
             <div className="soft-box receipt-banner">
-              <b>Reversed</b> {when(r.reversed.at)}{r.reversed.by ? ` by ${r.reversed.by}` : ''}{r.reversed.reason ? `: “${r.reversed.reason}”` : ''}.
-              <span className="muted"> A reversing entry took it out of the books; both stay on record, and {r.invoice.number} is owed again.</span>
+              <b>{r.channel === 'credit' ? 'Taken back' : 'Reversed'}</b> {when(r.reversed.at)}{r.reversed.by ? ` by ${r.reversed.by}` : ''}{r.reversed.reason ? `: “${r.reversed.reason}”` : ''}.
+              <span className="muted">{r.channel === 'credit' ? ` ${r.invoice.number} owes it again, and the client has it as credit again. Both stay on record.` : ` A reversing entry took it out of the books; both stay on record, and ${r.invoice.number} is owed again.`}</span>
             </div>
           )}
           <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
@@ -107,13 +107,13 @@ export default function ReceiptPage() {
               </button>
             )}
           </div>
-          {r.takeBack && <p className="small muted">No money came in with this: it was counted when the client paid it.</p>}
+          {r.takeBack && <p className="small muted">No new money came in: you counted it when the client paid it.</p>}
           {r.canReverse && r.undo && <p className="small muted">Undo puts the whole payment back, with everything it was put against.</p>}
           {r.canReverse && !r.undo && !r.takeBack && !r.reversible.ok && !r.reversed && <p className="small muted">{r.reversible.why}</p>}
         </section>
       </div>
 
-      <aside className="invoice-doc" aria-label="The receipt as the client receives it">
+      <aside className="invoice-doc" aria-label={r.channel === 'credit' ? 'The note of the credit used' : 'The receipt as the client receives it'}>
         {company ? (
           <InvoiceDocument companyId={companyId} {...issuedAs(r, company, look)} logoUrl={logoUrl} letterhead={r.letterhead} scale="fit" doc={receiptDoc(r)} />
         ) : (

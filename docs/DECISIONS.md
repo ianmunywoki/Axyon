@@ -3884,7 +3884,7 @@ The first half of part G2-08: a client's credit used on an invoice, and refunded
 
 - **Nobody approves a refund of money they had a hand in**: whoever asked, made the credit, typed, confirmed or approved the payment, or decided anything about it. The database works that out from the records.
 - **Credit that rests on somebody's typing** is the owner's to approve, since a typed payment can be made up. If the owner typed it or asked, a second person approves.
-- **The owner alone.** The registered owner approves their own only while nobody else active could, as with payouts (0046), and says why. The database works it out, and marks it "alone". An AI agent counts for nobody. **This needs its own approval number: Theo gives it. It is not AP-014.**
+- **The owner alone.** The registered owner approves their own only while nobody else active could, as with payouts (0046), and says why. The database works it out, and marks it "alone". An AI agent counts for nobody. It stands on AP-026 (Theo's recommended answers are yes), and is on the list for Ian to confirm.
 - If whoever approved it may not any more when it is paid, it goes back to be approved, and nothing is recorded. The same if the owner approved alone and somebody else could by then.
 - One pair of duties, not two: "Says what money in was for, or asks for a refund, and approves it".
 
@@ -3924,21 +3924,29 @@ A payout holding a parked payment waited for ever, because the payout looked onl
 
 ### Tests
 
-New: `credits.test.ts` (12), `credit-guards.test.ts` (16, plain SQL as the app's role), `credit-figures.test.ts` (3: a credit that arrives in October, is used in November and part refunded in December, with every page's figure in each month), `credits.race.test.ts` (8, PostgreSQL only), `upgrade-credit.test.ts` (1), one in `inbox-undo.test.ts` for the parked payout, and `packages/web/test/credits.test.ts` (3). After every test in `credits.test.ts`, 2025 is compared with the credits, client by client.
+New: `credits.test.ts` (12), `credit-guards.test.ts` (19, plain SQL as the app's role), `credit-figures.test.ts` (3: a credit that arrives in October, is used in November and part refunded in December, with every page's figure in each month), `credits.race.test.ts` (8, PostgreSQL only), `upgrade-credit.test.ts` (1), one in `inbox-undo.test.ts` for the parked payout, and `packages/web/test/credits.test.ts` (5). After every test in `credits.test.ts`, 2025 is compared with the credits, client by client.
 
 Changed because the rule changed: `ledger-guard` (`refund` now has a rule), and `inbox-guards` (credit made earlier is refused for want of a request, no longer because it isn't built). The upgrade tests of 0053 and 0060 lend their older database what today's API asks of it.
 
+**Looked at** in Chrome on a production build, at 1440 and 390, light and dark: the client, Money in, the invoice, credit used, Home and every dialog. Nothing scrolls sideways. Put right after it:
+
+- **Credit used on an invoice was shown, and could be printed, as a receipt**: "Received KES 6,600. Thank you for your payment." No money had come in. The page and the paper now say "Credit used", and the paper says it is not a receipt.
+- "Take it back" meant two things. For a refund it is now "Undo refund".
+- "It's paid" is now "I've paid it", and the steps say plainly that Axyon doesn't send the money.
+- "Send the money from Bank" is now "Pay the client from your Bank account". Words such as "a reversing entry" are gone from these dialogs.
+
 **Every new rule in the migration was taken out in turn**: each refusal, each condition of the two ledger rules and of who may sign, each lock: 111 changes, and two pairs. The first round found three rules that nothing tested: that a credit counts for nothing once its payment is decided again; and that a use and its request carry the name of whoever is signed in. Each has its forgery now. One test failed at random in that round and had made 17 results worthless. It is fixed, and those were tried again.
 
-39 changes still make no test fail:
+33 changes still make no test fail:
 
 - 30 stand behind another rule: the forgery was tried with the rule gone, and something else refused it. Most are conditions of the ledger's two rules, which say again what the tables' guards say, or where the entry's total and its sides catch the same thing. With both checks for "more than is left" gone at once, a test fails, for refunds and for uses.
 - 3 are locks that a lock taken a moment earlier makes unneeded: on a use (its request took it), and on taking back a receipt or a share. Tried on PostgreSQL 17. The two that matter, on a refund and on a request, each make a race test fail.
-- **6 have no forgery of their own**: credit used in the transaction that made it, by a second person (0060's rule); in the ledger's rule for credit, that the receipt is one from credit, made by this person, not taken back, and has its credit (0060's too); and in the refund's, that the account is in shillings, which the refund's guard also asks.
+
+Six more had no forgery. For five, a guard always stops them first, so the ledger's rule is now asked directly, with one fact changed under an honest entry. The sixth, a second person using credit as it is made, is asked of its own guard. Each fails without its condition.
 
 ### Not verified
 
-- **The pages have not been looked at in a browser**, at 1440 or at 390. They build and typecheck. This has to be done before the pull request is merged.
+- The words changed after the pages were looked at were read in tests, not seen again in a browser.
 - No real refund has been paid and recorded.
 ## 2026-12-25 · Unconfirmed prices leave the sign-up page
 

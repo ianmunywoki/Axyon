@@ -465,6 +465,60 @@ describe('a refund, by SQL', () => {
   });
 });
 
+describe('the ledger’s own conditions, each by itself', () => {
+  /**
+   * The tables' guards stop these first, so the ledger's rule is asked directly: an honest entry is made, one
+   * fact under it is changed as nobody could, and the rule is put the question. Then all of it is put back.
+   */
+  const asked = async (rule: string, make: (q: Q) => Promise<string>, spoil: (entry: string) => string) => {
+    const r = await refusal(() => kit.pg.transaction(async (tx) => {
+      const be = async () => { await tx.query('set local role axyon_app'); await tx.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [co.companyId, acc.id]); };
+      await be();
+      const e = await make(((t: string, p?: unknown[]) => tx.query(t, p)) as Q);
+      await tx.exec(`reset role; set local session_replication_role = replica; ${spoil(e)}; set local session_replication_role = origin;`);
+      await be();
+      await tx.query(`select ${rule}(e) from journal_entries e where e.id = $1`, [e]);
+      throw new Error('went through');
+    }));
+    return r?.message === 'went through' ? null : r;
+  };
+
+  it('credit used: a receipt from credit, made by this person, standing, with its credit', async () => {
+    const [c, inv] = [await reported(kit, co, acc.c, 5_000), await invoice(co, 10_000)];
+    const make = async (q: Q) => {
+      const r = await useBySql(q, acc.id, c.credit, inv.id, 1_000);
+      return (await q(`select journal_entry_id as e from receipts where id = $1`, [r])).rows[0]!.e as string;
+    };
+    const go = (spoil: string) => asked('journal_rule_credit_applied', make, (e) => spoil.replace('@', `'${e}'`));
+    expect(await go('select 1')).toBeNull();
+    for (const spoil of [`update receipts set channel = 'bank', arrival_id = '${c.arrival}' where journal_entry_id = @`, `update receipts set created_by = '${co.userId}' where journal_entry_id = @`,
+      `update receipts set reversed_at = now(), reversed_by = '${co.userId}', reversal_reason = 'Gone', reversal_entry_id = journal_entry_id where journal_entry_id = @`,
+      `update client_credit_uses set credit_id = gen_random_uuid() where journal_entry_id = @`]) {
+      expect(await go(spoil), spoil).toMatchObject({ code: '23514', message: expect.stringContaining('credit used on an invoice now') });
+    }
+  });
+
+  it('a refund: from an account in shillings', async () => {
+    const { id } = await newRefund(2_000, 'approved');
+    const make = async (q: Q) => { await payBySql(q, acc.id, id); return (await q(`select journal_entry_id as e from refunds where id = $1`, [id])).rows[0]!.e as string; };
+    expect(await asked('journal_rule_refund', make, () => 'select 1')).toBeNull();
+    expect(await asked('journal_rule_refund', make, () => `update money_accounts set currency = 'USD' where id = '${bank}'`)).toMatchObject({ code: '23514', message: expect.stringContaining('credit back from one account') });
+  });
+
+  it('credit used in the moment it is made: by whoever decides its payment, and nobody else', async () => {
+    const [c, inv] = [await reported(kit, co, acc.c, 5_000), await invoice(co, 10_000)];
+    const go = (who: string) => refusal(() => kit.pg.transaction(async (tx) => {
+      // The credit as if it were being made now, in this transaction.
+      await tx.exec(`set local session_replication_role = replica; update journal_entries set posted_at = now() where id = (select journal_entry_id from client_credits where id = '${c.credit}'); set local session_replication_role = origin; set local role axyon_app;`);
+      await tx.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [co.companyId, who]);
+      await useBySql(((t: string, p?: unknown[]) => tx.query(t, p)) as Q, who, c.credit, inv.id, 1_000, { noRequest: true });
+      throw new Error('went through');
+    }));
+    expect((await go(acc.id))?.message).toBe('went through');
+    expect(await go(co.userId)).toMatchObject({ code: '42501', message: expect.stringContaining('by the person deciding it') });
+  });
+});
+
 describe('M13: undoing a payment, by SQL', () => {
   it('is refused while its credit is used later or refunded, in any state that holds it', async () => {
     const undo = (arrival: string) => tried(co.userId, async (q) => {

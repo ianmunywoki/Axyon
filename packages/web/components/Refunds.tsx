@@ -31,10 +31,10 @@ function RefundItem({ r, client, onStep }: { r: Refund; client: boolean; onStep:
       <p className="small muted why">{refundLine(r)}</p>
       <div className="do">
         {r.can.approve && button('approve', 'Approve')}
-        {r.can.pay && !r.lapsed && button('paid', 'It’s paid')}
+        {r.can.pay && !r.lapsed && button('paid', 'I’ve paid it')}
         {r.can.decline && button('decline', 'Decline', true)}
         {r.can.withdraw && button('withdraw', 'Withdraw', true)}
-        {r.can.takeBack && button('takeBack', 'Take it back', true)}
+        {r.can.takeBack && button('takeBack', 'Undo refund', true)}
       </div>
     </li>
   );
@@ -60,7 +60,7 @@ export function Refunds({ onChanged }: { onChanged: () => void }) {
       {waits.length > 0 && <ul>{waits.map((r) => <RefundItem key={r.id} r={r} client onStep={onStep} />)}</ul>}
       {ended.length > 0 && (
         <details>
-          <summary className="small">Paid back, declined and taken back: {ended.length}</summary>
+          <summary className="small">Finished refunds: {ended.length}</summary>
           <ul>{ended.map((r) => <RefundItem key={r.id} r={r} client onStep={onStep} />)}</ul>
         </details>
       )}
@@ -93,8 +93,8 @@ export function ClientCredit({ clientId, onChanged }: { clientId: string; onChan
     <section className="card held-payments" aria-labelledby={`${id}-h`}>
       <h2 className="heading" id={`${id}-h`}>Credit</h2>
       <p style={{ margin: 0 }}>
-        {c.left > 0 ? <><b className="figure">{kes(c.left)}</b> <span className="muted">they paid that no invoice has taken yet. Use it from any of their unpaid invoices.</span></> : <span className="muted">Nothing left. Every shilling was used on an invoice or paid back.</span>}
-        {held > 0 && <span className="muted"> {kes(held)} more is held for a refund.</span>}
+        {c.left > 0 ? <><b className="figure">{kes(c.left)}</b> <span className="muted">they have paid you and not used yet. It can pay any of their unpaid invoices: open one, and choose “Use their credit”.</span></> : <span className="muted">Nothing left. It was all used on invoices or paid back.</span>}
+        {held > 0 && <span className="muted"> {kes(held)} more is set aside for refunds.</span>}
       </p>
       <p className="small" role="status" style={{ margin: 0 }}>{said}</p>
       {has.length > 0 && (
@@ -102,7 +102,7 @@ export function ClientCredit({ clientId, onChanged }: { clientId: string; onChan
           {has.map((x) => (
             <li key={x.id}>
               <div className="who"><span className="figure">{kes(x.left)}</span><span className="small muted">{x.left < x.amount && `left of ${kes(x.amount)} · `}came {formatDate(x.date)} by {CHANNELS[x.channel]}{x.reference && <> · <span className="mono">{x.reference}</span></>}</span></div>
-              {!x.refundable && <p className="small muted why">It came through Paystack, so it isn’t paid back by hand. It can be used on an invoice.</p>}
+              {!x.refundable && <p className="small muted why">It came through Paystack, so you can’t pay it back from here yet. It can still pay an invoice.</p>}
               {c.canUse && x.refundable && <div className="do"><button className="btn btn-sm btn-ghost" aria-label={`Pay back ${kes(x.left)} of ${formatDate(x.date)}`} onClick={() => setOpen({ what: 'refund', credit: x })}>Pay it back</button></div>}
             </li>
           ))}

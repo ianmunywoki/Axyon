@@ -214,7 +214,7 @@ function Invoice() {
                         {r.channel === 'credit' ? 'from the client’s credit' : `by ${CHANNELS[r.channel]}`} <span className="muted">· {formatDate(r.date)}</span>
                       </div>
                       <div className="small muted">
-                        {r.reference ? <span className="mono">{r.reference}</span> : r.channel === 'credit' ? 'No money came in with this' : 'No reference'}
+                        {r.reference ? <span className="mono">{r.reference}</span> : r.channel === 'credit' ? 'Money they paid you earlier' : 'No reference'}
                         {r.number && <> · receipt <span className="mono">{r.number}</span></>}
                         {r.withheldIncomeTax + r.withheldVat > 0 && ` · ${formatMoney(r.withheldIncomeTax + r.withheldVat)} tax withheld`}
                       </div>
