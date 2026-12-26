@@ -1,5 +1,6 @@
 'use client';
 
+import { RefreshCw } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useRef, useState } from 'react';
@@ -17,7 +18,7 @@ import { PickChip } from '@/components/viz/VizFrame';
 import { canOpen } from '@/lib/access';
 import { api, ApiError } from '@/lib/api';
 import { useLinked } from '@/lib/linked';
-import { type AccountMatching, type BookMove, HELD, lineSays, type MadeMatch, type MatchLine, type OpenLine, type WaitingLine } from '@/lib/matching';
+import { type AccountMatching, type BookMove, lineSays, noteOn, type MadeMatch, type MatchLine, type OpenLine, type WaitingLine } from '@/lib/matching';
 import { formatDate } from '@/lib/money';
 import { kes } from '@/lib/moneyIn';
 import { amt } from '@/lib/periods';
@@ -54,9 +55,21 @@ function Matching() {
   const [said, setSaid] = useState<string | null>(null);
 
   if (!data) return <main className="page page-narrow"><SalesTabs companyId={companyId} /><ErrorNote message={error} />{!error && <CardSkeleton />}</main>;
-  const { account, counts, open, waiting, matches, canMatch } = data;
+  const { account, counts, open, waiting, matches, linked: byAxyon, canMatch } = data;
   const left = counts.openIn + counts.openOut;
   const openLine = (l: MatchLine) => { setSaid(null); setLineId(l.id); };
+
+  async function lookAgain() {
+    setProblem(null);
+    setSaid(null);
+    try {
+      await api(`/v1/companies/${companyId}/money-accounts/${accountId}/look-again`, { method: 'POST', body: {} });
+      setSaid('Axyon is looking over these lines again. Anything it finds shows here in a moment.');
+      setTimeout(reload, 2500);
+    } catch (err) {
+      setProblem(err instanceof ApiError ? err.message : 'Could not look again. Try again.');
+    }
+  }
 
   async function end() {
     setProblem(null);
@@ -77,7 +90,10 @@ function Matching() {
       <SalesTabs companyId={companyId} />
       <div className="stack" style={{ gap: 6 }}>
         <BackLink fallback={{ href: `${base}/money-in/statements`, label: 'Statements' }} name={`${account.name} lines`} />
-        <h1 className="title">{accountName(account)}</h1>
+        <div className="row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
+          <h1 className="title">{accountName(account)}</h1>
+          {canMatch && left > 0 && <button className="btn" onClick={() => void lookAgain()}><RefreshCw size={16} aria-hidden /> Look again</button>}
+        </div>
         <p className="lead">
           {left === 0 ? (counts.answered + counts.waiting === 0 ? 'No statement lines on this account yet.' : 'Every line on this account’s statements is accounted for.') : <><b style={{ color: 'var(--ink)' }}>{plural(left, 'line')}</b> still to explain.</>}
           {counts.waiting > 0 && ` ${plural(counts.waiting, 'payment')} ${counts.waiting === 1 ? 'waits' : 'wait'} to be confirmed.`}
@@ -88,6 +104,7 @@ function Matching() {
       {open.length > 0 && <OpenLines lines={open} asOf={data.asOf} linked={linked} onOpen={openLine} canMatch={canMatch} />}
       {open.length > 0 && <Open lines={open} total={left} linked={linked} canMatch={canMatch} onOpen={openLine} />}
       {waiting.length > 0 && <Waiting lines={waiting} total={counts.waiting} canMatch={canMatch} onOpen={openLine} href={data.seesPayments ? `${base}/invoices` : null} />}
+      {byAxyon.length > 0 && <Made auto matches={byAxyon} total={data.linkedCount} base={base} canMatch={canMatch} onEnd={(m) => { setSaid(null); setEnding(m); }} />}
       {matches.length > 0 && <Made matches={matches} total={data.matchCount} base={base} canMatch={canMatch} onEnd={(m) => { setSaid(null); setEnding(m); }} />}
 
       {lineId && <MatchDialog key={lineId} companyId={companyId} lineId={lineId} onClose={() => setLineId(null)} onDone={(words) => { setLineId(null); setSaid(words); linked.setPick(null); reload(); }} />}
@@ -154,7 +171,7 @@ function Open({ lines, total, linked, canMatch, onOpen }: { lines: OpenLine[]; t
             {sorted.map((l) => (
               <tr key={l.id} data-key={l.id} data-hot={linked.hover === l.id || undefined} onPointerEnter={(e) => { if (e.pointerType !== 'touch') linked.setHover(l.id); }} onPointerLeave={() => linked.setHover(null)}>
                 <td className="st-date">{formatDate(l.date)}</td>
-                <td className="st-details"><Details l={l} note={l.held && HELD[l.held]} /></td>
+                <td className="st-details"><Details l={l} note={noteOn(l, formatDate)} /></td>
                 <td className="num" data-way="Out" data-none={l.amount > 0 || undefined}><span className="figure">{l.amount < 0 ? amt(-l.amount) : ''}</span></td>
                 <td className="num" data-way="In" data-none={l.amount < 0 || undefined}><span className="figure">{l.amount > 0 ? amt(l.amount) : ''}</span></td>
                 {canMatch && <td className="ml-act">{l.held !== 'opening' && <button className="btn btn-sm" aria-label={`Match ${name(l)}`} onClick={() => onOpen(l)}>Match</button>}</td>}
@@ -202,7 +219,7 @@ function Waiting({ lines, total, canMatch, onOpen, href }: { lines: WaitingLine[
   );
 }
 
-function Made({ matches, total, base, canMatch, onEnd }: { matches: MadeMatch[]; total: number; base: string; canMatch: boolean; onEnd: (m: MadeMatch) => void }) {
+function Made({ auto, matches, total, base, canMatch, onEnd }: { /** By Axyon itself. */ auto?: boolean; matches: MadeMatch[]; total: number; base: string; canMatch: boolean; onEnd: (m: MadeMatch) => void }) {
   const move = (m: BookMove) => (
     <div key={m.key} className="ml-pair">
       <span>{m.href ? <Link href={`${base}${m.href}`}>{m.detail ?? m.what}</Link> : m.detail ?? m.what}</span>
@@ -210,18 +227,19 @@ function Made({ matches, total, base, canMatch, onEnd }: { matches: MadeMatch[];
     </div>
   );
   return (
-    <section className="stack" style={{ gap: 12 }} aria-labelledby="made-h">
-      <h2 className="heading" id="made-h">Matched by hand</h2>
+    <section className="stack" style={{ gap: 12 }} aria-labelledby={auto ? 'auto-h' : 'made-h'}>
+      <h2 className="heading" id={auto ? 'auto-h' : 'made-h'}>{auto ? 'Matched for you' : 'Matched by hand'}</h2>
+      {auto && <p className="muted" style={{ margin: 0 }}>The bank’s own reference, or a Paystack payout, said what these are. Check that the names agree, and unmatch any that are wrong.</p>}
       {total > matches.length && <p className="small muted" role="note">Showing the newest {matches.length} of {total.toLocaleString('en-KE')} matches.</p>}
       <div className="table-wrap">
         <table className="table ml-table">
-          <thead><tr><th>On the statement</th><th>In your books</th><th>By</th>{canMatch && <th><span className="sr-only">Unmatch</span></th>}</tr></thead>
+          <thead><tr><th>On the statement</th><th>In your books</th>{!auto && <th>By</th>}{canMatch && <th><span className="sr-only">Unmatch</span></th>}</tr></thead>
           <tbody>
             {matches.map((m) => (
               <tr key={m.id}>
-                <td className="st-details">{m.lines.map((l) => <div key={l.id} className="ml-pair"><span>{l.description || 'No details'}</span><span className="small muted">{formatDate(l.date)} · {kes(Math.abs(l.amount))} {l.amount > 0 ? 'in' : 'out'}</span></div>)}</td>
+                <td className="st-details">{m.lines.map((l) => <div key={l.id} className="ml-pair"><span>{l.description || 'No details'}</span>{auto && lineSays(l) && <span className="small muted">{lineSays(l)}</span>}<span className="small muted">{formatDate(l.date)} · {kes(Math.abs(l.amount))} {l.amount > 0 ? 'in' : 'out'}</span></div>)}</td>
                 <td className="st-details">{m.moves.map(move)}{m.note && <span className="small" style={{ display: 'block' }}>“{m.note}”</span>}</td>
-                <td>{m.by}<span className="small muted" style={{ display: 'block' }}>{new Date(m.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Nairobi' })}</span></td>
+                {!auto && <td>{m.by}<span className="small muted" style={{ display: 'block' }}>{new Date(m.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Nairobi' })}</span></td>}
                 {canMatch && <td className="ml-act"><button className="btn btn-sm btn-ghost" aria-label={`Unmatch ${m.lines[0] ? name(m.lines[0]) : 'these lines'}`} onClick={() => onEnd(m)}>Unmatch</button></td>}
               </tr>
             ))}

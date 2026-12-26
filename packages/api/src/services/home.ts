@@ -14,6 +14,7 @@ import { purchasingWaiting } from './purchasing.js';
 import { countsWaiting } from './stock.js';
 import { readyDraftsSummary } from './recurring.js';
 import { assetAttention } from './assets.js';
+import { statementAttention } from './matches.js';
 import { payoutAttention } from './settlements.js';
 import { unreadNotices } from './notices.js';
 import { waitingCount } from './inbox.js';
@@ -292,7 +293,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   const limitChanges = await limitChangesWaiting(sql, actor);
   if (limitChanges > 0) attention.push({ kind: 'limit_change_waiting', tone: 'warning', count: limitChanges });
   // Paystack: payments a client's bank disputes, payouts that wait for a person, and for the owner one recorded by hand that Paystack hasn't shown.
-  attention.push(...(await payoutAttention(sql, deps, actor)));
+  attention.push(...(await payoutAttention(sql, deps, actor)), ...(await statementAttention(sql, deps, actor)));
   // Invoices and credit notes that haven't reached KRA through eTIMS.
   attention.push(...(await etimsAttention(sql, deps, actor)));
   // Stock and purchase orders (0028), for a company that holds goods: what waits for this person, never their own.

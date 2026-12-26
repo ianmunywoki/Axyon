@@ -38,12 +38,12 @@ async function entry(ledger: string, amount: number, on = D, type = 'journal', r
   return id;
 }
 /** A bill paid from this account with this reference. */
-async function paid(ledger: string, amount: number, reference: string, on = D): Promise<string> {
+async function paid(ledger: string, amount: number, reference: string, on = D, channel = 'bank'): Promise<string> {
   const bill = await co.c.post(`${co.base}/bills`, { supplierId: supplier, billDate: '2026-11-01', supplierReference: `B-${randomUUID().slice(0, 8)}`, lines: [{ description: 'Paper', net: amount, vat: 'exempt', account: '6130' }] });
   expect(bill.status, JSON.stringify(bill.body)).toBe(201);
   const e = await entry(ledger, -amount, on, 'bill_payment');
   await plainly(async () => {
-    const { id } = await one<{ id: string }>(`insert into bill_payments (company_id, bill_id, payment_date, channel, reference, amount_minor, journal_entry_id, created_by) values ($1, $2, $3, 'bank', $4, $5, $6, $7) returning id`, [co.companyId, bill.body.id, on, reference, amount, e, co.userId]);
+    const { id } = await one<{ id: string }>(`insert into bill_payments (company_id, bill_id, payment_date, channel, reference, amount_minor, journal_entry_id, created_by) values ($1, $2, $3, $8, $4, $5, $6, $7) returning id`, [co.companyId, bill.body.id, on, reference, amount, e, co.userId, channel]);
     await kit.pg.query(`update journal_entries set source_id = $2 where id = $1`, [e, id]);
   });
   return e;
@@ -108,8 +108,8 @@ describe('by the bank’s own reference', () => {
     ['the bank wrote it with other words', async (a) => { await paid(a.ledger, 10_400, 'FTNEAR0005'); return line(a.id, -10_400, D, { bankId: 'PAY FTNEAR0005' }); }],
     ['it has no digit in it', async (a) => { await paid(a.ledger, 10_500, 'RENTDECEMBER'); return line(a.id, -10_500, D, { reference: 'RENTDECEMBER' }); }],
     ['it is a phone number', async (a) => { await paid(a.ledger, 10_600, '0712345678'); return line(a.id, -10_600, D, { reference: '0712345678' }); }],
-    ['two payments hold it', async (a) => { await paid(a.ledger, 10_700, 'FTNEAR0006'); await paid(a.ledger, 10_700, 'FTNEAR0006'); return line(a.id, -10_700, D, { bankId: 'FTNEAR0006' }); }],
-    ['a payment of another amount holds it too', async (a) => { await paid(a.ledger, 10_750, 'FTNEAR0016'); await paid(a.ledger, 990, 'FTNEAR0016'); return line(a.id, -10_750, D, { bankId: 'FTNEAR0016' }); }],
+    ['two payments hold it', async (a) => { await paid(a.ledger, 10_700, 'FTNEAR0006'); await paid(a.ledger, 10_700, 'FTNEAR0006', D, 'mpesa'); return line(a.id, -10_700, D, { bankId: 'FTNEAR0006' }); }],
+    ['a payment of another amount holds it too', async (a) => { await paid(a.ledger, 10_750, 'FTNEAR0016'); await paid(a.ledger, 990, 'FTNEAR0016', D, 'mpesa'); return line(a.id, -10_750, D, { bankId: 'FTNEAR0016' }); }],
     ['two lines carry it', async (a) => { await paid(a.ledger, 10_800, 'FTNEAR0007'); await line(a.id, -10_800, D, { reference: 'FTNEAR0007' }); return line(a.id, -10_800, D, { bankId: 'FTNEAR0007' }); }],
     ['the bank could be using it again, over three days apart', async (a) => { await paid(a.ledger, 10_900, 'FTNEAR0008', '2026-12-01'); return line(a.id, -10_900, D, { bankId: 'FTNEAR0008' }); }],
     ['its payment was reversed', async (a) => { await entry(a.ledger, 11_000, D, 'reversal', await paid(a.ledger, 11_000, 'FTNEAR0009')); return line(a.id, -11_000, D, { bankId: 'FTNEAR0009' }); }],
@@ -277,6 +277,16 @@ describe('what it thinks of the lines it leaves', () => {
     expect(await look(a.id)).toEqual({ linked: 0, made: 0 });
     expect((await view(a.id)).open).toMatchObject([{ id: back, looks: { what: 'Money going back', sure: false } }]);
     expect((await acc.c.post(`${co.base}/statement-lines/${back}/none-of-these`)).status).toBe(200);
+  });
+
+  it('is said on Home a week on, to whoever may match, and not before', async () => {
+    const seen = async (c: Client) => (await c.get(`${co.base}/home`)).body.attention.find((x: { kind: string }) => x.kind === 'statement_unexplained');
+    const before = (await seen(acc.c))?.count ?? 0;
+    const a = await account();
+    await line(a.id, -83_000, '2026-12-03');
+    await line(a.id, -83_100, '2026-12-04');
+    expect(await seen(acc.c)).toMatchObject({ tone: 'warning', count: before + 1 });
+    expect(await seen(reader.c)).toBeUndefined();
   });
 
   it('looks again when asked, by somebody who may match', async () => {

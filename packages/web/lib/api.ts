@@ -661,7 +661,7 @@ export interface Attention {
     | 'roles_review' | 'limit_change_waiting' | 'etims_waiting'
     | 'orders_to_approve' | 'bills_to_match' | 'stock_counts_waiting'
     | 'asset_renewals' | 'asset_disposals_waiting' | 'asset_additions_waiting' | 'depreciation_ready' | 'requests_late'
-    | 'settlement_held' | 'payment_disputed' | 'payouts_to_approve' | 'payout_unseen'
+    | 'settlement_held' | 'payment_disputed' | 'payouts_to_approve' | 'payout_unseen' | 'statement_unexplained'
     | 'money_in_waiting_approval' | 'money_parked';
   tone: 'critical' | 'warning';
   count?: number;
@@ -669,6 +669,9 @@ export interface Attention {
   /** requests_late: whether these are the person's own, and the one longest past its target. */
   mine?: boolean;
   request?: { id: string; number: string };
+  /** statement_unexplained: on how many accounts, and the oldest line's day. */
+  accounts?: number;
+  since?: string;
   /** Not sent for crm_followups. */
   amount: number;
   dueDate?: string;

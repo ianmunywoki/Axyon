@@ -181,6 +181,17 @@ async function thoughtsOn(sql: Sql, actor: Actor, lineIds: string[]): Promise<Ma
   return new Map(first.flatMap((f) => { const t = say(f); return t ? [[f.line, t] as const] : []; }));
 }
 
+/** Days a line is left alone before Home says so: what was imported this week is still being worked through. */
+const HOME_AFTER = 7;
+/** For Home: lines nothing answers for a week on, to whoever may match them. Not those from before the opening balances. */
+export async function statementAttention(sql: Sql, deps: Deps, actor: Actor): Promise<Record<string, unknown>[]> {
+  if (!actor.can('statements', 'view') || !actor.can('banking', 'edit')) return [];
+  const { rows } = await sql.query<{ n: number; accounts: number; since: string | null }>(
+    `select count(*)::int as n, count(distinct l.money_account_id)::int as accounts, min(l.line_date)::text as since from statement_lines l
+      where l.state = 'open' and l.line_date <= $1::date - ${HOME_AFTER} and l.line_date >= coalesce((select b.opening_date from import_batches b where b.kind = 'opening_balances' and b.journal_entry_id is not null and b.reversed_at is null order by b.created_at desc limit 1), l.line_date)`, [kenyaDate(deps.now())]);
+  return rows[0]!.n > 0 ? [{ kind: 'statement_unexplained', tone: 'warning', count: rows[0]!.n, accounts: rows[0]!.accounts, since: rows[0]!.since }] : [];
+}
+
 /** "Look again": the worker looks over the account's lines, whatever it did last. */
 export async function lookAgain(sql: Sql, actor: Actor, accountId: string): Promise<{ accountId: string }> {
   assertMatches(actor);
