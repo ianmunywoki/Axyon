@@ -297,7 +297,7 @@ describe('other money in, by SQL', () => {
     await entry(710_001, '2026-12-15');
     await entry(710_004, '2026-12-16');
     const inv = await invoice(co, 1_000_000);
-    expect((await co.c.post(`${co.base}/invoices/${inv.id}/receipts`, { date: '2026-12-02', channel: 'bank', amount: 710_002, reference: 'GTWIN0002', requestKey: randomUUID() })).status).toBe(201);
+    expect((await co.c.post(`${co.base}/invoices/${inv.id}/receipts`, { date: '2026-12-02', channel: 'bank', amount: 710_002, reference: 'GTWIN0002', anotherPayment: true, requestKey: randomUUID() })).status).toBe(201);
     await kit.pg.exec(`set session_replication_role = replica`);
     await kit.pg.query(`insert into provider_settlements (company_id, origin, provider_id, state, settled_on, net_minor, payout_account_id) values ($1, 'provider', 'GTWINPAYOUT', 'pending', '2026-12-08', $3, $2)`, [co.companyId, bank, 710_003]);
     await kit.pg.exec(`set session_replication_role = origin`);
@@ -308,6 +308,20 @@ describe('other money in, by SQL', () => {
     expect(await go(by.far, 710_004)).toBeNull();
     await kit.deps.db.run('axyon_app', { companyId: co.companyId, userId: co.userId }, (q) => q.query(`update statement_matches set cleared_by = $2, cleared_at = now() where id in (select match_id from statement_match_moves where arrival_id = $1)`, [by.entry, co.userId]));
     expect(await go(by.entry, 710_001)).toBeNull();
+  });
+
+  it('that only one’s own import shows is for two, by SQL too, and the owner’s alone only while nobody else could approve (0068)', async () => {
+    const go = (who: string, id: string, n: number) => as(who, async (q) => { await ask(q, who, id, n); await into(q, id); await post(q, id, 'other', '4590', n, who); });
+    const two = { code: '42501', message: expect.stringContaining('second person') };
+    expect(await go(acc.id, await openMoney(kit, co, 720_001), 720_001)).toBeNull();
+    expect(await go(acc.id, await openMoney(kit, co, 720_002, { importedBy: acc.id }), 720_002)).toMatchObject(two);
+    const mine = await openMoney(kit, co, 720_003, { importedBy: co.userId });
+    expect(await go(co.userId, mine, 720_003)).toMatchObject(two);
+    const others = `update memberships set status = $2 where company_id = $1 and user_id <> $3 and role_id in (select role_id from role_permissions where company_id = $1 and module = 'payments' and action in ('approve', 'admin'))`;
+    await kit.pg.query(others, [co.companyId, 'removed', co.userId]);
+    const alone = await go(co.userId, mine, 720_003);
+    await kit.pg.query(others, [co.companyId, 'active', co.userId]);
+    expect(alone).toBeNull();
   });
 
   it('at the journal limit it is for two, by SQL too; and an agent decides nothing', async () => {
@@ -323,7 +337,7 @@ describe('other money in, by SQL', () => {
   it('is never a client’s money, a test, a typed payment or one whose reference is taken', async () => {
     const inv = await invoice(co, 100_000);
     const theirs = (await held(kit, co, inv.id, { said: 5_000 })).arrival;
-    const typed = (await co.c.post(`${co.base}/invoices/${inv.id}/receipts`, { date: D, channel: 'bank', amount: 5_000, reference: 'GTYPED001', requestKey: randomUUID() })).body.arrivalId as string;
+    const typed = (await co.c.post(`${co.base}/invoices/${inv.id}/receipts`, { date: D, channel: 'bank', amount: 5_000, reference: 'GTYPED001', anotherPayment: true, requestKey: randomUUID() })).body.arrivalId as string;
     expect((await as(co.userId, (q) => ask(q, co.userId, theirs, 5_000)))?.message).toMatch(/came from a client/);
     for (const id of [theirs, typed]) expect((await as(co.userId, async (q) => { await ask(q, co.userId, id, 5_000); await into(q, id); await post(q, id, 'other', '4590', 5_000, co.userId); }))?.code).toBe('P0027');
     // Not by calling it a statement line either: that has its line behind it (0068).
@@ -567,9 +581,6 @@ describe('a rule for each forgery, by SQL', () => {
   });
 
   it('L3: set aside, or confirmed, from where that isn’t open', async () => {
-    await kit.pg.exec(`set session_replication_role = replica`);
-    await kit.pg.query(`insert into import_batches (id, company_id, kind, file_sha256, row_count, added, skipped, opening_date, journal_entry_id, created_by) values ($1, $2, 'opening_balances', decode(repeat('00', 32), 'hex'), 1, 1, 0, '2026-11-30', $1, $3)`, [randomUUID(), co.companyId, co.userId]);
-    await kit.pg.exec(`set session_replication_role = origin`);
     const aside = (reason: string | null, id: string) => sql(co.userId, `update arrivals set state = 'set_aside', set_aside_reason = $2, confirmed_by = null, confirmed_at = null, client_id = null, confirm_key = gen_random_uuid(), confirm_digest = decode(repeat('ab', 32), 'hex') where id = $1`, [id, reason]);
     const waits = await openMoney(kit, co, 7_000, { on: '2026-11-20' });
     await waitingFor(waits, 7_000, { reason: 'director', account: '2400' });
@@ -577,6 +588,10 @@ describe('a rule for each forgery, by SQL', () => {
     expect((await confirm(acc.c, co.base, parked, { outcome: 'park' })).done.status).toBe(201);
     for (const id of [waits, parked]) expect(await aside('before_opening_date', id)).toMatchObject({ code: 'P0027', message: expect.stringContaining('that change of state is not open') });
     const free = await openMoney(kit, co, 7_000, { on: '2026-11-20' });
+    // Brought in after the statement: a line from before it makes no payment once it is there (0068).
+    await kit.pg.exec(`set session_replication_role = replica`);
+    await kit.pg.query(`insert into import_batches (id, company_id, kind, file_sha256, row_count, added, skipped, opening_date, journal_entry_id, created_by) values ($1, $2, 'opening_balances', decode(repeat('00', 32), 'hex'), 1, 1, 0, '2026-11-30', $1, $3)`, [randomUUID(), co.companyId, co.userId]);
+    await kit.pg.exec(`set session_replication_role = origin`);
     for (const reason of ['a_gift', null]) expect((await aside(reason, free))?.code, String(reason)).toMatch(/P0027|23514/);
     expect(await aside('before_opening_date', free)).toBeNull();
     // What is set aside is opened again first; it never goes straight into the books.
