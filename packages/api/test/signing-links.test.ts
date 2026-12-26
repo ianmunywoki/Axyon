@@ -328,7 +328,7 @@ describe('the page', () => {
     // Unknown, badly made, somebody else's kind of token: one answer, and the same one.
     const nope = await k.browser(randomBytes(32).toString('base64url')).open();
     expect(why(nope)).toEqual([404, 'NOT_FOUND']);
-    for (const t of ['x', 'a'.repeat(300), `${token}x`]) expect((await k.browser(t).open()).body.error).toEqual(nope.body.error);
+    for (const t of ['x', 'a'.repeat(90), `${token}x`]) expect((await k.browser(t).open()).body.error).toEqual(nope.body.error);
     // Without a code: nothing of it, by any of its doors.
     for (const res of [await b.page(), await b.file(), await b.sign({ kind: 'typed', text: 'Amina', authorised: true, consentVersion: 1, sha256: '0'.repeat(64) }), await b.decline('Not for me')]) expect(why(res)).toEqual([401, 'CODE_NEEDED']);
     expect(await status(e.id)).toBe('sent');

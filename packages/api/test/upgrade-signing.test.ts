@@ -48,7 +48,7 @@ it('the links after it: what was out stays out, waiting to be looked at; an emai
     insert into sign_envelopes (id, company_id, title, attachment_id, document_sha256, document_bytes, generated_id, turns, limits_version, expires_days, expires_at, sent_by, status)
       values ('${id(20)}', '${id(4)}', 'Out', '${id(6)}', decode(repeat('00', 32), 'hex'), 5, '${id(21)}', 'any', 1, 30, now() + interval '30 days', '${id(3)}', 'sent');
     insert into sign_signers (id, company_id, envelope_id, position, who, name, for_name, address) values ('${id(22)}', '${id(4)}', '${id(20)}', 1, 'other', 'N', 'N', 'n@x.example');
-    insert into outbound_messages (id, company_id, kind, to_address, subject, body_text, status, needs_secret) select ('00000000-0000-4000-8000-0000000003' || lpad(n::text, 2, '0'))::uuid, '${id(4)}', k, 'v@bank.example', 'S', 'B', st, false
+    insert into outbound_messages (id, company_id, kind, to_address, subject, body_text, status, needs_secret, queued_at, send_before, sent_at) select ('00000000-0000-4000-8000-0000000003' || lpad(n::text, 2, '0'))::uuid, '${id(4)}', k, 'v@bank.example', 'S', 'B', st, false, now(), now() + interval '1 day', case when st = 'sent' then now() end
       from (values (1, 'statement', 'queued'), (2, 'signing_done', 'draft'), (3, 'statement', 'sent'), (4, 'mail_test', 'queued')) v (n, k, st);
     set session_replication_role = origin;`);
   const before = (await pg.query(`select to_jsonb(e) as e, to_jsonb(s) as s from sign_envelopes e, sign_signers s`)).rows;

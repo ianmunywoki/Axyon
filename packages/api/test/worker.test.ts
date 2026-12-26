@@ -247,7 +247,7 @@ describe('what is due: ids for several companies, and nothing else', () => {
 });
 
 describe('the worker’s database role', () => {
-  it('can read no table, and may call only its fifteen functions', async () => {
+  it('can read no table, and may call only its own functions', async () => {
     const tables = await all<{ t: string; any: boolean }>(
       `select c.relname as t,
               has_table_privilege('axyon_worker', c.oid, 'select') or has_table_privilege('axyon_worker', c.oid, 'insert')
@@ -267,7 +267,9 @@ describe('the worker’s database role', () => {
     // And email going out (0031): what is due, taking one message, and how it went.
     // And the help desk's targets (0045): which companies have something due, and looking at one company's requests.
     // Which companies to ask Paystack about (0046).
-    expect(functions.map((f) => f.f)).toEqual(['depreciation_due_companies', 'desk_rating_ask', 'desk_rating_companies', 'desk_rating_failed', 'desk_watch', 'desk_watch_companies', 'due_held_payments', 'due_payment_checks', 'due_settlement_syncs', 'etims_companies_due', 'etims_record_sent', 'mail_claim', 'mail_companies_due', 'mail_record_failed', 'mail_record_sent', 'recurring_due_companies', 'worker_claim', 'worker_finish']);
+    // And documents out for signature: drawing one again, making its links, reminding, and ending what is over.
+    expect(functions.map((f) => f.f)).toEqual(['depreciation_due_companies', 'desk_rating_ask', 'desk_rating_companies', 'desk_rating_failed', 'desk_watch', 'desk_watch_companies', 'due_held_payments', 'due_payment_checks', 'due_settlement_syncs', 'etims_companies_due', 'etims_record_sent', 'mail_claim', 'mail_companies_due', 'mail_record_failed', 'mail_record_sent', 'recurring_due_companies',
+      'sign_check_done', 'sign_check_take', 'sign_code_unsent', 'sign_companies_due', 'sign_ended_next', 'sign_link_take', 'sign_link_unsent', 'sign_tick', 'worker_claim', 'worker_finish']);
     expect((await refusal(() => asWorker((q) => q(`select payment_hook_company('${'x'.repeat(32)}')`))))?.code).toBe('42501');
     // It is no member of any other role, and has no power of its own.
     expect(await one(`select rolcanlogin, rolsuper, rolbypassrls, rolcreaterole, (select count(*)::int from pg_auth_members m where m.member = r.oid) as memberships from pg_roles r where rolname = 'axyon_worker'`))

@@ -4123,7 +4123,7 @@ Nothing in the last entry's "Nothing here is settled law" has changed. No advoca
 
 New: `signing-links.test.ts` (forged emails of every kind as the owner, a clerk, system work and the tables' owner; the honest-fingerprint forgery; links, codes, the page, decisions, the record, what the public role learns), `signing.test.ts` in the web app. Extended: `signing-guards.test.ts`, `signing.race.test.ts` (one code in many hands, the last two signing together, signing against calling off, against a changed address, several workers, a changed mail server), `upgrade-signing.test.ts`, the access matrix, the register of table guards, server start-up. The outbox's own tests name a check for the kinds they borrow, as a later part will.
 
-Two faults were found while testing and closed. A wrong code was thrown inside its own transaction, which undid the count of it. And a worker that waited for a document's lock could have made a link for someone who had been stopped meanwhile.
+Two faults were found on the way and closed. A wrong code was thrown inside its own transaction, which undid the count of it. And a worker that waited for a document's lock could have made a link for someone who had been stopped meanwhile.
 
 ### Not verified
 

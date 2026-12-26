@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pgCode, type Sql } from '../src/db.js';
 import { makeDocument, previewDocument } from '../src/services/doc-merge.js';
 import { createTemplate } from '../src/services/doc-templates.js';
@@ -45,6 +45,8 @@ describe.skipIf(!RACE_PG_URL)('a document out for signature, several people at o
     const c = await db.pool.connect();
     try {
       await c.query('begin');
+      // The document first, as every function of ours holds it.
+      await c.query(`select 1 from sign_envelopes where id = (select envelope_id from sign_signers where id = $1) for update`, [signer]);
       const pass = randomBytes(32);
       await c.query(`with l as (insert into sign_links (company_id, envelope_id, signer_id, kind, token_hash, mail_version, mail_host, mail_from, mail_set_at) select company_id, envelope_id, id, 'request', $2, 1, 'm.example', 'a@b.example', now() from sign_signers where id = $1 returning *),
         c as (insert into sign_codes (company_id, signer_id, link_id, code_mac, used_at) select company_id, signer_id, id, $2, now() from l returning *) select 1 from l, c`, [signer, randomBytes(32)]);
@@ -65,6 +67,11 @@ describe.skipIf(!RACE_PG_URL)('a document out for signature, several people at o
     file = (await makeDocument(db.deps, act, { templateId: t.id, fingerprint: look.fingerprint, on: { type: 'library', id: null } })).file.id;
   }, 90_000);
   afterAll(async () => { await db?.close(); });
+  // Fifty a person in a day: each test starts a new one.
+  beforeEach(async () => {
+    const c = await db.pool.connect();
+    try { await c.query(`begin; set local session_replication_role = replica; update sign_envelopes set sent_at = sent_at - interval '2 days'; commit`); } finally { c.release(); }
+  });
 
   it('goes out once, however many send it', async () => {
     for (let n = 0; n < 5; n++) {
@@ -175,7 +182,7 @@ describe.skipIf(!RACE_PG_URL)('a document out for signature, several people at o
     expect([...ends].every((x) => x === 'signed' || x === 'voided')).toBe(true);
     for (let n = 0; n < 10; n++) {
       const client = randomUUID(), contact = randomUUID(), e = randomUUID();
-      await db.pool.query(`insert into clients (id, company_id, name, code, joined_year, seq) values ($1, $2, $3, $4, 2026, $5)`, [client, companyId, `C ${client}`, `R${n}${client.slice(0, 4)}`, 900 + n]);
+      await db.pool.query(`insert into clients (id, company_id, name, code, joined_year, seq, created_by) values ($1, $2, $3, $4, 2026, $5, $6)`, [client, companyId, `C ${client}`, `CL-26-0${900 + n}`, 900 + n, userId]);
       await db.pool.query(`insert into client_contacts (id, company_id, client_id, name, email, created_by) values ($1, $2, $3, 'K', $4, $5)`, [contact, companyId, client, `k${n}@x.example`, userId]);
       const f = await copy();
       await app(async (sql) => {
@@ -212,7 +219,7 @@ describe.skipIf(!RACE_PG_URL)('a document out for signature, several people at o
 
   it('counts two at once toward the day’s limit', async () => {
     const files = await Promise.all(Array.from({ length: 4 }, copy));
-    const { rows: [n] } = await db.pool.query<{ n: number }>(`select count(*)::int as n from sign_envelopes where company_id = $1`, [companyId]);
+    const { rows: [n] } = await db.pool.query<{ n: number }>(`select count(*)::int as n from sign_envelopes where company_id = $1 and sent_at > now() - interval '24 hours'`, [companyId]);
     const c = await db.pool.connect();
     try {
       await c.query('begin; set local session_replication_role = replica');

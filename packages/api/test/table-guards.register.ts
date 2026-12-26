@@ -59,7 +59,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app catalogue_items':
     'INSERT catalogue_items_added [inventory:edit, invoices:edit, oneself] + catalogue_items_stock_guard [inventory:edit, invoices:edit] · UPDATE (name description unit unit_price_minor vat revenue_account division active updated_at etims_item_class etims_item_type etims_pkg_unit etims_qty_unit etims_tax_type etims_origin etims_item_code kind sku inventory_account cost_account purchase_price_minor reorder_level reorder_qty track_batches track_expiry track_serials) catalogue_items_stock_guard [inventory:edit, invoices:edit] · ROWS HELD #613630fd',
   'axyon_app client_contacts':
-    'INSERT client_contacts_1_guard [clients:create, clients:edit, oneself] + client_contacts_2_address [oneself] · UPDATE (name email phone job_title is_primary gets archived_at updated_at) client_contacts_1_guard [clients:create, clients:edit, oneself] + client_contacts_2_address [oneself] · ROWS HELD #c9c89dce',
+    'INSERT client_contacts_1_guard [clients:create, clients:edit, oneself] + client_contacts_2_address [oneself] · UPDATE (name email phone job_title is_primary gets archived_at updated_at) client_contacts_1_guard [clients:create, clients:edit, oneself] + client_contacts_2_address [oneself] + client_contacts_signing [oneself, owner] · ROWS HELD #4a4b0c5a',
   'axyon_app client_credit_uses':
     'INSERT client_credit_uses_guard [oneself, payments:create] · ROWS HELD #e30e2fd1',
   'axyon_app client_credits':
@@ -169,7 +169,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app letterheads':
     'INSERT letterheads_keeper [brand keeper] · UPDATE (active) letterheads_keeper [brand keeper] · ROWS HELD #7f22a2bd',
   'axyon_app mail_settings':
-    'INSERT mail_settings_guard [oneself, owner] + owner_only [owner] · UPDATE (mode host port username password_sealed from_name from_address reply_to) mail_settings_guard [oneself, owner] + owner_only [owner] · ROWS HELD #3eba40b7',
+    'INSERT mail_settings_guard [oneself, owner] + owner_only [owner] · UPDATE (mode host port username password_sealed from_name from_address reply_to) mail_settings_guard [oneself, owner] + mail_settings_signing [oneself, owner] + owner_only [owner] · ROWS HELD #88117df0',
   'axyon_app memberships':
     'UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #bdbf16b9',
   'axyon_app money_accounts':
@@ -179,7 +179,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app notices':
     'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] · UPDATE (read_at) notices_guard [oneself] + own_notices_read [oneself] · ROWS HELD #e7b354a7',
   'axyon_app outbound_messages':
-    'INSERT outbound_messages_guard [oneself, owner] + outbound_messages_rating [oneself] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · UPDATE (status) outbound_messages_guard [oneself, owner] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · ROWS HELD #44911f51',
+    'INSERT outbound_messages_guard [oneself, owner] + outbound_messages_rating [oneself] + outbound_messages_signing [oneself] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · UPDATE (status) outbound_messages_guard [oneself, owner] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · ROWS HELD #24398a26',
   'axyon_app pay_run_items':
     'INSERT pay_run_items_not_own [owner] + pay_run_items_add [payroll:create] · DELETE pay_run_items_not_own [owner] + pay_run_items_remove [payroll:create] · ROWS HELD #1f1314d9',
   'axyon_app pay_run_lines':
@@ -241,7 +241,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app settlement_syncs':
     'INSERT settlement_syncs_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · UPDATE (asked_at answered_at) settlement_syncs_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #e651174b',
   'axyon_app sign_envelopes':
-    'INSERT sign_envelopes_guard [documents:create, oneself] + sign_envelope_add [documents:create, oneself] · ROWS HELD #ba3b70fa',
+    'INSERT sign_envelopes_guard [documents:create, oneself] + sign_envelope_add [documents:create, oneself] · ROWS HELD #5a102e20',
   'axyon_app sign_signers':
     'INSERT sign_signers_guard [clients:view, documents:create, oneself] + sign_signer_add [documents:create] · ROWS HELD #f6c25e17',
   'axyon_app statement_import_rows':
@@ -458,13 +458,38 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'public_rate(bytea,integer,text)': { says: 'with its owner’s rights, for axyon_public #cd9a0edb', why: 'Takes the one rating a link is good for, found by its token’s hash (0061).' },
   'public_rating(bytea)': { says: 'with its owner’s rights, for axyon_public #82b2d539', why: 'The company’s name and the request’s number behind a live link (0061).' },
   'public_respond_quote(bytea,boolean,text,jsonb)': { says: 'with its owner’s rights, for axyon_public #4bbd75cf', why: 'A client’s answer to a quote, by its link (0005).' },
+  'public_sign(bytea,bytea,jsonb,uuid,inet,text)': { says: 'with its owner’s rights, for axyon_public #c0404f02', why: 'The page behind a signing link: signs, for whoever holds a pass that was sent the document; finds the company by the link and asks for no one signed in. Every rule on a decision is the triggers’.' },
+  'public_sign_ask(bytea,bytea,boolean,uuid,inet,text)': { says: 'with its owner’s rights, for axyon_public #c2f614e5', why: 'The page behind a signing link: notes that a code is wanted, within its limits, and tells the API alone where the email goes.' },
+  'public_sign_check(bytea,bytea,bytea,uuid,inet,text)': { says: 'with its owner’s rights, for axyon_public #b55722de', why: 'The page behind a signing link: a right code earns the browser a pass, a wrong one is counted, and fifteen switch the signer off.' },
+  'public_sign_decline(bytea,bytea,text,uuid,inet,text)': { says: 'with its owner’s rights, for axyon_public #8a7dd092', why: 'The page behind a signing link: declines, with a reason, for whoever holds a pass that was sent the document.' },
+  'public_sign_file(bytea,bytea,inet,text)': { says: 'with its owner’s rights, for axyon_public #c4441cb5', why: 'The page behind a signing link: the document’s own bytes, for a pass, and that they were sent.' },
+  'public_sign_open(bytea,uuid)': { says: 'with its owner’s rights, for axyon_public #d72566bd', why: 'The page behind a signing link: the company’s name and look and a shortened address, for a good link; nothing of the document or its people. Reads.' },
+  'public_sign_page(bytea,bytea)': { says: 'with its owner’s rights, for axyon_public #df1a7630', why: 'The page behind a signing link: what a signer sees once their code was right; the others by name and state, never an address. Reads.' },
   'recurring_due_companies(date)': { says: 'with its owner’s rights, for axyon_worker #f06e0aae', why: 'Which companies have repeating invoices due, for the worker (0019). Reads.' },
   'refuse_company_beside_private()': { says: 'with its owner’s rights, for a trigger #6d9809a0', why: 'Refuses a second company beside a private deployment’s (0010). Reads.' },
   'remove_file_name(uuid,text)': { says: 'with its owner’s rights, for axyon_app #cc173bde', why: 'Takes the name off a file already taken out, once; asks for the company’s owner itself (0050).' },
   'say_it_ended(uuid,text,date,text)': { says: 'with its owner’s rights, for axyon_app #c9141450', why: 'Gives a contract or staff file a day already past; asks for the company’s owner, and a reason, itself (0050).' },
+  'sign_check_done(uuid,boolean)': { says: 'with its owner’s rights, for axyon_worker #5d7bd089', why: 'The worker’s answer whether a document came out the same when drawn again: once, and only for one it was given.' },
+  'sign_check_take()': { says: 'with its owner’s rights, for axyon_worker #66fd012c', why: 'The worker’s next document to draw again before any link is made for it.' },
+  'sign_code_unsent(uuid)': { says: 'with its owner’s rights, for axyon_worker #ae6e2150', why: 'The worker notes that the email with a code didn’t go.' },
+  'sign_companies_due()': { says: 'with its owner’s rights, for axyon_worker #3aec5148', why: 'Which companies have a document out for signature. Ids alone. Reads.' },
+  'sign_contact_changed()': { says: 'with its owner’s rights, for a trigger #3b5f6f6a', why: 'A contact’s changed address, or archiving, switches off their signing links. A trigger; looks at that contact alone.' },
+  'sign_end_links(uuid,uuid,text)': { says: 'with its owner’s rights, for other functions #88f123a1', why: 'Ends the links of a document or a signer and calls off their waiting emails, for the signing functions alone.' },
+  'sign_ended_next()': { says: 'with its owner’s rights, for axyon_worker #b229d9cd', why: 'The worker’s next person to tell that a document is over.' },
+  'sign_enter(bytea)': { says: 'with its owner’s rights, for other functions #9af32b51', why: 'Finds a good signing link by its hash and holds its document, for the seven page functions alone.' },
   'sign_envelope_whole()': { says: 'with its owner’s rights, for a trigger #b6f718f0', why: 'As a document goes out: whole, email on, inside the day’s limits; tells the owner of an address its sender gave. A trigger.' },
   'sign_event(uuid,uuid,text,uuid,inet,text,text)': { says: 'with its owner’s rights, for other functions #9cefa35b', why: 'Writes what happened to a document out for signature, for the signing functions alone.' },
+  'sign_freeze(uuid)': { says: 'with its owner’s rights, for other functions #516d5381', why: 'Writes the record and the evidence as the last person signs, from the rows alone, for public_sign() alone.' },
+  'sign_link_take(bytea)': { says: 'with its owner’s rights, for axyon_worker #21b24ffb', why: 'The worker’s one way to make a signing link: only for a document drawn again and found the same, for whoever’s turn it is.' },
+  'sign_link_unsent(bytea)': { says: 'with its owner’s rights, for axyon_worker #4e4d9e9d', why: 'The worker ends a link whose email didn’t go.' },
+  'sign_links_follow()': { says: 'with its owner’s rights, for a trigger #fa009cf3', why: 'Whatever ends a document or a signer’s part ends their links. A trigger.' },
+  'sign_mail(uuid,text,uuid)': { says: 'with its owner’s rights, for axyon_app #985b29ee', why: 'What a signing email must say and to whom, for the outbox’s guard alone: refused outside a trigger, and one email for each link.' },
+  'sign_mail_changed()': { says: 'with its owner’s rights, for a trigger #84da4229', why: 'A company’s changed mail server switches off the signing links that are out. A trigger; the settings are the owner’s to change.' },
   'sign_mail_is_on()': { says: 'with its owner’s rights, for axyon_app #c34f0e75', why: 'Whether the company’s email is on, a yes or no, for someone who may send documents for signature. Reads.' },
+  'sign_read(uuid,text)': { says: 'with its owner’s rights, for axyon_app #20ab2f84', why: 'The record of a finished signing, or its evidence; asks for documents:view or documents:admin, and sight of the file, itself; a reading of the evidence is noted.' },
+  'sign_stop(uuid,text)': { says: 'with its owner’s rights, for other functions #6b8527f9', why: 'Switches a signer off for good and tells the sender, for the signing functions alone.' },
+  'sign_tell(uuid,text,boolean)': { says: 'with its owner’s rights, for other functions #498e72c1', why: 'Puts a notice about a document out for signature before its sender, and the owner where asked, for the signing functions alone.' },
+  'sign_tick()': { says: 'with its owner’s rights, for axyon_worker #5a5b831d', why: 'The worker ends documents whose time is up, and says once that a link couldn’t be sent.' },
   'sign_void(uuid,text)': { says: 'with its owner’s rights, for axyon_app #74e91109', why: 'Calls off a document out for signature; asks for its sender or documents:edit, and sight of the file, itself.' },
   'stamp_published_version()': { says: 'with its owner’s rights, for a trigger #b272d8a9', why: 'Writes who published an article’s version, and when: the person signed in (0049).' },
   'sync_employee_name()': { says: 'with its owner’s rights, for a trigger #abe9ad2c', why: 'Keeps the list of staff names that people who hand out equipment may see (0029).' },
