@@ -1,4 +1,3 @@
-import pg from 'pg';
 import { buildApp } from './app.js';
 import { pgDatabase } from './db.js';
 import { assertSettingsMatchDatabase } from './deployment.js';
@@ -11,14 +10,19 @@ import { ConfigError, describeTenancy, tenancyFromEnv, type Tenancy } from './te
 import { describeOnlinePayments, onlinePaymentsFromEnv } from './online-payments.js';
 import { registerStandardJobs } from './jobs.js';
 import { describeWorker, startWorker, workerFromEnv } from './worker.js';
-import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectionsFromEnv, describeDatabaseUrl, memoryWarnings, passwordThreadsFromEnv, schemaState, startupChecksApply, temporaryTableProblems } from './startup.js';
+import { loginOf } from './db-logins.js';
+import { openPools } from './db-pools.js';
+import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectionsFromEnv, describeDatabaseUrl, loginMemberProblems, memoryWarnings, passwordThreadsFromEnv, sameDatabaseProblems, schemaState, startupChecksApply, temporaryTableProblems } from './startup.js';
 
 /**
  * Production entry point.
- *   DATABASE_URL        Postgres connection. Use a login role created NOINHERIT and granted axyon_app,
- *                       axyon_auth, axyon_provisioner, axyon_public, axyon_worker and axyon_rules, so it holds no rights until the
- *                       API switches role. Never the role that owns the tables (that one is only for
- *                       MIGRATION_DATABASE_URL, given to the migrate job alone). See docs/DEPLOY.md.
+ *   DATABASE_URL        PostgreSQL, as axyon_api: the login for the requests of people signed in. And one address for each
+ *                       other kind of work, each with a login of its own that may take its own role and no other
+ *                       (db-logins.ts): AXYON_SYSTEM_DATABASE_URL, AXYON_AUTH_DATABASE_URL, AXYON_PUBLIC_DATABASE_URL,
+ *                       AXYON_WORKER_DATABASE_URL, AXYON_JOINING_DATABASE_URL. All of them are needed: none stands in
+ *                       for another. (Where the start-up checks don't run, DATABASE_URL alone will do.) Never the role
+ *                       that owns the tables: that one is only for MIGRATION_DATABASE_URL, given to the migrate job
+ *                       alone. See docs/DEPLOY.md.
  *   AXYON_SECRET_KEY    32 random bytes, base64 (openssl rand -base64 32). Keep it in the host's secret store.
  *   AXYON_PUBLIC_URL    The public https address people and payment providers reach Axyon on: payment
  *                       return pages and M-Pesa callbacks are built on it. The only place the host name
@@ -47,8 +51,9 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectio
  *                       Unset or "on": it runs them; with several API processes, the database lets one run a
  *                       job at a time. Anything else stops start-up (worker.ts).
  *   AXYON_DB_CONNECTIONS
- *                       Database connections to open at most, 2 to 50. Unset: 10. Anything else stops start-up.
- *                       Each one can hold about 50 MB in PostgreSQL (docs/DEPLOY.md, "Memory").
+ *                       Database connections to open at most, all logins together, 13 to 50. Unset: 15. Anything else
+ *                       stops start-up. Ten are shared out between the other logins and people get the rest, each of
+ *                       about 50 MB in PostgreSQL (docs/DEPLOY.md, "Memory").
  *   AXYON_PASSWORD_THREADS
  *                       Password checks that run at once, 1 to 8. Unset: 2. Anything else stops start-up. Each takes
  *                       128 MB while it runs; four times as many may be running or waiting (security/throttle.ts).
@@ -111,27 +116,39 @@ if (checked) {
 const trust = process.env.AXYON_TRUST_PROXY;
 // Read before the database is touched: a missing or malformed key stops the server here.
 const box = SecretBox.fromBase64(process.env.AXYON_SECRET_KEY);
-// A connection that can't be had in ten seconds is an error to report, never a request that hangs.
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: dbConnections, connectionTimeoutMillis: 10_000, application_name: 'axyon-api' });
-// An idle connection that drops (database restart) must not take the process down with it.
-pool.on('error', (err) => console.error('Database connection lost:', err.message));
-const db = pgDatabase(pool);
+const opened = openPools(process.env, dbConnections, { together: !checked, onError: (key, err) => console.error(`Database connection lost (${loginOf(key).login}):`, err.message) });
+const db = pgDatabase(opened.pools);
 
 const notes: string[] = [];
 if (checked) {
   const problems: string[] = [];
-  try {
-    problems.push(...(await databaseRoleProblems(pool)));
-    problems.push(...(await temporaryTableProblems(pool)));
-    const schema = await schemaState(db);
-    problems.push(...schema.problems);
-    notes.push(...schema.notes);
-    if (!problems.length) notes.push(`Start-up checks passed: ${describeDatabaseUrl(process.env.DATABASE_URL!)}, schema at ${schema.newest ?? '(none)'}.`);
-  } catch (err) {
-    problems.push(`Could not check ${describeDatabaseUrl(process.env.DATABASE_URL!)}: ${(err as Error).message}`);
+  const said = new Set<string>();
+  for (const { key, pool } of opened.each) {
+    const login = loginOf(key);
+    const url = process.env[login.url]!;
+    try {
+      // Each on its own connection. What is wrong with the whole schema is found by every one, and said once.
+      for (const p of [...(await databaseRoleProblems(pool, login)), ...(await temporaryTableProblems(pool, login.roles))]) said.add(p);
+    } catch (err) {
+      said.add(`Could not check ${describeDatabaseUrl(url)} (${login.url}): ${(err as Error).message}`);
+    }
+  }
+  problems.push(...said);
+  if (!problems.length) {
+    try {
+      const members = await loginMemberProblems(opened.pools.people);
+      problems.push(...members.problems, ...(await sameDatabaseProblems(opened.each.map((e) => ({ key: e.key, sql: e.pool })))));
+      notes.push(...members.notes);
+      const schema = await schemaState(db);
+      problems.push(...schema.problems);
+      notes.push(...schema.notes);
+      if (!problems.length) notes.push(`Start-up checks passed: ${describeDatabaseUrl(process.env.DATABASE_URL!)}, and ${opened.each.length - 1} more logins, each with its own role; schema at ${schema.newest ?? '(none)'}.`);
+    } catch (err) {
+      problems.push(`Could not check ${describeDatabaseUrl(process.env.DATABASE_URL!)}: ${(err as Error).message}`);
+    }
   }
   if (problems.length) {
-    await pool.end().catch(() => undefined);
+    await opened.end().catch(() => undefined);
     refuseToStart(problems);
   }
 }
@@ -143,7 +160,7 @@ try {
 } catch (err) {
   // Never print any other error itself: it could carry connection details.
   console.error(err instanceof ConfigError ? err.message : `The database could not be read, so nothing was started. Check DATABASE_URL and that the migrations are applied. ${err instanceof Error ? `(${err.name})` : ''}`);
-  await pool.end().catch(() => undefined);
+  await opened.end().catch(() => undefined);
   process.exit(1);
 }
 // The database made private while this API runs with open settings (a sign-up finds it out): stop,
@@ -157,7 +174,7 @@ const deps = defaultDeps(db, box, {
     if (stopping) return;
     stopping = true;
     app.log.error(message);
-    void app.close().then(() => pool.end()).catch(() => undefined).finally(() => process.exit(1));
+    void app.close().then(() => opened.end()).catch(() => undefined).finally(() => process.exit(1));
   },
   onlinePayments,
 });
@@ -199,6 +216,6 @@ const stopWorker = worker ? startWorker(deps, { info: (m) => app.log.info(m), er
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     stopWorker();
-    void app.close().then(() => pool.end()).then(() => process.exit(0));
+    void app.close().then(() => opened.end()).then(() => process.exit(0));
   });
 }

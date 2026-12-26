@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PASSWORD_THREADS } from '../src/security/password-pool.js';
-import { DEFAULT_DB_CONNECTIONS, MEMORY, memoryWarnings } from '../src/startup.js';
+import { DB_LOGINS, DEFAULT_DB_CONNECTIONS } from '../src/db-logins.js';
+import { connectionsMegabytes, dbConnectionsFromEnv, MEMORY, memoryWarnings } from '../src/startup.js';
 
 // The memory sums of docs/DEPLOY.md, "Memory", held to the files they describe, so that raising one
 // number without the others fails here and not on the server.
@@ -43,7 +44,7 @@ describe('the memory of the production containers', () => {
     // Disks held in memory are part of the sums (review of 2529817, L2).
     expect([inMemory('postgres'), inMemory('api'), inMemory('web'), inMemory('edge')]).toEqual([64, 16, 48, 16]);
     const parts = {
-      postgres: DEFAULT_DB_CONNECTIONS * MEMORY.dbConnection + MEMORY.postgresRest,
+      postgres: connectionsMegabytes(DEFAULT_DB_CONNECTIONS) + MEMORY.postgresRest,
       api: Number(setting('AXYON_API_HEAP_MB')) + DEFAULT_PASSWORD_THREADS * MEMORY.passwordThread + MEMORY.apiRest,
       web: Number(setting('AXYON_WEB_HEAP_MB')) + 130 + 45 + inMemory('web'),
       edge: 160 + inMemory('edge'),
@@ -61,7 +62,7 @@ describe('the memory of the production containers', () => {
 });
 
 describe('settings that must move together (review of 2529817, L3)', () => {
-  const asDeployed = { NODE_OPTIONS: '--max-old-space-size=384', AXYON_DB_CONNECTIONS: '10', AXYON_PASSWORD_THREADS: '2', AXYON_POSTGRES_MEMORY: '1024m' };
+  const asDeployed = { NODE_OPTIONS: '--max-old-space-size=384', AXYON_DB_CONNECTIONS: '15', AXYON_PASSWORD_THREADS: '2', AXYON_POSTGRES_MEMORY: '1024m' };
 
   it('says nothing about the defaults, or where there is no ceiling to pass', () => {
     expect(memoryWarnings(asDeployed, CEILINGS.api)).toEqual([]);
@@ -69,8 +70,16 @@ describe('settings that must move together (review of 2529817, L3)', () => {
     expect(memoryWarnings({}, CEILINGS.api)).toEqual([]);
   });
 
+  it('shares the connections out: the guide has the same table, and people are never left with fewer than three', () => {
+    for (const l of DB_LOGINS) expect(guide, l.login).toContain(`| \`${l.login}\` | ${l.connections} | ${l.megabytes} | ${l.connections * l.megabytes} |`);
+    expect(guide).toContain(`| **All** | **${DEFAULT_DB_CONNECTIONS}** | | **${connectionsMegabytes(DEFAULT_DB_CONNECTIONS)}** |`);
+    expect([dbConnectionsFromEnv({}), dbConnectionsFromEnv({ AXYON_DB_CONNECTIONS: '13' }), dbConnectionsFromEnv({ AXYON_DB_CONNECTIONS: '50' })]).toEqual([15, 13, 50]);
+    // The value every server had before (10) is refused, and the message says how to raise it.
+    for (const v of ['10', '12', '51', 'ten', '1.5']) expect(() => dbConnectionsFromEnv({ AXYON_DB_CONNECTIONS: v }), v).toThrow(/from 13 to 50 .*db-logins\.sh --make raises that line/);
+  });
+
   it('warns when more connections, threads or JavaScript memory are asked for than a ceiling carries', () => {
-    expect(memoryWarnings({ ...asDeployed, AXYON_DB_CONNECTIONS: '50' }, CEILINGS.api)).toEqual([expect.stringContaining('50 connections can need 2984')]);
+    expect(memoryWarnings({ ...asDeployed, AXYON_DB_CONNECTIONS: '50' }, CEILINGS.api)).toEqual([expect.stringContaining('50 connections can need 2744')]);
     expect(memoryWarnings({ ...asDeployed, AXYON_DB_CONNECTIONS: '50', AXYON_POSTGRES_MEMORY: '3g' }, CEILINGS.api)).toEqual([]);
     expect(memoryWarnings({ ...asDeployed, AXYON_PASSWORD_THREADS: '4' }, CEILINGS.api)).toEqual([expect.stringContaining('its settings can need 1125')]);
     expect(memoryWarnings({ ...asDeployed, NODE_OPTIONS: '--max-old-space-size=900' }, CEILINGS.api)).toHaveLength(1);

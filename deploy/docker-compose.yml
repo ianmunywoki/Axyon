@@ -61,7 +61,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
       POSTGRES_DB: axyon
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --data-checksums
-      # Read once, by postgres/bootstrap.sql, the first time the database is created.
+      # Read once, by postgres/bootstrap.sql, the first time the database is created. The API's logins get
+      # theirs from deploy/db-logins.sh --make, so their passwords are not kept here too. (axyon_api's is no
+      # longer read; its line stays, because a change to this list restarts the database.)
       AXYON_OWNER_DB_PASSWORD: ${AXYON_OWNER_DB_PASSWORD:?set AXYON_OWNER_DB_PASSWORD in deploy/.env}
       AXYON_API_DB_PASSWORD: ${AXYON_API_DB_PASSWORD:?set AXYON_API_DB_PASSWORD in deploy/.env}
     volumes:
@@ -118,7 +120,14 @@ services:
       target: api
     environment:
       NODE_ENV: production
+      # One database login for each kind of work, so that a fault in SQL stays with that kind (docs/DEPLOY.md,
+      # "Database roles"). This one is for the requests of people signed in.
       DATABASE_URL: postgres://axyon_api:${AXYON_API_DB_PASSWORD:?set AXYON_API_DB_PASSWORD in deploy/.env}@postgres:5432/axyon
+      AXYON_SYSTEM_DATABASE_URL: postgres://axyon_system_api:${AXYON_SYSTEM_DB_PASSWORD:?run deploy/gen-secrets.sh to make AXYON_SYSTEM_DB_PASSWORD in deploy/.env}@postgres:5432/axyon
+      AXYON_AUTH_DATABASE_URL: postgres://axyon_auth_api:${AXYON_AUTH_DB_PASSWORD:?run deploy/gen-secrets.sh to make AXYON_AUTH_DB_PASSWORD in deploy/.env}@postgres:5432/axyon
+      AXYON_PUBLIC_DATABASE_URL: postgres://axyon_public_api:${AXYON_PUBLIC_DB_PASSWORD:?run deploy/gen-secrets.sh to make AXYON_PUBLIC_DB_PASSWORD in deploy/.env}@postgres:5432/axyon
+      AXYON_WORKER_DATABASE_URL: postgres://axyon_worker_api:${AXYON_WORKER_DB_PASSWORD:?run deploy/gen-secrets.sh to make AXYON_WORKER_DB_PASSWORD in deploy/.env}@postgres:5432/axyon
+      AXYON_JOINING_DATABASE_URL: postgres://axyon_joining_api:${AXYON_JOINING_DB_PASSWORD:?run deploy/gen-secrets.sh to make AXYON_JOINING_DB_PASSWORD in deploy/.env}@postgres:5432/axyon
       AXYON_SECRET_KEY: ${AXYON_SECRET_KEY:?set AXYON_SECRET_KEY in deploy/.env}
       AXYON_PUBLIC_URL: https://${AXYON_DOMAIN:-axyon.radd.co.ke}
       AXYON_TRUST_PROXY: *web-address
@@ -133,9 +142,9 @@ services:
       # off, the public pay routes and both webhooks are not served and no provider keys can be saved.
       AXYON_ONLINE_PAYMENTS: ${AXYON_ONLINE_PAYMENTS:-off}
       AXYON_WORKER: ${AXYON_WORKER:-on}
-      # Database connections to open at most. Each can hold about 50 MB in postgres, so raise
-      # AXYON_POSTGRES_MEMORY with it.
-      AXYON_DB_CONNECTIONS: ${AXYON_DB_CONNECTIONS:-10}
+      # Database connections to open at most, all logins together: people get what the other logins leave (10).
+      # Each of theirs can hold about 50 MB in postgres, so raise AXYON_POSTGRES_MEMORY with it.
+      AXYON_DB_CONNECTIONS: ${AXYON_DB_CONNECTIONS:-15}
       # JavaScript's own share of the memory below. Node must stay under the ceiling, not find it.
       NODE_OPTIONS: --max-old-space-size=${AXYON_API_HEAP_MB:-384}
       # Password checks that run at once, each on a thread of its own and 140 MB while it lasts. Two is

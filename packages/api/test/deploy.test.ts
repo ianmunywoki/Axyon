@@ -19,8 +19,10 @@ import {
   type MigrationClient,
   type MigrationFile,
 } from '../src/migrator.js';
+import { DB_LOGINS, loginOf, type DbLogin } from '../src/db-logins.js';
 import { SecretBox } from '../src/security/crypto.js';
 import {
+  API_ROLES,
   checkEnvironment,
   clientAddressWatch,
   databaseRoleProblems,
@@ -45,7 +47,13 @@ import {
 const quiet = () => undefined;
 const asClient = (pg: PGlite): MigrationClient => ({ query: (t, p) => pg.query(t, p) as never, exec: (s) => pg.exec(s) });
 
-/** What deploy/postgres/bootstrap.sql does, in plain SQL (PGlite has no psql meta-commands). */
+/** Every login's address, as the compose file builds them. */
+const LOGIN_URLS = Object.fromEntries(DB_LOGINS.map((l) => [l.url, `postgres://${l.login}:0123456789abcdef@postgres:5432/axyon`]));
+
+/**
+ * The roles as bootstrap.sql makes them, in plain SQL (PGlite has no psql meta-commands), with one login that may take
+ * every role: a server from before separate logins, and one joined again (rejoin-logins.sql). PGlite has one connection.
+ */
 async function bootstrap(pg: PGlite): Promise<void> {
   await pg.exec(`
     create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
@@ -310,7 +318,7 @@ describe('two deploys at once', () => {
 describe('production settings', () => {
   const good = {
     NODE_ENV: 'production',
-    DATABASE_URL: 'postgres://axyon_api:0123456789abcdef@postgres:5432/axyon',
+    ...LOGIN_URLS,
     AXYON_SECRET_KEY: randomBytes(32).toString('base64'),
     AXYON_PUBLIC_URL: 'https://axyon.radd.co.ke',
     AXYON_TRUST_PROXY: '172.30.10.10',
@@ -393,7 +401,7 @@ describe('production settings', () => {
 
 describe('when the start-up checks run, and trusting forwarded addresses', () => {
   const good = {
-    DATABASE_URL: 'postgres://axyon_api:0123456789abcdef@postgres:5432/axyon',
+    ...LOGIN_URLS,
     AXYON_SECRET_KEY: randomBytes(32).toString('base64'),
     AXYON_PUBLIC_URL: 'https://axyon.radd.co.ke',
     AXYON_TRUST_PROXY: '172.30.10.10',
@@ -577,6 +585,9 @@ describe('client addresses in the deployed layout: edge → web (172.30.10.10) �
 });
 
 describe('the database role at start-up', () => {
+  // One login that may take every role: what the checks say of a login does not depend on how many roles are its own.
+  // The API's six logins, each with its own, are in db-logins.test.ts and db-logins.race.test.ts.
+  const ONE: DbLogin = { ...loginOf('people'), roles: API_ROLES };
   let pg: PGlite;
   const query = (p: PGlite) => ({ query: (t: string, params?: unknown[]) => p.query(t, params) as never });
 
@@ -589,7 +600,7 @@ describe('the database role at start-up', () => {
   });
 
   it('accepts the documented login role', async () => {
-    expect(await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg)))).toEqual([]);
+    expect(await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg), ONE))).toEqual([]);
   });
 
   it('refuses to start while the app’s roles may create temporary tables, and says how to take the right away', async () => {
@@ -605,38 +616,38 @@ describe('the database role at start-up', () => {
   });
 
   it('refuses a superuser with one clear sentence', async () => {
-    const problems = await databaseRoleProblems(query(pg));
+    const problems = await databaseRoleProblems(query(pg), ONE);
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatch(/postgres, a superuser/);
   });
 
   it('refuses the owner role and the group roles themselves', async () => {
-    expect((await as(pg, 'axyon_owner', () => databaseRoleProblems(query(pg)))).join('\n')).toMatch(/axyon_owner owns tables/);
-    expect((await as(pg, 'axyon_app', () => databaseRoleProblems(query(pg)))).join('\n')).toMatch(/connects as axyon_app itself/);
+    expect((await as(pg, 'axyon_owner', () => databaseRoleProblems(query(pg), ONE))).join('\n')).toMatch(/axyon_owner owns tables/);
+    expect((await as(pg, 'axyon_app', () => databaseRoleProblems(query(pg), ONE))).join('\n')).toMatch(/connects as axyon_app itself/);
   });
 
   it('refuses a login role that inherits the roles’ rights', async () => {
     await pg.exec('create role api_inherit login inherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_rules to api_inherit');
-    const problems = await as(pg, 'api_inherit', () => databaseRoleProblems(query(pg)));
+    const problems = await as(pg, 'api_inherit', () => databaseRoleProblems(query(pg), ONE));
     expect(problems).toHaveLength(6);
     expect(problems[0]).toMatch(/must be NOINHERIT/);
   });
 
   it('refuses BYPASSRLS, CREATEROLE and the like', async () => {
     await pg.exec('create role api_powers login noinherit bypassrls createrole; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_rules to api_powers');
-    const problems = await as(pg, 'api_powers', () => databaseRoleProblems(query(pg)));
+    const problems = await as(pg, 'api_powers', () => databaseRoleProblems(query(pg), ONE));
     expect(problems).toEqual([expect.stringMatching(/has BYPASSRLS, CREATEROLE\. It needs none: ALTER ROLE api_powers NOBYPASSRLS NOCREATEROLE;/)]);
   });
 
   it('refuses a login role that could switch to the owner or any other role', async () => {
     await pg.exec('create role api_reach login noinherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_rules, axyon_owner to api_reach');
-    const problems = await as(pg, 'api_reach', () => databaseRoleProblems(query(pg)));
+    const problems = await as(pg, 'api_reach', () => databaseRoleProblems(query(pg), ONE));
     expect(problems).toEqual(['api_reach can switch to role axyon_owner, which the API never needs: REVOKE axyon_owner FROM api_reach;']);
   });
 
   it('refuses a login role missing one of the five', async () => {
     await pg.exec('create role api_partial login noinherit; grant axyon_app to api_partial');
-    const problems = await as(pg, 'api_partial', () => databaseRoleProblems(query(pg)));
+    const problems = await as(pg, 'api_partial', () => databaseRoleProblems(query(pg), ONE));
     expect(problems).toEqual([
       'api_partial is not a member of axyon_auth: GRANT axyon_auth TO api_partial;',
       'api_partial is not a member of axyon_provisioner: GRANT axyon_provisioner TO api_partial;',
@@ -649,7 +660,7 @@ describe('the database role at start-up', () => {
   it('refuses when a group role has been given more than it should', async () => {
     await pg.exec('alter role axyon_public createdb; grant pg_read_all_data to axyon_app');
     try {
-      const problems = (await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg)))).join('\n');
+      const problems = (await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg), ONE))).join('\n');
       expect(problems).toMatch(/Role axyon_public has CREATEDB/);
       expect(problems).toMatch(/Role axyon_app is a member of pg_read_all_data/);
     } finally {
@@ -662,7 +673,7 @@ describe('the database role at start-up', () => {
     const db = (await pg.query<{ db: string }>('select current_database() as db')).rows[0]!.db;
     await pg.exec(`alter database "${db}" owner to api_dbo`);
     try {
-      expect(await as(pg, 'api_dbo', () => databaseRoleProblems(query(pg)))).toEqual([
+      expect(await as(pg, 'api_dbo', () => databaseRoleProblems(query(pg), ONE))).toEqual([
         'api_dbo owns the database. It must belong to an administrator: ALTER DATABASE <name> OWNER TO <administrator>;',
       ]);
     } finally {
@@ -673,7 +684,7 @@ describe('the database role at start-up', () => {
   it('refuses a login role that owns something', async () => {
     await pg.exec('create role api_owns login noinherit; grant axyon_app, axyon_auth, axyon_provisioner, axyon_public, axyon_worker, axyon_rules to api_owns; create table public.stray (x int); alter table public.stray owner to api_owns');
     try {
-      expect(await as(pg, 'api_owns', () => databaseRoleProblems(query(pg)))).toEqual([
+      expect(await as(pg, 'api_owns', () => databaseRoleProblems(query(pg), ONE))).toEqual([
         expect.stringMatching(/^api_owns owns tables\./),
         expect.stringMatching(/belong to 2 different roles \(api_owns: tables; axyon_owner: functions, tables, the schema\)/),
       ]);
@@ -682,11 +693,11 @@ describe('the database role at start-up', () => {
     }
   });
 
-  it('refuses one of the five roles being able to log in', async () => {
+  it('refuses one of the roles being able to log in', async () => {
     await pg.exec('alter role axyon_public login');
     try {
-      expect(await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg)))).toEqual([
-        'Role axyon_public can log in. Only axyon_api may, then switch to it: ALTER ROLE axyon_public NOLOGIN PASSWORD NULL;',
+      expect(await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg), ONE))).toEqual([
+        'Role axyon_public can log in. Only the API’s logins may, then take it: ALTER ROLE axyon_public NOLOGIN PASSWORD NULL;',
       ]);
     } finally {
       await pg.exec('alter role axyon_public nologin');
@@ -696,7 +707,7 @@ describe('the database role at start-up', () => {
   it('refuses anything in the schema owned by a superuser, or by more than one role', async () => {
     await pg.exec('create table public.made_by_hand (x int)'); // as postgres, as a hand-run psql -f would
     try {
-      const problems = (await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg)))).join('\n');
+      const problems = (await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg), ONE))).join('\n');
       expect(problems).toMatch(/postgres, a superuser, owns tables in the public schema: its SECURITY DEFINER functions would get round row-level security/);
       expect(problems).toMatch(/belong to 2 different roles/);
     } finally {
@@ -707,7 +718,7 @@ describe('the database role at start-up', () => {
   it('refuses rights given straight to the login role, and the right to create objects', async () => {
     await pg.exec('grant select on companies to axyon_api; grant create on schema public to axyon_app');
     try {
-      expect(await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg)))).toEqual([
+      expect(await as(pg, 'axyon_api', () => databaseRoleProblems(query(pg), ONE))).toEqual([
         'axyon_api has 1 right on tables or functions granted to it directly. It must hold none of its own: revoke them.',
         'axyon_app may create objects in the public schema: REVOKE CREATE ON SCHEMA public FROM axyon_app, PUBLIC;',
       ]);
