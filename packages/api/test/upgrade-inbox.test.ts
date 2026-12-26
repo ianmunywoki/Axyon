@@ -38,8 +38,10 @@ const newest = (pg: PGlite) => asOwner(pg, () => applyMigrations(asClient(pg), {
 async function before() {
   const pg = new PGlite();
   await pg.exec(`create role axyon_owner nosuperuser nocreatedb nocreaterole nobypassrls; create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin;
-                 create role axyon_public nologin; create role axyon_worker nologin; alter schema public owner to axyon_owner;`);
+                 create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; alter schema public owner to axyon_owner;`);
   await asOwner(pg, () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0053'), log: quiet }));
+  // Today's API asks when a membership ends (0065): lent, and taken back before the upgrade.
+  await pg.exec(`alter table memberships add column expires_at timestamptz, add column is_agent boolean not null default false`);
   const clock = { ms: Date.parse('2026-12-10T08:00:00Z') };
   const deps = defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { now: () => new Date(clock.ms), passwordParams: { N: 2 ** 10, r: 8, p: 1 } });
   const app = buildApp(deps);
@@ -52,6 +54,7 @@ async function before() {
                  create table invoice_trips (invoice_id uuid, line_no integer, trip_id uuid, km numeric, amount_minor bigint, released_at timestamptz); grant select on invoice_trips to axyon_app`);
   const inv = (await o.c.post(`${o.base}/invoices`, { clientId, issueDate: '2026-12-01', termsDays: 14, lines: [{ description: 'Support', quantity: 1, rate: 100_000, vat: 'standard', account: '4010' }] })).body;
   await pg.exec(`alter table journal_lines drop column fx_currency, drop column fx_amount_minor; alter table journal_entries drop column fx_value_reason; drop table invoice_trips`);
+  await pg.exec(`alter table memberships drop column expires_at, drop column is_agent`);
   // A payment typed by hand under the old rules, holding the code one of the held ones came with.
   const mpesa = (await pg.query<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'mpesa'`, [o.companyId])).rows[0]!.id;
   const hand = randomUUID();

@@ -241,7 +241,7 @@ describe('sample data (npm run dev:seed)', () => {
     const { pg, owner, deps } = await database();
     const first = await seedSample(pg, deps);
     expect(first.kind).toBe('created');
-    expect(first.added).toHaveLength(21);
+    expect(first.added).toHaveLength(22);
     expect(first.added).toContain('two notices on Home');
     // Two or three people at each of the twelve clients: one main contact, whose details are the client's, and what each gets.
     const people = await one<{ n: number; mains: number; same: boolean }>(pg,
@@ -288,6 +288,8 @@ describe('sample data (npm run dev:seed)', () => {
     expect([await n(pg, `${docs} and in_library`, companyId), await n(pg, `${docs} and version_no > 1`, companyId), await n(pg, `${docs} and client_id is not null`, companyId)]).toEqual([11, 3, 5]);
     expect(await n(pg, `${docs} and invoice_id is not null and retention_kind = 'tax_record' and retention_until > current_date + 2500`, companyId)).toBe(2);
     expect(await n(pg, `${docs} and retention_kind = 'contract' and retention_until is null`, companyId)).toBe(1);
+    // Axyon's four starting templates, and one proposal made from a quote and filed on it.
+    expect([await n(pg, `from doc_templates where company_id = $1`, companyId), await n(pg, `from generated_documents g join attachments a on a.id = g.attachment_id where g.company_id = $1 and a.quote_id = g.quote_id and not g.unreviewed`, companyId)]).toEqual([4, 1]);
 
     const before = await everything(pg, companyId);
     const second = await seedSample(pg, deps);
@@ -325,7 +327,7 @@ describe('sample data (npm run dev:seed)', () => {
 
     const first = await seedSample(pg, deps, { company: 'RADD ltd' });
     expect(first.kind).toBe('topped-up');
-    expect(first.added).toHaveLength(18);
+    expect(first.added).toHaveLength(19);
     expect(first.added.at(-4)).toMatch(/recent invoices/);
     // RADD is a services firm: no goods unless the seed is told to (expectModules checks there are none).
     expect(first.added.some((a) => a.startsWith('goods'))).toBe(false);
@@ -441,7 +443,7 @@ describe('sample data (npm run dev:seed)', () => {
     const { pg, owner, deps } = await database(false);
     const first = await seedSample(pg, deps, { goods: true });
     expect(first.kind).toBe('created');
-    expect(first.added).toHaveLength(22);
+    expect(first.added).toHaveLength(23);
     const companyId = (await pg.query<{ id: string }>(`select id from companies where legal_name = $1`, [SAMPLE_NAME])).rows[0]!.id;
     // No provider keys were saved, and money in still has its accounts and its payments.
     expect(await n(pg, `from payment_settings where company_id = $1`, companyId)).toBe(0);

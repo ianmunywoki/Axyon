@@ -74,7 +74,7 @@ export async function makeKit(startMs: number, overrides: Partial<Deps> = {}, op
   const pg = new PGlite();
   if (opts.ordinaryOwner) {
     await pg.exec(`create role axyon_owner nosuperuser nocreatedb nocreaterole nobypassrls; create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin;
-                   create role axyon_public nologin; create role axyon_worker nologin; alter schema public owner to axyon_owner; set role axyon_owner;`);
+                   create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; alter schema public owner to axyon_owner; set role axyon_owner;`);
   }
   for (const m of migrations()) await pg.exec(m.sql);
   await pg.exec('reset role');

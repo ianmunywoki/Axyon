@@ -1,6 +1,6 @@
 'use client';
 
-import { CircleCheck, CircleX, Copy, Printer, Repeat, Send, Stamp } from 'lucide-react';
+import { CircleCheck, CircleX, Copy, LayoutTemplate, Printer, Repeat, Send, Stamp } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
@@ -108,6 +108,7 @@ function Quote() {
               <button className={`btn ${q.status === 'open' ? 'btn-primary' : ''}`} onClick={() => setSharing(true)}><Send size={16} aria-hidden /> Send to client</button>
             )}
             <Link className="btn" href={`${base}/quotes/${q.id}/print`} target="_blank" rel="noopener"><Printer size={16} aria-hidden /> PDF or print</Link>
+            {can('documents:create') && <Link className="btn btn-ghost" href={`${base}/documents/new?quote=${q.id}`}><LayoutTemplate size={16} aria-hidden /> Make a document</Link>}
             {can('invoices:create') && (
               <Link className="btn btn-ghost" href={`${base}/quotes/new?from=${q.id}&fromQuote=1`}><Copy size={16} aria-hidden /> Duplicate</Link>
             )}
