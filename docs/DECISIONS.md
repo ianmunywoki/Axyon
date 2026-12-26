@@ -3882,7 +3882,7 @@ The first of five parts of matching (the plan's G2-12 and G2-13, as the review s
 - **What is matched stays.** An entry under a match isn't reversed, and a payment under one is neither reversed, made smaller, nor said never to have come. End the match first. An undo still works: the payment waits again, with its line.
 - **Money is not recorded twice.** A payment from a statement is neither confirmed nor parked while the same account holds the same amount within 7 days, unmatched: an entry of its own, a payment typed, pasted or reported by a provider, or a Paystack payout on its way. It passes once somebody who sees the statement has said it is other money, and that is kept with their name.
 - **Nor the other way round.** A payment typed for the same account and amount, within 7 days of one from a statement that waits or stands, is asked about: "Your statement already shows KES 2,320 on 7 Dec". It is recorded once whoever types it says it is a different payment, which is kept with their name (`arrivals.another_payment`).
-- **No payment from before the opening balances**, whoever asks: they hold it already.
+- **No payment from before the opening balances**, whoever asks: they hold it already. When the balances are brought in after a statement, its older payments that still wait can only be taken off the list ("It came before your opening balances"). Money already parked is in the books, and is identified as before.
 - **A payment from a statement holds no reference but its line's own**, so nobody can plant another payment's M-Pesa code on it.
 
 ### Decided while building
@@ -3907,11 +3907,13 @@ Whole copies, each held to its original by a test that counts the lines that cha
 
 ### Tests
 
-New: `matches.test.ts` (17), `matches-guards.test.ts` (29, by plain SQL as the app's role), `matches-privacy.test.ts` (3), `matches.race.test.ts` (5, on PostgreSQL 17), `upgrade-matches.test.ts` (2), the web's `matching.test.ts` (4). Each of 30 refusals was taken out once. The tests noticed 23 at the first go, and the other five after tests were added for them. The rules added after the review were taken out as well, and noticed. Two are second locks behind others that refuse first: a line that no statement shows any more, and a payment that keeps its line as it is set aside.
+New: `matches.test.ts` (18), `matches-guards.test.ts` (29, by plain SQL as the app's role), `matches-privacy.test.ts` (3), `matches.race.test.ts` (5, on PostgreSQL 17), `upgrade-matches.test.ts` (2), the web's `matching.test.ts` (4). Each of 30 refusals was taken out once. The tests noticed 23 at the first go, and the other five after tests were added for them. The rules added after the review were taken out as well, and noticed. Two are second locks behind others that refuse first: a line that no statement shows any more, and a payment that keeps its line as it is set aside.
 
 ### Review and fixes
 
 The independent review of `db4ff5f` (25 Dec 2026) found nothing Critical or High, three Medium and eight Low. All three Medium are closed, each with the review's proof as a test: M1 (a line from before the opening balances became a payment by SQL), M2 (the same money confirmed from a statement, then typed, stood twice) and M3 (any reference could be planted on a statement's payment). Of the Lows, L1, L2, L3, L5 and L8 are fixed, and L4, L6 and L7 are written down above.
+
+The check of the fixes, at `1782774`, found two new Lows, both fixed: N1 (opening balances brought in after a statement did not stop its older payments) and N2 (the count of people who could approve ignored a membership's end).
 
 ### For Ian to confirm
 

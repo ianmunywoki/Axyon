@@ -251,7 +251,7 @@ describe('a membership that ends', () => {
   it('is looked at by every reader in these lists, and by none in those: part TB-3 settles the rest first', async () => {
     const fns = await q<{ name: string; src: string }>(`select proname as name, prosrc as src from pg_proc where pronamespace = 'public'::regnamespace and proname !~ '_00(12|21)$|inside$|^end_it$|^bring_agent$|^a_person$'`);
     const readers = fns.filter((f) => /\bmemberships\b/.test(f.src.replace(/--.*$/gm, '')));
-    expect(readers.filter((f) => /expires_at/.test(f.src) && !/invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual(['app_can', 'app_is_brand_keeper', 'app_is_company_owner', 'app_is_member', 'member_can']);
+    expect(readers.filter((f) => /expires_at/.test(f.src) && !/invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual(['app_can', 'app_is_brand_keeper', 'app_is_company_owner', 'app_is_member', 'app_other_money_in_approvers', 'member_can']);
     expect(readers.filter((f) => !/expires_at/.test(f.src) || /invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual([
       'app_other_limit_cosigners', 'app_other_order_approvers', 'app_other_payout_approvers', 'assert_roles_owner', 'desk_rating_mail', 'desk_ratings_due', 'desk_tell', 'file_to_erase', 'fx_other_journal_approvers',
       'guard_audit_line', 'guard_invitation', 'guard_membership', 'guard_notice', 'guard_request_time', 'guard_ticket', 'tell_owner']);

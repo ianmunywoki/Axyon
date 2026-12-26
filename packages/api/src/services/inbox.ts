@@ -274,6 +274,7 @@ export async function listToConfirm(sql: Sql, deps: Deps, actor: Actor) {
   const open = seesInvoices ? await openInvoices(sql, [...new Set(rows.flatMap((r) => (r.payer_id ? [r.payer_id] : [])))]) : [];
   const suggestions = seesInvoices ? suggest(rows, open) : new Map<string, ReturnType<typeof brief>>();
   const held = await heldWithout(sql);
+  const opened = rows.some((r) => r.origin === 'statement') ? await openingDate(sql) : null;
   return {
     canConfirm,
     canSetAside: canConfirm && actor.can('banking', 'edit'),
@@ -288,6 +289,8 @@ export async function listToConfirm(sql: Sql, deps: Deps, actor: Actor) {
         actions: actionsFor(r),
         /** The bank's or the provider's word alone: it can be the company's own money too. */
         open: r.open_money,
+        /** On a statement, from before the opening balances, which hold it: it is only set aside. */
+        beforeOpening: r.origin === 'statement' && opened !== null && r.arrived_on < opened,
         /** One reference, two amounts: the owner may say which stands. */
         ownerSays: actor.isOwner && actionsFor(r).includes('owner') && (r.clash_state === 'confirmed' || r.clash_state === 'to_confirm'),
         couldBe,
@@ -563,6 +566,11 @@ async function waitsForSecond(sql: Sql, actor: Actor, a: ArrivalRow, open: OpenW
  */
 export async function assertNotInBooks(sql: Sql, a: ArrivalRow): Promise<void> {
   if (a.origin !== 'statement') return;
+  // Parked money is in the books by now, and can still be identified.
+  const opened = a.state === 'parked' ? null : await openingDate(sql);
+  if (opened && a.arrived_on < opened) {
+    throw new ApiError(409, 'BEFORE_OPENING', `Your opening balances are of ${day(opened)}, and this money came on ${day(a.arrived_on)}, so they hold it already. Set it aside as in the opening balances. Nothing was recorded.`);
+  }
   const { rows } = await sql.query<{ on_day: string; kind: string }>(
     `select t.on_day::text as on_day, t.kind from statement_twins($1::uuid, $2::date, $3::bigint, $4::uuid) t
       where not exists (select 1 from statement_match_moves m where m.arrival_id = $4::uuid and m.live and m.cleared) order by abs(t.on_day - $2::date), t.on_day limit 1`, [a.account_id, a.arrived_on, a.amount, a.id]);

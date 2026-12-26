@@ -33,7 +33,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app arrival_refs':
     'INSERT arrival_refs_guard [banking:edit, oneself, payments:create, payments:edit, statements:view] · UPDATE (released_at released_by) arrival_refs_guard [banking:edit, oneself, payments:create, payments:edit, statements:view] · ROWS HELD #3a5bdb4e',
   'axyon_app arrivals':
-    'INSERT arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit, statements:view] · UPDATE (amount_minor state client_id confirmed_by confirmed_at approved_by set_aside_reason duplicate_of reversed_by reversed_at updated_at clash_arrival_id confirm_key confirm_digest set_aside_by set_aside_at another_payment) arrivals_by [banking:edit, oneself, payments:approve, payments:create, payments:edit] + arrivals_confirmed_whole [oneself, payments:approve, payments:create, payments:view, statements:view] + arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit, statements:view] + arrivals_moved_by_decision [oneself] · ROWS HELD #886c324a',
+    'INSERT arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit, statements:view] · UPDATE (amount_minor state client_id confirmed_by confirmed_at approved_by set_aside_reason duplicate_of reversed_by reversed_at updated_at clash_arrival_id confirm_key confirm_digest set_aside_by set_aside_at another_payment) arrivals_by [banking:edit, oneself, payments:approve, payments:create, payments:edit] + arrivals_confirmed_whole [oneself, payments:approve, payments:create, payments:view, statements:view] + arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit, statements:view] + arrivals_moved_by_decision [oneself] · ROWS HELD #5c60d94b',
   'axyon_app asset_categories':
     'INSERT asset_categories_add [assets:edit, oneself] · UPDATE (name method life_months rate_bp asset_account accum_account expense_account tax_class archived_at updated_at) asset_categories_change [assets:edit] · ROWS HELD #66f0ddbc',
   'axyon_app asset_custody':
@@ -402,7 +402,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'app_is_own_employee(uuid)': { says: 'asked by the guards #b0a7d6a7', why: 'An employee’s record is the person’s own, by their linked account (0016).' },
   'app_journal_limit()': { says: 'asked by the guards #90de1939', why: 'The amount above which a journal waits for a second person (0029a).' },
   'app_other_limit_cosigners()': { says: 'asked by the guards #ea20a4e4', why: 'How many others could co-sign a limit (0024).' },
-  'app_other_money_in_approvers()': { says: 'asked by the guards #2b023dd2', why: 'How many others could approve money in (0068).' },
+  'app_other_money_in_approvers()': { says: 'asked by the guards #ff813e01', why: 'How many others could approve money in (0068).' },
   'app_other_order_approvers()': { says: 'asked by the guards #a9d65d1e', why: 'How many others could approve an order (0028).' },
   'app_other_payout_approvers()': { says: 'asked by the guards #ed5f39b1', why: 'How many others could approve a payout recorded by hand (0046).' },
   'app_petty_cash_limit()': { says: 'asked by the guards #4e2cc846', why: 'The amount above which a voucher waits for a second person (0029a).' },

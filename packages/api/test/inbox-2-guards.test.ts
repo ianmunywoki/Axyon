@@ -322,6 +322,13 @@ describe('other money in, by SQL', () => {
     const alone = await go(co.userId, mine, 720_003);
     await kit.pg.query(others, [co.companyId, 'active', co.userId]);
     expect(alone).toBeNull();
+    // Somebody whose membership has ended could not approve either (0065).
+    const count = () => asApp(kit, co.companyId, co.userId, async (q) => (await q(`select app_other_money_in_approvers() as n`)).rows[0]!.n);
+    const [all, ends] = [await count(), `update memberships set expires_at = $2 where company_id = $1 and user_id = $3`];
+    await kit.pg.query(ends, [co.companyId, '2026-01-01T00:00:00Z', approver.id]);
+    const without = await count();
+    await kit.pg.query(ends, [co.companyId, null, approver.id]);
+    expect([Number(all) - Number(without), await count()]).toEqual([1, all]);
   });
 
   it('at the journal limit it is for two, by SQL too; and an agent decides nothing', async () => {
@@ -593,6 +600,8 @@ describe('a rule for each forgery, by SQL', () => {
     await kit.pg.query(`insert into import_batches (id, company_id, kind, file_sha256, row_count, added, skipped, opening_date, journal_entry_id, created_by) values ($1, $2, 'opening_balances', decode(repeat('00', 32), 'hex'), 1, 1, 0, '2026-11-30', $1, $3)`, [randomUUID(), co.companyId, co.userId]);
     await kit.pg.exec(`set session_replication_role = origin`);
     for (const reason of ['a_gift', null]) expect((await aside(reason, free))?.code, String(reason)).toMatch(/P0027|23514/);
+    // Nor is one that waits put in the books by SQL: the balances hold it.
+    expect(await as(co.userId, async (q) => { await ask(q, co.userId, free, 7_000); await into(q, free); await post(q, free, 'other', '4590', 7_000, co.userId); })).toMatchObject({ code: 'P0027', message: expect.stringContaining('the opening balances hold that money') });
     expect(await aside('before_opening_date', free)).toBeNull();
     // What is set aside is opened again first; it never goes straight into the books.
     expect(await as(co.userId, async (q) => { await into(q, free, 'parked'); })).toMatchObject({ code: 'P0027', message: expect.stringContaining('that change of state is not open') });

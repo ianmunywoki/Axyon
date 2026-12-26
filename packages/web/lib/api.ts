@@ -183,7 +183,7 @@ export interface ToConfirm {
   count: number;
   amount: number;
   truncated: boolean;
-  items: (WaitingPayment & { actions: InboxAction[]; /** No client's payment link behind it. */ open: boolean; /** Two amounts with one reference: this person, the owner, may say which stands. */ ownerSays: boolean; couldBe: { arrivalId: string; date: string; receipt: { id: string; number: string | null } | null }[] })[];
+  items: (WaitingPayment & { actions: InboxAction[]; /** No client's payment link behind it. */ open: boolean; /** The opening balances hold it already: it is only set aside. */ beforeOpening: boolean; /** Two amounts with one reference: this person, the owner, may say which stands. */ ownerSays: boolean; couldBe: { arrivalId: string; date: string; receipt: { id: string; number: string | null } | null }[] })[];
   /** Held with no amount in shillings, or before Axyon could give it a place. */
   held: { attemptId: string; provider: 'mpesa' | 'paystack'; reference: string; asked: number; currency: string | null; at: string; reasons: ('test_payment' | 'provider_says_not_paid')[]; invoice: { id: string; number: string }; client: string }[];
   /** Set aside as never paid, and confirmed by the provider since. */

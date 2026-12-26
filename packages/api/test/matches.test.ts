@@ -363,6 +363,33 @@ describe('money in that the books don’t hold', () => {
     expect((await other.c.get(`${other.base}/money-accounts/${bank}/matching`)).body.open).toMatchObject([{ id: early, held: 'opening' }]);
     expect((await other.c.post(`${other.base}/statement-lines/${early}/none-of-these`)).body.error.code).toBe('BEFORE_OPENING');
   });
+
+  it('is not confirmed once opening balances brought in later hold it: it is set aside, and only parked money goes on', async () => {
+    const late = await company(kit, 'boss@late.co.ke', 'Late Opening Ltd');
+    const bank = (await one<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'bank'`, [late.companyId])).id;
+    const lines: string[] = [];
+    for (const [amount, on] of [[5_100, '2026-11-20'], [5_200, '2026-11-21'], [5_300, '2026-11-30']] as const) lines.push((await lineOn(kit, late.companyId, bank, amount, on)).line);
+    expect(await lookOver(kit.deps, late.companyId, bank)).toBe(3);
+    const [waiting, parked, after] = [(await waits(lines[0]!))!, (await waits(lines[1]!))!, (await waits(lines[2]!))!];
+    expect((await confirm(late.c, late.base, parked, { outcome: 'park' })).done.status).toBe(201);
+    const batch = randomUUID();
+    await kit.pg.query(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by) select $1, $2, max(seq) + 1, '2026-11-30', 'Opening', 'opening', 'x', $3 from journal_entries where company_id = $2`, [batch, late.companyId, late.userId]);
+    await kit.pg.query(`insert into import_batches (id, company_id, kind, file_sha256, row_count, added, skipped, opening_date, journal_entry_id, created_by) values ($1, $2, 'opening_balances', decode(repeat('00', 32), 'hex'), 1, 1, 0, '2026-11-30', $1, $3)`, [batch, late.companyId, late.userId]);
+    const inv = (await late.c.post(`${late.base}/invoices`, { clientId: late.clientId, issueDate: '2026-11-01', termsDays: 14, lines: [{ description: 'Support', quantity: 1, rate: 100_000, vat: 'standard', account: '4010' }] })).body as { id: string };
+    for (const body of [{ outcome: 'invoices', invoiceIds: [inv.id] }, { outcome: 'park' }]) {
+      const no = (await confirm(late.c, late.base, waiting, body)).plan;
+      expect([no.status, no.body.error.code]).toEqual([409, 'BEFORE_OPENING']);
+      expect(no.body.error.message).toContain('Your opening balances are of 30 Nov 2026, and this money came on 20 Nov 2026');
+    }
+    const items = (await late.c.get(`${late.base}/arrivals/to-confirm`)).body.items as { id: string; beforeOpening: boolean }[];
+    expect(Object.fromEntries(items.map((i) => [i.id, i.beforeOpening]))).toEqual({ [waiting]: true, [after]: false });
+    // What was parked is in the books already, and is still said to be what it was.
+    expect((await confirm(late.c, late.base, parked, { outcome: 'other', reason: 'interest', words: 'Interest for November' })).done.status).toBe(201);
+    expect((await confirm(late.c, late.base, after, { outcome: 'invoices', invoiceIds: [inv.id] })).done.status).toBe(201);
+    expect((await late.c.post(`${late.base}/arrivals/${waiting}/set-aside`, { reason: 'before_opening_date' })).status).toBe(200);
+    expect(await arrival(waiting)).toEqual({ state: 'set_aside', set_aside_reason: 'before_opening_date' });
+    expect((await one<{ e: boolean }>(`select statement_line_explained($1) as e`, [lines[0]])).e).toBe(true);
+  });
 });
 
 describe('withdrawing a statement', () => {
