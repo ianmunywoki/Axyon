@@ -4196,3 +4196,18 @@ The fix check at `4018f35` cleared it for merge, with four new Lows. All are clo
 - The memory watch needs Node 22.16 or later (the container runs 26); without it, only the heap, the size and the time are limited.
 - A WebP logo doesn't print on a PDF (the name does). Bold or linked words inside a paragraph. Other scripts.
 - By plain SQL as the app's role, a person could store words that differ from their PDF. They could upload any PDF anyway; DOC-3's check above closes it for signing.
+
+---
+
+## 2026-12-26 · Online payments stay off
+
+The security reading of the plan for G2-03 (Paystack live) found that DEPLOY's "Payments go-live" was out of date and read as a list to work through. **It is withdrawn.** `AXYON_ONLINE_PAYMENTS` stays `off` everywhere until G2-03 is built, reviewed and signed by Ian.
+
+Nothing is wrong while it is off: the pay addresses and both webhooks answer 404, no provider key can be saved, and no provider is asked anything. Switched on with today's code:
+
+- a payment made with test keys posts a real receipt;
+- the owner's session alone is enough to replace the keys, so whoever has it could take every client's money;
+- a payment at Paystack that Axyon didn't start is kept as a message and shown to nobody;
+- nobody ever decides to go live: a live key is enough.
+
+G2-03 closes these and brings the new list. Documents only: no code changed here.

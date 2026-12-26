@@ -873,18 +873,7 @@ Keep a record: what happened, when, what was done, by whom.
 
 ## Payments go-live
 
-Online payments (Paystack, M-Pesa) need, before real money goes through:
-
-- [ ] **A public https address.** Paystack's webhooks and Safaricom's M-Pesa callbacks must reach `https://axyon.radd.co.ke`. `AXYON_PUBLIC_URL` is set from `AXYON_DOMAIN` in the compose file; the API refuses anything but a bare `https://` address.
-- [ ] **`AXYON_ONLINE_PAYMENTS=on` in `deploy/.env`**, and the API restarted. Until then (and at Gate 1) it is `off`: the start-up log reads "Online payments: off", and `curl -s -o /dev/null -w '%{http_code}' -X POST https://axyon.radd.co.ke/v1/webhooks/paystack/x` answers 404.
-- [ ] **`AXYON_PAYMENTS_DEMO` unset.** It isn't in the compose file, and the API refuses to start if it is set.
-- [ ] **The edge overwrites `X-Forwarded-For` with the real address**, over IPv4 and IPv6 (step 11), and `AXYON_TRUST_PROXY` is the web server's address (it is, in the compose file).
-- [ ] **The API can reach out** to `api.paystack.co` and `api.safaricom.co.ke` over https (the `outbound` network). Check: `dc exec api node -e "fetch('https://api.paystack.co').then(r=>console.log(r.status))"`.
-- [ ] **Keys entered by the owner only**, in Settings › Online payments: Paystack secret key and webhook signing secret; Daraja consumer key and secret, shortcode and passkey. Keys are sealed with `AXYON_SECRET_KEY` and never shown again.
-- [ ] **Paystack webhook** set to the address shown on that page (`https://axyon.radd.co.ke/v1/webhooks/paystack/…`).
-- [ ] **Sandbox first**, then one small live payment of each kind (card and M-Pesa) end to end: paid, posted to the ledger, receipt shown, and nothing posted twice when the provider retries.
-- [ ] **Both parts of the payments inbox are in: migrations 0053 (G2-05) and 0060 (G2-06).** With the first alone, some things a person decides can't be undone: a typed overpayment kept as credit; a payment M-Pesa never confirmed, once a person confirms it; and something set aside by mistake, or confirmed by its provider afterwards. A payment whose code is on another provider payment of another amount also has no way out until G2-06.
-- [ ] **Decide about payments still open after an hour.** There is no scheduled sweep yet: today they are re-checked when the client returns or the provider retries (`docs/DECISIONS.md`).
+**Do not switch on. Online payments are not safe until G2-03 is built, reviewed and signed** (`docs/DECISIONS.md`, "Online payments stay off"). `AXYON_ONLINE_PAYMENTS` stays `off`. The list that used to stand here is withdrawn; a new one, for Ian to sign, comes with G2-03.
 
 ---
 
@@ -933,8 +922,8 @@ Tick each item, with the date and who checked it.
 - [ ] Restore drill done on a separate machine: signature verified, restored as `axyon_restore`, schema matched the manifest, ledger balanced; written in the drill log.
 - [ ] Tax adviser asked about VAT Act s.43 (records in Kenya) and how long backups must be kept.
 
-**Payments** (if going live with online payments)
-- [ ] Every item in [Payments go-live](#payments-go-live).
+**Payments**
+- [ ] Online payments are off, and stay off: [Payments go-live](#payments-go-live).
 
 **US dollars** (if the company's owner will switch them on, Settings › Currencies)
 - [ ] No dollars are held in the books over a month's end that is reported on, until month-end restating (part FX-4) is in: until then a dollar account is shown at the shillings it was recorded at.
@@ -963,7 +952,7 @@ Tick each item, with the date and who checked it.
 | `POSTGRES_PASSWORD`, `AXYON_OWNER_DB_PASSWORD`, `AXYON_API_DB_PASSWORD` | `.env` | Made by `gen-secrets.sh`; changed by `rotate-db-password.sh`. |
 | `AXYON_SECRET_KEY` | `.env` | Made by `gen-secrets.sh`. Irreplaceable: keep offline too. |
 | `AXYON_DEPLOYMENT` | `.env` | `private`: this stack is a private deployment. The API does not start without it. |
-| `AXYON_ONLINE_PAYMENTS` | `.env` | `off` (the default, and Gate 1's setting): clients pay by the details on their invoice and payments are recorded in Money in; the public pay routes and both webhooks are not served, and no provider keys can be saved. `on` only for the online-payments phase. Anything else stops the API. |
+| `AXYON_ONLINE_PAYMENTS` | `.env` | `off` (the default, and Gate 1's setting): clients pay by the details on their invoice and payments are recorded in Money in; the public pay routes and both webhooks are not served, and no provider keys can be saved. **Leave it `off`: do not switch on** ([Payments go-live](#payments-go-live)). Anything but `on`, `off` or unset stops the API. |
 | `AXYON_WORKER` | `.env` (optional) | Unset or `on`: this API process runs the background worker, which makes repeating invoice drafts on their dates, re-checks open online payments every 5 minutes (it asks no provider anything while `AXYON_ONLINE_PAYMENTS` is off), sends invoices and credit notes to eTIMS every minute for companies that have turned it on, watches the help desk's targets every 5 minutes, and notes when a month of depreciation is ready (it never posts one). `off`: it runs no background jobs, so run at least one API process with it on; while it is off everywhere, documents reach eTIMS only when someone presses Send now, and nobody is told that a help desk target is near or missed. With several API processes the database lets one run a job at a time, so leaving it on everywhere is safe. |
 | `AXYON_DB_CONNECTIONS` | `.env` (optional) | Database connections the API opens at most, 2 to 50. Unset: 10. Anything else stops the API. See [Memory](#memory). |
 | `AXYON_PASSWORD_THREADS` | `.env` (optional) | Password checks that run at once, 1 to 8, 140 MB each. Unset: 2. Anything else stops the API. See [Memory](#memory). |
