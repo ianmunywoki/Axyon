@@ -527,6 +527,39 @@ export async function regenerateRecoveryCodes(deps: Deps, session: Session, code
   return result;
 }
 
+/** What an authenticator code can be given for, one change at a time (0081). */
+export type StepUpPurpose = 'payment_keys' | 'payout_account' | 'go_live' | 'open_to_clients';
+
+/**
+ * A current authenticator code, for one change. Answers the id of the row that says so; the change then spends
+ * it in its own transaction, and the database compares the person, the company, this session, the purpose and
+ * what is changed. A recovery code never does. Nor does any code for a day after a new authenticator was set up
+ * or a recovery code was used: both are how somebody with only the password would come by one.
+ */
+export async function giveStepUp(deps: Deps, session: Session, what: { companyId: string; purpose: StepUpPurpose; digest: Buffer }, code: unknown, meta: RequestMeta): Promise<string> {
+  const id = await deps.db.run('axyon_auth', {}, async (sql) => {
+    const cred = await lockSecondStep(sql, session);
+    if (!cred?.totp_enabled) throw conflict('MFA_NOT_STARTED', 'Set up your authenticator app first');
+    assertNotLocked(cred.locked_until, deps);
+    const { rows: weak } = await sql.query<{ weak: boolean }>(
+      `select coalesce(second_step_weak_at > now() - interval '24 hours', false) or $2 as weak from user_credentials where user_id = $1::uuid`, [session.userId, session.secondStep === 'recovery_code']);
+    if (weak[0]?.weak) throw conflict('TOO_SOON', 'You changed your authenticator or used a recovery code in the last day. To keep your clients’ money safe, this waits 24 hours, and needs you signed in with the authenticator.');
+    const step = matchTotp(deps, session.userId, cred, code);
+    if (step === null) {
+      await refuseCode(sql, deps, session.userId, cred, meta, 'step_up.refused', { purpose: what.purpose });
+      return null;
+    }
+    await sql.query(`update user_credentials set totp_last_step = $2::bigint, ${CLEAR_FAILURES} where user_id = $1::uuid`, [session.userId, step.toString()]);
+    const stepUp = deps.newId();
+    await sql.query(`insert into step_ups (id, company_id, user_id, session_id, purpose, digest) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::bytea)`,
+      [stepUp, what.companyId, session.userId, session.id, what.purpose, what.digest]);
+    await auditUser(sql, deps, session.userId, 'step_up.given', { purpose: what.purpose }, meta);
+    return stepUp;
+  });
+  if (!id) throw new ApiError(403, 'INVALID_CODE', 'That code did not work. Enter the code your authenticator app shows now. If you have just used one, wait for the next.');
+  return id;
+}
+
 // ------------------------------------------------------ moving to a new phone
 
 export type ReplaceVia = 'totp' | 'recovery_code' | 'recent_recovery_sign_in';

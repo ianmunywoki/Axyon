@@ -18,6 +18,8 @@ export interface DbContext {
   userId?: string;
   /** The run a rule is on (0065). Set in every transaction, so nothing is left over from the one before. */
   runId?: string;
+  /** The session of whoever is signed in: an authenticator code given for one change is good in that session alone (0081). */
+  sessionId?: string;
 }
 
 export interface Database {
@@ -27,10 +29,11 @@ export interface Database {
 async function enter(sql: Sql, role: DbRole, ctx: DbContext): Promise<void> {
   if (!ROLES.has(role)) throw new Error(`Unknown database role ${String(role)}`);
   await sql.query(`set local role ${role}`);
-  await sql.query(`select set_config('app.company_id', $1::text, true), set_config('app.user_id', $2::text, true), set_config('app.run_id', $3::text, true)`, [
+  await sql.query(`select set_config('app.company_id', $1::text, true), set_config('app.user_id', $2::text, true), set_config('app.run_id', $3::text, true), set_config('app.session_id', $4::text, true)`, [
     ctx.companyId ?? '',
     ctx.userId ?? '',
     ctx.runId ?? '',
+    ctx.sessionId ?? '',
   ]);
 }
 

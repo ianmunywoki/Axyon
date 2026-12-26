@@ -13,7 +13,7 @@ import { getOrCreateLink, publicDocument, publicRespondQuote, recordShared } fro
 import { invite } from '../services/team.js';
 import { createBill, createSupplier, payBill } from '../services/bills.js';
 import { seedMoneyAccounts } from '../services/money-accounts.js';
-import { updateMpesa, updatePaystack } from '../services/payments.js';
+import { connectPretendPaystack } from './online.js';
 import { SYSTEM_ROLES, type Actor } from '../services/permissions.js';
 import { lockPeriod, postJournal, recordCertificate, reviewAccount } from '../services/reports.js';
 import { setLogo, updateDetails, updateLook } from '../services/settings.js';
@@ -458,9 +458,7 @@ export async function addSalesSamples(ctx: SeedContext): Promise<boolean> {
 /**
  * Money out: RADD's usual suppliers and three months of their bills (most paid, two due this
  * week, one overdue). While online payments are on here (dev:seed has them on unless
- * AXYON_ONLINE_PAYMENTS=off), they are switched on with demo test keys: on a local dev server they
- * use the built-in demo of Paystack and M-Pesa; replace them with real test keys to use the
- * providers' sandboxes.
+ * AXYON_ONLINE_PAYMENTS=off), Paystack is switched on with made-up keys, answered by the built-in demo.
  */
 export async function addSpendSamples(ctx: SeedContext): Promise<boolean> {
   const { pg, deps, owner, today, companyId } = ctx;
@@ -511,11 +509,8 @@ export async function addSpendSamples(ctx: SeedContext): Promise<boolean> {
   const desk = await bill(informal, 25, 'JK-118', [{ description: 'Two office desks', net: 3_200_000, vat: 'exempt' }], false);
   await pay(desk, 0, 'mpesa', 'SKJ1DESK01');
 
-  // Online payments in demo mode (test keys; replace with your own to use the real sandboxes). Keys
-  // can't be saved while online payments are off here (AXYON_ONLINE_PAYMENTS=off).
-  if (deps.onlinePayments) {
-    await run((sql, a) => updatePaystack(sql, deps, a, { publicKey: 'pk_test_axyondemo000000', secretKey: 'sk_test_axyondemo000000', enabled: true })); // gitleaks:allow (made-up test key)
-    await run((sql, a) => updateMpesa(sql, deps, a, { enabled: true, live: false, type: 'paybill', shortcode: '174379', consumerKey: 'demo-consumer-key', consumerSecret: 'demo-consumer-secret', passkey: 'demo-passkey-sandbox' }));
-  }
+  // Online payments, where the local demo stands in for Paystack: made-up keys, so that Pay now can be tried. Never
+  // with the real Paystack, and not while online payments are off here (AXYON_ONLINE_PAYMENTS=off).
+  if (deps.onlinePayments && deps.providers.demo) await connectPretendPaystack(pg as Parameters<typeof connectPretendPaystack>[0], deps, companyId, owner.id);
   return true;
 }

@@ -37,6 +37,11 @@ export interface Deps {
    * both webhooks and the demo checkout are not served at all, and no provider keys can be saved.
    */
   onlinePayments: boolean;
+  /**
+   * Safaricom's own prompt. Not part of what may be switched on yet: no setting turns this on, so a server never
+   * serves its two routes, its callback or its settings. Tests do, so that the code stays right until its own review.
+   */
+  mpesaPrompt: boolean;
   /** The address clients and providers reach Axyon on (for payment return pages and M-Pesa callbacks). */
   publicUrl: string;
   /** Work started after a reply has gone (webhook processing). Tests wait on it. */
@@ -74,6 +79,7 @@ export function defaultDeps(db: Database, box: SecretBox, overrides: Partial<Dep
     signInThrottle: signInThrottle(() => deps.now()),
     providers: realProviders(),
     onlinePayments: false,
+    mpesaPrompt: false,
     publicUrl: process.env.AXYON_PUBLIC_URL ?? 'http://localhost:3000',
     later: (job) => {
       setImmediate(() => {

@@ -4,7 +4,7 @@ import { deskRatingsJob } from './services/desk-ratings.js';
 import { etimsSenderJob } from './services/etims.js';
 import { mailOutJob } from './services/messages.js';
 import { heldPaymentsJob } from './services/inbox.js';
-import { paymentSweepJob } from './services/payments.js';
+import { paymentEventsJob, paymentSweepJob } from './services/payments.js';
 import { recurringDraftsJob } from './services/recurring.js';
 import { payoutsJob } from './services/settlements.js';
 import { statementPaymentsJob } from './services/statement-payments.js';
@@ -17,6 +17,7 @@ import { registerJob } from './worker.js';
  *
  *   recurring.drafts     every 15 minutes   drafts of repeating invoices whose date has come
  *   payments.sweep       every 5 minutes    open online payments, asked of the provider again
+ *   payments.events      every minute       what Paystack sent that has no answer yet, asked of Paystack again
  *   payments.payouts     every hour         what Paystack has paid out, less its fees, and disputes
  *   payments.held        every 5 minutes    held online payments that still have no place in To confirm; asks nobody
  *   statements.look      every minute       money in on a statement that the books don't hold, made into payments waiting to be confirmed
@@ -29,6 +30,7 @@ import { registerJob } from './worker.js';
 export function registerStandardJobs(): void {
   registerJob(recurringDraftsJob);
   registerJob(paymentSweepJob);
+  registerJob(paymentEventsJob);
   registerJob(payoutsJob);
   registerJob(heldPaymentsJob);
   registerJob(statementPaymentsJob);

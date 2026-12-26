@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import type { Actor } from '../services/permissions.js';
-import { approvePayout, choosePayoutAccount, decidePayout, declinePayout, listPayouts, payoutsGlance, recordPayout } from '../services/settlements.js';
+import { approvePayout, decidePayout, declinePayout, listPayouts, payoutsGlance, recordPayout } from '../services/settlements.js';
 
 type InCompany = <T>(req: FastifyRequest, fn: (sql: Sql, actor: Actor) => Promise<T>) => Promise<T>;
 
@@ -24,5 +24,4 @@ export function registerPayoutRoutes(app: FastifyInstance, deps: Deps, inCompany
   app.post<{ Params: { id: string } }>(`${base}/payouts/:id/approval`, async (req) => inCompany(req, (sql, actor) => approvePayout(sql, deps, actor, req.params.id, body(req))));
   app.post<{ Params: { id: string } }>(`${base}/payouts/:id/decline`, async (req) => inCompany(req, (sql, actor) => declinePayout(sql, actor, req.params.id, body(req))));
   app.post<{ Params: { id: string } }>(`${base}/payouts/:id/decision`, async (req) => inCompany(req, (sql, actor) => decidePayout(sql, actor, req.params.id, body(req))));
-  app.put(`${base}/settings/payments/payout-account`, async (req) => inCompany(req, (sql, actor) => choosePayoutAccount(sql, deps, actor, body(req))));
 }

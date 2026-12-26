@@ -417,7 +417,7 @@ export async function lockedThrough(sql: Sql): Promise<string | null> {
 /** Whether Paystack is connected and switched on, on this deployment and for this company. */
 export async function paystackOn(sql: Sql, deps: Deps): Promise<boolean> {
   if (!deps.onlinePayments) return false;
-  const { rows } = await sql.query<{ on: boolean }>(`select paystack_enabled as on from payment_settings where company_id = app_company_id()`);
+  const { rows } = await sql.query<{ on: boolean }>(`select paystack_on and paystack_live_since is not null as on from payment_settings where company_id = app_company_id()`);
   return !!rows[0]?.on;
 }
 

@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { matchReceipt, receiptEntry, type Invoice, type ReceiptMatch } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
@@ -11,6 +11,8 @@ import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { arriveHeldPayment, lateWord } from './inbox.js';
 import { assertCan, type Actor } from './permissions.js';
 import { isUuid, kenyaDate, optionalText } from './validate.js';
+import { PaystackKeyRefused, PaystackSaidNo, type PaystackTransaction } from '../payments/providers.js';
+import { askWith, assertOwner, ensureSettings, openKeys, paystackSettings, stateOf, switchRow, type PaymentKey } from './payment-keys.js';
 import { disputeFromPaystack } from './settlements.js';
 import { runJobBody, type DueItem, type JobResult, type JobSpec, type RunBudget } from '../worker.js';
 
@@ -18,7 +20,8 @@ import { runJobBody, type DueItem, type JobResult, type JobSpec, type RunBudget 
 // Paystack) or M-Pesa directly (an STK prompt on their phone). Each company connects its own
 // accounts. Nothing is posted until the provider confirms the payment to us directly:
 //   Paystack: the webhook signature is checked, then the transaction is re-read from Paystack and
-//             must match our reference, KES and the exact amount.
+//             must match our reference, KES, the exact amount and the mode it was started in. A payment
+//             made in test mode ends as `tested` and never reaches the books (0081).
 //   M-Pesa:   callbacks are unsigned, so the address carries a one-off token, the checkout id must
 //             match, and the result is confirmed with Safaricom's status query. The amount is ours.
 // Settling is idempotent (the attempt row is locked, and receipts are unique by reference), and a
@@ -27,9 +30,6 @@ import { runJobBody, type DueItem, type JobResult, type JobSpec, type RunBudget 
 const TOKEN = /^[A-Za-z0-9_-]{40,60}$/;
 const REF = /^[A-Za-z0-9_-]{8,64}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const PK = /^pk_(test|live)_[A-Za-z0-9]{10,100}$/;
-const SK = /^sk_(test|live)_[A-Za-z0-9]{10,100}$/;
-const WHSEC = /^whsec_[A-Za-z0-9_-]{10,200}$/;
 const PAYSTACK_TTL_MS = 24 * 3_600_000;
 const MPESA_TTL_MS = 5 * 60_000;
 const QUERY_BACKOFF_S = [15, 20, 40, 90];
@@ -39,11 +39,20 @@ const MPESA_FINAL_CODES = new Set(['1', '17', '1019', '1025', '1032', '1037', '2
 // When the status query says paid before the callback has brought the M-Pesa code, wait this long
 // for the code, so the receipt carries the number the client and the bank statement show.
 const RECEIPT_WAIT_MS = 120_000;
-// A webhook already handled with one of these outcomes is not handled again when it is resent.
-const FINAL_OUTCOMES = new Set(['succeeded', 'needs_review', 'resolved', 'dismissed', 'failed', 'expired', 'no matching payment']);
+// How long Paystack is left alone about one payment, whoever asks; the most a company's clients may make Axyon ask
+// it in a minute; and how many checkouts may be open on one invoice (the database holds the last).
+const ASK_GAP_S = 3;
+const ASKS_A_MINUTE = 60;
+const SAME_CHECKOUT_MS = 60 * 60_000;
+// A message from Paystack is worked on until it has one of these answers. Every other one is tried again.
+const FINAL_OUTCOMES = new Set(['succeeded', 'tested', 'needs_review', 'resolved', 'dismissed']);
+const EVENT_GAPS_MIN = [2, 5, 30];
+const EVENT_TRIES = 75;
+/** New messages kept for one company in an hour. More than this is not a business being paid. */
+export const EVENTS_AN_HOUR = 2000;
 const DISPUTE_EVENTS = new Set(['charge.dispute.create', 'charge.dispute.remind', 'charge.dispute.resolve']);
-// An attempt a person has dealt with, or that was posted: nothing automatic changes it again.
-const SETTLED = new Set(['succeeded', 'needs_review', 'resolved', 'dismissed']);
+// An attempt a person has dealt with, or that was posted, or a test that was paid: nothing automatic changes it again.
+const SETTLED = new Set(['succeeded', 'tested', 'needs_review', 'resolved', 'dismissed']);
 
 // Capitals and digits only (120 random bits), so the reference reads the same in Axyon, on the
 // receipt (stored in capitals) and in Paystack's dashboard.
@@ -57,15 +66,9 @@ const publicRun = <T>(deps: Deps, fn: (sql: Sql) => Promise<T>) => deps.db.run('
 
 interface SettingsRow {
   hook_id: string;
-  paystack_enabled: boolean;
-  paystack_public_key: string | null;
-  paystack_secret_sealed: string | null;
-  paystack_secret_last4: string | null;
-  paystack_signing_sealed: string | null;
-  paystack_live: boolean;
-  paystack_secret_live: boolean;
   mpesa_enabled: boolean;
   mpesa_live: boolean;
+  mpesa_live_since: string | null;
   mpesa_type: 'paybill' | 'till';
   mpesa_shortcode: string | null;
   mpesa_till: string | null;
@@ -73,7 +76,6 @@ interface SettingsRow {
   mpesa_secret_sealed: string | null;
   mpesa_passkey_sealed: string | null;
   mpesa_key_last4: string | null;
-  paystack_payout_account: string | null;
 }
 
 async function settingsRow(sql: Sql): Promise<SettingsRow | null> {
@@ -81,39 +83,24 @@ async function settingsRow(sql: Sql): Promise<SettingsRow | null> {
   return rows[0] ?? null;
 }
 
-function assertOwner(deps: Deps, actor: Actor) {
-  if (!actor.isOwner) throw forbidden('Only the company owner can connect online payments');
-  // Checked second, so someone who isn't the owner learns nothing about this deployment's settings.
-  if (!deps.onlinePayments) throw conflict('ONLINE_PAYMENTS_OFF', 'Online payments are switched off for this Axyon, so no keys can be saved. Nothing was saved.');
-}
-
 export async function getPaymentSettings(sql: Sql, deps: Deps, actor: Actor) {
   const s = await settingsRow(sql);
   // While online payments are off on this deployment, nothing is on, whatever was saved before.
   const available = deps.onlinePayments;
+  const mpesaOn = available && deps.mpesaPrompt && !!s?.mpesa_enabled;
   if (!actor.isOwner) {
-    return { available, canEdit: false, paystack: { enabled: available && !!s?.paystack_enabled }, mpesa: { enabled: available && !!s?.mpesa_enabled } };
+    return { available, canEdit: false, paystack: { enabled: available && stateOf(await switchRow(sql)) !== 'off' }, mpesa: { enabled: mpesaOn } };
   }
-  const https = deps.publicUrl.startsWith('https://');
-  // Where Paystack may pay out: the company's bank and M-Pesa accounts in use (settlements.ts).
-  const { rows: accounts } = await sql.query<{ id: string; name: string }>(`select id, name from money_accounts where kind in ('bank', 'mpesa') and currency = 'KES' and archived_at is null order by ledger_account`);
   return {
     available,
     canEdit: true,
     publicUrl: deps.publicUrl,
-    reachable: https,
-    paystack: {
-      enabled: available && !!s?.paystack_enabled,
-      live: !!s?.paystack_live,
-      publicKey: s?.paystack_public_key ?? null,
-      secretLast4: s?.paystack_secret_last4 ?? null,
-      hasSigningSecret: !!s?.paystack_signing_sealed,
-      webhookUrl: s ? `${deps.publicUrl}/v1/webhooks/paystack/${s.hook_id}` : null,
-      payoutAccountId: accounts.some((a) => a.id === s?.paystack_payout_account) ? s!.paystack_payout_account : null,
-      payoutAccounts: accounts,
-    },
+    reachable: deps.publicUrl.startsWith('https://'),
+    paystack: await paystackSettings(sql, deps),
     mpesa: {
-      enabled: available && !!s?.mpesa_enabled,
+      /** Safaricom's own prompt isn't served yet; clients pay by M-Pesa on Paystack's page. */
+      offered: deps.mpesaPrompt,
+      enabled: mpesaOn,
       live: !!s?.mpesa_live,
       type: s?.mpesa_type ?? 'paybill',
       shortcode: s?.mpesa_shortcode ?? null,
@@ -124,54 +111,11 @@ export async function getPaymentSettings(sql: Sql, deps: Deps, actor: Actor) {
   };
 }
 
-async function ensureRow(sql: Sql, actor: Actor) {
-  await sql.query(
-    `insert into payment_settings (company_id, hook_id, updated_by) values ($1::uuid, $2, $3::uuid) on conflict (company_id) do nothing`,
-    [actor.companyId, newToken().slice(0, 32), actor.userId],
-  );
-}
-
 async function auditSystem(sql: Sql, actorId: string | null, action: string, targetType: string, targetId: string, detail: Record<string, unknown>) {
   await sql.query(
     `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values (app_company_id(), $1::uuid, $2, $3, $4, $5::jsonb)`,
     [actorId, action, targetType, targetId, JSON.stringify(detail)],
   );
-}
-
-export async function updatePaystack(sql: Sql, deps: Deps, actor: Actor, input: { enabled?: unknown; publicKey?: unknown; secretKey?: unknown; signingSecret?: unknown }) {
-  assertOwner(deps, actor);
-  await lockCompany(sql, actor.companyId);
-  await ensureRow(sql, actor);
-  const cur = (await settingsRow(sql))!;
-  const publicKey = input.publicKey === undefined ? cur.paystack_public_key : String(input.publicKey ?? '').trim() || null;
-  if (publicKey && !PK.test(publicKey)) throw badRequest('INVALID_KEY', 'The public key starts pk_test_ or pk_live_');
-  const secretKey = typeof input.secretKey === 'string' && input.secretKey.trim() ? input.secretKey.trim() : null;
-  if (secretKey && !SK.test(secretKey)) throw badRequest('INVALID_KEY', 'The secret key starts sk_test_ or sk_live_');
-  const signing = typeof input.signingSecret === 'string' ? input.signingSecret.trim() : undefined;
-  if (signing && !WHSEC.test(signing)) throw badRequest('INVALID_KEY', 'The webhook signing secret starts whsec_');
-  // Each key says test or live. They must agree, whichever one is changed, so swapping only the
-  // public key can't make a test account look live (or the other way round).
-  const hasSecret = !!(secretKey || cur.paystack_secret_sealed);
-  const secretLive = secretKey ? secretKey.startsWith('sk_live_') : cur.paystack_secret_live;
-  const publicLive = publicKey ? publicKey.startsWith('pk_live_') : null;
-  if (publicLive !== null && hasSecret && publicLive !== secretLive) {
-    throw badRequest('KEY_MODE_MISMATCH', 'Both keys must be test keys, or both live keys');
-  }
-  const live = publicLive ?? secretLive;
-  const enabled = input.enabled === undefined ? cur.paystack_enabled : input.enabled === true;
-  if (enabled && (!publicKey || !hasSecret)) throw badRequest('KEYS_REQUIRED', 'Add the public and secret keys before turning Paystack on');
-  await sql.query(
-    `update payment_settings set paystack_enabled = $2, paystack_public_key = $3, paystack_live = $4,
-            paystack_secret_sealed = coalesce($5, paystack_secret_sealed), paystack_secret_last4 = coalesce($6, paystack_secret_last4),
-            paystack_signing_sealed = case when $7::boolean then $8 else paystack_signing_sealed end,
-            paystack_secret_live = $10, updated_by = $9::uuid, updated_at = now()
-      where company_id = $1::uuid`,
-    [actor.companyId, enabled, publicKey, live, secretKey ? seal(deps, actor.companyId, 'paystack_secret', secretKey) : null, secretKey ? secretKey.slice(-4) : null,
-      signing !== undefined, signing ? seal(deps, actor.companyId, 'paystack_signing', signing) : null, actor.userId, secretLive],
-  );
-  // Never the keys themselves.
-  await auditSystem(sql, actor.userId, 'payments.paystack_updated', 'payment_settings', actor.companyId, { enabled, live, secretChanged: !!secretKey, signingChanged: signing !== undefined });
-  return getPaymentSettings(sql, deps, actor);
 }
 
 export async function updateMpesa(
@@ -182,7 +126,7 @@ export async function updateMpesa(
 ) {
   assertOwner(deps, actor);
   await lockCompany(sql, actor.companyId);
-  await ensureRow(sql, actor);
+  await ensureSettings(sql, actor);
   const cur = (await settingsRow(sql))!;
   const type = input.type === undefined ? cur.mpesa_type : input.type;
   if (type !== 'paybill' && type !== 'till') throw badRequest('INVALID_TYPE', 'Choose paybill or till');
@@ -239,6 +183,7 @@ interface InvoiceState {
   issueDate: string;
   status: string;
   clientId: string | null;
+  currency: string;
   clientCode: string;
   clientEmail: string | null;
   lines: Invoice['lines'];
@@ -251,9 +196,9 @@ interface InvoiceState {
 async function invoiceState(sql: Sql, invoiceId: string, forUpdate = false): Promise<InvoiceState> {
   const { rows } = await sql.query<{
     id: string; number: string; issue_date: string; status: string; client_id: string | null; client_details: { code?: string; email?: string | null } | null;
-    client: string; lines: Invoice['lines']; created_by: string; gross: string; settled: string; owner: string;
+    client: string; currency: string; lines: Invoice['lines']; created_by: string; gross: string; settled: string; owner: string;
   }>(
-    `select i.id, i.number, i.issue_date::text as issue_date, i.status, i.client_id, i.client_details, i.client, i.lines, i.created_by,
+    `select i.id, i.number, i.issue_date::text as issue_date, i.status, i.client_id, i.client_details, i.client, coalesce(to_jsonb(i)->>'currency', 'KES') as currency, i.lines, i.created_by,
             i.gross_minor::text as gross,
             (i.credited_minor + coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id and r.reversed_at is null), 0))::text as settled,
             (select owner_user_id from companies where id = i.company_id)::text as owner
@@ -263,53 +208,102 @@ async function invoiceState(sql: Sql, invoiceId: string, forUpdate = false): Pro
   const r = rows[0];
   if (!r) throw notFound('Document');
   return {
-    id: r.id, number: r.number, issueDate: r.issue_date, status: r.status, clientId: r.client_id,
+    id: r.id, number: r.number, issueDate: r.issue_date, status: r.status, clientId: r.client_id, currency: r.currency,
     clientCode: r.client_details?.code ?? r.client, clientEmail: r.client_details?.email ?? null,
     lines: r.lines, createdBy: r.created_by, gross: Number(r.gross), outstanding: Math.max(0, Number(r.gross) - Number(r.settled)), ownerId: r.owner,
   };
 }
 
 const payable = (inv: InvoiceState) => inv.outstanding > 0 && inv.status !== 'void' && inv.status !== 'credited';
+/** In shillings, for a client Axyon has a record of: anything they pay beyond what is owed needs somebody to belong to (0081). */
+const online = (inv: InvoiceState) => inv.clientId !== null && inv.currency === 'KES';
 
-/** What the client's page offers: which ways to pay, and how much. */
-export async function publicPayOptions(deps: Deps, token: string) {
+/** Whoever has the link open, when they are fully signed in to Axyon in the same browser: only the company's owner is told of tests. */
+export interface Viewer { userId: string }
+
+/** Whether Paystack is offered on this invoice, to this viewer, and as what. The database asks the same as a payment starts. */
+async function paystackOffer(sql: Sql, deps: Deps, companyId: string, inv: InvoiceState, viewer: Viewer | null): Promise<{ key: PaymentKey } | null> {
+  if (!payable(inv) || !online(inv)) return null;
+  const s = await switchRow(sql);
+  const state = stateOf(s);
+  if (state === 'off') return null;
+  if (state === 'test' && !(viewer?.userId === inv.ownerId && s!.test_invoice_id === inv.id)) return null;
+  if (state === 'trial' && !s!.trial_invoice_ids.includes(inv.id)) return null;
+  const key = (await openKeys(sql, deps, companyId, state === 'test' ? { mode: 'test', present: true } : { id: s!.live_key! }))[0];
+  return key && !key.refusedAt ? { key } : null;
+}
+
+/** What the client's page offers: which ways to pay, and how much. Never which key, or a word about it. */
+export async function publicPayOptions(deps: Deps, token: string, viewer: Viewer | null = null) {
   const t = await target(deps, token);
   const options = await inCompany(deps, t.companyId, async (sql) => {
     const s = await settingsRow(sql);
     const inv = await invoiceState(sql, t.invoiceId);
-    const amount = payable(inv) ? inv.outstanding : 0;
+    const offer = await paystackOffer(sql, deps, t.companyId, inv, viewer);
+    const mpesa = deps.mpesaPrompt && !!s?.mpesa_enabled && payable(inv) && online(inv);
+    const amount = offer || mpesa ? inv.outstanding : 0;
     // Card payments still open after a minute: the client may have paid and closed the tab, and the
     // webhook may have been lost. Ask Paystack again in the background (at most two).
     const { rows: open } = await sql.query<{ id: string }>(
-      `select id from payment_attempts where invoice_id = $1::uuid and provider = 'paystack' and status = 'pending'
+      `select id from payment_attempts where invoice_id = $1::uuid and provider = 'paystack' and status in ('pending', 'unsure')
           and created_at < $2::timestamptz - interval '60 seconds' and created_at > $2::timestamptz - interval '1 day' order by created_at desc limit 2`,
       [inv.id, deps.now().toISOString()],
     );
     return { open: open.map((r) => r.id), body: {
       amount,
       currency: 'KES',
-      paystack: !!s?.paystack_enabled && amount > 0,
-      mpesa: !!s?.mpesa_enabled && amount > 0,
+      paystack: !!offer,
+      mpesa,
       // M-Pesa takes whole shillings: a balance with cents is rounded up, and the cents kept as credit.
       mpesaAmount: Math.ceil(amount / 100) * 100,
-      test: { paystack: !!s?.paystack_enabled && !s?.paystack_live, mpesa: !!s?.mpesa_enabled && !s?.mpesa_live },
       needsEmail: !inv.clientEmail,
+      ...(offer?.key.mode === 'test' ? { ownerTest: true } : {}),
+      ...(offer && paused(deps) ? { paused: true } : {}),
     } };
   });
-  for (const id of options.open) deps.later(async () => void (await confirmPaystack(deps, t.companyId, id)));
+  for (const id of options.open) deps.later(async () => void (await confirmPaystack(deps, t.companyId, id, 'client')));
   return options.body;
 }
 
 // ------------------------------------------------------------------ Paystack
 
-export async function startPaystack(deps: Deps, token: string, input: { email?: unknown }) {
+// Paystack not answering: after five checkouts in a row that couldn't be started, a minute's rest, so that no
+// client waits for it. Kept in this process; the next one that starts clears it.
+const PAUSE_AFTER = 5;
+const PAUSE_MS = 60_000;
+const failing = new WeakMap<object, { n: number; at: number }>();
+const paused = (deps: Deps) => {
+  const f = failing.get(deps.providers);
+  return !!f && f.n >= PAUSE_AFTER && deps.now().getTime() - f.at < PAUSE_MS;
+};
+const NOT_NOW = 'Card payments aren’t working just now. Nothing was charged. Pay by the details on this invoice, or try again later.';
+
+/** What Axyon writes on every checkout it starts: which server and company it belongs to, readable by nobody else. */
+const originMark = (deps: Deps, companyId: string) => deps.box.mac('paystack_origin', `${deps.publicUrl}:${companyId}`).toString('hex').slice(0, 32);
+
+export async function startPaystack(deps: Deps, token: string, input: { email?: unknown }, viewer: Viewer | null = null) {
   const t = await target(deps, token);
+  // Paid already, in a payment opened in the last hour? Asked before another is started: this is where most double payments come from.
+  const open = await inCompany(deps, t.companyId, async (sql) => (await sql.query<{ id: string }>(
+    `select id from payment_attempts where invoice_id = $1::uuid and provider = 'paystack' and status in ('pending', 'unsure') and created_at > $2::timestamptz - interval '1 hour' order by created_at desc limit 3`,
+    [t.invoiceId, deps.now().toISOString()])).rows);
+  for (const o of open) {
+    const status = await confirmPaystack(deps, t.companyId, o.id, 'client');
+    if (status === 'succeeded' || status === 'needs_review' || status === 'tested') throw conflict('PAID_ALREADY', 'We already have your payment for this invoice. Open the page again to see it.');
+  }
+  if (paused(deps)) throw new ApiError(502, 'PROVIDER_UNAVAILABLE', NOT_NOW);
   const prep = await inCompany(deps, t.companyId, async (sql) => {
     await lockCompany(sql, t.companyId);
-    const s = await settingsRow(sql);
-    if (!s?.paystack_enabled || !s.paystack_secret_sealed) throw notFound('Payment option');
     const inv = await invoiceState(sql, t.invoiceId, true);
     if (!payable(inv)) throw conflict('NOTHING_TO_PAY', 'This invoice has nothing left to pay');
+    const offer = await paystackOffer(sql, deps, t.companyId, inv, viewer);
+    if (!offer) throw notFound('Payment option');
+    // The checkout that is open already, for the same sum: Paystack takes one payment for one reference, so going back to it can't pay twice.
+    const { rows: same } = await sql.query<{ reference: string; checkout: string | null }>(
+      `select reference, detail->>'checkout' as checkout from payment_attempts where invoice_id = $1::uuid and provider = 'paystack' and status = 'pending' and key_id = $2::uuid and amount_minor = $3::bigint
+          and created_at > $4::timestamptz order by created_at desc limit 1`,
+      [inv.id, offer.key.id, inv.outstanding, new Date(deps.now().getTime() - SAME_CHECKOUT_MS).toISOString()]);
+    if (same[0]?.checkout) return { again: { authorizationUrl: same[0].checkout, reference: same[0].reference } };
     const typed = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
     const email = typed || inv.clientEmail || '';
     if (!EMAIL.test(email) || email.length > 200) throw badRequest('EMAIL_REQUIRED', 'Enter an email address for the payment receipt');
@@ -317,28 +311,37 @@ export async function startPaystack(deps: Deps, token: string, input: { email?: 
       `select count(*)::int as n from payment_attempts where invoice_id = $1::uuid and provider = 'paystack' and created_at > $2::timestamptz - interval '1 hour'`,
       [inv.id, deps.now().toISOString()],
     );
-    if (recent[0]!.n >= 10) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries on this invoice. Wait a while and try again.');
+    if (recent[0]!.n >= 10) throw tooMany();
     const reference = newReference('AXP');
     const { rows } = await sql.query<{ id: string }>(
       `insert into payment_attempts (company_id, invoice_id, provider, reference, amount_minor, detail, created_at, updated_at)
        values ($1::uuid, $2::uuid, 'paystack', $3, $4::bigint, $5::jsonb, $6::timestamptz, $6::timestamptz) returning id`,
       [t.companyId, inv.id, reference, inv.outstanding, JSON.stringify({ invoice: inv.number }), deps.now().toISOString()],
     );
-    return { attemptId: rows[0]!.id, reference, amount: inv.outstanding, email, number: inv.number, secret: unseal(deps, t.companyId, 'paystack_secret', s.paystack_secret_sealed) };
+    return { attemptId: rows[0]!.id, reference, amount: inv.outstanding, email, number: inv.number, key: offer.key };
+  }).catch((err: unknown) => {
+    // The database's own answer: three open on this invoice already, or the switch moved a moment ago.
+    if (pgCode(err) === 'P0081') throw (err as { constraint?: string }).constraint === 'too_many_open' ? tooMany() : notFound('Payment option');
+    throw err;
   });
+  if ('again' in prep) return prep.again!;
   // The return address carries only our reference: the client's link never goes to Paystack.
   let started;
   try {
-    started = await deps.providers.paystack.initialize(prep.secret, {
+    started = await askWith(deps, t.companyId, prep.key, (secret) => deps.providers.paystack.initialize(secret, {
       email: prep.email,
       amount: prep.amount,
       reference: prep.reference,
       callbackUrl: `${deps.publicUrl}/pay/return`,
-      metadata: { invoice: prep.number },
-    });
+      metadata: { invoice: prep.number, axyon: originMark(deps, t.companyId) },
+    }));
+    failing.delete(deps.providers);
   } catch (err) {
-    await markAttempt(deps, t.companyId, prep.attemptId, 'failed', { error: err instanceof Error ? err.message.slice(0, 200) : 'initialize failed' });
-    throw new ApiError(502, 'PROVIDER_UNAVAILABLE', 'Paystack couldn’t start the payment. Try again in a moment.');
+    // Paystack said no: there is no checkout. No answer: there may be one, so it is asked about like any that is open.
+    const no = err instanceof PaystackSaidNo || err instanceof PaystackKeyRefused;
+    if (!no) failing.set(deps.providers, { n: (failing.get(deps.providers)?.n ?? 0) + 1, at: deps.now().getTime() });
+    await markAttempt(deps, t.companyId, prep.attemptId, no ? 'failed' : 'unsure', { error: err instanceof Error ? err.message.slice(0, 200) : 'initialize failed' });
+    throw new ApiError(502, 'PROVIDER_UNAVAILABLE', NOT_NOW);
   }
   const url = (() => {
     try {
@@ -349,17 +352,18 @@ export async function startPaystack(deps: Deps, token: string, input: { email?: 
   })();
   const demo = deps.providers.demo && url && url.origin === deps.providers.demo.checkoutOrigin;
   if (!url || (!demo && (url.protocol !== 'https:' || !(url.hostname === 'paystack.com' || url.hostname.endsWith('.paystack.com'))))) {
-    await markAttempt(deps, t.companyId, prep.attemptId, 'failed', { error: 'unexpected checkout address' });
-    throw new ApiError(502, 'PROVIDER_UNAVAILABLE', 'Paystack couldn’t start the payment. Try again in a moment.');
+    await markAttempt(deps, t.companyId, prep.attemptId, 'unsure', { error: 'unexpected checkout address' });
+    throw new ApiError(502, 'PROVIDER_UNAVAILABLE', NOT_NOW);
   }
-  await markAttempt(deps, t.companyId, prep.attemptId, 'pending', {});
+  await markAttempt(deps, t.companyId, prep.attemptId, 'pending', { checkout: url.toString() });
   return { authorizationUrl: url.toString(), reference: prep.reference };
 }
+const tooMany = () => new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries on this invoice. Wait a while and try again.');
 
 async function markAttempt(deps: Deps, companyId: string, attemptId: string, status: string, detail: Record<string, unknown>, extra: { checkoutId?: string } = {}) {
   await inCompany(deps, companyId, (sql) => sql.query(
     `update payment_attempts set status = $2, detail = detail || $3::jsonb, checkout_id = coalesce($4, checkout_id), updated_at = now()
-      where id = $1::uuid and status in ('created', 'pending')`,
+      where id = $1::uuid and (status in ('created', 'pending', 'unsure') or ($2 = 'tested' and status in ('failed', 'expired')))`,
     [attemptId, status, JSON.stringify(detail), extra.checkoutId ?? null],
   ));
 }
@@ -367,9 +371,10 @@ async function markAttempt(deps: Deps, companyId: string, attemptId: string, sta
 interface AttemptRow {
   id: string; invoice_id: string; provider: 'paystack' | 'mpesa'; reference: string; amount_minor: string; status: string;
   checkout_id: string | null; provider_reference: string | null; queries: number; last_query_at: string | null; created_at: string; detail: Record<string, unknown>;
+  mode: 'before' | 'test' | 'live'; key_id: string | null;
 }
 const ATTEMPT = `id, invoice_id, provider, reference, amount_minor::text as amount_minor, status, checkout_id, provider_reference, queries,
-  last_query_at::text as last_query_at, created_at::text as created_at, detail`;
+  last_query_at::text as last_query_at, created_at::text as created_at, detail, mode, key_id`;
 
 /** Back from Paystack's checkout: check this link's payment with Paystack. */
 export async function verifyPaystackReturn(deps: Deps, token: string, reference: unknown) {
@@ -379,43 +384,92 @@ export async function verifyPaystackReturn(deps: Deps, token: string, reference:
     `select ${ATTEMPT} from payment_attempts where reference = $1 and provider = 'paystack' and invoice_id = $2::uuid`, [reference, t.invoiceId],
   )).rows[0]);
   if (!a) throw notFound('Payment');
-  return { status: await confirmPaystack(deps, t.companyId, a.id) };
+  // They came back: this one is asked about before the rest, from now on.
+  if (!SETTLED.has(a.status)) await inCompany(deps, t.companyId, (sql) => sql.query(`update payment_attempts set signs_at = $2::timestamptz where id = $1::uuid and signs_at is null`, [a.id, deps.now().toISOString()]));
+  const status = await confirmPaystack(deps, t.companyId, a.id, 'client');
+  if (status !== 'succeeded') return { status: status === 'unsure' || status === 'created' ? 'pending' : status };
+  const { rows } = await inCompany(deps, t.companyId, (sql) => sql.query<{ kept: string | null }>(`select detail->>'excess' as kept from payment_attempts where id = $1::uuid`, [a.id]));
+  // What the invoice no longer needed is the client's credit, and they are told so.
+  const kept = Number(rows[0]?.kept ?? 0);
+  return { status, amount: Number(a.amount_minor), ...(kept > 0 ? { keptAsCredit: kept } : {}) };
 }
 
-/** Ask Paystack about one attempt, and settle it if Paystack confirms it was paid exactly as asked. */
-export async function confirmPaystack(deps: Deps, companyId: string, attemptId: string): Promise<string> {
+/**
+ * One question to Paystack about this payment, whoever asks (the client's page, a message, the sweep): not within
+ * a few seconds of the last, and for clients, not past what one company may ask in a minute. Answers whether to ask.
+ */
+async function mayAsk(deps: Deps, companyId: string, attemptId: string, who: Asker): Promise<boolean> {
+  const now = deps.now().toISOString();
+  return inCompany(deps, companyId, async (sql) => {
+    const { rows } = await sql.query(
+      `update payment_attempts set asked_at = $2::timestamptz where id = $1::uuid and (asked_at is null or asked_at <= $2::timestamptz - make_interval(secs => $3::int)) returning id`, [attemptId, now, ASK_GAP_S]);
+    if (!rows[0]) return false;
+    const { rows: n } = await sql.query<{ n: number }>(
+      `insert into paystack_asks as x (company_id, minute, n) values ($1::uuid, date_trunc('minute', $2::timestamptz), 1)
+       on conflict (company_id) do update set n = case when x.minute = excluded.minute then x.n + 1 else 1 end, minute = excluded.minute returning n`, [companyId, now]);
+    return who !== 'client' || n[0]!.n <= ASKS_A_MINUTE;
+  });
+}
+type Asker = 'client' | 'message' | 'worker';
+
+/** The day Paystack says it was paid, in Nairobi: today when it doesn't say, and never after today. */
+export function paidDay(paidAt: string | null, now: Date): string {
+  const at = paidAt ? Date.parse(paidAt) : Number.NaN;
+  const today = kenyaDate(now);
+  if (Number.isNaN(at)) return today;
+  const day = kenyaDate(new Date(at));
+  return day > today ? today : day;
+}
+
+/** Ask Paystack about one attempt, with the key it was started with, and settle it if it was paid exactly as asked. */
+export async function confirmPaystack(deps: Deps, companyId: string, attemptId: string, who: Asker = 'worker'): Promise<string> {
   const ctx = await inCompany(deps, companyId, async (sql) => {
     const a = (await sql.query<AttemptRow>(`select ${ATTEMPT} from payment_attempts where id = $1::uuid`, [attemptId])).rows[0];
-    const s = await settingsRow(sql);
-    return { a, live: !!s?.paystack_live, secret: s?.paystack_secret_sealed ? unseal(deps, companyId, 'paystack_secret', s.paystack_secret_sealed) : null };
+    if (!a || a.provider !== 'paystack' || a.mode === 'before' || SETTLED.has(a.status)) return { a, keys: [] };
+    const own = await openKeys(sql, deps, companyId, { id: a.key_id! });
+    // A key renewed at Paystack stops working: the present one of the same mode then answers for the same account.
+    const present = (await openKeys(sql, deps, companyId, { mode: a.mode, present: true })).filter((k) => k.id !== a.key_id);
+    return { a, keys: [...own, ...present] };
   });
   const a = ctx.a;
   if (!a || a.provider !== 'paystack') return 'unknown';
-  if (SETTLED.has(a.status)) return a.status;
-  if (!ctx.secret) return a.status;
-  let tx;
-  try {
-    tx = await deps.providers.paystack.verify(ctx.secret, a.reference);
-  } catch {
-    return a.status;
+  if (SETTLED.has(a.status) || !ctx.keys.length) return a.status;
+  if (!(await mayAsk(deps, companyId, a.id, who))) return a.status;
+  let tx: PaystackTransaction | null | undefined;
+  let asked: PaymentKey | undefined;
+  for (const key of ctx.keys) {
+    try {
+      tx = await askWith(deps, companyId, key, (secret) => deps.providers.paystack.verify(secret, a.reference));
+      asked = key;
+      break;
+    } catch (err) {
+      if (!(err instanceof PaystackKeyRefused)) return a.status;
+    }
   }
+  if (tx === undefined) return a.status;
   const age = deps.now().getTime() - Date.parse(a.created_at);
   if (!tx || tx.status !== 'success') {
     if (tx && (tx.status === 'failed' || tx.status === 'reversed')) await markAttempt(deps, companyId, a.id, 'failed', { paystack: tx.status });
-    else if (age > PAYSTACK_TTL_MS) await markAttempt(deps, companyId, a.id, 'expired', { paystack: tx?.status ?? 'not found' });
+    // "There is no such payment" counts only from the key it was started with: another account's key says that of every payment.
+    else if (age > PAYSTACK_TTL_MS && (tx || asked!.id === a.key_id)) await markAttempt(deps, companyId, a.id, 'expired', { paystack: tx?.status ?? 'not found' });
     return tx?.status === 'failed' || tx?.status === 'reversed' ? 'failed' : 'pending';
   }
   const amount = Number(a.amount_minor);
-  const domain = ctx.live ? 'live' : 'test';
-  if (tx.reference !== a.reference || tx.currency !== 'KES' || tx.amount !== amount || tx.domain !== domain) {
-    await review(deps, companyId, a.id, { paystack: { reference: tx.reference, currency: tx.currency, amount: tx.amount, domain: tx.domain, expected: amount, expectedDomain: domain } });
+  if (a.mode === 'test' && tx.domain === 'test' && tx.reference === a.reference) {
+    // No money moved, so nothing is recorded, whatever the figures say.
+    await markAttempt(deps, companyId, a.id, 'tested', { paystackId: String(tx.id), amountSaid: tx.amount });
+    await inCompany(deps, companyId, (sql) => auditSystem(sql, null, 'payment.tested', 'payment_attempt', a.id, { reference: a.reference }));
+    return 'tested';
+  }
+  if (tx.reference !== a.reference || tx.currency !== 'KES' || tx.amount !== amount || tx.domain !== a.mode) {
+    await review(deps, companyId, a.id, { paystackId: String(tx.id), paystack: { reference: tx.reference, currency: tx.currency, amount: tx.amount, domain: tx.domain, expected: amount, expectedDomain: a.mode } });
     return 'needs_review';
   }
   return settle(deps, companyId, a.id, {
     channel: 'paystack',
     amount,
     reference: a.reference,
-    date: kenyaDate(tx.paidAt ? new Date(tx.paidAt) : deps.now()),
+    date: paidDay(tx.paidAt, deps.now()),
     detail: { paystackId: String(tx.id), paystackChannel: tx.channel, fees: tx.fees },
   });
 }
@@ -451,18 +505,27 @@ async function askSafaricom(deps: Deps, companyId: string, checkoutId: string): 
   return (await deps.providers.mpesa.stkQuery(env, bearer, { shortcode: keys.shortcode, passkey: keys.passkey, checkoutId, timestamp: kenyaStamp(deps.now()) })).resultCode;
 }
 
-/** Paystack's webhook. Only a correctly signed event is stored; payment is then confirmed with Paystack itself. */
+/** What a message is about: a charge, a dispute, a refund, or nothing Axyon follows. */
+const kindOf = (name: string) => (name === 'charge.success' ? 'charge' : DISPUTE_EVENTS.has(name) ? 'dispute' : /^refund\.[a-z-]{1,40}$/.test(name) ? 'refund' : null);
+
+/**
+ * Paystack's webhook. Only a correctly signed message is kept, before it is answered; what it says is then asked of
+ * Paystack itself. If that doesn't happen now (Axyon stops, Paystack is down), the worker does it (payments.events).
+ */
 export async function paystackWebhook(deps: Deps, hookId: string, raw: Buffer, headers: Record<string, string | string[] | undefined>): Promise<number> {
   const companyId = await publicRun(deps, async (sql) => (await sql.query<{ c: string | null }>(`select payment_hook_company($1) as c`, [hookId])).rows[0]?.c ?? null);
   if (!companyId) return 404;
-  const keys = await inCompany(deps, companyId, async (sql) => {
-    const s = await settingsRow(sql);
-    return {
-      secret: s?.paystack_secret_sealed ? unseal(deps, companyId, 'paystack_secret', s.paystack_secret_sealed) : null,
-      signing: s?.paystack_signing_sealed ? unseal(deps, companyId, 'paystack_signing', s.paystack_signing_sealed) : null,
-    };
-  });
-  if (!paystackSignatureValid(raw, headers, keys, deps.now())) return 401;
+  const keys = await inCompany(deps, companyId, (sql) => openKeys(sql, deps, companyId, { present: true }));
+  let key: PaymentKey | undefined;
+  let timed = false;
+  for (const k of keys) {
+    const how = paystackSignature(raw, headers, k, deps.now());
+    if (!how) continue;
+    key = k;
+    timed = how === 'timed';
+    break;
+  }
+  if (!key) return 401;
 
   let event: { event?: unknown; data?: Record<string, unknown> };
   try {
@@ -470,70 +533,156 @@ export async function paystackWebhook(deps: Deps, hookId: string, raw: Buffer, h
   } catch {
     return 400;
   }
-  const name = String(event.event ?? '').slice(0, 60);
-  const data = event.data && typeof event.data === 'object' ? event.data : {};
-  // A dispute names the payment it is about inside `transaction`.
-  const about = data.transaction && typeof data.transaction === 'object' ? (data.transaction as Record<string, unknown>).reference : undefined;
-  const reference = typeof data.reference === 'string' ? data.reference : typeof about === 'string' ? about.slice(0, 100) : '';
-  const key = `${name}:${String(data.id ?? reference).slice(0, 100)}`;
-  // Kept as evidence, without the payer's card, email or phone.
+  const name = String(event?.event ?? '').slice(0, 60);
+  const data = event?.data && typeof event.data === 'object' && !Array.isArray(event.data) ? event.data : {};
+  // A dispute, and a refund, name the payment they are about beside or inside `transaction`.
+  const inside = data.transaction && typeof data.transaction === 'object' ? (data.transaction as Record<string, unknown>).reference : undefined;
+  const reference = [data.reference, data.transaction_reference, inside].find((v): v is string => typeof v === 'string')?.slice(0, 100) ?? '';
+  const plain = (v: unknown) => (typeof v === 'string' ? v.slice(0, 100) : typeof v === 'number' || typeof v === 'boolean' ? v : null);
+  const about = String(plain(data.id) ?? '');
+  const kind = kindOf(name);
+  // One that names nothing is told apart by its own words, so that two are never taken for one.
+  const eventKey = `${name}:${about || createHash('sha256').update(raw).digest('hex')}`;
+  // Kept as evidence: these fields and no others, so never the payer's card, email or phone, or anything somebody typed.
   const kept = {
     event: name,
-    data: { id: data.id ?? null, reference, status: data.status ?? null, amount: data.amount ?? null, currency: data.currency ?? null,
-      paid_at: data.paid_at ?? null, channel: data.channel ?? null, domain: data.domain ?? null },
+    data: { id: plain(data.id), reference, status: plain(data.status), amount: plain(data.amount), currency: plain(data.currency), paid_at: plain(data.paid_at), channel: plain(data.channel), domain: plain(data.domain) },
   };
-  const handle = await inCompany(deps, companyId, async (sql) => {
-    const { rows } = await sql.query<{ id: string }>(
-      `insert into payment_events (company_id, provider, event_key, body) values ($1::uuid, 'paystack', $2, $3::jsonb)
-       on conflict (company_id, provider, event_key) do nothing returning id`,
-      [companyId, key, JSON.stringify(kept)],
-    );
-    if (rows[0]) return true;
-    // Sent again: handle it again unless the first time reached a final answer.
-    const { rows: seen } = await sql.query<{ outcome: string | null }>(`select outcome from payment_events where provider = 'paystack' and event_key = $1`, [key]);
-    return !FINAL_OUTCOMES.has(seen[0]?.outcome ?? '');
-  });
-  // Answer at once; confirming with Paystack happens after.
-  if (handle && name === 'charge.success' && REF.test(reference)) {
-    deps.later(async () => {
-      const a = await inCompany(deps, companyId, async (sql) => (await sql.query<{ id: string }>(
-        `select id from payment_attempts where reference = $1 and provider = 'paystack'`, [reference],
-      )).rows[0]);
-      const outcome = a ? await confirmPaystack(deps, companyId, a.id) : 'no matching payment';
-      await inCompany(deps, companyId, (sql) => sql.query(
-        `update payment_events set processed_at = now(), outcome = $2 where provider = 'paystack' and event_key = $1`, [key, outcome],
-      ));
-    });
-  }
-  // A client's bank questions a payment. Reminders and the outcome come under their own names, so
-  // each is taken as a reason to ask Paystack again, which posts nothing. The same message sent again
-  // costs one question in five minutes at most, and none once Paystack has said it is resolved.
-  if (DISPUTE_EVENTS.has(name)) {
-    const ask = await inCompany(deps, companyId, async (sql) => (await sql.query(
-      `update payment_events set processed_at = now() where provider = 'paystack' and event_key = $1
-          and (processed_at is null or processed_at < now() - interval '5 minutes') and outcome is distinct from 'dispute resolved' returning id`, [key])).rows.length > 0);
-    if (ask) {
-      deps.later(async () => {
-        const outcome = await disputeFromPaystack(deps, companyId, data.id);
-        await inCompany(deps, companyId, (sql) => sql.query(
-          `update payment_events set processed_at = now(), outcome = $2 where provider = 'paystack' and event_key = $1`, [key, outcome],
-        ));
-      });
+  const otherMode = typeof data.domain === 'string' && data.domain !== key.mode;
+  const now = deps.now();
+  const work = await inCompany(deps, companyId, async (sql) => {
+    if (timed) await sql.query(`update payment_keys set message_at = $2::timestamptz where id = $1::uuid and (message_at is null or message_at < $2::timestamptz - interval '1 minute')`, [key.id, now.toISOString()]);
+    const { rows: known } = await sql.query<{ id: string; finished: boolean; outcome: string | null; again: boolean }>(
+      `select id::text as id, finished_at is not null as finished, outcome, (processed_at is null or processed_at < now() - interval '5 minutes') as again from payment_events where provider = 'paystack' and event_key = $1`, [eventKey]);
+    if (known[0]) {
+      // Sent again. A dispute has one name for each step, so it is asked about again; anything else only while it has no answer.
+      if (kind === 'dispute' && known[0].again && known[0].outcome !== 'dispute resolved') {
+        await sql.query(`update payment_events set finished_at = null, processed_at = now(), next_try_at = $2::timestamptz where id = $1::bigint`, [known[0].id, now.toISOString()]);
+        return known[0].id;
+      }
+      return known[0].finished || kind === 'dispute' ? null : known[0].id;
     }
-  }
+    const { rows: hour } = await sql.query<{ n: number }>(`select count(*)::int as n from payment_events where company_id = $1::uuid and received_at > now() - interval '1 hour'`, [companyId]);
+    if (hour[0]!.n >= EVENTS_AN_HOUR) return 'full' as const;
+    const nothing = otherMode ? 'other mode' : kind === null ? 'nothing to ask' : kind === 'refund' ? 'refunds are not followed yet' : !about && !reference ? 'names nothing' : null;
+    const { rows } = await sql.query<{ id: string }>(
+      `insert into payment_events (company_id, provider, event_key, body, kind, about, key_id, next_try_at, finished_at, outcome, processed_at) values ($1::uuid, 'paystack', $2, $3::jsonb, $4, $5, $6::uuid, $7::timestamptz, $8::timestamptz, $9, case when $4 = 'dispute' then now() end)
+       on conflict (company_id, provider, event_key) do nothing returning id::text as id`,
+      [companyId, eventKey, JSON.stringify(kept), kind, about || null, key.id, now.toISOString(), nothing ? now.toISOString() : null, nothing]);
+    if (kind === 'charge' && !nothing && reference) await sql.query(`update payment_attempts set signs_at = $2::timestamptz where reference = $1 and provider = 'paystack' and signs_at is null and status in ('created', 'pending', 'unsure')`, [reference, now.toISOString()]);
+    return nothing ? null : (rows[0]?.id ?? null);
+  });
+  if (work === 'full') return 429;
+  // Answer at once; asking Paystack happens after.
+  if (work) deps.later(async () => void (await workOnEvent(deps, companyId, work, true)));
   return 200;
 }
 
-export function paystackSignatureValid(raw: Buffer, headers: Record<string, string | string[] | undefined>, keys: { secret: string | null; signing: string | null }, now: Date): boolean {
+/**
+ * Do what one message asks: go and look at Paystack. Taken by one worker at a time (the count of tries moves), and
+ * tried again at growing gaps, for about three days, until there is an answer. `now`: it has just come in again, so it isn't left until its turn.
+ */
+export async function workOnEvent(deps: Deps, companyId: string, eventId: string, now = false): Promise<string> {
+  const at = deps.now();
+  const taken = await inCompany(deps, companyId, async (sql) => {
+    const { rows } = await sql.query<{ kind: string; about: string | null; reference: string; key_id: string; tries: number }>(
+      `select kind, about, body->'data'->>'reference' as reference, key_id, tries from payment_events where id = $1::bigint and finished_at is null and ($3::boolean or next_try_at <= $2::timestamptz) for update skip locked`, [eventId, at.toISOString(), now]);
+    if (!rows[0]) return null;
+    const gap = EVENT_GAPS_MIN[rows[0].tries] ?? 60;
+    await sql.query(`update payment_events set tries = tries + 1, next_try_at = $2::timestamptz where id = $1::bigint`, [eventId, new Date(at.getTime() + gap * 60_000).toISOString()]);
+    const key = (await openKeys(sql, deps, companyId, { id: rows[0].key_id }))[0] ?? null;
+    const mine = rows[0].kind === 'charge' ? (await sql.query<{ id: string }>(`select id from payment_attempts where reference = $1 and provider = 'paystack'`, [rows[0].reference])).rows[0]?.id : undefined;
+    return { ...rows[0], key, mine };
+  });
+  if (!taken) return 'not now';
+  let outcome: string;
+  let final: boolean;
+  if (taken.kind === 'dispute') {
+    outcome = await disputeFromPaystack(deps, companyId, taken.about, taken.key);
+    final = outcome !== 'dispute not confirmed yet';
+  } else if (taken.mine) {
+    outcome = await confirmPaystack(deps, companyId, taken.mine, 'message');
+    final = FINAL_OUTCOMES.has(outcome);
+  } else {
+    ({ outcome, final } = await chargeNotOurs(deps, companyId, taken.key, taken.about ?? '', taken.reference, eventId));
+  }
+  if (!final && taken.tries + 1 >= EVENT_TRIES) {
+    outcome = 'no answer';
+    final = true;
+  }
+  await inCompany(deps, companyId, (sql) => sql.query(
+    `update payment_events set processed_at = now(), outcome = $2, finished_at = case when $3::boolean then $4::timestamptz end where id = $1::bigint`, [eventId, outcome.slice(0, 200), final, deps.now().toISOString()]));
+  return outcome;
+}
+
+/**
+ * A payment at Paystack that Axyon didn't start (a payment page, a shop, or one whose start was lost). Paystack is
+ * asked about it by its own number; if it is real money it waits in To confirm, for a person to say what it is.
+ */
+export async function chargeNotOurs(deps: Deps, companyId: string, key: PaymentKey | null, providerId: string, reference: string, eventId: string | null): Promise<{ outcome: string; final: boolean }> {
+  if (!key) return { outcome: 'no key', final: true };
+  if (key.mode === 'test') return { outcome: 'a test Axyon did not start', final: true };
+  if (!/^[1-9]\d{0,19}$/.test(providerId)) return { outcome: 'names no payment', final: true };
+  let tx: PaystackTransaction | null;
+  try {
+    tx = await askWith(deps, companyId, key, (secret) => deps.providers.paystack.transaction(secret, providerId));
+  } catch {
+    return { outcome: 'not confirmed yet', final: false };
+  }
+  if (!tx) return { outcome: 'Paystack knows no such payment', final: true };
+  if (tx.status !== 'success') return { outcome: 'not paid', final: false };
+  if (String(tx.id) !== providerId || tx.reference !== reference || tx.domain !== 'live') return { outcome: 'not what Paystack says', final: true };
+  if (tx.amount <= 0) return { outcome: 'no money in it', final: true };
+  await inCompany(deps, companyId, async (sql) => {
+    await lockCompany(sql, companyId);
+    const { rows } = await sql.query<{ id: string }>(
+      `insert into paystack_charges (company_id, key_id, provider_id, reference, amount_minor, currency, fee_minor, channel, paid_on, event_id)
+       values ($1::uuid, $2::uuid, $3, $4, $5::bigint, $6, $7::bigint, $8, $9::date, $10::bigint) on conflict (company_id, provider_id) do nothing returning id`,
+      [companyId, key.id, providerId, tx.reference, tx.amount, tx.currency, tx.fees, tx.channel, paidDay(tx.paidAt, deps.now()), eventId]);
+    const id = rows[0]?.id ?? (await sql.query<{ id: string }>(`select id from paystack_charges where provider_id = $1`, [providerId])).rows[0]!.id;
+    const { rows: made } = await sql.query<{ arrival: string | null }>(`select arrive_unknown_charge($1::uuid) as arrival`, [id]);
+    if (rows[0]) await auditSystem(sql, null, 'payment.not_started_here', 'paystack_charge', id, { amount: tx.amount, currency: tx.currency, ...(made[0]?.arrival ? { arrival: made[0].arrival } : {}), ...(tx.origin && tx.origin !== originMark(deps, companyId) ? { startedByAnotherAxyon: true } : {}) });
+  });
+  return { outcome: tx.currency === 'KES' ? 'waits for a person' : 'not in shillings', final: true };
+}
+
+/** Messages with no answer yet: which are due is asked as axyon_worker, and each is then worked on inside its company. */
+export const paymentEventsJob: JobSpec = {
+  name: 'payments.events',
+  everySeconds: 60,
+  leaseSeconds: 240,
+  off: (deps) => !deps.onlinePayments,
+  due: async (sql, deps) => (await sql.query<{ company_id: string; event_id: string }>(`select company_id, event_id::text as event_id from due_payment_events($1::timestamptz, 200, 20)`, [deps.now().toISOString()])).rows.map((r) => ({ companyId: r.company_id, item: r.event_id })),
+  handle: async (deps, companyId, items, _inCompany, budget) => {
+    let changed = 0;
+    let errors = 0;
+    for (const id of items) {
+      if (budget?.expired()) break;
+      try {
+        if ((await workOnEvent(deps, companyId, id)) !== 'not now') changed += 1;
+      } catch {
+        errors += 1;
+      }
+    }
+    return { changed, errors };
+  },
+};
+
+/**
+ * Whether this key's own secrets signed these exact bytes, and how: `timed` with the signing secret and a time
+ * within five minutes, which nobody can use again later; `old` with the secret key and no time, taken only for a
+ * test key with no signing secret. The one place that knows what the header looks like, and that form is still to be
+ * proved with a real message (docs/DECISIONS.md, P11). Fixtures: test/online-messages.test.ts.
+ */
+export function paystackSignature(raw: Buffer, headers: Record<string, string | string[] | undefined>, key: Pick<PaymentKey, 'mode' | 'secret' | 'signing'>, now: Date): 'timed' | 'old' | null {
   const header = (n: string) => {
     const v = headers[n];
     return Array.isArray(v) ? v[0] : v;
   };
   const eq = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
   const current = header('paystack-signature');
-  if (keys.signing) {
-    // With a signing secret set, only the current, timestamped signature is accepted.
-    if (!current) return false;
+  if (key.signing) {
+    if (!current) return null;
     let t = '';
     const sigs: string[] = [];
     for (const part of current.split(',')) {
@@ -542,13 +691,13 @@ export function paystackSignatureValid(raw: Buffer, headers: Record<string, stri
       if (k === 't') t = v;
       if (k === 'v1') sigs.push(v.includes(':') ? v.slice(v.indexOf(':') + 1) : v);
     }
-    if (!/^[0-9]{9,11}$/.test(t) || Math.abs(now.getTime() / 1000 - Number(t)) > 300) return false;
-    const expected = createHmac('sha512', keys.signing).update(Buffer.concat([Buffer.from(`${t}.`), raw])).digest('hex');
-    return sigs.some((s) => eq(s.toLowerCase(), expected));
+    if (!/^[0-9]{9,11}$/.test(t) || Math.abs(now.getTime() / 1000 - Number(t)) > 300) return null;
+    const expected = createHmac('sha512', key.signing).update(Buffer.concat([Buffer.from(`${t}.`), raw])).digest('hex');
+    return sigs.some((s) => /^[0-9a-f]{128}$/i.test(s) && eq(s.toLowerCase(), expected)) ? 'timed' : null;
   }
   const legacy = header('x-paystack-signature');
-  if (!legacy || !keys.secret) return false;
-  return eq(legacy.toLowerCase(), createHmac('sha512', keys.secret).update(raw).digest('hex'));
+  if (key.mode === 'live' || !legacy || !/^[0-9a-f]{128}$/i.test(legacy)) return null;
+  return eq(legacy.toLowerCase(), createHmac('sha512', key.secret).update(raw).digest('hex')) ? 'old' : null;
 }
 
 // -------------------------------------------------------------------- M-Pesa
@@ -601,6 +750,7 @@ export async function startMpesa(deps: Deps, token: string, input: { phone?: unk
     if (!keys) throw notFound('Payment option');
     const inv = await invoiceState(sql, t.invoiceId, true);
     if (!payable(inv)) throw conflict('NOTHING_TO_PAY', 'This invoice has nothing left to pay');
+    if (!online(inv)) throw notFound('Payment option');
     const { rows: open } = await sql.query<{ id: string; created_at: string }>(
       `select id, created_at::text as created_at from payment_attempts where invoice_id = $1::uuid and provider = 'mpesa' and status in ('created', 'pending')`,
       [inv.id],
@@ -687,6 +837,7 @@ const MPESA_MESSAGE: Record<string, string> = {
   pending: 'Check your phone and enter your M-Pesa PIN.',
   confirming: 'M-Pesa has the payment. Confirming it now.',
   succeeded: 'Paid. Thank you.',
+  tested: 'Test payment received. Nothing was recorded.',
   failed: 'The payment didn’t go through. You can try again.',
   expired: 'The prompt timed out. You can send another.',
   needs_review: 'We received a payment and are checking it. You’ll get a receipt.',
@@ -743,6 +894,10 @@ async function queryMpesa(deps: Deps, companyId: string, attemptId: string, slot
   if (callbackAmount !== null && callbackAmount * 100 !== Number(a.amount_minor)) {
     await review(deps, companyId, a.id, { reason: 'amount differs', callbackAmount, expected: Number(a.amount_minor) / 100 });
     return 'needs_review';
+  }
+  if (a.mode === 'test') {
+    await markAttempt(deps, companyId, a.id, 'tested', { queryResult: '0' });
+    return 'tested';
   }
   if (!a.provider_reference && deps.now().getTime() - Date.parse(a.created_at) < RECEIPT_WAIT_MS) {
     await noteAttempt(deps, companyId, a.id, { queryResult: '0' });

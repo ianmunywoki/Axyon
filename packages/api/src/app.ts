@@ -5,6 +5,7 @@ import type { Deps } from './deps.js';
 import { ApiError, unauthorised } from './errors.js';
 import { clientAddress, fastifyTrustProxy, parseTrustProxy } from './security/client-address.js';
 import { rateLimiter } from './security/rate-limiter.js';
+import { choosePayoutAccount, goLive, nameInvoices, openToClients, putPaystackKeys, setPaystack, type KeysInput, type OwnerRequest } from './services/payment-keys.js';
 import { changePassword, confirmAuthenticatorReplacement, listSessions, login, logout, mayKeepPlaces, myCompanies, passwordStatus, recoveryCodeStatus, regenerateRecoveryCodes, resolveSession, signOutOthers, startAuthenticatorReplacement, startTotpEnrollment, verifyMfa, verifyRecoveryCode, type RequestMeta, type Session } from './services/auth.js';
 import { homeSummary } from './services/home.js';
 import { getBackground, getDetails, getLogo, getLook, removeBackground, removeLogo, setBackground, setLogo, updateDetails, updateLook } from './services/settings.js';
@@ -18,7 +19,7 @@ import { getOrCreateLink, publicDocument, publicImage, publicRespondQuote, recor
 import { acceptAsNewUser, acceptAsSignedIn, changeRole, invitationForJoin, invite, listTeam, removeMember, revokeInvitation } from './services/team.js';
 import { VAT_NOT_REGISTERED, type DocType } from './services/documents.js';
 import { publicRate, publicRating } from './services/desk-ratings.js';
-import { getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, updatePaystack, verifyPaystackReturn } from './services/payments.js';
+import { getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, verifyPaystackReturn } from './services/payments.js';
 import { getReceipt, listPayments, reversePayment } from './services/money-in.js';
 import { createBill, createSupplier, getBill, getSupplier, listBills, listSuppliers, payBill, spendSummary, updateSupplier } from './services/bills.js';
 import { accountTransactions, agedReceivables, balanceSheet, cashFlow, listAccounts, recordCertificate, vatSummary, whtCertificates, decideJournal, listJournalRequests, lockPeriod, postJournal, profitAndLossReport, reportGlimpse, reviewAccount, trialBalance, unlockPeriod } from './services/reports.js';
@@ -73,7 +74,8 @@ export function redactUrl(url: string): string {
   if (pathOf(url).includes('%')) return '[encoded path]';
   return url
     .replace(/\/v1\/public\/(documents|invitations|ratings)\/[^/?#]+/, '/v1/public/$1/[token]')
-    .replace(/\/v1\/webhooks\/mpesa\/[^/?#]+/, '/v1/webhooks/mpesa/[token]');
+    .replace(/\/v1\/webhooks\/mpesa\/[^/?#]+/, '/v1/webhooks/mpesa/[token]')
+    .replace(/\/v1\/webhooks\/paystack\/[^/?#]+/, '/v1/webhooks/paystack/[company]');
 }
 
 const pathOf = (url: string) => {
@@ -228,11 +230,13 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     const write = req.method !== 'GET';
     const m = /^\/v1\/public\/(documents|invitations|ratings)\/([^/?#]+)/.exec(req.url);
     const link = m ? `${m[1]}:${m[2]!.slice(0, 64)}` : 'none';
+    // Asking whether one's own payment came through is a question, not a try: it has a count of its own.
+    const asking = req.method === 'POST' && /\/pay\/paystack\/verify$/.test(pathOf(req.url));
     // Per address counted as sign-in counts it (an IPv6 /64 is one). An address that can't tell
     // clients apart (private, missing) gets no bucket: shared, one visitor could fill it for everyone.
     const client = clientAddress(req.ip);
     // The address first: one that is over its own limit can't go on adding links to be remembered.
-    const ok = (!client.distinct || addressLimiter.allow(`a:${client.key}`, 600)) && linkLimiter.allow(`l:${link}:${write ? 'w' : 'r'}`, write ? 10 : 120);
+    const ok = (!client.distinct || addressLimiter.allow(`a:${client.key}`, 600)) && linkLimiter.allow(`l:${link}:${asking ? 'p' : write ? 'w' : 'r'}`, asking ? 60 : write ? 10 : 120);
     if (!ok) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a minute and try again.');
   });
 
@@ -241,6 +245,9 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     if (!req.url.startsWith('/v1/webhooks/')) return;
     const client = clientAddress(req.ip);
     if (client.distinct && !addressLimiter.allow(`h:${client.key}`, 300)) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many requests');
+    // And for one address of a company, wherever it comes from, before the database is asked anything.
+    const hook = /^\/v1\/webhooks\/[a-z]+\/([^/?#]{1,64})/.exec(req.url)?.[1];
+    if (hook && !linkLimiter.allow(`w:${hook}`, 300)) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Too many requests');
   });
   // M-Pesa prompts to one phone number, across every company on this server: a quick first check
   // in memory; the hour and day limits are counted in the database (payment_phone_recent).
@@ -298,6 +305,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     if (pgCode(err) === '42501') {
       return reply.status(403).send({ error: { code: 'FORBIDDEN', message: 'Your role does not allow this' } });
     }
+    // The database (0081): the switch for online payments, past what the service asks first (a race).
+    if (pgCode(err) === 'P0081') {
+      return reply.status(409).send({ error: { code: 'NOT_NOW', message: 'That can’t be changed just now. Nothing was changed. Open the page again.' } });
+    }
     // The database (0046): a payment Paystack has paid out stays as it is.
     if (pgCode(err) === 'P0046') {
       return reply.status(409).send({ error: { code: 'PAID_OUT', message: 'Paystack has already paid this payment out to your account, so it can’t be changed. Nothing was changed.' } });
@@ -349,7 +360,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     const session = fullSession(req);
     const { companyId } = req.params as { companyId: string };
     if (!UUID.test(companyId)) throw new ApiError(404, 'NOT_FOUND', 'Company was not found');
-    return deps.db.run('axyon_app', { companyId, userId: session.userId }, async (sql) => fn(sql, await loadActor(sql, companyId, session.userId)));
+    return deps.db.run('axyon_app', { companyId, userId: session.userId, sessionId: session.id }, async (sql) => fn(sql, await loadActor(sql, companyId, session.userId)));
   }
 
   // People and payroll (routes/people.ts).
@@ -986,13 +997,17 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   app.get('/v1/companies/:companyId/settings/payments', async (req) => inCompany(req, (sql, actor) => getPaymentSettings(sql, deps, actor)));
 
-  app.put('/v1/companies/:companyId/settings/payments/paystack', async (req) =>
-    inCompany(req, (sql, actor) => updatePaystack(sql, deps, actor, (req.body ?? {}) as Parameters<typeof updatePaystack>[3])),
-  );
-
-  app.put('/v1/companies/:companyId/settings/payments/mpesa', async (req) =>
-    inCompany(req, (sql, actor) => updateMpesa(sql, deps, actor, (req.body ?? {}) as Parameters<typeof updateMpesa>[3])),
-  );
+  // The keys and the switch (services/payment-keys.ts): what takes the owner's code, and what is one press.
+  const asOwner = (req: FastifyRequest): OwnerRequest => ({ session: fullSession(req), meta: meta(req), run: (fn) => inCompany(req, fn) });
+  const settingsPath = '/v1/companies/:companyId/settings/payments';
+  app.put(`${settingsPath}/paystack/keys`, async (req) => putPaystackKeys(deps, asOwner(req), (req.body ?? {}) as KeysInput));
+  app.put(`${settingsPath}/paystack/state`, async (req) => inCompany(req, (sql, actor) => setPaystack(sql, deps, actor, (req.body as { to?: unknown } | undefined)?.to)));
+  app.put(`${settingsPath}/paystack/invoices`, async (req) => inCompany(req, (sql, actor) => nameInvoices(sql, deps, actor, (req.body ?? {}) as { test?: unknown; trial?: unknown })));
+  app.post(`${settingsPath}/paystack/live`, async (req) => goLive(deps, asOwner(req), (req.body ?? {}) as { code?: unknown }));
+  app.post(`${settingsPath}/paystack/open`, async (req) => openToClients(deps, asOwner(req), (req.body ?? {}) as { code?: unknown }));
+  app.put(`${settingsPath}/payout-account`, async (req) => choosePayoutAccount(deps, asOwner(req), (req.body ?? {}) as { moneyAccountId?: unknown; code?: unknown }));
+  // Safaricom's own prompt: not served by any server yet (deps.ts, mpesaPrompt).
+  if (deps.mpesaPrompt) app.put(`${settingsPath}/mpesa`, async (req) => inCompany(req, (sql, actor) => updateMpesa(sql, deps, actor, (req.body ?? {}) as Parameters<typeof updateMpesa>[3])));
 
   app.get('/v1/companies/:companyId/payments/review', async (req) => inCompany(req, (sql, actor) => paymentsToReview(sql, actor)));
 
@@ -1032,14 +1047,16 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   return app;
 
   function registerOnlinePayments() {
+    // Whoever opens the link while fully signed in here: the owner sees the test payment on the invoice they named, and no client does.
+    const viewer = (req: FastifyRequest) => (req.session?.mfaPassed ? { userId: req.session.userId } : null);
     app.get('/v1/public/documents/:token/pay', async (req, reply) => {
       const { token } = req.params as { token: string };
-      return publicHeaders(reply).send(await publicPayOptions(deps, token));
+      return publicHeaders(reply).send(await publicPayOptions(deps, token, viewer(req)));
     });
 
     app.post('/v1/public/documents/:token/pay/paystack', async (req, reply) => {
       const { token } = req.params as { token: string };
-      return publicHeaders(reply).send(await startPaystack(deps, token, (req.body ?? {}) as { email?: unknown }));
+      return publicHeaders(reply).send(await startPaystack(deps, token, (req.body ?? {}) as { email?: unknown }, viewer(req)));
     });
 
     app.post('/v1/public/documents/:token/pay/paystack/verify', async (req, reply) => {
@@ -1047,12 +1064,12 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
       return publicHeaders(reply).send(await verifyPaystackReturn(deps, token, (req.body as { reference?: unknown } | undefined)?.reference));
     });
 
-    app.post('/v1/public/documents/:token/pay/mpesa', async (req, reply) => {
+    if (deps.mpesaPrompt) app.post('/v1/public/documents/:token/pay/mpesa', async (req, reply) => {
       const { token } = req.params as { token: string };
       return publicHeaders(reply).send(await startMpesa(deps, token, (req.body ?? {}) as { phone?: unknown }, allowPhone));
     });
 
-    app.get('/v1/public/documents/:token/pay/mpesa/:reference', async (req, reply) => {
+    if (deps.mpesaPrompt) app.get('/v1/public/documents/:token/pay/mpesa/:reference', async (req, reply) => {
       const { token, reference } = req.params as { token: string; reference: string };
       return publicHeaders(reply).send(await mpesaStatus(deps, token, reference));
     });
@@ -1075,7 +1092,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
         const status = await paystackWebhook(deps, hookId, raw, req.headers as Record<string, string | string[] | undefined>);
         return reply.status(status).send(status === 200 ? { ok: true } : { error: { code: 'REFUSED', message: 'Refused' } });
       });
-      hooks.post('/v1/webhooks/mpesa/:callbackToken', async (req, reply) => {
+      if (deps.mpesaPrompt) hooks.post('/v1/webhooks/mpesa/:callbackToken', async (req, reply) => {
         const { callbackToken } = req.params as { callbackToken: string };
         let body: unknown = null;
         try {

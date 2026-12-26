@@ -21,6 +21,17 @@ export interface PaystackTransaction {
   channel: string | null;
   fees: number | null;
   domain: string; // 'test' or 'live': which Paystack mode the payment was made in
+  /** The mark this Axyon put on the checkout (payments.ts, originMark), when there is one. */
+  origin?: string | null;
+}
+
+/** Paystack said this key is not one of its own any more (401). Nothing is known about what was asked. */
+export class PaystackKeyRefused extends Error {
+  constructor() { super('Paystack refused the key'); this.name = 'PaystackKeyRefused'; }
+}
+/** Paystack answered, and said no (a 4xx with its reason): what was asked for was not done. */
+export class PaystackSaidNo extends Error {
+  constructor(message: string) { super(message); this.name = 'PaystackSaidNo'; }
 }
 
 /**
@@ -84,7 +95,12 @@ export interface PaymentProviders {
   demo?: { checkoutOrigin: string; pay(reference: string): boolean };
   paystack: {
     initialize(secretKey: string, init: PaystackInit): Promise<{ authorizationUrl: string; accessCode: string; reference: string }>;
+    /** What Paystack says of one payment, by our reference. Null only when Paystack says there is no such payment. */
     verify(secretKey: string, reference: string): Promise<PaystackTransaction | null>;
+    /** The same, by Paystack's own number. */
+    transaction(secretKey: string, id: string): Promise<PaystackTransaction | null>;
+    /** Payments made since a moment, a page at a time. One that can't be read is null. */
+    transactions(secretKey: string, from: string, page: number): Promise<Paged<PaystackTransaction | null>>;
     /** The company's own payouts since a moment, newest first, a page at a time. */
     settlements(secretKey: string, from: string, page: number): Promise<Paged<PaystackSettlement>>;
     /** The payments inside one payout, a page at a time. */
@@ -103,12 +119,16 @@ export interface PaymentProviders {
 }
 
 const TIMEOUT_MS = 15_000;
+const MAX_REPLY = 1024 * 1024;
 const PAYSTACK = 'https://api.paystack.co';
 const DARAJA: Record<MpesaEnv, string> = { sandbox: 'https://sandbox.safaricom.co.ke', production: 'https://api.safaricom.co.ke' };
 
 async function call(url: string, init: RequestInit): Promise<{ status: number; body: Record<string, unknown> }> {
   const res = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error' });
+  // More than this is no answer Axyon knows how to read.
+  if (Number(res.headers.get('content-length') ?? 0) > MAX_REPLY) throw new Error('The provider’s reply was too long');
   const text = await res.text();
+  if (text.length > MAX_REPLY) throw new Error('The provider’s reply was too long');
   let body: Record<string, unknown> = {};
   try {
     body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
@@ -160,9 +180,49 @@ export const readDispute = (v: unknown): PaystackDispute => {
   };
 };
 
+const TX_STATUS = new Set(['success', 'failed', 'reversed', 'abandoned', 'ongoing', 'pending', 'processing', 'queued']);
+/**
+ * One payment, read strictly: this decides what goes in the books. Anything that isn't what a payment looks
+ * like is no answer at all (it throws, and Axyon asks again), never a guess. Paystack's own page for these
+ * fields has not been tried against Paystack (docs/DECISIONS.md, P15 to P22).
+ */
+export const readTransaction = (v: unknown): PaystackTransaction => {
+  const d = object(v);
+  const amount = cents(d.amount);
+  const id = typeof d.id === 'number' && Number.isSafeInteger(d.id) && d.id > 0 ? String(d.id) : typeof d.id === 'string' && /^[1-9]\d{0,19}$/.test(d.id) ? d.id : null;
+  const status = text(d.status, 40).toLowerCase();
+  const currency = text(d.currency, 10).toUpperCase();
+  const domain = text(d.domain, 10);
+  const reference = typeof d.reference === 'string' ? d.reference : '';
+  if (amount === null || id === null || !TX_STATUS.has(status) || !/^[A-Z]{3}$/.test(currency) || (domain !== 'test' && domain !== 'live') || !reference || reference.length > 100) {
+    throw new Error('Paystack: that payment could not be read');
+  }
+  const at = d.paid_at ?? d.paidAt;
+  const fees = d.fees === null || d.fees === undefined ? null : cents(d.fees);
+  return {
+    status, reference, amount, currency, id, domain, channel: textOrNull(d.channel, 40), fees: fees !== null && fees <= amount ? fees : null,
+    paidAt: typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? at : null, origin: textOrNull(object(d.metadata).axyon, 64),
+  };
+};
+
+/** One reply about one payment: the payment, null when Paystack says there is none, and anything else thrown. */
+export function readPaystackAnswer(r: { status: number; body: Record<string, unknown> }): PaystackTransaction | null {
+  if (r.status === 401) throw new PaystackKeyRefused();
+  // P17: which words Paystack uses for this is still to be proved. Until then only these count as "there is none".
+  if (r.status === 404 || (r.status === 400 && /not found/i.test(text(r.body.message, 200)))) return null;
+  if (r.status !== 200 || r.body.status !== true || !r.body.data) throw new Error(`Paystack: ${text(r.body.message, 200) || r.status}`);
+  return readTransaction(r.body.data);
+}
+
+/** A reference or number put in an address: never one that would lead somewhere else. */
+const inPath = (v: string) => {
+  if (!v || v === '.' || v === '..') throw new Error('Paystack: that is not a reference');
+  return encodeURIComponent(v);
+};
 const PER_PAGE = 100;
 async function paystackPage<T>(secretKey: string, path: string, query: Record<string, string>, page: number, read: (v: unknown) => T): Promise<Paged<T>> {
   const r = await call(`${PAYSTACK}${path}?${new URLSearchParams({ ...query, perPage: String(PER_PAGE), page: String(page) })}`, { headers: { authorization: `Bearer ${secretKey}` } });
+  if (r.status === 401) throw new PaystackKeyRefused();
   if (r.status !== 200 || r.body.status !== true || !Array.isArray(r.body.data)) throw new Error(`Paystack: ${String(r.body.message ?? r.status)}`);
   const pages = Number(object(r.body.meta).pageCount);
   // Without a count of the pages it can't be known that this is everything: refused, not assumed.
@@ -180,32 +240,31 @@ export function realProviders(): PaymentProviders {
           body: JSON.stringify({ email: init.email, amount: String(init.amount), currency: 'KES', reference: init.reference, callback_url: init.callbackUrl, metadata: init.metadata }),
         });
         const d = r.body.data as Record<string, string> | undefined;
-        if (r.status !== 200 || r.body.status !== true || !d?.authorization_url) throw new Error(`Paystack: ${String(r.body.message ?? r.status)}`);
+        if (r.status === 401) throw new PaystackKeyRefused();
+        if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) throw new PaystackSaidNo(`Paystack: ${text(r.body.message, 200) || r.status}`);
+        if (r.status !== 200 || r.body.status !== true || !d?.authorization_url) throw new Error(`Paystack: ${text(r.body.message, 200) || r.status}`);
         return { authorizationUrl: d.authorization_url, accessCode: d.access_code ?? '', reference: d.reference ?? init.reference };
       },
       async verify(secretKey, reference) {
-        const r = await call(`${PAYSTACK}/transaction/verify/${encodeURIComponent(reference)}`, { headers: { authorization: `Bearer ${secretKey}` } });
-        if (r.status === 404 || r.status === 400) return null;
-        const d = r.body.data as Record<string, unknown> | undefined;
-        if (r.status !== 200 || r.body.status !== true || !d) throw new Error(`Paystack: ${String(r.body.message ?? r.status)}`);
-        return {
-          status: String(d.status ?? ''),
-          reference: String(d.reference ?? ''),
-          amount: Number(d.amount),
-          currency: String(d.currency ?? ''),
-          id: d.id as number,
-          paidAt: (d.paid_at ?? d.paidAt ?? null) as string | null,
-          channel: (d.channel ?? null) as string | null,
-          fees: typeof d.fees === 'number' ? d.fees : null,
-          domain: String(d.domain ?? ''),
-        };
+        return readPaystackAnswer(await call(`${PAYSTACK}/transaction/verify/${inPath(reference)}`, { headers: { authorization: `Bearer ${secretKey}` } }));
       },
+      async transaction(secretKey, id) {
+        return readPaystackAnswer(await call(`${PAYSTACK}/transaction/${inPath(id)}`, { headers: { authorization: `Bearer ${secretKey}` } }));
+      },
+      transactions: (secretKey, from, page) => paystackPage(secretKey, '/transaction', { from, status: 'success' }, page, (v) => {
+        try {
+          return readTransaction(v);
+        } catch {
+          return null;
+        }
+      }),
       // subaccount=none: the company's own payouts, not those of anyone it shares payments with.
       settlements: (secretKey, from, page) => paystackPage(secretKey, '/settlement', { from, subaccount: 'none' }, page, readSettlement),
       settlementCharges: (secretKey, id, page) => paystackPage(secretKey, `/settlement/${encodeURIComponent(id)}/transactions`, {}, page, readSettled),
       disputes: (secretKey, from, page) => paystackPage(secretKey, '/dispute', { from }, page, readDispute),
       async dispute(secretKey, id) {
-        const r = await call(`${PAYSTACK}/dispute/${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${secretKey}` } });
+        const r = await call(`${PAYSTACK}/dispute/${inPath(id)}`, { headers: { authorization: `Bearer ${secretKey}` } });
+        if (r.status === 401) throw new PaystackKeyRefused();
         if (r.status === 404 || r.status === 400) return null;
         if (r.status !== 200 || r.body.status !== true || !r.body.data) throw new Error(`Paystack: ${String(r.body.message ?? r.status)}`);
         return readDispute(r.body.data);
@@ -266,7 +325,7 @@ export function realProviders(): PaymentProviders {
  * does, the callback then arrives at the prompt's own address with an M-Pesa code.
  */
 export function demoProviders(publicUrl: string, now: () => Date = () => new Date()): PaymentProviders {
-  const sessions = new Map<string, { amount: number; paid: boolean; paidAt: string | null }>();
+  const sessions = new Map<string, { id: string; amount: number; paid: boolean; paidAt: string | null }>();
   const prompts = new Map<string, number>();
   let n = 0;
   return {
@@ -282,14 +341,17 @@ export function demoProviders(publicUrl: string, now: () => Date = () => new Dat
     },
     paystack: {
       async initialize(_secret, init) {
-        sessions.set(init.reference, { amount: init.amount, paid: false, paidAt: null });
+        sessions.set(init.reference, { id: String(BigInt(`0x${randomBytes(6).toString('hex')}`) + 1n), amount: init.amount, paid: false, paidAt: null });
         return { authorizationUrl: `${new URL(publicUrl).origin}/pay/demo?reference=${encodeURIComponent(init.reference)}&amount=${init.amount}`, accessCode: 'demo', reference: init.reference };
       },
       async verify(_secret, reference) {
         const s = sessions.get(reference);
         if (!s) return null;
-        return { status: s.paid ? 'success' : 'ongoing', reference, amount: s.amount, currency: 'KES', id: `demo-${reference}`, paidAt: s.paidAt, channel: 'card', fees: Math.round(s.amount * 0.029), domain: 'test' };
+        // `live`: the demo's own made-up keys are live ones (sample/online.ts), so that its payments reach the demo's books.
+        return { status: s.paid ? 'success' : 'ongoing', reference, amount: s.amount, currency: 'KES', id: s.id, paidAt: s.paidAt, channel: 'card', fees: Math.round(s.amount * 0.029), domain: 'live' };
       },
+      async transaction() { return null; },
+      async transactions() { return { items: [], pages: 1 }; },
       // The demo pays nothing out and disputes nothing.
       async settlements() { return { items: [], pages: 1 }; },
       async settlementCharges() { return { items: [], pages: 1 }; },

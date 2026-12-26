@@ -2,12 +2,14 @@ import { isKenyanWorkingDay, LedgerError, paystackSettlementEntry } from '@axyon
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
-import type { Paged, PaystackDispute, PaystackSettled, PaystackSettlement } from '../payments/providers.js';
+import { PaystackKeyRefused, type Paged, type PaystackDispute, type PaystackSettled, type PaystackSettlement } from '../payments/providers.js';
 import type { DueItem, HandlerResult, InCompany, JobSpec, RunBudget } from '../worker.js';
 import { cleanRef } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
 import { lockedThrough } from './invoicing.js';
 import { moneyAccountFor, type MoneyKind } from './money-accounts.js';
+import { askWith, openKeys, type PaymentKey } from './payment-keys.js';
+import { chargeNotOurs, confirmPaystack } from './payments.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
 
@@ -59,14 +61,6 @@ async function auditSystem(sql: Sql, action: string, targetType: string, targetI
     `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values (app_company_id(), null, $1, $2, $3, $4::jsonb)`,
     [action, targetType, targetId, JSON.stringify(detail)],
   );
-}
-
-/** The company's Paystack key, and whether it is a live one. */
-async function paystackKey(sql: Sql, deps: Deps, companyId: string): Promise<{ secret: string; live: boolean } | null> {
-  const { rows } = await sql.query<{ sealed: string | null; live: boolean }>(
-    `select paystack_secret_sealed as sealed, paystack_secret_live as live from payment_settings where company_id = app_company_id()`);
-  const r = rows[0];
-  return r?.sealed ? { secret: deps.box.open(r.sealed, `payments:${companyId}:paystack_secret`), live: r.live } : null;
 }
 
 /** The day `n` working days after `date`, or before it when `n` is negative. A year with no holiday list counts Monday to Friday. */
@@ -122,8 +116,8 @@ const COMPARED = `exists (select 1 from provider_settlements o where o.compared_
 
 interface Held { id: string; state: string; amount: number; fee: number | null; date: string; attemptId: string | null; settlementId: string | null; paystack: boolean }
 
-/** The payment Axyon holds under one of Paystack's references, following one set aside as the same payment to the one it repeats. */
-async function heldUnder(sql: Sql, reference: string): Promise<Held | null> {
+/** The payment Axyon holds under a reference, or under Paystack's own number (never one for the other: both are kept in one list), following one set aside as the same payment to the one it repeats. */
+async function heldUnder(sql: Sql, reference: string, by: 'reference' | 'number'): Promise<Held | null> {
   if (!reference) return null;
   const { rows } = await sql.query<{ id: string; state: string; amount: string; fee: string | null; date: string; attempt: string | null; settlement: string | null; paystack: boolean }>(
     `select a.id, a.state, a.amount_minor::text as amount, p.fee::text as fee, a.arrived_on::text as date, p.id as attempt, c.settlement_id as settlement, m.kind = 'paystack' as paystack
@@ -133,8 +127,8 @@ async function heldUnder(sql: Sql, reference: string): Promise<Held | null> {
        join money_accounts m on m.id = a.money_account_id and m.company_id = a.company_id
        ${ATTEMPT}
        left join settlement_charges c on c.arrival_id = a.id and c.company_id = a.company_id
-      where f.scope = 'paystack' and f.reference = $1 and f.released_at is null`,
-    [reference],
+      where f.scope = 'paystack' and f.reference = $1 and (f.kind = 'provider_id') = $2::boolean and f.released_at is null`,
+    [reference, by === 'number'],
   );
   const r = rows[0];
   return r ? { id: r.id, state: r.state, amount: Number(r.amount), fee: r.fee === null ? null : Number(r.fee), date: r.date, attemptId: r.attempt, settlementId: r.settlement, paystack: r.paystack } : null;
@@ -153,7 +147,7 @@ interface Hand { id: string; reference: string; settled_on: string; account: str
  */
 async function compareWithHand(sql: Sql, s: PaystackSettlement, day: string, charges: PaystackSettled[] | null | undefined): Promise<{ hand: Hand; differs: Difference[] } | null> {
   const held: (Held | null)[] = [];
-  for (const c of charges ?? []) held.push((await heldUnder(sql, cleanRef(c.reference))) ?? (await heldUnder(sql, cleanRef(c.id))));
+  for (const c of charges ?? []) held.push((await heldUnder(sql, cleanRef(c.id), 'number')) ?? (await heldUnder(sql, cleanRef(c.reference), 'reference')));
   const within = [...new Set(held.map((h) => h?.settlementId).filter((x): x is string => !!x))];
   const { rows } = await sql.query<Hand>(
     `select s.id, s.reference, s.settled_on::text as settled_on, s.payout_account_id as account, s.gross_minor::text as gross, s.fees_minor::text as fees, s.net_minor::text as net,
@@ -187,10 +181,8 @@ async function judge(sql: Sql, s: PaystackSettlement, charges: PaystackSettled[]
   let settled = false;
   let newest = '';
   for (const c of charges) {
-    const byRef = await heldUnder(sql, cleanRef(c.reference));
-    const byId = await heldUnder(sql, cleanRef(c.id));
-    if (byRef && byId && byRef.id !== byId.id) return { ok: false, reason: 'charge_differs' };
-    const held = byRef ?? byId;
+    // Paystack's own number says which payment it is. The reference only when Axyon has no number for one (typed by hand).
+    const held = (await heldUnder(sql, cleanRef(c.id), 'number')) ?? (await heldUnder(sql, cleanRef(c.reference), 'reference'));
     if (!held || !held.paystack) return { ok: false, reason: 'unknown_charge' };
     if (!IN_THE_BOOKS.includes(held.state)) return { ok: false, reason: 'charge_waiting' };
     if (c.status !== 'success' || c.currency !== 'KES' || c.fees === null || c.amount !== held.amount || (held.fee !== null && held.fee !== c.fees) || !PROVIDER_ID.test(c.id)) return { ok: false, reason: 'charge_differs' };
@@ -322,10 +314,62 @@ async function everyPage<T>(ask: (page: number) => Promise<Paged<T>>, limit: num
  * doesn't answer, the company is asked again in an hour.
  */
 export async function syncPayouts(deps: Deps, companyId: string, budget?: RunBudget): Promise<{ changed: number; errors: number }> {
+  const keys = await inside(deps, companyId, (sql) => openKeys(sql, deps, companyId, { mode: 'live' }));
+  let changed = 0;
+  let errors = 0;
+  let all = keys.length > 0;
+  // Each live key that still has work to do: a replaced one may be another Paystack account's, and only it can ask there.
+  for (const key of keys) {
+    const r = await syncWith(deps, companyId, key, budget);
+    changed += r.changed;
+    errors += r.errors;
+    all &&= r.all;
+  }
+  await inside(deps, companyId, async (sql) => {
+    if (all) await sql.query(`update settlement_syncs set answered_at = $1::timestamptz`, [deps.now().toISOString()]);
+    // Nothing left to ask with a replaced key: its secret goes.
+    const { rows } = await sql.query<{ id: string }>(`update payment_keys k set secret_sealed = null, emptied_at = now() where k.company_id = app_company_id() and k.retired_at is not null and k.secret_sealed is not null and not payment_key_needed(k.id) returning k.id`);
+    for (const k of rows) await auditSystem(sql, 'payments.key_emptied', 'payment_key', k.id, {});
+  });
+  return { changed, errors };
+}
+
+/**
+ * Paid payments at Paystack since it was last asked, for those Axyon doesn't hold: the message about one may be lost
+ * for good (sent too late, or while Axyon was off). Each is looked at again by its number before anything is kept.
+ */
+async function listPayments(deps: Deps, companyId: string, key: PaymentKey, budget?: RunBudget): Promise<number> {
+  const until = deps.now().toISOString();
+  // A day of overlap, for one that was paid while the last list was read. Never before the key was put in: those are not Axyon's to find.
+  const back = key.listedThrough ? new Date(Date.parse(key.listedThrough) - 86_400_000).toISOString() : key.addedAt;
+  const from = back < key.addedAt ? key.addedAt : back;
+  const list = await everyPage((page) => askWith(deps, companyId, key, (secret) => deps.providers.paystack.transactions(secret, from, page)), CHARGE_PAGES, budget);
+  if (!list) throw new Error('more payments than one run reads');
+  let changed = 0;
+  for (const tx of list) {
+    if (budget?.expired()) throw new OutOfTime();
+    if (!tx) throw new Error('a payment that could not be read');
+    if (tx.status !== 'success' || tx.domain !== 'live') continue;
+    const known = await inside(deps, companyId, async (sql) => (await sql.query<{ held: boolean; attempt: string | null; open: boolean }>(
+      `select exists (select 1 from arrival_refs l where l.scope = 'paystack' and l.kind = 'provider_id' and l.reference = $1 and l.released_at is null)
+              or exists (select 1 from paystack_charges c where c.provider_id = $1) as held,
+              (select a.id from payment_attempts a where a.provider = 'paystack' and a.reference = $2) as attempt,
+              exists (select 1 from payment_attempts a where a.provider = 'paystack' and a.reference = $2 and a.status in ('created', 'pending', 'unsure', 'failed', 'expired')) as open`, [String(tx.id), tx.reference])).rows[0]!);
+    if (known.attempt) {
+      if (known.open && ['succeeded', 'needs_review'].includes(await confirmPaystack(deps, companyId, known.attempt))) changed += 1;
+    } else if (!known.held) {
+      const r = await chargeNotOurs(deps, companyId, key, String(tx.id), tx.reference, null);
+      if (!r.final) throw new Error('a payment that could not be confirmed yet');
+      if (r.outcome === 'waits for a person') changed += 1;
+    }
+  }
+  await inside(deps, companyId, (sql) => sql.query(`update payment_keys set listed_through = $2::timestamptz where id = $1::uuid`, [key.id, until]));
+  return changed;
+}
+
+async function syncWith(deps: Deps, companyId: string, key: PaymentKey, budget?: RunBudget): Promise<{ changed: number; errors: number; all: boolean }> {
   const now = deps.now();
   const start = await inside(deps, companyId, async (sql) => {
-    const key = await paystackKey(sql, deps, companyId);
-    if (!key?.live) return null;
     await sql.query(
       `insert into settlement_syncs (company_id, asked_at) values ($1::uuid, $2::timestamptz) on conflict (company_id) do update set asked_at = excluded.asked_at`,
       [companyId, now.toISOString()]);
@@ -339,9 +383,8 @@ export async function syncPayouts(deps: Deps, companyId: string, budget?: RunBud
                     (select min(s.settled_on) from provider_settlements s where s.origin = 'provider' and s.state in ('booked', 'matched') and s.settled_on >= $3::date))::text as payouts,
               (select min(opened_at)::date from payment_disputes where status <> all ($1::text[]))::text as disputes`,
       [CLOSED_DISPUTE, addDays(kenyaDate(now), -LOOK_FOR_HAND), addDays(kenyaDate(now), -LOOK_AGAIN)]);
-    return { secret: key.secret, payoutsFrom: rows[0]!.payouts, disputesFrom: rows[0]!.disputes };
+    return { payoutsFrom: rows[0]!.payouts, disputesFrom: rows[0]!.disputes };
   });
-  if (!start) return { changed: 0, errors: 0 };
   const today = kenyaDate(now);
   const since = (day: string) => {
     const earliest = addDays(today, -FURTHEST_BACK);
@@ -356,14 +399,17 @@ export async function syncPayouts(deps: Deps, companyId: string, budget?: RunBud
     try {
       await work();
     } catch (err) {
+      // A replaced key that Paystack no longer takes has nothing more to tell; the present one answers for the account.
+      if (err instanceof PaystackKeyRefused && key.retired) return;
       if (!(err instanceof OutOfTime)) errors += 1;
       all = false;
     }
   };
 
+  await attempt(async () => { changed += await listPayments(deps, companyId, key, budget); });
   if (start.payoutsFrom) {
     await attempt(async () => {
-      const list = await everyPage((page) => paystack.settlements(start.secret, since(start.payoutsFrom!), page), LIST_PAGES, budget);
+      const list = await everyPage((page) => askWith(deps, companyId, key, (secret) => paystack.settlements(secret, since(start.payoutsFrom!), page)), LIST_PAGES, budget);
       if (!list) throw new Error('more payouts than one run reads');
       const mine = list.filter((s) => s.domain === 'live' && PROVIDER_ID.test(s.id));
       // In the books or decided, and Paystack says of it what it said then: nothing to do.
@@ -377,7 +423,7 @@ export async function syncPayouts(deps: Deps, companyId: string, budget?: RunBud
           break;
         }
         await attempt(async () => {
-          const charges = s.status === 'success' && !done.has(s.id) ? await everyPage((page) => paystack.settlementCharges(start.secret, s.id, page), CHARGE_PAGES, budget) : undefined;
+          const charges = s.status === 'success' && !done.has(s.id) ? await everyPage((page) => askWith(deps, companyId, key, (secret) => paystack.settlementCharges(secret, s.id, page)), CHARGE_PAGES, budget) : undefined;
           try {
             if (await takeIn(deps, companyId, s, charges)) changed += 1;
           } catch (err) {
@@ -393,13 +439,12 @@ export async function syncPayouts(deps: Deps, companyId: string, budget?: RunBud
     await attempt(async () => {
       const month = addDays(today, -30);
       const from = start.disputesFrom && start.disputesFrom < month ? start.disputesFrom : month;
-      const list = await everyPage((page) => paystack.disputes(start.secret, since(from), page), LIST_PAGES, budget);
+      const list = await everyPage((page) => askWith(deps, companyId, key, (secret) => paystack.disputes(secret, since(from), page)), LIST_PAGES, budget);
       if (!list) throw new Error('more disputes than one run reads');
       for (const d of list) if (d.domain === 'live' && (await keepDispute(deps, companyId, d))) changed += 1;
     });
   } else all = false;
-  if (all) await inside(deps, companyId, (sql) => sql.query(`update settlement_syncs set answered_at = $1::timestamptz`, [now.toISOString()]));
-  return { changed, errors };
+  return { changed, errors, all };
 }
 
 /** Which companies are due: asked as axyon_worker, answered with ids alone. */
@@ -431,7 +476,7 @@ async function keepDispute(deps: Deps, companyId: string, d: PaystackDispute): P
   return inside(deps, companyId, async (sql) => {
     await lockCompany(sql, companyId);
     const { rows } = await sql.query<{ id: string; status: string }>(`select id, status from payment_disputes where provider = 'paystack' and provider_id = $1 for update`, [d.id]);
-    const arrival = await heldUnder(sql, cleanRef(d.reference));
+    const arrival = await heldUnder(sql, cleanRef(d.reference), 'reference');
     const values = [d.reference, arrival?.id ?? null, d.amount, /^[A-Z]{3}$/.test(d.currency ?? '') ? d.currency : null, d.status, d.resolution, instant(d.dueAt), instant(d.resolvedAt), deps.now().toISOString()];
     if (rows[0]) {
       await sql.query(
@@ -452,18 +497,17 @@ async function keepDispute(deps: Deps, companyId: string, d: PaystackDispute): P
 }
 
 /** A signed webhook said something about a dispute. It is only a hint: Paystack is asked, and its answer kept. */
-export async function disputeFromPaystack(deps: Deps, companyId: string, id: unknown): Promise<string> {
+export async function disputeFromPaystack(deps: Deps, companyId: string, id: unknown, key: PaymentKey | null): Promise<string> {
   const disputeId = typeof id === 'number' || typeof id === 'string' ? String(id) : '';
   if (!PROVIDER_ID.test(disputeId)) return 'dispute without an id';
-  const key = await inside(deps, companyId, (sql) => paystackKey(sql, deps, companyId));
   if (!key) return 'no key';
   let d: PaystackDispute | null;
   try {
-    d = await deps.providers.paystack.dispute(key.secret, disputeId);
+    d = await askWith(deps, companyId, key, (secret) => deps.providers.paystack.dispute(secret, disputeId));
   } catch {
     return 'dispute not confirmed yet';
   }
-  if (!d || d.id !== disputeId || d.domain !== (key.live ? 'live' : 'test')) return 'no such dispute';
+  if (!d || d.id !== disputeId || d.domain !== key.mode) return 'no such dispute';
   await keepDispute(deps, companyId, d);
   return `dispute ${d.status}`.slice(0, 200);
 }
@@ -513,7 +557,7 @@ export async function openDisputes(sql: Sql, actor: Actor) {
 /** Paystack is asked for this company: online payments are on here, and its live key is in. */
 async function connected(sql: Sql, deps: Deps): Promise<boolean> {
   if (!deps.onlinePayments) return false;
-  return (await sql.query(`select 1 from payment_settings where paystack_secret_live and paystack_secret_sealed is not null`)).rows.length > 0;
+  return !!(await sql.query<{ yes: boolean }>(`select paystack_connected() as yes`)).rows[0]?.yes;
 }
 
 /** Whether nobody else could approve a payout: active people (AI agents can't sign in), other than this one, whose role holds banking:approve. */
@@ -859,22 +903,4 @@ export async function decidePayout(sql: Sql, actor: Actor, id: string, input: Re
     [actor.companyId, id, kind, kind === 'same' ? p.hand : null, note, actor.userId, soleSigner]);
   await audit(sql, actor, `payout.${kind}`, 'provider_settlement', id, { reference: p.ref, note, ...(p.differs ? { differs: p.differs } : {}), ...(p.hand ? { recordedByHand: p.hand } : {}), ...(soleSigner ? { soleSigner: true } : {}) });
   return { id, decision: kind };
-}
-
-// ------------------------------------------------------------ where Paystack pays out
-
-/** Choose the bank or M-Pesa account Paystack pays into. The company's owner alone, as the rest of the Paystack settings. */
-export async function choosePayoutAccount(sql: Sql, deps: Deps, actor: Actor, input: { moneyAccountId?: unknown }) {
-  if (!actor.isOwner) throw forbidden('Only the company owner chooses where Paystack pays out.');
-  if (!deps.onlinePayments) throw conflict('ONLINE_PAYMENTS_OFF', 'Online payments are switched off for this Axyon. Nothing was saved.');
-  if (typeof input.moneyAccountId !== 'string' || !isUuid(input.moneyAccountId)) throw badRequest('INVALID_MONEY_ACCOUNT', 'Choose one of your bank or M-Pesa accounts.');
-  await lockCompany(sql, actor.companyId);
-  const { rows } = await sql.query<{ kind: string }>(`select kind from money_accounts where id = $1::uuid`, [input.moneyAccountId]);
-  if (rows[0]?.kind !== 'bank' && rows[0]?.kind !== 'mpesa') throw badRequest('INVALID_MONEY_ACCOUNT', 'Choose one of your bank or M-Pesa accounts.');
-  const account = await moneyAccountFor(sql, rows[0].kind, input.moneyAccountId);
-  const { rows: saved } = await sql.query<{ id: string }>(
-    `update payment_settings set paystack_payout_account = $1::uuid, updated_by = $2::uuid, updated_at = now() where company_id = app_company_id() returning company_id as id`, [account.id, actor.userId]);
-  if (!saved[0]) throw conflict('CONNECT_FIRST', 'Connect Paystack first, then choose where it pays out.');
-  await audit(sql, actor, 'payments.payout_account_chosen', 'money_account', account.id, { ledgerAccount: account.ledgerAccount });
-  return { id: account.id, name: account.name };
 }
