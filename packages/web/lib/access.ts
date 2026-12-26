@@ -108,6 +108,9 @@ export const PAGES = {
   library: { path: '/documents/library', perm: 'documents:view' },
   keepingFiles: { path: '/documents/keeping', perm: 'documents:admin' },
   serviceReports: { path: '/help-desk/reports', perm: 'desk:view' },
+  // Templates, and making a document from one: proposals, contracts, NDAs and letters.
+  templates: { path: '/documents/templates', perm: 'documents:view' },
+  newDocument: { path: '/documents/new', perm: 'documents:create' },
 } satisfies Record<string, { path: string; perm?: Rule }>;
 
 export type PageKey = keyof typeof PAGES;
@@ -126,6 +129,7 @@ const REFUSED: Partial<Record<PageKey, [title: string, cannot: string]>> = {
   statements: ['Statements', 'see bank and M-Pesa statements'], importStatement: ['Import a statement', 'import statements'],
   recurring: ['Repeating invoices', 'see repeating invoices'], etimsQueue: ['eTIMS', 'see what is sent to KRA'],
   documents: ['Files', 'see the list of files'], library: ['Library', 'see the company library'], keepingFiles: ['Keeping files', 'decide how long files are kept'],
+  templates: ['Templates', 'see templates'], newDocument: ['Make a document', 'make documents'],
   bills: ['Bills', 'see bills'], newBill: ['Record a bill', 'record bills'], suppliers: ['Suppliers', 'see suppliers'],
   newSupplier: ['New supplier', 'add suppliers'], pettyCash: ['Petty cash', 'see petty cash'],
   purchaseOrders: ['Purchase orders', 'see purchase orders'], newPurchaseOrder: ['New purchase order', 'raise purchase orders'],
@@ -243,7 +247,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   crm: { area: 'Pipeline', actions: { view: 'See leads, deals and follow-ups', create: 'Add leads, deals and follow-ups', edit: 'Move deals and turn leads into clients', admin: 'Change the pipeline’s stages' } },
   projects: { area: 'Projects', actions: { view: 'See every project, task and timesheet', create: 'Add projects and give out tasks', edit: 'Change projects, and anyone’s tasks and time' } },
   desk: { area: 'Help desk', actions: { view: 'See every request from clients, with its messages, staff notes and files, and read help articles', create: 'Raise requests, reply to clients, write staff notes, log time and keep saved replies', edit: 'Assign, change, merge and close requests, remove messages, share saved replies, and write help articles', approve: 'Publish help articles to clients, and issue service reports', admin: 'Set working hours, reply targets and support plans, and whether clients are asked how it went' } },
-  documents: { area: 'Documents', actions: { view: 'See the company library, and in one list every file on records they can see', create: 'Add files to the library', edit: 'Make folders in the library, and move and remove its files', approve: 'Sign documents for the company', admin: 'Set how long files are kept, and put files on hold' } },
+  documents: { area: 'Documents', actions: { view: 'See the company library, and in one list every file on records they can see', create: 'Add files to the library, and make documents from templates', edit: 'Write templates, make folders in the library, and move and remove its files', approve: 'Sign documents for the company', admin: 'Set how long files are kept, and put files on hold' } },
   hr: { area: 'People', actions: { view: 'See employee records and leave', create: 'Add employees and record leave', edit: 'Change employee records', approve: 'Approve or decline leave' } },
   payroll: { area: 'Payroll', actions: { view: 'See pay runs and salaries', create: 'Prepare pay runs and set pay', approve: 'Approve pay runs and record paying them', export: 'Download the PAYE, SHIF and NSSF files' } },
   reports: { area: 'Reports', actions: { view: 'Open the reports and the month-end checklist', edit: 'Tick off accounts and month-end steps', approve: 'Lock the books and close a month' } },
@@ -294,14 +298,14 @@ export const OWNER_ALONE = [
 /** One line for each standard role, shown wherever a role is chosen. */
 export const ROLE_SUMMARY: Record<string, string> = {
   Owner: 'Everything. A few things stay with the company’s owner alone.',
-  Accountant: 'The books: sales, money in, the money accounts and bank statements, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Adds to the company library, and makes rules. Sees pay runs and salaries, not people’s records.',
-  Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant. Adds to the company library.',
+  Accountant: 'The books: sales, money in, the money accounts and bank statements, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Makes documents and rules, and adds to the company library. Sees pay runs and salaries, not people’s records.',
+  Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant. Makes documents and adds to the company library.',
   Purchases: 'Recording supplier bills and adding suppliers, and raising purchase orders. Paying and approving stay with the owner.',
   Storekeeper: 'Receives goods, moves stock and counts it. No approvals and no prices.',
   HR: 'Employee records and leave, and preparing payroll. Approving pay stays with the owner.',
-  'Project manager': 'Projects, tasks and everyone’s time, starting a project from a won deal, and seeing clients’ requests. Adds to the company library, and makes rules. No money.',
-  'Support agent': 'Answers clients’ requests and keeps the help articles. Adds to the company library. No money.',
-  Sales: 'Leads, deals and follow-ups, and adding clients. Adds to the company library. No invoices, money or books.',
+  'Project manager': 'Projects, tasks and everyone’s time, starting a project from a won deal, and seeing clients’ requests. Makes documents and rules, and adds to the company library. No money.',
+  'Support agent': 'Answers clients’ requests and keeps the help articles. Makes documents and adds to the company library. No money.',
+  Sales: 'Leads, deals and follow-ups, and adding clients. Makes documents and adds to the company library. No invoices, money or books.',
   Viewer: 'Reads the books, the asset register and the company library, for an auditor or adviser. Changes nothing; no bank statement lines, pipeline, people or pay.',
   Employee: 'Only their own record, payslips, leave, tasks, time and claims, and requests assigned to them. A free seat.',
 };

@@ -455,6 +455,11 @@ describe('the access matrix', () => {
     ['PUT', `/attachments/${X}/keeping`, 'documents:admin', {}], ['PUT', `/attachments/${X}/hold`, 'documents:admin', {}],
     ['POST', `/attachments/${X}/take-back`, 'member'], ['POST', `/attachments/${X}/mistake`, 'owner', {}], ['POST', `/attachments/${X}/remove-name`, 'owner', {}],
     ['GET', '/retention-rules', 'documents:admin'], ['PUT', '/retention-rules/contract', 'documents:admin', {}],
+    // Templates, and documents made from them (doc_templates). What a template is filled from is checked against each record's own area: doc-templates.test.ts.
+    ['GET', '/doc-templates', 'documents:view'], ['GET', '/doc-templates/fields', 'documents:view'], ['GET', `/doc-templates/${X}`, 'documents:view'], ['GET', '/made-documents', 'documents:view'],
+    ['POST', '/doc-templates', 'documents:edit', {}], ['PUT', `/doc-templates/${X}`, 'documents:edit', {}], ['POST', `/doc-templates/${X}/archive`, 'documents:edit'], ['POST', `/doc-templates/${X}/restore`, 'documents:edit'],
+    ['POST', `/doc-templates/${X}/review`, 'owner', {}],
+    ['POST', '/made-documents/preview', 'documents:create', {}], ['POST', '/made-documents', 'documents:create', {}],
   ];
 
   it('refuses at the API, with 403 and before anything else, exactly what each role may not do', async () => {
@@ -534,6 +539,7 @@ describe('the access matrix', () => {
     helpArticles: ['GET', '/desk/articles'], newArticle: ['POST', '/desk/articles', {}], savedReplies: ['GET', '/desk/canned'],
     documents: ['GET', '/files'], library: ['GET', '/attachments?on=library'], keepingFiles: ['GET', '/retention-rules'],
     serviceReports: ['GET', '/desk/reports?month=2026-01'],
+    templates: ['GET', '/doc-templates'], newDocument: ['POST', '/made-documents/preview', {}],
   };
   const opens = (status: number) => status !== 401 && status !== 403 && status !== 404 && status < 500;
 

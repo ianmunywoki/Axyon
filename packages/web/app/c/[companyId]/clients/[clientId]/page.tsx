@@ -1,6 +1,6 @@
 'use client';
 
-import { Archive, CircleCheck, Pencil, Plus } from 'lucide-react';
+import { Archive, CircleCheck, LayoutTemplate, Pencil, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
@@ -65,8 +65,9 @@ function ClientView() {
               </div>
             </div>
           </div>
-          <div className="row">
+          <div className="row" style={{ flexWrap: 'wrap' }}>
             {can('clients:edit') && !editing && <button className="btn btn-ghost" onClick={() => setEditing(true)}><Pencil size={15} aria-hidden /> Edit</button>}
+            {can('documents:create') && !c.archived && <Link className="btn btn-ghost" href={`${base}/documents/new?client=${c.id}`}><LayoutTemplate size={16} aria-hidden /> Make a document</Link>}
             {can('invoices:create') && !c.archived && <Link className="btn btn-primary" href={`${base}/invoices/new?client=${c.id}`}><Plus size={18} aria-hidden /> New invoice</Link>}
           </div>
         </div>
