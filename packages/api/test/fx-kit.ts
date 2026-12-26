@@ -46,3 +46,31 @@ export async function fxCompany(kit: Kit, name = 'Dollar Ltd') {
 }
 export type FxCompany = Awaited<ReturnType<typeof fxCompany>>;
 export const fxKit = () => makeKit(Date.now());
+
+export const PAY_IN_DOLLARS = 'Equity Bank, USD account 0123, SWIFT EQBLKENA';
+/** A line of a document as a form sends it: `rate` is in the document's own currency. */
+export const docLine = (description: string, rate: number, over: Record<string, unknown> = {}) => ({ description, quantity: 1, rate, vat: 'standard', account: '4010', ...over });
+
+/** A company with dollars on, a rate of 129 three days ago and today, dollar and shilling "How to pay", and a client. */
+export async function dollarCompany(kit: Kit, name: string) {
+  const co = await fxCompany(kit, name);
+  await co.on();
+  await co.ok(co.owner.c.put(co.usd, { paymentInstructions: PAY_IN_DOLLARS }));
+  await co.ok(co.owner.c.put(`${co.base}/settings/company`, { paymentInstructions: 'Paybill 522522, account RADD' }));
+  await co.rate('129', kenyaDay(-3));
+  await co.rate('129');
+  const client = (await co.ok(co.owner.c.post(`${co.base}/clients`, { name: 'Harbour Freight', kraPin: 'P051234567A' }), 201)) as { id: string; code: string };
+  return {
+    ...co, client,
+    invoice: (over: Record<string, unknown> = {}, who: { c: { post: (u: string, b?: unknown) => Promise<{ status: number; body: any }> } } = co.owner) => // eslint-disable-line @typescript-eslint/no-explicit-any
+      who.c.post(`${co.base}/invoices`, { clientId: client.id, issueDate: kenyaDay(), currency: 'USD', lines: [docLine('Advice', 100_000)], ...over }),
+    /** An entry's lines, as they stand in the books. */
+    entry: async (id: string) => (await kit.pg.query<{ account: string; debit: number; credit: number; dollars: number | null }>(
+      `select account_code as account, debit_minor::float8 as debit, credit_minor::float8 as credit, fx_amount_minor::float8 as dollars from journal_lines where entry_id = $1 order by line_no`, [id])).rows,
+    /** The dollars on receivables, and what the dollar invoices still owe: always the same. */
+    owedInDollars: async () => (await kit.pg.query<{ books: number; invoices: number }>(
+      `select (select coalesce(sum(case when debit_minor > 0 then fx_amount_minor else -fx_amount_minor end), 0)::float8 from journal_lines where company_id = $1 and account_code = '1100' and fx_currency = 'USD') as books,
+              (select coalesce(sum(fx_gross_minor - fx_credited_minor), 0)::float8 from invoices where company_id = $1 and currency = 'USD') as invoices`, [co.companyId])).rows[0]!,
+  };
+}
+export type DollarCompany = Awaited<ReturnType<typeof dollarCompany>>;
