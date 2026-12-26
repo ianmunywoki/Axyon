@@ -3861,6 +3861,86 @@ New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by
 - **PT-3** must check that whoever writes as the client is the request's contact, because their message renews the address asked.
 - **PT-3**: rating from the portal (`via` is ready for it), and service reports there.
 
+## 2026-12-25 · G2-12 part A: bank matching by hand
+
+The first of five parts of matching (the plan's G2-12 and G2-13, as the review split them). Migration `statement_matches`. Until now a statement said what the bank saw and nothing answered it.
+
+### What was built
+
+- **A page for each account's lines**, under Statements: what is still to explain (a picture by day and its table), what waits to be confirmed, and what was matched by hand.
+- **Matching**: choose what a line is, see what will happen, match. A match posts nothing. It can be ended, with a reason, and then the line is to explain again.
+- **Money in that the books don't hold** becomes a payment under Payments to check, within a minute of the import. The worker's `statements.look` does it, and looks again every hour and after a match ends.
+- **"It's none of these"**: somebody who sees the statement says that the money is not what the books hold already.
+- **Withdrawing a statement** takes with it the payments its lines made, while nobody has decided them.
+- **Sample data**: up to six older lines of money out are matched.
+
+### The rules of a match, held in the database as well
+
+- **Whole lines, and whole things.** A line, a payment or an entry has one match at a time. Both sides are the same to the cent. One side is a single thing: never several against several. Both go the same way. Everything is on one account.
+- **A match across more than 31 days, or across the end of a locked month, says why.**
+- **Making and ending one** takes `banking:edit` and `statements:view`. No AI agent does either. With no person, the database lets in one thing: a payment made from its line, whole. Axyon never ends a match.
+- **What is matched stays.** An entry under a match isn't reversed, and a payment under one is neither reversed, made smaller, nor said never to have come. End the match first. An undo still works: the payment waits again, with its line.
+- **Money is not recorded twice.** A payment from a statement is neither confirmed nor parked while the same account holds the same amount within 7 days, unmatched: an entry of its own, a payment typed, pasted or reported by a provider, or a Paystack payout on its way. It passes once somebody who sees the statement has said it is other money, and that is kept with their name.
+- **Nor the other way round.** A payment typed for the same account and amount, within 7 days of one from a statement that waits or stands, is asked about: "Your statement already shows KES 2,320 on 7 Dec". It is recorded once whoever types it says it is a different payment, which is kept with their name (`arrivals.another_payment`).
+- **No payment from before the opening balances**, whoever asks: they hold it already.
+- **A payment from a statement holds no reference but its line's own**, so nobody can plant another payment's M-Pesa code on it.
+
+### Decided while building
+
+- **What people who only confirm payments see.** The amount, the day, the account and a reference. Never the bank's words or who paid (AP-025). A reference is kept only when the bank wrote it as one word of 6 to 30 letters and digits, with a digit in it, and it is no phone number.
+- **A payment's own line is asked of `statement_match_moves` alone**, which everybody in the company may read: ids, and whether it still holds. The match and its lines need `statements:view`.
+- **`STM` and 32 characters is Axyon's own reference** for a line, so that one line can't make two live payments. Nobody can type one, and it is never shown.
+- **Names of bills, clients, suppliers and pay runs** are shown only to people who may open them. To others a line of pay is "A payroll payment".
+- **Lines left for a person**: the same amount is in the books near that day; a payment holds the reference; the same amount left another of the company's accounts within 5 days; or the line is from before the opening balances.
+- **Two payments with one M-Pesa code**: the second is not made. The page says that a payment with this reference is already here.
+- **A payment let go** (its statement withdrawn, or its line matched to something else) lets its references go too, and is never opened again. If the money still has to be explained, its line makes a new one.
+- **A payment decided once and undone since** takes the company's owner: to withdraw its statement, and to match its line to something else.
+- **Reversing a payment the bank shows** is refused on its receipt, which offers the undo in its place.
+- **People who only confirm or approve money in** may ask one thing about Paystack payouts: whether one of this amount is on its way to this account, and its day (`payout_on_its_way`). They read none.
+- **"It is other money" stays said**, also when the payment is undone and waits again. Something typed later is asked about by itself.
+- **An account whose lines can't be looked over** is tried again after 2, 4, 8 minutes and so on, up to an hour, behind the others.
+- **Import and confirm** (`banking:create` with `payments:create`) is a pair to watch on the roles page. The Accountant holds both.
+
+### Functions written again
+
+Whole copies, each held to its original by a test that counts the lines that changed: `guard_arrival`, `record_arrival_decision`, `check_arrival_confirmed` (0060), `guard_arrival_ref`, `arrival_is_evidenced` (0053), `guard_arrival_evidence` (0027), `guard_statement_line`, `statement_import_held` (0044a), `guard_statement_lines_by` (0058), `assert_asked` (0060). Whoever re-creates one of them later starts from the text here.
+
+### Tests
+
+New: `matches.test.ts` (17), `matches-guards.test.ts` (29, by plain SQL as the app's role), `matches-privacy.test.ts` (3), `matches.race.test.ts` (5, on PostgreSQL 17), `upgrade-matches.test.ts` (2), the web's `matching.test.ts` (4). Each of 30 refusals was taken out once. The tests noticed 23 at the first go, and the other five after tests were added for them. The rules added after the review were taken out as well, and noticed. Two are second locks behind others that refuse first: a line that no statement shows any more, and a payment that keeps its line as it is set aside.
+
+### Review and fixes
+
+The independent review of `db4ff5f` (25 Dec 2026) found nothing Critical or High, three Medium and eight Low. All three Medium are closed, each with the review's proof as a test: M1 (a line from before the opening balances became a payment by SQL), M2 (the same money confirmed from a statement, then typed, stood twice) and M3 (any reference could be planted on a statement's payment). Of the Lows, L1, L2, L3, L5 and L8 are fixed, and L4, L6 and L7 are written down above.
+
+### For Ian to confirm
+
+Each is built as written, until you say otherwise.
+
+- **Whole lines only.** One line for a bill of 9,000 and its fee of 30 can't be matched to the bill yet. It takes a journal, or part C.
+- **The Accountant imports statements and confirms the payments from them.** Axyon shows it as a pair to watch, and doesn't stop it.
+- **Other money in, from a statement that only the person recording it imported, takes a second person**, because a file can be made up (Theo, 25 Dec, on the review's advice). The owner is alone in it only while nobody else in the company could approve. This is stricter than G2-06's own rule, where the owner never waits. Money put against a client's invoice, or kept as their credit, takes no second person for this.
+- **The owner alone** may withdraw a statement once one of its payments has been in the books.
+
+### Not verified
+
+- **No real bank or M-Pesa file has been through this.** Every rule about references is a guess until one has.
+- The pages were looked at in Chrome at 1440 and 390 wide, light and dark, with the sample data. No real phone, and no other browser.
+
+### Still to do
+
+- **Part B**: what Axyon links by itself, with "Matched for you". Then C (charges, transfers, journals from a line), D (paying from a line) and E (money that came back).
+- **When 0064 (refunds) is in**: evidence from a statement that somebody imported for their own payment must not lift "rests on typing". The importers' names are kept beside the evidence already (`arrival_evidence.imported_by`).
+- **When G2-07 (To confirm) is in**: the link and the words "Payments to check" on the matching page change to it.
+- **G2-14** re-creates `statement_day_checked`, which answers no until then. While it answers yes, matches on those days can't be made or ended.
+- **A journal to the bank account for money a statement's payment already recorded** is not stopped. It shows as an entry with no line. For G2-14, which compares the balances.
+- A top-up of petty cash is money out of the bank by one person (`pettycash:create`): a rule that a transfer takes two does not cover it.
+
+### Before and after upgrading
+
+- The new key on `journal_lines` reads the whole table once under a lock. The upgrade stops if a payment from a statement is there already with no line behind it; no released code makes one.
+- Accounts that hold statements already are looked over by the worker in the first minutes. Expect their unexplained money in under Payments to check. **Match old statements before anybody confirms from them**: a deposit typed as two receipts is not recognised by its amount.
+- **Going back**: revert the code and leave the migration. The old code then can't withdraw a statement whose lines are matched, or made payments (refused, nothing changed); it shows no words for payments set aside for the two new reasons; and typing a payment that a statement shows answers with a plain error, where the page now asks. Everything else works. Putting back the database's copy from before the upgrade loses what was entered since, so it is the last resort.
 ## 2026-12-25 · Unconfirmed prices leave the sign-up page
 
 A finding of the plan for plans and seats (F1 and F2), confirmed by its security reading (G1). No migration.

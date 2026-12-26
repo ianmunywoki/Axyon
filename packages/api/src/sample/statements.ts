@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { guessMapping } from '@axyon/ledger';
 import { cleanRef } from '../services/arrivals.js';
+import { accountMatching, lineChoices, makeMatch, planMatch } from '../services/matches.js';
 import { importStatement, previewStatement, saveStatementProfile } from '../services/statements.js';
 import { addDays } from '../services/validate.js';
 import { actIn, countFor, datesFrom, type SeedContext } from './kit.js';
@@ -131,6 +132,18 @@ export async function addStatementSamples(ctx: SeedContext): Promise<boolean> {
     if (moves.length) {
       await bring(mpesa, `mpesa-statement-to-${yesterday}.csv`, mpesaFile(opening, moves), true);
       added = true;
+    }
+  }
+  if (bank) {
+    // The older money out is matched by hand, as somebody who had worked through it would have left it; the rest is to do.
+    const see = await own(owner.id, (sql, a) => accountMatching(sql, deps, a, bank));
+    for (const l of see.open.filter((x) => x.amount < 0 && x.date <= d.monthEnd(d.month(-1))).slice(-6)) {
+      const c = await own(owner.id, (sql, a) => lineChoices(sql, a, l.id));
+      if (c.same.length !== 1) continue;
+      const m = c.same[0]!;
+      const pair = { lineIds: [l.id], moves: [m.arrivalId ? { arrivalId: m.arrivalId } : { entryId: m.entryId, lineNo: m.lineNo }] };
+      const plan = await own(owner.id, (sql, a) => planMatch(sql, a, pair));
+      if (!plan.needsNote) await own(owner.id, (sql, a) => makeMatch(sql, deps, a, { ...pair, stamp: plan.stamp, requestKey: deps.newId() }));
     }
   }
   return added;

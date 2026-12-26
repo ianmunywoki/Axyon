@@ -33,6 +33,8 @@ const typed = (minor: number) => `${Math.floor(minor / 100).toLocaleString('en-K
 /** Whether any field has something wrong with it. A field that was corrected stays as a key with nothing in it. */
 export const anyProblem = (fields: Record<string, string | undefined>) => Object.values(fields).some(Boolean);
 
+/** What the person answered when asked whether this is another payment, or one transfer for two invoices. */
+interface Said { sameTransfer?: boolean; sameReference?: boolean; anotherPayment?: boolean }
 interface Problem { message: string; code?: string; details?: Record<string, unknown> }
 
 /**
@@ -52,6 +54,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
   const router = useRouter();
   const ref = useRef<HTMLDialogElement>(null);
   const refField = useRef<HTMLInputElement>(null);
+  const said = useRef<Said>({});
   const id = useId();
   const channels = ORDER.filter((c) => c !== 'paystack' || paystack);
   const first = initial?.amount ?? invoice.expected ?? invoice.outstanding;
@@ -99,14 +102,17 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
     return !anyProblem(f);
   }
 
-  async function submit(opts: { sameTransfer?: boolean; sameReference?: boolean } = {}) {
+  async function submit(more: Said = {}) {
     if (busy || !check() || cents === null) return;
+    // One answer can lead to another question: what was said to the first still stands. Sending the form afresh asks again.
+    const opts = Object.keys(more).length ? { ...said.current, ...more } : {};
+    said.current = opts;
     setBusy(true);
     setProblem(null);
     try {
       const r = await api<RecordedPayment>(`/v1/companies/${companyId}/invoices/${invoice.id}/receipts`, {
         method: 'POST',
-        body: { date, channel, amount: cents, reference: reference.trim(), requestKey, ...(opts.sameTransfer ? { sameTransfer: true } : {}), ...(opts.sameReference ? { sameReference: true } : {}), ...(over && keep ? { rest: 'client_credit' } : {}) },
+        body: { date, channel, amount: cents, reference: reference.trim(), requestKey, ...opts, ...(over && keep ? { rest: 'client_credit' } : {}) },
       });
       setDone(r);
       setRequestKey(newKey());
@@ -132,8 +138,8 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
   const dup = problem?.code === 'DUPLICATE_PAYMENT' ? problem.details as { receiptId?: string; sameInvoice?: boolean; otherMethod?: boolean } | undefined : undefined;
   // Said only after an attempt that was stopped here: correcting a field clears it, and typing alone never shows it.
   const refused = anyProblem(fields);
-  // The same reference in another bank account: a question, not a refusal.
-  const twin = problem?.code === 'SAME_REFERENCE' ? problem.details as { receiptId?: string | null } | undefined : undefined;
+  // The same reference in another bank account, or the same money on a statement: a question, not a refusal.
+  const twin = problem?.code === 'SAME_REFERENCE' || problem?.code === 'ON_STATEMENT' ? problem.details as { receiptId?: string | null } | undefined ?? {} : undefined;
   const owed = problem?.code === 'OVERPAYMENT' ? Number(problem.details?.owed) : null;
 
   return (
@@ -172,7 +178,7 @@ export function PaymentSheet({ companyId, invoice, initial, paystack, onClose, o
                   {dup?.receiptId && <Link className="btn btn-sm" href={`/c/${companyId}/money-in/${dup.receiptId}`}>Open that payment</Link>}
                   {dup && !dup.sameInvoice && !dup.otherMethod && <button type="button" className="btn btn-sm" onClick={() => void submit({ sameTransfer: true })}>It also pays {invoice.number}</button>}
                   {twin?.receiptId && <Link className="btn btn-sm" href={`/c/${companyId}/money-in/${twin.receiptId}`}>Open that payment</Link>}
-                  {twin && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void submit({ sameReference: true })}>It’s a different payment</button>}
+                  {twin && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void submit(problem?.code === 'ON_STATEMENT' ? { anotherPayment: true } : { sameReference: true })}>It’s a different payment</button>}
                   {owed ? <button type="button" className="btn btn-sm" onClick={() => { setAmount(typed(owed)); setProblem(null); }}>Record {kes(owed)}</button> : null}
                   {problem?.code === 'PERIOD_LOCKED' && <button type="button" className="btn btn-sm" onClick={() => { setDate(today); setProblem(null); }}>Use today’s date</button>}
                   {problem?.code === 'ALREADY_PAID' && <Link className="btn btn-sm" href={`/c/${companyId}/invoices/${invoice.id}`}>Open the invoice</Link>}

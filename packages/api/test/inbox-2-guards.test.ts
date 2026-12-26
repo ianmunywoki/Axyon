@@ -285,6 +285,45 @@ describe('other money in, by SQL', () => {
     expect(await one(`select state, confirmed_by, approved_by from arrivals where id = $1`, [id])).toEqual({ state: 'confirmed', confirmed_by: acc.id, approved_by: null });
   });
 
+  it('is not put in the books while they hold the amount unmatched: an entry, a typed payment, or a payout on its way (0068)', async () => {
+    const go = (id: string, n: number) => as(co.userId, async (q) => { await ask(q, co.userId, id, n); await into(q, id); await post(q, id, 'other', '4590', n, co.userId); });
+    const twin = { code: 'P0027', message: expect.stringContaining('the same amount is in the books') };
+    const by = { entry: await openMoney(kit, co, 710_001), typed: await openMoney(kit, co, 710_002), payout: await openMoney(kit, co, 710_003), far: await openMoney(kit, co, 710_004) };
+    const entry = async (n: number, on: string) => {
+      const e = randomUUID();
+      await kit.pg.query(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by) select $1::uuid, $2, max(seq) + 1, $3, 'By hand', 'journal', $1::uuid::text, $4 from journal_entries where company_id = $2`, [e, co.companyId, on, co.userId]);
+      await kit.pg.query(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, credit_minor) values ($1, $2, 1, '1010', $3, 0), ($1, $2, 2, '3000', 0, $3)`, [co.companyId, e, n]);
+    };
+    await entry(710_001, '2026-12-15');
+    await entry(710_004, '2026-12-16');
+    const inv = await invoice(co, 1_000_000);
+    expect((await co.c.post(`${co.base}/invoices/${inv.id}/receipts`, { date: '2026-12-02', channel: 'bank', amount: 710_002, reference: 'GTWIN0002', anotherPayment: true, requestKey: randomUUID() })).status).toBe(201);
+    await kit.pg.exec(`set session_replication_role = replica`);
+    await kit.pg.query(`insert into provider_settlements (company_id, origin, provider_id, state, settled_on, net_minor, payout_account_id) values ($1, 'provider', 'GTWINPAYOUT', 'pending', '2026-12-08', $3, $2)`, [co.companyId, bank, 710_003]);
+    await kit.pg.exec(`set session_replication_role = origin`);
+    expect(await go(by.entry, 710_001)).toMatchObject(twin);
+    expect(await go(by.typed, 710_002)).toMatchObject(twin);
+    expect(await go(by.payout, 710_003)).toMatchObject(twin);
+    // More than a week away is other money; and so is what somebody who sees the statement has said is other.
+    expect(await go(by.far, 710_004)).toBeNull();
+    await kit.deps.db.run('axyon_app', { companyId: co.companyId, userId: co.userId }, (q) => q.query(`update statement_matches set cleared_by = $2, cleared_at = now() where id in (select match_id from statement_match_moves where arrival_id = $1)`, [by.entry, co.userId]));
+    expect(await go(by.entry, 710_001)).toBeNull();
+  });
+
+  it('that only one’s own import shows is for two, by SQL too, and the owner’s alone only while nobody else could approve (0068)', async () => {
+    const go = (who: string, id: string, n: number) => as(who, async (q) => { await ask(q, who, id, n); await into(q, id); await post(q, id, 'other', '4590', n, who); });
+    const two = { code: '42501', message: expect.stringContaining('second person') };
+    expect(await go(acc.id, await openMoney(kit, co, 720_001), 720_001)).toBeNull();
+    expect(await go(acc.id, await openMoney(kit, co, 720_002, { importedBy: acc.id }), 720_002)).toMatchObject(two);
+    const mine = await openMoney(kit, co, 720_003, { importedBy: co.userId });
+    expect(await go(co.userId, mine, 720_003)).toMatchObject(two);
+    const others = `update memberships set status = $2 where company_id = $1 and user_id <> $3 and role_id in (select role_id from role_permissions where company_id = $1 and module = 'payments' and action in ('approve', 'admin'))`;
+    await kit.pg.query(others, [co.companyId, 'removed', co.userId]);
+    const alone = await go(co.userId, mine, 720_003);
+    await kit.pg.query(others, [co.companyId, 'active', co.userId]);
+    expect(alone).toBeNull();
+  });
+
   it('at the journal limit it is for two, by SQL too; and an agent decides nothing', async () => {
     const id = await openMoney(kit, co, 25_000_000);
     const go = (who: string) => as(who, async (q) => { await ask(q, who, id, 25_000_000); await into(q, id); await post(q, id, 'other', '4590', 25_000_000, who); });
@@ -298,11 +337,11 @@ describe('other money in, by SQL', () => {
   it('is never a client’s money, a test, a typed payment or one whose reference is taken', async () => {
     const inv = await invoice(co, 100_000);
     const theirs = (await held(kit, co, inv.id, { said: 5_000 })).arrival;
-    const typed = (await co.c.post(`${co.base}/invoices/${inv.id}/receipts`, { date: D, channel: 'bank', amount: 5_000, reference: 'GTYPED001', requestKey: randomUUID() })).body.arrivalId as string;
+    const typed = (await co.c.post(`${co.base}/invoices/${inv.id}/receipts`, { date: D, channel: 'bank', amount: 5_000, reference: 'GTYPED001', anotherPayment: true, requestKey: randomUUID() })).body.arrivalId as string;
     expect((await as(co.userId, (q) => ask(q, co.userId, theirs, 5_000)))?.message).toMatch(/came from a client/);
     for (const id of [theirs, typed]) expect((await as(co.userId, async (q) => { await ask(q, co.userId, id, 5_000); await into(q, id); await post(q, id, 'other', '4590', 5_000, co.userId); }))?.code).toBe('P0027');
-    // Not by calling it a statement line either: a person writes only money typed by hand.
-    expect((await sql(co.userId, `insert into arrivals (company_id, money_account_id, amount_minor, arrived_on, state, origin) values ($1, $2, 5000, '2026-12-08', 'to_confirm', 'statement')`, [co.companyId, bank]))?.code).toBe('42501');
+    // Not by calling it a statement line either: that has its line behind it (0068).
+    expect((await sql(co.userId, `insert into arrivals (company_id, money_account_id, amount_minor, arrived_on, state, origin) values ($1, $2, 5000, '2026-12-08', 'to_confirm', 'statement')`, [co.companyId, bank]))?.code).toBe('P0036');
   });
 });
 
@@ -481,25 +520,25 @@ describe('a rule for each forgery, by SQL', () => {
   const waitingFor = async (id: string, amount: number, a: Ask) => expect(await as(acc.id, async (q) => { await ask(q, acc.id, id, amount, a); await q(`update arrivals set state = 'awaiting_approval' where id = $1`, [id]); })).toBeNull();
 
   it('asked as other income, planned and posted as share capital', async () => {
-    const id = await openMoney(kit, co, 5_000);
+    const id = await openMoney(kit, co, 5_000, { cleared: co.userId });
     expect(await as(acc.id, async (q) => { await ask(q, acc.id, id, 5_000, { plan: [{ kind: 'other', account: '3000', amount: 5_000 }] }); await into(q, id); await post(q, id, 'other', '3000', 5_000, acc.id); }))
       .toMatchObject({ code: '23514', message: expect.stringContaining('goes to its reason') });
   });
 
   it('a transfer asked from M-Pesa, planned and posted out of the directors’ account', async () => {
-    const id = await openMoney(kit, co, 5_000);
+    const id = await openMoney(kit, co, 5_000, { cleared: co.userId });
     expect(await as(co.userId, async (q) => { await ask(q, co.userId, id, 5_000, { outcome: 'transfer', reason: null, account: '1020', from: mpesa, plan: [{ kind: 'transfer', account: '2400', amount: 5_000 }] }); await into(q, id); await post(q, id, 'transfer', '2400', 5_000, co.userId); }))
       .toMatchObject({ code: '23514', message: expect.stringContaining('a transfer comes from another') });
   });
 
   it('asked as other income, planned and posted as an invoice with a charge that needs two people', async () => {
     const inv = await invoice(co, 1_000_000);
-    const id = await openMoney(kit, co, 1_100_000);
+    const id = await openMoney(kit, co, 1_100_000, { cleared: co.userId });
     expect(await as(acc.id, async (q) => { await ask(q, acc.id, id, 0, { plan: chargePlan(inv.id) }); await paidShort(q, id, inv.id, { asker: acc.id }); })).toMatchObject({ code: '23514', message: expect.stringContaining('somebody said is this') });
   });
 
   it('a share that names a journal which never touches the bank', async () => {
-    const id = await openMoney(kit, co, 5_000);
+    const id = await openMoney(kit, co, 5_000, { cleared: co.userId });
     expect(await as(acc.id, async (q) => { await ask(q, acc.id, id, 5_000); await into(q, id); await share(q, id, 'other', '4590', 5_000, await entry(q, acc.id, 'journal', randomUUID(), [['6310', 5_000, 0], ['4590', 0, 5_000]])); }))
       .toMatchObject({ code: 'P0027', message: expect.stringContaining('a share of a payment and its entry are one amount') });
   });
@@ -536,15 +575,12 @@ describe('a rule for each forgery, by SQL', () => {
   });
 
   it('L2: one name as asker and approver, whoever writes it', async () => {
-    const id = await openMoney(kit, co, 5_000);
+    const id = await openMoney(kit, co, 5_000, { cleared: co.userId });
     expect((await confirm(acc.c, co.base, id, { outcome: 'other', reason: 'interest', words: WORDS }, { words: WORDS })).done.status).toBe(201);
     expect(await refusal(() => kit.pg.query(`update arrivals set approved_by = confirmed_by where id = $1`, [id]))).toMatchObject({ code: '23514', message: expect.stringContaining('arrivals_asked_and_approved') });
   });
 
   it('L3: set aside, or confirmed, from where that isn’t open', async () => {
-    await kit.pg.exec(`set session_replication_role = replica`);
-    await kit.pg.query(`insert into import_batches (id, company_id, kind, file_sha256, row_count, added, skipped, opening_date, journal_entry_id, created_by) values ($1, $2, 'opening_balances', decode(repeat('00', 32), 'hex'), 1, 1, 0, '2026-11-30', $1, $3)`, [randomUUID(), co.companyId, co.userId]);
-    await kit.pg.exec(`set session_replication_role = origin`);
     const aside = (reason: string | null, id: string) => sql(co.userId, `update arrivals set state = 'set_aside', set_aside_reason = $2, confirmed_by = null, confirmed_at = null, client_id = null, confirm_key = gen_random_uuid(), confirm_digest = decode(repeat('ab', 32), 'hex') where id = $1`, [id, reason]);
     const waits = await openMoney(kit, co, 7_000, { on: '2026-11-20' });
     await waitingFor(waits, 7_000, { reason: 'director', account: '2400' });
@@ -552,6 +588,10 @@ describe('a rule for each forgery, by SQL', () => {
     expect((await confirm(acc.c, co.base, parked, { outcome: 'park' })).done.status).toBe(201);
     for (const id of [waits, parked]) expect(await aside('before_opening_date', id)).toMatchObject({ code: 'P0027', message: expect.stringContaining('that change of state is not open') });
     const free = await openMoney(kit, co, 7_000, { on: '2026-11-20' });
+    // Brought in after the statement: a line from before it makes no payment once it is there (0068).
+    await kit.pg.exec(`set session_replication_role = replica`);
+    await kit.pg.query(`insert into import_batches (id, company_id, kind, file_sha256, row_count, added, skipped, opening_date, journal_entry_id, created_by) values ($1, $2, 'opening_balances', decode(repeat('00', 32), 'hex'), 1, 1, 0, '2026-11-30', $1, $3)`, [randomUUID(), co.companyId, co.userId]);
+    await kit.pg.exec(`set session_replication_role = origin`);
     for (const reason of ['a_gift', null]) expect((await aside(reason, free))?.code, String(reason)).toMatch(/P0027|23514/);
     expect(await aside('before_opening_date', free)).toBeNull();
     // What is set aside is opened again first; it never goes straight into the books.
@@ -564,7 +604,7 @@ describe('a rule for each forgery, by SQL', () => {
   });
 
   it('a reversal in the ledger alone, a share taken back alone, and parked money let out as its ask is declined', async () => {
-    const id = await openMoney(kit, co, 5_000);
+    const id = await openMoney(kit, co, 5_000, { cleared: co.userId });
     expect((await confirm(acc.c, co.base, id, { outcome: 'other', reason: 'interest', words: WORDS }, { words: WORDS })).done.status).toBe(201);
     const s = await one<{ id: string; e: string }>(`select id, journal_entry_id as e from arrival_allocations where arrival_id = $1`, [id]);
     for (const who of [co.userId, editor.id]) {
@@ -583,7 +623,7 @@ describe('a rule for each forgery, by SQL', () => {
 
   it('an approver who puts their own name on the receipt; and the honest approval beside it', async () => {
     const inv = await invoice(co, 1_000_000);
-    const id = await openMoney(kit, co, 1_100_000);
+    const id = await openMoney(kit, co, 1_100_000, { cleared: co.userId });
     await waitingFor(id, 0, { outcome: 'bank_charge', reason: null, account: null, plan: chargePlan(inv.id) });
     const go = (receiptBy: string) => as(approver.id, (q) => paidShort(q, id, inv.id, { asker: acc.id, receiptBy, approved: approver.id }));
     expect((await go(approver.id))?.code).toMatch(/42501|P0027|23514/);
@@ -591,13 +631,13 @@ describe('a rule for each forgery, by SQL', () => {
   });
 
   it('a statement line that nothing vouches for, a decision already taken back, and the control accounts', async () => {
-    const id = randomUUID();
-    await kit.deps.db.run('axyon_app', { companyId: co.companyId }, async (q) => {
+    // Since 0068 it can't be made at all.
+    expect(await refusal(() => kit.deps.db.run('axyon_app', { companyId: co.companyId }, async (q) => {
+      const id = randomUUID();
       await q.query(`insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin) values ($1, $2, $3, 5000, $4, 'to_confirm', 'statement')`, [id, co.companyId, bank, D]);
       await q.query(`insert into arrival_refs (company_id, arrival_id, scope, reference, kind) values ($1, $2, $3, 'GNOPROOF1', 'statement')`, [co.companyId, id, `bank:${bank}`]);
-    });
-    expect((await as(acc.id, async (q) => { await ask(q, acc.id, id, 5_000); await into(q, id); await post(q, id, 'other', '4590', 5_000, acc.id); }))?.code).toBe('P0027');
-    const again = await openMoney(kit, co, 5_000);
+    }))).toMatchObject({ code: 'P0036', message: expect.stringContaining('has its line behind it') });
+    const again = await openMoney(kit, co, 5_000, { cleared: co.userId });
     const yes = () => confirm(acc.c, co.base, again, { outcome: 'other', reason: 'interest', words: WORDS }, { words: WORDS });
     await yes();
     const first = (await one<{ id: string }>(`select id from arrival_decisions where arrival_id = $1 and kind = 'confirmed'`, [again])).id;

@@ -19,7 +19,7 @@ export interface StatementGap { after: string; before: string; closing: number |
 
 export interface StatementsList {
   asOf: string;
-  accounts: (StatementAccount & { archived: boolean; mapped: boolean; hasBalance: boolean; coverage: { runs: StatementRun[]; gaps: StatementGap[] } })[];
+  accounts: (StatementAccount & { archived: boolean; mapped: boolean; hasBalance: boolean; coverage: { runs: StatementRun[]; gaps: StatementGap[] }; /** Lines nothing in the books answers for yet. */ toExplain: number })[];
   /** `own`: lines counted under this statement and no other, so they add up to what the account holds. */
   imports: (StatementImport & { own: number })[];
   total: number;
@@ -41,8 +41,8 @@ export interface StatementPreview {
 }
 
 export interface StatementDetail {
-  import: StatementImport; account: StatementAccount; held: string | null; canWithdraw: boolean;
-  lines: (Omit<StatementLine, 'time'> & { id: string; position: number; time: string | null; again: boolean; state: string })[];
+  import: StatementImport; account: StatementAccount; held: 'matched' | 'decided' | 'owner' | null; canWithdraw: boolean;
+  lines: (Omit<StatementLine, 'time'> & { id: string; position: number; time: string | null; again: boolean; state: string; explained: boolean })[];
 }
 
 /** "Bank", or "Equity current ··4410". */

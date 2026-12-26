@@ -39,6 +39,11 @@
 .st-choices legend { padding: 0; margin-bottom: 6px; font-weight: 500; font-size: 13px; }
 .st-read { display: grid; gap: 4px; font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
+/* ------------------------------------------------- Each account's lines */
+.st-accounts { list-style: none; margin: 0; padding: 0; display: grid; }
+.st-accounts li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+.st-accounts li:first-child { border-top: 0; }
+
 /* ----------------------------------------------------------- Check and lines */
 .st-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; }
 .st-list li { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; }

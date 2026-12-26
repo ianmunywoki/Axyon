@@ -73,6 +73,8 @@ export interface NewArrival {
   requestKey?: string | null;
   refs: { scope: string; reference: string; kind: RefKind }[];
   evidence: { kind: 'typed' | 'provider'; attemptId?: string };
+  /** Whoever types it was shown a payment from a statement for the same money, and says that this is another. */
+  anotherPayment?: boolean;
 }
 
 /**
@@ -85,9 +87,9 @@ export async function createArrival(sql: Sql, deps: Deps, a: NewArrival): Promis
   const id = deps.newId();
   const now = deps.now().toISOString();
   await sql.query(
-    `insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin, client_id, prepared_by, confirmed_by, confirmed_at, request_key, created_at, updated_at)
-     values ($1::uuid, $2::uuid, $3::uuid, $4::bigint, $5::date, 'confirmed', $6, $7::uuid, $8::uuid, $8::uuid, $9::timestamptz, $10::uuid, $9::timestamptz, $9::timestamptz)`,
-    [id, a.companyId, a.moneyAccountId, a.amount, a.arrivedOn, a.origin, a.clientId, a.person, now, a.requestKey ?? null],
+    `insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin, client_id, prepared_by, confirmed_by, confirmed_at, request_key, created_at, updated_at, another_payment)
+     values ($1::uuid, $2::uuid, $3::uuid, $4::bigint, $5::date, 'confirmed', $6, $7::uuid, $8::uuid, $8::uuid, $9::timestamptz, $10::uuid, $9::timestamptz, $9::timestamptz, $11::boolean)`,
+    [id, a.companyId, a.moneyAccountId, a.amount, a.arrivedOn, a.origin, a.clientId, a.person, now, a.requestKey ?? null, a.anotherPayment === true],
   );
   const seen = new Set<string>();
   for (const r of a.refs) {
@@ -158,7 +160,8 @@ export async function releaseRefs(sql: Sql, arrivalId: string, person: string, n
   // reference is handed to it here and now, so it can't be typed in again in between (0053 checks it).
   const { rows: waiting } = await sql.query<{ id: string }>(`select id from arrivals where clash_arrival_id = $1::uuid and state = 'to_confirm' order by created_at, id limit 1`, [arrivalId]);
   if (waiting[0]) {
-    for (const f of freed) {
+    // Not Axyon's own reference for a statement line: that one is that line's alone.
+    for (const f of freed.filter((x) => !/^STM[0-9A-F]{32}$/.test(x.reference))) {
       await sql.query(
         `insert into arrival_refs (company_id, arrival_id, scope, reference, kind, added_by, added_at) values (app_company_id(), $1::uuid, $2, $3, 'typed', $4::uuid, $5::timestamptz)
          on conflict (company_id, scope, reference) where released_at is null do nothing`, [waiting[0].id, f.scope, f.reference, person, now]);

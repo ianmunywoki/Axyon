@@ -1,0 +1,52 @@
+/* Matching statement lines (G2-12): the days still to explain (components/viz/OpenLines.tsx) and the
+   dialog that matches one line. Colour is for status only, so nothing here has any. */
+
+.ml { contain: inline-size; display: grid; gap: 10px; }
+.ml-svg { touch-action: pan-y; }
+.ml-svg text { font-size: 11px; fill: var(--ink-muted); }
+.ml-axis { stroke: var(--line-strong); stroke-width: 1; shape-rendering: crispEdges; }
+.ml-dot { fill: var(--axis); stroke: var(--surface-raised); stroke-width: 1.5px; }
+.ml-dot[data-out] { fill: var(--surface-raised); stroke: var(--axis); }
+
+.ml-act { white-space: nowrap; text-align: right; width: 1%; }
+.ml-pair { display: grid; gap: 4px; }
+.ml-pair + .ml-pair { margin-top: 8px; }
+
+.ml-choices { list-style: none; margin: 0; padding: 0; display: grid; max-height: 280px; overflow: auto; border: 1px solid var(--line); border-radius: 14px; }
+.ml-choices li + li { border-top: 1px solid var(--line); }
+.ml-choices label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 10px; align-items: start; padding: 10px 12px; min-height: 44px; cursor: pointer; }
+.ml-choices label:hover { background: var(--surface); }
+.ml-choices input { margin-top: 3px; }
+.ml-choices .what { overflow-wrap: anywhere; }
+.ml-choices .figure { white-space: nowrap; }
+.ml-line { overflow-wrap: anywhere; margin: 0; }
+.ml-sum { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; font-variant-numeric: tabular-nums; }
+.ml-more > summary { list-style: none; cursor: pointer; padding: 8px 0; min-height: 44px; display: flex; align-items: center; }
+
+@media (max-width: 720px) {
+  .ml-choices { max-height: 240px; }
+}
+
+/* On a phone each line is a small card: its day and amount, what it says, then its button. */
+.ml-more > summary::before { content: ''; width: 7px; height: 7px; margin: 0 10px 0 3px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform var(--t-fast, 120ms) var(--ease); }
+.ml-more[open] > summary::before { transform: rotate(45deg); }
+@media (max-width: 720px) {
+  .ml-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table-wrap > .ml-table { width: 100%; min-width: 0; }
+  .ml-table, .ml-table tbody, .ml-table tfoot { display: block; }
+  .ml-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 16px; border-top: 1px solid var(--line); }
+  .ml-table tbody:first-of-type tr:first-child { border-top: 0; }
+  .ml-table tr > td { display: block; padding: 0; border: 0; height: auto; }
+  .table-wrap > .ml-table td { max-width: none; }
+  .ml-table td.num { grid-column: 2; }
+  .ml-table tbody td.num { grid-row: 1; }
+  .ml-table td.num::before { content: attr(data-way) ' '; font-weight: 400; color: var(--ink-muted); }
+  .ml-table td[data-none], .ml-table td:empty { display: none; }
+  .ml-table td.st-date { grid-row: 1; color: var(--ink-soft); }
+  .ml-table td.st-details { grid-column: 1 / -1; min-width: 0; max-width: none; }
+  .ml-table td.ml-act { grid-column: 1 / -1; width: auto; text-align: left; }
+  .ml-table tfoot td:first-child { grid-row: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ml-more > summary::before { transition: none; }
+}
