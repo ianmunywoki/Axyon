@@ -197,7 +197,10 @@ describe('credit notes, by SQL (must 4)', () => {
     const again = creditForeign(22_222, 11_111, 'standard', '129', pack);
     expect(await credit(inv, again)).toBeNull();
     const gone = creditForeign(33_334, 11_112, 'standard', '129', pack);
-    expect(await credit(inv, gone)).toBe('P0079');
+    const over = { ...creditForeign(33_334, 11_112, 'exempt', '129', pack), vat: 0, fxVat: 0 };
+    expect(await credit(inv, over)).toBe('P0079');
+    // 0061a's guard answers first here: more VAT than the invoice has left.
+    expect(await credit(inv, gone)).toBe('PXCNV');
     const rest = creditForeign(11_111, 11_111, 'standard', '129', pack);
     expect(await credit(inv, rest)).toBeNull();
     expect(await co.one(`select fx_credited_minor = fx_gross_minor as dollars, credited_minor = gross_minor as shillings from invoices where id = $1`, [inv.id])).toEqual({ dollars: true, shillings: true });
@@ -276,7 +279,7 @@ describe('the parts that take shillings alone', () => {
   });
   it('and nothing multiplies on the way to KRA (must 2)', () => {
     const etims = readFileSync(new URL('../src/services/etims.ts', import.meta.url), 'utf8');
-    expect(etims).not.toMatch(/toKes|Number\((invoice\.)?(fx_)?rate|fx_rate_source,|set fx_rate/);
+    expect(etims).not.toMatch(/toKes|Number\([^)]*(fx_rate|\brate\b)|set fx_rate/);
   });
 });
 

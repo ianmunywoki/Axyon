@@ -26,7 +26,7 @@ export interface InDollars<T = DocDollars> { currency?: 'USD'; foreign?: T }
 export const own = (kes: number, dollars: number | undefined): string => (dollars === undefined ? formatMoney(kes) : formatMoney(dollars, 'USD'));
 
 /** What a repeating invoice comes to, in its own currency. One in dollars has no shillings until it is issued. */
-export const comesTo = (r: { gross: number | null } & InDollars): string => (r.foreign ? formatMoney(r.foreign.gross, 'USD') : formatMoney(r.gross ?? 0));
+export const comesTo = (r: { gross: number | null; foreign?: { gross: number } }): string => (r.foreign ? formatMoney(r.foreign.gross, 'USD') : formatMoney(r.gross ?? 0));
 
 /** "129.0000": a rate with at least four decimals, as banks print it. */
 export function rateWords(rate: string): string {

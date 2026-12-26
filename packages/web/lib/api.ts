@@ -703,6 +703,8 @@ export interface Attention {
   invoices?: { id: string; number: string; client: string; days: number; outstanding: number }[];
   /** asset_renewals: the first few, soonest first. `days` is negative when overdue, null when due by mileage. */
   renewals?: { assetId: string; tag: string; name: string; what: 'insurance' | 'inspection' | 'service' | 'warranty'; date: string | null; days: number | null; km?: number }[];
+  /** Drafts ready to check that are in dollars: what they come to, apart from the shillings. */
+  foreignAmount?: number;
 }
 
 export interface HomeData {

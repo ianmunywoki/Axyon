@@ -5,7 +5,7 @@ import { useState } from 'react';
 import '@/app/currencies.css';
 import { ErrorNote } from '@/components/ErrorNote';
 import { api, ApiError } from '@/lib/api';
-import { CBK_RATES, type Currency, isRate, isWeekend, type RateRow } from '@/lib/currencies';
+import { CBK_RATES, type Currency, isRate, isWeekend, type RateRow, showRate } from '@/lib/currencies';
 import { formatDate, todayIso } from '@/lib/money';
 
 const wentWrong = (err: unknown) => (err instanceof ApiError ? err.message : 'That didn’t go through. Try again.');

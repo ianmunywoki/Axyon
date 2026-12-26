@@ -40,7 +40,7 @@ describe('a dollar invoice on paper', () => {
   });
   it('a paper in shillings says no more than it did', () => {
     const { fx: _, ...line } = doc.lines[0]!;
-    const text = paper(onPaper({ ...doc, lines: [{ ...line, rate: 6_450_000 }] }));
+    const text = paper(onPaper({ ...doc, lines: [{ ...line, rate: 6_450_000 }] }), { vatRegistered: true, paymentInstructions: 'Paybill 522522' });
     expect(text).toContain('Total KES 149,640.00');
     expect(text).not.toMatch(/USD|dollar|For tax/);
   });
@@ -48,7 +48,7 @@ describe('a dollar invoice on paper', () => {
 
 describe('on the pages', () => {
   it('an amount is its document’s own, and a rate has at least four decimals', () => {
-    expect([own(14_964_000, 116_000), own(14_964_000, undefined), comesTo({ gross: null, foreign: { net: 1, vat: 0, gross: 100 } }), comesTo({ gross: 100 })].map(plain)).toEqual(['USD 1,160.00', 'KES 149,640.00', 'USD 1.00', 'KES 1.00']);
+    expect([own(14_964_000, 116_000), own(14_964_000, undefined), comesTo({ gross: null, foreign: { gross: 100 } }), comesTo({ gross: 100 })].map(plain)).toEqual(['USD 1,160.00', 'KES 149,640.00', 'USD 1.00', 'KES 1.00']);
     expect(['129', '129.000000', '129.5', '129.123456'].map(rateWords)).toEqual(['129.0000', '129.0000', '129.5000', '129.123456']);
   });
   it('the rate in force: the day’s current one, or the last from up to five days before', () => {
