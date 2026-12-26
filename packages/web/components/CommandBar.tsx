@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { Armchair, CalendarClock, CalendarDays, Car, ClipboardCheck, ClipboardList, Coins, FolderKanban, HandCoins, ListChecks, MapPin, Package, PackageCheck, PackagePlus, Repeat, UserRound, UserRoundPlus } from 'lucide-react';
 import { BookOpen, BookPlus, Files, Library, LifeBuoy, LockKeyhole, MessageSquarePlus, MessageSquareQuote } from 'lucide-react';
-import { BellRing, Bot, File as FileGeneric, FileSpreadsheet, Globe, Mail, Presentation } from 'lucide-react';
+import { Bot, File as FileGeneric, FileSpreadsheet, Globe, Mail, Presentation } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useCompany } from '@/components/Shell';

@@ -126,7 +126,6 @@ function personLimit(method: string, route: string | undefined): { family: strin
   if (route.startsWith(`${COMPANY_ROUTE}/arrivals/`)) {
     return { family: method === 'POST' && route.endsWith('/confirm') ? 'ac' : 'ib', limit: INBOX_PER_MINUTE, message: 'That’s a lot of tries in one minute. Wait a minute and try again.' };
   }
-  }
   if (method !== 'GET' && method !== 'HEAD' && (route === `${COMPANY_ROUTE}/agents` || route.startsWith(`${COMPANY_ROUTE}/agents/`))) {
     return { family: 'ag', limit: AGENT_CHANGES_PER_MINUTE, message: 'That’s a lot of changes in one minute. Wait a minute and try again.' };
   }

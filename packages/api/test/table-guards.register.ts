@@ -53,11 +53,11 @@ export const REGISTER: Record<string, string> = {
   'axyon_app attachments':
     'INSERT attachments_shelve [bills:edit, clients:edit, crm:edit, desk:edit, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_add [bills:create, bills:view, clients:edit, clients:view, crm:create, crm:view, desk:create, documents:create, documents:view, invoices:create, invoices:view, oneself, projects:edit, projects:view] · UPDATE (comment_id activity_id draft deleted_at deleted_by folder_id retention_kind retention_until legal_hold) attachments_guard [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_change [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] · ROWS HELD #190ebc2d',
   'axyon_app audit_log':
-    'INSERT audit_log_via [oneself] + audit_log_who [member, oneself, owner] · ROWS HELD #e3c34672',
+    'INSERT audit_log_via [oneself] + audit_log_who [member, oneself, owner] · ROWS HELD #ec2ebf6d',
   'axyon_app bill_payments':
     'INSERT bill_payments_duties [oneself, owner] + bill_payments_with_entry [bills:approve, oneself] · ROWS HELD #61a375b1',
   'axyon_app bills':
-    'INSERT bills_match_guard [oneself, owner, purchasing:approve, purchasing:view] + bills_recorded_by [bills:create, oneself] + bills_with_entry [bills:approve, oneself] · UPDATE (status match_status match_decided_by match_decided_at match_note match_sole_signer) bills_match_guard [oneself, owner, purchasing:approve, purchasing:view] + bills_with_entry [bills:approve, oneself] · ROWS HELD #b68dd9b1',
+    'INSERT bills_match_guard [oneself, owner, purchasing:approve, purchasing:view] + bills_recorded_by [bills:create, oneself] + bills_with_entry [bills:approve, oneself] · UPDATE (status match_status match_decided_by match_decided_at match_note match_sole_signer) bills_match_guard [oneself, owner, purchasing:approve, purchasing:view] + bills_with_entry [bills:approve, oneself] · ROWS HELD #3f813ab7',
   'axyon_app canned_replies':
     'INSERT canned_replies_guard [desk:create, desk:edit, oneself] + company_isolation [desk:create, desk:edit, oneself] · UPDATE (title body shared archived_at) canned_replies_guard [desk:create, desk:edit, oneself] + company_isolation [desk:create, desk:edit, oneself] · ROWS HELD #96279eb0',
   'axyon_app capitalised_bill_lines':
@@ -149,7 +149,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app invitations':
     'INSERT invitations_guard [oneself, owner, users:create, users:delete, users:edit] · UPDATE (revoked_at) invitations_guard [oneself, owner, users:create, users:delete, users:edit] · ROWS HELD #b11d1699',
   'axyon_app invoices':
-    'INSERT invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · UPDATE (status credited_minor etims_number etims_number_at etims_number_by fx_rate fx_rate_source fx_rate_date fx_rate_by) invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · ROWS HELD #5398145e',
+    'INSERT invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · UPDATE (status credited_minor etims_number etims_number_at etims_number_by fx_rate fx_rate_source fx_rate_date fx_rate_by) invoices_guard [invoices:create, invoices:edit, oneself, owner, payments:approve, payments:create, payments:edit, settings:edit] · ROWS HELD #550d63ee',
   'axyon_app journal_entries':
     'INSERT journal_entries_source_guard [assets:approve, assets:create, assets:edit, banking:approve, bills:approve, bills:create, claims:approve, inventory:approve, inventory:create, invoices:create, invoices:edit, journals:approve, journals:create, oneself, owner, payments:approve, payments:create, payments:edit, payroll:approve, pettycash:approve, pettycash:create, pettycash:edit, settings:edit] · ROWS HELD #27da2179',
   'axyon_app journal_lines':
@@ -169,13 +169,13 @@ export const REGISTER: Record<string, string> = {
   'axyon_app mail_settings':
     'INSERT mail_settings_guard [oneself, owner] + owner_only [owner] · UPDATE (mode host port username password_sealed from_name from_address reply_to) mail_settings_guard [oneself, owner] + owner_only [owner] · ROWS HELD #3eba40b7',
   'axyon_app memberships':
-    'UPDATE (role_id status) memberships_ground [oneself, owner] + memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #6605795f',
+    'UPDATE (role_id status) memberships_ground [oneself, owner] + memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #b3bc16dc',
   'axyon_app money_accounts':
     'INSERT money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · UPDATE (name last_four hint_words opening_date archived_at updated_by updated_at) money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · ROWS HELD #dc172a95',
   'axyon_app month_end_steps':
     'INSERT month_end_steps_guard [oneself, reports:edit] · UPDATE (state figures note done_by done_at) month_end_steps_guard [oneself, reports:edit] · DELETE month_end_steps_guard [oneself, reports:edit] · ROWS HELD #ee04016b',
   'axyon_app notices':
-    'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] + notices_rule [oneself] · UPDATE (read_at) notices_guard [oneself] + own_notices_read [oneself] · ROWS HELD #170f4976',
+    'INSERT notices_guard [oneself] + notices_request [desk:edit, oneself] · UPDATE (read_at) notices_guard [oneself] + own_notices_read [oneself] · ROWS HELD #e7b354a7',
   'axyon_app outbound_messages':
     'INSERT outbound_messages_guard [oneself, owner] + outbound_messages_rating [oneself] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · UPDATE (status) outbound_messages_guard [oneself, owner] + outbound_messages_ticket [oneself] + company_isolation [oneself, owner] · ROWS HELD #44911f51',
   'axyon_app pay_run_items':
@@ -273,7 +273,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app ticket_removed_words':
     'INSERT NOTHING · ROWS HELD #98dabcb2',
   'axyon_app tickets':
-    'INSERT tickets_1_guard [clients:view, desk:create, desk:edit, oneself] + tickets_2_keep [oneself] + tickets_events [oneself] + tickets_events_targets [oneself] + company_isolation [desk:view, oneself] · UPDATE (client_id contact_id subject priority status assignee_id group_name category merged_into project_id) tickets_1_guard [clients:view, desk:create, desk:edit, oneself] + tickets_1_project [desk:edit, projects:view] + tickets_2_keep [oneself] + tickets_events [oneself] + tickets_events_project [oneself] + tickets_events_targets [oneself] + company_isolation [desk:view, oneself] · ROWS HELD #ac6897ec',
+    'INSERT tickets_1_guard [clients:view, desk:create, desk:edit, oneself] + tickets_2_keep [oneself] + tickets_events [oneself] + tickets_events_targets [oneself] + company_isolation [desk:view, oneself] · UPDATE (client_id contact_id subject priority status assignee_id group_name category merged_into project_id) tickets_1_guard [clients:view, desk:create, desk:edit, oneself] + tickets_1_project [desk:edit, projects:view] + tickets_2_keep [oneself] + tickets_events [oneself] + tickets_events_project [oneself] + tickets_events_targets [oneself] + company_isolation [desk:view, oneself] · ROWS HELD #395f4271',
   'axyon_app time_bills':
     'INSERT time_bill_access [invoices:create] · UPDATE (status invoice_id) time_bill_access [invoices:create] · DELETE time_bill_access [invoices:create] · ROWS HELD #4e56a4bd',
   'axyon_app time_entries':
@@ -297,13 +297,13 @@ export const REGISTER: Record<string, string> = {
   'axyon_provisioner accounts':
     'INSERT accounts_guard [owner] · ROWS HELD #4990bc11',
   'axyon_provisioner audit_log':
-    'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #e3c34672',
+    'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #ec2ebf6d',
   'axyon_provisioner companies':
     'INSERT NOTHING · ROWS HELD #395b8e62',
   'axyon_provisioner invitations':
     'UPDATE (accepted_at accepted_user_id) invitations_guard [oneself, owner, users:create, users:delete, users:edit] · ROWS HELD #099ca953',
   'axyon_provisioner memberships':
-    'INSERT memberships_guard [oneself, owner, users:delete, users:edit] · UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #ba1eb764',
+    'INSERT memberships_guard [oneself, owner, users:delete, users:edit] · UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #66128dd6',
   'axyon_provisioner money_accounts':
     'INSERT money_accounts_founding [a new company] + money_accounts_owner [oneself, owner] + money_accounts_rules [a new company] · ROWS HELD #d8e93957',
   'axyon_provisioner private_deployment':
