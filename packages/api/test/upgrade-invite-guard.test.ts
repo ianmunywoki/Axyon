@@ -16,7 +16,7 @@ const C = id(100);
 
 it('calls off every open invitation today’s rules would refuse, says why, and leaves the real ones', async () => {
   await pg.exec(`create role axyon_owner nosuperuser nocreatedb nocreaterole nobypassrls;
-    create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin;
+    create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin;
     alter schema public owner to axyon_owner; set role axyon_owner;`);
   for (const m of migrations().filter((f) => f.name < '0057')) await pg.exec(m.sql);
   await pg.exec('reset role');
