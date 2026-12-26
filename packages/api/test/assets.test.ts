@@ -657,6 +657,12 @@ describe('assets, equipment and vehicles', () => {
     });
     expect(approved.body.custody[0]).toMatchObject({ returnedOn: '2026-12-05', returnNote: 'Sold' });
     expect((await owner.post(`${base}/asset-disposals/${d.id}/decision`, { approve: true })).body.error.code).toBe('ALREADY_DECIDED');
+    // The approval wrote its one line of news. By SQL nobody writes another, of this asset or of one still here (go_live_lows).
+    const told = (await pg.query<{ n: number }>(`select count(*)::int as n from activity_events where type = 'asset.disposed' and subject_id = $1`, [A.probox])).rows[0]!.n;
+    expect(told).toBe(1);
+    for (const about of [A.probox, A.printer]) {
+      expect(await asApp(companyId, ownerId, `insert into activity_events (company_id, type, subject_type, subject_id, payload) values ($1, 'asset.disposed', 'asset', $2, '{}')`, [companyId, about])).toBe('42501');
+    }
     // A disposed asset no longer changes, is handed to nobody, and is not depreciated again.
     expect((await accountant.c.put(`${base}/assets/${A.probox}`, { name: 'Back again' })).body.error.code).toBe('ASSET_DISPOSED');
     expect((await accountant.c.post(`${base}/custody`, { assetId: A.probox, employeeId: E.Wanjiru })).body.error.code).toBe('ASSET_DISPOSED');

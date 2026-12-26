@@ -1,6 +1,6 @@
 'use client';
 
-import { FilePen, FolderKanban } from 'lucide-react';
+import { FilePen, FolderKanban, LayoutTemplate } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
@@ -81,7 +81,12 @@ export default function DealPage() {
           {d.project && <div><dt>Project</dt><dd>{can('projects:view') ? <Link href={`${base}/projects/${d.project.id}`}>{d.project.name}</Link> : d.project.name}<span className="code" style={{ display: 'block' }}>{d.project.code}</span></dd></div>}
         </dl>
         {d.notes && <p style={{ whiteSpace: 'pre-wrap' }}>{d.notes}</p>}
-        {canEdit && !editing && <div><button className="btn btn-sm" onClick={() => setEditing(true)}>Edit details</button></div>}
+        {!editing && (canEdit || can('documents:create')) && (
+          <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+            {canEdit && <button className="btn btn-sm" onClick={() => setEditing(true)}>Edit details</button>}
+            {can('documents:create') && <Link className="btn btn-sm btn-ghost" href={`${base}/documents/new?deal=${d.id}${d.quote && can('invoices:view') ? `&quote=${d.quote.id}` : ''}`}><LayoutTemplate size={15} aria-hidden /> Make a document</Link>}
+          </div>
+        )}
         {editing && people && <EditDeal companyId={companyId} deal={d} people={people} onDone={() => { setEditing(false); reload(); }} />}
       </section>
 

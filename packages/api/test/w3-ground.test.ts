@@ -246,15 +246,16 @@ describe('a membership that ends', () => {
 
   /**
    * Who reads `memberships` and doesn't look at the end yet. Nobody can set one, so none is wrong today.
-   * TB-3, which will, settles each first. A new reader fails here until it is put in one list or the other.
+   * TB-3, which will, settles each first. (`app_seats_used` does look: it is here because it reads
+   * invitations too, whose own end is another. `hold_seats` asks only whether anyone is in the company yet.) A new reader fails here until it is put in one list or the other.
    */
   it('is looked at by every reader in these lists, and by none in those: part TB-3 settles the rest first', async () => {
     const fns = await q<{ name: string; src: string }>(`select proname as name, prosrc as src from pg_proc where pronamespace = 'public'::regnamespace and proname !~ '_00(12|21)$|inside$|^end_it$|^bring_agent$|^a_person$'`);
     const readers = fns.filter((f) => /\bmemberships\b/.test(f.src.replace(/--.*$/gm, '')));
     expect(readers.filter((f) => /expires_at/.test(f.src) && !/invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual(['app_can', 'app_is_brand_keeper', 'app_is_company_owner', 'app_is_member', 'member_can']);
     expect(readers.filter((f) => !/expires_at/.test(f.src) || /invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual([
-      'app_other_limit_cosigners', 'app_other_order_approvers', 'app_other_payout_approvers', 'assert_roles_owner', 'desk_rating_mail', 'desk_ratings_due', 'desk_tell', 'file_to_erase', 'fx_other_journal_approvers',
-      'guard_audit_line', 'guard_invitation', 'guard_membership', 'guard_notice', 'guard_request_time', 'guard_ticket', 'tell_owner']);
+      'app_other_limit_cosigners', 'app_other_order_approvers', 'app_other_payout_approvers', 'app_seats_used', 'assert_roles_owner', 'desk_rating_mail', 'desk_ratings_due', 'desk_tell', 'file_to_erase', 'fx_other_journal_approvers',
+      'guard_audit_line', 'guard_invitation', 'guard_membership', 'guard_notice', 'guard_request_time', 'guard_ticket', 'hold_seats', 'tell_owner']);
     const dir = new URL('../src/services/', import.meta.url);
     const files = Object.fromEntries(readdirSync(dir).map((f) => [f, readFileSync(new URL(f, dir), 'utf8')]).filter(([, s]) => /(from|join|update|into) memberships\b/.test(s!)));
     const looks = (s: string) => (s.match(/m\.expires_at is null or m\.expires_at > now\(\)/g) ?? []).length;
@@ -262,6 +263,10 @@ describe('a membership that ends', () => {
       'auth.ts': [2, 2], 'permissions.ts': [1, 1],
       'bills.ts': [1, 0], 'brand.ts': [2, 0], 'connections.ts': [1, 0], 'crm.ts': [2, 0], 'desk.ts': [2, 0], 'home.ts': [1, 0], 'limits.ts': [1, 0], 'onboarding.ts': [0, 0],
       'payroll.ts': [1, 0], 'people.ts': [2, 0], 'pettycash.ts': [2, 0], 'projects.ts': [2, 0], 'roles.ts': [3, 0], 'settlements.ts': [1, 0], 'team.ts': [3, 0],
+      // Reads the past: who changed "Registered for VAT", which stays true of someone who has left since.
+      'vat.ts': [1, 0],
+      // Who takes a seat: the end is looked at (TB-1).
+      'plans.ts': [1, 1],
     });
   });
 });

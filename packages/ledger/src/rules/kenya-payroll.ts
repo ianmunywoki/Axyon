@@ -1,6 +1,6 @@
 import { ACCOUNTS } from '../chart/kenya-services.js';
 import { LedgerError } from '../errors.js';
-import { nthKenyanWorkingDay } from './kenya-holidays.js';
+import { KENYA_HOLIDAY_YEARS, isKenyanWorkingDay, nthKenyanWorkingDay } from './kenya-holidays.js';
 import { applyRate, assertMinor, type Minor } from '../money.js';
 import type { EntryInput, LineInput } from '../types.js';
 
@@ -625,15 +625,18 @@ export function annualLeaveAccrued(startDate: string, asOf: string, rule: LeaveR
   return Math.min(Math.round(months * perMonth * 100) / 100, rule.daysPerYear);
 }
 
-/** Days of leave between two dates, both counted. Working days leave out Saturdays and Sundays (public holidays are not left out yet: see kenya-holidays.ts). */
+/** Days of leave between two dates, both counted. Working days leave out Saturdays, Sundays and
+ * Kenyan public holidays (kenya-holidays.ts). In a year with no list of holidays yet, only weekends are left out. */
 export function leaveDays(start: string, end: string, unit: LeaveRule['unit']): number {
   const a = Date.parse(`${start}T00:00:00Z`);
   const b = Date.parse(`${end}T00:00:00Z`);
   if (Number.isNaN(a) || Number.isNaN(b) || b < a) throw new LedgerError('INVALID_DATE', 'Leave must end on or after the day it starts');
   let n = 0;
   for (let t = a; t <= b; t += 86_400_000) {
-    const wd = new Date(t).getUTCDay();
-    if (unit === 'calendar' || (wd !== 0 && wd !== 6)) n++;
+    const day = new Date(t);
+    const wd = day.getUTCDay();
+    if (unit === 'calendar') n++;
+    else if (KENYA_HOLIDAY_YEARS.includes(day.getUTCFullYear()) ? isKenyanWorkingDay(day.toISOString().slice(0, 10)) : wd !== 0 && wd !== 6) n++;
   }
   return n;
 }

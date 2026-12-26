@@ -153,7 +153,7 @@ From the independent reviews of pull requests 5 and 6 (Fable, 2 Dec 2026). Neith
 - **Known commit without a pull request**: `34d7183` (Version 5, 2 Dec 2026) reached `main` directly, before the delivery path existed, as did every commit before it. Two Fable security reviews of its sign-in part (recovery codes) are recorded above. No review of the rest of that commit is recorded in this repository.
 - **Still to do**, from the review of pull request 6:
   - L-1, open. Addresses are not verified by a message, so on a private deployment whoever holds an invitation link becomes that address. Fix: verify the address by a message once invitations go out by email. Until then Ian accepts it or not.
-  - L-2, open. Plus-addressing is accepted (`ian+1@radd.co.ke` is a second account), so a member allowed to invite could make a second identity. Fix: refuse `+` in the local part where domains are limited. Until then Ian accepts it or not.
+  - L-2, closed on 25 Dec 2026 ("Go-live lows"). Plus-addressing is accepted (`ian+1@radd.co.ke` is a second account), so a member allowed to invite could make a second identity. Fix: refuse `+` in the local part where domains are limited. Until then Ian accepts it or not.
   - L-4, open. An owner who forgets the password has no way back in on a private deployment without a database administrator. Fix: the password change flow, before RADD depends on the deployment. Until then the owner's password is kept in RADD's password manager.
   - The allowed email domains still live only in the settings. The database records that a deployment is private, not which domains it accepts, so an API restarted with a wider list would accept it. Fix: record the domains with `private_deployment` and compare them at start-up.
   - At go-live, on the real host: the start-up log reads "Private deployment for ian@radd.co.ke: public sign-up closed, accounts limited to radd.co.ke.", and `GET /v1/auth/options` answers `{"signUp":"closed"}`.
@@ -3873,6 +3873,7 @@ A finding of the plan for plans and seats (F1 and F2), confirmed by its security
 - Nothing was ever charged: the plan's name is stored, and no code reads it.
 
 **For Ian to confirm**, in writing, before anyone outside RADD can sign up: for each plan the yearly and the monthly amount, whether VAT is in it or on top, how many people it covers, the price for payroll, and the day it starts. Part TB-1 then publishes them as data.
+**For Ian to confirm**, in writing, before anyone outside RADD can sign up: for each plan the yearly and the monthly amount, whether VAT is in it or on top, how many people it covers, the price for payroll, and the day it starts. Also whether a new company gets a free month, and whether the page may say "You'll see the prices before you're asked to pay"; both sentences wait for that. Part TB-1 then publishes them as data.
 
 **Not verified here**: that no open server with the old page can be reached from outside (Theo checks). The page was not looked at in a browser.
 ## 2026-12-25 · No VAT for a company that isn't registered
@@ -4087,3 +4088,165 @@ One list holds the writes that stay open (`OPEN_WHILE_CLOSED`). A test calls eve
 ### Not verified
 
 No real price has been through it: every figure in the tests is made up. The pages were not looked at in a browser. PostgreSQL 17 as a server.
+## 2026-12-25 · Go-live lows
+
+Small things the reviews left for before going live, gathered in one part. Migration `0065a_go_live_lows.sql` (reviewed as 0085; the number is in the file's name alone) for the three only the database can hold: new triggers beside the guards already there, none of which is re-created. No data is changed.
+
+### Closed by the migration, each by SQL only until now
+
+- **News that an asset was added** (review of pull request 86, N1). Whoever may approve assets and not add them could write that line about any asset or bill. Now only about the one they are approving, as they approve it. The same for news that one was sold or written off, for everyone (review of 94, L4).
+- **A money account posts to an account that holds money** (reviews of 75 and 79). `0052` and `0059` hold the number, and `0058` what may be added to the chart. An older chart could still have an account of another kind under a bank's number. Asked when a money account is added or brought back into use. One there already keeps working, so that nothing stops at an upgrade: the migration warns with a count, and the go-live checklist has the query that lists them and what to do (review of 94, L1).
+- **A session that has ended stays ended** (review of 81). The role that signs people in could clear the end of one. The first end now stands; ending it twice is no fault.
+
+### Closed without the database
+
+- **The approval screen names who typed the exchange rate**, and when, if it is more than 5% from the nearest day before or after it, and says so when that is the person asking (review of 79, N2). It informs; it stops nobody. The company's first rate has nothing to be compared with.
+- **One person, one account, on a private deployment** (review of 6, L-2). "ian+1@radd.co.ke" reaches Ian's own mailbox, so it could be a second person who approves the first one's work. It can't be invited or join any more. An invitation already out to such an address answers "not found" to the person, so Settings › People now tells whoever sent it that the link doesn't work, and what to do (review of 94, L2). Signing in is untouched, so nobody who has such an account loses it. The open platform is as before. It stops this one way of holding two accounts, not all: a second name set up on the mail server is still a second address.
+- **Leave no longer counts Kenyan public holidays as working days**, from the list the payroll rules already have. Calendar leave (maternity, paternity, pre-adoptive) is as before. Leave already asked for keeps its days. A year with no list yet (2028) leaves out weekends alone, and the page says which years Axyon has.
+- **New journal doesn't offer an archived money account.** Choosing one was refused, with the reason.
+- **Company look keeps unsaved changes** when a logo or picture is uploaded.
+- **The deployment guide**: after a restore, take out again the files taken out since the backup; the go-live checklist names separate database logins and the look at older data that "Table guards" asks for. It also said the API checks the allowed email domains against the database. It doesn't, and the guide now says so.
+- The README's package table had test counts from the first week. They are gone.
+
+### Looked at, and already done
+
+The owner's "reopen with no date", reopening held by the database (`0029a`), the sweep of open payments (the worker), inventory accounts beside 1200 (`0058`), the unguarded chart (`0058`), today's date on the bill list, the memory of the API on PostgreSQL ("Memory", 24 Dec), and the page gate's words. A forged invitation to an owner with a forged log line at an upgrade: nothing is live, so there are no such rows.
+
+### Left, and why
+
+| What | Why |
+| --- | --- |
+| **Separate database logins (L9)** | **The one go-live requirement nobody is building.** Not small: a login for each role, the start-up checks, the runbook, the connection pools and the memory sums. It needs a part of its own |
+| Reads by SQL that the API hides (invitations, contacts and more) | The other half of the table audit: a part of its own |
+| The allowed email domains kept in the database (review of 6) | The record of a private deployment can never be changed, by design. Keeping the domains there would mean RADD could never add one. For Ian |
+| An address isn't proved by a message (review of 6, L-1) | Needs email on. For Ian, as before |
+| Sign-in counts kept over a restart (memory, L4); request limits shared between processes | Needed before a second company or a second API process, not before RADD's own |
+| How long the outbox keeps addresses; a list of files whose date has passed; clearing old bytes | Each needs a period, from Ian or the adviser on data protection |
+| Paystack's fee in the cash flow report; undoing a payout that never came; "last ran" for each job | Online payments are off for Gate 1. They change figures or add a page, and go with the payments parts |
+| Refunds against payouts; matching; hint words | Being built: `credit-refunds`, `bank-matching` |
+| Paying bills, salaries and claims from a second account | Not small: every form that pays, and the ledger's rules for each. A journal between the two accounts does it until then |
+| Words for goods companies ("Cost of delivering services"), the stretched top bar on a phone, "busy" trying again by itself | How the app looks and reads after sign-in, and at it: Ian directs that himself |
+| A printed invoice with some 300 serial numbers on one line; correcting a fuel or trip entry; a limit on the number of articles | Not needed to go live |
+| The payroll, tax and FX questions | For the accountant |
+
+### Tests
+
+`go-live-lows.test.ts` (8), `upgrade-go-live-lows.test.ts` (2) and the web's `keep-unsaved.test.ts` (2) are new; more is asked in `stock-asset-gaps.test.ts` (N1), `assets.test.ts` (news of an asset sold) and the ledger's `kenya-payroll.test.ts` (leave). With the migration taken out, the tests of its three guards fail. The register of table guards has four changed lines.
+
+### For Ian to confirm
+
+- Plus-sign addresses are refused for new people on RADD's own deployment.
+- Public holidays are not taken from anyone's leave.
+
+### Not verified
+
+- The Act says "working days" for annual leave. That public holidays are not among them is common practice, and was not checked against a source here.
+- The three changed pages (Journals, New journal, Company look) were type-checked and built, not opened in a browser.
+- **The list of public holidays has not been reviewed** by an accountant or a lawyer. The Act was not read: the dates come from summaries (its own header says so). It used to move one due date. It now moves people's leave, and so their final pay.
+- Reviewed at `a3ba6c4` (pull request 94): nothing Critical or High, one Medium (the number) and four Lows, all closed here. The commit that closes them has not been reviewed.
+
+### Still to do
+
+- **The holiday list, every year** (`packages/ledger/src/rules/kenya-holidays.ts`), by whoever looks after the rule packs:
+  - now: have it read by the accountant or a lawyer;
+  - 2027: add the Idd days and election day once they are in the Gazette. Until then they count as leave;
+  - by October each year, starting with 2028 in October 2027: the next year's, before anyone books leave across December.
+- **Separate database logins (L9)**, before going live.
+- The rest of the table above.
+## 2026-12-25 · DOC-2 templates, and documents made from records
+
+Part 2 of Documents and signing (waves 2 and 3 design, section 5). Migration 0062. Templates for proposals, contracts, NDAs and letters; a closed list of fields; a PDF writer on the server; and documents filled from a client, a quote, a deal or a project. **Nothing here sends anything to a client.**
+
+### Who may do what
+
+| Action | Needs |
+| --- | --- |
+| See templates, and documents one may open | `documents:view` |
+| Write a template, put one away | `documents:edit` |
+| Make a document | `documents:create`, and the right to see every record it is filled from |
+| File it on a record | The right to add files there; otherwise the library |
+| Say that an advocate has read a contract or an NDA | The company's registered owner alone |
+
+No new grant: 0050 gave them all.
+
+### What holds, in the API and the database
+
+- **Fields come from a closed list**, kept in both (a test compares them). A field from a record the person may not see is refused before the record is looked for.
+- **The file stays closed too.** The design says who may make a document, not who may then open it. A proposal filed on a client would show a quote's prices to everyone who sees clients. So the file carries the kinds of record it was filled from (`attachments.drawn_from`), and opens only for people who may see all of them, wherever it is filed. A later version, such as a signed copy, is as closed as the first. Nobody can change it.
+- **All records in one document belong to one client.**
+- **A document never changes once made.** Its words are frozen (`generated_documents.resolved`), with a fingerprint, and the PDF is stored. The person first looks at the very PDF. If the template, a record, the company's look or the date changes before they press "Make", it is refused and they look again.
+- **One exception, for AP-026**: when the file's contents are deleted (taken back, taken out as a mistake, or removed and its space freed), the frozen words go in the same step. The design says "insert only"; otherwise personal data would stay readable after the owner was told it was gone.
+- **What a record says is only text.** Fields are filled in one pass and never searched again. The writer draws letters and reads no markup. Characters that hide or reverse text are taken out. In a contract or an NDA it is always on one line and **underlined**, so it can't pass for a term the advocate read. In a letter or a proposal a field with a line to itself keeps its lines, never an empty one.
+- **Empty fields** are listed, and print as a line to fill in by hand, only after the person agrees.
+- **Figures** are the quote's own stored ones, written as its page writes them.
+
+### Contracts and NDAs
+
+- **Axyon ships headings and blanks, no legal wording** (W2-D14), and none of RADD's own contracts were copied in. Where a term belongs there is a "still to write" part. No document can be made until each is written or taken out.
+- **"Not reviewed by an advocate"** shows on the list, the template, the page that makes the document, and the file's details. It is never in the PDF, its name or its hidden details, so a client can't receive it.
+- Making a document from an unread contract or NDA takes a tick. The mark stays on that document for good. A later version of the file, added by hand, is shown as someone's own upload. Nothing is said of whether an advocate read it, only that none had read the first, where that is so. A new version of the template has to be read again.
+
+### The PDF writer
+
+**`pdfkit` 0.21.0**, pinned exactly (20 Nov 2026, MIT). Maintainers on npm: blikblum-dev, devongovett, diegomura, liborm85. 4.8 MB unpacked, 11 packages under it, about 12 MB together, all MIT, held by the lockfile. Read in the installed packages: none has an install script, and the files Node loads open no network connection (`png-js` also ships an old browser file that does; nothing loads it). It cannot open a PDF.
+
+| Passed over | Why |
+| --- | --- |
+| `pdfmake` 0.3.16, the runner-up | It is `pdfkit` with an XML and an SVG reader on top: more code, and parsers we don't want |
+| `pdf-lib` 1.17.1 | No release since November 2021, and it opens PDFs |
+| `@cantoo/pdf-lib` 2.11.1 | Opens PDFs; brings an HTML parser |
+| `jspdf` 4.2.1 | 30 MB, made for browsers, one maintainer |
+| `@libpdf/core` 0.5.4 | Opens PDFs, one maintainer, still 0.x |
+
+- **It runs in a thread of its own**, with none of the server's settings: 15 seconds, 256 MB, 100 pages and 10 MB at most, previews included. The memory outside the thread's heap (pictures, the file) is counted from the main thread every 50 ms, because Node's own limit leaves it out. No database connection is held meanwhile.
+- **Companies take turns.** Two drawings at once on the server, one for any company; the next place goes to the company that has drawn least in the last minute; three may wait for each and 30 in all, 20 seconds at most; and 30 seconds of drawing a minute for each company while another needs the writer. A person makes or looks at 20 a minute, and makes 200 a day.
+- **A known weakness, not reachable here: CVE-2026-151173** (checked on the web by Theo, 25 Dec 2026). `pdfkit` 0.21.0 can be harmed by a font an attacker supplies, and no fixed release is out. Axyon gives it its own two font files and nothing else: tests hold that no user, setting, upload or picture can hand it a font, that the files match their checksums, and that one source file alone speaks to it. **Watch for the next `pdfkit` release and take it.** `fontkit` 3.1.1 is past its two December fixes; an override in `package.json` keeps a rebuilt lockfile from falling back.
+- **The same document gives the same bytes**, so DOC-3 can draw a file again and compare. `DRAWING` in `services/doc-merge.ts` goes up when the drawing changes.
+- **Letters**: Inter 4.0 (SIL Open Font License), two unmodified files in `packages/api/assets/fonts`, from Debian's package. Latin (Kiswahili, Gĩkũyũ, Vietnamese), Greek and Cyrillic. Any other letter, such as Arabic or Chinese, is refused by name: the font would print empty boxes.
+- **Pictures** are the company's own logo and letterhead. JPEGs and plain PNGs go in undecoded. A see-through PNG is unpacked in the thread, after a check that it is no bigger than its header says.
+
+### Tests
+
+New: `doc-templates.test.ts` (19), `pdf.test.ts` (15), `doc-templates.race.test.ts` (2, real PostgreSQL only), the web's `templates.test.ts` (4). Extended: the access matrix, the sample data, the web's access words. With each of four controls taken out of 0062 in turn, a test failed. The setup limit for tests is now 60 seconds, as `main` sets it.
+
+### Review and fixes
+
+One independent security review at `6e5988d` (25 Dec 2026): 2 High, 4 Medium, 3 Low. Each is closed and its proof is a test, but for part of L3.
+
+- **H1.** Saving one line of spaces after `{{` held the whole API for minutes. The pattern reads each letter once now. Looking for the same fault found three more: two in cleaning text (runs of spaces) and one in ordering a long run of accents. All are closed, and every kind of text is timed in a test.
+- **H2.** The letterhead was stored again on every page: 65 MB for 40 pages. It is stored once. The file's size and all the memory now have limits that stop the thread.
+- **M1.** A version added by hand was shown as made from a template an advocate had read. **M2.** A client's address could add a line that read as a term. **M3.** Two slow documents held everyone back. **M4.** Nothing tested where fonts come from. See above for each.
+- **L1.** The `fontkit` override. **L2.** A picture that can't be read is a plain refusal (letterhead) or is left out (logo). **L3.** The template page says that only contracts and NDAs carry the mark.
+
+The fix check at `4018f35` cleared it for merge, with four new Lows. All are closed, each with a test:
+
+- **N1.** The "not reviewed" mark went unsaid once a signed copy was added.
+- **N2.** A newcomer waited behind every company already in line.
+- **N3.** Two kinds of broken JPEG still ended in a fault. A JPEG's own header is read first now.
+- **N4.** Text cleaned twice could differ from text cleaned once, so an unchanged template could lose its advocate's mark.
+
+`main` at 10c2912 (parts 59 to 84), then at 5eb866f (0063), was merged in.
+
+### For Ian
+
+- **An advocate should write or read the terms of the services agreement and the NDA.** Until then neither can be used as it comes.
+- **A document made from a quote opens only for people who can see quotes**, even in the library. Recommended.
+- **Everyone who can add to the library can now make documents**: the Accountant, Billing, Sales, Project manager and Support agent, each only from records they see. Only you write templates to start with.
+- **A contract you make isn't kept as a contract by itself**: until it is signed it can be removed like any file. Mark it under the file's details. DOC-3 will mark what is signed.
+
+### Not verified
+
+- The PDFs were checked with Poppler and pdf.js, not in Adobe Acrobat or on paper. They are not tagged for screen readers.
+- Pages opened in Chrome only, at 1440 and 390 wide. Not in Safari or Firefox, or on a real phone.
+- The container image with the new font files.
+
+### Still to do
+
+- **FX-2**: a quote in another currency. The figures here are KES, as every quote is today.
+- **DOC-3**: draw from `resolved`, and check the drawing against the file before anyone signs. `resolved` names the logo by its fingerprint: a logo changed since must be handled. `attachment_sent()` must count a document sent for signing.
+- **PT-2**: a file with `drawn_from` shown to a client is a decision for the person sharing it.
+- **L3, the rest:** the owner can't yet mark a letter or a proposal as needing an advocate.
+- What someone writes in answer to a contract's question is their own words, under a heading an advocate read. The page says so to them; the document doesn't.
+- The memory watch needs Node 22.16 or later (the container runs 26); without it, only the heap, the size and the time are limited.
+- A WebP logo doesn't print on a PDF (the name does). Bold or linked words inside a paragraph. Other scripts.
+- By plain SQL as the app's role, a person could store words that differ from their PDF. They could upload any PDF anyway; DOC-3's check above closes it for signing.

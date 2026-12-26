@@ -60,7 +60,8 @@ describe('every route there is', () => {
     const db = kit.deps.db as { run: (role: string, ctx: object, fn: (sql: Sql) => Promise<unknown>) => Promise<unknown> };
     const run = db.run.bind(db);
     db.run = (role, ctx, fn) => run(role, ctx, (sql) => fn({ ...sql, query: (text: string, params?: unknown[]) => {
-      if (/^\s*(insert|update|delete)\b/i.test(text) || /^\s*with\b[\s\S]*\b(insert into|delete from)\b/i.test(text)) wrote.add(now);
+      // Every request notes when the session was last seen, as the sign-in role: that is the person's, not the company's.
+      if (role !== 'axyon_auth' && (/^\s*(insert|update|delete)\b/i.test(text) || /^\s*with\b[\s\S]*\b(insert into|delete from)\b/i.test(text))) wrote.add(now);
       return (sql as { query: (t: string, p?: unknown[]) => Promise<unknown> }).query(text, params);
     } } as never));
     const ask = async () => {
