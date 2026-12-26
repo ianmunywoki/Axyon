@@ -254,10 +254,13 @@ describe('turns at the writer (review M3)', () => {
     const long = desk();
     const one = long.draw('a', 1, 1200);
     await tick(); await long.end('a1'); await one;
-    await expect(long.draw('a', 2)).rejects.toMatchObject({ status: 429, code: 'TOO_MANY_REQUESTS' });
-    const other = long.draw('b', 1); await tick(); await long.end('b1'); await other;
+    // With nobody else about it may go on; while another company is at the writer it may not, until a minute is past.
+    const alone = long.draw('a', 2); await tick(); await long.end('a2'); await alone;
+    const other = long.draw('b', 1);
+    await expect(long.draw('a', 3)).rejects.toMatchObject({ status: 429, code: 'TOO_MANY_REQUESTS' });
     long.later(60_001);
-    const again = long.draw('a', 3); await tick(); await long.end('a3'); await again;
+    const again = long.draw('a', 4); await tick(); await long.end('a4'); await again;
+    await long.end('b1'); await other;
     // A drawing that fails gives its place back.
     const turns = drawingTurns(limits);
     await expect(turns('a', async () => { throw new Error('no'); })).rejects.toThrow('no');

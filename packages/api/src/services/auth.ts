@@ -226,7 +226,7 @@ export async function mayKeepPlaces(deps: Deps, session: Session): Promise<boole
   return deps.db.run('axyon_auth', {}, async (sql) => {
     const { rows } = await sql.query(
       `select 1 from memberships m join companies c on c.id = m.company_id
-        where m.user_id = $1::uuid and m.status = 'active' and c.created_at <= $2::timestamptz limit 1`,
+        where m.user_id = $1::uuid and m.status = 'active' and (m.expires_at is null or m.expires_at > now()) and c.created_at <= $2::timestamptz limit 1`,
       [session.userId, new Date(deps.now().getTime() - NEWCOMER_MS).toISOString()],
     );
     return rows.length > 0;
@@ -902,7 +902,7 @@ export async function myCompanies(deps: Deps, userId: string): Promise<{ id: str
   return deps.db.run('axyon_auth', {}, async (sql) => {
     const { rows } = await sql.query<{ id: string; legal_name: string }>(
       `select c.id, c.legal_name from memberships m join companies c on c.id = m.company_id
-        where m.user_id = $1::uuid and m.status = 'active' order by c.legal_name`,
+        where m.user_id = $1::uuid and m.status = 'active' and (m.expires_at is null or m.expires_at > now()) order by c.legal_name`,
       [userId],
     );
     return rows.map((r) => ({ id: r.id, legalName: r.legal_name }));

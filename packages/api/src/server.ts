@@ -17,7 +17,7 @@ import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectio
 /**
  * Production entry point.
  *   DATABASE_URL        Postgres connection. Use a login role created NOINHERIT and granted axyon_app,
- *                       axyon_auth, axyon_provisioner, axyon_public and axyon_worker, so it holds no rights until the
+ *                       axyon_auth, axyon_provisioner, axyon_public, axyon_worker and axyon_rules, so it holds no rights until the
  *                       API switches role. Never the role that owns the tables (that one is only for
  *                       MIGRATION_DATABASE_URL, given to the migrate job alone). See docs/DEPLOY.md.
  *   AXYON_SECRET_KEY    32 random bytes, base64 (openssl rand -base64 32). Keep it in the host's secret store.

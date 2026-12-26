@@ -152,9 +152,9 @@ restorer() {
     --tuples-only --no-align -v ON_ERROR_STOP=1 --dbname="$target" "$@"
 }
 
-roles=$(admin postgres -c "select count(*) from pg_roles where rolname in ('axyon_owner', 'axyon_api', 'axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_restore')") ||
+roles=$(admin postgres -c "select count(*) from pg_roles where rolname in ('axyon_owner', 'axyon_api', 'axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_rules', 'axyon_restore')") ||
   die "could not reach the postgres service. Start it first: docker compose -f deploy/docker-compose.yml up -d postgres"
-[[ "$roles" == 8 ]] || die "the Axyon roles (axyon_worker and axyon_restore included) are missing from this Postgres. Run deploy/postgres/bootstrap.sql and restore-role.sql first (the bundled Postgres does both on its first start; on one made before axyon_worker existed, run bootstrap.sql again)."
+[[ "$roles" == 9 ]] || die "the Axyon roles (axyon_worker, axyon_rules and axyon_restore included) are missing from this Postgres. Run deploy/postgres/bootstrap.sql and restore-role.sql first (the bundled Postgres does both on its first start; on one made before one of them existed, run bootstrap.sql again)."
 
 if [[ "$(admin postgres -c "select count(*) from pg_database where datname = '$target'")" == 1 ]]; then
   tables=$(admin "$target" -c "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'")

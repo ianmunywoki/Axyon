@@ -20,7 +20,7 @@ export const PDF_WAITING_EACH = 3;
 export const PDF_WAITING = 30;
 /** How long one waits for its turn. */
 export const PDF_WAIT_MS = 20_000;
-/** Drawing one company may use in any minute, of the two a server has. */
+/** Drawing one company may use in any minute, of the two a server has, while another company needs the writer. */
 export const PDF_SHARE_MS = 30_000;
 
 const tooLong = () => new ApiError(422, 'DOCUMENT_TOO_LONG', `This document is too long to make in one piece. Keep it under ${PDF_MAX_PAGES} pages.`);
@@ -63,7 +63,8 @@ export function drawingTurns(limits = { atOnce: PDF_AT_ONCE, each: PDF_WAITING_E
   return async function inTurn<T>(company: string, work: () => Promise<T>): Promise<T> {
     // Forget companies that have drawn nothing for a minute, now and then.
     if (used.size > 1000) for (const c of [...used.keys()]) spent(c);
-    if (spent(company) >= limits.shareMs) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Your company has made a lot of long documents in the last minute. Wait a minute and try again.');
+    // Only while somebody else is drawing or waiting: a server with nothing else to draw turns nobody away.
+    if (spent(company) >= limits.shareMs && [...drawing, ...lines.keys()].some((c) => c !== company)) throw new ApiError(429, 'TOO_MANY_REQUESTS', 'Your company has made a lot of long documents in the last minute. Wait a minute and try again.');
     if (drawing.size < limits.atOnce && !drawing.has(company) && !lines.has(company)) drawing.add(company);
     else {
       const line = lines.get(company) ?? [];

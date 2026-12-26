@@ -98,6 +98,8 @@ describe('the fields', () => {
       { type: 'paragraph', text: `{{quote.total}} $& $1 {{client.email}} / ${BLANK} / {{quote.total}} $& $1 {{client.email}}` },
       { type: 'heading', level: 1, text: 'One, Two' }, { type: 'paragraph', text: '{{quote.total}}' }, { type: 'paragraph', text: 'Two' },
     ]);
+    // An amount keeps the page's space, which never breaks over a line; a record's own is a plain one.
+    expect(fillBlocks([{ type: 'paragraph', text: '{{quote.total}} {{quote.notes}}' }], { 'quote.total': pageMoney(100_00), 'quote.notes': pageMoney(5_00) }, [], null).blocks).toEqual([{ type: 'paragraph', text: 'KES\u00a0100.00 KES 5.00' }]);
     expect(missing).toEqual([{ field: 'client.email', label: 'The client’s email' }]);
     expect(() => fillBlocks(Array.from({ length: 300 }, () => ({ type: 'paragraph' as const, text: '{{client.name}}'.repeat(500) })), { 'client.name': 'x'.repeat(200) }, [], null)).toThrow(/too long/);
     // Letters that hide or turn text round, control characters and half letters never reach a document.
