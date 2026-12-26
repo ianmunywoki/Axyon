@@ -7,6 +7,7 @@ import { BrandControlCard } from '@/components/BrandControlCard';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, type Look } from '@/lib/api';
 import { AXYON_BLUE, contrastOnWhite, dotVars, initials, readableShade } from '@/lib/brand';
+import { keepUnsaved } from '@/lib/keepUnsaved';
 import '@/app/look.css';
 
 type ColorKey = 'primaryColor' | 'secondaryColor' | 'inkColor' | 'neutralColor';
@@ -34,7 +35,16 @@ export default function CompanyLookPage() {
   const bgFile = useRef<HTMLInputElement>(null);
   const [bgBusy, setBgBusy] = useState(false);
 
-  useEffect(() => setDraft(look), [look]);
+  // A new logo or picture brings the saved look again: what was changed here and not saved stays.
+  const savedLook = useRef(look);
+  const justSaved = useRef(false);
+  useEffect(() => {
+    const before = savedLook.current;
+    savedLook.current = look;
+    const saved = justSaved.current;
+    justSaved.current = false;
+    setDraft((d) => (saved ? look : keepUnsaved(d, before, look)));
+  }, [look]);
   const dirty = JSON.stringify(draft) !== JSON.stringify(look);
   const source = draft[SOURCE_KEY[draft.actionSource]];
   const action = readableShade(source);
@@ -60,6 +70,7 @@ export default function CompanyLookPage() {
           patternDotSize: draft.patternDotSize, patternSpacing: draft.patternSpacing, documentFooter: draft.documentFooter ?? '',
         },
       });
+      justSaved.current = true;
       await refreshLook();
       setSaveNote({ tone: 'success', text: 'Saved. Everyone at the company now sees this look.' });
     } catch (err) {
