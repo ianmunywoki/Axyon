@@ -3,7 +3,7 @@ import { registerStandardJobs } from '../src/jobs.js';
 import { paymentSweepJob, sweepOpenPayments } from '../src/services/payments.js';
 import { ConfigError } from '../src/tenancy.js';
 import { errorKind, registerJob, registeredJobs, runJob, startWorker, workerFromEnv, workerTick, type DueItem, type WorkerJob } from '../src/worker.js';
-import { Client, line, makeKit, onboard, refusal, SK, stkCallback, type Kit } from './gate2-kit.js';
+import { Client, line, makeKit, onboard, refusal, stkCallback, type Kit, takesMoney } from './gate2-kit.js';
 
 // Gate 2, part G2-02 (migration 0027): the background worker (claim with a lease, one runner, an
 // audit row per run, retries), its database role that can read no table, and the sweep of open
@@ -31,8 +31,8 @@ const now = () => new Date(kit.clock.ms).toISOString();
 async function company(email: string, name: string): Promise<Co> {
   const o = await onboard(kit, email, name);
   const clientId = (await o.c.post(`${o.base}/clients`, { name: `${name} client`, kraPin: 'P051400012B', email: 'pay@client.co.ke', phone: '0712345678' })).body.id as string;
-  expect((await o.c.put(`${o.base}/settings/payments/paystack`, { publicKey: 'pk_test_abcdefghijklmnop', secretKey: SK, enabled: true })).status).toBe(200);
-  expect((await o.c.put(`${o.base}/settings/payments/mpesa`, { enabled: true, type: 'paybill', shortcode: '174379', consumerKey: 'consumerKey123', consumerSecret: 'consumerSecret123', passkey: 'passkey-sandbox-123' })).status).toBe(200); // gitleaks:allow (made-up test key)
+  await takesMoney(kit, o);
+  expect((await o.c.put(`${o.base}/settings/payments/mpesa`, { enabled: true, live: true, type: 'paybill', shortcode: '174379', consumerKey: 'consumerKey123', consumerSecret: 'consumerSecret123', passkey: 'passkey-sandbox-123' })).status).toBe(200); // gitleaks:allow (made-up test key)
   return { ...o, clientId };
 }
 async function invoiceLink(co: Co, rate: number) {
@@ -56,7 +56,7 @@ async function openMpesa(co: Co, rate: number) {
   return { inv, token, push, attempt };
 }
 const paid = (ref: string, amount: number, id: number) =>
-  kit.fake.paystack.set(ref, { status: 'success', reference: ref, amount, currency: 'KES', id, paidAt: new Date(kit.clock.ms).toISOString(), channel: 'card', fees: 100, domain: 'test' });
+  kit.fake.paystack.set(ref, { status: 'success', reference: ref, amount, currency: 'KES', id, paidAt: new Date(kit.clock.ms).toISOString(), channel: 'card', fees: 100, domain: 'live' });
 const statusOf = async (attempt: string) => (await one<{ status: string }>(`select status from payment_attempts where id = $1`, [attempt])).status;
 const invoiceStatus = async (co: Co, id: string) => (await co.c.get(`${co.base}/invoices/${id}`)).body.status as string;
 /** Leave nothing open between tests: whatever is still waiting is failed by hand, as the database's superuser. */
@@ -144,7 +144,7 @@ describe('the sweep of open payments', () => {
   it('expires a Paystack attempt a day old that was never paid, and never one it could not ask about', async () => {
     const never = await openPaystack(a, 40_000);
     const unknown = await openPaystack(b, 40_000);
-    kit.fake.paystack.set(never.ref, { status: 'abandoned', reference: never.ref, amount: never.gross, currency: 'KES', id: 9002, paidAt: null, channel: null, fees: null, domain: 'test' });
+    kit.fake.paystack.set(never.ref, { status: 'abandoned', reference: never.ref, amount: never.gross, currency: 'KES', id: 9002, paidAt: null, channel: null, fees: null, domain: 'live' });
     kit.fake.paystackDown = unknown.ref;
     kit.clock.ms += 11 * MIN;
     expect(await sweepOpenPayments(kit.deps)).toMatchObject({ items: 2, changed: 0, errors: 0 });
@@ -168,8 +168,8 @@ describe('the sweep of open payments', () => {
     const broken = await openPaystack(b, 50_000);
     paid(good.ref, good.gross, 9004);
     paid(broken.ref, broken.gross, 9005);
-    const { rows: kept } = await kit.pg.query<{ s: string }>(`select paystack_secret_sealed as s from payment_settings where company_id = $1`, [b.companyId]);
-    await kit.pg.query(`update payment_settings set paystack_secret_sealed = 'not-a-sealed-key' where company_id = $1`, [b.companyId]);
+    const { rows: kept } = await kit.pg.query<{ s: string }>(`select secret_sealed as s from payment_keys where company_id = $1`, [b.companyId]);
+    await kit.pg.query(`update payment_keys set secret_sealed = 'not-a-sealed-key' where company_id = $1`, [b.companyId]);
     kit.clock.ms += 11 * MIN;
     const errors: string[] = [];
     const run = await runJob(kit.deps, paymentSweepJob, 'test-2', { info: () => undefined, error: (m) => errors.push(m) });
@@ -180,7 +180,7 @@ describe('the sweep of open payments', () => {
     expect(await one(`select outcome, errors, error_text from worker_runs order by id desc limit 1`)).toEqual({ outcome: 'partial', errors: 1, error_text: '1 failed' });
     expect(await one(`select last_error, failures from worker_jobs where name = 'payments.sweep'`)).toEqual({ last_error: '1 failed', failures: 0 });
     // Mended: the next run picks the payment up.
-    await kit.pg.query(`update payment_settings set paystack_secret_sealed = $2 where company_id = $1`, [b.companyId, kept[0]!.s]);
+    await kit.pg.query(`update payment_keys set secret_sealed = $2 where company_id = $1`, [b.companyId, kept[0]!.s]);
     kit.clock.ms += 5 * MIN;
     expect((await runJob(kit.deps, paymentSweepJob, 'test-2')).result).toMatchObject({ changed: 1, errors: 0 });
     expect(await statusOf(broken.attempt)).toBe('succeeded');
@@ -237,7 +237,7 @@ describe('what is due: ids for several companies, and nothing else', () => {
     expect(new Set(rows.map((r) => r.company_id))).toEqual(new Set([a.companyId, b.companyId]));
     // Not the settled, the failed or the ones a person is checking; not before they are due; not after a week.
     expect(await due(young)).toEqual([]);
-    expect(await due(kit.clock.ms + 8 * 24 * 60 * MIN)).toEqual([]);
+    expect(await due(kit.clock.ms + 31 * 24 * 60 * MIN)).toEqual([]);
     await kit.pg.query(`update payment_attempts set status = 'needs_review' where id = $1`, [pa.attempt]);
     await kit.pg.query(`update payment_attempts set status = 'succeeded' where id = $1`, [pb.attempt]);
     expect((await due(kit.clock.ms)).map((r) => r.attempt_id)).toEqual([ma.attempt]);
@@ -267,7 +267,7 @@ describe('the worker’s database role', () => {
     // And email going out (0031): what is due, taking one message, and how it went.
     // And the help desk's targets (0045): which companies have something due, and looking at one company's requests.
     // Which companies to ask Paystack about (0046).
-    expect(functions.map((f) => f.f)).toEqual(['depreciation_due_companies', 'desk_rating_ask', 'desk_rating_companies', 'desk_rating_failed', 'desk_watch', 'desk_watch_companies', 'due_held_payments', 'due_payment_checks', 'due_settlement_syncs', 'due_statement_passes', 'etims_companies_due', 'etims_record_sent', 'mail_claim', 'mail_companies_due', 'mail_record_failed', 'mail_record_sent', 'recurring_due_companies', 'worker_claim', 'worker_finish']);
+    expect(functions.map((f) => f.f)).toEqual(['depreciation_due_companies', 'desk_rating_ask', 'desk_rating_companies', 'desk_rating_failed', 'desk_watch', 'desk_watch_companies', 'due_held_payments', 'due_payment_checks', 'due_payment_events', 'due_settlement_syncs', 'due_statement_passes', 'etims_companies_due', 'etims_record_sent', 'mail_claim', 'mail_companies_due', 'mail_record_failed', 'mail_record_sent', 'recurring_due_companies', 'worker_claim', 'worker_finish']);
     expect((await refusal(() => asWorker((q) => q(`select payment_hook_company('${'x'.repeat(32)}')`))))?.code).toBe('42501');
     // It is no member of any other role, and has no power of its own.
     expect(await one(`select rolcanlogin, rolsuper, rolbypassrls, rolcreaterole, (select count(*)::int from pg_auth_members m where m.member = r.oid) as memberships from pg_roles r where rolname = 'axyon_worker'`))

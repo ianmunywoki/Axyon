@@ -20,6 +20,7 @@ import { unreadNotices } from './notices.js';
 import { waitingCount } from './inbox.js';
 import { askedAndParked } from './inbox-other.js';
 import { refundAttention } from './credits.js';
+import { onlineAttention } from './payment-keys.js';
 import { receivedBetween } from './money-in.js';
 
 /**
@@ -293,6 +294,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   if (limitChanges > 0) attention.push({ kind: 'limit_change_waiting', tone: 'warning', count: limitChanges });
   // Paystack: payments a client's bank disputes, payouts that wait for a person, and for the owner one recorded by hand that Paystack hasn't shown.
   attention.push(...(await payoutAttention(sql, deps, actor)));
+  attention.push(...(await onlineAttention(sql, deps, actor)));
   // Invoices and credit notes that haven't reached KRA through eTIMS.
   attention.push(...(await etimsAttention(sql, deps, actor)));
   // Stock and purchase orders (0028), for a company that holds goods: what waits for this person, never their own.
@@ -328,9 +330,9 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
  * late or unexplained, then your own late work, then what waits for your decision, then what is coming.
  */
 export const ATTENTION_ORDER = [
-  'payment_disputed', 'arrivals_to_confirm', 'overdue', 'bills_due', 'requests_late', 'my_tasks', 'crm_followups',
+  'payment_disputed', 'paystack_refused', 'arrivals_to_confirm', 'overdue', 'bills_due', 'requests_late', 'my_tasks', 'crm_followups',
   'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting', 'asset_additions_waiting',
-  'orders_to_approve', 'bills_to_match', 'stock_counts_waiting', 'money_in_waiting_approval', 'refunds_to_approve', 'payouts_to_approve', 'refund_taken_back', 'settlement_held', 'payout_unseen', 'money_parked',
+  'orders_to_approve', 'bills_to_match', 'stock_counts_waiting', 'money_in_waiting_approval', 'refunds_to_approve', 'payouts_to_approve', 'refund_taken_back', 'paid_beyond', 'paystack_unheard', 'paystack_unanswered', 'paystack_foreign', 'settlement_held', 'payout_unseen', 'money_parked',
   'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'depreciation_ready', 'refunds_to_pay', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
 ] as const;
 

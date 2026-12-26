@@ -353,3 +353,32 @@ export async function choosePayoutAccount(deps: Deps, req: OwnerRequest, input: 
     return { id: account.id, name: account.name };
   });
 }
+
+// ------------------------------------------------------------------ Home
+
+/** Each a line with a count: money clients paid that nobody owed, and, for the owner, Paystack not reaching Axyon or refusing it. */
+export async function onlineAttention(sql: Sql, deps: Deps, actor: Actor): Promise<Record<string, unknown>[]> {
+  if (!deps.onlinePayments || !actor.can('payments', 'view')) return [];
+  const out: Record<string, unknown>[] = [];
+  const now = deps.now().toISOString();
+  const { rows } = await sql.query<{ extra: number; extra_amount: string; one: string | null; foreign_paid: number }>(
+    `select x.n as extra, x.v as extra_amount, x.one, (select count(*)::int from paystack_charges c where c.arrival_id is null) as foreign_paid
+       from (select count(*)::int as n, coalesce(sum(credit_left(c.id)), 0)::text as v, case when count(*) = 1 then min(c.invoice_id::text) end as one
+               from client_credits c where c.created_by is null and c.channel = 'paystack' and c.created_at > now() - interval '30 days' and credit_left(c.id) > 0) x`);
+  const r = rows[0]!;
+  if (r.extra > 0) out.push({ kind: 'paid_beyond', tone: 'warning', count: r.extra, amount: Number(r.extra_amount), invoiceId: r.one });
+  if (r.foreign_paid > 0) out.push({ kind: 'paystack_foreign', tone: 'warning', count: r.foreign_paid });
+  if (!actor.isOwner) return out;
+  const { rows: own } = await sql.query<{ refused: boolean; waiting: number; unheard: number; unanswered: number }>(
+    `select exists (select 1 from payment_keys k where k.company_id = app_company_id() and k.retired_at is null and k.refused_at is not null) as refused,
+            (select count(*)::int from payment_attempts a where a.provider = 'paystack' and a.status in ('pending', 'unsure')) as waiting,
+            (select count(*)::int from payment_attempts a join payment_settings s on s.company_id = a.company_id and s.paystack_live_since is not null
+              where a.provider = 'paystack' and a.mode = 'live' and a.status = 'succeeded' and a.created_at > $1::timestamptz - interval '7 days' and a.updated_at < now() - interval '10 minutes'
+                and not exists (select 1 from payment_events e where e.company_id = a.company_id and e.provider = 'paystack' and e.kind = 'charge' and e.body->'data'->>'reference' = a.reference)) as unheard,
+            (select count(*)::int from payment_events e where e.provider = 'paystack' and ((e.finished_at is null and e.tries >= 3) or (e.outcome = 'no answer' and e.received_at > now() - interval '14 days'))) as unanswered`, [now]);
+  const o = own[0]!;
+  if (o.refused) out.push({ kind: 'paystack_refused', tone: 'critical', count: o.waiting });
+  if (o.unheard > 0) out.push({ kind: 'paystack_unheard', tone: 'warning', count: o.unheard });
+  if (o.unanswered > 0) out.push({ kind: 'paystack_unanswered', tone: 'warning', count: o.unanswered });
+  return out;
+}

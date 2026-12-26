@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
 import { cleanRef } from '../src/services/arrivals.js';
-import { asApp, Client, line, makeKit, member, onboard, refusal, SK, stkCallback, type Kit } from './gate2-kit.js';
+import { asApp, Client, line, makeKit, member, onboard, refusal, stkCallback, type Kit, takesMoney } from './gate2-kit.js';
 import { openMoney, type Co } from './inbox-kit.js';
 
 // Gate 2, part G2-01 (migration 0027): arrivals as the parent of receipts and client credits,
@@ -38,8 +38,8 @@ beforeAll(async () => {
   partner = await member(kit, o.companyId, 'partner@arrivals.co.ke', 'Owner');
   hr = await member(kit, o.companyId, 'hr@arrivals.co.ke', 'HR');
   clientId = (await o.c.post(`${o.base}/clients`, { name: 'Jaribio Clinic', kraPin: 'P051400012B', email: 'pay@jaribio.co.ke', phone: '0712345678' })).body.id;
-  expect((await o.c.put(`${o.base}/settings/payments/paystack`, { publicKey: 'pk_test_abcdefghijklmnop', secretKey: SK, enabled: true })).status).toBe(200);
-  expect((await o.c.put(`${o.base}/settings/payments/mpesa`, { enabled: true, type: 'paybill', shortcode: '174379', consumerKey: 'consumerKey123', consumerSecret: 'consumerSecret123', passkey: 'passkey-sandbox-123' })).status).toBe(200); // gitleaks:allow (made-up test key)
+  await takesMoney(kit, o);
+  expect((await o.c.put(`${o.base}/settings/payments/mpesa`, { enabled: true, live: true, type: 'paybill', shortcode: '174379', consumerKey: 'consumerKey123', consumerSecret: 'consumerSecret123', passkey: 'passkey-sandbox-123' })).status).toBe(200); // gitleaks:allow (made-up test key)
 });
 afterAll(async () => {
   await kit.close();
@@ -179,8 +179,8 @@ describe('arrivals: one record for each payment that arrived', () => {
     const inv = await invoice(50_000);
     const token = await linkFor(inv.id);
     const ref = (await anon().post(`/v1/public/documents/${token}/pay/paystack`, {})).body.reference as string;
-    kit.fake.paystack.set(ref, { status: 'success', reference: ref, amount: 58_000, currency: 'KES', id: 4099260516, paidAt: '2026-12-09T07:00:00Z', channel: 'mobile_money', fees: 870, domain: 'test' });
-    expect((await anon().post(`/v1/public/documents/${token}/pay/paystack/verify`, { reference: ref })).body).toEqual({ status: 'succeeded' });
+    kit.fake.paystack.set(ref, { status: 'success', reference: ref, amount: 58_000, currency: 'KES', id: 4099260516, paidAt: '2026-12-09T07:00:00Z', channel: 'mobile_money', fees: 870, domain: 'live' });
+    expect((await anon().post(`/v1/public/documents/${token}/pay/paystack/verify`, { reference: ref })).body).toMatchObject({ status: 'succeeded' });
     const held = await arrivalsHolding(cleanRef(ref));
     expect(held).toMatchObject([{ scope: 'paystack', kind: 'axyon' }]);
     expect(await arrivalsHolding('4099260516')).toMatchObject([{ arrival_id: held[0]!.arrival_id, scope: 'paystack', kind: 'provider_id' }]);
@@ -194,8 +194,8 @@ describe('arrivals: one record for each payment that arrived', () => {
     const lateToken = await linkFor(late.id);
     const lateRef = (await anon().post(`/v1/public/documents/${lateToken}/pay/paystack`, {})).body.reference as string;
     expect((await record(late.id, { amount: 34_800, reference: 'FT-LATE-1' })).status).toBe(201);
-    kit.fake.paystack.set(lateRef, { status: 'success', reference: lateRef, amount: 34_800, currency: 'KES', id: 4099260517, paidAt: '2026-12-09T08:00:00Z', channel: 'card', fees: 1_009, domain: 'test' });
-    expect((await anon().post(`/v1/public/documents/${lateToken}/pay/paystack/verify`, { reference: lateRef })).body).toEqual({ status: 'succeeded' });
+    kit.fake.paystack.set(lateRef, { status: 'success', reference: lateRef, amount: 34_800, currency: 'KES', id: 4099260517, paidAt: '2026-12-09T08:00:00Z', channel: 'card', fees: 1_009, domain: 'live' });
+    expect((await anon().post(`/v1/public/documents/${lateToken}/pay/paystack/verify`, { reference: lateRef })).body).toMatchObject({ status: 'succeeded' });
     const credit = await one<{ arrival_id: string; amount: number; client_id: string }>(`select arrival_id, amount_minor::int as amount, client_id from client_credits where reference = $1`, [lateRef.toUpperCase()]);
     expect(credit).toMatchObject({ amount: 34_800, client_id: clientId });
     expect(await all(`select kind, amount_minor::int as amount, account_code, credit_id is not null as has_credit from arrival_allocations where arrival_id = $1`, [credit.arrival_id]))

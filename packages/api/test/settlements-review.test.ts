@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PaystackSettled, PaystackSettlement } from '../src/payments/providers.js';
 import { syncPayouts } from '../src/services/settlements.js';
-import { asApp, Client, line, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
+import { asApp, Client, line, makeKit, member, onboard, refusal, type Kit, takesMoney, signed } from './gate2-kit.js';
 
 // The security review of pull request 73 (1980fb1, 24 Dec 2026): each of its proofs, turned round. P1:
 // the fee Paystack gave can't be rewritten. P2 and P4: the dates and the account of a payout, held by the
@@ -37,10 +37,9 @@ const sql = (who: string | null, text: string, params: unknown[] = []) => refusa
 async function company(email: string, name: string): Promise<Co> {
   const o = await onboard(kit, email, name);
   const clientId = (await o.c.post(`${o.base}/clients`, { name: `${name} client`, kraPin: 'P051400012B', email: 'pay@client.co.ke' })).body.id as string;
-  expect((await o.c.put(`${o.base}/settings/payments/paystack`, { publicKey: 'pk_live_abcdefghijklmnop', secretKey: LIVE, enabled: true })).status).toBe(200);
+  await takesMoney(kit, o);
   const of = async (kind: string) => (await one<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = $2`, [o.companyId, kind])).id;
   const bank = await of('bank');
-  expect((await o.c.put(`${o.base}/settings/payments/payout-account`, { moneyAccountId: bank })).status).toBe(200);
   return { ...o, clientId, bank, mpesa: await of('mpesa') };
 }
 interface Paid { arrival: string; attempt: string; ref: string; paystackId: string; amount: number; fee: number }

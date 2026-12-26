@@ -1,11 +1,12 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import type { FastifyInstance } from 'fastify';
 import { buildApp, SESSION_COOKIE } from '../src/app.js';
 import { pgliteDatabase } from '../src/db.js';
 import { defaultDeps, type Deps } from '../src/deps.js';
-import type { PaymentProviders, PaystackDispute, PaystackSettled, PaystackSettlement, PaystackTransaction } from '../src/payments/providers.js';
+import { PaystackKeyRefused, PaystackSaidNo, type PaymentProviders, type PaystackDispute, type PaystackSettled, type PaystackSettlement, type PaystackTransaction } from '../src/payments/providers.js';
+import { connectPretendPaystack } from '../src/sample/online.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
@@ -17,7 +18,8 @@ import { registerForVat } from './vat-kit.js';
  * Safaricom that answer what the test tells them to. No network.
  */
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
-export const SK = 'sk_test_abcdefghijklmnop1234'; // gitleaks:allow (made-up test key)
+export const SK = 'sk_live_abcdefghijklmnop1234'; // gitleaks:allow (made-up key)
+export const WH = 'whsec_madeupsigningsecret01'; // gitleaks:allow (made-up secret)
 
 export interface Kit {
   pg: PGlite;
@@ -26,6 +28,11 @@ export interface Kit {
   clock: { ms: number };
   fake: {
     paystack: Map<string, PaystackTransaction>;
+    /** What Paystack lists as paid, and what checkouts were asked for; the keys it refuses; and starts it refuses or leaves without an answer. */
+    listed: (PaystackTransaction | null)[];
+    started: { secret: string; reference: string; amount: number; metadata: Record<string, string> }[];
+    refused: Set<string>;
+    startsFail: 'no' | 'silent' | null;
     /** Throw from Paystack's verify (the provider is down), for references that start with this. */
     paystackDown: string | null;
     stk: { phone: string; amount: number; callbackUrl: string; checkoutId: string }[];
@@ -81,7 +88,7 @@ export async function makeKit(startMs: number, overrides: Partial<Deps> = {}, op
   await pg.exec('reset role');
   const clock = { ms: startMs };
   const jobs: (() => Promise<void>)[] = [];
-  const fake: Kit['fake'] = { paystack: new Map(), paystackDown: null, stk: [], query: '0', asked: [], payouts: [], inside: new Map(), disputes: [], perPage: 100, payoutsDown: false };
+  const fake: Kit['fake'] = { paystack: new Map(), listed: [], started: [], refused: new Set(), startsFail: null, paystackDown: null, stk: [], query: '0', asked: [], payouts: [], inside: new Map(), disputes: [], perPage: 100, payoutsDown: false };
   const paged = <T>(what: string, all: T[], page: number) => {
     fake.asked.push(`${what}#${page}`);
     if (fake.payoutsDown) throw new Error('Paystack is not answering');
@@ -90,14 +97,26 @@ export async function makeKit(startMs: number, overrides: Partial<Deps> = {}, op
   let checkoutN = 0;
   const providers: PaymentProviders = {
     paystack: {
-      async initialize(_secret, init) {
+      async initialize(secret, init) {
+        fake.started.push({ secret, reference: init.reference, amount: init.amount, metadata: init.metadata });
+        if (fake.refused.has(secret)) throw new PaystackKeyRefused();
+        if (fake.startsFail === 'no') throw new PaystackSaidNo('Paystack: no');
+        if (fake.startsFail === 'silent') throw new Error('The operation was aborted due to timeout');
         return { authorizationUrl: `https://checkout.paystack.com/${init.reference}`, accessCode: 'x', reference: init.reference };
       },
-      async verify(_secret, reference) {
+      async verify(secret, reference) {
         fake.asked.push(`paystack:${reference}`);
         if (fake.paystackDown !== null && reference.startsWith(fake.paystackDown)) throw new Error('Paystack is not answering');
+        if (fake.refused.has(secret)) throw new PaystackKeyRefused();
         return fake.paystack.get(reference) ?? null;
       },
+      async transaction(secret, id) {
+        fake.asked.push(`number:${id}`);
+        if (fake.paystackDown !== null) throw new Error('Paystack is not answering');
+        if (fake.refused.has(secret)) throw new PaystackKeyRefused();
+        return [...fake.paystack.values()].find((t) => String(t.id) === id) ?? null;
+      },
+      async transactions(_secret, from, page) { return paged(`payments:${from}`, fake.listed, page); },
       async settlements(_secret, from, page) { return paged(`payouts:${from}`, fake.payouts, page); },
       async settlementCharges(_secret, id, page) { return paged(`inside:${id}`, fake.inside.get(id) ?? [], page); },
       async disputes(_secret, from, page) { return paged(`disputes:${from}`, fake.disputes, page); },
@@ -118,7 +137,7 @@ export async function makeKit(startMs: number, overrides: Partial<Deps> = {}, op
   } as PaymentProviders;
   const deps = defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), {
     now: () => new Date(clock.ms), passwordParams: FAST, providers, publicUrl: 'https://axyon.example.test',
-    onlinePayments: true, later: (job) => { jobs.push(job); },
+    onlinePayments: true, mpesaPrompt: true, later: (job) => { jobs.push(job); },
     // Tests move the clock by days; the people in them stay signed in.
     session: { maxAgeMs: 400 * 86_400_000, idleMs: 400 * 86_400_000, secureCookie: true },
     ...overrides,
@@ -140,7 +159,34 @@ export async function onboard(kit: Kit, email: string, companyName: string) {
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.post('/v1/auth/mfa/verify', { code: totp(setup.body.secret, kit.clock.ms) });
   const companyId = signup.body.companyId as string;
-  return { c, companyId, userId: signup.body.userId as string, base: `/v1/companies/${companyId}` };
+  return { c, companyId, userId: signup.body.userId as string, base: `/v1/companies/${companyId}`, totpSecret: setup.body.secret as string };
+}
+
+/**
+ * Paystack taking money for this company, as the database's administrator: for tests about what happens to money
+ * once it comes. The way there (keys, codes, the list) is online-live.test.ts's. `mpesa`: Safaricom's prompt too.
+ */
+export async function takesMoney(kit: Kit, o: { companyId: string; userId: string }, opts: { secret?: string; mpesa?: boolean } = {}) {
+  return connectPretendPaystack(kit.pg as unknown as Parameters<typeof connectPretendPaystack>[0], kit.deps, o.companyId, o.userId, { secret: opts.secret ?? `${SK}${o.companyId.slice(0, 8)}`, signing: WH, mpesa: opts.mpesa ?? true });
+}
+
+/** The owner's authenticator code, a fresh one each time: the clock moves on by one of the app's half minutes. */
+export function code(kit: Kit, o: { totpSecret: string }): string {
+  kit.clock.ms += 30_000;
+  return totp(o.totpSecret, kit.clock.ms);
+}
+
+/** The headers Paystack signs a message with, now. The form is still to be proved (P11). */
+export function signed(kit: Kit, raw: string, secret = WH, at = kit.clock.ms): Record<string, string> {
+  const t = String(Math.floor(at / 1000));
+  return { 'content-type': 'application/json', 'paystack-signature': `t=${t},v1=${createHmac('sha512', secret).update(`${t}.${raw}`).digest('hex')}` };
+}
+/** A message from Paystack to this company's address. */
+export async function hook(kit: Kit, companyId: string, body: unknown, headers?: Record<string, string>) {
+  const { rows } = await kit.pg.query<{ h: string }>(`select hook_id as h from payment_settings where company_id = $1`, [companyId]);
+  const raw = JSON.stringify(body);
+  const res = await kit.app.inject({ method: 'POST', url: `/v1/webhooks/paystack/${rows[0]!.h}`, payload: raw, headers: headers ?? signed(kit, raw), remoteAddress: '10.99.0.1' });
+  return res.statusCode;
 }
 
 export async function member(kit: Kit, companyId: string, email: string, role: string) {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { holdLeftOver, lateWord } from '../src/services/inbox.js';
-import { Client, line, makeKit, SK, stkCallback, type Kit, type member } from './gate2-kit.js';
+import { Client, line, makeKit, stkCallback, type Kit, type member, takesMoney } from './gate2-kit.js';
 import { company, confirm, customRole, entriesOf, held, invoice, team, type Co } from './inbox-kit.js';
 
 // The payments inbox, part 1 (G2-05, migration 0053), through the API: what a person can say a waiting
@@ -626,8 +626,8 @@ describe('limits', () => {
 describe('from the provider to the inbox', () => {
   it('a payment Paystack reports for another amount waits with Paystack’s amount, and later answers change nothing', async () => {
     const o = await company(kit, 'ian@online.co.ke', 'Online Ltd');
-    await o.c.put(`${o.base}/settings/payments/paystack`, { publicKey: 'pk_test_abcdefghijklmnop', secretKey: SK, enabled: true });
-    await o.c.put(`${o.base}/settings/payments/mpesa`, { enabled: true, type: 'paybill', shortcode: '174379', consumerKey: 'consumerKey123', consumerSecret: 'consumerSecret123', passkey: 'passkey-sandbox-123' }); // gitleaks:allow (made-up test key)
+    await takesMoney(kit, o);
+    await o.c.put(`${o.base}/settings/payments/mpesa`, { enabled: true, live: true, type: 'paybill', shortcode: '174379', consumerKey: 'consumerKey123', consumerSecret: 'consumerSecret123', passkey: 'passkey-sandbox-123' }); // gitleaks:allow (made-up test key)
     const inv = (await o.c.post(`${o.base}/invoices`, { clientId: o.clientId, issueDate: '2026-12-01', termsDays: 14, lines: [line('Support', 100_000)] })).body;
     const token = (await o.c.post(`${o.base}/documents/invoice/${inv.id}/link`)).body.token as string;
     const anon = () => new Client(kit.app);

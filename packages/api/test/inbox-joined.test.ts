@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { syncPayouts } from '../src/services/settlements.js';
-import { makeKit, type Kit } from './gate2-kit.js';
+import { makeKit, type Kit, takesMoney } from './gate2-kit.js';
 import { company, confirm, held, invoice, type Co } from './inbox-kit.js';
 
 // The payments inbox (0053) with what was built beside it: Paystack's payouts (0046) and the cash-basis rule.
@@ -14,9 +14,7 @@ beforeAll(async () => {
 afterAll(async () => { await kit?.close(); });
 
 it('a payment a person put against an invoice, the rest kept as credit, is paid out whole; the cash basis counts the invoice and the fee, not the credit', async () => {
-  expect((await co.c.put(`${co.base}/settings/payments/paystack`, { publicKey: 'pk_live_abcdefghijklmnop', secretKey: 'sk_live_abcdefghijklmnop1234', enabled: true })).status).toBe(200); // gitleaks:allow (made-up keys)
-  const bank = (await kit.pg.query<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'bank'`, [co.companyId])).rows[0]!.id;
-  expect((await co.c.put(`${co.base}/settings/payments/payout-account`, { moneyAccountId: bank })).status).toBe(200);
+  await takesMoney(kit, co);
   const inv = await invoice(co, 100_000);
   const h = await held(kit, co, inv.id, { provider: 'paystack', asked: 116_000, detail: { paystack: { reference: 'x', currency: 'KES', amount: 174_000, domain: 'live', expected: 116_000, expectedDomain: 'live' } } });
   expect((await confirm(co.c, co.base, h.arrival, { outcome: 'invoices', invoiceIds: [inv.id] })).done.body).toMatchObject({ state: 'confirmed', credit: 58_000 });

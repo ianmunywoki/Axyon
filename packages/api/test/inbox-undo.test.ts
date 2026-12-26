@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { syncPayouts } from '../src/services/settlements.js';
-import { Client, makeKit, stkCallback, type Kit, type member } from './gate2-kit.js';
+import { Client, makeKit, stkCallback, type Kit, type member, takesMoney } from './gate2-kit.js';
 import { company, confirm, held, invoice, team, type Co } from './inbox-kit.js';
 
 // Taking a decision about a payment back (G2-06, migration 0060), through the API: every decision part 1
@@ -209,10 +209,7 @@ describe('undoing what a waiting payment was put against', () => {
 
 describe('a payment Paystack has paid out', () => {
   it('is parked and not put back, the Paystack account doesn’t move, and it is then identified', async () => {
-    const LIVE = 'sk_live_abcdefghijklmnop1234'; // gitleaks:allow (made-up key)
-    expect((await co.c.put(`${co.base}/settings/payments/paystack`, { publicKey: 'pk_live_abcdefghijklmnop', secretKey: LIVE, enabled: true })).status).toBe(200);
-    const bank = (await one<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'bank'`, [co.companyId])).id;
-    expect((await co.c.put(`${co.base}/settings/payments/payout-account`, { moneyAccountId: bank })).status).toBe(200);
+    await takesMoney(kit, co);
     const inv = await invoice(co, 100_000);
     await kit.pg.query(`update clients set email = 'pay@client.co.ke' where id = $1`, [co.clientId]);
     const token = (await co.c.post(`${co.base}/documents/invoice/${inv.id}/link`)).body.token as string;
@@ -352,7 +349,8 @@ describe('what refuses an undo', () => {
 describe('what the last review of part 1 left', () => {
   it('N1: a late callback whose code is typed already under "bank" goes through, posts nothing twice, and leaves the note', async () => {
     const [inv, inv2] = [await invoice(other, 10_000), await invoice(other, 10_000)];
-    await other.c.put(`${other.base}/settings/payments/mpesa`, { enabled: true, type: 'paybill', shortcode: '174379', consumerKey: 'consumerKey123', consumerSecret: 'consumerSecret123', passkey: 'passkey-sandbox-123' }); // gitleaks:allow (made-up test keys)
+    await takesMoney(kit, other);
+    await other.c.put(`${other.base}/settings/payments/mpesa`, { enabled: true, live: true, type: 'paybill', shortcode: '174379', consumerKey: 'consumerKey123', consumerSecret: 'consumerSecret123', passkey: 'passkey-sandbox-123' }); // gitleaks:allow (made-up test keys)
     const token = (await other.c.post(`${other.base}/documents/invoice/${inv.id}/link`)).body.token as string;
     const anon = new Client(kit.app);
     const started = await anon.post(`/v1/public/documents/${token}/pay/mpesa`, { phone: '0712 345 678' });

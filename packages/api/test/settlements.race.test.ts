@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, SESSION_COOKIE } from '../src/app.js';
 import type { PaystackSettled, PaystackSettlement } from '../src/payments/providers.js';
+import { connectPretendPaystack } from '../src/sample/online.js';
 import { totp } from '../src/security/totp.js';
 import { createInvoice, recordReceipt } from '../src/services/invoicing.js';
 import { reversePayment } from '../src/services/money-in.js';
@@ -59,8 +60,7 @@ describe.skipIf(!RACE_PG_URL)('Paystack payouts at the same moment, on PostgreSQ
     userId = s.userId;
     const base = `/v1/companies/${companyId}`;
     bank = (await req('GET', `${base}/money-accounts`)).items.find((m: { kind: string }) => m.kind === 'bank').id;
-    await req('PUT', `${base}/settings/payments/paystack`, { publicKey: 'pk_live_abcdefghijklmnop', secretKey: 'sk_live_abcdefghijklmnop1234', enabled: true }); // gitleaks:allow (made-up key)
-    await req('PUT', `${base}/settings/payments/payout-account`, { moneyAccountId: bank });
+    await connectPretendPaystack(db.pool as unknown as Parameters<typeof connectPretendPaystack>[0], db.deps, companyId, userId);
     const client = await req('POST', `${base}/clients`, { name: 'Jaribio Clinic', kraPin: 'P051400012B', email: 'pay@clinic.example' });
     for (let i = 0; i < 6; i++) {
       const inv = await req('POST', `${base}/invoices`, { clientId: client.id, issueDate: '2026-12-01', termsDays: 14, lines: [{ description: 'Support', quantity: 1, rate: 100_000, vat: 'standard', account: '4010' }] });

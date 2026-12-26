@@ -4,13 +4,12 @@ import { readDispute, readSettled, readSettlement, type PaystackSettled, type Pa
 import { registerStandardJobs } from '../src/jobs.js';
 import { registeredJobs, runJob } from '../src/worker.js';
 import { payoutsJob, syncPayouts, workingDaysFrom } from '../src/services/settlements.js';
-import { asApp, Client, line, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
+import { asApp, Client, line, makeKit, member, onboard, refusal, type Kit, takesMoney, code, signed, WH, hook as send } from './gate2-kit.js';
 
 // Gate 2, part G2-04 (migration 0046): Paystack's payouts booked from Paystack's own figures, by the
 // hourly job and by hand, everything that makes one wait, and the notice of a dispute. Paystack is a
 // fake throughout. Migrations run as an ordinary owner, as in production.
 
-const LIVE = 'sk_live_abcdefghijklmnop1234'; // gitleaks:allow (made-up key)
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 let kit: Kit;
@@ -31,11 +30,11 @@ const today = () => new Date(kit.clock.ms + 3 * HOUR).toISOString().slice(0, 10)
 async function company(email: string, name: string): Promise<Co> {
   const o = await onboard(kit, email, name);
   const clientId = (await o.c.post(`${o.base}/clients`, { name: `${name} client`, kraPin: 'P051400012B', email: 'pay@client.co.ke' })).body.id as string;
-  expect((await o.c.put(`${o.base}/settings/payments/paystack`, { publicKey: 'pk_live_abcdefghijklmnop', secretKey: LIVE, enabled: true })).status).toBe(200);
+  await takesMoney(kit, o);
   const bank = (await one<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = 'bank'`, [o.companyId])).id;
   return { ...o, clientId, bank };
 }
-const payInto = (co: Co, id = co.bank) => co.c.put(`${co.base}/settings/payments/payout-account`, { moneyAccountId: id });
+const payInto = (co: Co, id = co.bank) => co.c.put(`${co.base}/settings/payments/payout-account`, { moneyAccountId: id, code: code(kit, co) });
 
 interface Paid { arrival: string; ref: string; paystackId: string; amount: number; fee: number; receipt: string }
 /** A client pays an invoice through Paystack, and Axyon records it. */
@@ -96,6 +95,8 @@ beforeEach(() => {
 describe('a payout Paystack reports', () => {
   it('waits until the owner has said where Paystack pays out, then books itself', async () => {
     const p = await paid(a, 100_000, 1_740);
+    // Off again before anyone chose: money already paid is still paid out.
+    await all(`update payment_settings set paystack_on = false, paystack_live_since = null, paystack_live_by = null, paystack_live_key = null, paystack_open_since = null, paystack_open_by = null, paystack_payout_account = null`);
     const id = payout([inside(p)]);
     expect(await sync(a)).toEqual({ changed: 1, errors: 0 });
     expect(await row(id)).toMatchObject({ state: 'held', held_reason: 'no_payout_account', journal_entry_id: null });
@@ -277,12 +278,12 @@ describe('the hourly job', () => {
     kit.clock.ms += HOUR;
     expect(await due()).toEqual([a.companyId, b.companyId].sort());
     // Test keys: not asked.
-    expect((await b.c.put(`${b.base}/settings/payments/paystack`, { publicKey: 'pk_test_abcdefghijklmnop', secretKey: 'sk_test_abcdefghijklmnop1234' })).status).toBe(200); // gitleaks:allow (made-up key)
+    await all(`update payment_keys set mode = 'test' where company_id = $1`, [b.companyId]);
     expect(await due()).toEqual([a.companyId]);
     kit.fake.asked.length = 0;
     expect(await sync(b)).toEqual({ changed: 0, errors: 0 });
     expect(kit.fake.asked).toEqual([]);
-    await b.c.put(`${b.base}/settings/payments/paystack`, { publicKey: 'pk_live_abcdefghijklmnop', secretKey: LIVE });
+    await all(`update payment_keys set mode = 'live' where company_id = $1`, [b.companyId]);
     // Off on the deployment: nothing is asked of anyone.
     const off = { ...kit.deps, onlinePayments: false };
     expect((await runJob(off, job, 'test')).outcome).toBe('skipped');
@@ -503,12 +504,11 @@ describe('the database, asked directly', () => {
 
 describe('disputes', () => {
   const dispute = (id: string, more: object = {}) => ({ id, domain: 'live', status: 'awaiting-merchant-feedback', resolution: null, amount: 5_800, currency: 'KES', reference: null, dueAt: null, createdAt: iso(), resolvedAt: null, ...more });
-  const hook = async (event: string, data: object, key = LIVE) => {
-    const path = new URL((await a.c.get(`${a.base}/settings/payments`)).body.paystack.webhookUrl).pathname;
+  const hook = async (event: string, data: object, secret = WH) => {
     const raw = JSON.stringify({ event, data });
-    const r = await kit.app.inject({ method: 'POST', url: path, payload: raw, headers: { 'content-type': 'application/json', 'x-paystack-signature': createHmac('sha512', key).update(raw).digest('hex') } });
+    const status = await send(kit, a.companyId, { event, data }, signed(kit, raw, secret));
     await kit.flush();
-    return r.statusCode;
+    return status;
   };
 
   it('are shown as one line and post nothing, from what Paystack answers and never from the message', async () => {
@@ -517,7 +517,7 @@ describe('disputes', () => {
     kit.fake.disputes = [dispute('2867', { reference: p.ref, dueAt: '2026-12-24T09:00:00.000Z' })];
     // The message claims another amount and another state, and carries the client's email.
     const sent = { id: 2867, status: 'resolved', refund_amount: 1, customer: { email: 'wanjiku@client.example' }, transaction: { reference: p.ref } };
-    expect(await hook('charge.dispute.create', sent, 'sk_live_somebodyelse000000')).toBe(401); // gitleaks:allow (made-up key)
+    expect(await hook('charge.dispute.create', sent, 'whsec_somebodyelses0000')).toBe(401); // gitleaks:allow (made-up)
     expect((await a.c.get(`${a.base}/payouts/glance`)).body.disputes).toEqual([]);
     expect(await hook('charge.dispute.create', sent)).toBe(200);
     const [d] = (await billing.c.get(`${a.base}/payouts/glance`)).body.disputes;

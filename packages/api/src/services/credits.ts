@@ -277,9 +277,9 @@ function refundShape(actor: Actor, r: RefundRow) {
 
 /** Refunds: those that wait (`open`), or those that ended (`done`), newest first. */
 export async function listRefunds(sql: Sql, actor: Actor, state: unknown) {
+  // Someone who may only approve sees what waits. Asked before anything is said about the request itself.
+  if (!(state !== 'done' && actor.can('payments', 'approve'))) assertCan(actor, 'payments', 'view');
   if (state !== 'open' && state !== 'done') throw badRequest('INVALID_STATE', 'state must be open or done');
-  // Someone who may only approve sees what waits.
-  if (!(state === 'open' && actor.can('payments', 'approve'))) assertCan(actor, 'payments', 'view');
   return { items: (await refundRows(sql, actor, { state })).map((r) => refundShape(actor, r)) };
 }
 

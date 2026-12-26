@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_LIMITS, LIMIT_KEYS, RESERVED_LIMIT_KEYS } from '../src/services/limits.js';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
 import { CONTROL_ACCOUNTS } from '../src/services/reports.js';
-import { asApp, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
+import { asApp, makeKit, member, onboard, refusal, type Kit, takesMoney } from './gate2-kit.js';
 
 // The three controls of 23 Dec 2026 (approval AP-017, migration 0029a). docs/DECISIONS.md, "The
 // ledger guard, the Accountant's view of pay runs, and petty cash under the co-signed limit".
@@ -267,8 +267,7 @@ describe('the ledger guard (0029a): a journal entry needs the thing it records',
   });
 
   it('settlement: the real one posts when a second person approves it; forged, it needs a payout approved now, by the writer, for its own figures', async () => {
-    const key = { publicKey: 'pk_live_abcdefghijklmnop', secretKey: 'sk_live_abcdefghijklmnop1234', enabled: true }; // gitleaks:allow (made-up key)
-    expect((await A.c.put(`${base}/settings/payments/paystack`, key)).status).toBe(200);
+    await takesMoney(kit, A);
     const bank = (await one<{ id: string }>(`select id from money_accounts where company_id = $1 and ledger_account = '1010'`, [A.companyId])).id;
     /** A client pays through Paystack, and the Accountant records a payout of it by hand. */
     const recorded = async (n: number) => {
