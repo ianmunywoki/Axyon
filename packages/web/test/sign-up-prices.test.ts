@@ -25,6 +25,8 @@ describe('prices of plans', () => {
   it('are not needed to sign up: the page says so, and offers no plan that is agreed by hand', () => {
     const page = read('web/app/signup/page.tsx');
     expect(page).toContain('Prices aren’t published yet');
+    // Nor is a free month or a promise about paying RADD's word yet.
+    for (const f of ['web/app/signup/page.tsx', 'web/app/sign-in/page.tsx']) expect(read(f)).not.toMatch(/month free|one-month|asked to pay/i);
     expect([...page.matchAll(/value: '([a-z]+)'/g)].map((m) => m[1])).toEqual(['starter', 'growth', 'business']);
   });
 });

@@ -3856,6 +3856,8 @@ A finding of the plan for plans and seats (F1 and F2), confirmed by its security
 
 - **The sign-up page showed four prices "a month" that nobody had confirmed.** They came from project notes. They said nothing about VAT, or about paying by the year. Shown to the public, they would have been an offer.
 - **Now**: the names Starter, Growth and Business, and "Prices aren't published yet. You'll see them before you're asked to pay." The list starts on Starter, not Growth.
+- **Now**: the names Starter, Growth and Business, and "Prices aren't published yet." The list starts on Starter, not Growth.
+- **No offer either**: "One month free" and "Start a one-month trial" left the sign-up and sign-in pages, and no promise about seeing prices before paying is made. They were RADD's word to a visitor, and nobody had confirmed them.
 - **Enterprise can't be taken at sign-up**, on the page or through the API: it is agreed company by company. RADD's own company, made on the server, keeps it.
 - A test fails when a price is written in the sign-up page, the frame around it or the sign-up code, or beside a plan's name anywhere in the web app.
 - Nothing was ever charged: the plan's name is stored, and no code reads it.
@@ -3933,6 +3935,9 @@ New: `vat-unregistered.test.ts` (22, with the migrations run by an ordinary owne
 - A tab left open keeps the old answer until it is loaded again. The server refuses all the same.
 - A date for registration (item 6), once the accountant has answered.
 - The pages were not looked at in a browser.
+**For Ian to confirm**, in writing, before anyone outside RADD can sign up: for each plan the yearly and the monthly amount, whether VAT is in it or on top, how many people it covers, the price for payroll, and the day it starts. Also whether a new company gets a free month, and whether the page may say "You'll see the prices before you're asked to pay"; both sentences wait for that. Part TB-1 then publishes them as data.
+
+**Not verified here**: that no open server with the old page can be reached from outside (Theo checks). The page was not looked at in a browser.
 ## 2026-12-25 · Goods, mileage and assets: three gaps closed
 
 Three things the wave 1 parts left under "Still to do" (stock, 22 Dec; assets, 17 Dec; "Wave 1 joined"). Migration `0063_stock_asset_gaps.sql`.
