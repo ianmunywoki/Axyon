@@ -645,6 +645,27 @@ export async function temporaryTableProblems(sql: Queryable, roles: readonly str
   ];
 }
 
+/** Every check of the logins, each on its own connection, then of the whole server. What several find is said once. */
+export async function loginProblems(each: readonly { key: LoginKey; sql: Queryable }[], env: Record<string, string | undefined>): Promise<{ problems: string[]; notes: string[] }> {
+  const said = new Set<string>();
+  for (const { key, sql } of each) {
+    const login = loginOf(key);
+    try {
+      for (const p of [...(await databaseRoleProblems(sql, login)), ...(await temporaryTableProblems(sql, login.roles))]) said.add(p);
+    } catch (err) {
+      // It can't sign in, most often. PostgreSQL's own words name the login and never the password.
+      said.add(`Could not check ${describeDatabaseUrl(env[login.url] ?? '')} (${login.url}): ${(err as Error).message}`);
+    }
+  }
+  if (said.size) return { problems: [...said], notes: [] };
+  try {
+    const members = await loginMemberProblems(each[0]!.sql);
+    return { problems: [...members.problems, ...(await sameDatabaseProblems(each))], notes: members.notes };
+  } catch (err) {
+    return { problems: [`Could not check who may take the API’s roles: ${(err as Error).message}`], notes: [] };
+  }
+}
+
 // ---------------------------------------------------------------- the schema
 
 export interface SchemaState {

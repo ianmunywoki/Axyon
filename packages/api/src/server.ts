@@ -12,7 +12,7 @@ import { registerStandardJobs } from './jobs.js';
 import { describeWorker, startWorker, workerFromEnv } from './worker.js';
 import { loginOf } from './db-logins.js';
 import { openPools } from './db-pools.js';
-import { checkEnvironment, clientAddressWatch, databaseRoleProblems, dbConnectionsFromEnv, describeDatabaseUrl, loginMemberProblems, memoryWarnings, passwordThreadsFromEnv, sameDatabaseProblems, schemaState, startupChecksApply, temporaryTableProblems } from './startup.js';
+import { checkEnvironment, clientAddressWatch, dbConnectionsFromEnv, describeDatabaseUrl, loginProblems, memoryWarnings, passwordThreadsFromEnv, schemaState, startupChecksApply } from './startup.js';
 
 /**
  * Production entry point.
@@ -122,23 +122,11 @@ const db = pgDatabase(opened.pools);
 const notes: string[] = [];
 if (checked) {
   const problems: string[] = [];
-  const said = new Set<string>();
-  for (const { key, pool } of opened.each) {
-    const login = loginOf(key);
-    const url = process.env[login.url]!;
-    try {
-      // Each on its own connection. What is wrong with the whole schema is found by every one, and said once.
-      for (const p of [...(await databaseRoleProblems(pool, login)), ...(await temporaryTableProblems(pool, login.roles))]) said.add(p);
-    } catch (err) {
-      said.add(`Could not check ${describeDatabaseUrl(url)} (${login.url}): ${(err as Error).message}`);
-    }
-  }
-  problems.push(...said);
+  const logins = await loginProblems(opened.each.map((e) => ({ key: e.key, sql: e.pool })), process.env);
+  problems.push(...logins.problems);
+  notes.push(...logins.notes);
   if (!problems.length) {
     try {
-      const members = await loginMemberProblems(opened.pools.people);
-      problems.push(...members.problems, ...(await sameDatabaseProblems(opened.each.map((e) => ({ key: e.key, sql: e.pool })))));
-      notes.push(...members.notes);
       const schema = await schemaState(db);
       problems.push(...schema.problems);
       notes.push(...schema.notes);
