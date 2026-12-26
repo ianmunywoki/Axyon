@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { applyRate, creditForeign, foreignLine, KENYA_RULE_PACKS, rulesFor, sumForeign, vatRate, type VatCode } from '@axyon/ledger';
 import type { Kit } from './gate2-kit.js';
@@ -95,7 +96,7 @@ describe('an invoice in dollars, by SQL', () => {
     expect(await issue({ fx_rate_id: (await rateIn(other)).id })).toBe('P0079');
     expect(await issue({ fx_rate_id: null })).toBe('P0079');
     // Sent beside the right row: written over from it.
-    expect(await issue({ fx_rate_used: 500, fx_rate_day: '2020-01-01' }, { then: async (q, id) => expect((await q(`select fx_rate_used::text as r, fx_rate_day::text as d from invoices where id = $1`, [id])).rows[0]).toEqual({ r: '129', d: TODAY }) })).toBeNull();
+    expect(await issue({ fx_rate_used: 500, fx_rate_day: '2020-01-01' }, { then: async (q, id) => expect((await q(`select fx_rate_used::text as r, fx_rate_day::text as d from invoices where id = $1`, [id])).rows[0]).toEqual({ r: '129.000000', d: TODAY }) })).toBeNull();
     // An old version of the same day.
     const before = await rateIn(other);
     await other.rate('130');
@@ -259,6 +260,23 @@ describe('every way of settling it (must 7)', () => {
                select $1, company_id, $2, receipt_date, channel, 'FT998878', amount_minor, match_kind, $3, created_by, arrival_id, 'RCT-SQL-1', $4 from receipts where id = $5`, [r, usd.id, e, randomUUID(), paid.receiptId]);
       await q('set constraints receipts_backed immediate');
     }))).toBe('23514');
+  });
+});
+
+describe('the parts that take shillings alone', () => {
+  it('should 11: whatever offers invoices to pay money against asks for those in shillings', () => {
+    const dir = new URL('../src/services/', import.meta.url);
+    let asked = 0;
+    for (const f of readdirSync(dir).filter((x) => /^(inbox|matches|statement|arrivals)/.test(x))) {
+      const lists = readFileSync(new URL(f, dir), 'utf8').split('\n').filter((l) => /from invoices i where .*'part_paid'/.test(l));
+      for (const l of lists) expect(l, f).toContain(`i.currency = 'KES'`);
+      asked += lists.length;
+    }
+    expect(asked).toBeGreaterThanOrEqual(2);
+  });
+  it('and nothing multiplies on the way to KRA (must 2)', () => {
+    const etims = readFileSync(new URL('../src/services/etims.ts', import.meta.url), 'utf8');
+    expect(etims).not.toMatch(/toKes|Number\((invoice\.)?(fx_)?rate|fx_rate_source,|set fx_rate/);
   });
 });
 

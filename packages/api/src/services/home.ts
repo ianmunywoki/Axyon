@@ -51,6 +51,9 @@ export interface OpenInvoice {
   /** Negative: days overdue. */
   daysToDue: number;
   status: string;
+  /** On one in dollars: what it says, and what is still owed on it. The shillings above are at its own rate. */
+  currency?: 'USD';
+  foreign?: { gross: number; owed: number };
 }
 
 export interface Deadline {

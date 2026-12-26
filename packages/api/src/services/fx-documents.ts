@@ -39,7 +39,7 @@ export async function rateForDocument(sql: Sql, actor: Actor, what: 'invoice' | 
     throw new ApiError(422, 'RATE_NEEDED', `There is no exchange rate for ${day} or the five days before it. Enter that day’s rate first. Nothing was saved.`, { date: day });
   }
   if (seen !== undefined && seen !== null && seen !== rate.id) {
-    throw new ApiError(409, 'RATE_CHANGED', `The rate for ${day} is ${rate.rate} now, not the one you were shown. Nothing was saved. Look at the new figure, then send it again.`, { rate });
+    throw new ApiError(409, 'RATE_CHANGED', `The rate for ${day} is ${rate.rate.replace(/(\.\d{2}\d*?)0+$/, '$1')} now, not the one you were shown. Nothing was saved. Look at the new figure, then send it again.`, { rate });
   }
   const { rows } = await sql.query<{ source: 'cbk' | 'entered'; twice: boolean; by: string }>(`select source, typed_twice as twice, entered_by as by from fx_rates where id = $1::uuid`, [rate.id]);
   const r = rows[0]!;

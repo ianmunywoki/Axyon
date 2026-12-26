@@ -128,7 +128,7 @@ describe.skipIf(!RACE_PG_URL)('dollar documents with two sessions at once, on Po
     const next = held(rate(d, 129.9));
     await waiting();
     expect([await settle(c), await settle(d, next)]).toEqual(['done', 'done']);
-    expect((await db.pool.query(`select fx_rate_used::text as r from invoices where id = $1`, [id])).rows).toEqual([{ r: '129.5' }]);
+    expect((await db.pool.query(`select fx_rate_used::text as r from invoices where id = $1`, [id])).rows).toEqual([{ r: '129.500000' }]);
   });
 
   it('two credit notes on one line at once: the second counts the first', async () => {

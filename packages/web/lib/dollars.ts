@@ -31,7 +31,7 @@ export const comesTo = (r: { gross: number | null } & InDollars): string => (r.f
 /** "129.0000": a rate with at least four decimals, as banks print it. */
 export function rateWords(rate: string): string {
   const [whole, part = ''] = rate.split('.');
-  return `${whole}.${part.padEnd(4, '0')}`;
+  return `${whole}.${part.replace(/0+$/, '').padEnd(4, '0')}`;
 }
 
 /** The figures and lines of a paper in dollars, from a document's shillings and the dollars beside them. */

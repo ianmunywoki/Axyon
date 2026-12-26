@@ -623,7 +623,7 @@ describe('eTIMS', () => {
     await ok(owner.post(`${base}/currencies/USD/rates`, { rate: '129.2575', rateAgain: '129.2575', date: '2026-12-17', source: 'cbk', note: 'As published', seenVersion: 0 }), 201);
     // USD 1,000.00 and 16%, at 129.2575: KES 129,257.50 and 20,681.20.
     const inv = await invoice(owner, [line('Website build', 100_000)], { currency: 'USD' });
-    expect(inv).toMatchObject({ net: 12_925_750, vat: 2_068_120, gross: 14_993_870, foreign: { gross: 116_000, rate: '129.2575' } });
+    expect(inv).toMatchObject({ net: 12_925_750, vat: 2_068_120, gross: 14_993_870, foreign: { gross: 116_000, rate: '129.257500' } });
     // An API from before this part looks for a rate here, finds none and sends nothing. It could never send 129 times the sale.
     expect((await pg.query(`select fx_rate, fx_rate_source, fx_rate_date from invoices where id = $1`, [inv.id])).rows).toEqual([{ fx_rate: null, fx_rate_source: null, fx_rate_date: null }]);
     expect((await owner.put(`${base}/invoices/${inv.id}/etims-rate`, { rate: '1', source: 'entered' })).status).toBe(404);
@@ -632,7 +632,7 @@ describe('eTIMS', () => {
     const sale = lastCall('saveTrnsSalesOsdc').body;
     expect(sale).toMatchObject({ taxblAmtB: 149938.7, taxAmtB: 20681.2, totAmt: 149938.7, remark: 'USD 1,160.00 at 129.2575 KES (Central Bank of Kenya rate for 2026-12-17)' });
     const reported = (await submission(inv.id))!.reported;
-    expect(reported).toEqual({ currency: 'USD', net: 12_925_750, vat: 2_068_120, gross: 14_993_870, rate: '129.2575', rateSource: 'cbk', rateDate: '2026-12-17', documentGross: 116_000 });
+    expect(reported).toEqual({ currency: 'USD', net: 12_925_750, vat: 2_068_120, gross: 14_993_870, rate: '129.257500', rateSource: 'cbk', rateDate: '2026-12-17', documentGross: 116_000 });
     // What KRA is told, what the invoice says and what the books hold are one figure.
     const books = async (entry: string) => Number((await pg.query<{ v: string }>(`select (debit_minor + credit_minor)::text as v from journal_lines where entry_id = $1 and account_code = '1100'`, [entry])).rows[0]!.v);
     expect([Math.round(sale.totAmt * 100), await books(inv.journalEntryId)]).toEqual([inv.gross, inv.gross]);

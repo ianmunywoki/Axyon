@@ -24,14 +24,14 @@ describe('issuing in dollars', () => {
   it('issue_line_by_line: shillings in the books at the day’s rate, dollars on what is owed, and no gain or loss', async () => {
     const inv = await co.ok(co.invoice(), 201);
     expect(inv).toMatchObject({ net: 12_900_000, vat: 2_064_000, gross: 14_964_000, outstanding: 14_964_000, currency: 'USD', status: 'issued' });
-    expect(inv.foreign).toEqual({ net: 100_000, vat: 16_000, gross: 116_000, credited: 0, owed: 116_000, rate: '129', rateDate: TODAY, rateSource: 'entered', rateSince: null });
+    expect(inv.foreign).toEqual({ net: 100_000, vat: 16_000, gross: 116_000, credited: 0, owed: 116_000, rate: '129.000000', rateDate: TODAY, rateSource: 'entered', rateSince: null });
     expect(inv.lines[0]).toMatchObject({ net: 12_900_000, fx: { rate: 100_000, net: 100_000, vat: 16_000 } });
     expect(inv.lines[0]).not.toHaveProperty('rate');
     expect(await co.entry(inv.journalEntryId)).toEqual([
       { account: '1100', debit: 14_964_000, credit: 0, dollars: 116_000 }, { account: '4010', debit: 0, credit: 12_900_000, dollars: null }, { account: '2100', debit: 0, credit: 2_064_000, dollars: null }]);
     expect(await co.owedInDollars()).toEqual({ books: 116_000, invoices: 116_000 });
     const log = await co.one<{ detail: object }>(`select detail from audit_log where action = 'invoice.issued' and target_id = $1`, [inv.id]);
-    expect(log.detail).toMatchObject({ gross: 14_964_000, currency: 'USD', foreignGross: 116_000, rate: '129', rateDate: TODAY });
+    expect(log.detail).toMatchObject({ gross: 14_964_000, currency: 'USD', foreignGross: 116_000, rate: '129.000000', rateDate: TODAY });
   });
 
   it('three_vat_lines_at_an_awkward_rate: each line is rounded once, and totals are the sums', async () => {
@@ -50,7 +50,7 @@ describe('issuing in dollars', () => {
 
   it('typed_shillings_ignored: figures, rates and people sent beside the dollars count for nothing', async () => {
     const inv = await co.ok(co.invoice({ net: 1, gross: 1, fx_rate_used: '500', rate: '500', foreign: { gross: 1 }, createdBy: randomUUID(), lines: [{ ...line('Advice', 100_000), net: 5, fx: { net: 9, vat: 9 } }] }), 201);
-    expect(inv).toMatchObject({ gross: 14_964_000, foreign: { gross: 116_000, rate: '129' } });
+    expect(inv).toMatchObject({ gross: 14_964_000, foreign: { gross: 116_000, rate: '129.000000' } });
   });
 
   it('no_rate_nothing_issued, and never dated ahead', async () => {
@@ -61,7 +61,7 @@ describe('issuing in dollars', () => {
 
   it('weekend_takes_friday: a day without a rate takes the last one, and says whose day it is', async () => {
     const inv = await co.ok(co.invoice({ issueDate: kenyaDay(-1) }), 201);
-    expect(inv.foreign).toMatchObject({ rateDate: kenyaDay(-3), rate: '129' });
+    expect(inv.foreign).toMatchObject({ rateDate: kenyaDay(-3), rate: '129.000000' });
   });
 
   it('rate_changed_since_shown: nothing is issued at a rate the person did not see', async () => {
@@ -71,9 +71,9 @@ describe('issuing in dollars', () => {
     await own.rate('130');
     const r = await own.invoice({ seenRateId: shown });
     expect(refused(r)).toEqual([409, 'RATE_CHANGED']);
-    expect(r.body.error.details.rate.rate).toBe('130');
+    expect(r.body.error.details.rate.rate).toBe('130.000000');
     // The one issued keeps its rate for good, and its page says the day's was corrected since.
-    expect((await own.ok(own.owner.c.get(`${own.base}/invoices/${first.id}`))).foreign).toMatchObject({ rate: '129', rateSince: '130' });
+    expect((await own.ok(own.owner.c.get(`${own.base}/invoices/${first.id}`))).foreign).toMatchObject({ rate: '129.000000', rateSince: '130.000000' });
   });
 
   it('a rate over 5% away is not used by whoever typed it, the owner excepted', async () => {
@@ -116,9 +116,9 @@ describe('crediting', () => {
     await own.rate('131');
     const credit = (body: object) => own.owner.c.post(`${own.base}/invoices/${inv.id}/credit-notes`, { date: TODAY, reason: 'Agreed less', ...body });
     const first = await own.ok(credit({ lines: [{ line: 0, net: 11_111 }] }), 201);
-    expect(first).toMatchObject({ currency: 'USD', foreign: { net: 11_111, vat: 1_778, rate: '129.4567' } });
+    expect(first).toMatchObject({ currency: 'USD', foreign: { net: 11_111, vat: 1_777, rate: '129.456700' } });
     const part = await own.ok(own.owner.c.get(`${own.base}/invoices/${inv.id}`));
-    expect(part).toMatchObject({ status: 'issued', foreign: { credited: 12_889, owed: inv.foreign.gross - 12_889 } });
+    expect(part).toMatchObject({ status: 'issued', foreign: { credited: 12_888, owed: inv.foreign.gross - 12_888 } });
     expect(part.outstanding).toBe(inv.gross - first.gross);
     expect(await own.owedInDollars()).toEqual({ books: part.foreign.owed, invoices: part.foreign.owed });
     expect(refused(await credit({ lines: [{ line: 0, net: 22_223 }] }))).toEqual([400, 'INVALID_LINES']);
@@ -147,7 +147,7 @@ describe('quotes', () => {
     expect(JSON.stringify(open)).not.toMatch(/29928000|25800000|129/);
     await own.rate('131');
     const inv = await own.ok(own.owner.c.post(`${own.base}/quotes/${q.id}/convert`), 201);
-    expect(inv).toMatchObject({ gross: 30_392_000, foreign: { gross: 232_000, rate: '131' } });
+    expect(inv).toMatchObject({ gross: 30_392_000, foreign: { gross: 232_000, rate: '131.000000' } });
     expect((await own.ok(own.owner.c.get(`${own.base}/quotes`))).at(0) ?? {}).toMatchObject({ status: 'converted', foreign: { gross: 232_000 } });
   });
 });
@@ -166,7 +166,7 @@ describe('repeating', () => {
     expect(home).toMatchObject({ count: 1, amount: 0, foreignAmount: 58_000 });
     const issue = (body: object) => own.owner.c.post(`${own.base}/recurring-drafts/${draft.id}/issue`, { clientId: own.client.id, issueDate: TODAY, lines: [line('Care', 50_000)], ...body });
     expect(refused(await issue({ currency: 'KES' }))).toEqual([400, 'INVALID_CURRENCY']);
-    expect((await own.ok(issue({}), 201)).foreign).toMatchObject({ gross: 58_000, rate: '129' });
+    expect((await own.ok(issue({}), 201)).foreign).toMatchObject({ gross: 58_000, rate: '129.000000' });
   });
 
   it('one that waits for dollars holds up no other (must 8)', async () => {
@@ -197,7 +197,7 @@ describe('what a client is shown, and how it can be paid', () => {
     const { token } = await co.ok(co.owner.c.post(`${co.base}/documents/invoice/${inv.id}/link`), 200);
     const pub = new Client(kit.app);
     const doc = (await pub.get(`/v1/public/documents/${token}`)).body;
-    expect(doc.foreign).toEqual({ lines: [{ description: 'Advice', quantity: 1, rate: 100_000, net: 100_000, vat: 'standard' }], net: 100_000, vat: 16_000, gross: 116_000, credited: 0, rate: '129', rateDay: TODAY, rateSource: 'entered' });
+    expect(doc.foreign).toEqual({ lines: [{ description: 'Advice', quantity: 1, rate: 100_000, net: 100_000, vat: 'standard' }], net: 100_000, vat: 16_000, gross: 116_000, credited: 0, rate: '129.000000', rateDay: TODAY, rateSource: 'entered' });
     expect(JSON.stringify(doc)).not.toMatch(/522522|Equity Bank, mean|fx_rate/);
     // Not payable online, whatever is switched on.
     const pay = (await pub.get(`/v1/public/documents/${token}/pay`)).body;

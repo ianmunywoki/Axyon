@@ -939,6 +939,9 @@ class BuildError extends Error {
 /** A line as the document keeps it. Goods carry their catalogue item (services/stock.ts); a credit note's line names the invoice line it credits. */
 interface DocLine { description: string; quantity?: number; net: number; vat: VatCode; vatMinor?: number; itemId?: string; sourceLine?: number }
 
+/** "129.257500" as people write it: "129.2575". The text alone, never a floating-point number. */
+const plainRate = (rate: string) => (rate.includes('.') ? rate.replace(/\.?0+$/, '') : rate);
+
 const money = (cents: number) => `${Math.floor(cents / 100).toLocaleString('en-KE')}.${String(cents % 100).padStart(2, '0')}`;
 
 interface Prepared {
@@ -1070,7 +1073,7 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
     tradeName: invoice.issuer_details?.tradingName ?? invoice.issuer_details?.legalName ?? null,
     address: invoice.issuer_details?.address ?? null,
     remark: foreign
-      ? `${invoice.currency} ${money(Number(doc.foreignGross))} at ${invoice.fx_rate} KES (${invoice.fx_rate_source === 'cbk' ? 'Central Bank of Kenya rate' : 'rate entered'} for ${invoice.fx_rate_date})`
+      ? `${invoice.currency} ${money(Number(doc.foreignGross))} at ${plainRate(invoice.fx_rate!)} KES (${invoice.fx_rate_source === 'cbk' ? 'Central Bank of Kenya rate' : 'rate entered'} for ${invoice.fx_rate_date})`
       : null,
     lines,
     rates: { A: 0, B: vatRate(pack, 'standard') / 100, C: 0, D: 0, E: vatRate(pack, 'reduced') / 100 },
