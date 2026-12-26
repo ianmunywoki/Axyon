@@ -94,7 +94,7 @@ export function RuleForm({ choices, initial, submit, onSave, onCancel }: {
       <fieldset>
         <legend>If</legend>
         {d.conditions.length === 0 && <p className="small muted" style={{ margin: 0 }}>Every time. Add a condition to be told only about some.</p>}
-        {d.conditions.length > 1 && (
+        {t && d.conditions.length > 1 && (
           <select className="select" aria-label="How many must be true" value={d.match} onChange={(e) => set({ match: e.target.value as 'all' | 'any' })} style={{ maxWidth: 260 }}>
             <option value="all">All of these are true</option>
             <option value="any">Any of these is true</option>

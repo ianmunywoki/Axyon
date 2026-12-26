@@ -3953,7 +3953,7 @@ One independent security review (Fable, `e5abfbe`, 25 Dec 2026): Critical 0, Hig
 
 ### Not verified
 
-- **The pages have not been looked at yet**, at 1440 or 390: they wait for a build.
+- **The pages were looked at in Chromium at 1440 and 390, light and (three of them) dark, outside the real build**: their own components and styles in the app's frame, over answers written by hand in the API's shapes. Home was not looked at whole, only "For you". The click-through (`npm run e2e`) has not been run on them.
 - The existing flows with every trigger writing (a one-off, 0066 altered so that it always notes): six test files pass, one (the access matrix) ran into its time limit on the busy machine; the rest are still to be run.
 - PostgreSQL 17 as a server. Chrome only.
 
