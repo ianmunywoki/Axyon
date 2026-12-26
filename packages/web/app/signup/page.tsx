@@ -8,11 +8,12 @@ import { ErrorNote } from '@/components/ErrorNote';
 import { api, ApiError } from '@/lib/api';
 import { useSignUpMode } from '@/lib/useSignUpMode';
 
+// Names only. No price has been confirmed, so none is shown (docs/DECISIONS.md, 25 Dec 2026). Once Ian
+// publishes a price list, it comes from the API and is never written here.
 const PLANS = [
-  { value: 'starter', label: 'Starter · KES\u00a04,900 a month' },
-  { value: 'growth', label: 'Growth · KES\u00a014,900 a month' },
-  { value: 'business', label: 'Business · KES\u00a039,000 a month' },
-  { value: 'enterprise', label: 'Enterprise · from KES\u00a0150,000 a month' },
+  { value: 'starter', label: 'Starter' },
+  { value: 'growth', label: 'Growth' },
+  { value: 'business', label: 'Business' },
 ];
 
 export default function SignUpPage() {
@@ -69,8 +70,8 @@ export default function SignUpPage() {
     <AuthFrame>
       <form className="auth-form auth-form-long" onSubmit={onSubmit}>
         <div className="stack" style={{ gap: 'var(--space-1)' }}>
-          <h1 className="title">Start your trial</h1>
-          <p className="muted">One month free. No card needed.</p>
+          <h1 className="title">Create your company</h1>
+          <p className="muted">It takes a few minutes. No card needed.</p>
         </div>
         <ErrorNote message={error} />
         <div className="field">
@@ -83,9 +84,10 @@ export default function SignUpPage() {
         </div>
         <div className="field">
           <label htmlFor="plan">Plan</label>
-          <select id="plan" name="plan" className="select" defaultValue="growth">
+          <select id="plan" name="plan" className="select" defaultValue="starter">
             {PLANS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
           </select>
+          <span className="hint">Prices aren’t published yet.</span>
         </div>
         <div className="field">
           <label htmlFor="ownerName">Your name</label>
