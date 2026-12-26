@@ -44,10 +44,10 @@ describe('the switch', () => {
   });
 
   it('takes the whole of a mail server for codes, or none, and never repeats what it was given', () => {
-    const env = { AXYON_CODE_MAIL_HOST: 'mail.axyon.example', AXYON_CODE_MAIL_PORT: '465', AXYON_CODE_MAIL_USER: 'codes', AXYON_CODE_MAIL_PASSWORD: 'made-up-word', AXYON_CODE_MAIL_FROM: 'codes@axyon.example' };
+    const env = { AXYON_CODE_MAIL_HOST: 'mail.axyon.co.ke', AXYON_CODE_MAIL_PORT: '465', AXYON_CODE_MAIL_USER: 'codes', AXYON_CODE_MAIL_PASSWORD: 'made-up-word', AXYON_CODE_MAIL_FROM: 'codes@axyon.co.ke' };
     expect(codeMailFromEnv({})).toBeNull();
     expect(codeMailFromEnv({ AXYON_CODE_MAIL_PORT: '465' })).toBeNull();
-    expect(codeMailFromEnv(env)).toEqual({ server: { host: 'mail.axyon.example', port: 465, username: 'codes', password: 'made-up-word' }, from: 'codes@axyon.example' });
+    expect(codeMailFromEnv(env)).toEqual({ server: { host: 'mail.axyon.co.ke', port: 465, username: 'codes', password: 'made-up-word' }, from: 'codes@axyon.co.ke' });
     for (const [name, value] of [['HOST', ''], ['HOST', '10.0.0.1'], ['PORT', '25'], ['PORT', ''], ['USER', ''], ['PASSWORD', ''], ['FROM', 'codes'], ['FROM', 'A <a@b.example>']] as const) {
       const said = (() => { try { codeMailFromEnv({ ...env, [`AXYON_CODE_MAIL_${name}`]: value }); return 'taken'; } catch (err) { return (err as Error).message; } })();
       expect(said, name).toMatch(/must all be set/);

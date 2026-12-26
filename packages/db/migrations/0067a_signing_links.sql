@@ -332,14 +332,18 @@ create or replace function sign_contact_changed() returns trigger
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   kept text := coalesce(current_setting('app.signing', true), '');
+  company text := coalesce(current_setting('app.company_id', true), '');
   s uuid;
 begin
+  -- Whoever changes it, by whatever way: the operator's own hand too, with no company set.
+  perform set_config('app.company_id', new.company_id::text, true);
   perform set_config('app.signing', 'on', true);
   for s in select x.id from sign_signers x join sign_envelopes e on e.id = x.envelope_id
             where x.company_id = new.company_id and x.contact_id = new.id and x.status = 'waiting' and x.stopped is null and e.status = 'sent' order by x.envelope_id loop
     perform sign_stop(s, case when new.archived_at is not null then 'archived' else 'address_changed' end);
   end loop;
   perform set_config('app.signing', kept, true);
+  perform set_config('app.company_id', company, true);
   return null;
 end $$;
 revoke all on function sign_contact_changed() from public;
@@ -352,14 +356,18 @@ create or replace function sign_mail_changed() returns trigger
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   kept text := coalesce(current_setting('app.signing', true), '');
+  company text := coalesce(current_setting('app.company_id', true), '');
   s uuid;
 begin
+  -- Whoever changes it, by whatever way: the operator's own hand too, with no company set.
+  perform set_config('app.company_id', new.company_id::text, true);
   perform set_config('app.signing', 'on', true);
   for s in select distinct l.signer_id from sign_links l join sign_envelopes e on e.id = l.envelope_id
             where l.company_id = new.company_id and l.ended_at is null and e.status = 'sent' order by 1 loop
     perform sign_stop(s, 'mail_changed');
   end loop;
   perform set_config('app.signing', kept, true);
+  perform set_config('app.company_id', company, true);
   return null;
 end $$;
 revoke all on function sign_mail_changed() from public;
