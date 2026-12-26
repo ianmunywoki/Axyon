@@ -249,15 +249,17 @@ export const REGISTER: Record<string, string> = {
   'axyon_app statement_lines':
     'INSERT statement_lines_added [oneself] · UPDATE (state) statement_lines_by [banking:edit, oneself] · ROWS HELD #af119c6a',
   'axyon_app statement_match_lines':
-    'INSERT statement_match_lines_follow [oneself] + statement_match_lines_guard [banking:edit, oneself, statements:view] · UPDATE (live ended_at) statement_match_lines_guard [banking:edit, oneself, statements:view] + statement_match_lines_over [oneself] · ROWS HELD #e5934a03',
+    'INSERT statement_match_lines_follow [oneself] + statement_match_lines_guard [banking:edit, oneself, statements:view] + statement_match_lines_whole [oneself, payments:approve, payments:create, payments:view, statements:view] · UPDATE (live ended_at) statement_match_lines_guard [banking:edit, oneself, statements:view] + statement_match_lines_over [oneself] · ROWS HELD #a8107640',
   'axyon_app statement_match_moves':
-    'INSERT statement_match_moves_guard [banking:edit, oneself, statements:view] · UPDATE (live cleared ended_at) statement_match_moves_guard [banking:edit, oneself, statements:view] · ROWS HELD #e816492a',
+    'INSERT statement_match_moves_guard [banking:edit, oneself, statements:view] + statement_match_moves_whole [oneself, payments:approve, payments:create, payments:view, statements:view] · UPDATE (live cleared ended_at) statement_match_moves_guard [banking:edit, oneself, statements:view] · ROWS HELD #5c7d663c',
   'axyon_app statement_matches':
-    'INSERT statement_matches_guard [banking:edit, oneself, statements:view] · UPDATE (cleared_by cleared_at ended_by ended_at end_note) statement_matches_guard [banking:edit, oneself, statements:view] · ROWS HELD #a5243445',
+    'INSERT statement_matches_guard [banking:edit, oneself, statements:view] + statement_matches_whole [oneself, payments:approve, payments:create, payments:view, statements:view] · UPDATE (cleared_by cleared_at ended_by ended_at end_note) statement_matches_guard [banking:edit, oneself, statements:view] + statement_matches_whole [oneself, payments:approve, payments:create, payments:view, statements:view] · ROWS HELD #c6f3effc',
   'axyon_app statement_passes':
     'INSERT statement_passes_guard [banking:create, banking:edit, oneself] · UPDATE (wanted_at done_at failures failed_at) statement_passes_guard [banking:create, banking:edit, oneself] · ROWS HELD #750caae2',
   'axyon_app statement_profiles':
     'INSERT statement_profiles_guard [banking:edit, oneself, statements:view] · ROWS HELD #f379508d',
+  'axyon_app statement_suggestions':
+    'INSERT statement_suggestions_guard [oneself] · UPDATE statement_suggestions_guard [oneself] · DELETE statement_suggestions_guard [oneself] · ROWS HELD #05dab521',
   'axyon_app stock_counts':
     'INSERT stock_counts_guard [inventory:approve, inventory:create, oneself, owner] · UPDATE (status counted_on reason lines value_minor net_value_minor submitted_at decided_by decided_at decision_note journal_entry_id) stock_counts_guard [inventory:approve, inventory:create, oneself, owner] · ROWS HELD #ff8b4f8d',
   'axyon_app stock_locations':
@@ -529,5 +531,6 @@ export const ROWS: Record<string, Make> = {
   ticket_removed_words: ({ company }) => ({ company_id: company, message_id: id, body: 'x' }),
   statement_match_lines: ({ company }) => ({ match_id: id, company_id: company, money_account_id: id, statement_line_id: id, live: true }),
   statement_match_moves: ({ company }) => ({ match_id: id, company_id: company, money_account_id: id, arrival_id: id, live: true, cleared: false }),
+  statement_suggestions: ({ company }) => ({ statement_line_id: id, company_id: company, money_account_id: id, level: 'strong', suggestions: [] }),
   statement_matches: ({ company, owner }) => ({ company_id: company, money_account_id: id, door: 'person', made_by: owner, made_at: at, request_key: id }),
 };

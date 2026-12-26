@@ -6,7 +6,7 @@ import { confirmArrival, planConfirmation } from '../src/services/inbox.js';
 import { endMatch, makeMatch, noneOfThese, planMatch } from '../src/services/matches.js';
 import { signUp } from '../src/services/onboarding.js';
 import { loadActor, type Actor } from '../src/services/permissions.js';
-import { lookOver } from '../src/services/statement-payments.js';
+import { lookOver } from '../src/services/statement-links.js';
 import { withdrawStatement } from '../src/services/statements.js';
 import { putLine } from './inbox-kit.js';
 import { makeRaceDb, RACE_PG_URL, type RaceDb } from './race-kit.js';
@@ -24,14 +24,14 @@ describe.skipIf(!RACE_PG_URL)('matching at the same moment, on PostgreSQL', () =
   const act = <T>(fn: (sql: Sql, a: Actor) => Promise<T>) => db.deps.db.run('axyon_app', { companyId, userId }, async (sql) => fn(sql, await loadActor(sql, companyId, userId)));
   const said = async (work: Promise<unknown>[]) => (await Promise.allSettled(work)).map((r) => (r.status === 'fulfilled' ? 'done' : (r.reason as { code?: string }).code ?? String(r.reason)));
   const one = async <T = Record<string, unknown>>(text: string, params: unknown[] = []) => (await db.pool.query(text, params)).rows[0] as T;
-  const line = (a: number) => putLine((sql, params) => db.pool.query(sql, params), companyId, bank, a, D);
+  const line = (a: number, o: Parameters<typeof putLine>[5] = {}) => putLine((sql, params) => db.pool.query(sql, params), companyId, bank, a, D, o);
   async function entry(a: number) {
     const entryId = randomUUID();
     const c = await db.pool.connect();
     try {
       await c.query('begin');
       await c.query(`insert into journal_entries (id, company_id, seq, entry_date, memo, source_type, source_id, prepared_by) select $1::uuid, $2, coalesce(max(seq), 0) + 1, $3, 'By hand', 'journal', $1::uuid::text, $4 from journal_entries where company_id = $2`, [entryId, companyId, D, userId]);
-      await c.query(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, credit_minor) values ($1, $2, 1, '1010', $3, 0), ($1, $2, 2, '3000', 0, $3)`, [companyId, entryId, a]);
+      await c.query(`insert into journal_lines (company_id, entry_id, line_no, account_code, debit_minor, credit_minor) values ($1, $2, 1, '1010', $3, $4), ($1, $2, 2, '3000', $4, $3)`, [companyId, entryId, Math.max(0, a), Math.max(0, -a)]);
       await c.query('commit');
     } finally { c.release(); }
     return { entryId, lineNo: 1 };
@@ -83,6 +83,29 @@ describe.skipIf(!RACE_PG_URL)('matching at the same moment, on PostgreSQL', () =
     expect(made.reduce((t, n) => t + n, 0)).toBeGreaterThanOrEqual(5);
     for (const l of lines) expect(await live(l)).toEqual({ n: 1, state: 'matched' });
     expect(await one(`select count(*)::int as n from arrivals where company_id = $1 and origin = 'statement' group by amount_minor having count(*) > 1`, [companyId])).toBeUndefined();
+  });
+
+  it('linked by Axyon while somebody matches the same line, or the same payment, by hand: one match, whoever is first', async () => {
+    for (let i = 0; i < 6; i++) {
+      amount += 1;
+      const code = `FTRACE${String(i).padStart(4, '0')}`;
+      const e = await entry(-amount);
+      // A petty cash top-up holds the bank's reference: what Axyon links by.
+      const c = await db.pool.connect();
+      try {
+        await c.query('begin');
+        await c.query('set local session_replication_role = replica');
+        await c.query(`insert into petty_cash_topups (company_id, box_id, topup_date, channel, reference, amount_minor, journal_entry_id, created_by) values ($1, $2, $3, 'bank', $4, $5, $6, $7)`, [companyId, randomUUID(), D, code, amount, e.entryId, userId]);
+        await c.query('commit');
+      } finally { c.release(); }
+      const [l, l2] = [(await line(-amount, { bankId: code })).line, (await line(-amount, { bankId: null })).line];
+      const byHand = await ready([i % 2 ? l : l2], [e]);
+      await Promise.allSettled([lookOver(db.deps, companyId, bank), byHand(), lookOver(db.deps, companyId, bank)]);
+      expect(await one(`select count(*)::int as n from statement_match_moves where journal_entry_id = $1 and live`, [e.entryId])).toEqual({ n: 1 });
+      expect((await live(l)).n + (await live(l2)).n).toBe(1);
+    }
+    amount += 1;
+    expect(await one(`select count(*)::int as n from statement_matches where door = 'reference' and made_by is not null`)).toEqual({ n: 0 });
   });
 
   it('confirmed while its line is matched to what the books hold: one or the other, never both', async () => {

@@ -141,6 +141,16 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
         href: `${base}/money-in`,
       });
     }
+    if (a.kind === 'statement_unexplained') {
+      out.push({
+        id: 'statement_unexplained',
+        tone: 'warning',
+        title: `${counted(a.count!, 'statement line')} to explain`,
+        detail: `On ${a.accounts === 1 ? 'one account' : `${a.accounts} accounts`}, the oldest from ${formatDate(a.since!)}. Match each to what it is in your books`,
+        verb: 'See lines',
+        href: `${base}/money-in/statements`,
+      });
+    }
     if (a.kind === 'payout_unseen') {
       out.push({
         id: 'payout_unseen',

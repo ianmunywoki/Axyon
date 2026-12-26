@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asked, type BookMove, difference, lineSays } from '@/lib/matching';
+import { asked, type BookMove, difference, lineSays, noteOn, type OpenLine } from '@/lib/matching';
 import { layoutOpenLines } from '@/lib/viz/openLines';
 
 // The browser's half of matching statement lines (G2-12): what is sent, what is said, and the picture.
@@ -13,6 +13,18 @@ describe('matching', () => {
   it('says how far apart the two sides are, whichever way the money goes', () => {
     expect([difference(-500, -500), difference(500, 100), difference(-500, -700)]).toEqual([{ even: true, left: 0 }, { even: false, left: 400 }, { even: false, left: -200 }]);
     expect(lineSays({ id: 'l', date: '2026-12-01', time: null, amount: 1, description: 'x', reference: 'R1', bankId: null, payer: 'P' })).toBe('R1 · P');
+  });
+});
+
+describe('what a line’s note says', () => {
+  const l = (o: Partial<OpenLine>): OpenLine => ({ id: 'l', date: '2026-12-01', time: null, amount: 1, description: 'x', reference: null, bankId: null, payer: null, held: null, looks: null, ...o });
+  const looks = { sure: true, what: 'A bill payment', detail: 'Siri Traders', date: '2026-12-03', key: 'entry:e:1' };
+  it('says what Axyon thinks, how sure it is, and before that what needs nothing done', () => {
+    expect(noteOn(l({ looks }), (d) => d)).toBe('Looks like a bill payment of 2026-12-03: Siri Traders.');
+    expect(noteOn(l({ looks: { ...looks, sure: false, detail: null } }), (d) => d)).toBe('Could be a bill payment of 2026-12-03.');
+    expect(noteOn(l({ looks: { sure: false, what: 'Money going back', detail: null, date: null, key: null }, held: 'books' }), (d) => d)).toBe('Could be money going back.');
+    expect(noteOn(l({ looks, held: 'opening' }), (d) => d)).toMatch(/opening balances/);
+    expect([noteOn(l({ held: 'code' }), (d) => d), noteOn(l({}), (d) => d)]).toEqual(['A payment with this reference is already in Axyon.', null]);
   });
 });
 

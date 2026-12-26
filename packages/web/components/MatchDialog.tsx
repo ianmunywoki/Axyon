@@ -32,6 +32,15 @@ export function MatchDialog({ companyId, lineId, onClose, onDone }: { companyId:
     if (ref.current && !ref.current.open) ref.current.showModal();
   }, []);
 
+  // What Axyon is sure of is chosen for them, once; they see what it would do before anything is saved.
+  const started = useRef(false);
+  useEffect(() => {
+    if (!c || started.current) return;
+    started.current = true;
+    const m = c.looks?.sure ? c.same.find((x) => x.key === c.looks!.key) : undefined;
+    if (m) setMoves([m]);
+  }, [c]);
+
   const line = c?.line;
   const bank = (line?.amount ?? 0) + more.reduce((t, l) => t + l.amount, 0);
   const d = difference(bank, moves.reduce((t, m) => t + m.amount, 0));
@@ -84,7 +93,8 @@ export function MatchDialog({ companyId, lineId, onClose, onDone }: { companyId:
         {!c && !failed && <p className="small muted">Looking in your books…</p>}
         {c && !plan && (
           <>
-            {c.held && <p className="small muted" style={{ margin: 0 }}>{HELD[c.held]}</p>}
+            {c.looks?.sure && moves.some((m) => m.key === c.looks!.key) && <p className="small muted" style={{ margin: 0 }}>Axyon has chosen what this looks like. Change it if it’s wrong.</p>}
+            {!c.looks?.sure && c.held && <p className="small muted" style={{ margin: 0 }}>{HELD[c.held]}</p>}
             {c.same.length > 0 ? (
               <section className="stack" style={{ gap: 8 }} aria-labelledby={`${id}-s`}>
                 <h3 className="small" style={{ fontWeight: 600 }} id={`${id}-s`}>The same amount in your books</h3>

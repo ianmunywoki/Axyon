@@ -97,6 +97,7 @@ export const ARTICLE_READS_PER_MINUTE = 30;
 export const MAIL_CHECKS_PER_MINUTE = 10;
 /** Reading the payments inbox and asking what a decision would do; and, counted apart, deciding. */
 export const INBOX_PER_MINUTE = 60;
+export const LOOKS_PER_MINUTE = 6;
 
 /** Documents one person may look at or make from a template in a minute, per company: each draws a PDF. */
 export const DOCUMENTS_PER_MINUTE = 20;
@@ -126,6 +127,8 @@ function personLimit(method: string, route: string | undefined): { family: strin
   if (method === 'POST' && route === `${COMPANY_ROUTE}/desk/articles/:articleId/read`) {
     return { family: 'ar', limit: ARTICLE_READS_PER_MINUTE, message: 'That’s a lot of articles in one minute. Wait a minute and try again.' };
   }
+  // Each look reads the whole account.
+  if (route.endsWith('/look-again')) return { family: 'la', limit: LOOKS_PER_MINUTE, message: 'Axyon has just looked. Wait a minute and try again.' };
   if (route.startsWith(`${COMPANY_ROUTE}/statement-matches`) || route.startsWith(`${COMPANY_ROUTE}/statement-lines/`)) {
     return { family: 'sm', limit: INBOX_PER_MINUTE, message: 'That’s a lot of tries in one minute. Wait a minute and try again.' };
   }

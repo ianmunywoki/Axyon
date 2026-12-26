@@ -5,7 +5,7 @@ import { DayBand } from '@/components/viz/DayBand';
 import { type ReadoutAction, VizFrame } from '@/components/viz/VizFrame';
 import type { Linked, Pick } from '@/lib/linked';
 import type { OpenLine } from '@/lib/matching';
-import { HELD } from '@/lib/matching';
+import { noteOn } from '@/lib/matching';
 import { stagger } from '@/lib/motion';
 import { amt, shortDate } from '@/lib/periods';
 import { useWidth } from '@/lib/useWidth';
@@ -36,7 +36,7 @@ export function OpenLines({ lines, asOf, linked, onOpen, canMatch }: { lines: Op
   const focus = byId.get(hover ?? '') ?? (pick?.kind === 'line' ? byId.get(pick.id) : undefined);
   const action: ReadoutAction | null = focus && canMatch && focus.held !== 'opening' ? { label: 'Match it', onClick: () => onOpen(focus) } : null;
   const readout = focus
-    ? { title: `${shortDate(focus.date)} · KES\u00a0${amt(Math.abs(focus.amount))} ${focus.amount > 0 ? 'in' : 'out'}`, detail: focus.held ? HELD[focus.held] : focus.description || 'No details', action }
+    ? { title: `${shortDate(focus.date)} · KES\u00a0${amt(Math.abs(focus.amount))} ${focus.amount > 0 ? 'in' : 'out'}`, detail: noteOn(focus, shortDate) ?? (focus.description || 'No details'), action }
     : { title: `${plural(inn.length, 'line')} in, ${plural(out.length, 'line')} out`, detail: 'Match each one to what it is in your books.', action: null };
   const items: KeyItem[] = l ? l.dots.map((d) => {
     const x = byId.get(d.id)!;

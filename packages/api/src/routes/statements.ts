@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { tooMany } from '../errors.js';
-import { lookOver } from '../services/statement-payments.js';
+import { lookOver } from '../services/statement-links.js';
 import type { Actor } from '../services/permissions.js';
 import { getStatement, getStatementProfile, importStatement, listStatements, previewStatement, saveStatementProfile, STATEMENT_BODY_LIMIT, withdrawStatement } from '../services/statements.js';
 

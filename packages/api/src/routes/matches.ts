@@ -1,8 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
-import { accountMatching, endMatch, lineChoices, makeMatch, noneOfThese, planMatch } from '../services/matches.js';
+import { accountMatching, endMatch, lookAgain, lineChoices, makeMatch, noneOfThese, planMatch } from '../services/matches.js';
 import type { Actor } from '../services/permissions.js';
+import { lookOver } from '../services/statement-links.js';
 
 type InCompany = <T>(req: FastifyRequest, fn: (sql: Sql, actor: Actor) => Promise<T>) => Promise<T>;
 
@@ -26,6 +27,12 @@ export function registerMatchRoutes(app: FastifyInstance, deps: Deps, inCompany:
   }
 
   app.get(`${base}/money-accounts/:accountId/matching`, async (req) => inCompany(req, (sql, actor) => accountMatching(sql, deps, actor, param(req, 'accountId'))));
+  app.post(`${base}/money-accounts/:accountId/look-again`, async (req) => {
+    const asked = await inCompany(req, (sql, actor) => lookAgain(sql, actor, param(req, 'accountId')));
+    // Now, whether or not the background worker is on.
+    deps.later(async () => { await lookOver(deps, param(req, 'companyId'), asked.accountId); });
+    return asked;
+  });
   app.get(`${base}/statement-lines/:lineId/choices`, async (req) => inCompany(req, (sql, actor) => lineChoices(sql, actor, param(req, 'lineId'))));
   app.post(`${base}/statement-lines/:lineId/none-of-these`, async (req) => again(() => inCompany(req, (sql, actor) => noneOfThese(sql, deps, actor, param(req, 'lineId')))));
   app.post(`${base}/statement-matches/plan`, async (req) => inCompany(req, (sql, actor) => planMatch(sql, actor, body(req))));

@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Sql } from '../db.js';
-import { pgCode } from '../db.js';
 import type { Deps } from '../deps.js';
-import { runJobBody, type DueItem, type JobResult, type JobSpec, type RunBudget } from '../worker.js';
+import type { RunBudget } from '../worker.js';
 import { releaseRefs } from './arrivals.js';
 import { lockCompany } from './books.js';
 import type { MoneyKind } from './money-accounts.js';
@@ -106,21 +105,19 @@ export async function letGo(sql: Sql, deps: Deps, person: string, arrivalId: str
 }
 
 /**
- * Look over one account's lines: every line of money in that nothing answers for, and that nothing in the
- * books or on our other accounts could be, becomes a waiting payment. In short steps, each under the
- * company's lock. Returns how many it made.
+ * Make payments of one account's lines of money in that nothing answers for, and that nothing in the books or
+ * on our other accounts could be. `leave`: lines the matching engine sees something for (statement-links.ts).
+ * In short steps, each under the company's lock. Returns how many it made.
  */
-export async function lookOver(deps: Deps, companyId: string, accountId: string, budget?: RunBudget): Promise<number> {
-  const inCompany = <T>(fn: (sql: Sql) => Promise<T>) => deps.db.run('axyon_app', { companyId }, fn);
-  const started = deps.now().toISOString();
+export async function payLines(deps: Deps, companyId: string, accountId: string, leave: string[], budget?: RunBudget): Promise<number> {
   let made = 0;
   for (;;) {
     if (budget?.expired()) return made;
-    const n = await inCompany(async (sql) => {
+    const n = await deps.db.run('axyon_app', { companyId }, async (sql) => {
       await lockCompany(sql, companyId);
       const { rows: a } = await sql.query<{ id: string; kind: MoneyKind }>(`select id, kind from money_accounts where id = $1::uuid and kind <> 'paystack' and currency = 'KES'`, [accountId]);
       if (!a[0]) return 0;
-      const { rows } = await sql.query<LineStanding>(`select * from (${LINES} where l.money_account_id = $1::uuid and l.state = 'open' and l.amount_minor > 0) q where q.held is null order by q.day, q.id limit ${BATCH}`, [accountId]);
+      const { rows } = await sql.query<LineStanding>(`select * from (${LINES} where l.money_account_id = $1::uuid and l.state = 'open' and l.amount_minor > 0 and not (l.id = any ($2::uuid[]))) q where q.held is null order by q.day, q.id limit ${BATCH}`, [accountId, leave]);
       const done = await makeWaiting(sql, deps, companyId, a[0], rows, null);
       if (done.length) {
         await sql.query(`insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, null, 'statement.payments_waiting', 'money_account', $2, $3::jsonb)`, [companyId, accountId, JSON.stringify({ count: done.length })]);
@@ -128,41 +125,6 @@ export async function lookOver(deps: Deps, companyId: string, accountId: string,
       return done.length;
     });
     made += n;
-    if (n === 0) break;
+    if (n === 0) return made;
   }
-  await inCompany((sql) => sql.query(
-    `insert into statement_passes (company_id, money_account_id, wanted_at, done_at) values ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz)
-     on conflict (company_id, money_account_id) do update set done_at = $3::timestamptz, failures = 0, failed_at = null`, [companyId, accountId, started]));
-  return made;
 }
-
-/** Most accounts one run looks over. */
-const PASS_LIMIT = 200;
-/** Every minute: accounts whose lines are due a look, after an import, a match that ended, or an hour. */
-export const statementPaymentsJob: JobSpec = {
-  name: 'statements.look',
-  everySeconds: 60,
-  due: async (sql, deps): Promise<DueItem[]> => {
-    const { rows } = await sql.query<{ company_id: string; money_account_id: string }>(`select company_id, money_account_id from due_statement_passes($1::timestamptz, $2::int)`, [deps.now().toISOString(), PASS_LIMIT]);
-    return rows.map((r) => ({ companyId: r.company_id, item: r.money_account_id }));
-  },
-  handle: async (deps, companyId, items, inCompany, budget) => {
-    let changed = 0;
-    let errors = 0;
-    for (const id of items) {
-      if (budget.expired()) break;
-      try {
-        changed += await lookOver(deps, companyId, id, budget);
-      } catch (err) {
-        // Somebody typed the same payment a moment ago: the next look sees it.
-        if (pgCode(err) === '23505') continue;
-        errors += 1;
-        // It waits longer each time, and behind the others, so that one account never holds the rest up.
-        await inCompany((sql) => sql.query(`update statement_passes set failures = failures + 1, failed_at = $2::timestamptz where money_account_id = $1::uuid`, [id, deps.now().toISOString()]));
-      }
-    }
-    return { changed, errors };
-  },
-};
-/** One pass, without the worker's claim (tests). */
-export const lookOverAll = (deps: Deps): Promise<JobResult> => runJobBody(deps, statementPaymentsJob);

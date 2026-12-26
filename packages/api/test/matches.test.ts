@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { lookOver, lookOverAll } from '../src/services/statement-payments.js';
+import { lookOver, lookOverAll } from '../src/services/statement-links.js';
 import { makeKit, type Client, type Kit, type member } from './gate2-kit.js';
 import { company, confirm, customRole, held, invoice, lineOn, team, type Co } from './inbox-kit.js';
 

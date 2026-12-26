@@ -7,7 +7,7 @@ import { heldPaymentsJob } from './services/inbox.js';
 import { paymentSweepJob } from './services/payments.js';
 import { recurringDraftsJob } from './services/recurring.js';
 import { payoutsJob } from './services/settlements.js';
-import { statementPaymentsJob } from './services/statement-payments.js';
+import { statementPaymentsJob } from './services/statement-links.js';
 import { registerJob } from './worker.js';
 
 /**
