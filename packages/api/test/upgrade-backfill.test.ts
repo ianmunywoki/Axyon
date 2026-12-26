@@ -64,7 +64,7 @@ describe('upgrading a database that already holds companies', () => {
     open.push(pg);
     await pg.exec(`
       create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
-      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_reports nologin;
+      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; create role axyon_reports nologin;
       alter schema public owner to axyon_owner;
     `);
     const files = loadMigrations();
@@ -145,7 +145,7 @@ describe('upgrading a database that already holds companies', () => {
     open.push(pg);
     await pg.exec(`
       create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
-      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_reports nologin;
+      create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; create role axyon_reports nologin;
       alter schema public owner to axyon_owner;
     `);
     const files = loadMigrations();
@@ -251,7 +251,8 @@ describe('upgrading a database that already holds companies', () => {
     const keys = ['asset_capitalisation', 'bank_charge_kept', 'fx_writeoff', 'journal', 'petty_cash', 'purchase_order', 'stock_adjustment'];
     expect(await def('approval_limits_key_check')).toEqual(keys);
     expect(await def('approval_limit_changes_key_check')).toEqual(keys);
-    expect([...LIMIT_KEYS].sort()).toEqual(keys);
+    // And one kept for AI agents (0065).
+    expect([...LIMIT_KEYS].filter((k) => k !== 'agent_proposal').sort()).toEqual(keys);
     expect(await def('journal_entries_source_type_check')).toHaveLength(20);
 
     // Wave 2's shared ground (0030) gives and takes no grant, leaves the limits alone, and adds one ledger source.
@@ -360,7 +361,7 @@ describe('upgrading a database that already holds companies', () => {
       open.push(pg);
       await pg.exec(`
         create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
-        create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_reports nologin;
+        create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; create role axyon_reports nologin;
         alter schema public owner to axyon_owner;
       `);
       return pg;

@@ -34,7 +34,7 @@ export async function makeRaceDb(opts: { ordinaryOwner?: boolean } = {}): Promis
   // Roles belong to the whole server: two files starting together must not both try to make them.
   await admin.query(`select pg_advisory_lock(27027)`);
   try {
-    for (const role of [...(opts.ordinaryOwner ? ['axyon_owner'] : []), 'axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_reports']) {
+    for (const role of [...(opts.ordinaryOwner ? ['axyon_owner'] : []), 'axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_rules', 'axyon_reports']) {
       const { rows } = await admin.query(`select 1 from pg_roles where rolname = $1`, [role]);
       if (!rows[0]) await admin.query(`create role ${role} nologin`);
     }

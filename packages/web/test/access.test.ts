@@ -24,7 +24,7 @@ describe('role words (Settings › People)', () => {
     const d = describeRole(grants('Sales'));
     expect(d.all).toBe(false);
     expect(d.can).toEqual(['See clients, their people and their files', 'Add clients and their people', 'See leads, deals and follow-ups', 'Add leads, deals and follow-ups', 'Move deals and turn leads into clients',
-      'See the company library, and in one list every file on records they can see', 'Add files to the library']);
+      'See the company library, and in one list every file on records they can see', 'Add files to the library, and make documents from templates']);
     expect(d.can.join(' ')).not.toMatch(/invoice|quote|payment|journal/i);
     expect(d.cannotSee).toEqual(expect.arrayContaining(['Sales', 'Money in', 'Spend', 'Payroll', 'People', 'Reports']));
   });

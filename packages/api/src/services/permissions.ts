@@ -215,24 +215,26 @@ export interface Actor {
 export async function loadActor(sql: Sql, companyId: string, userId: string): Promise<Actor> {
   // Only grants over all records count. A grant scoped to a person's own records, their team or
   // their division is not enforced anywhere yet, so it counts for nothing rather than for everything
-  // (fail closed). app_can() in the database reads grants the same way (migration 0021).
-  const { rows } = await sql.query<{ module: string | null; action: string | null }>(
-    `select rp.module, rp.action
+  // (fail closed). app_can() in the database reads grants the same way (migrations 0021 and 0065):
+  // a membership past its end counts as none, and an AI agent may view and nothing else, whatever its role.
+  const { rows } = await sql.query<{ module: string | null; action: string | null; is_agent: boolean }>(
+    `select rp.module, rp.action, m.is_agent
        from memberships m
        left join role_permissions rp on rp.role_id = m.role_id and rp.scope = 'all'
-      where m.user_id = $1::uuid and m.status = 'active'`,
+      where m.user_id = $1::uuid and m.status = 'active' and (m.expires_at is null or m.expires_at > now())`,
     [userId],
   );
   if (rows.length === 0) throw notFound('Company');
-  const granted = new Set(rows.filter((r) => r.module).map((r) => `${r.module}:${r.action}`));
+  const isAgent = rows[0]!.is_agent;
+  const granted = new Set(rows.filter((r) => r.module && (!isAgent || r.action === 'view' || r.action === 'admin')).map((r) => `${r.module}:${isAgent ? 'view' : r.action}`));
   const { rows: company } = await sql.query<{ owner_user_id: string | null; brand_manager_id: string | null; holds_goods: boolean }>(
     `select owner_user_id, brand_manager_id, coalesce((select s.enabled from stock_settings s where s.company_id = companies.id), false) as holds_goods from companies`,
   );
   // Stock and purchase orders are live only once the company says it sells or holds goods (0028):
   // until then those grants count for nothing, and nothing about stock shows.
   if (!company[0]?.holds_goods) for (const g of [...granted]) if (GOODS_MODULES.has(g.split(':')[0]!)) granted.delete(g);
-  const isOwner = company[0]?.owner_user_id === userId;
-  const canBrand = isOwner || company[0]?.brand_manager_id === userId;
+  const isOwner = !isAgent && company[0]?.owner_user_id === userId;
+  const canBrand = isOwner || (!isAgent && company[0]?.brand_manager_id === userId);
   if (canBrand) granted.add('brand:edit');
   // Changing what roles can do: the owner alone (services/roles.ts).
   if (isOwner) granted.add('roles:edit');

@@ -17,7 +17,7 @@ it('gives files already there their first version, and tax records their date', 
   pg = new PGlite();
   await pg.exec(`
     create role axyon_owner login nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
-    create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_reports nologin;
+    create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin; create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; create role axyon_reports nologin;
     alter schema public owner to axyon_owner;`);
   const run = async (upTo: string) => {
     await pg.exec('set role axyon_owner');

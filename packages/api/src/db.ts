@@ -6,15 +6,18 @@ export interface Sql {
 }
 
 /**
- * Database roles (see migrations/0002; axyon_worker, which can read no table, in 0027; axyon_reports, which reads the report views and writes nothing, in 0070). Every unit of work runs in one transaction under exactly
+ * Database roles (see migrations/0002; axyon_worker, which can read no table, in 0027; axyon_rules, in
+ * which a rule acts and every question about its author's rights is answered no, in 0065; axyon_reports, which reads the report views and writes nothing, in 0070). Every unit of work runs in one transaction under exactly
  * one of them, with the company and user set for row-level security.
  */
-export type DbRole = 'axyon_app' | 'axyon_auth' | 'axyon_provisioner' | 'axyon_public' | 'axyon_worker' | 'axyon_reports';
-const ROLES: ReadonlySet<DbRole> = new Set(['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_reports']);
+export type DbRole = 'axyon_app' | 'axyon_auth' | 'axyon_provisioner' | 'axyon_public' | 'axyon_worker' | 'axyon_rules' | 'axyon_reports';
+const ROLES: ReadonlySet<DbRole> = new Set(['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_rules', 'axyon_reports']);
 
 export interface DbContext {
   companyId?: string;
   userId?: string;
+  /** The run a rule is on (0065). Set in every transaction, so nothing is left over from the one before. */
+  runId?: string;
 }
 
 export interface Database {
@@ -29,9 +32,10 @@ export const REPORT_LIMITS = { statement: 5_000, transaction: 8_000, lock: 1_000
 async function enter(sql: Sql, role: DbRole, ctx: DbContext): Promise<void> {
   if (!ROLES.has(role)) throw new Error(`Unknown database role ${String(role)}`);
   await sql.query(`set local role ${role}`);
-  await sql.query(`select set_config('app.company_id', $1::text, true), set_config('app.user_id', $2::text, true)`, [
+  await sql.query(`select set_config('app.company_id', $1::text, true), set_config('app.user_id', $2::text, true), set_config('app.run_id', $3::text, true)`, [
     ctx.companyId ?? '',
     ctx.userId ?? '',
+    ctx.runId ?? '',
   ]);
   if (role !== 'axyon_reports') return;
   await sql.query(
