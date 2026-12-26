@@ -3955,13 +3955,13 @@ One independent security review (Fable, `e5abfbe`, 25 Dec 2026): Critical 0, Hig
 
 - **The pages were looked at in Chromium at 1440 and 390, light and (three of them) dark, outside the real build**: their own components and styles in the app's frame, over answers written by hand in the API's shapes. Home was not looked at whole, only "For you". The click-through (`npm run e2e`) has not been run on them.
 - The existing flows with every trigger writing (a one-off, 0066 altered so that it always notes): six test files pass, one (the access matrix) ran into its time limit on the busy machine; the rest are still to be run.
-- PostgreSQL 17 as a server. Chrome only.
+- PostgreSQL 17 as a server ran this part as it stood before the review's fixes were in (`6404b21`: everything passed); the races as it stands now ran on 16. The times above are from before those fixes too. Chrome only.
 
 ### Still to do
 
 - **L9, separate database logins**, as for W3-00.
 - **AU-2** (0067 or later): more steps. Each needs its right on the rules role, the matching line in `rules-never.test.ts`, and what `app_ceiling()` lets through. **AU-3**: the picture on the list.
-- When 0062 to 0064 are merged: the searches again, and any new way to issue, pay or import an invoice looked at beside the triggers.
+- 0062 and 0063 were read: neither re-creates a function this part rests on, and neither writes an invoice, bill, quote, deal or request past its triggers. **When 0064 is merged**: the same reading again.
 ## 2026-12-25 · Unconfirmed prices leave the sign-up page
 
 A finding of the plan for plans and seats (F1 and F2), confirmed by its security reading (G1). No migration.
