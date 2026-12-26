@@ -432,6 +432,11 @@ describe('the access matrix', () => {
     ['GET', `/desk/requests/${X}/projects`, { all: ['desk:edit', 'projects:view'] }], ['PUT', `/desk/requests/${X}/project`, { all: ['desk:edit', 'projects:view'] }, {}],
     ['GET', '/desk/reports?month=2026-01', 'desk:view'], ['GET', `/desk/reports/${X}/2026-01`, 'desk:view'], ['POST', `/desk/reports/${X}/2026-01`, { all: ['desk:approve', 'desk:view'] }, {}],
     ['PUT', `/desk/plans/${X}`, 'desk:admin', {}], ['POST', `/desk/plans/${X}/end`, 'desk:admin'],
+    // Rules (0066): one's own with automation:create, everyone's with automation:view. Whose a rule is, is known only once it is found.
+    ['GET', '/rules', { any: ['automation:view', 'automation:create', 'automation:edit', 'automation:admin'] }], ['GET', '/rules/choices', { any: ['automation:create', 'automation:edit'] }], ['POST', '/rules', 'automation:create', {}],
+    ['GET', `/rules/${X}`, { any: ['automation:view', 'automation:create', 'automation:edit', 'automation:admin'] }], ['GET', `/rules/${X}/runs`, { any: ['automation:view', 'automation:create', 'automation:edit', 'automation:admin'] }],
+    ['PUT', `/rules/${X}`, { any: ['automation:create', 'automation:edit'] }, {}], ['POST', `/rules/${X}/on`, 'automation:create'], ['POST', `/rules/${X}/off`, { any: ['automation:view', 'automation:create', 'automation:edit', 'automation:admin'] }],
+    ['POST', '/rules/pause', 'automation:admin'], ['POST', '/rules/resume', 'automation:admin'],
     // Saved replies and help articles (0049). Publishing goes by who the article is for: clients, desk:approve; staff, desk:edit.
     ['GET', '/desk/canned', { any: ['desk:create', 'desk:edit'] }], ['POST', '/desk/canned', 'desk:create', {}], ['POST', '/desk/canned', { all: ['desk:create', 'desk:edit'] }, { shared: true }],
     ['PUT', `/desk/canned/${X}`, { any: ['desk:create', 'desk:edit'] }, {}], ['PUT', `/desk/canned/${X}`, 'desk:edit', { shared: true }], ['POST', `/desk/canned/${X}/archive`, { any: ['desk:create', 'desk:edit'] }],
@@ -524,7 +529,7 @@ describe('the access matrix', () => {
     monthEnd: ['GET', '/month-end/2026-11'], journals: ['GET', '/journals/requests'], newJournal: ['POST', '/journals', {}],
     settingsSecurity: null, settingsKeyboard: null, settingsCompany: ['GET', '/settings/company'], settingsLook: ['GET', '/settings/look'],
     settingsTeam: ['GET', '/team'], settingsRoles: ['GET', '/roles'], settingsLimits: ['GET', '/approval-limits'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
-    settingsPayments: ['GET', '/settings/payments'], settingsMoneyAccounts: ['GET', '/money-accounts'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], settingsCurrencies: ['GET', '/currencies'], settingsDesk: ['PUT', '/desk/settings', {}], etimsQueue: ['GET', '/etims/submissions'],
+    settingsPayments: ['GET', '/settings/payments'], settingsMoneyAccounts: ['GET', '/money-accounts'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], settingsCurrencies: ['GET', '/currencies'], settingsDesk: ['PUT', '/desk/settings', {}], settingsRules: ['GET', '/rules'], newRule: ['POST', '/rules', {}], etimsQueue: ['GET', '/etims/submissions'],
     purchaseOrders: ['GET', '/purchase-orders'], newPurchaseOrder: ['POST', '/purchase-orders', {}], stock: ['GET', '/stock/items'],
     newStockItem: ['POST', '/stock/items', {}], stockReceive: ['GET', '/stock/receiving'], stockCounts: ['GET', '/stock/counts'],
     stockMovements: ['GET', '/stock/movements'], stockLocations: ['GET', '/stock/locations'],

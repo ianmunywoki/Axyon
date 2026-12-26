@@ -503,6 +503,7 @@ Whatever `NODE_ENV` says, the API refuses to start, and says why, if:
 - `AXYON_DEPLOYMENT` is missing, blank or neither `private` nor `open`; `private` lacks `AXYON_OWNER_EMAIL` or `AXYON_ALLOWED_EMAIL_DOMAINS`; either is blank or can't be read; or the owner's domain isn't one of the allowed ones. Nothing falls back to open sign-up.
 - `AXYON_ONLINE_PAYMENTS` is anything other than `on`, `off` or unset (unset is off).
 - `AXYON_WORKER` is anything other than `on`, `off` or unset (unset is on).
+- `AXYON_RULES` is anything other than `on`, `off` or unset (unset is off).
 - `AXYON_DB_CONNECTIONS` is anything other than a whole number from 2 to 50, or unset (unset is 10).
 - `AXYON_PASSWORD_THREADS` is anything other than a whole number from 1 to 8, or unset (unset is 2).
 - its settings disagree with the database's own record (written by the set-up command in step 12): the database belongs to a private deployment and the settings don't say private, or name another owner; or the settings say private and the database holds a company the set-up command didn't make; or the database can't be read, or lacks migration 0010.
@@ -606,7 +607,30 @@ It prints "has no password yet" for the two logins: that is the file saying it s
 revoke axyon_rules from axyon_api;
 ```
 
-then start the older version, and from then on run only **its** `bootstrap.sql`: the newer one grants the role again. The database keeps 0065: for everyone in it every answer is the same, and older code doesn't read what it added. The role stays, with `usage` on the schema and nothing else. To remove it for good (only while 0066 is not in): `drop owned by axyon_rules; drop role axyon_rules;`.
+then start the older version, and from then on run only **its** `bootstrap.sql`: the newer one grants the role again. The database keeps 0065: for everyone in it every answer is the same, and older code doesn't read what it added. The role stays, and nothing can switch to it. To remove it for good, as the administrator: `drop owned by axyon_rules; drop role axyon_rules;`. Everyone keeps the rights they have; no rule can run until `bootstrap.sql` makes the role again and 0065's and 0066's grants to it are given again, which is work by hand.
+
+**Going back to a version from before 0066 (Rules).** Set `AXYON_RULES=off` and restart the API: no run starts from then on. Then pause every company that has a rule on, so that nothing is noted while the older version runs. As the migration owner, on the database:
+
+```sql
+-- pause-every-company
+begin;
+set local app.rules = 'on';
+insert into automation_settings (company_id, all_paused)
+  select distinct company_id, true from automation_rules where status = 'on'
+  on conflict (company_id) do update set all_paused = true;
+commit;
+```
+
+Then start the older version. What stays behind: the tables, the rules and their history, and seven small triggers that write nothing while no rule is on or all are paused. The older version doesn't know the area Rules: **if an owner saves a role's rights there, that role loses its rule rights**, and they are ticked again after the next update. After that update each company runs its rules again itself, on its Rules page.
+
+If rules must stop at once and the API can't be restarted, as the administrator:
+
+```sql
+revoke insert on notices from axyon_rules;
+revoke execute on function rules_begin(uuid, uuid), rules_finish(uuid, uuid), rule_notices_lately(uuid) from axyon_rules;
+```
+
+Every rule that then tries to run is stopped, and its author and owner are told so. Give the same rights back with `grant` when it is over; each author switches their rule on again.
 
 **The update that brings the VAT rule (the migration named `vat_unregistered`).** From then on a company whose Company details don't say "Registered for VAT" can't issue an invoice or a quote with VAT, its repeating invoices that charge VAT make no drafts, and VAT on its new bills stays in the cost. The box starts unticked, so a company that is registered but never ticked it stops invoicing with VAT that day. **Before the update**, list the companies this will touch, and have each one's owner answer in Settings › Company details and tax:
 
@@ -965,6 +989,7 @@ Tick each item, with the date and who checked it.
 | `AXYON_DEPLOYMENT` | `.env` | `private`: this stack is a private deployment. The API does not start without it. |
 | `AXYON_ONLINE_PAYMENTS` | `.env` | `off` (the default, and Gate 1's setting): clients pay by the details on their invoice and payments are recorded in Money in; the public pay routes and both webhooks are not served, and no provider keys can be saved. `on` only for the online-payments phase. Anything else stops the API. |
 | `AXYON_WORKER` | `.env` (optional) | Unset or `on`: this API process runs the background worker, which makes repeating invoice drafts on their dates, re-checks open online payments every 5 minutes (it asks no provider anything while `AXYON_ONLINE_PAYMENTS` is off), sends invoices and credit notes to eTIMS every minute for companies that have turned it on, watches the help desk's targets every 5 minutes, and notes when a month of depreciation is ready (it never posts one). `off`: it runs no background jobs, so run at least one API process with it on; while it is off everywhere, documents reach eTIMS only when someone presses Send now, and nobody is told that a help desk target is near or missed. With several API processes the database lets one run a job at a time, so leaving it on everywhere is safe. |
+| `AXYON_RULES` | `.env` | `off` (the default): companies' own rules can be written, and none runs. `on` only after wave 3's security round. Anything else stops the API. |
 | `AXYON_DB_CONNECTIONS` | `.env` (optional) | Database connections the API opens at most, 2 to 50. Unset: 10. Anything else stops the API. See [Memory](#memory). |
 | `AXYON_PASSWORD_THREADS` | `.env` (optional) | Password checks that run at once, 1 to 8, 140 MB each. Unset: 2. Anything else stops the API. See [Memory](#memory). |
 | `AXYON_POSTGRES_MEMORY`, `AXYON_API_MEMORY`, `AXYON_WEB_MEMORY` | `.env` (optional) | Each container's ceiling. Unset: `1024m`, `896m`, `512m`. See [Memory](#memory). |

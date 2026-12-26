@@ -40,6 +40,8 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
         // The mail server Axyon sends through: the company's owner alone.
         ...(canOpen('settingsEmail', can) ? [{ href: `${base}/email`, label: 'Email', meta: '' }] : []),
         ...(canOpen('settingsDesk', can) ? [{ href: `${base}/help-desk`, label: 'Help desk', meta: '' }] : []),
+        // "When this happens, tell these people": whoever may make rules or see them.
+        ...(canOpen('settingsRules', can) ? [{ href: `${base}/rules`, label: 'Rules', meta: '' }] : []),
         // Clients, unpaid invoices and opening balances from earlier records: owner and settings admins only.
         ...(admin ? [{ href: `${base}/import`, label: 'Bring in data', meta: '' }] : []),
       ],
@@ -64,7 +66,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
           <div key={g.title} style={{ display: 'contents' }}>
             <div className="group">{g.title}</div>
             {g.items.map((i) => (
-              <Link key={i.href} href={i.href} aria-current={pathname === i.href ? 'page' : undefined}>
+              <Link key={i.href} href={i.href} aria-current={pathname === i.href ? 'page' : pathname.startsWith(`${i.href}/`) ? 'true' : undefined}>
                 <span>{i.label}</span>
                 {i.meta && <span className="meta">{i.meta}</span>}
               </Link>

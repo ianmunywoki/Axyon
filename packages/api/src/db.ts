@@ -54,6 +54,11 @@ export function pgDatabase(pool: pg.Pool): Database {
   return {
     async run(role, ctx, fn) {
       const client = await pool.connect();
+      // The database may end a connection while it is ours (a transaction left idle past its limit, 0066):
+      // with nobody listening, that would stop the whole process. The next query on it fails, and says so.
+      let gone: Error | undefined;
+      const lost = (err: Error) => { gone = err; };
+      client.on('error', lost);
       try {
         await client.query('begin');
         await enter(client as unknown as Sql, role, ctx);
@@ -64,7 +69,9 @@ export function pgDatabase(pool: pg.Pool): Database {
         await client.query('rollback').catch(() => undefined);
         throw err;
       } finally {
-        client.release();
+        client.off('error', lost);
+        // One that is gone is thrown away and not given to the next.
+        client.release(gone);
       }
     },
   };

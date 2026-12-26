@@ -27,6 +27,7 @@ import { SeedStop, actIn, assertSeedAllowed, sampleUser, type Owner, type SeedCo
 import { addModuleSamples } from './modules.js';
 import { addNoticeSamples } from './notices.js';
 import { addRecentActivity } from './recent.js';
+import { addRuleSamples } from './rules.js';
 import { addStatementSamples } from './statements.js';
 import { addWave1Samples } from './wave1.js';
 
@@ -139,6 +140,7 @@ async function topUps(ctx: SeedContext, sampleCompany: boolean, opts: SeedOption
   if (await addDocumentSamples(ctx)) added.push('a library, and papers on clients and invoices');
   if (await addServiceSamples(ctx)) added.push('time on a request, two ratings and a service report');
   if (await addTemplateSamples(ctx)) added.push('templates, and a proposal made from one');
+  if (await addRuleSamples(ctx)) added.push('three rules');
   if (await addRecentActivity(ctx)) added.push('recent invoices, payments, quotes, bills and a credit note');
   added.push(...(await addWave1Samples(ctx, { goods: Boolean(opts.goods) })));
   // Last of all: made from the payments everything above recorded.

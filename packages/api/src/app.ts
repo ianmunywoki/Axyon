@@ -49,6 +49,7 @@ import { registerInboxRoutes } from './routes/inbox.js';
 import { registerStockRoutes } from './routes/stock.js';
 import { registerAssetRoutes } from './routes/assets.js';
 import { registerMessageRoutes } from './routes/messages.js';
+import { registerRuleRoutes } from './routes/rules.js';
 
 export const SESSION_COOKIE = 'axyon_session';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -96,6 +97,8 @@ export const ARTICLE_READS_PER_MINUTE = 30;
 export const MAIL_CHECKS_PER_MINUTE = 10;
 /** Reading the payments inbox and asking what a decision would do; and, counted apart, deciding. */
 export const INBOX_PER_MINUTE = 60;
+/** Times one person may write, change or switch a rule in a minute, per company. */
+export const RULE_CHANGES_PER_MINUTE = 20;
 
 /** Documents one person may look at or make from a template in a minute, per company: each draws a PDF. */
 export const DOCUMENTS_PER_MINUTE = 20;
@@ -127,6 +130,9 @@ function personLimit(method: string, route: string | undefined): { family: strin
   }
   if (route.startsWith(`${COMPANY_ROUTE}/arrivals/`)) {
     return { family: method === 'POST' && route.endsWith('/confirm') ? 'ac' : 'ib', limit: INBOX_PER_MINUTE, message: 'That’s a lot of tries in one minute. Wait a minute and try again.' };
+  }
+  if (method !== 'GET' && method !== 'HEAD' && (route === `${COMPANY_ROUTE}/rules` || route.startsWith(`${COMPANY_ROUTE}/rules/`))) {
+    return { family: 'ru', limit: RULE_CHANGES_PER_MINUTE, message: 'That’s a lot of changes in one minute. Wait a minute and try again.' };
   }
   // Only the company's owner gets further, so a limit on the person is a limit on the company too.
   if ((method === 'PUT' && route === `${COMPANY_ROUTE}/settings/email`) || (method === 'POST' && route === `${COMPANY_ROUTE}/settings/email/test`)) {
@@ -1004,6 +1010,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   registerAssetRoutes(app, deps, inCompany);
   // Settings › Email and the notices on Home (routes/messages.ts).
   registerMessageRoutes(app, deps, inCompany);
+  registerRuleRoutes(app, deps, inCompany);
 
   // Agents and other non-browser clients use the same rules; nothing here bypasses permissions.
   app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'No such endpoint' } }));

@@ -3861,6 +3861,107 @@ New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by
 - **PT-3** must check that whoever writes as the client is the request's contact, because their message renews the address asked.
 - **PT-3**: rating from the portal (`via` is ready for it), and service reports there.
 
+## 2026-12-25 · AU-1 Rules, first part: "when this happens, tell these people"
+
+Waves 2 and 3 design, section 7.2; plan and Fable's reading as for W3-00. Migration 0066. **Off on every server** until `AXYON_RULES=on`, which waits for wave 3's security round. Until then rules can be written, and the page says that none runs.
+
+### What was built
+
+- **Settings › Rules**: each rule as one sentence, whose it is, On, Off or Stopped and why, and its last run. A page for each with When, If, Then and its last 50 runs. One form to make or change one.
+- **Ten things a rule can wait for**: an invoice issued, paid in full, or so many days late; a quote accepted or declined; a bill recorded, or due in so many days; a deal that moves; a client's request that comes in, or misses its target.
+- **One thing it can do: tell colleagues**, on Home under "For you", with whose rule it was. At most five from rules at a time, after other news, and "And 12 more from rules".
+- **Two worker jobs**: `rules.run` each minute, `rules.scan` every six hours for the two that count days.
+- **Sample data**: three rules, one of them on.
+
+### What holds, in the database
+
+- **A rule acts as its author, in the role `axyon_rules`.** All that role can write is a notice, from the run it is on. That it ran is written in the audit log by the database, which counts who was told for itself. `rules-never.test.ts` compares its rights with the catalogue, and tries a journal, a receipt, a payment, an approval, an email, a link, a role, a membership, a limit and a rule with the owner as author.
+- **Everything is asked again as it acts** (`rules_begin`), under a lock of the rules' own: is the rule on, is its author here, may they still make rules and see such records. If not, it stops, and the author and the owner are told.
+- **Nobody is told what they may not see.** Asked by the runner, and again by the notice's own guard.
+- **A run is done once or not at all.** Notices, audit line and the run's end are one transaction, marked on the run by its own number. Two workers, a runner that dies and a run taken twice are tried on PostgreSQL.
+- **What happened is noted by triggers, never by a service**, only while a rule waits for it, and without names or words. A trigger that fails is caught: the invoice is issued all the same.
+- **Loops end.** An event remembers the rules on the way to it. No rule runs twice on one way, and the fourth step is too deep.
+
+| Limit | How much | At it |
+| --- | --- | --- |
+| Rules switched on, in a company | 25 | The next is refused |
+| Runs that act: one rule in an hour, a company in a day | 60, 500 | Held back, author and owner told once a day. Three full hours, or days, in a row stop the rule |
+| One rule about one record | Once an hour | Left out |
+| Notices from rules to one person | 50 in 24 hours | They are told so once, and the rest is left out |
+| People one run tells | 20 | The rule stops |
+| Events of one kind waiting | 1,000 | No more of that kind are noted; other kinds are |
+| Tries of one run; failed runs in a row | 3; 5 | Given up; the rule stops |
+
+### Decided while building
+
+- **Whoever changes a rule becomes its author, and it goes off** until they switch it on. Nobody switches on a rule that runs as someone else.
+- **Someone who leaves takes their rules out of service**, in the same transaction. A rule never passes to another by itself.
+- **Pausing lets go of what waited**, so nothing comes in a rush afterwards.
+- **An invoice brought in from earlier records sets nothing off.** An invoice in another currency has no amount to compare: a rule about amounts passes it by.
+- **"Can be set off from outside your company"** is said on the four that a client can cause: an invoice paid, a quote accepted or declined, a request that comes in.
+- **Different from the design**: a role of its own for rules; triggers and not `emit()`; a new table and not `activity_events`; what acted in columns and not in the audit line's detail; limits, stops and "tell" here and not in AU-2.
+
+### Which right opens each record (should 15)
+
+| Waits for | Its page asks | In |
+| --- | --- | --- |
+| `invoice.*` | `invoices:view` | `getInvoice`, `services/invoicing.ts` |
+| `quote.*` | `invoices:view` | `getQuote`, `services/quotes.ts` |
+| `bill.*` | `bills:view` | `getBill`, `services/bills.ts` |
+| `deal.moved` | `crm:view` | `getDeal`, `services/crm.ts` |
+| `request.*` | `desk:view` (the assignee opens it too, and is told by the help desk itself) | `getRequest`, `services/desk.ts` |
+
+A test opens each record with that right alone, and without it with every other.
+
+### Timed on PostgreSQL 16, on a busy two-processor machine
+
+| | |
+| --- | --- |
+| What each new invoice, quote, bill, deal or request costs more, with no rule on | about 0.1 ms, and no statement from the app |
+| With a rule waiting for it | about 2 ms; 3 ms with 4,900 events waiting, when the limit was 5,000 for all kinds together |
+| The list with 200 rules and 20,000 runs behind them | 15 ms |
+| One rule's last 50 runs | 7 ms |
+
+### Tests
+
+New: `rules.test.ts`, `rules-guards.test.ts`, `rules-never.test.ts`, `rules-runner.test.ts`, `rules.race.test.ts` (A1 to A7 and a runner that stops answering), `upgrade-rules.test.ts`, the web's `rules.test.ts`. Added to: the register of table guards, the access matrix, `worker`, `sample-data`, `w3-ground`, the web's `notices` and `access`. The plan's `rules-events-on.test.ts` is not a file of its own: each trigger is tried from its real route in `rules.test.ts`, and a broken one in `rules-runner.test.ts`.
+
+### For Ian
+
+- **Accountant and Project manager can make rules** from the start; the Owner can do everything (as recommended in the design, W3-D3). Say if it should be the Owner alone.
+- **A rule stops when its author loses a right it needs** (W3-D1).
+- **Whoever has "See every rule" sees each rule whole**: its name, its author, its conditions (amounts too, but a client's or supplier's name only if they may see clients or bills), whom it tells, and when it ran and how it ended. Never the record. So from "amount more than KES 50,000" and "ran at 10:02" they learn that such an invoice was issued then.
+- **How long runs are kept**: all of them for now. They hold ids, codes and amounts, no names. To settle with the retention rules before other companies join.
+
+### Review and fixes
+
+One independent security review (Fable, `e5abfbe`, 25 Dec 2026): Critical 0, High 0, Medium 1, Low 7. All nine musts of the plan's reading are met; one had a gap, A-M1. Fixed in 0066 itself, each with a test:
+
+- **A-M1**: with nobody set, the rules role could raise eleven of the system's own notices, to anyone, with no run. It now raises none but its run's.
+- **A-L1, in part**: each kind of event has its own room for what waits, so a flood of requests from outside can't crowd out "an invoice is paid". Still to do: letting go of runs over an hour old, and telling the owner that events were left out.
+- **A-L2**: a rule's new version could be written and left hanging, and then nobody could change that rule again. The database refuses it at the end of the transaction.
+- **A-L3**: the rules role no longer writes in the audit log at all. `rules_finish()` writes the line, with its own count.
+- **A-L4**: the tests that were missing (below).
+- **A-L5**: a rule is changed in read committed transactions only, so that 25 is 25.
+- **A-L7**: the sentence for Ian (above).
+
+**Each guard taken out once**: 72 changes to 0066, one at a time, against its tests. 57 were caught at once. Twelve showed a missing test, now written. Two are asked twice, so that taking one out changes nothing (the right to change a rule; "named in its step"). One, the rules' lock, only the race tests catch.
+
+### For Theo
+
+- **A-L6**: while `AXYON_RULES` is off a rule can still be switched on, and its events pile up unread, up to 1,000 of each kind. Either "Switch on" is refused while rules are off, or it stays as it is and the server's guide says to pause every company. Built: as it is.
+
+### Not verified
+
+- **The pages were looked at in Chromium at 1440 and 390, light and (three of them) dark, outside the real build**: their own components and styles in the app's frame, over answers written by hand in the API's shapes. Home was not looked at whole, only "For you". The click-through (`npm run e2e`) has not been run on them.
+- The existing flows with every trigger writing (a one-off, 0066 altered so that it always notes): six test files pass, one (the access matrix) ran into its time limit on the busy machine; the rest are still to be run.
+- PostgreSQL 17 as a server ran this part as it stood before the review's fixes were in (`6404b21`: everything passed); the races as it stands now ran on 16. The times above are from before those fixes too. Chrome only.
+
+### Still to do
+
+- **L9, separate database logins**, as for W3-00.
+- **AU-2** (0067 or later): more steps. Each needs its right on the rules role, the matching line in `rules-never.test.ts`, and what `app_ceiling()` lets through. **AU-3**: the picture on the list.
+- 0062 and 0063 were read: neither re-creates a function this part rests on, and neither writes an invoice, bill, quote, deal or request past its triggers. **When 0064 is merged**: the same reading again.
 ## 2026-12-25 · Unconfirmed prices leave the sign-up page
 
 A finding of the plan for plans and seats (F1 and F2), confirmed by its security reading (G1). No migration.

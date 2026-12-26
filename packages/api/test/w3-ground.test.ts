@@ -180,18 +180,9 @@ describe('the rules role', () => {
     }
   });
 
-  it('has no right to anything yet, not even an audit line, with a run named or not', async () => {
-    expect(await q(`select c.relname from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S')
-                      and exists (select 1 from aclexplode(c.relacl) a where a.grantee in (0, 'axyon_rules'::regrole))`)).toEqual([]);
-    expect(await q(`select p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef and p.prorettype <> 'trigger'::regtype and p.proname not like '%inside'
-                      and has_function_privilege('axyon_rules', p.oid, 'execute')`)).toEqual([]);
-    await kit.pg.exec(`grant insert on audit_log to axyon_rules; grant select on users, memberships to axyon_rules`);
-    try {
-      const add = `insert into audit_log (company_id, actor_id, action, target_type, target_id) values ($1, $2, 'rule.ran', 'automation_rule', 'x')`;
-      for (const run of ['', randomUUID()]) expect((await refusal(() => as('axyon_rules', A.userId, add, [A.companyId, A.userId], run)))).toMatchObject({ code: '42501', message: expect.stringMatching(/no rule is running/) });
-    } finally {
-      await kit.pg.exec(`revoke all on audit_log, users, memberships from axyon_rules`);
-    }
+  it('can write no audit line, with a run named or not (what it may do at all: rules-never.test.ts)', async () => {
+    const add = `insert into audit_log (company_id, actor_id, action, target_type, target_id) values ($1, $2, 'rule.ran', 'automation_rule', 'x')`;
+    for (const run of ['', randomUUID()]) expect((await refusal(() => as('axyon_rules', A.userId, add, [A.companyId, A.userId], run)))).toMatchObject({ code: '42501', message: expect.stringMatching(/permission denied for table audit_log/) });
   });
 });
 
@@ -251,10 +242,10 @@ describe('a membership that ends', () => {
   it('is looked at by every reader in these lists, and by none in those: part TB-3 settles the rest first', async () => {
     const fns = await q<{ name: string; src: string }>(`select proname as name, prosrc as src from pg_proc where pronamespace = 'public'::regnamespace and proname !~ '_00(12|21)$|inside$|^end_it$|^bring_agent$|^a_person$'`);
     const readers = fns.filter((f) => /\bmemberships\b/.test(f.src.replace(/--.*$/gm, '')));
-    expect(readers.filter((f) => /expires_at/.test(f.src) && !/invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual(['app_can', 'app_is_brand_keeper', 'app_is_company_owner', 'app_is_member', 'member_can']);
+    expect(readers.filter((f) => /expires_at/.test(f.src) && !/invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual(['app_can', 'app_is_brand_keeper', 'app_is_company_owner', 'app_is_member', 'guard_rule_version', 'member_can', 'rules_begin', 'rules_tell']);
     expect(readers.filter((f) => !/expires_at/.test(f.src) || /invitations|sessions/.test(f.src)).map((f) => f.name).sort()).toEqual([
       'app_other_limit_cosigners', 'app_other_order_approvers', 'app_other_payout_approvers', 'assert_roles_owner', 'desk_rating_mail', 'desk_ratings_due', 'desk_tell', 'file_to_erase', 'fx_other_journal_approvers',
-      'guard_audit_line', 'guard_invitation', 'guard_membership', 'guard_notice', 'guard_request_time', 'guard_ticket', 'tell_owner']);
+      'guard_audit_line', 'guard_invitation', 'guard_membership', 'guard_notice', 'guard_request_time', 'guard_ticket', 'rule_names', 'tell_owner']);
     const dir = new URL('../src/services/', import.meta.url);
     const files = Object.fromEntries(readdirSync(dir).map((f) => [f, readFileSync(new URL(f, dir), 'utf8')]).filter(([, s]) => /(from|join|update|into) memberships\b/.test(s!)));
     const looks = (s: string) => (s.match(/m\.expires_at is null or m\.expires_at > now\(\)/g) ?? []).length;
@@ -264,6 +255,8 @@ describe('a membership that ends', () => {
       'payroll.ts': [1, 0], 'people.ts': [2, 0], 'pettycash.ts': [2, 0], 'projects.ts': [2, 0], 'roles.ts': [3, 0], 'settlements.ts': [1, 0], 'team.ts': [3, 0],
       // Reads the past: who changed "Registered for VAT", which stays true of someone who has left since.
       'vat.ts': [1, 0],
+      // The runner asks member_can(), which looks. In rules.ts: who can be told looks; a name for an id, and which roles anyone holds, don't need to.
+      'rule-runner.ts': [1, 0], 'rules.ts': [4, 2],
     });
   });
 });

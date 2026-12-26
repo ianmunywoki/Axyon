@@ -17,7 +17,9 @@ export const MODULES = ['invoices', 'clients', 'payments', 'reports', 'journals'
   // The help desk: clients' requests (migration 0044).
   'desk',
   // Documents: the company library, every file one can see, and how long files are kept (migration 0050).
-  'documents'] as const;
+  'documents',
+  // Rules: "when this happens, tell these people" (migration 0066). A rule never does more than its author may.
+  'automation'] as const;
 export type Module = (typeof MODULES)[number];
 export const ACTIONS = ['view', 'create', 'edit', 'approve', 'export', 'delete', 'admin'] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -72,6 +74,8 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
       // 2026, AP-017: given back, view only). Not hr: the Accountant reads pay runs, never people's
       // records. Not the export of the PAYE, SHIF and NSSF files, which stays with the owner.
       ['payroll', 'view'],
+      // Making rules of their own, and seeing everyone's.
+      ['automation', 'view'], ['automation', 'create'],
     ],
   },
   // Sales invoices only (accounts receivable): quotes, invoices, clients, and billing a project's time.
@@ -94,7 +98,7 @@ export const SYSTEM_ROLES: { name: string; grants: Grant[] }[] = [
   // Delivery: projects, tasks and everyone's time, starting a project from a won deal, and seeing clients' requests. No money.
   {
     name: 'Project manager',
-    grants: [['projects', 'view'], ['projects', 'create'], ['projects', 'edit'], ['clients', 'view'], ['crm', 'view'], ['desk', 'view'], ['documents', 'view'], ['documents', 'create']],
+    grants: [['projects', 'view'], ['projects', 'create'], ['projects', 'edit'], ['clients', 'view'], ['crm', 'view'], ['desk', 'view'], ['documents', 'view'], ['documents', 'create'], ['automation', 'view'], ['automation', 'create']],
   },
   // Answers clients' requests: raises, assigns, replies and closes them, and sees whose they are. No money.
   { name: 'Support agent', grants: [['desk', 'view'], ['desk', 'create'], ['desk', 'edit'], ['clients', 'view'], ['documents', 'view'], ['documents', 'create']] },
@@ -148,6 +152,8 @@ export const EDITABLE_GRANTS: Record<Module, readonly Action[]> = {
   desk: ['view', 'create', 'edit', 'approve', 'admin'],
   // As the design sets them (5.4). `approve` (signing for the company) is checked once DOC-3 is built.
   documents: ['view', 'create', 'edit', 'approve', 'admin'],
+  // View: everyone's rules; create: one's own; edit: anyone's, which then becomes one's own; admin: pausing every rule.
+  automation: ['view', 'create', 'edit', 'admin'],
 };
 
 /** Grants that open nothing without another one, from a different area. The role editor ticks it too. */

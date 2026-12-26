@@ -86,6 +86,9 @@ export const PAGES = {
   settingsDesk: { path: '/settings/help-desk', perm: 'desk:admin' },
   // US dollars and the day's rates: changed by the owner, read by whoever sees invoices, money in, the bank or journals.
   settingsCurrencies: { path: '/settings/currencies', perm: (can) => can('invoices:view') || can('payments:view') || can('banking:view') || can('journals:view') },
+  // Rules: one's own with automation:create, everyone's with automation:view. The three others lead to the same list.
+  settingsRules: { path: '/settings/rules', perm: (can) => can('automation:view') || can('automation:create') || can('automation:edit') || can('automation:admin') },
+  newRule: { path: '/settings/rules/new', perm: 'automation:create' },
   etimsQueue: { path: '/invoices/etims', perm: 'invoices:view' },
   assets: { path: '/assets', perm: 'assets:view' },
   // From a bill's line (which needs sight of bills too), or with no bill.
@@ -141,7 +144,7 @@ const REFUSED: Partial<Record<PageKey, [title: string, cannot: string]>> = {
   trialBalance: ['Trial balance', 'see reports'], monthEnd: ['Month-end close', 'see the month-end checklist'],
   journals: ['Journals', 'see journals'], newJournal: ['New journal', 'post journals'],
   settingsTeam: ['People', 'see who is on the team'], settingsRoles: ['Roles', 'change what each role can do'], settingsLimits: ['Approval limits', 'see approval limits'],
-  settingsImport: ['Bring in data', 'bring in data'], settingsEtims: ['eTIMS (KRA)', 'connect eTIMS'], settingsMoneyAccounts: ['Money accounts', 'see the company’s money accounts'], settingsEmail: ['Email', 'set up the company’s email'], settingsDesk: ['Help desk', 'set up the help desk'], settingsCurrencies: ['Currencies', 'see currencies and exchange rates'],
+  settingsImport: ['Bring in data', 'bring in data'], settingsEtims: ['eTIMS (KRA)', 'connect eTIMS'], settingsMoneyAccounts: ['Money accounts', 'see the company’s money accounts'], settingsEmail: ['Email', 'set up the company’s email'], settingsDesk: ['Help desk', 'set up the help desk'], settingsCurrencies: ['Currencies', 'see currencies and exchange rates'], settingsRules: ['Rules', 'see rules'], newRule: ['New rule', 'make rules'],
   assets: ['Assets', 'see the asset register'], newAsset: ['New asset', 'add assets'], equipment: ['Small items', 'see small items'], vehicles: ['Vehicles', 'see vehicles'],
   depreciation: ['Depreciation', 'see depreciation'], assetTax: ['Tax view', 'see the asset register'],
 };
@@ -253,6 +256,7 @@ const WORDS: Record<string, { area: string; actions: Partial<Record<'view' | 'cr
   users: { area: 'Team', actions: { view: 'See who is on the team', create: 'Invite people', edit: 'Change people’s roles', delete: 'Remove people' } },
   assets: { area: 'Assets', actions: { view: 'See the asset register, small items, vehicles and who holds what', create: 'Add assets and small items, and log fuel and trips', edit: 'Change assets, hand equipment out and take it back, run depreciation, and ask to dispose of an asset', approve: 'Approve a disposal, or an asset with no bill, that someone else asked for' } },
   controls: { area: 'Approval limits', actions: { edit: 'Propose a change to an approval limit', approve: 'Co-sign someone else’s change to an approval limit' } },
+  automation: { area: 'Rules', actions: { view: 'See every rule, who it tells and its runs', create: 'Make rules of their own, which tell colleagues when something happens', edit: 'Change and switch off anyone’s rules', admin: 'Pause every rule at once' } },
   banking: { area: 'Bank and money accounts', actions: { view: 'See the company’s bank, M-Pesa, Paystack and Wise accounts, by name and last four digits', create: 'Import bank and M-Pesa statements', edit: 'Say how a bank’s file is read, and withdraw a statement', approve: 'Approve a Paystack payout someone else recorded, and settle one that doesn’t agree' } },
   payouts: { area: 'Paystack payouts', actions: { create: 'Record a Paystack payout by hand, for someone else to approve' } },
   statements: { area: 'Bank statements', actions: { view: 'See bank statement lines, which can show salaries and who paid' } },
@@ -294,12 +298,12 @@ export const OWNER_ALONE = [
 /** One line for each standard role, shown wherever a role is chosen. */
 export const ROLE_SUMMARY: Record<string, string> = {
   Owner: 'Everything. A few things stay with the company’s owner alone.',
-  Accountant: 'The books: sales, money in, the money accounts and bank statements, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Makes documents and adds to the company library. Sees pay runs and salaries, not people’s records.',
+  Accountant: 'The books: sales, money in, the money accounts and bank statements, spend, petty cash, claims, journals, assets and month-end, and proposing limit changes. Makes documents and rules, and adds to the company library. Sees pay runs and salaries, not people’s records.',
   Billing: 'Quotes and invoices, and adding clients. Crediting invoices and money in stay with the Accountant. Makes documents and adds to the company library.',
   Purchases: 'Recording supplier bills and adding suppliers, and raising purchase orders. Paying and approving stay with the owner.',
   Storekeeper: 'Receives goods, moves stock and counts it. No approvals and no prices.',
   HR: 'Employee records and leave, and preparing payroll. Approving pay stays with the owner.',
-  'Project manager': 'Projects, tasks and everyone’s time, starting a project from a won deal, and seeing clients’ requests. Makes documents and adds to the company library. No money.',
+  'Project manager': 'Projects, tasks and everyone’s time, starting a project from a won deal, and seeing clients’ requests. Makes documents and rules, and adds to the company library. No money.',
   'Support agent': 'Answers clients’ requests and keeps the help articles. Makes documents and adds to the company library. No money.',
   Sales: 'Leads, deals and follow-ups, and adding clients. Makes documents and adds to the company library. No invoices, money or books.',
   Viewer: 'Reads the books, the asset register and the company library, for an auditor or adviser. Changes nothing; no bank statement lines, pipeline, people or pay.',

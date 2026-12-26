@@ -98,7 +98,7 @@ describe('item 3: "Everything in petty cash" is gone', () => {
       `);
       for (const m of all.filter((x) => x.name >= '0056')) await db.exec(m.sql);
       const { rows } = await db.query<{ g: string }>(
-        `select r.name || ' ' || p.module || ':' || p.action as g from role_permissions p join roles r on r.id = p.role_id order by 1`);
+        `select r.name || ' ' || p.module || ':' || p.action as g from role_permissions p join roles r on r.id = p.role_id where p.module <> 'automation' order by 1`); // (Rules came later, 0066: upgrade-rules.test.ts.)
       expect(rows.map((r) => r.g)).toEqual([
         'Cashier pettycash:approve', 'Cashier pettycash:create', 'Cashier pettycash:edit', 'Cashier pettycash:view',
         'Office crm:admin', 'Office pettycash:approve', 'Office pettycash:create', 'Office pettycash:edit', 'Office pettycash:view',
