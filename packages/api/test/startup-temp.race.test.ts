@@ -10,7 +10,8 @@ import { makeRaceDb, RACE_PG_URL, type RaceDb } from './race-kit.js';
 describe.skipIf(!RACE_PG_URL)('the TEMP right at start-up, on PostgreSQL', () => {
   let db: RaceDb;
   let name: string;
-  const roles = ['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker'];
+  // By name, as the check gives them.
+  const roles = ['axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_rules', 'axyon_worker'];
 
   beforeAll(async () => {
     db = await makeRaceDb();

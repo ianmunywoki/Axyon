@@ -671,7 +671,7 @@ describe('the database, called directly as the app’s role', () => {
       await expect(kit.pg.query(`truncate ${t} cascade`), t).rejects.toThrow(/not allowed/);
       const { rows } = await kit.pg.query<{ on: boolean; forced: boolean }>(`select relrowsecurity as on, relforcerowsecurity as forced from pg_class where relname = $1`, [t]);
       expect(rows[0], t).toEqual({ on: true, forced: true });
-      for (const role of ['axyon_auth', 'axyon_public', 'axyon_provisioner', 'axyon_worker']) {
+      for (const role of ['axyon_auth', 'axyon_public', 'axyon_provisioner', 'axyon_worker', 'axyon_rules']) {
         const g = await kit.pg.query<{ g: boolean }>(`select has_table_privilege($1, $2, 'select') or has_table_privilege($1, $2, 'insert') as g`, [role, t]);
         expect(g.rows[0]!.g, `${role} ${t}`).toBe(false);
       }
